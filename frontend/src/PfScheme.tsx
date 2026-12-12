@@ -189,7 +189,9 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const [compactSizes, setCompactSizes] = useState<Sizes>({ cls: "", map: new Map() });
   const [autoHeight, setAutoHeight] = useState(0);
   // Высота карточки выбранного блока — с экрана (для выбора места рядом с блоком).
-  const [popHigh, setPopHigh] = useState(320);
+  const [popHigh, setPopHigh] = useState(160);
+  // Эскиз ПФ в карточке — по кнопке «Эскиз» (карточка маленькая, как в макете 05); открытый остаётся открытым.
+  const [sketchOpen, setSketchOpen] = useState(false);
 
   // Окно схемы: ширина и высота — от рамки (ResizeObserver); скрытая вкладка — 0, схема ждёт.
   useEffect(() => {
@@ -454,18 +456,25 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const next = layout.edges.filter((edge) => edge.from === node.key).map((edge) => nodeOf.get(edge.to)).filter(Boolean) as PfSchemeNode[];
     const operations = contextOf(node).operations;
     const href = taskHref?.(node.key) ?? null;
-    const width = Math.min(300, Math.max(200, room.width - 16));
+    const width = Math.min(260, Math.max(200, room.width - 16));
     const bx = x + rect.x * scale, by = y + rect.y * scale, bw = rect.width * scale;
-    // Место карточки: справа, слева, снизу или сверху от блока — где она меньше закрывает другие блоки (соседи горят).
+    // Место карточки (макет 05 — маленькая карточка рядом с блоком): справа, снизу, слева или сверху, у верхнего или
+    // нижнего края блока; не закрывать сам блок, его входы и потребителя, если где-то есть свободное место; иначе — место,
+    // где она закрывает меньше всего.
     const bh = rect.height * scale, high = Math.min(popHigh, room.height - 16);
     const fit = (x0: number, y0: number) => ({ left: clamp(x0, 8, Math.max(8, room.width - width - 8)), top: clamp(y0, 8, Math.max(8, room.height - high - 8)) });
-    const spots = [fit(bx + bw + 10, by - 8), fit(bx - width - 10, by - 8), fit(bx, by + bh + 10), fit(bx, by - high - 10)];
+    const spots = [
+      fit(bx + bw + 10, by - 8), fit(bx + bw + 10, by + bh - high + 8), fit(bx, by + bh + 10), fit(bx + bw - width, by + bh + 10),
+      fit(bx - width - 10, by - 8), fit(bx - width - 10, by + bh - high + 8), fit(bx, by - high - 10), fit(bx + bw - width, by - high - 10),
+    ];
+    const near = new Set(layout.edges.flatMap((edge) => (edge.from === node.key ? [edge.to] : edge.to === node.key ? [edge.from] : [])));
     const covered = (spot: { left: number; top: number }) => layout.blocks.reduce((sum, block) => {
       const gx = x + block.x * scale, gy = y + block.y * scale, gw = block.width * scale, gh = block.height * scale;
       const w = Math.min(spot.left + width, gx + gw) - Math.max(spot.left, gx), h = Math.min(spot.top + high, gy + gh) - Math.max(spot.top, gy);
-      return sum + (w > 0 && h > 0 ? w * h * (block.key === node.key ? 4 : 1) : 0);
+      return sum + (w > 0 && h > 0 ? w * h * (block.key === node.key ? 1000 : near.has(block.key) ? 200 : 1) : 0);
     }, 0);
     const { left, top } = spots.reduce((best, spot) => (covered(spot) < covered(best) ? spot : best));
+    const hasSketch = Boolean(sketch && (sketch.main || sketch.layers));
     return <div ref={pop} className="pfs-pop" role="group" aria-label={`Карточка ${label}`} style={{ left, top, width }}
       onClick={(event) => event.stopPropagation()}>
       <div className="pfs-pop-head"><h4><span className="pfs-bno">{label}</span> {node.name}</h4>
@@ -476,7 +485,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
         {shown.map((input) => <span key={input.key} className="pfs-pop-in" title={input.title}>{input.text}</span>)}
         {ins.length > shown.length && <span className="pfs-pop-in more" title={ins.slice(INPUTS_SHOWN).map((input) => input.title).join("\n")}>ещё {ins.length - shown.length}</span>}
       </div>}
-      {sketch && (sketch.main || sketch.layers) && <div className="pfs-art" role="img" aria-label={`Эскиз ${label}`}>
+      {hasSketch && sketchOpen && sketch && <div className="pfs-art" role="img" aria-label={`Эскиз ${label}`}>
         {sketch.main && ("svg" in sketch.main ? <div dangerouslySetInnerHTML={{ __html: sketch.main.svg }} />
           : "cable" in sketch.main ? <div className="pfs-art-cable" title={sketch.main.cable.title}><CableArt wire={sketch.main.cable} /></div>
           : <img src={sketch.main.image} alt="" />)}
@@ -491,10 +500,12 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       </div>
       {output && <div className="pfs-pop-out" aria-label={`Выход ${label}`}><span title={output.title || undefined}>→ {output.name || "—"}</span>
         <span className="num">{output.qty}</span></div>}
-      {(onPick || onOpenPf || href) && operations.length > 0 && <div className="pfs-pop-actions">
-        {onPick && <button type="button" className="secondary small" onClick={() => onPick(operations[0].position)}>Открыть операции</button>}
-        {onOpenPf && <button type="button" className="secondary small" title="Открыть ЭТК этого ПФ" aria-label="Открыть ЭТК этого ПФ" onClick={() => onOpenPf(node.key)}>ЭТК ПФ</button>}
-        {href && <a className="secondary small pfs-pop-link" href={href} title="Открыть задание" aria-label="Открыть задание">Задание</a>}
+      {((onPick || onOpenPf || href) && operations.length > 0 || hasSketch) && <div className="pfs-pop-actions">
+        {onPick && operations.length > 0 && <button type="button" className="secondary small" onClick={() => onPick(operations[0].position)}>Открыть операции</button>}
+        {onOpenPf && operations.length > 0 && <button type="button" className="secondary small" title="Открыть ЭТК этого ПФ" aria-label="Открыть ЭТК этого ПФ" onClick={() => onOpenPf(node.key)}>ЭТК ПФ</button>}
+        {href && operations.length > 0 && <a className="secondary small pfs-pop-link" href={href} title="Открыть задание" aria-label="Открыть задание">Задание</a>}
+        {hasSketch && <button type="button" className="secondary small" aria-expanded={sketchOpen} onClick={() => setSketchOpen(!sketchOpen)}>
+          {sketchOpen ? "Скрыть эскиз" : "Эскиз"}</button>}
       </div>}
     </div>;
   })();

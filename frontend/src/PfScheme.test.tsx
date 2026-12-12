@@ -43,6 +43,11 @@ describe("PfScheme — reading the scheme", () => {
     // Подписи на стрелках — что передаётся; стрелки комплекта пунктиром.
     expect([...container.querySelectorAll(".pfs-label")].map((label) => label.textContent)).toEqual(expect.arrayContaining(["6 проводов", "трубки ТУТ", "метка A6", "оплётка"]));
     expect(container.querySelectorAll(".pfs-edge.kit").length).toBeGreaterThan(0);
+    // Подписи есть — в легенде строка о них; «×6» у комплекта — значение самой схемы (стрелка «на изделие ×6»).
+    expect(container.querySelector(".pfs-legend")).toHaveTextContent("подпись у стрелки — что передаётся");
+    expect(first.querySelector(".pfs-bsub")).toHaveTextContent("комплект · ×6 на изделие");
+    expect(box(/^ПФ 2 /).querySelector(".pfs-bsub")).toHaveTextContent(/^комплект$/);
+    expect(box(/^ПФ 3 /).querySelector(".pfs-bsub")).toBeNull();
     // Боковой прокрутки и «‹ ›» больше нет.
     expect(screen.queryByRole("button", { name: /Схема (влево|вправо)/ })).toBeNull();
   });
@@ -149,6 +154,24 @@ describe("PfScheme — reading the scheme", () => {
     expect(card).toHaveTextContent("→ ПФ 14 «Ствол A»");
     fireEvent.click(within(card).getByRole("button", { name: /^23/ }));
     expect(onPick).toHaveBeenCalledWith(23);
+  });
+
+  it("puts the small card of the selected block where it covers neither the block, its inputs nor its consumer; the sketch opens on «Эскиз»", () => {
+    canvasSize(1310, 480);
+    let geometry: PfSchemeGeometry | null = null;
+    const art = () => ({ main: { svg: "<svg></svg>" } }) as unknown as ReturnType<NonNullable<Parameters<typeof PfScheme<Op>>[0]["art"]>>;
+    render(scheme(PF_FIXTURE_17, { art, overlay: (geo) => { geometry = geo; return null; } }));
+    fireEvent.click(box(/^ПФ 11 · /));
+    const card = screen.getByRole("group", { name: "Карточка ПФ 11" });
+    const left = parseFloat(card.style.left), top = parseFloat(card.style.top), width = parseFloat(card.style.width);
+    const overlaps = (key: string) => {
+      const rect = geometry!.rect(key)!;
+      return left < rect.x + rect.width && rect.x < left + width && top < rect.y + rect.height && rect.y < top + 160;
+    };
+    expect(["sp2", "brA3", "brA4", "trA"].filter(overlaps)).toEqual([]);
+    expect(within(card).queryByRole("img")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Эскиз" }));
+    expect(within(card).getByRole("img", { name: "Эскиз ПФ 11" })).toBeInTheDocument();
   });
 
   it("lays the scheme top to bottom on a phone and hides the kit labels there", () => {

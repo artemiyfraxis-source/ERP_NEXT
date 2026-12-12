@@ -23,14 +23,14 @@
 .pfs-edge { fill: none; stroke: var(--muted-foreground); stroke-width: 1.8; opacity: .85; transition: opacity .12s; }
 .pfs-edge.kit { stroke-width: 1.4; stroke-dasharray: 5 4; opacity: .7; }
 .pfs-edge.on { stroke: var(--primary); stroke-width: 2.4; opacity: 1; }
-.pfs-edge.dim { opacity: .15; }
+.pfs-edge.dim { opacity: .45; }
 .pfs-head { fill: var(--muted-foreground); }
 .pfs-head.kit { opacity: .8; }
 .pfs-head.on { fill: var(--primary); }
 .pfs-label { position: absolute; z-index: 1; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--card) 92%, transparent); color: var(--table-head-fg);
   font-size: 11.5px; line-height: 15px; white-space: nowrap; font-variant-numeric: tabular-nums; transform: translate(-100%, -100%); pointer-events: none; transition: opacity .12s; }
 .pfs-label.start { transform: translate(0, -100%); }
-.pfs-label.dim { opacity: .3; }
+.pfs-label.dim { opacity: .7; }
 
 /* Блок ПФ: один размер (ширина — от окна: 252 / 204 / 168, свёрнутый 172), высота — от операций. */
 /* Блок — секция листа ТК: общие правила секций (сетка, поля) сюда не доходят. */
@@ -40,7 +40,7 @@
 .pfs-block.final { border: 2px solid var(--foreground); }
 .pfs-block:hover, .pfs-block.near { border-color: var(--primary); }
 .pfs-block.final.near, .pfs-block.final:hover { border-color: var(--foreground); box-shadow: 0 0 0 1px var(--primary); }
-.pfs-block.dim { opacity: .4; }
+.pfs-block.dim { opacity: .82; }
 .pfs-block.picked { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary); cursor: default; }
 .pfs-block.mine { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary), 0 0 0 5px var(--bg-teal-14); }
 .pfs-mine-tag { position: absolute; top: -11px; left: 10px; padding: 1px 8px; border-radius: 999px; background: var(--primary); color: var(--primary-foreground); font-size: 11px; font-weight: 700; }
@@ -83,8 +83,10 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .pfs-pop-x { flex: none; width: 28px; height: 28px; margin: -4px -6px 0 0; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-foreground); font-size: 18px; line-height: 1; cursor: pointer; }
 .pfs-pop-x:hover { background: var(--accent); color: var(--foreground); }
 .pfs-pop-sub { margin-bottom: 6px; color: var(--muted-foreground); font-size: 12px; }
-.pfs-pop-ins { display: grid; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--sheet-line); }
-.pfs-pop-in { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 19px; }
+/* Входы — одной строкой через точку (макет 05: «ветви A3 + A4»). */
+.pfs-pop-ins { display: flex; flex-wrap: wrap; gap: 0 6px; margin-bottom: 6px; color: var(--muted-foreground); font-size: 12px; }
+.pfs-pop-in + .pfs-pop-in::before { content: "· "; }
+.pfs-pop-in { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 18px; }
 .pfs-pop-in b { color: var(--bg-teal-17); font-weight: 700; font-variant-numeric: tabular-nums; }
 .pfs-pop-in i { font-style: normal; font-weight: 700; }
 .pfs-pop-in.more { color: var(--muted-foreground); }

@@ -380,6 +380,7 @@ describe("кабель в оболочке в эскизе ПФ (рисунок 
     fireEvent.click(screen.getByRole("tab", { name: /^Схема ПФ/ }));
     // Эскиз ПФ — в карточке выбранного блока.
     fireEvent.click(await screen.findByRole("region", { name: /^ПФ 1 · / }));
+    fireEvent.click(screen.getByRole("button", { name: "Эскиз" }));
     const thumb = await screen.findByRole("img", { name: "Эскиз ПФ 1" });
     expect(thumb.querySelector(".pfs-art-cable")).toHaveAttribute("title", "UL2527 28AWG · 4 жилы");
     expect(thumb.querySelector(".rc-cable-art .rc-jacket")).not.toBeNull();
@@ -388,6 +389,7 @@ describe("кабель в оболочке в эскизе ПФ (рисунок 
     render(<EtkSheet card={card([{ ...config.wires[0], cores: 1 }])} principal={editor} onChange={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: /^Схема ПФ/ }));
     fireEvent.click(await screen.findByRole("region", { name: /^ПФ 1 · / }));
+    fireEvent.click(screen.getByRole("button", { name: "Эскиз" }));
     const single = await screen.findByRole("img", { name: "Эскиз ПФ 1" });
     expect(single.querySelector(".rc-cable-art")).toBeNull();
     expect(single.querySelector("svg.etk-svg")).not.toBeNull();

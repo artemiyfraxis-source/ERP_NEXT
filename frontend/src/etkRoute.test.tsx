@@ -387,6 +387,8 @@ describe("ETK scheme of ПФ — the navigation", () => {
     openOp(/^02/);
     const result = await screen.findByRole("region", { name: "Результат" });
     expect(result.querySelector(".etk-result-art svg")?.innerHTML).toContain("ТТК 8/2мм ×3 · 15 мм");
+    // Эскиз ПФ — в карточке выбранного блока по кнопке «Эскиз».
+    fireEvent.click(within(diagramOf()).getByRole("button", { name: "Эскиз" }));
     expect(within(diagramOf()).getByRole("img", { name: "Эскиз ПФ 2" }).innerHTML).toContain("ТТК 12/4мм ×2 · 25 мм");
   });
 

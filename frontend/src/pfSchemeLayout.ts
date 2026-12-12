@@ -27,7 +27,9 @@ export interface PfSchemeNode {
   /** Минуты на изделие (`unit_minutes` блока). */
   unitMinutes: number;
   unknownOperations: number;
-  /** Сколько штук этого ПФ идёт в одно изделие (Σ по стрелкам до изделия); 1 — не пишется. */
+  /** «×N на изделие» блока — значение самой схемы: `per_unit` его стрелок (технолог задаёт «на изделие ×N», setPerUnit),
+   *  когда у всех его стрелок оно одно; разные — 1 (число пишется у стрелок). Не сумма по путям: комплект — один набор
+   *  на изделие, сросток, питающий две ветви, — один сросток (координатор 12.12). 1 — не пишется. */
   perProduct: number;
 }
 
@@ -65,15 +67,9 @@ export function pfSchemeGraph(route: GraphRoute): PfSchemeGraph {
   const known = new Set(route.blocks.map((block) => block.key));
   const edges = route.edges.filter((edge) => known.has(edge.from) && known.has(edge.to) && edge.from !== edge.to);
   const kit = new Set(route.blocks.filter((block) => block.kit === true).map((block) => block.key));
-  const perProduct = new Map<string, number>();
-  const visit = (key: string, seen: Set<string>): number => {
-    const known = perProduct.get(key);
-    if (known != null) return known;
-    if (seen.has(key)) return 1;
-    const out = edges.filter((edge) => edge.from === key);
-    const value = out.length ? out.reduce((sum, edge) => sum + visit(edge.to, new Set([...seen, key])) * (edge.per_unit > 0 ? edge.per_unit : 1), 0) : 1;
-    perProduct.set(key, value);
-    return value;
+  const perProduct = (key: string): number => {
+    const values = new Set(edges.filter((edge) => edge.from === key).map((edge) => (edge.per_unit > 0 ? edge.per_unit : 1)));
+    return values.size === 1 ? Math.round([...values][0] * 1000) / 1000 : 1;
   };
   const nodes = pfOrdered(route.blocks).map((block): PfSchemeNode => ({
     key: block.key,
@@ -85,7 +81,7 @@ export function pfSchemeGraph(route: GraphRoute): PfSchemeGraph {
     ops: [...block.ops],
     unitMinutes: block.unit_minutes,
     unknownOperations: block.unknown_operations ?? 0,
-    perProduct: Math.round(visit(block.key, new Set()) * 1000) / 1000,
+    perProduct: perProduct(block.key),
   }));
   const links = edges.map((edge): PfSchemeLink => ({
     from: edge.from, to: edge.to, kit: kit.has(edge.from), label: pfLinkLabel(edge), perUnit: edge.per_unit,
