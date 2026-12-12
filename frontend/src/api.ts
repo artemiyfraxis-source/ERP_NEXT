@@ -2739,6 +2739,9 @@ export interface EtkRouteBlock {
   unit_minutes: number;
   rolled_minutes: number;
   rolled_ops: number;
+  /** Штук блока на ОДНО изделие, как их спросит запуск задания (сервер, PF-QTY 12.12); нет — старый документ или схема,
+   *  правимая на экране: считается по стрелкам. */
+  per_product?: number;
   /** Numeric times are lower bounds when an operation has no norm. */
   unknown_operations?: number;
   rolled_unknown_operations?: number;

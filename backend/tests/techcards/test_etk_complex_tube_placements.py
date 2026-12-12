@@ -159,11 +159,13 @@ def test_manual_route_keeps_explicit_per_unit_multipliers():
         op["tOp"] = 60
     ordered = build(source)["build_config"]
     ordered["route"]["source"] = "manual"
-    # A genuinely repeated input stays multiplied on a hand-edited route.
+    # The tube cut is a kit: a launch makes it once per product whatever its arrow says (route_demand.set_shares), and
+    # the scheme's time follows the launch (PF-QTY 12.12) — the old 13 counted the kit twice. A ×2 on a non-kit arrow
+    # stays multiplied: tests/techcards/test_route_rolled_fanout.py.
     edge = next(edge for edge in ordered["route"]["edges"] if edge["from"] == "tube.s1.cut")
     edge["per_unit"] = 2
     blocks = build(ordered)["route"]["blocks"]
-    assert next(block for block in blocks if block["final"])["rolled_minutes"] == 13
+    assert next(block for block in blocks if block["final"])["rolled_minutes"] == 6
 
 
 def test_preload_and_positioning_keys_survive_reordering_independent_tubes():

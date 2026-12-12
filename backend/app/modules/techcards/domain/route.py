@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Collection, Mapping, Sequence
 
+from .route_demand import Arrow, demand_links, pieces_per_product
+
 
 PREFIX = "Схема полуфабрикатов"
 # Tube pieces wait for the operation that puts them on: «Надеть ТУТ», the cap of a free end, the coax «Монтаж ТУТ»
@@ -96,6 +98,7 @@ class BlockTotals:
     rolled_ops: int           # operations in the block and in every block feeding it
     unknown_operations: int = 0
     rolled_unknown_operations: int = 0
+    per_product: Decimal = Decimal(1)  # pieces of the block per ONE finished product, as a launched task asks (PF-QTY)
 
 
 def _label(block: Block) -> str:
@@ -377,6 +380,16 @@ def route_totals(
     incoming: dict[str, list[Edge]] = {block.key: [] for block in route.blocks}
     for edge in route.edges:
         incoming[edge.target].append(edge)
+    # Time follows the quantity maths of a launch (PF-QTY 12.12): the arrows are normalised by `demand_links`, so an
+    # arrow that only carries a piece along does not count the block's upstream twice. `inputs` and the drawn edges stay.
+    demand = demand_links(
+        [Arrow(edge.source, edge.target, edge.per_unit, edge.item) for edge in route.edges],
+        {block.key for block in route.blocks if block.kit}, {block.key: block.name for block in route.blocks},
+    )
+    counted: dict[str, list[tuple[str, Decimal]]] = {block.key: [] for block in route.blocks}
+    for source, target, per_unit in demand.links:
+        counted[target].append((source, per_unit))
+    pieces = pieces_per_product(demand.links, by_key)
     totals: dict[str, BlockTotals] = {}
     upstream: dict[str, set[int]] = {}
     unknown = set(unknown_positions)
@@ -389,11 +402,12 @@ def route_totals(
         totals[key] = BlockTotals(
             minutes=own,
             unit_minutes=unit,
-            rolled_minutes=unit + sum((edge.per_unit * totals[edge.source].rolled_minutes for edge in edges), Decimal(0)),
+            rolled_minutes=unit + sum((per_unit * totals[source].rolled_minutes for source, per_unit in counted[key]), Decimal(0)),
             inputs=sum((edge.per_unit for edge in edges), Decimal(0)),
             rolled_ops=len(upstream[key]),
             unknown_operations=len(set(block.ops) & unknown),
             rolled_unknown_operations=len(upstream[key] & unknown),
+            per_product=pieces.get(key, Decimal(1)),
         )
     return totals
 
@@ -442,6 +456,7 @@ def route_json(route: Route, totals: Mapping[str, BlockTotals]) -> dict[str, Any
             "unit_minutes": _number(totals[block.key].unit_minutes),
             "rolled_minutes": _number(totals[block.key].rolled_minutes),
             "rolled_ops": totals[block.key].rolled_ops,
+            "per_product": _number(totals[block.key].per_product, 6),
             **({"unknown_operations": totals[block.key].unknown_operations}
                if totals[block.key].unknown_operations else {}),
             **({"rolled_unknown_operations": totals[block.key].rolled_unknown_operations}
