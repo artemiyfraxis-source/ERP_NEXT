@@ -13,6 +13,7 @@ const list = (value: unknown): Row[] => (Array.isArray(value) ? value.filter((it
 const text = (value: unknown): string => (value == null ? "" : String(value).trim());
 const key = (wire: Row): string => text(wire.art) || text(wire.name);
 const lengthOf = (wire: Row): string => { const value = Number(text(wire.length).replace(",", ".").replace(/\s+/g, "")); return Number.isFinite(value) && value > 0 ? String(value) : ""; };
+const qtyOf = (wire: Row): string => { const value = Number(text(wire.qty).replace(",", ".")); return Number.isFinite(value) && value > 0 ? String(value) : ""; };
 
 /** Операции документа, у проводов которых есть цвета жил из `build_config`; без цветов — те же объекты. */
 export function withCoreColors<T>(operations: T[], document: unknown): T[] {
@@ -40,8 +41,11 @@ export function withCoreColors<T>(operations: T[], document: unknown): T[] {
       // Одноимённые кабели с разной длиной — разные строки: сначала по названию и длине, по порядку — только среди неразличимых.
       const same = cables.map((cable, pos) => ({ cable, pos })).filter((item) => key(item.cable) === name);
       const byLength = size ? same.filter((item) => lengthOf(item.cable) === size) : [];
-      const matches = byLength.length ? byLength : same;
-      const order = `${name}|${byLength.length ? size : ""}`, nth = seen.get(order) ?? 0;
+      const near = byLength.length ? byLength : same;
+      // Одноимённые строки одной длины с разным количеством (663К.2 КБ18: «ETH» 4 шт и «UART» 3 шт) различает количество.
+      const count = qtyOf(wire), byQty = count ? near.filter((item) => qtyOf(item.cable) === count) : [];
+      const matches = byQty.length ? byQty : near;
+      const order = `${name}|${byLength.length ? size : ""}|${byQty.length ? count : ""}`, nth = seen.get(order) ?? 0;
       seen.set(order, nth + 1);
       const pos = (matches[nth] ?? matches[0])?.pos;
       const colors = pos == null ? [] : colorsOf(pos);

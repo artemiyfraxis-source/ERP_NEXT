@@ -84,3 +84,22 @@ describe("одноимённые кабели разной длины (КБ16)",
     expect(wiresOf(withCoreColors([two(undefined, undefined), two("999", "999")], mixed)[1])).toEqual([["красный", "белый"], ["зелёный", "синий"]]);
   });
 });
+
+describe("одноимённые строки одной длины с разным количеством (663К.2 КБ18)", () => {
+  const row = (qty: number) => ({ art: "Жгут с розеткой", name: "Жгут с розеткой", qty, length: 160 });
+  const op = (qty: number | undefined, pins: number[]) => ({ type: "insTerm", fields: { wires: [{ art: "Жгут с розеткой", name: "Жгут с розеткой", ...(qty === undefined ? {} : { qty }), length: 160, pins }] } });
+  const netsOf = (operation: unknown) => (operation as { fields: { wires: Array<{ coreNets?: string[] }> } }).fields.wires[0].coreNets;
+  const nets = [["RX+", "RX-", "TX+", "TX-"], ["U0V", "URX", "UTX"]].flatMap((names, pos) => names.map((net, unit) => ({ pos, unit, net })));
+  const doc = { build_config: { wires: [row(4), row(3)], pinout: { nets } } };
+
+  it("строка выбирается по количеству: у каждой колодки свои цепи", () => {
+    const [eth, uart] = withCoreColors([op(4, [1, 2, 3, 4]), op(3.0, [2, 3, 4])], doc);
+    expect(netsOf(eth)).toEqual(["RX+", "RX-", "TX+", "TX-"]);
+    expect(netsOf(uart)).toEqual(["U0V", "URX", "UTX"]);
+  });
+
+  it("количество не совпало ни с одной строкой или не записано — первая подходящая строка, как раньше", () => {
+    expect(netsOf(withCoreColors([op(7, [1, 2, 3, 4])], doc)[0])).toEqual(["RX+", "RX-", "TX+", "TX-"]);
+    expect(netsOf(withCoreColors([op(undefined, [1, 2, 3, 4])], doc)[0])).toEqual(["RX+", "RX-", "TX+", "TX-"]);
+  });
+});
