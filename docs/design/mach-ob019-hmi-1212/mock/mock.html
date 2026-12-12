@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Макет: Наладка ОБ.019</title>
+<link rel="stylesheet" href="../../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../../frontend/src/equipmentSetup.css">
+<link rel="stylesheet" href="mock.css">
+<style>
+body { margin: 0; background: #8f9a99; min-height: 100vh; display: flex; justify-content: center; align-items: flex-start; padding: 36px 0; box-sizing: border-box; }
+.win { width: min(1240px, calc(100vw - 80px)); max-height: calc(100vh - 72px); overflow: auto; background: var(--card); border-radius: 14px; padding: 18px 22px 22px; box-shadow: 0 20px 60px rgba(0,0,0,.3); box-sizing: border-box; }
+.win .panel { border: 0; padding: 0; box-shadow: none; background: none; }
+</style></head>
+<body><div class="win"><div class="panel equipment-setup ob019-setup" id="root"></div></div>
+<script>
+const S = location.hash.slice(1) || "offline";
+const cfg = {
+  offline:  { link: "none", wire: "МГТФ 0,35", vals: "none" },
+  idle:     { link: "ok", run: false, wire: "ПВАМ 0,35", vals: "recipe" },
+  running:  { link: "ok", run: true, wire: "ПВАМ 0,35", vals: "recipe" },
+  edited:   { link: "ok", run: false, wire: "ПВАМ 0,35", vals: "recipe", edit: true },
+  failed:   { link: "ok", run: false, wire: "ПВАМ 0,35", vals: "recipe", edit: true, fail: true },
+  speeds:   { link: "ok", run: false, wire: "ПВАМ 0,35", vals: "recipe", speeds: true },
+}[S];
+const geo = [["Длина провода","D32",null],["Зачистка начала","D34",true],["Стягивание начала","D36",true],["Зачистка конца","D38",true],["Стягивание конца","D40",true],["Диаметр реза","D42",true],["Отвод ножа","D43",true]];
+const offer  = cfg.vals==="none" ? ["325,50",null,null,null,null,"0,79",null] : ["325,50","5,00","5,00","5,00","5,00","0,80","0,10"];
+const src    = cfg.vals==="none" ? ["Задание","нет данных","нет данных","нет данных","нет данных","Ø жилы 0,64 + 0,15","нет данных"] : ["Задание","Рецепт, версия 1","Рецепт, версия 1","Рецепт, версия 1","Рецепт, версия 1","Рецепт, версия 1","Рецепт, версия 1"];
+const live   = ["325,50","5,00","5,00","5,00","5,00","0,90","0,10"];
+const speeds = [["Подача провода","D100"],["Нож","D101"],["Трубка","D102"],["Передний прижим","D103"],["Задний прижим","D104"],["Замедление при резке","D120"],["Зачистка","D121"],["Вывод провода","D122"],["Прокатка плёнки","D123"]];
+const online = cfg.link==="ok";
+let typed = offer.map(v => v ?? "");
+if (cfg.edit) typed[5] = "0,78";
+const missing = geo.filter((g,i)=>g[2] && !typed[i]).map(g=>g[0]);
+const diff = i => online && live[i] !== offer[i] && offer[i];
+const row = (g,i) => {
+  const off = diff(i), ch = typed[i] !== (offer[i] ?? ""), bad = cfg.fail && i===5;
+  const need = !offer[i] && g[2];
+  return `<tr class="${off||ch?"ob019-diff":""} ${bad?"ob019-failed":""}">
+  <th scope="row" data-help title="Регистр станка ${g[1]}"><span>${g[0]}</span></th><td class="unit">мм</td>
+  <td class="num">${offer[i] ?? "—"}</td><td class="${need?"tone-warn":"muted"}">${src[i]}</td>
+  ${online?`<td class="num live-col ${off?"tone-warn":""}">${off?"≠ ":""}${live[i]}</td>`:""}
+  <td class="num"><input class="${bad?"ob019-failed-input":ch?"ob019-changed":""}" value="${typed[i]}" aria-label="${g[0]}, фактически"></td>
+  <td class="${bad?"tone-danger":"muted"}">${bad?"не записано в журнал — повторите":ch?"введено, ещё не записано":"—"}</td></tr>`;
+};
+const cols = online ? 7 : 6;
+const speedRows = speeds.map(s => `<tr><th scope="row" data-help title="Регистр станка ${s[1]}"><span>${s[0]}</span></th><td class="unit">ед. 0–99</td><td class="num">—</td><td class="muted">нет в рецепте</td>${online?`<td class="num live-col">${[40,35,30,25,25,10,20,50,15][speeds.indexOf(s)]}</td>`:""}<td class="num"><input value="" aria-label="${s[0]}, фактически"></td><td class="muted">—</td></tr>`).join("");
+const link = !online
+  ? `<div class="ob019-link" data-tone="danger" role="status"><h3 class="ob019-link-title">Нет связи со станком</h3><span class="ob019-link-state">Последний сигнал: 12.12 09:41</span><span class="ob019-link-time"></span>
+     <p class="ob019-link-note">Значения станка не показываются. Предложение и журнал правок работают. Панель ничего не пишет в станок — значения вводятся на его пульте.</p></div>`
+  : `<div class="ob019-link" data-tone="success" role="status"><h3 class="ob019-link-title">На связи</h3><span class="ob019-link-state">${cfg.run?"Станок режет":"Станок готов"}</span><span class="ob019-link-time">сигнал 12.12 10:02:15</span>
+     <p class="ob019-link-note">${cfg.run?"Станок работает: значения станка меняются на ходу, берите их после остановки. ":""}Панель ничего не пишет в станок — значения вводятся на его пульте.</p></div>`;
+const saveReason = cfg.fail ? `<p class="ob019-reason" role="alert">Версия не сохранена: рецепт уже изменён другим наладчиком. Введённые значения остались в таблице.</p>`
+  : missing.length ? `<p class="ob019-reason">Версию 2 нельзя сохранить: не заданы ${missing.join(", ")}.</p>` : "";
+const takeReason = !online ? `<p class="ob019-reason">Нет связи со станком — брать нечего.</p>` : "";
+document.getElementById("root").innerHTML = `
+<div class="page-head"><h2>ОБ.019 · наладка резки и зачистки</h2><button class="secondary">Закрыть</button></div>
+${link}
+<div class="ob019-bar"><div class="seg-tabs"><button>По заданию резки</button><button class="on">Вне проекта</button></div></div>
+<form class="setup-grid ob019-pick" onsubmit="return false">
+ <label>Провод<select><option>${cfg.wire}</option></select></label><label>Длина провода, мм<input value="325,5"></label>
+ <label>Количество, шт<input value="10"></label><div class="setup-actions ob019-pick-action"><button class="primary">Показать предложение</button></div></form>
+<p class="ob019-source"><strong>${cfg.wire}</strong> · предложение: ${cfg.vals==="none"?"рецепта для этого провода ещё нет":"рецепт «ПВАМ 0,35 · ОБ.019», версия 1 от 18.11.2026"}</p>
+<div class="table-wrap"><table class="ob019-table"><colgroup><col><col class="c-unit"><col class="c-num"><col class="c-src">${online?'<col class="c-live">':""}<col class="c-num"><col class="c-log"></colgroup><thead><tr><th>Параметр</th><th>Ед.</th><th class="num">Предложение</th><th>Откуда</th>
+ ${online?`<th class="num">В станке<br><small class="muted">${cfg.run?"сейчас, меняется":"сейчас"}</small></th>`:""}<th class="num">Фактически</th><th>Журнал</th></tr></thead><tbody>
+ ${geo.map(row).join("")}
+ <tr class="ob019-group"><td colspan="${cols}"><details ${cfg.speeds?"open":""}><summary>Скорости станка (9) <span class="muted">· в рецепте не заданы, ввод по желанию</span></summary></details></td></tr>
+ ${cfg.speeds?speedRows:""}
+</tbody></table></div>
+<div class="ob019-actions">
+ <div class="ob019-action"><button class="secondary" disabled>Взять значения со станка</button>${takeReason}</div>
+ <div class="ob019-action"><button class="primary" ${missing.length?"disabled":""}>Сохранить версию 2</button>${saveReason}</div>
+</div>`;
+if (cfg.link==="ok" && !cfg.fail && !missing.length) {} 
+if (online) document.querySelector(".ob019-action button.secondary").disabled = false;
+</script></body></html>
