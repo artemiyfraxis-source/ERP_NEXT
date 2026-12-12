@@ -4,11 +4,14 @@
 import type { EtkRoute, EtkRouteBlock } from "./api";
 import { formatQty, unitLabel } from "./format";
 import { etkTimeRows } from "./etkOperation";
+import { pfLevels, pfNumbers, pfOrdered, pfSourceText } from "./pfNumbering";
+
+export { pfSourceText };
 
 export interface EtkRouteFeed {
-  /** Номер блока-источника в полосе (по топологическому порядку). */
+  /** Номер ПФ-источника (pfNumbering): тот же, что в задании и в документах ПФ. */
   number: number;
-  /** Уровень источника: «1.2». */
+  /** Номер ПФ-источника строкой: «3» — подпись «ПФ 3». */
   label: string;
   name: string;
   /** «×2» только когда на штуку нужно не одна штука источника. */
@@ -17,9 +20,9 @@ export interface EtkRouteFeed {
 
 export interface EtkRouteChip {
   key: string;
-  /** Порядковый номер в полосе: источники раньше потребителей. */
+  /** Номер ПФ (pfNumbering); полоса идёт в порядке «источники раньше потребителей». */
   number: number;
-  /** Уровень на схеме: «2» или «2.1». */
+  /** Номер ПФ строкой: «3» — подпись «ПФ 3». */
   label: string;
   name: string;
   ops: number;
@@ -63,9 +66,11 @@ export function etkRouteOf(document: Record<string, unknown> | null | undefined)
     ...(num(block.unknown_operations) > 0 ? { unknown_operations: num(block.unknown_operations) } : {}),
     ...(num(block.rolled_unknown_operations) > 0 ? { rolled_unknown_operations: num(block.rolled_unknown_operations) } : {}),
     ...(block.kit === true ? { kit: true } : {}),
-    ...(typeof block.label === "string" && block.label ? { label: block.label } : {}),
   }));
   if (!blocks.length) return null;
+  // Сервер пишет в `label` метку уровня («2.1»); экран показывает единый номер ПФ — подменяем при чтении.
+  const numbers = pfNumbers({ blocks });
+  blocks.forEach((block) => { block.label = String(numbers.get(block.key)); });
   const known = new Set(blocks.map((block) => block.key));
   const edges = (Array.isArray(raw.edges) ? raw.edges : []).map(record)
     .filter((edge) => known.has(String(edge.from)) && known.has(String(edge.to)))
@@ -97,27 +102,14 @@ export function etkRouteBranches(route: EtkRoute | null): boolean {
 
 type LevelRoute = { blocks: Array<{ key: string; ops: number[] }>; edges: Array<{ from: string; to: string }> };
 
-/** Уровень каждого блока: самый длинный путь от начального блока (начальные — уровень 1, изделие — последний). Метка
- *  «N», когда на уровне один блок, и «N.k», когда несколько (k — по первой операции). Считается так же, как сервер
- *  (`route_levels`): старые схемы без `label` показывают те же уровни, а правка ПФ на экране — свежие. */
-export function etkRouteLevels(route: LevelRoute): Map<string, { level: number; label: string }> {
-  const level = new Map(route.blocks.map((block) => [block.key, 1]));
-  for (let pass = 0; pass < route.blocks.length; pass += 1) {
-    let changed = false;
-    route.edges.forEach((edge) => {
-      const from = level.get(edge.from), to = level.get(edge.to);
-      if (from != null && to != null && from + 1 > to) { level.set(edge.to, from + 1); changed = true; }
-    });
-    if (!changed) break;
-  }
-  const first = (ops: number[]) => (ops.length ? Math.min(...ops) : Number.MAX_SAFE_INTEGER);
-  const members = new Map<number, string[]>();
-  [...route.blocks].sort((a, b) => first(a.ops) - first(b.ops) || a.key.localeCompare(b.key))
-    .forEach((block) => members.set(level.get(block.key)!, [...(members.get(level.get(block.key)!) ?? []), block.key]));
-  const result = new Map<string, { level: number; label: string }>();
-  members.forEach((keys, number) => keys.forEach((key, index) =>
-    result.set(key, { level: number, label: keys.length === 1 ? String(number) : `${number}.${index + 1}` })));
-  return result;
+/** Уровень каждого блока (колонка схемы) и подпись блока. `label` — номер ПФ строкой («3», pfNumbering: тот же, что в
+ *  задании); старая метка уровня («2.1», её пишет сервер) — `levelLabel`, нужна только колонкам и чтению старых текстов. */
+export function etkRouteLevels(route: LevelRoute): Map<string, { level: number; label: string; number: number; levelLabel: string }> {
+  const numbers = pfNumbers(route);
+  return new Map([...pfLevels(route)].map(([key, value]) => {
+    const number = numbers.get(key) ?? 0;
+    return [key, { level: value.level, label: String(number), number, levelLabel: value.levelLabel }];
+  }));
 }
 
 /** Блоки в топологическом порядке (Кан): источники раньше потребителей, при равенстве — как в схеме (по первой операции). */
@@ -189,10 +181,9 @@ export function formatOperationTime(minutes: number, unknown: boolean, unit = "�
 /** Блоки полосы в порядке «источники → потребители» с номерами и тем, что чем питается. */
 export function etkRouteChips(route: EtkRoute): EtkRouteChip[] {
   const blocks = topological(route);
-  const number = new Map(blocks.map((block, index) => [block.key, index + 1]));
+  const number = pfNumbers(route);
   const byKey = new Map(blocks.map((block) => [block.key, block]));
-  const levels = etkRouteLevels(route);
-  const labelOf = (key: string) => levels.get(key)?.label ?? "";
+  const labelOf = (key: string) => String(number.get(key) ?? "");
   return blocks.map((block): EtkRouteChip => ({
     key: block.key,
     number: number.get(block.key) ?? 0,
@@ -235,7 +226,7 @@ export function etkRouteSummary(chips: EtkRouteChip[]): string {
 }
 
 export interface EtkDiagramInput {
-  /** Уровень ПФ-источника: «1.2». */
+  /** Номер ПФ-источника строкой: «3». */
   label: string;
   /** Что приходит: подпись схемы без «×1» («НВ4 0,5 красный; НВ4 0,5 черный»), иначе название источника. */
   text: string;
@@ -246,7 +237,9 @@ export interface EtkDiagramInput {
 
 export interface EtkDiagramBox {
   key: string;
+  /** Номер ПФ строкой: «3» — подпись «ПФ 3». */
   label: string;
+  number: number;
   name: string;
   ops: number;
   first: number | null;
@@ -269,7 +262,7 @@ export interface EtkDiagramEdge {
 }
 
 export interface EtkDiagram {
-  /** Колонки слева направо — уровни схемы; блоки колонки — в порядке, где стрелки пересекаются реже всего. */
+  /** Колонки слева направо — уровни схемы; блоки колонки — по номеру ПФ. */
   columns: Array<{ level: number; boxes: EtkDiagramBox[] }>;
   edges: EtkDiagramEdge[];
 }
@@ -300,10 +293,11 @@ export function etkRouteDiagram(route: EtkRoute): EtkDiagram {
   const chips = new Map(etkRouteChips(route).map((chip) => [chip.key, chip]));
   const kit = new Map(route.blocks.map((block) => [block.key, block.kit === true]));
   const byLevel = new Map<number, string[]>();
-  [...route.blocks].sort((a, b) => levels.get(a.key)!.label.localeCompare(levels.get(b.key)!.label, "ru", { numeric: true }))
+  // Блоки колонки — по номеру ПФ: владелец 11.12 — порядок по номеру важнее числа пересечений стрелок. Не по строке
+  // метки: «10» после «9», а у ручной схемы с переставленными операциями — по первой операции, как номер.
+  pfOrdered(route.blocks)
     .forEach((block) => { const level = levels.get(block.key)!.level; byLevel.set(level, [...(byLevel.get(level) ?? []), block.key]); });
   const keys = [...byLevel.keys()].sort((a, b) => a - b);
-  // Блоки колонки — по номеру ПФ (1.1, 1.2, 1.3 …): владелец 11.12 — порядок по номеру важнее числа пересечений стрелок.
   const ordered = keys.map((level) => byLevel.get(level)!);
   const times = (value: number) => (value === 1 ? "" : `×${String(value).replace(".", ",")}`);
   // Количества в блоке — на партию ЭТК, а «×N» связи — штук на одно изделие: подпись это говорит (ревью #1321).
@@ -316,13 +310,15 @@ export function etkRouteDiagram(route: EtkRoute): EtkDiagram {
     level,
     boxes: ordered[at].map((key): EtkDiagramBox => {
       const chip = chips.get(key)!;
-      const inputs = route.edges.filter((edge) => edge.to === key && chips.has(edge.from)).map((edge): EtkDiagramInput => ({
-        label: levels.get(edge.from)?.label ?? "",
-        text: etkInputText(edge.item || "") || chips.get(edge.from)!.name,
-        times: edge.item ? "" : perItem(edge.per_unit),
-        kit: kit.get(edge.from) === true,
-      })).sort((a, b) => a.label.localeCompare(b.label, "ru", { numeric: true }));
-      return { key, label: chip.label, name: chip.name, ops: chip.ops, first: chip.first, perUnit: chip.perUnit, final: chip.final, kit: kit.get(key) === true, inputs };
+      const inputs = route.edges.filter((edge) => edge.to === key && chips.has(edge.from))
+        .sort((a, b) => (levels.get(a.from)?.number ?? 0) - (levels.get(b.from)?.number ?? 0))
+        .map((edge): EtkDiagramInput => ({
+          label: levels.get(edge.from)?.label ?? "",
+          text: etkInputText(edge.item || "") || chips.get(edge.from)!.name,
+          times: edge.item ? "" : perItem(edge.per_unit),
+          kit: kit.get(edge.from) === true,
+        }));
+      return { key, label: chip.label, number: chip.number, name: chip.name, ops: chip.ops, first: chip.first, perUnit: chip.perUnit, final: chip.final, kit: kit.get(key) === true, inputs };
     }),
   }));
   return { columns, edges };
@@ -354,7 +350,7 @@ export function etkRouteFeedText(feed: EtkRouteFeed): string {
 export type EtkPfRow = { name?: string; art?: string; norm?: string; unit?: string };
 
 export interface EtkPfInput {
-  /** Номер ПФ-источника (порядок в списке), его уровень и название. */
+  /** Номер ПФ-источника (pfNumbering), он же строкой («3») и название. */
   number: number;
   label: string;
   name: string;
@@ -364,9 +360,9 @@ export interface EtkPfInput {
 
 export interface EtkPfGroup {
   key: string;
-  /** Порядок блока в списке (по первому номеру операции). */
+  /** Номер ПФ (pfNumbering): порядок по первой операции, тот же, что в задании и в документах ПФ. */
   number: number;
-  /** Уровень на схеме: «ПФ 1.1» — метка «1.1». */
+  /** Номер ПФ строкой: «ПФ 3» — «3». */
   label: string;
   name: string;
   final: boolean;
@@ -446,12 +442,10 @@ function sumRows(list: EtkPfRow[]): EtkPfRow[] {
  *  и нормой. Схема — сохранённая или правимая на экране (её блоки без итогов: норма считается по операциям). */
 export function etkPfGroups(route: PfRoute | null, operations: EtkPfOperation[], batch = 1): EtkPfGroup[] {
   if (!route) return [];
-  const first = (ops: number[]) => (ops.length ? Math.min(...ops) : Number.MAX_SAFE_INTEGER);
-  const blocks = [...route.blocks].sort((a, b) => first(a.ops) - first(b.ops) || a.key.localeCompare(b.key));
-  const number = new Map(blocks.map((block, index) => [block.key, index + 1]));
+  const blocks = pfOrdered(route.blocks);
+  const number = pfNumbers(route);
   const byKey = new Map(blocks.map((block) => [block.key, block]));
-  const levels = etkRouteLevels(route);
-  const labelOf = (key: string) => levels.get(key)?.label ?? "";
+  const labelOf = (key: string) => String(number.get(key) ?? "");
   return blocks.map((block): EtkPfGroup => {
     const own = block.ops.map((position) => operations[position - 1]).filter((operation): operation is EtkPfOperation => !!operation);
     const last = own[own.length - 1];
@@ -554,10 +548,11 @@ export function opNumber(position: number): string {
   return String(position).padStart(2, "0");
 }
 
-/** «Откуда» входа построчно: общая строка источников («из ПФ 1.2, коробка с операции 02; ПФ 1.6, …») — по строке на
- *  источник, «ПФ 1.2 · коробка оп. 02». Один источник («с операции 03») — одна строка. */
-export function etkSourceLines(text: string): string[] {
-  return text.replace(/^из\s+/, "").split(/;\s*/).map((part) => part.trim()).filter(Boolean)
+/** «Откуда» входа построчно: общая строка источников («из ПФ 1, коробка с операции 02; ПФ 4, …») — по строке на
+ *  источник, «ПФ 1 · коробка оп. 02». Один источник («с операции 03») — одна строка. Текст сервера со старыми метками
+ *  уровней («ПФ 1.2») — со схемой `route`: метки переводятся в номера ПФ (pfSourceText). */
+export function etkSourceLines(text: string, route?: Pick<EtkRoute, "blocks" | "edges"> | null): string[] {
+  return (route ? pfSourceText(text, route) : text).replace(/^из\s+/, "").split(/;\s*/).map((part) => part.trim()).filter(Boolean)
     .map((part) => part.replace(/,\s*коробка с операции\s*/, " · коробка оп. "));
 }
 
@@ -571,20 +566,21 @@ export function etkPartSource(row: { kit_request?: unknown }): string {
 }
 
 /** Откуда фитеру брать полуфабрикат на входе операции `position`: внутри ПФ — с предыдущей операции этого ПФ; первая
- *  операция ПФ берёт коробки других ПФ («из ПФ 1.2, коробка с операции 03»). Номера ПФ — уровни схемы, как в списке ПФ ЭТК. Без схемы — с предыдущей операции списка; у самой первой источника нет. */
+ *  операция ПФ берёт коробки других ПФ («из ПФ 2, коробка с операции 03»). Номера ПФ — pfNumbering, как в списке ПФ ЭТК
+ *  и в задании. Без схемы — с предыдущей операции списка; у самой первой источника нет. */
 export function etkSemiSource(route: EtkRoute | null, position: number): string {
   const block = route?.blocks.find((item) => item.ops.includes(position));
   if (!route || !block) return position > 1 ? `с операции ${opNumber(position - 1)}` : "";
   const at = block.ops.indexOf(position);
   if (at > 0) return `с операции ${opNumber(block.ops[at - 1])}`;
-  const levels = etkRouteLevels(route);
+  const numbers = pfNumbers(route);
   const byKey = new Map(route.blocks.map((item) => [item.key, item]));
   const feeds = route.edges.filter((edge) => edge.to === block.key && byKey.has(edge.from)).map((edge) => {
     const source = byKey.get(edge.from)!;
     const lastOp = source.ops[source.ops.length - 1];
-    return { label: levels.get(source.key)?.label ?? "", lastOp };
-  }).sort((a, b) => a.label.localeCompare(b.label, "ru", { numeric: true }))
-    .map(({ label, lastOp }) => `ПФ ${label}${lastOp ? `, коробка с операции ${opNumber(lastOp)}` : ""}`);
+    return { number: numbers.get(source.key) ?? 0, lastOp };
+  }).sort((a, b) => a.number - b.number)
+    .map(({ number, lastOp }) => `ПФ ${number}${lastOp ? `, коробка с операции ${opNumber(lastOp)}` : ""}`);
   return feeds.length ? `из ${feeds.join("; ")}` : position > 1 ? `с операции ${opNumber(position - 1)}` : "";
 }
 

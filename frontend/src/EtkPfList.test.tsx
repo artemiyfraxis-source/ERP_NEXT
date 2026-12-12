@@ -54,12 +54,12 @@ describe("etkPfGroups", () => {
   it("groups the ETK by ПФ in the scheme's order, keeps the order of work and adds up what each ПФ takes", () => {
     const groups = etkPfGroups(pf, operations, 10);
     expect(groups.map((group) => [group.number, group.label, group.key, group.ops])).toEqual([
-      [1, "1.1", "cut", [1]], [2, "2", "crimp", [2]], [3, "3", "mount", [5, 3]], [4, "1.2", "twist", [4]],
+      [1, "1", "cut", [1]], [2, "2", "crimp", [2]], [3, "3", "mount", [5, 3]], [4, "4", "twist", [4]],
     ]);
     const mount = groups[2];
     // Терминал из 05 и 03 сложен в одну строку; колодка — своя.
     expect(mount.components).toEqual([{ art: "T-1", name: "Терминал", norm: "3,5", unit: "шт" }, { art: "H-4", name: "Колодка", norm: "10", unit: "шт" }]);
-    expect(mount.inputs).toEqual([{ number: 2, label: "2", name: "Провод с терминалом", times: "×2" }, { number: 4, label: "1.2", name: "Пара скрученная", times: "" }]);
+    expect(mount.inputs).toEqual([{ number: 2, label: "2", name: "Провод с терминалом", times: "×2" }, { number: 4, label: "4", name: "Пара скрученная", times: "" }]);
     // Выход — результат последней операции по порядку работы (03), а не по номеру.
     expect(mount.output).toEqual([{ name: "Жгут", norm: "10", unit: "шт" }]);
     expect(mount.minutes).toBe(11.5);
@@ -138,7 +138,7 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     expect(screen.queryByRole("navigation", { name: "Маршрут ЭТК" })).toBeNull();
     expect(container.querySelector(".etk-pf, .etk-nav-route")).toBeNull();
     const boxes = within(diagram).getAllByRole("region");
-    expect(boxes.map((box) => box.getAttribute("aria-label"))).toEqual(["ПФ 1.1 · Провод отрезанный", "ПФ 1.2 · Пара скрученная", "ПФ 2 · Провод с терминалом", "ПФ 3 · Жгут"]);
+    expect(boxes.map((box) => box.getAttribute("aria-label"))).toEqual(["ПФ 1 · Провод отрезанный", "ПФ 4 · Пара скрученная", "ПФ 2 · Провод с терминалом", "ПФ 3 · Жгут"]);
     const mount = boxes[3];
     expect(within(within(mount).getByRole("list", { name: "Операции ПФ 3" })).getAllByRole("button").map((button) => button.textContent?.slice(0, 2))).toEqual(["05", "03"]);
     expect(within(mount).getByLabelText("Вход")).toHaveTextContent("2 Провод с терминалом ×2");

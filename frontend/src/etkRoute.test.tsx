@@ -51,7 +51,7 @@ describe("etkRouteOf", () => {
     expect(route?.blocks[0]).toMatchObject({ key: "a", ops: [1], unit_minutes: 0, rolled_ops: 0 });
   });
 
-  it("reads the level label, the kit mark and the arrow items, and leaves them out when not set", () => {
+  it("puts the ПФ number in place of the server's level label, reads the kit mark and the arrow items, leaves them out when not set", () => {
     const route = etkRouteOf({ route: { source: "generated", final: "b", blocks: [
       { key: "a", name: "Резка", ops: [1], final: false, kit: true, label: "1" },
       { key: "c", name: "Трубки", ops: [2], final: false, kit: "yes", label: "" },
@@ -59,7 +59,8 @@ describe("etkRouteOf", () => {
     ], edges: [{ from: "a", to: "b", per_unit: 1, item: " НВ4 0,12 белый ×2; ТТК 8/2 ×1 " }, { from: "c", to: "b", per_unit: 1, item: 3 }] } });
 
     expect(route?.source).toBe("generated");
-    expect(route?.blocks.map((block) => [block.key, block.kit, block.label])).toEqual([["a", true, "1"], ["c", undefined, undefined], ["b", undefined, "2"]]);
+    // Сервер пишет уровень («2»); экран — номер ПФ по первой операции, тот же, что в задании (TC-E).
+    expect(route?.blocks.map((block) => [block.key, block.kit, block.label])).toEqual([["a", true, "1"], ["c", undefined, "2"], ["b", undefined, "3"]]);
     expect(route?.blocks[1]).not.toHaveProperty("kit");
     expect(route?.edges).toEqual([{ from: "a", to: "b", per_unit: 1, item: "НВ4 0,12 белый ×2; ТТК 8/2 ×1" }, { from: "c", to: "b", per_unit: 1 }]);
   });
@@ -88,8 +89,8 @@ describe("etkRouteChips", () => {
     expect(chips.map((chip) => chip.first)).toEqual([1, 2, 3, 5]);
     expect(chips.map((chip) => chip.ops)).toEqual([1, 1, 2, 1]);
     expect(chips.map((chip) => chip.perUnit)).toEqual(["0,5 мин/шт", "0,2 мин/шт", "1,2 мин/шт", "2 мин/шт"]);
-    expect(chips[2].feeds).toEqual([{ number: 1, label: "1.1", name: "Резка провода", times: "" }]);
-    expect(chips[3].feeds).toEqual([{ number: 2, label: "1.2", name: "Резка ТУТ", times: "×2" }, { number: 3, label: "2", name: "Опрессовка", times: "" }]);
+    expect(chips[2].feeds).toEqual([{ number: 1, label: "1", name: "Резка провода", times: "" }]);
+    expect(chips[3].feeds).toEqual([{ number: 2, label: "2", name: "Резка ТУТ", times: "×2" }, { number: 3, label: "3", name: "Опрессовка", times: "" }]);
     expect(chips.map((chip) => chip.final)).toEqual([false, false, false, true]);
   });
 
@@ -98,6 +99,8 @@ describe("etkRouteChips", () => {
     const numbers = etkRouteChips(reversed).map((chip) => chip.key);
     expect(numbers.indexOf("b5")).toBe(3);
     expect(numbers.indexOf("b3")).toBeGreaterThan(numbers.indexOf("b1"));
+    // Номер ПФ — по первой операции, не по месту в полосе и не по порядку блоков в ответе.
+    expect(etkRouteChips(reversed).map((chip) => `${chip.key}:${chip.number}`).sort()).toEqual(["b1:1", "b2:2", "b3:3", "b5:4"]);
     const cycle: EtkRoute = { ...linear, edges: [...linear.edges, { from: "b3", to: "b1", per_unit: 1 }] };
     expect(etkRouteChips(cycle)).toHaveLength(3);
   });
@@ -131,9 +134,9 @@ describe("etkPrintPages with the ПФ scheme", () => {
     const pages = etkPrintPages(techcard(branched), []);
     const table = pages[0].blocks.find((block) => "table" in block && block.table.columns[0] === "ПФ") as { table: { columns: string[]; rows: string[][] } };
     expect(table.table.columns).toEqual(["ПФ", "Операции", "Вход", "Выход"]);
-    expect(table.table.rows.map((row) => row[0].split("\n")[0])).toEqual(["ПФ 1.1", "ПФ 1.2", "ПФ 2", "ПФ 3 · изделие"]);
+    expect(table.table.rows.map((row) => row[0].split("\n")[0])).toEqual(["ПФ 1", "ПФ 2", "ПФ 3", "ПФ 4 · изделие"]);
     expect(table.table.rows[2][1]).toBe("03 Операция 3\n04 Операция 4");
-    expect(table.table.rows[3][2]).toBe("ПФ 1.2: Резка ТУТ ×2 на изделие\nПФ 2: Опрессовка");
+    expect(table.table.rows[3][2]).toBe("ПФ 2: Резка ТУТ ×2 на изделие\nПФ 3: Опрессовка");
     expect(html).not.toContain("Маршрут полуфабрикатов");
   });
 
@@ -209,15 +212,15 @@ describe("ETK scheme of ПФ in the fitter's task", () => {
 
   it("shows the scheme open with the fitter's ПФ expanded and his operations lit; operations do not open from it", async () => {
     const { container } = await renderTask({ position: 3, positions: [3, 4] });
-    const mine = boxOf(/ПФ 2 · Опрессовка/);
+    const mine = boxOf(/ПФ 3 · Опрессовка/);
     expect(mine).toHaveClass("on");
     expect(within(mine).getByText("ваше задание")).toBeInTheDocument();
     expect([...container.querySelectorAll(".etk-dag-opline.on")].map((line) => line.querySelector(".etk-no")?.textContent)).toEqual(["03", "04"]);
     expect(within(diagramOf()).queryByRole("button", { name: /Операция/ })).toBeNull();
     expect(container.querySelector(".etk-route")?.closest("details")).toBeNull();
     // Щелчок по чужому ПФ только подсвечивает его связи.
-    fireEvent.click(boxOf(/ПФ 1.1 · Резка провода/));
-    expect(boxOf(/ПФ 1.1 · Резка провода/)).toHaveClass("picked");
+    fireEvent.click(boxOf(/ПФ 1 · Резка провода/));
+    expect(boxOf(/ПФ 1 · Резка провода/)).toHaveClass("picked");
     expect(screen.getByLabelText("Операции задания")).toBeInTheDocument();
   });
 
@@ -225,21 +228,21 @@ describe("ETK scheme of ПФ in the fitter's task", () => {
     await renderTask({ position: 3, positions: [3, 4] });
     const shown = () => within(diagramOf()).getAllByRole("region").map((box) => box.getAttribute("aria-label"));
     // «Резка ТУТ» идёт сразу в изделие, мимо опрессовки: её нет; номера ПФ — как во всей схеме.
-    expect(shown()).toEqual(["ПФ 1.1 · Резка провода", "ПФ 2 · Опрессовка", "ПФ 3 · Изделие"]);
+    expect(shown()).toEqual(["ПФ 1 · Резка провода", "ПФ 3 · Опрессовка", "ПФ 4 · Изделие"]);
     fireEvent.click(screen.getByRole("button", { name: "Вся схема · ещё 1" }));
     expect(shown()).toHaveLength(4);
-    expect(shown()).toContain("ПФ 1.2 · Резка ТУТ");
+    expect(shown()).toContain("ПФ 2 · Резка ТУТ");
     fireEvent.click(screen.getByRole("button", { name: "Только мой путь" }));
     expect(shown()).toHaveLength(3);
   });
 
   it("folds the other ПФ to name, operation numbers and output so the scheme fits the tablet", async () => {
     await renderTask({ position: 3, positions: [3, 4] });
-    const other = boxOf(/ПФ 1.1 · Резка провода/);
+    const other = boxOf(/ПФ 1 · Резка провода/);
     expect(within(other).queryByRole("list")).toBeNull();
     expect(within(other).queryByRole("img")).toBeNull();
     expect(within(other).getByText("оп. 01")).toBeInTheDocument();
-    expect(within(boxOf(/ПФ 2 · Опрессовка/)).getByRole("list", { name: "Операции ПФ 2" })).toBeInTheDocument();
+    expect(within(boxOf(/ПФ 3 · Опрессовка/)).getByRole("list", { name: "Операции ПФ 3" })).toBeInTheDocument();
   });
 
   it("scales the scheme with «− N % +», remembers it, and the percent goes back to fit", async () => {
@@ -267,7 +270,7 @@ describe("ETK scheme of ПФ in the fitter's task", () => {
 
   it("lights the one operation of a single-operation task", async () => {
     const { container } = await renderTask({ position: 5 });
-    expect(boxOf(/ПФ 3 · Изделие/)).toHaveClass("on");
+    expect(boxOf(/ПФ 4 · Изделие/)).toHaveClass("on");
     expect([...container.querySelectorAll(".etk-dag-opline.on")].map((line) => line.querySelector(".etk-no")?.textContent)).toEqual(["05"]);
   });
 });
@@ -294,11 +297,11 @@ describe("ETK scheme of ПФ — the navigation", () => {
     expect(diagram).toHaveTextContent("Схема ПФ");
     expect(diagram).toHaveTextContent("4 блока · на изделие 4 мин 6 с · 5 оп.");
     const boxes = within(diagram).getAllByRole("region");
-    expect(boxes.map((box) => box.querySelector(".etk-dag-top b")?.textContent)).toEqual(["ПФ 1.1", "ПФ 1.2", "ПФ 2", "ПФ 3"]);
+    expect(boxes.map((box) => box.querySelector(".etk-dag-top b")?.textContent)).toEqual(["ПФ 1", "ПФ 2", "ПФ 3", "ПФ 4"]);
     expect(boxes[2].querySelector(".etk-dag-name")).toHaveTextContent("Опрессовка");
-    expect(within(within(boxes[2]).getByRole("list", { name: "Операции ПФ 2" })).getAllByRole("button").map((button) => button.textContent)).toEqual(["03Операция 3", "04Операция 4"]);
+    expect(within(within(boxes[2]).getByRole("list", { name: "Операции ПФ 3" })).getAllByRole("button").map((button) => button.textContent)).toEqual(["03Операция 3", "04Операция 4"]);
     // Что приходит в ПФ — списком внутри блока-потребителя.
-    expect(within(boxes[3]).getByLabelText("Вход")).toHaveTextContent("1.2 Резка ТУТ ×2 на изделие2 Опрессовка");
+    expect(within(boxes[3]).getByLabelText("Вход")).toHaveTextContent("2 Резка ТУТ ×2 на изделие3 Опрессовка");
     expect(within(diagram).getAllByText("изделие")).toHaveLength(1);
     // Старая схема без подписей на стрелках: «×N» только там, где на штуку нужно больше одной.
     expect([...container.querySelectorAll(".etk-dag-item")].map((item) => item.textContent)).toEqual(["×2"]);
@@ -317,8 +320,8 @@ describe("ETK scheme of ПФ — the navigation", () => {
     expect(container.querySelectorAll(".etk-dag-line:not(.kit)")).toHaveLength(1);
     expect(container.querySelectorAll(".etk-dag-box.kit")).toHaveLength(2);
     const press = boxOf(/Опрессовка/);
-    expect(within(press).getByLabelText("Вход")).toHaveTextContent("1.1 НВ4 0,12 белый ×2, ТТК 8/2");
-    expect(press.querySelector(".etk-dag-title")).toHaveAttribute("title", expect.stringContaining("← ПФ 1.1: НВ4 0,12 белый ×2, ТТК 8/2"));
+    expect(within(press).getByLabelText("Вход")).toHaveTextContent("1 НВ4 0,12 белый ×2, ТТК 8/2");
+    expect(press.querySelector(".etk-dag-title")).toHaveAttribute("title", expect.stringContaining("← ПФ 1: НВ4 0,12 белый ×2, ТТК 8/2"));
   });
 
   it("labels a non-kit arrow by count only, and highlights a hovered box's arrows while dimming the rest", async () => {
@@ -353,10 +356,11 @@ describe("ETK scheme of ПФ — the navigation", () => {
     const rows = within(table).getAllByRole("row").slice(1);
     expect(rows).toHaveLength(2);
     expect(rows[0].querySelector(".etk-pick-name")).toHaveAttribute("title", expect.stringContaining("ТТК 12/4мм — 2 шт по 25 мм"));
-    expect(rows[0].querySelector(".etk-pick-from")).toHaveTextContent("ПФ 1.2 · коробка оп. 02");
-    expect(rows[1].querySelector(".etk-pick-from")).toHaveTextContent("ПФ 2 · коробка оп. 04");
+    expect(rows[0].querySelector(".etk-pick-from")).toHaveTextContent("ПФ 2 · коробка оп. 02");
+    expect(rows[1].querySelector(".etk-pick-from")).toHaveTextContent("ПФ 3 · коробка оп. 04");
     expect(table).not.toHaveTextContent(";  ");
-    // Сервер дал `source` строке — он главнее общей строки схемы.
+    // Сервер дал `source` строке — он главнее общей строки схемы. Его «ПФ 1.2» — старая метка уровня: экран пока
+    // показывает её как есть (перевод pfSourceText в PickList — задача экрана схемы, TC-E T2).
     cleanup();
     operations[4] = { ...operations[4], semis: [
       { name: "ТТК 8/2 — 1 шт", norm: "500", unit: "шт.", source: "ПФ 1.2" }, { name: "Провод с терминалом", norm: "10", unit: "шт.", source: "операция 09" },
@@ -382,7 +386,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
     openOp(/^02/);
     const result = await screen.findByRole("region", { name: "Результат" });
     expect(result.querySelector(".etk-result-art svg")?.innerHTML).toContain("ТТК 8/2мм ×3 · 15 мм");
-    expect(within(diagramOf()).getByRole("img", { name: "Эскиз ПФ 1.2" }).innerHTML).toContain("ТТК 12/4мм ×2 · 25 мм");
+    expect(within(diagramOf()).getByRole("img", { name: "Эскиз ПФ 2" }).innerHTML).toContain("ТТК 12/4мм ×2 · 25 мм");
   });
 
   it("selects a block on the first click (its links stay lit), opens an operation on the next; the open block's operations open at once; a click on the empty field drops the choice", async () => {
@@ -496,26 +500,27 @@ describe("ETK scheme of ПФ — the navigation", () => {
   });
 });
 
-describe("level labels (ПФ 1.1, ПФ 3)", () => {
-  it("are computed from an old route without labels: longest path from a source, «N.k» when a level holds several", () => {
+describe("ПФ numbers and levels (ПФ 3; колонки — уровни 1.1, 2)", () => {
+  it("give every block the ПФ number as its label and keep the level and the old «N.k» level label for columns", () => {
     const levels = etkRouteLevels(branched);
-    expect([...levels].map(([key, value]) => `${key}:${value.label}`)).toEqual(["b1:1.1", "b2:1.2", "b3:2", "b5:3"]);
+    expect([...levels].map(([key, value]) => `${key}:${value.label}`)).toEqual(["b1:1", "b2:2", "b3:3", "b5:4"]);
+    expect([...levels].map(([key, value]) => `${key}:${value.levelLabel}`)).toEqual(["b1:1.1", "b2:1.2", "b3:2", "b5:3"]);
     // b2 → b5 напрямую, но b5 стоит ещё и после b3: уровень по самому длинному пути.
     expect(levels.get("b5")?.level).toBe(3);
-    expect(etkRouteLevels(linear).get("b2")?.label).toBe("2");
+    expect(etkRouteLevels(linear).get("b2")).toEqual({ level: 2, label: "2", number: 2, levelLabel: "2" });
   });
 
   it("number the ПФ list, the «из ПФ …» sources and the diagram the same way", () => {
     const operations = [1, 2, 3, 4, 5].map((position) => ({ position, result: [{ name: `Рез ${position}` }] }));
-    expect(etkPfGroups(branched, operations).map((group) => group.label)).toEqual(["1.1", "1.2", "2", "3"]);
-    expect(etkSemiSource(branched, 5)).toBe("из ПФ 1.2, коробка с операции 02; ПФ 2, коробка с операции 04");
-    expect(etkSemiSource(branched, 3)).toBe("из ПФ 1.1, коробка с операции 01");
+    expect(etkPfGroups(branched, operations).map((group) => group.label)).toEqual(["1", "2", "3", "4"]);
+    expect(etkSemiSource(branched, 5)).toBe("из ПФ 2, коробка с операции 02; ПФ 3, коробка с операции 04");
+    expect(etkSemiSource(branched, 3)).toBe("из ПФ 1, коробка с операции 01");
     expect(etkSemiSource(branched, 4)).toBe("с операции 03");
   });
 
   it("lay out the diagram by level with the arrow text, falling back to ×N", () => {
     const diagram = etkRouteDiagram(branched);
-    expect(diagram.columns.map((column) => column.boxes.map((box) => box.label))).toEqual([["1.1", "1.2"], ["2"], ["3"]]);
+    expect(diagram.columns.map((column) => column.boxes.map((box) => box.label))).toEqual([["1", "2"], ["3"], ["4"]]);
     expect(diagram.edges.map((edge) => `${edge.from}>${edge.to}:${edge.text}`)).toEqual(["b1>b3:", "b3>b5:", "b2>b5:×2 на изделие"]);
   });
 
@@ -529,26 +534,26 @@ describe("level labels (ПФ 1.1, ПФ 3)", () => {
       { from: "x1", to: "z", per_unit: 1 }, { from: "x2", to: "z", per_unit: 1 },
     ] };
     const diagram = etkRouteDiagram(crossed);
-    expect(diagram.columns[0].boxes.map((box) => box.label)).toEqual(["1.1", "1.2", "1.3"]);
+    expect(diagram.columns[0].boxes.map((box) => box.label)).toEqual(["1", "2", "3"]);
     expect(diagram.columns[0].boxes.map((box) => box.key)).toEqual(["a1", "a2", "a3"]);
-    expect(diagram.columns[1].boxes.map((box) => box.label)).toEqual(["2.1", "2.2"]);
+    expect(diagram.columns[1].boxes.map((box) => box.label)).toEqual(["4", "5"]);
     expect(etkDiagramCrossings(diagram)).toBeGreaterThan(0);
   });
 
-  it("sort ten and more boxes of a column numerically (1.2 before 1.10)", () => {
+  it("sort ten and more boxes of a column by number (2 before 10)", () => {
     const ids = Array.from({ length: 11 }, (_, index) => `s${index + 1}`);
     const wide: EtkRoute = { source: "generated", final: "z", blocks: [
       ...[...ids].reverse().map((id, at) => block(id, `Блок ${id}`, [ids.length - at])), block("z", "Изделие", [12], { final: true }),
     ], edges: ids.map((id) => ({ from: id, to: "z", per_unit: 1 })) };
-    expect(etkRouteDiagram(wide).columns[0].boxes.map((box) => box.label)).toEqual(ids.map((_, index) => `1.${index + 1}`));
+    expect(etkRouteDiagram(wide).columns[0].boxes.map((box) => box.label)).toEqual(ids.map((_, index) => String(index + 1)));
   });
 
   it("give a box its inputs: source label, the item text without «×1», the count when there is no item", () => {
     const withItems: EtkRoute = { ...branched, blocks: branched.blocks.map((item) => (item.key === "b1" ? { ...item, kit: true } : item)),
       edges: branched.edges.map((edge) => (edge.from === "b1" ? { ...edge, item: "НВ4 0,5 красный ×1; НВ4 0,5 черный ×1" } : edge)) };
     const boxes = new Map(etkRouteDiagram(withItems).columns.flatMap((column) => column.boxes).map((box) => [box.key, box]));
-    expect(boxes.get("b3")?.inputs).toEqual([{ label: "1.1", text: "НВ4 0,5 красный, НВ4 0,5 черный", times: "", kit: true }]);
-    expect(boxes.get("b5")?.inputs).toEqual([{ label: "1.2", text: "Резка ТУТ", times: "×2 на изделие", kit: false }, { label: "2", text: "Опрессовка", times: "", kit: false }]);
+    expect(boxes.get("b3")?.inputs).toEqual([{ label: "1", text: "НВ4 0,5 красный, НВ4 0,5 черный", times: "", kit: true }]);
+    expect(boxes.get("b5")?.inputs).toEqual([{ label: "2", text: "Резка ТУТ", times: "×2 на изделие", kit: false }, { label: "3", text: "Опрессовка", times: "", kit: false }]);
     expect(boxes.get("b1")?.inputs).toEqual([]);
   });
 
@@ -557,6 +562,22 @@ describe("level labels (ПФ 1.1, ПФ 3)", () => {
       .toEqual(["ПФ 1.2 · коробка оп. 02", "ПФ 1.6 · коробка оп. 03", "ПФ 1.7 · коробка оп. 04"]);
     expect(etkSourceLines("с операции 03")).toEqual(["с операции 03"]);
     expect(etkSourceLines("")).toEqual([]);
+    // Текст сервера со старыми метками уровней — со схемой: номера ПФ.
+    expect(etkSourceLines("из ПФ 1.2, коробка с операции 02; ПФ 2, коробка с операции 04", branched))
+      .toEqual(["ПФ 2 · коробка оп. 02", "ПФ 3 · коробка оп. 04"]);
+  });
+
+  it("keep the boxes of a column by ПФ number in a manual route whose operations were reordered", () => {
+    // Технолог переставил операции: «Ветвь 2» работает 07, 02 — номер по первой операции (02), не по метке или ключу.
+    const manual: EtkRoute = { source: "manual", final: "z", blocks: [
+      block("z", "Изделие", [9], { final: true }), block("v3", "Ветвь 3", [5, 6]), block("v1", "Ветвь 1", [8, 1]), block("v2", "Ветвь 2", [7, 2]),
+      block("j", "Сросток", [3, 4]),
+    ], edges: [
+      { from: "v3", to: "j", per_unit: 1 }, { from: "v1", to: "j", per_unit: 1 }, { from: "v2", to: "j", per_unit: 1 }, { from: "j", to: "z", per_unit: 1 },
+    ] };
+    const diagram = etkRouteDiagram(manual);
+    expect(diagram.columns.map((column) => column.boxes.map((box) => `${box.key}:${box.label}`))).toEqual([["v1:1", "v2:2", "v3:4"], ["j:3"], ["z:5"]]);
+    expect(etkSemiSource(manual, 3)).toBe("из ПФ 1, коробка с операции 01; ПФ 2, коробка с операции 02; ПФ 4, коробка с операции 06");
   });
 });
 

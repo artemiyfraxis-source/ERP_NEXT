@@ -319,7 +319,7 @@ describe("etkHandoff", () => {
 
   it("не последняя операция ПФ и ЭТК без схемы — null", () => {
     expect(etkHandoff(coaxOps[3], coaxDoc)).toBeNull();
-    expect(etkHandoff(coaxOps[5], coaxDoc)).toMatchObject({ block: "Кабель с трубками и деталями", label: "2", nextPf: "ПФ 3", qty: 15 });
+    expect(etkHandoff(coaxOps[5], coaxDoc)).toMatchObject({ block: "Кабель с трубками и деталями", label: "4", nextPf: "ПФ 5", qty: 15 });
     expect(etkHandoff(wireOps[0], { ...wireDoc, route: undefined })).toBeNull();
     expect(etkHandoff(wireOps[0], null)).toBeNull();
   });
