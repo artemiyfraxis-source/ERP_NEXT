@@ -86,3 +86,13 @@
   .pfe-icon, .pfe-grip { min-width: 40px; min-height: 36px; }
   .pfe-menu [role^="menuitem"] { min-height: 40px; }
 }
+
+/* Множитель: поле на каждую стрелку из блока («× N на ПФ M» / «на изделие»). */
+.pfe-form .pfe-per-row { display: flex; align-items: center; gap: 8px; color: var(--foreground); font-size: 13px; }
+.pfe-per-row input { width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Строка над правкой: продолженная несохранённая правка или устаревшая (карточка изменилась). */
+.pfe-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0 0; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card); color: var(--foreground); font-size: 13px; }
+.pfe-note.warn { border-color: var(--warn-border); background: var(--warn-soft); }
+.etk-scheme-panel > .pfe-note { flex: none; }

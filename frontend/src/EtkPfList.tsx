@@ -75,7 +75,7 @@ export function confirmDrop(): boolean {
     || window.confirm("Выйти из правки схемы? Несохранённые изменения пропадут.");
 }
 
-export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, onPick, onSaved, onClose, title, sub, initial, onScheme, onDraft }: {
+export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, onPick, onSaved, onClose, title, sub, initial, onScheme, onDraft, baseVersion, blocked = null }: {
   card: ProjectTechcard;
   list: T[];
   /** Индекс открытой операции в `list`. */
@@ -93,14 +93,24 @@ export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, 
   onScheme?: (state: PfEditState) => void;
   /** Каждая правка — наверх (хост помнит несохранённое). */
   onDraft?: (state: PfEditState) => void;
+  /** Версия карточки, с которой начата правка (сохраняется против неё: сервер не даст записать поверх новой). */
+  baseVersion?: number;
+  /** Сохранять нельзя (правка устарела) — почему. */
+  blocked?: string | null;
 }) {
-  const [draft, setDraftState] = useState<Route | null>(() => initial?.draft ?? pfEditable(card.document));
-  // Схема, от которой пошла правка: сохранённая или предложенная («Предложить разбивку на ПФ») — названия ПФ берутся
-  // из неё, пока состав ПФ тот же.
-  const [base, setBaseState] = useState<Route | null>(initial?.base ?? null);
-  const [renamed, setRenamed] = useState<string[]>(initial?.renamed ?? []);
-  const setDraft = (next: Route) => { setDraftState(next); onDraft?.({ draft: next, base, renamed }); };
-  const setBase = (next: Route) => { setDraftState(next); setBaseState(next); setRenamed([]); onDraft?.({ draft: next, base: next, renamed: [] }); };
+  // Правка одним состоянием: черновик, схема, от которой она пошла (сохранённая или предложенная «Предложить разбивку
+  // на ПФ» — названия ПФ берутся из неё, пока состав ПФ тот же), переименованные руками ПФ. Наверх уходит новое
+  // состояние целиком, а не старые значения из замыкания.
+  const [edited, setEdited] = useState<PfEditState | null>(() => {
+    const start = initial?.draft ?? pfEditable(card.document);
+    return start ? { draft: start, base: initial?.base ?? null, renamed: initial?.renamed ?? [] } : null;
+  });
+  const draft = edited?.draft ?? null;
+  const base = edited?.base ?? null;
+  const renamed = edited?.renamed ?? [];
+  const commit = (next: PfEditState) => { setEdited(next); onDraft?.(next); };
+  const setDraft = (next: Route) => commit({ draft: next, base, renamed });
+  const setBase = (next: Route) => commit({ draft: next, base: next, renamed: [] });
   const [dragging, setDragging] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -154,10 +164,10 @@ export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, 
   }
 
   async function save() {
-    if (!draft || busy || problem) return;
+    if (!draft || busy || problem || blocked) return;
     setBusy(true); setError("");
     try {
-      const updated = await techcardsApi.saveRoute(card.id, card.version, pfPayload(draft, base ?? saved, renamed));
+      const updated = await techcardsApi.saveRoute(card.id, baseVersion ?? card.version, pfPayload(draft, base ?? saved, renamed));
       onSaved(updated);
       stop();
     } catch (reason) {
@@ -191,7 +201,7 @@ export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, 
     {problem && <div className="warning-inline" role="status">{ROUTE_PREFIX}: {problem}</div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     <div className="etk-pf-actions">
-      <button type="button" className="primary small" disabled={busy || Boolean(problem)} onClick={() => void save()}>
+      <button type="button" className="primary small" disabled={busy || Boolean(problem) || Boolean(blocked)} title={blocked ?? undefined} onClick={() => void save()}>
         {card.status === "Выдана" ? `Сохранить ПФ · ревизия ${card.revision + 1}` : "Сохранить ПФ"}
       </button>
       <button type="button" className="secondary small" disabled={busy} onClick={cancel}>Отмена</button>

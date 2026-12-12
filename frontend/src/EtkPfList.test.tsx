@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EtkRoute, EtkRouteBlock, Principal, ProjectTechcard } from "./api";
 import { EtkSheet, focusOperations } from "./ProjectEtk";
 import { pfPayload } from "./EtkPfList";
-import { clearPfEditSessions } from "./EtkPfSchemeHost";
 import { etkCutCable } from "./etkPfArt";
 import { etkPfGroups } from "./etkRoute";
 import { mergeBlocks, placeOp, splitBlock, type Route } from "./routeLogic";
@@ -116,7 +115,7 @@ function mockFetch(saved?: (body: Record<string, unknown>) => void) {
   });
 }
 
-afterEach(() => { vi.restoreAllMocks(); clearPfEditSessions(); });
+afterEach(() => vi.restoreAllMocks());
 
 /** Схема ПФ на экране; правка списком — «Править схему», затем «Списком» (запасной путь для планшета, TC-E T4). */
 async function diagramOf() {

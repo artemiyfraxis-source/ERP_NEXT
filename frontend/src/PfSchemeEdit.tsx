@@ -24,7 +24,7 @@ type Op = EtkPfListOperation;
 type Target = { key: string | null; at: number };
 type Drag = { position: number; from: string; x: number; y: number; target: Target | null; candidate: Route | null; problem: string | null };
 type Menu =
-  | { kind: "block"; key: string; page: "main" | "rename" | "split" | "merge" | `per:${string}`; trigger: HTMLElement | null }
+  | { kind: "block"; key: string; page: "main" | "rename" | "split" | "merge" | "per"; trigger: HTMLElement | null }
   | { kind: "op"; position: number; page: "main" | "move"; x: number; y: number; trigger: HTMLElement | null };
 
 const MENU_WIDTH = 272;
@@ -77,8 +77,10 @@ export interface PfSchemeEditProps<T extends Op> {
   opNote?: (operation: T) => string;
   art?: (group: EtkPfGroup, inputs: string[]) => PfArt | null;
   initial: PfEditState;
-  /** Правку открыли заново после ухода (хост помнит несохранённое). */
-  resumed?: boolean;
+  /** Версия карточки, с которой начата правка (сохраняется против неё: сервер не даст записать поверх новой). */
+  baseVersion?: number;
+  /** Сохранять нельзя (правка устарела) — почему. */
+  blocked?: string | null;
   zoomKey?: string;
   /** Каждая правка — наверх. */
   onDraft?: (state: PfEditState) => void;
@@ -89,12 +91,12 @@ export interface PfSchemeEditProps<T extends Op> {
   onList: (state: PfEditState) => void;
 }
 
-export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, art, initial, resumed = false, zoomKey, onDraft, onSaved, onClose, onList }: PfSchemeEditProps<T>) {
+export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, art, initial, baseVersion, blocked = null, zoomKey, onDraft, onSaved, onClose, onList }: PfSchemeEditProps<T>) {
   const [state, setState] = useState<PfEditState>(initial);
   const [history, setHistory] = useState<PfEditState[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [info, setInfo] = useState(resumed ? "Несохранённая правка схемы — продолжите или отмените" : "");
+  const [info, setInfo] = useState("");
   const [drag, setDrag] = useState<Drag | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const anchor = useRef<HTMLSpanElement>(null);
@@ -155,10 +157,10 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
   }
 
   async function save() {
-    if (busy || problem) return;
+    if (busy || problem || blocked) return;
     setBusy(true); setError("");
     try {
-      const updated = await techcardsApi.saveRoute(card.id, card.version, pfPayload(state.draft, state.base ?? saved, state.renamed));
+      const updated = await techcardsApi.saveRoute(card.id, baseVersion ?? card.version, pfPayload(state.draft, state.base ?? saved, state.renamed));
       onSaved(updated);
       onClose();
     } catch (reason) {
@@ -231,16 +233,22 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
       if (session.started) suppressClick.current = true;
       finish(session.started);
     };
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape" && pointer.current) { event.preventDefault(); finish(false); } };
+    // Esc во время переноса отменяет только перенос: окно листа (PageWindow) слушает Esc на document в фазе захвата —
+    // этот слушатель на window в той же фазе срабатывает раньше и гасит клавишу.
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !pointer.current) return;
+      event.preventDefault(); event.stopPropagation();
+      finish(false);
+    };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
-    window.addEventListener("keydown", key);
+    window.addEventListener("keydown", key, true);
     return () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
-      window.removeEventListener("keydown", key);
+      window.removeEventListener("keydown", key, true);
     };
   });
 
@@ -260,6 +268,18 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
     if (!menuId) return;
     menuRef.current?.querySelector<HTMLElement>("input, [role^='menuitem']:not(:disabled)")?.focus();
   }, [menuId]);
+
+  // Esc при открытом меню закрывает меню, а не окно листа (та же фаза захвата, что у PageWindow, но раньше).
+  useEffect(() => {
+    if (!menuId) return undefined;
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || pointer.current || event.isComposing) return;
+      event.preventDefault(); event.stopPropagation();
+      closeMenu();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  });
 
   function closeMenu() {
     const trigger = menu?.trigger;
@@ -341,6 +361,9 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
       return <>{head}<form className="pfe-form" onSubmit={(event) => {
         event.preventDefault();
         const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();
+        // «Готово» без правки: имя, которое даёт сервер, своим не становится (иначе оно застынет при новом составе).
+        if (!raw.name.trim() && name === block.name) { closeMenu(); return; }
+        if (name === raw.name.trim()) { closeMenu(); return; }
         const renamed = name ? [...new Set([...state.renamed, key])] : state.renamed.filter((item) => item !== key);
         apply({ ...state, draft: renameBlock(state.draft, key, name), renamed });
         closeMenu();
@@ -351,19 +374,24 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
           <button type="button" className="secondary small" onClick={closeMenu}>Отмена</button></div>
       </form></>;
     }
-    if (page.startsWith("per:")) {
-      const to = page.slice(4);
-      const edge = out.find((item) => item.to === to);
-      if (!edge) return null;
+    if (page === "per") {
       return <>{head}<form className="pfe-form" onSubmit={(event) => {
         event.preventDefault();
-        const value = parsePositive(String(new FormData(event.currentTarget).get("per") ?? ""));
-        if (value == null) { setError("Штук — число больше нуля"); return; }
-        if (value !== edge.per_unit) applyRoute(setPerUnit(state.draft, key, to, value));
+        const form = new FormData(event.currentTarget);
+        let next = state.draft;
+        for (const edge of out) {
+          const value = parsePositive(String(form.get(`per:${edge.to}`) ?? ""));
+          if (value == null) { setError("Штук — число больше нуля"); return; }
+          if (value !== edge.per_unit) next = setPerUnit(next, key, edge.to, value);
+        }
+        if (next !== state.draft) applyRoute(next);
         closeMenu();
       }}>
-        <label>Штук {label(key)} на {perWhere(to) === "изделие" ? "одно изделие" : `одну штуку ${perWhere(to)}`}
-          <input name="per" inputMode="decimal" defaultValue={String(edge.per_unit).replace(".", ",")} autoComplete="off" /></label>
+        <small>Сколько штук {label(key)} берёт следующий ПФ на одну свою штуку</small>
+        {out.map((edge) => <label key={edge.to} className="pfe-per-row">
+          <span>× <input name={`per:${edge.to}`} inputMode="decimal" defaultValue={String(edge.per_unit).replace(".", ",")} autoComplete="off"
+            aria-label={`Штук ${label(key)} на ${perWhere(edge.to) === "изделие" ? "одно изделие" : `одну штуку ${perWhere(edge.to)}`}`} /></span>
+          <span>на {perWhere(edge.to)}</span></label>)}
         <div className="pfe-form-actions"><button type="submit" className="primary small">Готово</button>
           <button type="button" className="secondary small" onClick={closeMenu}>Отмена</button></div>
       </form></>;
@@ -388,8 +416,8 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
     const merge = out.length + sources.length > 0;
     return <>{head}
       {item("Переименовать", () => openBlockMenu(key, "rename", menu?.trigger ?? null), null, { side: block.name, keep: true })}
-      {out.map((edge) => <div key={edge.to}>{item(`На ${perWhere(edge.to)}`, () => setMenu({ kind: "block", key, page: `per:${edge.to}`, trigger: menu?.trigger ?? null }), null,
-        { keep: true, side: timesText(edge.per_unit), aria: `Штук ${label(key)} на ${perWhere(edge.to) === "изделие" ? "одно изделие" : `одну штуку ${perWhere(edge.to)}`}: ${timesText(edge.per_unit)}` })}</div>)}
+      {out.length > 0 && item("Множитель…", () => setMenu({ kind: "block", key, page: "per", trigger: menu?.trigger ?? null }), null,
+        { keep: true, side: out.map((edge) => `${timesText(edge.per_unit)} на ${perWhere(edge.to)}`).join(", ") })}
       {!raw.final && item("Комплект", () => applyRoute(setKit(state.draft, key, !raw.kit)), null, { side: raw.kit ? "да" : "нет", checked: Boolean(raw.kit) })}
       {raw.ops.length > 1 && item("Разделить после операции…", () => setMenu({ kind: "block", key, page: "split", trigger: menu?.trigger ?? null }), null, { keep: true })}
       {merge && item("Объединить с ПФ…", () => setMenu({ kind: "block", key, page: "merge", trigger: menu?.trigger ?? null }), null, { keep: true })}
@@ -527,7 +555,7 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
         {error && <span className="error-banner" role="alert" title={error}>{error}</span>}
       </div>
       <button type="button" className="secondary" disabled={busy} onClick={cancel}>Отмена</button>
-      <button type="button" className="primary" disabled={busy || Boolean(problem)} onClick={() => void save()}>Сохранить схему</button>
+      <button type="button" className="primary" disabled={busy || Boolean(problem) || Boolean(blocked)} title={blocked ?? undefined} onClick={() => void save()}>Сохранить схему</button>
     </div>
   </section>;
 }

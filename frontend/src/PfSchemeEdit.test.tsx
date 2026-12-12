@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EtkRoute, EtkRouteBlock, ProjectTechcard } from "./api";
-import { clearPfEditSessions, EtkPfSchemeHost } from "./EtkPfSchemeHost";
+import { pfPayload } from "./EtkPfList";
+import { EtkPfSchemeHost, pfRebase } from "./EtkPfSchemeHost";
+import { DraftProvider, DraftStore } from "./formDrafts";
 import { pfMoveCandidate, pfSchemeRoute } from "./PfSchemeEdit";
-import type { Route } from "./routeLogic";
+import { mergeBlocks, placeOp, setKit, setPerUnit, splitBlock, type Route } from "./routeLogic";
 import { COAX_RULE } from "./routeRules";
 
 /* Правка схемы ПФ на самой схеме (TC-E T4, макет 03): перенос операции мышью в другой ПФ и на пустое место, правило
@@ -38,11 +40,15 @@ function techcard(route: EtkRoute = pf, extra: Record<string, unknown> = {}, lis
 
 type Op = (typeof operations)[number];
 
-function host(card = techcard(), saved = vi.fn()) {
+/** Черновики оболочки (formDrafts) — общие на тест, как у одного пользователя в одной вкладке. */
+let store = new DraftStore();
+beforeEach(() => { store = new DraftStore(); });
+
+function host(card = techcard(), saved = vi.fn(), dirty?: (value: boolean) => void) {
   const route = card.document!.route as EtkRoute;
   const list = card.document!.operations as Op[];
-  return <EtkPfSchemeHost card={card} route={route} list={list} batch={10} current={1} onPick={() => undefined} title={(op) => op.title}
-    art={() => null} canEdit onRouteSaved={saved} onListPick={() => undefined} listTitle={(op) => op.title} listSub={() => ""} />;
+  return <DraftProvider store={store} userId="u"><EtkPfSchemeHost card={card} route={route} list={list} batch={10} current={1} onPick={() => undefined} title={(op) => op.title}
+    art={() => null} canEdit onRouteSaved={saved} onDirty={dirty} onListPick={() => undefined} listTitle={(op) => op.title} listSub={() => ""} /></DraftProvider>;
 }
 
 const edit = () => screen.getByRole("region", { name: "Правка схемы ПФ" });
@@ -70,7 +76,7 @@ function dragTo(handle: HTMLElement, over: Element, release = true) {
   document.elementFromPoint = original;
 }
 
-afterEach(() => { vi.restoreAllMocks(); clearPfEditSessions(); window.localStorage.clear(); });
+afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
 
 describe("PfSchemeEdit — the same scheme, edited in place", () => {
   it("«Править схему» keeps the scheme with its blocks; each operation has a handle and each block its menu", () => {
@@ -153,7 +159,11 @@ describe("PfSchemeEdit — the same scheme, edited in place", () => {
     fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: /Комплект/ }));
     expect(pfBox(4).querySelector(".pfe-brow")).toHaveTextContent("комплект");
     fireEvent.click(within(pfBox(4)).getByRole("button", { name: "Меню ПФ 4" }));
-    expect(within(screen.getByRole("menu")).getByRole("menuitem", { name: /Штук ПФ 4 на одно изделие: ×1/ })).toBeInTheDocument();
+    // «Множитель…»: поле на каждую стрелку, подпись — как у блока («на ПФ M» / «на изделие»).
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /^Множитель…×1 на изделие$/ }));
+    expect(within(screen.getByRole("menu")).getByRole("textbox", { name: "Штук ПФ 4 на одно изделие" })).toHaveValue("1");
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("button", { name: "Отмена" }));
+    fireEvent.click(within(pfBox(4)).getByRole("button", { name: "Меню ПФ 4" }));
     fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Объединить с ПФ…" }));
     fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /ПФ 3 Жгут/ }));
     expect(blocks()).toHaveLength(3);
@@ -222,11 +232,121 @@ describe("PfSchemeEdit — the same scheme, edited in place", () => {
 
     unmount();
     render(host());
-    expect(screen.getByText("Несохранённая правка схемы — продолжите или отмените")).toBeInTheDocument();
+    expect(screen.getByText(/^Продолжена несохранённая правка от \d\d:\d\d$/)).toBeInTheDocument();
     expect(opsOf(2)).toEqual(["03", "02"]);
     ask.mockReturnValue(true);
     fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
     expect(screen.getByRole("button", { name: "Править схему" })).toBeInTheDocument();
+  });
+
+  it("a resumed edit is announced in the list mode too, with «Отбросить»; the sheet window learns about unsaved edits", () => {
+    const dirty = vi.fn();
+    const { unmount } = render(host(techcard(), vi.fn(), dirty));
+    fireEvent.click(screen.getByRole("button", { name: "Править схему" }));
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    dragTo(grip("03"), within(pfBox(2)).getByRole("list", { name: "Операции ПФ 2" }).querySelector("li")!);
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole("button", { name: "Списком" }));
+    unmount();
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    render(host(techcard(), vi.fn(), dirty));
+    expect(screen.getByRole("navigation", { name: "Правка ПФ" })).toBeInTheDocument();
+    expect(screen.getByText(/^Продолжена несохранённая правка от/)).toBeInTheDocument();
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole("button", { name: "Отбросить" }));
+    expect(screen.queryByText(/^Продолжена несохранённая правка/)).toBeNull();
+    expect(within(within(screen.getByRole("navigation", { name: "Правка ПФ" })).getAllByRole("region")[1]).getAllByRole("button", { name: /^\d\d/ })
+      .map((button) => button.textContent?.slice(0, 2))).toEqual(["02"]);
+    expect(dirty).toHaveBeenLastCalledWith(false);
+  });
+
+  it("a card changed under an open edit: no save over it; «Отбросить правку» or «Перенести на новую версию»", async () => {
+    const puts: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      puts.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ ...techcard(), version: 6, revision: 3 }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    const saved = vi.fn();
+    const { rerender } = open(techcard(), saved);
+    dragTo(grip("03"), within(pfBox(2)).getByRole("list", { name: "Операции ПФ 2" }).querySelector("li")!);
+    // Пока правка открыта, карточку пересохранили (эскиз, «Править операцию»): версия 5, ревизия та же.
+    const newer = { ...techcard(), version: 5 } as ProjectTechcard;
+    rerender(host(newer, saved));
+    expect(screen.getByRole("alert")).toHaveTextContent("Карточка изменилась (версия 4 → 5), правка схемы устарела");
+    expect(screen.getByRole("button", { name: "Сохранить схему" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить схему" }));
+    expect(puts).toHaveLength(0);
+    // Операции те же — правку можно перенести; сохраняется против новой версии.
+    fireEvent.click(screen.getByRole("button", { name: "Перенести на новую версию" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(opsOf(2)).toEqual(["03", "02"]);
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить схему" }));
+    await waitFor(() => expect(saved).toHaveBeenCalled());
+    expect(puts).toHaveLength(1);
+    expect(puts[0].version).toBe(5);
+  });
+
+  it("a stale edit whose operations changed can only be discarded", () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const { rerender } = open();
+    dragTo(grip("03"), within(pfBox(2)).getByRole("list", { name: "Операции ПФ 2" }).querySelector("li")!);
+    const rebuilt = techcard(pf, {}, [...operations.slice(0, 4), { ...operations[4], code: "MNT2" }]);
+    rerender(host({ ...rebuilt, version: 7, revision: 3 } as ProjectTechcard));
+    expect(screen.getByRole("alert")).toHaveTextContent("Карточка изменилась (ред. 2 → 3), правка схемы устарела — её операции уже не те, перенести нельзя");
+    expect(screen.queryByRole("button", { name: "Перенести на новую версию" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Отбросить правку" }));
+    expect(screen.getByRole("button", { name: "Править схему" })).toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("«Готово» on an untouched generated name changes nothing", () => {
+    open();
+    dragTo(grip("03"), within(pfBox(2)).getByRole("list", { name: "Операции ПФ 2" }).querySelector("li")!);
+    // ПФ 2 сменил состав — имя ему даст сервер («Жгут» — продукт последней операции); «✎ → Готово» его не закрепляет.
+    fireEvent.click(within(pfBox(2)).getByRole("button", { name: "Переименовать ПФ 2" }));
+    const name = within(screen.getByRole("menu")).getByRole("textbox", { name: /Название ПФ 2/ });
+    expect(name).toHaveValue("Провод с терминалом");
+    fireEvent.submit(name.closest("form")!);
+    expect(screen.getByText("изменений:")).toHaveTextContent("изменений: 1");
+    // Новый ПФ без своего имени: в поле — имя от сервера (продукт 02); «Готово» его своим не делает.
+    dragTo(grip("02"), document.body.querySelector(".pfs-canvas")!);
+    expect(screen.getByText("изменений:")).toHaveTextContent("изменений: 2");
+    const fresh = numberOf("Провод с терминалом");
+    fireEvent.click(within(pfBox(fresh)).getByRole("button", { name: `Переименовать ПФ ${fresh}` }));
+    const generated = within(screen.getByRole("menu")).getByRole("textbox", { name: /Название ПФ/ });
+    expect(generated).toHaveValue("Провод с терминалом");
+    fireEvent.submit(generated.closest("form")!);
+    expect(screen.getByText("изменений:")).toHaveTextContent("изменений: 2");
+  });
+
+  it("Escape during a drag cancels only the drag; with the block menu open it closes only the menu (the sheet window never sees it)", () => {
+    const outer = vi.fn();
+    document.addEventListener("keydown", outer, true);
+    try {
+      open();
+      dragTo(grip("03"), within(pfBox(2)).getByRole("list", { name: "Операции ПФ 2" }).querySelector("li")!, false);
+      expect(pfBox(2)).toHaveClass("pfe-ok");
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(outer).not.toHaveBeenCalled();
+      expect(pfBox(2)).not.toHaveClass("pfe-ok");
+      act(() => { window.dispatchEvent(Object.assign(new Event("pointerup"), { pointerId: 1 })); });
+      expect(opsOf(3)).toEqual(["05", "03"]);
+      fireEvent.click(within(pfBox(3)).getByRole("button", { name: "Меню ПФ 3" }));
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(outer).not.toHaveBeenCalled();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(outer).toHaveBeenCalledTimes(1);
+    } finally { document.removeEventListener("keydown", outer, true); }
+  });
+
+  it("a 409 on save keeps the draft and shows the server's message", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ detail: "Карточку изменили — обновите страницу" }), { status: 409, headers: { "Content-Type": "application/json" } }));
+    open();
+    dragTo(grip("03"), within(pfBox(2)).getByRole("list", { name: "Операции ПФ 2" }).querySelector("li")!);
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить схему" }));
+    expect(await screen.findByText("Карточку изменили — обновите страницу")).toBeInTheDocument();
+    expect(opsOf(2)).toEqual(["03", "02"]);
   });
 
   it("coax: the finishing rule is said at drag time in the server's words", () => {
@@ -245,6 +365,44 @@ describe("PfSchemeEdit — the same scheme, edited in place", () => {
 
 describe("pure helpers", () => {
   const route: Route = { blocks: pf.blocks.map(({ key, name, ops, final, components }) => ({ key, name, ops, final, components })), edges: pf.edges };
+  /** Та же схема с подписями стрелок и комплектом: что уходит на сервер. */
+  const rich: Route = {
+    blocks: route.blocks.map((item) => (item.key === "cut" ? { ...item, kit: true } : item)),
+    edges: [{ from: "cut", to: "crimp", per_unit: 1, item: "ПВ3 0,5 ×1" }, { from: "crimp", to: "mount", per_unit: 2, item: "провод с терминалом" }, { from: "twist", to: "mount", per_unit: 1, item: "пара" }],
+  };
+  const sent = (next: Route) => pfPayload(next, rich) as { blocks: Array<Record<string, unknown>>; edges: Array<Record<string, unknown>> };
+
+  it("saved arrows and kit flags for every edit, exactly", () => {
+    // В новый ПФ: новый ПФ питает прежний, 1 шт, без подписи; прежние стрелки — как были.
+    expect(sent(placeOp(rich, 5, null)).edges).toEqual([
+      { from: "cut", to: "crimp", per_unit: 1, item: "ПВ3 0,5 ×1" }, { from: "crimp", to: "mount", per_unit: 2, item: "провод с терминалом" },
+      { from: "twist", to: "mount", per_unit: 1, item: "пара" }, { from: "b1", to: "mount", per_unit: 1 },
+    ]);
+    // Разделить: голова получает входы блока (с их подписями), хвост — выходы; между ними 1 шт.
+    expect(sent(splitBlock(rich, "mount", 5, true)).edges).toEqual([
+      { from: "cut", to: "crimp", per_unit: 1, item: "ПВ3 0,5 ×1" }, { from: "crimp", to: "b1", per_unit: 2, item: "провод с терминалом" },
+      { from: "twist", to: "b1", per_unit: 1, item: "пара" }, { from: "b1", to: "mount", per_unit: 1 },
+    ]);
+    // Объединить: стрелка между ними уходит внутрь ПФ — её подписи больше негде быть; остальные сохраняют свои.
+    const merged = sent(mergeBlocks(rich, "cut", "crimp", true));
+    expect(merged.edges).toEqual([{ from: "crimp", to: "mount", per_unit: 2, item: "провод с терминалом" }, { from: "twist", to: "mount", per_unit: 1, item: "пара" }]);
+    // Отметка «комплект» — у того, в кого объединили (здесь её нет), отметка поглощённого не переносится.
+    expect(merged.blocks.map((item) => [item.key, item.kit ?? false])).toEqual([["crimp", false], ["mount", false], ["twist", false]]);
+    // Две стрелки в одну (ПФ 4 → ПФ 3 сливается с ПФ 2, оба шли в изделие): штуки складываются, подписи — через «; ».
+    expect(sent(mergeBlocks(rich, "twist", "crimp", true)).edges).toEqual([
+      { from: "cut", to: "crimp", per_unit: 1, item: "ПВ3 0,5 ×1" }, { from: "crimp", to: "mount", per_unit: 3, item: "провод с терминалом; пара" },
+    ]);
+    expect(sent(setKit(rich, "twist", true)).blocks.map((item) => [item.key, item.kit ?? false])).toEqual([["cut", true], ["crimp", false], ["mount", false], ["twist", true]]);
+    expect(sent(setKit(rich, "mount", true)).blocks.find((item) => item.key === "mount")!.kit).toBeUndefined();
+    expect(sent(setPerUnit(rich, "crimp", "mount", 2.5)).edges[1]).toEqual({ from: "crimp", to: "mount", per_unit: 2.5, item: "провод с терминалом" });
+  });
+
+  it("pfRebase: same operations (even reordered) carry over, a changed set does not", () => {
+    const state = { draft: route, base: null, renamed: ["crimp"] };
+    expect(pfRebase(state, ["a#1", "b#1"], ["b#1", "a#1"])!.draft.blocks.slice(0, 2).map((item) => item.ops)).toEqual([[2], [1]]);
+    expect(pfRebase(state, ["a#1", "b#1"], ["a#1", "c#1"])).toBeNull();
+    expect(pfRebase(state, ["a#1"], ["a#1", "b#1"])).toBeNull();
+  });
 
   it("pfMoveCandidate: own place and a sole operation to a new ПФ change nothing; a place below itself counts without it", () => {
     expect(pfMoveCandidate(route, 5, "mount", 0)).toBeNull();
