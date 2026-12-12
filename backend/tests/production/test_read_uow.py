@@ -359,6 +359,7 @@ def seeded_app(engine, resources=None):
             "session_id": str(UUID(int=99)), "item_id": "none",  # the bench passport of a session that does not exist: 404
             "group_id": str(UUID(int=98)),  # cutting group assign-options of a group that does not exist: 404
             "serial_id": str(UUID(int=97)),  # ОТК defect catalogue of an item that does not exist: 404
+            "inventory": "ОБ.404",  # setup-model ETK read of a machine that does not exist: 404
         }
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)
@@ -384,6 +385,7 @@ QUERY = {
     "/api/production/machine-load": PERIOD,
     "/api/production/plan/stage-preview": {"project": "591K.3", "value": "Готово", "kb": "КБ-1"},
     "/api/production/plan/kb-progress": {"project": "591K.3", "kb": "КБ-1"},
+    "/api/production/setup-model/{inventory}/etk": {"task_id": str(UUID(int=96)), "operation_id": str(UUID(int=95))},
 }
 
 

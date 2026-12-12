@@ -168,3 +168,20 @@ def test_list_and_card_show_classes_online_configuration_and_references(setup_db
 def test_setup_model_needs_the_machines_section(setup_db):
     _sessions, _clock, _admin, _units = setup_db
     assert TestClient(app).get(LIST).status_code == 401
+
+
+def test_the_setup_operation_is_named_by_its_etk_operation_not_by_the_semifinished_stage():
+    """One operation, one name: «Для чего» of the setup window reads the same ETK operation name the setup task list shows."""
+    from types import SimpleNamespace
+    from uuid import uuid4 as new_id
+    from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
+    from app.workflows.equipment_setup_model import operation_text
+    task_id, step_id = new_id(), new_id()
+    rows = {(ProductionTaskRow, task_id): SimpleNamespace(project="716К.1", item="КБ1"),
+            (ProductionOperationRow, step_id): SimpleNamespace(stage="Нарезанный и разделанный кабель", etk_ops=[
+                {"position": 1, "code": "CUT", "stage": "Резка с разделкой (А и В)"}, {"position": 2, "code": "X", "stage": "Второй"}])}
+    session = SimpleNamespace(get=lambda model, key: rows.get((model, key)))
+    snapshot = {"operation": {"production_task_id": str(task_id), "production_operation_id": str(step_id), "etk_position": 1}}
+    assert operation_text(session, snapshot) == "716К.1 · КБ1 · Резка с разделкой (А и В) · ЭТК 1"
+    rows[(ProductionOperationRow, step_id)].etk_ops = None  # a task without the ETK split: the stage is the operation
+    assert operation_text(session, snapshot) == "716К.1 · КБ1 · Нарезанный и разделанный кабель · ЭТК 1"

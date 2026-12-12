@@ -44,7 +44,7 @@
 .mw-next { white-space: nowrap; margin-left: 8px; padding: 1px 6px; border-radius: 8px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; }
 .mw-why { display: block; color: var(--muted-foreground); font-size: 12px; white-space: normal; }
 .mw-done { display: flex; align-items: center; gap: 6px; }
-.mw-done input { width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+.mw-done input { width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
 .mw-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .mw-table { font-size: 13px; }
 .mw-table th, .mw-table td { padding: 4px 8px; vertical-align: middle; }
@@ -81,3 +81,9 @@
 .mw-facts dt { min-width: 90px; color: var(--muted-foreground); }
 .mw-facts dd { margin: 0; }
 @media (pointer: coarse) { .mw-card button, .mw-card input, .mw-card select { min-height: 44px; } }
+
+/* Отказ команды карточки: держится сверху окна, пока оператор не нажмёт следующую команду; не тост. */
+.mw-action-error { display: flex; align-items: center; gap: 12px; position: sticky; top: 0; z-index: 2; font-size: 15px; font-weight: 500; border-width: 2px; }
+.mw-action-error span { flex: 1; }
+.mw-done-result { font-size: 12px; font-weight: 600; white-space: nowrap; }
+.mw-done input[aria-invalid="true"] { border-color: var(--tone-danger, #b42318); outline: 1px solid var(--tone-danger, #b42318); }

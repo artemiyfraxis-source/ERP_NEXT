@@ -38,7 +38,9 @@ from app.modules.equipment_setup.setup_model import (REQUIRES_LABELS, SOURCE_LAB
                                                      effective, model_and_overrides, read_proposal)
 from app.modules.equipment_setup.setup_model_infrastructure import SqlAlchemySetupModels
 from app.modules.production import machines as rules
-from app.modules.production.api import production_uow_factory, techcards_uow_factory
+from app.modules.production.api import (etk_issued_lots, production_read_uow_factory, production_uow_factory,
+                                        techcards_uow_factory)
+from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.references.equipment import INV_KEY, NAME_KEYS, field
 from app.modules.references.equipment_catalogs import CATALOG_TYPES
 from app.modules.references.infrastructure import EQUIPMENT_ROWS
@@ -54,6 +56,7 @@ from .machines_api import machines_view_principal
 
 router = APIRouter(prefix="/api/production/setup-model", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
+ReadFactory = Annotated[Callable, Depends(production_read_uow_factory)]
 Now = Annotated[datetime, Depends(moscow_now)]
 Reader = Annotated[Principal, Depends(machines_view_principal)]
 Editor = Annotated[Principal, Depends(machines_edit_principal)]
@@ -216,15 +219,19 @@ def operation_source(snapshot: dict) -> dict | None:
 
 
 def operation_text(session, snapshot: dict) -> str:
-    """«Проект · изделие · операция · ЭТК n» of a setup task's snapshot."""
+    """«Проект · изделие · операция · ЭТК n» of a setup task's snapshot — the one label of a setup operation (the setup
+    window's «Для чего» and the setup task list read it): the name of that ETK operation, not of the semi-finished stage."""
     from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
     operation = snapshot.get("operation") or {}
     task_id, step_id = _uuid(operation.get("production_task_id")), _uuid(operation.get("production_operation_id"))
     task = session.get(ProductionTaskRow, task_id) if task_id else None
     step = session.get(ProductionOperationRow, step_id) if step_id else None
     position = operation.get("etk_position")
-    parts = [task.project if task else "", task.item if task else "", step.stage if step else "",
-             f"ЭТК {position}" if position else ""]
+    name = step.stage if step else ""
+    if step is not None and step.etk_ops:
+        own = next((item for item in step.etk_ops if item.get("position") == position and item.get("stage")), None)
+        name = own["stage"] if own else name
+    parts = [task.project if task else "", task.item if task else "", name, f"ЭТК {position}" if position else ""]
     return " · ".join(part for part in parts if part) or "Операция недоступна"
 
 
@@ -267,6 +274,111 @@ def setup_model_card(inventory: str, principal: Reader, factory: Factory, now: N
     if result is None:
         raise HTTPException(status_code=404, detail=NO_UNIT.format(inventory=inventory))
     return result
+
+
+NO_ETK = "ЭТК этой работы вам не открыта"
+
+
+def operation_in_queue(uow, actor, unit_id: UUID, techcards_factory, references_factory,
+                       task_id: UUID, operation_id: UUID) -> bool:
+    """Is this production operation a row of the machine's own queue (the ETK steps plus the cuts, as its card lists
+    them)? Read-only: the same collectors as the two queue screens, on the caller's read unit of work."""
+    from app.modules.production import cutting_api, cutting_queue, machine_queue
+    from app.modules.production.domain import ProductionValidationError
+    if references_factory is None:
+        return False
+    catalog = cutting_api._catalog(references_factory)
+    try:
+        unit = cutting_api._unit(references_factory, catalog, unit_id)
+    except ProductionValidationError:  # not a physical machine of БД.ОБ: no queue, so nothing of it is in it
+        return False
+    steps = machine_queue.collect(uow, actor, unit)
+    rows = machine_queue.queue_rows(
+        steps, cutting_api._documents(techcards_factory, {(i["task"].project, i["task"].item, i["task"].techcard_revision)
+                                                          for i in steps}), unit, catalog)
+    cuts = cutting_queue.collect(uow, actor)
+    rows += cutting_queue.queue_rows(cuts, cutting_api._documents(techcards_factory, cutting_queue.document_keys(cuts)),
+                                     None, unit=unit, catalog=catalog)
+    return any(str(row.get("task_id")) == str(task_id) and str(row.get("operation_id")) == str(operation_id)
+               for row in rows)
+
+
+def trimmed_etk(result: dict, positions) -> dict:
+    """Of an issued ETK only what the setup window and the work card read: the operations of the job (position, code and
+    fields — wire, lengths, strip program, terminal, applicator, crimp), nothing of the rest of the card."""
+    document = result.get("document") if isinstance(result.get("document"), dict) else {}
+    wanted = set(positions)
+    kept = []
+    for index, item in enumerate(document.get("operations") or [], 1):
+        position = item.get("position") if isinstance(item, dict) and item.get("position") else index  # the list order is the position
+        if isinstance(item, dict) and position in wanted:
+            kept.append({"position": position, **{key: item[key] for key in ("code", "fields") if key in item}})
+    return {"document": {"operations": kept}}
+
+
+def issued_etk(task, techcards_factory, issued_lots, cutting_document=None) -> dict:
+    """The issued ETK document of a production task (pinned revision) — what the setup screens compare against."""
+    from app.modules.techcards.etk_read import card_views, issued_card_for_item, pinned_card, served_snapshot
+    if techcards_factory is None:
+        raise HTTPException(status_code=503, detail="База ERP не настроена")
+    with techcards_factory() as techcards:
+        card = issued_card_for_item(techcards, task.project, task.item)
+        if card is None:
+            raise HTTPException(status_code=404, detail="Нет выданной ЭТК по этой позиции")
+        shown, _revision = pinned_card(techcards, card, task.techcard_revision)
+        result = card_views(techcards, [shown], issued=issued_lots, frozen=shown is not card)[0]
+    if cutting_document:
+        result = {**result, "document": served_snapshot(cutting_document, result.get("manual_operation_keys") or ())}
+    return result
+
+
+@router.get("/{inventory}/etk")
+def setup_model_etk(inventory: str, task_id: UUID, operation_id: UUID, principal: Reader, factory: ReadFactory,
+                    techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
+                    references_factory: Annotated[Callable | None, Depends(references_uow_factory)],
+                    issued_lots: Annotated[object, Depends(etk_issued_lots)]) -> dict:
+    """The ETK of a job of THIS machine for the setup window and the work card (the operator-only `/my/tasks/…/etk`
+    refuses a technician who is not the operation's executor). Only for a job that belongs to the machine — an open
+    setup task of it for exactly this operation, or a row of its queue — and only to: an administrator, the operation's
+    executor, whoever has «Производство» (as `/my` grants), the technician or the master of that setup task, the master
+    of the machine's site. Anything else, a foreign job included, is 403 before any existence check. Only the operations
+    of the job come back; no serial numbers are issued and nothing is written (read unit of work)."""
+    from app.modules.equipment_setup.application import site_master_of
+    from app.modules.production.domain import ProductionValidationError
+    from app.shared.http_auth import section_allowed
+    from .equipment_setup_context import SqlAlchemySetupContext
+    if principal.service:
+        raise HTTPException(status_code=403, detail=NO_ETK)
+    with factory() as uow:
+        session = uow.session
+        unit = _unit(session, inventory)
+        tasks, _journal = open_tasks(session, unit.id, principal)
+        matched = [item for item in tasks if item["source"] and item["source"]["task_id"] == str(task_id)
+                   and item["source"]["operation_id"] == str(operation_id)]
+        if not principal.full_access and not matched and not operation_in_queue(
+                uow, principal.actor, unit.id, techcards_factory, references_factory, task_id, operation_id):
+            raise HTTPException(status_code=403, detail=NO_ETK)
+        task = uow.production.get(task_id)
+        try:
+            operation = task.operation(operation_id) if task is not None else None
+        except ProductionValidationError:
+            operation = None
+        if not principal.full_access:
+            context = SqlAlchemySetupContext(session, resolve_issued_operation=lambda reference: None)
+            person, machine = context.person(principal.actor.id), context.machine(unit.id)
+            allowed = (operation is not None and principal.actor.id in operation.operator_ids) \
+                or section_allowed(principal, ("production",), "view") \
+                or any(item["mine"] or item["can_confirm"] for item in matched) \
+                or (person is not None and machine is not None and site_master_of(person, machine.site))
+            if not allowed:
+                raise HTTPException(status_code=403, detail=NO_ETK)
+        if task is None or operation is None:
+            raise HTTPException(status_code=404, detail="Задание или операция не найдены")
+        member = uow.cutting.for_operation(operation_id)
+        document = member.row_snapshot.get("document") if member else None
+        positions = list(operation.etk_positions)
+    result = issued_etk(task, techcards_factory, issued_lots, document)
+    return {"card": trimmed_etk(result, positions), "focus": {"position": positions[0], "positions": positions}}
 
 
 class Deviation(BaseModel):
@@ -333,10 +445,16 @@ def _write(session, audit, unit: Unit, payload: ConfigurationPayload, principal:
     model = _effective(unit, store.models(), store.overrides())
     values = setup_values(model, payload.values) if model is not None and model.parameters \
         else _free_values(payload.values)
-    if not values:
-        raise SetupValidationError("Укажите хотя бы одно значение")
+    wire, contact = " ".join(payload.wire.split()), " ".join(payload.contact.split())
+    # A machine without parameters is recorded by its wire and contact: that identity is what the queue verdict compares.
+    # Completely empty — nothing was set, nothing to record.
+    # A machine WITH parameters still needs one of them: a wire-only record must not close its setup task.
+    has_parameters = model is not None and bool(model.parameters)
+    if not values and (has_parameters or (not wire and not contact)):
+        raise SetupValidationError("Укажите хотя бы одно значение" if has_parameters
+                                   else "Укажите хотя бы одно значение: провод, клемму или параметр")
     version = store.put_configuration(
-        unit.id, values, wire=" ".join(payload.wire.split()), contact=" ".join(payload.contact.split()),
+        unit.id, values, wire=wire, contact=contact,
         actor_id=principal.actor.id, actor_name=principal.actor.name, now=now,
         expected_version=payload.expected_version)
     audit.add(AuditEvent(

@@ -29,15 +29,17 @@ const CUT: CuttingQueueRow = { key: "c1", task_id: "t3", operation_id: "o3", tas
 const DOCUMENT = { operations: [{ position: 1, code: "CUT_COAX+2strip", fields: { lengthKd: "4855мм", cutTolerance: "0…+5 мм" } }] };
 
 type Post = { url: string; body: Record<string, unknown> };
-function mock(posts: Post[], setup: UnitSetup = SETUP, options: { cuts?: CuttingQueueRow[]; etk?: "ok" | "missing" | "pending" } = {}) {
+function mock(posts: Post[], setup: UnitSetup = SETUP, options: { cuts?: CuttingQueueRow[]; etk?: "ok" | "missing" | "pending" | "denied" | "network" } = {}) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = decodeURIComponent(String(input));
     if (init?.method === "POST") { posts.push({ url, body: JSON.parse(String(init.body)) }); return json({ ok: true, version: 4, values: {} }); }
-    if (url.includes("/setup-model/")) return json(setup);
+    if (url.includes("/setup-model/") && !url.includes("/etk")) return json(setup);
     if (url.includes("/machine-queue")) return json({ equipment_id: "u94", inventory: "ОБ.094", version: "v", rows: [] });
     if (url.includes("/cutting-queue")) return json({ machine_id: null, version: "v", rows: options.cuts ?? [CUT] });
     if (url.includes("/etk")) {
       if (options.etk === "pending") return new Promise<Response>(() => undefined);
+      if (options.etk === "denied") return json({ detail: "ЭТК этой работы вам не открыта" }, 403);
+      if (options.etk === "network") throw new TypeError("Failed to fetch");
       if (options.etk === "missing") return json({ detail: "нет выданной ЭТК" }, 404);
       return json({ card: { document: DOCUMENT }, revision: {}, focus: { position: 1, positions: [1], code: "CUT_COAX+2strip" }, serial: null });
     }
@@ -148,7 +150,7 @@ it("ETK not readable: said in the window, the length is not carried from «ст�
   const posts: Post[] = [];
   mock(posts, SETUP, { etk: "missing" });
   open();
-  await screen.findByText(/ЭТК работы не прочитана/);
+  await screen.findByText(/нет выданной ЭТК — допуск не показан/);
   const length = screen.getByRole("row", { name: /Длина реза/ });
   const field = within(length).getByRole("textbox", { name: "Длина реза, настроено" }) as HTMLInputElement;
   expect(field.value).toBe("");
@@ -219,4 +221,36 @@ it("parameters without a norm and without a value fold under «Ещё парам
   expect(more.closest("summary")?.textContent).toContain("· 2");
   const rows = screen.getAllByRole("row").map((item) => item.querySelector("th[scope=row]")?.textContent).filter(Boolean);
   expect(rows.slice(0, 3)).toEqual(["Провод", "Длина реза, мм", "Ножи"]);
+});
+
+it("the job's ETK is read through the setup-model route of this machine, not the operator-only «my tasks» route", async () => {
+  const spy = mock([]);
+  open();
+  await screen.findByRole("row", { name: /Длина реза/ });
+  await waitFor(() => expect(spy.mock.calls.some(([url]) => decodeURIComponent(String(url)).includes("/setup-model/ОБ.094/etk?task_id=t3&operation_id=o3"))).toBe(true));
+  expect(spy.mock.calls.some(([url]) => String(url).includes("/my/tasks/"))).toBe(false);
+});
+
+it("a machine without parameters says to write the wire or the clamp, and a wire alone is recorded", async () => {
+  const posts: Post[] = [];
+  mock(posts, { ...SETUP, parameters: [], configuration: null, history: [] }, { cuts: [] });
+  open();
+  expect(await screen.findByText(/запишите провод или клемму/)).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox", { name: "Для чего" }), { target: { value: "manual" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Провод, настроено" }), { target: { value: "RTK 031" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Причина" }), { target: { value: "смена ножа" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать наладку" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ wire: "RTK 031", values: {}, reason: "смена ножа" });
+});
+
+it("an ETK refused to the reader says «Нет доступа», a lost connection says «повторить» and retries — never a silent «не сверено»", async () => {
+  mock([], SETUP, { etk: "denied" });
+  const first = open();
+  expect(await screen.findByText(/ЭТК этой работы вам не открыта — допуск не показан|Нет доступа к ЭТК этой операции — допуск не показан/)).toBeTruthy();
+  first.unmount();
+  mock([], SETUP, { etk: "network" });
+  open();
+  expect(await screen.findByText(/ЭТК не прочитана — повторить — допуск не показан/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy();
 });

@@ -843,3 +843,149 @@ def test_machine_family_falls_back_to_the_keyword_rule(operations, name, article
 @pytest.mark.parametrize("group, family", [(code, label) for code, label in rules.SCREEN_GROUPS.items()])
 def test_the_stored_screen_group_wins_over_the_keywords(group, family):
     assert rules.machine_family(group, ["Опрессовка"], "Пресс", "", "Supvan") == family
+
+
+
+def test_a_wire_alone_never_closes_the_setup_task_of_a_machine_with_parameters(setup_world):
+    """ОБ.019 has parameters: a record carrying only the wire / clamp is refused by hand and by task, the task stays open."""
+    from app.modules.equipment_setup.infrastructure import SetupTaskRow
+    from app.modules.equipment_setup.setup_model_infrastructure import SetupConfigurationRow
+    sessions, admin, ob019, task = setup_world
+    tech = _login("tech")
+    by_task = tech.post(CONFIGURE, json={"expected_version": 0, "task_id": str(task), "task_version": 1, "wire": "RTK 031"},
+                        headers=_csrf(tech))
+    by_hand = tech.post(CONFIGURE, json={"expected_version": 0, "wire": "RTK 031", "reason": "смена ножа"}, headers=_csrf(tech))
+    assert by_task.status_code == 422 and by_hand.status_code == 422 and "хотя бы одно значение" in by_task.json()["detail"]
+    with sessions() as session:
+        assert session.get(SetupConfigurationRow, ob019) is None and session.get(SetupTaskRow, task).status == "New"
+
+
+def test_a_setup_of_the_wire_alone_is_recorded_on_a_machine_without_parameters_and_an_empty_one_is_refused(setup_world):
+    """A machine without parameters (ОБ.094): the wire and the clamp are the identity the queue verdict compares, so a
+    wire-only setup is accepted by hand and by task; nothing at all is refused."""
+    from sqlalchemy import delete
+    from app.modules.equipment_setup.setup_model_infrastructure import (SetupConfigurationRow, SetupModelParameterRow,
+                                                                        SetupModelRow)
+    sessions, admin, ob019, task = setup_world
+    with sessions.begin() as session:  # no setup model at all, as ОБ.094 («Модель наладки не задана»)
+        session.execute(delete(SetupModelParameterRow))
+        session.execute(delete(SetupModelRow))
+    tech = _login("tech")
+    empty = tech.post(CONFIGURE, json={"expected_version": 0, "reason": "смена ножа"}, headers=_csrf(tech))
+    assert empty.status_code == 422 and "хотя бы одно" in empty.json()["detail"]
+    blank = tech.post(CONFIGURE, json={"expected_version": 0, "task_id": str(task), "task_version": 1, "wire": "  "},
+                      headers=_csrf(tech))
+    assert blank.status_code == 422
+    by_task = tech.post(CONFIGURE, json={"expected_version": 0, "task_id": str(task), "task_version": 1,
+                                         "wire": "RTK 031"}, headers=_csrf(tech))
+    assert by_task.status_code == 200 and by_task.json()["task_status"] == "Ready" and by_task.json()["values"] == {}
+    by_hand = tech.post(CONFIGURE, json={"expected_version": 1, "contact": "Molex 1", "reason": "смена ножа"},
+                        headers=_csrf(tech))
+    assert by_hand.status_code == 200 and by_hand.json()["version"] == 2
+    with sessions() as session:
+        row = session.get(SetupConfigurationRow, ob019)
+        assert (row.wire, row.contact, row.setup_values) == ("", "Molex 1", {})
+
+
+@pytest.fixture
+def etk_world(setup_world, monkeypatch):
+    """Over `setup_world`: a running production task 591K.3 КБ1 with two operations (ОП 1 — fitter's, ОП 2 — nobody's), an
+    issued ETK for it, an open setup task of `tech` on ОБ.019 for exactly operation 1, and a person `idle` of the site.
+    The machine's queue is the list `in_queue` (its two collectors have their own tests)."""
+    from datetime import datetime, timedelta as delta
+    from decimal import Decimal
+    from sqlalchemy import select as pick
+    from app.modules.equipment_setup.domain import IssuedOperationRef, RecipeVersionRef, SetupTask
+    from app.modules.equipment_setup.infrastructure import SqlAlchemySetupTasks
+    from app.modules.equipment_setup.recipe_infrastructure import RecipeVersionRow
+    from app.modules.identity.infrastructure import IdentityUserRow
+    from app.modules.production.application import (AssignProductionCommand, LaunchProductionCommand, assign_production,
+                                                    launch_production)
+    from app.modules.production.domain import link_inputs
+    from app.workflows import equipment_setup_model
+    from tests.production.test_api import issue_card
+    from tests.production.test_network_execution import MASTER, _op
+    sessions, admin, ob019, _task = setup_world
+    now = datetime(2026, 10, 5, 9, 0)
+    with sessions.begin() as session:
+        ids = {user.login: user.id for user in session.scalars(pick(IdentityUserRow))}
+        ids["idle"] = _person(session, "idle", "operator", "ЦАР")
+        session.get(IdentityUserRow, ids["fitter"]).shop_worker = True
+        recipe = session.scalars(pick(RecipeVersionRow)).first().recipe_id
+    factory = app.state.production_uow_factory
+    task = launch_production(LaunchProductionCommand(
+        idempotency_key="etk-world", project="591K.3", item="591K.3.КБ1", name="Жгут", quantity=5,
+        fulfillment_request_id=None, deadline=None, actor=MASTER, now=now,
+        operations=link_inputs((_op(1, "Нарезка"), _op(2, "Сборка")), {2: ((1, Decimal(1)),)})), factory())
+    first, second = sorted(task.operations, key=lambda item: item.position)
+    assign_production(AssignProductionCommand(task_id=task.id, expected_version=task.version, operation_id=first.id,
+                                              operator_ids=(ids["fitter"],), requested_start=None, actor=MASTER, now=now), factory())
+    card = issue_card("591K.3", "КБ1", [("OP-01", "Нарезка", "10", "0"), ("OP-02", "Сборка", "10", "0")])
+    with sessions.begin() as session:
+        setup = SetupTask.create(operation=IssuedOperationRef(card.id, 1, task.id, first.id, 1), machine_id=ob019,
+                                 technician_id=ids["tech"], recipe=RecipeVersionRef(recipe, 1), planned_start=clock_now(),
+                                 planned_finish=clock_now() + delta(hours=1), now=clock_now())
+        SqlAlchemySetupTasks(session).save(setup, expected_version=0)
+    in_queue: list = []
+    monkeypatch.setattr(equipment_setup_model, "operation_in_queue",
+                        lambda uow, actor, unit_id, tf, rf, task_id, operation_id: task_id == task.id and operation_id in in_queue)
+    return sessions, admin, ob019, task, first, second, in_queue
+
+
+def clock_now():
+    from datetime import datetime, timedelta, timezone
+    return datetime(2026, 10, 5, 9, 0, tzinfo=timezone(timedelta(hours=3)))
+
+
+def _etk_url(task, operation, inventory="ОБ.019"):
+    return f"/api/production/setup-model/{inventory}/etk?task_id={task.id}&operation_id={operation.id}"
+
+
+def test_the_etk_read_is_bound_to_the_machine_and_returns_only_the_job(etk_world):
+    """Executor, technician of the open setup task for THIS operation, a site master for an operation of THIS machine's
+    queue — 200 with the operation's own data (nothing of the rest of the card); an operator of the site without a task,
+    a master of another site, a technician of another operation of the same task, a foreign machine's operation — 403
+    (also for ids that do not exist, nothing leaks). The 200 path writes no audit row and issues no serial."""
+    from app.modules.production.infrastructure import ProductionSerialRow
+    sessions, admin, ob019, task, first, second, in_queue = etk_world
+
+    def counts():
+        with sessions() as session:
+            return (len(list(session.scalars(select(AuditEventRow)))), len(list(session.scalars(select(ProductionSerialRow)))))
+    clients = {login: _login(login) for login in ("tech", "fitter", "master", "idle", "stranger")}  # logins audit themselves
+    before = counts()
+    assert clients["fitter"].get(_etk_url(task, first)).status_code == 403  # the executor too: the job must be this machine's
+    in_queue.append(first.id)
+    for login in ("tech", "fitter"):  # the technician of the open task of operation 1; the executor, once it is in the queue
+        answer = clients[login].get(_etk_url(task, first))
+        assert answer.status_code == 200, (login, answer.text)
+        body = answer.json()
+        assert set(body["card"]) == {"document"} and body["focus"]["position"] == 1
+        assert [(item["position"], item["code"]) for item in body["card"]["document"]["operations"]] == [(1, "OP-01")]
+    assert counts() == before
+    # Operation 2 belongs to nobody's task: not in the machine's queue — 403 for everybody but an administrator.
+    for login in ("master", "tech", "idle", "stranger"):
+        assert clients[login].get(_etk_url(task, second)).status_code == 403, login
+    in_queue.append(second.id)
+    master = clients["master"].get(_etk_url(task, second))
+    assert master.status_code == 200, master.text
+    assert [item["code"] for item in master.json()["card"]["document"]["operations"]] == ["OP-02"]
+    # In the queue but no right of its own: an operator of the site, a technician of another operation. (Whoever has the
+    # «Производство» section, a foreman of another site included, reads it as `/my` grants — the real queue is site-filtered.)
+    for login in ("idle", "tech"):
+        assert clients[login].get(_etk_url(task, second)).status_code == 403, login
+    assert counts() == before
+    class Gone: id = uuid4()
+    foreign = clients["master"].get(_etk_url(task, Gone))
+    assert foreign.status_code == 403 and foreign.json()["detail"] == clients["master"].get(_etk_url(Gone, first)).json()["detail"]
+    assert admin.get(_etk_url(task, first)).status_code == 200
+    assert clients["tech"].get("/api/production/setup-model/ОБ.404/etk?task_id=%s&operation_id=%s" % (uuid4(), uuid4())).status_code == 404
+
+
+def test_an_api_token_never_reads_the_etk_of_a_job(etk_world):
+    """`machines_view_principal` admits no token scope: a token — even the bridge's — is refused before anything else."""
+    from tests.identity.test_api_tokens import _bearer, _issue
+    sessions, admin, ob019, task, first, second, in_queue = etk_world
+    secret = _issue(admin, scopes=("machine:report",))["token"]
+    answer = TestClient(app).get(_etk_url(task, first), headers=_bearer(secret))
+    assert answer.status_code == 403

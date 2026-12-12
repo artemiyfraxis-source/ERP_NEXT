@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, failureText, type TaskMachineAction } from "./api";
+import { api, ApiError, failureText, type TaskMachineAction } from "./api";
 import type { WarehouseStation } from "./warehouseDevicesApi";
 
 /* «Станки» (владелец 18.11.2026: «в разделе производство — станки: всё, что мы подключили, и управление ими»), часть 1 —
@@ -193,7 +193,18 @@ export const machinesApi = {
   setup: (inventory: string) => api<UnitSetup>(`/api/production/setup-model/${encodeURIComponent(inventory)}`),
   configure: (inventory: string, draft: ConfigurationDraft) => api<{ ok: boolean; version: number; values: Record<string, string>; task_status?: string }>(
     `/api/production/setup-model/${encodeURIComponent(inventory)}/configuration`, { method: "POST", body: JSON.stringify(draft) }),
+  /** ЭТК работы для окна «Наладка» и карточки станка: читает и наладчик задания наладки, и мастер площадки (операторский
+   *  `/my/tasks/…/etk` отказывает не исполнителю операции). Только документ и операция ЭТК, на которой его открыть. */
+  etk: (inventory: string, taskId: string, operationId: string) => api<{ card: { document: unknown }; focus: { position: number; positions?: number[] } | null }>(
+    `/api/production/setup-model/${encodeURIComponent(inventory)}/etk?task_id=${encodeURIComponent(taskId)}&operation_id=${encodeURIComponent(operationId)}`),
 };
+
+/** Почему не прочиталась ЭТК работы — словами оператора: нет права, нет связи, нет документа (разные случаи, не «не задано»). */
+export function etkFailure(reason: unknown): string {
+  if (reason instanceof ApiError && reason.status === 403) return "Нет доступа к ЭТК этой операции";
+  if (reason instanceof TypeError) return "ЭТК не прочитана — повторить";
+  return failureText(reason, "ЭТК не найдена");
+}
 
 export const POLL_MS = 3000;
 

@@ -35,7 +35,7 @@ const DOWNTIME: MachineDowntime = {
   started_at: "2026-11-21T11:40:00+03:00", started_by: "Петров", ended_at: null, ended_by: "", open: true, seconds: 60,
 };
 
-interface Setup { rows?: MachineQueueRow[]; jobs?: ManualJob[]; downtimes?: MachineDowntime[]; cut?: number; canEdit?: boolean; queueStatus?: number;
+interface Setup { etkDenied?: boolean; postRefused?: string; denied?: boolean; rows?: MachineQueueRow[]; jobs?: ManualJob[]; downtimes?: MachineDowntime[]; cut?: number; canEdit?: boolean; queueStatus?: number;
   cuts?: ReturnType<typeof cutRow>[]; parameters?: { key: string; label: string; unit: string }[]; history?: unknown[]; etk?: unknown;
   configuration?: { values: Record<string, string>; wire: string; contact: string; set_by: string; set_at: string | null; version: number } | null }
 type Post = { url: string; body: unknown };
@@ -51,15 +51,18 @@ function mock(setup: Setup = {}, posts: Post[] = []) {
     const url = decodeURIComponent(String(input));
     if (init?.method === "POST") {
       posts.push({ url, body: init.body ? JSON.parse(String(init.body)) : null });
+      if (setup.postRefused) return json({ detail: setup.postRefused }, 422);
       return json(url.endsWith("/downtime") ? { downtime: DOWNTIME } : JOB);
     }
-    if (url.includes("/setup-model/")) {
+    if (url.includes("/setup-model/") && !url.includes("/etk")) {
       return json({ unit_id: "u71", inventory: "ОБ.071.1", parameters: setup.parameters ?? [], configuration: setup.configuration ?? null, references: [], open_tasks: [],
         history: setup.history ?? [] });
     }
     if (url.includes("/etk")) {
+      if (setup.etkDenied) return json({ detail: "ЭТК этой работы вам не открыта" }, 403);
       return setup.etk ? json(setup.etk) : json({ detail: "нет ЭТК" }, 404);
     }
+    if (setup.denied && (url.includes("/machine-queue") || url.includes("/cutting-queue"))) return json({ detail: "Раздел «Задания» вам не открыт." }, 403);
     if (url.includes("/machine-queue")) {
       return setup.queueStatus ? json({ detail: "Нет справочников" }, setup.queueStatus)
         : json({ equipment_id: "u71", inventory: "ОБ.071.1", version: "v", rows: setup.rows ?? [] });
@@ -300,4 +303,61 @@ it("«Работа без задания…» opens the start form with typed pa
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body).toMatchObject({ equipment_id: "u71", purpose: "Проверка образца", wire: "ПВАМ", quantity_planned: 2 });
   expect(posts[0].body).not.toHaveProperty("source");
+});
+
+it("a refused «Готово» stays on the card with the server's reason after the reload, and the typed number is kept", async () => {
+  const posts: Post[] = [];
+  mock({ cut: 1, postRefused: "Этап 1: уже сдано 0 из 10, осталось 10." }, posts);
+  open();
+  const field = await screen.findByLabelText("Сколько готово, шт");
+  fireEvent.change(field, { target: { value: "99999" } });
+  fireEvent.click(screen.getByRole("button", { name: "Готово · 99999 шт" }));
+  const alert = await screen.findByText(/Готово не записано/);
+  expect(alert.closest("[role=alert]")?.textContent).toContain("осталось 10");
+  // The queue was re-read after the refusal; the message and the number are still there.
+  await waitFor(() => expect(posts).toHaveLength(1));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(screen.getByText(/Готово не записано/)).toBeTruthy();
+  expect((screen.getByLabelText("Сколько готово, шт") as HTMLInputElement).value).toBe("99999");
+  expect(screen.getByText("не записано")).toBeTruthy();
+});
+
+it("after a partial «Готово» the field is empty and the button needs a number; the recorded count is shown beside it", async () => {
+  const posts: Post[] = [];
+  mock({ cut: 1 }, posts);
+  open();
+  fireEvent.change(await screen.findByLabelText("Сколько готово, шт"), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Готово · 2 шт" }));
+  await screen.findByText("записано 2 шт");
+  expect((screen.getByLabelText("Сколько готово, шт") as HTMLInputElement).value).toBe("");
+  expect((screen.getByRole("button", { name: "Готово" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(posts).toHaveLength(1);
+});
+
+it("a role without the «Задания» section sees one notice instead of «очередь пуста» and two errors", async () => {
+  mock({ denied: true });
+  open();
+  expect(await screen.findByText(/Очередь станка вам не открыта — нужен раздел/)).toBeTruthy();
+  expect(screen.queryByText(/очередь пуста/)).toBeNull();
+  expect(screen.queryByText(/В очереди станка пусто/)).toBeNull();
+  expect(screen.queryByText(/Раздел «Задания» вам не открыт/)).toBeNull();
+  expect(screen.getByRole("status", { name: "Состояние станка" }).textContent).toContain("очередь станка вам не открыта");
+});
+
+it("«ждёт наладки» follows the machine row's pending_setup, like the tile", async () => {
+  mock();
+  open(true, { ...ROW, pending_setup: 2 });
+  expect(await screen.findByText(/ждёт наладки · 2/)).toBeTruthy();
+});
+
+it("the refusal tail fits the command: a refused downtime does not promise a kept number; the work card says when the ETK is closed to the reader", async () => {
+  const posts: Post[] = [];
+  mock({ postRefused: "Простой уже идёт", cut: 1, etkDenied: true }, posts);
+  open();
+  expect(await screen.findByText("Нет доступа к ЭТК этой операции")).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Простой…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Начать простой" }));
+  const alert = await screen.findByText(/Простой не начат/);
+  expect(alert.closest("[role=alert]")?.textContent).toContain("Проверьте причину и повторите");
+  expect(alert.closest("[role=alert]")?.textContent).not.toContain("набранное сохранено");
 });

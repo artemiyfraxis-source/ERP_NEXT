@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { failureText, productionApi } from "./api";
+import { failureText } from "./api";
 import { cuttingQueueApi, type CuttingQueueRow } from "./cuttingQueueApi";
 import { EMPTY, formatNumber } from "./format";
 import { machineQueueApi, type MachineQueueRow } from "./machineQueueApi";
 import { badText, boundsText, isBad, judge, needShown, needText, orderRows, sourceNeeds, type Deviation, type Need, type Verdict } from "./machineSetupModel";
-import { machinesApi, type MachineRow, type UnitSetup } from "./machinesApi";
+import { etkFailure, machinesApi, type MachineRow, type UnitSetup } from "./machinesApi";
 import { lineNeeds, nextLine, NOT_CHECKED_MARK, queueLines, takeable, type LineEtk, type QueueLine } from "./machineWorkModel";
 import { PageWindow } from "./PageWindow";
 import { formatServerMoment } from "./serverTime";
@@ -54,6 +54,7 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
   const [leaving, setLeaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
+  const [etkTry, setEtkTry] = useState(0);
   const [etk, setEtk] = useState<{ key: string; etk: LineEtk | null; error: string; done: boolean } | null>(null);
 
   const load = useCallback(async () => {
@@ -90,16 +91,16 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
     if (!source) { setEtk(null); return; }
     let alive = true;
     setEtk({ key: sourceKey, etk: null, error: "", done: false });
-    productionApi.operationEtk(source.taskId, source.operationId)
+    machinesApi.etk(inventory, source.taskId, source.operationId)
       .then((answer) => {
         if (!alive) return;
         setEtk({ key: sourceKey, etk: { document: answer.card.document as Record<string, unknown>, position: source.position ?? answer.focus?.position ?? null }, error: "", done: true });
       })
-      .catch((reason) => { if (alive) setEtk({ key: sourceKey, etk: null, error: failureText(reason, "ЭТК не найдена"), done: true }); });
+      .catch((reason) => { if (alive) setEtk({ key: sourceKey, etk: null, error: etkFailure(reason), done: true }); });
     return () => { alive = false; };
     // The key names the source; the object is rebuilt on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceKey]);
+  }, [sourceKey, etkTry]);
   const etkNow = etk?.key === sourceKey ? etk : null;
   // Пока ЭТК выбранной работы читается, нормы нет — записать нельзя (иначе запишется как обычная, не сверенная).
   const etkLoading = Boolean(source) && !etkNow?.done;
@@ -225,10 +226,11 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
             aria-invalid={!reason.trim() || undefined} onChange={(event) => setReason(event.target.value)} />
           {!reason.trim() && <small className="ms-error">без причины наладка без задания не записывается</small>}</label>}
         {etkLoading && <p className="ms-sub" role="status">Читаю ЭТК работы…</p>}
-        {etkError && <p className="warning-inline" role="alert">ЭТК работы не прочитана ({etkError}) — допуск не показан, наладка запишется с пометкой «не сверено с ЭТК».</p>}
+        {etkError && <p className="warning-inline" role="alert">{etkError} — допуск не показан, наладка запишется с пометкой «не сверено с ЭТК».
+          {etkError.endsWith("повторить") && <> <button type="button" className="secondary small" onClick={() => setEtkTry((value) => value + 1)}>Повторить</button></>}</p>}
         {looseStrip && <p className="ms-note">Разделка работы: <b className="ms-num">{looseStrip}</b> — по слоям в ЭТК не задана, сверьте пробу с чертежом.</p>}
-        {rows.length > 0 ? <div className="table-wrap"><table className="grid ms-table">{head}<tbody>{mainRows.map(tableRow)}</tbody></table></div>
-          : <p className="ms-sub">Параметры наладки для этого станка не заданы в БД.ОБ — запишите провод или клемму.</p>}
+        {params.length === 0 && <p className="ms-sub">Параметры наладки для этого станка не заданы в БД.ОБ — запишите провод или клемму.</p>}
+        {rows.length > 0 && <div className="table-wrap"><table className="grid ms-table">{head}<tbody>{mainRows.map(tableRow)}</tbody></table></div>}
         {more.length > 0 && <details className="ms-more">
           <summary>Ещё параметры <span className="ms-sub">· {more.length}</span></summary>
           <div className="table-wrap"><table className="grid ms-table">{head}<tbody>{more.map(tableRow)}</tbody></table></div>
