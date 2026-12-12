@@ -59,6 +59,20 @@ describe("pfProgress", () => {
     expect(pfProgress([old]).x).toMatchObject({ state: "done", done: 40, total: 40 });
   });
 
+  it("голая операция {stage_key, state} и операция с null не роняют расчёт", () => {
+    const bare = { stage_key: "a", state: "в работе" } as unknown as ProductionOperation;
+    const nulls = { stage_key: "b", state: null, operator_ids: null, shares: null, fact: null, required_quantity: null, planned_start: null, planned_finish: null } as unknown as ProductionOperation;
+    const result = pfProgress([{ id: "1", status: "Запущено", quantity: 40, operations: [bare, nulls] } as unknown as ProductionTask], { names });
+    expect(result.a).toEqual({ state: "work", done: 0, total: 40 });
+    expect(result.b).toEqual({ state: "none", done: 0, total: 40 });
+  });
+
+  it("задание без операций и доля с null-датами", () => {
+    const share = { operator_id: "a", quantity: null, planned_start: null, planned_finish: null, started_at: null, finished_at: null };
+    expect(pfProgress([{ id: "1", status: "Запущено" } as unknown as ProductionTask])).toEqual({});
+    expect(pfProgress([task("1", [operation("x", { state: "в работе", shares: [share], operator_ids: undefined as unknown as string[] })])], { names }).x.who).toBe("Смирнова Е.");
+  });
+
   it("операция без блока и будущее задание доски не считаются", () => {
     expect(pfProgress([task("1", [operation("", { stage_key: null })]), task("2", [operation("y")], { pending: true })])).toEqual({});
   });

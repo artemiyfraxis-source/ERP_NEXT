@@ -18,6 +18,7 @@ export interface PfProgressOptions {
 }
 
 const toNumber = (value: unknown): number => {
+  if (value === null || value === undefined) return 0;
   const parsed = Number(String(value ?? "").replace(",", "."));
   return Number.isFinite(parsed) ? parsed : 0;
 };
@@ -30,7 +31,7 @@ export function shortName(name: string): string {
 
 function required(task: ProductionTask, operation: ProductionOperation): number {
   const value = toNumber(operation.required_quantity);
-  return value > 0 ? value : task.quantity;
+  return value > 0 ? value : toNumber(task.quantity);
 }
 
 function processed(operation: ProductionOperation): number {
@@ -43,8 +44,8 @@ function processed(operation: ProductionOperation): number {
 const isComplete = (operation: ProductionOperation) => operation.state === "выполнена";
 
 function assignedIds(operation: ProductionOperation): string[] {
-  const ids = [...(operation.shares ?? []).map((share) => share.operator_id), ...operation.operator_ids];
-  return ids.filter((id, at) => id && ids.indexOf(id) === at);
+  const ids = [...(operation.shares ?? []).map((share) => share?.operator_id), ...(operation.operator_ids ?? [])];
+  return ids.filter((id, at): id is string => Boolean(id) && ids.indexOf(id) === at);
 }
 
 /** Подпись «кто · с какого дня»: «Смирнова Е. · с 11.12», несколько человек — «Смирнова Е. +2». */
@@ -53,13 +54,13 @@ function whoOf(entries: ProductionOperation[], state: PfBlockProgress["state"], 
   const people: string[] = [];
   let since = "";
   for (const operation of entries) {
-    const shares = operation.shares ?? [];
+    const shares = (operation.shares ?? []).filter(Boolean);
     // В работе — кто взял и ещё не закончил; иначе — все назначенные.
     const active = state === "work" ? shares.filter((share) => share.started_at && !share.finished_at) : [];
     const ids = active.length ? active.map((share) => share.operator_id) : assignedIds(operation);
     ids.forEach((id) => { if (!people.includes(id)) people.push(id); });
     const days = (active.length ? active.map((share) => share.started_at) : shares.map((share) => share.planned_start ?? share.finished_at))
-      .concat(state === "wait" || state === "done" ? [operation.planned_start] : []).filter((value): value is string => Boolean(value));
+      .concat(state === "wait" || state === "done" ? [operation.planned_start] : []).filter((value): value is string => typeof value === "string" && value !== "");
     days.forEach((day) => { if (!since || day < since) since = day; });
   }
   const named = people.map((id) => names[id]).filter(Boolean).map(shortName);
@@ -73,10 +74,10 @@ export function pfProgress(tasks: readonly ProductionTask[], options: PfProgress
   const names = options.names ?? {};
   const byBlock = new Map<string, Array<{ task: ProductionTask; operation: ProductionOperation }>>();
   tasks.forEach((task) => {
-    if (task.status === "Отменено" || task.pending) return;
+    if (!task || task.status === "Отменено" || task.pending) return;
     if (options.taskId && task.id !== options.taskId) return;
-    task.operations.forEach((operation) => {
-      if (!operation.stage_key) return;
+    (task.operations ?? []).forEach((operation) => {
+      if (!operation?.stage_key) return;
       byBlock.set(operation.stage_key, [...(byBlock.get(operation.stage_key) ?? []), { task, operation }]);
     });
   });
