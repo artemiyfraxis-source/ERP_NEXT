@@ -212,7 +212,7 @@ export function routeProblem(route: Route, ops: RouteOp[], finalName = ""): stri
     if (source === target) return `стрелка из блока ${title(source)} в него же`;
     if (pairs.has(`${edge.from}>${edge.to}`)) return `стрелка ${title(source)} → ${title(target)} повторяется`;
     pairs.add(`${edge.from}>${edge.to}`);
-    if (!(edge.per_unit > 0)) return `количество на стрелке ${title(source)} → ${title(target)} должно быть больше нуля`;
+    if (!(edge.per_unit > 0)) return `количество на стрелке ${title(source)} → ${title(target)} должно быть числом больше нуля`;
     if (source.final) return `из итогового блока ${title(source)} не может выходить стрелка`;
   }
   const order = kahn(route);
@@ -464,6 +464,17 @@ export function placeOp(route: Route, position: number, to: string | null, at = 
 
 export function renameBlock(route: Route, key: string, name: string): Route {
   return { ...route, blocks: route.blocks.map((block) => (block.key === key ? { ...block, name } : block)) };
+}
+
+/** Отметка «комплект» (ПФ-комплект «Сложной сборки»: набор деталей на всё изделие). Итоговый блок комплектом не бывает. */
+export function setKit(route: Route, key: string, kit: boolean): Route {
+  return { ...route, blocks: route.blocks.map((block) => {
+    if (block.key !== key) return block;
+    const next: RouteBlock = { ...block };
+    delete next.kit;
+    if (kit && !block.final) next.kit = true;
+    return next;
+  }) };
 }
 
 export function setPerUnit(route: Route, from: string, to: string, perUnit: number): Route {

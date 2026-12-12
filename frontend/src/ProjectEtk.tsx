@@ -1094,6 +1094,7 @@ function EtkView({ card, principal, taskIds, progress, canEdit, canSizes = false
     title={pfTitle} opNote={etkOpNote} art={art} onOpenPf={principal ? setPfDoc : undefined}
     taskHref={taskIds ? (key) => (taskIds[key] ? `?section=production&task=${encodeURIComponent(taskIds[key])}` : null) : undefined}
     canEdit={canEdit} onEditStart={onAction} onRouteSaved={onRouteSaved} progress={progress}
+    onDirty={onDirty ? (dirty) => onDirty("scheme", dirty) : undefined}
     onListPick={(position) => { setSelected(position); setEditing(false); shell?.setTab("ops"); }} listTitle={etkTitle} listSub={subOf} /></> : taskScheme;
   // Правка размеров зачистки — в «Полном по СТО», не в шапке листа «У станка»: там только название, строка «операция N из M» и «Править операцию».
   const sizesShown = canSizes && !task && mode !== "station";
