@@ -385,8 +385,8 @@ def _demand_warnings(demand: Demand | None, steps: Sequence[RouteStep]) -> tuple
     result = [f"ПФ «{names.get(item.source, item.source)}» идёт в «{names.get(item.via, item.via)}» и дальше в "
               f"«{names.get(item.target, item.target)}» — считается одним экземпляром (стрелка в "
               f"«{names.get(item.target, item.target)}» в количество не входит)" for item in demand.carried]
-    result += [f"ПФ «{names.get(key, key)}» нужен в {count} следующих ПФ — в задании ×{count}; если это один набор на "
-               f"изделие, отметьте его комплектом" for key, count in demand.summed]
+    result += [f"ПФ «{names.get(key, key)}» нужен в {count} следующих ПФ — в задании ×{count}; если это набор разных "
+               f"деталей на изделие, отметьте его комплектом" for key, count in demand.summed]
     return tuple(result)
 
 

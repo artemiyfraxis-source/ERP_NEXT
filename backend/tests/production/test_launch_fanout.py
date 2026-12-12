@@ -94,8 +94,8 @@ def test_the_demo_708k2_splice_still_sums_its_two_branches_with_a_warning():
     task = _task(launch_operations(planned.steps, 40), 40)
 
     assert _required(task) == {"cut": 40, "tubes": 40, "s1": 80, "x1": 40, "x2": 40, "final": 40}
-    assert planned.warnings == ("ПФ «Сросток С1» нужен в 2 следующих ПФ — в задании ×2; если это один набор на изделие, "
-                                "отметьте его комплектом",)
+    assert planned.warnings == ("ПФ «Сросток С1» нужен в 2 следующих ПФ — в задании ×2; если это набор разных деталей на "
+                                "изделие, отметьте его комплектом",)
     # Нарезка — комплект: на изделие один (pf_per_assembly групп резки не меняется).
     assert task.unit_factors[next(item.id for item in task.operations if item.stage_key == "cut")] == 1
 
