@@ -23,7 +23,7 @@ export interface SetupRecipe {
 /** `verdict` / `deviation` are the server's: judged by the recipe version the trial itself is pinned to (null — the parameter is not checked). */
 export interface SetupTrial { id: string; task_id: string; recipe_id: string; recipe_version: number; label: string; value: string; unit: string; measured_by: string; measured_at: string; nominal?: string | null; tolerance?: string | null; deviation?: string | null; verdict?: "ok" | "bad" | null }
 /** How the task was confirmed ready: who, when, the verdict per parameter and, for an override, the reason. */
-export interface SetupReadiness { by: string; at: string; override: boolean; reason: string; out_of_tolerance: string[]; verdicts: Array<{ label: string; unit: string; nominal: string; tolerance: string; measured: string | null; deviation: string | null; verdict: "ok" | "bad" | "missing" }> }
+export interface SetupReadiness { by: "trials" | "configuration"; who: string; without_trials: string[]; at: string; override: boolean; reason: string; out_of_tolerance: string[]; verdicts: Array<{ label: string; unit: string; nominal: string; tolerance: string; measured: string | null; deviation: string | null; verdict: "ok" | "bad" | "missing" }> }
 export interface SetupOperationPage { items: SetupOperationItem[]; limit: number; next_cursor: string | null }
 export interface SetupPage<T> { items: T[]; limit: number; offset: number }
 export type SetupAction = "start" | "block" | "resume" | "ready" | "cancel";

@@ -259,11 +259,13 @@ it("confirms without a reason when every parameter is in tolerance", async () =>
   fireEvent.click(await screen.findByRole("button", { name: "Подтвердить готовность наладки" }));
   expect(confirm).toHaveBeenCalledWith();
 });
-it("words how the readiness was confirmed, an override with parameters, reason, who and when", () => {
-  const base = { by: "Волков Дмитрий", at: "2026-11-04T09:00:00+03:00", reason: "", out_of_tolerance: [], verdicts: [] };
+it("words how the readiness was confirmed: by trials, by the machine's configuration, with or without an override", () => {
+  const base = { by: "trials" as const, who: "Волков Дмитрий", at: "2026-11-04T09:00:00+03:00", reason: "", out_of_tolerance: [], without_trials: [], verdicts: [], override: false };
   expect(readyNote(null)).toBe("");
   expect(readyNote({ ...base, override: true, reason: "Допуск КД шире", out_of_tolerance: ["Зачистка с начала"] })).toMatch(/^Готовность подтверждена с выходом за допуск: Зачистка с начала — Допуск КД шире \(Волков Дмитрий, /);
-  expect(readyNote({ ...base, override: false })).toMatch(/^Готовность подтверждена: все проверяемые параметры в допуске \(Волков Дмитрий/);
+  expect(readyNote(base)).toMatch(/^Готовность подтверждена: все проверяемые параметры в допуске \(Волков Дмитрий/);
+  expect(readyNote({ ...base, by: "configuration", without_trials: ["Длина провода", "Зачистка с начала"] })).toMatch(/^Готовность по настройке станка, без проб: длина провода, зачистка с начала \(Волков Дмитрий, /);
+  expect(readyNote({ ...base, by: "configuration" })).toMatch(/^Готовность по настройке станка, пробы: все в допуске \(Волков Дмитрий/);
 });
 it("keeps the row's label when a write comes back without one, instead of showing an unknown operation", async () => {
   vi.mocked(equipmentSetupApi.transition).mockResolvedValue({ ...task, version: 3, status: "Blocked", blocked_reason: "Нет ножей", blocked_machine_available: true, operation_info: null, refresh: true });

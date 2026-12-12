@@ -43,10 +43,12 @@ def setup_uow_factory(request: Request):
 
 def setup_read_uow_factory(request: Request):
     """GETs read through their own unit of work: a read-only snapshot, no production-resources lock, no write transaction
-    (prod 23.11: every unit of work took that lock until it closed and the pool drained). Without a separate reading
-    factory (a bare test app) the writing one stands in."""
+    (prod 23.11: every unit of work took that lock until it closed and the pool drained). No reading factory → 503, like the
+    writing one; nothing falls back to the writing unit."""
     factory = getattr(request.app.state, "equipment_setup_read_uow_factory", None)
-    return factory if factory is not None else setup_uow_factory(request)
+    if factory is None:
+        raise HTTPException(503, "Чтение наладки ещё не подключено")
+    return factory
 
 
 class Payload(BaseModel):

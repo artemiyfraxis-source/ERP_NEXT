@@ -19,6 +19,7 @@ def client(env):
     app = FastAPI()
     app.include_router(router)
     app.state.equipment_setup_uow_factory = lambda: env[0]
+    app.state.equipment_setup_read_uow_factory = lambda: env[0]
     app.state.test_principal = principal(env[1])
 
     @app.middleware("http")
@@ -377,7 +378,7 @@ def test_ready_over_http_with_override_is_readable_back_with_who_and_why(client,
     assert done.status_code == 200 and done.json()["status"] == "Ready"
     record = client.get(f"{base}/tasks/{task['id']}/readiness").json()
     assert record["override"] is True and record["reason"] == "Допуск КД шире" and record["out_of_tolerance"] == ["Длина"]
-    assert record["by"] and record["at"] and record["verdicts"][0]["verdict"] == "bad"
+    assert record["by"] == "trials" and record["who"] and record["at"] and record["verdicts"][0]["verdict"] == "bad" and record["without_trials"] == []
 
 
 def test_the_trial_journal_carries_the_verdict_of_the_trials_own_recipe_version(client, env):
@@ -405,3 +406,8 @@ def test_a_failing_label_read_after_a_committed_write_is_not_a_500(client, env, 
     body = response.json()
     assert body["status"] == "New" and body["operation_info"] is None and body["refresh"] is True
     assert len(env[0].tasks.items) == 1  # the write stands
+
+
+def test_without_a_reading_factory_a_get_is_503_not_a_fallback_to_the_writing_unit(client, env):
+    del client.app.state.equipment_setup_read_uow_factory
+    assert client.get("/api/production/equipment-setup/tasks").status_code == 503

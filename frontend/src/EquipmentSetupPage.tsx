@@ -178,11 +178,19 @@ function SetupDetail({ task, viewer, machine, changed, close }: { task: SetupTas
   </div></PageWindow>;
 }
 
-/** «Готовность подтверждена с выходом за допуск: <параметры> — <причина> (<кто>, <когда>)»; без выхода — кто и когда. */
+/** Как подтверждена готовность, словами: по пробам / по настройке станка («Настроено по заданию»), с выходом за допуск или без. */
 export function readyNote(record: SetupReadiness | null): string {
   if (!record) return "";
-  const who = `${record.by}, ${formatMoment(record.at)}`;
-  return record.override
-    ? `Готовность подтверждена с выходом за допуск: ${record.out_of_tolerance.join(", ")} — ${record.reason} (${who})`
-    : `Готовность подтверждена: все проверяемые параметры в допуске (${who})`;
+  const who = `${record.who}, ${formatMoment(record.at)}`;
+  const lower = (names: string[]) => names.map(name => name.toLowerCase()).join(", ");
+  if (record.override) {
+    const head = record.by === "configuration" ? "Готовность по настройке станка подтверждена с выходом за допуск" : "Готовность подтверждена с выходом за допуск";
+    return `${head}: ${record.out_of_tolerance.join(", ")} — ${record.reason} (${who})`;
+  }
+  if (record.by === "configuration") {
+    return record.without_trials.length
+      ? `Готовность по настройке станка, без проб: ${lower(record.without_trials)} (${who})`
+      : `Готовность по настройке станка, пробы: все в допуске (${who})`;
+  }
+  return `Готовность подтверждена: все проверяемые параметры в допуске (${who})`;
 }

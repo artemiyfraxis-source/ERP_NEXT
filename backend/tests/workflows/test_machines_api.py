@@ -575,7 +575,7 @@ def setup_world(machines_api):
             ("master", "foreman", "ЦАР", True), ("stranger", "foreman", "ЖУК", True), ("reader", "pm", "ЦАР", False))}
         recipe = uuid4()
         session.add(RecipeVersionRow(recipe_id=recipe, version=1, machine_id=ob019, title="Рецепт", geometry=[],
-                                     panel_settings=[], source="тест", created_by=uuid4(), created_at=now))
+                                     panel_settings=[{"label": "Панель", "value": "12", "unit": ""}], source="тест", created_by=uuid4(), created_at=now))
         session.flush()
         task = SetupTask.create(operation=IssuedOperationRef(uuid4(), 1, uuid4(), uuid4(), 3), machine_id=ob019,
                                 technician_id=people["tech"], recipe=RecipeVersionRef(recipe, 1), planned_start=now,

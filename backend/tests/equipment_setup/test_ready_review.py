@@ -130,3 +130,100 @@ def test_a_tolerance_needs_a_numeric_value_and_is_stored_with_a_dot():
     with pytest.raises(ValueError, match="значение должно быть числом"):
         RecipeField("Режим", "авто", "", "0,5")
     assert RecipeField("Длина", "325", "мм", "0,50").tolerance == "0.50"
+
+
+@pytest.mark.parametrize(("measured", "verdict"), [("6.30", "ok"), ("5.70", "ok"), ("6.300001", "bad"), ("5.699999", "bad"), ("6.00", "ok")])
+def test_the_edge_of_the_tolerance_is_inside_and_one_step_beyond_is_outside(measured, verdict):
+    from app.modules.equipment_setup.recipes import SetupTrialMeasurement
+    recipe = ManualRecipeVersion(uuid4(), 1, U2, "Р", (RecipeField("Зачистка", "6.00", "мм", "0.3"),), (RecipeField("С", "1"),), "п", uuid4(), datetime.now(UTC))
+    trial_ = SetupTrialMeasurement(uuid4(), uuid4(), recipe.recipe_id, 1, "Зачистка", Decimal(measured), "мм", uuid4(), datetime.now(UTC))
+    assert review(recipe, [trial_])[0].verdict == verdict
+
+
+def test_two_trials_of_one_parameter_in_the_same_instant_the_second_one_is_the_last(recipe_env):
+    uow = recipe_env[0]
+    task = started(recipe_env)
+    moment = NOW + timedelta(minutes=30)
+    def record(value):
+        current = uow.tasks.get(task.id)
+        return record_trial(RecordTrialCommand(uuid4(), current.id, current.version, "Длина провода", Decimal(value), "мм"), uow,
+                            principal=principal(recipe_env[2]), now=moment)
+    first, second = record("326.5"), record("325.1")
+    assert first.measured_at < second.measured_at  # strictly later, never equal
+    recipe = uow.recipes.get(task.recipe.recipe_id, task.recipe.version)
+    for listed in ([first, second], [second, first]):  # whatever order the repository hands them over in
+        assert next(item for item in review(recipe, listed) if item.label == "Длина провода").verdict == "ok"
+
+
+# --- no silent road to «Готова»: «Настроено по заданию» runs the same review and writes the same event ---
+
+from app.modules.equipment_setup.application import ready_by_configuration  # noqa: E402
+
+
+def by_configuration(recipe_env, task, **changes):
+    current = recipe_env[0].tasks.get(task.id)
+    return ready_by_configuration(task.id, current.version, recipe_env[0], principal=principal(recipe_env[2]),
+                                  now=NOW + timedelta(minutes=current.version + 5), record=lambda uow, done: None, **changes)
+
+
+def ready_event(uow):
+    return [item for item in uow.audit.items if item.event_type == "equipment_setup.ready"]
+
+
+def test_configuration_road_without_trials_is_allowed_but_records_the_parameters_without_a_trial(recipe_env):
+    task = started(recipe_env)
+    assert by_configuration(recipe_env, task).status is SetupStatus.READY
+    [event] = ready_event(recipe_env[0])
+    assert event.details["by"] == "configuration"
+    assert json.loads(event.details["without_trials"]) == ["Длина провода", "Зачистка с начала", "Диаметр реза"]
+    assert event.details["override"] == "false"
+
+
+def test_configuration_road_records_existing_verdicts_and_what_is_still_unmeasured(recipe_env):
+    task = started(recipe_env)
+    trial(recipe_env, "Длина провода", "325.2", 1)
+    by_configuration(recipe_env, task)
+    [event] = ready_event(recipe_env[0])
+    verdicts = {item["label"]: item["verdict"] for item in json.loads(event.details["verdicts"])}
+    assert verdicts == {"Длина провода": "ok", "Зачистка с начала": "missing", "Диаметр реза": "missing"}
+    assert json.loads(event.details["without_trials"]) == ["Зачистка с начала", "Диаметр реза"]
+
+
+def test_configuration_road_needs_override_and_reason_for_an_out_of_tolerance_trial(recipe_env):
+    task = started(recipe_env)
+    trial(recipe_env, "Зачистка с начала", "6.5", 1)
+    with pytest.raises(SetupValidationError, match="Вне допуска: зачистка с начала"):
+        by_configuration(recipe_env, task)
+    with pytest.raises(SetupValidationError, match="причину"):
+        by_configuration(recipe_env, task, override=True, reason=" ")
+    assert recipe_env[0].tasks.get(task.id).status is SetupStatus.IN_PROGRESS
+    assert by_configuration(recipe_env, task, override=True, reason="Допуск КД шире").status is SetupStatus.READY
+    [event] = ready_event(recipe_env[0])
+    assert event.details["override"] == "true" and event.details["override_reason"] == "Допуск КД шире"
+
+
+@pytest.mark.parametrize("road", ["button", "configuration-from-new", "configuration-from-blocked", "configuration-from-in-progress"])
+def test_every_road_into_ready_writes_the_event_with_a_by(recipe_env, road):
+    """The roads into READY: the button (from IN_PROGRESS) and «Настроено по заданию» from each open status. `_move` refuses
+    READY without reviewed details, so a road that skipped the review cannot be written; each one leaves the event."""
+    from app.modules.equipment_setup import application
+    assert set(application._TO_READY) == {SetupStatus.NEW, SetupStatus.BLOCKED, SetupStatus.IN_PROGRESS}  # every open status
+    task = assign(recipe_env)
+    recipe_env[0].recipes.versions[(task.recipe.recipe_id, task.recipe.version)] = ManualRecipeVersion(
+        task.recipe.recipe_id, task.recipe.version, U2, "Резка", (), (RecipeField("Скорость", "120"),), "Панель", uuid4(), datetime.now(UTC))
+    if road != "configuration-from-new":
+        task = change(recipe_env, task, SetupAction.START)
+    if road == "configuration-from-blocked":
+        task = change(recipe_env, task, SetupAction.BLOCK, reason="Нет ножей", machine_available=True)
+    done = ready(recipe_env, task) if road == "button" else by_configuration(recipe_env, task)
+    assert done.status is SetupStatus.READY
+    [event] = ready_event(recipe_env[0])
+    assert event.details["by"] == ("trials" if road == "button" else "configuration")
+
+
+def test_move_refuses_ready_without_the_reviewed_details(recipe_env):
+    from app.modules.equipment_setup import application
+    task = started(recipe_env)
+    person = recipe_env[0].context.person(recipe_env[2].actor.id)
+    with pytest.raises(SetupValidationError, match="только после проверки"):
+        application._move(task, SetupAction.READY, person, NOW + timedelta(minutes=9), recipe_env[0])

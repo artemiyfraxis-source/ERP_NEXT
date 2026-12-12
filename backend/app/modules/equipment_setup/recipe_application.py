@@ -1,7 +1,7 @@
 """Publish manually recorded recipe versions and append trials without a QC verdict."""
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -89,6 +89,11 @@ def record_trial(command, uow, *, principal, now: datetime) -> SetupTrialMeasure
             raise ConcurrentSetupUpdate("Задание наладки уже изменилось — обновите данные")
         if now < task.updated_at:
             raise SetupValidationError("Измерение не может быть раньше изменения задания")
+        # «The last trial» of a parameter must be well defined: the moments of one task's trials are strictly increasing, so a
+        # second trial in the same instant still comes later (ordering by a random id would pick either).
+        newest = uow.recipes.trials(task.id, limit=1, offset=0)
+        if newest and newest[0].measured_at >= trial.measured_at:
+            trial = replace(trial, measured_at=newest[0].measured_at + timedelta(microseconds=1))
         uow.tasks.save(replace(task, version=task.version + 1, updated_at=now), expected_version=task.version)
         uow.recipes.add_measurement(trial)
         uow.audit.add(AuditEvent(uuid4(), task.id, "equipment_setup.trial_recorded", person.actor, now,

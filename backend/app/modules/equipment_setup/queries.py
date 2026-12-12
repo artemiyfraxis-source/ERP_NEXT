@@ -133,7 +133,7 @@ def list_operations(uow, *, principal, limit=100, after=None):
 
 
 def read_readiness(task_id, uow, *, principal):
-    """How the task was confirmed ready: who, when, the verdicts and — for an override — the reason. None until then."""
+    """How the task was confirmed ready: by ("trials" / "configuration"), who, when, the verdicts and — for an override — the reason. None until then."""
     with uow:
         person = _reader(principal, uow.context)
         task = uow.tasks.get(task_id)
@@ -145,7 +145,8 @@ def read_readiness(task_id, uow, *, principal):
             return None
         event = events[-1]
         details = event.details
-        return {"by": event.actor.name, "at": event.occurred_at, "override": details.get("override") == "true",
+        return {"by": details.get("by", "trials"), "who": event.actor.name, "at": event.occurred_at, "override": details.get("override") == "true",
+                "without_trials": json.loads(details.get("without_trials") or "[]"),
                 "reason": details.get("override_reason", ""), "out_of_tolerance": json.loads(details.get("out_of_tolerance") or "[]"),
                 "verdicts": json.loads(details.get("verdicts") or "[]")}
 
