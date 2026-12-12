@@ -18,7 +18,7 @@
 .pfs-zoom-now { display: inline-grid; place-items: center; min-width: 56px; padding: 0 8px; border-inline: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 .pfs-zoom .pfs-fit { border-left: 1px solid var(--border); color: var(--bg-teal-17); font-weight: 600; }
 
-.pfs-canvas { position: relative; flex: none; height: var(--pf-auto-h, 420px); min-height: 280px; overflow: hidden; outline: none; cursor: grab; touch-action: pan-y;
+.pfs-canvas { position: relative; isolation: isolate; flex: none; height: var(--pf-auto-h, 420px); min-height: 280px; overflow: hidden; outline: none; cursor: grab; touch-action: pan-y;
   background-color: var(--bg-teal-1); background-image: radial-gradient(var(--sheet-hover) 1px, transparent 1px); background-size: 16px 16px; }
 .pfs-canvas:active { cursor: grabbing; }
 .pfs-canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--primary); }
