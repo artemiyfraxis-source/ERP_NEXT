@@ -180,10 +180,10 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
   // Шапка и подвал — как в макете TC-MOCK 06: «Лист операции · ЭТК проект КБ «изделие» · ред.» слева, «ПФ · тираж» справа;
   // внизу обозначение документа, куда смотреть за полным текстом, дата печати.
   const product = str(kit.name).trim(), project = [str(kit.project).trim(), str(kit.index).trim()].filter(Boolean).join(" ");
-  const run = `<div class="run"><span><b>Лист операции</b> · ЭТК ${esc(project)}${product ? ` «${esc(product)}»` : ""} · ред. ${esc(revision)}${date ? ` от ${esc(date)}` : ""}</span>` +
+  const run = `<div class="run"><span><b>Лист операции</b> · ЭТК ${esc(project)}${product ? ` «${esc(product)}»` : ""} · ред. ${esc(revision)}</span>` +
     `<span>${esc([pf, batch ? `тираж ${batch} шт` : ""].filter(Boolean).join(" · "))}</span></div>`;
   const foot = `<div class="foot"><span>${esc(etkDocumentDesignation(kit, number))} · полный текст по СТО, дефекты и ссылки на нормы — в комплекте ТД</span>` +
-    `<span>напечатано ${esc(printedOn)}</span></div>`;
+    `<span>${date ? `ред. ${esc(revision)} от ${esc(date)} · ` : ""}напечатано ${esc(printedOn)}</span></div>`;
   const body = `<h1>${number}. ${esc(label)}</h1>` +
     `<p class="meta"><span>операция ${number} из ${operations.length}</span>${pf ? `<span>${esc(pf)}</span>` : ""}${time.missing ? `<span>время: ${GAP}</span>` : `<b>${esc(time.text)}</b>`}</p>` +
     (figure || own ? `<div class="fig">${figure}${own}</div>` : "") +
