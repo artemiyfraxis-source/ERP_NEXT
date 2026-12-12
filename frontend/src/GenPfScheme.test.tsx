@@ -113,7 +113,7 @@ describe("GenPfScheme", () => {
     fireEvent.click(block);
     const pf = screen.getByRole("group", { name: /^Карточка ПФ/ });
     expect(within(pf).getByLabelText(/^Вход/)).toHaveTextContent(/Провода нарезаны/);
-    expect(within(pf).getByLabelText(/^Выход/)).toHaveTextContent("Жгут готов");
+    expect(within(pf).getByLabelText(/^Выход/)).toHaveTextContent(/^Выход: \d.* на тираж$/);
     expect(screen.queryByText("Схема ПФ")).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
@@ -129,10 +129,10 @@ describe("GenPfScheme", () => {
     const cut = card(/^ПФ .*Провода нарезаны$/);
     expect(within(cut).getByLabelText("Вход")).toHaveTextContent("НВ4 0,5 красный — 6 мНВ4 0,5 черный — 6 м");
     // The cut wires have no norm in their result: 10 pieces × 2 per harness.
-    expect(within(cut).getByLabelText(/^Выход/)).toHaveTextContent(/Провода нарезаны\s*20\sшт/);
+    expect(within(cut).getByLabelText(/^Выход/)).toHaveTextContent(/Выход:\s*20\sшт на тираж/);
     const final = card(/^ПФ .*Жгут готов$/);
     expect(within(final).getByLabelText("Вход")).toHaveTextContent(/Контакт XH — 20 шт.*Колодка XH 4 — 10 шт.*Провода нарезаны/);
-    expect(within(final).getByLabelText(/^Выход/)).toHaveTextContent(/Жгут готов\s*10\sшт/);
+    expect(within(final).getByLabelText(/^Выход/)).toHaveTextContent(/Выход:\s*10\sшт на тираж/);
   });
 
   it("leaves the parts to the kit blocks of a «Сложная сборка» scheme", () => {

@@ -159,7 +159,7 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     // Вход и выход ПФ — в карточке выбранного блока.
     const card = screen.getByRole("group", { name: "Карточка ПФ 3" });
     expect(within(card).getByLabelText("Вход")).toHaveTextContent("ПФ 2 Провод с терминалом ×2");
-    expect(within(card).getByLabelText("Выход ПФ 3")).toHaveTextContent("→ Жгут");
+    expect(within(card).getByLabelText("Выход ПФ 3")).toHaveTextContent(/^Выход: \d[\d\s,]* шт на тираж$/);
   });
 
   it("shows the output name instead of a cumulative text", async () => {
@@ -170,7 +170,8 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     render(<EtkSheet card={card} principal={editor} onChange={() => undefined} />);
     fireEvent.click(within(await diagramOf()).getByRole("region", { name: "ПФ 3 · Жгут" }));
     const mount = screen.getByRole("group", { name: "Карточка ПФ 3" });
-    expect(within(mount).getByLabelText("Выход ПФ 3")).toHaveTextContent("→ Жгут");
+    // Выход — сколько на тираж, без названия (T2R); накопленный текст — только в подсказке.
+    expect(within(mount).getByLabelText("Выход ПФ 3")).toHaveTextContent(/^Выход: \d[\d\s,]* шт на тираж$/);
     expect(within(mount).getByLabelText("Выход ПФ 3")).not.toHaveTextContent("нарезаны");
   });
 

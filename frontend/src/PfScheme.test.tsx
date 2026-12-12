@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PfScheme, pfMinutes, pfSizesSame, pfZoomStorageKey, type PfBlockContext, type PfSchemeGeometry } from "./PfScheme";
-import { PF_FIXTURE_17, PF_FIXTURE_6, type PfFixture } from "./pfSchemeFixtures";
+import { PF_FIXTURE_17, PF_FIXTURE_6, PF_REAL_10, PF_REAL_12, PF_REAL_16, type PfFixture } from "./pfSchemeFixtures";
 
 /* Схема ПФ для чтения (TC-E T2, макеты TC-MOCK 01/02/05): выбор и подсветка, «Вписать», свёрнутые блоки большой
    схемы, сквозные слоты для T3a/T3b/T4/T5. */
@@ -183,6 +183,80 @@ describe("PfScheme — reading the scheme", () => {
     const labels = [...container.querySelectorAll(".pfs-label")].map((label) => label.textContent);
     expect(labels).not.toContain("6 проводов");
     expect(container.querySelector(".pfs-legend")).toBeNull();
+  });
+});
+
+describe("PfScheme — real-shaped cards (T2R)", () => {
+  it("keeps the legend and the hint under the canvas, never over the scheme", () => {
+    canvasSize(1272, 460);
+    const { container } = render(scheme(PF_REAL_10));
+    expect(container.querySelector(".pfs-canvas .pfs-legend, .pfs-canvas .pfs-hint")).toBeNull();
+    const foot = container.querySelector(".pfs-foot")!;
+    expect(foot.querySelector(".pfs-legend")).toHaveTextContent("комплект — набор деталей на всё изделие");
+    expect(foot.querySelector(".pfs-hint")).toHaveTextContent("тяните фон — двигать");
+    expect(foot.previousElementSibling).toHaveClass("pfs-canvas");
+  });
+
+  it("shortens or hides a long arrow label; the full text stays in the arrow's tooltip and the label's title", () => {
+    canvasSize(1272, 460);
+    const { container } = render(scheme(PF_REAL_12));
+    const long = "МС 0,35 синий — 2 шт, МС 0,35 белый — 2 шт, МС 0,35 серый — 1 шт";
+    const labels = [...container.querySelectorAll<HTMLElement>(".pfs-label")];
+    expect(labels.some((label) => label.textContent?.startsWith(long))).toBe(false);
+    const tips = [...container.querySelectorAll(".pfs-edge-hit title")].map((title) => title.textContent ?? "");
+    expect(tips.some((tip) => tip.includes(long))).toBe(true);
+    // Подпись короче полной — полная в её подсказке; перечень разных проводов — «7 поз.», не сумма штук.
+    const sum = labels.find((label) => label.title.includes(long));
+    expect(sum).toBeTruthy();
+    expect(sum!.textContent).toBe("7 поз.");
+    labels.forEach((label) => expect(label.title.length).toBeGreaterThan(label.textContent!.length));
+  });
+
+  it("folds the 16-block card at 1366 and shows full blocks at 2560; kit arrows carry no labels when folded", () => {
+    canvasSize(1272, 460);
+    const small = render(scheme(PF_REAL_16));
+    expect(small.container.querySelectorAll(".pfs-block.pfs-compact")).toHaveLength(16);
+    expect(Number(small.container.querySelector(".pfs-zoom-now")!.textContent!.replace(/\D/g, ""))).toBeGreaterThanOrEqual(70);
+    const kitTexts = ["ТТК 6/2", "Оплётка ПЭТ-4", "Маркировка «D»", "1 шт"];
+    const shown = [...small.container.querySelectorAll(".pfs-label")].map((label) => label.textContent ?? "");
+    expect(shown.filter((text) => kitTexts.some((kit) => text.startsWith(kit)))).toEqual([]);
+    small.unmount();
+    vi.restoreAllMocks();
+    canvasSize(2420, 800);
+    const big = render(scheme(PF_REAL_16));
+    expect(big.container.querySelectorAll(".pfs-block.pfs-compact")).toHaveLength(0);
+    expect(Number(big.container.querySelector(".pfs-zoom-now")!.textContent!.replace(/\D/g, ""))).toBeGreaterThanOrEqual(80);
+  });
+});
+
+describe("PfScheme — shared kit bus and trunks (T2R review)", () => {
+  const onEdges = (container: HTMLElement) => [...container.querySelectorAll(".pfs-edge.on")].map((path) => path.getAttribute("data-edge")).sort();
+
+  it("selecting a kit or a consumer highlights exactly its links, drawn over the bus; the legend explains the bus", () => {
+    canvasSize(2420, 800);
+    const { container } = render(scheme(PF_REAL_16));
+    expect(container.querySelector(".pfs-legend")).toHaveTextContent("линии комплектов идут общей шиной — связи блока видны по щелчку");
+    // ПФ 1 (k1) кормит только ветвь a4 — на общей шине горит одна его стрелка, остальные притушены.
+    fireEvent.click(box(/^ПФ 1 · /));
+    expect(onEdges(container)).toEqual(["k1>a4"]);
+    const paths = [...container.querySelectorAll(".pfs-edge")];
+    expect(paths[paths.length - 1]).toHaveClass("on");
+    expect(container.querySelectorAll(".pfs-edge.dim").length).toBe(paths.length - 1);
+    // Потребитель a1 (ПФ 9): его входы из комплектов и выход.
+    fireEvent.click(box(/^ПФ 9 · /));
+    expect(onEdges(container)).toEqual(["a1>s1", "braid>a1", "k2>a1", "mark>a1", "tubes>a1"]);
+    // На общих отрезках шины подсказки одной стрелки нет.
+    const tips = [...container.querySelectorAll(".pfs-edge-hit title")].map((title) => title.textContent ?? "");
+    expect(tips.some((tip) => tip.startsWith("ПФ 1 → "))).toBe(false);
+  });
+
+  it("names a trunk by its distinct sources and lists each source before its items", () => {
+    canvasSize(2420, 800);
+    const { container } = render(scheme(PF_REAL_16));
+    const trunk = [...container.querySelectorAll<HTMLElement>(".pfs-label")].find((label) => /^из \d+ комплект/.test(label.textContent ?? ""));
+    expect(trunk).toBeTruthy();
+    expect(trunk!.textContent).toBe("из 3 комплектов");
+    expect(trunk!.title).toBe("→ ПФ 13: ПФ 4 Резка хвостов + лужение: МС 0,2 синий ×2, белый ×2 — 4 шт; ПФ 5 Резка + обжим T-QX5510, зачистка — X7, X9: МС 0,2 синий ×2, белый, серый — 4 шт; ПФ 6 Резка трубок: ТТК 2/1 — 2 шт");
   });
 });
 
