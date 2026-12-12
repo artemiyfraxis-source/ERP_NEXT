@@ -92,7 +92,7 @@
 - [No metrology](no-metrology-service.md) — Technical dept develops СТО; no metrology role
 - [Finish first](finish-before-new-session.md) — No mid-task session hops; finish, then say context is full
 - [Adapter resource](adapter-resource-series-norm.md) — Series norm 500; control 12 мес/100; ADP1A +85 °C
-- [Renders first](design-renders-first.md) — Redesign = PNG mockups for approval before code
+- [Renders first](design-renders-first.md) — Render → build → compare result with the render; mockups before code
 - [Bridge duplicates](partner-bridge-duplicates.md) — Mistyped number → duplicate; 830К fix recipe
 - [Cut allowance](cut-length-allowance.md) — +10 per lug/splice end; mark tubes 6/3
 - [Portion issue](portion-issue-1to1.md) — N pieces 1:1 by norm; over-report warns
