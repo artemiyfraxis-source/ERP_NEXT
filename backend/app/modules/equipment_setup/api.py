@@ -14,10 +14,10 @@ from app.shared.http_auth import Principal, require_section
 
 from .application import AssignSetupCommand, ChangeSetupCommand, ConcurrentSetupUpdate, SetupAction, SetupPermissionError, SetupResourceConflict, assign_setup_task, change_setup_task
 from .domain import IssuedOperationRef, RecipeVersionRef
-from .infrastructure import task_payload
+from .infrastructure import _json, task_payload
 from .recipe_application import PublishRecipeCommand, RecordTrialCommand, publish_recipe, record_trial
 from .recipes import RecipeField
-from .queries import (describe_task, list_executors, list_machines, list_operations, list_recipes, list_tasks, list_trials, read_recipe,
+from .queries import (describe_task, list_executors, list_machines, list_operations, list_recipes, list_tasks, list_trials, read_readiness, read_recipe,
                       read_task, read_viewer)
 
 
@@ -39,6 +39,14 @@ def setup_uow_factory(request: Request):
     if factory is None:
         raise HTTPException(503, "Общий учёт занятости производства и наладки ещё не подключён")
     return factory
+
+
+def setup_read_uow_factory(request: Request):
+    """GETs read through their own unit of work: a read-only snapshot, no production-resources lock, no write transaction
+    (prod 23.11: every unit of work took that lock until it closed and the pool drained). Without a separate reading
+    factory (a bare test app) the writing one stands in."""
+    factory = getattr(request.app.state, "equipment_setup_read_uow_factory", None)
+    return factory if factory is not None else setup_uow_factory(request)
 
 
 class Payload(BaseModel):
@@ -75,13 +83,14 @@ class ChangePayload(Payload):
     action: SetupAction
     reason: str = Field(default="", max_length=2000)
     machine_available: bool | None = Field(default=None, strict=True)
+    override: bool = Field(default=False, strict=True)  # «Подтвердить готовность, несмотря на выход за допуск» (needs `reason`)
 
 
 class RecipeFieldPayload(Payload):
     label: str = Field(min_length=1, max_length=160)
     value: str = Field(min_length=1, max_length=500)
     unit: str = Field(default="", max_length=40)
-    tolerance: str = Field(default="", max_length=40)
+    tolerance: str = Field(default="", max_length=40)  # checked and normalised by RecipeField
 
 
 class PublishRecipePayload(Payload):
@@ -117,23 +126,23 @@ def _perform(action, serialize=task_payload):
 
 @router.post("/tasks")
 def assign(payload: AssignPayload, principal: SetupEditor,
-           factory: Annotated[Callable, Depends(setup_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
+           factory: Annotated[Callable, Depends(setup_uow_factory)], read: Annotated[Callable, Depends(setup_read_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
     def run():
         command = AssignSetupCommand(payload.idempotency_key, payload.expected_version,
             IssuedOperationRef(**payload.operation.model_dump()), payload.machine_id, payload.technician_id,
             RecipeVersionRef(**payload.recipe.model_dump()), payload.planned_start, payload.planned_finish)
         return assign_setup_task(command, factory(), principal=principal, now=now)
-    return _perform(run, _written(factory))
+    return _perform(run, _written(read))
 
 
 @router.post("/tasks/{task_id}/transition")
 def transition(task_id: UUID, payload: ChangePayload, principal: SetupEditor,
-               factory: Annotated[Callable, Depends(setup_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
+               factory: Annotated[Callable, Depends(setup_uow_factory)], read: Annotated[Callable, Depends(setup_read_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
     def run():
         command = ChangeSetupCommand(payload.idempotency_key, payload.expected_version, task_id,
-            payload.action, payload.reason, payload.machine_available)
+            payload.action, payload.reason, payload.machine_available, payload.override)
         return change_setup_task(command, factory(), principal=principal, now=now)
-    return _perform(run, _written(factory))
+    return _perform(run, _written(read))
 
 
 @router.post("/recipes/{recipe_id}/versions")
@@ -152,9 +161,20 @@ def _view_payload(view):
     return {**task_payload(view.task), "operation_info": view.operation}
 
 
-def _written(factory):
-    """A written task, labelled the same way as the list rows (a second short read)."""
-    return lambda task: _view_payload(describe_task(task, factory()))
+def _written(read_factory):
+    """A written task, labelled like the list rows by a second short READ. The write is already committed: if that read
+    fails the answer still carries the task (no label, `refresh`) instead of a 500 over a successful write."""
+    def result(task):
+        try:
+            return _view_payload(describe_task(task, read_factory()))
+        except Exception:  # noqa: BLE001 — the write succeeded; only the label is missing
+            return {**task_payload(task), "operation_info": None, "refresh": True}
+    return result
+
+
+def _trial_row(pair):
+    trial, verdict = pair
+    return {**_trial_result(trial), **verdict}
 
 
 def _trial_result(trial):
@@ -175,13 +195,13 @@ def trial(task_id: UUID, measurement_id: UUID, payload: TrialPayload,
 
 @router.get("/tasks/{task_id}")
 def get_task(task_id: UUID, principal: SetupReader,
-             factory: Annotated[Callable, Depends(setup_uow_factory)]):
+             factory: Annotated[Callable, Depends(setup_read_uow_factory)]):
     return _perform(lambda: read_task(task_id, factory(), principal=principal), _view_payload)
 
 
 @router.get("/tasks")
 def get_tasks(principal: SetupReader,
-              factory: Annotated[Callable, Depends(setup_uow_factory)],
+              factory: Annotated[Callable, Depends(setup_read_uow_factory)],
               limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_tasks(factory(), principal=principal, limit=limit, offset=offset),
         lambda items: {"items": [_view_payload(item) for item in items], "limit": limit, "offset": offset})
@@ -189,14 +209,10 @@ def get_tasks(principal: SetupReader,
 
 @router.get("/operations")
 def get_operations(principal: SetupReader,
-                   factory: Annotated[Callable, Depends(setup_uow_factory)],
-                   limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
-    return _perform(lambda: list_operations(factory(), principal=principal, limit=limit, offset=offset),
-        lambda items: {"items": [_json_item(item) for item in items], "limit": limit, "offset": offset})
-
-
-def _json_item(item):
-    return item if isinstance(item, dict) else task_payload(item)
+                   factory: Annotated[Callable, Depends(setup_read_uow_factory)],
+                   limit: Annotated[int, Query(ge=1, le=200)] = 100, after: Annotated[str | None, Query(max_length=200)] = None):
+    return _perform(lambda: list_operations(factory(), principal=principal, limit=limit, after=after),
+        lambda page: {"items": list(page["items"]), "limit": limit, "next_cursor": page["next_cursor"]})
 
 
 def _page_result(limit, offset, serialize=task_payload):
@@ -205,13 +221,13 @@ def _page_result(limit, offset, serialize=task_payload):
 
 @router.get("/viewer")
 def get_viewer(principal: SetupReader,
-               factory: Annotated[Callable, Depends(setup_uow_factory)]):
+               factory: Annotated[Callable, Depends(setup_read_uow_factory)]):
     return _perform(lambda: read_viewer(factory(), principal=principal))
 
 
 @router.get("/machines")
 def get_machines(principal: SetupReader,
-                 factory: Annotated[Callable, Depends(setup_uow_factory)],
+                 factory: Annotated[Callable, Depends(setup_read_uow_factory)],
                  limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_machines(factory(), principal=principal, limit=limit, offset=offset), _page_result(limit, offset))
 
@@ -220,7 +236,7 @@ def get_machines(principal: SetupReader,
 def get_assignment_context(card_id: UUID, card_revision: Annotated[int, Query(ge=1)],
                            production_task_id: UUID, production_operation_id: UUID, etk_position: Annotated[int, Query(ge=1)],
                            principal: SetupReader,
-                           factory: Annotated[Callable, Depends(setup_uow_factory)],
+                           factory: Annotated[Callable, Depends(setup_read_uow_factory)],
                            limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     def run():
         operation = IssuedOperationRef(card_id, card_revision, production_task_id, production_operation_id, etk_position)
@@ -231,7 +247,7 @@ def get_assignment_context(card_id: UUID, card_revision: Annotated[int, Query(ge
 @router.get("/executors")
 def get_executors(machine_id: UUID,
                   principal: SetupReader,
-                  factory: Annotated[Callable, Depends(setup_uow_factory)],
+                  factory: Annotated[Callable, Depends(setup_read_uow_factory)],
                   limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_executors(machine_id, factory(), principal=principal, limit=limit, offset=offset), _page_result(limit, offset))
 
@@ -239,7 +255,7 @@ def get_executors(machine_id: UUID,
 @router.get("/recipes")
 def get_recipes(machine_id: UUID,
                 principal: SetupReader,
-                factory: Annotated[Callable, Depends(setup_uow_factory)],
+                factory: Annotated[Callable, Depends(setup_read_uow_factory)],
                 limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_recipes(machine_id, factory(), principal=principal, limit=limit, offset=offset), _page_result(limit, offset))
 
@@ -247,13 +263,20 @@ def get_recipes(machine_id: UUID,
 @router.get("/recipes/{recipe_id}/versions/{version}")
 def get_recipe(recipe_id: UUID, version: int,
                principal: SetupReader,
-               factory: Annotated[Callable, Depends(setup_uow_factory)]):
+               factory: Annotated[Callable, Depends(setup_read_uow_factory)]):
     return _perform(lambda: read_recipe(recipe_id, version, factory(), principal=principal))
 
 
 @router.get("/tasks/{task_id}/trials")
 def get_trials(task_id: UUID, principal: SetupReader,
-               factory: Annotated[Callable, Depends(setup_uow_factory)],
+               factory: Annotated[Callable, Depends(setup_read_uow_factory)],
                limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_trials(task_id, factory(), principal=principal, limit=limit, offset=offset),
-        _page_result(limit, offset, _trial_result))
+        _page_result(limit, offset, _trial_row))
+
+
+@router.get("/tasks/{task_id}/readiness")
+def get_readiness(task_id: UUID, principal: SetupReader,
+                  factory: Annotated[Callable, Depends(setup_read_uow_factory)]):
+    """How the task was confirmed ready (who, when, verdicts, the override reason), `null` before that."""
+    return _perform(lambda: read_readiness(task_id, factory(), principal=principal), lambda value: None if value is None else _json(value))

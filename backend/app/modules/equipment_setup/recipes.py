@@ -1,11 +1,28 @@
 """Immutable manually recorded recipes: geometry is not a machine command or a trial verdict."""
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from uuid import UUID
 
 from .domain import SetupValidationError, _instant, _integer, _required, _uuid
+
+
+_NUMBER = re.compile(r"^[+-]?\d+(?:[.,]\d+)?$")
+_TOLERANCE = re.compile(r"^\d+(?:[.,]\d+)?$")
+TOLERANCE_DECIMALS = 6
+
+
+def as_decimal(text) -> Decimal | None:
+    """«325,00» / «6.5» / «-2» → Decimal; anything else (words, exponents, NaN) → None."""
+    text = str(text or "").strip().replace(" ", "")
+    if not _NUMBER.match(text):
+        return None
+    try:
+        return Decimal(text.replace(",", "."))
+    except InvalidOperation:
+        return None
 
 
 @dataclass(frozen=True)
@@ -23,6 +40,13 @@ class RecipeField:
             object.__setattr__(self, key, value.strip())
         if not self.label or not self.value:
             raise SetupValidationError("Укажите название и значение поля рецепта")
+        if self.tolerance:
+            # A tolerance is a number ≥ 0 (comma or dot, ≤ 6 decimals) on a numeric value; stored with a dot. Never ignored silently.
+            if not _TOLERANCE.match(self.tolerance) or len(self.tolerance.replace(",", ".").partition(".")[2]) > TOLERANCE_DECIMALS:
+                raise SetupValidationError(f"Допуск «{self.label}»: неотрицательное число, не более {TOLERANCE_DECIMALS} знаков после запятой")
+            if as_decimal(self.value) is None:
+                raise SetupValidationError(f"Допуск «{self.label}»: у параметра с допуском значение должно быть числом")
+            object.__setattr__(self, "tolerance", self.tolerance.replace(",", "."))
 
 
 def fields(values: tuple[RecipeField, ...]) -> None:
@@ -92,6 +116,59 @@ class SetupTrialMeasurement:
         if abs(self.value) > TRIAL_MAX or self.value.as_tuple().exponent < -TRIAL_DECIMALS:
             raise SetupValidationError(f"Измерение: не больше {TRIAL_MAX} по модулю и не более {TRIAL_DECIMALS} знаков после запятой")
         object.__setattr__(self, "measured_at", _instant(self.measured_at))
+
+
+@dataclass(frozen=True)
+class ParameterVerdict:
+    """One checked parameter of the recipe against the last trial of it: «в допуске» / «вне допуска» / no trial yet."""
+    label: str
+    unit: str
+    nominal: str
+    tolerance: str
+    measured: str | None
+    deviation: str | None
+    verdict: str  # "ok" | "bad" | "missing"
+
+
+def judge(nominal: Decimal, tolerance: Decimal, measured: Decimal) -> tuple[Decimal, bool]:
+    """Deviation from the nominal and «within tolerance» — exact decimals, the edge of the tolerance is inside."""
+    deviation = measured - nominal
+    return deviation, abs(deviation) <= tolerance
+
+
+def signed(value: Decimal) -> str:
+    return f"{value:f}" if value == 0 else f"{value:+f}"
+
+
+def checked_parameters(recipe) -> tuple[RecipeField, ...]:
+    """The recipe fields a trial is checked against: a numeric value with a tolerance (the rest are plain settings)."""
+    return tuple(item for item in (*recipe.geometry, *recipe.panel_settings) if item.tolerance and as_decimal(item.value) is not None)
+
+
+def review(recipe, trials) -> tuple[ParameterVerdict, ...]:
+    """The verdict per checked parameter from its LAST trial (`trials` in any order) of this very recipe version."""
+    latest = {}
+    for trial in sorted(trials, key=lambda item: item.measured_at, reverse=True):
+        if (trial.recipe_id, trial.recipe_version) == (recipe.recipe_id, recipe.version):
+            latest.setdefault(trial.label.strip().casefold(), trial)
+    result = []
+    for field in checked_parameters(recipe):
+        trial = latest.get(field.label.strip().casefold())
+        if trial is None:
+            result.append(ParameterVerdict(field.label, field.unit, field.value, field.tolerance, None, None, "missing"))
+            continue
+        deviation, ok = judge(as_decimal(field.value), as_decimal(field.tolerance), trial.value)
+        result.append(ParameterVerdict(field.label, field.unit, field.value, field.tolerance, str(trial.value), signed(deviation), "ok" if ok else "bad"))
+    return tuple(result)
+
+
+def trial_verdict(recipe, trial) -> dict:
+    """What the journal shows for one trial, from the recipe version the trial itself is pinned to."""
+    field = next((item for item in checked_parameters(recipe) if item.label.strip().casefold() == trial.label.strip().casefold()), None) if recipe else None
+    if field is None:
+        return {"nominal": None, "tolerance": None, "deviation": None, "verdict": None}
+    deviation, ok = judge(as_decimal(field.value), as_decimal(field.tolerance), trial.value)
+    return {"nominal": field.value, "tolerance": field.tolerance, "deviation": signed(deviation), "verdict": "ok" if ok else "bad"}
 
 
 # --- ОБ.019 (Eastontech EW-3185+L): proposal from the last recorded recipe, else the ETK nominal (owner 18.11.2026) ---

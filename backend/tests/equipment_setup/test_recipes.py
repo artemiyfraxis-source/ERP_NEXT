@@ -55,6 +55,6 @@ def test_trial_value_at_the_bounds_is_kept():
 
 def test_recipe_field_tolerance_is_optional_and_trimmed():
     assert RecipeField("Длина", "325", "мм").tolerance == ""
-    assert RecipeField("Длина", "325", "мм", " 0,5 ").tolerance == "0,5"
+    assert RecipeField("Длина", "325", "мм", " 0,5 ").tolerance == "0.5"
     with pytest.raises(ValueError):
         RecipeField("Длина", "325", "мм", "x" * 41)

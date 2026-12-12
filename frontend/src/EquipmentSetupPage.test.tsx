@@ -2,9 +2,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { EquipmentSetupPage } from "./EquipmentSetupPage";
 import { EquipmentRecipeEditor } from "./EquipmentRecipeEditor";
-import { EquipmentSetupTrials, checkedParameters, judge, readiness, readinessText } from "./EquipmentSetupTrials";
+import { EquipmentSetupTrials, checkedParameters, readiness, readinessText, showDeviation } from "./EquipmentSetupTrials";
 import { EquipmentSetupForm } from "./EquipmentSetupForm";
-import { overdueText, setupOperationChoices } from "./EquipmentSetupPage";
+import { overdueText, readyNote, setupOperationChoices } from "./EquipmentSetupPage";
 import { equipmentSetupApi, type SetupRecipe, type SetupTask } from "./equipmentSetupApi";
 import { productionApi } from "./api";
 
@@ -59,20 +59,21 @@ it("publishes manual sections separately without guessed presets", async () => {
 const recipe: SetupRecipe = { recipe_id: "recipe", version: 1, machine_id: "machine-1", title: "Резка ПВАМ 0,35", source: "Панель станка", created_at: task.created_at, created_by: "person",
   geometry: [{ label: "Длина", value: "325,00", unit: "мм", tolerance: "0,5" }, { label: "Зачистка с начала", value: "6,00", unit: "мм", tolerance: "0,3" }, { label: "Комментарий", value: "A", unit: "" }],
   panel_settings: [{ label: "Скорость", value: "12", unit: "" }] };
-const trial = (label: string, value: string, at: string) => ({ id: `${label}-${at}`, task_id: task.id, recipe_id: "recipe", recipe_version: 1, label, value, unit: "мм", measured_by: "person", measured_at: `2026-11-04T08:${at}:00+03:00` });
+const NOMINAL: Record<string, [number, number]> = { "Длина": [325, 0.5], "Зачистка с начала": [6, 0.3] };
+/** A trial as the server returns it: the verdict and deviation are the server's (here computed the same way for the fixture). */
+const trial = (label: string, value: string, at: string) => {
+  const [nominal, tolerance] = NOMINAL[label] ?? [0, 0], deviation = Number(value.replace(",", ".")) - nominal;
+  return { id: `${label}-${at}`, task_id: task.id, recipe_id: "recipe", recipe_version: 1, label, value, unit: "мм", measured_by: "person", measured_at: `2026-11-04T08:${at}:00+03:00`,
+    nominal: String(nominal), tolerance: String(tolerance), deviation: `${deviation >= 0 ? "+" : "-"}${Math.abs(deviation).toFixed(2)}`, verdict: Math.abs(deviation) <= tolerance + 1e-9 ? "ok" as const : "bad" as const };
+};
 const noop = () => undefined;
 
 it("checks only recipe parameters that carry a number and a tolerance", () => {
   expect(checkedParameters(recipe).map(item => item.label)).toEqual(["Длина", "Зачистка с начала"]);
 });
-it("computes the deviation and verdict exactly, including the edge of the tolerance", () => {
-  const length = { nominal: "325.00", tolerance: "0.5" };
-  expect(judge(length, "325,2")).toEqual({ deviation: "+0,20", ok: true });
-  expect(judge(length, "324,5")).toEqual({ deviation: "−0,50", ok: true });
-  expect(judge(length, "325,51")).toEqual({ deviation: "+0,51", ok: false });
-  expect(judge({ nominal: "6.00", tolerance: "0.3" }, "6.3")).toEqual({ deviation: "+0,30", ok: true });
-  expect(judge(length, "325")?.deviation).toBe("0,00");
-  expect(judge(length, "abc")).toBeNull();
+it("only shows the server's deviation, with a comma and a real minus", () => {
+  expect(showDeviation("+0.20")).toBe("+0,20");
+  expect(showDeviation("-0.50")).toBe("−0,50");
 });
 it("never counts an out-of-tolerance or missing trial as passed", () => {
   const parameters = checkedParameters(recipe);
@@ -199,14 +200,14 @@ it("view-as has no mutation controls even when server reports assignment capabil
 const operation = (id: string, project: string, name: string) => ({ label: `${project} · КБ1 · ${name} · ЭТК 2, рев. 3`, project, item: "КБ1", operation: name, etk_position: 2, card_revision: 3, card_id: "card", production_task_id: id, production_operation_id: `${id}-op` });
 it("offers only the machine operations the server lists, and loads later pages without replacing the first", async () => {
   vi.mocked(equipmentSetupApi.viewer).mockResolvedValue({ actor_id: "person", site: "ЦАР", can_assign: true, writable: true });
-  vi.mocked(equipmentSetupApi.operations).mockResolvedValueOnce({ items: [operation("first", "ПЕРВЫЙ", "Резка")], limit: 1, offset: 0 }).mockResolvedValueOnce({ items: [operation("second", "ВТОРОЙ", "Разделка")], limit: 100, offset: 1 });
+  vi.mocked(equipmentSetupApi.operations).mockResolvedValueOnce({ items: [operation("first", "ПЕРВЫЙ", "Резка")], limit: 1, next_cursor: "cursor-1" }).mockResolvedValueOnce({ items: [operation("second", "ВТОРОЙ", "Разделка")], limit: 100, next_cursor: null });
   render(<EquipmentSetupPage />);
   fireEvent.click(await screen.findByRole("button", { name: "Назначить наладку" }));
   expect(await screen.findByRole("option", { name: /ПЕРВЫЙ/ })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Ещё операции" }));
   await screen.findByRole("option", { name: /ВТОРОЙ/ });
   expect(screen.getByRole("option", { name: /ПЕРВЫЙ/ })).toBeInTheDocument();
-  expect(equipmentSetupApi.operations).toHaveBeenLastCalledWith(1);
+  expect(equipmentSetupApi.operations).toHaveBeenLastCalledWith("cursor-1");
   expect(productionApi.list).not.toHaveBeenCalled();
   expect(setupOperationChoices([operation("x", "П", "Резка")])[0].operation).toMatchObject({ production_task_id: "x", production_operation_id: "x-op", etk_position: 2 });
 });
@@ -237,4 +238,43 @@ it("shows the server's reason for an operation that can't take setup as is, not 
   expect(await screen.findByRole("alert")).toHaveTextContent(/^Площадка не определена — назначьте исполнителя или выберите станок$/);
   expect(screen.queryByText(/не найдена/)).not.toBeInTheDocument();
   expect(screen.queryByText(/нет подтверждённых станков/)).not.toBeInTheDocument();
+});
+
+it("asks for a short reason before confirming readiness out of tolerance, and sends it as an override", async () => {
+  vi.mocked(equipmentSetupApi.trials).mockResolvedValue(result([trial("Длина", "325,2", "12"), trial("Зачистка с начала", "6,5", "17")]));
+  const confirm = vi.fn();
+  render(<EquipmentSetupTrials task={task} recipe={recipe} canRecord canConfirm onConfirm={confirm} changed={noop} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Подтвердить готовность, несмотря на выход за допуск" }));
+  expect(confirm).not.toHaveBeenCalled();
+  const send = screen.getByRole("button", { name: "Подтвердить с выходом за допуск" });
+  expect(send).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Причина выхода за допуск"), { target: { value: "Допуск КД шире" } });
+  fireEvent.click(send);
+  expect(confirm).toHaveBeenCalledWith("Допуск КД шире");
+});
+it("confirms without a reason when every parameter is in tolerance", async () => {
+  vi.mocked(equipmentSetupApi.trials).mockResolvedValue(result([trial("Длина", "325,2", "12"), trial("Зачистка с начала", "6,1", "17")]));
+  const confirm = vi.fn();
+  render(<EquipmentSetupTrials task={task} recipe={recipe} canRecord canConfirm onConfirm={confirm} changed={noop} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Подтвердить готовность наладки" }));
+  expect(confirm).toHaveBeenCalledWith();
+});
+it("words how the readiness was confirmed, an override with parameters, reason, who and when", () => {
+  const base = { by: "Волков Дмитрий", at: "2026-11-04T09:00:00+03:00", reason: "", out_of_tolerance: [], verdicts: [] };
+  expect(readyNote(null)).toBe("");
+  expect(readyNote({ ...base, override: true, reason: "Допуск КД шире", out_of_tolerance: ["Зачистка с начала"] })).toMatch(/^Готовность подтверждена с выходом за допуск: Зачистка с начала — Допуск КД шире \(Волков Дмитрий, /);
+  expect(readyNote({ ...base, override: false })).toMatch(/^Готовность подтверждена: все проверяемые параметры в допуске \(Волков Дмитрий/);
+});
+it("keeps the row's label when a write comes back without one, instead of showing an unknown operation", async () => {
+  vi.mocked(equipmentSetupApi.transition).mockResolvedValue({ ...task, version: 3, status: "Blocked", blocked_reason: "Нет ножей", blocked_machine_available: true, operation_info: null, refresh: true });
+  vi.mocked(equipmentSetupApi.viewer).mockResolvedValue({ actor_id: "person", site: "ЦАР", can_assign: false, writable: true });
+  render(<EquipmentSetupPage />);
+  fireEvent.click(await screen.findByText("ОБ.027.2"));
+  fireEvent.click(await screen.findByRole("button", { name: "Заблокировать" }));
+  fireEvent.change(screen.getByLabelText("Причина блокировки"), { target: { value: "Нет ножей" } });
+  fireEvent.change(screen.getByLabelText("Станок доступен другим работам?"), { target: { value: "yes" } });
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить блокировку" }));
+  await waitFor(() => expect(equipmentSetupApi.transition).toHaveBeenCalled());
+  expect((await screen.findAllByText("Резка с разделкой (А и В)")).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/Операция недоступна/)).not.toBeInTheDocument();
 });

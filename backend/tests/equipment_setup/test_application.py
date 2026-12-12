@@ -27,6 +27,9 @@ class Items:
     def add(self, item):
         self.items.append(item)
 
+    def for_aggregate(self, aggregate_id, event_types):
+        return [item for item in self.items if item.aggregate_id == aggregate_id and item.event_type in event_types]
+
 
 class Tasks:
     def __init__(self):
@@ -95,12 +98,13 @@ class Context:
     def recipe_exists(self, reference, machine_id):
         return (reference, machine_id) in self.recipes
 
-    def describe_operation(self, operation):
-        return {"label": f"999К.4 · КБ1 · Резка · ЭТК {operation.etk_position}, рев. {operation.card_revision}", "project": "999К.4",
-                "item": "КБ1", "operation": "Резка", "etk_position": operation.etk_position, "card_revision": operation.card_revision}
+    def describe_operations(self, operations):
+        return tuple({"label": f"999К.4 · КБ1 · Резка · ЭТК {item.etk_position}, рев. {item.card_revision}", "project": "999К.4",
+                      "item": "КБ1", "operation": "Резка", "etk_position": item.etk_position, "card_revision": item.card_revision}
+                     for item in operations)
 
-    def setup_operations(self, *, site, limit, offset):
-        return tuple(self.operation_items)[offset:offset + limit]
+    def setup_operations(self, *, site, limit, after=None):
+        return {"items": tuple(self.operation_items)[:limit], "next_cursor": None}
 
     operation_items = ()
 
@@ -131,6 +135,18 @@ class Reservations:
             self.release(task)
 
 
+class PlainRecipes:
+    """Every pinned recipe version exists and checks nothing (no tolerance): «Готова» needs no trials."""
+
+    def get(self, identifier, version):
+        from datetime import UTC, datetime
+        from app.modules.equipment_setup.recipes import ManualRecipeVersion, RecipeField
+        return ManualRecipeVersion(identifier, version, uuid4(), "Рецепт", (), (RecipeField("Поле", "12"),), "Панель", uuid4(), datetime.now(UTC))
+
+    def trials(self, task_id, *, limit, offset):
+        return ()
+
+
 class Uow:
     PORTS = ("tasks", "commands", "context", "reservations", "transitions", "audit", "outbox")
 
@@ -142,6 +158,7 @@ class Uow:
         self.transitions = Items()
         self.audit = Items()
         self.outbox = Items()
+        self.recipes = PlainRecipes()
         self.commits = 0
         self.fail_commit = False
 

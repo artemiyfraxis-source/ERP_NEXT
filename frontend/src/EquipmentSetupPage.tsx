@@ -8,7 +8,7 @@ import { StatusChip } from "./StatusChip";
 import { EquipmentSetupForm, type SetupOperationChoice } from "./EquipmentSetupForm";
 import { EquipmentRecipeEditor } from "./EquipmentRecipeEditor";
 import { EquipmentSetupTrials, checkedParameters } from "./EquipmentSetupTrials";
-import { equipmentSetupApi, type SetupAction, type SetupExecutor, type SetupMachine, type SetupOperationItem, type SetupRecipe, type SetupStatus, type SetupTask, type SetupViewer } from "./equipmentSetupApi";
+import { equipmentSetupApi, type SetupAction, type SetupExecutor, type SetupMachine, type SetupReadiness, type SetupOperationItem, type SetupRecipe, type SetupStatus, type SetupTask, type SetupViewer } from "./equipmentSetupApi";
 import { Ob019SetupPanel } from "./Ob019SetupPanel";
 import "./equipmentSetup.css";
 
@@ -40,7 +40,7 @@ export function EquipmentSetupPage({ principal, embedded = false }: { principal?
   const machineLabel = (id: string) => machines.find(item => item.id === id)?.inventory_number || "Станок не найден";
   const [viewer, setViewer] = useState<SetupViewer | null>(null), [loaded, setLoaded] = useState(false), [error, setError] = useState(""), [contextError, setContextError] = useState("");
   const [more, setMore] = useState(false), [busy, setBusy] = useState(false), [create, setCreate] = useState(false), [selected, setSelected] = useState<SetupTask | null>(null);
-  const [operationsMore, setOperationsMore] = useState(false), [operationsBusy, setOperationsBusy] = useState(false);
+  const [operationsCursor, setOperationsCursor] = useState<string | null>(null), [operationsBusy, setOperationsBusy] = useState(false);
   const [refresh, setRefresh] = useState(0), [panel, setPanel] = useState(false);
   // ОБ.019 — станок с мостом в ERP: своя панель наладки (предложение, значения станка, журнал правок).
   const ob019 = machines.find(item => isOb019(item.inventory_number));
@@ -54,19 +54,27 @@ export function EquipmentSetupPage({ principal, embedded = false }: { principal?
   // Что можно назначить — спрашивает мастер при открытии формы; наладчик список операций не читает вовсе.
   useEffect(() => {
     if (!create || !viewer?.can_assign) return;
-    let alive = true; setOperations([]); setOperationsMore(false); setContextError(""); setOperationsBusy(true);
-    equipmentSetupApi.operations().then(result => { if (alive) { setOperations(result.items); setOperationsMore(result.items.length === result.limit); } })
+    let alive = true; setOperations([]); setOperationsCursor(null); setContextError(""); setOperationsBusy(true);
+    equipmentSetupApi.operations().then(result => { if (alive) { setOperations(result.items); setOperationsCursor(result.next_cursor); } })
       .catch(reason => { if (alive) setContextError(failureText(reason, "Не удалось загрузить операции со станком")); }).finally(() => { if (alive) setOperationsBusy(false); });
     return () => { alive = false; };
   }, [create, viewer?.can_assign]);
   const choices = useMemo(() => setupOperationChoices(operations), [operations]);
-  const changed = (task: SetupTask) => { setTasks(rows => rows.some(item => item.id === task.id) ? rows.map(item => item.id === task.id ? task : item) : [task, ...rows]); setSelected(task); setCreate(false); };
+  // A write's answer may come without its label (`operation_info: null`, the label read failed after the commit): keep the
+  // label the row already had, or ask for a reload of the list.
+  const changed = (written: SetupTask) => {
+    const known = tasks.find(item => item.id === written.id)?.operation_info;
+    const task = written.operation_info ? written : { ...written, operation_info: known ?? null };
+    setTasks(rows => rows.some(item => item.id === task.id) ? rows.map(item => item.id === task.id ? task : item) : [task, ...rows]);
+    setSelected(task); setCreate(false);
+    if (written.refresh && !known) setRefresh(value => value + 1);
+  };
   async function moreOperations() {
-    if (operationsBusy) return;
+    if (operationsBusy || !operationsCursor) return;
     setOperationsBusy(true); setContextError("");
     try {
-      const next = await equipmentSetupApi.operations(operations.length);
-      setOperations(rows => [...rows, ...next.items]); setOperationsMore(next.items.length === next.limit);
+      const next = await equipmentSetupApi.operations(operationsCursor);
+      setOperations(rows => [...rows, ...next.items]); setOperationsCursor(next.next_cursor);
     } catch (reason) { setContextError(failureText(reason, "Не удалось загрузить следующие операции")); }
     finally { setOperationsBusy(false); }
   }
@@ -83,18 +91,18 @@ export function EquipmentSetupPage({ principal, embedded = false }: { principal?
         { key: "project", title: "Проект", value: task => task.operation_info?.project || "—", render: task => <strong>{task.operation_info?.project || "—"}</strong> },
         { key: "item", title: "Изделие", value: task => task.operation_info?.item || "—" },
         { key: "operation", title: "Операция", value: task => task.operation_info?.operation || "Операция недоступна", grow: true, wrap: true },
-        { key: "etk", title: "Опер. ЭТК", value: task => task.operation.etk_position, numeric: true },
-        { key: "revision", title: "Рев.", value: task => task.operation.card_revision, numeric: true },
+        { key: "status", title: "Статус", value: task => statuses[task.status], render: task => <StatusChip tone={tones[task.status]}>{statuses[task.status]}</StatusChip>, filter: true },
+        { key: "overdue", title: "Срок", value: task => overdueText(task) || "—", render: task => overdueText(task) ? <span className="trial-bad">{overdueText(task)}</span> : <span className="dash">—</span> },
         { key: "start", title: "Начало", value: task => formatMoment(task.planned_start) },
         { key: "finish", title: "Конец", value: task => formatMoment(task.planned_finish) },
-        { key: "overdue", title: "Срок", value: task => overdueText(task) || "—", render: task => overdueText(task) ? <span className="trial-bad">{overdueText(task)}</span> : <span className="dash">—</span> },
-        { key: "status", title: "Статус", value: task => statuses[task.status], render: task => <StatusChip tone={tones[task.status]}>{statuses[task.status]}</StatusChip>, filter: true },
+        { key: "etk", title: "Опер. ЭТК", value: task => task.operation.etk_position, numeric: true },
+        { key: "revision", title: "Рев.", value: task => task.operation.card_revision, numeric: true },
         { key: "recipe", title: "Версия рецепта", value: task => task.recipe.version, numeric: true },
       ]} />}
       {more && <button className="secondary" disabled={busy} onClick={async () => { setBusy(true); try { const next = await equipmentSetupApi.tasks(tasks.length); setTasks([...tasks, ...next.items]); setMore(next.items.length === next.limit); } catch (reason) { setError(failureText(reason, "Не удалось загрузить задания")); } finally { setBusy(false); } }}>Показать ещё задания</button>}
     </section>}
     {create && <EquipmentSetupForm choices={choices} close={() => setCreate(false)} saved={changed}
-      moreChoices={operationsMore ? () => void moreOperations() : undefined} loadingChoices={operationsBusy} choicesError={contextError} />}
+      moreChoices={operationsCursor ? () => void moreOperations() : undefined} loadingChoices={operationsBusy} choicesError={contextError} />}
     {panel && ob019 && viewer && <Ob019SetupPanel machineId={ob019.id} viewer={viewer} close={() => setPanel(false)} />}
     {selected && viewer && <SetupDetail key={selected.id} task={selected} viewer={viewer} machine={machines.find(item => item.id === selected.machine_id)} changed={changed} close={() => setSelected(null)} />}
   </div>;
@@ -116,15 +124,24 @@ function SetupDetail({ task, viewer, machine, changed, close }: { task: SetupTas
       .then(([version, executors]) => { if (alive) { setRecipe(version); setPeople(executors.items); } }).catch(value => { if (alive) setError(failureText(value, "Не удалось загрузить рецепт и исполнителя")); }).finally(() => { if (alive) setLoaded(true); });
     return () => { alive = false; };
   }, [task.recipe.recipe_id, task.recipe.version, task.machine_id]);
+  const [readiness, setReadiness] = useState<SetupReadiness | null>(null);
+  useEffect(() => {
+    if (task.status !== "Ready") { setReadiness(null); return; }
+    let alive = true;
+    equipmentSetupApi.readiness(task.id).then(value => { if (alive) setReadiness(value); }).catch(() => { if (alive) setReadiness(null); });
+    return () => { alive = false; };
+  }, [task.id, task.status]);
   async function reload() { try { changed(await equipmentSetupApi.task(task.id)); } catch (value) { setError(failureText(value, "Не удалось обновить задание")); } }
-  async function transition(action: SetupAction) {
+  async function transition(action: SetupAction, override = "") {
     if (busy) return;
     if (action === "block" && (!reason.trim() || available === "")) { setError("Укажите причину и доступность станка"); return; }
     if (action === "cancel" && !reason.trim()) { setError("Укажите причину отмены"); return; }
-    const fingerprint = JSON.stringify([task.id, task.version, action, reason, available]);
+    const fingerprint = JSON.stringify([task.id, task.version, action, reason, available, override]);
     if (attempt.current.fingerprint !== fingerprint) attempt.current = { fingerprint, key: crypto.randomUUID() };
     setBusy(true); setError("");
-    try { changed(await equipmentSetupApi.transition(task, action, attempt.current.key, action === "block" || action === "cancel" ? reason : "", action === "block" ? available === "yes" : null)); setMode(null); setReason(""); }
+    try { changed(override
+      ? await equipmentSetupApi.transition(task, action, attempt.current.key, override, null, true)
+      : await equipmentSetupApi.transition(task, action, attempt.current.key, action === "block" || action === "cancel" ? reason : "", action === "block" ? available === "yes" : null)); setMode(null); setReason(""); }
     catch (value) { setError(failureText(value, "Не удалось изменить статус")); } finally { setBusy(false); }
   }
   const info = task.operation_info, technician = people.find(person => person.id === task.technician_id)?.name || (loaded ? "Недоступен в текущем списке" : "Загрузка…");
@@ -151,12 +168,21 @@ function SetupDetail({ task, viewer, machine, changed, close }: { task: SetupTas
       {mode === "block" && <label>Станок доступен другим работам?<select name="available" required value={available} disabled={busy} onChange={event => setAvailable(event.target.value)}><option value="">Укажите явно</option><option value="yes">Да, освободить станок</option><option value="no">Нет, оставить занятым</option></select></label>}
       <div className="setup-actions"><button className="primary" disabled={busy}>{mode === "block" ? "Подтвердить блокировку" : "Подтвердить отмену"}</button><button type="button" className="secondary" onClick={() => setMode(null)}>Не менять</button></div>
     </form>}
-    {task.status === "Ready" && <p className="success-banner" role="status">Наладка готова.</p>}
-    <EquipmentSetupTrials task={task} recipe={recipe} canRecord={own} canConfirm={confirms} confirmBusy={busy} onConfirm={() => void transition("ready")} changed={() => void reload()} />
+    {task.status === "Ready" && <p className={readiness?.override ? "warning-inline" : "success-banner"} role="status">{readyNote(readiness) || "Наладка готова."}</p>}
+    <EquipmentSetupTrials task={task} recipe={recipe} canRecord={own} canConfirm={confirms} confirmBusy={busy} onConfirm={override => void transition("ready", override ?? "")} readyNote={task.status === "Ready" ? readyNote(readiness) : ""} changed={() => void reload()} />
     {!loaded ? <p className="empty">Загрузка рецепта…</p> : recipe && <section><div className="page-head"><h3>{recipe.title} · версия {recipe.version}</h3>{canManage && machine && <button className="secondary small" onClick={() => setEditor(true)}>Записать новую версию</button>}</div>
       {settings.length > 0 && <dl className="setup-settings">{settings.map(field => <div key={field.label}><dt>{field.label}</dt><dd>{field.value} {field.unit}</dd></div>)}</dl>}
       <p className="setup-source">Источник: {recipe.source}</p>
     </section>}
     {editor && machine && recipe && <EquipmentRecipeEditor machine={machine} initial={recipe} close={() => setEditor(false)} saved={() => { setEditor(false); setNotice("Новая версия сохранена. Это задание остаётся на закреплённой версии рецепта."); }} />}
   </div></PageWindow>;
+}
+
+/** «Готовность подтверждена с выходом за допуск: <параметры> — <причина> (<кто>, <когда>)»; без выхода — кто и когда. */
+export function readyNote(record: SetupReadiness | null): string {
+  if (!record) return "";
+  const who = `${record.by}, ${formatMoment(record.at)}`;
+  return record.override
+    ? `Готовность подтверждена с выходом за допуск: ${record.out_of_tolerance.join(", ")} — ${record.reason} (${who})`
+    : `Готовность подтверждена: все проверяемые параметры в допуске (${who})`;
 }

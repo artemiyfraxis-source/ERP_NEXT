@@ -19,7 +19,6 @@ const decimals = (value: string) => (value.split(".")[1] ?? "").length;
 const ruNumber = (value: number, digits: number) => value.toFixed(digits).replace(".", ",");
 
 export interface CheckedParameter { label: string; unit: string; nominal: string; tolerance: string }
-export interface Judgement { deviation: string; ok: boolean }
 
 /** Параметры рецепта, которые проверяются пробой: число и допуск ≥ 0 (остальные поля рецепта — просто настройки). */
 export function checkedParameters(recipe: Pick<SetupRecipe, "geometry" | "panel_settings"> | null): CheckedParameter[] {
@@ -32,16 +31,8 @@ export function checkedParameters(recipe: Pick<SetupRecipe, "geometry" | "panel_
   return result;
 }
 
-/** Отклонение от номинала и «в допуске»; целые в сотых долях — без ошибки двоичной дроби на границе допуска. */
-export function judge(parameter: Pick<CheckedParameter, "nominal" | "tolerance">, measured: string): Judgement | null {
-  const value = plainNumber(measured);
-  if (value === null) return null;
-  const digits = Math.max(decimals(parameter.nominal), decimals(parameter.tolerance), decimals(value));
-  const scale = 10 ** digits, scaled = (text: string) => Math.round(Number(text) * scale);
-  const delta = scaled(value) - scaled(parameter.nominal);
-  const shown = ruNumber(Math.abs(delta) / scale, digits);
-  return { deviation: delta === 0 ? shown : `${delta > 0 ? "+" : "−"}${shown}`, ok: Math.abs(delta) <= scaled(parameter.tolerance) };
-}
+/** «+0.20» → «+0,20», «-0.10» → «−0,10» (вердикт и отклонение считает сервер; здесь только вид). */
+export const showDeviation = (value: string | null | undefined) => (value ?? "").replace(".", ",").replace(/^-/, "−");
 
 /** Последняя проба по каждому параметру (список приходит от новых к старым). */
 export function latestByLabel(trials: SetupTrial[]): Map<string, SetupTrial> {
@@ -54,13 +45,13 @@ export function latestByLabel(trials: SetupTrial[]): Map<string, SetupTrial> {
 }
 
 export interface Readiness { total: number; ok: number; bad: number; missing: number }
+/** Итог по последней пробе каждого проверяемого параметра — по вердиктам сервера, не пересчётом на экране. */
 export function readiness(parameters: CheckedParameter[], trials: SetupTrial[]): Readiness {
   const latest = latestByLabel(trials);
   let ok = 0, bad = 0;
   for (const parameter of parameters) {
-    const trial = latest.get(parameter.label.trim().toLowerCase());
-    const verdict = trial ? judge(parameter, trial.value) : null;
-    if (verdict) { if (verdict.ok) ok += 1; else bad += 1; }
+    const verdict = latest.get(parameter.label.trim().toLowerCase())?.verdict;
+    if (verdict === "ok") ok += 1; else if (verdict === "bad") bad += 1;
   }
   return { total: parameters.length, ok, bad, missing: parameters.length - ok - bad };
 }
@@ -75,11 +66,12 @@ export function readinessText(state: Readiness) {
   };
 }
 
-export function EquipmentSetupTrials({ task, recipe, canRecord, canConfirm, confirmBusy = false, onConfirm, changed }: {
-  task: SetupTask; recipe: SetupRecipe | null; canRecord: boolean; canConfirm: boolean; confirmBusy?: boolean; onConfirm: () => void; changed: () => void;
+export function EquipmentSetupTrials({ task, recipe, canRecord, canConfirm, confirmBusy = false, onConfirm, changed, readyNote = "" }: {
+  task: SetupTask; recipe: SetupRecipe | null; canRecord: boolean; canConfirm: boolean; confirmBusy?: boolean; onConfirm: (override?: string) => void; changed: () => void; readyNote?: string;
 }) {
   const [rows, setRows] = useState<SetupTrial[]>([]), [loaded, setLoaded] = useState(false), [more, setMore] = useState(false);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false), [why, setWhy] = useState("");
   const [typed, setTyped] = useState<Record<string, string>>({}), [refused, setRefused] = useState<Record<string, string>>({});
   const attempts = useRef(new Map<string, string>());
   const parameters = checkedParameters(recipe);
@@ -127,23 +119,19 @@ export function EquipmentSetupTrials({ task, recipe, canRecord, canConfirm, conf
     } finally { setBusy(false); if (done) changed(); }
   }
 
-  const judgementOf = (row: SetupTrial) => { const parameter = parameters.find(item => item.label.trim().toLowerCase() === row.label.trim().toLowerCase()); return parameter ? judge(parameter, row.value) : null; };
-  const verdictWord = (verdict: Judgement | null) => verdict ? (verdict.ok ? "В допуске" : "Вне допуска") : "нет в рецепте";
+  const verdictWord = (verdict: SetupTrial["verdict"] | undefined) => verdict === "ok" ? "В допуске" : verdict === "bad" ? "Вне допуска" : "нет в рецепте";
   const confirmLabel = words.outOfTolerance ? "Подтвердить готовность, несмотря на выход за допуск" : "Подтвердить готовность наладки";
-  const verdictCell = (parameter: CheckedParameter, trial: SetupTrial | undefined) => {
-    const verdict = trial ? judge(parameter, trial.value) : null;
-    return verdict ? { verdict, text: verdict.ok ? "В допуске" : "Вне допуска", tone: verdict.ok ? "ok" : "bad" } : { verdict: null, text: "не измерено", tone: "dash" };
-  };
   return <section className="setup-trials"><h3>Пробы по рецепту</h3>
     {error && <div className="error-banner" role="alert">{error} <button className="secondary small" disabled={busy} onClick={changed}>Обновить задание</button></div>}
     {!loaded ? <p className="empty">Загрузка проб…</p> : !parameters.length ? <p className="empty">В рецепте нет параметров с допуском. Допуск ± задают в рецепте — тогда пробы сверяются с ним.</p> : <>
       <div className="table-wrap"><table className="setup-trial-table"><thead><tr><th>Параметр</th><th className="num">Нужно</th><th className="num">Допуск ±</th><th>Ед.</th><th className="num">Получилось</th><th className="num">Отклонение</th><th>Итог</th>{canRecord && active && <th className="num">Новая проба</th>}</tr></thead>
         <tbody>{parameters.map(parameter => {
-          const trial = latest.get(parameter.label.trim().toLowerCase()), cell = verdictCell(parameter, trial);
+          const trial = latest.get(parameter.label.trim().toLowerCase()), verdict = trial?.verdict ?? null;
+          const cell = { text: verdict ? verdictWord(verdict) : "не измерено", tone: verdict === "ok" ? "ok" : verdict === "bad" ? "bad" : "dash" };
           return <tr key={parameter.label}>
             <th scope="row">{parameter.label}</th><td className="num">{parameter.nominal.replace(".", ",")}</td><td className="num">{parameter.tolerance.replace(".", ",")}</td><td>{parameter.unit}</td>
             <td className="num">{trial ? trial.value.replace(".", ",") : <span className="dash">—</span>}</td>
-            <td className={`num trial-${cell.tone}`}>{cell.verdict ? cell.verdict.deviation : <span className="dash">—</span>}</td>
+            <td className={`num trial-${cell.tone}`}>{verdict ? showDeviation(trial?.deviation) : <span className="dash">—</span>}</td>
             <td className={`trial-${cell.tone}`}>{cell.text}</td>
             {canRecord && active && <td className="num"><input name={`trial-${parameter.label}`} aria-label={`Новая проба: ${parameter.label}`} aria-invalid={Boolean(refused[parameter.label])} autoComplete="off" inputMode="decimal" maxLength={40} value={typed[parameter.label] ?? ""} disabled={busy}
               onChange={event => { setTyped({ ...typed, [parameter.label]: event.target.value }); if (refused[parameter.label]) setRefused({ ...refused, [parameter.label]: "" }); }}
@@ -155,14 +143,21 @@ export function EquipmentSetupTrials({ task, recipe, canRecord, canConfirm, conf
     </>}
     {loaded && ["New", "InProgress", "Blocked"].includes(task.status) && <div className={`setup-ready${words.outOfTolerance ? " is-warn" : ""}`}>
       <div><div className="setup-ready-sum"><b>Готовность</b> · {words.summary}</div>{(words.warn || !active) && <div className={`setup-ready-why${words.outOfTolerance ? " trial-bad" : ""}`}>{!active ? "Подтвердить готовность можно во время наладки." : words.warn}</div>}</div>
-      {canConfirm && <button className={words.outOfTolerance ? "secondary" : "primary"} disabled={confirmBusy || busy || !active || words.needsTrial} onClick={onConfirm}>{confirmLabel}</button>}
+      {canConfirm && !asking && <button className={words.outOfTolerance ? "secondary" : "primary"} disabled={confirmBusy || busy || !active || words.needsTrial}
+        onClick={() => words.outOfTolerance ? setAsking(true) : onConfirm()}>{confirmLabel}</button>}
     </div>}
+    {asking && active && words.outOfTolerance && <form className="setup-override" onSubmit={event => { event.preventDefault(); if (why.trim()) onConfirm(why.trim()); }}>
+      <label>Причина выхода за допуск<input name="override-reason" autoComplete="off" required maxLength={300} value={why} disabled={confirmBusy} placeholder="Коротко: почему станок всё равно готов" onChange={event => setWhy(event.target.value)} /></label>
+      <button className="primary" disabled={confirmBusy || !why.trim()}>Подтвердить с выходом за допуск</button>
+      <button type="button" className="secondary" disabled={confirmBusy} onClick={() => setAsking(false)}>Не менять</button>
+    </form>}
     {loaded && rows.length > 0 && <><h3 className="setup-journal-title">Журнал проб</h3>
       <div className="table-wrap"><table className="setup-trial-table"><thead><tr><th>Время</th><th>Параметр</th><th className="num">Получилось</th><th>Ед.</th><th className="num">Отклонение</th><th>Итог</th></tr></thead>
-        <tbody>{rows.map(row => { const verdict = judgementOf(row); return <tr key={row.id}>
+        <tbody>{rows.map(row => <tr key={row.id}>
           <td>{formatMoment(row.measured_at)}</td><td>{row.label}</td><td className="num">{row.value.replace(".", ",")}</td><td>{row.unit}</td>
-          <td className={`num ${verdict ? (verdict.ok ? "trial-ok" : "trial-bad") : ""}`}>{verdict?.deviation ?? "—"}</td>
-          <td className={verdict ? (verdict.ok ? "trial-ok" : "trial-bad") : "dash"}>{verdictWord(verdict)}</td></tr>; })}</tbody></table></div>
+          <td className={`num ${row.verdict ? (row.verdict === "ok" ? "trial-ok" : "trial-bad") : ""}`}>{row.verdict ? showDeviation(row.deviation) : "—"}</td>
+          <td className={row.verdict ? (row.verdict === "ok" ? "trial-ok" : "trial-bad") : "dash"}>{verdictWord(row.verdict)}</td></tr>)}</tbody></table></div>
+      {readyNote && <p className="setup-ready-note">{readyNote}</p>}
       {more && <button className="secondary" disabled={busy} onClick={async () => {
         setBusy(true); try { const next = await equipmentSetupApi.trials(task.id, rows.length); setRows([...rows, ...next.items]); setMore(next.items.length === next.limit); }
         catch (reason) { setError(failureText(reason, "Не удалось загрузить пробы")); } finally { setBusy(false); }
