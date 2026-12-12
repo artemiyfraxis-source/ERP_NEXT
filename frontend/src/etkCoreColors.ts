@@ -17,13 +17,18 @@ const lengthOf = (wire: Row): string => { const value = Number(text(wire.length)
 /** Операции документа, у проводов которых есть цвета жил из `build_config`; без цветов — те же объекты. */
 export function withCoreColors<T>(operations: T[], document: unknown): T[] {
   const config = obj(obj(document).build_config);
-  const cables = list(config.wires), cores = list(obj(config.pinout).cores);
+  const cables = list(config.wires), cores = list(obj(config.pinout).cores), nets = list(obj(config.pinout).nets);
   if (!cables.length || !operations.length) return operations;
   setCustomColors(config.colorHex as Record<string, string> | undefined);
   const colorsOf = (pos: number): string[] => {
     const own = Array.isArray(cables[pos]?.coreColors) ? (cables[pos].coreColors as unknown[]).map(text) : [];
     const size = Math.max(own.length, ...cores.filter((item) => Number(item.pos) === pos).map((item) => Number(item.unit) + 1), 0);
     return Array.from({ length: size }, (_, k) => own[k] || text(cores.find((item) => Number(item.pos) === pos && Number(item.unit) === k)?.color));
+  };
+  // Цепи жил (`pinout.nets`: кабель, жила, имя) — по жилам кабеля, как цвета; жила k сидит в контакте pins[k].
+  const netsOf = (pos: number): string[] => {
+    const size = Math.max(0, ...nets.filter((item) => Number(item.pos) === pos).map((item) => Number(item.unit) + 1));
+    return Array.from({ length: size }, (_, k) => text(nets.find((item) => Number(item.pos) === pos && Number(item.unit) === k)?.net));
   };
   return operations.map((operation) => {
     const fields = obj(obj(operation).fields), wires = list(fields.wires);
@@ -40,12 +45,15 @@ export function withCoreColors<T>(operations: T[], document: unknown): T[] {
       seen.set(order, nth + 1);
       const pos = (matches[nth] ?? matches[0])?.pos;
       const colors = pos == null ? [] : colorsOf(pos);
-      if (!colors.some(Boolean) || !Array.isArray(wire.pins)) return wire;
+      const named = pos == null ? [] : netsOf(pos);
+      if ((!colors.some(Boolean) && !named.some(Boolean)) || !Array.isArray(wire.pins)) return wire;
       changed = true;
+      const withNets = named.some(Boolean) ? { coreNets: named } : {};
+      if (!colors.some(Boolean)) return { ...wire, ...withNets };
       // Название — как записано в документе: выданная карта со старым «бело-синий» без ревизии не меняет текст; двухцветная
       // жила рисуется с полосой (`coreStripe`) — цвет тот же, картинка яснее.
       const own = colors.map((color) => (color ? coreColor(color) : null));
-      return { ...wire, coreColors: colors, coreHex: own.map((item) => item?.hex ?? ""),
+      return { ...wire, ...withNets, coreColors: colors, coreHex: own.map((item) => item?.hex ?? ""),
         ...(own.some((item) => item?.stripe) ? { coreStripe: own.map((item) => item?.stripe ?? "") } : {}) };
     });
     return changed ? { ...operation, fields: { ...fields, wires: next } } : operation;
@@ -69,6 +77,13 @@ export function pinCoreStripe(wire: Row, pin: number): string {
 /** Название цвета жилы в контакте `pin` («красный»); "" — цвета нет. */
 export function pinCoreName(wire: Row, pin: number): string {
   const pins = Array.isArray(wire.pins) ? wire.pins as number[] : [], names = Array.isArray(wire.coreColors) ? wire.coreColors as unknown[] : [];
+  const at = pins.indexOf(pin);
+  return at >= 0 ? text(names[at]) : "";
+}
+
+/** Цепь жилы в контакте `pin` провода `wire` («MCU.RX», `build_config.pinout.nets`); "" — цепи нет. */
+export function pinCoreNet(wire: Row, pin: number): string {
+  const pins = Array.isArray(wire.pins) ? wire.pins as number[] : [], names = Array.isArray(wire.coreNets) ? wire.coreNets as unknown[] : [];
   const at = pins.indexOf(pin);
   return at >= 0 ? text(names[at]) : "";
 }

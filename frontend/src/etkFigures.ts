@@ -15,7 +15,7 @@ import { etkFigSpliceDoc } from "./etkFigSpliceDoc";
 import { etkFigSpliceSets } from "./etkFigSpliceSets";
 import { etkFigWrapDoc } from "./etkFigWrapDoc";
 import { connectorFaceUnits, connectorSummary } from "./connectorArt";
-import { pinCoreColor, pinCoreName } from "./etkCoreColors";
+import { pinCoreColor, pinCoreName, pinCoreNet } from "./etkCoreColors";
 import {
   COPPER, FIG_W, FIG_WARN, INK, METAL, MUTED, STEEL, chip, chipWidth, dimLine, esc, f, figSvg, fitText, gapText, text, textSize, textWidth,
   vdimLine, wireLine, wirePath,
@@ -246,7 +246,8 @@ const TOP_VIEW_MAX = 8;
 function housingTopView(hs: EtkHousing, rows: Array<{ name: string; pin: number | null; color: string }>, label: string): { svg: string; h: number } | null {
   const grid = hs.grid?.[0] ?? [];
   if (hs.kind === "round" || hs.kind === "barrel" || (hs.rows ?? 1) !== 1 || grid.length < 1 || grid.length > TOP_VIEW_MAX) return null;
-  const step = 34, bt = 44, bh = grid.length * step + 12, bx = 40, bw = 76, trunk = 380;
+  // Подпись с цепью длиннее: провода идут прямо дальше и сходятся позже, чтобы подпись не лежала на изгибе.
+  const longer = rows.some((row) => / · /.test(row.name) && row.pin != null), step = 34, bt = 44, bh = grid.length * step + 12, bx = 40, bw = 76, trunk = longer ? 520 : 380;
   const used = grid.map((pin) => rows.find((row) => row.pin === pin)).map((row, at) => ({ row, at })).filter((item) => item.row);
   let s = text(24, 24, `${label} · вид сверху: гнёзда по порядку, провода уходят вправо`, "m");
   if (hs.latch && hs.latch !== "none") s += `<rect data-part="latch" x="${bx + 14}" y="${bt - 12}" width="${bw - 28}" height="12" rx="3" fill="#cfd5d9" stroke="#333" stroke-width="1.5"/>` + text(bx + bw + 8, bt - 2, "замок", "m");
@@ -257,8 +258,8 @@ function housingTopView(hs: EtkHousing, rows: Array<{ name: string; pin: number 
     s += `<circle cx="${bx + bw / 2}" cy="${cy}" r="14" fill="#fff" stroke="#333" stroke-width="1.8"${row ? "" : ' stroke-dasharray="3 3"'}/>` + text(bx + bw / 2, cy + 5, String(pin), "b", "middle");
     if (!row) return;
     const k = used.findIndex((item) => item.at === at), by = trunkY + (k - (used.length - 1) / 2) * 9;
-    s += wirePath(`M${bx + bw},${cy} L${bx + bw + 150},${cy} C${bx + bw + 240},${cy} ${trunk - 90},${by} ${trunk},${by} L900,${by}`, row.color, 8);
-    s += fitText(bx + bw + 14, cy - 10, row.name, 190, "l");
+    s += wirePath(`M${bx + bw},${cy} L${bx + bw + (longer ? 270 : 150)},${cy} C${bx + bw + (longer ? 360 : 240)},${cy} ${trunk - 90},${by} ${trunk},${by} L900,${by}`, row.color, 8);
+    s += fitText(bx + bw + 14, cy - 10, row.name, longer ? 280 : 190, "l");
   });
   return { svg: s, h: bt + bh + 22 };
 }
@@ -277,9 +278,10 @@ export function etkFigHousing(operation: Row): string {
     const name = wireName(wire), pins = Array.isArray(wire.pins) ? wire.pins as number[] : [];
     if (!pins.length) rows.push({ name, pin: null, color: etkWireColor(name) });
     pins.forEach((pin) => {
-      const core = pinCoreName(wire, pin), color = pinCoreColor(wire, pin) || name;
+      const core = pinCoreName(wire, pin), net = pinCoreNet(wire, pin), color = pinCoreColor(wire, pin) || name;
       byPin[pin] = color;
-      rows.push({ name: core ? `${name}, ${core}` : name, pin, color: etkWireColor(color) });
+      // Цепь — после названия провода: у одноцветных жил различает гнёзда только она.
+      rows.push({ name: `${core ? `${name}, ${core}` : name}${net ? ` · ${net}` : ""}`, pin, color: etkWireColor(color) });
     });
   });
   rows.sort((a, b) => (a.pin ?? 1e9) - (b.pin ?? 1e9));
