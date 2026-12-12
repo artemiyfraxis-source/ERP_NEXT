@@ -108,3 +108,19 @@ def test_preview_reports_a_calc_sheet_error(fulfillment_api):  # noqa: F811
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Нет доступа к таблице"
+
+
+def test_preview_without_calc_reading_points_to_a_manual_request(fulfillment_api):  # noqa: F811
+    """The requests module's «не настроено» text sends to a range field this form has not (walkthrough 12.12): the
+    kitting route says what to do here instead — both for a missing and an unreadable key."""
+    client, _lot, _factory = fulfillment_api
+    for text in ("Чтение расчёта по ссылке не настроено — вставьте диапазон листа ЗКП вручную (ниже).",
+                 "Ключ Google не читается"):
+        app.state.calc_spreadsheet_reader = FakeReader(error=CalcSheetError(text, kind="config"))
+        try:
+            response = client.post("/api/issues/calc-preview", json={"url": URL, "warehouse": "ЦАР"})
+        finally:
+            del app.state.calc_spreadsheet_reader
+
+        assert response.status_code == 503
+        assert response.json()["detail"] == "Чтение расчёта сейчас недоступно — оформите заявку через «+ Заявка»"

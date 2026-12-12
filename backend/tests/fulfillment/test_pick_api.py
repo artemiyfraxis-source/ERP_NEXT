@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -22,7 +22,8 @@ from app.modules.production.infrastructure import SqlAlchemyProductionReadUnitOf
 from app.modules.warehouse.domain import StockLot
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
-from app.shared.persistence import create_schema
+from app.shared.persistence import AuditEventRow, create_schema
+from app.workflows import kit_pick_scan
 from tests.factories import Actor
 from tests.workflows.test_kit_arrival import purchase
 
@@ -330,7 +331,7 @@ def test_scan_of_a_short_lot_says_what_still_waits(env):
 
 @pytest.mark.parametrize(("code", "text"), [
     ("12C7B", "не этикетка ГРН"),
-    ("FRX.26.0000013", "нет ждущей позиции с этим артикулом — подбери позицию вручную"),
+    ("FRX.26.0000013", "нет ждущей позиции с этим артикулом — подберите позицию вручную"),
 ])
 def test_scan_refusal_is_422_with_russian_text(env, code, text):
     client, factory, _sessions = env
@@ -432,6 +433,156 @@ def test_scan_without_project_and_no_waiting_position_is_422(env):
     assert response.status_code == 422
     assert response.json()["detail"] == "Нет позиции под эту партию ни в одном наборе — подберите вручную"
     assert reserved_on(factory, other.id) == Decimal("0")
+
+
+def manual_kit(client, purpose: str, *lines: tuple[str, str, str]) -> dict:
+    """A request entered by hand: НАЗНАЧЕНИЕ without « · » («708К.2 / КБ1») — no project."""
+    response = client.post("/api/issues", headers={"Idempotency-Key": f"t-{uuid4()}"}, json={
+        "purpose": purpose, "deadline": "2026-12-20",
+        "lines": [{"article": article, "name": name, "unit": "шт", "requirement": need} for article, name, need in lines],
+    })
+    assert response.status_code == 200, response.text
+    return response.json()["request"]
+
+
+def test_scan_without_project_takes_a_manual_request_for_an_exact_lot(env):
+    """Walkthrough 12.12: the board scan grouped requests by project only, so a request without one was never matched."""
+    client, factory, sessions = env
+    manual = manual_kit(client, "708К.2 / КБ1", (ARTICLE, "Контакт", "10"))
+    item = lot(factory, "FRX.26.0000041", "6")
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000041"})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["project"], body["kb"], body["reserved"], body["remaining"]) == ("", "КБ1", "6", "4")
+    assert body["bindings"][0]["request_id"] == manual["id"]
+    assert body["scan_id"] is None  # undo goes by project: a manual request's binding comes off in its window
+    assert body["message"] == "FRX.26.0000041 → 708К.2 · КБ1: 6 шт; КБ1 ждёт ещё 4"
+    assert body["versions"] == {manual["id"]: manual["version"] + 1}
+    assert reserved_on(factory, item.id) == Decimal("6")
+    # The binding journal gets the same «lot_bound» event as any other binding (the article-normalization report).
+    with sessions() as session:
+        events = session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "fulfillment.lot_bound", AuditEventRow.aggregate_id == UUID(manual["id"]),
+        )).all()
+    assert [(event.details["lot_id"], Decimal(event.details["quantity"]), event.details["lot_grn"]) for event in events] == [
+        (str(item.id), Decimal("6"), "FRX.26.0000041"),
+    ]
+
+
+def test_scan_without_project_prefers_a_project_kit_over_a_manual_request(env):
+    client, factory, _sessions = env
+    manual = manual_kit(client, "708К.2 / КБ1", (ARTICLE, "Контакт", "10"))
+    kb = kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+    item = lot(factory, "FRX.26.0000042", "10")
+
+    body = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000042"}).json()
+
+    assert (body["project"], body["bindings"][0]["request_id"], body["reserved"]) == (PROJECT, kb["id"], "10")
+    assert [line.reserved for line in lines_of(factory, kb["id"])] == [Decimal("10")]
+    assert [line.reserved for line in lines_of(factory, manual["id"])] == [Decimal("0")]
+    assert reserved_on(factory, item.id) == Decimal("10")
+
+
+def test_scan_without_project_takes_the_lower_numbered_of_two_manual_requests(env):
+    client, factory, _sessions = env
+    first = manual_kit(client, "708К.2 / КБ1", (ARTICLE, "Контакт", "10"))
+    second = manual_kit(client, "709К.1 / КБ2", (ARTICLE, "Контакт", "10"))
+    assert first["number"] < second["number"]
+    item = lot(factory, "FRX.26.0000045", "6")
+    assert reserved_on(factory, item.id) == Decimal("0")
+
+    body = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000045"}).json()
+
+    assert (body["bindings"][0]["request_id"], body["reserved"]) == (first["id"], "6")
+    assert [line.reserved for line in lines_of(factory, first["id"]) if line.lot] == [Decimal("6")]
+    assert all(line.reserved == 0 for line in lines_of(factory, second["id"]))
+    assert reserved_on(factory, item.id) == Decimal("6")
+
+
+def test_the_same_box_scanned_twice_into_a_manual_request_reserves_nothing_more(env):
+    client, factory, _sessions = env
+    manual = manual_kit(client, "708К.2 / КБ1", (ARTICLE, "Контакт", "10"))
+    item = lot(factory, "FRX.26.0000046", "25")
+
+    first = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000046"})
+    again = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000046"})
+
+    assert first.status_code == 200 and first.json()["reserved"] == "10"
+    assert again.status_code == 422  # nothing of the request waits any more
+    assert [line.reserved for line in lines_of(factory, manual["id"])] == [Decimal("10")]
+    with factory() as uow:
+        current = uow.warehouse.get(item.id)
+    assert (current.reserved, current.available) == (Decimal("10"), Decimal("15"))
+
+
+def test_an_exact_lot_refused_for_its_owner_gives_that_reason_not_a_lookalike(env, monkeypatch):
+    """Coordinator review of #1444: an exact lot that may not go to the kit (customer material of another project) is
+    refused with that reason — not with «только похожа на …» about a neighbour position of the same kit."""
+    client, factory, _sessions = env
+    kit(client, "КБ1", (ARTICLE, "Контакт", "10"), ("SHF001T0.8BS", "Контакт SHF", "4"))
+    item = lot(factory, "FRX.26.0000047", "10")
+    reason = "Давальческий материал предназначен для другого проекта (заказа клиента)"
+    monkeypatch.setattr(kit_pick_scan, "kit_lot_refusal", lambda *_args: reason)
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000047"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        f"FRX.26.0000047 ({ARTICLE}): {reason} ({PROJECT} · КБ1) — подберите вручную"
+    )
+    assert reserved_on(factory, item.id) == Decimal("0")
+
+
+def test_an_exact_lot_with_nothing_free_says_so_not_a_lookalike(env):
+    client, factory, _sessions = env
+    other = kit(client, "КБ1", (ARTICLE, "Контакт", "10"), project="100К.1")
+    item = lot(factory, "FRX.26.0000048", "10")
+    assert client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000048"}).status_code == 200
+    assert [line.reserved for line in lines_of(factory, other["id"])] == [Decimal("10")]
+    kit(client, "КБ1", (ARTICLE, "Контакт", "5"), ("SHF001T0.8BS", "Контакт SHF", "4"))
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000048"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        f"FRX.26.0000048 ({ARTICLE}): свободного нет — вся партия в резерве ({PROJECT} · КБ1 её ждёт) — "
+        "подберите другую партию вручную"
+    )
+    assert reserved_on(factory, item.id) == Decimal("10")
+
+
+def test_scan_of_a_lookalike_lot_names_the_kit_that_waits_and_reserves_nothing(env):
+    """A lot only like the position («на складе похожее» in the window) is never bound by a scan: a person checks it.
+    The refusal says where it is awaited and how to take it (walkthrough 12.12, PPM.26.000008 on 708К.2 КБ1)."""
+    client, factory, _sessions = env
+    manual_kit(client, "708К.2 / КБ1", (ARTICLE, "Контакт SHF", "10"))
+    like = lot(factory, "FRX.26.0000043", "10", article="SHF001T0.8BS", name="Контакт")
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000043"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "FRX.26.0000043 (SHF001T0.8BS) только похожа на «Контакт SHF» (708К.2 · КБ1) — проверьте партию и возьмите "
+        "через «Выбрать ГРН»"
+    )
+    assert reserved_on(factory, like.id) == Decimal("0")
+
+
+def test_scan_of_a_lookalike_lot_counts_the_other_kits_that_wait_for_it(env):
+    client, factory, _sessions = env
+    kit(client, "КБ2", (ARTICLE, "Контакт SHF", "10"))
+    kit(client, "КБ1", (ARTICLE, "Контакт SHF", "10"))
+    manual_kit(client, "708К.2 / КБ1", (ARTICLE, "Контакт SHF", "10"))
+    lot(factory, "FRX.26.0000044", "10", article="SHF001T0.8BS", name="Контакт")
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000044"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"].endswith(
+        f"«Контакт SHF» ({PROJECT} · КБ1 и ещё 2 заявки) — проверьте партию и возьмите через «Выбрать…»"
+    )
 
 
 # ── «Набрать найденное» ────
