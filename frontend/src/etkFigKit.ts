@@ -120,3 +120,14 @@ export function fitText(x: number, y: number, value: string, room: number, kind:
   const size = TEXT[kind].size;
   return text(x, y, value, kind, anchor, textWidth(value, size) > room ? `textLength="${f(room)}" lengthAdjust="spacingAndGlyphs"` : "");
 }
+
+/** Подпись жилы «<название провода>, <цвет> · <цепь>»: цепь жирная, в одну строку. Не влезает — сокращается НАЗВАНИЕ многоточием
+ *  (полное — в таблице ниже), шрифт не сжимается, цвет и цепь не режутся. Цепи нет — как `fitText`. */
+export function netLabel(x: number, y: number, name: string, tail: string, net: string, room: number, kind: TextKind = "l"): string {
+  if (!net) return fitText(x, y, `${name}${tail}`, room, kind);
+  const size = TEXT[kind].size, rest = `${tail} · `, wide = (value: string) => textWidth(value, size) + textWidth(net, size) * 0.06;
+  let head = name;
+  while (head.length > 4 && wide(`${head}${rest}${net}`) > room) head = `${head.slice(0, head.length - 2).trimEnd()}…`;
+  const t = TEXT[kind], squeeze = wide(`${head}${rest}${net}`) > room ? ` textLength="${f(room)}" lengthAdjust="spacingAndGlyphs"` : "";
+  return `<text x="${f(x)}" y="${f(y)}" font-size="${t.size}" font-weight="${t.weight}" fill="${t.fill}"${squeeze}>${esc(`${head}${rest}`)}<tspan font-weight="700" fill="#00554f">${esc(net)}</tspan></text>`;
+}
