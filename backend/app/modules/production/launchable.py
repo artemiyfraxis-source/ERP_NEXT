@@ -6,12 +6,13 @@ import logging
 import re
 import time
 from dataclasses import dataclass, replace
-from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from datetime import date
 from collections.abc import Callable
 from typing import Any, Collection, Iterable, Mapping, Sequence
 from uuid import UUID
 
+from app.modules.techcards.domain.route_demand import Arrow, Demand, demand_links
 from app.modules.techcards.etk_builder import norms_include_setup, operation_norms, operation_time_summary
 
 from .domain import (
@@ -203,58 +204,20 @@ def _step_of(value: object, count: int, keyed: Mapping[str, int]) -> int:
     return keyed.get(text, -1)
 
 
-def _kit_shares(links: list[tuple[str, str, Decimal]], kits: set[str]) -> list[tuple[str, str, Decimal]]:
-    """A kit block (route `kit`, «Сложная сборка» 16.10: cut batches, tube cut, braid cut, marking — parts one ПФ
-    prepares for several others) is made once per product, not once per consumer: unit_factors sums per_unit over the
-    consumers, so a cut feeding 7 ПФ was planned ×7. Its arrows' per_unit become shares of one kit — Σ per_unit × the
-    consumer's pieces per product = 1. Shares are cut to the 6 places a task stores; when every consumer is one piece
-    per product they add up to exactly 1 (the remainder goes to the first arrows). Other arrows stay as drawn."""
-    if not kits or not links:
-        return links
-    outgoing: dict[str, list[tuple[str, Decimal]]] = {}
-    for source, target, per_unit in links:
-        outgoing.setdefault(source, []).append((target, per_unit))
-    factors: dict[str, Decimal] = {}
-
-    def factor(key: str, path: frozenset[str]) -> Decimal:
-        if key in kits:
-            return Decimal(1)
-        if key not in factors:
-            targets = [(target, per_unit) for target, per_unit in outgoing.get(key, ()) if target not in path]
-            factors[key] = sum(
-                (per_unit * factor(target, path | {key}) for target, per_unit in targets), Decimal(0),
-            ) if targets else Decimal(1)
-        return factors[key]
-
-    shares: dict[tuple[str, str], Decimal] = {}
-    for kit in kits:
-        own = [(target, per_unit, factor(target, frozenset({kit}))) for target, per_unit in outgoing.get(kit, ())]
-        if not own:
-            continue
-        total = sum((per_unit * pieces for _, per_unit, pieces in own), Decimal(0))
-        exact = [per_unit / total for _, per_unit, _ in own]
-        if all(pieces == 1 for *_, pieces in own):
-            micro = [(value / _MICRO).to_integral_value(rounding=ROUND_FLOOR) for value in exact]
-            left = int(Decimal(1) / _MICRO - sum(micro, Decimal(0)))
-            for index in sorted(range(len(own)), key=lambda index: micro[index] - exact[index] / _MICRO)[:left]:
-                micro[index] += 1
-            values = [value * _MICRO for value in micro]
-        else:
-            values = [value.quantize(_MICRO, rounding=ROUND_HALF_UP) for value in exact]
-        for (target, _, _), value in zip(own, values):
-            shares[(kit, target)] = max(value, _MICRO)
-    return [(source, target, shares.get((source, target), per_unit)) for source, target, per_unit in links]
-
-
-def _route_blocks(route: object, count: int, op_keys: Sequence[Iterable[object]]) -> tuple[list[_Block] | None, str]:
+def _route_blocks(
+    route: object, count: int, op_keys: Sequence[Iterable[object]],
+) -> tuple[list[_Block] | None, str, Demand | None]:
     """Per-step block data from ETK document.route {blocks:[{key,name,ops,final}], edges:[{from,to,per_unit}]}, or
     None and why (Russian) when the scheme cannot be applied to these steps exactly (unknown or doubled op, step left
     in no block, duplicate block key, edge to an unknown block): production then falls back to the linear chain.
-    The arrows out of a kit block carry its shares (`_kit_shares`), a block may feed several others."""
+    A block may feed several others; the arrows carry the quantity maths of `route_demand.demand_links` (PF-QTY 12.12):
+    an arrow that only carries the same piece along is left out, a kit is one set per product (shares), a non-kit block
+    still sums over its consumers. The scheme itself (document.route) is not rewritten; the Demand names what the
+    master is warned about."""
     if not count:
-        return None, "в техкарте нет операций"
+        return None, "в техкарте нет операций", None
     if not isinstance(route, Mapping) or not isinstance(route.get("blocks"), list) or not route["blocks"]:
-        return None, "в схеме нет блоков"
+        return None, "в схеме нет блоков", None
     keyed = _keyed_steps(count, op_keys)
     blocks: dict[str, Mapping[str, Any]] = {}
     owner: dict[int, str] = {}
@@ -263,39 +226,41 @@ def _route_blocks(route: object, count: int, op_keys: Sequence[Iterable[object]]
     for number, block in enumerate(route["blocks"], start=1):
         key = str(block.get("key") or "").strip() if isinstance(block, Mapping) else ""
         if not key:
-            return None, f"у блока №{number} нет ключа"
+            return None, f"у блока №{number} нет ключа", None
         if key in blocks:
-            return None, f"ключ блока «{key}» повторяется"
+            return None, f"ключ блока «{key}» повторяется", None
         if not isinstance(block.get("ops"), list):
-            return None, f"у блока «{key}» нет списка операций"
+            return None, f"у блока «{key}» нет списка операций", None
         blocks[key] = block
         numbers[key] = number
         orders[key] = []
         for op_key in block["ops"]:
             index = _step_of(op_key, count, keyed)
             if index < 0:
-                return None, f"операции «{op_key}» нет в техкарте (операций {count})"
+                return None, f"операции «{op_key}» нет в техкарте (операций {count})", None
             if index in owner:
-                return None, f"операция {index + 1} входит в два блока — «{owner[index]}» и «{key}»"
+                return None, f"операция {index + 1} входит в два блока — «{owner[index]}» и «{key}»", None
             owner[index] = key
             orders[key].append(index)
     missing = [str(index + 1) for index in range(count) if index not in owner]
     if missing:
-        return None, (f"операция {missing[0]} не входит" if len(missing) == 1 else f"операции {', '.join(missing)} не входят") + " ни в один блок"
+        return None, (f"операция {missing[0]} не входит" if len(missing) == 1 else f"операции {', '.join(missing)} не входят") + " ни в один блок", None
     incoming: dict[str, list[BlockInput]] = {key: [] for key in blocks}
-    links: list[tuple[str, str, Decimal]] = []
+    arrows: list[Arrow] = []
     for edge in route.get("edges") or []:
         source, target = (str(edge.get("from") or "").strip(), str(edge.get("to") or "").strip()) if isinstance(edge, Mapping) else ("", "")
         if source not in blocks or target not in blocks:
-            return None, f"стрелка «{source or '?'}» → «{target or '?'}» ведёт в блок, которого нет в схеме"
-        links.append((source, target, _per_unit(edge.get("per_unit"))))
-    for source, target, per_unit in _kit_shares(links, {key for key, block in blocks.items() if block.get("kit") is True}):
+            return None, f"стрелка «{source or '?'}» → «{target or '?'}» ведёт в блок, которого нет в схеме", None
+        arrows.append(Arrow(source, target, _per_unit(edge.get("per_unit")), str(edge.get("item") or "")))
+    demand = demand_links(arrows, {key for key, block in blocks.items() if block.get("kit") is True},
+                          {key: str(block.get("name") or "") for key, block in blocks.items()})
+    for source, target, per_unit in demand.links:
         incoming[target].append(BlockInput(source, per_unit))
     return [
         _Block(owner[index], str(blocks[owner[index]].get("name") or "").strip(), bool(blocks[owner[index]].get("final")),
                tuple(incoming[owner[index]]), numbers[owner[index]], tuple(orders[owner[index]]))
         for index in range(count)
-    ], ""
+    ], "", demand
 
 
 _MICRO = Decimal("0.000001")  # production_operations.seconds_per_unit is Numeric(18, 6)
@@ -352,7 +317,7 @@ def launch_route(document: Mapping[str, Any] | None) -> LaunchRoute:
     # generator derives by itself is a hint on the ETK, and production keeps today's chain for it.
     if isinstance(route, Mapping) and route.get("source") == "derived":
         route = None
-    blocks, problem = _route_blocks(route, count, op_keys) if route and count else (None, "")
+    blocks, problem, demand = _route_blocks(route, count, op_keys) if route and count else (None, "", None)
     warnings: tuple[str, ...] = ()
     if blocks is None and problem:
         warnings = (f"Схема полуфабрикатов техкарты не подошла к её операциям ({problem}) — этапы задания идут "
@@ -401,11 +366,28 @@ def launch_route(document: Mapping[str, Any] | None) -> LaunchRoute:
             block_place=blocks[index].order.index(index) if blocks[index].number else 0,
             unknown_operations=int(unknown_time),
         ))
+    warnings += _demand_warnings(demand, steps)
     unknown_count = sum(step.unknown_operations for step in steps)
     if unknown_count:
         warnings += (f"Норма времени не задана: {unknown_count} оп. Указана нижняя граница времени; "
                      "запуск разрешён, уточните нормы в техкарте.",)
     return LaunchRoute(tuple(steps), warnings)
+
+
+def _demand_warnings(demand: Demand | None, steps: Sequence[RouteStep]) -> tuple[str, ...]:
+    """What the master sees about the quantity maths of the scheme (PF-QTY): an arrow left out of the count (the same
+    piece carried on) and a non-kit ПФ that goes into several ПФ and so is made once per consumer."""
+    if demand is None:
+        return ()
+    names: dict[str, str] = {}
+    for step in steps:
+        names.setdefault(step.block, step.block_name)
+    result = [f"ПФ «{names.get(item.source, item.source)}» идёт в «{names.get(item.via, item.via)}» и дальше в "
+              f"«{names.get(item.target, item.target)}» — считается одним экземпляром (стрелка в "
+              f"«{names.get(item.target, item.target)}» в количество не входит)" for item in demand.carried]
+    result += [f"ПФ «{names.get(key, key)}» нужен в {count} следующих ПФ — в задании ×{count}; если это набор разных "
+               f"деталей на изделие, отметьте его комплектом" for key, count in demand.summed]
+    return tuple(result)
 
 
 def route_from_document(document: Mapping[str, Any] | None) -> tuple[RouteStep, ...]:
