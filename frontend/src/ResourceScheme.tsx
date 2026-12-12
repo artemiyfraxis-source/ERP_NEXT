@@ -3,7 +3,7 @@
 import { useLayoutEffect, useMemo, useRef, type DragEvent } from "react";
 import { kbLabel } from "./format";
 import { momentText, pfSchemeInput, type PfPlanOperation } from "./pfGraph";
-import { PfScheme, type PfBlockContext } from "./PfScheme";
+import { PfScheme, type PfBlockContext, type PfSchemeGeometry } from "./PfScheme";
 import type { GhostSlot, KbRef, PfCandidate, PfKey, PfNode } from "./resourceBoardTypes";
 import { DRAG_PF } from "./resourceBoardTypes";
 import "./resourceScheme.css";
@@ -125,11 +125,25 @@ function PfSchemeBody(props: BodyProps) {
     const node = byKey.get(key);
     if (!node) return null;
     const status = statusOf(node, ghostOf.get(key));
+    const norm = <b className="rs-h" title="Норма на задание">{node.seconds ? hours(node.seconds) : "—"}</b>;
+    // Окно человека длинное — норма уходит во вторую строку к «На Ганте»; у блока без окна она в статусной строке.
     return <div className="rs-foot">
-      <div className="rs-status" title={status.text}><span>{status.text}</span><b className="rs-h" title="Норма на задание">{node.seconds ? hours(node.seconds) : "—"}</b></div>
-      {node.slots.length > 0 && <button type="button" className="rs-show" onClick={(event) => { event.stopPropagation(); onShowOnGantt(key); }}>На Ганте</button>}
+      <div className="rs-status" title={status.text}><span>{status.text}</span>{node.slots.length === 0 && norm}</div>
+      {node.slots.length > 0 && <div className="rs-status rs-second">{norm}<button type="button" className="rs-show" onClick={(event) => { event.stopPropagation(); onShowOnGantt(key); }}>На Ганте</button></div>}
     </div>;
   };
+
+  // Свёрнутые блоки без статусной строки: кто назначен — кружком с первой буквой фамилии у правого края блока
+  // (над схемой, в координатах окна); полный текст — в подсказке кружка.
+  const chips = (geometry: PfSchemeGeometry) => geometry.compact ? nodes.map((node) => {
+    const rect = geometry.rect(node.key);
+    const status = statusOf(node, ghostOf.get(node.key));
+    if (!rect || status.kind === "free") return null;
+    const person = node.slots[0]?.operatorName ?? ghostOf.get(node.key)?.operatorName ?? "";
+    const mark = status.kind === "done" ? "✓" : person ? surname(person).charAt(0).toUpperCase() : "•";
+    return <span key={node.key} className={`rs-chip rs-chip-${status.kind}`} title={status.text}
+      style={{ left: rect.x + rect.width - 6, top: rect.y + rect.height / 2 }}>{mark}</span>;
+  }) : null;
 
   return <div className="rs-body" ref={wrap} onDragStart={dragStart} onPointerDownCapture={markDraggable}>
     <PfScheme<PfPlanOperation>
@@ -137,7 +151,7 @@ function PfSchemeBody(props: BodyProps) {
       lead={<div className="rs-sug" aria-live="polite">{suggestion}</div>}
       zoomKey={`plan:${kb?.task.techcard_id ?? kb?.task.id ?? ""}`}
       selected={selected} onSelect={(key) => { if (key === null || freeKeys.has(key)) onSelect(key); }}
-      renderOps={ops} blockFooter={footer}
+      renderOps={ops} blockFooter={footer} overlay={chips}
       blockClassName={({ key }) => { const node = byKey.get(key); return node ? `rs-${statusKind(node)}${freeKeys.has(key) ? " rs-pick" : ""}` : undefined; }} />
   </div>;
 }
