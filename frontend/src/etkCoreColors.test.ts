@@ -60,3 +60,27 @@ describe("цвета жил многожильного кабеля в монт�
     expect(etkDrawPinout(doc.operations[0] as never)).toContain("конт. 1 — красный");
   });
 });
+
+describe("одноимённые кабели разной длины (КБ16)", () => {
+  const cable = (length: string, coreColors: string[]) => ({ art: "UL2527 28AWG", name: "UL2527 28AWG", qty: 1, cores: 2, length, coreColors });
+  const op = (length: string | number | undefined, pins: number[]) => ({ type: "insTerm", fields: { wires: [{ art: "UL2527 28AWG", name: "UL2527 28AWG", ...(length === undefined ? {} : { length }), pins }] } });
+  const colors = (operation: unknown) => (operation as { fields: { wires: Array<{ coreColors: string[] }> } }).fields.wires[0].coreColors;
+
+  it("строка кабеля выбирается по названию и длине, а не по порядку операций", () => {
+    const doc = { build_config: { wires: [cable("420", ["красный", "белый"]), cable("1 250", ["зелёный", "синий"])] } };
+    // Операции идут в обратном порядке: порядок подсказал бы первую строку обеим.
+    const [long, short] = withCoreColors([op("1250", [1, 2]), op(420, [1, 2])], doc);
+    expect(colors(long)).toEqual(["зелёный", "синий"]);
+    expect(colors(short)).toEqual(["красный", "белый"]);
+  });
+
+  it("длина с запятой сравнивается как число; одинаковая длина и неизвестная — по порядку внутри операции, как раньше", () => {
+    const two = (...lengths: Array<string | undefined>) => ({ type: "insTerm", fields: { wires: lengths.map((length, k) => ({ art: "UL2527 28AWG", name: "UL2527 28AWG", ...(length ? { length } : {}), pins: [k * 2 + 1, k * 2 + 2] })) } });
+    const wiresOf = (operation: unknown) => (operation as { fields: { wires: Array<{ coreColors: string[] }> } }).fields.wires.map((item) => item.coreColors);
+    const same = { build_config: { wires: [cable("420,0", ["красный", "белый"]), cable("420", ["зелёный", "синий"])] } };
+    expect(wiresOf(withCoreColors([two("420", "420")], same)[0])).toEqual([["красный", "белый"], ["зелёный", "синий"]]);
+    const mixed = { build_config: { wires: [cable("420", ["красный", "белый"]), cable("1250", ["зелёный", "синий"])] } };
+    expect(wiresOf(withCoreColors([two(undefined, undefined), two("999", "999")], mixed)[0])).toEqual([["красный", "белый"], ["зелёный", "синий"]]);
+    expect(wiresOf(withCoreColors([two(undefined, undefined), two("999", "999")], mixed)[1])).toEqual([["красный", "белый"], ["зелёный", "синий"]]);
+  });
+});

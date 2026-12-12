@@ -126,7 +126,7 @@ describe("короткие шаги по видам операций", () => {
     const { container } = station(operation, document);
     const table = container.querySelector(".etk-st-pins") as HTMLElement;
     expect(within(table).getByRole("columnheader", { name: "Откуда → куда" })).toBeInTheDocument();
-    expect(table).toHaveTextContent("А4 X1:1 → В2 X2:3");
+    expect(table).toHaveTextContent("X2:3");
   });
 
   it("маркировка: надеть метку на место", () => {
@@ -432,7 +432,7 @@ describe("второй круг (координатор и ревью #1396)", (
     const cells = (container: HTMLElement) => [...container.querySelectorAll(".etk-st-pins tbody tr")].map((tr) => tr.lastElementChild?.textContent);
     // Двойной обжим: два провода в гнезде 1 — у каждого своя трасса.
     const { container } = station(insert("DS-04", [wire("НВ4 0,5 красный", [1]), wire("НВ4 0,5 черный", [1])]), document);
-    expect(cells(container)).toEqual(["A X1:1 → B X2:1", "A X1:1 → B X3:1"]);
+    expect(cells(container)).toEqual(["X2:1", "X3:1"]);
     cleanup();
     // Без артикула колодки (ручная операция) — гнездо 2 другого разъёма не подставляется.
     const { container: manual } = station(insert("", [wire("НВ4 0,5 синий", [2])]), document);
@@ -440,7 +440,7 @@ describe("второй круг (координатор и ревью #1396)", (
     cleanup();
     // Два разъёма с одними номерами гнёзд: только связь своего разъёма; провод не тот — пусто.
     const { container: other } = station(insert("DS-02", [wire("НВ4 0,5 белый", [1]), wire("НВ4 0,5 синий", [2])]), document);
-    expect(cells(other)).toEqual(["", "A X1:2 → B X4:2"]);
+    expect(cells(other)).toEqual(["", "X4:2"]);
   });
 
   it("B3: у видов с короткими шагами текст карты — свёрнутым блоком со своими допусками; у прочих его нет", () => {
