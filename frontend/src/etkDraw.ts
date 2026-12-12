@@ -7,7 +7,7 @@ import { coaxOpState, contactKind, contactName, wrapSvgText } from "./etkPfCoaxA
 import { coaxEndNames, coaxEndTitle, coaxKindTitle } from "./coaxNames";
 import { connectorFace, connectorFaceUnits, connectorSummary, wireColor, type HousingBody, type Mate, type Roof } from "./connectorArt";
 import { connectorTopView } from "./connectorTopView";
-import { pinCoreColor, pinCoreName, pinCoreStripe } from "./etkCoreColors";
+import { pinCoreColor, pinCoreName, pinCoreNet, pinCoreStripe } from "./etkCoreColors";
 import { wireEndArt } from "./etkDefectArt";
 import { solderMode } from "./etkOperation";
 import { etkBuiltFigure, type FigContext } from "./etkFigures";
@@ -966,7 +966,8 @@ export function etkDrawHousingOp(operation: Row): string {
   // Многожильный кабель: цвет жилы в контакте (build_config) — на торце и в легенде; без цвета — по наименованию провода.
   ws.forEach((w) => (Array.isArray(w.pins) ? w.pins as number[] : []).forEach((p) => {
     const name = str(w.art || w.name), core = pinCoreName(w, p);
-    names[p] = core ? `${name}, ${core}` : name;
+    const net = pinCoreNet(w, p);
+    names[p] = `${core ? `${name}, ${core}` : name}${net ? ` · ${net}` : ""}`;
     byPin[p] = pinCoreColor(w, p) || name;
   }));
   const warn = housingWarn(hs), W = 640, warnLines = warn.length > 110 ? wrapSvgText(warn, 110) : warn ? [warn] : [];

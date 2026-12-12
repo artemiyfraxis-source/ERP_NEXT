@@ -152,6 +152,44 @@ function fig4(v) {
   return svg(338, s);
 }
 
+// ---------- 4б. Колодка с одноцветными жилами: цепь рядом с гнездом ----------
+// Готовый шнур с четырьмя белыми жилами: цвет и имя провода у всех одинаковые, различает только цепь с чертежа заказчика.
+// v: nets — цепи у трёх гнёзд из четырёх (1 пусто); part — цепь только у части; same — белые жилы без цепей (заметка); none — как сегодня, разные цвета.
+const NETS4 = { nets: [["1", ""], ["2", "MCU.0V"], ["3", "MCU.RX"], ["4", "MCU.TX"]], part: [["1", ""], ["2", "MCU.0V"], ["3", ""], ["4", "MCU.TX"]] };
+function fig4nets(v) {
+  const same = v !== "none", nets = NETS4[v] || [["1", ""], ["2", ""], ["3", ""], ["4", ""]];
+  const colors = same ? ["white", "white", "white", "white"] : ["red", "black", "yellow", "green"];
+  const rows = nets.map((n, i) => ({ pin: n[0], net: n[1], c: colors[i], empty: v === "nets" && i === 0 }));
+  const top = 60, pitch = 46, hx = 60;
+  let s = t(16, 24, "Шнур SRV-4 — X1 DS1071-04F, вид сверху: гнёзда по порядку, провода уходят вправо", "m");
+  s += `<rect x="${hx}" y="${top - 24}" width="110" height="${pitch * 3 + 48}" rx="6" fill="${housing}" stroke="#333" stroke-width="2"/>`;
+  rows.forEach((r, i) => {
+    const y = top + i * pitch;
+    s += `<circle cx="${hx + 32}" cy="${y}" r="13" fill="#fff" stroke="#333" ${r.empty ? 'stroke-dasharray="3 3"' : ""}/>` + t(hx + 32, y + 5, r.pin, "l b", "middle");
+    if (r.empty) { s += t(hx + 148, y + 5, "пусто", "m"); return; }
+    const yb = 130 + (i - 1.5) * 10;
+    s += `<rect x="${hx + 110}" y="${y - 7}" width="26" height="14" fill="${steel}" stroke="#333"/>`;
+    s += wp(`M${hx + 136},${y} L 330,${y} C 400,${y} 400,${yb} 470,${yb} L 700,${yb}`, r.c, 11, "butt");
+    s += t(hx + 148, y - 12, `<tspan class="b">SRV-4</tspan> ${N[r.c]}` + (r.net ? ` · <tspan class="b net">${r.net}</tspan>` : ""), "l");
+  });
+  s += t(890, 134, "к плате", "m");
+  if (v === "part") s += chip(520, 40, "цепь задана не у всех жил");
+  return svg(top + pitch * 3 + 40, s);
+}
+function pinsTable(v) {
+  const same = v !== "none", nets = NETS4[v], names = same ? ["белый", "белый", "белый", "белый"] : ["красный", "чёрный", "жёлтый", "зелёный"];
+  const hex = same ? ["#f4f4f4", "#f4f4f4", "#f4f4f4", "#f4f4f4"] : [C.red, C.black, C.yellow, C.green];
+  const anyNet = nets && nets.some((n) => n[1]);
+  const body = [0, 1, 2, 3].map((i) => {
+    if (v === "nets" && i === 0) return `<tr class="empty"><td class="n"><b>1</b></td><td colspan="${anyNet ? 4 : 3}">пусто</td></tr>`;
+    return `<tr><td class="n"><b>${i + 1}</b></td><td><span class="sw" style="background:${hex[i]}"></span>${names[i]}</td>` +
+      (anyNet ? `<td class="net">${nets[i][1]}</td>` : "") + `<td>${same ? "SRV-4" : ["W1", "W2", "W4", "W5"][i]}</td><td class="n">0,5</td></tr>`;
+  }).join("");
+  const note = same && !anyNet ? `<p class="note">жилы одного цвета — соответствие гнёздам по чертежу</p>` : "";
+  return `<div class="pins"><h4>Присоединения X1</h4><table class="kv pt"><thead><tr><th class="n">Гнездо</th><th>Цвет</th>${anyNet ? "<th>Цепь</th>" : ""}<th>Провод</th><th class="n">Сеч., мм²</th></tr></thead><tbody>${body}</tbody></table>${note}</div>`;
+}
+const fig4netsFull = (v) => fig4nets(v) + pinsTable(v);
+
 // 20-гнёздная колодка, 8 проводов, остальные гнёзда пустые
 const PINS20 = [[1, "W1", "red", "0,5"], [2, "W2", "black", "0,5"], [6, "W3", "blue", "0,5"], [7, "W4", "yellow", "0,2"], [11, "W5", "green", "0,2"], [12, "W6", "white", "0,2"], [16, "W7", "blue", "0,2"], [17, "W8", "yellow", "0,5"]];
 function fig4large(v) {
@@ -439,6 +477,7 @@ const FIGS = {
   1: { f: fig1, name: "Резка и зачистка проводов", op: "Резка и зачистка 4 проводов", pf: "ПФ 1 · Нарезанные провода", n: 1 },
   2: { f: fig2, name: "Обжим открытого контакта", op: "Обжим контакта T-DS1071-SC600 на провод W1", toc: "Обжим контакта на W1", pf: "ПФ 1 · Нарезанные провода", n: 1 },
   3: { f: fig3, name: "Опрессовка изолированного наконечника", op: "Опрессовка наконечника НКИ 1,0-5 на провод W3", pf: "ПФ 7 · Питание", n: 1 },
+  10: { f: fig4netsFull, name: "Колодка: цепи одноцветных жил", op: "Монтаж терминалов в колодку X1", pf: "ПФ 4 · Ветвь А6", n: 8 },
   4: { f: fig4, name: "Монтаж контактов в колодку", op: "Монтаж терминалов в колодку X1", pf: "ПФ 4 · Ветвь А6", n: 8 },
   5: { f: fig5, name: "Пайка на разъём", op: "Пайка проводов на разъём X3", pf: "ПФ 7 · Питание", n: 1 },
   6: { f: (v) => (v.startsWith("sets-") ? fig6sets(v) : v.startsWith("doc-") ? fig6doc(v) : fig6(v)), name: "Сросток гильзой", op: "Опрессовка гильзы С1", pf: "ПФ 3 · Сросток С1", n: 6 },
@@ -481,7 +520,7 @@ if (q.get("fig")) {
   if (q.get("full")) { FIGS[key] && (FIGS[key].f = f.f); root.innerHTML = windowHTML(key, v); }
   else root.innerHTML = `<div class="fig-block" id="fig">${f.f(v)}</div>`;
 } else {
-  const items = [[1, "normal"], [1, "gap"], [2, "normal"], [2, "calc"], [2, "gap"], [3, "normal"], [3, "gap"], [4, "normal"], [4, "gap"], [4, "large"], [4, "large-gap"], [5, "normal"], [5, "gap"], [6, "normal"], [6, "gap"], [6, "doc-one"], [6, "doc-multi"], [6, "doc-gap"], [6, "sets-one"], [6, "sets-multi"], [7, "normal"], [7, "gap"], [7, "doc-wire"], [7, "doc-heat"], [7, "doc-splice"], [7, "doc-marks"], [7, "doc-gap"], [8, "normal"], [8, "braid"], [8, "gap"], [8, "doc-tube"], [8, "doc-braid"], [8, "doc-gap"], [9, "normal"], [9, "gap"]];
+  const items = [[1, "normal"], [1, "gap"], [2, "normal"], [2, "calc"], [2, "gap"], [3, "normal"], [3, "gap"], [4, "normal"], [4, "gap"], [4, "large"], [4, "large-gap"], [10, "nets"], [10, "part"], [10, "same"], [10, "none"], [5, "normal"], [5, "gap"], [6, "normal"], [6, "gap"], [6, "doc-one"], [6, "doc-multi"], [6, "doc-gap"], [6, "sets-one"], [6, "sets-multi"], [7, "normal"], [7, "gap"], [7, "doc-wire"], [7, "doc-heat"], [7, "doc-splice"], [7, "doc-marks"], [7, "doc-gap"], [8, "normal"], [8, "braid"], [8, "gap"], [8, "doc-tube"], [8, "doc-braid"], [8, "doc-gap"], [9, "normal"], [9, "gap"]];
   root.innerHTML = `<div class="gallery">` + items.map(([k, v]) => `<div><h3>${k} · ${FIGS[k].name} · ${v}</h3><div class="fig-block">${(k === 4 && v.startsWith("large") ? fig4large : FIGS[k].f)(v)}</div></div>`).join("") + `</div>`;
 }
 fit();

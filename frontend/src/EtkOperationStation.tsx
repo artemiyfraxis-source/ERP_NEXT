@@ -8,7 +8,7 @@ import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { etkCheckRows, etkHandoff, etkOpKind, etkOpLabel, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
 import {
-  ETK_GAP, equipmentLine, etkContactArticle, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinks, etkSolderParts, etkStationPins, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
+  ETK_GAP, equipmentLine, etkContactArticle, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinks, etkSolderParts, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
   type NumberRow, type StationNumbers,
 } from "./etkStationData";
 import { SAFETY_HEAD } from "./TcCardEditForm";
@@ -73,26 +73,29 @@ function NumbersTable({ numbers }: { numbers: StationNumbers }) {
 
 function PinsTable({ rows, link, title, contact = "" }: { rows: StationPinRow[]; link: (row: StationPinRow) => string; title: string; /** Артикул контакта, общий для всех гнёзд. */ contact?: string }) {
   const links = rows.map(link);
-  const anyLink = links.some(Boolean);
+  const anyLink = links.some(Boolean), anyNet = etkPinsHaveNets(rows), same = etkPinsSameCore(rows);
+  const span = 3 + (anyLink ? 1 : 0) + (anyNet ? 1 : 0);
   return <section className="etk-st-box">
     <h4>{title}</h4>
     {contact && <p className="etk-st-contact">контакт <b>{contact}</b> во всех гнёздах</p>}
     <table className="etk-st-table etk-st-pins">
-      <thead><tr><th scope="col" className="num">Гнездо</th><th scope="col">Цвет</th><th scope="col">Провод</th><th scope="col" className="num">Сечение, мм²</th>{anyLink && <th scope="col">Откуда → куда</th>}</tr></thead>
+      <thead><tr><th scope="col" className="num">Гнездо</th><th scope="col">Цвет</th>{anyNet && <th scope="col">Цепь</th>}<th scope="col">Провод</th><th scope="col" className="num">Сечение, мм²</th>{anyLink && <th scope="col">Откуда → куда</th>}</tr></thead>
       <tbody>{rows.map((row, index) => {
         const bg = row.color ? coreBackground(row.color) : null;
         if (row.empty) {
           return <tr key={`${row.connector}:${row.pin}:${index}`} className="etk-st-empty">
-            <td className="num"><b>{row.label ?? row.pin}</b></td><td colSpan={anyLink ? 4 : 3}>{row.wire}</td>
+            <td className="num"><b>{row.label ?? row.pin}</b></td><td colSpan={span}>{row.wire}</td>
           </tr>;
         }
         return <tr key={`${row.connector}:${row.pin}:${index}`}>
           <td className="num"><b>{row.pin}</b></td>
           <td>{bg && <span className="etk-core-swatch" style={{ background: bg }} aria-hidden="true" />}{row.color}</td>
+          {anyNet && <td className="etk-st-net">{row.net}</td>}
           <td>{row.wire}</td><td className="num">{row.section}</td>{anyLink && <td className="etk-st-link">{links[index]}</td>}
         </tr>;
       })}</tbody>
     </table>
+    {same && <p className="etk-st-same">{ETK_SAME_CORE_NOTE}</p>}
   </section>;
 }
 
@@ -176,7 +179,7 @@ export function EtkStationTop({ operation, allOps, document, pfArt, sketch }: {
   const pinLink = etkPinLinks(document, operation, { topology: true });
   // Узкое окно (макет 05): числа и присоединения двумя колонками рядом, пока ни у одной таблицы нет лишней колонки («Где»,
   // «Откуда → куда», матрица проводов) — иначе друг под другом.
-  const side = hasNumbers && pins.length > 0 && !numbers.matrix && !numbers.rows.some((row) => row.where) && !pins.some((row) => pinLink(row));
+  const side = hasNumbers && pins.length > 0 && !numbers.matrix && !numbers.rows.some((row) => row.where) && !pins.some((row) => pinLink(row)) && !etkPinsHaveNets(pins);
   return <>
     {(picture || sketch) && <div className="etk-st-figure">{picture}{sketch}</div>}
     {(hasNumbers || pins.length > 0) && <div className={side ? "etk-st-pair etk-st-pair-side" : "etk-st-pair"}>

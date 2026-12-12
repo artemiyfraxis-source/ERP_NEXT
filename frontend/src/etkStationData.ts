@@ -234,6 +234,21 @@ export function etkStationPins(operation: Row): StationPinRow[] {
   return [...rows, ...empty].sort((left, right) => left.pin - right.pin);
 }
 
+/** У разъёма названа цепь хотя бы у одного гнезда — в «Присоединениях» есть колонка «Цепь» (без цепей её нет, как раньше). */
+export function etkPinsHaveNets(rows: StationPinRow[]): boolean {
+  return rows.some((row) => !row.empty && Boolean(row.net));
+}
+
+/** Все занятые гнёзда — жилы одного известного цвета и одного провода, цепей нет: таблица гнёзда не различает, и лист так и говорит. */
+export function etkPinsSameCore(rows: StationPinRow[]): boolean {
+  const used = rows.filter((row) => !row.empty);
+  if (used.length < 2 || !used[0].color.trim() || etkPinsHaveNets(rows)) return false;
+  const key = (row: StationPinRow) => `${row.wire.trim().toLowerCase()}|${row.color.trim().toLowerCase()}`;
+  return used.every((row) => key(row) === key(used[0]));
+}
+
+export const ETK_SAME_CORE_NOTE = "жилы одного цвета — соответствие гнёздам по чертежу";
+
 /** Откуда → куда по таблице соединений документа для гнезда разъёма этой операции: показывается ДАЛЬНИЙ конец провода («X2:1» —
  *  разъём и гнездо, «С1» — сросток, «свободный конец»); ближний конец не повторяется — строка и есть это гнездо. Связь ищется по
  *  разъёму (артикул колодки, сторона), номеру гнезда и проводу. Два провода в одном гнезде (двойной обжим) — у каждой строки свой

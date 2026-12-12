@@ -1,5 +1,5 @@
 import type { ProjectTechcard } from "./api";
-import { pinCoreColor, pinCoreName, withCoreColors } from "./etkCoreColors";
+import { pinCoreColor, pinCoreName, pinCoreNet, withCoreColors } from "./etkCoreColors";
 import { etkOperationName, recordCategory } from "./etkOperation";
 import { parseColors } from "./wireColors";
 
@@ -80,7 +80,7 @@ export function etkOpNote(operation: EtkDocOperation): string {
   return pitch ? `шаг ${pitch} мм` : "";
 }
 
-export type EtkPinRow = { connector: string; pin: number; wire: string; color: string; section: string };
+export type EtkPinRow = { connector: string; pin: number; wire: string; color: string; section: string; net?: string };
 
 /** Сечение из названия провода: отдельное число («НВ4 0,12 белый, синий» → «0,12»); марка «НВ4» числом не считается. */
 export function wireSection(name: string): string {
@@ -98,9 +98,11 @@ export function etkPfPinRows(operations: EtkDocOperation[]): EtkPinRow[] {
       const tail = name.replace(/^.*?\d(?:[.,]\d+)?\s+(?=\D)/, "");
       const own = tail === name ? [] : parseColors(tail);
       (wire.pins ?? []).forEach((pin, at) => {
+        const net = pinCoreNet(wire as Record<string, unknown>, pin);
         rows.push({
           connector, pin, wire: String(wire.name || wire.art || "").trim(),
           color: pinCoreName(wire as Record<string, unknown>, pin) || own[at] || "", section: wireSection(name),
+          ...(net ? { net } : {}),
         });
       });
     });
