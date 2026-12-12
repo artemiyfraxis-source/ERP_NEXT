@@ -11,7 +11,10 @@ here: the rebuild keeps their stored card.
 карте»): `kd_text` puts the operation's own value where the card carries it (cut length, strip lengths, tubes, braid
 length), names this card's table where the sheet shows it (connection table, marks), says «нет в карте» for a value the
 card should carry but lacks, and «по чертежу» for what only the drawing gives (position, routing, order). The
-tolerance column keeps a bare «по КД» (the sheet hides it); `kd_tolerance` fills only what the card knows."""
+tolerance column is cleaned the same way in lane TC-WORDS-T4 (owner 12.12.2026: the sheet never shows «по КД» to people;
+the «Полный по СТО» view shows that column): a bare «по КД» says nothing → empty; «по КД; <иное>» → the other alone; what only
+the drawing gives → «по чертежу»; the card's own value where it has one (`kd_tolerance`). The defects and the tooling go through
+`kd_plain` (no card values there: «по чертежу», «этой карты»). Quoted document names («Метки по КД») stay."""
 
 from __future__ import annotations
 
@@ -367,10 +370,15 @@ _KD_DATA: tuple[tuple[re.Pattern[str], _Fill], ...] = (
 _KD_WORDS: tuple[_Rule, ...] = (
     (re.compile(r"(?P<p>[Пп]о|[Сс]) ЭТК\s*/\s*" + _KD),
      lambda match: "по этой карте" if match.group("p").lower() == "по" else "с этой картой"),
+    # «по MA_AMV003 / КД» — a drawing code and the drawing: «по MA_AMV003 или чертежу».
+    (re.compile(r"(?P<code>(?<![\w-])[A-Za-z][\w.-]*\d[\w.-]*)\s*/\s*" + _KD), r"\g<code> или чертежу"),
     (re.compile(r"в ЭТК\s*/\s*" + _KD), "в этой карте"),
     (re.compile(r"ЭТК\s*/\s*" + _KD), "этой карты"),
     (re.compile(r"[Пп]ри отсутствии (?P<what>[а-яё]+ )?в " + _KD + r"(?: и ТИ)?"), _absent_in_card),
     (re.compile(r"(?<![\w-])сверх " + _KD), "сверх допустимого по чертежу"),
+    (re.compile(r"(?<![\w-])вне " + _KD), "вне допуска по чертежу"),
+    (re.compile(r"(?<![\w-])(короче|длиннее|меньше|больше|шире|уже) " + _KD), r"\1, чем на чертеже"),
+    (re.compile(r"(?<![\w-])в " + _KD + r" или (?=документаци)"), "на чертеже или в "),
     (re.compile(r"не более чем по " + _KD), "не более допустимого по чертежу"),
     (re.compile(r"не ниже " + _KD + r" или ТИ"), "не ниже значения на чертеже или в ТИ"),
     (re.compile(r"([Ее]сли|допускает ли) " + _KD), r"\1 чертёж"),
@@ -410,19 +418,83 @@ _QUOTED_KD = re.compile(r"«[^«»]*" + _KD + r"[^«»]*»")
 
 
 _STRIP_TOLERANCE = re.compile(r"L зачистки — по " + _KD + r"(?![,;:]?\s*(?:при|если))")
+# The cable's strip lengths and the cores' strip: the card's value when it has it.
+_CABLE_TOLERANCE = re.compile(r"(?P<label>L (?:разделки|оболочки)) — по " + _KD)
+_CORE_TOLERANCE = re.compile(r"(?P<label>L зачистки жил) — по " + _KD)
+# A tolerance part that only says where to look: «по КД», «По КД / ЭТК», the unfilled «[L КД] мм» — no information.
+_VAGUE_PART = re.compile(r"(?:(?:по|согласно)\s+)?(?:\[L\s*" + _KD + r"\](?:\s*мм)?|(?:" + _KD + r"|ЭТК)"
+                         r"(?:\s*(?:/|,|или|и)\s*(?:" + _KD + r"|ЭТК))*)\.?", re.IGNORECASE)
+# «по КД, при отсутствии — …» / «по КД, если значения нет в карте — …»: the reference goes, its condition stays.
+_LEADING_KD = re.compile(r"^(?:по|согласно)\s+" + _KD + r"\s*,\s*(?=\S)", re.IGNORECASE)
+_CLASS_KD = re.compile(r"(?<![\w-])класс(?:\s*—)?\s+по " + _KD)
+
+
+def kd_plain(text: str) -> str:
+    """«КД» where no operation value exists (defects, tooling, a tolerance part): «по чертежу», «этой карты», «на чертеже»;
+    quoted names stay."""
+    if not text or "КД" not in text:
+        return text
+    names = _QUOTED_KD.findall(text)
+    text = _QUOTED_KD.sub("\0", text)
+    for pattern, replacement in _KD_WORDS:
+        text = pattern.sub(replacement, text)
+    for name in names:
+        text = text.replace("\0", name, 1)
+    return text
+
+
+def _top_level_parts(text: str) -> list[tuple[str, str]]:
+    """(separator before, part): the tolerance split at «; » and line breaks outside the brackets."""
+    parts: list[tuple[str, str]] = []
+    depth, start, sep = 0, 0, ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        depth = max(depth + (char in "([") - (char in ")]"), 0)
+        if depth == 0 and (char == "\n" or (char == ";" and text[index + 1:index + 2].isspace())):
+            parts.append((sep, text[start:index]))
+            end = index + 1
+            while end < len(text) and text[end] in " \t" and char == ";":
+                end += 1
+            sep, start, index = ("\n" if char == "\n" else "; "), end, end
+            continue
+        index += 1
+    parts.append((sep, text[start:]))
+    return parts
+
+
+def _tolerance_part(part: str) -> str:
+    part = part.strip()
+    if not part or _VAGUE_PART.fullmatch(part):
+        return ""
+    part = _LEADING_KD.sub("", part)
+    part = _CLASS_KD.sub(f"класс — {DRAWING}", part)
+    return kd_plain(part).strip()
 
 
 def kd_tolerance(text: str, values: Mapping[str, Any] | None = None) -> str:
-    """A step's tolerance: the strip length and the overlap the card knows (or not); «при отсутствии в КД» → «если
-    значения нет в карте». A bare «по КД» stays — the sheet hides it."""
+    """A step's tolerance without «КД» (owner 12.12.2026): the strip length, the cable's lengths and the overlap the card
+    knows (or not); «при отсутствии в КД» → «если значения нет в карте»; a bare «по КД» → nothing; «по КД; <иное>» → the other
+    alone; «класс по КД» → «класс — по чертежу»; what only the drawing gives → «по чертежу». Standards references stay."""
     if not text or "КД" not in text:
         return text
     values = values or {}
-    strip = _value(values, "strip")
+    strip, core = _value(values, "strip"), _value(values, "core")
     if strip:
         text = _STRIP_TOLERANCE.sub(f"L зачистки — {strip}", text)
+        text = _CABLE_TOLERANCE.sub(lambda match: f"{match.group('label')} — {strip}", text)
+    if core:
+        text = _CORE_TOLERANCE.sub(f"L зачистки жил — {core}", text)
     text = _OVERLAP.sub(f"нахлёст — {DRAWING}", text)
-    return re.sub(r"[Пп]ри отсутствии (?P<what>[а-яё]+ )?в " + _KD + r"(?: и ТИ)?", _absent_in_card, text)
+    text = re.sub(r"[Пп]ри отсутствии (?P<what>[а-яё]+ )?в " + _KD + r"(?: и ТИ)?", _absent_in_card, text)
+    text = re.sub(r"(?<![\w-])при отсутствии(?= —)", "если значения нет в карте", text)
+    names = _QUOTED_KD.findall(text)
+    text = _QUOTED_KD.sub("\0", text)
+    kept = [(sep, done) for sep, part in _top_level_parts(text) if (done := _tolerance_part(part))]
+    text = "".join((sep if index else "") + part for index, (sep, part) in enumerate(kept))
+    for name in names:
+        text = text.replace("\0", name, 1)
+    return text
 
 
 def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
@@ -441,10 +513,10 @@ def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
             step["tolerance"] = kd_tolerance(tolerance_text(step.get("tolerance") or ""), values)
     for key in ("defects", "safety"):
         if isinstance(card.get(key), str):
-            card[key] = defects_text(card[key])
+            card[key] = kd_plain(defects_text(card[key]))
     for tool in card.get("tooling") or []:
         if isinstance(tool, dict):
             for key in ("name", "parameters", "norm"):
                 if isinstance(tool.get(key), str):
-                    tool[key] = maker_docs(tool[key])
+                    tool[key] = kd_plain(maker_docs(tool[key]))
     return card

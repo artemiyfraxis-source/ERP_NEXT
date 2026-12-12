@@ -17,7 +17,8 @@ from typing import Any
 
 import pytest
 
-from app.modules.techcards.etk_wording import ABSENT, apply_card, kd_text, kd_tolerance, step_text, tolerance_text
+from app.modules.techcards.etk_wording import (ABSENT, apply_card, defects_text, kd_plain, kd_text, kd_tolerance, maker_docs,
+                                               step_text, tolerance_text)
 from tests.techcards.test_etk_crimp_batches import CONFIG, build, op_by_key
 from tests.techcards.test_etk_wording import _REFERENCE, _sources, _texts
 
@@ -153,16 +154,74 @@ DRAWING = [
 ]
 
 TOLERANCES = [
-    ("L зачистки — по КД", "L зачистки — 5 мм", "L зачистки — по КД"),
+    ("L зачистки — по КД", "L зачистки — 5 мм", "L зачистки — по чертежу"),
     ("нахлёст — по КД; при отсутствии в КД: трубка перекрывает оголённые жилы и хвостовик — ГОСТ 23592-96, п. 4.4.7",
      "нахлёст — по чертежу; если значения нет в карте: трубка перекрывает оголённые жилы и хвостовик — ГОСТ 23592-96, п. 4.4.7",
      "нахлёст — по чертежу; если значения нет в карте: трубка перекрывает оголённые жилы и хвостовик — ГОСТ 23592-96, п. 4.4.7"),
     # The card model has no overlap field: the drawing, never «нет в карте».
     ("нахлёст — по КД", "нахлёст — по чертежу", "нахлёст — по чертежу"),
     ("‹шаг›; допуск по КД, при отсутствии в КД — в пределах ГОСТ 23586-96, п. 5.2",
-     "‹шаг›; допуск по КД, если значения нет в карте — в пределах ГОСТ 23586-96, п. 5.2",
-     "‹шаг›; допуск по КД, если значения нет в карте — в пределах ГОСТ 23586-96, п. 5.2"),
-    ("по КД", "по КД", "по КД"),  # the bare reference stays: the sheet hides it
+     "‹шаг›; допуск по чертежу, если значения нет в карте — в пределах ГОСТ 23586-96, п. 5.2",
+     "‹шаг›; допуск по чертежу, если значения нет в карте — в пределах ГОСТ 23586-96, п. 5.2"),
+    # TC-WORDS-T4 (a): a bare reference says nothing — the column stays empty.
+    ("по КД", "", ""), ("По КД", "", ""), ("по КД / ЭТК", "", ""), ("[L КД] мм", "", ""), ("по КД; 2РМ — ГОСТ 23590-79, п. 31, 32", "", ""),
+    # (b): the reference next to something else goes, the something stays.
+    ("по КД; ГОСТ 23586-96, п. 8.4", "ГОСТ 23586-96, п. 8.4", "ГОСТ 23586-96, п. 8.4"),
+    ("по КД; ТИ; ГОСТ Р 72182.9-2025, п. 7.3.3, 7.3.5", "ТИ; ГОСТ Р 72182.9-2025, п. 7.3.3, 7.3.5",
+     "ТИ; ГОСТ Р 72182.9-2025, п. 7.3.3, 7.3.5"),
+    ("по КД; 50–70 %", "50–70 %", "50–70 %"),
+    ("по КД, при отсутствии — не менее 5 мм", "если значения нет в карте — не менее 5 мм", "если значения нет в карте — не менее 5 мм"),
+    ("по КД; при отсутствии в КД — перекрытие 50–70 % по ГОСТ 23586-96, п. 8.1",
+     "если значения нет в карте — перекрытие 50–70 % по ГОСТ 23586-96, п. 8.1",
+     "если значения нет в карте — перекрытие 50–70 % по ГОСТ 23586-96, п. 8.1"),
+    ("по КД, при отсутствии в КД — по ДИ контакта", "если значения нет в карте — по документации изготовителя контакта",
+     "если значения нет в карте — по документации изготовителя контакта"),
+    ("по КД; ДИ ленты", "по документации изготовителя ленты", "по документации изготовителя ленты"),
+    # (c): what only the drawing gives; the card's own value when it has one.
+    ("вариант — по КД (ГОСТ 23587-96, п. 4.5; ГОСТ 23585-79, п. 7, табл. 1)",
+     "вариант — по чертежу (ГОСТ 23587-96, п. 4.5; ГОСТ 23585-79, п. 7, табл. 1)",
+     "вариант — по чертежу (ГОСТ 23587-96, п. 4.5; ГОСТ 23585-79, п. 7, табл. 1)"),
+    ("длина сложенной части — по КД; складывание — только по КД или ДИ контакта (ГОСТ Р 72182.2-2025, п. 5.5.6)",
+     "длина сложенной части — по чертежу; складывание — только по чертежу или документации изготовителя контакта (ГОСТ Р 72182.2-2025, п. 5.5.6)",
+     "длина сложенной части — по чертежу; складывание — только по чертежу или документации изготовителя контакта (ГОСТ Р 72182.2-2025, п. 5.5.6)"),
+    ("раскрутка пар — по КД / ДИ разъёма", "раскрутка пар — по чертежу или документации изготовителя разъёма",
+     "раскрутка пар — по чертежу или документации изготовителя разъёма"),
+    ("по КД, ДИ разъёма", "по чертежу и документации изготовителя разъёма", "по чертежу и документации изготовителя разъёма"),
+    ("L разделки — по КД (эскиз операции)", "L разделки — 5 мм (эскиз операции)", "L разделки — по чертежу (эскиз операции)"),
+    ("L оболочки — по КД", "L оболочки — 5 мм", "L оболочки — по чертежу"),
+    ("L зачистки жил — по КД", "L зачистки жил — 8 мм", "L зачистки жил — по чертежу"),
+    # (d): the class of the standard's table is the drawing's.
+    ("повреждение проволочек — ГОСТ Р 72182.2-2025, п. 5.4.6, табл. 1 (под обжим) или ГОСТ Р МЭК 61191-4-2019, п. 5.2.1, табл. 1 (под пайку), класс по КД",
+     "повреждение проволочек — ГОСТ Р 72182.2-2025, п. 5.4.6, табл. 1 (под обжим) или ГОСТ Р МЭК 61191-4-2019, п. 5.2.1, табл. 1 (под пайку), класс — по чертежу",
+     "повреждение проволочек — ГОСТ Р 72182.2-2025, п. 5.4.6, табл. 1 (под обжим) или ГОСТ Р МЭК 61191-4-2019, п. 5.2.1, табл. 1 (под пайку), класс — по чертежу"),
+    ("ГОСТ Р МЭК 61191-4-2019, п. 5.2.1, табл. 1 (класс по КД); ГОСТ 23592-96, п. 4.2.2",
+     "ГОСТ Р МЭК 61191-4-2019, п. 5.2.1, табл. 1 (класс — по чертежу); ГОСТ 23592-96, п. 4.2.2",
+     "ГОСТ Р МЭК 61191-4-2019, п. 5.2.1, табл. 1 (класс — по чертежу); ГОСТ 23592-96, п. 4.2.2"),
+    ("жилы — ГОСТ Р 72182.2-2025, п. 5.4.6, табл. 1 (класс — по КД)", "жилы — ГОСТ Р 72182.2-2025, п. 5.4.6, табл. 1 (класс — по чертежу)",
+     "жилы — ГОСТ Р 72182.2-2025, п. 5.4.6, табл. 1 (класс — по чертежу)"),
+    # A line break separates parts like «; ».
+    ("Положение по MA_AMV003 / КД", "Положение по MA_AMV003 или чертежу", "Положение по MA_AMV003 или чертежу"),
+    ("по КД\nГОСТ 23586-96, п. 5.1", "ГОСТ 23586-96, п. 5.1", "ГОСТ 23586-96, п. 5.1"),
+    # A quoted name stays.
+    ("по таблице «Метки по КД»; по КД", "по таблице «Метки по КД»", "по таблице «Метки по КД»"),
+]
+
+# (old, new): the defects block and the tooling lines — no card values there, so «по чертежу» / «этой карты».
+PLAIN = [
+    ("4.6.1 Текст/код маркировки не соответствует КД;", "4.6.1 Текст/код маркировки не соответствует чертежу;"),
+    ("4.6.7 Маркер не в позиции по КД;", "4.6.7 Маркер не в позиции по чертежу;"),
+    ("4.3.44 Сросток ленточным обжимом: нахлёст или размер не по КД.", "4.3.44 Сросток ленточным обжимом: нахлёст или размер не по чертежу."),
+    ("4.11.5 Литьё: размеры отливки вне КД.", "4.11.5 Литьё: размеры отливки вне допуска по чертежу."),
+    ("4.9.6 Гофра без разреза: смещена или короче КД;", "4.9.6 Гофра без разреза: смещена или короче, чем на чертеже;"),
+    ("4.12.1 Складывание жилы без указания в КД / ДИ;", "4.12.1 Складывание жилы без указания на чертеже или в документации изготовителя;"),
+    ("Пресс-форма — по КД", "Пресс-форма — по чертежу"),
+    ("Лента бирок (флажков) для маркиратора (типоразмер и цвет по КД)", "Лента бирок (флажков) для маркиратора (типоразмер и цвет по чертежу)"),
+    ("Краска маркера по ЭТК / КД; материалы подготовки поверхности — по инструкции изготовителя",
+     "Краска маркера по этой карте; материалы подготовки поверхности — по инструкции изготовителя"),
+    ("Маркер-краска по артикулу и цвету из ЭТК / КД", "Маркер-краска по артикулу и цвету из этой карты"),
+    ("при требовании КД", "при требовании чертежа"),
+    ("Стол монтажный с плазом жгута (по КД)", "Стол монтажный с плазом жгута (по чертежу)"),
+    ("Напечатать по таблице «Метки по КД»", "Напечатать по таблице «Метки по КД»"),
 ]
 
 
@@ -181,9 +240,16 @@ def test_what_only_the_drawing_gives_is_by_the_drawing(old: str, new: str):
 
 @pytest.mark.parametrize(("old", "rich", "bare"), TOLERANCES)
 def test_a_tolerance_gets_the_card_value(old: str, rich: str, bare: str):
-    assert kd_tolerance(old, RICH) == rich
-    assert kd_tolerance(old, {}) == bare
-    assert kd_tolerance(rich, RICH) == rich
+    assert kd_tolerance(tolerance_text(old), RICH) == rich
+    assert kd_tolerance(tolerance_text(old), {}) == bare
+    assert kd_tolerance(rich, RICH) == rich and kd_tolerance(bare, {}) == bare  # idempotent
+
+
+@pytest.mark.parametrize(("old", "new"), PLAIN)
+def test_defects_and_tooling_say_the_drawing_not_kd(old: str, new: str):
+    text = kd_plain(maker_docs(old))
+    assert text == new
+    assert kd_plain(text) == text
 
 
 def test_apply_card_takes_the_operation_values_and_puts_the_tubes_in_the_tut_step():
@@ -195,50 +261,68 @@ def test_apply_card_takes_the_operation_values_and_puts_the_tubes_in_the_tut_ste
     apply_card(card, {"type": "insTut", "harness": True}, {"tubes": "ТТК 12/4мм, черная — 2 шт. на изделие", "cut": "300 мм"})
     assert card["steps"][0]["text"] == ("Надеть на жгут до пайки нарезанные термоусаживаемые трубки из комплекта операции "
                                         "(ТТК 12/4мм, черная — 2 шт. на изделие); порядок — по чертежу.")
-    assert card["steps"][1]["text"] == "Задать длину отрезка L 300 мм." and card["steps"][1]["tolerance"] == "по КД"
+    assert card["steps"][1]["text"] == "Задать длину отрезка L 300 мм." and card["steps"][1]["tolerance"] == ""
     bare = {"steps": [{"number": "1", "kind": "Операция", "text": "Задать длину отрезка L по КД.", "tolerance": "по КД"}]}
     assert apply_card(bare, {"type": "cutTut"})["steps"][0]["text"] == f"Задать длину отрезка L — {ABSENT}."
 
 
 # ── Property: every template text of the repo (and the production dump, when given), with a rich operation ──
 
+_PROPERTY_FIELDS = {"text": lambda text: kd_text(step_text(text), RICH), "tolerance": lambda text: kd_tolerance(tolerance_text(text), RICH),
+                    "defects": lambda text: kd_plain(defects_text(text)), "name": lambda text: kd_plain(maker_docs(text))}
+_BASE = {"text": step_text, "tolerance": tolerance_text, "defects": defects_text, "name": maker_docs}
+
+
 def _step_texts(document: Any) -> list[tuple[str, str]]:
-    return [(key, text) for key, text in _texts(document) if key in ("text", "tolerance")]
+    return [(key, text) for key, text in _texts(document) if key in _PROPERTY_FIELDS]
 
 
 def _check(texts: list[tuple[str, str]]) -> tuple[int, list[str]]:
+    """Every text of a template: no «КД» word outside quoted names (steps, tolerances, defects, tooling), the rule is
+    idempotent, every number and standards reference of the old text is still there."""
     changed, left = 0, []
     for key, old in texts:
-        if key == "text":
-            new = kd_text(step_text(old), RICH)
-            assert kd_text(new, RICH) == new, old
-            if KD.search(QUOTED.sub("", new)):
-                left.append(new)
-        else:
-            new = kd_tolerance(tolerance_text(old), RICH)
-            assert kd_tolerance(new, RICH) == new, old
-        base = tolerance_text(old) if key == "tolerance" else step_text(old)
-        # Every number of the old text is still there (the card's values only add numbers); standards untouched.
+        new = _PROPERTY_FIELDS[key](old)
+        assert _PROPERTY_FIELDS[key](new) == new, old
+        if KD.search(QUOTED.sub("", new)):
+            left.append(new)
+        base = _BASE[key](old)
         assert not Counter(NUMBER.findall(base)) - Counter(NUMBER.findall(new)), (old, new)
         assert Counter(_REFERENCE.findall(new)) == Counter(_REFERENCE.findall(base)), (old, new)
         changed += new != base
     return changed, left
 
 
-def test_no_repo_template_step_says_po_kd():
+def test_no_repo_template_text_says_kd():
     texts = [item for path in _sources() for item in _step_texts(json.loads(path.read_text(encoding="utf-8")))]
     changed, left = _check(texts)
     assert changed > 0 and left == []
 
 
-def test_no_production_template_step_says_po_kd():
+def test_no_production_template_text_says_kd():
     dump = os.environ.get("ETK_WORDING_TEMPLATES", "")
     if not dump or not Path(dump).is_file():
         pytest.skip("no private dump of the production templates (ETK_WORDING_TEMPLATES)")
     data = json.loads(Path(dump).read_text(encoding="utf-8"))
     documents = [item.get("document") or {} for item in (data.get("details") or {}).values()] or [data]
-    changed, left = _check([item for document in documents for item in _step_texts({"steps": document.get("steps")})])
+    changed, left = _check([item for document in documents for item in _step_texts(
+        {"steps": document.get("steps"), "defects": document.get("defects"), "tooling": document.get("tooling")})])
     assert changed > 0 and left == []
+
+
+def test_a_built_card_of_a_template_has_no_kd_word_anywhere():
+    """apply_card over a whole template card: steps, tolerances, defects, safety and tooling."""
+    card = {"steps": [{"number": "1", "kind": "Контроль", "text": "Проверить по КД.", "tolerance": "по КД; ГОСТ 23586-96, п. 8.4"},
+                      {"number": "2", "kind": "Операция", "text": "Задать режим.", "tolerance": "по КД"}],
+            "defects": "4.6.7 Маркер не в позиции по КД; при расхождении приоритет у КД и ДИ изготовителя.",
+            "safety": "Работать по КД.",
+            "tooling": [{"section": "Материал", "name": "Пресс-форма — по КД", "parameters": "при требовании КД", "norm": ""}]}
+    apply_card(card, {"type": "stripCable"}, RICH)
+    assert [step["tolerance"] for step in card["steps"]] == ["ГОСТ 23586-96, п. 8.4", ""]
+    assert card["defects"] == "4.6.7 Маркер не в позиции по чертежу; при расхождении приоритет у данных карты и документации изготовителя."
+    assert card["safety"] == "Работать по чертежу."
+    assert card["tooling"][0]["name"] == "Пресс-форма — по чертежу" and card["tooling"][0]["parameters"] == "при требовании чертежа"
+    assert not KD.search(json.dumps(card, ensure_ascii=False))
 
 
 # ── The builder ──

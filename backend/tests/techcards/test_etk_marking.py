@@ -11,6 +11,7 @@ import pytest
 
 from app.modules.techcards.etk_builder import build_etk, operation_time_summary
 from app.modules.techcards.etk_marking import TYPES, mark_kind
+from app.modules.techcards.etk_wording import kd_plain
 from app.modules.techcards.operation_cards import parse_operation_library
 from app.workflows.techcard_build import enrich_marking
 
@@ -86,10 +87,10 @@ def test_flag_marking_prints_on_the_flag_machine_installs_fixes_and_checks():
     steps = op["card"]["steps"]
     assert [step["kind"] for step in steps] == ["Операция", "Операция", "Операция", "Контроль"]
     assert steps[0]["text"] == "Напечатать хлястики — ZCUT-RT430 «Маркиратор проводов флашковый»: надписи по таблице «Метки по КД», 38 шт. на партию."
-    assert steps[3]["tolerance"] == "по КД"
+    assert steps[3]["tolerance"] == ""
     assert [step["number"] for step in steps] == ["1", "2", "3", "4"]
     assert not any("термо" in step["text"].lower() or "трубк" in step["text"] for step in steps)
-    assert op["card"]["defects"].splitlines() == ["Хлястик:", *(f"{name}: {cause}" for name, cause in TYPES[0]["defects"])]
+    assert op["card"]["defects"].splitlines() == ["Хлястик:", *(kd_plain(f"{name}: {cause}") for name, cause in TYPES[0]["defects"])]
     assert _equipment(op) == [("ZCUT-RT430 | Маркиратор проводов флашковый", "ОБ.101")]
     # Монтаж 20 с × 1 × 38 = 12,67 мин; печать INS_MARK_AUTO 4 с × 38 = 2,53 мин (подготовка в норму не входит).
     assert [(row["name"], row["norm"]) for row in op["time"][1:]] == [("Печать хлястиков", "2,53")]
@@ -185,7 +186,7 @@ def test_tube_cutting_step_lists_the_lengths_from_the_marks_table():
     op, _warnings = _build([_tube("Термотрубка", "X1", 25), _tube("Термотрубка", "X2", "30,5")])
     step = op["card"]["steps"][1]
     assert step["text"] == "Нарезать трубки в размер: X1 — 25 мм, X2 — 30,5 мм — Автомат мерной резки гофрированных и термоусаживаемых трубок."
-    assert step["tolerance"] == "по КД"
+    assert step["tolerance"] == ""
     assert [row["length"] for row in op["fields"]["marks"]] == ["25", "30,5"]
 
 
