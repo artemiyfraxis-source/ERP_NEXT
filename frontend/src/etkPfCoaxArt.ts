@@ -517,8 +517,8 @@ export function coaxAssemblyDrawing(a: Row, b: Row, lengthMm: string, tube: stri
   if (tubeA && tubeA === tubeB) entries.push(["ТУТ", tubeA.replace(" — ", " на концах — ")]);
   else { if (tubeA) entries.push(["ТУТ", `конец А: ${tubeA}`]); if (tubeB) entries.push(["ТУТ", `конец В: ${tubeB}`]); }
   if (color) entries.push(["Цвет", `разъёмов: ${extra.color!.color} (${extra.color!.code})`]);
-  const source = extra.lengthSource === "name" ? "из названия изделия" : extra.lengthSource === "drawing" ? "из формы генератора (длина по чертежу)" : "по КД";
-  entries.push(["L", lengthMm ? `длина готового изделия ${source}${extra.lengthNote ? ` · ${extra.lengthNote}` : ""}` : "длины готового изделия в данных нет — по КД"]);
+  const source = extra.lengthSource === "name" ? "из названия изделия" : extra.lengthSource === "drawing" ? "из формы генератора (длина по чертежу)" : "из карты";
+  entries.push(["L", lengthMm ? `длина готового изделия ${source}${extra.lengthNote ? ` · ${extra.lengthNote}` : ""}` : "длина готового изделия — по чертежу"]);
   if (cable) entries.push(["Кабель", cable]);
   const legend = legendRows(entries, yd + 10);
   return svg(yd + 10 + legend.height + 4, body + legend.body);
@@ -592,7 +592,7 @@ export function assemblyLength(config: Row, name: string): { value: string; note
   else if (num(state.drawingLength) || num(state.sharedLengthText)) { value = num(state.drawingLength) || num(state.sharedLengthText); source = "drawing"; }
   else value = named;
   if (!(value > 0)) return { value: "", note: "" };
-  return { value: text(value), source, note: source !== "name" && named > 0 && named !== value ? `в названии ${text(named)} мм — сверить с КД` : "" };
+  return { value: text(value), source, note: source !== "name" && named > 0 && named !== value ? `в названии ${text(named)} мм — сверить с чертежом` : "" };
 }
 
 const sideOf = (value: unknown): Side | "" => (/^(A|А)$/i.test(str(value).trim()) ? "A" : /^(B|В)$/i.test(str(value).trim()) ? "B" : "");
@@ -712,7 +712,7 @@ export function coaxPfArt(group: EtkPfGroup, operations: Row[], config: Row, doc
     const cut = operations.find((operation) => str(operation.type) === "coaxCut");
     const length = str(obj(cut?.fields).lengthKd).replace(/\s*мм\s*$/i, "").trim();
     return coaxCableDrawing(end("A"), end("B"), [], [
-      ["Рез", length ? `длина реза ${length} мм` : "длина реза — по КД"],
+      ["Рез", length ? `длина реза ${length} мм` : "длина реза — по чертежу"],
       ["Концы", "разделаны (размеры — на эскизе операции)"],
     ]);
   }

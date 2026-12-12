@@ -110,8 +110,9 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
       </nav>}
       <div className="etk-bench-body" ref={body}>
         {aside}
-        {children && <details className="etk-bench-more mo-job-more"><summary>О работе: план, срок, кто ещё, версия ЭТК</summary>{children}</details>}
         {sheet}
+        {/* Макет 04/05: рисунок и числа первыми, «О работе» — под листом. */}
+        {children && <details className="etk-bench-more mo-job-more"><summary>О работе: план, срок, кто ещё, версия ЭТК</summary>{children}</details>}
       </div>
     </div> : <>{children}{sheet}</>}
     {footer && <div className="win-foot etk-bench-foot">{footer}</div>}

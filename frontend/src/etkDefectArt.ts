@@ -263,15 +263,15 @@ const endWire = () => ins(4, 100) + cond(100, 112);
 
 const MARK_SCENES: Record<string, () => Scene> = {
   flagText: () => ({
-    ok: flagWire() + flagTag(52, { text: "КБ1" }) + text(58, 62, "надпись по КД", GREEN),
-    ng: flagWire() + flagTag(52, { text: "КБ2", ink: RED }) + mark(57, 14, 20, 11) + text(58, 62, "по КД: КБ1", RED),
+    ok: flagWire() + flagTag(52, { text: "КБ1" }) + text(58, 62, "надпись по чертежу", GREEN),
+    ng: flagWire() + flagTag(52, { text: "КБ2", ink: RED }) + mark(57, 14, 20, 11) + text(58, 62, "по чертежу: КБ1", RED),
   }),
   flagBlur: () => ({
     ok: flagWire() + flagTag(52, { text: "КБ1" }),
     ng: flagWire() + flagTag(52, { text: "КБ1", blur: true }) + mark(57, 14, 20, 11) + text(58, 62, "смазано", RED),
   }),
   flagShift: () => ({
-    ok: endWire() + flagTag(78) + dim(87, 100, 50, "", GREEN) + text(82, 64, "по КД", GREEN),
+    ok: endWire() + flagTag(78) + dim(87, 100, 50, "", GREEN) + text(82, 64, "по чертежу", GREEN),
     ng: endWire() + flagTag(22) + arrow(40, 54, 76, 54) + mark(27, 22, 22, 18),
   }),
   flagLoose: () => ({
@@ -283,12 +283,12 @@ const MARK_SCENES: Record<string, () => Scene> = {
     ng: flagWire() + flagTag(52, { tear: true }) + mark(70, 12, 9, 8) + text(58, 62, "надрыв, залом", RED),
   }),
   tubeLen: () => ({
-    ok: flagWire() + markTube(42, 76) + dim(42, 76, 54, "L по КД", GREEN),
-    ng: flagWire() + markTube(42, 100) + dim(42, 100, 54, "L ≠ КД", RED),
+    ok: flagWire() + markTube(42, 76) + dim(42, 76, 54, "L по чертежу", GREEN),
+    ng: flagWire() + markTube(42, 100) + dim(42, 100, 54, "L ≠ чертежу", RED),
   }),
   tubeText: () => ({
-    ok: flagWire() + markTube(40, 80, { text: "X1" }) + text(60, 62, "надпись по КД", GREEN),
-    ng: flagWire() + markTube(40, 80, { text: "X2", ink: RED }) + mark(60, 34, 24, 12) + text(60, 62, "по КД: X1", RED),
+    ok: flagWire() + markTube(40, 80, { text: "X1" }) + text(60, 62, "надпись по чертежу", GREEN),
+    ng: flagWire() + markTube(40, 80, { text: "X2", ink: RED }) + mark(60, 34, 24, 12) + text(60, 62, "по чертежу: X1", RED),
   }),
   tubeBlur: () => ({
     ok: flagWire() + markTube(40, 80),
@@ -307,7 +307,7 @@ const MARK_SCENES: Record<string, () => Scene> = {
     ng: flagWire() + markTube(40, 80, { burn: true }) + mark(56, 33, 22, 12) + text(60, 62, "перегрев", RED),
   }),
   tubeShift: () => ({
-    ok: endWire() + markTube(66, 92) + text(58, 62, "позиция по КД", GREEN),
+    ok: endWire() + markTube(66, 92) + text(58, 62, "позиция по чертежу", GREEN),
     ng: endWire() + markTube(16, 42) + arrow(48, 54, 80, 54) + mark(29, 34, 18, 12),
   }),
   tagText: () => ({
@@ -319,7 +319,7 @@ const MARK_SCENES: Record<string, () => Scene> = {
     ng: bundleTag(52, { text: "W1", blur: true }) + mark(56, 48, 20, 11),
   }),
   tagShift: () => ({
-    ok: bundleTag(84) + text(30, 62, "по КД", GREEN),
+    ok: bundleTag(84) + text(30, 62, "по чертежу", GREEN),
     ng: bundleTag(22) + arrow(48, 64, 82, 64) + mark(26, 46, 21, 13),
   }),
   tagLoose: () => ({
@@ -327,15 +327,15 @@ const MARK_SCENES: Record<string, () => Scene> = {
     ng: bundleTag(52, { loose: true }) + mark(56, 32, 24, 26),
   }),
   ringOrder: () => ({
-    ok: flagWire() + markRings(42, ["X", "1", "2"]) + text(58, 62, "порядок по КД", GREEN),
-    ng: flagWire() + markRings(42, ["X", "2", "1"]) + mark(64, 34, 14, 12) + text(58, 62, "по КД: X12", RED),
+    ok: flagWire() + markRings(42, ["X", "1", "2"]) + text(58, 62, "порядок по чертежу", GREEN),
+    ng: flagWire() + markRings(42, ["X", "2", "1"]) + mark(64, 34, 14, 12) + text(58, 62, "по чертежу: X12", RED),
   }),
   ringMissing: () => ({
     ok: flagWire() + markRings(42, ["X", "1", "2"]),
     ng: flagWire() + markRings(42, ["X", "?", "2"]) + text(58, 62, "нет кольца", RED),
   }),
   ringShift: () => ({
-    ok: endWire() + markRings(64, ["X", "1", "2"]) + text(58, 62, "позиция по КД", GREEN),
+    ok: endWire() + markRings(64, ["X", "1", "2"]) + text(58, 62, "позиция по чертежу", GREEN),
     ng: endWire() + markRings(12, ["X", "1", "2"]) + arrow(50, 54, 80, 54) + mark(28, 34, 20, 12),
   }),
   ringSlide: () => ({
@@ -344,7 +344,7 @@ const MARK_SCENES: Record<string, () => Scene> = {
   }),
   printText: () => ({
     ok: ins(4, 112, 34, 14) + text(58, 37.5, "X1-3", "#fff", 9, "middle", 700),
-    ng: ins(4, 112, 34, 14) + text(58, 37.5, "X1-8", RED, 9, "middle", 700) + mark(58, 34, 18, 10) + text(58, 62, "по КД: X1-3", RED),
+    ng: ins(4, 112, 34, 14) + text(58, 37.5, "X1-8", RED, 9, "middle", 700) + mark(58, 34, 18, 10) + text(58, 62, "по чертежу: X1-3", RED),
   }),
   printBlur: () => ({
     ok: ins(4, 112, 34, 14) + text(58, 37.5, "X1-3", "#fff", 9, "middle", 700),
@@ -364,8 +364,8 @@ const autoPiece = (x1: number, x2: number, o: Ink & { y?: number; h?: number } =
 const AUTO_TEXT = "A6";
 const MARK_AUTO_SCENES: Record<string, () => Scene> = {
   autoText: () => ({
-    ok: autoPiece(30, 86, { text: AUTO_TEXT }) + text(58, 60, "текст по КД", GREEN),
-    ng: autoPiece(30, 86, { text: "A9", ink: RED }) + mark(58, 34, 24, 12) + text(58, 60, "по КД: A6", RED),
+    ok: autoPiece(30, 86, { text: AUTO_TEXT }) + text(58, 60, "текст по чертежу", GREEN),
+    ng: autoPiece(30, 86, { text: "A9", ink: RED }) + mark(58, 34, 24, 12) + text(58, 60, "по чертежу: A6", RED),
   }),
   autoBlur: () => ({
     ok: autoPiece(30, 86, { text: AUTO_TEXT }) + text(58, 60, "печать чёткая", GREEN),
@@ -377,8 +377,8 @@ const MARK_AUTO_SCENES: Record<string, () => Scene> = {
       line(92, 20, 92, 48, RED, 1, ' stroke-dasharray="2 2"') + mark(84, 34, 12, 12) + text(58, 60, "у самого реза", RED),
   }),
   autoLength: () => ({
-    ok: autoPiece(20, 96, { text: AUTO_TEXT }) + dim(20, 96, 54, "L по КД", GREEN),
-    ng: autoPiece(20, 70, { text: AUTO_TEXT }) + rect(70, 26.5, 26, 15, "none", ` rx="3" stroke="${RED}" stroke-dasharray="3 2"`) + dim(20, 70, 54, "L ≠ КД", RED),
+    ok: autoPiece(20, 96, { text: AUTO_TEXT }) + dim(20, 96, 54, "L по чертежу", GREEN),
+    ng: autoPiece(20, 70, { text: AUTO_TEXT }) + rect(70, 26.5, 26, 15, "none", ` rx="3" stroke="${RED}" stroke-dasharray="3 2"`) + dim(20, 70, 54, "L ≠ чертежу", RED),
   }),
   autoCut: () => ({
     ok: autoPiece(14, 92, { text: AUTO_TEXT }) + text(58, 58, "торец ровный, под 90°", GREEN),
@@ -392,7 +392,7 @@ const MARK_AUTO_SCENES: Record<string, () => Scene> = {
       mark(58, 34, 28, 12) + text(58, 60, "следы ленты, вмятины", RED),
   }),
   autoSize: () => ({
-    ok: ins(4, 112, 34, 9) + autoPiece(38, 82, { text: AUTO_TEXT }) + text(58, 60, "размер и цвет по КД", GREEN),
+    ok: ins(4, 112, 34, 9) + autoPiece(38, 82, { text: AUTO_TEXT }) + text(58, 60, "размер и цвет по чертежу", GREEN),
     ng: ins(4, 112, 34, 7) + rect(34, 21, 52, 26, "#f2c200", ` rx="4" stroke="${E}" stroke-width=".8"`) + text(60, 37.5, AUTO_TEXT, E, 9, "middle", 700) +
       mark(60, 34, 30, 17) + text(58, 62, "не тот размер и цвет", RED),
   }),
@@ -506,8 +506,8 @@ const COAX_SCENES: Record<string, () => Scene> = {
     ng: coaxFace(58, 32, 24, { burr: true }) + mark(65, 30, 9, 7) + text(58, 66, "острая кромка", RED),
   }),
   cxLength: () => ({
-    ok: jacket(8, 106) + dim(8, 106, 54, "L по КД", GREEN),
-    ng: jacket(8, 84) + rect(84, 25, 22, 18, "none", ` rx="2.5" stroke="${RED}" stroke-dasharray="3 2"`) + dim(8, 84, 54, "L ≠ КД", RED),
+    ok: jacket(8, 106) + dim(8, 106, 54, "L по чертежу", GREEN),
+    ng: jacket(8, 84) + rect(84, 25, 22, 18, "none", ` rx="2.5" stroke="${RED}" stroke-dasharray="3 2"`) + dim(8, 84, 54, "L ≠ чертежу", RED),
   }),
   // Разделка коаксиала: всё на разделанном конце — жила, диэлектрик, оплётка, оболочка.
   cxCoreNick: () => ({
@@ -527,7 +527,7 @@ const COAX_SCENES: Record<string, () => Scene> = {
   }),
   cxDielDeform: () => ({
     view: STRIP_VIEW,
-    ok: coaxEnd() + dim(58, 80, 20, "Ø по КД", GREEN),
+    ok: coaxEnd() + dim(58, 80, 20, "Ø по чертежу", GREEN),
     ng: jacket(4, 40) + braid(40, 58, 34, 14) + path("M58,29.5 Q69,33 80,31 L80,37 Q69,35 58,38.5 z", "#f4f4f2", E, 0.7) + cond(80, 104, 34, 4) + mark(69, 34, 11, 7) + dim(58, 80, 20, "сужен", RED),
   }),
   cxBraidResidue: () => ({
@@ -554,15 +554,15 @@ const COAX_SCENES: Record<string, () => Scene> = {
     ng: tubeCut(10, 96, "skew") + line(98, 20, 98, 48, MUTED, 0.6, ' stroke-dasharray="3 2"') + mark(90, 34, 8, 11) + text(96, 60, "≠ 90°", RED),
   }),
   tubeLength: () => ({
-    ok: tubeCut(20, 96) + dim(20, 96, 54, "L по КД", GREEN),
-    ng: tubeCut(20, 78) + rect(78, 25, 18, 18, "none", ` rx="3" stroke="${RED}" stroke-dasharray="3 2"`) + dim(20, 78, 54, "L ≠ КД", RED),
+    ok: tubeCut(20, 96) + dim(20, 96, 54, "L по чертежу", GREEN),
+    ng: tubeCut(20, 78) + rect(78, 25, 18, 18, "none", ` rx="3" stroke="${RED}" stroke-dasharray="3 2"`) + dim(20, 78, 54, "L ≠ чертежу", RED),
   }),
   // Надеть / усадить ТУТ.
   tubeOrder: () => {
     const marked = (x: number, label: string) => tube(x, x + 24, 34, 18, label === "1" ? TUBE : "#c5221f") + text(x + 12, 37, label, "#fff", 8, "middle", 700);
     return {
-      ok: jacket(4, 112, 34, 12) + marked(30, "1") + marked(64, "2") + text(58, 62, "порядок по КД", GREEN),
-      ng: jacket(4, 112, 34, 12) + marked(30, "2") + marked(64, "1") + mark(58, 34, 34, 14) + text(58, 62, "по КД: 1, 2", RED),
+      ok: jacket(4, 112, 34, 12) + marked(30, "1") + marked(64, "2") + text(58, 62, "порядок по чертежу", GREEN),
+      ng: jacket(4, 112, 34, 12) + marked(30, "2") + marked(64, "1") + mark(58, 34, 34, 14) + text(58, 62, "по чертежу: 1, 2", RED),
     };
   },
   shrinkJacketMelt: () => ({
@@ -602,7 +602,7 @@ const COAX_SCENES: Record<string, () => Scene> = {
     ng: coaxBody(4, 34, 48) + hexSleeve(36, 76) + jacket(76, 112, 34, 14) + path("M76,24 l6,-7 M78,25 l9,-4 M76,44 l7,6 M77,43 l9,3", "none", "#8d9297", 1) + mark(80, 34, 9, 15),
   }),
   cxHexLoose: () => ({
-    ok: hexSection(42, 34, 20, "ok") + vdim(70, 17, 51, "HEX по КД", GREEN),
+    ok: hexSection(42, 34, 20, "ok") + vdim(70, 17, 51, "HEX черт.", GREEN),
     ng: hexSection(42, 32, 20, "loose") + path("M66,16 A26,26 0 0 1 70,38", "none", RED, 1.2) + path("M70,38 l-4,-2 l5,-3 z", RED, RED, 0.5) + text(58, 64, "проворачивается", RED),
   }),
   cxHexFlash: () => ({
@@ -676,7 +676,7 @@ const STO_NEW_SCENES: Record<string, () => Scene> = {
   ohms: () => {
     const meter = (value: string, color: string) => rect(22, 10, 72, 40, "#eef2f3", ` rx="4" stroke="${E}" stroke-width=".8"`) + rect(28, 16, 60, 18, "#dfe9e3", ` rx="2" stroke="${TIN_LO}" stroke-width=".5"`) +
       text(58, 30, value, color, 11, "middle", 700) + circle(40, 42, 3, TIN, E, 0.5) + circle(76, 42, 3, TIN, E, 0.5);
-    return { ok: meter("0,4 мОм", GREEN) + text(58, 64, "в норме по КД", GREEN), ng: meter("9,8 мОм", RED) + mark(58, 25, 32, 11) + text(58, 64, "выше нормы", RED) };
+    return { ok: meter("0,4 мОм", GREEN) + text(58, 64, "в норме по чертежу", GREEN), ng: meter("9,8 мОм", RED) + mark(58, 25, 32, 11) + text(58, 64, "выше нормы", RED) };
   },
   crimpMarks: () => {
     const lug = (marks: number[]) => ins(2, 22) + cond(22, 38, 34, 6) + rect(30, 24, 70, 20, TIN, ` rx="2" stroke="${E}" stroke-width=".8"`) +
@@ -704,8 +704,8 @@ const STO_NEW_SCENES: Record<string, () => Scene> = {
     ng: spliceBase({ insTo: 62 }) + rect(52, 22, 26, 24, BAND, ` rx="3" opacity=".55" stroke="${TIN_LO}" stroke-width=".8"`) + mark(58, 34, 12, 16) + text(58, 62, "изоляция под лентой", RED),
   }),
   spliceSize: () => ({
-    ok: spliceBase() + dim(52, 78, 14, "по КД", GREEN),
-    ng: spliceBase({ bandX: 46, bandW: 44, bandH: 30 }) + dim(46, 90, 14, "≠ КД", RED) + mark(68, 34, 24, 17),
+    ok: spliceBase() + dim(52, 78, 14, "по чертежу", GREEN),
+    ng: spliceBase({ bandX: 46, bandW: 44, bandH: 30 }) + dim(46, 90, 14, "≠ чертежу", RED) + mark(68, 34, 24, 17),
   }),
   tnKink: () => ({
     ok: tinOk() + text(58, 58, "жила прямая", GREEN),
@@ -760,12 +760,12 @@ const STO_NEW_SCENES: Record<string, () => Scene> = {
     const bundle = [26, 32, 38, 44].map((y) => line(4, y, 112, y, INS, 5.5)).join("");
     const ties = (xs: number[]) => xs.map((x) => rect(x, 20, 6, 30, "#2a2e33", ` rx="2"`)).join("");
     return {
-      ok: bundle + ties([22, 54, 86]) + dim(25, 57, 14, "шаг по КД", GREEN),
-      ng: bundle + ties([16, 30, 90]) + dim(19, 33, 14, "", RED) + mark(26, 34, 16, 18) + text(58, 62, "шаг не по КД", RED),
+      ok: bundle + ties([22, 54, 86]) + dim(25, 57, 14, "шаг по чертежу", GREEN),
+      ng: bundle + ties([16, 30, 90]) + dim(19, 33, 14, "", RED) + mark(26, 34, 16, 18) + text(58, 62, "шаг не по чертежу", RED),
     };
   },
   bendRadius: () => ({
-    ok: path("M8,54 L40,54 Q72,54 72,22 L72,6", "none", INS, 8) + path("M8,54 L40,54 Q72,54 72,22 L72,6", "none", "#fff", 1, ' opacity=".3"') + text(36, 20, "R по КД", GREEN),
+    ok: path("M8,54 L40,54 Q72,54 72,22 L72,6", "none", INS, 8) + path("M8,54 L40,54 Q72,54 72,22 L72,6", "none", "#fff", 1, ' opacity=".3"') + text(36, 20, "R по чертежу", GREEN),
     ng: path("M8,54 L64,54 Q68,54 68,50 L68,6", "none", INS, 8) + mark(66, 52, 10, 9) + text(32, 30, "R < нормы", RED),
   }),
   corrOpen: () => {
@@ -795,7 +795,7 @@ const STO_NEW_SCENES: Record<string, () => Scene> = {
     ng: ins(4, 58) + rect(50, 28, 20, 12, "#d9a06e", ` rx="2" opacity=".85" stroke="${CU_LO}" stroke-width=".6"`) + cond(70, 84) + ins(84, 112) + mark(56, 34, 12, 12) + text(58, 60, "изоляция в узле", RED),
   }),
   fold: () => ({
-    ok: ins(4, 50) + rect(50, 28, 40, 12, CU, ` stroke="${CU_LO}" stroke-width=".5"`) + `<ellipse cx="90" cy="34" rx="3.5" ry="6" fill="${CU}" stroke="${CU_LO}" stroke-width=".5"/>` + line(50, 34, 90, 34, CU_LO, 0.6) + dim(50, 90, 18, "по КД", GREEN),
+    ok: ins(4, 50) + rect(50, 28, 40, 12, CU, ` stroke="${CU_LO}" stroke-width=".5"`) + `<ellipse cx="90" cy="34" rx="3.5" ry="6" fill="${CU}" stroke="${CU_LO}" stroke-width=".5"/>` + line(50, 34, 90, 34, CU_LO, 0.6) + dim(50, 90, 18, "по чертежу", GREEN),
     ng: ins(4, 50) + cond(50, 98, 34, 6) + path("M80,31 L92,26 M82,37 L94,43", "none", CU, 1.3) + dim(50, 98, 18, "не сложена", RED) + mark(88, 34, 14, 12),
   }),
 };
@@ -1024,8 +1024,8 @@ const OWN_SCENES: Record<string, () => Scene> = {
   shieldBand: () => {
     const tails = (n: number, spread: number) => Array.from({ length: n }, (_, i) => path(`M36,34 Q58,${34 + (i - (n - 1) / 2) * spread} 90,34`, "none", TIN_LO, 1.4)).join("");
     return {
-      ok: jacket(4, 36, 34, 20) + tails(3, 4) + rect(62, 26, 7, 16, "#2a2e33", ` rx="1.5"`) + dim(62, 69, 18, "по КД", GREEN) + text(58, 60, "3 экрана, бандаж узкий", GREEN),
-      ng: jacket(4, 36, 34, 20) + tails(6, 5) + rect(56, 19, 18, 30, "#2a2e33", ` rx="1.5"`) + dim(56, 74, 12, "шире КД", RED) + mark(65, 34, 13, 17) + text(58, 63, "6 экранов, бандаж шире", RED),
+      ok: jacket(4, 36, 34, 20) + tails(3, 4) + rect(62, 26, 7, 16, "#2a2e33", ` rx="1.5"`) + dim(62, 69, 18, "по чертежу", GREEN) + text(58, 60, "3 экрана, бандаж узкий", GREEN),
+      ng: jacket(4, 36, 34, 20) + tails(6, 5) + rect(56, 19, 18, 30, "#2a2e33", ` rx="1.5"`) + dim(56, 74, 12, "шире чертежа", RED) + mark(65, 34, 13, 17) + text(58, 63, "6 экранов, бандаж шире", RED),
     };
   },
   // 4.4.4.7 Бандаж экранов: лужёная проволока / изолента
@@ -1183,7 +1183,7 @@ const OWN_SCENES: Record<string, () => Scene> = {
   },
   // 4.10.3 Шаг свивки больше нормы
   twistLoose: () => ({
-    ok: ins(4, 20, 34, 18, "#3f474d") + twistRun(20, [14, 14, 14, 14, 14, 14]) + dim(20, 34, 18, "P", GREEN) + text(58, 60, "шаг по КД", GREEN),
+    ok: ins(4, 20, 34, 18, "#3f474d") + twistRun(20, [14, 14, 14, 14, 14, 14]) + dim(20, 34, 18, "P", GREEN) + text(58, 60, "шаг по чертежу", GREEN),
     ng: ins(4, 20, 34, 18, "#3f474d") + twistRun(20, [38, 38]) + dim(20, 58, 18, "P больше нормы", RED) + mark(56, 34, 30, 11) + text(58, 60, "свивка рыхлая", RED),
   }),
   // 4.10.4 Провод закручен вокруг собственной оси: метка идёт прямо / по спирали
@@ -1229,7 +1229,7 @@ const OWN_SCENES: Record<string, () => Scene> = {
     const barrel = rect(52, 22, 34, 24, TIN, ` rx="2" stroke="${E}" stroke-width=".8"`);
     return {
       ok: ins(4, 34, 34, 12) + cond(34, 74, 34, 6) + barrel + text(58, 62, "жила не сложена", GREEN),
-      ng: ins(4, 34, 34, 12) + path("M34,30 L76,30 Q84,34 76,38 L34,38", "none", CU, 2.4) + barrel.replace(TIN, "#d8dde0") + mark(70, 34, 18, 14) + text(58, 62, "сложена вдвое без КД", RED),
+      ng: ins(4, 34, 34, 12) + path("M34,30 L76,30 Q84,34 76,38 L34,38", "none", CU, 2.4) + barrel.replace(TIN, "#d8dde0") + mark(70, 34, 18, 14) + text(58, 62, "сложена вдвое", RED),
     };
   },
   // 4.12.6 Сложенная часть жилы: медь / облужена или спаяна
@@ -1282,12 +1282,12 @@ const SCENES: Record<string, () => Scene> = {
     ng: path("M8,28 L96,28 L86,40 L8,40 z", INS, E, 0.7) + line(96, 28, 86, 40, CU, 2) + line(98, 22, 98, 46, MUTED, 0.6, ' stroke-dasharray="3 2"') + mark(91, 34, 8, 10) + text(96, 58, "≠ 90°", RED),
   }),
   length: () => ({
-    ok: ins(8, 106) + dim(8, 106, 52, "L по КД", GREEN),
-    ng: ins(8, 84) + rect(84, 28, 22, 12, "none", ` rx="2.5" stroke="${RED}" stroke-dasharray="3 2"`) + dim(8, 84, 52, "L ≠ КД", RED),
+    ok: ins(8, 106) + dim(8, 106, 52, "L по чертежу", GREEN),
+    ng: ins(8, 84) + rect(84, 28, 22, 12, "none", ` rx="2.5" stroke="${RED}" stroke-dasharray="3 2"`) + dim(8, 84, 52, "L ≠ чертежу", RED),
   }),
   stripLen: () => ({
-    ok: ins(4, 62) + cond(62, 96) + dim(62, 96, 20, "по КД", GREEN),
-    ng: ins(4, 62) + cond(62, 108) + dim(62, 108, 20, "длиннее КД", RED) + mark(102, 34, 7, 8),
+    ok: ins(4, 62) + cond(62, 96) + dim(62, 96, 20, "по чертежу", GREEN),
+    ng: ins(4, 62) + cond(62, 108) + dim(62, 108, 20, "> чертежа", RED) + mark(102, 34, 7, 8),
   }),
   burrWire: () => ({
     ok: ins(8, 80) + rect(80, 30, 18, 8, CU, ` stroke="${CU_LO}" stroke-width=".5"`) + line(81, 31.5, 97, 31.5, CU_HI, 0.8) + text(58, 58, "торец гладкий", GREEN),
@@ -1327,8 +1327,8 @@ const SCENES: Record<string, () => Scene> = {
       return out;
     };
     return {
-      ok: ins(4, 34, 34, 18, "#3f474d") + twist(34, 94, "#1a73e8", "#e8f0fe") + line(94, 30, 106, 30, "#1a73e8", 3) + line(94, 38, 106, 38, "#c6d4ea", 3) + dim(94, 106, 20, "≤ КД", GREEN),
-      ng: ins(4, 34, 34, 18, "#3f474d") + twist(34, 54, "#1a73e8", "#e8f0fe") + line(54, 28, 106, 26, "#1a73e8", 3) + line(54, 40, 106, 42, "#c6d4ea", 3) + dim(54, 106, 16, "раскрутка > КД", RED),
+      ok: ins(4, 34, 34, 18, "#3f474d") + twist(34, 94, "#1a73e8", "#e8f0fe") + line(94, 30, 106, 30, "#1a73e8", 3) + line(94, 38, 106, 38, "#c6d4ea", 3) + dim(94, 106, 20, "≤ черт.", GREEN),
+      ng: ins(4, 34, 34, 18, "#3f474d") + twist(34, 54, "#1a73e8", "#e8f0fe") + line(54, 28, 106, 26, "#1a73e8", 3) + line(54, 40, 106, 42, "#c6d4ea", 3) + dim(54, 106, 16, "раскрутка", RED),
     };
   },
   coaxSteps: () => {
@@ -1395,7 +1395,7 @@ const SCENES: Record<string, () => Scene> = {
   cxMelt: () => ({ view: CX_VIEW, ok: coaxPinJoint(), ng: coaxPinJoint({ melt: true }) + mark(43, 34, 11, 12) }),
   cxGap: () => ({
     view: CX_VIEW,
-    ok: coaxPinJoint() + dim(50, 56, 22, "по КД", GREEN),
+    ok: coaxPinJoint() + dim(50, 56, 22, "по чертежу", GREEN),
     ng: coaxPinJoint({ diel: 40 }) + dim(40, 56, 22, "голая жила", RED) + mark(48, 34, 10, 7),
   }),
   cxBent: () => ({
@@ -1420,8 +1420,8 @@ const SCENES: Record<string, () => Scene> = {
     view: CLOSE_UP,
   }),
   crimpHeight: () => ({
-    ok: crimpSection(44, 34, "ok") + vdim(76, 21, 47, "H по КД", GREEN),
-    ng: crimpSection(44, 34, "loose") + vdim(76, 17, 47, "H > КД", RED),
+    ok: crimpSection(44, 34, "ok") + vdim(76, 21, 47, "H черт.", GREEN),
+    ng: crimpSection(44, 34, "loose") + vdim(76, 17, 47, "H выше", RED),
   }),
   crimpFlash: () => ({
     ok: crimpSection(58, 34, "ok"),
@@ -1537,7 +1537,7 @@ const SCENES: Record<string, () => Scene> = {
     ng: ins(4, 112) + rect(44, 25, 32, 18, "#fff", ` rx="2" stroke="${E}" stroke-width=".7"`) + text(60, 38, "X1:3", "#b0b6ba", 10, "middle", 700) + path("M48,36 q6,-6 12,0 t12,0", "none", "#9aa0a6", 2.2) + mark(60, 34, 20, 12),
   }),
   markShift: () => ({
-    ok: ins(4, 108) + cond(108, 116) + rect(78, 26, 18, 16, "#fff", ` rx="2" stroke="${E}" stroke-width=".7"`) + text(87, 37, "X1", E, 8) + dim(96, 108, 18, "по КД", GREEN),
+    ok: ins(4, 108) + cond(108, 116) + rect(78, 26, 18, 16, "#fff", ` rx="2" stroke="${E}" stroke-width=".7"`) + text(87, 37, "X1", E, 8) + dim(96, 108, 18, "черт.", GREEN),
     ng: ins(4, 108) + cond(108, 116) + rect(30, 26, 18, 16, "#fff", ` rx="2" stroke="${E}" stroke-width=".7"`) + text(39, 37, "X1", E, 8) + arrow(52, 50, 84, 50) + mark(39, 34, 13, 11),
   }),
   pinout: () => {
@@ -1570,8 +1570,8 @@ const SCENES: Record<string, () => Scene> = {
     ng: path("M4,26 L40,26 C52,26 52,42 64,42 L112,42 L112,26 L64,26 C52,26 52,42 40,42 L4,42 z", INS, E, 0.7) + mark(52, 34, 14, 12),
   }),
   cover: () => ({
-    ok: [30, 36].map((y) => line(4, y, 112, y, INS, 5)).join("") + braid(20, 96, 33, 16) + dim(20, 96, 56, "по КД", GREEN),
-    ng: [30, 36].map((y) => line(4, y, 112, y, INS, 5)).join("") + braid(20, 76, 33, 16) + dim(20, 96, 56, "по КД", RED) + mark(86, 33, 10, 10),
+    ok: [30, 36].map((y) => line(4, y, 112, y, INS, 5)).join("") + braid(20, 96, 33, 16) + dim(20, 96, 56, "по чертежу", GREEN),
+    ng: [30, 36].map((y) => line(4, y, 112, y, INS, 5)).join("") + braid(20, 76, 33, 16) + dim(20, 96, 56, "по чертежу", RED) + mark(86, 33, 10, 10),
   }),
   fray: () => ({
     ok: braid(4, 96, 34, 16) + rect(92, 26, 5, 16, "#6d767b", ` rx="2"`) + text(58, 60, "торец оплавлен", GREEN),
@@ -1608,7 +1608,7 @@ const SCENES: Record<string, () => Scene> = {
       for (let x = 20; x < 100; x += gap ? 16 : 9) out += path(`M${x},27 L${x + 10},27 L${x + 16},41 L${x + 6},41 z`, "#2f3337", E, 0.5);
       return out;
     };
-    return { ok: wraps(false) + text(60, 58, "нахлёст по КД", GREEN), ng: wraps(true) + mark(58, 34, 16, 11) + text(60, 60, "просветы", RED) };
+    return { ok: wraps(false) + text(60, 58, "нахлёст по чертежу", GREEN), ng: wraps(true) + mark(58, 34, 16, 11) + text(60, 60, "просветы", RED) };
   },
   corrCut: () => {
     const corr = (end: number) => {
@@ -1634,7 +1634,7 @@ const SCENES: Record<string, () => Scene> = {
   },
   time: () => {
     const clock = (color: string, hand: number) => circle(58, 32, 20, "#fff", color, 1.6) + line(58, 32, 58, 18, color, 1.6) + line(58, 32, 58 + 14 * Math.cos(hand), 32 + 14 * Math.sin(hand), color, 1.6);
-    return { ok: clock(GREEN, 0) + text(58, 64, "выдержка по КД", GREEN), ng: clock(RED, 2.4) + text(58, 64, "раньше / позже срока", RED) };
+    return { ok: clock(GREEN, 0) + text(58, 64, "выдержка по чертежу", GREEN), ng: clock(RED, 2.4) + text(58, 64, "раньше / позже срока", RED) };
   },
   shieldSpread: () => ({
     ok: ins(4, 44, 34, 16, "#3f474d") + path("M44,26 L64,22 L80,22 L80,46 L64,46 L44,42 z", "#dfe3e6", "#8d9297", 0.7) + braid(56, 80, 34, 26) + rect(80, 24, 30, 20, TIN, ` stroke="${E}" stroke-width=".7"`),
@@ -1658,7 +1658,7 @@ const SCENES: Record<string, () => Scene> = {
   }),
   size: () => ({
     ok: ins(4, 112, 34, 12) + tube(38, 82, 34, 15),
-    ng: ins(4, 112, 34, 12) + tube(38, 82, 34, 28) + vdim(88, 20, 48, "", RED) + text(58, 62, "диаметр не по КД", RED),
+    ng: ins(4, 112, 34, 12) + tube(38, 82, 34, 28) + vdim(88, 20, 48, "", RED) + text(58, 62, "диаметр не по чертежу", RED),
   }),
   dirt: () => ({
     ok: ins(4, 112, 34, 16) + text(58, 60, "поверхность чистая", GREEN),

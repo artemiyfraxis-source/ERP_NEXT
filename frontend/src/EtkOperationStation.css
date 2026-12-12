@@ -62,6 +62,8 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 .etk-st-checks { table-layout: fixed; }
 .etk-st-checks thead th:nth-child(1) { width: 40%; }
 .etk-st-checks thead th:nth-child(2) { width: 30%; }
+.etk-st-checks-2 thead th:nth-child(1) { width: 62%; }
+.etk-st-checks-2 thead th:nth-child(2) { width: 38%; }
 .etk-st-checks tbody th { color: var(--foreground); }
 .etk-st-checks .etk-st-norm { font-weight: 600; }
 .etk-st-measure > th { box-shadow: inset 3px 0 0 var(--ctl-line); }
@@ -113,9 +115,15 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 }
 @container (max-width: 620px) {
   .etk-st { gap: 12px; font-size: 15px; }
-  .etk-st-head { gap: 10px; }
-  .etk-st-title h3 { font-size: 19px; }
-  .etk-st-sub { font-size: 15px; gap: 2px 12px; }
+  /* Макет 05: имя операции в две строки, кнопки листа — отдельным рядом под ним, подпись ПФ не длиннее двух строк. */
+  .etk-st-head { gap: 8px 10px; flex-wrap: wrap; }
+  .etk-st-actions { flex: 1 1 100%; justify-content: flex-start; }
+  .etk-st-title h3 { font-size: 17px; }
+  .etk-st-sub { font-size: 14px; gap: 2px 12px; }
+  .etk-st-sub > span { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  /* Рисунок крупно своей частью: широкий SVG не уже 560 px и листается внутри рамки; целиком — по нажатию («Увеличить»). */
+  .etk-st-figure .etk-zoom-figure { overflow-x: auto; }
+  .etk-st-figure .etk-zoom-figure svg { min-width: 560px; }
   .etk-st-box { padding: 10px 10px; }
   .etk-st-table th, .etk-st-table td { padding: 8px 6px; }
   /* Присоединения: гнездо · цвет · провод (· куда); сечение — в полном тексте и на широком экране. */
@@ -130,3 +138,4 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
   .etk-st-fold > summary, .etk-st .etk-defects > summary { min-height: 44px; align-items: center; }
   .etk-st .etk-defects > summary { display: flex; }
 }
+.etk-st-pins td:nth-child(2) { white-space: nowrap; }

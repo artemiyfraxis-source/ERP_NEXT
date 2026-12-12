@@ -55,7 +55,9 @@ describe("лист операции", () => {
     expect(pages[0]).toContain("ТК.999К.1.КБ1.01");
     expect(pages[1]).toContain("ТК.999К.1.КБ1.02");
     expect(pages[0]).toContain("ред. 3");
-    expect(pages[0]).toContain("Жгут датчиков ЖД-1 · 999К.1 · КБ1 · тираж 40 шт");
+    expect(pages[0]).toContain("ЭТК 999К.1 КБ1 «Жгут датчиков ЖД-1» · ред. 3");
+    expect(pages[0]).toContain("тираж 40 шт");
+    expect(pages[0]).toMatch(/напечатано \d{2}\.\d{2}\.\d{4}/);
     expect(pages[0]).toContain("операция 1 из 2");
     expect(pages[1]).toContain("операция 2 из 2");
     expect(html).not.toMatch(FORBIDDEN);

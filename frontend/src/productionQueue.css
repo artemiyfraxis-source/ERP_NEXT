@@ -157,6 +157,12 @@ table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-v
   .etk-bench-nav button { font-size: 14px; }
 }
 @media (max-width: 700px) {
+  /* Макет 05: «Печать / PDF» и «У станка | Полный по СТО» одним рядом, подпись ревизии не тянет окно вниз. */
+  .mo-etk-bench .etk-top { gap: 6px 8px; }
+  .mo-etk-bench .etk-top .etk-title { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+  .mo-etk-bench .etk-top .etk-mode { margin-left: 0; flex: 1 1 auto; }
+  .mo-etk-bench .etk-top .etk-seg { width: 100%; }
+  .mo-etk-bench .manual-stock-head h2 { font-size: 17px; }
   .etk-bench { grid-template-columns: 1fr; }
   .etk-bench-nav { position: static; display: flex; overflow-x: auto; border-right: 0; }
 }

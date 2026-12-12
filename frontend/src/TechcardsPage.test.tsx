@@ -216,7 +216,9 @@ it("shows connector housing pin layout on an installation operation", async () =
 
   openLinked(withHousing);
   render(<TechcardsPage principal={engineer} />);
-  const sketch = await screen.findByRole("region", { name: "Эскиз" });
+  // «Полный по СТО»: рисунок — над таблицей хода (макет TC-MOCK 02), тот же блок, что у «У станка»; «Эскиз» ниже — для своей картинки.
+  await screen.findByText("Загрузить картинку эскиза");
+  const sketch = document.querySelector(".etk-full-top") as HTMLElement;
   // Торец серии с номерами контактов и легенда «конт. — провод» — SVG, одна и та же разметка на экране и в печати.
   expect(sketch.querySelector("svg")?.textContent).toContain("красный");
   expect(sketch.querySelector("svg")?.textContent).toContain("→ 1");
