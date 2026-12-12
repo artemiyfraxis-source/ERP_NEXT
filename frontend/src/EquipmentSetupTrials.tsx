@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { failureText } from "./api";
-import { DataTable } from "./DataTable";
 import { formatMoment } from "./format";
 import { equipmentSetupApi, type RecipeField, type SetupRecipe, type SetupTask, type SetupTrial } from "./equipmentSetupApi";
 
@@ -154,22 +153,19 @@ export function EquipmentSetupTrials({ task, recipe, canRecord, canConfirm, conf
       {canRecord && active && <div className="setup-trial-foot"><span className="muted">Допуск ± — из рецепта. В строке последняя проба по параметру, все пробы — в журнале ниже. Enter в поле записывает всё введённое.</span>
         <button className="primary" disabled={busy || !filled.length} onClick={() => void record()}>{busy ? "Записываю…" : filled.length ? `Записать пробы (${filled.length})` : "Записать пробы"}</button></div>}
     </>}
-    {loaded && rows.length > 0 && <><h3 className="setup-journal-title">Журнал проб</h3><DataTable rows={rows} rowKey={row => row.id} columns={[
-      { key: "date", title: "Время", value: row => formatMoment(row.measured_at) },
-      { key: "label", title: "Параметр", value: row => row.label, grow: true },
-      { key: "value", title: "Получилось", value: row => row.value.replace(".", ","), align: "right" },
-      { key: "unit", title: "Ед.", value: row => row.unit },
-      { key: "dev", title: "Отклонение", value: row => judgementOf(row)?.deviation ?? "—", align: "right" },
-      { key: "verdict", title: "Итог", value: row => verdictWord(judgementOf(row)),
-        render: row => { const verdict = judgementOf(row); return <span className={verdict ? (verdict.ok ? "trial-ok" : "trial-bad") : "dash"}>{verdictWord(verdict)}</span>; } },
-    ]} /></>}
-    {more && <button className="secondary" disabled={busy} onClick={async () => {
-      setBusy(true); try { const next = await equipmentSetupApi.trials(task.id, rows.length); setRows([...rows, ...next.items]); setMore(next.items.length === next.limit); }
-      catch (reason) { setError(failureText(reason, "Не удалось загрузить пробы")); } finally { setBusy(false); }
-    }}>Показать ещё пробы</button>}
     {loaded && ["New", "InProgress", "Blocked"].includes(task.status) && <div className={`setup-ready${words.outOfTolerance ? " is-warn" : ""}`}>
       <div><div className="setup-ready-sum"><b>Готовность</b> · {words.summary}</div>{(words.warn || !active) && <div className={`setup-ready-why${words.outOfTolerance ? " trial-bad" : ""}`}>{!active ? "Подтвердить готовность можно во время наладки." : words.warn}</div>}</div>
       {canConfirm && <button className={words.outOfTolerance ? "secondary" : "primary"} disabled={confirmBusy || busy || !active || words.needsTrial} onClick={onConfirm}>{confirmLabel}</button>}
     </div>}
+    {loaded && rows.length > 0 && <><h3 className="setup-journal-title">Журнал проб</h3>
+      <div className="table-wrap"><table className="setup-trial-table"><thead><tr><th>Время</th><th>Параметр</th><th className="num">Получилось</th><th>Ед.</th><th className="num">Отклонение</th><th>Итог</th></tr></thead>
+        <tbody>{rows.map(row => { const verdict = judgementOf(row); return <tr key={row.id}>
+          <td>{formatMoment(row.measured_at)}</td><td>{row.label}</td><td className="num">{row.value.replace(".", ",")}</td><td>{row.unit}</td>
+          <td className={`num ${verdict ? (verdict.ok ? "trial-ok" : "trial-bad") : ""}`}>{verdict?.deviation ?? "—"}</td>
+          <td className={verdict ? (verdict.ok ? "trial-ok" : "trial-bad") : "dash"}>{verdictWord(verdict)}</td></tr>; })}</tbody></table></div>
+      {more && <button className="secondary" disabled={busy} onClick={async () => {
+        setBusy(true); try { const next = await equipmentSetupApi.trials(task.id, rows.length); setRows([...rows, ...next.items]); setMore(next.items.length === next.limit); }
+        catch (reason) { setError(failureText(reason, "Не удалось загрузить пробы")); } finally { setBusy(false); }
+      }}>Показать ещё пробы</button>}</>}
   </section>;
 }
