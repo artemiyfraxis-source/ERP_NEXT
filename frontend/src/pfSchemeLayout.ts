@@ -752,12 +752,13 @@ export function pfSchemeView(route: GraphRoute, view: { width: number; height: n
 
 /** То же для готового графа (экран показывает часть блоков — `only`). */
 export function pfSchemeChoose(graph: PfSchemeGraph, view: { width: number; height: number }, options: PfSchemeViewOptions = {}): PfSchemeView {
+  const readableAt = options.readable ?? PF_READABLE_SCALE;
   const chosen = pfSchemeMode(graph, view, options);
   const { fit } = chosen;
-  if (!options.heightFloor || view.width <= 0 || fit.scale >= PF_READABLE_SCALE || fit.byWidth <= fit.scale) return chosen;
+  if (!options.heightFloor || view.width <= 0 || fit.scale >= readableAt || fit.byWidth <= fit.scale) return chosen;
   // Выше окна по высоте, но по ширине место есть: не мельче читаемого — схема выше окна, вкладка листается.
   const max = options.fit?.max ?? 1.4;
-  const scale = Math.min(PF_READABLE_SCALE, fit.byWidth, max);
+  const scale = Math.min(readableAt, fit.byWidth, max);
   const padTop = options.fit?.padTop ?? PF_FIT_PADS.padTop;
   return { ...chosen, fit: { ...fit, scale, x: (view.width - chosen.layout.width * scale) / 2, y: padTop, fits: false } };
 }

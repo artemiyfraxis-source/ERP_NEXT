@@ -156,3 +156,10 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
   .pfs-op { min-height: 36px; align-items: center; }
   .pfs-pop-x { width: 40px; height: 40px; }
 }
+
+/* Планшет, задание (fitVisible): схема, строка «Получить / Сдать» и кнопки окна видны разом. Окно схемы — видимая высота
+   (--pf-avail-h меряет PfScheme); строка — в закреплённой части окна: прилипает над подвалом окна (--pf-bench-h). Рамка
+   схемы без `overflow: hidden` (он ломает прилипание) — углы скругляет `clip`. */
+.pfs-scheme.worker { overflow: clip; }
+.pfs-scheme.fitvis > .pfs-canvas { height: var(--pf-avail-h, 300px); min-height: 0; }
+.pfs-pin { position: sticky; bottom: var(--pf-bench-h, 0px); z-index: 3; background: var(--accent); }

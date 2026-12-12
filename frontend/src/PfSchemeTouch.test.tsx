@@ -75,6 +75,30 @@ describe("PfScheme — the fitter's task on a tablet and a phone", () => {
   });
 });
 
+describe("PfScheme — tablet task fitted to the visible height", () => {
+  const states = (container: HTMLElement) => Object.fromEntries([...container.querySelectorAll<HTMLElement>(".pfs-block")]
+    .map((block) => [block.getAttribute("aria-label")?.slice(0, 4), block.classList.contains("pfs-compact") ? "compact" : "full"]));
+
+  it("keeps full blocks while they are readable in the visible height, then folds all but the fitter's own block, then all of them", () => {
+    canvasSize(940, 700);
+    const tall = render(worker(PF_FIXTURE_6, "s1", { fitVisible: true, orientation: "LR" }));
+    expect(Object.values(states(tall.container)).every((state) => state === "full")).toBe(true);
+    tall.unmount();
+    vi.restoreAllMocks();
+    canvasSize(940, 200);
+    const low = render(worker(PF_FIXTURE_6, "s1", { fitVisible: true, orientation: "LR" }));
+    const own = states(low.container);
+    expect(own["ПФ 3"]).toBe("full");
+    expect(Object.entries(own).filter(([key]) => key !== "ПФ 3").every(([, state]) => state === "compact")).toBe(true);
+    expect(scaleOf(low.container) * 14).toBeGreaterThanOrEqual(11);
+    low.unmount();
+    vi.restoreAllMocks();
+    canvasSize(940, 120);
+    const flat = render(worker(PF_FIXTURE_6, "s1", { fitVisible: true, orientation: "LR" }));
+    expect(Object.values(states(flat.container)).every((state) => state === "compact")).toBe(true);
+  });
+});
+
 describe("PfScheme — touch gestures", () => {
   const setup = (extra: Partial<Parameters<typeof PfScheme<Op>>[0]> = {}) => {
     canvasSize(940, 600);

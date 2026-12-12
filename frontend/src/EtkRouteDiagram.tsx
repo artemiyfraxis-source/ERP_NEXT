@@ -129,7 +129,7 @@ function RouteScheme<T extends EtkPfOperation & { position?: number }>({ route, 
   const scheme = (extra: Partial<PfSchemeProps<T>>) => <PfScheme route={route} list={list} batch={batch} title={title} opNote={opNote} marked={marked ?? [current]} onPick={onPick}
     onOpenPf={onOpenPf} taskHref={taskHref} art={art} summary={heading} progress={progress} mine={task ? active : undefined} {...extra} />;
   return <>
-    {scheme({ actions: toggle || actions ? <>{toggle}{actions}</> : undefined, lead: touch ? hint : undefined, only: path, minScale, compact: task && phone ? true : "auto",
+    {scheme({ actions: toggle || actions ? <>{toggle}{actions}</> : undefined, lead: touch ? hint : undefined, only: path, minScale, fitVisible: task && touch && !phone, compact: task && phone ? true : "auto",
       zoomKey: zoomKey ? `${zoomKey}:${task ? "task" : "card"}` : undefined, wheelZoom: !task, headNote: headNote || undefined, footer: strip })}
     {whole && <WholeSchemeLayer close={() => setWhole(false)}>{scheme({ wheelZoom: true, touchPan: "scheme", orientation: "auto", summary: false })}</WholeSchemeLayer>}
   </>;
