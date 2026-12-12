@@ -234,17 +234,21 @@ export function etkStationPins(operation: Row): StationPinRow[] {
   return [...rows, ...empty].sort((left, right) => left.pin - right.pin);
 }
 
-/** Откуда → куда по таблице соединений документа для гнезда разъёма этой операции. Связь ищется по разъёму (артикул
- *  колодки, сторона), номеру гнезда и проводу; показывается, только если она одна: два провода в одном гнезде (двойной
- *  обжим) не получают чужую трассу, а без артикула колодки (ручные операции) гнездо с тем же номером другого разъёма не
- *  подставляется — тогда ничего. */
+/** Откуда → куда по таблице соединений документа для гнезда разъёма этой операции: показывается ДАЛЬНИЙ конец провода («X2:1» —
+ *  разъём и гнездо, «С1» — сросток, «свободный конец»); ближний конец не повторяется — строка и есть это гнездо. Связь ищется по
+ *  разъёму (артикул колодки, сторона), номеру гнезда и проводу. Два провода в одном гнезде (двойной обжим) — у каждой строки свой
+ *  дальний конец; если по гнезду нельзя отличить провода, показаны все дальние концы, каждый на своей строке («\n»). Без артикула
+ *  колодки (ручные операции) и без связи — пусто, догадок нет. */
 export function etkPinLinks(document: Row | null | undefined, operation: Row, options: { topology?: boolean } = {}): (row: EtkPinRow) => string {
   const article = str(operation.connector_article).trim(), side = str(operation.side).trim();
   const links = list(obj(document).connections);
   // Карты, собранные генератором, таблицы соединений с гнёздами не несут: только рёбра схемы «узел → узел» с названиями проводов.
   const toward = options.topology ? etkTopologyTarget(document, operation) : () => "";
-  const label = (end: Row) => {
-    const name = [str(end.end), str(end.label)].filter(Boolean).join(" ") || str(end.conn);
+  const far = (end: Row) => {
+    if (end.case === true) return "корпус";
+    if (str(end.kind) === "free") return "свободный конец";
+    if (str(end.kind) === "splice") return str(end.end).trim() || str(end.label).trim();
+    const name = str(end.label).trim() || str(end.conn).trim() || str(end.end).trim();
     return `${name}${str(end.pin) ? `:${str(end.pin)}` : ""}`;
   };
   // Конец связи — ключ конца генератора («А4», «В2»), не сторона: сторону сверяют, только если там она сама («A» / «B»).
@@ -254,17 +258,16 @@ export function etkPinLinks(document: Row | null | undefined, operation: Row, op
   return (row) => {
     if (!article) return "";
     if (!links.length) {
-      const far = toward(row.wire);
-      return far ? `${article}:${row.pin} → ${far}` : "";
+      const target = toward(row.wire);
+      return target ? `${article}:${row.pin} → ${target}` : "";
     }
     const atPin = links.filter((item) => here(obj(item.from), row.pin) || here(obj(item.to), row.pin));
     const wire = norm(row.wire);
-    // Провод связи назван — он должен быть проводом строки; не назван — связь годится, только если она в гнезде одна.
+    // Провод связи назван — он должен быть проводом строки; не назван — связь годится как есть.
     const named = atPin.filter((item) => norm(item.wire));
     const matches = named.length ? named.filter((item) => wire && (norm(item.wire) === wire || wire.includes(norm(item.wire)) || norm(item.wire).includes(wire))) : atPin;
-    if (matches.length !== 1 || (!named.length && atPin.length !== 1)) return "";
-    const from = obj(matches[0].from), to = obj(matches[0].to);
-    return to.case === true ? `${label(from)} → корпус` : `${label(from)} → ${label(to)}`;
+    const ends = matches.map((item) => (here(obj(item.from), row.pin) ? far(obj(item.to)) : far(obj(item.from)))).filter(Boolean);
+    return [...new Set(ends)].join("\n");
   };
 }
 

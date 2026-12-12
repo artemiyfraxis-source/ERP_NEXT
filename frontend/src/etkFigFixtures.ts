@@ -165,6 +165,28 @@ Object.assign(DOC_CASES, {
   "06-srostok-doc-gap": () => spliceDoc(["ПВС 0,5 красный, чёрный — 2 шт"], { label: "Сростки С1, С2 опрессовкой гильзой — 2 шт", units: 2, method: "sleeve" }, [], false),
 });
 
+/** Сростки с настоящим составом (`fields.spliceSets` — его дописывает сервер при чтении документа). */
+export const SPLICE_SETS = [
+  { name: "X10", size: 5, ends: [
+    { side: "A", wire: "ПВАМ 0,5 красный", color: "красный", to: "X1:2" }, { side: "A", wire: "ПВАМ 0,5 чёрный", color: "чёрный", to: "X1:3" }, { side: "A", wire: "ПВАМ 0,35 жёлтый", color: "жёлтый", to: "X2:1" },
+    { side: "B", wire: "ПВАМ 0,5 зелёный", color: "зелёный", to: "С2" }, { side: "B", wire: "ПВАМ 0,5 синий", color: "синий", to: "хвост" }] },
+  { name: "X9", size: 5, ends: [
+    { side: "A", wire: "ПВАМ 0,35 красный", color: "красный", to: "X1:4" }, { side: "A", wire: "ПВАМ 0,35 чёрный", color: "чёрный", to: "X1:5" },
+    { side: "B", wire: "ПВАМ 0,35 жёлтый", color: "жёлтый", to: "X2:2" }, { side: "B", wire: "ПВАМ 0,35 зелёный", color: "зелёный", to: "X2:3" }, { side: "B", wire: "ПВАМ 0,35 белый", color: "белый", to: "X2:4" }] },
+  { name: "X8", size: 3, ends: [
+    { side: "A", wire: "ПВАМ 0,5 красный", color: "красный", to: "X3:1" },
+    { side: "B", wire: "ПВАМ 0,5 чёрный", color: "чёрный", to: "X3:2" }, { side: "B", wire: "ПВАМ 0,5 синий", color: "синий", to: "" }] },
+  { name: "X7", size: 2, ends: [{ side: "A", wire: "ПВАМ 0,5 красный", color: "красный", to: "" }, { side: "B", wire: "ПВАМ 0,5 чёрный", color: "чёрный", to: "" }] },
+];
+const spliceSetsDoc = (sets: FigOp[], label: string): DocCase => {
+  const base = spliceDoc(["ПВАМ 0,5 красный — 1 шт"], { label, units: sets.length, method: "sleeve", sleeves: [{ art: "ГС-2.5", count: sets.length }] }, [{ art: "ГС-2.5", unit: "Шт." }]);
+  return { ...base, op: { ...base.op, fields: { spliceSets: sets } } };
+};
+Object.assign(DOC_CASES, {
+  "06-srostok-sets-odin": () => spliceSetsDoc(SPLICE_SETS.slice(0, 1), "Сросток X10 опрессовкой гильзой — 1 шт по 5 проводов: ГС-2.5 ×1"),
+  "06-srostok-sets-neskolko": () => spliceSetsDoc(SPLICE_SETS, "Сростки X10, X9, X8, X7 опрессовкой гильзой — 4 шт: ГС-2.5 ×4"),
+});
+
 const wrapDoc = (semisNames: string[], cut: Array<[string, number]>, wrap: FigOp, withWires = true): DocCase => plainCase([cutWireOp(), cutTutOp(cut), ...(withWires ? [SOLDER_X3()] : []),
   { type: "insWrap", code: "INS_TUT", semis: [{ name: "Трубка усажена", norm: "40", unit: "Шт.", source: "операция 03" }, ...semis(...semisNames)], fields: {}, ...wrap }],
   [{ ops: [1], label: "1.1" }, { ops: [2], label: "1.2" }, { ops: withWires ? [3, 4] : [3], label: "2" }], withWires ? 3 : 2);

@@ -65,7 +65,7 @@ function pinsHtml(operation: Row, document: Row): string {
     if (pin.empty) return `<tr class="empty"><td class="n"><b>${esc(pin.label ?? pin.pin)}</b></td><td colspan="${columns}">${esc(pin.wire)}</td></tr>`;
     const background = pin.color ? coreBackground(pin.color) : null;
     return `<tr><td class="n"><b>${esc(pin.pin)}</b></td><td>${background ? `<span class="sw" style="background:${esc(background)}"></span>` : ""}${esc(pin.color)}</td>` +
-      `<td>${esc(pin.wire)}</td><td class="n">${esc(pin.section)}</td>${anyLink ? `<td>${esc(links[index])}</td>` : ""}</tr>`;
+      `<td>${esc(pin.wire)}</td><td class="n">${esc(pin.section)}</td>${anyLink ? `<td>${esc(links[index]).replace(/\n/g, "<br>")}</td>` : ""}</tr>`;
   }).join("");
   return `<section class="box"><h2>${title}</h2><table class="t"><thead><tr><th class="n">Гнездо</th><th>Цвет</th><th>Провод</th><th class="n">Сеч., мм²</th>${anyLink ? "<th>Откуда → куда</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></section>`;
 }

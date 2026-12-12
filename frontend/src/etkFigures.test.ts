@@ -513,3 +513,38 @@ describe("подпись колодки на рисунке монтажа", () 
     expect(caption(etkFigure({ ...figHousing(), connector: "3" }))).toMatch(/^DS1071-04F · /);
   });
 });
+
+describe("рисунок сростка с настоящим составом (рендер 06-srostok-sets-*)", () => {
+  const build = (name: string) => { const doc = DOC_CASES[name](); return etkFigure(doc.op, FIG_BATCH, doc.ctx() as never); };
+
+  it("одна гильза: провода сторон своими цветами с названиями, «→ куда», гильза и зачистка из карты", () => {
+    const svg = build("06-srostok-sets-odin");
+    expect(svg).toContain('data-fig="splice"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["Сросток X10", "ПВАМ 0,5 красный", "→ X1:2", "→ X2:1", "→ С2", "→ свободный конец", "Гильза ГС-2.5 · зачистка 6 мм"]));
+    expect(svg).toContain('stroke="#d7322d"');
+    expect(svg.match(/data-part="sleeve"/g)).toHaveLength(1);
+    expect(words(svg).join("|")).not.toContain("по чертежу");
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("несколько гильз: блок на каждую, не больше трёх, остальные — строкой «Ещё сростки»", () => {
+    const svg = build("06-srostok-sets-neskolko");
+    expect(svg.match(/data-part="sleeve"/g)).toHaveLength(3);
+    expect(words(svg)).toEqual(expect.arrayContaining(["Сросток X10 · 3 + 2 провода", "Сросток X9 · 2 + 3 провода", "Сросток X8 · 1 + 2 провода", "Ещё сростки: 1 (X7)"]));
+    expect(words(svg)).toContain("→ X3:2");
+  });
+
+  it("«куда» не записано — провод без стрелки, без догадки", () => {
+    const words8 = words(build("06-srostok-sets-neskolko"));
+    expect(words8).toContain("ПВАМ 0,5 синий");
+    expect(words8.filter((word) => /^→ /.test(word ?? "")).length).toBe(12);
+  });
+
+  it("старый документ без spliceSets рисуется как раньше — по числу проводов, с пометкой «по чертежу»", () => {
+    const doc = DOC_CASES["06-srostok-doc-neskolko"]();
+    const svg = etkFigure(doc.op, FIG_BATCH, doc.ctx() as never);
+    expect(words(svg)).toEqual(expect.arrayContaining(["Сростки С1, С2 — 2 шт", "Какие провода в каком сростке — по чертежу: в карте записано только их число."]));
+    const empty = { ...doc.op, fields: { spliceSets: [] } };
+    expect(etkFigure(empty, FIG_BATCH, doc.ctx() as never)).toBe(svg);
+  });
+});

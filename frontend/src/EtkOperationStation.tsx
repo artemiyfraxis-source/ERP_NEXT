@@ -89,7 +89,7 @@ function PinsTable({ rows, link, title, contact = "" }: { rows: StationPinRow[];
         return <tr key={`${row.connector}:${row.pin}:${index}`}>
           <td className="num"><b>{row.pin}</b></td>
           <td>{bg && <span className="etk-core-swatch" style={{ background: bg }} aria-hidden="true" />}{row.color}</td>
-          <td>{row.wire}</td><td className="num">{row.section}</td>{anyLink && <td>{links[index]}</td>}
+          <td>{row.wire}</td><td className="num">{row.section}</td>{anyLink && <td className="etk-st-link">{links[index]}</td>}
         </tr>;
       })}</tbody>
     </table>

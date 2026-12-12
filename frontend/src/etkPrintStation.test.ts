@@ -115,6 +115,23 @@ describe("лист операции", () => {
     expect(page).toContain('<tr class="empty"><td class="n"><b>3</b></td>');
   });
 
+  it("«Откуда → куда» на листе печати — дальний конец; два провода в гнезде — по строке на каждый, документ без соединений — без колонки", () => {
+    const wires = [{ name: "ПВАМ 0,5 красный", art: "ПВАМ 0,5 красный", pins: [1] }, { name: "ПВАМ 0,5 чёрный", art: "ПВАМ 0,5 чёрный", pins: [2] }];
+    const operation = op("insTerm", { wires }, { connector: "X1", connector_article: "DS-04", code: "" });
+    const near = { conn: "DS-04", pin: "1", label: "X1", end: "A" };
+    const connections = [
+      { wire: "ПВАМ 0,5 красный", from: near, to: { end: "С1", kind: "splice", label: "", conn: "" } },
+      { wire: "ПВАМ 0,5 красный", from: near, to: { conn: "DS-04", pin: "3", label: "X2", end: "B" } },
+      { wire: "ПВАМ 0,5 чёрный", from: { ...near, pin: "2" }, to: { end: "хвост", kind: "free", label: "", conn: "" } },
+    ];
+    const [page] = sheets(etkStationDocumentHtml("Л", card([operation], { connections })));
+    expect(page).toContain("<th>Откуда → куда</th>");
+    expect(page).toContain("<td>С1<br>X2:3</td>");
+    expect(page).toContain("<td>свободный конец</td>");
+    const [old] = sheets(etkStationDocumentHtml("Л", card([operation])));
+    expect(old).not.toContain("Откуда → куда");
+  });
+
   it("маркировка и операция без композитора", () => {
     const [mark] = sheets(etkStationDocumentHtml("Л", card([op("insMark", { marks: [{ target: "X1", text: "A6", place: "30 мм от колодки", qty: "1" }] }, { code: "" })])));
     expect(mark).toContain("Надеть метку «A6» на X1, 30 мм от колодки");
