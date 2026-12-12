@@ -17,7 +17,8 @@ from .domain import IssuedOperationRef, RecipeVersionRef
 from .infrastructure import task_payload
 from .recipe_application import PublishRecipeCommand, RecordTrialCommand, publish_recipe, record_trial
 from .recipes import RecipeField
-from .queries import list_executors, list_machines, list_recipes, list_tasks, list_trials, read_recipe, read_task, read_viewer
+from .queries import (describe_task, list_executors, list_machines, list_operations, list_recipes, list_tasks, list_trials, read_recipe,
+                      read_task, read_viewer)
 
 
 router = APIRouter(prefix="/api/production/equipment-setup", tags=["production"])
@@ -80,6 +81,7 @@ class RecipeFieldPayload(Payload):
     label: str = Field(min_length=1, max_length=160)
     value: str = Field(min_length=1, max_length=500)
     unit: str = Field(default="", max_length=40)
+    tolerance: str = Field(default="", max_length=40)
 
 
 class PublishRecipePayload(Payload):
@@ -121,7 +123,7 @@ def assign(payload: AssignPayload, principal: SetupEditor,
             IssuedOperationRef(**payload.operation.model_dump()), payload.machine_id, payload.technician_id,
             RecipeVersionRef(**payload.recipe.model_dump()), payload.planned_start, payload.planned_finish)
         return assign_setup_task(command, factory(), principal=principal, now=now)
-    return _perform(run)
+    return _perform(run, _written(factory))
 
 
 @router.post("/tasks/{task_id}/transition")
@@ -131,7 +133,7 @@ def transition(task_id: UUID, payload: ChangePayload, principal: SetupEditor,
         command = ChangeSetupCommand(payload.idempotency_key, payload.expected_version, task_id,
             payload.action, payload.reason, payload.machine_available)
         return change_setup_task(command, factory(), principal=principal, now=now)
-    return _perform(run)
+    return _perform(run, _written(factory))
 
 
 @router.post("/recipes/{recipe_id}/versions")
@@ -143,6 +145,16 @@ def publish(recipe_id: UUID, payload: PublishRecipePayload, principal: SetupEdit
             tuple(RecipeField(**item.model_dump()) for item in payload.panel_settings), payload.source)
         return publish_recipe(command, factory(), principal=principal, now=now)
     return _perform(run)
+
+
+def _view_payload(view):
+    """A task plus what the reader recognises it by (project · item · operation · ЭТК, рев.), whoever may read it."""
+    return {**task_payload(view.task), "operation_info": view.operation}
+
+
+def _written(factory):
+    """A written task, labelled the same way as the list rows (a second short read)."""
+    return lambda task: _view_payload(describe_task(task, factory()))
 
 
 def _trial_result(trial):
@@ -164,7 +176,7 @@ def trial(task_id: UUID, measurement_id: UUID, payload: TrialPayload,
 @router.get("/tasks/{task_id}")
 def get_task(task_id: UUID, principal: SetupReader,
              factory: Annotated[Callable, Depends(setup_uow_factory)]):
-    return _perform(lambda: read_task(task_id, factory(), principal=principal))
+    return _perform(lambda: read_task(task_id, factory(), principal=principal), _view_payload)
 
 
 @router.get("/tasks")
@@ -172,7 +184,19 @@ def get_tasks(principal: SetupReader,
               factory: Annotated[Callable, Depends(setup_uow_factory)],
               limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_tasks(factory(), principal=principal, limit=limit, offset=offset),
-        lambda items: {"items": [task_payload(item) for item in items], "limit": limit, "offset": offset})
+        lambda items: {"items": [_view_payload(item) for item in items], "limit": limit, "offset": offset})
+
+
+@router.get("/operations")
+def get_operations(principal: SetupReader,
+                   factory: Annotated[Callable, Depends(setup_uow_factory)],
+                   limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
+    return _perform(lambda: list_operations(factory(), principal=principal, limit=limit, offset=offset),
+        lambda items: {"items": [_json_item(item) for item in items], "limit": limit, "offset": offset})
+
+
+def _json_item(item):
+    return item if isinstance(item, dict) else task_payload(item)
 
 
 def _page_result(limit, offset, serialize=task_payload):

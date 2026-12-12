@@ -55,7 +55,7 @@ it("hosts the setup task list with every step of the old «Наладка» scre
   expect(within(dialog).getByRole("button", { name: "Отменить наладку" })).toBeTruthy();
   expect(await within(dialog).findByRole("button", { name: "Записать новую версию" })).toBeTruthy();
   expect(within(dialog).getByText("Ручная настройка · версия 1")).toBeTruthy();
-  expect(await within(dialog).findByText(/Пробные измерения пока не записаны/)).toBeTruthy();
+  expect(await within(dialog).findByText(/В рецепте нет параметров с допуском/)).toBeTruthy();
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
 
   dialog = await openTask("ОБ.022");

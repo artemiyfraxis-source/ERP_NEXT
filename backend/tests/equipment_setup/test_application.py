@@ -95,6 +95,15 @@ class Context:
     def recipe_exists(self, reference, machine_id):
         return (reference, machine_id) in self.recipes
 
+    def describe_operation(self, operation):
+        return {"label": f"999К.4 · КБ1 · Резка · ЭТК {operation.etk_position}, рев. {operation.card_revision}", "project": "999К.4",
+                "item": "КБ1", "operation": "Резка", "etk_position": operation.etk_position, "card_revision": operation.card_revision}
+
+    def setup_operations(self, *, site, limit, offset):
+        return tuple(self.operation_items)[offset:offset + limit]
+
+    operation_items = ()
+
 
 class Reservations:
     def __init__(self):

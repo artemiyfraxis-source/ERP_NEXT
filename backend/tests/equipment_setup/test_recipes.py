@@ -40,3 +40,21 @@ def test_measurement_has_no_inferred_pass_or_machine_command():
     assert measurement.value == Decimal("2.01")
     assert not hasattr(measurement, "passed")
     assert not hasattr(measurement, "panel_settings")
+
+
+@pytest.mark.parametrize("value", [Decimal("99999999999999999999.123456"), Decimal("1000000.01"), Decimal("-2000000"), Decimal("1.1234567")])
+def test_trial_value_is_bounded_in_size_and_decimals(value):
+    with pytest.raises(ValueError):
+        SetupTrialMeasurement(uuid4(), uuid4(), uuid4(), 1, "Длина", value, "мм", uuid4(), datetime.now(UTC))
+
+
+def test_trial_value_at_the_bounds_is_kept():
+    for value in (Decimal("1000000"), Decimal("-1000000"), Decimal("325.123456")):
+        assert SetupTrialMeasurement(uuid4(), uuid4(), uuid4(), 1, "Длина", value, "мм", uuid4(), datetime.now(UTC)).value == value
+
+
+def test_recipe_field_tolerance_is_optional_and_trimmed():
+    assert RecipeField("Длина", "325", "мм").tolerance == ""
+    assert RecipeField("Длина", "325", "мм", " 0,5 ").tolerance == "0,5"
+    with pytest.raises(ValueError):
+        RecipeField("Длина", "325", "мм", "x" * 41)

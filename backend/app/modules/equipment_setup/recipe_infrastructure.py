@@ -58,7 +58,8 @@ def _utc(value):
 
 
 def _fields(values):
-    return [{"label": item.label, "value": item.value, "unit": item.unit} for item in values]
+    return [{"label": item.label, "value": item.value, "unit": item.unit, **({"tolerance": item.tolerance} if item.tolerance else {})}
+            for item in values]
 
 
 class SqlAlchemyRecipes:

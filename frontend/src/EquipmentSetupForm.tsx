@@ -6,6 +6,9 @@ import { PageWindow } from "./PageWindow";
 import { EquipmentRecipeEditor } from "./EquipmentRecipeEditor";
 import { equipmentSetupApi, type SetupExecutor, type SetupMachine, type SetupOperation, type SetupRecipe, type SetupTask } from "./equipmentSetupApi";
 
+/** Отказ сервера для операции без станка — словами наладки, не «нет инвентарного номера». */
+export const friendlyRefusal = (text: string) => /инвентарн/i.test(text) || /нет оборудования/i.test(text) ? "Эта операция без станка — наладка не нужна" : text;
+
 export interface SetupOperationChoice { key: string; label: string; operation: SetupOperation }
 
 export function EquipmentSetupForm({ choices, saved, close, moreChoices, loadingChoices = false, choicesError = "" }: {
@@ -25,7 +28,7 @@ export function EquipmentSetupForm({ choices, saved, close, moreChoices, loading
     let alive = true; setMachineId(""); setMachines([]); setMachineMore(false); setError("");
     if (!selected) { setLoading(false); return; }
     setLoading(true);
-    equipmentSetupApi.assignmentContext(selected.operation).then(result => { if (alive) { setMachines(result.items); setMachineMore(result.items.length === result.limit); } }).catch(reason => { if (alive) setError(failureText(reason, "Не удалось проверить выданную операцию")); }).finally(() => { if (alive) setLoading(false); });
+    equipmentSetupApi.assignmentContext(selected.operation).then(result => { if (alive) { setMachines(result.items); setMachineMore(result.items.length === result.limit); } }).catch(reason => { if (alive) setError(friendlyRefusal(failureText(reason, "Не удалось проверить выданную операцию"))); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [selected?.key, selected?.operation.card_id, selected?.operation.card_revision, selected?.operation.production_task_id]);
   useEffect(() => {
@@ -58,22 +61,23 @@ export function EquipmentSetupForm({ choices, saved, close, moreChoices, loading
     if (attempt.current.fingerprint !== fingerprint) attempt.current = { fingerprint, key: crypto.randomUUID() };
     setBusy(true); setError("");
     try { const task = await equipmentSetupApi.assign({ ...payload, idempotency_key: attempt.current.key }); setDirty(false); saved(task); }
-    catch (reason) { setError(failureText(reason, "Не удалось назначить наладку")); } finally { setBusy(false); }
+    catch (reason) { setError(friendlyRefusal(failureText(reason, "Не удалось назначить наладку"))); } finally { setBusy(false); }
   }}>
     <div className="page-head"><h2>Назначить наладку</h2><button type="button" className="secondary" disabled={busy} onClick={dismiss}>Закрыть</button></div>
     {error && <p className="error-banner" role="alert">{error}</p>}
     {choicesError && <p className="error-banner" role="alert">{choicesError}</p>}
-    {moreChoices && <button type="button" className="secondary" disabled={busy || loadingChoices} onClick={moreChoices}>{loadingChoices ? "Загрузка заданий…" : "Ещё производственные задания"}</button>}
+    {moreChoices && <button type="button" className="secondary" disabled={busy || loadingChoices} onClick={moreChoices}>{loadingChoices ? "Загрузка операций…" : "Ещё операции"}</button>}
     <div className="setup-grid">
-      <label className="setup-wide">Выданная операция ЭТК<select name="operation" required value={operationKey} disabled={busy || loading} onChange={event => setOperationKey(event.target.value)}><option value="">Выберите операцию</option>{choices.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
-      <label>Физический станок<select name="machine" required value={machineId} disabled={busy || loading || !selected} onChange={event => setMachineId(event.target.value)}><option value="">Выберите экземпляр</option>{machines.map(item => <option key={item.id} value={item.id}>{item.id} · {item.name} · {item.site}</option>)}</select></label>
+      <label className="setup-wide">Операция со станком<select name="operation" required value={operationKey} disabled={busy || loading} onChange={event => setOperationKey(event.target.value)}><option value="">Выберите операцию</option>{choices.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
+      <label>Станок<select name="machine" required value={machineId} disabled={busy || loading || !selected} onChange={event => setMachineId(event.target.value)}><option value="">Выберите станок</option>{machines.map(item => <option key={item.id} value={item.id}>{item.inventory_number || "без номера"} · {item.name} · {item.site}</option>)}</select></label>
       <label>Наладчик<select name="executor" required value={executorId} disabled={busy || loading || !machine} onChange={event => setExecutorId(event.target.value)}><option value="">Выберите сотрудника</option>{executors.map(item => <option key={item.id} value={item.id}>{item.name} · {item.site}</option>)}</select></label>
       <label className="setup-wide">Ручной рецепт и версия<select name="recipe" required value={recipeKey} disabled={busy || loading || !machine} onChange={event => setRecipeKey(event.target.value)}><option value="">Выберите сохранённую версию</option>{recipes.map(item => <option key={`${item.recipe_id}:${item.version}`} value={`${item.recipe_id}:${item.version}`}>{item.title} · версия {item.version}</option>)}</select></label>
       <label>Начало наладки<input name="planned-start" type="datetime-local" required value={start} disabled={busy} onChange={event => setStart(event.target.value)} /></label>
       <label>Окончание наладки<input name="planned-finish" type="datetime-local" required value={finish} disabled={busy} onChange={event => setFinish(event.target.value)} /></label>
     </div>
+    {machine?.operator_set && <p className="warning-inline" role="status">Этот станок налаживает оператор (БД.ОБ) — задание наладчику не появится на плитке станка.</p>}
     {loading && <p className="empty" role="status">Загрузка вариантов…</p>}
-    {selected && !loading && !error && !machines.length && <p className="warning-inline">Для этой выданной операции нет подтверждённых станков.</p>}
+    {selected && !loading && !error && !machines.length && <p className="warning-inline">Для этой операции нет подходящих станков.</p>}
     {machine && !loading && !error && !recipes.length && <p className="empty">Нет ручного рецепта — запишите проверенные значения панели.</p>}
     <div className="setup-actions">
       {machineMore && <button type="button" className="secondary" disabled={busy || loading} onClick={() => void more("machines")}>Ещё станки</button>}

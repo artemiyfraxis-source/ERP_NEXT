@@ -269,3 +269,27 @@ def test_exact_unit_number_decides_before_the_article():
     tool = SqlAlchemyProductionResourceContext._tool_model
     assert tool({"inventory_number": "ОБ.027.4", "name": "Автомат"}, catalog) == wl
     assert tool({"inventory_number": "ОБ.027.X", "name": "EW-50A(R)"}, catalog) == ew
+
+
+def test_machine_choices_say_who_sets_the_machine_up(db):
+    from app.modules.references.infrastructure import EquipmentMachineRow
+    by_technician, by_operator = _record(db, "ОБ.094", "ЦАР"), _record(db, "ОБ.095", "ЦАР")
+    db.get(EquipmentMachineRow, by_technician).setup_by = "technician"
+    db.flush()
+    context = SqlAlchemySetupContext(db, resolve_issued_operation=lambda reference: None)
+    assert {item.inventory_number: item.operator_set for item in context.machine_choices(site="ЦАР", limit=10, offset=0)} == {
+        "ОБ.094": False, "ОБ.095": True}
+
+
+def test_describe_operation_splits_the_label_and_adds_the_revision():
+    from types import SimpleNamespace
+    from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
+    task_id, step_id = uuid4(), uuid4()
+    rows = {(ProductionTaskRow, task_id): SimpleNamespace(project="716К.1", item="КБ1"),
+            (ProductionOperationRow, step_id): SimpleNamespace(stage="Нарезанный и разделанный кабель", etk_ops=[
+                {"position": 1, "code": "CUT", "stage": "Резка с разделкой (А и В)"}])}
+    session = SimpleNamespace(get=lambda model, key: rows.get((model, key)))
+    context = SqlAlchemySetupContext(session, resolve_issued_operation=lambda reference: None)
+    info = context.describe_operation(IssuedOperationRef(uuid4(), 2, task_id, step_id, 1))
+    assert info["label"] == "716К.1 · КБ1 · Резка с разделкой (А и В) · ЭТК 1, рев. 2"
+    assert (info["project"], info["item"], info["operation"]) == ("716К.1", "КБ1", "Резка с разделкой (А и В)")

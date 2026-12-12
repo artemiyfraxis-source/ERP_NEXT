@@ -1,16 +1,20 @@
-import { api, type ProductionTask } from "./api";
+import { api } from "./api";
 
 export interface SetupOperation { card_id: string; card_revision: number; production_task_id: string; production_operation_id: string; etk_position: number }
-export interface SetupMachine { id: string; name: string; model: string; site: string; inventory_number?: string; equipment_model_id?: string | null; family?: string }
+export interface SetupMachine { id: string; name: string; model: string; site: string; inventory_number?: string; equipment_model_id?: string | null; family?: string; operator_set?: boolean }
 export interface SetupExecutor { id: string; name: string; site: string }
 export interface SetupViewer { actor_id: string; site: string; can_assign: boolean; writable: boolean; site_master?: boolean }
 export type SetupStatus = "New" | "InProgress" | "Blocked" | "Ready" | "Cancelled";
+/** Чем задание узнают: проект, изделие, название операции ЭТК и полная подпись («… · ЭТК 1, рев. 2»). Отдаёт сервер. */
+export interface SetupOperationInfo { label: string; project: string; item: string; operation: string; etk_position: number; card_revision: number }
+/** Выданная операция со станком — что предлагает «Назначить наладку»; ручные операции сюда не попадают. */
+export interface SetupOperationItem extends SetupOperationInfo { card_id: string; production_task_id: string; production_operation_id: string }
 export interface SetupTask {
   id: string; version: number; operation: SetupOperation; machine_id: string; technician_id: string;
   recipe: { recipe_id: string; version: number }; planned_start: string; planned_finish: string;
-  created_at: string; updated_at: string; status: SetupStatus; blocked_reason: string; blocked_machine_available: boolean | null;
+  operation_info?: SetupOperationInfo; created_at: string; updated_at: string; status: SetupStatus; blocked_reason: string; blocked_machine_available: boolean | null;
 }
-export interface RecipeField { label: string; value: string; unit: string }
+export interface RecipeField { label: string; value: string; unit: string; tolerance?: string }
 export interface SetupRecipe {
   recipe_id: string; version: number; machine_id: string; title: string; geometry: RecipeField[];
   panel_settings: RecipeField[]; source: string; created_by: string; created_at: string;
@@ -46,7 +50,7 @@ const root = "/api/production/equipment-setup";
 const page = (offset: number) => `limit=100&offset=${offset}`;
 const body = (value: unknown, method = "POST") => ({ method, body: JSON.stringify(value) });
 export const equipmentSetupApi = {
-  moreProduction: (cursor: string) => api<{ tasks: ProductionTask[]; next_cursor: string | null }>(`/api/production/tasks?limit=100&after=${encodeURIComponent(cursor)}`),
+  operations: (offset = 0) => api<SetupPage<SetupOperationItem>>(`${root}/operations?${page(offset)}`),
   viewer: () => api<SetupViewer>(`${root}/viewer`),
   tasks: (offset = 0) => api<SetupPage<SetupTask>>(`${root}/tasks?${page(offset)}`),
   task: (id: string) => api<SetupTask>(`${root}/tasks/${encodeURIComponent(id)}`),

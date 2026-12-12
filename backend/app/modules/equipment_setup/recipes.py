@@ -13,9 +13,10 @@ class RecipeField:
     label: str
     value: str
     unit: str = ""
+    tolerance: str = ""  # «±» of a numeric value, as typed («0,3»); empty — the value has no checked tolerance
 
     def __post_init__(self):
-        for key, maximum in (("label", 160), ("value", 500), ("unit", 40)):
+        for key, maximum in (("label", 160), ("value", 500), ("unit", 40), ("tolerance", 40)):
             value = getattr(self, key)
             if not isinstance(value, str) or len(value) > maximum:
                 raise SetupValidationError("Поле рецепта слишком длинное или имеет неверный тип")
@@ -61,6 +62,10 @@ class ManualRecipeVersion:
             raise SetupValidationError("Нужны фактически записанные настройки панели станка")
 
 
+TRIAL_MAX = Decimal("1000000")  # a trial is a length, a time, a temperature: nothing a shop measures is larger
+TRIAL_DECIMALS = 6
+
+
 @dataclass(frozen=True)
 class SetupTrialMeasurement:
     id: UUID
@@ -84,6 +89,8 @@ class SetupTrialMeasurement:
             object.__setattr__(self, key, value)
         if not isinstance(self.value, Decimal) or not self.value.is_finite():
             raise SetupValidationError("Нужно конечное числовое значение измерения")
+        if abs(self.value) > TRIAL_MAX or self.value.as_tuple().exponent < -TRIAL_DECIMALS:
+            raise SetupValidationError(f"Измерение: не больше {TRIAL_MAX} по модулю и не более {TRIAL_DECIMALS} знаков после запятой")
         object.__setattr__(self, "measured_at", _instant(self.measured_at))
 
 

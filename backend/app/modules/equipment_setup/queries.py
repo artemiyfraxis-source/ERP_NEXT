@@ -15,6 +15,7 @@ class MachineChoice:
     model: str
     site: str
     inventory_number: str = ""
+    operator_set: bool = False  # БД.ОБ «Кто налаживает» = «Сам оператор»: a technician task never reaches the machine tile
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,18 @@ def _may_read(principal, person, task, context):
     raise SetupPermissionError("Задание наладки недоступно сотруднику")
 
 
+@dataclass(frozen=True)
+class TaskView:
+    """A task with what the reader needs to recognise it: project, item, operation name and the full label."""
+
+    task: object
+    operation: dict
+
+
+def _described(uow, task):
+    return TaskView(task, uow.context.describe_operation(task.operation))
+
+
 def read_task(task_id, uow, *, principal):
     with uow:
         person = _reader(principal, uow.context)
@@ -81,7 +94,13 @@ def read_task(task_id, uow, *, principal):
         if task is None:
             raise KeyError("Задание наладки не найдено")
         _may_read(principal, person, task, uow.context)
-        return task
+        return _described(uow, task)
+
+
+def describe_task(task, uow):
+    """The view of a task the caller has just written (no read check: the write itself was allowed)."""
+    with uow:
+        return _described(uow, task)
 
 
 def list_tasks(uow, *, principal, limit=100, offset=0):
@@ -93,7 +112,18 @@ def list_tasks(uow, *, principal, limit=100, offset=0):
             scope["machine_ids"] = uow.context.machine_ids_for_site(person.site)
             if not person.site_master:
                 scope["technician_id"] = person.actor.id
-        return uow.tasks.list(**scope, limit=limit, offset=offset)
+        return tuple(_described(uow, task) for task in uow.tasks.list(**scope, limit=limit, offset=offset))
+
+
+def list_operations(uow, *, principal, limit=100, offset=0):
+    """The issued operations that need a machine — what «Назначить наладку» offers (hand work needs no setup).
+    Only whoever may assign setup reads them; the master sees his own site."""
+    _page(limit, offset)
+    with uow:
+        person = _reader(principal, uow.context)
+        if not (principal.full_access or site_master_of(person, person.site)):
+            raise SetupPermissionError("Назначать наладку может мастер площадки")
+        return uow.context.setup_operations(site=None if principal.full_access else person.site, limit=limit, offset=offset)
 
 
 def list_machines(uow, *, principal, limit=100, offset=0, operation=None):
