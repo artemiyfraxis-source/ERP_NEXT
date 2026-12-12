@@ -58,6 +58,9 @@ export const kitTitle = (request: FulfillmentRequest) => purposeTitle(request);
 /** Позиций среди строк: строки одной позиции (артикул + наименование + единица) считаются один раз. */
 const positionCount = (lines: Array<Pick<FulfillmentLine, "article" | "name" | "unit">>) => new Set(lines.map(positionKey)).size;
 const positions = (count: number) => `${count} ${plural(count, ["позиция", "позиции", "позиций"])}`;
+/** «1 позиция, 2 партии»: позиции — главное число, партии — подробность, только когда их больше (одно число одного рода
+ *  в окне и в итоге сервера, ревью #1444). */
+const positionsWithLots = (count: number, lots: number) => `${positions(count)}${lots !== count ? `, ${lots} ${plural(lots, ["партия", "партии", "партий"])}` : ""}`;
 
 /** «срок 08.12» и «КБ3 · 60 шт» в шапке окна: что за комплект и когда он нужен (закрытый остаток — исходная КБ). */
 export function WinMeta({ request }: { request: FulfillmentRequest }) {
@@ -225,7 +228,7 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
     </label>}
     {result ? <>
       {released.length > 0 && <>
-        <h3>Вернулось в свободный остаток: {positions(positionCount(released.map((item) => ({ article: "", name: item.name, unit: item.unit }))))}</h3>
+        <h3>Вернулось в свободный остаток: {positionsWithLots(positionCount(released.map((item) => ({ article: "", name: item.name, unit: item.unit }))), new Set(released.map((item) => item.lot_id)).size)}</h3>
         <div className="table-wrap"><table className="grid wide" aria-label="Вернулось на склад"><thead><tr>
           <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
         <tbody>
@@ -235,7 +238,7 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
         </tbody></table></div>
       </>}
     </> : <>
-      <h3>Вернётся в свободный остаток: {positions(positionCount(back))}</h3>
+      <h3>Вернётся в свободный остаток: {positionsWithLots(positionCount(back), new Set(back.map((line) => line.lot!.id)).size)}</h3>
       <div className="table-wrap"><table className="grid wide" aria-label="Вернётся на склад"><thead><tr>
         <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
       <tbody>

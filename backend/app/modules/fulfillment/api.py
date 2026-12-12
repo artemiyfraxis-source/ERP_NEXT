@@ -1572,9 +1572,14 @@ def confirm_over_report_route(
 
 
 def _released_text(cut) -> str:
-    """« Резерв вернулся на склад: 1 строка.» — past tense, the number agreed; nothing released → ''."""
-    count = len(cut.released)
-    return f" Резерв вернулся на склад: {plural(count, 'строка', 'строки', 'строк')}." if count else ""
+    """« Резерв вернулся на склад: 1 позиция, 2 партии.» — past tense, counted as the window counts it: positions
+    (name + unit, the fields the answer's `released` carries), lots only when there are more of them; nothing → ''."""
+    if not cut.released:
+        return ""
+    positions = len({(item.line.name.strip().casefold(), item.line.unit.strip().casefold()) for item in cut.released})
+    lots = len({item.line.lot.lot_id for item in cut.released})
+    detail = f", {plural(lots, 'партия', 'партии', 'партий')}" if lots != positions else ""
+    return f" Резерв вернулся на склад: {plural(positions, 'позиция', 'позиции', 'позиций')}{detail}."
 
 
 @router.post("/{request_id}/close-remainder")

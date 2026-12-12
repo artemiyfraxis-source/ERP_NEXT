@@ -107,6 +107,15 @@ def _manual_order(request) -> tuple:
     return (1, 0, request.number)
 
 
+def _waiting_where(lot: StockLot, ordered, wanted: tuple[str, str]) -> str:
+    """«728К.2 · КБ1» — the first kit (in order) whose waiting line is this position in the lot's unit."""
+    request = next((
+        request for request in ordered
+        if any(line.waiting and _item(line) == wanted and same_lot_unit(lot, line) for line in request.lines)
+    ), ordered[0])
+    return kit_title(request.purpose, request.number)
+
+
 def lookalike_refusal(lot: StockLot, requests) -> str | None:
     """Партия только похожа на ждущую позицию (нечёткое совпадение `article_match`, как «на складе похожее» в окне):
     скан её сам не берёт (похожее проверяет человек), но отказ называет проект и КБ, где её ждут, и кнопку окна — «Выбрать…» (окно проекта) или «Выбрать ГРН» (окно заявки).
@@ -159,6 +168,9 @@ def scan_project(
     candidates: list[tuple[str, list, tuple[str, str], bool, object]] = []
     mismatch: str | None = None
     held_by_kb: str | None = None
+    # The lot IS the awaited position but may not go there (customer material of another project, nothing free): that
+    # reason beats «только похожа» about a neighbour position (coordinator review of #1444).
+    exact_refusal: str | None = None
     groups = [(project_of(group[0].purpose).strip(), None, group) for group in by_project.values()]
     groups += [("", request, [request]) for request in sorted(manual, key=lambda request: request.number)]
     for project, single, group in groups:
@@ -167,19 +179,28 @@ def scan_project(
         if item is None:
             mismatch = mismatch or unit_mismatch(lot, ordered)
             continue
-        if kit_lot_refusal(lot, project, uow, on_date) is not None:
-            continue
         wanted = (item[0].strip().casefold(), item[1].strip().casefold())
+        refusal = kit_lot_refusal(lot, project, uow, on_date)
+        if refusal is not None:
+            exact_refusal = exact_refusal or (
+                f"{_label(lot)}: {refusal} ({_waiting_where(lot, ordered, wanted)}) — подберите вручную"
+            )
+            continue
         found = lot_for_waiting(uow, lot, project, ordered, wanted)
         if not found.takes:
             if found.other_kbs:
                 held_by_kb = held_by_kb or other_kb_refusal(lot, project, found.other_kbs)
+            else:
+                exact_refusal = exact_refusal or (
+                    f"{_label(lot)}: свободного нет — вся партия в резерве ({_waiting_where(lot, ordered, wanted)} её "
+                    "ждёт) — подберите другую партию вручную"
+                )
             continue
         owns = lot.grn_category == "CSM" and lot.grn_contract_version is not None  # прошёл проверку владельца
         candidates.append((project, ordered, wanted, owns or found.holds, single))
     if not candidates:
         raise PickScanRefused(
-            held_by_kb or mismatch or lookalike_refusal(lot, requests)
+            held_by_kb or mismatch or exact_refusal or lookalike_refusal(lot, requests)
             or "Нет позиции под эту партию ни в одном наборе — подберите вручную"
         )
     starts = kit_starts_many(production_factory, [project for project, *_rest in candidates if project])

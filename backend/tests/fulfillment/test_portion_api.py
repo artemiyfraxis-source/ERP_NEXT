@@ -149,7 +149,7 @@ def test_over_report_confirmation_reads_delivered_pieces_and_releases_reserve(sh
     body = confirmed.json()
     assert (body["request"]["kb_quantity"], body["request"]["pieces_waived"]) == (2, 2)
     assert [(item["grn"], item["quantity"]) for item in body["released"]] == [("FRX.26.0000002", "6")]
-    assert body["message"] == "Подтверждено 2 шт сверх выданного: КБ теперь 2 шт. Резерв вернулся на склад: 1 строка."
+    assert body["message"] == "Подтверждено 2 шт сверх выданного: КБ теперь 2 шт. Резерв вернулся на склад: 1 позиция."
     stale = client.post(f"/api/issues/{request.id}/confirm-over-report", json={"version": version, "pieces": 1})
     assert stale.status_code == 409
 
@@ -209,7 +209,7 @@ def test_close_remainder_endpoint_releases_reserve_and_hides_the_pieces_columns(
         ("FRX.26.0000002", "7"), ("FRX.26.0000001", "2"),
     ]
     assert body["message"] == (
-        "Больше не выдаём: выдано 1 из 4 шт, остаток закрыт. Резерв вернулся на склад: 2 строки."
+        "Больше не выдаём: выдано 1 из 4 шт, остаток закрыт. Резерв вернулся на склад: 1 позиция, 2 партии."
     )
     assert body["request"]["remainder_closed"]["kb_quantity"] == 4
     assert _writeoffs(factory) == 1

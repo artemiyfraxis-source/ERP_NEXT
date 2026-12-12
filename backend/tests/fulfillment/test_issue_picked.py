@@ -442,6 +442,13 @@ def test_the_list_offers_the_handout_place_for_a_kit_issue_picked_takes(shop):
 # --- a КБ with a quantity goes out only in portions (walkthrough 12.12, owner 07.12 «выдаём 1 к 1») -----------------
 
 
+# What the server says and what to do instead (coordinator review of #1444: the text names the way out).
+KB_REFUSAL = (
+    "КБ с количеством ({} шт) выдают по штукам — «Выдать на N шт…». Не хватает позиций — отметьте «Есть, не заведено…» "
+    "или дождитесь поставки. Ничего не выдано."
+)
+
+
 def _kb_kit() -> FulfillmentRequest:
     request = FulfillmentRequest.create(
         number="REQ.26.0000200", source_idempotency_key="kb", source_fingerprint="kb", requester="Мастер",
@@ -460,7 +467,7 @@ def test_a_kb_with_a_quantity_is_refused_and_not_offered():
     with pytest.raises(FulfillmentValidationError) as refused:
         request.split_picked()
 
-    assert str(refused.value) == "КБ с количеством (20 шт) выдают по штукам — «Выдать на N шт…». Ничего не выдано."
+    assert str(refused.value) == KB_REFUSAL.format(20)
     assert not request.partly_issuable
     assert replace(request, kb_quantity=None).partly_issuable  # without a КБ quantity: as before
 
@@ -483,7 +490,7 @@ def test_the_api_refuses_a_kb_with_a_quantity_and_writes_nothing(shop):
     response = client.post(f"/api/issues/{request.id}/issue-picked", json={"version": request.version, **RECEIVED})
 
     assert response.status_code == 422
-    assert response.json()["detail"] == "КБ с количеством (4 шт) выдают по штукам — «Выдать на N шт…». Ничего не выдано."
+    assert response.json()["detail"] == KB_REFUSAL.format(4)
     assert _stock(factory, lots) == before and before[0]["Разъём"] == (Decimal("4"), Decimal("0"))
     listed = client.get("/api/issues").json()["requests"]
     assert [(item["id"], item["version"], item["pieces_issued"]) for item in listed] == [

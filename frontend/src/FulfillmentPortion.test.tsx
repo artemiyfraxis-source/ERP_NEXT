@@ -244,9 +244,11 @@ it("«Закрыть остаток»: after success the window keeps the origin
   const closed = { ...open, status: "Готово", version: 4, kb_quantity: 12, pieces_left: 0,
     lines: [line("nv4", { article: "НВ4", name: "Провод", unit: "м", requirement: "14.4", reserved: "0", issued: "14.4" })],
     remainder_closed: { kb_quantity: 20, by: "Кладовщик", at: "2026-12-07T12:00:00+03:00", reason: "заказчик сократил партию" } };
-  const message = "Больше не выдаём: выдано 12 из 20 шт, остаток закрыт. Резерв вернулся на склад: 1 строка.";
+  // Одна позиция на двух партиях: окно и итог сервера говорят «1 позиция, 2 партии» (ревью #1444).
+  const message = "Больше не выдаём: выдано 12 из 20 шт, остаток закрыт. Резерв вернулся на склад: 1 позиция, 2 партии.";
   failWith = json({ request: closed, message, released: [
     { line_id: "nv4", lot_id: "lot-1", grn: "FRX.26.0000001", name: "Провод", unit: "м", quantity: "9.6" },
+    { line_id: "nv4b", lot_id: "lot-2", grn: "FRX.26.0000002", name: "Провод", unit: "м", quantity: "2" },
   ] });
   requests.splice(0, 1, closed);
   fireEvent.click(within(dialog).getByRole("button", { name: "Больше не выдавать" }));
@@ -255,7 +257,7 @@ it("«Закрыть остаток»: after success the window keeps the origin
   expect(within(dialog).getByText((_, node) => node?.textContent === "Выдано 12 из 20 шт" && node.tagName === "SPAN")).toBeInTheDocument();
   expect(within(dialog).queryByText(/из 12 шт/)).not.toBeInTheDocument();
   expect(within(dialog).getByText("20 шт")).toBeInTheDocument(); // «КБ1 · 20 шт» в шапке, не 12
-  expect(within(dialog).getByText("Вернулось в свободный остаток: 1 позиция")).toBeInTheDocument();
+  expect(within(dialog).getByText("Вернулось в свободный остаток: 1 позиция, 2 партии")).toBeInTheDocument();
   expect(within(within(dialog).getByRole("table", { name: "Вернулось на склад" })).getByText("9,6")).toBeInTheDocument();
   expect(within(dialog).queryByText(/Вернётся|Резерва к возврату нет|Невыданный резерв вернётся/)).not.toBeInTheDocument();
 });

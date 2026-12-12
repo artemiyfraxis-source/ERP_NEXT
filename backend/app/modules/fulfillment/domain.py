@@ -1130,7 +1130,8 @@ class FulfillmentRequest:
             )
         if self.kb_quantity is not None:
             raise FulfillmentValidationError(
-                f"КБ с количеством ({self.kb_quantity} шт) выдают по штукам — «Выдать на N шт…». Ничего не выдано."
+                f"КБ с количеством ({self.kb_quantity} шт) выдают по штукам — «Выдать на N шт…». Не хватает позиций — "
+                "отметьте «Есть, не заведено…» или дождитесь поставки. Ничего не выдано."
             )
         if any(line.issued > 0 for line in self.lines):
             raise FulfillmentValidationError("В заявке уже есть выданные позиции")
