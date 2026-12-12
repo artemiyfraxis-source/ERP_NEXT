@@ -21,17 +21,32 @@ function foreignLayerOver(overlay: HTMLElement): boolean {
     || !layer.closest("[data-page-window]"));
 }
 
-const TABBABLE = "a[href], button, input, select, textarea, summary, [tabindex]";
+const TABBABLE = "a[href], button, input, select, textarea, summary, iframe, [contenteditable]:not([contenteditable=false]), "
+  + "audio[controls], video[controls], [tabindex]";
 
-/** Куда Tab может попасть внутри окна: видимое, не отключённое, не `tabindex=-1`; невидимое и спрятанное (`hidden`, display:none) не считается. */
-function tabbables(root: HTMLElement): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(TABBABLE)).filter((element) => {
-    if (element.tabIndex < 0 || (element as HTMLButtonElement).disabled) return false;
-    if (element instanceof HTMLInputElement && element.type === "hidden") return false;
-    if (element.closest("[hidden], [inert]")) return false;
-    const style = getComputedStyle(element);
-    return style.display !== "none" && style.visibility !== "hidden";
-  });
+/** Попадёт ли Tab на элемент: подходит по виду, не отключён, не `tabindex<0`, не спрятан (`hidden`, `inert`, display/visibility).
+ *  Дорогая проверка стиля — только у кандидата, поэтому вызывать её на каждом узле окна нельзя. */
+function tabbable(node: Element): node is HTMLElement {
+  if (!node.matches(TABBABLE) || node.matches(":disabled")) return false;
+  const index = node.getAttribute("tabindex");
+  if (index !== null && Number(index) < 0) return false;
+  if (node instanceof HTMLInputElement && node.type === "hidden") return false;
+  if (node.closest("[hidden], [inert]")) return false;
+  const style = getComputedStyle(node);
+  return style.display !== "none" && style.visibility !== "hidden";
+}
+
+/** Первый доступный Tab-ом элемент окна после `from` (назад — перед ним); `from = null` — с самого начала (с конца).
+ *  Идёт по документу лениво и останавливается на первом найденном: Tab в середине окна на сотни строк стоит пары проверок. */
+function scanTabbable(root: HTMLElement, from: Element | null, back: boolean): HTMLElement | null {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  const step = () => (back ? walker.previousNode() : walker.nextNode());
+  let node: Node | null;
+  if (from) { walker.currentNode = from; node = step(); }
+  else if (back) { while (walker.lastChild()) { /* в самый конец */ } node = walker.currentNode === root ? null : walker.currentNode; }
+  else node = step();
+  for (; node; node = step()) if (tabbable(node as Element)) return node as HTMLElement;
+  return null;
 }
 
 /** Верхнее окно — последнее ВИДИМОЕ: окно, спрятанное на время окна действия (`replace` / `hidden`), Esc не получает. */
@@ -128,15 +143,17 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
     const win = box.current;
     if (!own || !win || topmostOverlay() !== own || foreignLayerOver(own)) return;
     const active = document.activeElement;
-    const items = tabbables(win);
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (!first || !last) { event.preventDefault(); win.focus(); return; }
-    if (!(active instanceof HTMLElement) || !win.contains(active) || active === win) {
-      if (active === win && !event.shiftKey) return;  // обычный Tab из окна — на первый элемент и так
-      event.preventDefault(); (event.shiftKey ? last : first).focus(); return;
+    const inside = active instanceof HTMLElement && win.contains(active) && active !== win;
+    // Внутри окна ловушка нужна только на краю: пока дальше по ходу есть куда идти, Tab отдаём браузеру.
+    if (inside) {
+      if (scanTabbable(win, active, event.shiftKey)) return;
+      const target = scanTabbable(win, null, event.shiftKey);
+      event.preventDefault(); (target ?? win).focus();
+      return;
     }
-    if (event.shiftKey ? active === first : active === last) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+    if (active === win && !event.shiftKey) return;  // обычный Tab из окна — на первый элемент и так
+    event.preventDefault();
+    (scanTabbable(win, null, event.shiftKey) ?? win).focus();
   };
   const closeRef = useRef(close);
   closeRef.current = close;

@@ -31,6 +31,7 @@ function Host({ onConfirm, onCancel, onClose }: { onConfirm: (quantity: string |
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   return <PageWindow label="Набор" close={onClose}>
     <button onClick={(event) => setAnchor(event.currentTarget)}>Есть, не заведено…</button>
+    <button onClick={onClose}>Отмена окна</button>
     {anchor && <OffBookQtyPopover anchor={anchor} name="Клемма" unit="шт" max={160} busy={false} onConfirm={onConfirm} onCancel={() => { onCancel(); setAnchor(null); }} />}
   </PageWindow>;
 }
@@ -86,3 +87,91 @@ describe("OffBookQtyPopover", () => {
     expect(screen.getByRole("textbox", { name: "Сколько есть" })).toHaveFocus();
   });
 });
+
+describe("OffBookQtyPopover: количество, якорь, нажатие мимо", () => {
+  const field = () => screen.getByRole("textbox", { name: "Сколько есть" });
+  const standalone = (props: { max?: number; unit?: string; onConfirm?: (q: string | null) => void; onCancel?: () => void } = {}) => {
+    const anchor = document.createElement("button");
+    document.body.appendChild(anchor);
+    const view = render(<OffBookQtyPopover anchor={anchor} name="Клемма" unit={props.unit ?? "м"} max={props.max ?? 10} busy={false}
+      onConfirm={props.onConfirm ?? (() => {})} onCancel={props.onCancel ?? (() => {})} />);
+    return { anchor, view };
+  };
+  const send = (text: string) => { fireEvent.change(field(), { target: { value: text } }); fireEvent.submit(field().closest("form") as HTMLFormElement); };
+
+  it("запятая — десятичная точка; крошечное число не уходит на сервер как «1e-7»", () => {
+    const onConfirm = vi.fn();
+    standalone({ onConfirm });
+    send("2,5");
+    expect(onConfirm).toHaveBeenLastCalledWith("2.5");
+    send("0,0000001");
+    expect(screen.getByRole("alert")).toHaveTextContent("Укажи число больше нуля");
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    send("0,0000015");
+    expect(onConfirm).toHaveBeenLastCalledWith("0.000002");
+    expect(onConfirm.mock.calls.every(([sent]) => !/e/i.test(String(sent)))).toBe(true);
+  });
+
+  it("штуки — только целое, даже если «ждут» дробное число", () => {
+    const onConfirm = vi.fn();
+    standalone({ unit: "шт", max: 2.5, onConfirm });
+    send("1,5");
+    expect(screen.getByRole("alert")).toHaveTextContent("В штуках — целое число");
+    expect(onConfirm).not.toHaveBeenCalled();
+    send("2");
+    expect(onConfirm).toHaveBeenCalledWith("2");
+  });
+
+  it("строка пропала (якорь вышел из документа) — окошко закрывается", () => {
+    const onCancel = vi.fn();
+    const { anchor, view } = standalone({ onCancel });
+    anchor.remove();
+    view.rerender(<OffBookQtyPopover anchor={anchor} name="Клемма" unit="м" max={10} busy={false} onConfirm={() => {}} onCancel={onCancel} />);
+    expect(onCancel).toHaveBeenCalled();
+  });
+
+  it("кнопку прокрутили за видимую часть таблицы — окошко закрывается; пока она видна — остаётся", () => {
+    const onCancel = vi.fn();
+    const wrap = document.createElement("div");
+    wrap.style.overflowY = "auto";
+    const anchor = document.createElement("button");
+    wrap.appendChild(anchor);
+    document.body.appendChild(wrap);
+    const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 100, width: 100, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    vi.spyOn(wrap, "getBoundingClientRect").mockReturnValue(rect(100, 300));
+    const at = vi.spyOn(anchor, "getBoundingClientRect").mockReturnValue(rect(150, 180));
+    const props = { name: "Клемма", unit: "м", max: 10, busy: false, onConfirm: () => {}, onCancel };
+    render(<OffBookQtyPopover anchor={anchor} {...props} />);
+    expect(onCancel).not.toHaveBeenCalled();
+    at.mockReturnValue(rect(400, 430));
+    fireEvent.scroll(wrap);
+    expect(onCancel).toHaveBeenCalled();
+    wrap.remove();
+  });
+
+  it("при перерисовке окошко встаёт по новому месту кнопки", () => {
+    const { anchor, view } = standalone();
+    const rect = (top: number) => ({ top, bottom: top + 30, left: 500, right: 600, width: 100, height: 30, x: 500, y: top, toJSON: () => ({}) }) as DOMRect;
+    const at = vi.spyOn(anchor, "getBoundingClientRect").mockReturnValue(rect(100));
+    view.rerender(<OffBookQtyPopover anchor={anchor} name="Клемма" unit="м" max={10} busy={false} onConfirm={() => {}} onCancel={() => {}} />);
+    const before = screen.getByRole("dialog", { name: /Сколько есть/ }).style.top;
+    at.mockReturnValue(rect(300));
+    view.rerender(<OffBookQtyPopover anchor={anchor} name="Клемма" unit="м" max={10} busy={true} onConfirm={() => {}} onCancel={() => {}} />);
+    expect(screen.getByRole("dialog", { name: /Сколько есть/ }).style.top).not.toBe(before);
+  });
+
+  it("нажатие на кнопку окна под окошком («Отмена» внизу) только закрывает окошко, окно остаётся", () => {
+    const calls = { confirm: vi.fn(), cancel: vi.fn(), close: vi.fn() };
+    render(<Host onConfirm={calls.confirm} onCancel={calls.cancel} onClose={calls.close} />);
+    fireEvent.click(screen.getByRole("button", { name: "Есть, не заведено…" }));
+    const under = screen.getByRole("button", { name: "Отмена окна" });
+    fireEvent.mouseDown(under);
+    fireEvent.click(under);
+    expect(calls.cancel).toHaveBeenCalledTimes(1);
+    expect(calls.close).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: /Сколько есть/ })).toBeNull();
+    fireEvent.click(under);  // следующий щелчок — уже обычный
+    expect(calls.close).toHaveBeenCalledTimes(1);
+  });
+});
+
