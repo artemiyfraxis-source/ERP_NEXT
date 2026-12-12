@@ -124,7 +124,9 @@ it("keeps the same seven tile slots for machines, printers and analysers with mi
   expect(screen.getByText("Нет агента")).toBeTruthy();
   const printer = container.querySelector<HTMLButtonElement>(".machine-group[aria-label='Принтеры и МФУ'] .machine-tile")!;
   expect(printer.querySelector(".machine-tile-article")).toHaveTextContent("TSC MB341");
-  expect(within(printer).getByText("Принтер не найден")).toHaveClass("tone-warn");
+  // ПК принтера молчит — состояния самого принтера нет, плитка говорит одно: связи нет.
+  expect(within(printer).getByText("Нет связи с ПК")).toHaveClass("tone-danger");
+  expect(within(printer).queryByText("Принтер не найден")).toBeNull();
   expect(within(screen.getByText("СИ.002").closest("button")!).getByText("Подключён")).toHaveClass("tone-ok");
   expect(within(screen.getByText("ОБ.019").closest("button")!).getByText("Аварийный стоп")).toHaveClass("tone-danger");
 });
@@ -147,6 +149,36 @@ it("uses a short device kind in the header and always keeps its full name below"
     expect(tile.querySelector(".machine-tile-name")).toHaveTextContent(row.name);
   }
   expect(screen.queryByText("Без номера")).toBeNull();
+});
+
+it("a device tile states one thing: the device state, not the agent link next to it", async () => {
+  const missing: MachineRow = { ...PLANAR, key: "device:instrument:si1", inventory: "СИ.001", name: "Planar S50180 №1",
+    state: { text: "Не найден", tone: "warn" } };
+  machines([], [OB019, NOT_INSTALLED, TSC, PLANAR, missing]);
+  render(<MachinesPage />);
+  const tile = (await screen.findByText("СИ.001")).closest("button")!;
+  expect(within(tile).getByText("Не найден")).toHaveClass("tone-warn");
+  expect(within(tile).queryByText("На связи")).toBeNull();
+  expect(tile.querySelector(".machine-tile-state")).toBeNull();
+  expect(within(screen.getByText("СИ.002").closest("button")!).getByText("Подключён")).toHaveClass("tone-ok");
+  // A machine keeps its link in the corner and its own state below.
+  const machineTile = screen.getByText("ОБ.019").closest("button")!;
+  expect(within(machineTile).getByText("На связи")).toBeVisible();
+  expect(within(machineTile).getByText("Аварийный стоп")).toBeVisible();
+});
+
+it("the search finds a tile by the words it shows, «Нет агента» and the device state, and still by the old words", async () => {
+  const missing: MachineRow = { ...PLANAR, key: "device:instrument:si1", inventory: "СИ.001", name: "Planar №1", state: { text: "Не найден", tone: "warn" } };
+  machines([], [OB019, NOT_INSTALLED, TWISTER, PLANAR, missing]);
+  render(<MachinesPage />);
+  const search = await screen.findByRole("searchbox", { name: "Поиск оборудования" });
+  fireEvent.change(search, { target: { value: "нет агента" } });
+  expect(screen.getByText("ОБ.037")).toBeTruthy();
+  expect(screen.queryByText("ОБ.019")).toBeNull();
+  fireEvent.change(search, { target: { value: "агент не установлен" } });
+  expect(screen.getByText("ОБ.037")).toBeTruthy();
+  fireEvent.change(search, { target: { value: "не найден" } });
+  expect(screen.getByText("СИ.001")).toBeTruthy();
 });
 
 it("shows one list grouped by purpose; the link is a badge; «Только подключённые» filters", async () => {

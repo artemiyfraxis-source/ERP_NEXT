@@ -77,6 +77,21 @@ it("opens on «Запросы на наладку» when open setup tasks wait, 
   expect((await screen.findByRole("tab", { name: "Всё оборудование" })).getAttribute("aria-selected")).toBe("true");
 });
 
+it("keeps «Запросы на наладку» after a reload: view=setup in the address, even with no open setup tasks", async () => {
+  vi.mocked(equipmentSetupApi.tasks).mockResolvedValue(page([task("t-done", "m1", "Ready")]));
+  window.history.replaceState({}, "", "/?section=machines&view=setup");
+  render(<MachinesPage setupViewer />);
+  expect((await screen.findByRole("tab", { name: "Запросы на наладку" })).getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByRole("searchbox", { name: "Поиск оборудования" })).toBeNull();
+});
+
+it("view=setup does not open the setup list for someone who may not see it", async () => {
+  window.history.replaceState({}, "", "/?section=machines&view=setup");
+  render(<MachinesPage />);
+  expect((await screen.findByRole("tab", { name: "Всё оборудование" })).getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByRole("tab", { name: "Запросы на наладку" })).toBeNull();
+});
+
 it("a tab chosen by the link wins over open setup tasks", async () => {
   render(<MachinesPage setupViewer initialView="equipment" />);
   expect((await screen.findByRole("tab", { name: "Всё оборудование" })).getAttribute("aria-selected")).toBe("true");

@@ -43,8 +43,16 @@ const byNumber = (a: MachineRow, b: MachineRow) => a.inventory.localeCompare(b.i
 const hasWorkCard = (row: MachineRow) => row.kind === "machine" && !row.controlled && Boolean(row.equipment_id);
 const titleOf = (row: MachineRow) => [row.inventory, row.name].filter(Boolean).join(" · ");
 
+/** Что плитка говорит в углу: станок — связь («На связи», «Нет агента»); принтер и прибор — состояние самого устройства
+ *  («Подключён», «Не найден»), а не связь с агентом: рядом оба слова спорят (на связи — и не найден). Пока ПК молчит
+ *  или состояние неизвестно, состояния устройства нет — тогда связь. Связь с агентом — в карточке. */
+function tileBadge(row: MachineRow): { text: string; tone: Tone } {
+  if (row.kind !== "machine" && row.link.code === "ok" && known(row.state.text)) return { text: row.state.text, tone: row.state.tone };
+  return { text: row.link.code === "not_installed" ? "Нет агента" : row.link.text, tone: row.link.tone };
+}
+
 function searchText(row: MachineRow): string {
-  return [row.inventory, row.name, row.article, row.pc, row.ip, row.device, row.state.text, row.link.text, row.others, row.service,
+  return [row.inventory, row.name, row.article, row.pc, row.ip, row.device, row.state.text, row.link.text, tileBadge(row).text, row.others, row.service,
     row.site, row.family, ...(row.operations ?? [])].join(" ").toLocaleLowerCase("ru");
 }
 
@@ -80,6 +88,7 @@ export function shortOperations(operations: string[]): string {
 }
 
 function MachineTile({ row, open }: { row: MachineRow; open: (row: MachineRow) => void }) {
+  const badge = tileBadge(row);
   const absent = row.link.code === "not_installed" || row.link.code === "not_connected";
   const seen = row.pc && row.last_seen ? formatMoment(row.last_seen) : "";
   const place = row.pc ? [row.pc, row.ip].filter(Boolean).join(" · ") : "ПК не известен";
@@ -95,13 +104,13 @@ function MachineTile({ row, open }: { row: MachineRow; open: (row: MachineRow) =
     onClick={() => open(row)} title={row.card ? "Открыть карточку станка" : row.vna || row.station ? "Открыть карточку прибора" : "Сведения и наладка"}>
     <span className="machine-tile-head">
       <strong className="machine-tile-no">{row.inventory || kind}</strong>
-      <span className={`machine-tile-link ${toneClass(row.link.tone)}`}>{row.link.code === "not_installed" ? "Нет агента" : row.link.text}</span>
+      <span className={`machine-tile-link ${toneClass(badge.tone)}`}>{badge.text}</span>
     </span>
     <span className="machine-tile-name" title={row.name}>{text(row.name)}</span>
     <span className="machine-tile-article machine-mono" title={model}>{model}</span>
     <span className="machine-tile-ops" title={operations}>{short}</span>
     <span className="machine-tile-device" title={[known(row.state.text) ? row.state.text : "", row.device].filter(Boolean).join(" · ")}>
-      {known(row.state.text) && <span className={`machine-tile-state ${toneClass(row.state.tone)}`}>{row.state.text}</span>}
+      {row.kind === "machine" && known(row.state.text) && <span className={`machine-tile-state ${toneClass(row.state.tone)}`}>{row.state.text}</span>}
     </span>
     <span className="machine-tile-badges">
       {pending > 0 && <span className="machine-badge tone-warn" title={`Ждёт наладки${pending > 1 ? ` · ${pending}` : ""}`}>
@@ -243,7 +252,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
     return () => { live = false; };
   }, [setupViewer, chosen]);
   // «Запросы на наладку» — только тому, кому открыта наладка (её ключ проверяет App).
-  const view: View = params.get("view") === "journal" ? "journal" : equipment || wantsBench.current ? "equipment"
+  const view: View = params.get("view") === "journal" ? "journal" : params.get("view") === "setup" && setupViewer && !equipment ? "setup" : equipment || wantsBench.current ? "equipment"
     : chosen === "setup" && setupViewer ? "setup" : chosen === "journal" ? "journal" : "equipment";
   const changeView = (next: View) => {
     setView(next);
