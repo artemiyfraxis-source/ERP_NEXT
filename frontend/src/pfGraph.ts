@@ -1,6 +1,6 @@
 /** Схема ПФ из данных доски: блоки (операции-ПФ) со входами, уровни сети, «кому быстрее всего». Чистые функции, без React.
  *  Время — миллисекунды эпохи; расчёт окон — те же функции, что у доски мастера (loadWindow / firstFreeStart / workFinish). */
-import type { BoardTask, ProductionShare, ProductionSkill } from "./api";
+import type { BoardTask, EtkRoute, ProductionShare, ProductionSkill } from "./api";
 import { formatServerMoment } from "./serverTime";
 import { firstFreeStart, loadWindow, workFinish, type LoadClock } from "./masterBoardModel";
 import type { PfCandidate, PfKey, PfNode, PfSlot, PfState, PlanContext } from "./resourceBoardTypes";
@@ -135,4 +135,28 @@ export function fastestFor(key: PfKey, nodes: PfNode[], task: BoardTask, plan: P
   }
   const order = (left: PfCandidate, right: PfCandidate) => left.finish - right.finish || left.operatorName.localeCompare(right.operatorName, "ru");
   return [...fits.sort(order).slice(0, 3), ...blocked.sort((left, right) => left.operatorName.localeCompare(right.operatorName, "ru"))];
+}
+
+/** Операция списка схемы: блок планирования — одна «операция» (его название). */
+export interface PfPlanOperation { title: string; position?: number }
+
+/** Маршрут и список для общей схемы `PfScheme`: блок на узел, номер «ПФ N» — индекс по порядку операций задания
+ *  (тот же, что в ЭТК и в задании); стрелки — входы узла; минуты на изделие — норма узла на тираж / тираж. */
+export function pfSchemeInput(nodes: PfNode[], quantity: number): { route: EtkRoute; list: PfPlanOperation[] } {
+  const ordered = [...nodes].sort((left, right) => left.position - right.position);
+  const known = new Set(ordered.map((node) => node.key));
+  const finalNode = ordered.find((node) => node.final) ?? ordered[ordered.length - 1];
+  const blocks = ordered.map((node, index): EtkRoute["blocks"][number] => {
+    const minutes = quantity > 0 ? node.seconds / 60 / quantity : 0;
+    return {
+      key: node.key, name: node.title, ops: [index + 1], final: node.key === finalNode?.key, components: [], outputs: 1, inputs: node.inputs.length,
+      minutes, unit_minutes: minutes, rolled_minutes: minutes, rolled_ops: 1,
+    };
+  });
+  const edges = ordered.flatMap((node) => node.inputs.filter((input) => known.has(input) && input !== node.key)
+    .map((input) => ({ from: input, to: node.key, per_unit: 1 })));
+  return {
+    route: { source: "derived", final: finalNode?.key ?? "", blocks, edges },
+    list: ordered.map((node) => ({ title: node.title, position: node.position })),
+  };
 }

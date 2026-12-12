@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BoardTask, ProductionOperator, ProductionShift } from "./api";
-import { fastestFor, pfKey, pfNodes } from "./pfGraph";
-import type { PlanContext } from "./resourceBoardTypes";
+import { fastestFor, pfKey, pfNodes, pfSchemeInput } from "./pfGraph";
+import type { PfNode, PlanContext } from "./resourceBoardTypes";
 
 const SHIFT: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30", breaks: [["13:00", "13:30"]], effective_hours: "8" };
 // Вторник 08.12.2026, 09:00 (местное время).
@@ -119,5 +119,25 @@ describe("fastestFor", () => {
     const result = fastestFor("a", pfNodes(t, plan({ absences })), t, plan({ absences }));
     expect(result.at(-1)?.operatorId).toBe("p2");
     expect(result.at(-1)?.start).toBeGreaterThanOrEqual(new Date("2026-12-10T09:00:00").getTime());
+  });
+});
+
+describe("pfSchemeInput", () => {
+  const mk = (key: string, position: number, inputs: string[], over: Partial<PfNode> = {}): PfNode =>
+    ({ key, taskId: "t", techcardId: null, position, title: `Этап ${position}`, ops: "", seconds: 1200, inputs, final: false, level: 0, state: "free", slots: [], ...over });
+  it("orders blocks by operation position, links inputs and sets minutes per product", () => {
+    const { route, list } = pfSchemeInput([mk("c", 3, ["a", "b"], { final: true }), mk("b", 2, []), mk("a", 1, [])], 10);
+    expect(route.blocks.map((block) => block.key)).toEqual(["a", "b", "c"]);
+    expect(route.blocks.map((block) => block.ops)).toEqual([[1], [2], [3]]);
+    expect(route.final).toBe("c");
+    expect(route.edges).toEqual([{ from: "a", to: "c", per_unit: 1 }, { from: "b", to: "c", per_unit: 1 }]);
+    expect(route.blocks[0].unit_minutes).toBe(2);
+    expect(list.map((item) => item.title)).toEqual(["Этап 1", "Этап 2", "Этап 3"]);
+  });
+  it("ignores unknown inputs, takes the last block as final when none is marked, zero quantity gives no norm", () => {
+    const { route } = pfSchemeInput([mk("a", 1, ["ghost"]), mk("b", 2, ["a"])], 0);
+    expect(route.edges).toEqual([{ from: "a", to: "b", per_unit: 1 }]);
+    expect(route.final).toBe("b");
+    expect(route.blocks[0].unit_minutes).toBe(0);
   });
 });
