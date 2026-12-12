@@ -306,6 +306,36 @@ function fig6doc(v) {
   return svg(y + 80, s);
 }
 
+// ---------- 6в. Сросток с настоящим составом (`operation.fields.spliceSets`): каждая гильза со своими проводами по сторонам и «куда» ----------
+const SETS = {
+  X10: { A: [["ПВАМ 0,5 красный", "red", "X1:2"], ["ПВАМ 0,5 чёрный", "black", "X1:3"], ["ПВАМ 0,35 жёлтый", "yellow", "X2:1"]], B: [["ПВАМ 0,5 зелёный", "green", "С2"], ["ПВАМ 0,5 синий", "blue", "хвост"]] },
+  X9: { A: [["ПВАМ 0,35 красный", "red", "X1:4"], ["ПВАМ 0,35 чёрный", "black", "X1:5"]], B: [["ПВАМ 0,35 жёлтый", "yellow", "X2:2"], ["ПВАМ 0,35 зелёный", "green", "X2:3"], ["ПВАМ 0,35 белый", "white", "X2:4"]] },
+  X8: { A: [["ПВАМ 0,5 красный", "red", "X3:1"]], B: [["ПВАМ 0,5 чёрный", "black", "X3:2"], ["ПВАМ 0,5 синий", "blue", ""]] },
+};
+function fig6sets(v) {
+  const multi = v === "sets-multi", names = multi ? ["X10", "X9", "X8"] : ["X10"], rowH = multi ? 32 : 40, sx1 = 400, sx2 = 566;
+  let s = "", y = multi ? 22 : 30;
+  if (!multi) { s += t(W / 2, y, "Сросток X10", "l b", "middle"); y += 14; }
+  names.forEach((nm) => {
+    const set = SETS[nm], n = Math.max(set.A.length, set.B.length), h = n * rowH + 24, top = y + (multi ? 34 : 14), cy = top + h / 2;
+    if (multi) s += t(24, y + 16, `Сросток ${nm} · ${set.A.length} + ${set.B.length} провода`, "l b");
+    set.A.forEach(([w, c, to], i) => {
+      const yy = top + 18 + i * rowH, ty = cy + (i - (set.A.length - 1) / 2) * 8;
+      s += wp(`M24,${yy} L170,${yy} C290,${yy} 290,${ty} ${sx1},${ty}`, c, multi ? 9 : 12, "butt") + t(24, yy - 9, `${w}${to ? `  <tspan class="b">→ ${to}</tspan>` : ""}`, "l");
+    });
+    set.B.forEach(([w, c, to], i) => {
+      const yy = top + 18 + i * rowH, ty = cy + (i - (set.B.length - 1) / 2) * 8;
+      s += wp(`M${sx2},${ty} C676,${ty} 676,${yy} 796,${yy} L942,${yy}`, c, multi ? 9 : 12, "butt") + t(942, yy - 9, `${w}${to ? `  <tspan class="b">→ ${to === "хвост" ? "свободный конец" : to}</tspan>` : ""}`, "l", "end");
+    });
+    s += `<rect x="${sx1}" y="${cy - 20}" width="${sx2 - sx1}" height="40" rx="10" fill="#d8dcdf" stroke="#333" stroke-width="2"/>` +
+      [sx1 + 34, sx1 + 58, sx2 - 58, sx2 - 34].map((x) => `<line x1="${x}" y1="${cy - 18}" x2="${x}" y2="${cy + 18}" stroke="#555" stroke-width="3"/>`).join("") + tb((sx1 + sx2) / 2, cy + 6, nm, 17);
+    y = top + h + 4;
+  });
+  if (multi) { s += t(24, y + 14, "Ещё сростки: 1 (X7)", "m"); y += 24; }
+  s += t(24, y + 18, "Гильза ГС-2.5 · зачистка 6 мм", "dimt");
+  return svg(y + 32, s);
+}
+
 // ---------- 7б. Трубка и метка по данным самой карты (без снимка генератора): надеть / усадить на провода, разъём, сросток, жгут ----------
 function fig7doc(v) {
   const TEAL = "#0e6f68", gap = v === "doc-gap";
@@ -411,7 +441,7 @@ const FIGS = {
   3: { f: fig3, name: "Опрессовка изолированного наконечника", op: "Опрессовка наконечника НКИ 1,0-5 на провод W3", pf: "ПФ 7 · Питание", n: 1 },
   4: { f: fig4, name: "Монтаж контактов в колодку", op: "Монтаж терминалов в колодку X1", pf: "ПФ 4 · Ветвь А6", n: 8 },
   5: { f: fig5, name: "Пайка на разъём", op: "Пайка проводов на разъём X3", pf: "ПФ 7 · Питание", n: 1 },
-  6: { f: (v) => (v.startsWith("doc-") ? fig6doc(v) : fig6(v)), name: "Сросток гильзой", op: "Опрессовка гильзы С1", pf: "ПФ 3 · Сросток С1", n: 6 },
+  6: { f: (v) => (v.startsWith("sets-") ? fig6sets(v) : v.startsWith("doc-") ? fig6doc(v) : fig6(v)), name: "Сросток гильзой", op: "Опрессовка гильзы С1", pf: "ПФ 3 · Сросток С1", n: 6 },
   7: { f: (v) => (v.startsWith("doc-") ? fig7doc(v) : fig7(v)), name: "Трубка ТУТ с меткой", op: "Надеть и усадить метку А6", pf: "ПФ 4 · Ветвь А6", n: 9 },
   8: { f: (v) => (v.startsWith("doc-") ? fig8doc(v) : fig8(v)), name: "Защитная трубка ПВХ / оплётка", op: "Надеть защитную трубку на ветвь А6", pf: "ПФ 4 · Ветвь А6", n: 9 },
   9: { f: fig9, name: "Резка трубок и оплётки", op: "Резка трубок и оплётки", pf: "ПФ 2 · Трубки, оплётка, метки", n: 3 },
@@ -451,7 +481,7 @@ if (q.get("fig")) {
   if (q.get("full")) { FIGS[key] && (FIGS[key].f = f.f); root.innerHTML = windowHTML(key, v); }
   else root.innerHTML = `<div class="fig-block" id="fig">${f.f(v)}</div>`;
 } else {
-  const items = [[1, "normal"], [1, "gap"], [2, "normal"], [2, "calc"], [2, "gap"], [3, "normal"], [3, "gap"], [4, "normal"], [4, "gap"], [4, "large"], [4, "large-gap"], [5, "normal"], [5, "gap"], [6, "normal"], [6, "gap"], [6, "doc-one"], [6, "doc-multi"], [6, "doc-gap"], [7, "normal"], [7, "gap"], [7, "doc-wire"], [7, "doc-heat"], [7, "doc-splice"], [7, "doc-marks"], [7, "doc-gap"], [8, "normal"], [8, "braid"], [8, "gap"], [8, "doc-tube"], [8, "doc-braid"], [8, "doc-gap"], [9, "normal"], [9, "gap"]];
+  const items = [[1, "normal"], [1, "gap"], [2, "normal"], [2, "calc"], [2, "gap"], [3, "normal"], [3, "gap"], [4, "normal"], [4, "gap"], [4, "large"], [4, "large-gap"], [5, "normal"], [5, "gap"], [6, "normal"], [6, "gap"], [6, "doc-one"], [6, "doc-multi"], [6, "doc-gap"], [6, "sets-one"], [6, "sets-multi"], [7, "normal"], [7, "gap"], [7, "doc-wire"], [7, "doc-heat"], [7, "doc-splice"], [7, "doc-marks"], [7, "doc-gap"], [8, "normal"], [8, "braid"], [8, "gap"], [8, "doc-tube"], [8, "doc-braid"], [8, "doc-gap"], [9, "normal"], [9, "gap"]];
   root.innerHTML = `<div class="gallery">` + items.map(([k, v]) => `<div><h3>${k} · ${FIGS[k].name} · ${v}</h3><div class="fig-block">${(k === 4 && v.startsWith("large") ? fig4large : FIGS[k].f)(v)}</div></div>`).join("") + `</div>`;
 }
 fit();

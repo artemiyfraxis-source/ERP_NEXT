@@ -12,6 +12,7 @@ const obj = (value: unknown): Row => (value && typeof value === "object" && !Arr
 const list = (value: unknown): Row[] => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") as Row[] : []);
 const text = (value: unknown): string => (value == null ? "" : String(value).trim());
 const key = (wire: Row): string => text(wire.art) || text(wire.name);
+const lengthOf = (wire: Row): string => { const value = Number(text(wire.length).replace(",", ".").replace(/\s+/g, "")); return Number.isFinite(value) && value > 0 ? String(value) : ""; };
 
 /** Операции документа, у проводов которых есть цвета жил из `build_config`; без цветов — те же объекты. */
 export function withCoreColors<T>(operations: T[], document: unknown): T[] {
@@ -30,9 +31,13 @@ export function withCoreColors<T>(operations: T[], document: unknown): T[] {
     const seen = new Map<string, number>();
     let changed = false;
     const next = wires.map((wire) => {
-      const name = key(wire), nth = seen.get(name) ?? 0;
-      seen.set(name, nth + 1);
-      const matches = cables.map((cable, pos) => ({ cable, pos })).filter((item) => key(item.cable) === name);
+      const name = key(wire), size = lengthOf(wire);
+      // Одноимённые кабели с разной длиной — разные строки: сначала по названию и длине, по порядку — только среди неразличимых.
+      const same = cables.map((cable, pos) => ({ cable, pos })).filter((item) => key(item.cable) === name);
+      const byLength = size ? same.filter((item) => lengthOf(item.cable) === size) : [];
+      const matches = byLength.length ? byLength : same;
+      const order = `${name}|${byLength.length ? size : ""}`, nth = seen.get(order) ?? 0;
+      seen.set(order, nth + 1);
       const pos = (matches[nth] ?? matches[0])?.pos;
       const colors = pos == null ? [] : colorsOf(pos);
       if (!colors.some(Boolean) || !Array.isArray(wire.pins)) return wire;

@@ -139,3 +139,4 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
   .etk-st .etk-defects > summary { display: flex; }
 }
 .etk-st-pins td:nth-child(2) { white-space: nowrap; }
+.etk-st-pins td.etk-st-link { white-space: pre-line; }
