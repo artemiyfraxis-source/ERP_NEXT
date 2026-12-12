@@ -35,7 +35,7 @@ const DOWNTIME: MachineDowntime = {
   started_at: "2026-11-21T11:40:00+03:00", started_by: "Петров", ended_at: null, ended_by: "", open: true, seconds: 60,
 };
 
-interface Setup { postRefused?: string; denied?: boolean; rows?: MachineQueueRow[]; jobs?: ManualJob[]; downtimes?: MachineDowntime[]; cut?: number; canEdit?: boolean; queueStatus?: number;
+interface Setup { etkDenied?: boolean; postRefused?: string; denied?: boolean; rows?: MachineQueueRow[]; jobs?: ManualJob[]; downtimes?: MachineDowntime[]; cut?: number; canEdit?: boolean; queueStatus?: number;
   cuts?: ReturnType<typeof cutRow>[]; parameters?: { key: string; label: string; unit: string }[]; history?: unknown[]; etk?: unknown;
   configuration?: { values: Record<string, string>; wire: string; contact: string; set_by: string; set_at: string | null; version: number } | null }
 type Post = { url: string; body: unknown };
@@ -59,6 +59,7 @@ function mock(setup: Setup = {}, posts: Post[] = []) {
         history: setup.history ?? [] });
     }
     if (url.includes("/etk")) {
+      if (setup.etkDenied) return json({ detail: "ЭТК этой работы вам не открыта" }, 403);
       return setup.etk ? json(setup.etk) : json({ detail: "нет ЭТК" }, 404);
     }
     if (setup.denied && (url.includes("/machine-queue") || url.includes("/cutting-queue"))) return json({ detail: "Раздел «Задания» вам не открыт." }, 403);
@@ -347,4 +348,16 @@ it("«ждёт наладки» follows the machine row's pending_setup, like th
   mock();
   open(true, { ...ROW, pending_setup: 2 });
   expect(await screen.findByText(/ждёт наладки · 2/)).toBeTruthy();
+});
+
+it("the refusal tail fits the command: a refused downtime does not promise a kept number; the work card says when the ETK is closed to the reader", async () => {
+  const posts: Post[] = [];
+  mock({ postRefused: "Простой уже идёт", cut: 1, etkDenied: true }, posts);
+  open();
+  expect(await screen.findByText("Нет доступа к ЭТК этой операции")).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Простой…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Начать простой" }));
+  const alert = await screen.findByText(/Простой не начат/);
+  expect(alert.closest("[role=alert]")?.textContent).toContain("Проверьте причину и повторите");
+  expect(alert.closest("[role=alert]")?.textContent).not.toContain("набранное сохранено");
 });

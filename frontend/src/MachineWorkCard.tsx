@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, failureText } from "./api";
+import { etkFailure } from "./machinesApi";
 import { cuttingQueueApi, type CuttingQueue as CuttingQueueData, type CuttingQueueRow } from "./cuttingQueueApi";
 import { EMPTY, formatNumber } from "./format";
 import { formatServerClock, formatServerMoment, serverDay } from "./serverTime";
@@ -57,7 +58,7 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
   const [list, setList] = useState<ManualJobsList | null>(null);
   const [error, setError] = useState("");
   // Отказ команды карточки: остаётся на экране, пока оператор не нажмёт следующую команду (перезагрузка очереди его не стирает).
-  const [actionError, setActionError] = useState<{ head: string; why: string } | null>(null);
+  const [actionError, setActionError] = useState<{ head: string; why: string; tail: string } | null>(null);
   const [queueDenied, setQueueDenied] = useState(false);
   const [cutDenied, setCutDenied] = useState(false);
   const [cutQueue, setCutQueue] = useState<CuttingQueueData | null>(null);
@@ -72,6 +73,8 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
   const [manual, setManual] = useState(false);
   // ЭТК следующей строки резки: допуск длины и программа зачистки по слоям (для «подходит ли наладка»).
   const [etks, setEtks] = useState<Record<string, LineEtk | null>>({});
+  const [etkErrors, setEtkErrors] = useState<Record<string, string>>({});
+  const [etkTry, setEtkTry] = useState(0);
   const ticket = useRef(0);
 
   const reload = useCallback(async () => {
@@ -135,21 +138,22 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
     let alive = true;
     machinesApi.etk(row.inventory, nextCut.task_id, nextCut.operation_id)
       .then((answer) => { if (alive) setEtks((known) => ({ ...known, [nextEtkKey]: { document: answer.card.document as Record<string, unknown>, position: answer.focus?.position ?? null } })); })
-      // ЭТК не прочитана — сравниваем без допуска (только номинал), разделку коакса по слоям не подтверждаем.
-      .catch(() => { if (alive) setEtks((known) => ({ ...known, [nextEtkKey]: null })); });
+      // ЭТК не прочитана — сравниваем без допуска (только номинал), разделку коакса по слоям не подтверждаем; причину видно.
+      .catch((reason) => { if (alive) { setEtks((known) => ({ ...known, [nextEtkKey]: null })); setEtkErrors((known) => ({ ...known, [nextEtkKey]: etkFailure(reason) })); } });
     return () => { alive = false; };
     // The key names the row; the row object is rebuilt on every queue refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nextEtkKey]);
+  }, [nextEtkKey, etkTry]);
   const nextPending = Boolean(nextCut) && !(nextEtkKey in etks);
   const verdictOf = (line: QueueLine) => line.key === next?.key
     ? setupVerdict(lineNeeds(line, keys, nextCut ? etks[nextEtkKey] ?? null : null), configuration, record)
     : identityVerdict(lineNeeds(line, keys), configuration);
-  // Одно правило «ждёт наладки», как у плитки: считает строка списка (станок, где налаживает наладчик), не любое задание наладки.
-  const pendingSetup = row.pending_setup ?? 0;
+  // Открытое задание наладки этого станка всегда «ждёт наладки»; без него — счёт строки списка (станки с «Кто налаживает: Наладчик»).
+  const pendingSetup = (setup?.open_tasks ?? []).length || row.pending_setup || 0;
 
-  /** `fallback` — что НЕ записано, словами оператора («Готово не записано: …»); к нему сервер добавляет причину отказа. */
-  async function act(work: () => Promise<unknown>, done: string, fallback: string): Promise<boolean> {
+  /** `fallback` — что НЕ записано, словами оператора («Готово не записано»); за ним — причина отказа от сервера и `tail`:
+   *  что делать дальше именно после этой команды. */
+  async function act(work: () => Promise<unknown>, done: string, fallback: string, tail = "Повторите команду."): Promise<boolean> {
     setBusy(true);
     setNotice("");
     setActionError(null);
@@ -160,7 +164,7 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
       await reload();
       return true;
     } catch (reason) {
-      setActionError({ head: fallback, why: failureText(reason, "") });
+      setActionError({ head: fallback, why: failureText(reason, ""), tail });
       await reload();
       return false;
     } finally { setBusy(false); }
@@ -169,7 +173,7 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
   /** «Взять в работу»: та же команда, что «Начать работу» по строке очереди (источник — строка, план — остаток). */
   const take = (item: MachineQueueRow) => act(() => manualJobsApi.start({ equipment_id: equipmentId, purpose: [item.project, item.item, item.step].filter(Boolean).join(" · "),
     wire: "", contact: "", length_mm: "", quantity_planned: pieces(item.left) || null, reference_id: null,
-    source: { task_id: item.task_id, operation_id: item.operation_id, etk_position: item.etk_position } }), "Работа начата", "Работа не начата — не записано");
+    source: { task_id: item.task_id, operation_id: item.operation_id, etk_position: item.etk_position } }), "Работа начата", "Работа не начата", "Обновите очередь и возьмите строку ещё раз.");
 
   const cutRetry = useRef<{ payload: string; key: string } | null>(null);
   const cutDone = (item: CuttingQueueRow, quantity: number) => {
@@ -178,7 +182,7 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
     return act(async () => {
       await cuttingQueueApi.done(item.task_id, item.operation_id, quantity, cutRetry.current!.key, "", equipmentId);
       cutRetry.current = null;
-    }, `Готово: ${item.project} · ${item.item} · ${quantity} шт`, "Готово не записано");
+    }, `Готово: ${item.project} · ${item.item} · ${quantity} шт`, "Готово не записано", "Исправьте число и нажмите ещё раз — набранное сохранено.");
   };
 
   // Оба чтения очереди отказали с 403: нет раздела «Задания» — об очереди сказать нечего (не «пуста», не «следующая»).
@@ -213,19 +217,22 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
         <span className="mw-sub">счёт вручную</span>
         {editable && <span className="mw-status-act">
           {downtime ? <button type="button" className="secondary" disabled={busy}
-            onClick={() => void act(() => manualJobsApi.stopDowntime(downtime.id), "Простой закончен", "Простой не закончен — не записано")}>Закончить простой</button>
+            onClick={() => void act(() => manualJobsApi.stopDowntime(downtime.id), "Простой закончен", "Простой не закончен", "Нажмите «Закончить простой» ещё раз.")}>Закончить простой</button>
             : <button type="button" className="secondary" disabled={busy} aria-expanded={stopForm}
               onClick={() => { setStopForm((open) => !open); loadOptions(); }}>Простой…</button>}
         </span>}
       </div>
       {stopForm && !downtime && editable && <DowntimeForm reasons={options?.reasons ?? []} busy={busy} cancel={() => setStopForm(false)}
-        submit={async (reason, comment) => { if (await act(() => manualJobsApi.startDowntime(equipmentId, reason, comment), "Простой начат", "Простой не начат — не записано")) setStopForm(false); }} />}
+        submit={async (reason, comment) => { if (await act(() => manualJobsApi.startDowntime(equipmentId, reason, comment), "Простой начат", "Простой не начат", "Проверьте причину и повторите.")) setStopForm(false); }} />}
       <div className={`mw-setup${nextVerdict && nextVerdict.kind !== "fits" && nextVerdict.kind !== "none" ? " is-needed" : ""}`} role="group" aria-label="Наладка станка">
         <span className="mw-setup-label">Наладка</span>
         <span className="mw-setup-body"><span className="mw-setup-text">{configuration
           ? <>{setupLast} · {configuration.set_by || EMPTY}{setupAt ? `, ${formatServerMoment(setupAt)}` : ""}</>
           : "на станке ещё не записана"}</span>
         {nextPending && <span className="mw-setup-verdict mw-sub">для следующей: сверяю с ЭТК…</span>}
+        {nextEtkKey && etkErrors[nextEtkKey] && <span className="mw-setup-verdict tone-warn" role="alert">{etkErrors[nextEtkKey]}
+          {etkErrors[nextEtkKey].endsWith("повторить") && <button type="button" className="secondary small" onClick={() => {
+            setEtks(({ [nextEtkKey]: _gone, ...rest }) => rest); setEtkErrors(({ [nextEtkKey]: _old, ...rest }) => rest); setEtkTry((value) => value + 1); }}>Повторить</button>}</span>}
         {nextVerdict && nextVerdict.kind !== "none" && <span className={`mw-setup-verdict${nextVerdict.kind === "fits" ? "" : " tone-warn"}`}>
           для следующей: {verdictText(nextVerdict, record ? formatServerMoment(record.at) : "")}</span>}
         {pendingSetup > 0 && <span className="mw-setup-verdict tone-warn">ждёт наладки{pendingSetup > 1 ? ` · ${pendingSetup}` : ""}</span>}</span>
@@ -233,16 +240,16 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
       </div>
       {error && <p className="error-banner" role="alert">{error}</p>}
       {actionError && <div className="error-banner mw-action-error" role="alert">
-        <span><b>{actionError.head}.</b> {actionError.why}{actionError.why && !/[.!]$/.test(actionError.why) ? "." : ""} Исправьте и нажмите ещё раз — набранное сохранено.</span>
+        <span><b>{actionError.head}.</b> {actionError.why}{actionError.why && !/[.!]$/.test(actionError.why) ? "." : ""} {actionError.tail}</span>
         <button type="button" className="secondary small" onClick={() => setActionError(null)}>Понятно</button></div>}
       {notice && <p className="success-banner" role="status">{notice}</p>}
 
       {job && <NowBlock key={`${job.id}:${job.version}`} job={job} row={running} editable={editable} busy={busy}
-        record={(total, done) => void act(() => manualJobsApi.progress(job.id, job.version, total), done, "«Сделано» не записано")}
+        record={(total, done) => void act(() => manualJobsApi.progress(job.id, job.version, total), done, "«Сделано» не записано", "Исправьте число и повторите — набранное сохранено.")}
         finish={(good, defect, reason) => void act(() => manualJobsApi.finish(job.id, {
           version: job.version, good, defect, defect_reason: reason, material: job.source ? "not_issued" : "pending",
-          material_note: job.source ? SOURCE_MATERIAL : "" }), `Работа ${job.number} завершена`, "Работа не завершена — не записано")}
-        cancel={(reason) => void act(() => manualJobsApi.cancel(job.id, job.version, reason), `Работа ${job.number} отменена`, "Работа не отменена — не записано")} />}
+          material_note: job.source ? SOURCE_MATERIAL : "" }), `Работа ${job.number} завершена`, "Работа не завершена", "Проверьте годные и брак и повторите — набранное сохранено.")}
+        cancel={(reason) => void act(() => manualJobsApi.cancel(job.id, job.version, reason), `Работа ${job.number} отменена`, "Работа не отменена", "Работа продолжается — повторите отмену с причиной.")} />}
 
       <section className="mw-queue" aria-label="Очередь станка">
         <h3 className="mw-h">Очередь станка {!noAccess && <span className="mw-sub">· {lines.length} {lines.length === 1 ? "строка" : lines.length > 1 && lines.length < 5 ? "строки" : "строк"}{showCut ? " · шаги ЭТК и резка вместе" : ""}</span>}</h3>
