@@ -4053,7 +4053,10 @@ def _ends_text(values: Mapping[str, str]) -> str:
 
 
 _TUBE_ROW = re.compile(r"(?<![\w-])(?:ТУТ|ТТК)|термоуса[жд]", re.IGNORECASE)
-_TUBES_ON_ROW = re.compile(r"трубк[аи] надет", re.IGNORECASE)
+_TUBES_ON_ROW = re.compile(r"(?:трубк[аи]|термоусадк[аи])\s+надет", re.IGNORECASE)
+# A row that tells the state of the incoming item («Сторона А собрана: провода припаяны к разъёму …», «Термоусадка надета,
+# надета оплётка») is not a tube piece even when it names a tube inside.
+_STATE_ROW = re.compile(r"надет|усажен|собран|припаян|вставлен|обжат|установлен|смонтирован", re.IGNORECASE)
 
 
 def _wording_values(op: Mapping[str, Any], fields: Mapping[str, Any], semis: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -4077,7 +4080,7 @@ def _wording_values(op: Mapping[str, Any], fields: Mapping[str, Any], semis: Seq
     # A coax or marking-tube put-on receives other chains' tubes too (the clear cover, the black ends): only its own list.
     own_only = str(op.get("type") or "").startswith("coax") or bool(op.get("markTube"))
     rows = [] if own_only else [row for row in semis if isinstance(row, Mapping) and _TUBE_ROW.search(str(row.get("name") or ""))
-                                and not _TUBES_ON_ROW.search(str(row.get("name") or ""))]
+                                and not _STATE_ROW.search(str(row.get("name") or ""))]
     if not tubes and rows:
         tubes = "; ".join(f"{row['name']} — {_format(row.get('norm'))} шт." if _decimal(row.get("norm")) > 0 else str(row["name"])
                           for row in rows)

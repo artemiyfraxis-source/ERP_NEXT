@@ -268,7 +268,7 @@ def _tube_pieces(match: re.Match[str], values: Mapping[str, Any]) -> str:
     what = match.group("what")
     # «(если предусмотрен …)» после «отрезок ТУТ»: когда трубка названа, надета раньше или условие сказано словами
     # «если он есть в составе операции» — вторая скобка с условием лишняя.
-    mid = re.sub(r"\s*\(если предусмотрен[^)]*\)", "", match.group("mid"))
+    mid = re.sub(r"\s*\(если предусмотрен[^)]*\)|,?\s*если предусмотрен[^—.;)]*", "", match.group("mid")).rstrip()
     one = what.lower().startswith("отрезок")
     tubes = _value(values, "tubes")
     if tubes:

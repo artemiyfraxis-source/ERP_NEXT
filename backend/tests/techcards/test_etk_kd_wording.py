@@ -311,6 +311,22 @@ def test_a_solder_op_after_a_put_on_op_names_that_operation():
     assert alone == "Надеть на кабель до пайки отрезки ТУТ на каждый провод — если они есть в составе операции."
 
 
+def test_a_state_row_of_the_incoming_item_is_not_a_tube_piece():
+    template = "Надеть на кабель до пайки отрезки ТУТ на каждый провод — по КД."
+    text = _built([{"type": "cutWire"}], [{"name": "Сторона А собрана: провода припаяны к разъёму, ТУТ усажена", "norm": "1", "unit": "Шт."}],
+                  template, "solderConn")
+    assert "Сторона А собрана" not in text and text.endswith("— если они есть в составе операции.")
+    on = _built([{"type": "cutWire"}, {"type": "insTut"}], [{"name": "Термоусадка надета, надета оплётка", "norm": "1", "unit": "Шт."}],
+                template, "solderConn")
+    assert "Термоусадка надета" not in on and "(надеты на провода в операции 02)" in on
+
+
+def test_a_comma_condition_after_the_tube_is_said_once():
+    template = "Надеть на кабель до пайки отрезок ТУТ (ТТК), если предусмотрен КД — по КД."
+    alone = _built([{"type": "cutWire"}], [{"name": "Провод 12AWG красный 165мм", "norm": "1", "unit": "Шт."}], template, "solderConn")
+    assert "если предусмотрен" not in alone and "— если он есть в составе операции" in alone
+
+
 def test_one_tube_piece_agrees_in_number_and_carries_one_condition_only():
     template = "Надеть на кабель до пайки кожух разъёма и отрезок ТУТ (если предусмотрен КД) — по КД."
     on = _built([{"type": "cutWire"}, {"type": "insTut"}],
