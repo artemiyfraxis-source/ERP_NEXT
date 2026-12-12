@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Запросы на наладку — макет</title>
+<style>
+:root{--background:#f7fafa;--foreground:#001a18;--card:#fff;--primary:#00b09b;--accent:#f0f1f5;--muted-foreground:#5f6b85;--border:#e2e4ea;
+--tone-ok:#15803d;--tone-warn:#a16207;--tone-danger:#b91c1c;--warn-soft:#fff7e6;--warn-border:#f0b44c;--table-head:#f3f6f6;--table-head-fg:#3d4a5c;--table-zebra:#f3f6f7;
+--chip-success-bg:#e6f4ea;--chip-success-fg:#1e6b3c;--chip-info-bg:#e5eefb;--chip-info-fg:#1d4f91;--chip-warning-bg:#fdf3d8;--chip-warning-fg:#7f5300;--chip-danger-bg:#fdecea;--chip-danger-fg:#a8231a;--chip-neutral-bg:#eef1f2;--chip-neutral-fg:#4b5563;--danger-soft:#fdf1f0}
+*{box-sizing:border-box}body{margin:0;font-family:"Open Sans","Segoe UI",Arial,sans-serif;font-size:14px;color:var(--foreground);background:var(--background);font-variant-numeric:tabular-nums}
+.page{padding:20px 24px}.muted{color:var(--muted-foreground)}h1{font-size:22px;margin:0 0 2px}h2{font-size:16px;margin:0}h3{font-size:14px;margin:0 0 8px;font-weight:600}
+.tabs{display:flex;gap:4px;margin-bottom:16px}.tabs span{padding:6px 14px;border-radius:8px;background:#e9eeee;color:#4b5a58;font-weight:600;font-size:13px}.tabs span.on{background:var(--primary);color:#fff}
+.page-head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:12px}
+.panel{border:1px solid var(--border);border-radius:12px;background:var(--card);padding:16px}
+button{font:inherit;font-size:14px;border:1px solid transparent;border-radius:8px;padding:5px 14px;font-weight:600;line-height:20px;cursor:pointer}
+.primary{background:var(--primary);color:#fff}.secondary{background:#fff;border-color:var(--border);color:var(--foreground)}.small{padding:2px 10px;font-size:13px;line-height:20px}
+.primary:disabled{background:#e5e8e8;color:#8a9494;cursor:not-allowed}
+.chip{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.c-ok{background:var(--chip-success-bg);color:var(--chip-success-fg)}.c-info{background:var(--chip-info-bg);color:var(--chip-info-fg)}.c-warn{background:var(--chip-warning-bg);color:var(--chip-warning-fg)}.c-bad{background:var(--chip-danger-bg);color:var(--chip-danger-fg)}.c-n{background:var(--chip-neutral-bg);color:var(--chip-neutral-fg)}
+table{border-collapse:collapse;width:100%}th{font-size:12px;font-weight:600;color:var(--table-head-fg);background:var(--table-head);text-align:left;padding:6px 10px;white-space:nowrap}
+td{padding:4px 10px;height:32px;border-bottom:1px solid #e7ebee;font-size:13px;white-space:nowrap}tbody tr:nth-child(even) td{background:var(--table-zebra)}
+td.r,th.r{text-align:right}tr.click{cursor:pointer}tr.click:hover td{background:var(--accent)}
+.wrap{white-space:normal}.bad{color:var(--tone-danger);font-weight:600}.ok{color:var(--tone-ok);font-weight:600}.warn{color:var(--tone-warn);font-weight:600}.dash{color:var(--muted-foreground)}
+.toolbar{display:flex;gap:8px;margin-bottom:10px}.toolbar input{height:32px;width:280px;border:1px solid var(--border);border-radius:8px;padding:0 10px}
+.empty{padding:28px 8px;color:var(--muted-foreground);text-align:center}
+.error-banner{background:#fdecea;color:#8c1d18;border-radius:11px;padding:11px 14px;font-size:13px;margin-bottom:12px}
+.warning-inline{background:var(--warn-soft);border:1px solid var(--warn-border);color:#6b4a0a;border-radius:10px;padding:8px 12px;font-size:13px;margin:10px 0}
+.success-banner{background:#e6f4ea;color:#1e6b3c;border-radius:11px;padding:9px 14px;font-size:13px;margin:10px 0}
+.backdrop{position:fixed;inset:0;background:rgba(0,26,24,.38);display:flex;align-items:flex-start;justify-content:center;padding-top:28px}
+.win{background:#fff;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.25);width:min(1180px,96vw);max-height:calc(100vh - 56px);overflow:auto;padding:18px}
+.win.m{width:min(900px,96vw)}
+.meta{display:grid;grid-template-columns:1fr 1fr 2fr .8fr .9fr;gap:10px 24px;margin:12px 0 4px;padding:12px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.meta dt{font-size:12px;color:var(--muted-foreground);margin-bottom:2px}.meta dd{margin:0;font-weight:600;font-size:14px}
+.next{margin:10px 0 4px;font-size:14px}
+input.num{height:28px;width:92px;text-align:right;border:1px solid var(--border);border-radius:6px;padding:0 8px;font:inherit;font-size:13px}
+input.num.bad-in{border-color:var(--tone-danger);background:#fdf1f0}
+.unit{color:var(--muted-foreground);margin-left:4px}
+.ready{margin-top:16px;border:1px solid var(--border);border-radius:10px;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.ready.warn-box{border-color:var(--warn-border);background:var(--warn-soft)}
+.ready .sum{font-size:14px}.ready .why{font-size:13px;color:var(--muted-foreground);margin-top:2px}
+form.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px;margin:14px 0}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted-foreground)}label.wide{grid-column:1/-1}
+select,input.t{height:34px;border:1px solid var(--border);border-radius:8px;padding:0 10px;font:inherit;font-size:14px;color:var(--foreground);background:#fff}
+section.st{display:none}section.st:target,section.st.on{display:block}
+.noaccess{max-width:640px;margin:48px auto;text-align:center}
+@media (max-width:1100px){.meta{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.next{margin:14px 0 14px}h3.t{margin:4px 0 8px}.tfoot{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:8px}
+</style></head><body>
+
+<!-- 1. Список: несколько заданий, одно просрочено -->
+<section class="st" id="list"><div class="page">
+ <div class="tabs"><span>Станки</span><span class="on">Запросы на наладку</span></div>
+ <div class="page-head"><div><span class="muted">ЦАР</span></div><div style="display:flex;gap:8px"><button class="secondary">Обновить</button></div></div>
+ <div class="panel"><div class="toolbar"><input placeholder="Поиск по станку, проекту или операции"><button class="secondary">Фильтры</button></div>
+ <table><thead><tr><th>Станок</th><th>Проект</th><th>Изделие</th><th>Операция</th><th class="r">Опер. ЭТК</th><th class="r">Рев.</th><th>Начало</th><th>Конец</th><th>Срок</th><th>Статус</th><th class="r">Версия рецепта</th></tr></thead><tbody>
+ <tr class="click"><td><b>ОБ.094</b></td><td><b>999К.4</b></td><td>КБ1</td><td>Резка с разделкой (А и В)</td><td class="r">1</td><td class="r">2</td><td>11.12 08:00</td><td>11.12 09:00</td><td class="bad">просрочено 1 д</td><td><span class="chip c-info">В работе</span></td><td class="r">2</td></tr>
+ <tr class="click"><td><b>ОБ.027.4</b></td><td><b>999К.4</b></td><td>КБ2</td><td>Опрессовка терминалов (А)</td><td class="r">3</td><td class="r">2</td><td>15.12 10:00</td><td>15.12 11:00</td><td class="dash">—</td><td><span class="chip c-n">Назначена</span></td><td class="r">1</td></tr>
+ <tr class="click"><td><b>ОБ.061</b></td><td><b>998К.1</b></td><td>КБ1</td><td>Лужение жил</td><td class="r">2</td><td class="r">1</td><td>15.12 13:00</td><td>15.12 14:00</td><td class="dash">—</td><td><span class="chip c-warn">Заблокирована</span></td><td class="r">3</td></tr>
+ <tr class="click"><td><b>ОБ.094</b></td><td><b>997К.2</b></td><td>КБ4</td><td>Резка с разделкой (А и В)</td><td class="r">1</td><td class="r">1</td><td>10.12 08:00</td><td>10.12 09:00</td><td class="dash">—</td><td><span class="chip c-ok">Готова</span></td><td class="r">2</td></tr>
+ </tbody></table></div></div></section>
+
+<!-- 2. Список: пусто -->
+<section class="st" id="empty"><div class="page">
+ <div class="tabs"><span>Станки</span><span class="on">Запросы на наладку</span></div>
+ <div class="page-head"><div><span class="muted">ЦАР</span></div><div style="display:flex;gap:8px"><button class="secondary">Обновить</button></div></div>
+ <div class="panel"><table><thead><tr><th>Станок</th><th>Проект</th><th>Изделие</th><th>Операция</th><th class="r">Опер. ЭТК</th><th class="r">Рев.</th><th>Начало</th><th>Конец</th><th>Срок</th><th>Статус</th><th class="r">Версия рецепта</th></tr></thead><tbody></tbody></table>
+ <p class="empty">Для вас нет заданий наладки. Мастер назначает наладку на выданную операцию со станком.</p></div></div></section>
+
+<!-- 3. Окно: назначена, ещё не начата -->
+<section class="st" id="new"><div class="page" style="opacity:.35"><div class="tabs"><span>Станки</span><span class="on">Запросы на наладку</span></div></div>
+<div class="backdrop"><div class="win">
+ <div class="page-head"><div style="display:flex;align-items:center;gap:12px"><h2>ОБ.094 · Станок резки и зачистки провода</h2><span class="chip c-n">Назначена</span></div><button class="secondary">Закрыть</button></div>
+ <dl class="meta"><div><dt>Проект</dt><dd>999К.4</dd></div><div><dt>Изделие</dt><dd>КБ1</dd></div><div><dt>Операция</dt><dd>Резка с разделкой (А и В)</dd></div><div><dt>Операция ЭТК</dt><dd>1</dd></div><div><dt>Ревизия ЭТК</dt><dd>2</dd></div><div><dt>Начало</dt><dd>15.12 08:00</dd></div><div><dt>Конец</dt><dd>15.12 09:00</dd></div><div><dt>Рецепт</dt><dd>Резка ПВАМ 0,35</dd></div><div><dt>Версия рецепта</dt><dd>2</dd></div><div><dt>Наладчик</dt><dd>Волков Дмитрий</dd></div></dl>
+ <p class="next"><b>Дальше:</b> нажмите «Начать наладку», выставьте станок по рецепту и запишите пробы.</p>
+ <div style="margin:10px 0 14px"><button class="primary">Начать наладку</button></div>
+ <h3 class="t">Пробы по рецепту</h3>
+ <table><thead><tr><th>Параметр</th><th class="r">Нужно</th><th class="r">Допуск ±</th><th>Ед.</th><th class="r">Получилось</th><th class="r">Отклонение</th><th>Итог</th></tr></thead><tbody>
+ <tr><td><b>Длина провода</b></td><td class="r">325,00</td><td class="r">0,50</td><td>мм</td><td class="r dash">—</td><td class="r dash">—</td><td class="dash">не измерено</td></tr>
+ <tr><td><b>Зачистка с начала</b></td><td class="r">6,00</td><td class="r">0,30</td><td>мм</td><td class="r dash">—</td><td class="r dash">—</td><td class="dash">не измерено</td></tr>
+ <tr><td><b>Зачистка с конца</b></td><td class="r">5,00</td><td class="r">0,30</td><td>мм</td><td class="r dash">—</td><td class="r dash">—</td><td class="dash">не измерено</td></tr>
+ <tr><td><b>Диаметр реза</b></td><td class="r">0,79</td><td class="r">0,05</td><td>мм</td><td class="r dash">—</td><td class="r dash">—</td><td class="dash">не измерено</td></tr>
+ <tr><td><b>Подтяжка</b></td><td class="r">2,00</td><td class="r">0,20</td><td>мм</td><td class="r dash">—</td><td class="r dash">—</td><td class="dash">не измерено</td></tr></tbody></table>
+ <div class="ready"><div><div class="sum">Пробы не записаны</div><div class="why">Подтвердить готовность можно после первой пробы.</div></div><button class="primary" disabled>Подтвердить готовность наладки</button></div>
+</div></div></section>
+
+<!-- 4. Окно: в работе, 3 пробы, одна вне допуска -->
+<section class="st" id="trials"><div class="page" style="opacity:.35"><div class="tabs"><span>Станки</span><span class="on">Запросы на наладку</span></div></div>
+<div class="backdrop"><div class="win">
+ <div class="page-head"><div style="display:flex;align-items:center;gap:12px"><h2>ОБ.094 · Станок резки и зачистки провода</h2><span class="chip c-info">В работе</span></div><button class="secondary">Закрыть</button></div>
+ <dl class="meta"><div><dt>Проект</dt><dd>999К.4</dd></div><div><dt>Изделие</dt><dd>КБ1</dd></div><div><dt>Операция</dt><dd>Резка с разделкой (А и В)</dd></div><div><dt>Операция ЭТК</dt><dd>1</dd></div><div><dt>Ревизия ЭТК</dt><dd>2</dd></div><div><dt>Начало</dt><dd>15.12 08:00</dd></div><div><dt>Конец</dt><dd>15.12 09:00</dd></div><div><dt>Рецепт</dt><dd>Резка ПВАМ 0,35</dd></div><div><dt>Версия рецепта</dt><dd>2</dd></div><div><dt>Наладчик</dt><dd>Волков Дмитрий</dd></div></dl>
+ <p class="next"><b>Дальше:</b> зачистка с начала вне допуска — подстройте станок и запишите пробу заново; ещё не измерены диаметр реза и подтяжка.</p>
+ <h3 class="t">Пробы по рецепту</h3>
+ <table><thead><tr><th>Параметр</th><th class="r">Нужно</th><th class="r">Допуск ±</th><th>Ед.</th><th class="r">Получилось</th><th class="r">Отклонение</th><th>Итог</th><th class="r">Новая проба</th></tr></thead><tbody>
+ <tr><td><b>Длина провода</b></td><td class="r">325,00</td><td class="r">0,50</td><td>мм</td><td class="r">325,20</td><td class="r ok">+0,20</td><td class="ok">В допуске</td><td class="r"><input class="num"></td></tr>
+ <tr><td><b>Зачистка с начала</b></td><td class="r">6,00</td><td class="r">0,30</td><td>мм</td><td class="r bad">6,50</td><td class="r bad">+0,50</td><td class="bad">Вне допуска</td><td class="r"><input class="num" value="6,2"></td></tr>
+ <tr><td><b>Зачистка с конца</b></td><td class="r">5,00</td><td class="r">0,30</td><td>мм</td><td class="r">4,90</td><td class="r ok">−0,10</td><td class="ok">В допуске</td><td class="r"><input class="num"></td></tr>
+ <tr><td><b>Диаметр реза</b></td><td class="r">0,79</td><td class="r">0,05</td><td>мм</td><td class="r dash">—</td><td class="r dash">—</td><td class="dash">не измерено</td><td class="r"><input class="num" value="0,80"></td></tr>
+ <tr><td><b>Подтяжка</b></td><td class="r">2,00</td><td class="r">0,20</td><td>мм</td><td class="r dash">—</td><td class="r dash">—</td><td class="dash">не измерено</td><td class="r"><input class="num"></td></tr></tbody></table>
+ <div class="tfoot"><span class="muted" style="font-size:12px">Допуск ± — из рецепта. В строке — последняя проба по параметру, все пробы — в журнале ниже. Enter в поле записывает всю введённую.</span><button class="primary">Записать пробы (2)</button></div>
+ <h3 style="margin-top:20px">Журнал проб</h3>
+ <table><thead><tr><th>Время</th><th>Параметр</th><th class="r">Получилось</th><th class="r">Отклонение</th><th>Итог</th><th>Записал</th></tr></thead><tbody>
+ <tr><td>15.12 08:21</td><td>Зачистка с конца</td><td class="r">4,90</td><td class="r ok">−0,10</td><td class="ok">В допуске</td><td>Волков Дмитрий</td></tr>
+ <tr><td>15.12 08:17</td><td>Зачистка с начала</td><td class="r">6,50</td><td class="r bad">+0,50</td><td class="bad">Вне допуска</td><td>Волков Дмитрий</td></tr>
+ <tr><td>15.12 08:12</td><td>Длина провода</td><td class="r">325,20</td><td class="r ok">+0,20</td><td class="ok">В допуске</td><td>Волков Дмитрий</td></tr></tbody></table>
+ <div class="ready warn-box"><div><div class="sum"><b>Готовность</b> · в допуске 2 из 5, вне допуска 1, не измерено 2</div><div class="why bad" style="font-weight:600">Зачистка с начала вне допуска — станок не готов.</div></div>
+ <div style="display:flex;gap:8px"><button class="secondary">Заблокировать</button><button class="secondary">Подтвердить готовность, несмотря на выход за допуск</button></div></div>
+</div></div></section>
+
+<!-- 5. Окно: готова -->
+<section class="st" id="done"><div class="page" style="opacity:.35"><div class="tabs"><span>Станки</span><span class="on">Запросы на наладку</span></div></div>
+<div class="backdrop"><div class="win">
+ <div class="page-head"><div style="display:flex;align-items:center;gap:12px"><h2>ОБ.094 · Станок резки и зачистки провода</h2><span class="chip c-ok">Готова</span></div><button class="secondary">Закрыть</button></div>
+ <dl class="meta"><div><dt>Проект</dt><dd>999К.4</dd></div><div><dt>Изделие</dt><dd>КБ1</dd></div><div><dt>Операция</dt><dd>Резка с разделкой (А и В)</dd></div><div><dt>Операция ЭТК</dt><dd>1</dd></div><div><dt>Ревизия ЭТК</dt><dd>2</dd></div><div><dt>Начало</dt><dd>15.12 08:00</dd></div><div><dt>Конец</dt><dd>15.12 09:00</dd></div><div><dt>Рецепт</dt><dd>Резка ПВАМ 0,35</dd></div><div><dt>Версия рецепта</dt><dd>2</dd></div><div><dt>Наладчик</dt><dd>Волков Дмитрий</dd></div></dl>
+ <div class="success-banner">Наладка готова: все 5 параметров в допуске. Станок передан оператору.</div>
+ <h3 class="t">Пробы по рецепту</h3>
+ <table><thead><tr><th>Параметр</th><th class="r">Нужно</th><th class="r">Допуск ±</th><th>Ед.</th><th class="r">Получилось</th><th class="r">Отклонение</th><th>Итог</th></tr></thead><tbody>
+ <tr><td><b>Длина провода</b></td><td class="r">325,00</td><td class="r">0,50</td><td>мм</td><td class="r">325,20</td><td class="r ok">+0,20</td><td class="ok">В допуске</td></tr>
+ <tr><td><b>Зачистка с начала</b></td><td class="r">6,00</td><td class="r">0,30</td><td>мм</td><td class="r">6,10</td><td class="r ok">+0,10</td><td class="ok">В допуске</td></tr>
+ <tr><td><b>Зачистка с конца</b></td><td class="r">5,00</td><td class="r">0,30</td><td>мм</td><td class="r">4,90</td><td class="r ok">−0,10</td><td class="ok">В допуске</td></tr>
+ <tr><td><b>Диаметр реза</b></td><td class="r">0,79</td><td class="r">0,05</td><td>мм</td><td class="r">0,80</td><td class="r ok">+0,01</td><td class="ok">В допуске</td></tr>
+ <tr><td><b>Подтяжка</b></td><td class="r">2,00</td><td class="r">0,20</td><td>мм</td><td class="r">2,10</td><td class="r ok">+0,10</td><td class="ok">В допуске</td></tr></tbody></table>
+</div></div></section>
+
+<!-- 6. Нет доступа -->
+<section class="st" id="noaccess"><div class="page">
+ <div class="tabs"><span>Станки</span><span class="on">Запросы на наладку</span></div>
+ <div class="noaccess"><p class="error-banner" style="text-align:left">Раздел «Наладка оборудования» вам не открыт. Попросите администратора открыть его в «Доступах».</p><p class="muted">Станки и их задания по-прежнему доступны на вкладке «Станки».</p></div></div></section>
+
+<!-- 7. Форма «Назначить наладку» -->
+<section class="st" id="assign"><div class="page" style="opacity:.35"><div class="tabs"><span>Станки</span><span class="on">Запросы на наладку</span></div></div>
+<div class="backdrop"><div class="win m">
+ <div class="page-head"><h2>Назначить наладку</h2><button class="secondary">Закрыть</button></div>
+ <form class="grid">
+  <label class="wide">Операция со станком<select><option>999К.4 · КБ1 · Резка с разделкой (А и В) · ЭТК 1, рев. 2</option></select></label>
+  <label>Станок<select><option>ОБ.094 · Станок резки и зачистки провода · ЦАР</option></select></label>
+  <label>Наладчик<select><option>Волков Дмитрий · ЦАР</option></select></label>
+  <div class="warning-inline" style="grid-column:1/-1;margin:0">Этот станок налаживает оператор (БД.ОБ) — задание наладчику не появится на плитке станка.</div>
+  <label class="wide">Рецепт и версия<select><option>Резка ПВАМ 0,35 · версия 2</option></select></label>
+  <label>Начало наладки<input class="t" value="15.12.2026 08:00"></label><label>Окончание наладки<input class="t" value="15.12.2026 09:00"></label>
+ </form>
+ <div style="display:flex;gap:8px;justify-content:flex-end"><button class="secondary">Создать ручной рецепт</button><button class="primary">Назначить на 15.12</button></div>
+</div></div></section>
+
+<script>const s=(location.hash||"#list").slice(1);document.getElementById(s).classList.add("on")</script>
+</body></html>
