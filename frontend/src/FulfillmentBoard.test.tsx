@@ -59,6 +59,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   window.localStorage.removeItem("erp.fulfillment.view");
+  window.history.replaceState({}, "", "/");
 });
 
 it("the board is the default, requests fall into its columns, the table is the second tab", async () => {

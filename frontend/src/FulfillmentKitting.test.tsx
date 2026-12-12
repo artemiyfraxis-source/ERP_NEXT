@@ -56,7 +56,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date(2026, 11, 8, 12, 0));
   window.localStorage.removeItem("erp.fulfillment.view");
 });
-afterEach(() => { vi.useRealTimers(); cleanup(); vi.restoreAllMocks(); window.localStorage.removeItem("erp.fulfillment.view"); });
+afterEach(() => { vi.useRealTimers(); cleanup(); vi.restoreAllMocks(); window.localStorage.removeItem("erp.fulfillment.view"); window.history.replaceState({}, "", "/"); });
 
 const NOW = new Date(2026, 11, 8, 12, 0);
 
@@ -109,7 +109,8 @@ it("a partly issued КБ in «К выдаче»: «выдано X из Q», prim
   // The extra is its own card with the title «проект · КБ · довыдача» and the reason.
   const card = (await screen.findByRole("button", { name: "Открыть 801К.1 · КБ2 · довыдача" })).closest("article") as HTMLElement;
   expect(within(card).getByText("брак при опрессовке")).toBeInTheDocument();
-  expect(within(card).getByRole("button", { name: /КБ2 в «К выдаче»/ })).toBeInTheDocument();
+  expect(within(card).getByRole("button", { name: "801К.1 · КБ2 ↗" })).toBeInTheDocument();
+  expect(within(card).getByText(/\(в «К выдаче»\)/)).toBeInTheDocument();
 });
 
 it("the return window: empty inputs, «Израсходовано в цехе» computed, summary before «Провести»; the post is the same two requests", async () => {

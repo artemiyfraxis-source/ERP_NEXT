@@ -340,14 +340,17 @@ export const customerMatches = (request: FulfillmentRequest, selected: string) =
 const EXTRA_DONE = ["Готово", "Отменена"];
 /** Причина довыдачи: хвост НАЗНАЧЕНИЯ «… · Довыдача: <причина>». */
 export const extraReason = (request: FulfillmentRequest) => /Довыдача:\s*(.*)$/.exec(String(request.purpose ?? ""))?.[1]?.trim() ?? "";
+/** Одна КБ: то же назначение без хвоста довыдачи, либо тот же проект и то же имя КБ (в назначении комплекта может быть ещё «· Жгут …»). */
+const sameKit = (a: FulfillmentRequest, b: FulfillmentRequest) =>
+  basePurpose(a) === basePurpose(b) || (Boolean(projectOf(a)) && projectOf(a) === projectOf(b) && kbName(a) === kbName(b));
 /** Открытая довыдача, добавленная к КБ `main` того же проекта (та же КБ по названию). */
 export function openExtraFor(main: FulfillmentRequest, all: FulfillmentRequest[]) {
   return all.find((item) => item.kind === "extra" && item.id !== main.id && !EXTRA_DONE.includes(item.status)
-    && basePurpose(item) === basePurpose(main));
+    && sameKit(item, main));
 }
 /** Основной комплект, к которому открыта довыдача. */
 export const mainOfExtra = (extra: FulfillmentRequest, all: FulfillmentRequest[]) =>
-  all.find((item) => item.kind !== "extra" && basePurpose(item) === basePurpose(extra));
+  all.find((item) => item.kind !== "extra" && sameKit(item, extra));
 /** «довыдача: N поз.» — позиций в открытой довыдаче. */
 export const extraPositions = (extra: FulfillmentRequest) => positionStats(extra.lines ?? []).total;
 

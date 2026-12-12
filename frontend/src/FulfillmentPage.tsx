@@ -1263,7 +1263,8 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
           })),
           ...shorts.map((item) => ({ article: item.article, name: item.name, unit: item.unit, requirement: String(item.qty) })),
         ],
-        short_note: shorts.map((item) => `${item.name}: не хватает ${formatQty(item.qty, item.unit)}`),
+        // Строка в журнале заявки — обычными пробелами (неразрывные нужны только на экране).
+        short_note: shorts.map((item) => `${item.name}: не хватает ${formatQty(item.qty, item.unit)}`.replace(/\s/g, " ")),
       }, key.current);
       key.current = crypto.randomUUID();
       await onCreated();
@@ -1297,11 +1298,11 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
     <h4>Позиции заявки (FIFO — от первой поставки)</h4>
     <div className="table-wrap"><table className="grid wide"><thead><tr><th>Наименование</th><th>Артикул</th><th>ГРН</th><th>Пакет</th><th className="num">Кол-во</th><th>Место</th><th /></tr></thead><tbody>
       {added.map((pick, index) => <tr key={`${pick.lot.id}:${index}`}>
-        <td>{pick.lot.name || pick.lot.article}</td><td>{pick.lot.article || "—"}</td><td>{pick.lot.grn}</td><td>{pick.lot.package}</td><td className="num">{formatQty(pick.qty, pick.lot.unit)}</td><td>{pick.lot.storage_location}</td>
+        <td>{pick.lot.name || pick.lot.article}</td><td>{pick.lot.article && pick.lot.article !== pick.lot.name ? pick.lot.article : "—"}</td><td>{pick.lot.grn}</td><td>{pick.lot.package}</td><td className="num">{formatQty(pick.qty, pick.lot.unit)}</td><td>{pick.lot.storage_location}</td>
         <td><button type="button" className="link-button danger-link" aria-label={`Удалить позицию ${index + 1}`} onClick={() => setAdded((current) => current.filter((_, at) => at !== index))}>✕</button></td>
       </tr>)}
       {shorts.map((item) => <tr key={`short:${item.key}`} className="muted-row">
-        <td>{item.name}</td><td>{item.article || "—"}</td><td colSpan={2}>не хватает — ждёт поставки</td><td className="num">{formatQty(item.qty, item.unit)}</td><td>—</td>
+        <td>{item.name}</td><td>{item.article && item.article !== item.name ? item.article : "—"}</td><td colSpan={2}>не хватает — ждёт поставки</td><td className="num">{formatQty(item.qty, item.unit)}</td><td>—</td>
         <td><button type="button" className="link-button danger-link" aria-label={`Убрать недостающее: ${item.name}`} onClick={() => setShorts((current) => current.filter((other) => other.key !== item.key))}>✕</button></td>
       </tr>)}
     </tbody></table></div>
