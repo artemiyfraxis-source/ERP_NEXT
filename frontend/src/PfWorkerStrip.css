@@ -1,0 +1,19 @@
+/* Строка под схемой в задании монтажника (PfWorkerStrip.tsx, макет TC-MOCK 06): «Получить … / Сдать …». */
+.pfws { display: grid; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--border); background: var(--accent); font-size: 14px; line-height: 1.35; }
+.pfws-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: baseline; gap: 4px 10px; }
+.pfws-k { color: var(--foreground); font-weight: 700; }
+.pfws-list { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.pfws-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
+.pfws-src { min-width: 0; overflow-wrap: anywhere; }
+.pfws-no { color: var(--bg-teal-17); font-weight: 700; font-variant-numeric: tabular-nums; }
+.pfws-st { font-weight: 600; font-variant-numeric: tabular-nums; }
+.pfws-st.tone-ok { color: var(--tone-ok); }
+.pfws-st.tone-warn { color: var(--tone-warn); }
+.pfws-st.tone-danger { color: var(--tone-danger); }
+.pfws-need { color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
+.pfws-plain { min-width: 0; overflow-wrap: anywhere; }
+.pfws-plain b.num { font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .pfws-row { grid-template-columns: minmax(0, 1fr); }
+  .pfws-k { font-size: 13px; color: var(--muted-foreground); }
+}

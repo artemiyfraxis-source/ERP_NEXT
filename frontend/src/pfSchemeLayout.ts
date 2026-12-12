@@ -400,7 +400,9 @@ export function pfSchemeLayout(nodes: PfLayoutNode[], links: PfLayoutLink[], opt
   const count = Math.max(0, ...[...boxes.values()].map((box) => box.column + 1));
   const cols: Box[][] = Array.from({ length: count }, () => []);
   [...boxes.values()].sort((a, b) => a.order - b.order || (a.key < b.key ? -1 : 1)).forEach((box) => cols[box.column].push(box));
-  const split = Boolean(options.kitSplit) && count > 1 && cols[0].length >= 4 && cols[0].every((box) => box.kit);
+  // Сверху вниз (телефон, 12.12): уже три комплекта рядом шире экрана — в два ряда.
+  const splitMin = orientation === "TB" ? 3 : 4;
+  const split = Boolean(options.kitSplit) && count > 1 && cols[0].length >= splitMin && cols[0].every((box) => box.kit);
 
   // Поперёк: колонки стопкой, затем блок тянется к центру своих соседей (вперёд — к источникам, назад — к
   // потребителям); порядок в колонке не меняется. Комплект (шина на многие блоки) не тянет к себе блоки с другими входами.
@@ -661,6 +663,8 @@ export interface PfFitOptions {
   /** Границы масштаба: 0,3…1,4 (макет: на широком экране до 1,4). */
   min?: number;
   max?: number;
+  /** Масштаб только по ширине окна: высота схемы окном не ограничена (задание монтажника — окно листается). */
+  byWidthOnly?: boolean;
 }
 
 export interface PfFit {
@@ -682,7 +686,7 @@ export function fitScale(world: { width: number; height: number }, view: { width
   const padX = options.padX ?? PF_FIT_PADS.padX, padTop = options.padTop ?? PF_FIT_PADS.padTop, padBottom = options.padBottom ?? PF_FIT_PADS.padBottom;
   const min = options.min ?? 0.3, max = options.max ?? 1.4;
   const room = { width: Math.max(1, view.width - 2 * padX), height: Math.max(1, view.height - padTop - padBottom) };
-  const raw = world.width > 0 && world.height > 0 ? Math.min(room.width / world.width, room.height / world.height) : max;
+  const raw = world.width > 0 && world.height > 0 ? (options.byWidthOnly ? room.width / world.width : Math.min(room.width / world.width, room.height / world.height)) : max;
   const scale = Math.min(max, Math.max(min, raw));
   return {
     scale,
@@ -724,6 +728,8 @@ export interface PfSchemeViewOptions {
   /** Окно схемы стоит в листе, где видимая высота меньше самой схемы: по высоте масштаб не падает ниже PF_READABLE_SCALE
    *  (вид выбирается по честному масштабу, нижняя граница — только на готовую схему; не влезла — вкладка листается). */
   heightFloor?: boolean;
+  /** Порог «читается» вместо PF_READABLE_SCALE: планшет и телефон (задание монтажника) держат подписи блоков не мельче 11 / 12 px. */
+  readable?: number;
 }
 
 /** Запас вокруг порогов выбора вида: прежний вид держится до порога − запас, новый берётся от порога + запас (масштаб),
@@ -759,6 +765,7 @@ export function pfSchemeChoose(graph: PfSchemeGraph, view: { width: number; heig
 function pfSchemeMode(graph: PfSchemeGraph, view: { width: number; height: number }, options: PfSchemeViewOptions): PfSchemeView {
   const orientation = options.orientation ?? "LR";
   const size = options.size ?? "wide";
+  const floor = options.readable ?? PF_READABLE_SCALE;
   const sizesFor = (compact: boolean) => (typeof options.sizes === "function" ? options.sizes(compact) : compact ? undefined : options.sizes);
   const build = (compact: boolean, split: boolean, labelGap: number) => {
     const metrics = compact && size !== "phone" ? PF_BLOCK.compact : PF_BLOCK[size];
@@ -782,20 +789,20 @@ function pfSchemeMode(graph: PfSchemeGraph, view: { width: number; height: numbe
     if (orientation === "TB" || !graph.links.some((link) => link.label)) return base;
     for (const extra of LABEL_GAPS) {
       const wide = build(compact, split, extra);
-      if (wide.fit.scale >= base.fit.scale * LABEL_GAP_LOSS - 0.001 && (compact || wide.fit.scale >= PF_READABLE_SCALE || base.fit.scale < PF_READABLE_SCALE)) return wide;
+      if (wide.fit.scale >= base.fit.scale * LABEL_GAP_LOSS - 0.001 && (compact || wide.fit.scale >= floor || base.fit.scale < floor)) return wide;
     }
     return base;
   };
   const previous = options.previous;
   const was = (compact: boolean, split: boolean) => Boolean(previous) && previous!.compact === compact && previous!.split === split;
   // Порог «читается» для вида: свой прежний — ниже на запас, чужой — выше на запас.
-  const readable = (one: PfSchemeView) => one.fit.scale >= PF_READABLE_SCALE
+  const readable = (one: PfSchemeView) => one.fit.scale >= floor
     + (!previous ? 0 : was(one.compact, one.layout.split) ? -PF_MODE_HYSTERESIS : PF_MODE_HYSTERESIS);
   const better = (one: PfSchemeView, two: PfSchemeView) => {
     if (!two.layout.split) return one;
     const ratio = !previous ? 1.1 : was(two.compact, true) ? 1.07 : was(one.compact, false) ? 1.13 : 1.1;
     // Одна колонка не влезает в видимую высоту на читаемом масштабе, а две подколонки крупнее — берём их.
-    if (!(one.fit.scale >= PF_READABLE_SCALE) && two.fit.scale > one.fit.scale * 1.02) return two;
+    if (!(one.fit.scale >= floor) && two.fit.scale > one.fit.scale * 1.02) return two;
     return two.fit.scale > one.fit.scale * ratio ? two : one;
   };
   if (options.compact === true) return better(best(true, false), best(true, true));
@@ -804,7 +811,7 @@ function pfSchemeMode(graph: PfSchemeGraph, view: { width: number; height: numbe
   const fullSplit = best(false, true);
   // Прежний вид — полные в подколонках и он всё ещё читается: держим его, пока полные без подколонок не стали заметно
   // читаемее.
-  if (was(false, true) && fullSplit.layout.split && readable(fullSplit) && !(full.fit.scale >= PF_READABLE_SCALE + PF_MODE_HYSTERESIS)) return fullSplit;
+  if (was(false, true) && fullSplit.layout.split && readable(fullSplit) && !(full.fit.scale >= floor + PF_MODE_HYSTERESIS)) return fullSplit;
   if (readable(full)) return full;
   if (options.compact === false) return better(full, fullSplit);
   if (fullSplit.layout.split && readable(fullSplit)) return fullSplit;

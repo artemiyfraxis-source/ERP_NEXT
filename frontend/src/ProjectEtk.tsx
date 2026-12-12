@@ -27,6 +27,7 @@ import { etkPartSource, etkPfGroups, etkRouteDiagram, etkRouteOf, etkSemiSource,
 import { etkConfigOp, etkPfArt, etkPfOpsShown, type PfArt } from "./etkPfArt";
 import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode, reviewNoteText } from "./etkDocOps";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
+import { PfWorkerStrip } from "./PfWorkerStrip";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
 import { equipmentLine } from "./etkStationData";
@@ -907,7 +908,7 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
  *  «← →» по маршруту и правка операции (SUPPLYMAP renderEtk_).
  *  В задании монтажника (`task`) — только операция задания: без списка операций слева, без «← Назад / Далее» и
  *  полосы маршрута (владелец 13.10: «слева не должно быть следующих операций»). */
-function EtkView({ card, principal, taskIds, progress, progressTasks = [], canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell, onPrintSheet, headMenu }: {
+function EtkView({ card, principal, taskIds, progress, progressTasks = [], progressTask, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell, onPrintSheet, headMenu }: {
   allowMachineLoad?: boolean;
   /** Лист с вкладками (не задание и не стол монтажника): «Операции» — оглавление и операция, «Схема ПФ» — схема; остальные вкладки ведёт `EtkSheet`. */
   shell?: {
@@ -927,6 +928,8 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], canEd
   progress?: Record<string, PfBlockProgress>;
   /** Действующие задания, по которым считан ход, — их номера называет строка над схемой. */
   progressTasks?: ProductionTask[];
+  /** Задание монтажника, из которого открыто окно: строка «Получить / Сдать» под схемой берёт из него входы и коробки. */
+  progressTask?: ProductionTask;
   card: ProjectTechcard; canEdit: boolean; canTemplate?: boolean; onSaved: (updated: ProjectTechcard, template?: boolean) => void; onRouteSaved: (updated: ProjectTechcard) => void;
   /** Идёт правка операции: она на месте листа, остальное на листе скрыто. */
   onEditing?: (editing: boolean) => void;
@@ -1023,8 +1026,10 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], canEd
   });
   // Задание монтажника: схема ПФ под схемой Э4, сразу видна (владелец 20.10: «ему нужна схема ПФ и подсвечивание на том
   // этапе, где он»): его ПФ раскрыт и в рамке, его операции подсвечены; операции из схемы не открываются — только свои.
+  const ownBlock = task && route ? route.blocks.find((block) => block.ops.includes(several[0] ?? index + 1))?.key : undefined;
   const taskScheme = task && route ? <EtkRouteDiagram route={route} list={list} batch={parts} current={several[0] ?? index + 1}
-    marked={several.length ? several : [index + 1]} title={pfTitle} opNote={etkOpNote} art={art} zoomKey={card.id} progress={progress} /> : null;
+    marked={several.length ? several : [index + 1]} title={pfTitle} opNote={etkOpNote} art={art} zoomKey={card.id} progress={progress}
+    strip={progressTask && ownBlock ? <PfWorkerStrip route={route} blockKey={ownBlock} task={progressTask} progress={progress?.[ownBlock]} /> : undefined} /> : null;
   // Куда какой провод: разъёмы только операций этого ПФ (Василий 01.12: «не нашёл, в какой контакт идёт провод»).
   const pfOps = several.length ? several : route?.blocks.find((block) => block.ops.includes(index + 1))?.ops ?? [index + 1];
   const pinRows = task ? etkPfPinRows(pfOps.map((position) => list[position - 1]).filter(Boolean)) : [];
@@ -1443,7 +1448,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
       <EtkModeSwitch />
     </div>}
     </div>
-    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness, footer: compactHead, onPosition: setPosition } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} progress={progress} progressTasks={current} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined} headMenu={headTools}
+    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness, footer: compactHead, onPosition: setPosition } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} progress={progress} progressTasks={current} progressTask={task ? progressTask : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined} headMenu={headTools}
       onAction={() => { setNotice(""); setError(""); }}
       onDirty={onDirtyChange ? onDirty : undefined}
       onEditing={editingChanged}
