@@ -359,8 +359,8 @@ describe("ETK scheme of ПФ — the navigation", () => {
     expect(rows[0].querySelector(".etk-pick-from")).toHaveTextContent("ПФ 2 · коробка оп. 02");
     expect(rows[1].querySelector(".etk-pick-from")).toHaveTextContent("ПФ 3 · коробка оп. 04");
     expect(table).not.toHaveTextContent(";  ");
-    // Сервер дал `source` строке — он главнее общей строки схемы. Его «ПФ 1.2» — старая метка уровня: экран пока
-    // показывает её как есть (перевод pfSourceText в PickList — задача экрана схемы, TC-E T2).
+    // Сервер дал `source` строке — он главнее общей строки схемы. Его «ПФ 1.2» — старая метка уровня: экран
+    // показывает номер ПФ (1.2 → ПФ 2), как в остальных строках «Откуда».
     cleanup();
     operations[4] = { ...operations[4], semis: [
       { name: "ТТК 8/2 — 1 шт", norm: "500", unit: "шт.", source: "ПФ 1.2" }, { name: "Провод с терминалом", norm: "10", unit: "шт.", source: "операция 09" },
@@ -370,7 +370,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
     await screen.findByRole("region", { name: "Схема полуфабрикатов" });
     openOp(/^05/);
     const given = within(await screen.findByRole("table", { name: "Что взять" })).getAllByRole("row").slice(1);
-    expect(given.map((row) => row.querySelector(".etk-pick-from")?.textContent)).toEqual(["ПФ 1.2", "операция 09"]);
+    expect(given.map((row) => row.querySelector(".etk-pick-from")?.textContent)).toEqual(["ПФ 2", "операция 09"]);
   });
 
   it("draws the cut tubes in the result of the operation and in the sketch of the ПФ", async () => {

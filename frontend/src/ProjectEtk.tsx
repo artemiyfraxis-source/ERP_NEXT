@@ -22,7 +22,7 @@ import { ETK_CONNECTION_COLUMNS, ETK_TUBE_COLUMNS, ETK_NOT_SET, etkDocumentConne
 import { poolSetupParts, setupUnitLabel } from "./equipmentPool";
 import { etkMarkLabelsPage, etkPrintPages, operationKeyOf } from "./etkPrint";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
-import { etkPartSource, etkPfGroups, etkRouteDiagram, etkRouteOf, etkSemiSource, etkSourceLines, formatDuration, type EtkPfGroup } from "./etkRoute";
+import { etkPartSource, etkPfGroups, etkRouteDiagram, etkRouteOf, etkSemiSource, etkSourceLines, formatDuration, pfSourceText, type EtkPfGroup } from "./etkRoute";
 import { etkConfigOp, etkPfArt, etkPfOpsShown, type PfArt } from "./etkPfArt";
 import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode, reviewNoteText } from "./etkDocOps";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
@@ -227,7 +227,7 @@ function ProductText({ text }: { text: string }) {
 
 /** «Что взять / Сколько / Откуда»: сначала полуфабрикаты с прошлой операции (название — то же, что в её «Результате»),
  *  потом комплектующие с артикулом; у каждой строки видно, откуда брать. */
-function PickList({ semis, parts, fields, semiFrom }: { semis?: EtkRow[]; parts?: EtkRow[]; fields?: unknown; semiFrom: string }) {
+function PickList({ semis, parts, fields, semiFrom, route = null }: { semis?: EtkRow[]; parts?: EtkRow[]; fields?: unknown; semiFrom: string; route?: EtkRoute | null }) {
   const crimp = fields && typeof fields === "object" ? fields as Record<string, unknown> : {};
   return <table className="etk-pick" aria-label="Что взять">
     <thead><tr><th>Что взять</th><th className="num">Сколько</th><th>Откуда</th></tr></thead>
@@ -236,8 +236,9 @@ function PickList({ semis, parts, fields, semiFrom }: { semis?: EtkRow[]; parts?
         // Один ПФ-источник на строку входа; если число строк и источников не сошлось — все источники столбиком.
         const name = row.name || row.art || "—";
         const sources = etkSourceLines(semiFrom);
-        // Строка с `source` от сервера («ПФ 1.2», «операция 09») — её собственный источник; иначе общая строка схемы.
-        const own = row.source?.trim() ? [row.source.trim()] : sources.length === (semis ?? []).length ? [sources[index]] : sources;
+        // Строка с `source` от сервера («ПФ 1.2», «операция 09») — её собственный источник (метка уровня — номером ПФ);
+        // иначе общая строка схемы.
+        const own = row.source?.trim() ? [pfSourceText(row.source.trim(), route)] : sources.length === (semis ?? []).length ? [sources[index]] : sources;
         return <tr key={`semi:${row.name || row.art}:${index}`} className="etk-pick-semi">
           <td><b className="etk-pick-name" title={name}>{name}</b><small>полуфабрикат</small></td>
           <td className="num">{quantity(row) || "—"}</td>
@@ -461,7 +462,7 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
     {document && <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} pfArt={pfArt} /></div>}
     <EtkSection label="Вход" number={next()}>
       {operation.components?.length || operation.semis?.length ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields}
-        semiFrom={etkSemiSource(route, operation.position || number)} />
+        semiFrom={etkSemiSource(route, operation.position || number)} route={route} />
       : installMarks ? null : <div className="empty">Комплектующих и полуфабрикатов на входе нет.</div>}
       {installMarks && <MarksView marks={marks} batch={batch} caption="Места установки меток" />}
     </EtkSection>
@@ -519,7 +520,7 @@ function stationSlots({ operation, number, batch, route, units, setupUnits }: {
     || setupUnits?.some((item) => item.etk_position === position) || shrinkRequirementLines(raw).length || equipmentLine(raw).length);
   return {
     input: hasInput || installMarks ? <>
-      {hasInput && <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} semiFrom={etkSemiSource(route, position)} />}
+      {hasInput && <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} semiFrom={etkSemiSource(route, position)} route={route} />}
       {installMarks && <MarksView marks={marks} batch={batch} caption="Места установки меток" />}
     </> : undefined,
     // Нет ни строк оснастки, ни оборудования, ни режима усадки — блока «Оснастка» нет вовсе (ручные операции), а не пустой заголовок.
