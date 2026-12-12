@@ -48,22 +48,23 @@ def _set_depth(sessions, value: str) -> None:
         uow.commit()
 
 
-def _derive(sessions, overrides=None):
+def _derive(sessions, overrides=None, config=None):
     refs = load_refs(lambda: SqlAlchemyReferencesUnitOfWork(sessions))
     document, conflicts = etk_derive.derive(
-        CONFIG, overrides, lambda config: with_technology(config, refs=refs)[0], CARDS,
+        CONFIG if config is None else config, overrides, lambda config: with_technology(config, refs=refs)[0], CARDS,
         operation_library_commit="lib", technology_source=dict(refs.snapshot))
     assert document is not None and conflicts == []
     return document
 
 
-def _store(sessions, document, *, issued=True, overrides=None, manual_keys=()) -> ProjectTechcard:
+def _store(sessions, document, *, issued=True, overrides=None, manual_keys=(), inputs=None) -> ProjectTechcard:
     card = ProjectTechcard.create(
         project="228К.20", item_index="КБ1", product_name="Коаксиальный кабель", source_calculation="",
         deadline=None, now=T0).rebuild(document, T0)
     if issued:
         card = card.issue(T0)
-    card = replace(card, inputs=deepcopy(CONFIG), overrides=overrides, manual_operation_keys=tuple(manual_keys))
+    card = replace(card, inputs=deepcopy(CONFIG if inputs is None else inputs), overrides=overrides,
+                   manual_operation_keys=tuple(manual_keys))
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         uow.techcards.save(card)
         if issued:
@@ -493,3 +494,51 @@ def test_any_other_new_warning_still_revises_the_card(base, monkeypatch):
 
     assert run_refresh(base, now=T1, everything=True).count("revised") == 1
 
+
+
+# ── Read-time links (etk_links, 12.12.2026): the view gains the connection table, the stored card does not ──
+HARNESS = json.loads((BACKEND / "tests" / "techcards" / "generator_713k4_config.json").read_text(encoding="utf-8"))
+
+
+def _card(sessions) -> ProjectTechcard:
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        card = uow.techcards.get(_row(sessions).id)
+        uow.commit()
+        return card
+
+
+def test_an_issued_card_whose_view_gains_connections_stays_unchanged(base):
+    config = {key: value for key, value in deepcopy(HARNESS).items() if key != "connections"}
+    stored = _derive(base, config=config)
+    assert "connections" not in stored
+    _store(base, stored, inputs=config)
+    _settle(base)
+    before = deepcopy(_row(base).document)
+
+    assert card_view(_card(base))["document"]["connections"]  # the view has the table (pins of both ends)
+    report = run_refresh(base, now=T1, everything=True)
+
+    assert report.count("revised", "refreshed") == 0 and report.count("unchanged") == 1, report.text()
+    row = _row(base)
+    assert row.revision == 1 and row.document == before and "connections" not in row.document
+    assert len(_revisions(base)) == 1
+
+
+def test_the_multicore_pinout_warning_alone_leaves_an_issued_card_unchanged(base):
+    """The builder now counts a cable row as cables × cores (as the form does): a 4-core cable without cavity numbers
+    warns. A card issued before that gains only the warning — no revision (the rule of #1407)."""
+    config = {key: value for key, value in deepcopy(HARNESS).items() if key != "connections"}
+    cable = {"name": "LiYCY 4x0,5", "art": "LiYCY 4x0,5", "qty": 1, "cores": 4, "length": 155}
+    op = next(item for item in config["ops"] if item.get("opKey") == "insTermA1")
+    op.update(wires=[cable], pins=[""], wireSources=[""])
+    derived = _derive(base, config=config)
+    added = [text for text in derived["warnings"] if "нет распиновки" in text and "(1 из 1)" in text]
+    assert len(added) == 1
+    issued_before = {**derived, "warnings": [text for text in derived["warnings"] if text not in added]}
+    _store(base, issued_before, inputs=config)
+
+    report = run_refresh(base, now=T1, everything=True)
+
+    assert report.count("revised") == 0, report.text()
+    row = _row(base)
+    assert row.revision == 1 and not any(text in (row.document.get("warnings") or []) for text in added)

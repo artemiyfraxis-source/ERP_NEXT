@@ -3428,7 +3428,10 @@ def _pinout_warnings(op: Mapping[str, Any], config: Mapping[str, Any], position:
     if op.get("type") != "insTerm" or code.strip().upper().startswith("INS_RJ") or not isinstance(op.get("wireSources"), list):
         return []
     wires = _wires(op, config)
-    if sum(_number(wire.get("qty"), Decimal(1)) for wire in wires) <= 1 or _power_pair(wires):
+    # Units as the form counts them (`endUnits_`): cables × cores — one 4-core cable is four cavities, not one piece.
+    units = sum(_number(wire.get("qty"), Decimal(1)) * max(Decimal(1), _number(wire.get("cores"), Decimal(1)))
+                for wire in wires)
+    if units <= 1 or _power_pair(wires):
         return []
     pin_values = op.get("pins") if isinstance(op.get("pins"), list) else []
     missing = [index for index in range(len(wires)) if index >= len(pin_values) or not _pins(pin_values[index])]

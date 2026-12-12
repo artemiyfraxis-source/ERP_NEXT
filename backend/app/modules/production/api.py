@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
-from app.modules.techcards.etk_read import IssuedLots, _item_index, acceptance_only_change, card_views, issued_card_for_item, pinned_card, saved_harness
+from app.modules.techcards.etk_read import IssuedLots, _item_index, acceptance_only_change, card_views, issued_card_for_item, pinned_card, saved_harness, served_snapshot
 from app.modules.techcards.project_cards import document_sketches
 from app.workflows.etk_lots import IssuedKitLots
 from app.workflows.project_kitset import closed_kb_keys
@@ -1398,7 +1398,7 @@ def operation_etk(
     with uow_factory() as uow:
         member = uow.cutting.for_operation(operation_id)
         if member and member.row_snapshot.get("document"):
-            result = {**result, "document": member.row_snapshot["document"]}
+            result = {**result, "document": served_snapshot(member.row_snapshot["document"], result.get("manual_operation_keys") or ())}
     # position — операция ЭТК, на которой открыть карту (у ПФ — его первая); positions — все операции ЭТК этой
     # операции задания по порядку ПФ (без ПФ — одна).
     positions = list(operation.etk_positions)
