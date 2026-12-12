@@ -161,8 +161,9 @@ def put_on_context(op: Mapping[str, Any] | None) -> tuple[str, str]:
 ABSENT = "нет в карте"
 DRAWING = "по чертежу"
 CONNECTIONS = "по таблице присоединений этой карты"
-CONNECTIONS_ABSENT = f"по таблице присоединений ({ABSENT})"
 MARKS = "по меткам этой карты"
+# Filled by the builder after all operations are built (`etk_builder._tubes_on_numbers`): the operation that put the tubes on.
+TUBES_ON = "‹операция надевания трубок›"
 _KD = r"КД(?![\w-])"
 _Fill = Callable[[re.Match[str], Mapping[str, Any]], str]
 
@@ -171,57 +172,111 @@ def _value(values: Mapping[str, Any], key: str) -> str:
     return str(values.get(key) or "").strip()
 
 
-def _or_absent(value: str, match: re.Match[str]) -> str:
-    """«180 мм» after the word it belongs to; without it «— нет в карте» closing the clause, «(нет в карте)» inside it."""
+def _first_gap(values: Mapping[str, Any], key: str) -> bool:
+    """«нет в карте» once per operation (coordinator 12.12): True the first time `key` is missing in this operation's card,
+    False after it (`apply_card` keeps the set; a bare `kd_text` call always says it)."""
+    said = values.get("_said")
+    if not isinstance(said, set):
+        return True
+    if key in said:
+        return False
+    said.add(key)
+    return True
+
+
+def _or_absent(value: str, match: re.Match[str], values: Mapping[str, Any], key: str) -> str:
+    """«180 мм» after the word it belongs to; without it «— нет в карте» closing the clause, «(нет в карте)» inside it —
+    the first time in the operation; later — nothing."""
     if value:
-        return value
-    return f"— {ABSENT}" if re.match(r"\s*(?:[.;:]|$)", match.string[match.end():]) else f"({ABSENT})"
+        return " " + value
+    if not _first_gap(values, key):
+        return ""
+    return f" — {ABSENT}" if re.match(r"\s*(?:[.;:]|$)", match.string[match.end():]) else f" ({ABSENT})"
 
 
 def _cut_length(match: re.Match[str], values: Mapping[str, Any]) -> str:
-    return f"{match.group('lead')} L {_or_absent(_value(values, 'cut'), match)}"
+    return f"{match.group('lead')} L{_or_absent(_value(values, 'cut'), match, values, 'cut')}"
+
+
+def _side(values: Mapping[str, Any], key: str) -> str:
+    value = _value(values, key)
+    return f" — {value}" if value else f" — {ABSENT}" if _first_gap(values, key) else ""
 
 
 def _cut_and_strip(match: re.Match[str], values: Mapping[str, Any]) -> str:
     """«длину отрезка L, длину зачистки стороны А (под контакт) и стороны В (под лужение) по КД» → each with its number."""
-    text = (f"длину отрезка L {_value(values, 'cut') or f'({ABSENT})'}, длину зачистки стороны А{match.group('na') or ''} — "
-            f"{_value(values, 'stripA') or ABSENT}")
+    cut = _value(values, "cut")
+    head = f"L {cut}" if cut else f"L ({ABSENT})" if _first_gap(values, "cut") else "L"
+    text = f"длину отрезка {head}, длину зачистки стороны А{match.group('na') or ''}{_side(values, 'stripA')}"
     if match.group("b"):
-        text += f", стороны В{match.group('nb') or ''} — {_value(values, 'stripB') or ABSENT}"
+        text += f", стороны В{match.group('nb') or ''}{_side(values, 'stripB')}"
     return text
 
 
+def _strip_for(values: Mapping[str, Any], sides: str) -> str:
+    """«под зачистку стороны А 5 мм, стороны В 7 мм»: what the card says of the strip the machine mode serves."""
+    parts = [f"стороны {label} {_value(values, key)}" for label, key in (("А", "stripA"), ("В", "stripB"))
+             if label in sides and _value(values, key)]
+    return f" под зачистку {', '.join(parts)}" if parts else ""
+
+
 def _strip_mode(match: re.Match[str], values: Mapping[str, Any]) -> str:
-    """STRIP_WIRE: «задать длину зачистки и вид снятия — полное … — по КД» — the length the card has; the kind it has not."""
-    length = _value(values, "strip") or f"({ABSENT})"
-    return f"задать длину зачистки {length} и вид снятия ({ABSENT}): {match.group('what')}"
+    """STRIP_WIRE: «задать длину зачистки и вид снятия — полное … — по КД». The card has the length (missing — a real gap);
+    it has no «вид снятия» field: the operator sets it by the trial pieces."""
+    length = _value(values, "strip")
+    text = f"задать длину зачистки {length}" if length else (
+        f"задать длину зачистки ({ABSENT})" if _first_gap(values, "strip") else "задать длину зачистки")
+    return f"{text} и вид снятия по пробным образцам: {match.group('what')}"
+
+
+def _mode(match: re.Match[str], values: Mapping[str, Any]) -> str:
+    """«режим снятия изоляции по КД» — the card model has no mode field: it names the strip it serves, the operator sets
+    the mode by the trial pieces (never «нет в карте»)."""
+    sides = "В" if match.group("side") else "АВ"
+    return f"режим{match.group('what') or ''}{_strip_for(values, sides)} по пробным образцам"
 
 
 def _cores(match: re.Match[str], values: Mapping[str, Any]) -> str:
     core = _value(values, "core")
-    return f"Зачистить жилы на длину {core}" if core else f"Зачистить жилы, если их зачистка задана (длина — {ABSENT})"
+    if core:
+        return f"Зачистить жилы на длину {core}"
+    return f"Зачистить жилы, если их зачистка задана (длина — {ABSENT})" if _first_gap(values, "core") \
+        else "Зачистить жилы, если их зачистка задана"
 
 
 def _tubes_order(match: re.Match[str], values: Mapping[str, Any]) -> str:
     """INS_TUT step 1 (the tubes are already named after «из комплекта операции» by `step_text`)."""
     if _value(values, "tubes"):
         return f"; порядок — {DRAWING}"
-    return f": типоразмер, цвет и количество — {ABSENT}; порядок — {DRAWING}"
+    if _first_gap(values, "tubes"):
+        return f": типоразмер, цвет и количество — {ABSENT}; порядок — {DRAWING}"
+    return f"; порядок — {DRAWING}"
 
 
 def _tubes_check(match: re.Match[str], values: Mapping[str, Any]) -> str:
     tubes = _value(values, "tubes")
-    return (f"{tubes}; порядок — {DRAWING}" if tubes
-            else f"количество, типоразмер и цвет — {ABSENT}; порядок — {DRAWING}")
+    if tubes:
+        return f"{tubes}; порядок — {DRAWING}"
+    if _first_gap(values, "tubes"):
+        return f"количество, типоразмер и цвет — {ABSENT}; порядок — {DRAWING}"
+    return f"количество, типоразмер и цвет — как надеты; порядок — {DRAWING}"
 
 
 def _tube_pieces(match: re.Match[str], values: Mapping[str, Any]) -> str:
-    """«отрезки ТУТ на каждый провод — по КД» → «отрезки ТУТ (ТУТ 6/3 — 2 шт. на изделие) на каждый провод»."""
-    return f"{match.group('what')} ({_value(values, 'tubes') or ABSENT}){match.group('mid')}"
+    """«отрезки ТУТ на каждый провод — по КД» → «отрезки ТУТ (ТУТ 6/3 — 2 шт. на изделие) на каждый провод»; put on
+    in an earlier operation → «(надеты на провода в операции 03)»; none anywhere → «— если они есть в составе операции»."""
+    tubes = _value(values, "tubes")
+    if tubes:
+        return f"{match.group('what')} ({tubes}){match.group('mid')}"
+    if values.get("tubesOn"):
+        return f"{match.group('what')} (надеты на провода в операции {TUBES_ON}){match.group('mid')}"
+    return f"{match.group('what')}{match.group('mid')} — если они есть в составе операции"
 
 
 def _connections(match: re.Match[str], values: Mapping[str, Any]) -> str:
-    return f"{match.group('lead')}{CONNECTIONS if values.get('pinout') else CONNECTIONS_ABSENT}"
+    """Always this card's table: a missing pinout is said once by the sheet («Распиновки нет в карте») and the build
+    warning, not in every step (coordinator 12.12)."""
+    return f"{match.group('lead')}{CONNECTIONS}"
 
 
 def _kit_and_connections(match: re.Match[str], values: Mapping[str, Any]) -> str:
@@ -256,12 +311,7 @@ def _absent_in_card(match: re.Match[str]) -> str:
     return f"{word} {what} нет в карте"
 
 
-_OVERLAP = re.compile(r"(?<!и )нахлёст — по " + _KD + r"(?P<rest>;\s*при отсутствии в " + _KD + r":?)?")
-
-
-def _overlap(match: re.Match[str]) -> str:
-    """«нахлёст — по КД; при отсутствии в КД: трубка перекрывает …» → «нахлёст — нет в карте; трубка перекрывает …»."""
-    return f"нахлёст — {ABSENT}" + (";" if match.group("rest") else "")
+_OVERLAP = re.compile(r"(?<!и )нахлёст — по " + _KD)
 
 
 def _fixed(value: str) -> _Fill:
@@ -273,12 +323,13 @@ _KD_DATA: tuple[tuple[re.Pattern[str], _Fill], ...] = (
     (re.compile(r"длину отрезка L, длин[уы] зачистки сторон[ыа]? А(?P<na> \([^)]*\))?"
                 r"(?P<b> и (?:стороны )?В(?P<nb> \([^)]*\))?)? по " + _KD), _cut_and_strip),
     (re.compile(r"(?P<lead>длин[уа] отрезка|на длину) L по " + _KD), _cut_length),
-    (re.compile(r"режим(?P<what> снятия изоляции)? по " + _KD), _fixed(rf"режим\g<what> ({ABSENT})")),
+    (re.compile(r"(?P<side>на стороне В — )?режим(?P<what> снятия изоляции)? по " + _KD),
+     lambda match, values: (match.group("side") or "") + _mode(match, values)),
     (re.compile(r"задать длину зачистки и вид снятия — (?P<what>[^—]+?) — по " + _KD), _strip_mode),
     (re.compile(r"(?P<lead>длину зачистки) (?:по|согласно) " + _KD),
-     lambda match, values: f"{match.group('lead')} {_or_absent(_value(values, 'strip'), match)}"),
+     lambda match, values: f"{match.group('lead')}{_or_absent(_value(values, 'strip'), match, values, 'strip')}"),
     (re.compile(r"(?P<lead>оболочк[а-яё]* кабеля|концы проводов) на длину по " + _KD),
-     lambda match, values: f"{match.group('lead')} на длину {_or_absent(_value(values, 'strip'), match)}"),
+     lambda match, values: f"{match.group('lead')} на длину{_or_absent(_value(values, 'strip'), match, values, 'strip')}"),
     (re.compile(r"Зачистить жилы на длину по " + _KD + r", если зачистка жил задана в (?:" + _KD + r"|эскизе операции)"),
      _cores),
     (re.compile(r"по длине участка по " + _KD), _wrap_length),
@@ -290,7 +341,7 @@ _KD_DATA: tuple[tuple[re.Pattern[str], _Fill], ...] = (
      _connections),
     (re.compile(r"(?P<lead>площадк[уи] )(?:по|согласно) " + _KD), _connections),
     (re.compile(r"(?P<lead>соответствие )распиновке " + _KD),
-     lambda match, values: f"соответствие таблице присоединений {'этой карты' if values.get('pinout') else f'({ABSENT})'}"),
+     _fixed("соответствие таблице присоединений этой карты")),
     (re.compile(r"(?P<lead>(?:[Рр]аспиновк[аи]|[Пп]олярность(?: «\+»/«−»)?(?: каждой пули)?|назначение каналов|цвета проводов)"
                 r"(?: и ключ)? —? ?)по " + _KD), _connections),
     (re.compile(r"(?P<lead>(?:контактам|полюсам) )по " + _KD), _connections),
@@ -300,8 +351,8 @@ _KD_DATA: tuple[tuple[re.Pattern[str], _Fill], ...] = (
                 r"(?: и цвет)?|текст пробного отрезка|с текстом) )(?P<dash>— )?по " + _KD), _marks),
     (re.compile(r"(?P<lead>(?:[Тт]екст(?: \([^)]*\))?|мест[а-яё]* меток|маркировка) соответству[а-яё]+) " + _KD),
      _marks_match),
-    # The overlap of a tube: no card carries it.
-    (_OVERLAP, lambda match, values: _overlap(match)),
+    # The overlap of a tube: the card model has no field for it — the drawing.
+    (_OVERLAP, _fixed(f"нахлёст — {DRAWING}")),
     # Twisting: the pairs and the pitch are the card's own (‹провода›, ‹шаг›).
     (re.compile(r"для свивки согласно " + _KD + r":"), _fixed("для свивки:")),
     (re.compile(r"шаг в " + _KD + r" не задан"), _fixed("шаг в карте не задан")),
@@ -334,7 +385,7 @@ _KD_WORDS: tuple[_Rule, ...] = (
 def kd_text(text: str, values: Mapping[str, Any] | None = None) -> str:
     """A step's «по КД» (after `step_text`): the card's value, this card's table, «нет в карте» or «по чертежу».
     `values` — what the operation's data says (the builder's `_wording_values`): cut, stripA/stripB, strip, core, wrap,
-    tubes, pinout, marks, housing, contacts; an empty one — the card lacks it."""
+    tubes, tubesOn, marks, housing, contacts; an empty one — the card lacks it."""
     if not text or "КД" not in text:
         return text
     values = values or {}
@@ -365,7 +416,7 @@ def kd_tolerance(text: str, values: Mapping[str, Any] | None = None) -> str:
     strip = _value(values, "strip")
     if strip:
         text = _STRIP_TOLERANCE.sub(f"L зачистки — {strip}", text)
-    text = _OVERLAP.sub(_overlap, text)
+    text = _OVERLAP.sub(f"нахлёст — {DRAWING}", text)
     return re.sub(r"[Пп]ри отсутствии (?P<what>[а-яё]+ )?в " + _KD + r"(?: и ТИ)?", _absent_in_card, text)
 
 
@@ -376,7 +427,7 @@ def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
     if not isinstance(card, dict):
         return card
     noun, tubes = put_on_context(op)
-    values = {**(values or {})}
+    values = {**(values or {}), "_said": set()}
     tubes = str(values.get("tubes") or tubes)
     values["tubes"] = tubes
     for step in card.get("steps") or []:

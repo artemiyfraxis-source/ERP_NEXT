@@ -18,7 +18,7 @@ from .domain.route import (
 )
 from .etk_marking import apply_marking, mark_length, mark_kind, TUBE_KINDS
 from .etk_heat_shrink import PLACEHOLDER as SHRINK_PLACEHOLDER, apply_requirements, material_association
-from .etk_wording import apply_card as apply_wording, put_on_context
+from .etk_wording import TUBES_ON, apply_card as apply_wording, put_on_context
 from .operation_cards import FORMER_PAIR_CODES, OperationCardTemplate, resolve_template_id
 from .project_cards import CUSTOM_OP
 
@@ -3465,7 +3465,7 @@ def _coax_recipe_steps(op: Mapping[str, Any], config: Mapping[str, Any]) -> list
 SHORT_CARDS = "shortCards"
 _SIDE_RU = {"A": "А", "B": "В"}
 _STO_MARKING = "СТО ФРАК-001-2026, раздел 4.6"
-_JOINT_OVERLAP = ("нахлёст — нет в карте; трубка перекрывает оголённые жилы и хвостовик "
+_JOINT_OVERLAP = ("нахлёст — по чертежу; если значения нет в карте, трубка перекрывает оголённые жилы и хвостовик "
                   "(ГОСТ 23592-96, п. 4.4.7)")
 
 
@@ -4033,7 +4033,7 @@ def _typed_operation(
     if operation["card"] is not None:
         _tube_cut_tolerance(operation["card"]["steps"], op)
     # The sheet's words: no «ДИ», «Полуфабрикат N», 2РМ; «по КД» → the card's own value (etk_wording).
-    apply_wording(operation["card"], op, _wording_values(op, fields))
+    apply_wording(operation["card"], op, _wording_values(op, fields, semis))
     return operation
 
 
@@ -4052,10 +4052,14 @@ def _ends_text(values: Mapping[str, str]) -> str:
     return ", ".join(f"{_SIDE_RU[end]} {value}" for end, value in known.items())
 
 
-def _wording_values(op: Mapping[str, Any], fields: Mapping[str, Any]) -> dict[str, Any]:
+_TUBE_ROW = re.compile(r"(?<![\w-])(?:ТУТ|ТТК)|термоусаж", re.IGNORECASE)
+_TUBES_ON_ROW = re.compile(r"трубк[аи] надет", re.IGNORECASE)
+
+
+def _wording_values(op: Mapping[str, Any], fields: Mapping[str, Any], semis: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """What the operation's data says for the «по КД» of its card steps (etk_wording.kd_text); empty — the card lacks it.
-    The tubes are the operation's own materials only: an input row of another chain («ТУТ … нарезана») may be a tube the
-    operation does not put on."""
+    The tubes: the operation's own materials and its ПФ input rows of tube pieces (coordinator 12.12: never «нет в карте»
+    for data the card carries); wires that come in with the tubes already on («…; трубка надета на провода») — `tubesOn`."""
     values: dict[str, Any] = {}
     cut = str(fields.get("lengthKd") or "").strip()
     lengths = _sleeve_lengths(op) if op.get("type") == "cutTut" else []
@@ -4069,8 +4073,16 @@ def _wording_values(op: Mapping[str, Any], fields: Mapping[str, Any]) -> dict[st
     values.update({"stripA": by_end["A"], "stripB": by_end["B"], "strip": _ends_text(by_end), "core": _ends_text(cores)})
     if _decimal(op.get("wrapLen")) > 0:
         values["wrap"] = f"{_format(op.get('wrapLen'))} мм"
-    values["tubes"] = put_on_context(op)[1]
-    values["pinout"] = bool(fields.get("pinout"))
+    tubes = put_on_context(op)[1]
+    # A coax or marking-tube put-on receives other chains' tubes too (the clear cover, the black ends): only its own list.
+    own_only = str(op.get("type") or "").startswith("coax") or bool(op.get("markTube"))
+    rows = [] if own_only else [row for row in semis if isinstance(row, Mapping) and _TUBE_ROW.search(str(row.get("name") or ""))
+                                and not _TUBES_ON_ROW.search(str(row.get("name") or ""))]
+    if not tubes and rows:
+        tubes = "; ".join(f"{row['name']} — {_format(row.get('norm'))} шт." if _decimal(row.get("norm")) > 0 else str(row["name"])
+                          for row in rows)
+    values["tubes"] = tubes
+    values["tubesOn"] = any(isinstance(row, Mapping) and _TUBES_ON_ROW.search(str(row.get("name") or "")) for row in semis)
     values["marks"] = bool(fields.get("marks") or fields.get("coaxMarks") or op.get("markTexts") or op.get("marks"))
     endpoint = _endpoint(op)
     values["housing"] = str(endpoint.get("connArt") or endpoint.get("connName") or "").strip()
@@ -4079,6 +4091,19 @@ def _wording_values(op: Mapping[str, Any], fields: Mapping[str, Any]) -> dict[st
 
 
 # «Проверить длину L пробных образцов (тестовый рез)», «Замерить длину тестовых отрезков».
+def _tubes_on_numbers(operations: Sequence[dict[str, Any]]) -> None:
+    """«отрезки ТУТ (надеты на провода в операции ‹…›)» (etk_wording.TUBES_ON): the number of the nearest earlier
+    operation that put tubes on wires; none found — «в предыдущей операции»."""
+    for index, operation in enumerate(operations):
+        for step in (operation.get("card") or {}).get("steps") or []:
+            if TUBES_ON not in str(step.get("text") or ""):
+                continue
+            earlier = next((item for item in reversed(operations[:index]) if item.get("type") in {"insTut", "coaxInsTut"}), None)
+            number = earlier.get("position") if earlier else None
+            step["text"] = (step["text"].replace(TUBES_ON, _op_number(int(number))) if isinstance(number, int)
+                            else step["text"].replace(f"в операции {TUBES_ON}", "в предыдущей операции"))
+
+
 _TUBE_LENGTH_CHECK = re.compile(r"длин\S*\s+(?:L\s+)?(?:пробн|тестов)|длин\S*\s+L\b.*тестов\S*\s+рез", re.IGNORECASE)
 
 
@@ -4900,6 +4925,7 @@ def _build_manual(
         })
 
     _distinct_generator_keys(items, built, seqs)
+    _tubes_on_numbers(built)
     connections = _connections(config) + _case_rows(config)
     document = {
         "schema_version": ETK_VERSION,
@@ -5605,6 +5631,7 @@ def build_etk(
             warnings=warnings, result_rows=link.rows, output=link.output,
         ))
     _distinct_typed_keys(built)
+    _tubes_on_numbers(built)
     if unprinted := _unprinted_marks_warning(config, operations, codes):
         warnings.append(unprinted)
     if skipped := _kit_not_in_operations(config):

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from decimal import Decimal
+import json
+import re
 from typing import Any, Callable
 
 import pytest
@@ -120,6 +122,11 @@ def _manual_fix(key: str, typed: dict[str, Any], manual: dict[str, Any]) -> bool
     """The deliberate differences of «Ручная сборка» (25.10, etk-manual-fixes): a cut tube is issued to the kit in
     metres (the generator counts pieces), a tube operation inside a block chain hands on pieces of the product, not the tube
     count, and a splice / housing hands on a quantity instead of a blank. Everything else of the operation stays equal."""
+    if key == "card" and typed["type"] in {"insTut", "endCap"} and typed.get("semis") != manual.get("semis"):
+        # The tube put-on names its tubes from its input rows (TC-WORDS-T3, 12.12): «Ручная сборка» lists them as the cut
+        # hands them on («…нарезана: 2 шт по 30 мм»), the generator by piece — the same card besides that bracket.
+        bare = lambda card: re.sub(r"из комплекта операции \([^;]*?\)(?=[;:])", "из комплекта операции", json.dumps(card, ensure_ascii=False))  # noqa: E731
+        return bare(manual["card"]) == bare(typed["card"])
     if key == "components" and typed["type"] == "cutTut":
         return [row["unit"] for row in manual["components"]] == ["М."] * len(manual["components"]) and \
             [row["art"] for row in manual["components"]] == [row["art"] for row in typed["components"]]
@@ -144,7 +151,7 @@ def test_converted_assembly_builds_the_same_operations_through_the_manual_path(c
     assert len(manual["operations"]) == len(typed["operations"])
     for expected, built in zip(typed["operations"], manual["operations"]):
         for key in COMPARED:
-            if key in {"components", "result"} and _manual_fix(key, expected, built):
+            if key in {"components", "result", "card"} and _manual_fix(key, expected, built):
                 continue
             assert built[key] == expected[key], (case, expected["position"], key)
     assert manual["topology"] == typed["topology"]
