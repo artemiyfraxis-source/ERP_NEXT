@@ -129,7 +129,7 @@ export function tubeFacts(document: Row | null | undefined, operation: Row, batc
   if (!mark) {
     const wanted = mine.tubes.length ? mine.tubes : (() => {
       const count = numOf(own.tutCount) || numOf(`${str(own.label)} ${str(source(partner).label)}`.match(/—\s*(\d+)\s*шт/)?.[1]);
-      const name = str(own.tutName || own.tutArt || source(partner).tutName || source(partner).tutArt).trim() || materials[0] || str(list(operation.components)[0]?.art).trim();
+      const name = str(own.tutName || own.tutArt || source(partner).tutName || source(partner).tutArt).trim() || materials[0];
       return name ? [[name, count] as [string, number]] : [];
     })();
     wanted.forEach(([short, count]) => {
