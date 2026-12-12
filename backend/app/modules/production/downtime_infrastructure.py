@@ -113,6 +113,16 @@ class SqlAlchemyDowntimeRepository:
             query = query.where(ProductionDowntimeRow.equipment_id == equipment_id)
         return [_domain(row) for row in self.session.scalars(query.order_by(ProductionDowntimeRow.started_at))]
 
+    def of_machines_overlapping(self, since: datetime, until: datetime, equipment_id: UUID | None = None,
+                                limit: int = 1_000) -> list[Downtime]:
+        """Простои станков (не заданий), задевшие [since, until): открытые и законченные, новые первыми."""
+        row = ProductionDowntimeRow
+        query = select(row).where(row.equipment_id.is_not(None), row.started_at < until,
+                                  or_(row.ended_at.is_(None), row.ended_at > since))
+        if equipment_id is not None:
+            query = query.where(row.equipment_id == equipment_id)
+        return [_domain(item) for item in self.session.scalars(query.order_by(row.started_at.desc(), row.id).limit(limit))]
+
     def open_all(self, limit: int = 1_000) -> list[Downtime]:
         rows = self.session.scalars(select(ProductionDowntimeRow).where(ProductionDowntimeRow.ended_at.is_(None))
                                     .order_by(ProductionDowntimeRow.started_at).limit(limit))

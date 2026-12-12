@@ -27,8 +27,8 @@ Machine downtime (owner 20.11.2026, migration 0209) — of the machine itself, n
 - `POST /api/production/manual-jobs/downtime` `{equipment_id, reason, comment}` → `{downtime}`; the reasons are those of
   the task downtimes (production/downtime.py, «Другое» needs a comment); 409 while one is open on that machine.
 - `POST /api/production/manual-jobs/downtime/{id}/stop` → `{downtime}` ended; 409 when it was already ended.
-Read: `options` gives each machine its open `downtime` and the `reasons`; the journal gives `downtimes` — the open
-machine downtimes (of `equipment_id` when given). Journaled on the machine (`production.machine_downtime_*`)."""
+Read: `options` gives each machine its open `downtime` and the `reasons`; the journal gives `downtimes` — the machine
+downtimes of the period, open and ended (newest first; of `equipment_id` when given; none with `waiting`). Journaled on the machine (`production.machine_downtime_*`)."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ from app.modules.equipment_setup.setup_model_infrastructure import SetupReferenc
 from app.modules.production import machine_runs as runs
 from app.modules.production import machine_queue
 from app.modules.production import manual_jobs as jobs
-from app.modules.production.api import production_uow_factory
+from app.modules.production.api import production_read_uow_factory, production_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.downtime import (COMMENT_LIMIT, REASON_NAMES, Downtime, DowntimeConflict, DowntimeReason,
                                              moscow)
@@ -67,6 +67,7 @@ from .ob019_setup import _wires
 
 router = APIRouter(prefix="/api/production/manual-jobs", tags=["production"])
 Factory = Annotated[Callable, Depends(production_uow_factory)]
+ReadFactory = Annotated[Callable, Depends(production_read_uow_factory)]
 Now = Annotated[datetime, Depends(moscow_now)]
 Reader = Annotated[Principal, Depends(machines_view_principal)]
 Writer = Annotated[Principal, Depends(machines_edit_principal)]
@@ -266,7 +267,7 @@ def _period(date_from: date | None, date_to: date | None, now: datetime) -> tupl
 # --- routes ---
 
 @router.get("")
-def journal(principal: JournalReader, factory: Factory, now: Now, date_from: date | None = None,
+def journal(principal: JournalReader, factory: ReadFactory, now: Now, date_from: date | None = None,
             date_to: date | None = None, equipment_id: UUID | None = None, waiting: bool = False) -> dict:
     start, end = _period(date_from, date_to, now)
     zone = now.tzinfo
@@ -279,8 +280,10 @@ def journal(principal: JournalReader, factory: Factory, now: Now, date_from: dat
         machines = _machines(uow.session, [row.equipment_id for row in rows])
         result = [view(row, machines.get(row.equipment_id)) for row in rows]
         count = jobs.waiting_count(uow.session)
-        downtimes = [downtime_view(item, now)
-                     for item in SqlAlchemyDowntimeRepository(uow.session).open_of_machines(equipment_id)]
+        downtimes = [] if waiting else [
+            downtime_view(item, now) for item in SqlAlchemyDowntimeRepository(uow.session).of_machines_overlapping(
+                datetime.combine(start, time(), zone), datetime.combine(end + timedelta(days=1), time(), zone),
+                equipment_id)]
     return {"date_from": start.isoformat(), "date_to": end.isoformat(), "rows": result, "can_edit": _can_edit(principal),
             "can_issue": can_issue(principal), "can_decide": can_decide(principal), "waiting_count": count,
             "downtimes": downtimes}
