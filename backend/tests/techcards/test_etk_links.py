@@ -197,10 +197,44 @@ def test_topology_v1_splices_come_from_the_physical_segments():
     ]}]
 
 
-def test_a_stored_table_is_never_overwritten():
-    stored = [{"wire": "старый", "from": {"end": "А1", "pin": 1}, "to": {"end": "В1", "pin": 1}}]
+def test_a_stored_table_gets_only_the_splice_and_tail_rows_appended():
+    stored = [{"wire": "старый", "from": {"end": "А1", "conn": "SMP-03V-BC", "label": "X1", "pin": 1},
+               "to": {"end": "В1", "conn": "SMR-02V-B", "label": "X2", "pin": 1}}]
+    kept = deepcopy(stored)
     document = {**_document(_spliced()), "connections": stored}
-    assert attach_links(document)["connections"] is stored
+
+    rows = attach_links(document)["connections"]
+
+    assert rows[:1] == kept and document["connections"] == kept  # the stored row first, byte-identical, not changed
+    # А1:1 and В1:1 already have their stored row: those cores are left alone; the others' rows are appended.
+    assert _ends(rows[1:]) == [
+        "Провод 0,35 чёрный: А1:2 → X9(splice)",
+        "Провод 0,35 белый: А1:3 → хвост(free)",
+    ]
+
+
+def test_a_stored_table_without_splices_or_tails_stays_as_it_is():
+    config = json.loads((FIXTURES / "generator_713k4_config.json").read_text(encoding="utf-8"))
+    document = build_etk(config, [])
+    assert attach_links(document)["connections"] == document["connections"]
+
+
+def test_appended_rows_respect_hand_edits():
+    stored = [{"wire": "корпус", "from": {"end": "А9", "pin": 9}, "to": {"end": "корпус", "pin": 1}}]
+    edited_splice = {"type": "splice", "opKey": "splice", "fields": {}, "edited": {"at": "12.12.2026 10:00", "by": "т"}}
+    document = {**_document(_spliced(), edited_splice), "connections": stored}
+    assert _ends(attach_links(document)["connections"][1:]) == ["Провод 0,35 белый: А1:3 → хвост(free)"]
+
+
+def test_reading_a_view_again_gives_the_same_view():
+    for stored in (None, [{"wire": "старый", "from": {"end": "А1", "pin": 1}, "to": {"end": "В1", "pin": 1}}]):
+        config = _spliced()
+        config["pinout"]["splices"].append([{"pos": 3, "unit": 0, "side": "B"}, {"pos": 2, "unit": 0, "side": "B"}])
+        config["pinout"]["ends"][1]["wires"] = []
+        config["pinout"]["tails"] = []
+        document = _document(config) if stored is None else {**_document(config), "connections": stored}
+        once = attach_links(document)
+        assert attach_links({**once, "connections": once["connections"]})["connections"] == once["connections"]
 
 
 def test_hand_edited_operations_get_no_links():

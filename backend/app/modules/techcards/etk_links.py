@@ -8,8 +8,9 @@ route are attached (`etk_read.card_view`). Nothing of it is ever stored, and not
 not know is not written.
 
 What is added (view only):
-- `document.connections` — ONLY when the stored document has no `connections` key (a stored table is never
-  overwritten): rows `{wire, from, to}` in the shape the form writes (`tcGenLogic.connections_`), a connector end
+- `document.connections` — the whole derived table when the stored document has no `connections` key; a stored
+  table gets only the derived splice and free-tail rows APPENDED (coordinator 12.12.2026: a stored row is never changed
+  or removed, a wire core whose connector end a stored row has is left alone, nothing repeats): rows `{wire, from, to}` in the shape the form writes (`tcGenLogic.connections_`), a connector end
   `{end: "А1", conn, label, pin}`; new ends without a pin — a splice `{end: "С1", kind: "splice", label, conn: ""}` and a
   free tail `{end: "хвост", kind: "free", label: "", conn: ""}`. Sources: the pins of both ends (`pinout.ends`, else the
   operations' `pins`), the splices and tails of the form (`pinout.splices`, `pinout.tails`). A topology v1 card has its
@@ -430,6 +431,29 @@ class _Links:
         return result
 
 
+def _appended(stored: Sequence[Any], derived: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Of the derived rows, those a stored table lacks (coordinator 12.12.2026): only rows with a splice or a free-tail
+    end; a row whose connector end (end key + pin) a stored row already has is that wire core's stored row — left
+    alone; a row equal to one already there is not repeated (a second read gives the same view)."""
+    taken: set[tuple[str, object]] = set()
+    for row in stored:
+        for side in ("from", "to"):
+            end = _map(_map(row).get(side))
+            if "pin" in end:
+                taken.add((_text(end.get("end")), end.get("pin")))
+    added: list[dict[str, Any]] = []
+    for row in derived:
+        ends = (row["from"], row["to"])
+        if not any(end.get("kind") in (SPLICE, FREE) for end in ends):
+            continue
+        if any("pin" in end and (end["end"], end["pin"]) in taken for end in ends):
+            continue
+        if row in stored or row in added:
+            continue
+        added.append(row)
+    return added
+
+
 def attach_links(document: Mapping[str, Any] | None, manual_keys: Iterable[str] = ()) -> Mapping[str, Any] | None:
     """The document with the read-time links (see the module doc) — a new dict; the given one is never changed. A
     document without a generator config (coax, hand-built, imported) is returned as it is."""
@@ -440,10 +464,16 @@ def attach_links(document: Mapping[str, Any] | None, manual_keys: Iterable[str] 
         return document
     links = _Links(document, config, set(manual_keys))
     result: dict[str, Any] = dict(document)
-    if "connections" not in document and config.get("topologyVersion") != 1:
-        rows = links.connections()
-        if rows:
-            result["connections"] = rows
+    if config.get("topologyVersion") != 1:
+        stored = document.get("connections")
+        if "connections" not in document:
+            rows = links.connections()
+            if rows:
+                result["connections"] = rows
+        elif isinstance(stored, list):
+            added = _appended(stored, links.connections())
+            if added:
+                result["connections"] = [*stored, *added]
     sets = links.splice_sets()
     if sets:
         operations: list[Any] = []
