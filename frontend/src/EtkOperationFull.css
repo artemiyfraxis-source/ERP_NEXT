@@ -32,6 +32,7 @@
 .etk-op .etk-steps th:nth-child(2), .etk-op .etk-steps td.etk-step-kind { width: 7.5em; white-space: nowrap; }
 .etk-op .etk-steps th:nth-child(4), .etk-op .etk-steps td.etk-step-tol { width: 15%; min-width: 150px; }
 .etk-op .etk-steps th:nth-child(5), .etk-op .etk-steps td.etk-step-ref { width: 20%; min-width: 170px; }
+.etk-op .etk-steps th:nth-child(5), .etk-op .etk-steps td.etk-step-ref { padding-right: 18px; }
 .etk-op .etk-steps tr.ctl td:first-child { border-left: 3px solid var(--ln-red-3); }
 .etk-op .etk-steps tr.chk td:first-child { border-left: 3px solid var(--border); }
 .etk-step-mark { display: inline-block; padding: 1px 7px; border-radius: 4px; background: var(--bg-red-5); color: var(--tone-danger); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }

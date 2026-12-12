@@ -16,7 +16,8 @@ import {
   ETK_GAP, equipmentLine, etkCheckNorm, etkOperationPf, etkPinLinks, etkStationPins, etkSolderParts, etkStationNumbers, etkStationTime, etkStepTolerance,
   list, obj, str, takeLine, type NumberRow, type Row, type ValueKind,
 } from "./etkStationData";
-import { formatDateTime } from "./format";
+import { formatDateTime, formatDay } from "./format";
+import { serverDay } from "./serverTime";
 import { openPrintHtml } from "./print";
 
 export type EtkStationPrintOptions = {
@@ -198,7 +199,7 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
 export function etkStationDocumentHtml(title: string, card: ProjectTechcard, options: EtkStationPrintOptions = {}): string {
   const document = obj(card.document);
   const operations = withCoreColors(list(document.operations), document);
-  const printedOn = new Date().toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "Europe/Moscow" });
+  const printedOn = formatDay(serverDay(new Date()));
   const body = operations.map((operation, index) => ({ operation, index }))
     .filter(({ operation, index }) => !options.positions || options.positions.includes(Math.round(Number(operation.position) || index + 1)))
     .map(({ operation, index }) => sheetHtml(card, operation, operations, index, options, printedOn)).join("");
