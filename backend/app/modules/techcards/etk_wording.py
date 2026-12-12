@@ -265,12 +265,17 @@ def _tubes_check(match: re.Match[str], values: Mapping[str, Any]) -> str:
 def _tube_pieces(match: re.Match[str], values: Mapping[str, Any]) -> str:
     """«отрезки ТУТ на каждый провод — по КД» → «отрезки ТУТ (ТУТ 6/3 — 2 шт. на изделие) на каждый провод»; put on
     in an earlier operation → «(надеты на провода в операции 03)»; none anywhere → «— если они есть в составе операции»."""
+    what = match.group("what")
+    # «(если предусмотрен …)» после «отрезок ТУТ»: когда трубка названа, надета раньше или условие сказано словами
+    # «если он есть в составе операции» — вторая скобка с условием лишняя.
+    mid = re.sub(r"\s*\(если предусмотрен[^)]*\)", "", match.group("mid"))
+    one = what.lower().startswith("отрезок")
     tubes = _value(values, "tubes")
     if tubes:
-        return f"{match.group('what')} ({tubes}){match.group('mid')}"
+        return f"{what} ({tubes}){mid}"
     if values.get("tubesOn"):
-        return f"{match.group('what')} (надеты на провода в операции {TUBES_ON}){match.group('mid')}"
-    return f"{match.group('what')}{match.group('mid')} — если они есть в составе операции"
+        return f"{what} ({'надет на провод' if one else 'надеты на провода'} в операции {TUBES_ON}){mid}"
+    return f"{what}{mid} — если {'он есть' if one else 'они есть'} в составе операции"
 
 
 def _connections(match: re.Match[str], values: Mapping[str, Any]) -> str:
