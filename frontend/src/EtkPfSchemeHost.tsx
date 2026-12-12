@@ -9,6 +9,7 @@ import { useFormDraft } from "./formDrafts";
 import type { PfBlockProgress } from "./PfScheme";
 import { PfSchemeEdit } from "./PfSchemeEdit";
 import type { Route } from "./routeLogic";
+import { formatServerClock } from "./serverTime";
 
 /* Вкладка «Схема ПФ» листа ТК: схема для чтения (PfScheme через EtkRouteDiagram) или её правка по «Править схему» —
    на самой схеме (PfSchemeEdit, TC-E T4) или списком (EtkPfList, «Списком» — планшет), пока её не сохранят или не
@@ -56,7 +57,7 @@ export function pfRebase(state: PfEditState, before: readonly string[], after: r
   return { draft: shift(state.draft), base: state.base ? shift(state.base) : null, renamed: state.renamed };
 }
 
-const timeOf = (ms: number) => new Date(ms).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+const timeOf = (ms: number) => formatServerClock(new Date(ms));
 
 export interface EtkPfSchemeHostProps<T extends EtkPfListOperation> {
   card: ProjectTechcard;
