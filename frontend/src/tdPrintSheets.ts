@@ -1,6 +1,7 @@
 // Комплект ТД по ЕСТД: листы с основной надписью (ГОСТ 3.1103) из замороженного снимка выпуска. ТЛ (3.1105), ВТД (3.1122),
 // МК (3.1118), ОК (3.1407), КЭ, ОК технического контроля (3.1502), ВМ (3.1123), ВО (3.1122), ЛР (Р 2.503). Одна HTML-страница,
 // A4 альбомная, каждый лист в рамке с полем подшивки 20 мм. Типовые дефекты в комплект не входят — только ссылка на СТО.
+import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { etkDrawHarness, etkFigure, etkParams, type EtkTopologyData } from "./etkDraw";
 import { etkLinkScheme, etkLinkSchemeMarkup } from "./etkLinkScheme";
 import { equipmentPool, poolToolLabel } from "./equipmentPool";
@@ -406,7 +407,7 @@ function sketchSheets(model: TdPrintModel, ops: Op[]): string[] {
   const harness = linkSvg ? "" : etkDrawHarness(document.topology as EtkTopologyData | undefined, {});
   if (linkSvg || harness) out.push(`${heading("Карта эскизов к маршрутной карте. Схема изделия")}<div class="fig">${linkSvg || harness}</div>`);
   ops.forEach((op) => {
-    const figure = etkFigure(op.raw);
+    const figure = etkFigure(op.raw, etkFigBatch(document), etkFigContext(document, op.raw, etkFigBatch(document)));
     if (figure) out.push(`${heading(`Карта эскизов. Операция ${op.number}. ${op.name}`)}<div class="fig">${figure}</div>`);
   });
   return out;
