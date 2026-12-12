@@ -54,11 +54,11 @@
 .etk-def-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .etk-def-table th { padding: 4px 10px; text-align: left; font-size: 12px; font-weight: 600; color: var(--muted-foreground); border-bottom: 1px solid var(--border); }
 .etk-def-table td { white-space: normal; padding: 6px 10px; vertical-align: top; border-bottom: 1px solid var(--border); }
-.etk-def-table td.etk-def-pic-cell { width: 30%; min-width: 220px; max-width: 420px; }
-.etk-def-table td.etk-def-name { font-weight: 700; width: 30%; }
+.etk-def-table td.etk-def-pic-cell { width: 1%; }
+.etk-def-table td.etk-def-name { font-weight: 700; width: 26%; }
 .etk-def-table tr.etk-def-group-row td { padding-top: 12px; border-bottom: 0; background: var(--panel-soft); }
 .etk-def-table .etk-def-pic { display: block; }
-.etk-def-table .etk-def-pic > svg { width: 100%; max-width: 360px; }
+.etk-def-table .etk-def-pic > svg { width: clamp(220px, 15vw, 340px); max-width: none; }
 
 /* Карточка операции не шире окна: колонка сетки не растёт до самого широкого содержимого (таблицы, оснастка). */
 .etk-op { grid-template-columns: minmax(0, 1fr); }
