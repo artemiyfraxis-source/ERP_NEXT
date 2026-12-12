@@ -461,6 +461,71 @@ def _harness_17(cfg):
     cfg["route"] = {"blocks": blocks, "edges": edges}
 
 
+_WIRE_CUT = "Автомат резка + опрессовка — 4 провода, 2 ст."
+# 999К.4 КБ1 (demo, invented texts): the SHAPE of a real shop card — 8 kit blocks with one operation each, 4 branches with
+# 6–7 operations, 2 solder joints, a sleeve and the product; arrow items as long as on real cards (up to 36 characters,
+# lists of wires by colour). Mirrors frontend/src/pfSchemeFixtures.ts PF_REAL_16 (T2R, 12.12): the scheme tests and the
+# demo see the same card.
+_REAL_16_BLOCKS = [
+    ("k1", "Резка + обжим Б и Г — X7→X9", [_WIRE_CUT], "kit"),
+    ("k2", "Резка + обжим ABC, зачистка — X5, X6", [_WIRE_CUT], "kit"),
+    ("k3", "Резка + обжим DEF, зачистка — X8", [_WIRE_CUT], "kit"),
+    ("k4", "Резка хвостов + лужение", ["Резка хвостов проводов с лужением концов — 6 отрезков, 2 ст."], "kit"),
+    ("k5", "Резка + обжим T-AB2071, зачистка — X7, X9", [_WIRE_CUT], "kit"),
+    ("tubes", "Резка трубок", ["Резка трубок — 5 шт"], "kit"),
+    ("braid", "Резка оплётки", ["Резка оплётки ПЭТ-4 — 4 × 110…120 мм"], "kit"),
+    ("mark", "Маркировка", ["Печать маркировки на трубке ТМ-6 — «D», «K2», «P»"], "kit"),
+    ("a1", "Ветвь X5 «D», сторона А", ["Монтаж контактов в разъём X5 «D» — DF-04S-B4", "Надеть трубки и маркировку", "Опрессовка гильз",
+                                     "Обжим экрана X5", "Усадка трубок на ветви", "Усадка маркировки «D»"], ""),
+    ("a2", "Ветвь X6 «K2», сторона А", ["Монтаж контактов в разъём X6 «K2» — DF-06S-B4", "Свивка 2 пары", "Надеть трубки и маркировку",
+                                      "Опрессовка гильз", "Обжим экрана X6", "Усадка трубок на ветви", "Усадка маркировки «K2»"], ""),
+    ("a3", "Ветвь X7 «P», сторона А", ["Монтаж контактов в разъём X7 «P» — DF-04S-B4", "Свивка 2 пары", "Надеть трубки и маркировку",
+                                     "Опрессовка гильз", "Обжим экрана X7", "Усадка трубок на ветви", "Усадка маркировки «P»"], ""),
+    ("a4", "Ветвь X8 «M4», сторона А", ["Монтаж контактов в разъём X8 «M4» — DF-08S-B4", "Надеть трубки и маркировку", "Опрессовка гильз",
+                                      "Обжим экрана X8", "Усадка трубок на ветви", "Усадка маркировки «M4»"], ""),
+    ("s1", "Пайка С5, С6", ["Зачистка концов", "Пайка соединений", "Усадка трубок на пайке"], ""),
+    ("s2", "Пайка С7, С8", ["Зачистка концов", "Пайка соединений", "Усадка трубок на пайке"], ""),
+    ("hs", "ТУТ на месте В", ["Надеть ТУТ на жгут", "Усадка ТУТ на месте В"], ""),
+    ("final", "Кабельная сборка ЖД-16-01", ["Монтаж контактов в разъём X1 «ПИТ» — DF-12P",
+                                          "Проверка цепей по таблице — 24 цепи, 2 экрана"], "final"),
+]
+_REAL_16_EDGES = [
+    ("k1", "a4", "МС 0,2 серый, синий, розовый — 3 шт"), ("k2", "a1", "МС 0,5 синий, оранжевый — 2 шт"),
+    ("k2", "a2", "МС 0,12 жёлтый, синий — 2 шт"), ("k3", "a3", "МС 0,12 белый, серый — 2 шт"),
+    ("k4", "s1", "МС 0,2 синий ×2, белый ×2 — 4 шт"), ("k4", "s2", "МС 0,12 белый, синий — 2 шт"),
+    ("k5", "s1", "МС 0,2 синий ×2, белый, серый — 4 шт"),
+    ("tubes", "a1", "ТТК 6/2 — 1 шт"), ("tubes", "a2", "ТТК 6/2 — 1 шт"), ("tubes", "a3", "ТТК 6/2 — 1 шт"),
+    ("tubes", "a4", "ТТК 10/3 — 1 шт"), ("tubes", "s1", "ТТК 2/1 — 2 шт"), ("tubes", "s2", "ТТК 2/1 — 2 шт"),
+    ("tubes", "hs", "ТТК 10/3 — 1 шт"),
+    ("braid", "a1", "Оплётка ПЭТ-4 110 мм — 1 шт"), ("braid", "a2", "Оплётка ПЭТ-4 110 мм — 1 шт"),
+    ("braid", "a3", "Оплётка ПЭТ-4 120 мм — 1 шт"), ("braid", "a4", "Оплётка ПЭТ-4 110 мм — 1 шт"),
+    ("mark", "a1", "Маркировка «D» — 1 шт"), ("mark", "a2", "Маркировка «K2» — 1 шт"), ("mark", "a3", "Маркировка «P» — 1 шт"),
+    ("mark", "a4", "Маркировка «M4» — 1 шт"),
+    ("a1", "s1", "Ветвь X5 «D», сторона А"), ("a2", "s2", "Ветвь X6 «K2», сторона А"), ("a3", "s2", "Ветвь X7 «P», сторона А"),
+    ("a4", "hs", "Ветвь X8 «M4», сторона А"), ("s1", "hs", "Пайка С5, С6"), ("s2", "hs", "Пайка С7, С8"), ("hs", "final", "ТУТ на месте В"),
+]
+
+
+def _real_route(blocks, edges):
+    """A tweak that puts the given ПФ blocks over the fixture kit's operations (repeated as needed, each with its own
+    label) and the given arrows with what they carry."""
+    def tweak(cfg):
+        labels = [label for _, _, ops, _ in blocks for label in ops]
+        base = cfg["ops"]
+        cfg["ops"] = [json.loads(json.dumps(base[i % len(base)])) for i in range(len(labels))]
+        for op, label in zip(cfg["ops"], labels):
+            op["label"] = label
+        route, at = [], 1
+        for key, name, ops, kind in blocks:
+            block = {"key": key, "name": name, "ops": list(range(at, at + len(ops)))}
+            if kind:
+                block[kind] = True
+            route.append(block)
+            at += len(ops)
+        cfg["route"] = {"blocks": route, "edges": [{"from": a, "to": b, "item": item} for a, b, item in edges]}
+    return tweak
+
+
 def _card(eng, project, index, name, kit_file, qty, *, issue, tweak=None):
     cfg = json.loads(json.dumps(FIX[kit_file]["payload"]["config"]))
     cfg.update(projectNo=project, assemblyIndex=index, assemblyName=name, partQty=qty)
@@ -491,6 +556,9 @@ def techcards():
     # TC-E: the same ETK on 3 and 17 ПФ blocks (invented products), to see the scheme at all three sizes.
     S["card3pf"] = _card(eng, "999К.2", "КБ1", "Кабель К3, открытые концы (демо)", "kit-720К.-КБ1.json", 500, issue=True, tweak=_simple_3)
     S["card17pf"] = _card(eng, "999К.3", "КБ1", "Жгут ЖД-8 (демо)", "kit-708К.2-КБ1.json", 24, issue=True, tweak=_harness_17)
+    # T2R: the shape of a real shop card — 8 kits in the first column, long arrow items (invented texts).
+    S["card16real"] = _card(eng, "999К.4", "КБ1", "Жгут ЖД-16 (демо)", "kit-708К.2-КБ1.json", 500, issue=True,
+                            tweak=_real_route(_REAL_16_BLOCKS, _REAL_16_EDGES))
     # Комплектации создаются из Google-расчёта; демо-комплектацию для генератора кладёт seed_kitset.py прямо в базу.
     r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed_kitset.py")],
                        cwd=BACKEND, env=dict(os.environ, ERP_DATABASE_URL=DB_URL, PYTHONUTF8="1"),

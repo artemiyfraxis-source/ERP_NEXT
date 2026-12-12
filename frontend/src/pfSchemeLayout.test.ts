@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { EtkRoute } from "./api";
-import { PF_FIXTURES, PF_FIXTURE_17, PF_FIXTURE_6 } from "./pfSchemeFixtures";
-import { fitScale, PF_READABLE_SCALE, pfEdgePath, pfLinkLabel, pfSchemeGraph, pfSchemeLayout, pfSchemeView, type PfLayout, type PfOrientation } from "./pfSchemeLayout";
+import { PF_FIXTURES, PF_FIXTURE_17, PF_FIXTURE_6, PF_REAL, PF_REAL_10, PF_REAL_10B, PF_REAL_12, PF_REAL_16, type PfFixture } from "./pfSchemeFixtures";
+import { fitScale, PF_READABLE_SCALE, pfEdgePath, pfLabelCandidates, pfLinkLabel, pfSchemeGraph, pfSchemeLayout, pfSchemeView, pfTextWidth, type PfLayout,
+  type PfOrientation } from "./pfSchemeLayout";
 
 /** Холст схемы в окне ЭТК (окно 96 % ширины без шапки, вкладок, панели и низа) при экранах макета. */
 const VIEW_1366 = { width: 1300, height: 500 };
@@ -168,16 +169,17 @@ describe("раскладка схемы ПФ", () => {
     expect(layout.channels[0].lanes.map((lane) => lane.key)).toEqual(["kit:kit"]);
   });
 
-  it("стрелки разных источников не идут по одной линии (коридоры не совпадают)", () => {
-    // Три длинных входа в «d» мимо высокого «m»: два уходят на одну сторону: коридоры обязаны разойтись.
+  it("стрелки разных источников не идут по одной линии (коридоры не совпадают) — кроме ствола комплектов", () => {
+    // Три длинных входа в «d» мимо высокого «m»: два уходят на одну сторону: коридоры обязаны разойтись. Стрелки
+    // комплектов в один блок через колонку — один ствол (T2R): им по одной линии можно.
     const nodes = [
       { key: "a", order: 1, width: 100, height: 40, kit: true }, { key: "b", order: 2, width: 100, height: 40, kit: true },
       { key: "c", order: 5, width: 100, height: 40, kit: true }, { key: "m", order: 3, width: 100, height: 120 }, { key: "d", order: 4, width: 100, height: 40 },
     ];
     const links = [{ from: "a", to: "m", kit: true }, { from: "m", to: "d" }, { from: "a", to: "d", kit: true }, { from: "b", to: "d", kit: true }, { from: "c", to: "d", kit: true }];
     for (const layout of [pfSchemeLayout(nodes, links), ...CASES.map((size) => pfSchemeView(PF_FIXTURES[size].route, VIEW_2560).layout)]) {
-      const segments = layout.edges.flatMap((edge) => edge.points.slice(1).map((point, index) => ({ from: edge.from, a: edge.points[index], b: point })));
-      const shared = segments.flatMap((one, i) => segments.slice(i + 1).filter((two) => two.from !== one.from).filter((two) => {
+      const segments = layout.edges.flatMap((edge) => edge.points.slice(1).map((point, index) => ({ from: edge.from, kit: edge.kit, a: edge.points[index], b: point })));
+      const shared = segments.flatMap((one, i) => segments.slice(i + 1).filter((two) => two.from !== one.from && !(one.kit && two.kit)).filter((two) => {
         const flat = (s: typeof one, axis: 0 | 1) => Math.abs(s.a[axis] - s.b[axis]) < 0.01;
         for (const axis of [0, 1] as const) {
           const other = axis === 0 ? 1 : 0;
@@ -205,8 +207,12 @@ describe("раскладка схемы ПФ", () => {
     const lr = pfSchemeView(PF_FIXTURE_6.route, VIEW_2560).layout.edges.find((edge) => edge.label === "6 проводов ×6")!;
     const end = lr.points[lr.points.length - 1];
     expect(lr.labelAt).toEqual({ x: end[0] - 6, y: end[1] - 2, align: "end" });
-    const tb = pfSchemeView(PF_FIXTURE_6.route, VIEW_PHONE, { orientation: "TB", size: "phone" }).layout.edges.find((edge) => edge.label === "6 проводов ×6")!;
+    // Телефон (TB): подписей у стрелок комплекта нет; у остальных — справа от точки входа.
+    expect(pfSchemeView(PF_FIXTURE_6.route, VIEW_PHONE, { orientation: "TB", size: "phone" }).layout.edges.find((edge) => edge.label === "6 проводов ×6")!.labelAt).toBeNull();
+    const nodes = [{ key: "a", order: 1, width: 168, height: 60 }, { key: "b", order: 2, width: 168, height: 60 }];
+    const tb = pfSchemeLayout(nodes, [{ from: "a", to: "b", label: "ветвь" }], { orientation: "TB", gapMain: 34 }).edges[0];
     expect(tb.labelAt?.align).toBe("start");
+    expect(tb.text).toBe("ветвь");
     expect(pfSchemeView(PF_FIXTURE_6.route, VIEW_2560).layout.edges.find((edge) => edge.from === "s1")?.labelAt).toBeNull();
   });
 
@@ -234,7 +240,8 @@ describe("вписать в окно", () => {
     const fit = fitScale({ width: 1000, height: 200 }, { width: 1064, height: 572 });
     expect(fit.scale).toBeCloseTo(1);
     expect(fit.x).toBeCloseTo(32);
-    expect(fit.y).toBeCloseTo(24 + (500 - 200) / 2);
+    // Поля ровные (24 сверху и снизу): легенда — строкой под окном, не поверх схемы.
+    expect(fit.y).toBeCloseTo(24 + (524 - 200) / 2);
   });
 
   it("вписывает схемы на 3, 6 и 17 блоков в окно при 1366 и 2560 читаемым масштабом", () => {
@@ -243,7 +250,7 @@ describe("вписать в окно", () => {
       expect(scheme.fit.fits, `${size} при ${name}`).toBe(true);
       expect(scheme.fit.scale, `${size} при ${name}`).toBeGreaterThanOrEqual(PF_READABLE_SCALE);
       expect(scheme.layout.width * scheme.fit.scale).toBeLessThanOrEqual(view.width - 64 + 0.01);
-      expect(scheme.layout.height * scheme.fit.scale).toBeLessThanOrEqual(view.height - 72 + 0.01);
+      expect(scheme.layout.height * scheme.fit.scale).toBeLessThanOrEqual(view.height - 48 + 0.01);
     }
   });
 
@@ -260,5 +267,177 @@ describe("вписать в окно", () => {
     const { layout } = pfSchemeView(PF_FIXTURE_6.route, VIEW_2560, { sizes });
     expect(layout.blocks.every((rect) => rect.width === 300 && rect.height === 140)).toBe(true);
     expect(crossings(layout)).toEqual([]);
+  });
+});
+
+/* ── T2R: формы настоящих карточек (тексты выдуманы, длины — как у настоящих) ── */
+
+/** Холст схемы в листе ТК: 2560×1300 и 1366×768 (холст не ниже 460 при 768 по высоте, легенда — под холстом). */
+const REAL_2560 = { width: 2420, height: 800 };
+const REAL_1366 = { width: 1272, height: 460 };
+const REAL_1600 = { width: 1500, height: 560 };
+const REAL_VIEWS = [REAL_2560, REAL_1600, REAL_1366];
+const fitFor = (view: { width: number }) => ({ size: view.width > 1060 ? "wide" as const : "narrow" as const, fit: { max: view.width >= 1800 ? 1.4 : 1.15 } });
+const REAL_ALL = Object.values(PF_REAL);
+
+/** Подписи на схеме — прямоугольники (низ — `labelAt.y`, высота 15, ширина — оценка pfTextWidth). */
+function labelAreas(layout: PfLayout) {
+  return layout.edges.filter((edge) => edge.text && edge.labelAt).map((edge) => {
+    const width = pfTextWidth(edge.text), at = edge.labelAt!;
+    const x0 = at.align === "end" ? at.x - width : at.x;
+    return { edge, x0, x1: x0 + width, y0: at.y - 15, y1: at.y };
+  });
+}
+
+describe("схема на формах настоящих карточек (T2R)", () => {
+  it("анонимные формы держат число блоков, операций в блоке и длины названий и подписей настоящих карточек", () => {
+    const names = (fixture: PfFixture) => fixture.route.blocks.map((block) => block.name.length);
+    const items = (fixture: PfFixture) => fixture.route.edges.map((edge) => (edge.item ?? "").length);
+    const near = (got: number[], want: number[]) => got.length === want.length && got.every((value, index) => Math.abs(value - want[index]) <= 6);
+    expect(PF_REAL_16.route.blocks.map((block) => block.ops.length)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 6, 7, 7, 6, 3, 3, 2, 2]);
+    expect(near(names(PF_REAL_16), [27, 36, 32, 23, 41, 12, 13, 10, 23, 24, 23, 24, 12, 12, 14, 25])).toBe(true);
+    expect(near(items(PF_REAL_16), [37, 30, 28, 28, 30, 28, 36, 14, 14, 14, 15, 14, 14, 15, 26, 26, 26, 26, 21, 22, 21, 22, 23, 24, 23, 24, 12, 12, 14])).toBe(true);
+    expect(PF_REAL_10.route.blocks.map((block) => block.ops.length)).toEqual([1, 1, 1, 1, 1, 1, 5, 3, 2, 7]);
+    expect(near(items(PF_REAL_10), [31, 37, 23, 32, 14, 14, 14, 27, 121, 29, 18, 14])).toBe(true);
+    expect(PF_REAL_12.route.blocks.map((block) => block.ops.length)).toEqual([1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 3, 2]);
+    expect(near(items(PF_REAL_12), [86, 38, 32, 14, 23, 23, 24, 74, 27, 152, 49, 49, 22, 22, 22, 23, 17])).toBe(true);
+    expect(Math.max(...items(PF_REAL_10B))).toBeGreaterThanOrEqual(200);
+  });
+
+  it("мир — только блоки и стрелки, от нуля: без пустых полей и без подписей; коридор в обход колонки — внутри мира", () => {
+    for (const fixture of [...REAL_ALL, ...CASES.map((size) => PF_FIXTURES[size])]) for (const view of REAL_VIEWS) {
+      const { layout } = pfSchemeView(fixture.route, view, fitFor(view));
+      const xs = [...layout.blocks.flatMap((rect) => [rect.x, rect.x + rect.width]), ...layout.edges.flatMap((edge) => edge.points.map(([x]) => x))];
+      const ys = [...layout.blocks.flatMap((rect) => [rect.y, rect.y + rect.height]), ...layout.edges.flatMap((edge) => edge.points.map(([, y]) => y))];
+      const name = `${fixture.project} ${view.width}`;
+      expect(Math.min(...xs), name).toBeCloseTo(0);
+      expect(Math.min(...ys), name).toBeCloseTo(0);
+      expect(Math.max(...xs), name).toBeCloseTo(layout.width);
+      expect(Math.max(...ys), name).toBeCloseTo(layout.height);
+    }
+  });
+
+  it("16 блоков: при 2560 — полные блоки читаемо, при 1366 — свёрнутые не мельче 0,7; масштаб заполняет окно по тесной стороне", () => {
+    const big = pfSchemeView(PF_REAL_16.route, REAL_2560, fitFor(REAL_2560));
+    expect(big.compact).toBe(false);
+    expect(big.fit.scale).toBeGreaterThanOrEqual(0.8);
+    const small = pfSchemeView(PF_REAL_16.route, REAL_1366, fitFor(REAL_1366));
+    expect(small.compact).toBe(true);
+    expect(small.fit.scale).toBeGreaterThanOrEqual(0.7);
+    for (const [scheme, view] of [[big, REAL_2560], [small, REAL_1366], ...REAL_ALL.map((fixture) => [pfSchemeView(fixture.route, REAL_1600, fitFor(REAL_1600)), REAL_1600] as const)] as const) {
+      const room = { width: view.width - 64, height: view.height - 48 };
+      const used = Math.max(scheme.layout.width * scheme.fit.scale / room.width, scheme.layout.height * scheme.fit.scale / room.height);
+      const max = view.width >= 1800 ? 1.4 : 1.15;
+      if (scheme.fit.scale < max - 0.001) expect(used).toBeCloseTo(1, 2);
+    }
+  });
+
+  it("10 блоков при 1366: вся схема в окне — блоки и стрелки внутри полей, ничего под легендой (она под окном)", () => {
+    const scheme = pfSchemeView(PF_REAL_10.route, REAL_1366, fitFor(REAL_1366));
+    const { scale, x, y } = scheme.fit;
+    const points = [...scheme.layout.blocks.flatMap((rect) => [[rect.x, rect.y], [rect.x + rect.width, rect.y + rect.height]]), ...scheme.layout.edges.flatMap((edge) => edge.points)];
+    points.forEach(([px, py]) => {
+      expect(x + px * scale).toBeGreaterThanOrEqual(31.9);
+      expect(x + px * scale).toBeLessThanOrEqual(REAL_1366.width - 31.9);
+      expect(y + py * scale).toBeGreaterThanOrEqual(23.9);
+      expect(y + py * scale).toBeLessThanOrEqual(REAL_1366.height - 23.9);
+    });
+  });
+
+  it("высокая колонка комплектов — в две подколонки «ёлочкой», пока полные блоки так читаются; стрелки левой идут между блоками правой", () => {
+    const scheme = pfSchemeView(PF_REAL_16.route, REAL_1600, fitFor(REAL_1600));
+    expect(scheme.compact).toBe(false);
+    expect(scheme.layout.split).toBe(true);
+    expect(scheme.fit.scale).toBeGreaterThanOrEqual(PF_READABLE_SCALE);
+    const kits = scheme.layout.blocks.filter((rect) => rect.column === 0);
+    expect(new Set(kits.map((rect) => rect.x)).size).toBe(2);
+    // По номеру ПФ: 1 слева, 2 справа ниже, 3 слева…
+    const order = (key: string) => PF_REAL_16.route.blocks.findIndex((block) => block.key === key);
+    kits.forEach((rect) => expect(rect.x === Math.min(...kits.map((item) => item.x))).toBe(order(rect.key) % 2 === 0));
+    expect(crossings(scheme.layout)).toEqual([]);
+    const plain = pfSchemeView(PF_REAL_16.route, REAL_1600, { ...fitFor(REAL_1600), compact: false });
+    const tall = (layout: PfLayout) => Math.max(...layout.blocks.filter((rect) => rect.column === 0).map((rect) => rect.y + rect.height)) - Math.min(...layout.blocks.filter((rect) => rect.column === 0).map((rect) => rect.y));
+    expect(tall(scheme.layout)).toBeLessThan(tall(pfSchemeLayout(PF_REAL_16.route.blocks.map((block, index) => ({ key: block.key, order: index + 1, width: 252, height: 77, kit: block.kit })), [])) * 0.7);
+    expect(plain.layout.split).toBe(true); // и при «не сворачивать» — лучший из полных
+  });
+
+  it("подпись — только в своём промежутке перед потребителем: не на блоке, не на другой подписи, не шире промежутка", () => {
+    for (const fixture of [...REAL_ALL, PF_FIXTURE_6]) for (const view of REAL_VIEWS) {
+      const { layout } = pfSchemeView(fixture.route, view, fitFor(view));
+      const areas = labelAreas(layout);
+      const name = `${fixture.project} ${view.width}`;
+      const rect = new Map(layout.blocks.map((item) => [item.key, item]));
+      areas.forEach((area, index) => {
+        layout.blocks.forEach((block) => {
+          const over = area.x0 < block.x + block.width && block.x < area.x1 && area.y0 < block.y + block.height && block.y < area.y1;
+          expect(over, `${name}: «${area.edge.text}» на ${block.key}`).toBe(false);
+        });
+        areas.slice(index + 1).forEach((other) => {
+          const over = area.x0 < other.x1 && other.x0 < area.x1 && area.y0 < other.y1 && other.y0 < area.y1;
+          expect(over, `${name}: «${area.edge.text}» на «${other.edge.text}»`).toBe(false);
+        });
+        const target = rect.get(area.edge.to)!;
+        const channel = layout.channels[target.column - 1];
+        expect(area.x0, `${name}: «${area.edge.text}» левее промежутка`).toBeGreaterThanOrEqual(channel.from);
+        expect(area.x1).toBeLessThanOrEqual(target.x);
+      });
+    }
+  });
+
+  it("длинная подпись сокращается до главного или прячется; полная остаётся в `label`", () => {
+    const { layout } = pfSchemeView(PF_REAL_12.route, REAL_1366, fitFor(REAL_1366));
+    const long = layout.edges.find((edge) => edge.label.length > 140)!;
+    expect(long.text === "" || long.text.length < 20).toBe(true);
+    expect(long.label.length).toBeGreaterThan(140);
+    layout.edges.filter((edge) => edge.text).forEach((edge) => expect(pfLabelCandidates(edge.label).includes(edge.text) || edge.trunk).toBe(true));
+  });
+
+  it("подписи макета 02 («6 проводов», «метка A6», «оплётка», «трубки ТУТ») видны целиком при 1366 и 2560", () => {
+    for (const view of [VIEW_1366, VIEW_2560, REAL_1366]) {
+      const { layout } = pfSchemeView(PF_FIXTURE_6.route, view, fitFor(view));
+      const shown = layout.edges.filter((edge) => edge.label).map((edge) => edge.text);
+      expect(shown, `${view.width}`).toEqual(expect.arrayContaining(["6 проводов ×6", "трубки ТУТ", "метка A6", "метка B3", "оплётка"]));
+    }
+  });
+
+  it("у свёрнутых блоков стрелки комплекта без подписей; стрелки комплекта в блок через колонку — одним стволом через ближайший промежуток", () => {
+    const small = pfSchemeView(PF_REAL_16.route, REAL_1366, fitFor(REAL_1366)).layout;
+    expect(small.edges.filter((edge) => edge.kit).every((edge) => !edge.text)).toBe(true);
+    const { layout } = pfSchemeView(PF_REAL_16.route, REAL_2560, fitFor(REAL_2560));
+    const far = layout.edges.filter((edge) => edge.trunk);
+    expect(far.map((edge) => `${edge.from}>${edge.to}`).sort()).toEqual(["k4>s1", "k4>s2", "k5>s1", "tubes>hs", "tubes>s1", "tubes>s2"]);
+    const ends = new Map<string, string>();
+    far.forEach((edge) => {
+      const end = edge.points[edge.points.length - 1].join(",");
+      expect(ends.get(edge.to) ?? end, `ствол в ${edge.to}`).toBe(end);
+      ends.set(edge.to, end);
+    });
+    // Ствол подписан один раз: «из N комплектов» или полный перечень.
+    expect(far.filter((edge) => edge.to === "s1" && edge.text).length).toBeLessThanOrEqual(1);
+    // Ни один ствол не обходит схему: точки — в пределах блоков по высоте.
+    const top = Math.min(...layout.blocks.map((rect) => rect.y)), bottom = Math.max(...layout.blocks.map((rect) => rect.y + rect.height));
+    far.forEach((edge) => edge.points.forEach(([, y]) => { expect(y).toBeGreaterThanOrEqual(top); expect(y).toBeLessThanOrEqual(bottom); }));
+    expect(crossings(layout)).toEqual([]);
+    // Больше трёх комплектов — одна общая шина в первом промежутке.
+    expect(layout.channels[0].lanes.filter((lane) => lane.key.startsWith("kit:")).map((lane) => lane.key)).toEqual(["kit:bus"]);
+  });
+});
+
+describe("сокращение подписи стрелки", () => {
+  it("полная → первый пункт перечня и «…» → сколько (сумма одной единицы, ×N) → первая часть и «…»", () => {
+    expect(pfLabelCandidates("МС 0,5 синий, оранжевый — 2 шт")).toEqual(["МС 0,5 синий, оранжевый — 2 шт", "2 шт"]);
+    expect(pfLabelCandidates("МС 0,35 синий — 1 шт, МС 0,35 оранжевый — 1 шт")).toEqual(["МС 0,35 синий — 1 шт, МС 0,35 оранжевый — 1 шт", "МС 0,35 синий — 1 шт, …", "2 шт"]);
+    expect(pfLabelCandidates("метка A6 ×2")).toEqual(["метка A6 ×2", "×2"]);
+    expect(pfLabelCandidates("Маркировка «A» — 1 шт · ×3")).toEqual(["Маркировка «A» — 1 шт · ×3", "1 шт ×3"]);
+    expect(pfLabelCandidates("Ветвь X5 «D», сторона А")).toEqual(["Ветвь X5 «D», сторона А", "Ветвь X5 «D»…"]);
+    expect(pfLabelCandidates("Провод — 2 м, трубка — 1 шт")).toEqual(["Провод — 2 м, трубка — 1 шт", "Провод — 2 м, …", "Провод…"]);
+    expect(pfLabelCandidates("оплётка")).toEqual(["оплётка"]);
+    expect(pfLabelCandidates("")).toEqual([]);
+  });
+
+  it("ширина подписи без DOM растёт с текстом и учитывает поля", () => {
+    expect(pfTextWidth("")).toBe(8);
+    expect(pfTextWidth("2 шт")).toBeLessThan(pfTextWidth("Маркировка «D» — 1 шт"));
+    expect(pfTextWidth("6 проводов ×6")).toBeGreaterThan(70);
   });
 });

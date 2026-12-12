@@ -4,8 +4,7 @@ import type { PfArt } from "./etkPfArt";
 import { etkPfComponentInputs, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, formatDuration, formatTimeTotal, opNumber, timeNotSet,
   type EtkPfGroup, type EtkPfOperation } from "./etkRoute";
 import { CableArt } from "./RouteCanvas";
-import { PF_BLOCK, PF_READABLE_SCALE, fitScale, pfBlockSize, pfSchemeGraph, pfSchemeLayout, type PfFitOptions, type PfLayout, type PfOrientation,
-  type PfSchemeNode } from "./pfSchemeLayout";
+import { PF_FIT_PADS, pfSchemeChoose, pfSchemeGraph, type PfFitOptions, type PfLayout, type PfOrientation, type PfSchemeNode } from "./pfSchemeLayout";
 import { pluralRu } from "./tcGenLogic";
 import "./PfScheme.css";
 
@@ -14,7 +13,9 @@ import "./PfScheme.css";
    по дорожкам между колонками (раскладка — pfSchemeLayout, T1), подписи у стрелок — что передаётся. Фон тянется рукой,
    колесо меняет масштаб, «− % +» и «Вписать» в строке инструментов; масштаб помнится в браузере. Схема крупная для окна
    (полные блоки мельче PF_READABLE_SCALE) — блоки свёрнуты в строку «ПФ 11 Сросток С2», операции — во всплывающей
-   карточке по щелчку. Карточка выбранного блока: входы (три и «ещё N»), эскиз ПФ в полосе фиксированной высоты, выход,
+   карточке по щелчку. Мир схемы — блоки и стрелки; легенда и подсказка — строкой под окном, поверх схемы ничего нет.
+   Подпись стрелки стоит только в своём промежутке перед потребителем: не влезла — короче («2 шт»), иначе её нет;
+   полная — в подсказке стрелки и во входах карточки блока (T2R, 12.12). Карточка выбранного блока: входы (три и «ещё N»), эскиз ПФ в полосе фиксированной высоты, выход,
    кнопки «Открыть операции», «ЭТК ПФ», «Задание». Первый щелчок по блоку выбирает его (связи и соседи горят), щелчок по
    операции выбранного блока открывает её; щелчок по фону или Esc снимает выбор.
 
@@ -126,8 +127,8 @@ export const PF_ZOOM_MIN = 0.3;
 export const PF_ZOOM_MAX = 2;
 const ZOOM_STEP = 0.1;
 const INPUTS_SHOWN = 3;
-/** Поля окна вокруг схемы: снизу — место под легенду. */
-const FIT: PfFitOptions = { padX: 32, padTop: 24, padBottom: 48 };
+/** Поля окна вокруг схемы: легенда — под окном, поля ровные. */
+const FIT: PfFitOptions = { ...PF_FIT_PADS };
 const FIT_PHONE: PfFitOptions = { padX: 12, padTop: 14, padBottom: 14 };
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
 
@@ -174,6 +175,20 @@ export function pfMinutes(minutes: number, unknown = 0): string {
 const times = (value: number) => `×${String(Math.round(value * 1000) / 1000).replace(".", ",")}`;
 
 type Sizes = { cls: string; map: Map<string, { width: number; height: number }> };
+
+/** Ширина подписи стрелки шрифтом экрана (11,5 px, поля 4 + 4); без canvas (тесты) — оценка раскладки. */
+function labelMeasure(): ((text: string) => number) | undefined {
+  if (typeof document === "undefined" || typeof navigator === "undefined" || /jsdom/i.test(navigator.userAgent)) return undefined;
+  const context = document.createElement("canvas").getContext("2d");
+  if (!context) return undefined;
+  context.font = `11.5px ${getComputedStyle(document.body).fontFamily || "sans-serif"}`;
+  const cache = new Map<string, number>();
+  return (text) => {
+    let width = cache.get(text);
+    if (width == null) { width = Math.ceil(context.measureText(text).width + 9); cache.set(text, width); }
+    return width;
+  };
+}
 type Zoom = { scale: number | null; dx: number; dy: number };
 
 export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
@@ -232,35 +247,28 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const inputsOf = useMemo(() => new Map(etkRouteDiagram(route).columns.flatMap((column) => column.boxes).map((box) => [box.key, box.inputs])), [route]);
   const nodeOf = useMemo(() => new Map(graph.nodes.map((node) => [node.key, node])), [graph]);
 
-  // Раскладка: полные блоки по измеренным размерам (первый кадр — оценка pfBlockSize); полные мельче читаемого — свёрнутые.
-  const gapMain = size === "phone" ? 34 : size === "narrow" ? 52 : 84;
+  // Раскладка (pfSchemeChoose): полные блоки по измеренным размерам (первый кадр — оценка pfBlockSize), комплекты в две
+  // подколонки или свёрнутые блоки — когда полные не читаются; подписи стрелок меряются шрифтом экрана.
+  const measure = useMemo(() => labelMeasure(), []);
   const scheme = useMemo(() => {
-    const build = (compact: boolean) => {
-      const metrics = compact && size !== "phone" ? PF_BLOCK.compact : PF_BLOCK[size];
+    const sizes = (compact: boolean) => {
       const measured = compact ? compactSizes : fullSizes;
-      const cls = `${size}|${compact ? "c" : "f"}`;
-      const nodes = graph.nodes.map((node) => {
-        const own = measured.cls === cls ? measured.map.get(node.key) : undefined;
-        return { key: node.key, order: node.number, kit: node.kit, ...(own ?? pfBlockSize(node, metrics, compact)), width: metrics.width };
-      });
-      const layout = pfSchemeLayout(nodes, graph.links, { orientation, gapMain: compact && size !== "phone" ? 52 : gapMain, gapCross: size === "phone" ? 14 : compact ? 12 : 20 });
-      const fit = fitScale(layout, view.width > 0 ? view : { width: layout.width + 64, height: layout.height + 72 }, fitOptions);
-      return { layout, fit, compact, metrics, cls };
+      return measured.cls === `${size}|${compact ? "c" : "f"}` ? measured.map : undefined;
     };
-    if (compactProp === true) return build(true);
-    const full = build(false);
-    if (compactProp === false || view.width <= 0 || full.fit.scale >= PF_READABLE_SCALE) return full;
-    return build(true);
+    const chosen = pfSchemeChoose(graph, view.width > 0 ? view : { width: 0, height: 0 }, {
+      orientation, size, compact: compactProp === "auto" ? undefined : compactProp, fit: fitOptions, sizes, measure,
+    });
+    return { ...chosen, cls: `${size}|${chosen.compact ? "c" : "f"}` };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graph, size, orientation, compactProp, fullSizes, compactSizes, view.width, view.height, gapMain]);
+  }, [graph, size, orientation, compactProp, fullSizes, compactSizes, view.width, view.height, measure]);
   const { layout, fit, compact } = scheme;
 
   // Масштаб и сдвиг: выбранный (кнопки, колесо; помнится) или «вписать»; сдвиг — рукой, от центра схемы.
   const scale = zoom.scale ?? fit.scale;
-  const room = { width: view.width > 0 ? view.width : layout.width * scale + 64, height: view.height > 0 ? view.height : layout.height * scale + 72 };
+  const room = { width: view.width > 0 ? view.width : layout.width * scale + 64, height: view.height > 0 ? view.height : layout.height * scale + 48 };
   const pads = size === "phone" ? FIT_PHONE : FIT;
   const baseX = (room.width - layout.width * scale) / 2;
-  const baseY = (pads.padTop ?? 24) + (room.height - (pads.padTop ?? 24) - (pads.padBottom ?? 48) - layout.height * scale) / 2;
+  const baseY = (pads.padTop ?? 24) + (room.height - (pads.padTop ?? 24) - (pads.padBottom ?? 24) - layout.height * scale) / 2;
   const x = baseX + zoom.dx, y = baseY + zoom.dy;
   const transform = useRef({ x, y, scale });
   transform.current = { x, y, scale };
@@ -274,7 +282,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       const point = at ?? { x: room.width / 2, y: room.height / 2 };
       const wx = (point.x - now.x) / now.scale, wy = (point.y - now.y) / now.scale;
       const nextBaseX = (room.width - layout.width * value) / 2;
-      const nextBaseY = (pads.padTop ?? 24) + (room.height - (pads.padTop ?? 24) - (pads.padBottom ?? 48) - layout.height * value) / 2;
+      const nextBaseY = (pads.padTop ?? 24) + (room.height - (pads.padTop ?? 24) - (pads.padBottom ?? 24) - layout.height * value) / 2;
       return { scale: value, dx: point.x - wx * value - nextBaseX, dy: point.y - wy * value - nextBaseY };
     });
     // В браузер — после конца жеста (пауза колеса), не на каждый шаг; «Вписать» забывает сразу.
@@ -312,7 +320,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const top = Math.min(Math.max(node.getBoundingClientRect().top, 0), window.innerHeight / 2);
     const screen = Math.max(320, window.innerHeight - top - 24);
     const width = view.width || layout.width + 64;
-    const natural = layout.height * Math.min(1, (width - 64) / Math.max(1, layout.width)) + 72;
+    const natural = layout.height * Math.min(1, (width - 64) / Math.max(1, layout.width)) + 48;
     const next = Math.round(clamp(natural, 280, screen));
     if (Math.abs(next - autoHeight) > 2) setAutoHeight(next);
   });
@@ -518,8 +526,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
         <span>{pfMinutes(node.unitMinutes, node.unknownOperations)}{timeNotSet(node.unitMinutes, node.unknownOperations) ? "" : " на изделие"}</span>
         {next.length > 0 && <span>→ {next.map((item) => `ПФ ${item.number} «${item.name}»`).join(", ")}</span>}
       </div>
-      {output && <div className="pfs-pop-out" aria-label={`Выход ${label}`}><span title={output.title || undefined}>→ {output.name || "—"}</span>
-        <span className="num">{output.qty}</span></div>}
+      {output && output.qty && <div className="pfs-pop-out" aria-label={`Выход ${label}`} title={output.title || undefined}>
+        Выход: <b className="num">{output.qty}</b> на тираж</div>}
       {((onPick || onOpenPf || href) && operations.length > 0 || hasSketch) && <div className="pfs-pop-actions">
         {onPick && operations.length > 0 && <button type="button" className="secondary small" onClick={() => onPick(operations[0].position)}>Открыть операции</button>}
         {onOpenPf && operations.length > 0 && <button type="button" className="secondary small" title="Открыть ЭТК этого ПФ" aria-label="Открыть ЭТК этого ПФ" onClick={() => onOpenPf(node.key)}>ЭТК ПФ</button>}
@@ -548,7 +556,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   })();
   const anyKit = graph.nodes.some((node) => node.kit);
   const anyPer = graph.nodes.some((node) => node.perText && !node.final && !(compact && node.kit)) || layout.edges.some((edge) => edge.label.includes("×"));
-  const anyLabel = layout.edges.some((edge) => edge.label);
+  const anyLabel = layout.edges.some((edge) => edge.text);
   const wide = room.width > 1100;
   const arrowId = `pfs-arrow-${uid}`, kitArrowId = `pfs-arrow-kit-${uid}`, hotArrowId = `pfs-arrow-on-${uid}`;
 
@@ -581,25 +589,30 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
           {[...layout.edges].sort((a, b) => Number(b.kit) - Number(a.kit)).map((edge) => {
             const on = hot != null && (edge.from === hot || edge.to === hot);
             return <path key={`${edge.from}>${edge.to}`} d={edge.path} markerEnd={`url(#${on ? hotArrowId : edge.kit ? kitArrowId : arrowId})`}
-              className={`pfs-edge${edge.kit ? " kit" : ""}${on ? " on" : hot ? " dim" : ""}`}>
-              <title>{`${names.get(edge.from)} → ${names.get(edge.to)}${edge.label ? `: ${edge.label}` : ""}`}</title>
-            </path>;
+              className={`pfs-edge${edge.kit ? " kit" : ""}${on ? " on" : hot ? " dim" : ""}`} />;
           })}
+          {/* Подсказка стрелки — полная подпись: невидимая широкая линия поверх (сама схема мышь не ловит). */}
+          {layout.edges.map((edge) => <path key={`h:${edge.from}>${edge.to}`} d={edge.path} className="pfs-edge-hit">
+            <title>{`${names.get(edge.from)} → ${names.get(edge.to)}${edge.label ? `: ${edge.label}` : ""}`}</title>
+          </path>)}
         </svg>
-        {layout.edges.filter((edge) => edge.label && edge.labelAt && !(orientation === "TB" && edge.kit)).map((edge) => <span key={`l:${edge.from}>${edge.to}`}
-          className={`pfs-label${edge.labelAt!.align === "start" ? " start" : ""}${hot && edge.from !== hot && edge.to !== hot ? " dim" : ""}`}
-          title={`${names.get(edge.from)} → ${names.get(edge.to)}: ${edge.label}`} style={{ left: edge.labelAt!.x, top: edge.labelAt!.y }}>{edge.label}</span>)}
+        {layout.edges.filter((edge) => edge.text && edge.labelAt).map((edge) => <span key={`l:${edge.from}>${edge.to}`}
+          className={`pfs-label${edge.labelAt!.align === "start" ? " start" : ""}${edge.kit ? " kit" : ""}${hot && edge.from !== hot && edge.to !== hot ? " dim" : ""}`}
+          title={`${names.get(edge.from)} → ${names.get(edge.to)}: ${edge.trunk ? layout.edges.filter((other) => other.trunk && other.to === edge.to).map((other) => other.label).filter(Boolean).join("; ") : edge.label}`}
+          style={{ left: edge.labelAt!.x, top: edge.labelAt!.y }}>{edge.text}</span>)}
         {graph.nodes.map(blockView)}
       </div>
       {overlay && <div className="pfs-overlay">{overlay(geometry)}</div>}
       {card}
-      {orientation === "LR" && <div className="pfs-legend" aria-label="Обозначения">
+    </div>
+    {orientation === "LR" && <div className="pfs-foot">
+      <div className="pfs-legend" aria-label="Обозначения">
         {anyKit && <span><i className="kit" />комплект — набор деталей на всё изделие</span>}
         <span><i className="final" />изделие</span>
         {anyPer && <span><b>×N</b> — штук на одну штуку следующего ПФ (изделия)</span>}
-        {anyLabel && <span>подпись у стрелки — что передаётся</span>}
-      </div>}
-      {orientation === "LR" && wide && <div className="pfs-hint">тяните фон — двигать · {wheelZoom ? "колесо" : "Ctrl + колесо"} — масштаб · щелчок по блоку — {compact ? "его операции" : "связи и карточка"}</div>}
-    </div>
+        {anyLabel && <span>подпись у стрелки — что передаётся, полностью — в подсказке стрелки</span>}
+      </div>
+      {wide && <div className="pfs-hint">тяните фон — двигать · {wheelZoom ? "колесо" : "Ctrl + колесо"} — масштаб · щелчок по блоку — {compact ? "его операции" : "связи и карточка"}</div>}
+    </div>}
   </section>;
 }
