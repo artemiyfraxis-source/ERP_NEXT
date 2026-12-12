@@ -1,7 +1,7 @@
 // Рисунки операций листа ТК «У станка» — макеты. Изделие выдуманное: 999К.1 · КБ1 «Жгут датчиков ЖД-1 (демо)».
 // Адрес: figures.html?fig=1..9&v=normal|gap|calc|large|large-gap|braid[&full=1]; без параметров — галерея.
 const W = 966; // ширина viewBox = ширина блока рисунка в листе при окне 1366
-const C = { red: "#d32f2f", black: "#222", yellow: "#f2c200", green: "#2e9d48", blue: "#1e6fd0", white: "#f4f4f4" };
+const C = { gray: "#9aa3aa", red: "#d32f2f", black: "#222", yellow: "#f2c200", green: "#2e9d48", blue: "#1e6fd0", white: "#f4f4f4" };
 const N = { red: "красный", black: "чёрный", yellow: "жёлтый", green: "зелёный", blue: "синий", white: "белый" };
 const CU = "#d9a46a"; // медная жила
 const DEFS = `<defs><marker id="ar" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#5f6b85"/></marker>
@@ -281,6 +281,51 @@ function fig7(v) {
   return svg(316, s);
 }
 
+// ---------- 7б. Трубка и метка по данным самой карты (без снимка генератора): надеть / усадить на провода, разъём, сросток, жгут ----------
+function fig7doc(v) {
+  const TEAL = "#0e6f68", gap = v === "doc-gap";
+  const strands = (list, x0, x1, top) => list.map(([n, c], i) => wl(x0, top + 7 + i * 22, x1, top + 7 + i * 22, c, 17, "butt") + t(x1 + 14, top + 12 + i * 22, n)).join("");
+  const wires2 = [["ПВС 0,5 красный", "red"], ["ПВС 0,5 чёрный", "black"]];
+  const legend = (y, line, chips) => { let s = `<text x="24" y="${y}" class="l b">${line}</text>`; return s + chips.map(([x, txt]) => chip(x, y - 5, txt)).join(""); };
+  const foot = (y) => t(24, y, "Положение и длина участка на рисунке не в масштабе; расстояния от колодки в карте операции нет — место по чертежу.", "m");
+  const tubeBox = (x, w, top, h, on, fill, label) => `<rect x="${x}" y="${top - 6 - (on ? 6 : 0)}" width="${w}" height="${h - 2 + (on ? 12 : 0)}" rx="10" fill="${fill}" fill-opacity="${on ? 0.6 : 0.92}" stroke="${TEAL}" stroke-width="2.4"${on ? ' stroke-dasharray="6 4"' : ""}/>` + (label ? t(x + w / 2, top + 22, label, "l b", "middle") : "");
+  let s = "", top = 118, h = 2 * 22 + 14;
+  if (v === "doc-wire") {
+    s = t(W / 2, 28, "Надеть ТУТ 3/1,5 белая — 4 шт на провода", "l b", "middle") + strands(wires2, 24, 770, top) + tubeBox(114, 80, top, h, true, "#fff", "× 4");
+    s += dim(114, 194, top - 24, "8 мм", { up: true, e1: 8, e2: 8, cls: "dimt" }).replace(/y="94"/, 'y="84"');
+    s += legend(top + h + 30, "ТУТ 3/1,5 белая · 8 мм · 4 шт на изделие", []) + foot(top + h + 58);
+    return svg(top + h + 80, s);
+  }
+  if (v === "doc-heat") {
+    s = t(W / 2, 28, "Усадить ТУТ 3/1,5 белая — 4 шт на разъём XT-02M", "l b", "middle") + strands(wires2, 96, 770, top);
+    s += `<rect x="24" y="${top - 7}" width="72" height="${h}" rx="8" fill="#eceff1" stroke="#333" stroke-width="2"/>` + t(60, top + h / 2 - 2, "XT-02M", "l b", "middle");
+    s += tubeBox(136, 80, top, h, false, "#fff", "× 4") + dim(136, 216, top - 24, "8 мм", { up: true, e1: 8, e2: 8 }).replace(/y="94"/, 'y="84"');
+    s += legend(top + h + 30, "ТУТ 3/1,5 белая · 8 мм · 4 шт на изделие", []) + foot(top + h + 58);
+    return svg(top + h + 80, s);
+  }
+  if (v === "doc-splice") {
+    const four = [["ПВС 0,5 красный", "red"], ["ПВС 0,5 чёрный", "black"], ["ПВС 0,35 жёлтый", "yellow"], ["ПВС 0,35 зелёный", "green"]], hh = 4 * 18 + 14;
+    s = t(W / 2, 28, "Надеть ТУТ 6/2 прозрачная — 1 шт на сросток С1", "l b", "middle") + four.map(([n, c], i) => wl(24, top + 7 + i * 18, 770, top + 7 + i * 18, c, 13, "butt") + t(784, top + 12 + i * 18, n)).join("");
+    s += `<rect x="250" y="${top + hh / 2 - 20}" width="130" height="40" rx="10" fill="#d8dcdf" stroke="#333" stroke-width="2"/>` + [280, 306, 324, 350].map((x) => `<line x1="${x}" y1="${top + hh / 2 - 18}" x2="${x}" y2="${top + hh / 2 + 18}" stroke="#555" stroke-width="3"/>`).join("");
+    s += tubeBox(100, 100, top, hh, true, "rgba(255,255,255,.35)", "") + dim(100, 200, top - 24, "30 мм", { up: true, e1: 8, e2: 8 }).replace(/y="94"/, 'y="84"');
+    s += legend(top + hh + 30, "ТУТ 6/2 прозрачная · 30 мм · 1 шт на изделие", []) + foot(top + hh + 58);
+    return svg(top + hh + 80, s);
+  }
+  if (v === "doc-marks") {
+    const marks = [["А6", "15 мм", "место: 25 мм от конца"], ["В3", "15 мм", "место: у гильзы С1"], ["ЖД-1", "30 мм", ""]];
+    s = t(W / 2, 28, "Надеть метки на пучок", "l b", "middle") + strands(wires2, 24, 770, top);
+    marks.forEach(([m, l], i) => { const x = 114 + i * 92; s += `<rect x="${x}" y="${top - 6}" width="78" height="${h - 2}" rx="8" fill="#fff" stroke="${TEAL}" stroke-width="2.4" stroke-dasharray="6 4"/>` + tb(x + 39, top + h / 2 - 2, m, 17) + dim(x, x + 78, top - 24, l, { up: true, e1: 8, e2: 8 }).replace(/y="94"/, 'y="84"'); });
+    let y = top + h + 30;
+    marks.forEach(([m, , , place], i) => { s += legend(y, `«${m}» · ТУТ 4,8/2,4 белая${marks[i][2] ? " · " + marks[i][2] : ""}`, marks[i][2] ? [] : [[430, "где надеть — " + GAP]]); y += 28; });
+    return svg(y + 28, s + foot(y));
+  }
+  // doc-gap: карта не называет проводов (нейтральный пучок «на жгут»), у трубки нет длины
+  s = t(W / 2, 28, "Надеть ТУТ 3/1,5 белая на жгут", "l b", "middle") + wl(24, top + h / 2, 770, top + h / 2, "gray", 18, "butt") + t(784, top + h / 2 + 5, "жгут");
+  s += tubeBox(114, 70, top, h, true, "#fff", "");
+  s += legend(top + h + 30, "ТУТ 3/1,5 белая", [[200, "длина — " + GAP], [370, "число — " + GAP]]) + foot(top + h + 58);
+  return svg(top + h + 80, s);
+}
+
 // ---------- 8. Защитная трубка ПВХ / оплётка ----------
 function fig8(v) {
   const gap = v === "gap", braid = v === "braid", k = 3.2, y = 150;
@@ -327,7 +372,7 @@ const FIGS = {
   4: { f: fig4, name: "Монтаж контактов в колодку", op: "Монтаж терминалов в колодку X1", pf: "ПФ 4 · Ветвь А6", n: 8 },
   5: { f: fig5, name: "Пайка на разъём", op: "Пайка проводов на разъём X3", pf: "ПФ 7 · Питание", n: 1 },
   6: { f: fig6, name: "Сросток гильзой", op: "Опрессовка гильзы С1", pf: "ПФ 3 · Сросток С1", n: 6 },
-  7: { f: fig7, name: "Трубка ТУТ с меткой", op: "Надеть и усадить метку А6", pf: "ПФ 4 · Ветвь А6", n: 9 },
+  7: { f: (v) => (v.startsWith("doc-") ? fig7doc(v) : fig7(v)), name: "Трубка ТУТ с меткой", op: "Надеть и усадить метку А6", pf: "ПФ 4 · Ветвь А6", n: 9 },
   8: { f: fig8, name: "Защитная трубка ПВХ / оплётка", op: "Надеть защитную трубку на ветвь А6", pf: "ПФ 4 · Ветвь А6", n: 9 },
   9: { f: fig9, name: "Резка трубок и оплётки", op: "Резка трубок и оплётки", pf: "ПФ 2 · Трубки, оплётка, метки", n: 3 },
 };
@@ -366,7 +411,7 @@ if (q.get("fig")) {
   if (q.get("full")) { FIGS[key] && (FIGS[key].f = f.f); root.innerHTML = windowHTML(key, v); }
   else root.innerHTML = `<div class="fig-block" id="fig">${f.f(v)}</div>`;
 } else {
-  const items = [[1, "normal"], [1, "gap"], [2, "normal"], [2, "calc"], [2, "gap"], [3, "normal"], [3, "gap"], [4, "normal"], [4, "gap"], [4, "large"], [4, "large-gap"], [5, "normal"], [5, "gap"], [6, "normal"], [6, "gap"], [7, "normal"], [7, "gap"], [8, "normal"], [8, "braid"], [8, "gap"], [9, "normal"], [9, "gap"]];
+  const items = [[1, "normal"], [1, "gap"], [2, "normal"], [2, "calc"], [2, "gap"], [3, "normal"], [3, "gap"], [4, "normal"], [4, "gap"], [4, "large"], [4, "large-gap"], [5, "normal"], [5, "gap"], [6, "normal"], [6, "gap"], [7, "normal"], [7, "gap"], [7, "doc-wire"], [7, "doc-heat"], [7, "doc-splice"], [7, "doc-marks"], [7, "doc-gap"], [8, "normal"], [8, "braid"], [8, "gap"], [9, "normal"], [9, "gap"]];
   root.innerHTML = `<div class="gallery">` + items.map(([k, v]) => `<div><h3>${k} · ${FIGS[k].name} · ${v}</h3><div class="fig-block">${(k === 4 && v.startsWith("large") ? fig4large : FIGS[k].f)(v)}</div></div>`).join("") + `</div>`;
 }
 fit();

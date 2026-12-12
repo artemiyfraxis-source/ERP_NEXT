@@ -367,3 +367,69 @@ describe("вид колодки сверху рядом с видом со ст�
     expect(etkFigure(figHousing20())).not.toContain('data-part="top-view"');
   });
 });
+
+describe("трубка и метка по данным самой карты: без снимка генератора и без ветви (рендер 07, состояния doc-*)", () => {
+  it("надеть ТУТ на провода: провода из «принимает» цветом, кусок с длиной из резки, число на изделие", () => {
+    const svg = docFig("07-trubka-doc-provoda");
+    expect(dom(svg).querySelector("parsererror")).toBeNull();
+    expect(svg).toContain('data-fig="tube"');
+    expect(svg).toContain('data-part="tube-new"');
+    expect(svg).toMatch(/data-part="tube-new"[^>]*stroke-dasharray="6 4"/);
+    const all = words(svg).join("|");
+    expect(all).toContain("Надеть ТУТ 3/1,5 белая — 4 шт на провода");
+    expect(words(svg)).toEqual(expect.arrayContaining(["ПВС 0,5 красный", "ПВС 0,5 чёрный", "8 мм", "× 4"]));
+    expect(all).toContain("ТУТ 3/1,5 белая · 8 мм · 4 шт на изделие");
+    expect(svg).toContain('stroke="#d7322d"');
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("длина куска берётся по числу на изделие: нет куска с таким числом и разные длины — плашка «длина — нет в карте», не выдуманное число", () => {
+    const made = DOC_CASES["07-trubka-doc-provoda"](), op = made.op;
+    const ctx = FIG_CTX["07-trubka-doc-provoda"]() as { facts?: unknown };
+    const facts = ctx.facts as unknown as { tube: { tubes: Array<{ len: string; count: number }> } };
+    expect(facts.tube.tubes).toEqual([expect.objectContaining({ count: 4, len: "8" })]);
+    const other = { ...ctx, facts: { tube: { ...facts.tube, tubes: [{ ...facts.tube.tubes[0], len: "" }] } } };
+    const svg = etkFigure(op, FIG_BATCH, other as never);
+    expect(chips(svg)).toContain("длина — нет в карте");
+    expect(words(svg).join("|")).not.toMatch(/\d+ мм/);
+  });
+
+  it("усадка на пайке: тот же кусок, сплошной; разъём — по пайке своего ПФ, провода — из надевающей операции", () => {
+    const svg = docFig("07-trubka-doc-usadka-razem");
+    expect(words(svg).join("|")).toContain("Усадить ТУТ 3/1,5 белая — 4 шт на разъём XT-02M");
+    expect(svg).toContain('data-part="connector"');
+    expect(svg).not.toMatch(/data-part="tube-new"[^>]*stroke-dasharray/);
+    expect(words(svg)).toEqual(expect.arrayContaining(["ПВС 0,5 красный", "ПВС 0,5 чёрный", "8 мм"]));
+  });
+
+  it("трубка на сросток: гильза на пучке, кусок ждёт рядом (штрих), состав — провода сростка", () => {
+    const svg = docFig("07-trubka-doc-srostok");
+    expect(svg).toContain('data-part="sleeve"');
+    expect(words(svg).join("|")).toContain("Надеть ТУТ 6/2 прозрачная — 1 шт на сросток С1");
+    expect(words(svg)).toEqual(expect.arrayContaining(["ПВС 0,5 красный", "ПВС 0,35 жёлтый", "ПВС 0,35 зелёный", "30 мм"]));
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("метки: надписи из «принимает», материал, место и длина — из строки печати метки; место, которого нет, — плашка", () => {
+    const svg = docFig("07-trubka-doc-metki");
+    expect(words(svg).join("|")).toContain("Надеть метки на пучок");
+    expect(words(svg)).toEqual(expect.arrayContaining(["А6", "В3", "ЖД-1", "15 мм", "30 мм"]));
+    expect(words(svg).join("|")).toContain("«А6» · ТУТ 4,8/2,4 белая · место: 25 мм от конца");
+    expect(chips(svg)).toEqual(["где надеть — нет в карте"]);
+  });
+
+  it("карта не называет проводов — нейтральный пучок «жгут»; нет длины и числа — плашки, чисел не выдумано", () => {
+    const svg = docFig("07-trubka-doc-gap");
+    expect(svg).toContain('data-part="bundle-stub"');
+    expect(words(svg)).toContain("жгут");
+    expect(chips(svg)).toEqual(expect.arrayContaining(["длина — нет в карте", "число — нет в карте"]));
+    expect(words(svg).join("|")).not.toMatch(/undefined|NaN/);
+  });
+
+  it("документ без метки и трубки — прежний эскиз; операция не трубочная — фактов нет", () => {
+    const op = { position: 1, type: "insTut", code: "INS_TUT", semis: [], fields: {} };
+    expect(etkFigure(op, 0, { facts: { tube: { on: true, target: "", targetName: "", wires: [], tubes: [], marks: [] } } })).not.toContain('data-fig="tube"');
+    expect((FIG_CTX["07-trubka-doc-provoda"]() as { facts?: unknown }).facts).toBeDefined();
+    expect(etkFigure(op, 0, {})).not.toContain('data-fig="tube"');
+  });
+});

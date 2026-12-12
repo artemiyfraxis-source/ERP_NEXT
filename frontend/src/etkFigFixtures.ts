@@ -122,6 +122,41 @@ export const DOC_CASES: Record<string, () => DocCase> = {
     [insTermGen(), { type: "heatTut", branch: BRANCH, harness: true, tutArt: "ТТК 12/4", tutName: "ТТК 12/4 чёрная" }], 1),
 };
 
+// ---------- 07 по данным самой карты: ни снимка генератора (`gen_state`), ни `branch`, ни строк генератора ----------
+const TUT = "ТУТ 3/1,5 белая";
+const cutWireOp = (): FigOp => ({ type: "cutWireStrip", code: "CUT_WIRE", fields: { wires: [W("ПВС 0,5 красный", 300, 1), W("ПВС 0,5 чёрный", 300, 1)] } });
+const cutTutOp = (rows: Array<[string, number]>): FigOp => ({ type: "cutTut", code: "CUT_TUT_short", result: rows.map(([name, norm]) => ({ name, norm: String(norm), unit: "Шт." })) });
+const semis = (...names: string[]) => names.map((name, i) => ({ name, norm: "40", unit: "Шт.", source: /—\s*\d+ шт$/.test(name) ? `ПФ 1.${i + 1}` : "операция 03" }));
+/** Документ без `build_config` (или с одними строками меток операций) и без ветвей: рисуется операция `at` (с 0), блоки маршрута — `blocks` (позиции с 1). */
+function plainCase(ops: FigOp[], blocks: Array<{ ops: number[]; label: string }>, at: number, gens?: FigOp[]): DocCase {
+  const operations = ops.map((op, i) => ({ position: i + 1, ...op }));
+  const document = { operations, route: { blocks: blocks.map((block, i) => ({ key: `pf-${i}`, name: `ПФ ${block.label}`, ...block })) }, ...(gens ? { build_config: { ops: gens } } : {}) };
+  return { op: operations[at], ctx: () => etkFigContext(document, operations[at], FIG_BATCH) as never };
+}
+const SOLDER_X3 = (): FigOp => ({ type: "solderConn", code: "SDR_XT", connector: "Пайка", connector_article: "XT-02M", fields: { wires: [W("ПВС 0,5 красный", 300, 1), W("ПВС 0,5 чёрный", 300, 1)] } });
+const WIRES_SEMI = "ПВС 0,5 красный, чёрный — 2 шт";
+const MARK_PRINT = (): FigOp => ({ type: "cutTut", code: "PRINT_MARK", fields: { marks: [
+  { text: "А6", material: "ТУТ 4,8/2,4 белая", place: "25 мм от конца", length: "15", qty: "1" },
+  { text: "В3", material: "ТУТ 4,8/2,4 белая", place: "у гильзы С1", length: "15", qty: "1" },
+  { text: "ЖД-1", material: "ТУТ 4,8/2,4 белая", place: "", length: "30", qty: "1" }] } });
+Object.assign(DOC_CASES, {
+  "07-trubka-doc-provoda": () => plainCase([cutWireOp(), cutTutOp([[`${TUT} — 8 мм`, 160], [`${TUT} — 12 мм`, 40]]),
+    { type: "insTut", code: "INS_TUT", side: "под пайку", semis: semis(WIRES_SEMI, "ТУТ 3/1,5 — 4 шт"), fields: {} }], [{ ops: [1], label: "1.1" }, { ops: [2], label: "1.2" }, { ops: [3], label: "2" }], 2),
+  "07-trubka-doc-usadka-razem": () => plainCase([cutWireOp(), cutTutOp([[`${TUT} — 8 мм`, 160]]),
+    { type: "insTut", code: "INS_TUT", side: "под пайку", semis: semis(WIRES_SEMI, "ТУТ 3/1,5 — 4 шт"), fields: {} }, SOLDER_X3(),
+    { type: "heatTut", code: "HEAT_TYT_short", side: "на пайке", semis: semis("Провода припаяны к разъёму"), fields: {} }],
+  [{ ops: [1], label: "1.1" }, { ops: [2], label: "1.2" }, { ops: [3, 4, 5], label: "2" }], 4),
+  "07-trubka-doc-srostok": () => plainCase([{ type: "cutWireStrip", code: "CUT_WIRE", fields: { wires: [W("ПВС 0,5 красный", 300, 1), W("ПВС 0,5 чёрный", 300, 1), W("ПВС 0,35 жёлтый", 300, 1), W("ПВС 0,35 зелёный", 300, 1)] } },
+    cutTutOp([["ТУТ 6/2 прозрачная — 30 мм", 40]]),
+    { type: "splice", code: "PRS_HKИ/НВИ/РПИ", components: [{ art: "ГС-2.5", unit: "Шт." }], semis: semis("ПВС 0,5 красный, чёрный — 2 шт", "ПВС 0,35 жёлтый, зелёный — 2 шт") },
+    { type: "insTut", code: "INS_TUT", side: "под пайку", semis: semis("Провода опрессованы гильзой"), fields: { shrinkMaterials: [{ article: "ТУТ 6/2 прозрачная", name: "ТУТ 6/2 прозрачная" }] } }],
+  [{ ops: [1], label: "1.1" }, { ops: [2], label: "1.2" }, { ops: [3, 4], label: "2" }], 3, [{ type: "cutWireStrip" }, { type: "cutTut" }, { type: "splice", label: "Сросток С1 опрессовкой гильзой — 1 шт по 4 провода" }, { type: "insTut", label: "Надеть трубку на сросток С1 — 1 шт" }]),
+  "07-trubka-doc-metki": () => plainCase([cutWireOp(), MARK_PRINT(),
+    { type: "insTut", code: "INS_TUT", side: "маркировка", semis: semis(WIRES_SEMI, "Маркировка «А6» — 1 шт", "Маркировка «В3» — 1 шт", "Маркировка «ЖД-1» — 1 шт"), fields: {} }],
+  [{ ops: [1], label: "1.1" }, { ops: [2], label: "1.2" }, { ops: [3], label: "2" }], 2, [{ type: "cutWireStrip" }, { type: "cutTut" }, { type: "insTut", markTube: true, label: "Надеть трубки: маркировка «А6»; маркировка «В3»; маркировка «ЖД-1»" }]),
+  "07-trubka-doc-gap": () => plainCase([{ type: "insTut", code: "INS_TUT", side: "на жгут", semis: [], fields: { shrinkMaterials: [{ article: TUT, name: TUT }] } }], [{ ops: [1], label: "1" }], 0),
+});
+
 // ---------- 5. Пайка на разъём: двухконтактный X3 со знаками, провода W1/W2, ТУТ ждёт ----------
 const HOUSING_X3 = { title: "Разъём DS1070-02M", art: "DS1070-02M", pitch: 2.54, rows: 1, cols: 2, n: 2, kind: "grid", color: "#2b2b2b", latch: "none", cavity: "round", labels: ["+", "−"], grid: [[1, 2]], round: null, conf: "high", note: "" };
 const solderOp = (extra: FigOp = {}, wires: FigOp[] = [W("W1 красный 0,5", 420, 1, { pins: [1] }), W("W2 чёрный 0,5", 380, 1, { pins: [2] })]): FigOp => ({
