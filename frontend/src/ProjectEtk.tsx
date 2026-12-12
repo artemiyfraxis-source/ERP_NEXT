@@ -605,7 +605,7 @@ export function DefectsView({ text, code, number, alwaysOpen = false, table = fa
     <summary><h4>{number !== undefined && <span className="etk-sec-n">{number}</span>}Типовые дефекты{table ? count ? <span className="etk-sec-hint">{count}</span> : null : count ? ` · ${count}` : ""}</h4></summary>
     {count ? <>
       {parsed.intro.length > 0 && <small className="etk-def-intro">{parsed.intro.join(" · ")}</small>}
-      {table ? <table className="etk-def-table" aria-label="Типовые дефекты">
+      {table ? <table className="etk-def-table" aria-label="Таблица типовых дефектов">
         <thead><tr><th scope="col">Норма | Брак</th><th scope="col">Дефект</th>{signs && <th scope="col">Признак</th>}</tr></thead>
         <tbody>{parsed.groups.flatMap((group, index) => [
           ...(group.title ? [<tr key={`g${index}`} className="etk-def-group-row"><td colSpan={signs ? 3 : 2}><b>{group.title}</b></td></tr>] : []),

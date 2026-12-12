@@ -67,7 +67,7 @@ it("typical defects: open block, table «Норма | Брак · Дефект �
   (fixture.document as { operations: Array<{ card: Record<string, unknown> }> }).operations[0].card.defects =
     "1. Дефекты фиксации:\nНеполная посадка: Терминал не доведен до конца.\nОтсутствие проверки: Не пройден тест.";
   render(<EtkSheet card={fixture} principal={principal} onChange={() => undefined} />);
-  const table = await screen.findByRole("table", { name: "Типовые дефекты" });
+  const table = await screen.findByRole("table", { name: "Таблица типовых дефектов" });
   expect(table.closest("details")).toHaveAttribute("open");
   expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Норма | Брак", "Дефект", "Признак"]);
   expect(within(table).queryByText(/Причина|Класс/)).toBeNull();
