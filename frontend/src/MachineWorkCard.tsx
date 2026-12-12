@@ -314,7 +314,7 @@ function QueueRow({ line, current, next, showCut, verdict, editable, busy, runni
           // Частичная сдача: поле остаётся пустым — второе нажатие не отправит весь остаток; итог — рядом с кнопкой.
           if (ok) { setRecorded(quantity); setTyped(""); }
         }); }}>
-        <input type="text" inputMode="numeric" autoComplete="off" aria-label="Сколько готово, шт" value={typed ?? String(left)} placeholder={recorded ? "сколько ещё" : undefined}
+        <input type="text" inputMode="numeric" autoComplete="off" aria-label="Сколько готово, шт" value={typed ?? String(left)} placeholder={recorded ? "ещё" : undefined}
           aria-invalid={failed || undefined} onChange={(event) => { setTyped(event.target.value); setRecorded(null); setFailed(false); }} />
         <button type="submit" className="primary" disabled={busy || !quantity}>Готово{quantity ? ` · ${quantity} шт` : ""}</button>
         {failed && <span className="mw-done-result tone-danger" role="status">не записано</span>}

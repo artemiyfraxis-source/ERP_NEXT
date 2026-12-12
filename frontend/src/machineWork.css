@@ -44,7 +44,7 @@
 .mw-next { white-space: nowrap; margin-left: 8px; padding: 1px 6px; border-radius: 8px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; }
 .mw-why { display: block; color: var(--muted-foreground); font-size: 12px; white-space: normal; }
 .mw-done { display: flex; align-items: center; gap: 6px; }
-.mw-done input { width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+.mw-done input { width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
 .mw-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .mw-table { font-size: 13px; }
 .mw-table th, .mw-table td { padding: 4px 8px; vertical-align: middle; }
