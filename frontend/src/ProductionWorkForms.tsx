@@ -100,7 +100,7 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
     item.element.scrollIntoView?.({ block: "start" });
     setCurrent(item.label);
   }
-  const sheet = view && <EtkSheet card={view.card} principal={viewer} onChange={() => undefined} focus={view.focus} task bench={bench} headMenu={compact ? { host: menuHost, phone, extra: phone ? menuExtra : undefined } : undefined} taskId={task.id} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} serial={view.serial} units={units} sketchSource={{
+  const sheet = view && <EtkSheet card={view.card} principal={viewer} onChange={() => undefined} focus={view.focus} progressTask={Array.isArray((task as Partial<ProductionTask>).operations) ? task as ProductionTask : undefined} task bench={bench} headMenu={compact ? { host: menuHost, phone, extra: phone ? menuExtra : undefined } : undefined} taskId={task.id} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} serial={view.serial} units={units} sketchSource={{
     list: () => productionApi.operationEtkSketches(task.id, operation.id),
     url: (key, at) => productionApi.operationEtkSketchUrl(task.id, operation.id, key, at),
   }} />;

@@ -1,4 +1,4 @@
-import { createContext, Fragment, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { TcGenerator } from "./TcGenerator";
 import {
   ApiError,
@@ -8,6 +8,7 @@ import {
   type KitsetBom,
   type OperationRecordEdit,
   type OperationSketch,
+  type ProductionTask,
   type Principal,
   type EtkRoute,
   type ProjectTechcard,
@@ -56,6 +57,9 @@ import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetMo
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
 import { EtkPfSchemeHost } from "./EtkPfSchemeHost";
+import { pfProgress, pfProgressSummary } from "./pfProgress";
+import type { PfBlockProgress } from "./PfScheme";
+import "./pfProgress.css";
 import { pfNumbers } from "./pfNumbering";
 import "./etkEdit.css";
 import "./EtkOperationFull.css";
@@ -903,7 +907,7 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
  *  «← →» по маршруту и правка операции (SUPPLYMAP renderEtk_).
  *  В задании монтажника (`task`) — только операция задания: без списка операций слева, без «← Назад / Далее» и
  *  полосы маршрута (владелец 13.10: «слева не должно быть следующих операций»). */
-function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell, onPrintSheet, headMenu }: {
+function EtkView({ card, principal, taskIds, progress, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell, onPrintSheet, headMenu }: {
   allowMachineLoad?: boolean;
   /** Лист с вкладками (не задание и не стол монтажника): «Операции» — оглавление и операция, «Схема ПФ» — схема; остальные вкладки ведёт `EtkSheet`. */
   shell?: {
@@ -919,6 +923,8 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   setupUnits?: EtkSetupUnit[];
   /** Карточка ПФ в окне (`EtkSheet` в виде задания) читает ту же ЭТК; задания проекта — для кнопки «Открыть задание». */
   principal?: Principal; taskIds?: Record<string, string>;
+  /** Ход производства по ключам блоков схемы (pfProgress); нет заданий — схема без хода. */
+  progress?: Record<string, PfBlockProgress>;
   card: ProjectTechcard; canEdit: boolean; canTemplate?: boolean; onSaved: (updated: ProjectTechcard, template?: boolean) => void; onRouteSaved: (updated: ProjectTechcard) => void;
   /** Идёт правка операции: она на месте листа, остальное на листе скрыто. */
   onEditing?: (editing: boolean) => void;
@@ -1016,7 +1022,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   // Задание монтажника: схема ПФ под схемой Э4, сразу видна (владелец 20.10: «ему нужна схема ПФ и подсвечивание на том
   // этапе, где он»): его ПФ раскрыт и в рамке, его операции подсвечены; операции из схемы не открываются — только свои.
   const taskScheme = task && route ? <EtkRouteDiagram route={route} list={list} batch={parts} current={several[0] ?? index + 1}
-    marked={several.length ? several : [index + 1]} title={pfTitle} opNote={etkOpNote} art={art} zoomKey={card.id} /> : null;
+    marked={several.length ? several : [index + 1]} title={pfTitle} opNote={etkOpNote} art={art} zoomKey={card.id} progress={progress} /> : null;
   // Куда какой провод: разъёмы только операций этого ПФ (Василий 01.12: «не нашёл, в какой контакт идёт провод»).
   const pfOps = several.length ? several : route?.blocks.find((block) => block.ops.includes(index + 1))?.ops ?? [index + 1];
   const pinRows = task ? etkPfPinRows(pfOps.map((position) => list[position - 1]).filter(Boolean)) : [];
@@ -1083,11 +1089,12 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
     />;
 
   // Вкладка «Схема ПФ»: схема или правка ПФ — выбор в EtkPfSchemeHost.
-  const navigation = grouped && route ? <EtkPfSchemeHost card={card} route={route} list={list} batch={parts} current={index + 1} onPick={pick}
+  const progressLine = route && progress ? pfProgressSummary(progress, route.blocks.length) : "";
+  const navigation = grouped && route ? <>{progressLine && <p className="pf-progress-line" aria-label="Ход производства">{progressLine}</p>}<EtkPfSchemeHost card={card} route={route} list={list} batch={parts} current={index + 1} onPick={pick}
     title={pfTitle} opNote={etkOpNote} art={art} onOpenPf={principal ? setPfDoc : undefined}
     taskHref={taskIds ? (key) => (taskIds[key] ? `?section=production&task=${encodeURIComponent(taskIds[key])}` : null) : undefined}
-    canEdit={canEdit} onEditStart={onAction} onRouteSaved={onRouteSaved}
-    onListPick={(position) => { setSelected(position); setEditing(false); shell?.setTab("ops"); }} listTitle={etkTitle} listSub={subOf} /> : taskScheme;
+    canEdit={canEdit} onEditStart={onAction} onRouteSaved={onRouteSaved} progress={progress}
+    onListPick={(position) => { setSelected(position); setEditing(false); shell?.setTab("ops"); }} listTitle={etkTitle} listSub={subOf} /></> : taskScheme;
   // Правка размеров зачистки — в «Полном по СТО», не в шапке листа «У станка»: там только название, строка «операция N из M» и «Править операцию».
   const sizesShown = canSizes && !task && mode !== "station";
   const opActions = card.status === "Выдана" && ((canEdit && operation.card) || (sizesShown && hasStripSizes(operation))) ? <>
@@ -1169,7 +1176,7 @@ function stamp(value: string | null | undefined) {
     ревизий свёрнут. Правят операции здесь («Править операцию»); пересборка — в «Генераторе». */
 export type EtkSketchSource = { list: () => Promise<{ items: OperationSketch[] }>; url: (operationKey: string, at: string) => string };
 
-export function EtkSheet({ card, principal, title, focus, task = false, bench = false, compactHead = false, headActions, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad, onDirtyChange, onEditingChange, headMenu }: {
+export function EtkSheet({ card, principal, title, focus, progressTask, task = false, bench = false, compactHead = false, headActions, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad, onDirtyChange, onEditingChange, headMenu }: {
   allowMachineLoad?: boolean;
   /** Окно хозяина уже показывает изделие, проект и статус: шапка листа — только ревизия, тираж и действия, в одну строку с вкладками. */
   compactHead?: boolean;
@@ -1187,6 +1194,8 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   machineActions?: TaskMachineActions | null;
   machineError?: string;
   card: ProjectTechcard; principal: Principal; title?: ReactNode; focus?: EtkFocus;
+  /** Окно задания: само задание — ход его операций на блоках схемы. */
+  progressTask?: ProductionTask;
   /** Задание монтажника: только операция `focus`, схема — вид Э4. */
   task?: boolean;
   /** Задание, чьей карточке принадлежит ЭТК: схема Э4 читает чертёж маршрутом заданий. */
@@ -1215,6 +1224,9 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   // Карточка проекта: какие ПФ уже запущены в производство — кнопка «Открыть задание» у блока ПФ. Без права на
   // «Производство» или без заданий кнопки нет; сбой чтения её не ломает.
   const [taskIds, setTaskIds] = useState<Record<string, string>>({});
+  // Задания этой карточки (лист ТК) или то задание, из которого открыто окно (`progressTask`) — ход на блоках схемы.
+  const [cardTasks, setCardTasks] = useState<ProductionTask[]>([]);
+  const [names, setNames] = useState<Record<string, string>>({});
   const seeTasks = !task && canSee(principal, "production");
   useEffect(() => {
     if (!seeTasks) return;
@@ -1227,9 +1239,22 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
         entry.operations.forEach((operation) => { if (operation.stage_key) found[operation.stage_key] = entry.id; });
       });
       setTaskIds(found);
+      setCardTasks(result.tasks.filter((entry) => entry.project === card.project && entry.item === card.item_index));
     }).catch(() => undefined);
     return () => { live = false; };
   }, [seeTasks, card.project, card.item_index]);
+  const hasProgress = task ? Boolean(progressTask) : cardTasks.length > 0;
+  useEffect(() => {
+    if (!hasProgress) return;
+    let live = true;
+    productionApi.operators().then((result) => {
+      if (live) setNames(Object.fromEntries(result.operators.map((item) => [item.id, item.name])));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [hasProgress]);
+  const progress = useMemo(() => (!hasProgress ? undefined
+    : task ? pfProgress([progressTask as ProductionTask], { taskId: progressTask?.id, names }) : pfProgress(cardTasks, { names })),
+  [hasProgress, task, progressTask, cardTasks, names]);
   const canEdit = principal.permissions.techcards === "edit";
   // «ЭТК: правка размеров» also needs «Техкарты проектов» on view (backend techcards/api.py edit_project_etk_sizes).
   const canSizes = canEdit || (principal.permissions.etksizes === "edit" && principal.permissions.techcards === "view");
@@ -1413,7 +1438,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
       <EtkModeSwitch />
     </div>}
     </div>
-    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness, footer: compactHead, onPosition: setPosition } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined} headMenu={headTools}
+    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness, footer: compactHead, onPosition: setPosition } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} progress={progress} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined} headMenu={headTools}
       onAction={() => { setNotice(""); setError(""); }}
       onDirty={onDirtyChange ? onDirty : undefined}
       onEditing={editingChanged}

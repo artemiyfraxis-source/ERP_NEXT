@@ -11,10 +11,10 @@ export function isPfOperation(operation: Pick<ProductionOperation, "etk_ops">): 
   return (operation.etk_ops?.length ?? 0) > 0;
 }
 
-/** «ПФ-3 · Опрессовка»; обычная операция — её название как раньше. */
+/** «ПФ 3 · Опрессовка»; обычная операция — её название как раньше. */
 export function operationName(operation: Pick<ProductionOperation, "etk_ops" | "position" | "stage">): string {
   const stage = operation.stage || `Этап ${operation.position}`;
-  return isPfOperation(operation) ? `ПФ-${operation.position} · ${stage}` : stage;
+  return isPfOperation(operation) ? `ПФ ${operation.position} · ${stage}` : stage;
 }
 
 /** «оп. 05·06·07» — номера операций ЭТК этого ПФ по порядку; обычная операция — пусто. */
