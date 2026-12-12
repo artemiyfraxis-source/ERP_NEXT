@@ -1,6 +1,8 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
-import { BulkLotsPanel, type BulkPosition } from "./FulfillmentBulkLots";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { PageWindow } from "./PageWindow";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BulkLotsPanel, OffBookQtyPopover, type BulkPosition } from "./FulfillmentBulkLots";
 
 /* «ГРН на все КБ» (ревью #1297): партия в другой единице видна до выбора — пометка «другая единица», отметить нельзя. */
 
@@ -22,4 +24,65 @@ it("a lot in another unit is marked «другая единица» and cannot b
   expect(other).toBeDisabled();
   expect(screen.getByText("другая единица")).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "ГРН PPM.26.000016" })).toBeEnabled();  // «пог. м» is «м»
+});
+
+/* «Есть, не заведено…» → «Сколько есть?» (обход 12.12): окошко поверх окна, фокус в поле, Esc и Enter. */
+function Host({ onConfirm, onCancel, onClose }: { onConfirm: (quantity: string | null) => void; onCancel: () => void; onClose: () => void }) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  return <PageWindow label="Набор" close={onClose}>
+    <button onClick={(event) => setAnchor(event.currentTarget)}>Есть, не заведено…</button>
+    {anchor && <OffBookQtyPopover anchor={anchor} name="Клемма" unit="шт" max={160} busy={false} onConfirm={onConfirm} onCancel={() => { onCancel(); setAnchor(null); }} />}
+  </PageWindow>;
+}
+
+describe("OffBookQtyPopover", () => {
+  const open = () => {
+    const calls = { confirm: vi.fn(), cancel: vi.fn(), close: vi.fn() };
+    render(<Host onConfirm={calls.confirm} onCancel={calls.cancel} onClose={calls.close} />);
+    fireEvent.click(screen.getByRole("button", { name: "Есть, не заведено…" }));
+    return calls;
+  };
+
+  it("рисуется в body (не внутри ячейки), поле в фокусе, значение выделено", () => {
+    open();
+    const pop = screen.getByRole("dialog", { name: "Сколько есть: Клемма" });
+    expect(pop.parentElement).toBe(document.body);
+    const field = screen.getByRole("textbox", { name: "Сколько есть" }) as HTMLInputElement;
+    expect(field).toHaveFocus();
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 3]);
+  });
+
+  it("Enter отмечает введённое количество; нетронутое значение — всё ожидание (null)", () => {
+    const calls = open();
+    const field = screen.getByRole("textbox", { name: "Сколько есть" });
+    fireEvent.change(field, { target: { value: "5" } });
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    expect(calls.confirm).toHaveBeenCalledWith("5");
+  });
+
+  it("первый Esc закрывает только окошко, второй — окно; Esc с <body> при открытом окошке тоже", () => {
+    const calls = open();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Сколько есть" }), { key: "Escape" });
+    expect(calls.cancel).toHaveBeenCalledTimes(1);
+    expect(calls.close).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog", { name: "Сколько есть: Клемма" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Есть, не заведено…" })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    expect(calls.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("Esc с <body>, пока окошко открыто, закрывает окошко, а не окно", () => {
+    const calls = open();
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(calls.cancel).toHaveBeenCalledTimes(1);
+    expect(calls.close).not.toHaveBeenCalled();
+  });
+
+  it("Tab по кругу внутри окошка", () => {
+    open();
+    screen.getByRole("button", { name: "Отмена" }).focus();
+    fireEvent.keyDown(document.activeElement as Element, { key: "Tab" });
+    expect(screen.getByRole("textbox", { name: "Сколько есть" })).toHaveFocus();
+  });
 });

@@ -148,16 +148,26 @@ export function ScanGrnField({ project, requests, onChanged, compact = false, qu
   </div>;
 }
 
-/** Найденное по проекту; перечитывается, когда меняются версии заявок. Ошибка — null: окно остаётся с прежней таблицей. */
+/** Найденное по проекту; перечитывается, когда меняются версии заявок. Отказ сервера не прячется: `error` — текст для окна
+    (вместо вечного «Загружаю…»), `retry` читает снова. Прежняя таблица остаётся, пока идёт повторное чтение. */
 export function useFound(project: string, versionKey: string, enabled: boolean) {
   const [found, setFound] = useState<FulfillmentFound | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    fulfillmentApi.found(project).then((result) => { if (alive && Array.isArray(result?.positions)) setFound(result); }).catch(() => { if (alive) setFound(null); });
+    setError("");
+    fulfillmentApi.found(project)
+      .then((result) => {
+        if (!alive) return;
+        if (Array.isArray(result?.positions)) setFound(result);
+        else { setFound(null); setError("Сервер ответил не так, как ждали"); }
+      })
+      .catch((reason) => { if (alive) { setFound(null); setError(failureText(reason, "Не удалось прочитать, что найдено на складе")); } });
     return () => { alive = false; };
-  }, [project, versionKey, enabled]);
-  return found;
+  }, [project, versionKey, enabled, attempt]);
+  return { found, error, retry: () => setAttempt((value) => value + 1) };
 }
 
 /** Строки одной заявки с группами «найдено / похоже / нет / набрано» (окно заявки: «есть на складе: место, ГРН»). Ошибка —
