@@ -18,7 +18,9 @@ export type FactTube = { name: string; len: string; count: number };
 export type FactMark = { text: string; material: string; place: string; length: string };
 export type TubeTarget = "wire" | "splice" | "connector" | "harness" | "mark" | "";
 export type TubeFacts = { on: boolean; target: TubeTarget; targetName: string; wires: FactWire[]; tubes: FactTube[]; marks: FactMark[] };
-export type FigFacts = { tube?: TubeFacts };
+/** Сросток из документа: имена («X10, X9»), провода по сросткам («по 3, 4 провода»), провода входов, гильза, способ. */
+export type SpliceFacts = { names: string[]; counts: number[]; wires: FactWire[]; others: string[]; sleeve: string; method: string };
+export type FigFacts = { tube?: TubeFacts; splice?: SpliceFacts };
 
 /** «Название — 4 шт» → [«Название», 4]. */
 const item = (name: string): [string, number] | null => {
@@ -151,7 +153,24 @@ export function tubeFacts(document: Row | null | undefined, operation: Row, batc
   return { on: type === "insTut", target, targetName, wires, tubes, marks };
 }
 
+/** Что документ знает про сросток (`splice`): метка строки генератора («Сростки X10, X9 опрессовкой гильзой — 2 шт по 3, 4 провода»),
+ *  провода из «принимает», гильза из «Комплектующих»; какие именно провода в каком сростке, карта не хранит — только их число. */
+export function spliceFacts(document: Row | null | undefined, operation: Row): SpliceFacts | null {
+  if (str(operation.type) !== "splice") return null;
+  const own = etkConfigOp(document)(operation), label = str(own.label);
+  const head = label.match(/^Сросто?к\S*\s+(.+?)\s+(?:опрессовк|сварк|пайк|—)/i)?.[1] ?? "";
+  const names = head.split(/,\s*/).map((name) => name.trim()).filter(Boolean);
+  const per = label.match(/по\s+([\d,\s]+?)\s+провод/i)?.[1].split(",").map((n) => Number(n.trim())).filter((n) => n > 0) ?? [];
+  const units = numOf(own.units) || names.length || 1;
+  const counts = per.length === 1 ? Array.from({ length: units }, () => per[0]) : per;
+  const read = inputs(operation);
+  const others = list(operation.semis).map((row) => str(row.name).trim()).filter((name) => /^ветвь/i.test(name)).map((name) => name.replace(/\s+—\s+\d+\s*шт$/, ""));
+  const part = list(operation.components).find((row) => !/ТТК|ТУТ|трубк|термоус/i.test(`${str(row.art)} ${str(row.name)}`));
+  const sleeve = str(list(own.sleeves)[0]?.art || list(own.sleeves)[0]?.name).trim() || str(part?.art || part?.name).trim();
+  return { names, counts, wires: merge(read.wires), others, sleeve, method: str(own.method).trim() };
+}
+
 export function etkFigFacts(document: Row | null | undefined, operation: Row, batch = 0): FigFacts {
-  const tube = tubeFacts(document, operation, batch);
-  return tube ? { tube } : {};
+  const tube = tubeFacts(document, operation, batch), splice = spliceFacts(document, operation);
+  return { ...(tube ? { tube } : {}), ...(splice ? { splice } : {}) };
 }

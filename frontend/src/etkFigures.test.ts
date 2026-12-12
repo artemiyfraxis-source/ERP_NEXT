@@ -433,3 +433,38 @@ describe("трубка и метка по данным самой карты: б
     expect(etkFigure(op, 0, {})).not.toContain('data-fig="tube"');
   });
 });
+
+describe("сросток по данным самой карты: без снимка генератора (рендер 06, состояния doc-*)", () => {
+  it("один сросток: названные провода цветом из «принимает», гильза и зачистка", () => {
+    const svg = docFig("06-srostok-doc-odin");
+    expect(dom(svg).querySelector("parsererror")).toBeNull();
+    expect(svg).toContain('data-fig="splice"');
+    expect(svg).toContain('data-part="sleeve"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["Сросток С1", "ПВС 0,5 красный", "ПВС 0,5 чёрный", "ПВС 0,35 жёлтый", "Гильза ГС-2.5 · зачистка 6 мм"]));
+    expect(svg).toContain('stroke="#f2c200"');
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("несколько сростков: по сростку строка с числом проводов из метки; провода — перечнем, без выдуманного распределения", () => {
+    const svg = docFig("06-srostok-doc-neskolko");
+    expect(svg.match(/data-part="sleeve"/g)).toHaveLength(2);
+    expect(words(svg)).toEqual(expect.arrayContaining(["Сростки С1, С2 — 2 шт", "С1 · 3 провода", "С2 · 4 провода"]));
+    expect(words(svg).join("|")).toContain("Провода операции: ПВС 0,5 красный, ПВС 0,5 чёрный ×2, ПВС 0,35 жёлтый, ПВС 0,35 зелёный");
+    expect(words(svg).join("|")).toContain("только их число");
+    expect(svg.match(/stroke="#9aa3aa"/g)?.length).toBeGreaterThan(0);
+    expect(svg).not.toContain('stroke="#d7322d"');
+  });
+
+  it("нет числа проводов, гильзы и зачистки — плашки на местах", () => {
+    const svg = docFig("06-srostok-doc-gap");
+    expect(chips(svg)).toEqual(expect.arrayContaining(["проводов — нет в карте", "гильза: артикул — нет в карте", "зачистка — нет в карте"]));
+    expect(words(svg).join("|")).not.toMatch(/undefined|NaN/);
+  });
+
+  it("в карте нет ни числа проводов, ни проводов — прежний эскиз; снимок генератора по-прежнему главнее", () => {
+    const op = { position: 1, type: "splice", semis: [], components: [] };
+    expect(etkFigure(op, 0, { facts: { splice: { names: ["С1"], counts: [], wires: [], others: [], sleeve: "", method: "" } } })).not.toContain('data-fig="splice"');
+    const made = figSplice(), gen = etkFigure(made, 0, figSpliceCtx({ strip: figSpliceStrip }));
+    expect(words(gen).join("|")).toContain("Сторона А · 3 провода");
+  });
+});

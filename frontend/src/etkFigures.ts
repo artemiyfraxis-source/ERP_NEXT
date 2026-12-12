@@ -11,6 +11,7 @@ import { etkFigSplice, type FigContext } from "./etkFigSplice";
 import { etkFigSolder } from "./etkFigSolder";
 import { etkFigTube, etkFigWrap } from "./etkFigWrap";
 import { etkFigTubeDoc } from "./etkFigTubeDoc";
+import { etkFigSpliceDoc } from "./etkFigSpliceDoc";
 import { connectorFaceUnits, connectorSummary } from "./connectorArt";
 import { pinCoreColor, pinCoreName } from "./etkCoreColors";
 import {
@@ -349,7 +350,7 @@ export function etkFigTubeCut(operation: Row, batch = 0): string {
 
 /** Рисунок операции по виду; "" — данных мало или вид без нового рисунка (остаётся прежний эскиз). */
 export function etkBuiltFigure(operation: Row, batch = 0, ctx: FigContext = {}): string {
-  return etkFigSplice(operation, ctx) || etkFigWrap(operation, ctx) || etkFigTube(operation, ctx) || etkFigTubeDoc(operation, ctx) || etkFigSolder(operation) || etkFigCut(operation, batch) || etkFigTubeCut(operation, batch) || etkFigLug(operation) || etkFigCrimp(operation) || etkFigHousing(operation) || "";
+  return etkFigSplice(operation, ctx) || etkFigSpliceDoc(operation, ctx) || etkFigWrap(operation, ctx) || etkFigTube(operation, ctx) || etkFigTubeDoc(operation, ctx) || etkFigSolder(operation) || etkFigCut(operation, batch) || etkFigTubeCut(operation, batch) || etkFigLug(operation) || etkFigCrimp(operation) || etkFigHousing(operation) || "";
 }
 
 export type { FigContext };

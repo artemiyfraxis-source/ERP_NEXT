@@ -128,9 +128,9 @@ const cutWireOp = (): FigOp => ({ type: "cutWireStrip", code: "CUT_WIRE", fields
 const cutTutOp = (rows: Array<[string, number]>): FigOp => ({ type: "cutTut", code: "CUT_TUT_short", result: rows.map(([name, norm]) => ({ name, norm: String(norm), unit: "Шт." })) });
 const semis = (...names: string[]) => names.map((name, i) => ({ name, norm: "40", unit: "Шт.", source: /—\s*\d+ шт$/.test(name) ? `ПФ 1.${i + 1}` : "операция 03" }));
 /** Документ без `build_config` (или с одними строками меток операций) и без ветвей: рисуется операция `at` (с 0), блоки маршрута — `blocks` (позиции с 1). */
-function plainCase(ops: FigOp[], blocks: Array<{ ops: number[]; label: string }>, at: number, gens?: FigOp[]): DocCase {
+function plainCase(ops: FigOp[], blocks: Array<{ ops: number[]; label: string }>, at: number, gens?: FigOp[], config: FigOp = {}): DocCase {
   const operations = ops.map((op, i) => ({ position: i + 1, ...op }));
-  const document = { operations, route: { blocks: blocks.map((block, i) => ({ key: `pf-${i}`, name: `ПФ ${block.label}`, ...block })) }, ...(gens ? { build_config: { ops: gens } } : {}) };
+  const document = { operations, route: { blocks: blocks.map((block, i) => ({ key: `pf-${i}`, name: `ПФ ${block.label}`, ...block })) }, ...(gens ? { build_config: { ops: gens, ...config } } : {}) };
   return { op: operations[at], ctx: () => etkFigContext(document, operations[at], FIG_BATCH) as never };
 }
 const SOLDER_X3 = (): FigOp => ({ type: "solderConn", code: "SDR_XT", connector: "Пайка", connector_article: "XT-02M", fields: { wires: [W("ПВС 0,5 красный", 300, 1), W("ПВС 0,5 чёрный", 300, 1)] } });
@@ -155,6 +155,14 @@ Object.assign(DOC_CASES, {
     { type: "insTut", code: "INS_TUT", side: "маркировка", semis: semis(WIRES_SEMI, "Маркировка «А6» — 1 шт", "Маркировка «В3» — 1 шт", "Маркировка «ЖД-1» — 1 шт"), fields: {} }],
   [{ ops: [1], label: "1.1" }, { ops: [2], label: "1.2" }, { ops: [3], label: "2" }], 2, [{ type: "cutWireStrip" }, { type: "cutTut" }, { type: "insTut", markTube: true, label: "Надеть трубки: маркировка «А6»; маркировка «В3»; маркировка «ЖД-1»" }]),
   "07-trubka-doc-gap": () => plainCase([{ type: "insTut", code: "INS_TUT", side: "на жгут", semis: [], fields: { shrinkMaterials: [{ article: TUT, name: TUT }] } }], [{ ops: [1], label: "1" }], 0),
+});
+
+const spliceDoc = (semisNames: string[], gen: FigOp, components: FigOp[], strip = true): DocCase => plainCase([cutWireOp(), { type: "splice", code: "PRS_HKИ/НВИ/РПИ", components, semis: semis(...semisNames) }],
+  [{ ops: [1], label: "1.1" }, { ops: [2], label: "2" }], 1, [{ type: "cutWireStrip" }, { type: "splice", ...gen }], strip ? { strip: { a: true, lenA: "6" } } : {});
+Object.assign(DOC_CASES, {
+  "06-srostok-doc-odin": () => spliceDoc(["ПВС 0,5 красный, чёрный — 2 шт", "ПВС 0,35 жёлтый — 1 шт"], { label: "Сросток С1 опрессовкой гильзой — 1 шт по 3 провода: ГС-2.5 ×1", units: 1, method: "sleeve", sleeves: [{ art: "ГС-2.5", count: 1 }] }, [{ art: "ГС-2.5", unit: "Шт." }]),
+  "06-srostok-doc-neskolko": () => spliceDoc(["ПВС 0,5 красный ×1, чёрный ×2 — 3 шт", "ПВС 0,35 жёлтый, зелёный — 2 шт"], { label: "Сростки С1, С2 опрессовкой гильзой — 2 шт по 3, 4 провода: ГС-2.5 ×2", units: 2, method: "sleeve", sleeves: [{ art: "ГС-2.5", count: 2 }] }, [{ art: "ГС-2.5", unit: "Шт." }]),
+  "06-srostok-doc-gap": () => spliceDoc(["ПВС 0,5 красный, чёрный — 2 шт"], { label: "Сростки С1, С2 опрессовкой гильзой — 2 шт", units: 2, method: "sleeve" }, [], false),
 });
 
 // ---------- 5. Пайка на разъём: двухконтактный X3 со знаками, провода W1/W2, ТУТ ждёт ----------
