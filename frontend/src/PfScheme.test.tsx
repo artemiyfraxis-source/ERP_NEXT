@@ -52,6 +52,16 @@ describe("PfScheme — reading the scheme", () => {
     expect(screen.queryByRole("button", { name: /Схема (влево|вправо)/ })).toBeNull();
   });
 
+  it("shows the run summary in the head next to the totals (one line); nothing when there is none", () => {
+    const { container, rerender } = render(scheme(PF_FIXTURE_6, { headNote: "Задание ПЗ-0003: сделано 2 из 6 ПФ · в работе 1 · ждёт 3" }));
+    const head = container.querySelector(".pfs-tools") as HTMLElement;
+    expect(head.querySelector(".pfs-sum")).toBeInTheDocument();
+    expect(head.querySelector(".pfs-note")).toHaveTextContent("Задание ПЗ-0003: сделано 2 из 6 ПФ · в работе 1 · ждёт 3");
+    expect(head.querySelector(".pfs-sum + .pfs-note")).not.toBeNull();
+    rerender(scheme(PF_FIXTURE_6));
+    expect(container.querySelector(".pfs-note")).toBeNull();
+  });
+
   it("selects a block on the first click: its links and neighbours light up, the card shows its inputs; Esc and a click on the field drop it", () => {
     const { container } = render(scheme(PF_FIXTURE_6));
     fireEvent.click(box(/^ПФ 3 /));

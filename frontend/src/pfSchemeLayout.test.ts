@@ -276,6 +276,7 @@ describe("вписать в окно", () => {
 const REAL_2560 = { width: 2420, height: 800 };
 const REAL_1366 = { width: 1272, height: 460 };
 const REAL_1600 = { width: 1500, height: 560 };
+const REAL_1700 = { width: 1700, height: 640 };
 const REAL_VIEWS = [REAL_2560, REAL_1600, REAL_1366];
 const fitFor = (view: { width: number }) => ({ size: view.width > 1060 ? "wide" as const : "narrow" as const, fit: { max: view.width >= 1800 ? 1.4 : 1.15 } });
 const REAL_ALL = Object.values(PF_REAL);
@@ -345,7 +346,7 @@ describe("схема на формах настоящих карточек (T2R)
   });
 
   it("высокая колонка комплектов — в две подколонки «ёлочкой», пока полные блоки так читаются; стрелки левой идут между блоками правой", () => {
-    const scheme = pfSchemeView(PF_REAL_16.route, REAL_1600, fitFor(REAL_1600));
+    const scheme = pfSchemeView(PF_REAL_16.route, REAL_1700, fitFor(REAL_1700));
     expect(scheme.compact).toBe(false);
     expect(scheme.layout.split).toBe(true);
     expect(scheme.fit.scale).toBeGreaterThanOrEqual(PF_READABLE_SCALE);
@@ -355,10 +356,43 @@ describe("схема на формах настоящих карточек (T2R)
     const order = (key: string) => PF_REAL_16.route.blocks.findIndex((block) => block.key === key);
     kits.forEach((rect) => expect(rect.x === Math.min(...kits.map((item) => item.x))).toBe(order(rect.key) % 2 === 0));
     expect(crossings(scheme.layout)).toEqual([]);
-    const plain = pfSchemeView(PF_REAL_16.route, REAL_1600, { ...fitFor(REAL_1600), compact: false });
+    const plain = pfSchemeView(PF_REAL_16.route, REAL_1700, { ...fitFor(REAL_1700), compact: false });
     const tall = (layout: PfLayout) => Math.max(...layout.blocks.filter((rect) => rect.column === 0).map((rect) => rect.y + rect.height)) - Math.min(...layout.blocks.filter((rect) => rect.column === 0).map((rect) => rect.y));
     expect(tall(scheme.layout)).toBeLessThan(tall(pfSchemeLayout(PF_REAL_16.route.blocks.map((block, index) => ({ key: block.key, order: index + 1, width: 252, height: 77, kit: block.kit })), [])) * 0.7);
     expect(plain.layout.split).toBe(true); // и при «не сворачивать» — лучший из полных
+  });
+
+  it("порог читаемости 0,72: операции 13 px на экране — не мельче 9 px; ниже — блоки сворачиваются и берут масштаб крупнее", () => {
+    expect(PF_READABLE_SCALE).toBe(0.72);
+    expect(13 * (PF_READABLE_SCALE - 0.02)).toBeGreaterThanOrEqual(9);
+    for (const fixture of REAL_ALL) for (const view of REAL_VIEWS) {
+      const scheme = pfSchemeView(fixture.route, view, fitFor(view));
+      if (!scheme.compact) expect(scheme.fit.scale, `${fixture.project} ${view.width}`).toBeGreaterThanOrEqual(PF_READABLE_SCALE);
+    }
+    // 16 блоков при 1366 раньше были полными на 61 % (операции 7,9 px) — теперь свёрнуты и крупнее.
+    const small = pfSchemeView(PF_REAL_16.route, REAL_1366, fitFor(REAL_1366));
+    expect(small.compact).toBe(true);
+    expect(small.fit.scale).toBeGreaterThanOrEqual(PF_READABLE_SCALE);
+  });
+
+  it("видимая высота: свёрнутые комплекты в две подколонки, когда одна колонка не влезает на читаемом масштабе; ниже читаемого по высоте не мельчает", () => {
+    const tall = { width: 1272, height: 460 }, low = { width: 1272, height: 310 };
+    const one = pfSchemeView(PF_REAL_16.route, tall, { ...fitFor(tall), compact: true });
+    const split = pfSchemeView(PF_REAL_16.route, low, fitFor(low));
+    expect(one.layout.split).toBe(false);
+    expect(split.compact).toBe(true);
+    expect(split.layout.split).toBe(true);
+    expect(split.fit.scale).toBeGreaterThanOrEqual(PF_READABLE_SCALE);
+    // Совсем низкое окно: масштаб по высоте падает ниже читаемого — с heightFloor держится читаемый, схема выше окна.
+    const squat = { width: 1272, height: 150 };
+    const plain = pfSchemeView(PF_REAL_16.route, squat, fitFor(squat));
+    expect(plain.fit.scale).toBeLessThan(PF_READABLE_SCALE);
+    const floored = pfSchemeView(PF_REAL_16.route, squat, { ...fitFor(squat), heightFloor: true });
+    expect(floored.fit.scale).toBeCloseTo(Math.min(PF_READABLE_SCALE, floored.fit.byWidth));
+    expect(floored.fit.fits).toBe(false);
+    expect(floored.layout.height * floored.fit.scale).toBeGreaterThan(squat.height - 48);
+    // Хватает места — нижняя граница ничего не меняет.
+    expect(pfSchemeView(PF_REAL_16.route, tall, { ...fitFor(tall), heightFloor: true }).fit.scale).toBe(pfSchemeView(PF_REAL_16.route, tall, fitFor(tall)).fit.scale);
   });
 
   it("подпись — только в своём промежутке перед потребителем: не на блоке, не на другой подписи, не шире промежутка", () => {
