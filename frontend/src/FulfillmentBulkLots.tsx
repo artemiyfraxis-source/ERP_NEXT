@@ -1,5 +1,6 @@
 import { FulfillmentErrorText } from "./fulfillmentErrorText";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api, ApiError, failureText, type FulfillmentCandidate, type FulfillmentLine, type FulfillmentLot, type FulfillmentRequest } from "./api";
 import { matchesWords } from "./DataTable";
 import { closedLine, fifoOrder, fifoPick, positionKey } from "./FulfillmentPage";
@@ -252,17 +253,44 @@ export function OffBookQtyPopover({ anchor, name, unit, max, scope, busy, onConf
     return () => { window.removeEventListener("resize", locate); window.removeEventListener("scroll", locate, true); };
   }, [anchor]);
 
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
+  const dismiss = (toAnchor: boolean) => { cancelRef.current(); if (toAnchor && anchor?.isConnected) anchor.focus(); };
+
+  // Фокус и выделение — когда окошко уже на месте: пока `place` пуст, форма `visibility:hidden` и фокус не берёт.
+  const placed = place !== null;
   useEffect(() => {
+    if (!placed) return;
     input.current?.focus();
     input.current?.select();
+  }, [placed]);
+
+  useEffect(() => {
     const outside = (event: MouseEvent) => {
       const target = event.target as Node;
       if (box.current?.contains(target) || anchor?.contains(target)) return;
-      onCancel();
+      cancelRef.current();
+    };
+    // Esc, когда фокус не в окошке (щёлкнули по его подписи): закрывает окошко, не окно под ним.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.stopPropagation();
+      dismiss(true);
     };
     document.addEventListener("mousedown", outside);
-    return () => document.removeEventListener("mousedown", outside);
-  }, [anchor, onCancel]);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("mousedown", outside); document.removeEventListener("keydown", escape); };
+  }, [anchor]);
+
+  // Tab ходит по кругу внутри окошка: за ним — уже чужой документ, а окно под ним держит фокус само.
+  const loopTab = (event: KeyboardEvent<HTMLFormElement>) => {
+    if (event.key !== "Tab" || !box.current) return;
+    const items = Array.from(box.current.querySelectorAll<HTMLElement>("input, button")).filter((element) => !(element as HTMLButtonElement).disabled);
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (!first || !last) return;
+    if (event.shiftKey ? document.activeElement === first : document.activeElement === last) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+  };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -271,9 +299,9 @@ export function OffBookQtyPopover({ anchor, name, unit, max, scope, busy, onConf
     onConfirm(raw === initial ? null : String(Number(raw)));
   };
 
-  return <form ref={box} className="offbook-pop" role="dialog" aria-label={`Сколько есть: ${name}`} noValidate
+  return createPortal(<form ref={box} className="offbook-pop" role="dialog" aria-label={`Сколько есть: ${name}`} noValidate
     style={place ? { top: place.top, left: place.left } : { visibility: "hidden" }}
-    onSubmit={submit} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onCancel(); } }}>
+    onSubmit={submit} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); dismiss(true); } else loopTab(event); }}>
     <div className="offbook-pop-head"><strong>Сколько есть?</strong><span>{name}</span></div>
     <label className="offbook-pop-qty">
       <input ref={input} type="text" inputMode="decimal" autoComplete="off" aria-label="Сколько есть" aria-invalid={Boolean(error)}
@@ -285,7 +313,7 @@ export function OffBookQtyPopover({ anchor, name, unit, max, scope, busy, onConf
     </small>
     <div className="offbook-pop-acts">
       <button type="submit" className="primary small" disabled={busy || Boolean(error)}>Отметить</button>
-      <button type="button" className="secondary small" onClick={onCancel}>Отмена</button>
+      <button type="button" className="secondary small" onClick={() => dismiss(true)}>Отмена</button>
     </div>
-  </form>;
+  </form>, document.body);
 }
