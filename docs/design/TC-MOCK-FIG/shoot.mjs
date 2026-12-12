@@ -27,6 +27,7 @@ const blocks = [
   ["07-trubka-metka-normal", 7, "normal"], ["07-trubka-metka-gap", 7, "gap"],
   ["07-trubka-doc-provoda", 7, "doc-wire"], ["07-trubka-doc-usadka-razem", 7, "doc-heat"], ["07-trubka-doc-srostok", 7, "doc-splice"], ["07-trubka-doc-metki", 7, "doc-marks"], ["07-trubka-doc-gap", 7, "doc-gap"],
   ["08-zashchita-normal", 8, "normal"], ["08-zashchita-opletka", 8, "braid"], ["08-zashchita-gap", 8, "gap"],
+  ["08-zashchita-doc-trubka", 8, "doc-tube"], ["08-zashchita-doc-opletka", 8, "doc-braid"], ["08-zashchita-doc-gap", 8, "doc-gap"],
   ["09-rezka-trubok-normal", 9, "normal"], ["09-rezka-trubok-gap", 9, "gap"],
 ];
 const fulls = [["full-02-1366", 2, "calc"], ["full-06-1366", 6, "normal"]];

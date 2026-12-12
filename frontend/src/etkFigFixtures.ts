@@ -165,6 +165,15 @@ Object.assign(DOC_CASES, {
   "06-srostok-doc-gap": () => spliceDoc(["ПВС 0,5 красный, чёрный — 2 шт"], { label: "Сростки С1, С2 опрессовкой гильзой — 2 шт", units: 2, method: "sleeve" }, [], false),
 });
 
+const wrapDoc = (semisNames: string[], cut: Array<[string, number]>, wrap: FigOp, withWires = true): DocCase => plainCase([cutWireOp(), cutTutOp(cut), ...(withWires ? [SOLDER_X3()] : []),
+  { type: "insWrap", code: "INS_TUT", semis: [{ name: "Трубка усажена", norm: "40", unit: "Шт.", source: "операция 03" }, ...semis(...semisNames)], fields: {}, ...wrap }],
+  [{ ops: [1], label: "1.1" }, { ops: [2], label: "1.2" }, { ops: withWires ? [3, 4] : [3], label: "2" }], withWires ? 3 : 2);
+Object.assign(DOC_CASES, {
+  "08-zashchita-doc-trubka": () => wrapDoc(["Трубка ПВХ Ø 8 прозрачная 120 мм — 1 шт"], [["Трубка ПВХ Ø 8 прозрачная — 120 мм", 40]], { connector: "X1 «А6»" }),
+  "08-zashchita-doc-opletka": () => wrapDoc(["Оплётка 8 мм — 1 шт"], [["Оплётка 8 мм — 150 мм", 40]], {}, false),
+  "08-zashchita-doc-gap": () => wrapDoc([], [], { connector: "X1 «А6»" }),
+});
+
 // ---------- 5. Пайка на разъём: двухконтактный X3 со знаками, провода W1/W2, ТУТ ждёт ----------
 const HOUSING_X3 = { title: "Разъём DS1070-02M", art: "DS1070-02M", pitch: 2.54, rows: 1, cols: 2, n: 2, kind: "grid", color: "#2b2b2b", latch: "none", cavity: "round", labels: ["+", "−"], grid: [[1, 2]], round: null, conf: "high", note: "" };
 const solderOp = (extra: FigOp = {}, wires: FigOp[] = [W("W1 красный 0,5", 420, 1, { pins: [1] }), W("W2 чёрный 0,5", 380, 1, { pins: [2] })]): FigOp => ({

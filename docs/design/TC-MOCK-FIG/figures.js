@@ -368,6 +368,21 @@ function fig8(v) {
   return svg(262, s);
 }
 
+// ---------- 8б. Рукав по данным самой карты (без строки генератора с ветвью): ветвь из операций ПФ, материал и длина из «принимает» / резки ----------
+function fig8doc(v) {
+  const TEAL = "#0e6f68", wires = [["ПВС 0,5 красный", "red"], ["ПВС 0,5 чёрный", "black"]], top = 92, h = 2 * 22 + 14;
+  const bundleOf = (conn) => wires.map(([n, c], i) => wl(conn ? 96 : 24, top + 7 + i * 22, 770, top + 7 + i * 22, c, 17, "butt") + t(784, top + 12 + i * 22, n)).join("") +
+    (conn ? `<rect x="24" y="${top - 7}" width="72" height="${h}" rx="8" fill="#eceff1" stroke="#333" stroke-width="2"/>` + t(60, top + h / 2 - 2, "X1", "l b", "middle") : "");
+  const sleeve = (x, w, fill, dash, label) => `<rect x="${x}" y="${top - 6}" width="${w}" height="${h - 10}" rx="12" fill="${fill}" stroke="${TEAL}" stroke-width="2.4"${dash ? ' stroke-dasharray="6 4"' : ""}/>` + (label ? dim(x, x + w, 66, "", { e1: 12, e2: 12, skipText: true }) + t(x + w / 2, 56, label, "dimt", "middle") : "");
+  const foot = t(24, top + h + 30, "Положение на жгуте — по чертежу; длина участка на рисунке не в масштабе.", "m");
+  if (v === "doc-tube") return svg(top + h + 52, t(W / 2, 28, "Надеть: Трубка ПВХ Ø 8 прозрачная, со свободного конца", "l b", "middle") + bundleOf(true) + sleeve(156, 594, "rgba(29,79,145,.14)", false, "120 мм") + foot);
+  if (v === "doc-braid") {
+    const stub = wl(24, top + h / 2, 770, top + h / 2, "gray", 18, "butt") + t(784, top + h / 2 + 5, "жгут");
+    return svg(top + h + 52, t(W / 2, 28, "Надеть: Оплётка 8 мм", "l b", "middle") + stub + sleeve(84, 666, "url(#braid)", false, "150 мм") + foot);
+  }
+  return svg(top + h + 52, t(W / 2, 28, "Надеть рукав", "l b", "middle") + chip(24, 52, "материал — " + GAP) + bundleOf(true) + sleeve(156, 594, "#e3e6e8", true, "") + chip(380, 56, "длина — " + GAP) + foot);
+}
+
 // ---------- 9. Резка трубок и оплётки ----------
 function fig9(v) {
   const gap = v === "gap", x0 = 300, k = 2.7;
@@ -398,7 +413,7 @@ const FIGS = {
   5: { f: fig5, name: "Пайка на разъём", op: "Пайка проводов на разъём X3", pf: "ПФ 7 · Питание", n: 1 },
   6: { f: (v) => (v.startsWith("doc-") ? fig6doc(v) : fig6(v)), name: "Сросток гильзой", op: "Опрессовка гильзы С1", pf: "ПФ 3 · Сросток С1", n: 6 },
   7: { f: (v) => (v.startsWith("doc-") ? fig7doc(v) : fig7(v)), name: "Трубка ТУТ с меткой", op: "Надеть и усадить метку А6", pf: "ПФ 4 · Ветвь А6", n: 9 },
-  8: { f: fig8, name: "Защитная трубка ПВХ / оплётка", op: "Надеть защитную трубку на ветвь А6", pf: "ПФ 4 · Ветвь А6", n: 9 },
+  8: { f: (v) => (v.startsWith("doc-") ? fig8doc(v) : fig8(v)), name: "Защитная трубка ПВХ / оплётка", op: "Надеть защитную трубку на ветвь А6", pf: "ПФ 4 · Ветвь А6", n: 9 },
   9: { f: fig9, name: "Резка трубок и оплётки", op: "Резка трубок и оплётки", pf: "ПФ 2 · Трубки, оплётка, метки", n: 3 },
 };
 const TOC = [["ПФ 1 · Нарезанные провода", "комплект", [[1, "Резка и обжим 6 проводов"], [2, "Резка с лужением провода W6"]]], ["ПФ 2 · Трубки, оплётка, метки", "комплект", [[3, "Резка трубок ТУТ"], [4, "Резка оплётки 120 мм"], [5, "Печать меток А6, В3"]]], ["ПФ 3 · Сросток С1", "", [[6, "Опрессовка гильзы С1"], [7, "Усадка ТУТ на С1"]]], ["ПФ 4 · Ветвь А6", "", [[8, "Монтаж терминалов в X1"], [9, "Надеть и усадить метку А6"]]], ["ПФ 5 · Ветвь В3", "", [[10, "Монтаж терминалов в X2"], [11, "Надеть и усадить метку В3"]]], ["ПФ 6 · Жгут ЖД-1", "изделие", [[12, "Оплётка на ствол"]]]];
@@ -436,7 +451,7 @@ if (q.get("fig")) {
   if (q.get("full")) { FIGS[key] && (FIGS[key].f = f.f); root.innerHTML = windowHTML(key, v); }
   else root.innerHTML = `<div class="fig-block" id="fig">${f.f(v)}</div>`;
 } else {
-  const items = [[1, "normal"], [1, "gap"], [2, "normal"], [2, "calc"], [2, "gap"], [3, "normal"], [3, "gap"], [4, "normal"], [4, "gap"], [4, "large"], [4, "large-gap"], [5, "normal"], [5, "gap"], [6, "normal"], [6, "gap"], [6, "doc-one"], [6, "doc-multi"], [6, "doc-gap"], [7, "normal"], [7, "gap"], [7, "doc-wire"], [7, "doc-heat"], [7, "doc-splice"], [7, "doc-marks"], [7, "doc-gap"], [8, "normal"], [8, "braid"], [8, "gap"], [9, "normal"], [9, "gap"]];
+  const items = [[1, "normal"], [1, "gap"], [2, "normal"], [2, "calc"], [2, "gap"], [3, "normal"], [3, "gap"], [4, "normal"], [4, "gap"], [4, "large"], [4, "large-gap"], [5, "normal"], [5, "gap"], [6, "normal"], [6, "gap"], [6, "doc-one"], [6, "doc-multi"], [6, "doc-gap"], [7, "normal"], [7, "gap"], [7, "doc-wire"], [7, "doc-heat"], [7, "doc-splice"], [7, "doc-marks"], [7, "doc-gap"], [8, "normal"], [8, "braid"], [8, "gap"], [8, "doc-tube"], [8, "doc-braid"], [8, "doc-gap"], [9, "normal"], [9, "gap"]];
   root.innerHTML = `<div class="gallery">` + items.map(([k, v]) => `<div><h3>${k} · ${FIGS[k].name} · ${v}</h3><div class="fig-block">${(k === 4 && v.startsWith("large") ? fig4large : FIGS[k].f)(v)}</div></div>`).join("") + `</div>`;
 }
 fit();

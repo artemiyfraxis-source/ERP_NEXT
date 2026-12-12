@@ -468,3 +468,34 @@ describe("сросток по данным самой карты: без сни�
     expect(words(gen).join("|")).toContain("Сторона А · 3 провода");
   });
 });
+
+describe("рукав на жгут по данным самой карты: без ветви и без строки генератора (рендер 08, состояния doc-*)", () => {
+  it("трубка ПВХ: провода ветви из операций ПФ, разъём из строки операции, название и длина — из «принимает»", () => {
+    const svg = docFig("08-zashchita-doc-trubka");
+    expect(dom(svg).querySelector("parsererror")).toBeNull();
+    expect(svg).toContain('data-fig="wrap"');
+    expect(svg).toContain('data-part="pvc-tube"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["ПВС 0,5 красный", "ПВС 0,5 чёрный", "120 мм", "X1"]));
+    expect(words(svg).join("|")).toContain("Надеть: Трубка ПВХ Ø 8 прозрачная, со свободного конца");
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("оплётка без проводов в карте: нейтральный пучок «жгут», рукав сеткой, длина из резки ПФ", () => {
+    const svg = docFig("08-zashchita-doc-opletka");
+    expect(svg).toContain('data-part="braid"');
+    expect(svg).toContain('data-part="bundle-stub"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["жгут", "150 мм"]));
+    expect(words(svg).join("|")).toContain("Надеть: Оплётка 8 мм");
+  });
+
+  it("нет материала и длины — плашки, контур пунктиром, вид не угадывается", () => {
+    const svg = docFig("08-zashchita-doc-gap");
+    expect(chips(svg)).toEqual(expect.arrayContaining(["материал — нет в карте", "длина — нет в карте"]));
+    expect(svg).toMatch(/data-part="sleeve-new"[^>]*stroke-dasharray="6 4"/);
+  });
+
+  it("нет ни материала, ни проводов — прежний эскиз", () => {
+    const op = { position: 1, type: "insWrap", semis: [], fields: {} };
+    expect(etkFigure(op, 0, { facts: { wrap: { kind: "", material: "", length: "", wires: [], connector: "" } } })).not.toContain('data-fig="wrap"');
+  });
+});

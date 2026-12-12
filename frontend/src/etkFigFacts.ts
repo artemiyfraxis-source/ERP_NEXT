@@ -20,7 +20,9 @@ export type TubeTarget = "wire" | "splice" | "connector" | "harness" | "mark" | 
 export type TubeFacts = { on: boolean; target: TubeTarget; targetName: string; wires: FactWire[]; tubes: FactTube[]; marks: FactMark[] };
 /** Сросток из документа: имена («X10, X9»), провода по сросткам («по 3, 4 провода»), провода входов, гильза, способ. */
 export type SpliceFacts = { names: string[]; counts: number[]; wires: FactWire[]; others: string[]; sleeve: string; method: string };
-export type FigFacts = { tube?: TubeFacts; splice?: SpliceFacts };
+/** Рукав на жгут (`insWrap`): вид (трубка ПВХ / гофра / оплётка, "" — не назван), название, длина, провода ветви, разъём ветви. */
+export type WrapFacts = { kind: "" | "braid" | "tube" | "corrugated"; material: string; length: string; wires: FactWire[]; connector: string };
+export type FigFacts = { tube?: TubeFacts; splice?: SpliceFacts; wrap?: WrapFacts };
 
 /** «Название — 4 шт» → [«Название», 4]. */
 const item = (name: string): [string, number] | null => {
@@ -170,7 +172,34 @@ export function spliceFacts(document: Row | null | undefined, operation: Row): S
   return { names, counts, wires: merge(read.wires), others, sleeve, method: str(own.method).trim() };
 }
 
+/** Что документ знает про рукав (`insWrap`): название и длина — из строки «принимает» («Трубка … чёрная 300 мм — 1 шт») или резки ПФ, вид — из строки
+ *  генератора либо из слов названия; провода — этой ветви: операции ПФ раньше этой (провода монтажа и пайки, входы «принимает»). */
+export function wrapFacts(document: Row | null | undefined, operation: Row, batch = 0): WrapFacts | null {
+  if (str(operation.type) !== "insWrap") return null;
+  const operations: Row[] = list(document?.operations).map((op, index): Row => ({ ...op, position: Number(op.position) || index + 1 }));
+  const at = Number(operation.position) || 0, own = etkConfigOp(document)(operation);
+  const blocks = list(obj(document?.route).blocks).concat(list(obj(obj(document?.build_config).route).blocks));
+  const block = blocks.find((item) => (Array.isArray(item.ops) ? item.ops as unknown[] : []).map(Number).includes(at));
+  const before = operations.filter((op) => block && (block.ops as unknown[]).map(Number).includes(Number(op.position)) && Number(op.position) < at);
+  const sleeveRow = list(operation.semis).map((row) => str(row.name).trim()).find((name) => item(name) && /^(трубк|гофр|опл[её]тк)/i.test(name) && !STATE.test(name) && !isMark(name));
+  const fromRow = sleeveRow ? item(sleeveRow)![0] : "";
+  const material0 = str(own.wrapName || own.wrapArt).trim() || str(list(operation.components)[0]?.art || list(operation.components)[0]?.name).trim() || fromRow;
+  // Строка «принимает» несёт длину за названием («… чёрная 300 мм»): отличить её от размера в самом названии («Оплётка 8 мм») можно
+  // только по резке ПФ — кусок «название — длина мм», чьи название и длина дают эту строку; нет такого куска — длина только из `wrapLen`.
+  const pieces = cutPieces(operations, batch), key = tubeKey(material0);
+  const piece = pieces.find((row) => tubeKey(`${row.name} ${row.len}`) === key)
+    ?? (pieces.filter((row) => key.startsWith(tubeKey(row.name)) || tubeKey(row.name).startsWith(key)).length === 1 ? pieces.find((row) => key.startsWith(tubeKey(row.name)) || tubeKey(row.name).startsWith(key)) : undefined);
+  const material = piece ? piece.name : material0;
+  const length = str(own.wrapLen).trim() || piece?.len || "";
+  const named = str(own.wrapKind);
+  const kind = named === "braid" || named === "tube" || named === "corrugated" ? named : /опл[её]тк/i.test(material) ? "braid" : /гофр/i.test(material) ? "corrugated" : /трубк|кембр|ПВХ/i.test(material) ? "tube" : "";
+  let wires = merge(before.flatMap((op) => list(obj(op.fields).wires)).map((wire) => ({ name: str(wire.art || wire.name).trim(), color: etkWireColor(str(wire.art || wire.name)), count: 1 })).filter((wire) => wire.name));
+  if (!wires.length) wires = merge([...before, operation].flatMap((op) => inputs(op).wires));
+  const connector = str(operation.connector).match(/^X\d+/i)?.[0] ?? "";
+  return { kind, material, length, wires, connector };
+}
+
 export function etkFigFacts(document: Row | null | undefined, operation: Row, batch = 0): FigFacts {
-  const tube = tubeFacts(document, operation, batch), splice = spliceFacts(document, operation);
-  return { ...(tube ? { tube } : {}), ...(splice ? { splice } : {}) };
+  const tube = tubeFacts(document, operation, batch), splice = spliceFacts(document, operation), wrap = wrapFacts(document, operation, batch);
+  return { ...(tube ? { tube } : {}), ...(splice ? { splice } : {}), ...(wrap ? { wrap } : {}) };
 }
