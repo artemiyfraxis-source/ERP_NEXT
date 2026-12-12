@@ -17,7 +17,7 @@ import { etkFigWrapDoc } from "./etkFigWrapDoc";
 import { connectorFaceUnits, connectorSummary } from "./connectorArt";
 import { pinCoreColor, pinCoreName, pinCoreNet } from "./etkCoreColors";
 import {
-  COPPER, FIG_W, FIG_WARN, INK, METAL, MUTED, STEEL, chip, chipWidth, dimLine, esc, f, figSvg, fitText, gapText, text, textSize, textWidth,
+  COPPER, FIG_W, FIG_WARN, INK, METAL, MUTED, STEEL, chip, chipWidth, dimLine, esc, f, figSvg, fitText, gapText, netLabel, text, textSize, textWidth,
   vdimLine, wireLine, wirePath,
 } from "./etkFigKit";
 
@@ -243,7 +243,7 @@ export function etkFigLug(operation: Row): string {
 const TOP_VIEW_MAX = 8;
 /** Вид колодки сверху (рендер 04): колодка с пронумерованными гнёздами, из каждого занятого — провод своим цветом с именем, пучок
  *  уходит вправо. Только для одного ряда до 8 гнёзд. Расстояния до метки и самой метки в операции монтажа нет — их нет и здесь. */
-function housingTopView(hs: EtkHousing, rows: Array<{ name: string; pin: number | null; color: string }>, label: string): { svg: string; h: number } | null {
+function housingTopView(hs: EtkHousing, rows: Array<{ name: string; pin: number | null; color: string; base?: string; tail?: string; net?: string }>, label: string): { svg: string; h: number } | null {
   const grid = hs.grid?.[0] ?? [];
   if (hs.kind === "round" || hs.kind === "barrel" || (hs.rows ?? 1) !== 1 || grid.length < 1 || grid.length > TOP_VIEW_MAX) return null;
   // Подпись с цепью длиннее: провода идут прямо дальше и сходятся позже, чтобы подпись не лежала на изгибе.
@@ -259,7 +259,7 @@ function housingTopView(hs: EtkHousing, rows: Array<{ name: string; pin: number 
     if (!row) return;
     const k = used.findIndex((item) => item.at === at), by = trunkY + (k - (used.length - 1) / 2) * 9;
     s += wirePath(`M${bx + bw},${cy} L${bx + bw + (longer ? 270 : 150)},${cy} C${bx + bw + (longer ? 360 : 240)},${cy} ${trunk - 90},${by} ${trunk},${by} L900,${by}`, row.color, 8);
-    s += fitText(bx + bw + 14, cy - 10, row.name, longer ? 280 : 190, "l");
+    s += row.net ? netLabel(bx + bw + 14, cy - 10, row.base ?? row.name, row.tail ?? "", row.net, longer ? 360 : 190) : fitText(bx + bw + 14, cy - 10, row.name, longer ? 360 : 190, "l");
   });
   return { svg: s, h: bt + bh + 22 };
 }
@@ -273,7 +273,7 @@ export function etkFigHousing(operation: Row): string {
   const wires = list(obj(operation.fields).wires);
   const pinned = wires.filter((wire) => Array.isArray(wire.pins) && (wire.pins as number[]).length);
   if (!pinned.length) return "";
-  const byPin: Record<number, string> = {}, rows: Array<{ name: string; pin: number | null; color: string }> = [];
+  const byPin: Record<number, string> = {}, rows: Array<{ name: string; pin: number | null; color: string; base?: string; tail?: string; net?: string }> = [];
   wires.forEach((wire) => {
     const name = wireName(wire), pins = Array.isArray(wire.pins) ? wire.pins as number[] : [];
     if (!pins.length) rows.push({ name, pin: null, color: etkWireColor(name) });
@@ -281,7 +281,7 @@ export function etkFigHousing(operation: Row): string {
       const core = pinCoreName(wire, pin), net = pinCoreNet(wire, pin), color = pinCoreColor(wire, pin) || name;
       byPin[pin] = color;
       // Цепь — после названия провода: у одноцветных жил различает гнёзда только она.
-      rows.push({ name: `${core ? `${name}, ${core}` : name}${net ? ` · ${net}` : ""}`, pin, color: etkWireColor(color) });
+      rows.push({ name: `${core ? `${name}, ${core}` : name}${net ? ` · ${net}` : ""}`, base: name, tail: core ? `, ${core}` : "", net, pin, color: etkWireColor(color) });
     });
   });
   rows.sort((a, b) => (a.pin ?? 1e9) - (b.pin ?? 1e9));
@@ -314,7 +314,7 @@ export function etkFigHousing(operation: Row): string {
   s += text(listX, 56, "Провод → гнездо", "m");
   rows.forEach((row, i) => {
     const col = Math.floor(i / perCol), x = listX + col * colW, cy = 84 + (i % perCol) * rowH;
-    s += wireLine(x, cy - 4, x + 30, cy - 4, row.color, 10) + fitText(x + 40, cy, row.name, colW - 110, "l");
+    s += wireLine(x, cy - 4, x + 30, cy - 4, row.color, 10) + (row.net ? netLabel(x + 40, cy, row.base ?? row.name, row.tail ?? "", row.net, colW - 80) : fitText(x + 40, cy, row.name, colW - 80, "l"));
     s += row.pin == null ? chip(x + colW - chipWidth("гнездо — нет в карте") - 4, cy, "гнездо — нет в карте") : text(x + colW - 22, cy, `→ ${row.pin}`, "b", "end");
   });
   y = Math.max(y, 84 + perCol * rowH + 10);

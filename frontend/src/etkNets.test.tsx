@@ -69,7 +69,7 @@ describe("цепи жил в присоединениях", () => {
   it("рисунок колодки: цепь после названия провода в списке и на виде сверху; без цепей — как раньше", () => {
     const svg = etkFigHousing(opOf(doc(WHITE, { nets: NETS })) as never);
     expect(svg.match(/MCU\.RX/g)?.length).toBe(2);
-    expect(svg).toContain("SRV-4, белый · MCU.TX");
+    expect(svg.replace(/<[^>]+>/g, "")).toContain("SRV-4, белый · MCU.TX");
     const plain = etkFigHousing(opOf(doc(WHITE)) as never);
     expect(plain).not.toContain("MCU");
     expect(plain).toContain("SRV-4, белый");

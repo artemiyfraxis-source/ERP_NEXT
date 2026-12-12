@@ -74,12 +74,13 @@ function NumbersTable({ numbers }: { numbers: StationNumbers }) {
 function PinsTable({ rows, link, title, contact = "" }: { rows: StationPinRow[]; link: (row: StationPinRow) => string; title: string; /** Артикул контакта, общий для всех гнёзд. */ contact?: string }) {
   const links = rows.map(link);
   const anyLink = links.some(Boolean), anyNet = etkPinsHaveNets(rows), same = etkPinsSameCore(rows);
-  const span = 3 + (anyLink ? 1 : 0) + (anyNet ? 1 : 0);
+  const anySection = rows.some((row) => !row.empty && Boolean(row.section));
+  const span = 2 + (anySection ? 1 : 0) + (anyLink ? 1 : 0) + (anyNet ? 1 : 0);
   return <section className="etk-st-box">
     <h4>{title}</h4>
     {contact && <p className="etk-st-contact">контакт <b>{contact}</b> во всех гнёздах</p>}
     <table className="etk-st-table etk-st-pins">
-      <thead><tr><th scope="col" className="num">Гнездо</th><th scope="col">Цвет</th>{anyNet && <th scope="col">Цепь</th>}<th scope="col">Провод</th><th scope="col" className="num">Сечение, мм²</th>{anyLink && <th scope="col">Откуда → куда</th>}</tr></thead>
+      <thead><tr><th scope="col" className="num">Гнездо</th><th scope="col">Цвет</th>{anyNet && <th scope="col" className="etk-st-net-head">Цепь</th>}<th scope="col">Провод</th>{anySection && <th scope="col" className="num etk-st-section">Сечение, мм²</th>}{anyLink && <th scope="col">Откуда → куда</th>}</tr></thead>
       <tbody>{rows.map((row, index) => {
         const bg = row.color ? coreBackground(row.color) : null;
         if (row.empty) {
@@ -91,7 +92,7 @@ function PinsTable({ rows, link, title, contact = "" }: { rows: StationPinRow[];
           <td className="num"><b>{row.pin}</b></td>
           <td>{bg && <span className="etk-core-swatch" style={{ background: bg }} aria-hidden="true" />}{row.color}</td>
           {anyNet && <td className="etk-st-net">{row.net}</td>}
-          <td>{row.wire}</td><td className="num">{row.section}</td>{anyLink && <td className="etk-st-link">{links[index]}</td>}
+          <td>{row.wire}</td>{anySection && <td className="num etk-st-section">{row.section}</td>}{anyLink && <td className="etk-st-link">{links[index]}</td>}
         </tr>;
       })}</tbody>
     </table>
