@@ -88,7 +88,6 @@ NOT_YET_SWITCHED = {
     "/api/production/machines/card/{inventory}",  # workflows/machines_api
     "/api/production/machines",  # workflows/machines_api
     "/api/production/manual-jobs/{job_id}/material",  # workflows/manual_job_stock
-    "/api/production/manual-jobs",  # workflows/manual_jobs_api
     "/api/production/manual-jobs/options",  # workflows/manual_jobs_api
     "/api/production/marking/batches/{batch_id}",  # workflows/marking_labels
     "/api/production/marking/machines",  # workflows/marking_labels

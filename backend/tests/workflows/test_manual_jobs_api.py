@@ -223,7 +223,9 @@ def test_machine_downtime_one_open_per_machine_shown_and_stopped(machines_api):
     twice = _post(admin, f"{down}/{item['id']}/stop", {})
     assert twice.status_code == 409 and "уже закончен" in twice.json()["detail"]
     assert _post(admin, f"{down}/{uuid4()}/stop", {}).status_code == 404
-    assert admin.get(BASE, params={"equipment_id": str(ob019)}).json()["downtimes"] == []
+    ended = admin.get(BASE, params={"equipment_id": str(ob019)}).json()["downtimes"]  # the ended one stays in the journal
+    assert [(row["id"], row["open"], row["seconds"], row["reason_name"], row["ended_by"] != "") for row in ended] == \
+        [(item["id"], False, 1800, "Оборудование", True)]
     assert _post(admin, down, {"equipment_id": str(ob019), "reason": "waiting_qc"}).status_code == 200  # a new one
     assert admin.get(f"{BASE}", params={"equipment_id": str(ob019)}).json()["rows"][0]["id"] == job["id"]
     with sessions() as session:
@@ -271,3 +273,33 @@ def test_a_free_job_has_no_source_and_an_unknown_source_is_refused(machines_api)
     assert refused.status_code == 404 and "Задание не найдено" in refused.json()["detail"]
     assert _start(admin, ob019, source={**source, "etk_position": 0}).status_code == 422  # a position starts at 1
     assert _post(admin, f"{BASE}/{free['id']}/cancel", {"version": 1, "reason": "проба"}).json()["source"] is None
+
+
+def test_journal_lists_ended_downtimes_of_the_period_newest_first(machines_api):
+    sessions, clock, admin, ob019, ob101 = machines_api
+    down = f"{BASE}/downtime"
+    clock.now = clock.now.replace(hour=23, minute=30)
+    day = clock.now.date()
+    crossing = _post(admin, down, {"equipment_id": str(ob019), "reason": "no_material"}).json()["downtime"]
+    clock.now += timedelta(hours=1)  # ends after midnight
+    assert _post(admin, f"{down}/{crossing['id']}/stop", {}).status_code == 200
+    clock.now += timedelta(hours=2)
+    later = _post(admin, down, {"equipment_id": str(ob019), "reason": "other", "comment": "заело ролик"}).json()["downtime"]
+    clock.now += timedelta(hours=2)
+    assert _post(admin, f"{down}/{later['id']}/stop", {}).status_code == 200
+    other = _post(admin, down, {"equipment_id": str(ob101), "reason": "equipment"}).json()["downtime"]  # still open
+    params = {"date_from": day.isoformat(), "date_to": (day + timedelta(days=1)).isoformat()}
+    both = admin.get(BASE, params=params).json()["downtimes"]
+    assert [row["id"] for row in both] == [other["id"], later["id"], crossing["id"]]
+    one = admin.get(BASE, params={**params, "equipment_id": str(ob019)}).json()["downtimes"]
+    assert [(row["id"], row["open"], row["seconds"], row["comment"]) for row in one] == \
+        [(later["id"], False, 7200, "заело ролик"), (crossing["id"], False, 3600, "")]
+    assert one[1]["started_by"] and one[1]["ended_by"]
+    # The next day only the one that crossed midnight and the one still open are in the period.
+    next_day = (day + timedelta(days=1)).isoformat()
+    only_next = admin.get(BASE, params={"date_from": next_day, "date_to": next_day}).json()["downtimes"]
+    assert {row["id"] for row in only_next} == {other["id"], later["id"], crossing["id"]}
+    far = (day + timedelta(days=5)).isoformat()
+    after = admin.get(BASE, params={"date_from": far, "date_to": far}).json()["downtimes"]
+    assert [row["id"] for row in after] == [other["id"]]  # an open one has no end: it is in every later period
+    assert admin.get(BASE, params={**params, "waiting": "true"}).json()["downtimes"] == []

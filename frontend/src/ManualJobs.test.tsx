@@ -208,7 +208,7 @@ it("keeps a fixed machine UUID even for the backend's all-machine pending respon
   await waitFor(() => expect(calls.some(call => call.url.endsWith("equipment_id=u19&waiting=true"))).toBe(true));
   await screen.findByText("Р-000002");
   expect(screen.queryByText("Р-000099")).toBeNull();
-  expect(screen.getByRole("combobox", { name: "Станок" })).toBeDisabled();
+  expect(screen.queryByRole("combobox", { name: "Станок" })).toBeNull();
 });
 
 it("filters by equipment identity when different units share an inventory label", async () => {
@@ -251,4 +251,45 @@ it("preserves user search across period loads, failures and retry", async () => 
   await screen.findByText("Р-000001");
   expect(search).toHaveValue("Р-000001");
   expect(screen.queryByText("Р-000002")).toBeNull();
+});
+
+const DOWNTIME = { id: "d1", equipment_id: "u19", machine: "ОБ.019 Автомат резки", reason: "no_material", reason_name: "Нет материала",
+  comment: "ждём провод", started_at: "2026-11-19T09:00:00+03:00", started_by: "Слава", ended_at: "2026-11-19T09:45:00+03:00",
+  ended_by: "Игорь", open: false, seconds: 2700 };
+
+function serveWithDowntimes(downtimes: unknown[], list: ManualJob[] = [RUNNING]) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    json({ date_from: "2026-11-19", date_to: "2026-11-19", rows: list, can_edit: true, downtimes }));
+}
+
+it("shows an ended machine downtime as a row next to the jobs, with reason, from-to, duration and who", async () => {
+  serveWithDowntimes([DOWNTIME]);
+  render(<WorkJournal period={{ from: "2026-11-19", to: "2026-11-19" }} />);
+  const reason = await screen.findByText("Нет материала — ждём провод");
+  const row = reason.closest("tr") as HTMLElement;
+  expect(within(row).getByText("Простой")).toBeTruthy();
+  expect(within(row).getByText("Закончен")).toBeTruthy();
+  expect(within(row).getByText("45 мин")).toBeTruthy();
+  expect(within(row).getByText("Слава")).toBeTruthy();
+  expect(within(row).getByText("ОБ.019")).toBeTruthy();
+  expect(screen.getByText("Р-000001")).toBeTruthy();
+  expect(screen.getByText(/1 работа · идёт сейчас 1 · 1 простой$/)).toBeTruthy();
+  fireEvent.click(row);  // a downtime has no window to open
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("a one-machine journal has no machine picker, column or filter and a shorter empty text", async () => {
+  serveWithDowntimes([{ ...DOWNTIME, ended_at: null, ended_by: "", open: true }, { ...DOWNTIME, id: "d2", equipment_id: "u99" }]);
+  render(<WorkJournal equipmentId="u19" period={{ from: "2026-11-19", to: "2026-11-19" }} />);
+  await screen.findByText("Нет материала — ждём провод");
+  expect(screen.queryByRole("combobox", { name: "Станок" })).toBeNull();
+  expect(screen.queryByRole("columnheader", { name: /Станок/ })).toBeNull();
+  expect(screen.getAllByText("Идёт").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Нет материала — ждём провод")).toHaveLength(1);  // the other machine's downtime is not here
+});
+
+it("says there is nothing in the period without suggesting another machine when one machine is open", async () => {
+  serveWithDowntimes([], []);
+  render(<WorkJournal equipmentId="u19" period={{ from: "2026-11-19", to: "2026-11-19" }} />);
+  expect(await screen.findByText("За 19.11.2026 работ и простоев нет — выберите другой период")).toBeTruthy();
 });
