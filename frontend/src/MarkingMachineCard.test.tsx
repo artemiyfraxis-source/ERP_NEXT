@@ -447,6 +447,24 @@ it("takes the label size and the wire Ø from the ETK: picks the matching profil
   await waitFor(() => expect(markingApi.preview).toHaveBeenLastCalledWith(expect.objectContaining({ interleave: true }), expect.anything()));
 });
 
+it("does not say «Готов» when the server refuses the label layout: «Не печатается», next step, chip «не печатается»", async () => {
+  vi.mocked(markingApi.preview).mockRejectedValue(new ApiError("Текстовая зона выходит за правый край печати", 422, "Текстовая зона выходит за правый край печати"));
+  await pickGroup();
+  const strip = screen.getByRole("status", { name: "Состояние принтера" });
+  await waitFor(() => expect(within(strip).getByText("Не печатается")).toBeVisible());
+  expect(within(strip).queryByText("Готов")).not.toBeInTheDocument();
+  expect(within(strip).getByText(/Этикетка .* не печатается — исправьте профиль в «Наладка»/)).toBeVisible();
+  expect(screen.getByText("не печатается", { selector: ".marking-chip" })).toBeVisible();
+  expect(screen.queryByText("откалибрована", { selector: ".marking-chip" })).not.toBeInTheDocument();
+});
+
+it("a preview that merely failed to arrive (no server refusal) keeps the strip «Готов»", async () => {
+  vi.mocked(markingApi.preview).mockRejectedValue(new Error("network"));
+  await pickGroup();
+  await waitFor(() => expect(markingApi.preview).toHaveBeenCalled());
+  expect(within(screen.getByRole("status", { name: "Состояние принтера" })).getByText("Готов")).toBeVisible();
+});
+
 it("says when the ETK has no label size or wire Ø, and asks no reason", async () => {
   await pickGroup();
   expect(await screen.findByText("размер в ЭТК не указан", { selector: ".marking-chip" })).toBeVisible();

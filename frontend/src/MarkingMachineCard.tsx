@@ -37,6 +37,8 @@ const labelsWord = (count: number) => {
 };
 const labelsNominative = (count: number) => labelsWord(count).replace("этикетку", "этикетка");
 const printText = (count: number) => `Печатать ${formatNumber(count)} ${labelsWord(count)}`;
+/** Сервер отказал в предпросмотре по существу (422: зона за краем печати и т. п.) — этикетка с этим макетом не напечатается. */
+const refusedLayout = (problem: unknown) => problem instanceof ApiError && problem.status === 422;
 const sizeText = (size: { width_mm: number; height_mm: number }) => `${formatSize(size)} мм`;
 const clock = (value: string | null | undefined) => formatMoment(value).split(" ")[1] ?? "";
 const dayMonth = (value: string | null | undefined) => formatMoment(value).split(" ")[0] ?? "";
@@ -106,7 +108,7 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
   const [order, setOrder] = useState<MarkingOrder>("listed");
   const rowInputs = useRef(new Map<number, HTMLInputElement>());
   // Предпросмотр помнит запрос, для которого получен: «Печатать» уходит с хэшем показанного, а не свежего.
-  const [shown, setShown] = useState<{ key: string; result: MarkingPreview } | null>(null), [previewError, setPreviewError] = useState("");
+  const [shown, setShown] = useState<{ key: string; result: MarkingPreview } | null>(null), [previewError, setPreviewError] = useState(""), [previewBad, setPreviewBad] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const inflight = useRef("");
   const [batch, setBatch] = useState<MarkingBatch | null>(null);
@@ -119,7 +121,7 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
   const [outside, setOutside] = useState<CuttingGroup | null>(null);
   // «Из заданий»: порядок «Через КБ по проводу», причина отступления от ЭТК, предпросмотр оставшихся выбранного задания.
   const [interleave, setInterleave] = useState(false), [reason, setReason] = useState("");
-  const [jobShown, setJobShown] = useState<{ key: string; result: MarkingPreview } | null>(null), [jobPreviewError, setJobPreviewError] = useState("");
+  const [jobShown, setJobShown] = useState<{ key: string; result: MarkingPreview } | null>(null), [jobPreviewError, setJobPreviewError] = useState(""), [jobPreviewBad, setJobPreviewBad] = useState(false);
   const [jobTick, setJobTick] = useState(0);
   const [wire, setWire] = useState("");
   const keys = useRef<Record<string, { payload: string; key: string }>>({});
@@ -170,7 +172,7 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
   // Предпросмотр «Своего текста» — сам, через полсекунды после правки. Прошлый запрос отменяется (сервер рисует
   // каждую надпись), по тому же тексту второй не стартует, пока первый в пути.
   useEffect(() => {
-    setShown(null); setPreviewError("");
+    setShown(null); setPreviewError(""); setPreviewBad(false);
     if (!requestText || tab !== "text") return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
@@ -178,7 +180,7 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
       inflight.current = requestText;
       markingApi.manualPreview(JSON.parse(requestText) as MarkingManualRequest, controller.signal)
         .then((result) => { if (!controller.signal.aborted) setShown({ key: requestText, result }); })
-        .catch((problem) => { if (!controller.signal.aborted) setPreviewError(markingProblem(problem, "Предпросмотр не получен")); })
+        .catch((problem) => { if (!controller.signal.aborted) { setPreviewError(markingProblem(problem, "Предпросмотр не получен")); setPreviewBad(refusedLayout(problem)); } })
         .finally(() => { if (inflight.current === requestText) inflight.current = ""; });
     }, 500);
     return () => { controller.abort(); clearTimeout(timer); if (inflight.current === requestText) inflight.current = ""; };
@@ -196,12 +198,12 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
   const jobRequestText = jobRequest ? JSON.stringify(jobRequest) : "";
   // Выбрал задание (профиль, порядок) — предпросмотр оставшихся сам; «Печатать» уходит с хэшем показанного.
   useEffect(() => {
-    setJobShown(null); setJobPreviewError("");
+    setJobShown(null); setJobPreviewError(""); setJobPreviewBad(false);
     if (!jobRequestText || tab !== "jobs") return;
     const controller = new AbortController();
     markingApi.preview(JSON.parse(jobRequestText) as MarkingRequest, controller.signal)
       .then((result) => { if (!controller.signal.aborted) setJobShown({ key: jobRequestText, result }); })
-      .catch((problem) => { if (!controller.signal.aborted) setJobPreviewError(markingProblem(problem, "Предпросмотр не получен")); });
+      .catch((problem) => { if (!controller.signal.aborted) { setJobPreviewError(markingProblem(problem, "Предпросмотр не получен")); setJobPreviewBad(refusedLayout(problem)); } });
     return () => controller.abort();
   }, [jobRequestText, tab, jobTick]);
   const jobPreview = jobShown && jobShown.key === jobRequestText ? jobShown.result : null;
@@ -411,9 +413,11 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
       : { text: job?.progress?.sizes_differ ? "в ЭТК размеры разные" : "размер в ЭТК не указан", warn: false };
 
   // Полоса состояния: одно слово, короткие факты, следующий шаг. Цвет — только при ненорме.
+  // Макет, который сервер не принял: «Готов» было бы обещанием печати, которой не будет.
+  const unprintable = tab === "jobs" ? Boolean(job) && jobPreviewBad : previewBad;
   const word = hardware?.word ?? (holdBlock ? holdBlock : stalled ? "Печать остановилась" : running ? `Печатает ${formatNumber(printedCount)} из ${formatNumber(batch?.total ?? 0)}`
-    : stateError ? "Нет связи с ERP" : state?.state.text ?? "Загрузка…");
-  const tone = hardware ? "danger" : holdBlock || stalled ? "warn" : state?.state.tone === "danger" ? "danger" : state?.state.tone === "warn" ? "warn" : "neutral";
+    : stateError ? "Нет связи с ERP" : unprintable ? "Не печатается" : state?.state.text ?? "Загрузка…");
+  const tone = hardware ? "danger" : holdBlock || stalled || (unprintable && !running) ? "warn" : state?.state.tone === "danger" ? "danger" : state?.state.tone === "warn" ? "warn" : "neutral";
   const facts = hardware?.word === "Принтер не на связи"
     ? [`ПК принтера на связи ${clock(state?.connection.last_seen)}`, `${printerName} не отвечает`]
     : hardware ? [state?.connection.pc && `ПК ${state.connection.pc}`, state?.connection.last_seen && `сигнал ${formatMoment(state.connection.last_seen)}`]
@@ -421,7 +425,8 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
         state && `сегодня ${formatNumber(state.counter.value ?? 0)} этикеток`,
         lastJob && `последняя партия ${dayMonth(lastJob.finished_at)}`, printer?.hold && printer.hold];
   const next = hardware?.next ?? (holdBlock ? "Проверьте принтер — печать продолжится сама"
-    : stalled ? "Отмените оставшиеся этикетки и печатайте заново" : running ? "Снимайте этикетки по порядку — номер на флажке"
+    : stalled ? "Отмените оставшиеся этикетки и печатайте заново" : unprintable && !running
+      ? `Этикетка${profile ? ` ${sizeText(profile.geometry)}` : ""} не печатается — исправьте профиль в «Наладка»` : running ? "Снимайте этикетки по порядку — номер на флажке"
       : tab === "jobs" ? "Выберите задание и нажмите «Печатать»" : "Введите надписи и нажмите «Печатать»");
 
   // Панель действий: порядок, итог, «Пробная · 1», «Печатать N»; почему нельзя — словами тут же.
@@ -568,7 +573,8 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
                 {tab === "text" && profiles.length > 0 && !profile && <option value="">Выберите профиль</option>}
                 {profiles.map((item) => <option key={item.id} value={item.id}>{sizeText(item.geometry)}{profiles.filter((other) => sizeText(other.geometry) === sizeText(item.geometry)).length > 1 ? ` · ${item.name}` : ""}{item.calibrated ? "" : " · нужна калибровка"}</option>)}
               </select></label>
-            {profile && <span className={`marking-chip${profile.calibrated ? "" : " is-warn"}`}>{profile.calibrated ? "откалибрована" : "нужна калибровка"}</span>}
+            {profile && (unprintable ? <span className="marking-chip is-warn">не печатается</span>
+              : <span className={`marking-chip${profile.calibrated ? "" : " is-warn"}`}>{profile.calibrated ? "откалибрована" : "нужна калибровка"}</span>)}
             {etkChip && <span className={`marking-chip${etkChip.warn ? " is-warn" : " is-grey"}`}>{etkChip.text}</span>}
             <button type="button" className="link-button marking-label-calibrate" onClick={() => setSetupOpen(true)}>Калибровка…</button>
           </div>
