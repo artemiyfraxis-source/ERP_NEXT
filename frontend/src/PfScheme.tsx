@@ -402,7 +402,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const time = pfMinutes(node.unitMinutes, node.unknownOperations);
     const select = () => { if (picked !== node.key) setPicked(node.key); };
     return <section key={node.key} data-pf={node.key} aria-label={`${label} · ${node.name}`} aria-current={active === node.key ? "step" : undefined}
-      className={`pf-block${node.kit ? " kit" : ""}${node.final ? " final" : ""}${compact ? " compact" : ""}${picked === node.key ? " picked" : ""}${isMine ? " mine" : ""}${progress?.[node.key] ? ` st-${progress[node.key].state}` : ""}${state}${own ? ` ${own}` : ""}`}
+      className={`pf-block${node.kit ? " kit" : ""}${node.final ? " final" : ""}${compact ? " pf-compact" : ""}${picked === node.key ? " picked" : ""}${isMine ? " mine" : ""}${progress?.[node.key] ? ` st-${progress[node.key].state}` : ""}${state}${own ? ` ${own}` : ""}`}
       style={{ left: rect?.x ?? 0, top: rect?.y ?? 0, width: scheme.metrics.width }}
       onClick={() => { onBlockClick?.(node.key, context); select(); }}
       onPointerDown={(event) => { touch.current = event.pointerType !== "mouse"; }}
@@ -420,7 +420,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
           }}>
           <span className="pf-bno">{label}</span><span className="pf-bname">{node.name}</span>
         </button>
-        {compact ? (per && <b className="pf-bper">{times(node.perProduct)}</b>)
+        {compact ? (per && !node.kit && <b className="pf-bper">{times(node.perProduct)}</b>)
           : <span className="pf-btime" title="Время на изделие">{time}</span>}
       </div>
       {!compact && (sub.length > 0 || per) && <div className="pf-bsub">{sub.join(" · ")}{sub.length > 0 && per ? " · " : ""}
@@ -509,7 +509,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     return { blocks: route.blocks.length, operations, minutes, unknown };
   })();
   const anyKit = graph.nodes.some((node) => node.kit);
-  const anyPer = graph.nodes.some((node) => node.perProduct !== 1 && !node.final);
+  const anyPer = graph.nodes.some((node) => node.perProduct !== 1 && !node.final && !(compact && node.kit));
   const anyLabel = layout.edges.some((edge) => edge.label);
   const wide = room.width > 1100;
   const arrowId = `pf-arrow-${uid}`, kitArrowId = `pf-arrow-kit-${uid}`, hotArrowId = `pf-arrow-on-${uid}`;

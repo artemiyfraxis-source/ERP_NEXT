@@ -44,11 +44,11 @@
 .pf-block.mine { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary), 0 0 0 5px var(--bg-teal-14); }
 .pf-mine-tag { position: absolute; top: -11px; left: 10px; padding: 1px 8px; border-radius: 999px; background: var(--primary); color: var(--primary-foreground); font-size: 11px; font-weight: 700; }
 .pf-bh { display: flex; align-items: baseline; gap: 6px; padding: 7px 10px 4px; }
-.pf-block.compact .pf-bh { align-items: center; padding: 6px 10px; }
+.pf-block.pf-compact .pf-bh { align-items: center; padding: 6px 10px; }
 .pf-btitle { display: flex; flex: 1; align-items: baseline; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .pf-btitle:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
 .pf-bno { flex: none; color: var(--bg-teal-17); font-size: 12px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.pf-bname { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; min-width: 0; overflow: hidden; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.pf-bname { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; min-width: 0; overflow: hidden; font-size: 14px; font-weight: 600; overflow-wrap: break-word; }
 .pf-btime { flex: none; color: var(--muted-foreground); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pf-bper { flex: none; color: var(--foreground); font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pf-bsub { margin-top: -2px; padding: 0 10px 3px; color: var(--muted-foreground); font-size: 12px; }

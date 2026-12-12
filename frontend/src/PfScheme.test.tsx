@@ -126,18 +126,18 @@ describe("PfScheme — reading the scheme", () => {
   it("fits the whole scheme into the window: 6 blocks at 1366 and 2560 stay full; 17 blocks fold into one line each at 1366", () => {
     canvasSize(1310, 520);
     const six = render(scheme(PF_FIXTURE_6));
-    expect(six.container.querySelectorAll(".pf-block.compact")).toHaveLength(0);
+    expect(six.container.querySelectorAll(".pf-block.pf-compact")).toHaveLength(0);
     six.unmount();
     vi.restoreAllMocks();
     canvasSize(2460, 1020);
     const big = render(scheme(PF_FIXTURE_17));
-    expect(big.container.querySelectorAll(".pf-block.compact")).toHaveLength(0);
+    expect(big.container.querySelectorAll(".pf-block.pf-compact")).toHaveLength(0);
     big.unmount();
     vi.restoreAllMocks();
     canvasSize(1310, 480);
     const onPick = vi.fn();
     const { container } = render(scheme(PF_FIXTURE_17, { onPick }));
-    expect(container.querySelectorAll(".pf-block.compact")).toHaveLength(17);
+    expect(container.querySelectorAll(".pf-block.pf-compact")).toHaveLength(17);
     const splice = box(/^ПФ 11 · Сросток С2/);
     expect(within(splice).queryByRole("list")).toBeNull();
     expect(splice).toHaveTextContent(/^ПФ 11Сросток С2$/);
