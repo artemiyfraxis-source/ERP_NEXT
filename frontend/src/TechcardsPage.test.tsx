@@ -381,7 +381,7 @@ it("lays an ETK operation out in production order with the soldering mode and pi
   expect(solder).toHaveTextContent("Температура жала350–380 °C (±10 °C)");
   const headings = screen.getAllByRole("heading", { level: 4 }).map((item) => item.textContent);
   // «Эскиз» есть у каждой операции для технолога: туда загружают свою картинку.
-  expect(headings).toEqual(["1Вход", "2Оснастка", "3Ход операции", "4Типовые дефекты · 2", "5Эскиз", "6Результат"]);
+  expect(headings).toEqual(["1Вход", "2Оснастка", "3Ход операции — полный текст по СТО1\u00a0шаг", "4Типовые дефекты2", "5Эскиз", "6Результат"]);
   const sections = [...document.querySelectorAll(".etk-op .tr-sec-h")].map((item) => item.textContent);
   expect(sections.slice(0, 3)).toEqual(["Инструмент", "Оборудование", "Расходники"]);
   expect(screen.getByText("Недолив припоя")).toBeInTheDocument();

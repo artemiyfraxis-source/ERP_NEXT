@@ -3039,7 +3039,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .etk-change-new { font-weight: 600; }
 .etk-sheet .etk-wrap { grid-template-columns: minmax(210px, 250px) minmax(0, 1fr); }
 .etk-sheet .etk-nav-route button { padding: 8px 10px; font-size: 13px; }
-.etk-op { display: grid; gap: 14px; padding: 16px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.etk-op { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 16px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
 .etk-op-head { display: flex; align-items: flex-start; gap: 12px; }
 .etk-op-head > div { display: grid; gap: 3px; flex: 1; min-width: 0; }
 .etk-op-head h3 { margin: 0; font-size: 18px; font-weight: 600; }

@@ -73,7 +73,7 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
       const found = Array.from(root.querySelectorAll<HTMLElement>(":scope > section.etk-sec[aria-label], :scope > details.etk-defects[aria-label]"))
         .map((element) => {
           const label = element.getAttribute("aria-label") ?? "";
-          const count = element.matches("details") ? element.querySelector("summary")?.textContent?.match(/·\s*(\d+)/)?.[1] : undefined;
+          const count = element.matches("details") ? (element.querySelector("summary .etk-sec-hint")?.textContent?.match(/^\d+$/)?.[0] ?? element.querySelector("summary")?.textContent?.match(/·\s*(\d+)/)?.[1]) : undefined;
           return { label: label === "Типовые дефекты" ? `Дефекты${count ? ` · ${count}` : ""}` : label, element };
         });
       setSections(found);

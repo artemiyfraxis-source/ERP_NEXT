@@ -238,9 +238,11 @@ export function etkStationPins(operation: Row): StationPinRow[] {
  *  колодки, сторона), номеру гнезда и проводу; показывается, только если она одна: два провода в одном гнезде (двойной
  *  обжим) не получают чужую трассу, а без артикула колодки (ручные операции) гнездо с тем же номером другого разъёма не
  *  подставляется — тогда ничего. */
-export function etkPinLinks(document: Row | null | undefined, operation: Row): (row: EtkPinRow) => string {
+export function etkPinLinks(document: Row | null | undefined, operation: Row, options: { topology?: boolean } = {}): (row: EtkPinRow) => string {
   const article = str(operation.connector_article).trim(), side = str(operation.side).trim();
   const links = list(obj(document).connections);
+  // Карты, собранные генератором, таблицы соединений с гнёздами не несут: только рёбра схемы «узел → узел» с названиями проводов.
+  const toward = options.topology ? etkTopologyTarget(document, operation) : () => "";
   const label = (end: Row) => {
     const name = [str(end.end), str(end.label)].filter(Boolean).join(" ") || str(end.conn);
     return `${name}${str(end.pin) ? `:${str(end.pin)}` : ""}`;
@@ -251,6 +253,10 @@ export function etkPinLinks(document: Row | null | undefined, operation: Row): (
   const norm = (text: unknown) => str(text).trim().toLocaleLowerCase("ru-RU").replace(/\s+/g, " ");
   return (row) => {
     if (!article) return "";
+    if (!links.length) {
+      const far = toward(row.wire);
+      return far ? `${article}:${row.pin} → ${far}` : "";
+    }
     const atPin = links.filter((item) => here(obj(item.from), row.pin) || here(obj(item.to), row.pin));
     const wire = norm(row.wire);
     // Провод связи назван — он должен быть проводом строки; не назван — связь годится, только если она в гнезде одна.
@@ -260,6 +266,40 @@ export function etkPinLinks(document: Row | null | undefined, operation: Row): (
     const from = obj(matches[0].from), to = obj(matches[0].to);
     return to.case === true ? `${label(from)} → корпус` : `${label(from)} → ${label(to)}`;
   };
+}
+
+/** Куда идёт провод от разъёма этой операции по схеме документа (`topology`): другой узел ребра, в котором назван этот провод.
+ *  Рёбра несут только названия проводов, без гнёзд: показывается лишь узел («Сростки», «XT30U-F.G.Y»), и только если провод с
+ *  таким названием уходит от этого разъёма в одно ребро — иначе неясно, какой из одноимённых проводов куда. */
+export function etkTopologyTarget(document: Row | null | undefined, operation: Row): (wire: string) => string {
+  const article = str(operation.connector_article).trim(), side = str(operation.side).trim();
+  const topology = obj(obj(document).topology), nodes = list(topology.nodes), edges = list(topology.edges);
+  const mine = nodes.find((node) => str(node.conn).trim() === article && (!side || !str(node.side).trim() || str(node.side).trim() === side));
+  if (!article || !mine) return () => "";
+  const id = str(mine.id), norm = (text: unknown) => str(text).trim().toLocaleLowerCase("ru-RU").replace(/\s+/g, " ");
+  const touching = edges.filter((edge) => str(edge.from) === id || str(edge.to) === id);
+  return (wire) => {
+    const name = norm(wire);
+    const hits = name ? touching.filter((edge) => (Array.isArray(edge.wires) ? edge.wires : []).some((item) => norm(item) === name)) : [];
+    if (hits.length !== 1) return "";
+    return str(hits[0].from) === id ? str(hits[0].to) : str(hits[0].from);
+  };
+}
+
+/** Артикул контакта, которым обжаты все провода этого разъёма, — когда он один: из операции обжима, которая отдаёт полуфабрикат
+ *  на вход (`semis[].source` «операция 21»), иначе из названий полуфабрикатов («…, обжатый терминал 173681-1»). */
+export function etkContactArticle(document: Row | null | undefined, operation: Row): string {
+  const operations = list(obj(document).operations);
+  const found = new Set<string>();
+  for (const semi of list(operation.semis)) {
+    const from = str(semi.source).match(/операци\S*\s+(\d+)/i);
+    const source = from ? operations.find((item) => Number(item.position) === Number(from[1])) ?? operations[Number(from[1]) - 1] : undefined;
+    const art = source && /^prsTerm/i.test(str(source.type)) ? str(list(source.components)[0]?.art).trim() : "";
+    const named = str(semi.name).match(/обжатый терминал\s+(\S+)/i)?.[1]?.replace(/[.,;]$/, "") ?? "";
+    if (art || named) found.add(art || named);
+    else return "";
+  }
+  return found.size === 1 ? [...found][0] : "";
 }
 
 /** Допуск шага и ссылка на норму для листа: число (жирно), ссылка по-цеховому; пусто — нечего показывать. */
