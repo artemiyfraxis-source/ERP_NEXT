@@ -201,3 +201,61 @@ describe("PageWindow: размер", () => {
     expect(screen.getByRole("dialog", { name: "Старое" }).getAttribute("data-size")).toBe("table");
   });
 });
+
+describe("PageWindow: ловушка Tab", () => {
+  const open = () => render(<PageWindow label="Форма" close={() => {}}>
+    <button>первая</button><input aria-label="поле" /><button disabled>выкл</button><button>последняя</button></PageWindow>);
+
+  it("Tab с последнего элемента уходит на первый, Shift+Tab с первого — на последний", () => {
+    open();
+    screen.getByRole("button", { name: "последняя" }).focus();
+    expect(fireEvent.keyDown(document.activeElement as Element, { key: "Tab" })).toBe(false);
+    expect(screen.getByRole("button", { name: "первая" })).toHaveFocus();
+    expect(fireEvent.keyDown(document.activeElement as Element, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(screen.getByRole("button", { name: "последняя" })).toHaveFocus();
+  });
+
+  it("Tab в середине списка не трогаем (браузер идёт сам); фокус за окном возвращается в окно", () => {
+    open();
+    screen.getByLabelText("поле").focus();
+    expect(fireEvent.keyDown(document.activeElement as Element, { key: "Tab" })).toBe(true);
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+    fireEvent.keyDown(outside, { key: "Tab" });
+    expect(screen.getByRole("button", { name: "первая" })).toHaveFocus();
+    outside.remove();
+  });
+
+  it("слой над окном водит фокус сам: ловушка молчит, пока слой открыт, и работает после него", () => {
+    open();
+    const layer = document.createElement("div");
+    layer.setAttribute("role", "menu");
+    document.body.appendChild(layer);
+    screen.getByRole("button", { name: "последняя" }).focus();
+    expect(fireEvent.keyDown(document.activeElement as Element, { key: "Tab" })).toBe(true);
+    layer.remove();
+    expect(fireEvent.keyDown(document.activeElement as Element, { key: "Tab" })).toBe(false);
+  });
+
+  it("Esc игнорируется, пока открыт чужой слой, и закрывает окно после него", () => {
+    const close = vi.fn();
+    render(<PageWindow label="Форма" close={close}><button>внутри</button></PageWindow>);
+    const layer = document.createElement("div");
+    layer.setAttribute("role", "listbox");
+    document.body.appendChild(layer);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(close).not.toHaveBeenCalled();
+    layer.remove();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("у нижнего окна ловушки нет: Tab ведёт верхнее", () => {
+    render(<><PageWindow label="Нижнее" close={() => {}}><button>н1</button><button>н2</button></PageWindow>
+      <PageWindow label="Верхнее" close={() => {}}><button>в1</button><button>в2</button></PageWindow></>);
+    screen.getByRole("button", { name: "в2" }).focus();
+    fireEvent.keyDown(document.activeElement as Element, { key: "Tab" });
+    expect(screen.getByRole("button", { name: "в1" })).toHaveFocus();
+  });
+});

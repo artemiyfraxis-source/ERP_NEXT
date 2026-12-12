@@ -21,6 +21,19 @@ function foreignLayerOver(overlay: HTMLElement): boolean {
     || !layer.closest("[data-page-window]"));
 }
 
+const TABBABLE = "a[href], button, input, select, textarea, summary, [tabindex]";
+
+/** Куда Tab может попасть внутри окна: видимое, не отключённое, не `tabindex=-1`; невидимое и спрятанное (`hidden`, display:none) не считается. */
+function tabbables(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(TABBABLE)).filter((element) => {
+    if (element.tabIndex < 0 || (element as HTMLButtonElement).disabled) return false;
+    if (element instanceof HTMLInputElement && element.type === "hidden") return false;
+    if (element.closest("[hidden], [inert]")) return false;
+    const style = getComputedStyle(element);
+    return style.display !== "none" && style.visibility !== "hidden";
+  });
+}
+
 /** Верхнее окно — последнее ВИДИМОЕ: окно, спрятанное на время окна действия (`replace` / `hidden`), Esc не получает. */
 function topmostOverlay(): Element | undefined {
   const all = Array.from(document.querySelectorAll<HTMLElement>("[data-page-window]")).filter((overlay) => !overlay.hidden);
@@ -107,10 +120,29 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
     box.current?.focus();
     return () => { release?.(); if (opener?.isConnected) opener.focus(); };
   }, []);
+  /* Tab не уводит из модального окна: с последнего элемента — на первый, с первого назад (Shift+Tab) — на последний;
+     фокус, упавший за окно (на `<body>`, в шапку страницы), возвращается в окно. Слой над окном (всплывашка, список,
+     подтверждение) водит фокус сам — ему не мешаем; окно под верхним ловушку не держит. */
+  const trapTab = (event: KeyboardEvent) => {
+    const own = overlay.current;
+    const win = box.current;
+    if (!own || !win || topmostOverlay() !== own || foreignLayerOver(own)) return;
+    const active = document.activeElement;
+    const items = tabbables(win);
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (!first || !last) { event.preventDefault(); win.focus(); return; }
+    if (!(active instanceof HTMLElement) || !win.contains(active) || active === win) {
+      if (active === win && !event.shiftKey) return;  // обычный Tab из окна — на первый элемент и так
+      event.preventDefault(); (event.shiftKey ? last : first).focus(); return;
+    }
+    if (event.shiftKey ? active === first : active === last) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+  };
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Tab" && !event.defaultPrevented && !event.isComposing) { trapTab(event); return; }
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       const own = overlay.current;
       if (!own || topmostOverlay() !== own || foreignLayerOver(own)) return;
