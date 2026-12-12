@@ -9,10 +9,10 @@ import { PF_FIXTURE_17, PF_FIXTURE_6, type PfFixture } from "./pfSchemeFixtures"
 type Op = { position: number; title: string };
 const opsOf = (fixture: PfFixture): Op[] => fixture.operations.map((title, at) => ({ position: at + 1, title }));
 
-/** Окно схемы заданного размера (jsdom не верстает): размер — у `.pf-canvas`, блоки — по оценке раскладки. */
+/** Окно схемы заданного размера (jsdom не верстает): размер — у `.pfs-canvas`, блоки — по оценке раскладки. */
 function canvasSize(width: number, height: number) {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("pf-canvas") ? width : 0; });
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("pf-canvas") ? height : 0; });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("pfs-canvas") ? width : 0; });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("pfs-canvas") ? height : 0; });
 }
 
 function scheme(fixture: PfFixture, extra: Partial<Parameters<typeof PfScheme<Op>>[0]> = {}) {
@@ -20,7 +20,7 @@ function scheme(fixture: PfFixture, extra: Partial<Parameters<typeof PfScheme<Op
 }
 
 const box = (name: RegExp) => screen.getByRole("region", { name });
-const world = (container: HTMLElement) => container.querySelector(".pf-world") as HTMLElement;
+const world = (container: HTMLElement) => container.querySelector(".pfs-world") as HTMLElement;
 
 beforeEach(() => window.localStorage.clear());
 afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
@@ -35,14 +35,14 @@ describe("PfScheme — reading the scheme", () => {
     const first = box(/^ПФ 1 /);
     expect(first).toHaveClass("kit");
     expect(within(first).getByText("1,2 мин")).toBeInTheDocument();
-    expect(first.querySelector(".pf-bsub")).toHaveTextContent(/^комплект · ×\d+ на изделие$/);
+    expect(first.querySelector(".pfs-bsub")).toHaveTextContent(/^комплект · ×\d+ на изделие$/);
     expect(within(first).getByRole("list", { name: "Операции ПФ 1" })).toHaveTextContent("01Резка и обжим 6 проводов");
     expect(box(/^ПФ 6 /)).toHaveClass("final");
     // Сводка как в макете: ПФ, операции, минуты на изделие (rolled_minutes изделия, как считает сервер) и на тираж.
-    expect(container.querySelector(".pf-sum")).toHaveTextContent(/^6 ПФ · 14 операций · 31 мин на изделие · 20 ч 44 мин на тираж$/);
+    expect(container.querySelector(".pfs-sum")).toHaveTextContent(/^6 ПФ · 14 операций · 31 мин на изделие · 20 ч 44 мин на тираж$/);
     // Подписи на стрелках — что передаётся; стрелки комплекта пунктиром.
-    expect([...container.querySelectorAll(".pf-label")].map((label) => label.textContent)).toEqual(expect.arrayContaining(["6 проводов", "трубки ТУТ", "метка A6", "оплётка"]));
-    expect(container.querySelectorAll(".pf-edge.kit").length).toBeGreaterThan(0);
+    expect([...container.querySelectorAll(".pfs-label")].map((label) => label.textContent)).toEqual(expect.arrayContaining(["6 проводов", "трубки ТУТ", "метка A6", "оплётка"]));
+    expect(container.querySelectorAll(".pfs-edge.kit").length).toBeGreaterThan(0);
     // Боковой прокрутки и «‹ ›» больше нет.
     expect(screen.queryByRole("button", { name: /Схема (влево|вправо)/ })).toBeNull();
   });
@@ -53,20 +53,20 @@ describe("PfScheme — reading the scheme", () => {
     expect(box(/^ПФ 3 /)).toHaveClass("picked");
     expect(box(/^ПФ 1 /)).toHaveClass("near");
     expect(box(/^ПФ 6 /)).toHaveClass("dim");
-    expect(container.querySelectorAll(".pf-edge.on")).toHaveLength(4); // 1→3, 2→3, 3→4, 3→5
+    expect(container.querySelectorAll(".pfs-edge.on")).toHaveLength(4); // 1→3, 2→3, 3→4, 3→5
     const card = screen.getByRole("group", { name: "Карточка ПФ 3" });
     expect(within(card).getByLabelText("Вход")).toHaveTextContent("ПФ 1 6 проводов");
     expect(card).toHaveTextContent("→ ПФ 4 «Ветвь A6», ПФ 5 «Ветвь B3»");
     // Наведение на другой блок выбор не перебивает.
     fireEvent.mouseEnter(box(/^ПФ 6 /));
-    expect(container.querySelectorAll(".pf-edge.on")).toHaveLength(4);
+    expect(container.querySelectorAll(".pfs-edge.on")).toHaveLength(4);
     fireEvent.keyDown(box(/^ПФ 3 /), { key: "Escape" });
-    expect(container.querySelector(".pf-block.picked")).toBeNull();
+    expect(container.querySelector(".pfs-block.picked")).toBeNull();
     fireEvent.click(box(/^ПФ 3 /));
-    const canvas = container.querySelector(".pf-canvas") as HTMLElement;
+    const canvas = container.querySelector(".pfs-canvas") as HTMLElement;
     fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
     fireEvent.pointerUp(canvas, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
-    expect(container.querySelector(".pf-block.picked")).toBeNull();
+    expect(container.querySelector(".pfs-block.picked")).toBeNull();
     expect(screen.queryByRole("group", { name: /^Карточка/ })).toBeNull();
   });
 
@@ -90,9 +90,9 @@ describe("PfScheme — reading the scheme", () => {
     canvasSize(1300, 560);
     const { container, unmount } = render(scheme(PF_FIXTURE_6, { zoomKey: "card" }));
     const fitted = world(container).style.transform;
-    const percent = () => container.querySelector(".pf-zoom-now")!.textContent;
+    const percent = () => container.querySelector(".pfs-zoom-now")!.textContent;
     const fit = percent();
-    const canvas = container.querySelector(".pf-canvas") as HTMLElement;
+    const canvas = container.querySelector(".pfs-canvas") as HTMLElement;
     fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
     fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 160, clientY: 130 });
     fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 160, clientY: 130 });
@@ -105,9 +105,9 @@ describe("PfScheme — reading the scheme", () => {
     expect(stored).not.toBeNull();
     unmount();
     const again = render(scheme(PF_FIXTURE_6, { zoomKey: "card" }));
-    expect(again.container.querySelector(".pf-zoom-now")!.textContent).toBe(`${Math.round(Number(stored) * 100)} %`);
+    expect(again.container.querySelector(".pfs-zoom-now")!.textContent).toBe(`${Math.round(Number(stored) * 100)} %`);
     fireEvent.click(screen.getByRole("button", { name: "Вписать" }));
-    expect(again.container.querySelector(".pf-zoom-now")!.textContent).toBe(fit);
+    expect(again.container.querySelector(".pfs-zoom-now")!.textContent).toBe(fit);
     expect(window.localStorage.getItem(pfZoomStorageKey("card"))).toBeNull();
     expect(world(again.container).style.transform).toBe(fitted);
   });
@@ -115,29 +115,29 @@ describe("PfScheme — reading the scheme", () => {
   it("leaves the wheel to the page in a task unless Ctrl is held", () => {
     canvasSize(1300, 560);
     const { container } = render(scheme(PF_FIXTURE_6, { wheelZoom: false, onPick: undefined }));
-    const canvas = container.querySelector(".pf-canvas") as HTMLElement;
-    const before = container.querySelector(".pf-zoom-now")!.textContent;
+    const canvas = container.querySelector(".pfs-canvas") as HTMLElement;
+    const before = container.querySelector(".pfs-zoom-now")!.textContent;
     fireEvent.wheel(canvas, { deltaY: -200 });
-    expect(container.querySelector(".pf-zoom-now")!.textContent).toBe(before);
+    expect(container.querySelector(".pfs-zoom-now")!.textContent).toBe(before);
     fireEvent.wheel(canvas, { deltaY: -200, ctrlKey: true });
-    expect(container.querySelector(".pf-zoom-now")!.textContent).not.toBe(before);
+    expect(container.querySelector(".pfs-zoom-now")!.textContent).not.toBe(before);
   });
 
   it("fits the whole scheme into the window: 6 blocks at 1366 and 2560 stay full; 17 blocks fold into one line each at 1366", () => {
     canvasSize(1310, 520);
     const six = render(scheme(PF_FIXTURE_6));
-    expect(six.container.querySelectorAll(".pf-block.pf-compact")).toHaveLength(0);
+    expect(six.container.querySelectorAll(".pfs-block.pfs-compact")).toHaveLength(0);
     six.unmount();
     vi.restoreAllMocks();
     canvasSize(2460, 1020);
     const big = render(scheme(PF_FIXTURE_17));
-    expect(big.container.querySelectorAll(".pf-block.pf-compact")).toHaveLength(0);
+    expect(big.container.querySelectorAll(".pfs-block.pfs-compact")).toHaveLength(0);
     big.unmount();
     vi.restoreAllMocks();
     canvasSize(1310, 480);
     const onPick = vi.fn();
     const { container } = render(scheme(PF_FIXTURE_17, { onPick }));
-    expect(container.querySelectorAll(".pf-block.pf-compact")).toHaveLength(17);
+    expect(container.querySelectorAll(".pfs-block.pfs-compact")).toHaveLength(17);
     const splice = box(/^ПФ 11 · Сросток С2/);
     expect(within(splice).queryByRole("list")).toBeNull();
     expect(splice).toHaveTextContent(/^ПФ 11Сросток С2$/);
@@ -154,10 +154,10 @@ describe("PfScheme — reading the scheme", () => {
   it("lays the scheme top to bottom on a phone and hides the kit labels there", () => {
     canvasSize(390, 600);
     const { container } = render(scheme(PF_FIXTURE_6));
-    expect(container.querySelector(".pf-scheme")).toHaveClass("tb");
-    const labels = [...container.querySelectorAll(".pf-label")].map((label) => label.textContent);
+    expect(container.querySelector(".pfs-scheme")).toHaveClass("tb");
+    const labels = [...container.querySelectorAll(".pfs-label")].map((label) => label.textContent);
     expect(labels).not.toContain("6 проводов");
-    expect(container.querySelector(".pf-legend")).toBeNull();
+    expect(container.querySelector(".pfs-legend")).toBeNull();
   });
 });
 
@@ -179,13 +179,13 @@ describe("PfScheme — pass-through API for the next TC-E tasks", () => {
     expect(within(work).getByText("в работе")).toBeInTheDocument();
     expect(work).toHaveTextContent("18 / 40 шт");
     expect(within(work).getByText("Смирнова Е.")).toBeInTheDocument();
-    expect(within(box(/^ПФ 5 /)).getByText("не назначен", { selector: ".pf-chip" })).toBeInTheDocument();
+    expect(within(box(/^ПФ 5 /)).getByText("не назначен", { selector: ".pfs-chip" })).toBeInTheDocument();
     expect(screen.getByTestId("ops-3")).toHaveTextContent("2 оп.");
     expect(within(box(/^ПФ 1 /)).queryByRole("list")).toBeNull();
     expect(within(work).getByText("подвал 3")).toBeInTheDocument();
     expect(box(/^ПФ 4 /)).toHaveClass("far");
     expect(seen.find((context) => context.key === "s1")?.operations.map((item) => item.position)).toEqual([6, 7]);
-    expect(screen.getByTestId("hint").closest(".pf-overlay")).not.toBeNull();
+    expect(screen.getByTestId("hint").closest(".pfs-overlay")).not.toBeNull();
     expect(geometry!.rect("s1")).toMatchObject({ width: expect.any(Number), height: expect.any(Number) });
     expect(geometry!.rect("nope")).toBeNull();
     fireEvent.click(work);

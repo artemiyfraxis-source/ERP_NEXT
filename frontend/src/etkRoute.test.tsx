@@ -216,9 +216,9 @@ describe("ETK scheme of ПФ in the fitter's task", () => {
     expect(mine).toHaveClass("mine");
     expect(mine).toHaveAttribute("aria-current", "step");
     expect(within(mine).getByText("ваше задание")).toBeInTheDocument();
-    expect([...container.querySelectorAll(".pf-op.on")].map((line) => line.querySelector(".pf-ono")?.textContent)).toEqual(["03", "04"]);
+    expect([...container.querySelectorAll(".pfs-op.on")].map((line) => line.querySelector(".pfs-ono")?.textContent)).toEqual(["03", "04"]);
     expect(within(diagramOf()).queryByRole("button", { name: /Операция/ })).toBeNull();
-    expect(container.querySelector(".pf-scheme")?.closest("details")).toBeNull();
+    expect(container.querySelector(".pfs-scheme")?.closest("details")).toBeNull();
     // Щелчок по чужому ПФ только подсвечивает его связи.
     fireEvent.click(boxOf(/ПФ 1 · Резка провода/));
     expect(boxOf(/ПФ 1 · Резка провода/)).toHaveClass("picked");
@@ -248,8 +248,8 @@ describe("ETK scheme of ПФ in the fitter's task", () => {
   it("scales the scheme with «− N % +», remembers it, and «Вписать» goes back to the whole scheme", async () => {
     window.localStorage.clear();
     const { container } = await renderTask({ position: 3, positions: [3, 4] });
-    const world = () => container.querySelector(".pf-world") as HTMLElement;
-    const percent = () => container.querySelector(".pf-zoom-now")?.textContent;
+    const world = () => container.querySelector(".pfs-world") as HTMLElement;
+    const percent = () => container.querySelector(".pfs-zoom-now")?.textContent;
     expect(percent()).toBe("100 %");
     fireEvent.click(screen.getByRole("button", { name: "Схема мельче" }));
     fireEvent.click(screen.getByRole("button", { name: "Схема мельче" }));
@@ -272,7 +272,7 @@ describe("ETK scheme of ПФ in the fitter's task", () => {
   it("lights the one operation of a single-operation task", async () => {
     const { container } = await renderTask({ position: 5 });
     expect(boxOf(/ПФ 4 · Изделие/)).toHaveClass("mine");
-    expect([...container.querySelectorAll(".pf-op.on")].map((line) => line.querySelector(".pf-ono")?.textContent)).toEqual(["05"]);
+    expect([...container.querySelectorAll(".pfs-op.on")].map((line) => line.querySelector(".pfs-ono")?.textContent)).toEqual(["05"]);
   });
 });
 
@@ -282,12 +282,12 @@ describe("ETK scheme of ПФ — the navigation", () => {
     expect(within(diagramOf()).getAllByRole("region").map((box) => box.getAttribute("aria-label"))).toEqual([
       "ПФ 1 · Резка", "ПФ 2 · Опрессовка", "ПФ 3 · Изделие",
     ]);
-    expect(withLinear.container.querySelectorAll(".pf-edge")).toHaveLength(2);
+    expect(withLinear.container.querySelectorAll(".pfs-edge")).toHaveLength(2);
     expect(withLinear.container.querySelector(".etk-pf, .etk-nav-route")).toBeNull();
     withLinear.unmount();
     vi.restoreAllMocks();
     const without = await renderSheet();
-    expect(without.container.querySelector(".pf-scheme")).toBeNull();
+    expect(without.container.querySelector(".pfs-scheme")).toBeNull();
     expect(without.container.querySelector("nav.etk-toc")).not.toBeNull(); // плоское оглавление операций слева
     expect(screen.queryByRole("tab", { name: /^Схема ПФ/ })).toBeNull(); // схемы ПФ нет — вкладка зовётся «Схема связей»
   });
@@ -295,19 +295,19 @@ describe("ETK scheme of ПФ — the navigation", () => {
   it("draws a block per ПФ: number, name, time per product, numbered operations; the product marked; inputs in the card of the selected ПФ", async () => {
     const { container } = await renderSheet(branched);
     const diagram = diagramOf();
-    expect(diagram.querySelector(".pf-sum")).toHaveTextContent("4 ПФ · 5 операций · 4,1 мин на изделие");
+    expect(diagram.querySelector(".pfs-sum")).toHaveTextContent("4 ПФ · 5 операций · 4,1 мин на изделие");
     const boxes = within(diagram).getAllByRole("region");
-    expect(boxes.map((box) => box.querySelector(".pf-bno")?.textContent)).toEqual(["ПФ 1", "ПФ 2", "ПФ 3", "ПФ 4"]);
-    expect(boxes[2].querySelector(".pf-bname")).toHaveTextContent("Опрессовка");
-    expect(boxes[2].querySelector(".pf-btime")).toHaveTextContent("1,2 мин");
+    expect(boxes.map((box) => box.querySelector(".pfs-bno")?.textContent)).toEqual(["ПФ 1", "ПФ 2", "ПФ 3", "ПФ 4"]);
+    expect(boxes[2].querySelector(".pfs-bname")).toHaveTextContent("Опрессовка");
+    expect(boxes[2].querySelector(".pfs-btime")).toHaveTextContent("1,2 мин");
     expect(within(within(boxes[2]).getByRole("list", { name: "Операции ПФ 3" })).getAllByRole("button").map((button) => button.textContent)).toEqual(["03Операция 3", "04Операция 4"]);
     expect(boxes[3]).toHaveClass("final");
-    expect(boxes[3].querySelector(".pf-bsub")).toHaveTextContent("изделие");
+    expect(boxes[3].querySelector(".pfs-bsub")).toHaveTextContent("изделие");
     // Что приходит в ПФ — в карточке выбранного блока.
     fireEvent.click(boxes[3]);
     expect(within(within(diagram).getByRole("group", { name: "Карточка ПФ 4" })).getByLabelText("Вход")).toHaveTextContent("ПФ 2 Резка ТУТ ×2 на изделиеПФ 3 Опрессовка");
     // Подпись у стрелки: «×N на изделие», где на штуку нужно больше одной.
-    expect([...container.querySelectorAll(".pf-label")].map((item) => item.textContent)).toEqual(["×2 на изделие"]);
+    expect([...container.querySelectorAll(".pfs-label")].map((item) => item.textContent)).toEqual(["×2 на изделие"]);
     // Схема ПФ — на своей вкладке, не над операцией.
     expect(diagram.closest("[role=tabpanel]")?.getAttribute("aria-labelledby")).toMatch(/-tab-scheme$/);
   });
@@ -317,27 +317,27 @@ describe("ETK scheme of ПФ — the navigation", () => {
       blocks: branched.blocks.map((item) => (item.key === "b2" || item.key === "b1" ? { ...item, kit: true } : item)),
       edges: branched.edges.map((edge) => (edge.from === "b1" ? { ...edge, item: "НВ4 0,12 белый ×2; ТТК 8/2 ×1" } : edge)) };
     const { container } = await renderSheet(withItems);
-    expect(container.querySelectorAll(".pf-edge.kit")).toHaveLength(2);
-    expect(container.querySelectorAll(".pf-edge:not(.kit)")).toHaveLength(1);
-    expect(container.querySelectorAll(".pf-block.kit")).toHaveLength(2);
-    expect([...container.querySelectorAll(".pf-label")].map((item) => item.textContent)).toContain("НВ4 0,12 белый ×2, ТТК 8/2");
+    expect(container.querySelectorAll(".pfs-edge.kit")).toHaveLength(2);
+    expect(container.querySelectorAll(".pfs-edge:not(.kit)")).toHaveLength(1);
+    expect(container.querySelectorAll(".pfs-block.kit")).toHaveLength(2);
+    expect([...container.querySelectorAll(".pfs-label")].map((item) => item.textContent)).toContain("НВ4 0,12 белый ×2, ТТК 8/2");
     fireEvent.click(boxOf(/Опрессовка/));
     expect(within(screen.getByRole("group", { name: "Карточка ПФ 3" })).getByLabelText("Вход")).toHaveTextContent("ПФ 1 НВ4 0,12 белый ×2, ТТК 8/2");
   });
 
   it("labels a non-kit arrow by count, and highlights a hovered box's arrows while dimming the rest", async () => {
     const { container } = await renderSheet(branched);
-    expect([...container.querySelectorAll(".pf-label")].map((item) => item.textContent)).toEqual(["×2 на изделие"]);
+    expect([...container.querySelectorAll(".pfs-label")].map((item) => item.textContent)).toEqual(["×2 на изделие"]);
     fireEvent.mouseEnter(boxOf(/Резка провода/));
     // b1 → b3 горит; остальные стрелки и чужие блоки притушены.
-    expect(container.querySelectorAll(".pf-edge.on")).toHaveLength(1);
-    expect(container.querySelectorAll(".pf-edge.dim")).toHaveLength(2);
+    expect(container.querySelectorAll(".pfs-edge.on")).toHaveLength(1);
+    expect(container.querySelectorAll(".pfs-edge.dim")).toHaveLength(2);
     expect(boxOf(/Опрессовка/)).toHaveClass("near");
     expect(boxOf(/Резка ТУТ/)).toHaveClass("dim");
     fireEvent.mouseLeave(boxOf(/Резка провода/));
-    expect(container.querySelectorAll(".pf-edge.on, .pf-edge.dim")).toHaveLength(0);
+    expect(container.querySelectorAll(".pfs-edge.on, .pfs-edge.dim")).toHaveLength(0);
     fireEvent.focus(within(boxOf(/Изделие/)).getByRole("button", { name: /^05/ }));
-    expect(container.querySelectorAll(".pf-edge.on")).toHaveLength(2);
+    expect(container.querySelectorAll(".pfs-edge.on")).toHaveLength(2);
   });
 
   it("lists the input of an operation a row per incoming ПФ with its own source, names on one line with the full text in the title", async () => {
@@ -395,30 +395,30 @@ describe("ETK scheme of ПФ — the navigation", () => {
     expect(headingOf()).toHaveTextContent("Операция 1");
     expect(within(diagramOf()).getAllByRole("region")[0]).toHaveAttribute("aria-current", "step");
     // Первый щелчок — где угодно по карточке: выбор, связи горят и без наведения; операция не меняется.
-    fireEvent.click(boxOf(/Опрессовка/).querySelector(".pf-bname")!);
+    fireEvent.click(boxOf(/Опрессовка/).querySelector(".pfs-bname")!);
     expect(boxOf(/Опрессовка/)).toHaveClass("picked");
-    expect(container.querySelectorAll(".pf-edge.on")).toHaveLength(2);
+    expect(container.querySelectorAll(".pfs-edge.on")).toHaveLength(2);
     expect(boxOf(/Резка ТУТ/)).toHaveClass("dim");
     fireEvent.mouseEnter(boxOf(/Резка ТУТ/));
     expect(boxOf(/Опрессовка/)).toHaveClass("picked");
-    expect(container.querySelectorAll(".pf-edge.on")).toHaveLength(2);
+    expect(container.querySelectorAll(".pfs-edge.on")).toHaveLength(2);
     expect(headingOf()).toHaveTextContent("Операция 1");
     // Щелчок по пустому месту схемы снимает выбор; снова выбор — и щелчок по заголовку открывает первую операцию.
     diagramOf();
-    const canvas = container.querySelector(".pf-canvas")!;
+    const canvas = container.querySelector(".pfs-canvas")!;
     fireEvent.pointerDown(canvas, { button: 0, pointerId: 1 });
     fireEvent.pointerUp(canvas, { button: 0, pointerId: 1 });
-    expect(container.querySelector(".pf-block.picked")).toBeNull();
-    fireEvent.click(boxOf(/Опрессовка/).querySelector(".pf-btitle")!);
+    expect(container.querySelector(".pfs-block.picked")).toBeNull();
+    fireEvent.click(boxOf(/Опрессовка/).querySelector(".pfs-btitle")!);
     expect(headingOf()).toHaveTextContent("Операция 1");
-    fireEvent.click(boxOf(/Опрессовка/).querySelector(".pf-btitle")!);
+    fireEvent.click(boxOf(/Опрессовка/).querySelector(".pfs-btitle")!);
     expect(headingOf()).toHaveTextContent("Операция 3");
     expect(boxOf(/Опрессовка/)).toHaveAttribute("aria-current", "step");
     expect(boxOf(/Резка провода/)).not.toHaveAttribute("aria-current");
     fireEvent.click(within(boxOf(/Опрессовка/)).getByRole("button", { name: /^04/ }));
     expect(headingOf()).toHaveTextContent("Операция 4");
-    fireEvent.click(boxOf(/Изделие/).querySelector(".pf-btitle")!);
-    fireEvent.click(boxOf(/Изделие/).querySelector(".pf-btitle")!);
+    fireEvent.click(boxOf(/Изделие/).querySelector(".pfs-btitle")!);
+    fireEvent.click(boxOf(/Изделие/).querySelector(".pfs-btitle")!);
     expect(headingOf()).toHaveTextContent("Операция 5");
   });
 
@@ -451,8 +451,8 @@ describe("ETK scheme of ПФ — the navigation", () => {
     expect(ops(/Опрессовка/)).toEqual(["03Надеть ТТК X4 «A6» — ТТК 12/4", "04Усадка маркировки X4 «A6» — «A6»"]);
     // Пустая строка генератора — название карты.
     expect(ops(/Изделие/)).toEqual(["05Операция 5"]);
-    fireEvent.click(boxOf(/Опрессовка/).querySelector(".pf-btitle")!);
-    fireEvent.click(boxOf(/Опрессовка/).querySelector(".pf-btitle")!);
+    fireEvent.click(boxOf(/Опрессовка/).querySelector(".pfs-btitle")!);
+    fireEvent.click(boxOf(/Опрессовка/).querySelector(".pfs-btitle")!);
     expect(within(boxOf(/Опрессовка/)).getByRole("button", { name: /^03/ }).querySelector("small")).toBeNull();
     expect(within(boxOf(/Резка провода/)).getByRole("button", { name: /^01/ }).querySelector("small")).toBeNull();
     expect(diagramOf().textContent).not.toMatch(/CUT_|INS_|HEAT_/);
@@ -466,7 +466,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
     fireEvent.click(await screen.findByRole("tab", { name: /^Схема ПФ/ })); // схема — на своей вкладке
     await screen.findByRole("region", { name: "Схема полуфабрикатов" });
     const row = within(boxOf(/Ветвь X3/)).getByRole("button", { name: /^02/ });
-    expect(row.querySelector(".pf-onote")).toHaveTextContent("шаг 20 мм");
+    expect(row.querySelector(".pfs-onote")).toHaveTextContent("шаг 20 мм");
     expect(row).toHaveTextContent("02Свивка X3 «C»");
     expect(diagramOf().textContent).not.toMatch(/INS_|HEAT_|TWIST/);
   });

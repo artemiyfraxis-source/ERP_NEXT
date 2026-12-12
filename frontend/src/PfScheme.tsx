@@ -188,6 +188,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const [fullSizes, setFullSizes] = useState<Sizes>({ cls: "", map: new Map() });
   const [compactSizes, setCompactSizes] = useState<Sizes>({ cls: "", map: new Map() });
   const [autoHeight, setAutoHeight] = useState(0);
+  // Высота карточки выбранного блока — с экрана (для выбора места рядом с блоком).
+  const [popHigh, setPopHigh] = useState(320);
 
   // Окно схемы: ширина и высота — от рамки (ResizeObserver); скрытая вкладка — 0, схема ждёт.
   useEffect(() => {
@@ -312,7 +314,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const drag = useRef<{ id: number; x: number; y: number; dx: number; dy: number; moved: boolean } | null>(null);
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
-    if (event.button !== 0 || target.closest?.("[data-pf], .pf-pop, .pf-legend, .pf-overlay *")) return;
+    if (event.button !== 0 || target.closest?.("[data-pf], .pfs-pop, .pfs-legend, .pfs-overlay *")) return;
     drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: zoom.dx, dy: zoom.dy, moved: false };
     canvas.current?.setPointerCapture?.(event.pointerId);
   };
@@ -368,13 +370,13 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const note = opNote?.(operation) ?? "";
     const on = mineSet.has(position);
     const body = <>
-      <span className="pf-ono">{opNumber(operation.position || position)}</span>
-      <span className="pf-oname">{name}</span>
-      {note && <small className="pf-onote">{note}</small>}
+      <span className="pfs-ono">{opNumber(operation.position || position)}</span>
+      <span className="pfs-oname">{name}</span>
+      {note && <small className="pfs-onote">{note}</small>}
     </>;
     const tip = [name, note].filter(Boolean).join(" · ");
-    if (!onPick) return <li key={position}><span className={`pf-op${on ? " on" : ""}`} aria-current={on ? "step" : undefined} title={tip}>{body}</span></li>;
-    return <li key={position}><button type="button" className={`pf-op${on ? " on" : ""}`} aria-current={on ? "step" : undefined} title={tip}
+    if (!onPick) return <li key={position}><span className={`pfs-op${on ? " on" : ""}`} aria-current={on ? "step" : undefined} title={tip}>{body}</span></li>;
+    return <li key={position}><button type="button" className={`pfs-op${on ? " on" : ""}`} aria-current={on ? "step" : undefined} title={tip}
       onClick={(event) => { event.stopPropagation(); if (inCard) onPick(position); else openOp(key, position); }}>{body}</button></li>;
   };
 
@@ -382,11 +384,11 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const word = { done: "сделано", work: "в работе", wait: "ждёт", none: "не назначен" }[state.state];
     const tone = { done: "tone-ok", work: "tone-warn", wait: "tone-neutral", none: "tone-danger" }[state.state];
     const share = state.total ? clamp((state.done ?? 0) / state.total, 0, 1) : 0;
-    return <div className="pf-prog" aria-label={`Ход: ${word}`}>
-      <div className="pf-prog-row"><span className={`pf-chip ${tone}`}>{word}</span>
+    return <div className="pfs-prog" aria-label={`Ход: ${word}`}>
+      <div className="pfs-prog-row"><span className={`pfs-chip ${tone}`}>{word}</span>
         {state.total ? <span className="num"><b>{state.done ?? 0}</b> / {state.total} шт</span> : null}</div>
-      {state.total ? <div className="pf-bar" aria-hidden="true"><i className={state.state} style={{ width: `${share * 100}%` }} /></div> : null}
-      {state.who && <div className={`pf-prog-row pf-who${state.state === "none" ? " tone-danger" : ""}`}>{state.who}</div>}
+      {state.total ? <div className="pfs-bar" aria-hidden="true"><i className={state.state} style={{ width: `${share * 100}%` }} /></div> : null}
+      {state.who && <div className={`pfs-prog-row pfs-who${state.state === "none" ? " tone-danger" : ""}`}>{state.who}</div>}
     </div>;
   };
 
@@ -402,15 +404,15 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const time = pfMinutes(node.unitMinutes, node.unknownOperations);
     const select = () => { if (picked !== node.key) setPicked(node.key); };
     return <section key={node.key} data-pf={node.key} aria-label={`${label} · ${node.name}`} aria-current={active === node.key ? "step" : undefined}
-      className={`pf-block${node.kit ? " kit" : ""}${node.final ? " final" : ""}${compact ? " pf-compact" : ""}${picked === node.key ? " picked" : ""}${isMine ? " mine" : ""}${progress?.[node.key] ? ` st-${progress[node.key].state}` : ""}${state}${own ? ` ${own}` : ""}`}
+      className={`pfs-block${node.kit ? " kit" : ""}${node.final ? " final" : ""}${compact ? " pfs-compact" : ""}${picked === node.key ? " picked" : ""}${isMine ? " mine" : ""}${progress?.[node.key] ? ` st-${progress[node.key].state}` : ""}${state}${own ? ` ${own}` : ""}`}
       style={{ left: rect?.x ?? 0, top: rect?.y ?? 0, width: scheme.metrics.width }}
       onClick={() => { onBlockClick?.(node.key, context); select(); }}
       onPointerDown={(event) => { touch.current = event.pointerType !== "mouse"; }}
       onMouseEnter={() => !touch.current && setHover(node.key)} onMouseLeave={() => setHover(null)}
       onFocus={() => !touch.current && setHover(node.key)} onBlur={() => setHover(null)}>
-      {isMine && <span className="pf-mine-tag">ваше задание</span>}
-      <div className="pf-bh">
-        <button type="button" className="pf-btitle" aria-expanded={picked === node.key}
+      {isMine && <span className="pfs-mine-tag">ваше задание</span>}
+      <div className="pfs-bh">
+        <button type="button" className="pfs-btitle" aria-expanded={picked === node.key}
           title={`${label} · ${node.name}${picked === node.key ? (onPick ? " — щелчок: открыть первую операцию" : "") : " — щелчок: связи и карточка ПФ"}`}
           onClick={(event) => {
             event.stopPropagation();
@@ -418,16 +420,16 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
             // Выбранный (или открытый) блок — щелчок по заголовку открывает его первую операцию.
             if ((picked === node.key || active === node.key) && onPick && node.ops.length) { setPicked(node.key); onPick(node.ops[0]); } else select();
           }}>
-          <span className="pf-bno">{label}</span><span className="pf-bname">{node.name}</span>
+          <span className="pfs-bno">{label}</span><span className="pfs-bname">{node.name}</span>
         </button>
-        {compact ? (per && !node.kit && <b className="pf-bper">{times(node.perProduct)}</b>)
-          : <span className="pf-btime" title="Время на изделие">{time}</span>}
+        {compact ? (per && !node.kit && <b className="pfs-bper">{times(node.perProduct)}</b>)
+          : <span className="pfs-btime" title="Время на изделие">{time}</span>}
       </div>
-      {!compact && (sub.length > 0 || per) && <div className="pf-bsub">{sub.join(" · ")}{sub.length > 0 && per ? " · " : ""}
-        {per && <><b className="pf-bper">{times(node.perProduct)}</b> на изделие</>}</div>}
+      {!compact && (sub.length > 0 || per) && <div className="pfs-bsub">{sub.join(" · ")}{sub.length > 0 && per ? " · " : ""}
+        {per && <><b className="pfs-bper">{times(node.perProduct)}</b> на изделие</>}</div>}
       {!compact && progress?.[node.key] && progressView(progress[node.key])}
       {!compact && (renderOps ? renderOps(context)
-        : context.operations.length > 0 && <ol className="pf-bops" aria-label={`Операции ${label}`}>
+        : context.operations.length > 0 && <ol className="pfs-bops" aria-label={`Операции ${label}`}>
           {context.operations.map(({ position, operation }) => opLine(operation, position, node.key, false))}</ol>)}
       {!compact && blockFooter?.(context)}
     </section>;
@@ -454,47 +456,52 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const href = taskHref?.(node.key) ?? null;
     const width = Math.min(300, Math.max(200, room.width - 16));
     const bx = x + rect.x * scale, by = y + rect.y * scale, bw = rect.width * scale;
-    const left = bx + bw + 10 + width <= room.width - 8 ? bx + bw + 10 : bx - width - 10 >= 8 ? bx - width - 10 : clamp(bx, 8, Math.max(8, room.width - width - 8));
-    const top = clamp(by - 8, 8, Math.max(8, room.height - 120));
-    return <div ref={pop} className="pf-pop" role="group" aria-label={`Карточка ${label}`} style={{ left, top, width }}
+    // Место карточки: справа, слева, снизу или сверху от блока — где она меньше закрывает другие блоки (соседи горят).
+    const bh = rect.height * scale, high = Math.min(popHigh, room.height - 16);
+    const fit = (x0: number, y0: number) => ({ left: clamp(x0, 8, Math.max(8, room.width - width - 8)), top: clamp(y0, 8, Math.max(8, room.height - high - 8)) });
+    const spots = [fit(bx + bw + 10, by - 8), fit(bx - width - 10, by - 8), fit(bx, by + bh + 10), fit(bx, by - high - 10)];
+    const covered = (spot: { left: number; top: number }) => layout.blocks.reduce((sum, block) => {
+      const gx = x + block.x * scale, gy = y + block.y * scale, gw = block.width * scale, gh = block.height * scale;
+      const w = Math.min(spot.left + width, gx + gw) - Math.max(spot.left, gx), h = Math.min(spot.top + high, gy + gh) - Math.max(spot.top, gy);
+      return sum + (w > 0 && h > 0 ? w * h * (block.key === node.key ? 4 : 1) : 0);
+    }, 0);
+    const { left, top } = spots.reduce((best, spot) => (covered(spot) < covered(best) ? spot : best));
+    return <div ref={pop} className="pfs-pop" role="group" aria-label={`Карточка ${label}`} style={{ left, top, width }}
       onClick={(event) => event.stopPropagation()}>
-      <div className="pf-pop-head"><h4><span className="pf-bno">{label}</span> {node.name}</h4>
-        <button type="button" className="pf-pop-x" aria-label="Закрыть карточку ПФ" onClick={() => setPicked(null)}>×</button></div>
-      {(node.kit || node.final || node.perProduct !== 1) && <div className="pf-pop-sub">
+      <div className="pfs-pop-head"><h4><span className="pfs-bno">{label}</span> {node.name}</h4>
+        <button type="button" className="pfs-pop-x" aria-label="Закрыть карточку ПФ" onClick={() => setPicked(null)}>×</button></div>
+      {(node.kit || node.final || node.perProduct !== 1) && <div className="pfs-pop-sub">
         {[node.kit ? "комплект" : "", node.final ? "изделие" : "", node.perProduct !== 1 && !node.final ? `${times(node.perProduct)} на изделие` : ""].filter(Boolean).join(" · ")}</div>}
-      {shown.length > 0 && <div className="pf-pop-ins" aria-label="Вход">
-        {shown.map((input) => <span key={input.key} className="pf-pop-in" title={input.title}>{input.text}</span>)}
-        {ins.length > shown.length && <span className="pf-pop-in more" title={ins.slice(INPUTS_SHOWN).map((input) => input.title).join("\n")}>ещё {ins.length - shown.length}</span>}
+      {shown.length > 0 && <div className="pfs-pop-ins" aria-label="Вход">
+        {shown.map((input) => <span key={input.key} className="pfs-pop-in" title={input.title}>{input.text}</span>)}
+        {ins.length > shown.length && <span className="pfs-pop-in more" title={ins.slice(INPUTS_SHOWN).map((input) => input.title).join("\n")}>ещё {ins.length - shown.length}</span>}
       </div>}
-      {sketch && (sketch.main || sketch.layers) && <div className="pf-art" role="img" aria-label={`Эскиз ${label}`}>
+      {sketch && (sketch.main || sketch.layers) && <div className="pfs-art" role="img" aria-label={`Эскиз ${label}`}>
         {sketch.main && ("svg" in sketch.main ? <div dangerouslySetInnerHTML={{ __html: sketch.main.svg }} />
-          : "cable" in sketch.main ? <div className="pf-art-cable" title={sketch.main.cable.title}><CableArt wire={sketch.main.cable} /></div>
+          : "cable" in sketch.main ? <div className="pfs-art-cable" title={sketch.main.cable.title}><CableArt wire={sketch.main.cable} /></div>
           : <img src={sketch.main.image} alt="" />)}
         {sketch.layers && <div dangerouslySetInnerHTML={{ __html: sketch.layers }} />}
         <small>эскиз — на изделие</small>
       </div>}
-      {compact && operations.length > 0 && <ol className="pf-bops" aria-label={`Операции ${label}`}>
+      {compact && operations.length > 0 && <ol className="pfs-bops" aria-label={`Операции ${label}`}>
         {operations.map(({ position, operation }) => opLine(operation, position, node.key, true))}</ol>}
-      <div className="pf-pop-foot">
+      <div className="pfs-pop-foot">
         <span>{pfMinutes(node.unitMinutes, node.unknownOperations)}{timeNotSet(node.unitMinutes, node.unknownOperations) ? "" : " на изделие"}</span>
         {next.length > 0 && <span>→ {next.map((item) => `ПФ ${item.number} «${item.name}»`).join(", ")}</span>}
       </div>
-      {output && <div className="pf-pop-out" aria-label={`Выход ${label}`}><span title={output.title || undefined}>→ {output.name || "—"}</span>
+      {output && <div className="pfs-pop-out" aria-label={`Выход ${label}`}><span title={output.title || undefined}>→ {output.name || "—"}</span>
         <span className="num">{output.qty}</span></div>}
-      {(onPick || onOpenPf || href) && operations.length > 0 && <div className="pf-pop-actions">
+      {(onPick || onOpenPf || href) && operations.length > 0 && <div className="pfs-pop-actions">
         {onPick && <button type="button" className="secondary small" onClick={() => onPick(operations[0].position)}>Открыть операции</button>}
         {onOpenPf && <button type="button" className="secondary small" title="Открыть ЭТК этого ПФ" aria-label="Открыть ЭТК этого ПФ" onClick={() => onOpenPf(node.key)}>ЭТК ПФ</button>}
-        {href && <a className="secondary small pf-pop-link" href={href} title="Открыть задание" aria-label="Открыть задание">Задание</a>}
+        {href && <a className="secondary small pfs-pop-link" href={href} title="Открыть задание" aria-label="Открыть задание">Задание</a>}
       </div>}
     </div>;
   })();
 
-  // Карточка у нижнего края — поднимается, чтобы войти в окно.
   useLayoutEffect(() => {
     const node = pop.current;
-    if (!node || !room.height) return;
-    const overflow = node.offsetTop + node.offsetHeight - (room.height - 8);
-    if (overflow > 0) node.style.top = `${Math.max(8, node.offsetTop - overflow)}px`;
+    if (node && node.offsetHeight > 0 && Math.abs(node.offsetHeight - popHigh) > 4) setPopHigh(node.offsetHeight);
   });
 
   const geometry: PfSchemeGeometry = {
@@ -512,56 +519,56 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const anyPer = graph.nodes.some((node) => node.perProduct !== 1 && !node.final && !(compact && node.kit));
   const anyLabel = layout.edges.some((edge) => edge.label);
   const wide = room.width > 1100;
-  const arrowId = `pf-arrow-${uid}`, kitArrowId = `pf-arrow-kit-${uid}`, hotArrowId = `pf-arrow-on-${uid}`;
+  const arrowId = `pfs-arrow-${uid}`, kitArrowId = `pfs-arrow-kit-${uid}`, hotArrowId = `pfs-arrow-on-${uid}`;
 
-  return <section className={`pf-scheme${orientation === "TB" ? " tb" : ""}`} aria-label="Схема полуфабрикатов" onKeyDown={onKeyDown}>
-    <div className="pf-tools">
-      {summary && <span className="pf-sum"><b>{totals.blocks} ПФ</b> · {totals.operations} {pluralRu(totals.operations, "операция", "операции", "операций")}
+  return <section className={`pfs-scheme${orientation === "TB" ? " tb" : ""}`} aria-label="Схема полуфабрикатов" onKeyDown={onKeyDown}>
+    <div className="pfs-tools">
+      {summary && <span className="pfs-sum"><b>{totals.blocks} ПФ</b> · {totals.operations} {pluralRu(totals.operations, "операция", "операции", "операций")}
         {totals.minutes > 0 || totals.unknown ? <> · <b>{pfMinutes(totals.minutes, totals.unknown)}</b>{timeNotSet(totals.minutes, totals.unknown) ? "" : " на изделие"}
           {batch > 0 && !timeNotSet(totals.minutes, totals.unknown) && <> · {formatTimeTotal(totals.minutes * batch)} на тираж</>}</> : null}</span>}
-      <span className="pf-sp" />
-      <span className="pf-zoom" role="group" aria-label="Масштаб схемы">
+      <span className="pfs-sp" />
+      <span className="pfs-zoom" role="group" aria-label="Масштаб схемы">
         <button type="button" aria-label="Схема мельче" title="Мельче" disabled={scale <= PF_ZOOM_MIN + 0.001} onClick={() => zoomBy(-1)}>−</button>
-        <span className="pf-zoom-now" aria-live="polite">{Math.round(scale * 100)} %</span>
+        <span className="pfs-zoom-now" aria-live="polite">{Math.round(scale * 100)} %</span>
         <button type="button" aria-label="Схема крупнее" title="Крупнее" disabled={scale >= PF_ZOOM_MAX - 0.001} onClick={() => zoomBy(1)}>+</button>
-        <button type="button" className="pf-fit" aria-pressed={zoom.scale == null && !zoom.dx && !zoom.dy} title="Вся схема в окне" onClick={() => setScale(null)}>Вписать</button>
+        <button type="button" className="pfs-fit" aria-pressed={zoom.scale == null && !zoom.dx && !zoom.dy} title="Вся схема в окне" onClick={() => setScale(null)}>Вписать</button>
       </span>
-      {actions && <span className="pf-actions">{actions}</span>}
+      {actions && <span className="pfs-actions">{actions}</span>}
     </div>
-    <div className="pf-canvas" ref={canvas} tabIndex={0} role="group"
+    <div className="pfs-canvas" ref={canvas} tabIndex={0} role="group"
       aria-label={`Схема ПФ: ${graph.nodes.length} ${pluralRu(graph.nodes.length, "блок", "блока", "блоков")}; тяните фон, колесо — масштаб`}
       style={{ ["--pf-auto-h" as string]: autoHeight ? `${autoHeight}px` : undefined }}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { drag.current = null; }}>
-      <div className={`pf-world${hot ? " hot" : ""}`} ref={world}
+      <div className={`pfs-world${hot ? " hot" : ""}`} ref={world}
         style={{ width: layout.width, height: layout.height, transform: `translate(${Math.round(x * 10) / 10}px, ${Math.round(y * 10) / 10}px) scale(${scale})` }}>
-        <svg className="pf-edges" width={Math.max(1, layout.width)} height={Math.max(1, layout.height)} aria-hidden="true">
+        <svg className="pfs-edges" width={Math.max(1, layout.width)} height={Math.max(1, layout.height)} aria-hidden="true">
           <defs>
-            <marker id={arrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pf-head" /></marker>
-            <marker id={kitArrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pf-head kit" /></marker>
-            <marker id={hotArrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pf-head on" /></marker>
+            <marker id={arrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pfs-head" /></marker>
+            <marker id={kitArrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pfs-head kit" /></marker>
+            <marker id={hotArrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pfs-head on" /></marker>
           </defs>
           {[...layout.edges].sort((a, b) => Number(b.kit) - Number(a.kit)).map((edge) => {
             const on = hot != null && (edge.from === hot || edge.to === hot);
             return <path key={`${edge.from}>${edge.to}`} d={edge.path} markerEnd={`url(#${on ? hotArrowId : edge.kit ? kitArrowId : arrowId})`}
-              className={`pf-edge${edge.kit ? " kit" : ""}${on ? " on" : hot ? " dim" : ""}`}>
+              className={`pfs-edge${edge.kit ? " kit" : ""}${on ? " on" : hot ? " dim" : ""}`}>
               <title>{`${names.get(edge.from)} → ${names.get(edge.to)}${edge.label ? `: ${edge.label}` : ""}`}</title>
             </path>;
           })}
         </svg>
         {layout.edges.filter((edge) => edge.label && edge.labelAt && !(orientation === "TB" && edge.kit)).map((edge) => <span key={`l:${edge.from}>${edge.to}`}
-          className={`pf-label${edge.labelAt!.align === "start" ? " start" : ""}${hot && edge.from !== hot && edge.to !== hot ? " dim" : ""}`}
+          className={`pfs-label${edge.labelAt!.align === "start" ? " start" : ""}${hot && edge.from !== hot && edge.to !== hot ? " dim" : ""}`}
           title={`${names.get(edge.from)} → ${names.get(edge.to)}: ${edge.label}`} style={{ left: edge.labelAt!.x, top: edge.labelAt!.y }}>{edge.label}</span>)}
         {graph.nodes.map(blockView)}
       </div>
-      {overlay && <div className="pf-overlay">{overlay(geometry)}</div>}
+      {overlay && <div className="pfs-overlay">{overlay(geometry)}</div>}
       {card}
-      {orientation === "LR" && <div className="pf-legend" aria-label="Обозначения">
+      {orientation === "LR" && <div className="pfs-legend" aria-label="Обозначения">
         {anyKit && <span><i className="kit" />комплект — набор деталей на всё изделие</span>}
         <span><i className="final" />изделие</span>
         {anyPer && <span><b>×N</b> — штук в одно изделие</span>}
         {anyLabel && <span>подпись у стрелки — что передаётся</span>}
       </div>}
-      {orientation === "LR" && wide && <div className="pf-hint">тяните фон — двигать · {wheelZoom ? "колесо" : "Ctrl + колесо"} — масштаб · щелчок по блоку — {compact ? "его операции" : "связи и карточка"}</div>}
+      {orientation === "LR" && wide && <div className="pfs-hint">тяните фон — двигать · {wheelZoom ? "колесо" : "Ctrl + колесо"} — масштаб · щелчок по блоку — {compact ? "его операции" : "связи и карточка"}</div>}
     </div>
   </section>;
 }

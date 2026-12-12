@@ -33,13 +33,13 @@ describe("EtkRouteDiagram zoom", () => {
   it("«+» zooms to 110 %, the stored 1.1 renders after a reload and «Вписать» forgets it", () => {
     const first = render(diagram());
     fireEvent.click(screen.getByRole("button", { name: "Схема крупнее" }));
-    expect(first.container.querySelector(".pf-zoom-now")).toHaveTextContent("110 %");
+    expect(first.container.querySelector(".pfs-zoom-now")).toHaveTextContent("110 %");
     expect(window.localStorage.getItem("pf-scheme-zoom:card")).toBe("1.1");
-    expect((first.container.querySelector(".pf-world") as HTMLElement).style.transform).toContain("scale(1.1)");
+    expect((first.container.querySelector(".pfs-world") as HTMLElement).style.transform).toContain("scale(1.1)");
     first.unmount();
 
     const again = render(diagram());
-    expect(again.container.querySelector(".pf-zoom-now")).toHaveTextContent("110 %");
+    expect(again.container.querySelector(".pfs-zoom-now")).toHaveTextContent("110 %");
     fireEvent.click(screen.getByRole("button", { name: "Вписать" }));
     expect(window.localStorage.getItem("pf-scheme-zoom:card")).toBeNull();
   });
@@ -64,11 +64,11 @@ describe("EtkRouteDiagram zoom", () => {
 describe("EtkRouteDiagram keeps the old props", () => {
   it("draws the blocks, the summary and the actions; `heading={false}` leaves the summary to the host", () => {
     const { container, rerender } = render(diagram({ actions: <button type="button">Во весь экран</button> }));
-    expect(container.querySelector(".pf-sum")).toHaveTextContent("2 ПФ · 2 операции · 0,4 мин на изделие · 35 мин на тираж");
+    expect(container.querySelector(".pfs-sum")).toHaveTextContent("2 ПФ · 2 операции · 0,4 мин на изделие · 35 мин на тираж");
     expect(screen.getByRole("button", { name: "Во весь экран" })).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "ПФ 2 · Жгут" })).getByRole("list", { name: "Операции ПФ 2" })).toHaveTextContent("02Монтаж");
     rerender(diagram({ heading: false }));
-    expect(container.querySelector(".pf-sum")).toBeNull();
+    expect(container.querySelector(".pfs-sum")).toBeNull();
   });
 
   it("opens operations through `onPick`, the ПФ document through `onOpenPf` and the task through `taskHref`; `opNote` is a muted note", () => {
@@ -77,7 +77,7 @@ describe("EtkRouteDiagram keeps the old props", () => {
     // Блок открытой операции (current 1) открывает операции с первого щелчка.
     fireEvent.click(within(screen.getByRole("region", { name: "ПФ 1 · Провода обжаты" })).getByRole("button", { name: /^01/ }));
     expect(onPick).toHaveBeenLastCalledWith(1);
-    expect(screen.getByRole("button", { name: /^02/ }).querySelector(".pf-onote")).toHaveTextContent("шаг 20 мм");
+    expect(screen.getByRole("button", { name: /^02/ }).querySelector(".pfs-onote")).toHaveTextContent("шаг 20 мм");
     fireEvent.click(screen.getByRole("region", { name: "ПФ 1 · Провода обжаты" }));
     const card = screen.getByRole("group", { name: "Карточка ПФ 1" });
     fireEvent.click(within(card).getByRole("button", { name: "Открыть ЭТК этого ПФ" }));
@@ -92,7 +92,7 @@ describe("EtkRouteDiagram keeps the old props", () => {
     const mine = screen.getByRole("region", { name: "ПФ 2 · Жгут" });
     expect(mine).toHaveClass("mine");
     expect(within(mine).getByText("ваше задание")).toBeInTheDocument();
-    expect([...container.querySelectorAll(".pf-op.on .pf-ono")].map((item) => item.textContent)).toEqual(["02"]);
+    expect([...container.querySelectorAll(".pfs-op.on .pfs-ono")].map((item) => item.textContent)).toEqual(["02"]);
     expect(screen.queryByRole("button", { name: /^0[12]/ })).toBeNull();
     expect(window.localStorage.getItem("pf-scheme-zoom:task")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Схема мельче" }));

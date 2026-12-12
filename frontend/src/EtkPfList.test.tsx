@@ -142,7 +142,7 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     expect(boxes.map((box) => box.getAttribute("aria-label"))).toEqual(["ПФ 1 · Провод отрезанный", "ПФ 2 · Провод с терминалом", "ПФ 3 · Жгут", "ПФ 4 · Пара скрученная"]);
     const mount = boxes[2];
     expect(within(within(mount).getByRole("list", { name: "Операции ПФ 3" })).getAllByRole("button").map((button) => button.textContent?.slice(0, 2))).toEqual(["05", "03"]);
-    expect(mount.querySelector(".pf-btime")?.textContent).toMatch(/мин|с$/);
+    expect(mount.querySelector(".pfs-btime")?.textContent).toMatch(/мин|с$/);
     expect(mount).toHaveTextContent("изделие");
     // Первый щелчок выбирает ПФ, второй открывает операцию (владелец 19.10).
     fireEvent.click(within(mount).getByRole("button", { name: /^05/ }));
@@ -381,7 +381,7 @@ describe("кабель в оболочке в эскизе ПФ (рисунок 
     // Эскиз ПФ — в карточке выбранного блока.
     fireEvent.click(await screen.findByRole("region", { name: /^ПФ 1 · / }));
     const thumb = await screen.findByRole("img", { name: "Эскиз ПФ 1" });
-    expect(thumb.querySelector(".pf-art-cable")).toHaveAttribute("title", "UL2527 28AWG · 4 жилы");
+    expect(thumb.querySelector(".pfs-art-cable")).toHaveAttribute("title", "UL2527 28AWG · 4 жилы");
     expect(thumb.querySelector(".rc-cable-art .rc-jacket")).not.toBeNull();
     expect(thumb.querySelectorAll(".rc-core")).toHaveLength(8); // 4 жилы × 2 конца
     unmount();
