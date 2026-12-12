@@ -218,6 +218,22 @@ def operation_source(snapshot: dict) -> dict | None:
     return {"task_id": str(task_id), "operation_id": str(step_id), "etk_position": position}
 
 
+def operation_parts(task, step, position) -> dict:
+    """{project, item, name} of a setup operation from its production task row, operation row and ETK position — the
+    parts of `operation_text`, kept apart so no caller has to slice the joined string («716К.1 · КБ1» may hold « · »)."""
+    name = step.stage if step else ""
+    if step is not None and step.etk_ops:
+        own = next((item for item in step.etk_ops if item.get("position") == position and item.get("stage")), None)
+        name = own["stage"] if own else name
+    return {"project": task.project if task else "", "item": task.item if task else "", "name": name}
+
+
+def operation_label(parts: dict, position) -> str:
+    """«Проект · изделие · операция · ЭТК n» — the one join of the parts."""
+    pieces = [parts["project"], parts["item"], parts["name"], f"ЭТК {position}" if position else ""]
+    return " · ".join(part for part in pieces if part) or "Операция недоступна"
+
+
 def operation_text(session, snapshot: dict) -> str:
     """«Проект · изделие · операция · ЭТК n» of a setup task's snapshot — the one label of a setup operation (the setup
     window's «Для чего» and the setup task list read it): the name of that ETK operation, not of the semi-finished stage."""
@@ -227,12 +243,7 @@ def operation_text(session, snapshot: dict) -> str:
     task = session.get(ProductionTaskRow, task_id) if task_id else None
     step = session.get(ProductionOperationRow, step_id) if step_id else None
     position = operation.get("etk_position")
-    name = step.stage if step else ""
-    if step is not None and step.etk_ops:
-        own = next((item for item in step.etk_ops if item.get("position") == position and item.get("stage")), None)
-        name = own["stage"] if own else name
-    parts = [task.project if task else "", task.item if task else "", name, f"ЭТК {position}" if position else ""]
-    return " · ".join(part for part in parts if part) or "Операция недоступна"
+    return operation_label(operation_parts(task, step, position), position)
 
 
 def _uuid(value) -> UUID | None:

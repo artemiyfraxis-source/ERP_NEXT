@@ -2,7 +2,7 @@ from dataclasses import replace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from app.shared.persistence import create_schema
 
@@ -269,3 +269,112 @@ def test_exact_unit_number_decides_before_the_article():
     tool = SqlAlchemyProductionResourceContext._tool_model
     assert tool({"inventory_number": "ОБ.027.4", "name": "Автомат"}, catalog) == wl
     assert tool({"inventory_number": "ОБ.027.X", "name": "EW-50A(R)"}, catalog) == ew
+
+
+def test_machine_choices_say_who_sets_the_machine_up(db):
+    from app.modules.references.infrastructure import EquipmentMachineRow
+    by_technician, by_operator = _record(db, "ОБ.094", "ЦАР"), _record(db, "ОБ.095", "ЦАР")
+    db.get(EquipmentMachineRow, by_technician).setup_by = "technician"
+    db.flush()
+    context = SqlAlchemySetupContext(db, resolve_issued_operation=lambda reference: None)
+    assert {item.inventory_number: item.operator_set for item in context.machine_choices(site="ЦАР", limit=10, offset=0)} == {
+        "ОБ.094": False, "ОБ.095": True}
+
+
+# --- the real `describe_operations` / `setup_operations` over real production rows (only the ETK document and the БД.ОБ
+# catalog are supplied; the task, site, requirement and paging logic run for real) ---
+
+from datetime import datetime, timedelta, timezone
+
+from app.modules.production.infrastructure import SqlAlchemyProductionRepository
+
+
+@pytest.fixture
+def production(db, monkeypatch):
+    """persist(number, ...) stores a running task with a machine step and a hand step; the issued ETK is one document."""
+    document = etk({"code": "OP", "stage": "Резка", "machine": "ОБ.027"}, {"code": "MAN", "stage": "Ручная сборка"})
+    monkeypatch.setattr(SqlAlchemyProductionResourceContext, "_document", lambda self, task: document)
+    monkeypatch.setattr(SqlAlchemyProductionResourceContext, "catalog", lambda self: CATALOG)
+    base = datetime(2026, 12, 1, 8, tzinfo=timezone.utc)
+
+    def persist(number, *, handed_to="", project="708К", item=None):
+        task = make_task(number, [single(1, "OP", "Резка"), single(2, "MAN", "Ручная сборка")])
+        task = replace(task, techcard_id=uuid4(), techcard_revision=1, handed_to=handed_to, project=project,
+                       item=item or f"КБ{number}", created_at=base + timedelta(minutes=number))
+        SqlAlchemyProductionRepository(db).add(task)
+        db.flush()
+        return task
+    return persist
+
+
+def _context(db):
+    return SqlAlchemySetupContext(db, resolve_issued_operation=lambda reference: None)
+
+
+def test_describe_operations_keeps_the_parts_apart_even_when_the_project_holds_a_separator(db, production):
+    task = production(1, project="7 · 16К", item="КБ · 1")
+    step = task.operations[0]
+    info = _context(db).describe_operations((IssuedOperationRef(task.techcard_id, 2, task.id, step.id, 1),))[0]
+    assert (info["project"], info["item"], info["operation"]) == ("7 · 16К", "КБ · 1", "Резка")
+    assert info["label"] == "7 · 16К · КБ · 1 · Резка · ЭТК 1, рев. 2"
+
+
+def test_describe_operations_is_one_batched_read_not_one_per_task(db, production):
+    tasks = [production(number) for number in range(1, 6)]
+    refs = tuple(IssuedOperationRef(task.techcard_id, 1, task.id, task.operations[0].id, 1) for task in tasks)
+    statements = []
+    event.listen(db.get_bind(), "before_cursor_execute", lambda *args: statements.append(args[2]))
+    result = _context(db).describe_operations(refs)
+    assert [item["item"] for item in result] == [f"КБ{number}" for number in range(1, 6)]
+    assert len(statements) == 2  # one read of the tasks, one of the operations
+
+
+def test_setup_operations_offers_machine_operations_only(db, production):
+    task = production(1)
+    page = _context(db).setup_operations(site=None, limit=10)
+    assert [(item["production_operation_id"], item["etk_position"], item["operation"]) for item in page["items"]] == [(str(task.operations[0].id), 1, "Резка")]
+    assert page["next_cursor"] is None  # the hand step «Ручная сборка» needs no machine, so it is never offered
+
+
+def test_setup_operations_filters_the_site_before_paging_by_the_machine_queue_rule(db, production, monkeypatch):
+    own = production(1, handed_to="ЦАР")       # oldest: the viewer's site
+    free = production(2)                        # no site yet: visible to everyone (the machine queue's rule)
+    for number in range(3, 7):                  # four newer tasks of the other site: they must not push `own` off the page
+        production(number, handed_to="ЖУК")
+    monkeypatch.setattr("app.workflows.equipment_setup_context.OPERATION_TASK_SCAN", 2)
+    context = _context(db)
+    seen, cursor = [], None
+    while True:
+        page = context.setup_operations(site="ЦАР", limit=10, after=cursor)
+        seen += [item["item"] for item in page["items"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == [free.item, own.item]  # newest first, the ЖУК tasks never listed, nothing lost
+    monkeypatch.setattr("app.workflows.equipment_setup_context.OPERATION_TASK_SCAN", 100)
+    assert len(context.setup_operations(site=None, limit=50)["items"]) == 6  # the full level sees every site
+
+
+def test_setup_operations_pages_by_a_cursor_without_rescanning(db, production):
+    for number in range(1, 5):
+        production(number)
+    context = _context(db)
+    first = context.setup_operations(site=None, limit=2)
+    second = context.setup_operations(site=None, limit=2, after=first["next_cursor"])
+    assert [item["item"] for item in first["items"]] == ["КБ4", "КБ3"]
+    assert [item["item"] for item in second["items"]] == ["КБ2", "КБ1"]
+    assert second["next_cursor"] is None
+    with pytest.raises(ValueError, match="курсор"):
+        context.setup_operations(site=None, limit=2, after="мусор")
+
+
+def test_setup_operations_skips_a_task_whose_etk_cannot_be_read(db, production, monkeypatch):
+    broken, fine = production(1), production(2)
+    original = SqlAlchemyProductionResourceContext._document
+
+    def document(self, task):
+        if task.id == broken.id:
+            raise ResourceConflict("Точная ревизия ЭТК не найдена")
+        return original(self, task)
+    monkeypatch.setattr(SqlAlchemyProductionResourceContext, "_document", document)
+    assert [item["item"] for item in _context(db).setup_operations(site=None, limit=10)["items"]] == [fine.item]

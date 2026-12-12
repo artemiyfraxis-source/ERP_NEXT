@@ -185,3 +185,17 @@ def test_the_setup_operation_is_named_by_its_etk_operation_not_by_the_semifinish
     assert operation_text(session, snapshot) == "716К.1 · КБ1 · Резка с разделкой (А и В) · ЭТК 1"
     rows[(ProductionOperationRow, step_id)].etk_ops = None  # a task without the ETK split: the stage is the operation
     assert operation_text(session, snapshot) == "716К.1 · КБ1 · Нарезанный и разделанный кабель · ЭТК 1"
+
+
+def test_operation_parts_and_label_are_the_pieces_of_operation_text_even_with_a_separator_in_a_name():
+    """The parts are returned apart (nobody slices the joined string) and `operation_text` is their join, unchanged."""
+    from types import SimpleNamespace
+    from app.workflows.equipment_setup_model import operation_label, operation_parts
+    task = SimpleNamespace(project="7 · 16К", item="КБ · 1")
+    step = SimpleNamespace(stage="Нарезанный кабель", etk_ops=[{"position": 2, "stage": "Резка · А и В"}])
+    parts = operation_parts(task, step, 2)
+    assert parts == {"project": "7 · 16К", "item": "КБ · 1", "name": "Резка · А и В"}
+    assert operation_label(parts, 2) == "7 · 16К · КБ · 1 · Резка · А и В · ЭТК 2"
+    assert operation_parts(task, step, 9)["name"] == "Нарезанный кабель"  # no ETK part of that position: the stage
+    assert operation_parts(None, None, 1) == {"project": "", "item": "", "name": ""}
+    assert operation_label(operation_parts(None, None, None), None) == "Операция недоступна"

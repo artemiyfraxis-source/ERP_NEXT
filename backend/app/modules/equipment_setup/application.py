@@ -16,6 +16,7 @@ from app.shared.http_auth import Principal
 from app.shared.identity import Actor
 from app.shared.notifications import notification_requested
 
+from .recipes import review
 from .domain import IssuedOperationRef, RecipeVersionRef, SetupStatus, SetupTask, SetupTransition, SetupValidationError
 
 
@@ -158,6 +159,9 @@ class AssignSetupCommand:
         )
 
 
+OVERRIDE_REASON_MAX = 300
+
+
 @dataclass(frozen=True)
 class ChangeSetupCommand:
     idempotency_key: str
@@ -166,6 +170,7 @@ class ChangeSetupCommand:
     action: SetupAction
     reason: str = ""
     machine_available: bool | None = None
+    override: bool = False  # «Подтвердить готовность, несмотря на выход за допуск»: only with `reason`
 
     def __post_init__(self) -> None:
         _command_fields(self.idempotency_key, self.expected_version, 1)
@@ -181,6 +186,10 @@ class ChangeSetupCommand:
                 raise SetupValidationError("Укажите причину блокировки и доступность станка")
         elif self.machine_available is not None:
             raise SetupValidationError("Доступность станка указывается только при блокировке")
+        if type(self.override) is not bool or (self.override and self.action is not SetupAction.READY):
+            raise SetupValidationError("Выход за допуск подтверждается только при готовности наладки")
+        if self.override and not 1 <= len(self.reason) <= OVERRIDE_REASON_MAX:
+            raise SetupValidationError(f"Укажите причину выхода за допуск (до {OVERRIDE_REASON_MAX} знаков)")
 
 
 @dataclass(frozen=True)
@@ -322,11 +331,11 @@ _STATUS_LABELS = {
 
 
 def _journal(task: SetupTask, person: SetupPerson, now: datetime, uow: SetupUnitOfWork, action: str,
-             command_key: str) -> None:
+             command_key: str, extra: dict[str, str] | None = None) -> None:
     uow.audit.add(AuditEvent(
         id=uuid4(), aggregate_id=task.id, event_type=f"equipment_setup.{action}",
         actor=person.actor, occurred_at=now,
-        details={"version": str(task.version), "status": task.status.value, "command_key": command_key},
+        details={"version": str(task.version), "status": task.status.value, "command_key": command_key, **(extra or {})},
     ))
 
 
@@ -343,9 +352,9 @@ def _notify(task: SetupTask, now: datetime, uow: SetupUnitOfWork) -> None:
 
 
 def _save(task: SetupTask, command, fingerprint: str, person: SetupPerson,
-          now: datetime, uow: SetupUnitOfWork, action: str) -> SetupTask:
+          now: datetime, uow: SetupUnitOfWork, action: str, extra: dict[str, str] | None = None) -> SetupTask:
     uow.tasks.save(task, expected_version=command.expected_version)
-    _journal(task, person, now, uow, action, command.idempotency_key)
+    _journal(task, person, now, uow, action, command.idempotency_key, extra)
     _notify(task, now, uow)
     uow.commands.add(SetupCommandReceipt(command.idempotency_key, fingerprint, task))
     uow.commit()
@@ -401,15 +410,52 @@ def change_setup_task(command: ChangeSetupCommand, uow: SetupUnitOfWork, *,
         by_site_master = _authorize_action(principal, person, site, command.action, task)
         if task.version != command.expected_version:
             raise ConcurrentSetupUpdate("Задание наладки уже изменилось — обновите данные")
-        updated = _move(task, command.action, person, now, uow, reason=command.reason,
-                        machine_available=command.machine_available, by_site_master=by_site_master)
-        return _save(updated, command, fingerprint, person, now, uow, command.action.value)
+        extra = (_readiness(task, uow, by="trials", override=command.override, reason=command.reason, allow_missing=False)
+                 if command.action is SetupAction.READY else None)
+        updated = _move(task, command.action, person, now, uow, reason="" if command.override else command.reason,
+                        machine_available=command.machine_available, by_site_master=by_site_master, ready=extra)
+        return _save(updated, command, fingerprint, person, now, uow, command.action.value, extra)
+
+
+def _names(items) -> str:
+    return ", ".join(item.label.strip().casefold() for item in items)
+
+
+def _readiness(task: SetupTask, uow: SetupUnitOfWork, *, by: str, override: bool, reason: str, allow_missing: bool) -> dict[str, str]:
+    """The review every road to «Готова» goes through: the verdicts are recomputed here from the LAST trial of every checked
+    parameter of the recipe version the task pins (never from what a screen shows). Out of tolerance → refused unless the
+    person says so explicitly with a reason. No trial → refused on the button path (`by` = "trials"); on «Настроено по
+    заданию» (`by` = "configuration", the shop is still testing, owner/coordinator 12.12.2026) it is allowed but recorded:
+    the checked parameters without a trial go into the event. What was decided goes into `equipment_setup.ready`."""
+    recipe = uow.recipes.get(task.recipe.recipe_id, task.recipe.version)
+    if recipe is None:
+        raise SetupValidationError("Версия рецепта задания не найдена")
+    verdicts = review(recipe, uow.recipes.trials(task.id, limit=10_000, offset=0))
+    missing = [item for item in verdicts if item.verdict == "missing"]
+    bad = [item for item in verdicts if item.verdict == "bad"]
+    if missing and not allow_missing:
+        raise SetupValidationError(f"Нет проб: {_names(missing)} — запишите пробы")
+    if bad and not override:
+        raise SetupValidationError(f"Вне допуска: {_names(bad)} — поправьте станок и запишите пробу заново "
+                                   "или подтвердите готовность с причиной")
+    return {
+        "by": by,
+        "verdicts": json.dumps([asdict(item) for item in verdicts], ensure_ascii=False),
+        "without_trials": json.dumps([item.label for item in missing], ensure_ascii=False),
+        "override": "true" if bad else "false",
+        "out_of_tolerance": json.dumps([item.label for item in bad], ensure_ascii=False),
+        "override_reason": reason if bad else "",
+    }
 
 
 def _move(task: SetupTask, action: SetupAction, person: SetupPerson, now: datetime, uow: SetupUnitOfWork, *,
-          reason: str = "", machine_available: bool | None = None, by_site_master: bool = False) -> SetupTask:
-    """One existing transition with its reservation change and transition fact (not yet saved)."""
+          reason: str = "", machine_available: bool | None = None, by_site_master: bool = False,
+          ready: dict[str, str] | None = None) -> SetupTask:
+    """One existing transition with its reservation change and transition fact (not yet saved). The only way into «Готова»:
+    it takes the reviewed `ready` details (see `_readiness`) — a road to READY that skipped the review cannot be written."""
     allowed, target = _ACTIONS[action]
+    if target is SetupStatus.READY and not (ready and ready.get("by")):
+        raise SetupValidationError("Готовность наладки подтверждается только после проверки проб")
     if task.status not in allowed:
         raise SetupValidationError("Недопустимый переход статуса наладки")
     updated, transition = task.transition(
@@ -437,12 +483,15 @@ TASK_CLOSED = "Задание наладки уже закрыто — откр�
 
 
 def ready_by_configuration(task_id: UUID, expected_version: int | None, uow: SetupUnitOfWork, *, principal: Principal,
-                           now: datetime, record: Callable[[SetupUnitOfWork, SetupTask], None]) -> SetupTask:
+                           now: datetime, record: Callable[[SetupUnitOfWork, SetupTask], None],
+                           override: bool = False, reason: str = "") -> SetupTask:
     """«Настроено по заданию»: the assigned technician of the machine's site — or the master of that site (owner
     19.11.2026; the transition facts and the journal name who it was) — states the machine is set. The task goes
     to «Готова» through the existing transitions (reservations, transition facts, journal, one notification) and
     `record(uow, task)` writes what the machine holds now — all in one transaction. `expected_version` — the task
-    version the screen showed (None: not checked)."""
+    version the screen showed (None: not checked). The same review as the button runs (`_readiness`): trials that exist
+    must pass — out of tolerance needs `override` and a `reason`; checked parameters without a trial do not block this road
+    but are written to `equipment_setup.ready` (`by` = "configuration", `without_trials`)."""
     with uow:
         person = _actor(principal, uow.context)
         task = uow.tasks.get(task_id)
@@ -455,10 +504,14 @@ def ready_by_configuration(task_id: UUID, expected_version: int | None, uow: Set
         steps = _TO_READY.get(task.status)
         if steps is None:
             raise ConcurrentSetupUpdate(TASK_CLOSED)
+        extra = _readiness(task, uow, by="configuration", override=override, reason=reason.strip(), allow_missing=True)
+        if override and not 1 <= len(reason.strip()) <= OVERRIDE_REASON_MAX and extra["override"] == "true":
+            raise SetupValidationError(f"Укажите причину выхода за допуск (до {OVERRIDE_REASON_MAX} знаков)")
         for action in steps:
-            updated = _move(task, action, person, now, uow, by_site_master=by_site_master)
+            final = action is SetupAction.READY
+            updated = _move(task, action, person, now, uow, by_site_master=by_site_master, ready=extra if final else None)
             uow.tasks.save(updated, expected_version=task.version)
-            _journal(updated, person, now, uow, action.value, f"configuration:{task.id}:{updated.version}")
+            _journal(updated, person, now, uow, action.value, f"configuration:{task.id}:{updated.version}", extra if final else None)
             task = updated
         record(uow, task)
         _notify(task, now, uow)

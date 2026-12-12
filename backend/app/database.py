@@ -207,11 +207,13 @@ def configure_database(app: FastAPI, database_url: str, *, equipment_enabled: bo
     app.state.production_read_uow_factory = build_production_read_uow_factory(engine, resources_enabled=enabled)
     app.state.equipment_setup_enabled = enabled
     if enabled:
-        from .workflows.equipment_setup_context import equipment_setup_uow_factory
-        app.state.equipment_setup_uow_factory = equipment_setup_uow_factory(
-            sessionmaker(bind=engine, expire_on_commit=False, class_=Session), integration_ready=True)
+        from .workflows.equipment_setup_context import equipment_setup_read_uow_factory, equipment_setup_uow_factory
+        setup_sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+        app.state.equipment_setup_uow_factory = equipment_setup_uow_factory(setup_sessions, integration_ready=True)
+        app.state.equipment_setup_read_uow_factory = equipment_setup_read_uow_factory(setup_sessions)
     else:
         app.state.equipment_setup_uow_factory = None
+        app.state.equipment_setup_read_uow_factory = None
     app.state.shipping_uow_factory = build_shipping_uow_factory(engine)
     app.state.kit_delivered_reader = delivered_pieces_reader(app.state.production_read_uow_factory)
     app.state.references_uow_factory = build_references_uow_factory(engine)

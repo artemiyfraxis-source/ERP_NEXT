@@ -1,5 +1,5 @@
 from dataclasses import asdict, replace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI
 from fastapi.encoders import jsonable_encoder
@@ -19,6 +19,7 @@ def client(env):
     app = FastAPI()
     app.include_router(router)
     app.state.equipment_setup_uow_factory = lambda: env[0]
+    app.state.equipment_setup_read_uow_factory = lambda: env[0]
     app.state.test_principal = principal(env[1])
 
     @app.middleware("http")
@@ -128,7 +129,7 @@ def test_catalog_reads_are_bounded_minimal_and_current_site_scoped(client, env):
     base = "/api/production/equipment-setup"
     assert client.get(base + "/machines", params={"limit": 201}).status_code == 422
     machines = client.get(base + "/machines").json()["items"]
-    assert machines == [{"id": str(U2), "name": "ОБ.027.2", "model": "", "site": "ЦАР", "inventory_number": "ОБ.027.2"}]
+    assert machines == [{"id": str(U2), "name": "ОБ.027.2", "model": "", "site": "ЦАР", "inventory_number": "ОБ.027.2", "operator_set": False}]
     params = {"machine_id": str(U2)}
     executors = client.get(base + "/executors", params=params).json()["items"]
     assert {item["id"] for item in executors} == {str(env[1].actor.id), str(env[2].actor.id)}
@@ -288,3 +289,125 @@ def test_a_full_level_passes_without_a_stored_eqsetup(client, env):
     client.app.state.test_principal = principal(env[1], full_access=True, permissions={})
     assert client.get("/api/production/equipment-setup/viewer").status_code == 200
     assert client.post("/api/production/equipment-setup/tasks", json=payload(env)).status_code == 200
+
+
+def test_task_reads_carry_the_operation_label_for_a_technician_without_production_rights(client, env):
+    """The technician has no production section: the setup API itself names the project, item and operation (walk 12.12, F-03)."""
+    base = "/api/production/equipment-setup"
+    task = client.post(base + "/tasks", json=payload(env)).json()
+    assert task["operation_info"]["label"].startswith("999К.4 · КБ1 · Резка · ЭТК ")
+    client.app.state.test_principal = principal(env[2])
+    listed = client.get(base + "/tasks").json()["items"]
+    assert [item["operation_info"]["project"] for item in listed] == ["999К.4"]
+    assert listed[0]["operation_info"]["operation"] == "Резка"
+    assert client.get(f"{base}/tasks/{task['id']}").json()["operation_info"]["item"] == "КБ1"
+
+
+def test_operations_list_is_for_whoever_may_assign_and_holds_only_machine_operations(client, env):
+    base = "/api/production/equipment-setup"
+    item = {"label": "999К.4 · КБ1 · Резка · ЭТК 1, рев. 1", "project": "999К.4", "item": "КБ1", "operation": "Резка", "etk_position": 1,
+            "card_revision": 1, "card_id": str(uuid4()), "production_task_id": str(uuid4()), "production_operation_id": str(uuid4())}
+    env[0].context.operation_items = (item,)
+    assert client.get(base + "/operations").json() == {"items": [item], "limit": 100, "next_cursor": None}
+    client.app.state.test_principal = principal(env[2])
+    assert client.get(base + "/operations").status_code == 403
+
+
+def test_recipe_tolerance_round_trips_and_old_fields_have_none(client, env):
+    endpoint = f"/api/production/equipment-setup/recipes/{uuid4()}/versions"
+    data = {"expected_version": 0, "machine_id": str(U2), "title": "Резка", "source": "Ручная запись",
+        "geometry": [{"label": "Длина", "value": "325,00", "unit": "мм", "tolerance": "0,5"}],
+        "panel_settings": [{"label": "Панель", "value": "12"}]}
+    result = client.post(endpoint, json=data).json()
+    assert result["geometry"][0]["tolerance"] == "0.5"  # comma accepted, stored with a dot
+    assert result["panel_settings"][0]["tolerance"] == ""
+
+
+def test_trial_value_out_of_bounds_is_refused_with_a_reason(client, env):
+    task = client.post("/api/production/equipment-setup/tasks", json=payload(env)).json()
+    client.app.state.test_principal = principal(env[2])
+    client.post(f"/api/production/equipment-setup/tasks/{task['id']}/transition",
+        json={"idempotency_key": "start", "expected_version": 1, "action": "start"})
+    data = {"expected_version": 2, "label": "Длина", "value": "99999999999999999999.123456", "unit": "мм"}
+    response = client.put(f"/api/production/equipment-setup/tasks/{task['id']}/trials/{uuid4()}", json=data)
+    assert response.status_code == 422
+    assert "знаков" in response.json()["detail"]
+
+
+def _checked_recipe(client, env, task):
+    from datetime import UTC, datetime
+    from app.modules.equipment_setup.recipes import ManualRecipeVersion, RecipeField
+    env[0].recipes.versions[(UUID(task["recipe"]["recipe_id"]), task["recipe"]["version"])] = ManualRecipeVersion(
+        UUID(task["recipe"]["recipe_id"]), task["recipe"]["version"], U2, "Резка", (RecipeField("Длина", "325,00", "мм", "0,5"),),
+        (RecipeField("Скорость", "120"),), "Панель", uuid4(), datetime.now(UTC))
+
+
+def _started(client, env):
+    base = "/api/production/equipment-setup"
+    task = client.post(base + "/tasks", json=payload(env)).json()
+    _checked_recipe(client, env, task)
+    client.app.state.test_principal = principal(env[2])
+    version = client.post(f"{base}/tasks/{task['id']}/transition", json={"idempotency_key": "s", "expected_version": 1, "action": "start"}).json()["version"]
+    return base, task, version
+
+
+def _trial(client, base, task, version, value):
+    response = client.put(f"{base}/tasks/{task['id']}/trials/{uuid4()}", json={"expected_version": version, "label": "Длина", "value": value, "unit": "мм"})
+    assert response.status_code == 200, response.text
+    return version + 1
+
+
+def test_ready_over_http_refuses_without_trials_and_out_of_tolerance_without_override(client, env):
+    base, task, version = _started(client, env)
+    ready = {"idempotency_key": "r1", "expected_version": version, "action": "ready"}
+    refused = client.post(f"{base}/tasks/{task['id']}/transition", json=ready)
+    assert refused.status_code == 422 and "Нет проб: длина" in refused.json()["detail"]
+    version = _trial(client, base, task, version, "326.1")
+    refused = client.post(f"{base}/tasks/{task['id']}/transition", json={**ready, "idempotency_key": "r2", "expected_version": version})
+    assert refused.status_code == 422 and "Вне допуска: длина" in refused.json()["detail"]
+    nameless = client.post(f"{base}/tasks/{task['id']}/transition", json={**ready, "idempotency_key": "r3", "expected_version": version, "override": True})
+    assert nameless.status_code == 422 and "причину" in nameless.json()["detail"]
+    assert client.get(f"{base}/tasks/{task['id']}/readiness").json() is None
+
+
+def test_ready_over_http_with_override_is_readable_back_with_who_and_why(client, env):
+    base, task, version = _started(client, env)
+    version = _trial(client, base, task, version, "326.1")
+    done = client.post(f"{base}/tasks/{task['id']}/transition", json={"idempotency_key": "r", "expected_version": version, "action": "ready",
+                                                                       "override": True, "reason": "Допуск КД шире"})
+    assert done.status_code == 200 and done.json()["status"] == "Ready"
+    record = client.get(f"{base}/tasks/{task['id']}/readiness").json()
+    assert record["override"] is True and record["reason"] == "Допуск КД шире" and record["out_of_tolerance"] == ["Длина"]
+    assert record["by"] == "trials" and record["who"] and record["at"] and record["verdicts"][0]["verdict"] == "bad" and record["without_trials"] == []
+
+
+def test_the_trial_journal_carries_the_verdict_of_the_trials_own_recipe_version(client, env):
+    base, task, version = _started(client, env)
+    _trial(client, base, task, version, "325.2")
+    [row] = client.get(f"{base}/tasks/{task['id']}/trials").json()["items"]
+    assert (row["nominal"], row["tolerance"], row["deviation"], row["verdict"]) == ("325,00", "0.5", "+0.20", "ok")
+
+
+def test_a_bad_tolerance_is_a_422_naming_the_parameter(client, env):
+    endpoint = f"/api/production/equipment-setup/recipes/{uuid4()}/versions"
+    data = {"expected_version": 0, "machine_id": str(U2), "title": "Резка", "source": "Панель",
+            "geometry": [{"label": "Длина", "value": "325", "unit": "мм", "tolerance": "-1"}], "panel_settings": [{"label": "П", "value": "1"}]}
+    response = client.post(endpoint, json=data)
+    assert response.status_code == 422 and "Допуск «Длина»" in response.json()["detail"]
+
+
+def test_a_failing_label_read_after_a_committed_write_is_not_a_500(client, env, monkeypatch):
+    from app.modules.equipment_setup import api
+    def broken(task, uow):
+        raise RuntimeError("read failed")
+    monkeypatch.setattr(api, "describe_task", broken)
+    response = client.post("/api/production/equipment-setup/tasks", json=payload(env))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "New" and body["operation_info"] is None and body["refresh"] is True
+    assert len(env[0].tasks.items) == 1  # the write stands
+
+
+def test_without_a_reading_factory_a_get_is_503_not_a_fallback_to_the_writing_unit(client, env):
+    del client.app.state.equipment_setup_read_uow_factory
+    assert client.get("/api/production/equipment-setup/tasks").status_code == 503

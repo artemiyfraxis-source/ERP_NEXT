@@ -251,7 +251,7 @@ it("opens «Оборудование» for the old setup link of a person who se
   expect(await screen.findByRole("heading", { name: "Оборудование" })).toBeInTheDocument();
   const tab = await screen.findByRole("tab", { name: "Запросы на наладку" });
   expect(tab).toHaveAttribute("aria-selected", "true");
-  expect(await screen.findByText(/Нет доступных заданий наладки/)).toBeInTheDocument();
+  expect(await screen.findByText(/Нет заданий наладки\. Мастер назначает наладку/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Наладка оборудования" })).not.toBeInTheDocument();
 });
 
