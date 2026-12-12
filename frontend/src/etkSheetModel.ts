@@ -415,7 +415,7 @@ function insertDrafts(operation: Row): Draft[] {
     numeric: true,
   }];
   if (rows.length <= PIN_LIST_LIMIT) {
-    out.push({ text: `Гнёзда: ${rows.map((row) => `${row.pin} — ${row.color || row.wire}`).join(", ")}`, numeric: true });
+    out.push({ text: `Гнёзда: ${rows.map((row) => `${row.pin} — ${[row.color || row.wire, row.net].filter(Boolean).join(" · ")}`).join(", ")}`, numeric: true });
   }
   out.push({ text: "Потянуть каждый провод назад: контакт не выходит", numeric: false });
   return out;
@@ -822,7 +822,23 @@ export function etkOpLabel(operation: Row, allOps: Row[], config?: Row | null): 
  *  остаётся в шапке операции и в подсказке строки; пустой остаток — прежняя метка. */
 export function etkOpShortLabel(label: string): string {
   const full = label.replace(/\s+/g, " ").trim();
-  return cleanLabel(full.split(/\s[—–-]\s|\s·\s/)[0] ?? full) || full;
+  const head = full.split(/\s[—–-]\s|\s·\s/)[0] ?? full;
+  return (head.includes(";") ? listLabel(head) : cleanLabel(head)) || full;
+}
+
+/** Метка-перечень («Надеть трубки: маркировка «A»; маркировка «B»; ТУТ 1,0/0,5мм, черная на жгут»): куски через «;» чистятся
+ *  по одному, одинаковые считаются («маркировка ×2»), у куска с размером трубки остаётся «ТУТ 1,0/0,5 мм» без цвета и «на жгут». */
+function listLabel(head: string): string {
+  const at = head.indexOf(":"), prefix = at >= 0 ? head.slice(0, at + 1) : "", items = (at >= 0 ? head.slice(at + 1) : head).split(";");
+  const counts = new Map<string, number>();
+  items.forEach((item) => {
+    const bare = item.replace(/«[^»]*»/g, " ").replace(/\s+/g, " ").trim();
+    const size = /^(.*?\d[\d.,]*\s*\/\s*\d[\d.,]*)\s*(мм)?(?![\p{L}])/iu.exec(bare);
+    const clean = size ? `${size[1].replace(/\s*\/\s*/, "/")} мм` : cleanLabel(bare);
+    if (clean) counts.set(clean, (counts.get(clean) ?? 0) + 1);
+  });
+  const body = [...counts].map(([name, n]) => (n > 1 ? `${name} ×${n}` : name)).join(", ");
+  return body ? `${prefix} ${body}`.trim() : "";
 }
 
 /** Убрать из куска метки кавычечные надписи, скобки, размеры и висящие запятые. */

@@ -130,7 +130,7 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
   .etk-st-box { padding: 10px 10px; }
   .etk-st-table th, .etk-st-table td { padding: 8px 6px; }
   /* Присоединения: гнездо · цвет · провод (· куда); сечение — в полном тексте и на широком экране. */
-  .etk-st-pins th:nth-child(4), .etk-st-pins td:nth-child(4) { display: none; }
+  .etk-st-pins .etk-st-section { display: none; }
   .etk-st-steps { font-size: 16px; padding-left: 24px; }
   .etk-st-tol, .etk-st-safety, .etk-st-card-steps, .etk-st-solder, .etk-st-fold > summary { font-size: 15px; }
   .etk-st-hand { font-size: 16px; }
@@ -156,4 +156,6 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 .etk-st-pins td:nth-child(2) { white-space: nowrap; }
 .etk-st-pins td.etk-st-link { white-space: pre-line; }
 .etk-st-net { font-weight: 700; color: var(--bg-teal-17, #0e6f68); }
+/* Цепь — одной строкой и не уже заголовка; длинное название провода переносится, цепь — нет. */
+.etk-st-net, .etk-st-net-head { white-space: nowrap; min-width: 6ch; }
 .etk-st-same { margin: 6px 0 0; font-size: 12px; color: var(--muted-foreground); }
