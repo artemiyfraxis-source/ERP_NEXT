@@ -1,0 +1,605 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { EtkRoute } from "./api";
+import type { PfArt } from "./etkPfArt";
+import { etkPfComponentInputs, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, formatDuration, formatTimeTotal, opNumber, timeNotSet,
+  type EtkPfGroup, type EtkPfOperation } from "./etkRoute";
+import { CableArt } from "./RouteCanvas";
+import { PF_BLOCK, PF_READABLE_SCALE, fitScale, pfBlockSize, pfSchemeGraph, pfSchemeLayout, type PfFitOptions, type PfLayout, type PfOrientation,
+  type PfSchemeNode } from "./pfSchemeLayout";
+import { pluralRu } from "./tcGenLogic";
+import "./PfScheme.css";
+
+/* Схема ПФ для чтения (TC-E T2, макеты TC-MOCK 01, 02, 05): одна схема, вписанная в окно целиком. Блоки одного размера
+   («ПФ N Название · мин на изделие», «комплект · ×N на изделие», операции с номерами листа ТК), стрелки ортогональные
+   по дорожкам между колонками (раскладка — pfSchemeLayout, T1), подписи у стрелок — что передаётся. Фон тянется рукой,
+   колесо меняет масштаб, «− % +» и «Вписать» в строке инструментов; масштаб помнится в браузере. Схема крупная для окна
+   (полные блоки мельче PF_READABLE_SCALE) — блоки свёрнуты в строку «ПФ 11 Сросток С2», операции — во всплывающей
+   карточке по щелчку. Карточка выбранного блока: входы (три и «ещё N»), эскиз ПФ в полосе фиксированной высоты, выход,
+   кнопки «Открыть операции», «ЭТК ПФ», «Задание». Первый щелчок по блоку выбирает его (связи и соседи горят), щелчок по
+   операции выбранного блока открывает её; щелчок по фону или Esc снимает выбор.
+
+   Сквозной API для следующих задач TC-E: `progress` (ход производства на блоке, T3a), слоты `renderOps` (правка, T4),
+   `blockFooter` и `blockClassName` (T3a, T3b, T5), `overlay` (подсказки поверх схемы в координатах окна, T4), `onBlockClick`
+   (T3b), `selected`/`onSelect` (выбор снаружи), `orientation` LR/TB (телефон, T5), `mine` (блок монтажника), `only`
+   (показать часть блоков). */
+
+export type PfSchemeOperation = EtkPfOperation & { position?: number };
+
+/** Ход производства блока (T3a считает по заданиям карточки). */
+export interface PfBlockProgress {
+  /** сделано · в работе · ждёт · не назначен. */
+  state: "done" | "work" | "wait" | "none";
+  /** Сколько готово и из скольких, шт. */
+  done?: number;
+  total?: number;
+  /** Кто делает и с какого дня: «Смирнова Е. · с 11.12». */
+  who?: string;
+}
+
+/** Всё о блоке для слотов. */
+export interface PfBlockContext<T extends PfSchemeOperation = PfSchemeOperation> {
+  key: string;
+  number: number;
+  name: string;
+  node: PfSchemeNode;
+  group: EtkPfGroup | undefined;
+  /** Операции блока в порядке работы: позиция в ЭТК (1-based) и сама операция. */
+  operations: Array<{ position: number; operation: T }>;
+  compact: boolean;
+  selected: boolean;
+  mine: boolean;
+  orientation: PfOrientation;
+  progress?: PfBlockProgress;
+}
+
+/** Геометрия схемы на экране — для слоя `overlay` (координаты окна схемы, px). */
+export interface PfSchemeGeometry {
+  scale: number;
+  /** Сдвиг мира в окне. */
+  x: number;
+  y: number;
+  view: { width: number; height: number };
+  layout: PfLayout;
+  compact: boolean;
+  orientation: PfOrientation;
+  /** Прямоугольник блока в окне схемы; блока нет на схеме — null. */
+  rect: (key: string) => { x: number; y: number; width: number; height: number } | null;
+}
+
+export interface PfSchemeProps<T extends PfSchemeOperation> {
+  route: EtkRoute;
+  /** Операции ЭТК; позиция блока `ops` — 1-based индекс в этом списке. */
+  list: T[];
+  /** Тираж ЭТК (партия), шт: время на тираж в итоге, выход в карточке блока. */
+  batch: number;
+  /** Название операции в блоке. */
+  title: (operation: T) => string;
+  /** Короткая пометка операции («шаг 20 мм») — в подсказке и в карточке блока. */
+  opNote?: (operation: T) => string;
+  /** Подсвеченные операции (1-based позиции). */
+  marked?: number[];
+  /** Открыть операцию (позиция 1-based); нет — операции на схеме не открываются (задание монтажника). */
+  onPick?: (position: number) => void;
+  /** «ЭТК ПФ» в карточке блока. */
+  onOpenPf?: (key: string) => void;
+  /** Ссылка на задание блока; null — кнопки нет. */
+  taskHref?: (key: string) => string | null;
+  /** Эскиз ПФ для карточки блока. */
+  art?: (group: EtkPfGroup, inputs: string[]) => PfArt | null;
+  /** Итог «6 ПФ · 14 операций · 12,1 мин на изделие · … на тираж» в строке инструментов. */
+  summary?: boolean;
+  /** Кнопки справа в строке инструментов («Править ПФ», «Вся схема»). */
+  actions?: ReactNode;
+  /** Показать только эти блоки (номера — как во всей схеме). */
+  only?: ReadonlySet<string>;
+  /** Блок монтажника: метка «ваше задание». */
+  mine?: string;
+  /** LR — слева направо, TB — сверху вниз, auto — TB на узком окне (≤ 640). */
+  orientation?: PfOrientation | "auto";
+  /** Свёрнутые блоки: всегда, никогда или когда полные не читаются (auto). */
+  compact?: boolean | "auto";
+  /** Ключ, под которым браузер помнит выбранный рукой масштаб — свой у каждой карточки и вида (`<id карточки>:card`);
+   *  нет — масштаб не помнится (генератор). По умолчанию схема вписана. */
+  zoomKey?: string;
+  /** Колесо без Ctrl меняет масштаб (по умолчанию да); нет — колесо листает страницу, масштаб — Ctrl + колесо. */
+  wheelZoom?: boolean;
+  /** Выбор снаружи: ключ выбранного блока или null. */
+  selected?: string | null;
+  onSelect?: (key: string | null) => void;
+  /** Ход производства по ключу блока. */
+  progress?: Readonly<Record<string, PfBlockProgress>>;
+  /** Вместо списка операций блока. */
+  renderOps?: (context: PfBlockContext<T>) => ReactNode;
+  /** Под списком операций блока. */
+  blockFooter?: (context: PfBlockContext<T>) => ReactNode;
+  /** Свой класс блока («mine», «far», «drop-bad»…). */
+  blockClassName?: (context: PfBlockContext<T>) => string | undefined;
+  /** Слой поверх схемы в координатах окна схемы (не масштабируется). Сам слой не ловит мышь — дочерним нужен
+   *  `pointer-events: auto`. */
+  overlay?: (geometry: PfSchemeGeometry) => ReactNode;
+  /** Щелчок по блоку (кроме кнопок внутри) — вместе с выбором. */
+  onBlockClick?: (key: string, context: PfBlockContext<T>) => void;
+}
+
+/** Масштаб кнопками и колесом — в этих границах. */
+export const PF_ZOOM_MIN = 0.3;
+export const PF_ZOOM_MAX = 2;
+const ZOOM_STEP = 0.1;
+const INPUTS_SHOWN = 3;
+/** Поля окна вокруг схемы: снизу — место под легенду. */
+const FIT: PfFitOptions = { padX: 32, padTop: 24, padBottom: 48 };
+const FIT_PHONE: PfFitOptions = { padX: 12, padTop: 14, padBottom: 14 };
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
+/** Пауза после последнего шага масштаба, мс: тогда он пишется в браузер. */
+export const PF_ZOOM_SAVE_DELAY = 400;
+
+/** Размеры блоков те же, если ни одна высота не сдвинулась на 1 px и больше: дробные доли от масштаба и шрифта не
+ *  заставляют схему перемериваться без конца (прежний etkGeoSame, обход 08.12 techcards1:TC-01 — React #185). */
+export function pfSizesSame(a: ReadonlyMap<string, { height: number }>, b: ReadonlyMap<string, { height: number }>): boolean {
+  if (a.size !== b.size) return false;
+  return [...b].every(([key, value]) => { const old = a.get(key); return Boolean(old) && Math.abs(old!.height - value.height) < 1; });
+}
+
+/** Ключ браузера для масштаба схемы. */
+export const pfZoomStorageKey = (key: string) => `pf-scheme-zoom:${key}`;
+
+export function readPfZoom(key: string): number | null {
+  try {
+    const raw = window.localStorage.getItem(pfZoomStorageKey(key));
+    const value = raw == null ? NaN : Number(raw);
+    return Number.isFinite(value) && value >= PF_ZOOM_MIN && value <= PF_ZOOM_MAX ? value : null;
+  } catch { return null; }
+}
+
+export function writePfZoom(key: string, value: number | null) {
+  try {
+    if (value == null) window.localStorage.removeItem(pfZoomStorageKey(key));
+    else window.localStorage.setItem(pfZoomStorageKey(key), String(Math.round(value * 1000) / 1000));
+  } catch { /* приватное окно: масштаб просто не запомнится */ }
+}
+
+/** Минуты на изделие в блоке: «1,2 мин», «14 мин», «1 ч 5 мин»; меньше 0,05 — секунды; норм нет — «норма не задана». */
+export function pfMinutes(minutes: number, unknown = 0): string {
+  if (timeNotSet(minutes, unknown)) return "норма не задана";
+  let text: string;
+  if (minutes >= 60) text = formatDuration(minutes);
+  else {
+    const value = minutes >= 10 ? Math.round(minutes) : Math.round(minutes * 10) / 10;
+    text = value > 0 ? `${String(value).replace(".", ",")} мин` : formatDuration(minutes);
+  }
+  return unknown ? `≥ ${text}` : text;
+}
+
+const times = (value: number) => `×${String(Math.round(value * 1000) / 1000).replace(".", ",")}`;
+
+type Sizes = { cls: string; map: Map<string, { width: number; height: number }> };
+type Zoom = { scale: number | null; dx: number; dy: number };
+
+export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
+  const { route, list, batch, title, opNote, marked, onPick, onOpenPf, taskHref, art, summary = true, actions, only, mine,
+    orientation: orientationProp = "auto", compact: compactProp = "auto", zoomKey, wheelZoom = true, progress,
+    renderOps, blockFooter, blockClassName, overlay, onBlockClick } = props;
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const canvas = useRef<HTMLDivElement>(null);
+  const world = useRef<HTMLDivElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ width: 0, height: 0 });
+  const [hover, setHover] = useState<string | null>(null);
+  const [ownPick, setOwnPick] = useState<string | null>(null);
+  const controlled = props.selected !== undefined;
+  const picked = controlled ? props.selected ?? null : ownPick;
+  const setPicked = useCallback((key: string | null) => {
+    if (!controlled) setOwnPick(key);
+    props.onSelect?.(key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controlled, props.onSelect]);
+  const touch = useRef(false);
+  const [zoom, setZoomState] = useState<Zoom>(() => ({ scale: zoomKey ? readPfZoom(zoomKey) : null, dx: 0, dy: 0 }));
+  const saving = useRef<{ key: string; value: number; timer: number } | null>(null);
+  const [fullSizes, setFullSizes] = useState<Sizes>({ cls: "", map: new Map() });
+  const [compactSizes, setCompactSizes] = useState<Sizes>({ cls: "", map: new Map() });
+  const [autoHeight, setAutoHeight] = useState(0);
+  // Высота карточки выбранного блока — с экрана (для выбора места рядом с блоком).
+  const [popHigh, setPopHigh] = useState(160);
+  // Эскиз ПФ в карточке — по кнопке «Эскиз» (карточка маленькая, как в макете 05); открытый остаётся открытым.
+  const [sketchOpen, setSketchOpen] = useState(false);
+
+  // Окно схемы: ширина и высота — от рамки (ResizeObserver); скрытая вкладка — 0, схема ждёт.
+  useEffect(() => {
+    const node = canvas.current;
+    if (!node) return undefined;
+    const read = () => setView((previous) => (previous.width === node.clientWidth && previous.height === node.clientHeight
+      ? previous : { width: node.clientWidth, height: node.clientHeight }));
+    read();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const watcher = new ResizeObserver(read);
+    watcher.observe(node);
+    return () => watcher.disconnect();
+  }, []);
+
+  const orientation: PfOrientation = orientationProp === "auto" ? (view.width > 0 && view.width <= 640 ? "TB" : "LR") : orientationProp;
+  const size: "wide" | "narrow" | "phone" = orientation === "TB" ? "phone" : view.width > 0 && view.width <= 1060 ? "narrow" : "wide";
+  const fitOptions = { ...(size === "phone" ? FIT_PHONE : FIT), max: view.width >= 1800 ? 1.4 : 1.15 };
+
+  const graph = useMemo(() => {
+    const full = pfSchemeGraph(route);
+    if (!only) return full;
+    return { nodes: full.nodes.filter((node) => only.has(node.key)), links: full.links.filter((link) => only.has(link.from) && only.has(link.to)) };
+  }, [route, only]);
+  const groups = useMemo(() => new Map(etkPfGroups(route, list, batch).map((group) => [group.key, group])), [route, list, batch]);
+  const need = useMemo(() => etkPfNeed(route, batch), [route, batch]);
+  const inputsOf = useMemo(() => new Map(etkRouteDiagram(route).columns.flatMap((column) => column.boxes).map((box) => [box.key, box.inputs])), [route]);
+  const nodeOf = useMemo(() => new Map(graph.nodes.map((node) => [node.key, node])), [graph]);
+
+  // Раскладка: полные блоки по измеренным размерам (первый кадр — оценка pfBlockSize); полные мельче читаемого — свёрнутые.
+  const gapMain = size === "phone" ? 34 : size === "narrow" ? 52 : 84;
+  const scheme = useMemo(() => {
+    const build = (compact: boolean) => {
+      const metrics = compact && size !== "phone" ? PF_BLOCK.compact : PF_BLOCK[size];
+      const measured = compact ? compactSizes : fullSizes;
+      const cls = `${size}|${compact ? "c" : "f"}`;
+      const nodes = graph.nodes.map((node) => {
+        const own = measured.cls === cls ? measured.map.get(node.key) : undefined;
+        return { key: node.key, order: node.number, kit: node.kit, ...(own ?? pfBlockSize(node, metrics, compact)), width: metrics.width };
+      });
+      const layout = pfSchemeLayout(nodes, graph.links, { orientation, gapMain: compact && size !== "phone" ? 52 : gapMain, gapCross: size === "phone" ? 14 : compact ? 12 : 20 });
+      const fit = fitScale(layout, view.width > 0 ? view : { width: layout.width + 64, height: layout.height + 72 }, fitOptions);
+      return { layout, fit, compact, metrics, cls };
+    };
+    if (compactProp === true) return build(true);
+    const full = build(false);
+    if (compactProp === false || view.width <= 0 || full.fit.scale >= PF_READABLE_SCALE) return full;
+    return build(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graph, size, orientation, compactProp, fullSizes, compactSizes, view.width, view.height, gapMain]);
+  const { layout, fit, compact } = scheme;
+
+  // Масштаб и сдвиг: выбранный (кнопки, колесо; помнится) или «вписать»; сдвиг — рукой, от центра схемы.
+  const scale = zoom.scale ?? fit.scale;
+  const room = { width: view.width > 0 ? view.width : layout.width * scale + 64, height: view.height > 0 ? view.height : layout.height * scale + 72 };
+  const pads = size === "phone" ? FIT_PHONE : FIT;
+  const baseX = (room.width - layout.width * scale) / 2;
+  const baseY = (pads.padTop ?? 24) + (room.height - (pads.padTop ?? 24) - (pads.padBottom ?? 48) - layout.height * scale) / 2;
+  const x = baseX + zoom.dx, y = baseY + zoom.dy;
+  const transform = useRef({ x, y, scale });
+  transform.current = { x, y, scale };
+
+  const setScale = useCallback((next: number | null, at?: { x: number; y: number }) => {
+    setZoomState((previous) => {
+      if (next == null) return { scale: null, dx: 0, dy: 0 };
+      const value = clamp(next, PF_ZOOM_MIN, PF_ZOOM_MAX);
+      const now = transform.current;
+      // Точка под курсором (или центр окна) остаётся на месте.
+      const point = at ?? { x: room.width / 2, y: room.height / 2 };
+      const wx = (point.x - now.x) / now.scale, wy = (point.y - now.y) / now.scale;
+      const nextBaseX = (room.width - layout.width * value) / 2;
+      const nextBaseY = (pads.padTop ?? 24) + (room.height - (pads.padTop ?? 24) - (pads.padBottom ?? 48) - layout.height * value) / 2;
+      return { scale: value, dx: point.x - wx * value - nextBaseX, dy: point.y - wy * value - nextBaseY };
+    });
+    // В браузер — после конца жеста (пауза колеса), не на каждый шаг; «Вписать» забывает сразу.
+    if (!zoomKey) return;
+    if (saving.current) window.clearTimeout(saving.current.timer);
+    if (next == null) { saving.current = null; writePfZoom(zoomKey, null); return; }
+    const value = clamp(next, PF_ZOOM_MIN, PF_ZOOM_MAX), key = zoomKey;
+    saving.current = { key, value, timer: window.setTimeout(() => { writePfZoom(key, value); saving.current = null; }, PF_ZOOM_SAVE_DELAY) };
+  }, [room.width, room.height, layout.width, layout.height, pads.padTop, pads.padBottom, zoomKey]);
+  // Закрыли схему посреди жеста — масштаб всё равно запомнится.
+  useEffect(() => () => {
+    const pending = saving.current;
+    if (pending) { window.clearTimeout(pending.timer); writePfZoom(pending.key, pending.value); }
+  }, []);
+  const zoomBy = (direction: number) => setScale(Math.round((scale + direction * ZOOM_STEP) * 10) / 10);
+
+  // Размеры блоков — с экрана (offsetHeight не зависит от масштаба): высота от названий, слотов и хода производства.
+  useLayoutEffect(() => {
+    const node = world.current;
+    if (!node) return;
+    const map = new Map<string, { width: number; height: number }>();
+    node.querySelectorAll<HTMLElement>(":scope > [data-pf]").forEach((element) => {
+      if (element.offsetHeight > 0) map.set(element.dataset.pf || "", { width: element.offsetWidth, height: element.offsetHeight });
+    });
+    if (!map.size) return;
+    const target = compact ? compactSizes : fullSizes;
+    if (target.cls === scheme.cls && pfSizesSame(target.map, map)) return;
+    (compact ? setCompactSizes : setFullSizes)({ cls: scheme.cls, map });
+  });
+
+  // Высота окна схемы вне листа ТК (генератор, задание): по схеме, но не ниже 320 и не ниже края экрана.
+  useLayoutEffect(() => {
+    const node = canvas.current;
+    if (!node) return;
+    const top = Math.min(Math.max(node.getBoundingClientRect().top, 0), window.innerHeight / 2);
+    const screen = Math.max(320, window.innerHeight - top - 24);
+    const width = view.width || layout.width + 64;
+    const natural = layout.height * Math.min(1, (width - 64) / Math.max(1, layout.width)) + 72;
+    const next = Math.round(clamp(natural, 280, screen));
+    if (Math.abs(next - autoHeight) > 2) setAutoHeight(next);
+  });
+
+  // Колесо — масштаб у курсора (нативный слушатель: React вешает колесо пассивным, страницу не остановить).
+  useEffect(() => {
+    const node = canvas.current;
+    if (!node) return undefined;
+    const wheel = (event: WheelEvent) => {
+      if (!wheelZoom && !event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const rect = node.getBoundingClientRect();
+      const factor = Math.exp(-event.deltaY * (event.deltaMode === 1 ? 0.05 : 0.0015));
+      setScale(transform.current.scale * factor, { x: event.clientX - rect.left, y: event.clientY - rect.top });
+    };
+    node.addEventListener("wheel", wheel, { passive: false });
+    return () => node.removeEventListener("wheel", wheel);
+  }, [setScale, wheelZoom]);
+
+  // Фон тянется рукой; щелчок по фону без сдвига снимает выбор.
+  const drag = useRef<{ id: number; x: number; y: number; dx: number; dy: number; moved: boolean } | null>(null);
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    if (event.button !== 0 || target.closest?.("[data-pf], .pfs-pop, .pfs-legend, .pfs-overlay *")) return;
+    drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, dx: zoom.dx, dy: zoom.dy, moved: false };
+    canvas.current?.setPointerCapture?.(event.pointerId);
+  };
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const now = drag.current;
+    if (!now || now.id !== event.pointerId) return;
+    const mx = event.clientX - now.x, my = event.clientY - now.y;
+    if (!now.moved && Math.hypot(mx, my) < 4) return;
+    now.moved = true;
+    setZoomState((previous) => ({ ...previous, dx: now.dx + mx, dy: now.dy + my }));
+  };
+  const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const now = drag.current;
+    if (!now || now.id !== event.pointerId) return;
+    drag.current = null;
+    canvas.current?.releasePointerCapture?.(event.pointerId);
+    if (!now.moved) setPicked(null);
+  };
+  const onKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape" && picked) { event.stopPropagation(); setPicked(null); return; }
+    if (event.target !== canvas.current) return;
+    const pan = (dx: number, dy: number) => { event.preventDefault(); setZoomState((previous) => ({ ...previous, dx: previous.dx + dx, dy: previous.dy + dy })); };
+    if (event.key === "+" || event.key === "=") { event.preventDefault(); zoomBy(1); }
+    else if (event.key === "-") { event.preventDefault(); zoomBy(-1); }
+    else if (event.key === "0") { event.preventDefault(); setScale(null); }
+    else if (event.key === "ArrowLeft") pan(48, 0);
+    else if (event.key === "ArrowRight") pan(-48, 0);
+    else if (event.key === "ArrowUp") pan(0, 48);
+    else if (event.key === "ArrowDown") pan(0, -48);
+  };
+
+  const rects = useMemo(() => new Map(layout.blocks.map((block) => [block.key, block])), [layout]);
+  const hot = picked ?? hover;
+  const linked = (key: string) => hot === key || layout.edges.some((edge) => (edge.from === hot && edge.to === key) || (edge.to === hot && edge.from === key));
+  const names = new Map(graph.nodes.map((node) => [node.key, `ПФ ${node.number}`]));
+  const mineSet = new Set(marked ?? []);
+  // Блок открытой операции (или блок монтажника): его операции открываются с первого щелчка.
+  const active = mine ?? graph.nodes.find((node) => node.ops.some((position) => mineSet.has(position)))?.key;
+
+  const contextOf = (node: PfSchemeNode): PfBlockContext<T> => ({
+    key: node.key, number: node.number, name: node.name, node, group: groups.get(node.key),
+    operations: node.ops.flatMap((position) => (list[position - 1] ? [{ position, operation: list[position - 1] }] : [])),
+    compact, selected: picked === node.key, mine: mine === node.key, orientation, progress: progress?.[node.key],
+  });
+
+  const openOp = (key: string, position: number) => {
+    if (picked === key || active === key) onPick?.(position);
+    else setPicked(key);
+  };
+
+  const opLine = (operation: T, position: number, key: string, inCard: boolean) => {
+    const name = title(operation);
+    const note = opNote?.(operation) ?? "";
+    const on = mineSet.has(position);
+    const body = <>
+      <span className="pfs-ono">{opNumber(operation.position || position)}</span>
+      <span className="pfs-oname">{name}</span>
+      {note && <small className="pfs-onote">{note}</small>}
+    </>;
+    const tip = [name, note].filter(Boolean).join(" · ");
+    if (!onPick) return <li key={position}><span className={`pfs-op${on ? " on" : ""}`} aria-current={on ? "step" : undefined} title={tip}>{body}</span></li>;
+    return <li key={position}><button type="button" className={`pfs-op${on ? " on" : ""}`} aria-current={on ? "step" : undefined} title={tip}
+      onClick={(event) => { event.stopPropagation(); if (inCard) onPick(position); else openOp(key, position); }}>{body}</button></li>;
+  };
+
+  const progressView = (state: PfBlockProgress) => {
+    const word = { done: "сделано", work: "в работе", wait: "ждёт", none: "не назначен" }[state.state];
+    const tone = { done: "tone-ok", work: "tone-warn", wait: "tone-neutral", none: "tone-danger" }[state.state];
+    const share = state.total ? clamp((state.done ?? 0) / state.total, 0, 1) : 0;
+    return <div className="pfs-prog" aria-label={`Ход: ${word}`}>
+      <div className="pfs-prog-row"><span className={`pfs-chip ${tone}`}>{word}</span>
+        {state.total ? <span className="num"><b>{state.done ?? 0}</b> / {state.total} шт</span> : null}</div>
+      {state.total ? <div className="pfs-bar" aria-hidden="true"><i className={state.state} style={{ width: `${share * 100}%` }} /></div> : null}
+      {state.who && <div className={`pfs-prog-row pfs-who${state.state === "none" ? " tone-danger" : ""}`}>{state.who}</div>}
+    </div>;
+  };
+
+  const blockView = (node: PfSchemeNode) => {
+    const rect = rects.get(node.key);
+    const context = contextOf(node);
+    const label = `ПФ ${node.number}`;
+    const isMine = mine === node.key;
+    const sub = [node.kit ? "комплект" : "", node.final ? "изделие" : ""].filter(Boolean);
+    const per = Boolean(node.perText) && !node.final;
+    const state = hot ? (linked(node.key) ? " near" : " dim") : "";
+    const own = blockClassName?.(context);
+    const time = pfMinutes(node.unitMinutes, node.unknownOperations);
+    const select = () => { if (picked !== node.key) setPicked(node.key); };
+    return <section key={node.key} data-pf={node.key} aria-label={`${label} · ${node.name}`} aria-current={active === node.key ? "step" : undefined}
+      className={`pfs-block${node.kit ? " kit" : ""}${node.final ? " final" : ""}${compact ? " pfs-compact" : ""}${picked === node.key ? " picked" : ""}${isMine ? " mine" : ""}${progress?.[node.key] ? ` st-${progress[node.key].state}` : ""}${state}${own ? ` ${own}` : ""}`}
+      style={{ left: rect?.x ?? 0, top: rect?.y ?? 0, width: scheme.metrics.width }}
+      onClick={() => { onBlockClick?.(node.key, context); select(); }}
+      onPointerDown={(event) => { touch.current = event.pointerType !== "mouse"; }}
+      onMouseEnter={() => !touch.current && setHover(node.key)} onMouseLeave={() => setHover(null)}
+      onFocus={() => !touch.current && setHover(node.key)} onBlur={() => setHover(null)}>
+      {isMine && <span className="pfs-mine-tag">ваше задание</span>}
+      <div className="pfs-bh">
+        <button type="button" className="pfs-btitle" aria-expanded={picked === node.key}
+          title={`${label} · ${node.name}${picked === node.key ? (onPick ? " — щелчок: открыть первую операцию" : "") : " — щелчок: связи и карточка ПФ"}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onBlockClick?.(node.key, context);
+            // Выбранный (или открытый) блок — щелчок по заголовку открывает его первую операцию.
+            if ((picked === node.key || active === node.key) && onPick && node.ops.length) { setPicked(node.key); onPick(node.ops[0]); } else select();
+          }}>
+          <span className="pfs-bno">{label}</span><span className="pfs-bname">{node.name}</span>
+        </button>
+        {compact ? (node.perProduct !== 1 && !node.final && !node.kit && <b className="pfs-bper" title={node.perText}>{times(node.perProduct)}</b>)
+          : <span className="pfs-btime" title="Время на изделие">{time}</span>}
+      </div>
+      {!compact && (sub.length > 0 || per) && <div className="pfs-bsub">{sub.join(" · ")}{sub.length > 0 && per ? " · " : ""}
+        {per && (node.perProduct !== 1 ? <><b className="pfs-bper">{times(node.perProduct)}</b>{node.perText.slice(times(node.perProduct).length)}</> : node.perText)}</div>}
+      {!compact && progress?.[node.key] && progressView(progress[node.key])}
+      {!compact && (renderOps ? renderOps(context)
+        : context.operations.length > 0 && <ol className="pfs-bops" aria-label={`Операции ${label}`}>
+          {context.operations.map(({ position, operation }) => opLine(operation, position, node.key, false))}</ol>)}
+      {!compact && blockFooter?.(context)}
+    </section>;
+  };
+
+  // Карточка выбранного блока — рядом с ним, в координатах окна (не масштабируется).
+  const card = (() => {
+    const node = picked ? nodeOf.get(picked) : undefined;
+    const rect = node ? rects.get(node.key) : undefined;
+    if (!node || !rect) return null;
+    const group = groups.get(node.key);
+    const label = `ПФ ${node.number}`;
+    const parts = group ? etkPfComponentInputs(group) : [];
+    // Комплектующие ПФ (когда схема без блоков комплекта — у «Сложной сборки» они приходят блоками), затем ПФ-входы.
+    const ins = [
+      ...(route.blocks.some((block) => block.kit) ? [] : parts.map((part) => ({ key: `part:${part.title}`, text: <>{part.text}{part.qty && <> — <i className="num">{part.qty}</i></>}</>, title: part.title }))),
+      ...(inputsOf.get(node.key) ?? []).map((input) => ({ key: `pf:${input.label}:${input.text}`, text: <><b>ПФ {input.label}</b> {input.text}{input.times && <i> {input.times}</i>}</>, title: `ПФ ${input.label}: ${input.text}` })),
+    ];
+    const shown = ins.slice(0, INPUTS_SHOWN);
+    const sketch = group && art ? art(group, (inputsOf.get(node.key) ?? []).map((input) => input.text)) : null;
+    const output = group && group.output.length ? etkPfOutput(group, need.get(node.key) ?? 0) : null;
+    const next = layout.edges.filter((edge) => edge.from === node.key).map((edge) => nodeOf.get(edge.to)).filter(Boolean) as PfSchemeNode[];
+    const operations = contextOf(node).operations;
+    const href = taskHref?.(node.key) ?? null;
+    const width = Math.min(260, Math.max(200, room.width - 16));
+    const bx = x + rect.x * scale, by = y + rect.y * scale, bw = rect.width * scale;
+    // Место карточки (макет 05 — маленькая карточка рядом с блоком): справа, снизу, слева или сверху, у верхнего или
+    // нижнего края блока; не закрывать сам блок, его входы и потребителя, если где-то есть свободное место; иначе — место,
+    // где она закрывает меньше всего.
+    const bh = rect.height * scale, high = Math.min(popHigh, room.height - 16);
+    const fit = (x0: number, y0: number) => ({ left: clamp(x0, 8, Math.max(8, room.width - width - 8)), top: clamp(y0, 8, Math.max(8, room.height - high - 8)) });
+    const spots = [
+      fit(bx + bw + 10, by - 8), fit(bx + bw + 10, by + bh - high + 8), fit(bx, by + bh + 10), fit(bx + bw - width, by + bh + 10),
+      fit(bx - width - 10, by - 8), fit(bx - width - 10, by + bh - high + 8), fit(bx, by - high - 10), fit(bx + bw - width, by - high - 10),
+    ];
+    const near = new Set(layout.edges.flatMap((edge) => (edge.from === node.key ? [edge.to] : edge.to === node.key ? [edge.from] : [])));
+    const covered = (spot: { left: number; top: number }) => layout.blocks.reduce((sum, block) => {
+      const gx = x + block.x * scale, gy = y + block.y * scale, gw = block.width * scale, gh = block.height * scale;
+      const w = Math.min(spot.left + width, gx + gw) - Math.max(spot.left, gx), h = Math.min(spot.top + high, gy + gh) - Math.max(spot.top, gy);
+      return sum + (w > 0 && h > 0 ? w * h * (block.key === node.key ? 1000 : near.has(block.key) ? 200 : 1) : 0);
+    }, 0);
+    const { left, top } = spots.reduce((best, spot) => (covered(spot) < covered(best) ? spot : best));
+    const hasSketch = Boolean(sketch && (sketch.main || sketch.layers));
+    return <div ref={pop} className="pfs-pop" role="group" aria-label={`Карточка ${label}`} style={{ left, top, width }}
+      onClick={(event) => event.stopPropagation()}>
+      <div className="pfs-pop-head"><h4><span className="pfs-bno">{label}</span> {node.name}</h4>
+        <button type="button" className="pfs-pop-x" aria-label="Закрыть карточку ПФ" onClick={() => setPicked(null)}>×</button></div>
+      {(node.kit || node.final || node.perText) && <div className="pfs-pop-sub">
+        {[node.kit ? "комплект" : "", node.final ? "изделие" : "", !node.final ? node.perText : ""].filter(Boolean).join(" · ")}</div>}
+      {shown.length > 0 && <div className="pfs-pop-ins" aria-label="Вход">
+        {shown.map((input) => <span key={input.key} className="pfs-pop-in" title={input.title}>{input.text}</span>)}
+        {ins.length > shown.length && <span className="pfs-pop-in more" title={ins.slice(INPUTS_SHOWN).map((input) => input.title).join("\n")}>ещё {ins.length - shown.length}</span>}
+      </div>}
+      {hasSketch && sketchOpen && sketch && <div className="pfs-art" role="img" aria-label={`Эскиз ${label}`}>
+        {sketch.main && ("svg" in sketch.main ? <div dangerouslySetInnerHTML={{ __html: sketch.main.svg }} />
+          : "cable" in sketch.main ? <div className="pfs-art-cable" title={sketch.main.cable.title}><CableArt wire={sketch.main.cable} /></div>
+          : <img src={sketch.main.image} alt="" />)}
+        {sketch.layers && <div dangerouslySetInnerHTML={{ __html: sketch.layers }} />}
+        <small>эскиз — на изделие</small>
+      </div>}
+      {compact && operations.length > 0 && <ol className="pfs-bops" aria-label={`Операции ${label}`}>
+        {operations.map(({ position, operation }) => opLine(operation, position, node.key, true))}</ol>}
+      <div className="pfs-pop-foot">
+        <span>{pfMinutes(node.unitMinutes, node.unknownOperations)}{timeNotSet(node.unitMinutes, node.unknownOperations) ? "" : " на изделие"}</span>
+        {next.length > 0 && <span>→ {next.map((item) => `ПФ ${item.number} «${item.name}»`).join(", ")}</span>}
+      </div>
+      {output && <div className="pfs-pop-out" aria-label={`Выход ${label}`}><span title={output.title || undefined}>→ {output.name || "—"}</span>
+        <span className="num">{output.qty}</span></div>}
+      {((onPick || onOpenPf || href) && operations.length > 0 || hasSketch) && <div className="pfs-pop-actions">
+        {onPick && operations.length > 0 && <button type="button" className="secondary small" onClick={() => onPick(operations[0].position)}>Открыть операции</button>}
+        {onOpenPf && operations.length > 0 && <button type="button" className="secondary small" title="Открыть ЭТК этого ПФ" aria-label="Открыть ЭТК этого ПФ" onClick={() => onOpenPf(node.key)}>ЭТК ПФ</button>}
+        {href && operations.length > 0 && <a className="secondary small pfs-pop-link" href={href} title="Открыть задание" aria-label="Открыть задание">Задание</a>}
+        {hasSketch && <button type="button" className="secondary small" aria-expanded={sketchOpen} onClick={() => setSketchOpen(!sketchOpen)}>
+          {sketchOpen ? "Скрыть эскиз" : "Эскиз"}</button>}
+      </div>}
+    </div>;
+  })();
+
+  useLayoutEffect(() => {
+    const node = pop.current;
+    if (node && node.offsetHeight > 0 && Math.abs(node.offsetHeight - popHigh) > 4) setPopHigh(node.offsetHeight);
+  });
+
+  const geometry: PfSchemeGeometry = {
+    scale, x, y, view: room, layout, compact, orientation,
+    rect: (key) => { const rect = rects.get(key); return rect ? { x: x + rect.x * scale, y: y + rect.y * scale, width: rect.width * scale, height: rect.height * scale } : null; },
+  };
+
+  const totals = (() => {
+    const final = route.blocks.find((block) => block.final || block.key === route.final);
+    const operations = route.blocks.reduce((sum, block) => sum + block.ops.length, 0);
+    const minutes = final?.rolled_minutes ?? 0, unknown = final?.rolled_unknown_operations ?? 0;
+    return { blocks: route.blocks.length, operations, minutes, unknown };
+  })();
+  const anyKit = graph.nodes.some((node) => node.kit);
+  const anyPer = graph.nodes.some((node) => node.perText && !node.final && !(compact && node.kit)) || layout.edges.some((edge) => edge.label.includes("×"));
+  const anyLabel = layout.edges.some((edge) => edge.label);
+  const wide = room.width > 1100;
+  const arrowId = `pfs-arrow-${uid}`, kitArrowId = `pfs-arrow-kit-${uid}`, hotArrowId = `pfs-arrow-on-${uid}`;
+
+  return <section className={`pfs-scheme${orientation === "TB" ? " tb" : ""}`} aria-label="Схема полуфабрикатов" onKeyDown={onKeyDown}>
+    <div className="pfs-tools">
+      {summary && <span className="pfs-sum"><b>{totals.blocks} ПФ</b> · {totals.operations} {pluralRu(totals.operations, "операция", "операции", "операций")}
+        {totals.minutes > 0 || totals.unknown ? <> · <b>{pfMinutes(totals.minutes, totals.unknown)}</b>{timeNotSet(totals.minutes, totals.unknown) ? "" : " на изделие"}
+          {batch > 0 && !timeNotSet(totals.minutes, totals.unknown) && <> · {formatTimeTotal(totals.minutes * batch)} на тираж</>}</> : null}</span>}
+      <span className="pfs-sp" />
+      <span className="pfs-zoom" role="group" aria-label="Масштаб схемы">
+        <button type="button" aria-label="Схема мельче" title="Мельче" disabled={scale <= PF_ZOOM_MIN + 0.001} onClick={() => zoomBy(-1)}>−</button>
+        <span className="pfs-zoom-now" aria-live="polite">{Math.round(scale * 100)} %</span>
+        <button type="button" aria-label="Схема крупнее" title="Крупнее" disabled={scale >= PF_ZOOM_MAX - 0.001} onClick={() => zoomBy(1)}>+</button>
+        <button type="button" className="pfs-fit" aria-pressed={zoom.scale == null && !zoom.dx && !zoom.dy} title="Вся схема в окне" onClick={() => setScale(null)}>Вписать</button>
+      </span>
+      {actions && <span className="pfs-actions">{actions}</span>}
+    </div>
+    <div className="pfs-canvas" ref={canvas} tabIndex={0} role="group"
+      aria-label={`Схема ПФ: ${graph.nodes.length} ${pluralRu(graph.nodes.length, "блок", "блока", "блоков")}; тяните фон, колесо — масштаб`}
+      style={{ ["--pf-auto-h" as string]: autoHeight ? `${autoHeight}px` : undefined }}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { drag.current = null; }}>
+      <div className={`pfs-world${hot ? " hot" : ""}`} ref={world}
+        style={{ width: layout.width, height: layout.height, transform: `translate(${Math.round(x * 10) / 10}px, ${Math.round(y * 10) / 10}px) scale(${scale})` }}>
+        <svg className="pfs-edges" width={Math.max(1, layout.width)} height={Math.max(1, layout.height)} aria-hidden="true">
+          <defs>
+            <marker id={arrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pfs-head" /></marker>
+            <marker id={kitArrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pfs-head kit" /></marker>
+            <marker id={hotArrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pfs-head on" /></marker>
+          </defs>
+          {[...layout.edges].sort((a, b) => Number(b.kit) - Number(a.kit)).map((edge) => {
+            const on = hot != null && (edge.from === hot || edge.to === hot);
+            return <path key={`${edge.from}>${edge.to}`} d={edge.path} markerEnd={`url(#${on ? hotArrowId : edge.kit ? kitArrowId : arrowId})`}
+              className={`pfs-edge${edge.kit ? " kit" : ""}${on ? " on" : hot ? " dim" : ""}`}>
+              <title>{`${names.get(edge.from)} → ${names.get(edge.to)}${edge.label ? `: ${edge.label}` : ""}`}</title>
+            </path>;
+          })}
+        </svg>
+        {layout.edges.filter((edge) => edge.label && edge.labelAt && !(orientation === "TB" && edge.kit)).map((edge) => <span key={`l:${edge.from}>${edge.to}`}
+          className={`pfs-label${edge.labelAt!.align === "start" ? " start" : ""}${hot && edge.from !== hot && edge.to !== hot ? " dim" : ""}`}
+          title={`${names.get(edge.from)} → ${names.get(edge.to)}: ${edge.label}`} style={{ left: edge.labelAt!.x, top: edge.labelAt!.y }}>{edge.label}</span>)}
+        {graph.nodes.map(blockView)}
+      </div>
+      {overlay && <div className="pfs-overlay">{overlay(geometry)}</div>}
+      {card}
+      {orientation === "LR" && <div className="pfs-legend" aria-label="Обозначения">
+        {anyKit && <span><i className="kit" />комплект — набор деталей на всё изделие</span>}
+        <span><i className="final" />изделие</span>
+        {anyPer && <span><b>×N</b> — штук на одну штуку следующего ПФ (изделия)</span>}
+        {anyLabel && <span>подпись у стрелки — что передаётся</span>}
+      </div>}
+      {orientation === "LR" && wide && <div className="pfs-hint">тяните фон — двигать · {wheelZoom ? "колесо" : "Ctrl + колесо"} — масштаб · щелчок по блоку — {compact ? "его операции" : "связи и карточка"}</div>}
+    </div>
+  </section>;
+}

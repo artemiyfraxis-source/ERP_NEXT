@@ -61,11 +61,52 @@ describe("граф схемы ПФ", () => {
   it("даёт блоки по номеру ПФ, уровни колонками и подписи стрелок: что передаётся, иначе «×N на изделие»", () => {
     const graph = pfSchemeGraph(manualRoute());
     expect(graph.nodes.map((node) => `${node.number} ${node.key} L${node.level}`)).toEqual(["1 b1 L1", "2 b2 L1", "3 join L2", "4 b3 L1", "5 end L3"]);
-    expect(graph.links.find((link) => link.from === "b2")?.label).toBe("×2 на изделие");
+    expect(graph.links.find((link) => link.from === "b2")?.label).toBe("×2");
     expect(graph.nodes.find((node) => node.key === "b2")?.perProduct).toBe(2);
-    expect(pfSchemeGraph(PF_FIXTURE_6.route).links.find((link) => link.from === "wires")).toMatchObject({ kit: true, label: "6 проводов" });
+    expect(pfSchemeGraph(PF_FIXTURE_6.route).links.find((link) => link.from === "wires")).toMatchObject({ kit: true, label: "6 проводов ×6" });
     expect(pfLinkLabel({ item: "НВ4 0,5 красный ×1; ТТК 8/2 ×2", per_unit: 1 })).toBe("НВ4 0,5 красный, ТТК 8/2 ×2");
     expect(pfLinkLabel({ per_unit: 1 })).toBe("");
+    // Множитель стрелки не пропадает и при подписи.
+    expect(pfLinkLabel({ item: "метка A6", per_unit: 2 })).toBe("метка A6 ×2");
+    expect(pfLinkLabel({ item: "НВ4 ×2; ТТК 8/2", per_unit: 3 })).toBe("НВ4 ×2, ТТК 8/2 · ×3");
+  });
+
+  it("пишет множитель блока как его понимает сервер — штук на одну штуку следующего блока, без умножения по цепочке", () => {
+    const block = (key: string, ops: number[], extra: Record<string, unknown> = {}) =>
+      ({ key, name: key, ops, final: false, components: [], outputs: 1, inputs: 0, minutes: 0, unit_minutes: 0, rolled_minutes: 0, rolled_ops: 0, ...extra });
+    const text = (route: unknown) => Object.fromEntries(pfSchemeGraph(route as EtkRoute).nodes.map((node) => [node.key, node.perText]));
+    // A → B (×2) → изделие (×3): A — «×2 на ПФ 2», B — «×3 на изделие» (не ×6).
+    const chain = { final: "end", blocks: [block("a", [1]), block("b", [2]), block("end", [3], { final: true })],
+      edges: [{ from: "a", to: "b", per_unit: 2 }, { from: "b", to: "end", per_unit: 3 }] };
+    expect(text(chain)).toEqual({ a: "×2 на ПФ 2", b: "×3 на изделие", end: "" });
+    // Разные множители на стрелках — у блока «разное», числа — у стрелок.
+    const mixed = { final: "end", blocks: [block("a", [1]), block("b", [2]), block("end", [3], { final: true })],
+      edges: [{ from: "a", to: "b", per_unit: 2 }, { from: "a", to: "end", per_unit: 4 }, { from: "b", to: "end", per_unit: 1 }] };
+    expect(text(mixed).a).toBe("× разное — см. стрелки");
+    expect(pfSchemeGraph(mixed as unknown as EtkRoute).links.filter((link) => link.from === "a").map((link) => link.label)).toEqual(["×2", "×4"]);
+    // Множителя нет (старая карточка) или 1 — ничего.
+    expect(text({ ...chain, edges: [{ from: "a", to: "b", per_unit: 0 }, { from: "b", to: "end", per_unit: 1 }] })).toEqual({ a: "", b: "", end: "" });
+  });
+
+  it("берёт «×N на изделие» блока из самой схемы, а не суммой по путям: ромб комплект → сросток → две ветви → изделие", () => {
+    const block = (key: string, ops: number[], extra: Record<string, unknown> = {}) =>
+      ({ key, name: key, ops, final: false, components: [], outputs: 1, inputs: 0, minutes: 0, unit_minutes: 0, rolled_minutes: 0, rolled_ops: 0, ...extra });
+    const diamond = { blocks: [block("kit", [1], { kit: true }), block("splice", [2]), block("a", [3]), block("b", [4]), block("end", [5], { final: true })],
+      edges: [{ from: "kit", to: "splice", per_unit: 1 }, { from: "splice", to: "a", per_unit: 1 }, { from: "splice", to: "b", per_unit: 1 },
+        { from: "a", to: "end", per_unit: 1 }, { from: "b", to: "end", per_unit: 1 }] } as unknown as EtkRoute;
+    const per = (route: EtkRoute) => Object.fromEntries(pfSchemeGraph(route).nodes.map((node) => [node.key, node.perProduct]));
+    // Сросток питает две ветви — он всё равно один; комплект — один набор.
+    expect(per(diamond)).toEqual({ kit: 1, splice: 1, a: 1, b: 1, end: 1 });
+    // Демо 708К.2 КБ1: два комплекта (провода, трубки) → сросток → две ветви → изделие — нигде не «×2».
+    const shape708 = { ...diamond, blocks: [block("cut", [1], { kit: true }), block("tubes", [2], { kit: true }), block("s1", [3, 4, 5]),
+      block("x1", [6, 7]), block("x2", [8, 9]), block("end", [10], { final: true })],
+    edges: [{ from: "cut", to: "s1", per_unit: 1 }, { from: "tubes", to: "s1", per_unit: 1 }, { from: "s1", to: "x1", per_unit: 1 },
+      { from: "s1", to: "x2", per_unit: 1 }, { from: "x1", to: "end", per_unit: 1 }, { from: "x2", to: "end", per_unit: 1 }] } as unknown as EtkRoute;
+    expect(Object.values(per(shape708)).every((value) => value === 1)).toBe(true);
+    // Технолог задал «на изделие ×6» на стрелке комплекта — «×6» у блока (макет 02).
+    expect(per(PF_FIXTURE_6.route)).toMatchObject({ wires: 6, parts: 1, s1: 1, a6: 1, b3: 1 });
+    // Разные значения на стрелках — у блока не пишется, число — у стрелок.
+    expect(per({ ...diamond, edges: diamond.edges.map((edge) => (edge.from === "splice" && edge.to === "b" ? { ...edge, per_unit: 2 } : edge)) }).splice).toBe(1);
   });
 });
 
@@ -161,10 +202,10 @@ describe("раскладка схемы ПФ", () => {
   });
 
   it("подпись стрелки — у входа в потребитель: слева от него в LR, справа от точки в TB", () => {
-    const lr = pfSchemeView(PF_FIXTURE_6.route, VIEW_2560).layout.edges.find((edge) => edge.label === "6 проводов")!;
+    const lr = pfSchemeView(PF_FIXTURE_6.route, VIEW_2560).layout.edges.find((edge) => edge.label === "6 проводов ×6")!;
     const end = lr.points[lr.points.length - 1];
     expect(lr.labelAt).toEqual({ x: end[0] - 6, y: end[1] - 2, align: "end" });
-    const tb = pfSchemeView(PF_FIXTURE_6.route, VIEW_PHONE, { orientation: "TB", size: "phone" }).layout.edges.find((edge) => edge.label === "6 проводов")!;
+    const tb = pfSchemeView(PF_FIXTURE_6.route, VIEW_PHONE, { orientation: "TB", size: "phone" }).layout.edges.find((edge) => edge.label === "6 проводов ×6")!;
     expect(tb.labelAt?.align).toBe("start");
     expect(pfSchemeView(PF_FIXTURE_6.route, VIEW_2560).layout.edges.find((edge) => edge.from === "s1")?.labelAt).toBeNull();
   });

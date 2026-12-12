@@ -55,7 +55,8 @@ import { EtkOperationStation, EtkStationTop, type EtkStationSlots } from "./EtkO
 import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetModel";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
-import { EtkPfList } from "./EtkPfList";
+import { EtkPfSchemeHost } from "./EtkPfSchemeHost";
+import { pfNumbers } from "./pfNumbering";
 import "./etkEdit.css";
 import "./EtkOperationFull.css";
 import { coreBackground } from "./CableCoreColors";
@@ -941,8 +942,6 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   const [selected, setSelected] = useState(() => focusIndex(list, focus));
   const [editing, setEditing] = useState(false);
   const [toTemplate, setToTemplate] = useState(false);
-  // «Править ПФ» в шапке схемы ПФ: вместо схемы — правка ПФ, пока не сохранят или не отменят.
-  const [pfEditing, setPfEditing] = useState(false);
   // «Открыть ЭТК этого ПФ»: документ одного ПФ — вид задания (его операции, схема, куда какой провод) в окне.
   const [pfDoc, setPfDoc] = useState<string | null>(null);
   // Вкладка «Схема ПФ» окна задания на планшете и телефоне: вместо операции показана схема.
@@ -1017,15 +1016,17 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   // Задание монтажника: схема ПФ под схемой Э4, сразу видна (владелец 20.10: «ему нужна схема ПФ и подсвечивание на том
   // этапе, где он»): его ПФ раскрыт и в рамке, его операции подсвечены; операции из схемы не открываются — только свои.
   const taskScheme = task && route ? <EtkRouteDiagram route={route} list={list} batch={parts} current={several[0] ?? index + 1}
-    marked={several.length ? several : [index + 1]} title={pfTitle} opNote={etkOpNote} art={art} /> : null;
+    marked={several.length ? several : [index + 1]} title={pfTitle} opNote={etkOpNote} art={art} zoomKey={card.id} /> : null;
   // Куда какой провод: разъёмы только операций этого ПФ (Василий 01.12: «не нашёл, в какой контакт идёт провод»).
   const pfOps = several.length ? several : route?.blocks.find((block) => block.ops.includes(index + 1))?.ops ?? [index + 1];
   const pinRows = task ? etkPfPinRows(pfOps.map((position) => list[position - 1]).filter(Boolean)) : [];
   const pinTable = pinRows.length ? <EtkPfPins rows={pinRows} /> : null;
   const docBlock = pfDoc ? route?.blocks.find((block) => block.key === pfDoc) : undefined;
-  const document = docBlock && docBlock.ops.length && principal ? <PageWindow label={`ЭТК ПФ ${docBlock.label ?? ""} ${docBlock.name}`.replace(/\s+/g, " ").trim()} size="table" dismissable close={() => setPfDoc(null)}>
+  // Номер ПФ — тот же, что на схеме и в задании (pfNumbering), не сохранённая метка уровня `docBlock.label`.
+  const docNumber = docBlock && route ? pfNumbers(route).get(docBlock.key) ?? "" : "";
+  const document = docBlock && docBlock.ops.length && principal ? <PageWindow label={`ЭТК ПФ ${docNumber} ${docBlock.name}`.replace(/\s+/g, " ").trim()} size="table" dismissable close={() => setPfDoc(null)}>
     <div className="panel etk-pf-doc">
-      <div className="manual-stock-head"><h2>{`ПФ ${docBlock.label ?? ""} · ${docBlock.name}`.replace(/\s+/g, " ")}</h2><button type="button" className="tc-edit-x" aria-label="Закрыть окно" onClick={() => setPfDoc(null)}>×</button></div>
+      <div className="manual-stock-head"><h2>{`ПФ ${docNumber} · ${docBlock.name}`.replace(/\s+/g, " ")}</h2><button type="button" className="tc-edit-x" aria-label="Закрыть окно" onClick={() => setPfDoc(null)}>×</button></div>
       <EtkSheet card={card} principal={{ ...principal, permissions: { myops: "view" } }} onChange={() => undefined} task
         focus={{ position: docBlock.ops[0], positions: docBlock.ops, code: opCode(list[docBlock.ops[0] - 1] ?? {}) }} />
     </div>
@@ -1081,12 +1082,12 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
       onDirtyChange={onDirty ? (dirty) => onDirty("operation", dirty) : undefined}
     />;
 
-  const navigation = grouped && route ? (pfEditing
-    ? <EtkPfList card={card} list={list} selected={index} onSaved={onRouteSaved} onClose={() => setPfEditing(false)}
-      onPick={(position) => { setSelected(position); setEditing(false); shell?.setTab("ops"); }} title={etkTitle} sub={subOf} />
-    : <EtkRouteDiagram route={route} list={list} batch={parts} current={index + 1} onPick={pick} title={pfTitle} opNote={etkOpNote} art={art}
-      onOpenPf={principal ? setPfDoc : undefined} taskHref={taskIds ? (key) => (taskIds[key] ? `?section=production&task=${encodeURIComponent(taskIds[key])}` : null) : undefined}
-      actions={canEdit ? <button type="button" className="secondary small" onClick={() => { onAction?.(); setPfEditing(true); }}>Править ПФ</button> : null} />) : taskScheme;
+  // Вкладка «Схема ПФ»: схема или правка ПФ — выбор в EtkPfSchemeHost.
+  const navigation = grouped && route ? <EtkPfSchemeHost card={card} route={route} list={list} batch={parts} current={index + 1} onPick={pick}
+    title={pfTitle} opNote={etkOpNote} art={art} onOpenPf={principal ? setPfDoc : undefined}
+    taskHref={taskIds ? (key) => (taskIds[key] ? `?section=production&task=${encodeURIComponent(taskIds[key])}` : null) : undefined}
+    canEdit={canEdit} onEditStart={onAction} onRouteSaved={onRouteSaved}
+    onListPick={(position) => { setSelected(position); setEditing(false); shell?.setTab("ops"); }} listTitle={etkTitle} listSub={subOf} /> : taskScheme;
   // Правка размеров зачистки — в «Полном по СТО», не в шапке листа «У станка»: там только название, строка «операция N из M» и «Править операцию».
   const sizesShown = canSizes && !task && mode !== "station";
   const opActions = card.status === "Выдана" && ((canEdit && operation.card) || (sizesShown && hasStripSizes(operation))) ? <>

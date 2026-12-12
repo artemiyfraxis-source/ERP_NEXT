@@ -27,8 +27,13 @@ export interface PfSchemeNode {
   /** Минуты на изделие (`unit_minutes` блока). */
   unitMinutes: number;
   unknownOperations: number;
-  /** Сколько штук этого ПФ идёт в одно изделие (Σ по стрелкам до изделия); 1 — не пишется. */
+  /** Множитель блока — `per_unit` его стрелок (сервер, `domain/route.py`: сколько штук ЭТОГО ПФ берёт следующий блок на
+   *  ОДНУ свою штуку; технолог задаёт его setPerUnit), когда у всех его стрелок оно одно и больше 1; иначе 1. Не сумма по
+   *  путям и не произведение по цепочке (ревью #1431): комплект — один набор, сросток на две ветви — один сросток. */
   perProduct: number;
+  /** Подпись множителя блока: «×3 на изделие» (все потребители — изделие), «×2 на ПФ 4» (потребитель — другой ПФ),
+   *  «× разное — см. стрелки» (у стрелок разные множители), пусто — 1 или множителя нет (старые карточки). */
+  perText: string;
 }
 
 export interface PfSchemeLink {
@@ -36,7 +41,7 @@ export interface PfSchemeLink {
   to: string;
   /** Источник — комплект: стрелка пунктиром, из одной точки («шина»). */
   kit: boolean;
-  /** Подпись у стрелки: что передаётся (`edge.item`), иначе «×N на изделие», иначе пусто. */
+  /** Подпись у стрелки: что передаётся (`edge.item`) и множитель, когда он больше 1 («метка A6 ×2»); без `item` — «×N». */
   label: string;
   perUnit: number;
 }
@@ -51,11 +56,15 @@ type GraphRoute = Pick<EtkRoute, "blocks" | "edges"> & { final?: string };
 
 const times = (value: number) => `×${String(Math.round(value * 1000) / 1000).replace(".", ",")}`;
 
-/** Подпись стрелки: `edge.item` («6 проводов»), иначе «×N на изделие» (N ≠ 1), иначе пусто. */
+/** Подпись стрелки: `edge.item` («6 проводов») и множитель стрелки, когда он больше 1 — он не пропадает и при `item`
+ *  («метка A6 ×2»; в `item` уже есть свои «×» — через точку: «НВ4 ×2, ТТК 8/2 · ×3»). Множитель — штук на одну штуку
+ *  следующего блока. Ничего нет — пусто. */
 export function pfLinkLabel(edge: { item?: string; per_unit: number }): string {
   const item = (edge.item ?? "").replace(/\s*×\s*1(?![\d,.])/g, "").replace(/;\s*/g, ", ").replace(/\s{2,}/g, " ").trim();
-  if (item) return item;
-  return edge.per_unit && edge.per_unit !== 1 ? `${times(edge.per_unit)} на изделие` : "";
+  const many = edge.per_unit > 0 && edge.per_unit !== 1 ? times(edge.per_unit) : "";
+  if (!item) return many;
+  if (!many) return item;
+  return item.includes("×") ? `${item} · ${many}` : `${item} ${many}`;
 }
 
 /** Блоки и стрелки схемы с номерами, уровнями и подписями — вход раскладки и содержимое блоков. */
@@ -65,15 +74,18 @@ export function pfSchemeGraph(route: GraphRoute): PfSchemeGraph {
   const known = new Set(route.blocks.map((block) => block.key));
   const edges = route.edges.filter((edge) => known.has(edge.from) && known.has(edge.to) && edge.from !== edge.to);
   const kit = new Set(route.blocks.filter((block) => block.kit === true).map((block) => block.key));
-  const perProduct = new Map<string, number>();
-  const visit = (key: string, seen: Set<string>): number => {
-    const known = perProduct.get(key);
-    if (known != null) return known;
-    if (seen.has(key)) return 1;
+  const finals = new Set(route.blocks.filter((block) => block.final || block.key === route.final).map((block) => block.key));
+  // Множитель блока — со стрелок самой схемы; без умножения по цепочке и без суммы по путям.
+  const multiplier = (key: string): { perProduct: number; perText: string } => {
     const out = edges.filter((edge) => edge.from === key);
-    const value = out.length ? out.reduce((sum, edge) => sum + visit(edge.to, new Set([...seen, key])) * (edge.per_unit > 0 ? edge.per_unit : 1), 0) : 1;
-    perProduct.set(key, value);
-    return value;
+    const values = new Set(out.map((edge) => (edge.per_unit > 0 ? edge.per_unit : 1)));
+    if (values.size > 1) return { perProduct: 1, perText: "× разное — см. стрелки" };
+    const value = values.size ? Math.round([...values][0] * 1000) / 1000 : 1;
+    if (value === 1) return { perProduct: 1, perText: "" };
+    const to = [...new Set(out.map((edge) => edge.to))];
+    const where = to.every((target) => finals.has(target)) ? "изделие"
+      : to.map((target) => (finals.has(target) ? "изделие" : `ПФ ${numbers.get(target)}`)).join(", ");
+    return { perProduct: value, perText: `${times(value)} на ${where}` };
   };
   const nodes = pfOrdered(route.blocks).map((block): PfSchemeNode => ({
     key: block.key,
@@ -85,7 +97,7 @@ export function pfSchemeGraph(route: GraphRoute): PfSchemeGraph {
     ops: [...block.ops],
     unitMinutes: block.unit_minutes,
     unknownOperations: block.unknown_operations ?? 0,
-    perProduct: Math.round(visit(block.key, new Set()) * 1000) / 1000,
+    ...multiplier(block.key),
   }));
   const links = edges.map((edge): PfSchemeLink => ({
     from: edge.from, to: edge.to, kit: kit.has(edge.from), label: pfLinkLabel(edge), perUnit: edge.per_unit,
@@ -119,10 +131,10 @@ export const PF_BLOCK: Record<"wide" | "narrow" | "phone" | "compact", PfBlockMe
 
 /** Оценка размера блока без DOM (печать, тесты, первый кадр): заголовок, строка «комплект / ×N», операции списком.
  *  Экран может измерить блоки сам и передать свои размеры. */
-export function pfBlockSize(node: Pick<PfSchemeNode, "ops" | "kit" | "final" | "perProduct">, metrics: PfBlockMetrics = PF_BLOCK.wide,
+export function pfBlockSize(node: Pick<PfSchemeNode, "ops" | "kit" | "final" | "perProduct"> & { perText?: string }, metrics: PfBlockMetrics = PF_BLOCK.wide,
   compact = false): { width: number; height: number } {
   if (compact) return { width: metrics.width, height: metrics.compact };
-  const sub = node.kit || node.final || node.perProduct !== 1;
+  const sub = node.kit || node.final || node.perProduct !== 1 || Boolean(node.perText);
   return { width: metrics.width, height: metrics.head + (sub ? metrics.sub : 0) + node.ops.length * metrics.op + metrics.foot };
 }
 

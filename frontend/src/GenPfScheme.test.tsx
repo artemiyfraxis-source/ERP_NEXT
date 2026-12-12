@@ -106,10 +106,13 @@ describe("etkPfNeed", () => {
 describe("GenPfScheme", () => {
   it("draws the built ETK scheme: ПФ by level with inputs, operations by number and the output", () => {
     render(<GenPfScheme preview={{ card: built(), loading: false, error: "" }} />);
-    const pf = screen.getAllByRole("region").find((item) => /^ПФ .*Жгут готов$/.test(item.getAttribute("aria-label") ?? ""))!;
-    expect(pf).toBeTruthy();
+    const block = screen.getAllByRole("region").find((item) => /^ПФ .*Жгут готов$/.test(item.getAttribute("aria-label") ?? ""))!;
+    expect(block).toBeTruthy();
+    expect(within(block).getByRole("list", { name: /^Операции/ })).toHaveTextContent(/Опрессовка А1.*Опрессовка В1/);
+    // Вход и выход — в карточке выбранного ПФ.
+    fireEvent.click(block);
+    const pf = screen.getByRole("group", { name: /^Карточка ПФ/ });
     expect(within(pf).getByLabelText(/^Вход/)).toHaveTextContent(/Провода нарезаны/);
-    expect(within(pf).getByRole("list", { name: /^Операции/ })).toHaveTextContent(/Опрессовка А1.*Опрессовка В1/);
     expect(within(pf).getByLabelText(/^Выход/)).toHaveTextContent("Жгут готов");
     expect(screen.queryByText("Схема ПФ")).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -119,11 +122,15 @@ describe("GenPfScheme", () => {
   it("lists each ПФ's own parts and the pieces it hands on for the batch", () => {
     render(<GenPfScheme preview={{ card: built(), loading: false, error: "" }} />);
     const regions = screen.getAllByRole("region");
-    const cut = regions.find((item) => /^ПФ .*Провода нарезаны$/.test(item.getAttribute("aria-label") ?? ""))!;
-    const final = regions.find((item) => /^ПФ .*Жгут готов$/.test(item.getAttribute("aria-label") ?? ""))!;
+    const card = (name: RegExp) => {
+      fireEvent.click(regions.find((item) => name.test(item.getAttribute("aria-label") ?? ""))!);
+      return screen.getByRole("group", { name: /^Карточка ПФ/ });
+    };
+    const cut = card(/^ПФ .*Провода нарезаны$/);
     expect(within(cut).getByLabelText("Вход")).toHaveTextContent("НВ4 0,5 красный — 6 мНВ4 0,5 черный — 6 м");
     // The cut wires have no norm in their result: 10 pieces × 2 per harness.
     expect(within(cut).getByLabelText(/^Выход/)).toHaveTextContent(/Провода нарезаны\s*20\sшт/);
+    const final = card(/^ПФ .*Жгут готов$/);
     expect(within(final).getByLabelText("Вход")).toHaveTextContent(/Контакт XH — 20 шт.*Колодка XH 4 — 10 шт.*Провода нарезаны/);
     expect(within(final).getByLabelText(/^Выход/)).toHaveTextContent(/Жгут готов\s*10\sшт/);
   });
@@ -144,6 +151,17 @@ describe("GenPfScheme", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Строим схему…");
     expect(screen.getByRole("alert")).toHaveTextContent("Нет связи с ERP");
     expect(screen.getAllByRole("region").some((item) => /Жгут готов$/.test(item.getAttribute("aria-label") ?? ""))).toBe(true);
+  });
+
+  // styles.css: «.tcgen .gen-pf-scheme > .pfs-scheme» снимает рамку схемы в «Итоге», «.gen-pf-window .pfs-scheme» — поля в окне;
+  // правила держатся на этих классах (ревью #1431: прежние «.etk-route» перестали совпадать).
+  it("puts the scheme as `.pfs-scheme` right inside `.gen-pf-scheme` and inside `.gen-pf-window`, with no zoom memory", () => {
+    const { container } = render(<GenPfScheme preview={{ card: built(), loading: false, error: "" }} />);
+    expect(container.querySelector(".gen-pf-scheme > .pfs-scheme")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Схема крупнее" }));
+    fireEvent.click(screen.getByRole("button", { name: "Во весь экран" }));
+    expect(document.querySelector(".gen-pf-window .pfs-scheme")).not.toBeNull();
+    expect(Object.keys(window.localStorage).filter((key) => key.startsWith("pf-scheme-zoom:"))).toEqual([]);
   });
 
   it("opens the whole scheme in a window and sums it up as ПФ and operations", () => {
