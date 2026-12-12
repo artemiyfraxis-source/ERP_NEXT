@@ -59,11 +59,11 @@ export const kitTitle = (request: FulfillmentRequest) => purposeTitle(request);
 const positionCount = (lines: Array<Pick<FulfillmentLine, "article" | "name" | "unit">>) => new Set(lines.map(positionKey)).size;
 const positions = (count: number) => `${count} ${plural(count, ["позиция", "позиции", "позиций"])}`;
 
-/** «срок 08.12» и «КБ3 · 60 шт» в шапке окна: что за комплект и когда он нужен. */
+/** «срок 08.12» и «КБ3 · 60 шт» в шапке окна: что за комплект и когда он нужен (закрытый остаток — исходная КБ). */
 export function WinMeta({ request }: { request: FulfillmentRequest }) {
   return <>
     {request.deadline && <span className="fb-due" title="Срок заявки">срок {formatDayMonth(request.deadline)}</span>}
-    {request.kb_quantity != null && <span className="fb-portion-sub">{kbName(request)} · <b>{request.kb_quantity} шт</b></span>}
+    {request.kb_quantity != null && <span className="fb-portion-sub">{kbName(request)} · <b>{request.remainder_closed?.kb_quantity ?? request.kb_quantity} шт</b></span>}
   </>;
 }
 

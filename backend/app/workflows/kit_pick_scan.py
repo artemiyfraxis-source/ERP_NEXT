@@ -109,7 +109,7 @@ def _manual_order(request) -> tuple:
 
 def lookalike_refusal(lot: StockLot, requests) -> str | None:
     """Партия только похожа на ждущую позицию (нечёткое совпадение `article_match`, как «на складе похожее» в окне):
-    скан её сам не берёт (похожее проверяет человек), но отказ называет проект и КБ, где её ждут, и путь — «Выбрать…».
+    скан её сам не берёт (похожее проверяет человек), но отказ называет проект и КБ, где её ждут, и кнопку окна — «Выбрать…» (окно проекта) или «Выбрать ГРН» (окно заявки).
     Не похожа ни на одну — None."""
     found = []
     for request in requests:
@@ -127,9 +127,11 @@ def lookalike_refusal(lot: StockLot, requests) -> str | None:
     where = kit_title(request.purpose, request.number)
     others = len({item[1].id for item in found}) - 1
     more = f" и ещё {plural(others, 'заявка', 'заявки', 'заявок')}" if others else ""
+    # The kit window of a project names the button «Выбрать…», the window of a request without one — «Выбрать ГРН».
+    button = "«Выбрать…»" if project_of(request.purpose) else "«Выбрать ГРН»"
     return (
-        f"{_label(lot)}: партия только похожа на «{line.name or line.article}» — её ждёт {where}{more}. Проверьте "
-        "партию и возьмите через «Выбрать…» в строке позиции"
+        f"{_label(lot)} только похожа на «{line.name or line.article}» ({where}{more}) — проверьте партию и возьмите "
+        f"через {button}"
     )
 
 

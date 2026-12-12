@@ -484,8 +484,8 @@ def test_scan_of_a_lookalike_lot_names_the_kit_that_waits_and_reserves_nothing(e
 
     assert response.status_code == 422
     assert response.json()["detail"] == (
-        "FRX.26.0000043 (SHF001T0.8BS): партия только похожа на «Контакт SHF» — её ждёт 708К.2 · КБ1. "
-        "Проверьте партию и возьмите через «Выбрать…» в строке позиции"
+        "FRX.26.0000043 (SHF001T0.8BS) только похожа на «Контакт SHF» (708К.2 · КБ1) — проверьте партию и возьмите "
+        "через «Выбрать ГРН»"
     )
     assert reserved_on(factory, like.id) == Decimal("0")
 
@@ -500,7 +500,9 @@ def test_scan_of_a_lookalike_lot_counts_the_other_kits_that_wait_for_it(env):
     response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000044"})
 
     assert response.status_code == 422
-    assert f"её ждёт {PROJECT} · КБ1 и ещё 2 заявки. Проверьте партию" in response.json()["detail"]
+    assert response.json()["detail"].endswith(
+        f"«Контакт SHF» ({PROJECT} · КБ1 и ещё 2 заявки) — проверьте партию и возьмите через «Выбрать…»"
+    )
 
 
 # ── «Набрать найденное» ────

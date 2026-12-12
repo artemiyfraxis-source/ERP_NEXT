@@ -213,11 +213,11 @@ it("portion window: the blocked-lot error shows the GRN as a link to the warehou
 });
 
 it("«Закрыть остаток»: the preview counts positions, not lines — a split position and an off-book remainder count once each", async () => {
-  // Обход 12.12, 713К.4 КБ1: SXH «есть, не заведено» 100 + ждёт 60, XHP «есть, не заведено» целиком, НВ4 на партии → 2 позиции без партии.
+  // Обход 12.12, 713К.4 КБ1: SXH «есть, не заведено» 100 + ждёт 60, XHP «есть, не заведено» целиком (строки без партии), НВ4 на партии → 2 позиции без партии.
   serve([kit("КБ1", "Выдана частично", { kb_quantity: 20, pieces_issued: 12, pieces_covered: 12, lines: [
-    line("sxh-off", { article: "SXH", name: "Клемма", requirement: "100", reserved: "0", issued: "96", lot: null, off_book: true }),
+    line("sxh-off", { article: "SXH", name: "Клемма", requirement: "100", reserved: "0", issued: "96", lot: null }),
     line("sxh-wait", { article: "SXH", name: "Клемма", requirement: "60", reserved: "0", issued: "0", lot: null }),
-    line("xhp", { article: "XHP", name: "Корпус", requirement: "40", reserved: "0", issued: "24", lot: null, off_book: true }),
+    line("xhp", { article: "XHP", name: "Корпус", requirement: "40", reserved: "0", issued: "24", lot: null }),
     line("nv4", { article: "НВ4", name: "Провод", unit: "м", requirement: "24", reserved: "9.6", issued: "14.4" }),
   ] })]);
   render(<FulfillmentPage principal={principal("edit")} mode="all" />);
@@ -254,6 +254,7 @@ it("«Закрыть остаток»: after success the window keeps the origin
   await waitFor(() => expect(calls.filter((call) => /^\/api\/issues(\?starts=1)?$/.test(call.path)).length).toBeGreaterThan(1));
   expect(within(dialog).getByText((_, node) => node?.textContent === "Выдано 12 из 20 шт" && node.tagName === "SPAN")).toBeInTheDocument();
   expect(within(dialog).queryByText(/из 12 шт/)).not.toBeInTheDocument();
+  expect(within(dialog).getByText("20 шт")).toBeInTheDocument(); // «КБ1 · 20 шт» в шапке, не 12
   expect(within(dialog).getByText("Вернулось в свободный остаток: 1 позиция")).toBeInTheDocument();
   expect(within(within(dialog).getByRole("table", { name: "Вернулось на склад" })).getByText("9,6")).toBeInTheDocument();
   expect(within(dialog).queryByText(/Вернётся|Резерва к возврату нет|Невыданный резерв вернётся/)).not.toBeInTheDocument();
