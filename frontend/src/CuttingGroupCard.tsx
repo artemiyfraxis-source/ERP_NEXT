@@ -249,7 +249,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   const kbTotal = group.progress?.kb_total ?? rows.length;
   const batchTitle = `${cuttingKindTitle[batchKind]} · ${group.project} · ${rows.length} КБ`;
   const sizes = [...new Set(rows.map((row) => row.assembly_quantity))];
-  const title = batch ? batchTitle : look === "mixed" ? `Резка · ${group.project} · ПФ-1 Заготовки · ${rows.length} КБ`
+  const title = batch ? batchTitle : look === "mixed" ? `Резка · ${group.project} · ПФ 1 Заготовки · ${rows.length} КБ`
     : `${cuttingKindTitle[look as CuttingKind]} · ${group.project} · ${rows.length} КБ`;
   const worked = session ? clock(workedSeconds({ ...session, started_at: at(session.started_at) ?? session.started_at, pause_started_at: at(session.pause_started_at) }, now)) : "";
   const since = session ? formatMoment(at(session.started_at)).slice(-5) : "";

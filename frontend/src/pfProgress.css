@@ -1,0 +1,3 @@
+/* Ход производства над схемой ПФ и в блоке (TC-E T3a): строка «кто и с какого дня» — одна строка, блок не растёт. */
+.pf-progress-line { margin: 0 0 6px; text-align: right; color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
+.pfs-block .pfs-who { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
