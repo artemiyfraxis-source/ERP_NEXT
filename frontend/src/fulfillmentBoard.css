@@ -288,7 +288,7 @@
 .kb-dot[data-kb="ready"] { background: var(--kb-ready); }
 .kb-dot[data-kb="issued"] { background: var(--kb-issued); }
 .calendar-chip.kb-chip { display: inline-flex; align-items: center; gap: 6px; }
-.kit-table { --kit-chk: 32px; --kit-place: 104px; }
+.kit-table { --kit-chk: 32px; --kit-place: 104px; --kit-act: 40px; }
 .kit-table > .table-wrap { overflow: auto; max-height: max(280px, calc(var(--pw-max-h) - 330px)); overscroll-behavior: contain; }
 .kit-grid { border-collapse: separate; border-spacing: 0; }
 .kit-grid td { background: var(--card); }
@@ -300,8 +300,8 @@
 .kit-grid .chk { left: 0; width: var(--kit-chk); min-width: var(--kit-chk); max-width: var(--kit-chk); }
 .kit-grid .kit-place { left: var(--kit-chk); width: var(--kit-place); min-width: var(--kit-place); max-width: var(--kit-place); overflow: hidden; text-overflow: ellipsis; }
 .kit-grid th.kit-name, .kit-grid td.kit-name { left: calc(var(--kit-chk) + var(--kit-place)); min-width: 180px; max-width: 260px; box-shadow: 1px 0 0 var(--border); }
-.kit-grid .kit-act { right: 0; width: 40px; min-width: 40px; }
-.kit-grid .kit-take { right: 40px; box-shadow: -1px 0 0 var(--border); }
+.kit-grid .kit-act { right: 0; width: var(--kit-act); min-width: var(--kit-act); }
+.kit-grid .kit-take { right: var(--kit-act); box-shadow: -1px 0 0 var(--border); }
 .kit-grid th.kit-kb { min-width: 44px; padding: 4px 2px; text-align: center; font-variant-numeric: tabular-nums; }
 .kit-grid td.kit-kb { min-width: 44px; padding: 4px 6px; border-left: 1px solid var(--card); font-weight: 500; }
 .kit-grid .kit-kb.is-first { border-left: 2px solid var(--border); }
@@ -314,7 +314,12 @@
 .kit-kb-head:hover { background: var(--accent); color: var(--foreground); }
 .kit-kb-head:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 .kit-table .table-wrap .kit-grid td.kit-note { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--chip-warning-fg); font-size: 12px; }
-@media (pointer: coarse) { .kit-table { --kit-chk: 52px; } .kit-kb-head { min-height: 40px; } }
+@media (pointer: coarse) { .kit-table { --kit-chk: 52px; --kit-act: 60px; } .kit-kb-head { min-height: 40px; } }
+/* Планшет 1400 (обход 12.12): таблица без прокрутки вбок — примечание короче (полный текст в подсказке), «Место» цело;
+   закреплённый правый блок («Берём» + «…») по ширине своей самой широкой кнопки, а не 40 px под «…». */
+@media (max-width: 1440px) {
+  .kit-table .table-wrap .kit-grid td.kit-note { max-width: 140px; }
+}
 /* Метки КБ строки — только на телефоне (≤ 640 px), где столбцов КБ нет. */
 .kit-grid td.kit-kb-marks { display: none; }
 .kit-kb-mark { display: inline-flex; gap: 4px; align-items: baseline; padding: 2px 6px; border-radius: 4px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
