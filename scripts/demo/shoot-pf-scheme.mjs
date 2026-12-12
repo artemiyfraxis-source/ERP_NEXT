@@ -3,7 +3,7 @@
 //   node scripts/demo/shoot-pf-scheme.mjs --out <папка вне репозитория> <проект/КБ> [<проект/КБ> ...]
 //   node scripts/demo/shoot-pf-scheme.mjs --out C:/shots/before "999К.2/КБ1" "708К.2/КБ1" "999К.3/КБ1"
 // Карточка — «проект/индекс КБ» (как в списке «Техкарты проектов»). Файл: <папка>/<проект>-<КБ>-<ширина>.png
-// (кириллица в имени заменяется транслитом-безопасным видом: «К» → K, «КБ» → KB).
+// («К» → K, «КБ» → KB: имя без кириллицы).
 //   --out <папка>   обязательно: куда класть PNG; по умолчанию папки нет, чтобы снимки не попали в репозиторий
 //                   (путь внутри репозитория отвергается)
 //   --url <адрес>   стенд (или ERP_URL; по умолчанию демо http://127.0.0.1:8021)
@@ -70,7 +70,10 @@ for (const width of opts.sizes) {
     const [project, index = "КБ1"] = spec.split("/");
     const row = (Array.isArray(rows) ? rows : []).find((c) => c.project === project && c.item_index === index);
     if (!row) { console.error(`нет карточки ${project} ${index} на ${opts.url}`); failed += 1; continue; }
-    await page.goto(`${opts.url}/?section=techcards&card=${row.id}`, { waitUntil: "networkidle" });
+    await page.goto(`${opts.url}/?section=techcards&card=${row.id}`, { waitUntil: "domcontentloaded" });
+    // Схема ПФ — вкладка окна ЭТК («Схема ПФ <число блоков>»); без неё лист открывается на операциях.
+    const tab = page.getByRole("tab", { name: /Схема ПФ/ }).first();
+    await tab.waitFor({ state: "visible", timeout: 20000 }).then(() => tab.click()).catch(() => undefined);
     // Схема — «Схема полуфабрикатов» (текущая) или будущий PfScheme; ждём любую и даём ей подогнать масштаб.
     const scheme = page.locator('section.etk-route, [aria-label="Схема полуфабрикатов"], .pf-scheme').first();
     try { await scheme.waitFor({ state: "visible", timeout: 20000 }); }

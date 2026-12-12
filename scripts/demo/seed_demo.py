@@ -487,7 +487,7 @@ def techcards():
     S["card1"] = _card(eng, "614К.1", "КБ1", "Жгут питания стойки", "kit-720К.1.2-КБ1.json", 100, issue=True)
     S["card2"] = _card(eng, "614К.1", "КБ2", "Жгут питания блока Molex 12P", "kit-720К.-КБ1.json", 40, issue=True)
     S["card3"] = _card(eng, "621К.2", "КБ1", "Кабель интерфейсный КСПВГ / DB-9", "kit-345К.2-КБ1.json", 25, issue=False)
-    S["card708"] = _card(eng, "708К.2", "КБ1", "Кабель питания контроллера", "kit-708К.2-КБ1.json", 10, issue=True, tweak=_branch_708)
+    S["card708"] = _card(eng, "708К.2", "КБ1", "Кабель питания контроллера", "kit-708К.2-КБ1.json", 40, issue=True, tweak=_branch_708)
     # TC-E: the same ETK on 3 and 17 ПФ blocks (invented products), to see the scheme at all three sizes.
     S["card3pf"] = _card(eng, "999К.2", "КБ1", "Кабель К3, открытые концы (демо)", "kit-720К.-КБ1.json", 500, issue=True, tweak=_simple_3)
     S["card17pf"] = _card(eng, "999К.3", "КБ1", "Жгут ЖД-8 (демо)", "kit-708К.2-КБ1.json", 24, issue=True, tweak=_harness_17)
