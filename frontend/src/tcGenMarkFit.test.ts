@@ -39,7 +39,7 @@ it("a kit position «Маркировка ‹X› d/dмм» is text X + tube d/d
     ["Ветвь A6 (SMR-04V-B)", "A6", "ТУТ(HF) 4/2 белая", 'Маркировка "A6" 4/2мм', "1", "body", "15"],
   ]);
   expect(markPlaceText(newMarkRow({ place: "body", mm: "20" }))).toBe("20 мм от корпуса разъёма");
-  expect(markPlaceText(newMarkRow({ place: "body" }))).toBe("от корпуса разъёма, мм по КД");
+  expect(markPlaceText(newMarkRow({ place: "body" }))).toBe("от корпуса разъёма, мм по чертежу");
 });
 
 it("«Вид / материал» lists real materials only: no text-bearing kit positions, tubes of the row's own size", () => {
@@ -56,7 +56,7 @@ it("the composition position stays linked: the ETK consumes it, the table shows 
   const [row] = markRowsFromKit(KIT_MARKS.slice(3), MATS, [{ name: "A6", art: "SMR-04V-B" }]);
   const [spec] = markSpecs([row], KIT_MARKS);
   expect(spec).toMatchObject({ art: 'Маркировка "A6" 4/2мм', name: 'Маркировка "A6" 4/2мм', kit: true, material: "ТУТ(HF) 4/2 белая",
-    target: "Ветвь A6 (SMR-04V-B)", place: "от корпуса разъёма, мм по КД", placeKind: "body", lengthMm: 15 });
+    target: "Ветвь A6 (SMR-04V-B)", place: "от корпуса разъёма, мм по чертежу", placeKind: "body", lengthMm: 15 });
   expect(markRowsFromConfig({ ops: [{ type: "insMark", marks: [spec] }] })).toEqual([row]);
 });
 

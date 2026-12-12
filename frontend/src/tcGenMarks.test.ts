@@ -105,7 +105,10 @@ it("opening a card (TcGenerator seed): a card built without КД marks is not se
   expect(markOp(makeGen(D, reopened).buildConfig() as Record<string, unknown>)!.marks).toEqual(old.ops[0].marks);
   // A card built with КД marks gets them back, switched on.
   const withKd = { ops: [{ type: "insMark", marks: [{ art: "Бирка ТМ", name: "Бирка ТМ", qty: 1, target: "", text: "W1", place: "по КД", placeKind: "kd", placeMm: "" }] }] };
-  expect(seedMarks({ ...init, mark: false }, withKd)).toMatchObject({ mark: true, markRows: [{ text: "W1", material: "Бирка ТМ" }] });
+  expect(seedMarks({ ...init, mark: false }, withKd)).toMatchObject({ mark: true, markRows: [{ text: "W1", material: "Бирка ТМ", place: "kd" }] });
+  // A stored «по КД» is the same choice as the new «по чертежу»: the rebuilt config writes the new text.
+  const reseeded = seedMarks({ ...init, mark: false }, withKd);
+  expect(markPlaceText(reseeded.markRows[0])).toBe("по чертежу");
   // The printer comes from the card's own print operation.
   expect(seedMarks(init, { ops: [{ opKey: "cutMark", opNum: "PRINT_MARK" }] }).markPrint).toBe("portable");
 });
@@ -157,9 +160,11 @@ it("saved build config gives the rows back; an old config gives none", () => {
 
 it("places, labels, materials from БД.МАТ and the «нет в справочнике» flag", () => {
   expect(markPlaceText(newMarkRow({ place: "ends" }))).toBe("на обоих концах");
-  expect(markPlaceText(newMarkRow({ place: "dist", mm: "" }))).toBe("от конца, мм по КД");
-  expect(markPlaceText(newMarkRow({ place: "kd" }))).toBe("по КД");
-  expect(markPlaceText(newMarkRow({ place: "free", where: "" }))).toBe("по КД");
+  expect(markPlaceText(newMarkRow({ place: "dist", mm: "" }))).toBe("от конца, мм по чертежу");
+  expect(markPlaceText(newMarkRow({ place: "kd" }))).toBe("по чертежу");
+  expect(markPlaceText(newMarkRow({ place: "free", where: "" }))).toBe("по чертежу");
+  // A free place typed as «по КД» before 12.12 is written the new way; the stored choice «kd» reads as the same choice.
+  expect(markPlaceText(newMarkRow({ place: "free", where: "по КД" }))).toBe("по чертежу");
   const specs = markSpecs(["A", "B", "C", "D", "E", "F"].map((text) => newMarkRow({ text })), []);
   expect(markLabel(specs)).toBe("Маркировка — A, B, C, D и ещё 2");
   expect(markSpecs([newMarkRow({ text: "X1", qty: "0" }), newMarkRow({ text: "X2", qty: "1,5" })], []).map((spec) => spec.qty)).toEqual([1, 1.5]);
