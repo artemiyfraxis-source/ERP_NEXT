@@ -176,3 +176,26 @@ def demand_links(
     summed = tuple((key, len(values)) for key, values in consumers.items()
                    if key not in kits and len(values) >= 2 and all(value == ONE for value in values))
     return Demand(tuple(links), tuple(carried), summed)
+
+
+def pieces_per_product(links: Sequence[Link], blocks: Collection[str] = ()) -> dict[str, Decimal]:
+    """Pieces of every block per ONE finished product, over the links of `demand_links` — the same sum a launched task
+    reads back (`production.domain.unit_factors`: Σ over consumers of per_unit × the consumer's pieces; a block nobody
+    consumes — the product — is 1). `blocks` adds blocks that have no link at all (a lone block is 1). Cycles are cut
+    per path."""
+    consumers: dict[str, list[tuple[str, Decimal]]] = {}
+    for source, target, per_unit in links:
+        consumers.setdefault(source, []).append((target, per_unit))
+    factors: dict[str, Decimal] = {}
+
+    def factor(key: str, path: frozenset[str]) -> Decimal:
+        if key not in factors:
+            targets = [(target, per_unit) for target, per_unit in consumers.get(key, ()) if target not in path]
+            factors[key] = sum(
+                (per_unit * factor(target, path | {key}) for target, per_unit in targets), Decimal(0),
+            ) if targets else ONE
+        return factors[key]
+
+    for key in [*consumers, *blocks]:
+        factor(key, frozenset())
+    return factors
