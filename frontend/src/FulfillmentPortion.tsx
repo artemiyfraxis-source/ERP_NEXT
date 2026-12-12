@@ -1,9 +1,9 @@
 import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useEffect, useState, type ReactNode } from "react";
-import { fulfillmentApi, type FulfillmentLine, type FulfillmentPortionPreview, type FulfillmentRequest } from "./api";
-import { kbName, overReportOf, portionMax } from "./fulfillmentBoardModel";
+import { fulfillmentApi, type FulfillmentLine, type FulfillmentPortionPreview, type FulfillmentReleased, type FulfillmentRequest } from "./api";
+import { kbName, overReportOf, portionMax, purposeTitle } from "./fulfillmentBoardModel";
 import { actionFailure, positionKey, positionNeeds } from "./fulfillmentShared";
-import { formatDayMonth } from "./format";
+import { formatDayMonth, plural } from "./format";
 import { PageWindow } from "./PageWindow";
 import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import "./fulfillmentBoard.css";
@@ -53,7 +53,11 @@ export function useActive(requests: FulfillmentRequest[]) {
   return { request, pick: setId };
 }
 
-const projectOfRequest = (request: FulfillmentRequest) => request.project || String(request.purpose ?? "").split(" · ")[0];
+/** «614К.1 · КБ1» — КБ в заголовке окна так же, как на карточке доски (обход 12.12: было «614К.1 / КБ1 · КБ1» и окна без КБ). */
+export const kitTitle = (request: FulfillmentRequest) => purposeTitle(request);
+/** Позиций среди строк: строки одной позиции (артикул + наименование + единица) считаются один раз. */
+const positionCount = (lines: Array<Pick<FulfillmentLine, "article" | "name" | "unit">>) => new Set(lines.map(positionKey)).size;
+const positions = (count: number) => `${count} ${plural(count, ["позиция", "позиции", "позиций"])}`;
 
 /** «срок 08.12» и «КБ3 · 60 шт» в шапке окна: что за комплект и когда он нужен. */
 export function WinMeta({ request }: { request: FulfillmentRequest }) {
@@ -122,7 +126,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
   }
 
   return <Shell label={`Выдать на N шт · ${kbName(request)}`} width={960} close={close}
-    title={<>{issued > 0 ? "Выдать ещё" : "Выдать в цех"} · {projectOfRequest(request)} · {kbName(request)}</>} meta={<WinMeta request={request} />}>
+    title={<>{issued > 0 ? "Выдать ещё" : "Выдать в цех"} · {kitTitle(request)}</>} meta={<WinMeta request={request} />}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {result && <ResultBanner text={result} />}
     <div className="fb-portion-facts">
@@ -173,15 +177,20 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
 export function CloseRemainderWindow({ requests, close, done, stale }: PortionWindowProps) {
   const { request, pick } = useActive(requests);
   const [result, setResult] = useState("");
+  // Что сервер вернул на склад: итог после закрытия строится только из ответа (обход 12.12 — экран пересчитывал по
+  // перечитанной заявке и писал «вернётся 0 поз.» рядом с «Снят резерв: 1»).
+  const [released, setReleased] = useState<FulfillmentReleased[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // Закрытие остатка меняет заказ: без причины не закрываем (обход склада 09.12) — она остаётся в заявке и журнале.
   const [reason, setReason] = useState("");
   if (!request) return null;
   const issued = request.pieces_issued ?? 0;
-  const total = request.kb_quantity ?? 0;
+  // После закрытия сервер уменьшает КБ до выданного; исходная КБ — в `remainder_closed` («выдано 12 из 20»).
+  const total = request.remainder_closed?.kb_quantity ?? request.kb_quantity ?? 0;
   const back = request.lines.filter((line) => line.lot && Number(line.reserved) > 0);
-  const waiting = request.lines.filter((line) => !line.lot && Number(line.issued) < Number(line.requirement) && Number(line.reserved) === 0).length;
+  // Без партии снимается то, что не выдано: ждущие строки и остаток «есть, не заведено» — по позициям, не по строкам.
+  const waiting = positionCount(request.lines.filter((line) => !line.lot && Number(line.issued) < Number(line.requirement) && Number(line.reserved) === 0));
 
   async function run() {
     if (!reason.trim()) {
@@ -192,6 +201,7 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
     setError("");
     try {
       const closed = await fulfillmentApi.closeRemainder(request!.id, request!.version, reason.trim());
+      setReleased(closed.released ?? []);
       setResult(closed.message);
       done(closed.message);
     } catch (reason) {
@@ -203,27 +213,40 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
   }
 
   return <Shell label={`Закрыть остаток · ${kbName(request)}`} width={820} close={close}
-    title={<>Закрыть остаток · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>}
+    title={<>Закрыть остаток · {kitTitle(request)}</>}
     sub={<>Выдано <b>{issued}</b> из {total} шт</>} meta={<WinMeta request={request} />}>
     {result && <ResultBanner text={result} />}
-    <p className="muted">Больше не выдаём: в заявке останется «выдано {issued} из {total} шт, остаток закрыт» с причиной. Невыданный резерв вернётся на склад, ожидание недостающего снимется.</p>
-    <KbTabs requests={requests} active={request.id} pick={pick} />
+    {!result && <p className="muted">Больше не выдаём: в заявке останется «выдано {issued} из {total} шт, остаток закрыт» с причиной. Невыданный резерв вернётся на склад, ожидание недостающего снимется.</p>}
+    {!result && <KbTabs requests={requests} active={request.id} pick={pick} />}
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     {!result && <label className="fb-reason">Причина *
       <input name="remainder-reason" autoComplete="off" maxLength={500} value={reason} aria-invalid={error !== "" && !reason.trim()}
         placeholder="например: заказчик сократил партию" onChange={(event) => setReason(event.target.value)} />
     </label>}
-    <h3>Вернётся в свободный остаток: {back.length} поз.</h3>
-    <div className="table-wrap"><table className="grid wide" aria-label="Вернётся на склад"><thead><tr>
-      <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
-    <tbody>
-      {back.length === 0 && <tr><td colSpan={4} className="muted">Резерва к возврату нет.</td></tr>}
-      {back.map((line) => <tr key={line.id}>
-        <td>{line.name || line.article}</td><td className="num"><b>{number(line.reserved)}</b></td><td>{line.unit}</td>
-        <td>{lotText(line.lot!.grn, line.lot!.package, false)}</td>
-      </tr>)}
-    </tbody></table></div>
-    {waiting > 0 && <p className="muted">Снимается потребность без партии: {waiting} поз.</p>}
+    {result ? <>
+      {released.length > 0 && <>
+        <h3>Вернулось в свободный остаток: {positions(positionCount(released.map((item) => ({ article: "", name: item.name, unit: item.unit }))))}</h3>
+        <div className="table-wrap"><table className="grid wide" aria-label="Вернулось на склад"><thead><tr>
+          <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
+        <tbody>
+          {released.map((item) => <tr key={`${item.line_id}:${item.lot_id}`}>
+            <td>{item.name}</td><td className="num"><b>{number(item.quantity)}</b></td><td>{item.unit}</td><td>{item.grn}</td>
+          </tr>)}
+        </tbody></table></div>
+      </>}
+    </> : <>
+      <h3>Вернётся в свободный остаток: {positions(positionCount(back))}</h3>
+      <div className="table-wrap"><table className="grid wide" aria-label="Вернётся на склад"><thead><tr>
+        <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
+      <tbody>
+        {back.length === 0 && <tr><td colSpan={4} className="muted">Резерва к возврату нет.</td></tr>}
+        {back.map((line) => <tr key={line.id}>
+          <td>{line.name || line.article}</td><td className="num"><b>{number(line.reserved)}</b></td><td>{line.unit}</td>
+          <td>{lotText(line.lot!.grn, line.lot!.package, false)}</td>
+        </tr>)}
+      </tbody></table></div>
+      {waiting > 0 && <p className="muted">Снимается потребность без партии: {positions(waiting)}</p>}
+    </>}
     <div className="fulfillment-actions">
       {result ? <button type="button" className="primary" onClick={close}>Готово</button> : <>
         <button type="button" className="secondary" onClick={close}>Отмена</button>
@@ -262,7 +285,7 @@ export function OverReportWindow({ requests, close, done, stale }: PortionWindow
   }
 
   return <Shell label={`Подтвердить сверх выданного · ${kbName(request)}`} width={560} close={close}
-    title={<>Сдано больше, чем выдано · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>} meta={<WinMeta request={request} />}>
+    title={<>Сдано больше, чем выдано · {kitTitle(request)}</>} meta={<WinMeta request={request} />}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {result && <ResultBanner text={result} />}
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}

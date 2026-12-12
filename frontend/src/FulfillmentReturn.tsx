@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { fulfillmentApi, type FulfillmentLine, type FulfillmentRequest } from "./api";
 import { kbName } from "./fulfillmentBoardModel";
 import { actionFailure, positionKey } from "./fulfillmentShared";
-import { KbTabs, ResultBanner, Shell, useActive, WinMeta, type PortionWindowProps } from "./FulfillmentPortion";
+import { KbTabs, kitTitle, ResultBanner, Shell, useActive, WinMeta, type PortionWindowProps } from "./FulfillmentPortion";
 import "./fulfillmentBoard.css";
 
 /* «Комплект вернулся…» и «Разнести…» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08/4-vozvrat.png): одна строка на
@@ -138,7 +138,7 @@ export function ReturnWindow({ requests, close, done, stale }: PortionWindowProp
   };
   const title = request.status === "КБ Возвращена" ? "Разнести возврат" : "Комплект вернулся";
   return <Shell label={`${title} · ${kbName(request)}`} width={1080} close={close} meta={<WinMeta request={request} />}
-    title={<>{title} · {request.project || String(request.purpose ?? "").split(" · ")[0]} · {kbName(request)}</>}>
+    title={<>{title} · {kitTitle(request)}</>}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     {result ? <>
@@ -259,7 +259,7 @@ export function ReturnToStockWindow({ requests, close, done, stale }: PortionWin
     finally { setBusy(false); }
   };
   return <Shell label={`Вернуть на склад · ${kbName(request)}`} width={1080} close={close} meta={<WinMeta request={request} />}
-    title={<>Вернуть на склад · {request.project || String(request.purpose ?? "").split(" · ")[0]} · {kbName(request)}</>}>
+    title={<>Вернуть на склад · {kitTitle(request)}</>}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     {result ? <>
