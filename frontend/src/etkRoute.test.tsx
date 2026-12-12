@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EtkRoute, EtkRouteBlock, Principal, ProjectTechcard } from "./api";
+import type { EtkRoute, EtkRouteBlock, Principal, ProductionTask, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import { COLUMN_MAX, COLUMN_MIN, GAP, OPEN_MIN, ZOOM_MIN, etkDiagramFit, etkDiagramWidths } from "./EtkRouteDiagram";
 import { buildPrintDocumentHtml } from "./print";
@@ -225,16 +225,40 @@ describe("ETK scheme of ПФ in the fitter's task", () => {
     expect(screen.getByLabelText("Операции задания")).toBeInTheDocument();
   });
 
-  it("shows the fitter's path by default — his inputs, his ПФ and on to the product — with the whole scheme one click away", async () => {
+  it("shows the fitter's path by default — his inputs, his ПФ and on to the product — and the whole scheme in a layer one click away", async () => {
     await renderTask({ position: 3, positions: [3, 4] });
-    const shown = () => within(diagramOf()).getAllByRole("region").map((box) => box.getAttribute("aria-label"));
+    const shown = (root: HTMLElement) => within(root).getAllByRole("region", { name: /^ПФ / }).map((box) => box.getAttribute("aria-label"));
     // «Резка ТУТ» идёт сразу в изделие, мимо опрессовки: её нет; номера ПФ — как во всей схеме.
-    expect(shown()).toEqual(["ПФ 1 · Резка провода", "ПФ 3 · Опрессовка", "ПФ 4 · Изделие"]);
+    expect(shown(diagramOf())).toEqual(["ПФ 1 · Резка провода", "ПФ 3 · Опрессовка", "ПФ 4 · Изделие"]);
     fireEvent.click(screen.getByRole("button", { name: "Вся схема · ещё 1" }));
-    expect(shown()).toHaveLength(4);
-    expect(shown()).toContain("ПФ 2 · Резка ТУТ");
-    fireEvent.click(screen.getByRole("button", { name: "Только мой путь" }));
-    expect(shown()).toHaveLength(3);
+    const layer = screen.getByRole("dialog", { name: "Вся схема" });
+    expect(shown(layer)).toHaveLength(4);
+    expect(shown(layer)).toContain("ПФ 2 · Резка ТУТ");
+    expect(within(layer).getByText("ваше задание")).toBeInTheDocument();
+    // В слое схему двигает любой палец и масштабирует щипок; закрывается × и «← Назад», путь монтажника под ним цел.
+    expect(layer.querySelector(".pfs-scheme.free")).not.toBeNull();
+    fireEvent.click(within(layer).getByRole("button", { name: "← Назад" }));
+    expect(screen.queryByRole("dialog", { name: "Вся схема" })).toBeNull();
+    expect(shown(diagramOf())).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Вся схема · ещё 1" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Вся схема" })).getByRole("button", { name: "Закрыть схему" }));
+    expect(screen.queryByRole("dialog", { name: "Вся схема" })).toBeNull();
+  });
+
+  it("writes the «Получить / Сдать» strip under the scheme from the task of «Мои задания»: ready boxes of the source, the target block", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const operation = { id: "o3", position: 3, code: "", stage: "Опрессовка", description: "", seconds_per_unit: "0", setup_seconds: "0", norm_seconds: 0, operator_ids: [],
+      planned_start: null, planned_finish: null, assigned_by: null, stage_key: "b3", required_quantity: "40", final: false, state: "не начата",
+      inputs: [{ operation_id: "o1", position: 1, stage: "Резка провода", per_unit: "1", transfer_batch: null }],
+      readiness: { state: "assembly", text: "готово к сборке", boxes: [{ id: "x", number: "000001-1", quantity: "40", operation_position: 1, stage: "Резка провода" }], available: "40" } };
+    render(<EtkSheet card={techcard(branched)} principal={principal} onChange={() => undefined} task focus={{ position: 3, positions: [3, 4] }}
+      progressTask={{ id: "t1", number: "ПЗ-1", quantity: 40, status: "Запущено", operations: [operation] } as unknown as ProductionTask} />);
+    const strip = await screen.findByRole("group", { name: "Что взять и кому сдать" });
+    expect(strip).toHaveTextContent("ПФ 1 Резка проводаготово 40 шт");
+    expect(strip).toHaveTextContent("40 шт");
+    expect(strip).toHaveTextContent("→ ПФ 4 «Изделие»");
+    // Без задания из «Моих заданий» строки нет: данных, из которых её писать, у окна нет.
   });
 
   it("keeps every block one size — name, time and its operations; the sketch only in the card of the selected block", async () => {

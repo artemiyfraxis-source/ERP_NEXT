@@ -18,10 +18,15 @@
 .pfs-zoom-now { display: inline-grid; place-items: center; min-width: 56px; padding: 0 8px; border-inline: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 .pfs-zoom .pfs-fit { border-left: 1px solid var(--border); color: var(--bg-teal-17); font-weight: 600; }
 
-.pfs-canvas { position: relative; flex: none; height: var(--pf-auto-h, 420px); min-height: 280px; overflow: hidden; outline: none; cursor: grab; touch-action: none;
+.pfs-canvas { position: relative; isolation: isolate; flex: none; height: var(--pf-auto-h, 420px); min-height: 280px; overflow: hidden; outline: none; cursor: grab; touch-action: pan-y;
   background-color: var(--bg-teal-1); background-image: radial-gradient(var(--sheet-hover) 1px, transparent 1px); background-size: 16px 16px; }
 .pfs-canvas:active { cursor: grabbing; }
 .pfs-canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--primary); }
+/* Касание (T5): один палец по вертикали листает страницу (pan-y), горизонталь и щипок — схема; в слое «Вся схема» схема
+   забирает все жесты. Выделения текста и меню долгого нажатия на схеме нет; в карточке блока текст выделяется. */
+.pfs-scheme.free .pfs-canvas { touch-action: none; }
+.pfs-canvas { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+.pfs-pop { -webkit-user-select: text; user-select: text; }
 .pfs-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .pfs-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .pfs-edge { fill: none; stroke: var(--muted-foreground); stroke-width: 1.8; opacity: .85; transition: opacity .12s; }
@@ -49,6 +54,10 @@
 .pfs-block:hover, .pfs-block.near { border-color: var(--primary); }
 .pfs-block.final.near, .pfs-block.final:hover { border-color: var(--foreground); box-shadow: 0 0 0 1px var(--primary); }
 .pfs-block.dim { opacity: .82; }
+/* Задание монтажника без выбора: соседи своего блока обычные, остальные бледные. */
+.pfs-block.far { opacity: .5; }
+.pfs-block.far:hover { opacity: .85; }
+.pfs-scheme.worker .pfs-label.dim { opacity: .5; }
 .pfs-block.picked { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary); cursor: default; }
 .pfs-block.mine { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary), 0 0 0 5px var(--bg-teal-14); }
 .pfs-mine-tag { position: absolute; top: -11px; left: 10px; padding: 1px 8px; border-radius: 999px; background: var(--primary); color: var(--primary-foreground); font-size: 11px; font-weight: 700; }
@@ -82,6 +91,8 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .pfs-bar i.done { background: var(--tone-ok); }
 .pfs-block.st-done { border-color: var(--bg-green-6); }
 .pfs-block.st-work { border-color: var(--warn-border); box-shadow: 0 0 0 2px var(--warn-soft); }
+/* Свой блок остаётся в бирюзовой рамке «ваше задание» при любом ходе. */
+.pfs-block.mine.st-work, .pfs-block.mine.st-done { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary), 0 0 0 5px var(--bg-teal-14); }
 
 /* Карточка выбранного блока: в координатах окна, крупным шрифтом при любом масштабе. */
 .pfs-pop { position: absolute; z-index: 6; box-sizing: border-box; max-height: calc(100% - 16px); overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
@@ -134,8 +145,21 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .etk-scheme-panel > .pfs-scheme { flex: 1 0 auto; margin: 0; }
 .etk-scheme-panel > .pfs-scheme > .pfs-canvas { flex: 1 1 auto; height: auto; min-height: max(var(--pf-avail-h, 430px), var(--pf-need-h, 0px)); }
 
+@media (max-width: 640px) {
+  .pfs-scheme.worker .pfs-hint-line { display: none; }
+  /* Телефон, задание: масштаб — щипком; кнопки «− +» остаются в слое «Вся схема». */
+  .pfs-scheme.worker.tb:not(.free) .pfs-zoom { display: none; }
+  .pfs-scheme.worker .pfs-tools { gap: 8px; padding: 8px; }
+}
 @media (pointer: coarse) {
   .pfs-zoom button { min-width: 44px; min-height: 40px; }
   .pfs-op { min-height: 36px; align-items: center; }
   .pfs-pop-x { width: 40px; height: 40px; }
 }
+
+/* Планшет, задание (fitVisible): схема, строка «Получить / Сдать» и кнопки окна видны разом. Окно схемы — видимая высота
+   (--pf-avail-h меряет PfScheme); строка — в закреплённой части окна: прилипает над подвалом окна (--pf-bench-h). Рамка
+   схемы без `overflow: hidden` (он ломает прилипание) — углы скругляет `clip`. */
+.pfs-scheme.worker { overflow: clip; }
+.pfs-scheme.fitvis > .pfs-canvas { height: var(--pf-avail-h, 300px); min-height: 0; }
+.pfs-pin { position: sticky; bottom: var(--pf-bench-h, 0px); z-index: 3; background: var(--accent); }

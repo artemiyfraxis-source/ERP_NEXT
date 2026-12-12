@@ -2,7 +2,9 @@ import { Component, useMemo, useState, type ErrorInfo, type ReactNode } from "re
 import type { EtkRoute } from "./api";
 import type { PfArt } from "./etkPfArt";
 import { etkRoutePathDiagram, type EtkPfGroup, type EtkPfOperation } from "./etkRoute";
-import { PfScheme, pfZoomStorageKey, type PfBlockProgress } from "./PfScheme";
+import { useNarrow } from "./EtkSheetShell";
+import { PageWindow } from "./PageWindow";
+import { PfScheme, pfZoomStorageKey, type PfBlockProgress, type PfSchemeProps } from "./PfScheme";
 import "./EtkRouteDiagram.css";
 
 /* Схема ПФ — навигация ЭТК и схема генератора. С TC-E (12.12) это тонкая обёртка над PfScheme (макеты TC-MOCK 01/02/05):
@@ -11,8 +13,11 @@ import "./EtkRouteDiagram.css";
    - первый щелчок по блоку выбирает ПФ (связи и соседи горят), щелчок по операции выбранного ПФ открывает её, Esc и
      щелчок по фону снимают выбор; наведение подсвечивает связи;
    - в задании монтажника (без `onPick`) операции не открываются, его ПФ отмечен «ваше задание», его операции
-     (`marked`) подсвечены; по умолчанию показан его путь (входы, его ПФ и дальше до изделия), «Вся схема» — все блоки;
-     колесо там листает страницу, масштаб — Ctrl + колесо;
+     (`marked`) подсвечены; по умолчанию показан его путь (входы, его ПФ и дальше до изделия): его блок, соседи обычные,
+     остальные бледные; «Вся схема» открывает весь маршрут слоем на всё окно (двигается и масштабируется пальцами,
+     закрывается × и «← Назад»); колесо в задании листает страницу, масштаб — Ctrl + колесо. На планшете и телефоне
+     (окно до 1100 px, T5) подписи блоков не мельче 11 / 12 px: слева направо, пока так читается, иначе сверху вниз;
+     под схемой — строка «Получить / Сдать» (`strip`);
    - схема упала — ЭТК открыта, сохранённый масштаб забыт, «Показать схему снова». */
 
 type DiagramProps<T> = {
@@ -46,7 +51,27 @@ type DiagramProps<T> = {
   /** Чья схема (id карточки ЭТК): масштаб, выбранный рукой, помнится для неё и вида (лист / задание); нет — не помнится
    *  (генератор). */
   zoomKey?: string;
+  /** Задание монтажника: строка под схемой «Получить … Сдать …» (PfWorkerStrip). */
+  strip?: ReactNode;
 };
+
+/** Подписи блоков не мельче: 14 px × масштаб ≥ 12 px на телефоне и ≥ 11 px на планшете (T5, измерено на экране). */
+export const PF_TOUCH_MIN_SCALE = { phone: 0.86, tablet: 0.8 } as const;
+
+/** Весь маршрут на всё окно (T5): двигается и масштабируется пальцами, закрывается × и «← Назад» (кнопка «Назад» браузера
+ *  не подключена: оболочка по popstate перечитывает страницу и закрыла бы окно задания). */
+function WholeSchemeLayer({ close, children }: { close: () => void; children: ReactNode }) {
+  return <PageWindow label="Вся схема" size="table" replace close={close}>
+    <div className="pfw-layer">
+      <div className="pfw-head">
+        <button type="button" className="pfw-back secondary small" onClick={close}>← Назад</button>
+        <h2>Вся схема</h2>
+        <button type="button" className="pfw-x" aria-label="Закрыть схему" onClick={close}>×</button>
+      </div>
+      {children}
+    </div>
+  </PageWindow>;
+}
 
 /** Забыть выбранный масштаб схемы (лист ТК и задание): после падения схемы масштаб, при котором она упала, не
  *  возвращается. Старые ключи (до TC-E) тоже. */
@@ -86,20 +111,28 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
   return <DiagramBoundary><RouteScheme {...props} /></DiagramBoundary>;
 }
 
-function RouteScheme<T extends EtkPfOperation & { position?: number }>({ route, list, batch, current, marked, onPick, title, opNote, onOpenPf, taskHref, art, actions, heading = true, progress, headNote, zoomKey }: DiagramProps<T>) {
+function RouteScheme<T extends EtkPfOperation & { position?: number }>({ route, list, batch, current, marked, onPick, title, opNote, onOpenPf, taskHref, art, actions, heading = true, progress, headNote, zoomKey, strip }: DiagramProps<T>) {
   const active = route.blocks.find((block) => block.ops.includes(current))?.key;
   const task = !onPick;
-  // Задание: только путь монтажника, пока не попросили «Вся схема».
+  // Задание: только путь монтажника; «Вся схема» — весь маршрут слоем на всё окно.
   const [whole, setWhole] = useState(false);
-  const path = useMemo(() => (task && active && !whole
+  const touch = useNarrow(1101);
+  const phone = useNarrow(641);
+  const path = useMemo(() => (task && active
     ? new Set(etkRoutePathDiagram(route, active).columns.flatMap((column) => column.boxes.map((box) => box.key)))
-    : undefined), [task, active, whole, route]);
+    : undefined), [task, active, route]);
   const hidden = path ? route.blocks.length - path.size : 0;
-  const toggle = task && (hidden > 0 || whole) ? <button type="button" className="secondary small" aria-pressed={whole} onClick={() => setWhole(!whole)}>
-    {whole ? "Только мой путь" : `Вся схема · ещё ${hidden}`}</button> : null;
-  return <PfScheme route={route} list={list} batch={batch} title={title} opNote={opNote} marked={marked ?? [current]} onPick={onPick}
-    onOpenPf={onOpenPf} taskHref={taskHref} art={art} summary={heading} actions={toggle || actions ? <>{toggle}{actions}</> : undefined}
-    only={path} mine={task ? active : undefined} zoomKey={zoomKey ? `${zoomKey}:${task ? "task" : "card"}` : undefined} wheelZoom={!task} progress={progress} headNote={headNote || undefined} />;
+  const toggle = task && active ? <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setWhole(true)}>
+    {hidden > 0 ? `Вся схема · ещё ${hidden}` : "Вся схема"}</button> : null;
+  const minScale = task && touch ? (phone ? PF_TOUCH_MIN_SCALE.phone : PF_TOUCH_MIN_SCALE.tablet) : undefined;
+  const hint = task && active ? <span className="pfs-sum pfs-hint-line">Ваш блок выделен; рядом — откуда приходит и куда сдавать.</span> : undefined;
+  const scheme = (extra: Partial<PfSchemeProps<T>>) => <PfScheme route={route} list={list} batch={batch} title={title} opNote={opNote} marked={marked ?? [current]} onPick={onPick}
+    onOpenPf={onOpenPf} taskHref={taskHref} art={art} summary={heading} progress={progress} mine={task ? active : undefined} {...extra} />;
+  return <>
+    {scheme({ actions: toggle || actions ? <>{toggle}{actions}</> : undefined, lead: touch ? hint : undefined, only: path, minScale, fitVisible: task && touch && !phone, compact: task && phone ? true : "auto",
+      zoomKey: zoomKey ? `${zoomKey}:${task ? "task" : "card"}` : undefined, wheelZoom: !task, headNote: headNote || undefined, footer: strip })}
+    {whole && <WholeSchemeLayer close={() => setWhole(false)}>{scheme({ wheelZoom: true, touchPan: "scheme", orientation: "auto", summary: false })}</WholeSchemeLayer>}
+  </>;
 }
 
 /* ── Прежняя раскладка колонками (до TC-E): чистые функции остались для тестов etkRoute.test.tsx; схема ими больше не
