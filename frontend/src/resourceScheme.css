@@ -5,11 +5,6 @@
 .rs-count { color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
 .rs-sp { flex: 1; }
 .rs-empty { margin: 0; padding: 18px 12px; color: var(--muted-foreground); font-size: 13px; }
-.rs-sug { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 10px; min-height: 30px; font-size: 12px; background: var(--panel-soft); border-bottom: 1px solid var(--border); }
-.rs-ok { color: var(--tone-ok); font-weight: 600; }
-.rs-cand { padding: 2px 8px; border: 1px solid var(--primary); border-radius: 4px; background: var(--card); color: var(--foreground); font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }
-.rs-cand:hover { background: var(--sheet-selected); }
-.rs-cand.off { border-color: var(--border); color: var(--muted-foreground); background: var(--panel-soft); cursor: not-allowed; }
 .rs-body { min-width: 0; }
 .rs .pfs-scheme { margin: 0; border: 0; border-radius: 0; }
 .rs .pfs-tools { padding: 4px 10px; }
@@ -28,7 +23,7 @@
 .pfs-block.rs-done .pfs-bh, .pfs-block.rs-done .rs-ops { opacity: 0.6; }
 .pfs-block.rs-ghost { border-style: dashed; border-color: var(--primary); }
 .pfs-block.rs-free.picked, .pfs-block.rs-free:hover { background: var(--sheet-selected); }
-.pfs-block.picked.rs-free { border-style: solid; }
+.pfs-block.picked.rs-free, .pfs-block.final.rs-free { border-style: solid; }
 .rs-ops { margin: 0; }
 .rs-ops .pfs-op { cursor: default; }
 .rs-foot { display: flex; flex-direction: column; gap: 2px; padding: 3px 10px 6px; font-size: 12px; font-variant-numeric: tabular-nums; }

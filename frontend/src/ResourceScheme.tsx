@@ -29,7 +29,9 @@ export interface ResourceSchemeProps {
 const OPS_SHOWN = 4;
 
 const surname = (name: string) => name.trim().split(/\s+/)[0] || name;
-const hours = (seconds: number) => `${(seconds / 3600).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ч`;
+const hours = (seconds: number) => seconds > 0 && seconds < 3600
+  ? `${Math.max(1, Math.round(seconds / 60))} мин`
+  : `${(seconds / 3600).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ч`;
 
 /** «08.12 09:00–12:30»; окно на несколько дней — с датой конца. */
 function windowText(start: number, finish: number) {
