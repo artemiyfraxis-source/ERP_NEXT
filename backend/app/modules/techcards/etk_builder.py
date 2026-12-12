@@ -4052,7 +4052,7 @@ def _ends_text(values: Mapping[str, str]) -> str:
     return ", ".join(f"{_SIDE_RU[end]} {value}" for end, value in known.items())
 
 
-_TUBE_ROW = re.compile(r"(?<![\w-])(?:ТУТ|ТТК)|термоусаж", re.IGNORECASE)
+_TUBE_ROW = re.compile(r"(?<![\w-])(?:ТУТ|ТТК)|термоуса[жд]", re.IGNORECASE)
 _TUBES_ON_ROW = re.compile(r"трубк[аи] надет", re.IGNORECASE)
 
 
