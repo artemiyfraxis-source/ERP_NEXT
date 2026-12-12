@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { openUpdCard, urlParam } from "./navigation";
+import { openUpdCard, useUrlChoice } from "./navigation";
 import { PurchasingCatalog } from "./PurchasingCatalog";
 import { PurchasingItems } from "./PurchasingItems";
 import { PurchasingSettings } from "./PurchasingSettings";
@@ -12,9 +11,11 @@ type RefsTab = "directory" | "items" | "catalog" | "settings";
 const TABS: ReadonlyArray<[RefsTab, string]> = [
   ["directory", "Поставщики"], ["items", "Номенклатура"], ["catalog", "Каталог закупок"], ["settings", "Настройки"],
 ];
+const TAB_KEYS: readonly RefsTab[] = TABS.map(([key]) => key);
 
 export function PurchasingRefsPage({ readOnly = false }: { readOnly?: boolean }) {
-  const [tab, setTab] = useState<RefsTab>(() => TABS.find(([key]) => key === urlParam("tab"))?.[0] ?? "directory");
+  // Вкладка живёт в адресе (`?tab=`): F5, «Назад» и скопированная ссылка открывают ту же вкладку (обход 12.12).
+  const [tab, setTab] = useUrlChoice<RefsTab>("tab", TAB_KEYS, "directory");
   return (
     <>
       <header className="page-head"><h1>Закупка</h1></header>
