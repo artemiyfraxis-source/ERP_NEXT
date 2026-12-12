@@ -109,7 +109,7 @@
 .board-chip b { font-variant-numeric: tabular-nums; }
 .fb-viewonly { align-self: center; padding: 2px 8px; border: 1px dashed var(--border); border-radius: 12px; font-size: 12px; color: var(--muted-foreground); }
 /* Итог действия: всплывающая строка вне потока (раскладку не сдвигает), поверх окон; внутри окна — строка под шапкой. */
-.fb-toast { position: fixed; top: 16px; right: 16px; z-index: 2000; max-width: min(460px, calc(100vw - 32px)); padding: 10px 14px; border-radius: 8px; background: #1f2d2a; color: #fff; font-size: 13px; box-shadow: 0 6px 24px rgba(0, 0, 0, .28); }
+.fb-toast { position: fixed; bottom: 16px; right: 16px; z-index: 2000; max-width: min(460px, calc(100vw - 32px)); padding: 10px 14px; border-radius: 8px; background: #1f2d2a; color: #fff; font-size: 13px; box-shadow: 0 6px 24px rgba(0, 0, 0, .28); }
 .fb-toast span { color: #7fe0c4; margin-right: 4px; }
 .fb-result { margin: 8px 0; }
 .fb-window-head { align-items: center; justify-content: space-between; gap: 12px; }
