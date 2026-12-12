@@ -79,9 +79,10 @@ export function pfWorkerStrip(route: Pick<EtkRoute, "blocks" | "edges"> & { fina
     const state: PfStripSource["state"] = waiting ? "waiting"
       : ready > 0 ? (need !== null && ready < need - 0.05 ? "partial" : "ready") : "none";
     return [{ key: source.key, number: source.number, name: source.name, kit: source.kit, need, ready, boxes: boxes.length, waiting, state }];
-  });
+  }).sort((a, b) => a.number - b.number);
   const targets = [...new Set(graph.links.filter((link) => link.from === key).map((link) => link.to))]
-    .flatMap((to) => { const item = byKey.get(to); return item ? [{ key: item.key, number: item.number, name: item.name }] : []; });
+    .flatMap((to) => { const item = byKey.get(to); return item ? [{ key: item.key, number: item.number, name: item.name }] : []; })
+    .sort((a, b) => a.number - b.number);
   const finished = operation?.state === "выполнена" || readiness?.state === "done";
   return {
     finished, first: sources.length === 0, sources, targets, final: node.final,
