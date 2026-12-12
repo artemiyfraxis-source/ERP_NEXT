@@ -330,7 +330,7 @@ def test_scan_of_a_short_lot_says_what_still_waits(env):
 
 @pytest.mark.parametrize(("code", "text"), [
     ("12C7B", "не этикетка ГРН"),
-    ("FRX.26.0000013", "нет ждущей позиции с этим артикулом — подбери позицию вручную"),
+    ("FRX.26.0000013", "нет ждущей позиции с этим артикулом — подберите позицию вручную"),
 ])
 def test_scan_refusal_is_422_with_russian_text(env, code, text):
     client, factory, _sessions = env
@@ -432,6 +432,75 @@ def test_scan_without_project_and_no_waiting_position_is_422(env):
     assert response.status_code == 422
     assert response.json()["detail"] == "Нет позиции под эту партию ни в одном наборе — подберите вручную"
     assert reserved_on(factory, other.id) == Decimal("0")
+
+
+def manual_kit(client, purpose: str, *lines: tuple[str, str, str]) -> dict:
+    """A request entered by hand: НАЗНАЧЕНИЕ without « · » («708К.2 / КБ1») — no project."""
+    response = client.post("/api/issues", headers={"Idempotency-Key": f"t-{uuid4()}"}, json={
+        "purpose": purpose, "deadline": "2026-12-20",
+        "lines": [{"article": article, "name": name, "unit": "шт", "requirement": need} for article, name, need in lines],
+    })
+    assert response.status_code == 200, response.text
+    return response.json()["request"]
+
+
+def test_scan_without_project_takes_a_manual_request_for_an_exact_lot(env):
+    """Walkthrough 12.12: the board scan grouped requests by project only, so a request without one was never matched."""
+    client, factory, _sessions = env
+    manual = manual_kit(client, "708К.2 / КБ1", (ARTICLE, "Контакт", "10"))
+    item = lot(factory, "FRX.26.0000041", "6")
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000041"})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["project"], body["kb"], body["reserved"], body["remaining"]) == ("", "КБ1", "6", "4")
+    assert body["bindings"][0]["request_id"] == manual["id"]
+    assert body["scan_id"] is None  # undo goes by project: a manual request's binding comes off in its window
+    assert body["message"] == "FRX.26.0000041 → 708К.2 · КБ1: 6 шт; КБ1 ждёт ещё 4"
+    assert body["versions"] == {manual["id"]: manual["version"] + 1}
+    assert reserved_on(factory, item.id) == Decimal("6")
+
+
+def test_scan_without_project_prefers_a_project_kit_over_a_manual_request(env):
+    client, factory, _sessions = env
+    manual_kit(client, "708К.2 / КБ1", (ARTICLE, "Контакт", "10"))
+    kb = kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+    lot(factory, "FRX.26.0000042", "10")
+
+    body = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000042"}).json()
+
+    assert (body["project"], body["bindings"][0]["request_id"]) == (PROJECT, kb["id"])
+
+
+def test_scan_of_a_lookalike_lot_names_the_kit_that_waits_and_reserves_nothing(env):
+    """A lot only like the position («на складе похожее» in the window) is never bound by a scan: a person checks it.
+    The refusal says where it is awaited and how to take it (walkthrough 12.12, PPM.26.000008 on 708К.2 КБ1)."""
+    client, factory, _sessions = env
+    manual_kit(client, "708К.2 / КБ1", (ARTICLE, "Контакт SHF", "10"))
+    like = lot(factory, "FRX.26.0000043", "10", article="SHF001T0.8BS", name="Контакт")
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000043"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "FRX.26.0000043 (SHF001T0.8BS): партия только похожа на «Контакт SHF» — её ждёт 708К.2 · КБ1. "
+        "Проверьте партию и возьмите через «Выбрать…» в строке позиции"
+    )
+    assert reserved_on(factory, like.id) == Decimal("0")
+
+
+def test_scan_of_a_lookalike_lot_counts_the_other_kits_that_wait_for_it(env):
+    client, factory, _sessions = env
+    kit(client, "КБ2", (ARTICLE, "Контакт SHF", "10"))
+    kit(client, "КБ1", (ARTICLE, "Контакт SHF", "10"))
+    manual_kit(client, "708К.2 / КБ1", (ARTICLE, "Контакт SHF", "10"))
+    lot(factory, "FRX.26.0000044", "10", article="SHF001T0.8BS", name="Контакт")
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000044"})
+
+    assert response.status_code == 422
+    assert f"её ждёт {PROJECT} · КБ1 и ещё 2 заявки. Проверьте партию" in response.json()["detail"]
 
 
 # ── «Набрать найденное» ────

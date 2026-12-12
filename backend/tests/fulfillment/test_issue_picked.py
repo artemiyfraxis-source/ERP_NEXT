@@ -20,8 +20,13 @@ from app.modules.fulfillment.domain import (
     FulfillmentStatus,
     FulfillmentValidationError,
     LotSnapshot,
+    kit_title,
+    plural,
+    project_of,
 )
-from app.modules.fulfillment.application import ConcurrentFulfillmentUpdate
+from app.modules.fulfillment.application import (
+    BindLotCommand, ConcurrentFulfillmentUpdate, CreateFulfillmentCommand, bind_lot, create_fulfillment,
+)
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import WriteOffEntryRow
@@ -277,7 +282,7 @@ def test_the_picked_lines_are_issued_and_the_rest_moves_to_an_extra_request(shop
     # The moved lines keep their ids and the «нет на складе» mark.
     assert [line["id"] for line in extra["lines"]] == open_ids
     assert extra["lines"][1]["absent_by"] == "Кладовщик" and extra["lines"][1]["absent_at"]
-    assert body["message"] == f"Выдано позиций: 3 (КБ7 ({kit['number']})). Остальное (3 поз.) — в довыдаче {extra['number']}."
+    assert body["message"] == f"Выдано {PROJECT} · КБ7: 3 поз. Остальное (3 поз.) — в довыдаче."
     # Stock: only the issued lines are written off — reserve → списано, one СПИСАНИЕ row per lot line.
     stock, writeoffs = _stock(factory, lots)
     assert stock == {"Разъём": (Decimal("0"), Decimal("2")), "Провод": (Decimal("0"), Decimal("6"))}
@@ -433,3 +438,110 @@ def test_the_list_offers_the_handout_place_for_a_kit_issue_picked_takes(shop):
     listed = {request["id"]: request for request in client.get("/api/issues").json()["requests"]}
 
     assert listed[kit["id"]]["handout_place"] == "Зона выдачи"
+
+# --- a КБ with a quantity goes out only in portions (walkthrough 12.12, owner 07.12 «выдаём 1 к 1») -----------------
+
+
+def _kb_kit() -> FulfillmentRequest:
+    request = FulfillmentRequest.create(
+        number="REQ.26.0000200", source_idempotency_key="kb", source_fingerprint="kb", requester="Мастер",
+        purpose="713К.4 · КБ1 · Жгут", deadline=date(2026, 11, 20),
+        lines=tuple(FulfillmentLine.create(article=f"КД-{name}", name=name, unit="шт", requirement=Decimal(qty))
+                    for name, qty in (("Корпус", "40"), ("Клемма", "160"))),
+        created_at=NOW, kb_quantity=20,
+    )
+    return request.bind_line(_line(request, "Корпус").id, _snapshot(), Decimal("40"))
+
+
+def test_a_kb_with_a_quantity_is_refused_and_not_offered():
+    request = _kb_kit()
+    assert request.status is FulfillmentStatus.UNDERFILLED and request.kb_quantity == 20
+
+    with pytest.raises(FulfillmentValidationError) as refused:
+        request.split_picked()
+
+    assert str(refused.value) == "КБ с количеством (20 шт) выдают по штукам — «Выдать на N шт…». Ничего не выдано."
+    assert not request.partly_issuable
+    assert replace(request, kb_quantity=None).partly_issuable  # without a КБ quantity: as before
+
+
+def test_the_api_refuses_a_kb_with_a_quantity_and_writes_nothing(shop):
+    client, lots, factory = shop
+    actor = Actor(name="Кладовщик", department="Склад")
+    request = create_fulfillment(CreateFulfillmentCommand(
+        idempotency_key=str(uuid4()), purpose=f"{PROJECT} · КБ1 · Жгут", deadline=date(2026, 11, 20),
+        lines=(FulfillmentLine.create(article="КД-1", name="Разъём", unit="шт", requirement=Decimal("4")),
+               FulfillmentLine.create(article="КД-2", name="Гильза", unit="шт", requirement=Decimal("8"))),
+        actor=actor, now=NOW, kb_quantity=4,
+    ), factory())
+    request = bind_lot(BindLotCommand(
+        request_id=request.id, expected_version=request.version, line_id=_line(request, "Разъём").id,
+        lot_id=lots["Разъём"].id, actor=actor, now=NOW,
+    ), factory())
+    before = _stock(factory, lots)
+
+    response = client.post(f"/api/issues/{request.id}/issue-picked", json={"version": request.version, **RECEIVED})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "КБ с количеством (4 шт) выдают по штукам — «Выдать на N шт…». Ничего не выдано."
+    assert _stock(factory, lots) == before and before[0]["Разъём"] == (Decimal("4"), Decimal("0"))
+    listed = client.get("/api/issues").json()["requests"]
+    assert [(item["id"], item["version"], item["pieces_issued"]) for item in listed] == [
+        (str(request.id), request.version, 0),
+    ]
+    assert "handout_place" not in listed[0]  # not offered: the list carries no place for it
+    assert _events(factory, "fulfillment.issued_partial") == []
+
+
+# --- the «Довыдача» of a manual request has the main's project — none (walkthrough 12.12, «708К.2 / КБ1») ------------
+
+
+def test_the_extra_of_a_manual_request_has_no_project_and_the_message_names_the_kb(shop):
+    client, lots, _ = shop
+    created = client.post("/api/issues", headers={"Idempotency-Key": "manual"}, json={
+        "purpose": "708К.2 / КБ1", "deadline": "2026-11-20",
+        "lines": [{"name": "Разъём", "unit": "шт", "requirement": "2"}, {"name": "Гильза", "unit": "шт", "requirement": "1"}],
+    }).json()["request"]
+    kit = _post(client, f"/api/issues/{created['id']}/lines/{created['lines'][0]['id']}/bind", created,
+                lot_id=str(lots["Разъём"].id))
+
+    body = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"], **RECEIVED}).json()
+
+    assert body["request"]["project"] == "" and kit["project"] == ""
+    assert body["extra"]["purpose"] == f"708К.2 / КБ1 · Довыдача: недобор {kit['number']}"
+    assert body["extra"]["project"] == ""  # was «708К.2 / КБ1» → GET /projects/708К.2%20%2F%20КБ1/found 404
+    assert body["message"] == "Выдано 708К.2 · КБ1: 1 поз. Остальное (1 поз.) — в довыдаче."
+    window = client.get(f"/api/issues/{body['extra']['id']}/found")
+    assert window.status_code == 200 and [item["name"] for item in window.json()["positions"]] == ["Гильза"]
+
+
+@pytest.mark.parametrize(("purpose", "project"), [
+    ("713К.4 · КБ1 · Жгут", "713К.4"),
+    ("713К.4 · КБ1 · Жгут · Довыдача: недобор REQ.26.0000006", "713К.4"),
+    ("708К.2 / КБ1", ""),
+    ("708К.2 / КБ1 · Довыдача: недобор REQ.26.0000003", ""),
+    ("708К.2 / КБ1 · срочно", ""),  # a project never holds «/»: it is a path segment of the kit window
+    ("Ремонт стенда", ""),
+])
+def test_project_of_skips_the_extra_suffix_and_never_holds_a_slash(purpose, project):
+    assert project_of(purpose) == project
+
+
+@pytest.mark.parametrize(("purpose", "title"), [
+    ("708К.2 / КБ1", "708К.2 · КБ1"),
+    ("713К.4 · КБ1 · Жгут", "713К.4 · КБ1"),
+    ("614К.1 / КБ-2 · Довыдача: недобор REQ.26.0000001", "614К.1 · КБ2"),
+    ("КБ3", "REQ.26.0000009 · КБ3"),
+    ("Ремонт стенда", "Ремонт стенда"),
+    ("", "REQ.26.0000009"),
+])
+def test_kit_title_names_the_kit_as_the_board_does(purpose, title):
+    assert kit_title(purpose, "REQ.26.0000009") == title
+
+
+@pytest.mark.parametrize(("count", "text"), [
+    (1, "1 строка"), (2, "2 строки"), (5, "5 строк"), (11, "11 строк"), (21, "21 строка"), (22, "22 строки"),
+    (112, "112 строк"),
+])
+def test_plural_agrees_the_number(count, text):
+    assert plural(count, "строка", "строки", "строк") == text

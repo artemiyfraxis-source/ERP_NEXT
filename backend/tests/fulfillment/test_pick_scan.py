@@ -125,7 +125,7 @@ def test_scan_without_a_waiting_position_is_refused_with_manual_pick(env):
     request = kit(client, "КБ1", "10")
     item = lot(factory, "FRX.26.0000003", "10", article="OTHER-77")
 
-    with pytest.raises(PickScanRefused, match="нет ждущей позиции с этим артикулом — подбери позицию вручную"):
+    with pytest.raises(PickScanRefused, match="нет ждущей позиции с этим артикулом — подберите позицию вручную"):
         pick_scan(PROJECT, "FRX.26.0000003", KEEPER, NOW, factory)
 
     assert reserved_on(factory, item.id) == Decimal("0")
@@ -181,7 +181,7 @@ def test_grn_with_several_packages_needs_the_package_label(env):
 
 @pytest.mark.parametrize(("code", "text"), [
     ("12C7B", "не этикетка ГРН"),
-    ("FRX.26.0009999", "не найден на складе — подбери позицию вручную"),
+    ("FRX.26.0009999", "не найден на складе — подберите позицию вручную"),
 ])
 def test_not_a_known_grn_is_refused(env, code, text):
     client, factory = env

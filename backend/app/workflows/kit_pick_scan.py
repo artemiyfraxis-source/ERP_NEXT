@@ -10,12 +10,13 @@ from datetime import date, datetime
 from uuid import UUID
 
 from app.modules.fulfillment.application import kit_key, kit_lot_refusal
-from app.modules.fulfillment.domain import project_of
+from app.modules.fulfillment.domain import kb_number, kit_title, plural, project_of
 from app.modules.fulfillment.pick_scan import (
     PickLotCommand,
     PickScanRefused,
     PickScanResult,
     _item,
+    _label,
     choose_position,
     lot_for_waiting,
     other_kb_refusal,
@@ -28,6 +29,7 @@ from app.modules.procurement.domain import project_key
 from app.modules.production.plan import kit_stage_key
 from app.modules.warehouse.domain import StockLot, WarehouseValidationError
 from app.modules.warehouse.scan import lot_matches, parse_scan
+from app.shared import article_match
 from app.shared.identity import Actor
 
 from .kit_start import kit_starts_many
@@ -38,14 +40,14 @@ def scanned_lots(uow, code: str) -> list[StockLot]:
     scanned = parse_scan(code)
     if scanned.grn is None:
         raise PickScanRefused(
-            f"«{scanned.text or '—'}» — не этикетка ГРН: отсканируй ГРН партии или подбери позицию вручную"
+            f"«{scanned.text or '—'}» — не этикетка ГРН: отсканируйте ГРН партии или подберите позицию вручную"
         )
     lots = [
         lot for lot in uow.warehouse.with_grn_ending(scanned.grn.tail)
         if lot_matches(scanned.grn, lot.grn, lot.package)
     ]
     if not lots:
-        raise PickScanRefused(f"ГРН {scanned.text} не найден на складе — подбери позицию вручную")
+        raise PickScanRefused(f"ГРН {scanned.text} не найден на складе — подберите позицию вручную")
     with_stock = [lot for lot in lots if lot.balance > 0]
     if not with_stock:
         raise PickScanRefused(f"ГРН {scanned.text}: партия пуста — на складе ничего не осталось")
@@ -64,7 +66,7 @@ def _single_lot(lots: list[StockLot], refusal: Callable[[StockLot], str | None])
     if len(usable) > 1:
         packages = ", ".join(lot.package or "—" for lot in usable)
         raise PickScanRefused(
-            f"У ГРН {usable[0].grn} несколько пакетов ({packages}) — отсканируй этикетку пакета или подбери вручную"
+            f"У ГРН {usable[0].grn} несколько пакетов ({packages}) — отсканируйте этикетку пакета или подберите вручную"
         )
     return usable[0]
 
@@ -100,26 +102,65 @@ def _project_order(project: str) -> tuple:
     )
 
 
-def scan_project(uow, lot: StockLot, requests, production_factory: Callable[[], object] | None, on_date: date) -> str:
-    """Проект для скана без выбранного проекта, среди проектов, где партию точно ждёт открытая позиция в той же единице
-    и которым партия выдаётся и хоть что-то из неё свободно:
+def _manual_order(request) -> tuple:
+    """Заявки без проекта — после проектов, по номеру заявки."""
+    return (1, 0, request.number)
+
+
+def lookalike_refusal(lot: StockLot, requests) -> str | None:
+    """Партия только похожа на ждущую позицию (нечёткое совпадение `article_match`, как «на складе похожее» в окне):
+    скан её сам не берёт (похожее проверяет человек), но отказ называет проект и КБ, где её ждут, и путь — «Выбрать…».
+    Не похожа ни на одну — None."""
+    found = []
+    for request in requests:
+        for line in request.lines:
+            if not line.waiting:
+                continue
+            match = article_match.match_lot(line.article, line.name, lot.article, lot.name)
+            if match is not None and match.kind != article_match.EXACT:
+                project = project_of(request.purpose)
+                order = (0, _project_order(project)) if project else _manual_order(request)
+                found.append(((order, kb_number(request.purpose) or 0, request.number), request, line))
+    if not found:
+        return None
+    _key, request, line = min(found, key=lambda item: item[0])
+    where = kit_title(request.purpose, request.number)
+    others = len({item[1].id for item in found}) - 1
+    more = f" и ещё {plural(others, 'заявка', 'заявки', 'заявок')}" if others else ""
+    return (
+        f"{_label(lot)}: партия только похожа на «{line.name or line.article}» — её ждёт {where}{more}. Проверьте "
+        "партию и возьмите через «Выбрать…» в строке позиции"
+    )
+
+
+def scan_project(
+    uow, lot: StockLot, requests, production_factory: Callable[[], object] | None, on_date: date,
+) -> tuple[str, UUID | None]:
+    """Куда идёт скан без выбранного проекта — (проект, None) или ("", заявка без проекта), среди тех, где партию точно
+    ждёт открытая позиция в той же единице и которым партия выдаётся и хоть что-то из неё свободно:
     1) проект, который держит или владеет партией («Со склада» проекта или резерв техкарты ждущей КБ — не чужой КБ
        того же проекта; давальческое — его);
     2) чья ждущая КБ раньше всех уходит в цех (самое раннее `planned_start` живого задания; без плана — в конце);
-    3) номер проекта.
+    3) номер проекта; заявки без проекта («708К.2 / КБ1», заведены вручную) — каждая сама по себе, после проектов.
     Нигде не ждут — отказ «подберите вручную» (ждут только в другой единице — отказ про единицу; партию целиком
-    держит резерв техкарты другой КБ ждущего проекта — отказ, какой КБ)."""
+    держит резерв техкарты другой КБ ждущего проекта — отказ, какой КБ; партия только похожа — отказ с проектом и КБ,
+    где её ждут)."""
+    requests = list(requests)
     by_project: dict[str, list] = {}
+    manual: list = []
     for request in requests:
         project = project_of(request.purpose).strip()
         if project:
             by_project.setdefault(project_key(project), []).append(request)
-    candidates: list[tuple[str, list, tuple[str, str], bool]] = []
+        else:
+            manual.append(request)
+    candidates: list[tuple[str, list, tuple[str, str], bool, object]] = []
     mismatch: str | None = None
     held_by_kb: str | None = None
-    for group in by_project.values():
-        project = project_of(group[0].purpose).strip()
-        ordered = project_requests(group, project)
+    groups = [(project_of(group[0].purpose).strip(), None, group) for group in by_project.values()]
+    groups += [("", request, [request]) for request in sorted(manual, key=lambda request: request.number)]
+    for project, single, group in groups:
+        ordered = project_requests(group, project) if single is None else group
         item = choose_position(lot, ordered)
         if item is None:
             mismatch = mismatch or unit_mismatch(lot, ordered)
@@ -133,14 +174,15 @@ def scan_project(uow, lot: StockLot, requests, production_factory: Callable[[], 
                 held_by_kb = held_by_kb or other_kb_refusal(lot, project, found.other_kbs)
             continue
         owns = lot.grn_category == "CSM" and lot.grn_contract_version is not None  # прошёл проверку владельца
-        candidates.append((project, ordered, wanted, owns or found.holds))
+        candidates.append((project, ordered, wanted, owns or found.holds, single))
     if not candidates:
         raise PickScanRefused(
-            held_by_kb or mismatch or "Нет позиции под эту партию ни в одном наборе — подберите вручную"
+            held_by_kb or mismatch or lookalike_refusal(lot, requests)
+            or "Нет позиции под эту партию ни в одном наборе — подберите вручную"
         )
-    starts = kit_starts_many(production_factory, [project for project, *_rest in candidates])
+    starts = kit_starts_many(production_factory, [project for project, *_rest in candidates if project])
     ranked: list[tuple] = []
-    for project, ordered, wanted, holds in candidates:
+    for project, ordered, wanted, holds, single in candidates:
         planned = [
             start.planned_start for request in ordered
             if any(line.waiting and _item(line) == wanted and same_lot_unit(lot, line) for line in request.lines)
@@ -148,7 +190,11 @@ def scan_project(uow, lot: StockLot, requests, production_factory: Callable[[], 
             and (start := starts.get(kit_stage_key(*found))) is not None and start.planned_start is not None
         ]
         earliest = min(planned) if planned else None
-        ranked.append(((not holds, earliest is None, earliest or datetime.min, _project_order(project)), project))
+        order = _manual_order(single) if single is not None else (0, _project_order(project))
+        ranked.append((
+            (not holds, earliest is None, earliest or datetime.min, order),
+            (project, single.id if single is not None else None),
+        ))
     return min(ranked, key=lambda pair: pair[0])[1]
 
 
@@ -156,9 +202,13 @@ def pick_scan_any(
     code: str, actor: Actor, now: datetime, uow_factory: Callable[[], object],
     production_factory: Callable[[], object] | None,
 ) -> tuple[str, PickScanResult]:
-    """Скан ГРН с доски без выбранного проекта: партия → проект (`scan_project`) → резерв по текущим версиям заявок —
-    скан действует на физическую партию, а не на прежний вид доски."""
+    """Скан ГРН с доски без выбранного проекта: партия → проект или заявка без проекта (`scan_project`) → резерв по
+    текущим версиям заявок — скан действует на физическую партию, а не на прежний вид доски."""
     with uow_factory() as uow:
         lot = _single_lot(scanned_lots(uow, code), _issuable(now.date()))
-        project = scan_project(uow, lot, list(uow.fulfillment.open_requests()), production_factory, now.date())
-    return project, pick_lot(PickLotCommand(project=project, lot_id=lot.id, actor=actor, now=now), uow_factory)
+        project, request_id = scan_project(
+            uow, lot, list(uow.fulfillment.open_requests()), production_factory, now.date(),
+        )
+    return project, pick_lot(
+        PickLotCommand(project=project, lot_id=lot.id, actor=actor, now=now, request_id=request_id), uow_factory,
+    )
