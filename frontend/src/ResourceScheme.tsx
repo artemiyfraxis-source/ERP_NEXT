@@ -1,6 +1,6 @@
 /** Схема ПФ выбранной КБ под Гантом: общая схема `PfScheme` (те же номера, раскладка и стрелки, что в ЭТК и задании);
  *  планированию принадлежит содержимое блока — кто/когда назначен, пунктир автоплана, «На Ганте», перетаскивание на человека. */
-import { useLayoutEffect, useMemo, useRef, type DragEvent } from "react";
+import { useMemo, type DragEvent } from "react";
 import { kbLabel } from "./format";
 import { momentText, pfSchemeInput, type PfPlanOperation } from "./pfGraph";
 import { PfScheme, type PfBlockContext, type PfSchemeGeometry } from "./PfScheme";
@@ -79,24 +79,18 @@ type BodyProps = ResourceSchemeProps & { ghostOf: Map<PfKey, GhostSlot>; free: P
 
 function PfSchemeBody(props: BodyProps) {
   const { kb, nodes, ghostOf, selected, onSelect, onDragStart, candidates, onPickCandidate, onShowOnGantt, canEdit, free, chosen } = props;
-  const wrap = useRef<HTMLDivElement>(null);
   const quantity = Number(kb?.task.run ?? kb?.task.quantity) || 0;
   const input = useMemo(() => pfSchemeInput(nodes, quantity), [nodes, quantity]);
   const byKey = useMemo(() => new Map(nodes.map((node) => [node.key, node])), [nodes]);
   const freeKeys = useMemo(() => new Set(free.map((node) => node.key)), [free]);
   const statusKind = (node: PfNode) => statusOf(node, ghostOf.get(node.key)).kind;
 
-  // Блок рисует общая схема, поэтому «тянуть можно» ставится на её блок (`data-pf`) здесь: перед нажатием и после перерисовки.
-  const markDraggable = () => wrap.current?.querySelectorAll<HTMLElement>("[data-pf]").forEach((element) => {
-    element.setAttribute("draggable", canEdit && freeKeys.has(element.dataset.pf ?? "") ? "true" : "false");
-  });
-  useLayoutEffect(markDraggable);
-
-  const dragStart = (event: DragEvent<HTMLDivElement>) => {
-    const key = (event.target as HTMLElement).closest?.("[data-pf]")?.getAttribute("data-pf") ?? "";
-    if (!canEdit || !freeKeys.has(key)) { event.preventDefault(); return; }
-    event.dataTransfer?.setData(DRAG_PF, key);
-    onDragStart(key, event);
+  const dragProps = (key: PfKey) => {
+    if (!canEdit || !freeKeys.has(key)) return { draggable: false };
+    return {
+      draggable: true,
+      onDragStart: (event: DragEvent<HTMLElement>) => { event.dataTransfer?.setData(DRAG_PF, key); onDragStart(key, event); },
+    };
   };
 
   const suggestion = chosen && canEdit
@@ -145,13 +139,13 @@ function PfSchemeBody(props: BodyProps) {
       style={{ left: rect.x + rect.width - 6, top: rect.y + rect.height / 2 }}>{mark}</span>;
   }) : null;
 
-  return <div className="rs-body" ref={wrap} onDragStart={dragStart} onPointerDownCapture={markDraggable}>
+  return <div className="rs-body">
     <PfScheme<PfPlanOperation>
       route={input.route} list={input.list} batch={quantity} title={(operation) => operation.title} summary={false}
       lead={<div className="rs-sug" aria-live="polite">{suggestion}</div>}
       zoomKey={`plan:${kb?.task.techcard_id ?? kb?.task.id ?? ""}`}
       selected={selected} onSelect={(key) => { if (key === null || freeKeys.has(key)) onSelect(key); }}
-      renderOps={ops} blockFooter={footer} overlay={chips}
+      renderOps={ops} blockFooter={footer} overlay={chips} card={false} blockProps={({ key }) => dragProps(key)}
       blockClassName={({ key }) => { const node = byKey.get(key); return node ? `rs-${statusKind(node)}${freeKeys.has(key) ? " rs-pick" : ""}` : undefined; }} />
   </div>;
 }

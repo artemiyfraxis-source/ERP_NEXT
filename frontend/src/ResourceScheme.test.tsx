@@ -115,3 +115,9 @@ it("does not select an assigned block", () => {
   fireEvent.click(container.querySelector('[data-pf="b"] .pfs-btitle') as HTMLElement);
   expect(p.onSelect).not.toHaveBeenCalledWith("b");
 });
+
+it("shows no block card for the selected block (the block itself carries everything)", () => {
+  const { container } = render(<ResourceScheme {...props({ selected: "c" })} />);
+  expect(container.querySelector(".pfs-pop")).toBeNull();
+  expect(container.querySelector('[data-pf="c"]')?.getAttribute("draggable")).toBe("true");
+});

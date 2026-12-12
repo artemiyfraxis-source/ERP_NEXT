@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import type { EtkRoute } from "./api";
 import type { PfArt } from "./etkPfArt";
 import { etkPfComponentInputs, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, formatDuration, formatTimeTotal, opNumber, timeNotSet,
@@ -123,6 +123,11 @@ export interface PfSchemeProps<T extends PfSchemeOperation> {
   /** Слой поверх схемы в координатах окна схемы (не масштабируется). Сам слой не ловит мышь — дочерним нужен
    *  `pointer-events: auto`. */
   overlay?: (geometry: PfSchemeGeometry) => ReactNode;
+  /** Свойства самого блока для переноса его мышью («draggable», «onDragStart», «onDragEnd»): планирование тянет свободный ПФ на строку
+   *  человека. Блок вне фона: щелчок по нему схему не двигает (рука тянет только фон). */
+  blockProps?: (context: PfBlockContext<T>) => Pick<HTMLAttributes<HTMLElement>, "draggable" | "onDragStart" | "onDragEnd"> | undefined;
+  /** false — без карточки выбранного блока (планирование: в ней нет ничего, чего нет в блоке). */
+  card?: false;
   /** Щелчок по блоку (кроме кнопок внутри) — вместе с выбором. */
   onBlockClick?: (key: string, context: PfBlockContext<T>) => void;
 }
@@ -201,7 +206,7 @@ type Zoom = { scale: number | null; dx: number; dy: number };
 export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const { route, list, batch, title, opNote, marked, onPick, onOpenPf, taskHref, art, summary = true, actions, lead, headNote, only, mine,
     orientation: orientationProp = "auto", compact: compactProp = "auto", zoomKey, wheelZoom = true, progress,
-    renderOps, blockFooter, blockClassName, overlay, onBlockClick } = props;
+    renderOps, blockFooter, blockClassName, overlay, onBlockClick, blockProps } = props;
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const canvas = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
@@ -474,7 +479,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const own = blockClassName?.(context);
     const time = pfMinutes(node.unitMinutes, node.unknownOperations);
     const select = () => { if (picked !== node.key) setPicked(node.key); };
-    return <section key={node.key} data-pf={node.key} aria-label={`${label} · ${node.name}`} aria-current={active === node.key ? "step" : undefined}
+    return <section key={node.key} {...blockProps?.(context)} data-pf={node.key} aria-label={`${label} · ${node.name}`} aria-current={active === node.key ? "step" : undefined}
       className={`pfs-block${node.kit ? " kit" : ""}${node.final ? " final" : ""}${compact ? " pfs-compact" : ""}${picked === node.key ? " picked" : ""}${isMine ? " mine" : ""}${progress?.[node.key] ? ` st-${progress[node.key].state}` : ""}${state}${own ? ` ${own}` : ""}`}
       style={{ left: rect?.x ?? 0, top: rect?.y ?? 0, width: scheme.metrics.width }}
       onClick={() => { onBlockClick?.(node.key, context); select(); }}
@@ -507,7 +512,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   };
 
   // Карточка выбранного блока — рядом с ним, в координатах окна (не масштабируется).
-  const card = (() => {
+  const card = props.card === false ? null : (() => {
     const node = picked ? nodeOf.get(picked) : undefined;
     const rect = node ? rects.get(node.key) : undefined;
     if (!node || !rect) return null;
