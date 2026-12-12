@@ -843,3 +843,44 @@ def test_machine_family_falls_back_to_the_keyword_rule(operations, name, article
 @pytest.mark.parametrize("group, family", [(code, label) for code, label in rules.SCREEN_GROUPS.items()])
 def test_the_stored_screen_group_wins_over_the_keywords(group, family):
     assert rules.machine_family(group, ["Опрессовка"], "Пресс", "", "Supvan") == family
+
+
+def test_a_setup_of_the_wire_alone_is_recorded_and_a_completely_empty_one_is_refused(setup_world):
+    """A machine (or a setup) without parameters: the wire and the clamp are the identity the queue verdict compares, so
+    wire-only is accepted by hand and by task; nothing at all is refused."""
+    from app.modules.equipment_setup.setup_model_infrastructure import SetupConfigurationRow
+    sessions, admin, ob019, task = setup_world
+    tech = _login("tech")
+    empty = tech.post(CONFIGURE, json={"expected_version": 0, "reason": "смена ножа"}, headers=_csrf(tech))
+    assert empty.status_code == 422 and "хотя бы одно" in empty.json()["detail"]
+    blank = tech.post(CONFIGURE, json={"expected_version": 0, "task_id": str(task), "task_version": 1, "wire": "  "},
+                      headers=_csrf(tech))
+    assert blank.status_code == 422
+    by_task = tech.post(CONFIGURE, json={"expected_version": 0, "task_id": str(task), "task_version": 1,
+                                         "wire": "RTK 031"}, headers=_csrf(tech))
+    assert by_task.status_code == 200 and by_task.json()["task_status"] == "Ready" and by_task.json()["values"] == {}
+    by_hand = tech.post(CONFIGURE, json={"expected_version": 1, "contact": "Molex 1", "reason": "смена ножа"},
+                        headers=_csrf(tech))
+    assert by_hand.status_code == 200 and by_hand.json()["version"] == 2
+    with sessions() as session:
+        row = session.get(SetupConfigurationRow, ob019)
+        assert (row.wire, row.contact, row.setup_values) == ("", "Molex 1", {})
+
+
+def test_the_etk_of_a_job_is_read_by_the_technician_of_its_open_task_and_not_by_an_unrelated_operator(setup_world):
+    """The setup screens' ETK read: the operator-only `/my/…/etk` refuses a technician who is not the executor. Here the
+    technician of an open setup task made for exactly this operation, the site master and an administrator pass; an
+    operator of the site without a task, another site's master and a different operation of the same task do not."""
+    sessions, admin, ob019, task = setup_world
+    source = _login("tech").get(SETUP_CARD).json()["open_tasks"][0]["source"]
+    url = f"{SETUP_CARD}/etk?task_id={source['task_id']}&operation_id={source['operation_id']}"
+    for login in ("tech", "master"):
+        # authorised: the production task of this demo setup does not exist, so the read ends in 404, never 403
+        answer = _login(login).get(url)
+        assert answer.status_code == 404 and "не найдены" in answer.json()["detail"], (login, answer.text)
+    for login in ("fitter", "stranger", "reader"):
+        assert _login(login).get(url).status_code == 403, login
+    other = f"{SETUP_CARD}/etk?task_id={source['task_id']}&operation_id={uuid4()}"
+    assert _login("tech").get(other).status_code == 403
+    assert admin.get(url).status_code == 404
+    assert _login("tech").get(f"/api/production/setup-model/ОБ.404/etk?task_id={uuid4()}&operation_id={uuid4()}").status_code == 404

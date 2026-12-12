@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { failureText, productionApi } from "./api";
+import { ApiError, failureText } from "./api";
 import { cuttingQueueApi, type CuttingQueue as CuttingQueueData, type CuttingQueueRow } from "./cuttingQueueApi";
 import { EMPTY, formatNumber } from "./format";
 import { formatServerClock, formatServerMoment, serverDay } from "./serverTime";
@@ -27,7 +27,8 @@ const MARKING = { full: "по всей длине", ends: "по краям" } as
 /** Маркировка строки резки (как в «Очереди резки»): лазер по всей длине / по краям; у ОБ.019 без агента — подсказка. */
 const marking = (row: CuttingQueueRow) => (row.marking_mode ? MARKING[row.marking_mode] : row.laser_mark ? "лазер" : "");
 
-const pad = (value: number) => String(value).padStart(2, "0");
+/** 403: раздела нет у сотрудника — не «ошибка загрузки» и не «очередь пуста». */
+const denied = (reason: unknown) => reason instanceof ApiError && reason.status === 403;
 const today = () => serverDay(new Date());
 const num = (value: string | number | null | undefined) => formatNumber(value, { digits: 2 }) || EMPTY;
 const pieces = (value: string | number | null | undefined) => Math.max(0, Math.trunc(Number(value) || 0));
@@ -55,6 +56,10 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
   const [queueError, setQueueError] = useState("");
   const [list, setList] = useState<ManualJobsList | null>(null);
   const [error, setError] = useState("");
+  // Отказ команды карточки: остаётся на экране, пока оператор не нажмёт следующую команду (перезагрузка очереди его не стирает).
+  const [actionError, setActionError] = useState<{ head: string; why: string } | null>(null);
+  const [queueDenied, setQueueDenied] = useState(false);
+  const [cutDenied, setCutDenied] = useState(false);
   const [cutQueue, setCutQueue] = useState<CuttingQueueData | null>(null);
   const [cutError, setCutError] = useState("");
   const [setup, setSetup] = useState<UnitSetup | null>(null);
@@ -79,9 +84,11 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
     if (jobs.status === "fulfilled") { setList(jobs.value); setError(""); }
     else setError(failureText(jobs.reason, "Нет связи с ERP"));
     if (rows.status === "fulfilled") { setQueue(rows.value); setQueueError(""); }
-    else setQueueError(failureText(rows.reason, "Очередь станка не загрузилась"));
+    else { setQueueError(failureText(rows.reason, "Очередь станка не загрузилась")); setQueueDenied(denied(rows.reason)); }
+    if (rows.status === "fulfilled") setQueueDenied(false);
     if (cut.status === "fulfilled") { setCutQueue(cut.value); setCutError(""); }
-    else setCutError(failureText(cut.reason, "Строки резки не загрузились"));
+    else { setCutError(failureText(cut.reason, "Строки резки не загрузились")); setCutDenied(denied(cut.reason)); }
+    if (cut.status === "fulfilled") setCutDenied(false);
     // Наладка — подсказка, не условие работы: без ответа строка наладки молчит.
     if (unit.status === "fulfilled") setSetup(unit.value);
   }, [equipmentId, row.inventory]);
@@ -126,7 +133,7 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
   useEffect(() => {
     if (!nextCut || nextEtkKey in etks) return;
     let alive = true;
-    productionApi.operationEtk(nextCut.task_id, nextCut.operation_id)
+    machinesApi.etk(row.inventory, nextCut.task_id, nextCut.operation_id)
       .then((answer) => { if (alive) setEtks((known) => ({ ...known, [nextEtkKey]: { document: answer.card.document as Record<string, unknown>, position: answer.focus?.position ?? null } })); })
       // ЭТК не прочитана — сравниваем без допуска (только номинал), разделку коакса по слоям не подтверждаем.
       .catch(() => { if (alive) setEtks((known) => ({ ...known, [nextEtkKey]: null })); });
@@ -138,11 +145,14 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
   const verdictOf = (line: QueueLine) => line.key === next?.key
     ? setupVerdict(lineNeeds(line, keys, nextCut ? etks[nextEtkKey] ?? null : null), configuration, record)
     : identityVerdict(lineNeeds(line, keys), configuration);
-  const pendingSetup = (setup?.open_tasks ?? []).length || row.pending_setup || 0;
+  // Одно правило «ждёт наладки», как у плитки: считает строка списка (станок, где налаживает наладчик), не любое задание наладки.
+  const pendingSetup = row.pending_setup ?? 0;
 
+  /** `fallback` — что НЕ записано, словами оператора («Готово не записано: …»); к нему сервер добавляет причину отказа. */
   async function act(work: () => Promise<unknown>, done: string, fallback: string): Promise<boolean> {
     setBusy(true);
     setNotice("");
+    setActionError(null);
     try {
       await work();
       setNotice(done);
@@ -150,7 +160,7 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
       await reload();
       return true;
     } catch (reason) {
-      setError(failureText(reason, fallback));
+      setActionError({ head: fallback, why: failureText(reason, "") });
       await reload();
       return false;
     } finally { setBusy(false); }
@@ -159,7 +169,7 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
   /** «Взять в работу»: та же команда, что «Начать работу» по строке очереди (источник — строка, план — остаток). */
   const take = (item: MachineQueueRow) => act(() => manualJobsApi.start({ equipment_id: equipmentId, purpose: [item.project, item.item, item.step].filter(Boolean).join(" · "),
     wire: "", contact: "", length_mm: "", quantity_planned: pieces(item.left) || null, reference_id: null,
-    source: { task_id: item.task_id, operation_id: item.operation_id, etk_position: item.etk_position } }), "Работа начата", "Работа не начата");
+    source: { task_id: item.task_id, operation_id: item.operation_id, etk_position: item.etk_position } }), "Работа начата", "Работа не начата — не записано");
 
   const cutRetry = useRef<{ payload: string; key: string } | null>(null);
   const cutDone = (item: CuttingQueueRow, quantity: number) => {
@@ -168,14 +178,16 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
     return act(async () => {
       await cuttingQueueApi.done(item.task_id, item.operation_id, quantity, cutRetry.current!.key, "", equipmentId);
       cutRetry.current = null;
-    }, `Готово: ${item.project} · ${item.item} · ${quantity} шт`, "Не удалось записать готовое");
+    }, `Готово: ${item.project} · ${item.item} · ${quantity} шт`, "Готово не записано");
   };
 
+  // Оба чтения очереди отказали с 403: нет раздела «Задания» — об очереди сказать нечего (не «пуста», не «следующая»).
+  const noAccess = queueDenied && cutDenied && !lines.length;
   const state = downtime
     ? { tone: "warn", word: "Простой", text: `${downtime.reason_name}${downtime.comment ? ` · ${downtime.comment}` : ""} · с ${clock(downtime.started_at)}` }
     : job
       ? { tone: "ok", word: "Работает", text: `${job.number} · ${job.source?.label || job.purpose} · с ${clock(job.started_at)} · ${job.operator}` }
-      : { tone: "neutral", word: "Свободен", text: next ? `следующая: ${nextText(next)}` : "очередь пуста" };
+      : { tone: "neutral", word: "Свободен", text: noAccess ? "очередь станка вам не открыта" : next ? `следующая: ${nextText(next)}` : "очередь пуста" };
   const nextVerdict = next && !nextPending && setup ? verdictOf(next) : null;
   // Когда записана наладка — по журналу наладки (его время верно и на SQLite стенда), иначе по самой записи.
   const setupAt = [...(setup?.history ?? [])].map((item) => item.at).sort().pop() ?? configuration?.set_at ?? null;
@@ -201,13 +213,13 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
         <span className="mw-sub">счёт вручную</span>
         {editable && <span className="mw-status-act">
           {downtime ? <button type="button" className="secondary" disabled={busy}
-            onClick={() => void act(() => manualJobsApi.stopDowntime(downtime.id), "Простой закончен", "Не удалось закончить простой")}>Закончить простой</button>
+            onClick={() => void act(() => manualJobsApi.stopDowntime(downtime.id), "Простой закончен", "Простой не закончен — не записано")}>Закончить простой</button>
             : <button type="button" className="secondary" disabled={busy} aria-expanded={stopForm}
               onClick={() => { setStopForm((open) => !open); loadOptions(); }}>Простой…</button>}
         </span>}
       </div>
       {stopForm && !downtime && editable && <DowntimeForm reasons={options?.reasons ?? []} busy={busy} cancel={() => setStopForm(false)}
-        submit={async (reason, comment) => { if (await act(() => manualJobsApi.startDowntime(equipmentId, reason, comment), "Простой начат", "Не удалось начать простой")) setStopForm(false); }} />}
+        submit={async (reason, comment) => { if (await act(() => manualJobsApi.startDowntime(equipmentId, reason, comment), "Простой начат", "Простой не начат — не записано")) setStopForm(false); }} />}
       <div className={`mw-setup${nextVerdict && nextVerdict.kind !== "fits" && nextVerdict.kind !== "none" ? " is-needed" : ""}`} role="group" aria-label="Наладка станка">
         <span className="mw-setup-label">Наладка</span>
         <span className="mw-setup-body"><span className="mw-setup-text">{configuration
@@ -220,20 +232,24 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
         <button type="button" className="secondary" onClick={openSetup}>Наладка…</button>
       </div>
       {error && <p className="error-banner" role="alert">{error}</p>}
+      {actionError && <div className="error-banner mw-action-error" role="alert">
+        <span><b>{actionError.head}.</b> {actionError.why}{actionError.why && !/[.!]$/.test(actionError.why) ? "." : ""} Исправьте и нажмите ещё раз — набранное сохранено.</span>
+        <button type="button" className="secondary small" onClick={() => setActionError(null)}>Понятно</button></div>}
       {notice && <p className="success-banner" role="status">{notice}</p>}
 
       {job && <NowBlock key={`${job.id}:${job.version}`} job={job} row={running} editable={editable} busy={busy}
-        record={(total, done) => void act(() => manualJobsApi.progress(job.id, job.version, total), done, "Не удалось записать «Сделано»")}
+        record={(total, done) => void act(() => manualJobsApi.progress(job.id, job.version, total), done, "«Сделано» не записано")}
         finish={(good, defect, reason) => void act(() => manualJobsApi.finish(job.id, {
           version: job.version, good, defect, defect_reason: reason, material: job.source ? "not_issued" : "pending",
-          material_note: job.source ? SOURCE_MATERIAL : "" }), `Работа ${job.number} завершена`, "Не удалось завершить работу")}
-        cancel={(reason) => void act(() => manualJobsApi.cancel(job.id, job.version, reason), `Работа ${job.number} отменена`, "Не удалось отменить работу")} />}
+          material_note: job.source ? SOURCE_MATERIAL : "" }), `Работа ${job.number} завершена`, "Работа не завершена — не записано")}
+        cancel={(reason) => void act(() => manualJobsApi.cancel(job.id, job.version, reason), `Работа ${job.number} отменена`, "Работа не отменена — не записано")} />}
 
       <section className="mw-queue" aria-label="Очередь станка">
-        <h3 className="mw-h">Очередь станка <span className="mw-sub">· {lines.length} {lines.length === 1 ? "строка" : lines.length > 1 && lines.length < 5 ? "строки" : "строк"}{showCut ? " · шаги ЭТК и резка вместе" : ""}</span></h3>
-        {queueError && <p className="error-banner" role="alert">{queueError}</p>}
-        {cutError && <p className="error-banner" role="alert">{cutError}</p>}
-        {!queue && !queueError ? <p className="empty">Загрузка…</p>
+        <h3 className="mw-h">Очередь станка {!noAccess && <span className="mw-sub">· {lines.length} {lines.length === 1 ? "строка" : lines.length > 1 && lines.length < 5 ? "строки" : "строк"}{showCut ? " · шаги ЭТК и резка вместе" : ""}</span>}</h3>
+        {noAccess ? <p className="warning-inline" role="status">Очередь станка вам не открыта — нужен раздел «Задания».</p> : <>
+          {queueError && !queueDenied && <p className="error-banner" role="alert">{queueError}</p>}
+          {cutError && !cutDenied && <p className="error-banner" role="alert">{cutError}</p>}</>}
+        {noAccess ? null : !queue && !queueError ? <p className="empty">Загрузка…</p>
           : !lines.length ? <p className="empty">В очереди станка пусто — задания с операциями для этого станка появятся здесь.</p>
             : <div className="table-wrap mw-table-wrap"><table className="grid mw-table">
               <thead><tr><th>Проект · КБ</th><th>Провод или операция</th><th className="num">Длина, мм</th>
@@ -275,6 +291,9 @@ function QueueRow({ line, current, next, showCut, verdict, editable, busy, runni
   pick: () => void; take: (row: MachineQueueRow) => void; done: (row: CuttingQueueRow, quantity: number) => Promise<boolean>;
 }) {
   const [typed, setTyped] = useState<string | null>(null);
+  // Итог последней «Готово» этой строки и отказ: рядом с кнопкой, пока оператор не набрал новое число.
+  const [recorded, setRecorded] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
   const left = pieces(line.row.left);
   const warnings = line.row.warnings ?? [];
   const what = line.kind === "cut" ? line.row.wire_name || line.row.wire || EMPTY : line.row.step;
@@ -290,9 +309,16 @@ function QueueRow({ line, current, next, showCut, verdict, editable, busy, runni
     const blocked = line.row.blocked;
     action = blocked ? <span className="mw-why tone-warn" title={blocked}>{blocked}</span>
       : editable ? <form className="mw-done" aria-label={`Готово · ${line.row.project} · ${line.row.item}`} onClick={(event) => event.stopPropagation()}
-        onSubmit={(event) => { event.preventDefault(); if (quantity && quantity > 0) void done(line.row, quantity).then((ok) => { if (ok) setTyped(null); }); }}>
-        <input type="text" inputMode="numeric" autoComplete="off" aria-label="Сколько готово, шт" value={typed ?? String(left)} onChange={(event) => setTyped(event.target.value)} />
+        onSubmit={(event) => { event.preventDefault(); if (quantity && quantity > 0) void done(line.row, quantity).then((ok) => {
+          setFailed(!ok);
+          // Частичная сдача: поле остаётся пустым — второе нажатие не отправит весь остаток; итог — рядом с кнопкой.
+          if (ok) { setRecorded(quantity); setTyped(""); }
+        }); }}>
+        <input type="text" inputMode="numeric" autoComplete="off" aria-label="Сколько готово, шт" value={typed ?? String(left)} placeholder={recorded ? "сколько ещё" : undefined}
+          aria-invalid={failed || undefined} onChange={(event) => { setTyped(event.target.value); setRecorded(null); setFailed(false); }} />
         <button type="submit" className="primary" disabled={busy || !quantity}>Готово{quantity ? ` · ${quantity} шт` : ""}</button>
+        {failed && <span className="mw-done-result tone-danger" role="status">не записано</span>}
+        {!failed && recorded !== null && <span className="mw-done-result tone-ok" role="status">записано {recorded} шт</span>}
       </form> : <span className="mw-sub">ждёт</span>;
   }
   return <tr className={`${current ? "mw-current" : ""}${line.kind === "step" && line.row.job ? " mw-running" : ""}`} aria-current={current ? "true" : undefined} onClick={pick}>

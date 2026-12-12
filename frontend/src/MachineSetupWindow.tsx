@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { failureText, productionApi } from "./api";
+import { failureText } from "./api";
 import { cuttingQueueApi, type CuttingQueueRow } from "./cuttingQueueApi";
 import { EMPTY, formatNumber } from "./format";
 import { machineQueueApi, type MachineQueueRow } from "./machineQueueApi";
@@ -90,7 +90,7 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
     if (!source) { setEtk(null); return; }
     let alive = true;
     setEtk({ key: sourceKey, etk: null, error: "", done: false });
-    productionApi.operationEtk(source.taskId, source.operationId)
+    machinesApi.etk(inventory, source.taskId, source.operationId)
       .then((answer) => {
         if (!alive) return;
         setEtk({ key: sourceKey, etk: { document: answer.card.document as Record<string, unknown>, position: source.position ?? answer.focus?.position ?? null }, error: "", done: true });
@@ -227,8 +227,8 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
         {etkLoading && <p className="ms-sub" role="status">Читаю ЭТК работы…</p>}
         {etkError && <p className="warning-inline" role="alert">ЭТК работы не прочитана ({etkError}) — допуск не показан, наладка запишется с пометкой «не сверено с ЭТК».</p>}
         {looseStrip && <p className="ms-note">Разделка работы: <b className="ms-num">{looseStrip}</b> — по слоям в ЭТК не задана, сверьте пробу с чертежом.</p>}
-        {rows.length > 0 ? <div className="table-wrap"><table className="grid ms-table">{head}<tbody>{mainRows.map(tableRow)}</tbody></table></div>
-          : <p className="ms-sub">Параметры наладки для этого станка не заданы в БД.ОБ — запишите провод или клемму.</p>}
+        {params.length === 0 && <p className="ms-sub">Параметры наладки для этого станка не заданы в БД.ОБ — запишите провод или клемму.</p>}
+        {rows.length > 0 && <div className="table-wrap"><table className="grid ms-table">{head}<tbody>{mainRows.map(tableRow)}</tbody></table></div>}
         {more.length > 0 && <details className="ms-more">
           <summary>Ещё параметры <span className="ms-sub">· {more.length}</span></summary>
           <div className="table-wrap"><table className="grid ms-table">{head}<tbody>{more.map(tableRow)}</tbody></table></div>
