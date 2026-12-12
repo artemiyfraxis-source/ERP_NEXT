@@ -300,7 +300,7 @@ export function dayHours(operatorId: string, day: string, tasks: ProductionTask[
   return windowsOf(operatorId, tasks, shift, "", load).reduce((sum, window) => sum + windowDayHours(window.start, window.finish, day, shift), 0);
 }
 
-// Затянувшиеся доли монтажника в этот день — подписью ячейки: «затянулось: ПФ-12 · Ветвь … · 708К.4 · КБ1».
+// Затянувшиеся доли монтажника в этот день — подписью ячейки: «затянулось: ПФ 12 · Ветвь … · 708К.4 · КБ1».
 export function overrunsOn(operatorId: string, day: string, tasks: ProductionTask[], shift: ProductionShift, load?: LoadClock) {
   return windowsOf(operatorId, tasks, shift, "", load)
     .filter((window) => window.overrun && windowDayHours(window.start, window.finish, day, shift) > 0)

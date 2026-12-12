@@ -1495,9 +1495,9 @@ it("shows a semi-finished task card: ПФ name, operation numbers, inputs and co
   mockMine({ ...task.operations[0], position: 3, stage: "Опрессовка", first: false,
     etk_ops: [{ position: 5, code: "OP-5", stage: "Зачистка" }, { position: 6, code: "OP-6", stage: "Опрессовка" }, { position: 7, code: "OP-7", stage: "Контроль" }] });
   render(<ProductionPage principal={pfPrincipal} mine />);
-  expect(await screen.findByText("ПФ-3 · Опрессовка")).toBeInTheDocument();
+  expect(await screen.findByText("ПФ 3 · Опрессовка")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Инструкция" })).toBeInTheDocument();
-  await openJob("ПФ-3 · Опрессовка");
+  await openJob("ПФ 3 · Опрессовка");
   expect(screen.getByText("оп. 05–07")).toBeInTheDocument();
   expect(await screen.findByText(/Получить от предыдущей задачи/)).toBeInTheDocument();
   expect(await screen.findByText(/180К\.11·КБ1·13\.10·Б07·3/)).toBeInTheDocument();
