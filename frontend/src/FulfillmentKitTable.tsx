@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, failureText, fulfillmentApi, UnknownResultError, type FulfillmentCandidate, type FulfillmentFound, type FulfillmentFoundItem, type FulfillmentFoundLot, type FulfillmentLine, type FulfillmentLot, type FulfillmentRequest, type FulfillmentScanResult, type FulfillmentTakeItem } from "./api";
 import { matchesWords } from "./DataTable";
 import { absentMark, bindPosition, bulkApi, BulkLotsPanel, isOffBook, OffBookQtyPopover, type BulkPosition } from "./FulfillmentBulkLots";
@@ -264,6 +264,8 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const [picker, setPicker] = useState<{ kind: "lot" | "bulk"; key: string } | null>(null);
   // «Сколько есть?» у позиции.
   const [offBookAt, setOffBookAt] = useState<{ key: string; anchor: HTMLElement } | null>(null);
+  // Строку перечитали (кнопка-якорь ушла из документа): окошко к мёртвому узлу не держим — иначе оно вернётся в угол экрана.
+  useLayoutEffect(() => { if (offBookAt && !offBookAt.anchor.isConnected) setOffBookAt(null); });
   const [fixing, setFixing] = useState<Pair | null>(null);
   // Строка, чья раскладка по КБ видна под таблицей: последняя взятая или та, где кладовщик сейчас (фокус, щелчок).
   const [focusKey, setFocusKey] = useState<string | null>(null);
@@ -477,7 +479,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                 : "—"}</td>
               <td className="kit-act">
                 <CardMenu items={items} label={row.item.name} />
-                {offBookAt?.key === key && (() => {
+                {offBookAt?.key === key && offBookAt.anchor.isConnected && (() => {
                   const bulk = bulkOf(row);
                   return <OffBookQtyPopover anchor={offBookAt.anchor} name={row.item.name} unit={unit} max={num(row.item.waiting)}
                     scope={bulk.kbs.length > 1 ? `по ${bulk.kbs.length} КБ` : undefined} busy={busy} onCancel={() => setOffBookAt(null)}

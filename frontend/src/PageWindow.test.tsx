@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InlineField } from "./InlineField";
 import { PageWindow, sizeOfWidth } from "./PageWindow";
@@ -257,5 +258,54 @@ describe("PageWindow: ловушка Tab", () => {
     screen.getByRole("button", { name: "в2" }).focus();
     fireEvent.keyDown(document.activeElement as Element, { key: "Tab" });
     expect(screen.getByRole("button", { name: "в1" })).toHaveFocus();
+  });
+});
+
+describe("PageWindow: ловушка Tab — лениво и по всем видам фокуса", () => {
+  it("Tab в середине окна на 500 строк почти не считает стили и не перехватывается", () => {
+    render(<PageWindow label="Набор" close={() => {}}>
+      {Array.from({ length: 500 }, (_, index) => <div key={index}><button>строка {index}</button><button>ещё {index}</button></div>)}</PageWindow>);
+    screen.getByRole("button", { name: "строка 250" }).focus();
+    const styles = vi.spyOn(globalThis, "getComputedStyle");
+    expect(fireEvent.keyDown(document.activeElement as Element, { key: "Tab" })).toBe(true);
+    expect(fireEvent.keyDown(document.activeElement as Element, { key: "Tab", shiftKey: true })).toBe(true);
+    expect(styles.mock.calls.length).toBeLessThanOrEqual(6);
+    styles.mockRestore();
+  });
+
+  it("край окна на 500 строк: с последней кнопки на первую, с первой назад — на последнюю", () => {
+    render(<PageWindow label="Набор" close={() => {}}>
+      {Array.from({ length: 500 }, (_, index) => <button key={index}>к{index}</button>)}</PageWindow>);
+    screen.getByRole("button", { name: "к499" }).focus();
+    expect(fireEvent.keyDown(document.activeElement as Element, { key: "Tab" })).toBe(false);
+    expect(screen.getByRole("button", { name: "к0" })).toHaveFocus();
+    expect(fireEvent.keyDown(document.activeElement as Element, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(screen.getByRole("button", { name: "к499" })).toHaveFocus();
+  });
+
+  it("встроенный документ после последней кнопки — тоже элемент окна: с кнопки Tab идёт к нему, с него — по кругу", () => {
+    render(<PageWindow label="Просмотр" close={() => {}}><button>первая</button><button>последняя</button><iframe title="Документ" /></PageWindow>);
+    screen.getByRole("button", { name: "последняя" }).focus();
+    expect(fireEvent.keyDown(document.activeElement as Element, { key: "Tab" })).toBe(true);
+    const frame = screen.getByTitle("Документ");
+    frame.focus();
+    expect(fireEvent.keyDown(frame, { key: "Tab" })).toBe(false);
+    expect(screen.getByRole("button", { name: "первая" })).toHaveFocus();
+  });
+
+  it("contenteditable, summary, audio и video с controls после кнопки — есть куда идти; tabindex=-1 и отключённое — нет", () => {
+    const after = (node: ReactNode) => {
+      const view = render(<PageWindow label="Разное" close={() => {}}><button>первая</button>{node}<button tabIndex={-1}>мимо</button><button disabled>выкл</button></PageWindow>);
+      screen.getByRole("button", { name: "первая" }).focus();
+      const free = fireEvent.keyDown(document.activeElement as Element, { key: "Tab" });
+      view.unmount();
+      return free;
+    };
+    expect(after(null)).toBe(false);  // дальше нет ничего — ловушка замыкает круг
+    expect(after(<div contentEditable="true" />)).toBe(true);
+    expect(after(<details><summary>больше</summary>x</details>)).toBe(true);
+    expect(after(<audio controls />)).toBe(true);
+    expect(after(<video controls />)).toBe(true);
+    expect(after(<div contentEditable="false" />)).toBe(false);
   });
 });

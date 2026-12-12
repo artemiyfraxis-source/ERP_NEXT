@@ -202,14 +202,31 @@ export function BulkLotsPanel({ project, position, versionKey, busy, run, onClos
 /** A quantity as the input shows it: up to 6 decimals, no trailing zeros. */
 export const qtyText = (value: number) => String(Math.round(value * 1e6) / 1e6);
 
+/** Штуки не делятся: дробь не принимаем, даже если «ждут» дробное число. */
+const isPieces = (unit: string) => /^шт/i.test(unit.trim());
+
 /** «Сколько есть?»: the error for what was typed, "" — fine. A comma is a decimal point; шт of a whole need — whole. */
 export function offBookQtyError(text: string, max: number, unit: string) {
   const raw = text.trim().replace(",", ".");
-  if (!/^\d+(\.\d+)?$/.test(raw) || Number(raw) <= 0) return "Укажи число больше нуля";
+  if (!/^\d+(\.\d+)?$/.test(raw) || Number(raw) <= 0 || qtyText(Number(raw)) === "0") return "Укажи число больше нуля";
   const value = Number(raw);
   if (value > Math.round(max * 1e6) / 1e6) return `Больше, чем ждут: не больше ${qtyText(max)} ${unit}`.trimEnd();
-  if (/^шт/i.test(unit.trim()) && Number.isInteger(max) && !Number.isInteger(value)) return "В штуках — целое число";
+  if (isPieces(unit) && !Number.isInteger(value)) return "В штуках — целое число";
   return "";
+}
+
+/** Кнопка целиком за краем видимой части прокручиваемого предка (таблицы, окна) — окошку у неё делать нечего.
+ *  Предок без размера (jsdom, спрятанный) в расчёт не идёт. */
+export function anchorClipped(anchor: HTMLElement): boolean {
+  const at = anchor.getBoundingClientRect();
+  for (let node = anchor.parentElement; node && node !== document.body; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+    const box = node.getBoundingClientRect();
+    if (!box.width || !box.height) continue;
+    if (at.bottom <= box.top || at.top >= box.bottom || at.right <= box.left || at.left >= box.right) return true;
+  }
+  return false;
 }
 
 /* «Есть, не заведено» → «Сколько есть?» (owner 14.10.2026). A small popover under the button: the default is everything
@@ -237,24 +254,30 @@ export function OffBookQtyPopover({ anchor, name, unit, max, scope, busy, onConf
   const error = offBookQtyError(text, max, unit);
   const hintId = useId();
 
-  useLayoutEffect(() => {
-    const locate = () => {
-      if (!anchor || !box.current) return;
-      const at = anchor.getBoundingClientRect();
-      const width = box.current.offsetWidth || 300;
-      const height = box.current.offsetHeight || 160;
-      const left = Math.max(8, Math.min(at.right - width, window.innerWidth - width - 8));
-      const below = at.bottom + 4;
-      setPlace({ left, top: below + height > window.innerHeight - 8 && at.top - height - 4 > 8 ? at.top - height - 4 : below });
-    };
-    locate();
-    window.addEventListener("resize", locate);
-    window.addEventListener("scroll", locate, true);
-    return () => { window.removeEventListener("resize", locate); window.removeEventListener("scroll", locate, true); };
-  }, [anchor]);
-
+  // Окошко стоит у кнопки своей строки. Строка пропала (перечитали таблицу) или кнопку прокрутили за видимую часть
+  // таблицы — закрываем; иначе ставим по текущему месту кнопки: при каждой перерисовке, при прокрутке, resize и смене размера.
+  const locate = () => {
+    if (!anchor || !box.current) return;
+    if (!anchor.isConnected || anchorClipped(anchor)) { cancelRef.current(); return; }
+    const at = anchor.getBoundingClientRect();
+    const width = box.current.offsetWidth || 300;
+    const height = box.current.offsetHeight || 160;
+    const left = Math.max(8, Math.min(at.right - width, window.innerWidth - width - 8));
+    const below = at.bottom + 4;
+    const top = below + height > window.innerHeight - 8 && at.top - height - 4 > 8 ? at.top - height - 4 : below;
+    setPlace((now) => now && now.left === left && now.top === top ? now : { left, top });
+  };
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
+  useLayoutEffect(locate);
+  useEffect(() => {
+    window.addEventListener("resize", locate);
+    window.addEventListener("scroll", locate, true);
+    const watch = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(locate);
+    if (anchor) watch?.observe(anchor.closest("table") ?? anchor);
+    return () => { window.removeEventListener("resize", locate); window.removeEventListener("scroll", locate, true); watch?.disconnect(); };
+  }, [anchor]);
+
   const dismiss = (toAnchor: boolean) => { cancelRef.current(); if (toAnchor && anchor?.isConnected) anchor.focus(); };
 
   // Фокус и выделение — когда окошко уже на месте: пока `place` пуст, форма `visibility:hidden` и фокус не берёт.
@@ -266,9 +289,16 @@ export function OffBookQtyPopover({ anchor, name, unit, max, scope, busy, onConf
   }, [placed]);
 
   useEffect(() => {
-    const outside = (event: MouseEvent) => {
+    // Как у модального меню: первое нажатие мимо только закрывает окошко. Кнопка под ним («Отмена» окна набора) на это
+    // нажатие и на следующий за ним щелчок не реагирует — иначе закроется всё окно и пропадут отметки.
+    const outside = (event: Event) => {
       const target = event.target as Node;
       if (box.current?.contains(target) || anchor?.contains(target)) return;
+      event.preventDefault(); event.stopPropagation();
+      const swallow = (click: Event) => { click.preventDefault(); click.stopPropagation(); stop(); };
+      const stop = () => { document.removeEventListener("click", swallow, true); window.clearTimeout(timer); };
+      const timer = window.setTimeout(stop, 600);
+      document.addEventListener("click", swallow, true);
       cancelRef.current();
     };
     // Esc, когда фокус не в окошке (щёлкнули по его подписи): закрывает окошко, не окно под ним.
@@ -277,9 +307,10 @@ export function OffBookQtyPopover({ anchor, name, unit, max, scope, busy, onConf
       event.stopPropagation();
       dismiss(true);
     };
-    document.addEventListener("mousedown", outside);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("mousedown", outside, true);
     document.addEventListener("keydown", escape);
-    return () => { document.removeEventListener("mousedown", outside); document.removeEventListener("keydown", escape); };
+    return () => { document.removeEventListener("pointerdown", outside, true); document.removeEventListener("mousedown", outside, true); document.removeEventListener("keydown", escape); };
   }, [anchor]);
 
   // Tab ходит по кругу внутри окошка: за ним — уже чужой документ, а окно под ним держит фокус само.
@@ -296,7 +327,8 @@ export function OffBookQtyPopover({ anchor, name, unit, max, scope, busy, onConf
     event.preventDefault();
     if (busy || error) return;
     const raw = text.trim().replace(",", ".");
-    onConfirm(raw === initial ? null : String(Number(raw)));
+    const sent = qtyText(Number(raw));  // не «1e-7»: до 6 знаков, как в поле
+    onConfirm(sent === initial ? null : sent);
   };
 
   return createPortal(<form ref={box} className="offbook-pop" role="dialog" aria-label={`Сколько есть: ${name}`} noValidate
