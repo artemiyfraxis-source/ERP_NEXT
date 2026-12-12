@@ -112,8 +112,9 @@ describe("ПФ card: one basis — the batch", () => {
     expect(inputs).toHaveTextContent("Провод ПВАМ 1,5 белый — 184,8 м");
     expect(inputs).toHaveTextContent("Контакт Molex — 1 400 шт");
     const out = within(card).getByLabelText("Выход ПФ 1");
-    expect(out).toHaveTextContent("→ Провода обжаты");
-    expect(out).toHaveTextContent("1 400 шт");
+    // Выход — сколько на тираж, без повтора названия блока (T2R).
+    expect(out).toHaveTextContent("Выход: 1 400 шт на тираж");
+    expect(out).not.toHaveTextContent("Провода обжаты");
     expect(out).not.toHaveTextContent("и ещё");
   });
 
