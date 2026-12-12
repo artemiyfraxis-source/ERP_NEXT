@@ -142,14 +142,14 @@ export interface PfPlanOperation { title: string; position?: number }
 
 /** Маршрут и список для общей схемы `PfScheme`: блок на узел, номер «ПФ N» — индекс по порядку операций задания
  *  (тот же, что в ЭТК и в задании); стрелки — входы узла; минуты на изделие — норма узла на тираж / тираж. */
-export function pfSchemeInput(nodes: PfNode[], quantity: number): { route: EtkRoute; list: PfPlanOperation[] } {
+export function pfSchemeInput(nodes: PfNode[], quantity: number, kits: ReadonlySet<PfKey> = new Set()): { route: EtkRoute; list: PfPlanOperation[] } {
   const ordered = [...nodes].sort((left, right) => left.position - right.position);
   const known = new Set(ordered.map((node) => node.key));
   const finalNode = ordered.find((node) => node.final) ?? ordered[ordered.length - 1];
   const blocks = ordered.map((node, index): EtkRoute["blocks"][number] => {
     const minutes = quantity > 0 ? node.seconds / 60 / quantity : 0;
     return {
-      key: node.key, name: node.title, ops: [index + 1], final: node.key === finalNode?.key, components: [], outputs: 1, inputs: node.inputs.length,
+      key: node.key, name: node.title, ops: [index + 1], final: node.key === finalNode?.key, ...(kits.has(node.key) ? { kit: true } : {}), components: [], outputs: 1, inputs: node.inputs.length,
       minutes, unit_minutes: minutes, rolled_minutes: minutes, rolled_ops: 1,
     };
   });
@@ -159,4 +159,35 @@ export function pfSchemeInput(nodes: PfNode[], quantity: number): { route: EtkRo
     route: { source: "derived", final: finalNode?.key ?? "", blocks, edges },
     list: ordered.map((node) => ({ title: node.title, position: node.position })),
   };
+}
+
+/** Блоки-комплекты по данным задания. Признака комплекта в операции нет; запуск записывает доли комплекта во входы
+ *  потребителей (`set_shares`: штук комплекта на одно изделие потребителя, доли одного набора дают в сумме 1). Значит
+ *  источник, у которого два и больше потребителя и все доли меньше единицы, а сумма — единица (с запасом на округление до
+ *  6 знаков), — комплект. Комплект с одним потребителем от обычного блока по заданию не отличить: рисуется обычным. */
+export function pfKits(task: BoardTask): Set<PfKey> {
+  const operations = [...(task.operations ?? [])].sort((left, right) => left.position - right.position);
+  const keyById = new Map(operations.map((item) => [item.id, pfKey(task, item.position, item.id)]));
+  const shares = new Map<PfKey, number[]>();
+  for (const operation of operations) {
+    for (const input of operation.inputs ?? []) {
+      const source = keyById.get(input.operation_id);
+      const value = Number(input.per_unit);
+      if (source && Number.isFinite(value)) shares.set(source, [...(shares.get(source) ?? []), value]);
+    }
+  }
+  const kits = new Set<PfKey>();
+  shares.forEach((values, key) => {
+    if (values.length >= 2 && values.every((value) => value > 0 && value < 1) && Math.abs(values.reduce((sum, value) => sum + value, 0) - 1) <= 0.001) kits.add(key);
+  });
+  return kits;
+}
+
+/** Блоки без входов, из которых что-то идёт дальше (резка, комплектация — первая колонка). Доли комплекта с одним потребителем
+ *  равны единице и от обычной стрелки в задании не отличаются; такие блоки рисуются лёгкой связью комплекта, чтобы десятки
+ *  стрелок первой колонки не сливались в жгут. Признак «комплект» они не получают на словах: легенда о комплектах — только
+ *  когда комплект найден по долям (`pfKits`). */
+export function pfSources(nodes: PfNode[]): Set<PfKey> {
+  const used = new Set(nodes.flatMap((node) => node.inputs));
+  return new Set(nodes.filter((node) => node.inputs.length === 0 && used.has(node.key)).map((node) => node.key));
 }

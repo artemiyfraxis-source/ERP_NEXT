@@ -35,8 +35,11 @@
 .rs-ghost .rs-status, .rs-progress .rs-status { color: var(--primary); font-weight: 600; }
 .rs-second { justify-content: space-between; }
 .rs-show { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--primary); font-size: 11px; text-decoration: underline; cursor: pointer; }
-/* Метка «кто назначен» на свёрнутом блоке: кружок у правого края, по центру высоты. */
-.rs-chip { position: absolute; transform: translate(-100%, -50%); width: 16px; height: 16px; border: 1px solid var(--primary); border-radius: 50%; background: var(--card); color: var(--primary); font-size: 10px; font-weight: 700; line-height: 14px; text-align: center; pointer-events: auto; cursor: default; }
-.rs-chip-assigned, .rs-chip-progress { background: var(--primary); color: var(--card); }
-.rs-chip-done { border-color: var(--border); background: var(--panel-soft); color: var(--muted-foreground); }
-.rs-chip-ghost { border-style: dashed; }
+/* Вторая строка свёрнутого блока: состояние слева, норма на задание справа (высота — PF_COMPACT_FOOTER в PfScheme). */
+.rs-cfoot { display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 10px 4px; box-sizing: border-box; font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.rs-cstatus, .rs-cshow { flex: 1; min-width: 0; padding: 0; border: 0; background: none; font: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted-foreground); }
+.rs-cshow { color: var(--primary); text-decoration: underline dotted; cursor: pointer; }
+.rs-cfoot.rs-progress .rs-cshow, .rs-cfoot.rs-ghost .rs-cstatus { font-weight: 600; }
+.rs-cfoot.rs-done .rs-cshow { color: var(--muted-foreground); }
+/* Схема — внизу страницы, под Гантом: окно высокое, страница листается; низкое (360 px при 768) сжимало 16 блоков до 53 %. */
+.rs .pfs-canvas { min-height: max(480px, 72vh); }

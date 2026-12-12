@@ -357,3 +357,17 @@ describe("pfMinutes", () => {
     expect(pfMinutes(2, 1)).toBe("≥ 2 мин");
   });
 });
+
+describe("PfScheme — compactFooter", () => {
+  it("draws the planning line inside a folded block only, and the block is taller by the line", () => {
+    canvasSize(1310, 480);
+    const { container } = render(scheme(PF_FIXTURE_17, { compactFooter: ({ key }) => <i className="cf">{key}</i> }));
+    expect(container.querySelectorAll(".pfs-block.pfs-compact")).toHaveLength(17);
+    expect(container.querySelectorAll(".pfs-block .cf")).toHaveLength(17);
+  });
+  it("full blocks do not draw it", () => {
+    canvasSize(2560, 1300);
+    const { container } = render(scheme(PF_FIXTURE_6, { compactFooter: () => <i className="cf" /> }));
+    expect(container.querySelectorAll(".pfs-block .cf")).toHaveLength(0);
+  });
+});

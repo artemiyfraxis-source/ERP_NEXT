@@ -4,7 +4,7 @@ import type { PfArt } from "./etkPfArt";
 import { etkPfComponentInputs, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, formatDuration, formatTimeTotal, opNumber, timeNotSet,
   type EtkPfGroup, type EtkPfOperation } from "./etkRoute";
 import { CableArt } from "./RouteCanvas";
-import { PF_FIT_PADS, pfSchemeChoose, pfSchemeGraph, type PfFitOptions, type PfLayout, type PfOrientation, type PfSchemeNode } from "./pfSchemeLayout";
+import { PF_BLOCK, PF_FIT_PADS, pfSchemeChoose, pfSchemeGraph, type PfFitOptions, type PfLayout, type PfOrientation, type PfSchemeNode } from "./pfSchemeLayout";
 import { pluralRu } from "./tcGenLogic";
 import "./PfScheme.css";
 
@@ -126,6 +126,11 @@ export interface PfSchemeProps<T extends PfSchemeOperation> {
   /** Свойства самого блока для переноса его мышью («draggable», «onDragStart», «onDragEnd»): планирование тянет свободный ПФ на строку
    *  человека. Блок вне фона: щелчок по нему схему не двигает (рука тянет только фон). */
   blockProps?: (context: PfBlockContext<T>) => Pick<HTMLAttributes<HTMLElement>, "draggable" | "onDragStart" | "onDragEnd"> | undefined;
+  /** Вторая строка свёрнутого блока (планирование: часы и состояние). Блок с ней выше на `PF_COMPACT_FOOTER`: раскладка
+   *  узнаёт высоту через те же размеры, что и у полного блока (до первого замера — оценка), не из одного CSS. */
+  compactFooter?: (context: PfBlockContext<T>) => ReactNode;
+  /** false — в легенде нет строки «комплект» (блоки названы комплектами по догадке, не по признаку схемы). */
+  kitLegend?: false;
   /** false — без карточки выбранного блока (планирование: в ней нет ничего, чего нет в блоке). */
   card?: false;
   /** Щелчок по блоку (кроме кнопок внутри) — вместе с выбором. */
@@ -133,6 +138,9 @@ export interface PfSchemeProps<T extends PfSchemeOperation> {
 }
 
 /** Масштаб кнопками и колесом — в этих границах. */
+/** Высота второй строки свёрнутого блока (`compactFooter`), px: 11 px текста и поля. */
+export const PF_COMPACT_FOOTER = 20;
+
 export const PF_ZOOM_MIN = 0.3;
 export const PF_ZOOM_MAX = 2;
 const ZOOM_STEP = 0.1;
@@ -206,7 +214,7 @@ type Zoom = { scale: number | null; dx: number; dy: number };
 export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const { route, list, batch, title, opNote, marked, onPick, onOpenPf, taskHref, art, summary = true, actions, lead, headNote, only, mine,
     orientation: orientationProp = "auto", compact: compactProp = "auto", zoomKey, wheelZoom = true, progress,
-    renderOps, blockFooter, blockClassName, overlay, onBlockClick, blockProps } = props;
+    renderOps, blockFooter, blockClassName, overlay, onBlockClick, blockProps, compactFooter } = props;
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const canvas = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
@@ -293,7 +301,13 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const scheme = useMemo(() => {
     const sizes = (compact: boolean) => {
       const measured = compact ? compactSizes : fullSizes;
-      return measured.cls === `${size}|${compact ? "c" : "f"}` ? measured.map : undefined;
+      if (measured.cls === `${size}|${compact ? "c" : "f"}`) return measured.map;
+      // Свёрнутые блоки со второй строкой до замера: оценка выше на строку.
+      if (compact && compactFooter) {
+        const base = PF_BLOCK[size === "phone" ? "phone" : "compact"];
+        return new Map(graph.nodes.map((node) => [node.key, { width: base.width, height: base.compact + PF_COMPACT_FOOTER }]));
+      }
+      return undefined;
     };
     const fitView = avail > 0 ? { width: view.width, height: avail } : view;
     const chosen = pfSchemeChoose(graph, view.width > 0 ? fitView : { width: 0, height: 0 }, {
@@ -508,6 +522,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
         : context.operations.length > 0 && <ol className="pfs-bops" aria-label={`Операции ${label}`}>
           {context.operations.map(({ position, operation }) => opLine(operation, position, node.key, false))}</ol>)}
       {!compact && blockFooter?.(context)}
+      {compact && compactFooter?.(context)}
     </section>;
   };
 
@@ -666,7 +681,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     </div>
     {orientation === "LR" && <div className="pfs-foot">
       <div className="pfs-legend" aria-label="Обозначения">
-        {anyKit && <span><i className="kit" />комплект — набор деталей на всё изделие</span>}
+        {anyKit && props.kitLegend !== false && <span><i className="kit" />комплект — набор деталей на всё изделие</span>}
         <span><i className="final" />изделие</span>
         {anyPer && <span><b>×N</b> — штук на одну штуку следующего ПФ (изделия)</span>}
         {anyLabel && <span>подпись у стрелки — что передаётся (полностью — в подсказке)</span>}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoardTask, ProductionOperator, ProductionShift } from "./api";
-import { fastestFor, pfKey, pfNodes, pfSchemeInput } from "./pfGraph";
+import { fastestFor, pfKey, pfKits, pfNodes, pfSchemeInput, pfSources } from "./pfGraph";
 import type { PfNode, PlanContext } from "./resourceBoardTypes";
 
 const SHIFT: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30", breaks: [["13:00", "13:30"]], effective_hours: "8" };
@@ -140,4 +140,38 @@ describe("pfSchemeInput", () => {
     expect(route.final).toBe("b");
     expect(route.blocks[0].unit_minutes).toBe(0);
   });
+});
+
+describe("pfKits", () => {
+  const withShares = (shares: Record<string, string[]>) => {
+    const base = task(DIAMOND);
+    base.operations.forEach((operation) => {
+      const wanted = shares[operation.id];
+      if (wanted) operation.inputs = (operation.inputs ?? []).map((input, index) => ({ ...input, per_unit: wanted[index] ?? input.per_unit }));
+    });
+    return base;
+  };
+  it("a source whose shares to two or more consumers are fractions summing to one is a kit", () => {
+    const kits = pfKits(withShares({ b: ["0.5"], c: ["0.5"] }));
+    expect([...kits]).toEqual(["a"]);
+  });
+  it("whole-piece arrows, a single consumer and shares that do not sum to one are not kits", () => {
+    expect(pfKits(task(DIAMOND)).size).toBe(0);
+    expect(pfKits(withShares({ b: ["0.5"], c: ["0.3"] })).size).toBe(0);
+    expect(pfKits(task([{ id: "a", position: 1, code: "CUT", inputs: [] }, { id: "b", position: 2, code: "CUT", inputs: ["a"] }])).size).toBe(0);
+  });
+  it("rounding of the shares to six digits still counts", () => {
+    const kits = pfKits(withShares({ b: ["0.142858"], c: ["0.857142"] }));
+    expect(kits.has("a")).toBe(true);
+  });
+  it("pfSchemeInput marks the blocks given as kits", () => {
+    const { route } = pfSchemeInput(pfNodes(task(DIAMOND), plan()), 10, new Set(["a"]));
+    expect(route.blocks.map((block) => Boolean(block.kit))).toEqual([true, false, false, false]);
+  });
+});
+
+it("pfSources: blocks without inputs that feed something", () => {
+  const nodes = pfNodes(task(DIAMOND), plan());
+  expect([...pfSources(nodes)]).toEqual(["a"]);
+  expect(pfSources(pfNodes(task([{ id: "x", position: 1, code: "CUT", inputs: [] }]), plan())).size).toBe(0);
 });

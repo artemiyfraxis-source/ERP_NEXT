@@ -2,8 +2,8 @@
  *  планированию принадлежит содержимое блока — кто/когда назначен, пунктир автоплана, «На Ганте», перетаскивание на человека. */
 import { useMemo, type DragEvent } from "react";
 import { kbLabel } from "./format";
-import { momentText, pfSchemeInput, type PfPlanOperation } from "./pfGraph";
-import { PfScheme, type PfBlockContext, type PfSchemeGeometry } from "./PfScheme";
+import { momentText, pfKits, pfSchemeInput, pfSources, type PfPlanOperation } from "./pfGraph";
+import { PfScheme, type PfBlockContext } from "./PfScheme";
 import type { GhostSlot, KbRef, PfCandidate, PfKey, PfNode } from "./resourceBoardTypes";
 import { DRAG_PF } from "./resourceBoardTypes";
 import "./resourceScheme.css";
@@ -80,7 +80,9 @@ type BodyProps = ResourceSchemeProps & { ghostOf: Map<PfKey, GhostSlot>; free: P
 function PfSchemeBody(props: BodyProps) {
   const { kb, nodes, ghostOf, selected, onSelect, onDragStart, candidates, onPickCandidate, onShowOnGantt, canEdit, free, chosen } = props;
   const quantity = Number(kb?.task.run ?? kb?.task.quantity) || 0;
-  const input = useMemo(() => pfSchemeInput(nodes, quantity), [nodes, quantity]);
+  const shareKits = useMemo(() => (kb ? pfKits(kb.task) : new Set<PfKey>()), [kb]);
+  const kits = useMemo(() => new Set([...shareKits, ...pfSources(nodes)]), [shareKits, nodes]);
+  const input = useMemo(() => pfSchemeInput(nodes, quantity, kits), [nodes, quantity, kits]);
   const byKey = useMemo(() => new Map(nodes.map((node) => [node.key, node])), [nodes]);
   const freeKeys = useMemo(() => new Set(free.map((node) => node.key)), [free]);
   const statusKind = (node: PfNode) => statusOf(node, ghostOf.get(node.key)).kind;
@@ -127,17 +129,21 @@ function PfSchemeBody(props: BodyProps) {
     </div>;
   };
 
-  // Свёрнутые блоки без статусной строки: кто назначен — кружком с первой буквой фамилии у правого края блока
-  // (над схемой, в координатах окна); полный текст — в подсказке кружка.
-  const chips = (geometry: PfSchemeGeometry) => geometry.compact ? nodes.map((node) => {
-    const rect = geometry.rect(node.key);
-    const status = statusOf(node, ghostOf.get(node.key));
-    if (!rect || status.kind === "free") return null;
-    const person = node.slots[0]?.operatorName ?? ghostOf.get(node.key)?.operatorName ?? "";
-    const mark = status.kind === "done" ? "✓" : person ? surname(person).charAt(0).toUpperCase() : "•";
-    return <span key={node.key} className={`rs-chip rs-chip-${status.kind}`} title={status.text}
-      style={{ left: rect.x + rect.width - 6, top: rect.y + rect.height / 2 }}>{mark}</span>;
-  }) : null;
+  // Свёрнутый блок: одна строка — состояние (кто, «в работе», «сделано») и норма на задание; кому назначен — кнопка «На Ганте».
+  const compactFooter = ({ key }: PfBlockContext<PfPlanOperation>) => {
+    const node = byKey.get(key);
+    if (!node) return null;
+    const status = statusOf(node, ghostOf.get(key));
+    const names = [...new Set(node.slots.map((slot) => slot.operatorName))];
+    const who = names.length > 1 ? `${names.length} чел.` : names.length ? surname(names[0]) : "";
+    const text = who ? (node.state === "done" ? `сделано · ${who}` : node.state === "progress" ? `в работе · ${who}` : who) : status.text;
+    return <div className={`rs-cfoot rs-${status.kind}`}>
+      {node.slots.length > 0
+        ? <button type="button" className="rs-cshow" title={`${status.text} — показать на Ганте`} onClick={(event) => { event.stopPropagation(); onShowOnGantt(key); }}>{text}</button>
+        : <span className="rs-cstatus" title={status.text}>{text}</span>}
+      <b className="rs-h" title="Норма на задание">{node.seconds ? hours(node.seconds) : "—"}</b>
+    </div>;
+  };
 
   return <div className="rs-body">
     <PfScheme<PfPlanOperation>
@@ -145,7 +151,7 @@ function PfSchemeBody(props: BodyProps) {
       lead={<div className="rs-sug" aria-live="polite">{suggestion}</div>}
       zoomKey={`plan:${kb?.task.techcard_id ?? kb?.task.id ?? ""}`}
       selected={selected} onSelect={(key) => { if (key === null || freeKeys.has(key)) onSelect(key); }}
-      renderOps={ops} blockFooter={footer} overlay={chips} card={false} blockProps={({ key }) => dragProps(key)}
+      renderOps={ops} blockFooter={footer} compactFooter={compactFooter} card={false} kitLegend={shareKits.size > 0 ? undefined : false} blockProps={({ key }) => dragProps(key)}
       blockClassName={({ key }) => { const node = byKey.get(key); return node ? `rs-${statusKind(node)}${freeKeys.has(key) ? " rs-pick" : ""}` : undefined; }} />
   </div>;
 }
