@@ -259,7 +259,7 @@ function housingTopView(hs: EtkHousing, rows: Array<{ name: string; pin: number 
     if (!row) return;
     const k = used.findIndex((item) => item.at === at), by = trunkY + (k - (used.length - 1) / 2) * 9;
     s += wirePath(`M${bx + bw},${cy} L${bx + bw + (longer ? 270 : 150)},${cy} C${bx + bw + (longer ? 360 : 240)},${cy} ${trunk - 90},${by} ${trunk},${by} L900,${by}`, row.color, 8);
-    s += row.net ? netLabel(bx + bw + 14, cy - 10, row.base ?? row.name, row.tail ?? "", row.net, longer ? 280 : 190) : fitText(bx + bw + 14, cy - 10, row.name, longer ? 280 : 190, "l");
+    s += row.net ? netLabel(bx + bw + 14, cy - 10, row.base ?? row.name, row.tail ?? "", row.net, longer ? 360 : 190) : fitText(bx + bw + 14, cy - 10, row.name, longer ? 360 : 190, "l");
   });
   return { svg: s, h: bt + bh + 22 };
 }
@@ -314,7 +314,7 @@ export function etkFigHousing(operation: Row): string {
   s += text(listX, 56, "Провод → гнездо", "m");
   rows.forEach((row, i) => {
     const col = Math.floor(i / perCol), x = listX + col * colW, cy = 84 + (i % perCol) * rowH;
-    s += wireLine(x, cy - 4, x + 30, cy - 4, row.color, 10) + (row.net ? netLabel(x + 40, cy, row.base ?? row.name, row.tail ?? "", row.net, colW - 110) : fitText(x + 40, cy, row.name, colW - 110, "l"));
+    s += wireLine(x, cy - 4, x + 30, cy - 4, row.color, 10) + (row.net ? netLabel(x + 40, cy, row.base ?? row.name, row.tail ?? "", row.net, colW - 80) : fitText(x + 40, cy, row.name, colW - 80, "l"));
     s += row.pin == null ? chip(x + colW - chipWidth("гнездо — нет в карте") - 4, cy, "гнездо — нет в карте") : text(x + colW - 22, cy, `→ ${row.pin}`, "b", "end");
   });
   y = Math.max(y, 84 + perCol * rowH + 10);

@@ -29,7 +29,7 @@ describe("подпись жилы на рисунке колодки", () => {
   });
 
   it("длинное имя сокращается многоточием, цвет и цепь целы, шрифт не сжат", () => {
-    const svg = netLabel(0, 0, name, ", белый", "RF.U0V", 280);
+    const svg = netLabel(0, 0, name, ", белый", "RF.U0V", 360);
     const [label] = words(svg);
     expect(label).toMatch(/^Жгут.*…, белый · RF\.U0V$/);
     expect(label.length).toBeLessThan(name.length);
