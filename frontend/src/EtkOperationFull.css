@@ -59,3 +59,7 @@
 .etk-def-table tr.etk-def-group-row td { padding-top: 12px; border-bottom: 0; background: var(--panel-soft); }
 .etk-def-table .etk-def-pic { display: block; }
 .etk-def-table .etk-def-pic > svg { width: clamp(220px, 15vw, 340px); max-width: none; }
+
+/* Верх «Полного по СТО» (макет 02): рисунок и числа над ходом операции, отступ как у соседних блоков карточки. */
+.etk-full-top { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin: 14px 0; font-size: 14px; }
+.etk-full-top:empty { display: none; }

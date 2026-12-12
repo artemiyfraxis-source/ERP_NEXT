@@ -122,7 +122,7 @@ const CSS = `
   table.frame > thead > tr > td, table.frame > tbody > tr > td { border: 0; padding: 0; }
   .run { display: flex; justify-content: space-between; gap: 8mm; border-bottom: 1.2pt solid #000; padding-bottom: 1.2mm; margin-bottom: 1.2mm; font-size: 9pt; }
   .run b { font-size: 10pt; }
-  .prod { font-size: 9pt; margin-bottom: 2.5mm; }
+  .foot { display: flex; justify-content: space-between; gap: 8mm; border-top: 1pt solid #000; padding-top: 1.2mm; margin-top: 2mm; font-size: 8.5pt; }
   h1 { font-size: 17pt; margin: 0 0 1mm; line-height: 1.2; }
   .meta { margin: 0 0 3mm; font-size: 10pt; display: flex; flex-wrap: wrap; gap: 0 5mm; }
   h2 { font-size: 11pt; margin: 0 0 1.2mm; }
@@ -163,7 +163,7 @@ const CSS = `
 
 /** Лист одной операции: шапка (повторяется сверху на каждой странице — thead), название, рисунок, числа, присоединения,
  *  шаги, проверки, «Сдать», оснастка. */
-function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], index: number, options: EtkStationPrintOptions): string {
+function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], index: number, options: EtkStationPrintOptions, printedOn: string): string {
   const document = obj(card.document);
   const kit = printKit(card);
   const number = Math.round(Number(operation.position) || index + 1);
@@ -177,8 +177,13 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
   const own = sketchHtml(options.sketches?.[operationKeyOf(operation)]);
   const handoff = etkHandoff(operation, document);
   const numbers = numbersHtml(operation), pins = pinsHtml(operation, document);
-  const run = `<div class="run"><span><b>Лист операции</b> · ${esc(etkDocumentDesignation(kit, number))}</span><span>ред. ${esc(revision)}${date ? ` от ${esc(date)}` : ""}</span></div>` +
-    `<div class="prod">${esc([str(kit.name).trim(), [str(kit.project).trim(), str(kit.index).trim()].filter(Boolean).join(" · "), batch ? `тираж ${batch} шт` : ""].filter(Boolean).join(" · "))}</div>`;
+  // Шапка и подвал — как в макете TC-MOCK 06: «Лист операции · ЭТК проект КБ «изделие» · ред.» слева, «ПФ · тираж» справа;
+  // внизу обозначение документа, куда смотреть за полным текстом, дата печати.
+  const product = str(kit.name).trim(), project = [str(kit.project).trim(), str(kit.index).trim()].filter(Boolean).join(" ");
+  const run = `<div class="run"><span><b>Лист операции</b> · ЭТК ${esc(project)}${product ? ` «${esc(product)}»` : ""} · ред. ${esc(revision)}${date ? ` от ${esc(date)}` : ""}</span>` +
+    `<span>${esc([pf, batch ? `тираж ${batch} шт` : ""].filter(Boolean).join(" · "))}</span></div>`;
+  const foot = `<div class="foot"><span>${esc(etkDocumentDesignation(kit, number))} · полный текст по СТО, дефекты и ссылки на нормы — в комплекте ТД</span>` +
+    `<span>напечатано ${esc(printedOn)}</span></div>`;
   const body = `<h1>${number}. ${esc(label)}</h1>` +
     `<p class="meta"><span>операция ${number} из ${operations.length}</span>${pf ? `<span>${esc(pf)}</span>` : ""}${time.missing ? `<span>время: ${GAP}</span>` : `<b>${esc(time.text)}</b>`}</p>` +
     (figure || own ? `<div class="fig">${figure}${own}</div>` : "") +
@@ -186,16 +191,17 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
     stepsHtml(operation, document) + checksHtml(operation, document) +
     (handoff ? `<p class="hand"><b>Сдать:</b> ${esc(handoff.text.replace(/^Сдать:\s*/, ""))}</p>` : "") +
     toolingHtml(operation);
-  return `<section class="op"><table class="frame"><thead><tr><td>${run}</td></tr></thead><tbody><tr><td>${body}</td></tr></tbody></table></section>`;
+  return `<section class="op"><table class="frame"><thead><tr><td>${run}</td></tr></thead><tbody><tr><td>${body}</td></tr></tbody><tfoot><tr><td>${foot}</td></tr></tfoot></table></section>`;
 }
 
 /** Все листы операций (или выбранные) одной HTML-строкой: страница на операцию, длинная — на вторую с той же шапкой. */
 export function etkStationDocumentHtml(title: string, card: ProjectTechcard, options: EtkStationPrintOptions = {}): string {
   const document = obj(card.document);
   const operations = withCoreColors(list(document.operations), document);
+  const printedOn = new Date().toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "Europe/Moscow" });
   const body = operations.map((operation, index) => ({ operation, index }))
     .filter(({ operation, index }) => !options.positions || options.positions.includes(Math.round(Number(operation.position) || index + 1)))
-    .map(({ operation, index }) => sheetHtml(card, operation, operations, index, options)).join("");
+    .map(({ operation, index }) => sheetHtml(card, operation, operations, index, options, printedOn)).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
 }
 

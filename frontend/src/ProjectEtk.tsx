@@ -50,7 +50,7 @@ import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkPrintMenu, EtkModeSwitch, EtkSheetFooter, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
 import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
-import { EtkOperationStation, type EtkStationSlots } from "./EtkOperationStation";
+import { EtkOperationStation, EtkStationTop, type EtkStationSlots } from "./EtkOperationStation";
 import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetModel";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
@@ -415,7 +415,9 @@ function MarksView({ marks, batch, caption = "Метки по КД", summary = "
 /** Операция ЭТК в порядке, который задал производство (SUPPLYMAP renderEtk_, доведённый): безопасность (свёрнута) →
  *  1 вход: комплектующие и полуфабрикаты → 2 инструмент, оборудование, расходники + режим пайки (жало, температура) →
  *  3 ход операции → 4 типовые дефекты с пиктограммами → 5 эскиз → 6 результат и расчётное время. */
-function EtkOperationCard({ operation, number, total, batch = "", route = null, actions, sketch, units, setupUnits, showCode = true, document = null }: {
+function EtkOperationCard({ operation, number, total, batch = "", route = null, actions, sketch, units, setupUnits, showCode = true, document = null, allOps, pfArt = null }: {
+  /** Все операции карты и эскиз ПФ — для верха карточки (рисунок, «Числа этого изделия», «Присоединения»), общего с «У станка». */
+  allOps?: Array<Record<string, unknown>>; pfArt?: EtkStationSlots["pfArt"];
   operation: EtkOperation; /** Документ карты: рисунок операции берёт из него провода, трубки и метки. */ document?: Record<string, unknown> | null; number: number; total: number; batch?: string; /** Код карты — технологу; в задании монтажника его нет. */ showCode?: boolean; route?: EtkRoute | null; actions?: ReactNode; sketch?: ReactNode;
   /** Task view only: ready setups of concrete units by ETK position. */
   units?: EtkSetupUnit[];
@@ -454,6 +456,8 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
     <EtkParamBlock params={etkParams(raw)} />
     {safety && <EtkFold block="safety" className="etk-safety" summary="Требование безопасности"><div>{safety}</div></EtkFold>}
     {!operation.card && <div className="warning-inline">Карточка операции отсутствует в библиотеке.</div>}
+    {/* Макет TC-MOCK 02: рисунок, числа этого изделия и присоединения — над таблицей хода, те же блоки, что у «У станка». */}
+    {document && <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} pfArt={pfArt} /></div>}
     <EtkSection label="Вход" number={next()}>
       {operation.components?.length || operation.semis?.length ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields}
         semiFrom={etkSemiSource(route, operation.position || number)} />
@@ -472,9 +476,9 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
         <tbody>{operation.card.steps.map((step, index) => <StepRow key={`${step.number}:${index}`} step={step} index={index} />)}</tbody>
       </table></EtkSection> : null}
     {operation.card?.defects && <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} number={next()} table />}
-    {(figure || sketch) && <EtkSection label="Эскиз" number={next()}>
+    {(sketch || (figure && !document)) && <EtkSection label="Эскиз" number={next()}>
       <div className="etk-fig-row">
-        {figure && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
+        {figure && !document && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
         {sketch}
       </div>
     </EtkSection>}
@@ -1113,6 +1117,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
             print: onPrintSheet && !shell?.footer ? () => onPrintSheet(operation.position || index + 1) : undefined }} />
         : <EtkOperationCard operation={operation} number={operation.position || index + 1} total={list.length}
           batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={!task}
+          allOps={list as Array<Record<string, unknown>>} pfArt={pfArtOf(operation)}
           actions={opActions} sketch={opSketch} document={card.document as Record<string, unknown> | null} />}
       {!task && <div className="etk-nav">
         <button className="secondary small" disabled={!index} onClick={() => setSelected(index - 1)}>← Назад</button>

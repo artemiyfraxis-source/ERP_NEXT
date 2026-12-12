@@ -15,6 +15,8 @@ import { SAFETY_HEAD } from "./TcCardEditForm";
 import { countLabel } from "./format";
 import "./EtkOperationStation.css";
 
+// Присоединения — у операций с разъёмом (монтаж контактов в колодку, пайка на разъём); у обжима и резки провода с номерами
+// гнёзд таблица не про эту операцию (EtkStationTop).
 // Чистые помощники живут в etkStationData.ts (их читает и печать листа); отсюда — для прежних импортов.
 export { ETK_GAP, etkMergeEnds, etkPinLinks, etkStationNumbers, etkStationTime } from "./etkStationData";
 
@@ -112,10 +114,12 @@ function Steps({ steps, composed }: { steps: EtkStep[]; composed: boolean }) {
 }
 
 function Checks({ rows }: { rows: EtkCheckRow[] }) {
+  // Ни у одной проверки нет прибора — пустую колонку «Чем» не показываем (на телефоне она съедала ширину).
+  const anyTool = rows.some((row) => row.tool);
   return <section className="etk-st-box">
     <h4>Проверить</h4>
-    <table className="etk-st-table etk-st-checks">
-      <thead><tr><th scope="col">Что проверить</th><th scope="col">Чем</th><th scope="col">Норма</th></tr></thead>
+    <table className={`etk-st-table etk-st-checks${anyTool ? "" : " etk-st-checks-2"}`}>
+      <thead><tr><th scope="col">Что проверить</th>{anyTool && <th scope="col">Чем</th>}<th scope="col">Норма</th></tr></thead>
       <tbody>{rows.map((row, index) => {
         // Величину проверяют (высота, отрыв, длина), а числа в карте нет — пробел технолога, а не пустая клетка.
         const norm = etkCheckNorm(row);
@@ -123,7 +127,7 @@ function Checks({ rows }: { rows: EtkCheckRow[] }) {
           <th scope="row">{row.measured && <span className="etk-st-ctl">Контроль</span>}{row.what}
             {row.kind && !row.measured && <small className="etk-st-kind">{row.kind}</small>}
             {row.rest && <small className="etk-st-rest" title={row.rest}>{row.rest}</small>}</th>
-          <td>{row.tool}</td>
+          {anyTool && <td>{row.tool}</td>}
           <td className={row.measured ? "etk-st-norm" : "etk-st-ref"}>{norm.gap ? <span className="etk-st-gap">{ETK_GAP}</span>
             : norm.warn ? <span className="etk-st-warn">{norm.text}</span> : norm.text}</td>
         </tr>;
@@ -154,6 +158,31 @@ function CardSteps({ operation }: { operation: Row }) {
   </EtkFold>;
 }
 
+/** Рисунок операции с числами этого изделия и присоединениями — верх листа «У станка» и «Полного по СТО» (макет TC-MOCK 02):
+ *  один и тот же блок в обоих режимах. `sketch` — своя картинка технолога под рисунком; ничего нет — блока нет. */
+export function EtkStationTop({ operation, allOps, document, pfArt, sketch }: {
+  operation: Row; allOps: Row[]; document?: Row | null; pfArt?: EtkStationSlots["pfArt"]; sketch?: ReactNode;
+}) {
+  const label = etkOpLabel(operation, allOps, obj(document?.build_config));
+  const figure = etkFigure(operation, etkFigBatch(document), etkFigContext(document, operation, etkFigBatch(document)));
+  const numbers = etkStationNumbers(operation);
+  const pins = etkStationPins(operation);
+  const connector = str(operation.connector).trim();
+  const pinTitle = `Присоединения${connector && !/^\d+$/.test(connector) ? ` ${connector}` : ""}`;
+  const picture = figure
+    ? <EtkFigureZoom title={`Рисунок операции: ${label}`} svg={figure} />
+    : pfArt ? <EtkFigureZoom title={pfArt.title}>{pfArt.node}</EtkFigureZoom> : null;
+  const hasNumbers = numbers.rows.length > 0 || Boolean(numbers.matrix);
+  return <>
+    {(picture || sketch) && <div className="etk-st-figure">{picture}{sketch}</div>}
+    {(hasNumbers || pins.length > 0) && <div className="etk-st-pair">
+      {hasNumbers && <NumbersTable numbers={numbers} />}
+      {pins.length > 0 && <PinsTable rows={pins} link={etkPinLinks(document, operation, { topology: true })} title={pinTitle}
+        contact={etkOpKind(operation) === "insert" ? etkContactArticle(document, operation) : ""} />}
+    </div>}
+  </>;
+}
+
 export function EtkOperationStation({ operation, allOps, document, number, total, slots = {} }: {
   operation: Row; allOps: Row[]; document?: Row | null; number: number; total: number; slots?: EtkStationSlots;
 }) {
@@ -161,11 +190,6 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const label = etkOpLabel(operation, allOps, config);
   const card = operation.card ? obj(operation.card) : null;
   const safety = str(card?.safety).trim().replace(SAFETY_HEAD, "").trim();
-  const figure = etkFigure(operation, etkFigBatch(document), etkFigContext(document, operation, etkFigBatch(document)));
-  const numbers = etkStationNumbers(operation);
-  // Присоединения — у операций с разъёмом (монтаж контактов в колодку, пайка на разъём); у обжима и резки провода с
-  // номерами гнёзд таблица не про эту операцию.
-  const pins = etkStationPins(operation);
   const generator = etkConfigOp(document)(operation);
   const short = etkShortSteps(operation, generator);
   const checks = etkCheckRows(operation, undefined, generator);
@@ -176,11 +200,6 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const source = etkCardSourceNote(operation as EtkCardSourceFields);
   const equipment = equipmentLine(operation);
   const take = takeLine(operation);
-  const connector = str(operation.connector).trim();
-  const pinTitle = `Присоединения${connector && !/^\d+$/.test(connector) ? ` ${connector}` : ""}`;
-  const picture = figure
-    ? <EtkFigureZoom title={`Рисунок операции: ${label}`} svg={figure} />
-    : slots.pfArt ? <EtkFigureZoom title={slots.pfArt.title}>{slots.pfArt.node}</EtkFigureZoom> : null;
 
   return <article className="etk-st" aria-label={`Операция ${number}: ${label}`}>
     <header className="etk-st-head">
@@ -201,12 +220,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
     {!card && <div className="warning-inline">Карточка операции отсутствует в библиотеке.</div>}
     <div className="etk-st-body">
       <div className="etk-st-main">
-        {(picture || slots.sketch) && <div className="etk-st-figure">{picture}{slots.sketch}</div>}
-        {(numbers.rows.length > 0 || numbers.matrix || pins.length > 0) && <div className="etk-st-pair">
-          {(numbers.rows.length > 0 || numbers.matrix) && <NumbersTable numbers={numbers} />}
-          {pins.length > 0 && <PinsTable rows={pins} link={etkPinLinks(document, operation, { topology: true })} title={pinTitle}
-            contact={etkOpKind(operation) === "insert" ? etkContactArticle(document, operation) : ""} />}
-        </div>}
+        <EtkStationTop operation={operation} allOps={allOps} document={document} pfArt={slots.pfArt} sketch={slots.sketch} />
       </div>
       <div className="etk-st-side">
         {short.steps.length > 0 && <Steps steps={short.steps} composed={short.composed} />}
