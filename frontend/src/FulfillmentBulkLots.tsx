@@ -1,6 +1,6 @@
 import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { createPortal } from "react-dom";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyEvent } from "react";
 import { api, ApiError, failureText, type FulfillmentCandidate, type FulfillmentLine, type FulfillmentLot, type FulfillmentRequest } from "./api";
 import { matchesWords } from "./DataTable";
 import { closedLine, fifoOrder, fifoPick, positionKey } from "./FulfillmentPage";
@@ -283,7 +283,7 @@ export function OffBookQtyPopover({ anchor, name, unit, max, scope, busy, onConf
   }, [anchor]);
 
   // Tab ходит по кругу внутри окошка: за ним — уже чужой документ, а окно под ним держит фокус само.
-  const loopTab = (event: KeyboardEvent<HTMLFormElement>) => {
+  const loopTab = (event: ReactKeyEvent<HTMLFormElement>) => {
     if (event.key !== "Tab" || !box.current) return;
     const items = Array.from(box.current.querySelectorAll<HTMLElement>("input, button")).filter((element) => !(element as HTMLButtonElement).disabled);
     const first = items[0];
