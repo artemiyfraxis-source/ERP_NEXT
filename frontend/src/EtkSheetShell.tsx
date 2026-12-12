@@ -48,6 +48,39 @@ export function EtkPrintMenu({ items }: { items: Array<{ label: string; run: () 
   </div>;
 }
 
+/** Окно задания на планшете и телефоне (макеты 04/05): одна шапка, поэтому строка листа с переключателем режима и печатью уходит
+ *  в «⋯» шапки окна. Внутри — режим текста (на телефоне; на планшете он рядом, в шапке), строка о ревизии, печать и то, что
+ *  передал хозяин окна (на телефоне — «Простой…»). Esc закрывает меню и возвращает фокус на «⋯». */
+export function EtkHeadMenu({ info, items, withMode, children }: {
+  info?: string; items: Array<{ label: string; run: () => void }>; withMode: boolean; children?: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: Event) => { if (root.current && !root.current.contains(event.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("touchstart", away);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("touchstart", away); };
+  }, [open]);
+  const close = (focus: boolean) => { setOpen(false); if (focus) trigger.current?.focus(); };
+  return <div className="etk-head-tools" ref={root}
+    onKeyDown={(event) => { if (event.key === "Escape" && open) { event.preventDefault(); event.stopPropagation(); close(true); } }}>
+    {!withMode && <EtkModeSwitch labelled={false} />}
+    <div className="more-menu">
+      <button type="button" ref={trigger} className="secondary etk-head-more" aria-haspopup="true" aria-expanded={open} aria-label="Режим, печать и другое"
+        onClick={() => setOpen(!open)}>⋯</button>
+      {open && <div className="more-menu-list etk-head-menu">
+        {info && <p className="etk-head-info">{info}</p>}
+        {withMode && <EtkModeSwitch labelled={false} />}
+        {items.map((item) => <button key={item.label} type="button" onClick={() => { close(false); item.run(); }}>{item.label}</button>)}
+        {children}
+      </div>}
+    </div>
+  </div>;
+}
+
 /** Тираж изделия из комплекта документа («40»); нет — пусто. */
 export function etkBatchOf(card: Pick<ProjectTechcard, "document">): string {
   const kit = card.document?.kit;
@@ -178,7 +211,7 @@ export function etkTocGroups<T extends { position?: number }>(route: Parameters<
 }
 
 /** Уже ли окно браузера порога: на узком оглавление — выпадающий список, чтобы документ держал ширину. */
-function useNarrow(px: number): boolean {
+export function useNarrow(px: number): boolean {
   const query = `(max-width: ${px - 1}px)`;
   const read = () => typeof window.matchMedia === "function" && window.matchMedia(query).matches;
   const [narrow, setNarrow] = useState(read);

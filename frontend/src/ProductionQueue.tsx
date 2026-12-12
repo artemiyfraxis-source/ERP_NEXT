@@ -8,6 +8,7 @@ import { etkCardsChangedNote, etkCardsNote } from "./etkCardSource";
 import { PfCardBlocks, isPfOperation, operationName, pfOpsText } from "./PfTaskBlocks";
 import { formatDay, formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
+import { useNarrow } from "./EtkSheetShell";
 import { DowntimeControl, StopDowntimeButton } from "./DowntimeControl";
 import { useOpenDowntimes } from "./downtimeApi";
 import { isFirst, requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
@@ -97,6 +98,8 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const [starting, setStarting] = useState("");
   const [submitting, setSubmitting] = useState("");
   const [etkOpen, setEtkOpen] = useState("");
+  // Телефон (макет 05): в нижней строке окна ЭТК одна главная кнопка, «Простой…» — в «⋯» шапки окна.
+  const phone = useNarrow(701);
   const [groupOpen, setGroupOpen] = useState("");
   // Отказ «Начать» (коробки не загрузились) — у той работы, которую начинали, а не в полосе чужой работы.
   const [startError, setStartError] = useState<{ key: string; text: string } | null>(null);
@@ -387,6 +390,8 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   // Окна — одно на очередь: ЭТК с подробностями, «Начать работу» (выбор коробок), «Сдать работу», карточка группы.
   const etkJob = etkOpen && taskByKey.get(etkOpen) ? jobOf(taskByKey.get(etkOpen) as ProductionTask) : null;
   const downtimeJob = downtimeFor && taskByKey.get(downtimeFor) ? jobOf(taskByKey.get(downtimeFor) as ProductionTask) : null;
+  const downtimeButton = etkJob && !readOnly && !etkJob.done && !downtimeOf(etkJob.task) ? <button type="button" className="secondary" aria-haspopup="dialog"
+    onClick={() => { setEtkOpen(""); setDowntimeFor(etkJob.key); }}>Простой…</button> : null;
   const startJob = starting && taskByKey.get(starting) ? jobOf(taskByKey.get(starting) as ProductionTask) : null;
   const submitTask = submitting && session?.id === submitting ? standalone.find(isRunning) : undefined;
   const submitJob = submitTask ? jobOf(submitTask) : null;
@@ -408,12 +413,13 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     </details>}
     {etkJob && <PageWindow label={`${etkJob.pf ? "Инструкция" : "ЭТК"}: ${etkJob.stage}`} size="table" dismissable close={() => setEtkOpen("")}>
       <OperationEtk principal={principal} allowMachineLoad={!readOnly} task={etkJob.task} operation={etkJob.operation} close={() => setEtkOpen("")} bench
-        title={etkJob.stage} subtitle={`${etkJob.task.number} · ${etkJob.pf ? `ПФ-${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)}${etkJob.task.name ? ` · ${etkJob.task.name}` : ""}`}
+        title={etkJob.stage} menuExtra={downtimeButton}
+        subtitle={phone ? `${etkJob.pf ? `ПФ-${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)} · ${etkJob.task.quantity} шт`
+          : `${etkJob.task.number} · ${etkJob.pf ? `ПФ-${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)}${etkJob.task.name ? ` · ${etkJob.task.name}` : ""}`}
         footer={<>
           {etkJob.state && <small className={`win-why ${etkJob.state.tone}`}>{etkJob.state.text}</small>}
           {startError?.key === etkJob.key && <small className="win-why tone-danger" role="alert">{startError.text}</small>}
-          {!readOnly && !etkJob.done && !downtimeOf(etkJob.task) && <button type="button" className="secondary" aria-haspopup="dialog"
-            onClick={() => { setEtkOpen(""); setDowntimeFor(etkJob.key); }}>Простой…</button>}
+          {!phone && downtimeButton}
           {/* Та же главная кнопка, что в полосе «Сейчас»: окно ЭТК закрывается и открывается следующее — не окно на окне. */}
           {!readOnly && etkJob.running && etkJob.running.status !== "Пауза" && <button type="button" className="primary" aria-haspopup="dialog"
             onClick={() => { const id = etkJob.running?.id ?? ""; setEtkOpen(""); setSubmitting(id); }}>Сдать…</button>}

@@ -173,11 +173,15 @@ export function EtkStationTop({ operation, allOps, document, pfArt, sketch }: {
     ? <EtkFigureZoom title={`Рисунок операции: ${label}`} svg={figure} />
     : pfArt ? <EtkFigureZoom title={pfArt.title}>{pfArt.node}</EtkFigureZoom> : null;
   const hasNumbers = numbers.rows.length > 0 || Boolean(numbers.matrix);
+  const pinLink = etkPinLinks(document, operation, { topology: true });
+  // Узкое окно (макет 05): числа и присоединения двумя колонками рядом, пока ни у одной таблицы нет лишней колонки («Где»,
+  // «Откуда → куда», матрица проводов) — иначе друг под другом.
+  const side = hasNumbers && pins.length > 0 && !numbers.matrix && !numbers.rows.some((row) => row.where) && !pins.some((row) => pinLink(row));
   return <>
     {(picture || sketch) && <div className="etk-st-figure">{picture}{sketch}</div>}
-    {(hasNumbers || pins.length > 0) && <div className="etk-st-pair">
+    {(hasNumbers || pins.length > 0) && <div className={side ? "etk-st-pair etk-st-pair-side" : "etk-st-pair"}>
       {hasNumbers && <NumbersTable numbers={numbers} />}
-      {pins.length > 0 && <PinsTable rows={pins} link={etkPinLinks(document, operation, { topology: true })} title={pinTitle}
+      {pins.length > 0 && <PinsTable rows={pins} link={pinLink} title={pinTitle}
         contact={etkOpKind(operation) === "insert" ? etkContactArticle(document, operation) : ""} />}
     </div>}
   </>;
