@@ -619,12 +619,16 @@ def _bare_sleeve_steps(op: Mapping[str, Any], config: Mapping[str, Any]) -> list
     arts = ", ".join(str(part["art"]) for part in parts)
     tube_after = any(isinstance(item, Mapping) and item.get("type") == "insTut" and str(item.get("opKey") or "").startswith("insSpl")
                      for item in _list(config.get("ops")))
+    strip = config.get("strip") if isinstance(config.get("strip"), Mapping) else {}
+    # The same source as the splice figure: the generator's common strip (`build_config.strip`), its length is the card's own.
+    strip_mm = str(strip.get("lenA") or strip.get("lenB") or "").strip().replace(".", ",") if strip.get("a") or strip.get("b") else ""
+    strip_text = (f"Зачистить провода каждой стороны сростка на {strip_mm} мм, " if strip_mm else
+                  "Зачистить провода каждой стороны сростка на половину длины гильзы (длина гильзы — по ДИ, нет в карте), ")
     work = [
         ("Операция", f"Подобрать пресс и матрицы под размер гильзы {arts} и сечения жил: профиль и число обжатий — по ДИ гильзы и "
                      "таблице матриц пресса. Гильза неизолированная.", ""),
-        ("Операция", "Зачистить провода каждой стороны сростка на половину длины гильзы (длина гильзы — по ДИ, нет в карте), не "
-                     "повреждая проволоки сверх ГОСТ Р 72182.2-2025, п. 5.4.6, табл. 1; повив восстановить лёгким подкручиванием, "
-                     "жилы не лудить.", ""),
+        ("Операция", strip_text + "не повреждая проволоки сверх ГОСТ Р 72182.2-2025, п. 5.4.6, табл. 1; повив восстановить лёгким "
+                     "подкручиванием, жилы не лудить.", ""),
         ("Операция", "Опрессовать 3–5 пробных образцов: жилы проводов каждой стороны ввести в гильзу навстречу друг другу до "
                      "упора в середине, жилы уложить параллельно, без скрутки (состав и укладка жил — по ГОСТ Р 72182.2-2025, "
                      "п. 5.6.1, 5.6.2); обжать по схеме изготовителя гильзы за полный цикл.", ""),

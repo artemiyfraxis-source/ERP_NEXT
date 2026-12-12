@@ -105,7 +105,7 @@ it("ревью 10.12: одна строка — одно значение в я�
   // Два материала с одним коротким именем различаются исполнением.
   expect(within(screen.getByLabelText("Материал 1")).getAllByRole("option").map((o) => o.textContent)).toContain("ТУТ(HF) 4/2 бел.");
   expect(within(screen.getByLabelText("Где 1")).getAllByRole("option").map((o) => o.textContent)).toEqual(
-    ["у разъёма", "от корп.", "концы", "от конца", "по КД", "изделие", "своё"]);
+    ["у разъёма", "от корп.", "концы", "от конца", "по чертежу", "изделие", "своё"]);
   expect(screen.getByLabelText("Где 1")).toHaveAttribute("title", "От корпуса, мм");
   expect(document.querySelector(".gen-marks-matname")).toBeNull();
   expect(screen.getByLabelText("Длина трубки 1")).toHaveClass("is-warn");
