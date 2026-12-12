@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, productionApi, type Principal, type ProductionBox, type ProjectTechcard, type EtkSetupUnit, type TaskMachineActions, type ProductionMaterialSource, type EtkRevisionNotice, type ProductionOperation, type ProductionOutput, type ProductionTask, type ProductionWorkSession } from "./api";
 import { EtkSheet } from "./ProjectEtk";
+import { useNarrow } from "./EtkSheetShell";
 import type { MarkSerialRange } from "./markSerial";
 import { formatMoment } from "./format";
 import { AutoTextarea } from "./AutoTextarea";
@@ -24,7 +25,7 @@ export function etkRevisionNotice(revision: EtkRevisionNotice | undefined): stri
   return revision.fallback ?? "";
 }
 
-export function OperationEtk({ principal, task, operation, title, subtitle, close, allowMachineLoad, children, bench = false, footer, aside }: { allowMachineLoad: boolean; principal: Principal; task: Pick<ProductionTask, "id">; operation: Pick<ProductionOperation, "id">; title: string; close: () => void;
+export function OperationEtk({ principal, task, operation, title, subtitle, close, allowMachineLoad, children, bench = false, footer, aside, menuExtra }: { allowMachineLoad: boolean; principal: Principal; task: Pick<ProductionTask, "id">; operation: Pick<ProductionOperation, "id">; title: string; close: () => void;
   /** Строка под заголовком окна: задание, этап, КБ, ревизия. */
   subtitle?: string;
   /** Подробности работы из «Моих заданий» (план, срок, «вместе с», версия шаблона): у стола — свёрнутой строкой. */
@@ -35,7 +36,13 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
   /** Закреплённая строка действий окна: «Начать» / «Сдать…» той же работы — не закрывая ЭТК вручную. */
   footer?: ReactNode;
   /** Над операцией, не свёрнуто: открытый простой работы с «Закончить простой». */
-  aside?: ReactNode }) {
+  aside?: ReactNode;
+  /** Планшет и телефон: то, что окно добавляет в «⋯» шапки (на телефоне — «Простой…» вместо кнопки в нижней строке). */
+  menuExtra?: ReactNode }) {
+  // Макеты 04/05: до 1100 px — одна шапка окна и «⋯» с режимом и печатью; до 700 px режим — внутри «⋯».
+  const compact = useNarrow(1101) && bench;
+  const phone = useNarrow(701);
+  const [menuHost, setMenuHost] = useState<HTMLElement | null>(null);
   const [view, setView] = useState<{ card: ProjectTechcard; focus: { position: number; code: string }; revision?: EtkRevisionNotice; serial?: MarkSerialRange } | undefined>(undefined);
   const [units, setUnits] = useState<EtkSetupUnit[]>([]);
   const [machineActions, setMachineActions] = useState<TaskMachineActions | null>(null);
@@ -93,12 +100,13 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
     item.element.scrollIntoView?.({ block: "start" });
     setCurrent(item.label);
   }
-  const sheet = view && <EtkSheet card={view.card} principal={viewer} onChange={() => undefined} focus={view.focus} task bench={bench} taskId={task.id} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} serial={view.serial} units={units} sketchSource={{
+  const sheet = view && <EtkSheet card={view.card} principal={viewer} onChange={() => undefined} focus={view.focus} task bench={bench} headMenu={compact ? { host: menuHost, phone, extra: phone ? menuExtra : undefined } : undefined} taskId={task.id} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} serial={view.serial} units={units} sketchSource={{
     list: () => productionApi.operationEtkSketches(task.id, operation.id),
     url: (key, at) => productionApi.operationEtkSketchUrl(task.id, operation.id, key, at),
   }} />;
   return <div className={`panel mo-etk${bench ? " mo-etk-bench" : ""}`}>
     <div className="manual-stock-head"><div><h2>{title}</h2>{subtitle && <small>{subtitle}</small>}</div>
+      {compact && <span className="etk-head-host" ref={setMenuHost} />}
       <button type="button" className="win-x" aria-label="Закрыть" onClick={close}>×</button></div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!error && !view && <div className="empty">Загрузка…</div>}

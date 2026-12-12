@@ -33,6 +33,7 @@ import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTim
 import { countLabel, formatDateTime, formatDay, formatNumber, formatQty } from "./format";
 import { openPrintDocument } from "./print";
 import { printStationSheets } from "./etkPrintStation";
+import { createPortal } from "react-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { useCanPrint } from "./rights";
 import { MarkingPrintWindow } from "./MarkingPrintWindow";
@@ -48,7 +49,7 @@ import { acceptedFromDocument, checkId, openDocumentWarnings, type AcceptedEntry
 import { IssueWarningsWindow } from "./GenCheck";
 import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
-import { EtkPrintMenu, EtkModeSwitch, EtkSheetFooter, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
+import { EtkHeadMenu, EtkPrintMenu, EtkModeSwitch, EtkSheetFooter, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
 import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
 import { EtkOperationStation, EtkStationTop, type EtkStationSlots } from "./EtkOperationStation";
 import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetModel";
@@ -900,7 +901,7 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
  *  «← →» по маршруту и правка операции (SUPPLYMAP renderEtk_).
  *  В задании монтажника (`task`) — только операция задания: без списка операций слева, без «← Назад / Далее» и
  *  полосы маршрута (владелец 13.10: «слева не должно быть следующих операций»). */
-function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell, onPrintSheet }: {
+function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell, onPrintSheet, headMenu }: {
   allowMachineLoad?: boolean;
   /** Лист с вкладками (не задание и не стол монтажника): «Операции» — оглавление и операция, «Схема ПФ» — схема; остальные вкладки ведёт `EtkSheet`. */
   shell?: {
@@ -929,6 +930,8 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   task?: boolean;
   /** «Печать листа» у операции «У станка»: печатает лист этой операции (позиция в ЭТК). */
   onPrintSheet?: (position: number) => void;
+  /** Окно задания на планшете и телефоне: режим и печать — в «⋯» шапки окна (`host`), операции задания — вкладками. */
+  headMenu?: { host: HTMLElement | null; phone: boolean; info: string; items: Array<{ label: string; run: () => void }>; extra?: ReactNode };
 }) {
   const list = operations(card.document);
   // «У станка» — и на листе с вкладками, и в задании монтажника, и у стола; «Полный по СТО» — прежняя карточка операции.
@@ -941,6 +944,8 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   const [pfEditing, setPfEditing] = useState(false);
   // «Открыть ЭТК этого ПФ»: документ одного ПФ — вид задания (его операции, схема, куда какой провод) в окне.
   const [pfDoc, setPfDoc] = useState<string | null>(null);
+  // Вкладка «Схема ПФ» окна задания на планшете и телефоне: вместо операции показана схема.
+  const [schemeTab, setSchemeTab] = useState(false);
   const main = useRef<HTMLDivElement>(null);
   const reportEditing = useRef(onEditing);
   reportEditing.current = onEditing;
@@ -1114,7 +1119,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
           document={card.document as Record<string, unknown> | null} number={operation.position || index + 1} total={list.length}
           slots={{ ...stationSlots({ operation, number: operation.position || index + 1, batch, route, units, setupUnits }, serial),
             actions: opActions, sketch: opSketch, pfArt: pfArtOf(operation),
-            print: onPrintSheet && !shell?.footer ? () => onPrintSheet(operation.position || index + 1) : undefined }} />
+            print: onPrintSheet && !shell?.footer && !headMenu ? () => onPrintSheet(operation.position || index + 1) : undefined }} />
         : <EtkOperationCard operation={operation} number={operation.position || index + 1} total={list.length}
           batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={!task}
           allOps={list as Array<Record<string, unknown>>} pfArt={pfArtOf(operation)}
@@ -1128,8 +1133,23 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   const taskList = task && machineActions !== undefined ? <TaskOperationList
     list={several.length ? several.map((position) => list[position - 1]) : [operation]}
     context={machineActions} error={machineError} allowMachineLoad={allowMachineLoad} selected={operation.position || index + 1} pick={pick} /> : null;
-  if (bench) return <>{view}{pinTable}
-    {navigation && <details className="etk-bench-more"><summary>Где эта операция в изделии — схема ПФ</summary>{navigation}</details>}
+  // Макеты 04/05: у задания из нескольких операций ПФ — вкладки «8 · Монтаж в X1 | 9 · Метка A6 | Схема ПФ»; у задания из одной операции вкладок нет.
+  const tabsOn = Boolean(bench && headMenu && several.length > 1);
+  const nowPosition = operation.position || index + 1;
+  const opTabs = tabsOn ? <div className="etk-op-tabs" role="tablist" aria-label="Операции задания">
+    {several.map((position) => {
+      const on = !schemeTab && (list[position - 1].position || position) === nowPosition;
+      return <button key={position} type="button" role="tab" aria-selected={on} className={on ? "on" : undefined} title={etkTitle(list[position - 1])}
+        onClick={() => { setSchemeTab(false); pick(position); }}>{list[position - 1].position || position} · {shortTitles[position - 1]}</button>;
+    })}
+    {navigation && <button type="button" role="tab" aria-selected={schemeTab} className={schemeTab ? "on" : undefined} onClick={() => setSchemeTab(true)}>Схема ПФ</button>}
+  </div> : null;
+  const menu = bench && headMenu?.host ? createPortal(
+    <EtkHeadMenu info={headMenu.info} withMode={headMenu.phone}
+      items={[...(onPrintSheet ? [{ label: "Печать листа операции", run: () => onPrintSheet(nowPosition) }] : []), ...headMenu.items]}>{headMenu.extra}</EtkHeadMenu>,
+    headMenu.host) : null;
+  if (bench) return <>{menu}{opTabs}{tabsOn && schemeTab ? navigation : <>{view}{pinTable}</>}
+    {navigation && !tabsOn && <details className="etk-bench-more"><summary>Где эта операция в изделии — схема ПФ</summary>{navigation}</details>}
     {taskList && (several.length > 1 ? taskList : <details className="etk-bench-more"><summary>Станки задания</summary>{taskList}</details>)}
     {document}</>;
   if (shell) return <>
@@ -1147,7 +1167,7 @@ function stamp(value: string | null | undefined) {
     ревизий свёрнут. Правят операции здесь («Править операцию»); пересборка — в «Генераторе». */
 export type EtkSketchSource = { list: () => Promise<{ items: OperationSketch[] }>; url: (operationKey: string, at: string) => string };
 
-export function EtkSheet({ card, principal, title, focus, task = false, bench = false, compactHead = false, headActions, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad, onDirtyChange, onEditingChange }: {
+export function EtkSheet({ card, principal, title, focus, task = false, bench = false, compactHead = false, headActions, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad, onDirtyChange, onEditingChange, headMenu }: {
   allowMachineLoad?: boolean;
   /** Окно хозяина уже показывает изделие, проект и статус: шапка листа — только ревизия, тираж и действия, в одну строку с вкладками. */
   compactHead?: boolean;
@@ -1160,6 +1180,8 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   onEditingChange?: (editing: boolean) => void;
   /** ЭТК у стола монтажника: операция первой, схема Э4 и схема ПФ — ниже, свёрнутыми. */
   bench?: boolean;
+  /** Окно ЭТК у стола на планшете и телефоне: строка листа (режим, печать) уходит в «⋯» шапки окна, `host` — его место; `extra` — то, что окно добавляет в меню. */
+  headMenu?: { host: HTMLElement | null; phone: boolean; extra?: ReactNode };
   machineActions?: TaskMachineActions | null;
   machineError?: string;
   card: ProjectTechcard; principal: Principal; title?: ReactNode; focus?: EtkFocus;
@@ -1317,6 +1339,14 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     const changes = own ? revisionSummary(own.diff, (key) => keys.get(key) ?? null, list.length) : "";
     return [`Ред. ${card.revision} от ${formatDay(own?.occurred_at || card.updated_at)}`, changes || (card.revision === 1 ? "выпуск" : "")].filter(Boolean).join(" · ");
   })();
+  const headTools = bench && task && headMenu ? {
+    host: headMenu.host, phone: headMenu.phone, extra: headMenu.extra,
+    info: [`${card.project} · ${card.item_index}`, countLabel(list.length, ["операция", "операции", "операций"]), revisionLine].join(" · "),
+    items: [
+      ...(canPrint && list.length > 0 ? [{ label: "Печать комплекта (PDF)", run: printFullSet }] : []),
+      ...(canPrint && taskId && labelsPage ? [{ label: "Печать надписей", run: () => setMarkingOpen(true) }] : []),
+    ],
+  } : undefined;
   const footerActions = shellOn && compactHead ? <EtkSheetFooter info={footerInfo} title={revisionLine} hidden={editing}
     left={<>{headActions}{canGenerate && onRebuild && <button type="button" className="secondary small" onClick={onRebuild}>Пересобрать</button>}</>}>
     {canPrint && list.length > 0 && <>
@@ -1356,7 +1386,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   return <MarkSerialContext.Provider value={serialContext}><EtkFoldScope user={principal.user.id}><EtkSheetModeProvider user={principal.user.id}><EtkSheetRoot shell={shellOn}>
     <div className="etk-part" hidden={editing}>
     {shellOn ? (!compactHead && <EtkSheetHead card={card} batch={batchText} revisionText={revisionLine}>{actions}</EtkSheetHead>)
-      : <div className="etk-top">
+      : headTools ? null : <div className="etk-top">
         <div className="etk-title">{title ?? <strong>{card.project} · {card.item_index}</strong>}
           <span className="muted">{countLabel(list.length, ["операция", "операции", "операций"])} · {issued ? etkRevisionLine(card, revisions, stamp) : card.document ? `черновик от ${stamp(card.updated_at)}, не выпущен` : "ЭТК не собрана"}</span></div>
         {(task || bench) && <EtkModeSwitch labelled={false} />}
@@ -1381,7 +1411,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
       <EtkModeSwitch />
     </div>}
     </div>
-    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness, footer: compactHead, onPosition: setPosition } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined}
+    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness, footer: compactHead, onPosition: setPosition } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined} headMenu={headTools}
       onAction={() => { setNotice(""); setError(""); }}
       onDirty={onDirtyChange ? onDirty : undefined}
       onEditing={editingChanged}
