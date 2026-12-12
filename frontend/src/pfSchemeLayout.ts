@@ -39,6 +39,8 @@ export interface PfSchemeNode {
 export interface PfSchemeLink {
   from: string;
   to: string;
+  /** Что передаётся — `edge.item` как есть. */
+  item: string;
   /** Источник — комплект: стрелка пунктиром, из одной точки («шина»). */
   kit: boolean;
   /** Подпись у стрелки: что передаётся (`edge.item`) и множитель, когда он больше 1 («метка A6 ×2»); без `item` — «×N». */
@@ -100,7 +102,7 @@ export function pfSchemeGraph(route: GraphRoute): PfSchemeGraph {
     ...multiplier(block.key),
   }));
   const links = edges.map((edge): PfSchemeLink => ({
-    from: edge.from, to: edge.to, kit: kit.has(edge.from), label: pfLinkLabel(edge), perUnit: edge.per_unit,
+    from: edge.from, to: edge.to, item: edge.item ?? "", kit: kit.has(edge.from), label: pfLinkLabel(edge), perUnit: edge.per_unit,
   }));
   return { nodes, links };
 }
@@ -159,34 +161,41 @@ export function pfTextWidth(text: string, font = 11.5): number {
   return Math.ceil(em * font + 8);
 }
 
-/** «— 2 шт» в конце пункта: число и единица (шт, м, мм, см, пар, компл.) — не «— 8 разъёмов» из названия. */
-const COUNT = /—\s*(\d+(?:[.,]\d+)?)\s*(шт|м|мм|см|пары?|пар|компл\.?)\s*$/;
+/** «Название — 2 шт» — пункт перечня: название, число и единица (шт, м, мм, см, пар, компл.); не «— 8 разъёмов» из
+ *  названия. */
+const COUNT = /^(.*?)\s*—\s*(\d+(?:[.,]\d+)?)\s*(шт|м|мм|см|пары?|пар|компл\.?)\s*$/;
 
-/** Варианты подписи от полной к короткой: полная; перечень — первый пункт и «…»; главное — сколько («4 шт», «×2»,
- *  у перечня — сумма, когда единица одна); без числа — первая часть и «…». Схема берёт первый, что влез в свой
- *  промежуток; не влез ни один — подписи нет (полная — в подсказке стрелки и в карточке блока). */
-export function pfLabelCandidates(label: string): string[] {
-  const text = label.trim();
-  if (!text) return [];
-  const out = [text];
-  const per = text.match(/(?:^|\s)(?:·\s)?(×\d+(?:[.,]\d+)?)$/);
-  const body = per ? text.slice(0, per.index).trim() : text;
-  const items = body.split(/(?<=—\s*\d+(?:[.,]\d+)?\s*[^\s,·]+),\s+/).filter(Boolean);
-  if (items.length > 1) out.push(`${items[0]}, …`);
-  const counts = items.map((item) => item.match(COUNT));
-  let count = "";
-  if (counts.length && counts.every(Boolean)) {
-    const units = new Set(counts.map((match) => match![2]));
-    if (units.size === 1) {
-      const sum = counts.reduce((total, match) => total + Number(match![1].replace(",", ".")), 0);
-      count = `${String(Math.round(sum * 1000) / 1000).replace(".", ",")} ${[...units][0]}`;
-    }
-  }
-  const short = [count, per?.[1] ?? ""].filter(Boolean).join(" ");
-  if (short) out.push(short);
+/** Варианты подписи стрелки от полной к короткой. Схема берёт первый, что влез в свой промежуток; не влез ни один —
+ *  подписи нет (полная — в подсказке стрелки и во входах карточки блока). `item` — что передаётся (`edge.item`),
+ *  `perUnit` — множитель стрелки (`edge.per_unit`): «×N» в коротких берётся только из него, никогда из текста пункта
+ *  («НВ4 ×1, ТТК 8/2 ×3» — не «×3»).
+ *  - полная (pfLinkLabel);
+ *  - перечень разного — первый пункт и «…», затем «N поз.» (число позиций, без суммы штук: провод + трубка — не «4 шт»);
+ *  - одно и то же (одно название, одна единица) — сколько: «2 шт», у нескольких пунктов одного названия — сумма;
+ *  - без числа — первая часть и «…»;
+ *  к короткой форме добавляется множитель стрелки («2 шт ×3»), без пункта — один множитель («×3»). */
+export function pfLabelCandidates(item: string, perUnit = 1): string[] {
+  const full = pfLinkLabel({ item, per_unit: perUnit });
+  if (!full) return [];
+  const body = (item ?? "").replace(/\s*×\s*1(?![\d,.])/g, "").replace(/;\s*/g, ", ").replace(/\s{2,}/g, " ").trim();
+  const many = perUnit > 0 && perUnit !== 1 ? times(perUnit) : "";
+  const out = [full];
+  const tail = (text: string) => (many ? `${text} ${many}` : text);
+  if (!body) return out;
+  const items = body.split(/(?<=—\s*\d+(?:[.,]\d+)?\s*(?:шт|м|мм|см|пары?|пар|компл\.?)),\s+/).filter(Boolean);
+  const parts = items.map((part) => part.match(COUNT));
+  if (items.length > 1) {
+    out.push(`${items[0]}, …`);
+    const same = parts.every(Boolean) && new Set(parts.map((match) => `${match![1]}|${match![3]}`)).size === 1;
+    if (same) {
+      const sum = parts.reduce((total, match) => total + Number(match![2].replace(",", ".")), 0);
+      out.push(tail(`${String(Math.round(sum * 1000) / 1000).replace(".", ",")} ${parts[0]![3]}`));
+    } else out.push(tail(`${items.length} поз.`));
+  } else if (parts[0]) out.push(tail(`${parts[0][2]} ${parts[0][3]}`));
   else {
     const head = body.split(/,\s+|\s+—\s+/)[0];
-    if (head && head !== body) out.push(`${head}…`);
+    if (head && head !== body) out.push(tail(`${head}…`));
+    else if (many) out.push(many);
   }
   return [...new Set(out)];
 }
@@ -207,6 +216,10 @@ export interface PfLayoutLink {
   to: string;
   kit?: boolean;
   label?: string;
+  /** Что передаётся (`edge.item`) и множитель стрелки (`edge.per_unit`) — для коротких подписей; нет `item` — подпись
+   *  `label` не сокращается, только прячется. */
+  item?: string;
+  perUnit?: number;
 }
 
 export interface PfLayoutOptions {
@@ -270,6 +283,9 @@ export interface PfLayout {
   channels: Array<{ from: number; to: number; lanes: Array<{ key: string; at: number; lo: number; hi: number }> }>;
   /** Комплекты первой колонки разложены в две подколонки. */
   split: boolean;
+  /** Стрелки комплектов идут общей шиной (больше трёх комплектов): по линии не видно, какой комплект куда идёт — связи
+   *  блока видны по щелчку (подсветка), подсказки на общих отрезках нет. */
+  bus: boolean;
 }
 
 const MARGIN = 8; // зазор дорожек от блоков
@@ -592,9 +608,10 @@ export function pfSchemeLayout(nodes: PfLayoutNode[], links: PfLayoutLink[], opt
     const line = lines[plan.index];
     const [ex, ey] = xy(...line[line.length - 1]);
     const t = boxes.get(plan.link.to)!;
-    const sources = plan.trunk ? slotSources.get(slot(plan.link))!.length : 1;
+    const sources = plan.trunk ? new Set(slotSources.get(slot(plan.link))!).size : 1;
     const full = fullLabel(plan);
-    const variants = sources > 1 ? [full, `из ${sources} ${kitsWord(sources)}`] : pfLabelCandidates(full);
+    const variants = sources > 1 ? [full, `из ${sources} ${kitsWord(sources)}`]
+      : plan.link.item !== undefined ? pfLabelCandidates(plan.link.item, plan.link.perUnit ?? 1) : [full];
     let room: number, at: NonNullable<PfEdgeRoute["labelAt"]>;
     if (orientation === "LR") {
       at = { x: ex - 6, y: ey - 2, align: "end" };
@@ -632,7 +649,7 @@ export function pfSchemeLayout(nodes: PfLayoutNode[], links: PfLayoutLink[], opt
   }));
   const totalM = all.length ? highM - lowM : 0, spanC = all.length ? highC - lowC : 0;
   const [width, height] = orientation === "LR" ? [totalM, spanC] : [spanC, totalM];
-  return { orientation, width, height, blocks, edges: routes, channels, split };
+  return { orientation, width, height, blocks, edges: routes, channels, split, bus: sharedBus };
 }
 
 /* ── Вписать в окно ── */
@@ -697,7 +714,14 @@ export interface PfSchemeViewOptions {
   sizes?: Map<string, { width: number; height: number }> | ((compact: boolean) => Map<string, { width: number; height: number }> | undefined);
   /** Ширина подписи стрелки (экран меряет шрифтом); иначе pfTextWidth. */
   measure?: (text: string) => number;
+  /** Вид, выбранный в прошлый раз: держится, пока масштаб не ушёл от порога дальше PF_MODE_HYSTERESIS — окно, дрогнувшее
+   *  на 1–2 px, не переключает полные / свёрнутые блоки и подколонки туда-обратно. */
+  previous?: { compact: boolean; split: boolean };
 }
+
+/** Запас вокруг порогов выбора вида: прежний вид держится до порога − запас, новый берётся от порога + запас (масштаб),
+ *  подколонки — от «крупнее на 10 %» ± 3 %. */
+export const PF_MODE_HYSTERESIS = 0.02;
 
 /** На сколько расширять промежутки ради подписей — пробуем от большего: берём, пока схема мельчает не больше чем на
  *  LABEL_GAP_LOSS (подпись «6 проводов» целиком важнее 2 % масштаба). */
@@ -744,12 +768,25 @@ export function pfSchemeChoose(graph: PfSchemeGraph, view: { width: number; heig
     }
     return base;
   };
-  const better = (one: PfSchemeView, two: PfSchemeView) => (two.layout.split && two.fit.scale > one.fit.scale * 1.1 ? two : one);
+  const previous = options.previous;
+  const was = (compact: boolean, split: boolean) => Boolean(previous) && previous!.compact === compact && previous!.split === split;
+  // Порог «читается» для вида: свой прежний — ниже на запас, чужой — выше на запас.
+  const readable = (one: PfSchemeView) => one.fit.scale >= PF_READABLE_SCALE
+    + (!previous ? 0 : was(one.compact, one.layout.split) ? -PF_MODE_HYSTERESIS : PF_MODE_HYSTERESIS);
+  const better = (one: PfSchemeView, two: PfSchemeView) => {
+    if (!two.layout.split) return one;
+    const ratio = !previous ? 1.1 : was(two.compact, true) ? 1.07 : was(one.compact, false) ? 1.13 : 1.1;
+    return two.fit.scale > one.fit.scale * ratio ? two : one;
+  };
   if (options.compact === true) return better(best(true, false), best(true, true));
   const full = best(false, false);
-  if (view.width <= 0 || full.fit.scale >= PF_READABLE_SCALE) return full;
+  if (view.width <= 0) return full;
   const fullSplit = best(false, true);
+  // Прежний вид — полные в подколонках и он всё ещё читается: держим его, пока полные без подколонок не стали заметно
+  // читаемее.
+  if (was(false, true) && fullSplit.layout.split && readable(fullSplit) && !(full.fit.scale >= PF_READABLE_SCALE + PF_MODE_HYSTERESIS)) return fullSplit;
+  if (readable(full)) return full;
   if (options.compact === false) return better(full, fullSplit);
-  if (fullSplit.layout.split && fullSplit.fit.scale >= PF_READABLE_SCALE) return fullSplit;
+  if (fullSplit.layout.split && readable(fullSplit)) return fullSplit;
   return better(best(true, false), best(true, true));
 }

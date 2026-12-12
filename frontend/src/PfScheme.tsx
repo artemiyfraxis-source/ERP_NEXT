@@ -252,14 +252,17 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   // Раскладка (pfSchemeChoose): полные блоки по измеренным размерам (первый кадр — оценка pfBlockSize), комплекты в две
   // подколонки или свёрнутые блоки — когда полные не читаются; подписи стрелок меряются шрифтом экрана.
   const measure = useMemo(() => labelMeasure(), []);
+  // Прошлый выбранный вид — запас у порогов (PF_MODE_HYSTERESIS): окно, дрогнувшее на 1–2 px, вид не переключает.
+  const lastMode = useRef<{ compact: boolean; split: boolean } | undefined>(undefined);
   const scheme = useMemo(() => {
     const sizes = (compact: boolean) => {
       const measured = compact ? compactSizes : fullSizes;
       return measured.cls === `${size}|${compact ? "c" : "f"}` ? measured.map : undefined;
     };
     const chosen = pfSchemeChoose(graph, view.width > 0 ? view : { width: 0, height: 0 }, {
-      orientation, size, compact: compactProp === "auto" ? undefined : compactProp, fit: fitOptions, sizes, measure,
+      orientation, size, compact: compactProp === "auto" ? undefined : compactProp, fit: fitOptions, sizes, measure, previous: lastMode.current,
     });
+    if (view.width > 0) lastMode.current = { compact: chosen.compact, split: chosen.layout.split };
     return { ...chosen, cls: `${size}|${chosen.compact ? "c" : "f"}` };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [graph, size, orientation, compactProp, fullSizes, compactSizes, view.width, view.height, measure]);
@@ -561,6 +564,12 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const anyKit = graph.nodes.some((node) => node.kit);
   const anyPer = graph.nodes.some((node) => node.perText && !node.final && !(compact && node.kit)) || layout.edges.some((edge) => edge.label.includes("×"));
   const anyLabel = layout.edges.some((edge) => edge.text);
+  // Подсказка ствола комплектов: каждый источник своим названием перед своим («ПФ 6 Резка трубок: ТТК 8/2 — 1 шт; …»).
+  const trunkTitle = (to: string) => {
+    const bySource = new Map<string, string[]>();
+    layout.edges.filter((edge) => edge.trunk && edge.to === to).forEach((edge) => bySource.set(edge.from, [...(bySource.get(edge.from) ?? []), edge.label].filter(Boolean)));
+    return `→ ${names.get(to)}: ${[...bySource].map(([from, labels]) => `${names.get(from)} ${nodeOf.get(from)?.name ?? ""}: ${labels.join(", ") || "—"}`).join("; ")}`;
+  };
   const wide = room.width > 1100;
   const arrowId = `pfs-arrow-${uid}`, kitArrowId = `pfs-arrow-kit-${uid}`, hotArrowId = `pfs-arrow-on-${uid}`;
 
@@ -591,19 +600,21 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
             <marker id={kitArrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pfs-head kit" /></marker>
             <marker id={hotArrowId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" className="pfs-head on" /></marker>
           </defs>
-          {[...layout.edges].sort((a, b) => Number(b.kit) - Number(a.kit)).map((edge) => {
-            const on = hot != null && (edge.from === hot || edge.to === hot);
-            return <path key={`${edge.from}>${edge.to}`} d={edge.path} markerEnd={`url(#${on ? hotArrowId : edge.kit ? kitArrowId : arrowId})`}
-              className={`pfs-edge${edge.kit ? " kit" : ""}${on ? " on" : hot ? " dim" : ""}`} />;
-          })}
-          {/* Подсказка стрелки — полная подпись: невидимая широкая линия поверх (сама схема мышь не ловит). */}
-          {layout.edges.map((edge) => <path key={`h:${edge.from}>${edge.to}`} d={edge.path} className="pfs-edge-hit">
+          {/* Связи выбранного (наведённого) блока — поверх остальных, каждая своей линией от источника до потребителя:
+              общая шина комплектов сама по себе не говорит, какой комплект куда идёт. */}
+          {[...layout.edges].map((edge) => ({ edge, on: hot != null && (edge.from === hot || edge.to === hot) }))
+            .sort((a, b) => Number(a.on) - Number(b.on) || Number(b.edge.kit) - Number(a.edge.kit)).map(({ edge, on }) =>
+              <path key={`${edge.from}>${edge.to}`} d={edge.path} data-edge={`${edge.from}>${edge.to}`} markerEnd={`url(#${on ? hotArrowId : edge.kit ? kitArrowId : arrowId})`}
+                className={`pfs-edge${edge.kit ? " kit" : ""}${on ? " on" : hot ? " dim" : ""}`} />)}
+          {/* Подсказка стрелки — полная подпись: невидимая широкая линия поверх (сама схема мышь не ловит). Стрелки
+              комплектов на общей шине и в стволе идут по общим отрезкам: у них подсказка — у подписи и в карточке ПФ. */}
+          {layout.edges.filter((edge) => !(edge.kit && (layout.bus || edge.trunk))).map((edge) => <path key={`h:${edge.from}>${edge.to}`} d={edge.path} className="pfs-edge-hit">
             <title>{`${names.get(edge.from)} → ${names.get(edge.to)}${edge.label ? `: ${edge.label}` : ""}`}</title>
           </path>)}
         </svg>
         {layout.edges.filter((edge) => edge.text && edge.labelAt).map((edge) => <span key={`l:${edge.from}>${edge.to}`}
           className={`pfs-label${edge.labelAt!.align === "start" ? " start" : ""}${edge.kit ? " kit" : ""}${hot && edge.from !== hot && edge.to !== hot ? " dim" : ""}`}
-          title={`${names.get(edge.from)} → ${names.get(edge.to)}: ${edge.trunk ? layout.edges.filter((other) => other.trunk && other.to === edge.to).map((other) => other.label).filter(Boolean).join("; ") : edge.label}`}
+          title={edge.trunk ? trunkTitle(edge.to) : `${names.get(edge.from)} → ${names.get(edge.to)}: ${edge.label}`}
           style={{ left: edge.labelAt!.x, top: edge.labelAt!.y }}>{edge.text}</span>)}
         {graph.nodes.map(blockView)}
       </div>
@@ -616,6 +627,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
         <span><i className="final" />изделие</span>
         {anyPer && <span><b>×N</b> — штук на одну штуку следующего ПФ (изделия)</span>}
         {anyLabel && <span>подпись у стрелки — что передаётся (полностью — в подсказке)</span>}
+        {layout.bus && <span>линии комплектов идут общей шиной — связи блока видны по щелчку</span>}
       </div>
       {wide && <div className="pfs-hint">тяните фон — двигать · {wheelZoom ? "колесо" : "Ctrl + колесо"} — масштаб · щелчок по блоку — {compact ? "его операции" : "связи и карточка"}</div>}
     </div>}

@@ -389,7 +389,11 @@ describe("схема на формах настоящих карточек (T2R)
     const long = layout.edges.find((edge) => edge.label.length > 140)!;
     expect(long.text === "" || long.text.length < 20).toBe(true);
     expect(long.label.length).toBeGreaterThan(140);
-    layout.edges.filter((edge) => edge.text).forEach((edge) => expect(pfLabelCandidates(edge.label).includes(edge.text) || edge.trunk).toBe(true));
+    const item = new Map(PF_REAL_12.route.edges.map((edge) => [`${edge.from}>${edge.to}`, edge]));
+    layout.edges.filter((edge) => edge.text).forEach((edge) => {
+      const source = item.get(`${edge.from}>${edge.to}`)!;
+      expect(pfLabelCandidates(source.item ?? "", source.per_unit).includes(edge.text) || edge.trunk).toBe(true);
+    });
   });
 
   it("подписи макета 02 («6 проводов», «метка A6», «оплётка», «трубки ТУТ») видны целиком при 1366 и 2560", () => {
@@ -423,14 +427,49 @@ describe("схема на формах настоящих карточек (T2R)
   });
 });
 
+describe("вид схемы не дрожит у порога", () => {
+  it("окно, дрогнувшее на 1 px у порога «полные / свёрнутые», вид не переключает", () => {
+    // Высота окна, при которой схема переходит в полные блоки, — порог.
+    const sizes = (height: number) => ({ width: 4000, height });
+    let edge = 0;
+    for (let height = 300; height < 2000; height += 1) {
+      if (pfSchemeView(PF_REAL_16.route, sizes(height), { fit: { max: 1.4 } }).compact === false) { edge = height; break; }
+    }
+    expect(edge).toBeGreaterThan(0);
+    // Без прошлого вида переход — ровно на пороге; с прошлым видом колебание ±1 px его не меняет.
+    let mode = pfSchemeView(PF_REAL_16.route, sizes(edge), { fit: { max: 1.4 } });
+    const seen = new Set<string>();
+    for (let step = 0; step < 12; step += 1) {
+      const height = edge + (step % 2 ? -1 : 0);
+      mode = pfSchemeView(PF_REAL_16.route, sizes(height), { fit: { max: 1.4 }, previous: { compact: mode.compact, split: mode.layout.split } });
+      seen.add(`${mode.compact}|${mode.layout.split}`);
+    }
+    expect(seen.size).toBe(1);
+    let folded = pfSchemeView(PF_REAL_16.route, sizes(edge - 1), { fit: { max: 1.4 } });
+    const seenFolded = new Set<string>();
+    for (let step = 0; step < 12; step += 1) {
+      folded = pfSchemeView(PF_REAL_16.route, sizes(edge - 1 + (step % 2)), { fit: { max: 1.4 }, previous: { compact: folded.compact, split: folded.layout.split } });
+      seenFolded.add(`${folded.compact}|${folded.layout.split}`);
+    }
+    expect(seenFolded.size).toBe(1);
+  });
+});
+
 describe("сокращение подписи стрелки", () => {
   it("полная → первый пункт перечня и «…» → сколько (сумма одной единицы, ×N) → первая часть и «…»", () => {
     expect(pfLabelCandidates("МС 0,5 синий, оранжевый — 2 шт")).toEqual(["МС 0,5 синий, оранжевый — 2 шт", "2 шт"]);
-    expect(pfLabelCandidates("МС 0,35 синий — 1 шт, МС 0,35 оранжевый — 1 шт")).toEqual(["МС 0,35 синий — 1 шт, МС 0,35 оранжевый — 1 шт", "МС 0,35 синий — 1 шт, …", "2 шт"]);
-    expect(pfLabelCandidates("метка A6 ×2")).toEqual(["метка A6 ×2", "×2"]);
-    expect(pfLabelCandidates("Маркировка «A» — 1 шт · ×3")).toEqual(["Маркировка «A» — 1 шт · ×3", "1 шт ×3"]);
+    // Множитель — только из per_unit стрелки, никогда из текста пункта: здесь ×3 только у ТТК.
+    expect(pfLabelCandidates("НВ4 ×1, ТТК 8/2 ×3")).toEqual(["НВ4 ×1, ТТК 8/2 ×3", "НВ4 ×1…"]);
+    expect(pfLabelCandidates("НВ4 ×1, ТТК 8/2 ×3").some((text) => text === "×3")).toBe(false);
+    expect(pfLabelCandidates("метка A6", 2)).toEqual(["метка A6 ×2", "×2"]);
+    expect(pfLabelCandidates("Маркировка «A» — 1 шт", 3)).toEqual(["Маркировка «A» — 1 шт ×3", "1 шт ×3"]);
+    expect(pfLabelCandidates("", 3)).toEqual(["×3"]);
+    // Сумма — только одного и того же (одно название, одна единица); разное — «N поз.», единицы не смешиваются.
+    expect(pfLabelCandidates("МС 0,35 синий — 1 шт, МС 0,35 синий — 2 шт")).toEqual(["МС 0,35 синий — 1 шт, МС 0,35 синий — 2 шт", "МС 0,35 синий — 1 шт, …", "3 шт"]);
+    expect(pfLabelCandidates("МС 0,35 синий — 2 шт, ТТК 3/1 — 2 шт")).toEqual(["МС 0,35 синий — 2 шт, ТТК 3/1 — 2 шт", "МС 0,35 синий — 2 шт, …", "2 поз."]);
+    expect(pfLabelCandidates("МС 0,35 синий — 1 шт, МС 0,35 оранжевый — 1 шт")).toEqual(["МС 0,35 синий — 1 шт, МС 0,35 оранжевый — 1 шт", "МС 0,35 синий — 1 шт, …", "2 поз."]);
+    expect(pfLabelCandidates("Провод — 2 м, Провод — 1 шт")).toEqual(["Провод — 2 м, Провод — 1 шт", "Провод — 2 м, …", "2 поз."]);
     expect(pfLabelCandidates("Ветвь X5 «D», сторона А")).toEqual(["Ветвь X5 «D», сторона А", "Ветвь X5 «D»…"]);
-    expect(pfLabelCandidates("Провод — 2 м, трубка — 1 шт")).toEqual(["Провод — 2 м, трубка — 1 шт", "Провод — 2 м, …", "Провод…"]);
     expect(pfLabelCandidates("оплётка")).toEqual(["оплётка"]);
     // Число в названии («— 8 разъёмов») — не количество.
     expect(pfLabelCandidates("Ветвь X1 «ПИТ», сторона А — 8 разъёмов")).toEqual(["Ветвь X1 «ПИТ», сторона А — 8 разъёмов", "Ветвь X1 «ПИТ»…"]);

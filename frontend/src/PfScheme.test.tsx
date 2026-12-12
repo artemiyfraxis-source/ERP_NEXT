@@ -205,9 +205,10 @@ describe("PfScheme — real-shaped cards (T2R)", () => {
     expect(labels.some((label) => label.textContent?.startsWith(long))).toBe(false);
     const tips = [...container.querySelectorAll(".pfs-edge-hit title")].map((title) => title.textContent ?? "");
     expect(tips.some((tip) => tip.includes(long))).toBe(true);
-    // Подпись короче полной — полная в её подсказке (у перечня проводов — сумма «18 шт»).
+    // Подпись короче полной — полная в её подсказке; перечень разных проводов — «7 поз.», не сумма штук.
     const sum = labels.find((label) => label.title.includes(long));
-    if (sum) expect(sum.textContent).toBe("18 шт");
+    expect(sum).toBeTruthy();
+    expect(sum!.textContent).toBe("7 поз.");
     labels.forEach((label) => expect(label.title.length).toBeGreaterThan(label.textContent!.length));
   });
 
@@ -225,6 +226,37 @@ describe("PfScheme — real-shaped cards (T2R)", () => {
     const big = render(scheme(PF_REAL_16));
     expect(big.container.querySelectorAll(".pfs-block.pfs-compact")).toHaveLength(0);
     expect(Number(big.container.querySelector(".pfs-zoom-now")!.textContent!.replace(/\D/g, ""))).toBeGreaterThanOrEqual(80);
+  });
+});
+
+describe("PfScheme — shared kit bus and trunks (T2R review)", () => {
+  const onEdges = (container: HTMLElement) => [...container.querySelectorAll(".pfs-edge.on")].map((path) => path.getAttribute("data-edge")).sort();
+
+  it("selecting a kit or a consumer highlights exactly its links, drawn over the bus; the legend explains the bus", () => {
+    canvasSize(2420, 800);
+    const { container } = render(scheme(PF_REAL_16));
+    expect(container.querySelector(".pfs-legend")).toHaveTextContent("линии комплектов идут общей шиной — связи блока видны по щелчку");
+    // ПФ 1 (k1) кормит только ветвь a4 — на общей шине горит одна его стрелка, остальные притушены.
+    fireEvent.click(box(/^ПФ 1 · /));
+    expect(onEdges(container)).toEqual(["k1>a4"]);
+    const paths = [...container.querySelectorAll(".pfs-edge")];
+    expect(paths[paths.length - 1]).toHaveClass("on");
+    expect(container.querySelectorAll(".pfs-edge.dim").length).toBe(paths.length - 1);
+    // Потребитель a1 (ПФ 9): его входы из комплектов и выход.
+    fireEvent.click(box(/^ПФ 9 · /));
+    expect(onEdges(container)).toEqual(["a1>s1", "braid>a1", "k2>a1", "mark>a1", "tubes>a1"]);
+    // На общих отрезках шины подсказки одной стрелки нет.
+    const tips = [...container.querySelectorAll(".pfs-edge-hit title")].map((title) => title.textContent ?? "");
+    expect(tips.some((tip) => tip.startsWith("ПФ 1 → "))).toBe(false);
+  });
+
+  it("names a trunk by its distinct sources and lists each source before its items", () => {
+    canvasSize(2420, 800);
+    const { container } = render(scheme(PF_REAL_16));
+    const trunk = [...container.querySelectorAll<HTMLElement>(".pfs-label")].find((label) => /^из \d+ комплект/.test(label.textContent ?? ""));
+    expect(trunk).toBeTruthy();
+    expect(trunk!.textContent).toBe("из 3 комплектов");
+    expect(trunk!.title).toBe("→ ПФ 13: ПФ 4 Резка хвостов + лужение: МС 0,2 синий ×2, белый ×2 — 4 шт; ПФ 5 Резка + обжим T-QX5510, зачистка — X7, X9: МС 0,2 синий ×2, белый, серый — 4 шт; ПФ 6 Резка трубок: ТТК 2/1 — 2 шт");
   });
 });
 

@@ -27,6 +27,7 @@
 .pfs-edge-hit { fill: none; stroke: transparent; stroke-width: 10; pointer-events: stroke; }
 .pfs-edge.on { stroke: var(--primary); stroke-width: 2.4; opacity: 1; }
 .pfs-edge.dim { opacity: .45; }
+.pfs-edge.kit.dim { opacity: .22; }
 .pfs-head { fill: var(--muted-foreground); }
 .pfs-head.kit { opacity: .55; }
 .pfs-head.on { fill: var(--primary); }
