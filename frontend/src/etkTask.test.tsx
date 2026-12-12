@@ -45,13 +45,13 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200
 
 let started: unknown[] = [];
 let sent: string[] = [];
-function serve(operations: Array<Record<string, unknown>>) {
+function serve(operations: Array<Record<string, unknown>>, focus: Record<string, unknown> = { position: 2, code: "OP-02" }) {
   started = []; sent = [];
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (init?.method && init.method !== "GET") sent.push(`${init.method} ${path}`);
     if (path.endsWith("/work/start") && init?.method === "POST") { started.push(JSON.parse(String(init.body ?? "{}"))); return json({ session: {} }); }
-    if (path.endsWith("/etk")) return json({ card: etk(operations), focus: { position: 2, code: "OP-02" } });
+    if (path.endsWith("/etk")) return json({ card: etk(operations), focus });
     if (path.includes("/api/techcards/projects/")) return json({ items: [] });
     if (path === "/api/production/my") return json({ tasks: [task] });
     if (path === "/api/production/my/execution") return json({ session: null, boxes: [] });
@@ -135,4 +135,84 @@ it("операция без карты и маршрута открываетс�
   const sheet = await within(dialog).findByRole("article", { name: /Операция 2/ });
   expect(within(sheet).getByText("Карточка операции отсутствует в библиотеке.")).toBeInTheDocument();
   expect(within(dialog).getByRole("button", { name: "Закрыть" })).toBeInTheDocument();
+});
+
+/* Окно ЭТК у стола на планшете (≤ 1100 px) и телефоне (≤ 700 px), макеты 04/05: одна шапка, режим и печать — в «⋯», вкладки операций. */
+function width(px: number) {
+  window.matchMedia = ((query: string) => {
+    const max = Number(/max-width:\s*(\d+)px/.exec(query)?.[1] ?? 0);
+    return { matches: max > 0 && px <= max, media: query, addEventListener: () => undefined, removeEventListener: () => undefined } as unknown as MediaQueryList;
+  }) as typeof window.matchMedia;
+}
+afterEach(() => { delete (window as { matchMedia?: unknown }).matchMedia; });
+
+it("телефон: нет строки листа с переключателем и печатью, всё в «⋯» шапки; «Простой…» там же, «Начать» один в нижней строке", async () => {
+  width(390);
+  serve([full]);
+  const dialog = await openEtk();
+  await within(dialog).findByRole("article", { name: /Операция 2/ });
+  expect(dialog.querySelector(".etk-top")).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: "Печать / PDF" })).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: "Печать листа" })).toBeNull();
+  const foot = dialog.querySelector(".win-foot") as HTMLElement;
+  expect(within(foot).queryByRole("button", { name: "Простой…" })).toBeNull();
+  expect(within(foot).getByRole("button", { name: "Начать" })).toBeInTheDocument();
+  fireEvent.click(await within(dialog).findByRole("button", { name: "Режим, печать и другое" }));
+  expect(within(dialog).getByRole("radio", { name: "У станка" })).toBeChecked();
+  for (const name of ["Печать листа операции", "Печать комплекта (PDF)", "Простой…"]) expect(within(dialog).getByRole("button", { name })).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Полный по СТО" }));
+  expect(await within(dialog).findByRole("region", { name: "Ход операции" })).toBeInTheDocument();
+});
+
+it("телефон: «Начать» шлёт тот же запрос, что и на широком окне", async () => {
+  const bodies: unknown[] = [];
+  for (const px of [1400, 390]) {
+    if (px === 1400) delete (window as { matchMedia?: unknown }).matchMedia; else width(px);
+    serve([full]);
+    const first = render(<ProductionPage principal={fitter} mine />);
+    fireEvent.click(await screen.findByRole("button", { name: "ЭТК" }));
+    const dialog = await screen.findByRole("dialog", { name: "ЭТК: Разделка" });
+    await waitFor(() => expect(within(dialog).queryByText("Загрузка…")).toBeNull());
+    fireEvent.click(within(dialog.querySelector(".win-foot") as HTMLElement).getByRole("button", { name: "Начать" }));
+    await waitFor(() => expect(started).toHaveLength(1));
+    bodies.push(started[0]);
+    first.unmount();
+    vi.restoreAllMocks();
+  }
+  expect(bodies[0]).toEqual(bodies[1]);
+});
+
+it("планшет: переключатель режима рядом с «⋯» в шапке, «Простой…» остаётся в нижней строке", async () => {
+  width(1024);
+  serve([full]);
+  const dialog = await openEtk();
+  await within(dialog).findByRole("article", { name: /Операция 2/ });
+  expect(dialog.querySelector(".etk-top")).toBeNull();
+  const head = dialog.querySelector(".manual-stock-head") as HTMLElement;
+  expect(within(head).getByRole("radio", { name: "Полный по СТО" })).toBeInTheDocument();
+  expect(within(dialog.querySelector(".win-foot") as HTMLElement).getByRole("button", { name: "Простой…" })).toBeInTheDocument();
+  fireEvent.click(within(head).getByRole("button", { name: "Режим, печать и другое" }));
+  expect(within(dialog).getByRole("button", { name: "Печать комплекта (PDF)" })).toBeInTheDocument();
+});
+
+it("планшет: операции ПФ задания — вкладками; вкладка выбирает операцию, у задания из одной операции вкладок нет", async () => {
+  width(1024);
+  const second = { position: 3, code: "OP-03", title: "Метка", card: { name: "Метка", steps: [{ number: "1", kind: "Операция", text: "Надеть метку" }] } };
+  serve([full, second], { position: 2, positions: [1, 2], code: "OP-02" });
+  const dialog = await openEtk();
+  const tabs = await within(dialog).findByRole("tablist", { name: "Операции задания" });
+  const buttons = within(tabs).getAllByRole("tab");
+  expect(buttons.map((item) => item.textContent)).toEqual([expect.stringMatching(/^2 · /), expect.stringMatching(/^3 · /)]);
+  expect(buttons[0]).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(buttons[1]);
+  expect(await within(dialog).findByRole("article", { name: /Операция 3/ })).toBeInTheDocument();
+  expect(within(tabs).getAllByRole("tab")[1]).toHaveAttribute("aria-selected", "true");
+});
+
+it("планшет: у задания из одной операции вкладок операций нет", async () => {
+  width(1024);
+  serve([full]);
+  const dialog = await openEtk();
+  await within(dialog).findByRole("article", { name: /Операция 2/ });
+  expect(within(dialog).queryByRole("tablist", { name: "Операции задания" })).toBeNull();
 });

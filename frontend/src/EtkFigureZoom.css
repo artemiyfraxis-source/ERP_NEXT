@@ -12,3 +12,8 @@
 .etk-zoom-head h2 { margin: 0; font-size: 16px; }
 .etk-zoom-big { width: 100%; min-width: 0; }
 .etk-zoom-big svg { max-height: calc(100vh - 140px); }
+/* Телефон (макет 05): подсказка — чип «⤢ весь рисунок» в правом нижнем углу рисунка, всегда виден. */
+@media (max-width: 700px) {
+  .etk-zoom-hint { top: auto; bottom: 8px; padding: 0; border: 0; background: none; font-size: 0; opacity: 1; }
+  .etk-zoom-hint::after { content: "⤢ весь рисунок"; display: block; padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); color: var(--muted-foreground); font-size: 12px; }
+}

@@ -175,3 +175,33 @@ table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-v
 .page-window .win-foot { bottom: 0; }
 .mo-row-error { display: block; color: var(--tone-danger); font-weight: 600; }
 .etk-bench-body > .dwn-bar { margin-bottom: 12px; }
+/* Окно ЭТК у стола на планшете и в телефоне (макеты 04/05): одна шапка — название, подпись, «⋯» с режимом и печатью, ×;
+   операции задания вкладками. Шире 1100 px окно прежнее. */
+.etk-op-tabs { display: flex; gap: 4px; margin: 0 0 12px; padding: 4px; overflow-x: auto; border-radius: 12px; background: var(--accent); }
+.etk-op-tabs button { flex: none; min-height: 44px; padding: 0 14px; border: 0; border-radius: 8px; background: transparent; color: var(--muted-foreground); font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.etk-op-tabs button.on { background: var(--card); color: var(--primary); box-shadow: 0 1px 3px rgba(0, 26, 24, .18); }
+.etk-head-host { display: contents; }
+.etk-head-tools { display: flex; align-items: center; gap: 8px; }
+.etk-head-more { min-width: 44px; min-height: 44px; padding: 0; font-size: 22px; line-height: 1; }
+.etk-head-menu { min-width: 260px; gap: 4px; }
+.etk-head-menu button { height: 44px; font-size: 15px; }
+.etk-head-menu .etk-mode { margin: 0 0 4px; }
+.etk-head-menu .etk-seg { display: flex; width: 100%; }
+.etk-head-menu .etk-seg label { flex: 1; justify-content: center; }
+.etk-head-info { margin: 4px 8px 6px; color: var(--muted-foreground); font-size: 12px; white-space: normal; }
+@media (max-width: 1100px) {
+  .mo-etk-bench .manual-stock-head { align-items: center; gap: 8px; }
+  .mo-etk-bench .manual-stock-head > div:first-child { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+  .mo-etk-bench .manual-stock-head h2 { margin: 0; font-size: 17px; }
+  .mo-etk-bench .manual-stock-head small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media (max-width: 700px) {
+  /* Окно на весь экран: рисунок получает всю ширину, а не 322 px из 390. */
+  .dialog-overlay:has(.mo-etk-bench) { padding: 0; }
+  .page-window:has(> .mo-etk-bench) { width: 100%; max-width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; }
+  .page-window > .mo-etk-bench { padding: 0 12px; }
+  .page-window .mo-etk-bench > .manual-stock-head:first-child { top: 0; margin: 0 -12px 10px; padding: 10px 12px 8px; }
+  .mo-etk-bench .etk-bench-foot { flex-wrap: nowrap; margin: 12px -12px 0; padding: 10px 12px; }
+  .mo-etk-bench .etk-bench-foot .win-why { flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; }
+  .mo-etk-bench .etk-bench-foot > button { flex: none; min-width: 0; min-height: 48px; padding: 0 18px; }
+}
