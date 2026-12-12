@@ -634,6 +634,11 @@ describe("etkPfNeed — штук ПФ на партию", () => {
     expect(need(doubled, 10)).toEqual({ a: 60, b: 30, final: 10 });
   });
 
+  it("a snapped kit gives a whole «→ N шт» for a run of 500", () => {
+    const kit = served([["k", 1], ["a", 3], ["f", 1, true]], [["k", "a"], ["a", "f", 3]]);
+    expect(need(kit, 500)).toEqual({ k: 500, a: 1500, f: 500 });
+  });
+
   it("reads per_product from the served document and drops a non-number", () => {
     const route = served([["a", 2.5], ["final", 1, true]], [["a", "final"]]);
     expect(route.blocks.map((block) => block.per_product)).toEqual([2.5, 1]);

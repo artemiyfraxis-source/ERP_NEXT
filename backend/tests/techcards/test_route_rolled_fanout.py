@@ -103,3 +103,33 @@ def test_a_chain_and_a_lone_block_are_plain():
 def test_per_product_is_a_plain_number_in_json():
     _, blocks, _ = _served(["X", "S", "F"], [("X", "S", None), ("S", "F", None)])
     assert all(isinstance(block["per_product"], (int, float)) for block in blocks.values())
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("consumers", [3, 6, 7])
+def test_a_kit_with_many_consumers_is_exactly_one_piece(consumers):
+    # Shares are cut down to 6 places (0,333333 × 3): the served number snaps to the whole piece like need_top_down.
+    names = [f"c{number}" for number in range(consumers)]
+    keys = ["K", *names, "F"]
+    edges = [("K", name, 1) for name in names] + [(name, "F", 1) for name in names]
+    raw, blocks, _ = _served(keys, edges, kits={"K"})
+    assert blocks["K"]["per_product"] == 1 and isinstance(blocks["K"]["per_product"], int)
+    assert all(block["per_product"] == 1 for block in blocks.values())
+    unit = {key: Decimal(MINUTES.get(i, 0)) for i, key in enumerate(keys, start=1)}
+    assert Decimal(str(blocks["F"]["rolled_minutes"])) == sum(unit.values())
+
+
+def test_a_genuine_fraction_stays():
+    _, blocks, _ = _served(["A", "B", "F"], [("A", "B", 1), ("B", "F", Decimal("0.5"))])
+    assert blocks["B"]["per_product"] == 0.5 and blocks["A"]["per_product"] == 0.5
+
+
+def test_a_kit_share_cut_down_to_six_places_snaps_to_one():
+    # Three consumers of 3 pieces each: shares 0,111111 × 9 = 0,999999 before the snap.
+    keys = ["K", "a", "b", "c", "F"]
+    edges = [("K", name, 1) for name in "abc"] + [(name, "F", 3) for name in "abc"]
+    raw, blocks, _ = _served(keys, edges, kits={"K"})
+    assert blocks["K"]["per_product"] == 1
+    assert blocks["a"]["per_product"] == 3

@@ -187,13 +187,18 @@ def pieces_per_product(links: Sequence[Link], blocks: Collection[str] = ()) -> d
     for source, target, per_unit in links:
         consumers.setdefault(source, []).append((target, per_unit))
     factors: dict[str, Decimal] = {}
+    step = SHARE_STEP * max(1, len(links))  # share_tolerance of one product: 0,000001 per arrow
 
     def factor(key: str, path: frozenset[str]) -> Decimal:
         if key not in factors:
-            targets = [(target, per_unit) for target, per_unit in consumers.get(key, ()) if target not in path]
-            factors[key] = sum(
-                (per_unit * factor(target, path | {key}) for target, per_unit in targets), Decimal(0),
-            ) if targets else ONE
+            targets = [(target, per_unit, factor(target, path | {key})) for target, per_unit in consumers.get(key, ())
+                       if target not in path]
+            value = sum((per_unit * wanted for _, per_unit, wanted in targets), Decimal(0)) if targets else ONE
+            # Kit shares are cut down to 6 places (0,333333 × 3): snap to the whole piece within the tolerance of
+            # production.domain.need_top_down / snap_whole (line 395) — scale = the product (1) or the largest consumer.
+            nearest = value.to_integral_value()
+            scale = max([ONE, *(wanted for _, _, wanted in targets)])
+            factors[key] = nearest if nearest >= 1 and abs(value - nearest) <= step * scale else value
         return factors[key]
 
     for key in [*consumers, *blocks]:
