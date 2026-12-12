@@ -20,7 +20,7 @@ from .etk_marking import apply_marking, mark_length, mark_kind, TUBE_KINDS
 from .etk_heat_shrink import PLACEHOLDER as SHRINK_PLACEHOLDER, apply_requirements, material_association
 from .etk_wording import TUBES_ON, apply_card as apply_wording, put_on_context
 from .operation_cards import FORMER_PAIR_CODES, OperationCardTemplate, resolve_template_id
-from .project_cards import CUSTOM_OP
+from .project_cards import CUSTOM_OP, KD_PRINT_CONNECTOR
 
 
 # 2: result/semi-finished rows with quantities (SUPPLYMAP etkResult_/etkSemis_), combined cards carry the defects of
@@ -232,7 +232,7 @@ def _wire_marks(op: Mapping[str, Any]) -> bool:
 # «Термотрубка маркировочная Ø …» — the printer's consumable sized by what lies under the mark, never a kit row); they are
 # put on and shrunk by the marking operations (onMark…/heatMark…) like the kit marking tubes.
 KD_PRINT_KEY = "cutKdMark"
-KD_PRINT_SUFFIX = "маркировка по КД"
+KD_PRINT_SUFFIX = KD_PRINT_CONNECTOR  # key spelling stays «по КД»: project_cards.operation_key
 
 
 def _kd_print(op: Mapping[str, Any]) -> bool:
@@ -588,6 +588,75 @@ def _sleeve_tools(tooling: list[dict[str, Any]], op: Mapping[str, Any]) -> None:
             number = sum(1 for tool in tooling if tool.get("section") == "Инструмент") + 1
             tooling.append({"section": "Инструмент", "number": str(number), "name": name, "inventory_number": "",
                             "program": "", "parameters": "", "norm": "", "unit": ""})
+
+
+# Butt sleeves of a splice (КВТ «ГС 2,5» — «Гильза соединительная неизолированная», «ГМЛ», «ГМ») and the insulated ones
+# («ГСИ», anything called «изолированная» or with a cuff). The reference tab has no insulation column — the maker's
+# series in the article says it («ГС» bare brass, «ГСИ» with a cuff) — so the article and the name decide.
+_BUTT_SLEEVE = re.compile(r"(?<![а-яёa-z])(?:гс|гм|гмл)(?![а-яёa-z])|соединительн\w*\s+гильз|гильз\w*\s+соединительн", re.IGNORECASE)
+_INSULATED_SLEEVE = re.compile(r"(?<![а-яёa-z])гси(?![а-яёa-z])|(?<!не)изолирован|манжет", re.IGNORECASE)
+
+
+def _bare_butt_sleeve(part: Mapping[str, Any]) -> bool:
+    text = f"{part.get('art') or ''} {part.get('name') or ''}"
+    return bool(_BUTT_SLEEVE.search(text)) and not _INSULATED_SLEEVE.search(text)
+
+
+def _bare_sleeve_splice(op: Mapping[str, Any]) -> bool:
+    """A splice crimped with sleeves that are all bare butt sleeves: the card of pre-insulated lugs (cuff colour, cuff cut
+    check) does not fit it. Insulated, mixed or unknown sleeves keep the card as it is."""
+    if _splice_method(op) != "sleeve":
+        return False
+    parts = _splice_parts(op)
+    return bool(parts) and all(_bare_butt_sleeve(part) for part in parts)
+
+
+def _bare_sleeve_steps(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[str, str]]:
+    """«Ход операции» of a splice crimped with bare butt sleeves: only what the sleeve and the shop's СТО ФРАК-001-2026
+    (4.3.54–4.3.57 — the sleeve-splice rows) and ГОСТ Р 72182.2-2025 already say for sleeves and lugs; every number the
+    card lacks is the maker's instruction's (ДИ)."""
+    parts = _splice_parts(op)
+    arts = ", ".join(str(part["art"]) for part in parts)
+    tube_after = any(isinstance(item, Mapping) and item.get("type") == "insTut" and str(item.get("opKey") or "").startswith("insSpl")
+                     for item in _list(config.get("ops")))
+    work = [
+        ("Операция", f"Подобрать пресс и матрицы под размер гильзы {arts} и сечения жил: профиль и число обжатий — по ДИ гильзы и "
+                     "таблице матриц пресса. Гильза неизолированная.", ""),
+        ("Операция", "Зачистить провода каждой стороны сростка на половину длины гильзы (длина гильзы — по ДИ, нет в карте), не "
+                     "повреждая проволоки сверх ГОСТ Р 72182.2-2025, п. 5.4.6, табл. 1; повив восстановить лёгким подкручиванием, "
+                     "жилы не лудить.", ""),
+        ("Операция", "Опрессовать 3–5 пробных образцов: жилы проводов каждой стороны ввести в гильзу навстречу друг другу до "
+                     "упора в середине, жилы уложить параллельно, без скрутки (состав и укладка жил — по ГОСТ Р 72182.2-2025, "
+                     "п. 5.6.1, 5.6.2); обжать по схеме изготовителя гильзы за полный цикл.", ""),
+        ("Контроль", "Осмотреть пробные образцы под лупой, увеличение — по ГОСТ Р 72182.2-2025, п. 7.1, табл. 4: жилы обеих сторон "
+                     "перекрывают друг друга на длину гильзы, параллельны, не скручены; вылет жил и зазор до изоляции — по ДИ, при "
+                     "отсутствии в ДИ — по ГОСТ Р 72182.2-2025, п. 7.2.3, табл. 6; изоляция проводов в гильзу не заходит (п. 7.2.4); "
+                     "гильза без трещин и заусенцев (ГОСТ 23592-96, п. 4.6.8); обжатие по центру гильзы.", ""),
+        ("Контроль", "Проверить геометрию обжима: размер или высоту обжима измерить микрометром или штангенциркулем — по ДИ гильзы и "
+                     "таблице матриц пресса; число и расположение обжатий — по схеме изготовителя гильзы.", "по ДИ"),
+        ("Контроль", "Испытать пробный образец на отрыв на разрывной машине: усилие отрыва — не ниже значения по ДИ гильзы, при "
+                     "отсутствии в ДИ — по ГОСТ Р 72182.2-2025, прил. А, табл. А.11. Испытанный образец в изделие не допускать.", "по ДИ"),
+        ("Операция", "Опрессовать партию по переходу 3 — только при положительных результатах переходов 4–6.", ""),
+        ("Контроль", "Контролировать каждое опрессованное соединение внешним осмотром по переходу 4 (контроль исполнителем — 100 %). "
+                     "Дефектное соединение отрезать; повторный обжим и переделку не допускать (ГОСТ Р 72182.2-2025, прил. А, А.2 г)).", ""),
+        ("Контроль", "Контролировать геометрию обжима партии по переходу 5: в начале смены, после замены матриц и через каждые "
+                     "50–100 шт.", ""),
+    ]
+    if tube_after:
+        work.append(("Операция", "Сросток остаётся неизолированным: трубку надеть и усадить в следующих операциях.", ""))
+    return [{"number": str(index), "kind": kind_, "text": text, "tolerance": tolerance_}
+            for index, (kind_, text, tolerance_) in enumerate(work, start=1)]
+
+
+BARE_SLEEVE_DEFECTS = (
+    "ТИПОВЫЕ ДЕФЕКТЫ — по СТО ФРАК-001-2026, разд. 4.3 «Опрессовка (обжим) контактов и наконечников»:\n"
+    "1. Критические — не допускаются:\n"
+    "4.3.1 Инструмент, матрица, контакт и жила не согласованы; 4.3.14 Высота обжима вне допуска; 4.3.15 Обжимное соединение: "
+    "усилие отрыва ниже нормы; 4.3.16 Сопротивление обжимного соединения выше нормы; 4.3.18 Жила в зоне обжима облужена или "
+    "спаяна; 4.3.54 Гильза-сросток: усилие отрыва ниже нормы; 4.3.55 Повторный обжим соединения; 4.3.56 Гильза-сросток: состав "
+    "и укладка жил не по норме; 4.3.57 Гильза-сросток: вылет жил или зазор до изоляции сверх нормы.\n"
+    "Критерии, метод контроля и действие — по СТО ФРАК-001-2026; при расхождении приоритет у чертежа и ДИ изготовителя."
+)
 
 
 def _parts_text(parts: Sequence[Mapping[str, Any]]) -> str:
@@ -1558,13 +1627,22 @@ def _mark_materials(marks: Sequence[Mapping[str, Any]], quantity: Decimal) -> li
     return [{"art": row["art"], "name": row["name"], "norm": _format(row["count"] * quantity), "unit": "Шт."} for row in grouped.values()]
 
 
+_PLACE_KD = re.compile(r"по КД", re.IGNORECASE)
+
+
+def _mark_place(item: Mapping[str, Any]) -> str:
+    """Where the mark goes, as the generator wrote it («по КД», «от конца, мм по КД» in cards built before 12.12): the sheet
+    says «по чертежу»."""
+    return _PLACE_KD.sub("по чертежу", str(item.get("place") or "").strip())
+
+
 def _mark_rows(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[str, str]]:
     """Метки по КД для ЭТК: что маркируем, надпись, материал, где, сколько на изделие и на партию."""
     quantity = _part_quantity(config)
     return [{
         "target": str(item.get("target") or "").strip(), "text": str(item.get("text") or "").strip(),
         # A mark bound to a kit row (generator 10.12) names the reference tube in `material`; the kit row stays in name/art.
-        "material": str(item.get("material") or item.get("name") or item.get("art") or "").strip(), "place": str(item.get("place") or "").strip(),
+        "material": str(item.get("material") or item.get("name") or item.get("art") or "").strip(), "place": _mark_place(item),
         "qty": _format(_number(item.get("qty"), Decimal(1))), "batch": _format(_number(item.get("qty"), Decimal(1)) * quantity),
         **({"length": _format(length)} if (length := mark_length(item)) else {}),
     } for item in _mark_items(op) if str(item.get("text") or "").strip() or str(item.get("target") or "").strip()]
@@ -4007,6 +4085,9 @@ def _typed_operation(
         _sleeve_tools(operation["card"]["tooling"], op)
         if op.get("type") == "insWrap":
             operation["card"]["defects"] = SLEEVE_DEFECTS[_sleeve_kind(op)]
+    if operation["card"] is not None and _bare_sleeve_splice(op):
+        operation["card"]["steps"] = _bare_sleeve_steps(op, config)
+        operation["card"]["defects"] = BARE_SLEEVE_DEFECTS
     if operation["card"] is not None and _kd_print(op) and (marks := _mark_items(op)):
         operation["card"]["steps"] = _with_mark_step(
             operation["card"]["steps"], "Маркировка на трубке: " + "; ".join(_kd_print_text(item) for item in marks))
