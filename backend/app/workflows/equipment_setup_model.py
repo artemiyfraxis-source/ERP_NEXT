@@ -290,7 +290,7 @@ def operation_in_queue(uow, actor, unit_id: UUID, techcards_factory, references_
     catalog = cutting_api._catalog(references_factory)
     try:
         unit = cutting_api._unit(references_factory, catalog, unit_id)
-    except (ProductionValidationError, HTTPException):
+    except ProductionValidationError:  # not a physical machine of БД.ОБ: no queue, so nothing of it is in it
         return False
     steps = machine_queue.collect(uow, actor, unit)
     rows = machine_queue.queue_rows(
