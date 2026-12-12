@@ -18,6 +18,7 @@ from app.modules.warehouse.label_jobs import LabelJobRow
 from app.modules.warehouse.marking_profiles import MarkingBatchRow, MarkingProfileRow
 from app.modules.warehouse.marking_render import presets
 from app.modules.warehouse.scan_agents import ScanAgentRow
+from app.shared.persistence import AuditEventRow
 from tests.production.test_api import production_api, MASTER_ID  # noqa: F401
 from tests.production.test_cutting_group_refresh_etk import pinned, refresh, reissue
 from tests.production.test_cutting_groups import NOW, batch, document, groups, issue, split_document
@@ -101,6 +102,18 @@ def test_http_refresh_rebuilds_changed_pf_composition_in_place_and_keeps_printed
     assert sorted((row["item"], row["membership_state"]) for row in fresh["rows"]) == [("КБ1", "active"), ("КБ2", "active")]
 
     after = _tasks()
+    with app.state.production_uow_factory() as uow:
+        audit = {row.aggregate_id: row.details for row in uow.session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "production.restructured"))}
+    for item, task in after.items():
+        # The audit says which steps changed their required pieces (nothing silent): stage, before, after — or nothing.
+        details = audit[task.id]
+        assert details["required"]  # the rebuilt route has a step more: its required pieces are listed
+        old_required = {op.stage: str(before[item].required_units(op.id)) for op in before[item].operations}
+        new_required = {op.stage: str(task.required_units(op.id)) for op in task.operations}
+        assert details["required"] == [
+            {"stage": stage, "before": old_required.get(stage), "after": new_required.get(stage)}
+            for stage in sorted(old_required.keys() | new_required.keys()) if old_required.get(stage) != new_required.get(stage)]
     for item, task in after.items():
         old = before[item]
         assert (task.id, task.number, task.quantity, task.techcard_revision) == (old.id, old.number, old.quantity, 2)

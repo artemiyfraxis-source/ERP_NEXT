@@ -1027,6 +1027,7 @@ def rebuild_task(task, entry, uow, actor, now, homes, origins=None, released=Non
     _release_bindings(task, freed, uow, actor, now, released)
     _renumber_bindings(renumber, uow)
     before = [(op.stage, len(op.etk_ops)) for op in task.operations]
+    required_before = {op.stage: task.required_units(op.id) for op in task.operations}
     # Stage numbers are unique per task: park the old ones out of the way before the new route takes them.
     uow.production.add(replace(task, operations=tuple(
         replace(op, position=op.position + PARKED) for op in task.operations)))
@@ -1037,8 +1038,19 @@ def rebuild_task(task, entry, uow, actor, now, homes, origins=None, released=Non
         "techcard_id": str(card_id), "from_revision": task.techcard_revision, "revision": revision,
         "operations": [[op.stage, len(op.etk_ops)] for op in updated.operations],
         "before": before, "origins": {str(child): str(parent) if parent else None
-                                      for child, parent in parents.items()}}, uow)
+                                      for child, parent in parents.items()},
+        "required": _required_changes(required_before, updated)}, uow)
     return updated, ""
+
+
+def _required_changes(before, updated):
+    """Steps whose required pieces changed with the new card revision (the route's quantity maths can differ between
+    revisions and releases): [{stage, before, after}], a step that is new or gone has None on the other side. Strings,
+    as the audit stores no Decimal."""
+    after = {op.stage: updated.required_units(op.id) for op in updated.operations}
+    return [{"stage": stage, "before": None if before.get(stage) is None else str(before[stage]),
+             "after": None if after.get(stage) is None else str(after[stage])}
+            for stage in sorted(before.keys() | after.keys()) if before.get(stage) != after.get(stage)]
 
 
 def _release_bindings(task, freed, uow, actor, now, released):
