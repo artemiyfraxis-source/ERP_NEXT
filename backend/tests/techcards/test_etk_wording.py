@@ -159,7 +159,7 @@ def test_apply_card_fixes_steps_defects_and_tooling_in_place():
                          "parameters": "", "norm": ""}]}
     assert apply_card(card, {"type": "insTut", "harness": True}) is card
     assert card["steps"][0]["text"].startswith(f"Надеть на жгут до пайки и монтажа разъёма нарезанные термоусаживаемые трубки {KIT_TUBES}:")
-    assert card["steps"][0]["tolerance"] == "по КД"
+    assert card["steps"][0]["tolerance"] == ""  # «по КД» says nothing; the 2РМ clause is dropped
     assert card["defects"] == DEFECTS[0][1] and card["safety"] == "Работать в очках."
     assert card["tooling"][0]["name"] == "Ключ гаечный по размеру хвостовика и зажима (по документации изготовителя)"
     assert apply_card(None) is None
