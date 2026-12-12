@@ -147,6 +147,16 @@ describe("PfSchemeEdit — the same scheme, edited in place", () => {
     expect(blocks()).toHaveLength(5);
   });
 
+  it("the menu is a fixed layer (not clipped by the scheme window), kept inside the window bounds", () => {
+    open();
+    fireEvent.click(within(pfBox(3)).getByRole("button", { name: "Меню ПФ 3" }));
+    const menu = screen.getByRole("menu");
+    expect(menu.style.maxHeight).not.toBe("");
+    expect(parseFloat(menu.style.left)).toBeGreaterThanOrEqual(8);
+    expect(parseFloat(menu.style.top)).toBeGreaterThanOrEqual(8);
+    expect(parseFloat(menu.style.left) + 272).toBeLessThanOrEqual(window.innerWidth);
+  });
+
   it("the block menu: split after an operation, merge with a ПФ, kit flag, rename, pieces per next ПФ", async () => {
     open();
     fireEvent.click(within(pfBox(3)).getByRole("button", { name: "Меню ПФ 3" }));
