@@ -157,3 +157,47 @@ def test_tail_ops_get_their_own_etk_keys_and_words_next_to_the_splice_strip_and_
     card = ProjectTechcard.create(project="713", item_index="К.4 КБ1", product_name="Жгут НВ4", source_calculation="",
                                   deadline=None, now=now)
     card.rebuild(document, now)  # not refused: «Операции ЭТК должны иметь уникальные код и сторону»
+
+
+# ── Bare butt sleeves (ГС) and insulated ones (ГСИ): the cuff-lug card does not fit a bare sleeve (12.12) ──
+BARE = [{"art": "ГС-2.5", "name": "Гильза соединительная неизолированная ГС-2.5", "count": 2}]
+INSULATED = [{"art": "ГСИ-2.5", "name": "Гильза соединительная изолированная ГСИ-2.5", "count": 2}]
+
+
+def steps_text(operation: dict[str, Any]) -> str:
+    return " ".join(step["text"] for step in operation["card"]["steps"])
+
+
+def test_bare_butt_sleeve_gets_its_own_steps_without_the_cuff():
+    operation = op_by_key(build(config("sleeve", sleeves=BARE)), "splice")
+    text = steps_text(operation)
+    assert "манжет" not in text.lower() and "манжет" not in operation["card"]["defects"].lower()
+    assert "ГС-2.5" in text and "до упора в середине" in text and "на половину длины гильзы" in text
+    assert "прил. А, табл. А.11" in text and "4.3.57" in operation["card"]["defects"]
+    assert [step["number"] for step in operation["card"]["steps"]] == [str(i) for i in range(1, len(operation["card"]["steps"]) + 1)]
+    assert "КД" not in text
+    # The card code stays: it is part of the operation key (hand edits, sketches).
+    assert operation["code"] == "PRS_НШВИ"
+
+
+def test_insulated_and_mixed_sleeves_keep_the_card():
+    insulated = steps_text(op_by_key(build(config("sleeve", sleeves=INSULATED)), "splice"))
+    mixed = steps_text(op_by_key(build(config("sleeve", sleeves=BARE + INSULATED)), "splice"))
+    lugs = steps_text(op_by_key(build(config("sleeve")), "splice"))
+    assert insulated == mixed == lugs
+    assert "до упора в середине" not in lugs
+
+
+def test_bare_sleeve_is_told_by_the_article_family():
+    from app.modules.techcards.etk_builder import _bare_butt_sleeve
+    bare = ["ГС 2,5", "ГС-4", "ГМЛ 6", "Гильза соединительная ГС-1.5"]
+    other = ["ГСИ-2.5", "ГСИ 1,5", "Гильза соединительная изолированная", "НШВИ 1,5-8", "НКИ 2,5-5", "НШВ 1,0-8", "ГСК"]
+    assert all(_bare_butt_sleeve({"art": art, "name": art}) for art in bare)
+    assert not any(_bare_butt_sleeve({"art": art, "name": art}) for art in other)
+
+
+def test_bare_sleeve_card_says_where_the_tube_goes_only_when_the_config_has_it():
+    source = config("sleeve", sleeves=BARE)
+    assert "в следующих операциях" not in steps_text(op_by_key(build(source), "splice"))
+    source["ops"].append({"type": "insTut", "opKey": "insSpl", "templateId": "ins-tut-надевание-трубки", "tutCount": 2})
+    assert "в следующих операциях" in steps_text(op_by_key(build(source), "splice"))

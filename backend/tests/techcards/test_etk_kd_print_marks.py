@@ -40,7 +40,7 @@ def kd_config() -> dict:
 def test_kd_marks_print_on_tp80e_with_the_consumable_in_metres():
     document = build(kd_config())
     cut = op_by_key(document, "cutKdMark")
-    assert (cut["code"], cut["connector"]) == ("PRINT_MARK", "маркировка по КД")
+    assert (cut["code"], cut["connector"]) == ("PRINT_MARK", "маркировка по чертежу")
     assert [(tool["name"], tool["inventory_number"]) for tool in cut["card"]["tooling"] if tool["section"] == "Оборудование"] == [
         ("TP80E | Принтер кабельных маркеров и термоусаживаемых трубок", "ОБ.057")]
     # Партия 500: Ø 3,2 — 15 мм × 500 = 7,5 м; Ø 6 — (15 + 30) мм × 500 = 22,5 м, одной строкой.
@@ -72,3 +72,31 @@ def test_only_kd_print_folds_pieces_of_one_tube_wire_marks_keep_a_row_per_piece(
                        {"art": "ТУТ 4/2мм", "name": "ТУТ 4/2мм", "count": 2, "len": "20"}]
     assert op_by_key(build(config), "cutMark")["components"] == [
         {"art": "ТУТ 4/2мм", "name": "ТУТ 4/2мм", "norm": "15", "unit": "М."}, {"art": "ТУТ 4/2мм", "name": "ТУТ 4/2мм", "norm": "20", "unit": "М."}]
+
+
+def test_kd_print_connector_is_shown_as_drawing_but_keeps_the_stored_key():
+    from app.modules.techcards.project_cards import operation_key
+    cut = op_by_key(build(kd_config()), "cutKdMark")
+    assert cut["connector"] == "маркировка по чертежу"
+    # Generator operations are keyed by their meaning key; one without it keeps the key spelled before the rename.
+    assert cut["operation_key"] == "PRINT_MARK::op:cutKdMark::"
+    old = {"code": "PRINT_MARK", "connector": "маркировка по КД", "side": ""}
+    assert operation_key(old) == operation_key({**old, "connector": "маркировка по чертежу"}) == "PRINT_MARK::маркировка по КД::"
+
+
+def test_mark_place_never_says_kd():
+    config = kd_config()
+    cut = next(op for op in config["ops"] if op["opKey"] == "cutKdMark")
+    cut["marks"][0]["place"] = "от конца, мм по КД"
+    cut["marks"][1]["place"] = "по КД"
+    fields = op_by_key(build(config), "cutKdMark")["fields"]
+    assert [mark["place"] for mark in fields["marks"]][:2] == ["от конца, мм по чертежу", "по чертежу"]
+    assert "КД" not in str(fields["marks"])
+
+
+def test_built_document_of_the_kd_fixture_has_no_kd_word():
+    import json
+    import re
+    document = build(kd_config())
+    sheet = json.dumps({key: value for key, value in document.items() if key != "build_config"}, ensure_ascii=False)
+    assert not re.search(r"(?<![А-Яа-яЁё])КД(?![А-Яа-яЁё])", sheet)

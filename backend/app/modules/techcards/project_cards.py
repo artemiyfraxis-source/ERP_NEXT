@@ -35,9 +35,16 @@ def _positive_number(value: object) -> bool:
 CUSTOM_OP = "customOp"
 
 
+# The sheet says «по чертежу», never «по КД» (owner 12.12). The connector text is part of the key of an operation without a
+# meaning key (`code::connector::side`): stored hand edits, sketches and revisions are keyed with the old words, so a
+# renamed connector keeps the old key spelling.
+KD_PRINT_CONNECTOR = "маркировка по чертежу"
+KD_PRINT_CONNECTOR_LEGACY = "маркировка по КД"
+
+
 def operation_key(operation: dict[str, Any]) -> str:
     code = str(operation.get("code") or "").strip()
-    connector = str(operation.get("connector") or "").strip()
+    connector = str(operation.get("connector") or "").strip().replace(KD_PRINT_CONNECTOR, KD_PRINT_CONNECTOR_LEGACY)
     side = str(operation.get("side") or "").strip()
     if not code and not (operation.get("type") == CUSTOM_OP and connector):
         raise TechcardValidationError("У операции ЭТК отсутствует код")
