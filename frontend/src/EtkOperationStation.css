@@ -120,10 +120,13 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
   .etk-st-actions { flex: 1 1 100%; justify-content: flex-start; }
   .etk-st-title h3 { font-size: 17px; }
   .etk-st-sub { font-size: 14px; gap: 2px 12px; }
-  .etk-st-sub > span { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
-  /* Рисунок крупно своей частью: широкий SVG не уже 560 px и листается внутри рамки; целиком — по нажатию («Увеличить»). */
-  .etk-st-figure .etk-zoom-figure { overflow-x: auto; }
-  .etk-st-figure .etk-zoom-figure svg { min-width: 560px; }
+  .etk-st-title h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  /* Строка ПФ — одной строкой, время и тираж под ней; «операция N из M» — номер в круге и вкладки операций. */
+  .etk-st-sub > span { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden; flex: 1 1 100%; }
+  .etk-st-sub > span:first-child { display: none; }
+  /* Рисунок по ширине окна целиком, без прокрутки вбок (макет 05); крупно — по «⤢ весь рисунок». Высокий рисунок сохраняет пропорции. */
+  .etk-st-figure .etk-zoom-figure { overflow: hidden; }
+  .etk-st-figure .etk-zoom-figure svg { width: 100%; height: auto; max-height: none; }
   .etk-st-box { padding: 10px 10px; }
   .etk-st-table th, .etk-st-table td { padding: 8px 6px; }
   /* Присоединения: гнездо · цвет · провод (· куда); сечение — в полном тексте и на широком экране. */
@@ -133,6 +136,18 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
   .etk-st-hand { font-size: 16px; }
   .etk-st-kind, .etk-st-rest { font-size: 13px; }
   .etk-st-pair { grid-template-columns: minmax(0, 1fr); }
+  /* Макет 05: «Числа этого изделия» и «Присоединения» двумя узкими колонками; подпись над значением, не в таблице на три колонки. */
+  .etk-st-pair-side { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 8px; }
+  .etk-st-pair-side .etk-st-box { padding: 10px 8px; }
+  .etk-st-pair-side .etk-st-box h4 { font-size: 14px; }
+  .etk-st-pair-side .etk-st-numbers, .etk-st-pair-side .etk-st-numbers tbody, .etk-st-pair-side .etk-st-numbers tr,
+  .etk-st-pair-side .etk-st-numbers th, .etk-st-pair-side .etk-st-numbers td { display: block; width: auto; }
+  .etk-st-pair-side .etk-st-numbers thead { display: none; }
+  .etk-st-pair-side .etk-st-numbers tr { padding: 4px 6px; border-bottom: 1px solid var(--sheet-line); }
+  .etk-st-pair-side .etk-st-numbers th, .etk-st-pair-side .etk-st-numbers td { padding: 0; border: 0; font-size: 13px; }
+  .etk-st-pair-side .etk-st-numbers .etk-st-value { font-size: 14px; }
+  .etk-st-pair-side .etk-st-pins th, .etk-st-pair-side .etk-st-pins td { padding: 6px 3px; font-size: 13px; }
+  .etk-st-pair-side .etk-st-contact { font-size: 12px; }
 }
 @media (pointer: coarse) {
   .etk-st-fold > summary, .etk-st .etk-defects > summary { min-height: 44px; align-items: center; }
