@@ -21,6 +21,7 @@ const blocks = [
   ["03-izol-nakonechnik-normal", 3, "normal"], ["03-izol-nakonechnik-gap", 3, "gap"],
   ["04-kolodka-normal", 4, "normal"], ["04-kolodka-gap", 4, "gap"],
   ["04-kolodka-20-normal", 4, "large"], ["04-kolodka-20-gap", 4, "large-gap"],
+  ["04b-cepi-vse", 10, "nets"], ["04b-cepi-chast", 10, "part"], ["04b-cepi-net-odnocvet", 10, "same"], ["04b-cepi-net-raznocvet", 10, "none"],
   ["05-pajka-normal", 5, "normal"], ["05-pajka-gap", 5, "gap"],
   ["06-srostok-normal", 6, "normal"], ["06-srostok-gap", 6, "gap"],
   ["06-srostok-doc-odin", 6, "doc-one"], ["06-srostok-doc-neskolko", 6, "doc-multi"], ["06-srostok-doc-gap", 6, "doc-gap"],
