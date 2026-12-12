@@ -44,8 +44,19 @@ export function waitingForSupply(request: FulfillmentRequest) {
 
 /** Название КБ внутри проекта (вторая часть НАЗНАЧЕНИЯ); у заявки без проекта — КБ из назначения («614К.1 / КБ2» → «КБ2»),
  *  иначе номер заявки. */
-export const kbName = (request: FulfillmentRequest) => String(request.purpose ?? "").split(" · ")[1]
-  || /(?:^|[\s/,·])(КБ)\s*-?\s*(\d+)\b/i.exec(String(request.purpose ?? ""))?.slice(1).join("").toUpperCase() || request.number;
+export const kbName = (request: FulfillmentRequest) => basePurpose(request).split(" · ")[1]
+  || /(?:^|[\s/,·])(КБ)\s*-?\s*(\d+)\b/i.exec(basePurpose(request))?.slice(1).join("").toUpperCase() || request.number;
+
+/** НАЗНАЧЕНИЕ без хвоста довыдачи: «708К.2 / КБ1 · Довыдача: недобор …» → «708К.2 / КБ1». Довыдача и её комплект читаются
+ *  по одному назначению (прежний ответ сервера клал причину довыдачи в «название КБ»). */
+export const basePurpose = (request: Pick<FulfillmentRequest, "purpose">) => String(request.purpose ?? "").replace(/\s*·\s*Довыдача:.*$/, "");
+
+/** «708К.2 · КБ1» — как комплект называет доска; у довыдачи — «708К.2 · КБ1 · довыдача». */
+export function kitTitle(request: FulfillmentRequest) {
+  const parts = basePurpose(request).split(" · ");
+  const title = parts.length > 1 ? `${parts[0].trim()} · ${kbName(request)}` : purposeTitle({ ...request, purpose: basePurpose(request) });
+  return request.kind === "extra" ? `${title} · довыдача` : title;
+}
 
 /** «614К.1 · КБ2» из назначения заявки без проекта («614К.1 / КБ2», «614К.1 КБ2»); иначе само назначение, без него — номер.
  *  Обход 09.12: карточка писала «REQ.26.0000001 · REQ.26.0000001», а кладовщик ищет «614К.1 КБ2». */
@@ -150,7 +161,7 @@ export function buildBoard(requests: FulfillmentRequest[], now: Date): Record<Co
     const id = `${place.column}:${extra ? `x:${request.id}` : project ? `p:${project}` : `r:${request.id}`}`;
     let card = cards.get(id);
     if (!card) {
-      card = { id, column: place.column, project, title: extra ? `${project || request.number} · ${kbName(request)} · довыдача` : project || purposeTitle(request), requests: [], deadline: "" };
+      card = { id, column: place.column, project, title: extra ? kitTitle(request) : project || purposeTitle(request), requests: [], deadline: "" };
       cards.set(id, card);
       out[place.column].push(card);
     }
@@ -279,6 +290,26 @@ export function absentPositions(requests: FulfillmentRequest[]) {
   return [...groups.values()];
 }
 
+/** «Выдана частично», а часть строк ещё открыта (ждёт ГРН или «нет на складе»): комплект выдан не весь и добирается. */
+export const waitsAfterPortions = (request: FulfillmentRequest) => request.status === PARTLY && openLines(request).length > 0;
+
+export interface OpenPosition { name: string; qty: number; unit: string; absent: boolean; arrival: FulfillmentArrival | null }
+/** Позиции, которых КБ ещё не хватает: что осталось добрать (потребность минус резерв) и отмечено ли «нет на складе». */
+export function openPositions(requests: FulfillmentRequest[]): OpenPosition[] {
+  const groups = new Map<string, OpenPosition>();
+  for (const request of requests) {
+    for (const line of openLines(request)) {
+      const key = `${line.article}|${line.name}|${line.unit}`;
+      const item = groups.get(key) ?? { name: line.name || line.article, qty: 0, unit: line.unit, absent: true, arrival: null };
+      item.qty = Math.round((item.qty + Number(line.requirement) - (Number(line.reserved) || 0)) * 1000) / 1000;
+      if (absentMark(line) === null) item.absent = false;
+      item.arrival = betterArrival(item.arrival, line.arrival ?? null);
+      groups.set(key, item);
+    }
+  }
+  return [...groups.values()];
+}
+
 /** Последняя отметка «нет на складе» среди открытых строк. */
 export function lastAbsentDay(requests: FulfillmentRequest[]) {
   let last = "";
@@ -312,11 +343,11 @@ export const extraReason = (request: FulfillmentRequest) => /Довыдача:\s
 /** Открытая довыдача, добавленная к КБ `main` того же проекта (та же КБ по названию). */
 export function openExtraFor(main: FulfillmentRequest, all: FulfillmentRequest[]) {
   return all.find((item) => item.kind === "extra" && item.id !== main.id && !EXTRA_DONE.includes(item.status)
-    && projectOf(item) === projectOf(main) && kbName(item) === kbName(main));
+    && basePurpose(item) === basePurpose(main));
 }
 /** Основной комплект, к которому открыта довыдача. */
 export const mainOfExtra = (extra: FulfillmentRequest, all: FulfillmentRequest[]) =>
-  all.find((item) => item.kind !== "extra" && projectOf(item) === projectOf(extra) && kbName(item) === kbName(extra));
+  all.find((item) => item.kind !== "extra" && basePurpose(item) === basePurpose(extra));
 /** «довыдача: N поз.» — позиций в открытой довыдаче. */
 export const extraPositions = (extra: FulfillmentRequest) => positionStats(extra.lines ?? []).total;
 
@@ -337,7 +368,7 @@ export function chipTest(id: ChipId, now: Date): (request: FulfillmentRequest) =
   switch (id) {
     case "late": return (request) => isOverdue(request, now);
     case "workshop": return (request) => workshopWaits(request, now);
-    case "supply": return (request) => columnOf(request, now)?.column === "waiting";
+    case "supply": return (request) => columnOf(request, now)?.column === "waiting" || waitsAfterPortions(request);
     case "partly": return (request) => request.status === PARTLY;
     case "extra": return (request) => request.kind === "extra" && !EXTRA_DONE.includes(request.status);
   }

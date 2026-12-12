@@ -7,7 +7,7 @@ import { issuable, partlyIssuable, projectOf } from "./FulfillmentPage";
 import { CardMenu } from "./IntakeBoardView";
 import {
   absentPositions, arrivalLabel, buildBoard, CHIPS, chipTest, COLUMNS, completeRows, dueTone, extraPositions, extraReason, kbList, kbName, kbRow, lastAbsentDay,
-  mainOfExtra, openExtraFor, overReportOf, PAGE_SIZE, returnable, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, startGroup, START_GROUPS,
+  mainOfExtra, openExtraFor, openPositions, overReportOf, kitTitle, waitsAfterPortions, PAGE_SIZE, returnable, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, startGroup, START_GROUPS,
   type ChipId, type PieceRow, type BoardCard, type ColumnId, type ColumnInfo,
 } from "./fulfillmentBoardModel";
 import { cardFound, requestsStamp, ScanGrnField, useBoardFound, versionsOf, type BoardFound } from "./FulfillmentPick";
@@ -201,7 +201,9 @@ function cardMenu(card: BoardCard, ctx: Ctx) {
     ...(handout && card.column === "toIssue" && ready.length && step?.id !== "issue" ? [{ label: `Выдать ${names(ready)} целиком…`, run: () => ctx.issueWhole(card, ready) }] : []),
     ...(handout && card.column === "toIssue" && partly.length ? [{ label: "Закрыть остаток…", run: () => ctx.closeRemainder(card, partly) }] : []),
     ...(handout && card.column === "picking" && card.requests.some(partlyIssuable) ? [{ label: "Выдать набранное…", run: () => ctx.issuePicked(card, card.requests.filter(partlyIssuable)) }] : []),
-    ...(handout && card.column === "picking" && card.requests.some(portionable) ? [{ label: "Выдать на N шт…", run: () => ctx.portion(card, card.requests.filter(portionable)) }] : []),
+    // «Ждёт поставки» — тот же случай «выдать по штукам»: что набрано на N комплектов, уходит, остальное ждёт.
+    ...(handout && (card.column === "picking" || card.column === "waiting") && card.requests.some(portionable) && step?.id !== "portion" ? [{ label: "Выдать на N шт…", run: () => ctx.portion(card, card.requests.filter(portionable)) }] : []),
+    ...(ctx.canEdit && card.column === "toIssue" && card.requests.some(waitsAfterPortions) && step?.id !== "pick" ? [{ label: "Продолжить набор…", run: () => ctx.open(card) }] : []),
     ...(handout && stock.length > 0 ? [{ label: "Вернуть на склад…", run: () => ctx.returnToStock(card, stock) }] : []),
     ...(handout && back.length > 0 ? [{ label: "Комплект вернулся…", run: () => ctx.giveBack(card, back) }] : []),
     ...(handout && sort.length > 0 ? [{ label: "Разнести…", run: () => ctx.giveBack(card, sort) }] : [])];
@@ -220,8 +222,10 @@ function nextStep(card: BoardCard, ctx: Ctx): { id: string; label: string; run: 
         ? { id: "complete", label: `Передать к выдаче: ${names(finishable)}`, run: () => ctx.complete(card, finishable) }
         : { id: "pick", label: "Продолжить набор…", run: () => ctx.open(card) };
     }
-    case "waiting":
-      return { id: "open", label: "Проверить приход…", run: () => ctx.open(card) };
+    case "waiting": {
+      const byPieces = ctx.canHandout ? card.requests.filter(portionable) : [];
+      return byPieces.length ? { id: "portion", label: "Выдать на N шт…", run: () => ctx.portion(card, byPieces) } : { id: "open", label: "Проверить приход…", run: () => ctx.open(card) };
+    }
     case "toIssue": {
       if (!ctx.canHandout) return null;
       const byPieces = card.requests.filter(portionable);
@@ -230,7 +234,9 @@ function nextStep(card: BoardCard, ctx: Ctx): { id: string; label: string; run: 
         return { id: "portion", label: more ? "Выдать ещё…" : "Выдать на N шт…", run: () => ctx.portion(card, byPieces) };
       }
       const ready = card.requests.filter(issuable);
-      return ready.length ? { id: "issue", label: "Выдать в цех…", run: () => ctx.issueWhole(card, ready) } : null;
+      if (ready.length) return { id: "issue", label: "Выдать в цех…", run: () => ctx.issueWhole(card, ready) };
+      // Выдано всё, что набрано, а строки ещё открыты: следующий шаг — добирать.
+      return ctx.canEdit && card.requests.some(waitsAfterPortions) ? { id: "pick", label: "Продолжить набор…", run: () => ctx.open(card) } : null;
     }
     default:
       return null;
@@ -293,11 +299,25 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
             pills={request.status === "Готов к выдаче" ? <Pill tone="ok">{request.handout_location || "на выдаче"}</Pill>
               : <Pill tone="wait">{request.handout_place || DEFAULT_PLACE} · не отправлен</Pill>} />;
         }} />
+        <StillOpen card={card} />
       </>;
     }
     default:
       return null;
   }
+}
+
+/** Выдана часть комплекта, а позиции ещё открыты: что ждёт ГРН и что отмечено «нет на складе» (как в «Ждёт поставки»). */
+function StillOpen({ card }: { card: BoardCard }) {
+  const list = openPositions(card.requests.filter(waitsAfterPortions));
+  if (!list.length) return null;
+  return <div className="todo warn">
+    <span className="todo-who">Ещё не набрано</span>
+    {list.slice(0, 4).map((item) => <div key={`${item.name}|${item.unit}`} className="fb-lack"><span className="nm" title={item.name}>{item.name}</span><span className="n">{item.qty} {item.unit}</span>
+      {item.absent ? (() => { const eta = arrivalLabel(item.arrival); return <span className={`fb-lack-eta${eta.late ? " late" : eta.title ? " known" : ""}`} title={eta.title || undefined}>нет на складе · {eta.text}</span>; })()
+        : <span className="fb-lack-eta">ждёт ГРН</span>}</div>)}
+    {list.length > 4 && <div className="kb-more">ещё {list.length - 4}</div>}
+  </div>;
 }
 
 function BoardCardView({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
@@ -321,7 +341,7 @@ function BoardCardView({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
     {extra && <div className="fb-extra-why"><b>{extraReason(extra) || "довыдача"}</b></div>}
     <Body card={card} ctx={ctx} />
     {(() => { const step = nextStep(card, ctx); return step ? <Act ctx={ctx} tone="primary" onClick={step.run}>{step.label}</Act> : null; })()}
-    {extra && main && <div className="fb-xlink">Довыдача для {kbName(extra)} · <button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); ctx.openRequest(main); }}>{kbName(main)} в «{COLUMNS.find((info) => info.id === columnOf(main, ctx.now)?.column)?.title ?? "цехе"}» ↗</button></div>}
+    {extra && main && <div className="fb-xlink">Довыдача для <button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); ctx.openRequest(main); }}>{kitTitle(main)} ↗</button>{(() => { const column = columnOf(main, ctx.now)?.column; return column === "closed" ? " (закрыта)" : ` (в «${COLUMNS.find((info) => info.id === column)?.title ?? "цехе"}»)`; })()}</div>}
     <OverReport card={card} ctx={ctx} />
   </article>;
 }
