@@ -2,6 +2,9 @@
 единице, КБ по порядку (КБ1, КБ2 … КБ10), через существующую `bind_project_lots` — те же правила резерва, тот же журнал
 привязок.
 
+Заявка без проекта («708К.2 / КБ1», заведена вручную) набирается сама по себе — `PickLotCommand.request_id`; такой скан
+отменяют снятием партии в окне заявки (записи скана для «отменить» нет: отмена идёт по проекту).
+
 Партии, которой не хватает, резервируется сколько есть; ответ говорит, сколько ещё ждёт («КБ5 ждёт ещё 12»). Партия,
 которой нет ни в одной ждущей позиции проекта, в другой единице или не выдаваемая (удержание, карантин, срок, чужое
 давальческое), отклоняется — тогда позицию подбирают вручную. Отмена (`undo_pick`) — одна транзакция
@@ -38,7 +41,7 @@ from .application import (
 )
 from .domain import (
     FulfillmentLine, FulfillmentRequest, FulfillmentValidationError, KitReserve, item_index_key, kb_number, kb_of,
-    project_of,
+    kit_title, project_of,
 )
 
 ZERO = Decimal("0")
@@ -57,6 +60,8 @@ class PickLotCommand:
     # Окно проекта: версии заявок ЭТОГО проекта, которые оно показывало (чужие не сверяются); None — текущие (скан с
     # доски действует на физическую партию, а не на прежний вид экрана).
     versions: Mapping[UUID, int] | None = None
+    # Заявка без проекта (`project` пуст): набирается только она.
+    request_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +122,11 @@ def project_requests(requests: Iterable[FulfillmentRequest], project: str) -> li
     """Открытые заявки проекта в порядке КБ."""
     key = project_key(project)
     return sorted((request for request in requests if project_key(project_of(request.purpose)) == key), key=_kb_order)
+
+
+def manual_request(requests: Iterable[FulfillmentRequest], request_id: UUID) -> list[FulfillmentRequest]:
+    """Заявка без проекта по id — одна или ни одной (у заявки с проектом набор идёт по проекту)."""
+    return [request for request in requests if request.id == request_id and not project_of(request.purpose)]
 
 
 def _exact(lot: StockLot, line: FulfillmentLine) -> bool:
@@ -211,13 +221,14 @@ def _waiting(
 
 
 def pick_message(project: str, lot: StockLot, bindings: Sequence[ProjectBinding], unit: str,
-                 remaining: Decimal, waiting_kb: str, waiting_kb_need: Decimal) -> str:
-    """«FRX.26.0000002 → 663К.2 КБ1, КБ5: 40 шт; КБ5 ждёт ещё 12» — всегда с проектом и КБ."""
+                 remaining: Decimal, waiting_kb: str, waiting_kb_need: Decimal, where: str | None = None) -> str:
+    """«FRX.26.0000002 → 663К.2 КБ1, КБ5: 40 шт; КБ5 ждёт ещё 12» — всегда с проектом и КБ; `where` — готовое имя
+    заявки без проекта («708К.2 · КБ1»)."""
     reserved = sum((item.quantity for item in bindings), ZERO)
     kbs = ", ".join(dict.fromkeys(item.kb or item.number for item in bindings))
     unit = f" {unit}" if unit else ""
     code = f"{lot.grn}{' ' + lot.package if lot.package else ''}"
-    text = f"{code} → {project} {kbs}: {_number(reserved)}{unit}"
+    text = f"{code} → {where or f'{project} {kbs}'}: {_number(reserved)}{unit}"
     if remaining > 0:
         text += f"; {waiting_kb} ждёт ещё {_number(waiting_kb_need)}"
         if remaining > waiting_kb_need:
@@ -228,16 +239,21 @@ def pick_message(project: str, lot: StockLot, bindings: Sequence[ProjectBinding]
 def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> PickScanResult:
     """Партия `lot_id` → ждущая позиция проекта с тем же артикулом и в той же единице, КБ по порядку; резерв —
     `bind_project_lots` (одна транзакция на все КБ позиции). Нет такой позиции, другая единица, партия не выдаётся —
-    `PickScanRefused`."""
+    `PickScanRefused`. `request_id` — заявка без проекта: только её строки, без записи для «отменить скан»."""
     project = str(command.project or "").strip()
-    if not project:
+    manual = command.request_id is not None
+    if not project and not manual:
         raise PickScanRefused("Не выбран проект — набор по скану идёт в проект")
     with uow_factory() as uow:
         lot = uow.warehouse.get(command.lot_id)
         if lot is None:
-            raise PickScanRefused("Партия не найдена на складе — подбери позицию вручную")
-        requests = project_requests(uow.fulfillment.open_requests(), project)
+            raise PickScanRefused("Партия не найдена на складе — подберите позицию вручную")
+        opened = uow.fulfillment.open_requests()
+        requests = manual_request(opened, command.request_id) if manual else project_requests(opened, project)
+        if manual and not requests:
+            raise PickScanRefused("Заявка не найдена среди открытых без проекта — обновите экран")
         refusal = kit_lot_refusal(lot, project, uow, command.now.date())
+    where = kit_title(requests[0].purpose, requests[0].number) if manual else None
     if refusal is not None:
         raise PickScanRefused(f"{_label(lot)}: {refusal} — подберите вручную")
     item = choose_position(lot, requests)
@@ -247,10 +263,11 @@ def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> 
             raise PickScanRefused(mismatch)
         if _has_position(lot, requests):
             raise PickScanRefused(
-                f"{_label(lot)}: в проекте {project} эта позиция уже набрана — ни одна КБ её не ждёт"
+                f"{_label(lot)}: в {where or f'проекте {project}'} эта позиция уже набрана — ни одна КБ её не ждёт"
             )
         raise PickScanRefused(
-            f"{_label(lot)}: в заявках проекта {project} нет ждущей позиции с этим артикулом — подбери позицию вручную"
+            f"{_label(lot)}: в {f'заявке {where}' if where else f'заявках проекта {project}'} нет ждущей позиции "
+            "с этим артикулом — подберите позицию вручную"
         )
     wanted = (item[0].strip().casefold(), item[1].strip().casefold())
     with uow_factory() as uow:
@@ -266,10 +283,11 @@ def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> 
     else:  # только заявки этого проекта: чужие версии окно не показывало и не сверяет
         ours = {request.id for request in requests}
         versions = {request_id: version for request_id, version in command.versions.items() if request_id in ours}
-    scan_id = uuid4()
+    scan_id = None if manual else uuid4()
     result = bind_project_lots(BindProjectLotsCommand(
         project=project, article=item[0], name=item[1], lot_ids=(lot.id,), off_book=False,
         versions=versions, actor=command.actor, now=command.now, unit=lot.unit, scan_id=scan_id,
+        request_id=command.request_id,
     ), uow_factory())
     saved = {request.id: request for request in result.requests}
     after = [saved.get(request.id, request) for request in requests]
@@ -281,7 +299,7 @@ def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> 
         reserved=sum((binding.quantity for binding in result.bound), ZERO),
         remaining=remaining, waiting_kb=waiting_kb, waiting_kb_need=waiting_kb_need, unit=result.unit,
         bindings=result.bound, versions={request.id: request.version for request in result.requests},
-        message=pick_message(project, lot, result.bound, result.unit, remaining, waiting_kb, waiting_kb_need),
+        message=pick_message(project, lot, result.bound, result.unit, remaining, waiting_kb, waiting_kb_need, where),
         scan_id=scan_id,
     )
 

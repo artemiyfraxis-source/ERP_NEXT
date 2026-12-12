@@ -85,7 +85,6 @@ from .application import (
     issue_batch,
     issue_fulfillment,
     issue_picked,
-    kit_label,
     mark_ready,
     mark_returned,
     return_to_kitting,
@@ -94,7 +93,7 @@ from .application import (
 )
 from .domain import (
     PORTION_FROM, DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError,
-    Receiver, project_of,
+    Receiver, kit_title, plural, project_of,
 )
 from .pick_found import (
     FOUND,
@@ -477,6 +476,7 @@ def requests(
 
 
 _CALC_SHEET_STATUS = {"config": 503, "access": 422, "unsupported": 422, "upstream": 502}
+CALC_UNAVAILABLE = "Чтение расчёта сейчас недоступно — оформите заявку через «+ Заявка»"
 
 
 @router.post("/calc-preview")
@@ -495,7 +495,10 @@ def calc_preview(
     except (issue_calc.IssueCalcError, CalcValidationError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except CalcSheetError as error:
-        raise HTTPException(status_code=_CALC_SHEET_STATUS.get(error.kind, 502), detail=str(error)) from error
+        # «не настроено» / ключ не читается: the requests module's text points to a range field this form has not
+        # (walkthrough 12.12) — here the way out is a manual request.
+        detail = CALC_UNAVAILABLE if error.kind == "config" else str(error)
+        raise HTTPException(status_code=_CALC_SHEET_STATUS.get(error.kind, 502), detail=detail) from error
 
 
 @router.get("/lots")
@@ -1436,9 +1439,10 @@ def issue_picked_route(
     result = holder["result"]
     issued_lines = sum(1 for line in result.issued.lines if line.issued > 0)
     body["extra"] = _result(result.extra)
+    # The КБ as the board names it, no request numbers (walkthrough 12.12): the «Довыдача» card is right there.
     body["message"] = (
-        f"Выдано позиций: {issued_lines} ({kit_label(result.issued)}). "
-        f"Остальное ({len(result.extra.lines)} поз.) — в довыдаче {result.extra.number}."
+        f"Выдано {kit_title(result.issued.purpose, result.issued.number)}: {issued_lines} поз. "
+        f"Остальное ({len(result.extra.lines)} поз.) — в довыдаче."
     )
     return body
 
@@ -1562,9 +1566,15 @@ def confirm_over_report_route(
     body["released"] = _released(cut)
     body["message"] = (
         f"Подтверждено {payload.pieces} шт сверх выданного: КБ теперь {body['request']['kb_quantity']} шт."
-        + (f" Снят резерв: {len(cut.released)} строк." if cut.released else "")
+        + _released_text(cut)
     )
     return body
+
+
+def _released_text(cut) -> str:
+    """« Резерв вернулся на склад: 1 строка.» — past tense, the number agreed; nothing released → ''."""
+    count = len(cut.released)
+    return f" Резерв вернулся на склад: {plural(count, 'строка', 'строки', 'строк')}." if count else ""
 
 
 @router.post("/{request_id}/close-remainder")
@@ -1592,7 +1602,7 @@ def close_remainder_route(
     body["released"] = _released(cut)
     body["message"] = (
         f"Больше не выдаём: выдано {body['request']['pieces_issued']} из {closed.kb_quantity} шт, остаток закрыт."
-        + (f" Снят резерв: {len(cut.released)} строк." if cut.released else "")
+        + _released_text(cut)
     )
     return body
 
@@ -1635,7 +1645,7 @@ def issue_selected(
     lines = sum(1 for request in issued for line in request.lines if not line.off_book and line.issued > 0)
     return {
         "requests": [_result(request) for request in issued],
-        "message": f"Выдано: {', '.join(kit_label(request) for request in issued)}. "
+        "message": f"Выдано: {', '.join(kit_title(request.purpose, request.number) for request in issued)}. "
                    f"Списано со склада позиций: {lines}.",
     }
 

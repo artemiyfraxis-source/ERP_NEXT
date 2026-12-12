@@ -268,6 +268,8 @@ class BindProjectLotsCommand:
     # Скан ГРН: the server's id of this scan. The bindings and what each took over from a reserve are written in the
     # same transaction as an audit event under it (`SCAN_BOUND`) — «отменить скан» reads them only from there.
     scan_id: UUID | None = None
+    # Скан ГРН в заявку без проекта («708К.2 / КБ1», заведена вручную): only this request, `project` empty.
+    request_id: UUID | None = None
 
 
 COVER, KIT_RESERVE = "cover", "kit_reserve"
@@ -1271,7 +1273,9 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
     with uow:
         key = project_key(command.project)
         wanted_item = _item_key(command.article, command.name)
-        if not key:
+        if command.request_id is not None and key:
+            raise FulfillmentValidationError("Заявка без проекта набирается без проекта")
+        if not key and command.request_id is None:
             raise FulfillmentValidationError("Не указан проект")
         if not any(wanted_item):
             raise FulfillmentValidationError("Не указана позиция: артикул или наименование")
@@ -1300,7 +1304,9 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
             )
 
         project_requests = [
-            request for request in uow.fulfillment.open_requests() if project_key(project_of(request.purpose)) == key
+            request for request in uow.fulfillment.open_requests()
+            if (request.id == command.request_id and not project_of(request.purpose) if command.request_id is not None
+                else project_key(project_of(request.purpose)) == key)
         ]
         refuse_duplicate_kits(project_requests)
         requests = sorted(
@@ -1308,8 +1314,9 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
             key=_kit_order,
         )
         if not requests:
+            where = "В заявке" if command.request_id is not None else f"В заявках проекта {command.project}"
             raise FulfillmentValidationError(
-                f"В заявках проекта {command.project} нет позиций «{command.name or command.article}», ждущих партию"
+                f"{where} нет позиций «{command.name or command.article}», ждущих партию"
             )
         unseen = [request.number for request in requests if request.id not in command.versions]
         if unseen:
@@ -1872,7 +1879,8 @@ def issue_picked(command: IssueCommand, uow: UnitOfWork) -> PartialIssueResult:
     so nothing moves on the warehouse for them (`FulfillmentRequest.remainder_of`). The main kit keeps the covered
     lines, becomes «Укомплектован» and goes the way «Выдать выбранные» takes it: sent to the handout place the site
     used last (`handout_place`, no «готов к получению» message) and issued at once by `_hand_out` — the same
-    reserve → списано and СПИСАНИЕ rows as any issue, for the covered lines only."""
+    reserve → списано and СПИСАНИЕ rows as any issue, for the covered lines only. A КБ with a quantity is refused
+    before anything is written (`split_picked`): it goes out only in portions («Выдать на N шт»)."""
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
         kept, open_lines = request.split_picked()

@@ -119,11 +119,45 @@ def _shown(value: Decimal) -> str:
 DEFAULT_HANDOUT_PLACE = "Зона выдачи"
 
 
+# What «Выдать набранное» appends to the main kit's НАЗНАЧЕНИЕ for its «Довыдача» (`remainder_of`).
+EXTRA_SUFFIX = " · Довыдача:"
+
+
 def project_of(purpose: str) -> str:
     """SUPPLYMAP issueProjectOf_: the project is the first part of НАЗНАЧЕНИЕ «728К.2 · КБ1 · …»; a manual request
-    without « · » has no project → ''."""
-    parts = str(purpose or "").split(" · ")
-    return parts[0].strip() if len(parts) > 1 else ""
+    without « · » has no project → ''. A «Довыдача» has its main kit's project: the « · Довыдача: …» suffix is not a
+    part (walkthrough 12.12: the top-up of the manual «708К.2 / КБ1» read as project «708К.2 / КБ1» and its window
+    never opened). A project never holds «/» — it is a path segment of the kit window — so such a first part is no
+    project either."""
+    text = str(purpose or "")
+    cut = text.find(EXTRA_SUFFIX)
+    parts = (text if cut < 0 else text[:cut]).split(" · ")
+    project = parts[0].strip() if len(parts) > 1 else ""
+    return "" if "/" in project else project
+
+
+_TITLE = re.compile(r"^(.+?)\s*(?:/|·|,)?\s*(КБ\s*-?\s*\d+)\b", re.IGNORECASE)
+
+
+def kit_title(purpose: str, number: str) -> str:
+    """How the board names a kit (`purposeTitle` in fulfillmentBoardModel.ts): «708К.2 · КБ1» from «708К.2 / КБ1» or
+    «713К.4 · КБ1 · Жгут»; a bare «КБ1» — with the request number; anything else — НАЗНАЧЕНИЕ or the number."""
+    text = str(purpose or "").strip()
+    cut = text.find(EXTRA_SUFFIX)
+    text = text if cut < 0 else text[:cut].strip()
+    match = _TITLE.match(text)
+    if match and match.group(1).strip():
+        return f"{match.group(1).strip()} · {re.sub(r'[\s-]', '', match.group(2)).upper()}"
+    if re.fullmatch(r"КБ\s*-?\s*\d+", text, re.IGNORECASE):
+        return f"{number} · {re.sub(r'[\s-]', '', text).upper()}"
+    return text or number
+
+
+def plural(count: int, one: str, few: str, many: str) -> str:
+    """«1 строка», «2 строки», «5 строк»."""
+    tail, tens = abs(count) % 10, abs(count) % 100
+    word = one if tail == 1 and tens != 11 else few if 2 <= tail <= 4 and not 12 <= tens <= 14 else many
+    return f"{count} {word}"
 
 
 _KB = re.compile(r"КБ\s*-?\s*(\d+)", re.IGNORECASE)
@@ -1062,7 +1096,7 @@ class FulfillmentRequest:
             status=FulfillmentStatus.DONE,
             lines=tuple(line.mark_issued() for line in self.lines),
             handout_location=None,
-            # the whole kit is every piece of the КБ (also after «Выдать набранное»: the rest comes as «Довыдача»)
+            # the whole kit is every piece of the КБ («Выдать набранное» refuses a КБ with a quantity: `split_picked`)
             pieces_issued=self.kb_quantity if self.kb_quantity is not None else self.pieces_issued,
             version=self.version + 1,
         )
@@ -1071,7 +1105,7 @@ class FulfillmentRequest:
     def partly_issuable(self) -> bool:
         """«Выдать набранное» would go through: a main kit being picked, something covered and something open."""
         return (
-            self.kind is FulfillmentKind.MAIN and self.status in PARTIAL_ISSUE_FROM
+            self.kind is FulfillmentKind.MAIN and self.status in PARTIAL_ISSUE_FROM and self.kb_quantity is None
             and not any(line.issued > 0 for line in self.lines)
             and any(line.covered for line in self.lines) and not self.fully_reserved
         )
@@ -1081,13 +1115,22 @@ class FulfillmentRequest:
         picked keeps only its covered lines (a lot holding the whole need, or «есть, но не заведено») and becomes
         «Укомплектован», ready for the normal send-and-issue; every other line — waiting, «нет на складе», a lot holding
         less than the need — is returned unchanged for the «Довыдача» that takes it over (`remainder_of`). A kit with
-        nothing picked, or with nothing left to wait for, is refused: the normal flow applies."""
+        nothing picked, or with nothing left to wait for, is refused: the normal flow applies.
+
+        A КБ with a quantity is refused too (walkthrough 12.12, owner 07.12 «выдаём 1 к 1»): it is handed out in
+        portions of N pieces (`issue_portion`); whole lines would be written off as if every piece were out, the kit
+        closed «выдано 20 из 20» and the rest gone to a «Довыдача» without a КБ quantity, where no portion is
+        possible."""
         if self.kind is not FulfillmentKind.MAIN:
             raise FulfillmentValidationError("«Выдать набранное» — только для основной заявки КБ; довыдачу выдают целиком")
         if self.status not in PARTIAL_ISSUE_FROM:
             raise FulfillmentValidationError(
                 f"«Выдать набранное» — у комплекта «Не начата» или «Набирается», а заявка {self.number} — "
                 f"«{self.state_word}»"
+            )
+        if self.kb_quantity is not None:
+            raise FulfillmentValidationError(
+                f"КБ с количеством ({self.kb_quantity} шт) выдают по штукам — «Выдать на N шт…». Ничего не выдано."
             )
         if any(line.issued > 0 for line in self.lines):
             raise FulfillmentValidationError("В заявке уже есть выданные позиции")
