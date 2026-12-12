@@ -31,7 +31,7 @@ export type MarkSpec = {
 };
 
 export const MARK_PLACES: ReadonlyArray<readonly [MarkPlace, string]> = [
-  ["conn", "У разъёма"], ["body", "От корпуса, мм"], ["ends", "На концах"], ["dist", "От конца, мм"], ["kd", "По КД"], ["item", "На изделии"], ["free", "Своё место"],
+  ["conn", "У разъёма"], ["body", "От корпуса, мм"], ["ends", "На концах"], ["dist", "От конца, мм"], ["kd", "По чертежу"], ["item", "На изделии"], ["free", "Своё место"],
 ];
 
 /** «Чем печатаем» метки-трубки «Сложной сборки» (одна настройка на таблицу): маркиратор ZCUT-RT660 печатает и режет трубку
@@ -97,11 +97,11 @@ export function newMarkRow(patch: Partial<MarkRow> = {}): MarkRow {
 export function markPlaceText(row: Pick<MarkRow, "place" | "mm" | "where">): string {
   if (row.place === "conn") return "у разъёма";
   if (row.place === "ends") return "на обоих концах";
-  if (row.place === "dist") return row.mm.trim() ? `${row.mm.trim()} мм от конца` : "от конца, мм по КД";
-  if (row.place === "body") return row.mm.trim() ? `${row.mm.trim()} мм от корпуса разъёма` : "от корпуса разъёма, мм по КД";
-  if (row.place === "kd") return "по КД";
+  if (row.place === "dist") return row.mm.trim() ? `${row.mm.trim()} мм от конца` : "от конца, мм по чертежу";
+  if (row.place === "body") return row.mm.trim() ? `${row.mm.trim()} мм от корпуса разъёма` : "от корпуса разъёма, мм по чертежу";
+  if (row.place === "kd") return "по чертежу";
   if (row.place === "item") return "на изделии";
-  return row.where.trim() || "по КД";
+  return row.where.trim().replace(/по КД/gi, "по чертежу") || "по чертежу";
 }
 
 /** Термоусадочная трубка по размеру «4/2мм» (диаметр до/после усадки): «Маркировка "5" 4/2мм» из состава 713К.4 КБ1. */
@@ -351,7 +351,7 @@ export function productMarkRow(designation: string): MarkRow {
 
 /** Короткие подписи мест для узкой графы «Где» (ревью 10.12: таблица меток помещается в колонку формы на 1366); полные — в подсказке. */
 export const MARK_PLACES_SHORT: Record<MarkPlace, string> = {
-  conn: "у разъёма", body: "от корп.", ends: "концы", dist: "от конца", kd: "по КД", item: "изделие", free: "своё",
+  conn: "у разъёма", body: "от корп.", ends: "концы", dist: "от конца", kd: "по чертежу", item: "изделие", free: "своё",
 };
 
 const COLOR_SHORT: Array<[RegExp, string]> = [[/^бел\S*/i, "бел."], [/^ч[её]рн\S*/i, "чёрн."], [/^прозр\S*/i, "прозр."], [/^красн\S*/i, "кр."],

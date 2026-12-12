@@ -201,3 +201,18 @@ def test_bare_sleeve_card_says_where_the_tube_goes_only_when_the_config_has_it()
     assert "в следующих операциях" not in steps_text(op_by_key(build(source), "splice"))
     source["ops"].append({"type": "insTut", "opKey": "insSpl", "templateId": "ins-tut-надевание-трубки", "tutCount": 2})
     assert "в следующих операциях" in steps_text(op_by_key(build(source), "splice"))
+
+
+def test_bare_sleeve_strip_step_names_the_cards_strip_length_and_drops_the_gap_remark():
+    # The figure reads `build_config.strip` — the step says the same number; without it the half-sleeve wording stays.
+    without = steps_text(op_by_key(build(config("sleeve", sleeves=BARE)), "splice"))
+    assert "на половину длины гильзы" in without and "нет в карте" in without
+    source = config("sleeve", sleeves=BARE)
+    source["strip"] = {"a": True, "b": False, "lenA": "6", "lenB": ""}
+    step = steps_text(op_by_key(build(source), "splice"))
+    assert "Зачистить провода каждой стороны сростка на 6 мм," in step
+    assert "половину длины гильзы" not in step and "нет в карте" not in step
+    source["strip"] = {"a": False, "b": True, "lenA": "", "lenB": "5.5"}
+    assert "на 5,5 мм," in steps_text(op_by_key(build(source), "splice"))
+    source["strip"] = {"a": False, "b": False, "lenA": "6", "lenB": ""}
+    assert "на половину длины гильзы" in steps_text(op_by_key(build(source), "splice"))
