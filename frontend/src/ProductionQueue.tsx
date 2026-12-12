@@ -147,7 +147,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       stage: operationName(operation), state: cardState(operation, running, done, now),
       canStart: !readOnly && !running && !done && !session && !blocked,
       back: returnedBoxes.filter((box) => box.task_id === task.id && box.operation_id === operation.id),
-      // Номер ПФ уже в названии («ПФ-4 · Кабель…»): в заголовках окон его не повторять.
+      // Номер ПФ уже в названии («ПФ 4 · Кабель…»): в заголовках окон его не повторять.
       where: `${task.number} · ${pf ? operationName(operation) : `этап ${operation.position} · ${operationName(operation)}`}`,
     };
   };
@@ -219,7 +219,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     const cardChanged = etkCardsChangedNote(operation.etk_cards);
     const startedNote = etkCardsNote(operation.etk_cards?.started ?? []);
     return <div className="mo-job-facts">
-      <div className="mo-s">{task.number} · {pf ? `ПФ-${operation.position}` : `этап ${operation.position}`} · <b>{taskItemLabel(task)}</b> × {task.quantity}{requiredNote(task, operation)}{task.name ? ` · ${task.name}` : ""}{own != null ? <> · <b className="mo-own">ваша доля {own} из {task.quantity}</b></> : null}</div>
+      <div className="mo-s">{task.number} · {pf ? `ПФ ${operation.position}` : `этап ${operation.position}`} · <b>{taskItemLabel(task)}</b> × {task.quantity}{requiredNote(task, operation)}{task.name ? ` · ${task.name}` : ""}{own != null ? <> · <b className="mo-own">ваша доля {own} из {task.quantity}</b></> : null}</div>
       {(cardChanged || cardNote || (pf && pfOpsText(operation)) || (showCodes && !pf && operation.code)) && <div className="mo-s">
         {cardChanged && <span className="mo-state tone-warn">{cardChanged} </span>}
         {pf ? <small className="op-code">{pfOpsText(operation)}</small> : showCodes && operation.code && <small className="op-code">{operation.code}</small>}
@@ -265,7 +265,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       <div className="mo-now-main">
         <div className="mo-now-kicker" role="status">{kicker}</div>
         <h2 className="mo-now-title"><button type="button" className="link-button mo-instruction-title" aria-haspopup="dialog" onClick={() => setEtkOpen(job.key)}>{job.stage}</button></h2>
-        <div className="mo-now-sub"><b>{taskItemLabel(task)}</b>{task.name ? ` · ${task.name}` : ""} · {task.number}, {job.pf ? `ПФ-${operation.position}` : `этап ${operation.position}`}{requiredNote(task, operation)}</div>
+        <div className="mo-now-sub"><b>{taskItemLabel(task)}</b>{task.name ? ` · ${task.name}` : ""} · {task.number}, {job.pf ? `ПФ ${operation.position}` : `этап ${operation.position}`}{requiredNote(task, operation)}</div>
         <dl className="mo-now-facts">
           <div><dt>{own != null ? "Осталось сделать" : "Осталось по этапу"}</dt><dd className="mo-now-big">{job.left}{" "}шт</dd></div>
           {/* «Осталось» = нужно − (годные + брак): брак показан отдельно, чтобы числа сходились. */}
@@ -414,8 +414,8 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     {etkJob && <PageWindow label={`${etkJob.pf ? "Инструкция" : "ЭТК"}: ${etkJob.stage}`} size="table" dismissable close={() => setEtkOpen("")}>
       <OperationEtk principal={principal} allowMachineLoad={!readOnly} task={etkJob.task} operation={etkJob.operation} close={() => setEtkOpen("")} bench
         title={etkJob.stage} menuExtra={downtimeButton}
-        subtitle={phone ? `${etkJob.pf ? `ПФ-${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)} · ${etkJob.task.quantity} шт`
-          : `${etkJob.task.number} · ${etkJob.pf ? `ПФ-${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)}${etkJob.task.name ? ` · ${etkJob.task.name}` : ""}`}
+        subtitle={phone ? `${etkJob.pf ? `ПФ ${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)} · ${etkJob.task.quantity} шт`
+          : `${etkJob.task.number} · ${etkJob.pf ? `ПФ ${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)}${etkJob.task.name ? ` · ${etkJob.task.name}` : ""}`}
         footer={<>
           {etkJob.state && <small className={`win-why ${etkJob.state.tone}`}>{etkJob.state.text}</small>}
           {startError?.key === etkJob.key && <small className="win-why tone-danger" role="alert">{startError.text}</small>}

@@ -38,7 +38,7 @@ it("starts one group and renders a working timer with separate PF and blank quan
   const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ group: working, outputs: [] }));
   render(<CuttingGroupCard group={group} readOnly={false} renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Инструкция" }));
-  expect(screen.getByRole("heading", { name: "Резка · 708К. · ПФ-1 Заготовки · 4 КБ" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Резка · 708К. · ПФ 1 Заготовки · 4 КБ" })).toBeTruthy();
   expect(screen.getByText("РЗ-0001 · ЦАР")).toBeTruthy();
   expect(screen.getAllByRole("button", { name: "Начать" })).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Начать" })).toBeEnabled();
@@ -221,7 +221,7 @@ it("uses real groups instead of duplicate child cards in MyQueue and counts a gr
     throw new Error(`Unexpected request: ${url}`);
   });
   const { container } = render(<ProductionPage principal={principal} mine />);
-  await screen.findByRole("region", { name: "Резка · 708К. · ПФ-1 Заготовки · 4 КБ" });
+  await screen.findByRole("region", { name: "Резка · 708К. · ПФ 1 Заготовки · 4 КБ" });
   expect(container.querySelectorAll(".mo-card")).toHaveLength(1);
   expect(container.querySelector(".page-count")?.textContent).toBe("к выполнению: 1");
   expect(screen.queryByText(/Резка списком/)).toBeNull();
@@ -343,7 +343,7 @@ it("tubes group: material, length and pieces, one value per column", () => {
 it("old mixed group (no kind) keeps the wide table and the label block", () => {
   render(<CuttingGroupCard group={group} readOnly={false} renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Инструкция" }));
-  expect(screen.getByRole("heading", { name: "Резка · 708К. · ПФ-1 Заготовки · 4 КБ" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Резка · 708К. · ПФ 1 Заготовки · 4 КБ" })).toBeTruthy();
   expect(screen.getByText("Длина реза, мм")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Этикетки группы" })).toBeTruthy();
 });
