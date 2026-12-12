@@ -13,6 +13,7 @@ from uuid import UUID
 from .application import UnitOfWork
 from .connector_housings import attach_housings
 from .etk_builder import attach_route, fill_generator_chain
+from .etk_links import served_document
 from .etk_live import live_document, load_templates
 from .etk_parts import EtkLot, EtkLots, attach_parts
 from .harness import application as harness
@@ -89,7 +90,8 @@ def card_view(
         "deadline": card.deadline.isoformat() if card.deadline else None,
         "status": card.status.value,
         "revision": card.revision,
-        "document": attach_route(attach_housings(attach_parts(fill_generator_chain(document), identify, lots))),
+        "document": served_document(attach_route(attach_housings(attach_parts(fill_generator_chain(document), identify, lots))),
+                                    card.manual_operation_keys),
         "manual_operation_keys": list(card.manual_operation_keys),
         "created_at": card.created_at.isoformat(),
         "updated_at": card.updated_at.isoformat(),
@@ -107,6 +109,12 @@ def card_views(
     lots = card_lots(uow, cards, issued) if cards else {}
     templates = load_templates(getattr(uow, "operation_cards", None), [card.document for card in cards])
     return [card_view(card, identify, lots.get(card.id), templates, frozen) for card in cards]
+
+
+def served_snapshot(document: Mapping[str, Any] | None, manual_keys: Sequence[str] = ()) -> Mapping[str, Any] | None:
+    """A stored document served as it is (a cutting group's frozen copy) with the read-time links of `etk_links` —
+    both ends of every wire and the splice composition; the stored copy itself is never changed."""
+    return served_document(document, manual_keys)
 
 
 def _item_index(project: str, item: str) -> str:

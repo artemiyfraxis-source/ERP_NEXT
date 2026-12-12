@@ -44,6 +44,15 @@ def test_a_single_piece_has_its_cavity_implied():
     assert pinout_warnings([SIGNAL]) == []
 
 
+def test_one_multicore_cable_row_counts_its_cores_like_the_form():
+    # The form counts units = cables × cores (`endUnits_`): one 4-core cable row without pins is four cavities.
+    cable = {"name": "LiYCY 4x0,5", "art": "LiYCY 4x0,5", "qty": 1, "cores": 4, "length": 300}
+    (warning,) = pinout_warnings([cable], [""])
+    assert "(1 из 1)" in warning
+    assert pinout_warnings([cable], ["1, 2, 3, 4"]) == []
+    assert pinout_warnings([{**cable, "cores": 1}], [""]) == []
+
+
 def test_a_power_pair_is_told_apart_by_colour_not_cavity_numbers():
     assert pinout_warnings([POWER, POWER_2], art="Molex 39012141") == []
     # One thick and one thin wire is not a power pair.
