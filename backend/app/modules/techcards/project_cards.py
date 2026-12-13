@@ -104,15 +104,14 @@ def _fingerprint(op: Mapping[str, Any], raw: Mapping[str, Any]) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _same_recipe_but_wire_references(previous: Mapping[str, Any], old_index: int,
-                                     document: Mapping[str, Any], new_index: int) -> bool:
-    """Both operations have their aligned recipes and those are equal once the references' wire values are left out."""
-    old_raw, new_raw = _aligned_recipe(previous, old_index), _aligned_recipe(document, new_index)
-    if old_raw is None or new_raw is None or old_raw.get("opKey") or new_raw.get("opKey"):
-        return False
-    old_op, new_op = previous["operations"][old_index], document["operations"][new_index]
-    return (_fingerprint(old_op, _without_wire_references(old_raw))
-            == _fingerprint(new_op, _without_wire_references(new_raw)))
+def _reference_free_fingerprints(document: Mapping[str, Any]) -> list[str | None]:
+    """Per operation: the fingerprint of its aligned recipe without the references' wire values (None — no aligned
+    legacy recipe)."""
+    result: list[str | None] = []
+    for index, op in enumerate(document.get("operations") or []):
+        raw = _aligned_recipe(document, index)
+        result.append(None if raw is None or raw.get("opKey") else _fingerprint(op, _without_wire_references(raw)))
+    return result
 
 
 def _aligned_recipe(document: Mapping[str, Any], index: int) -> Mapping[str, Any] | None:
@@ -198,6 +197,16 @@ def operation_aliases(previous: Mapping[str, Any] | None, document: Mapping[str,
     targets = {operation_key(op) for op in document.get("operations") or []}
     target_ops = {operation_key(op): op for op in document.get("operations") or []}
     target_indexes = {operation_key(op): index for index, op in enumerate(document.get("operations") or [])}
+    # Review #1452: the tolerance for the references' wire values keeps the rule «a positional key needs a UNIQUE
+    # source and destination» — the cleaned fingerprint must be unique on both cards (two identical cuts stay a conflict).
+    clean_old, clean_new = _reference_free_fingerprints(previous), _reference_free_fingerprints(document)
+    clean_old_counts, clean_new_counts = Counter(clean_old), Counter(clean_new)
+
+    def same_but_wire_references(old_index: int, new_index: int, fingerprint: str) -> bool:
+        old_clean = clean_old[old_index] if old_index < len(clean_old) else None
+        new_clean = clean_new[new_index] if new_index < len(clean_new) else None
+        return (old_clean is not None and old_clean == new_clean and source_counts[fingerprint] == 1
+                and clean_old_counts[old_clean] == 1 and clean_new_counts[new_clean] == 1)
     manual_target = (document.get("build_config") or {}).get("mode") == "manual"
     source_counts = Counter(op.get("operation_fingerprint") for op in old_ops)
     by_fingerprint: dict[str, list[str]] = {}
@@ -243,8 +252,8 @@ def operation_aliases(previous: Mapping[str, Any] | None, document: Mapping[str,
                         raise _ambiguous_operation(old)
                     target = key
                 elif key in targets:
-                    if fingerprint != target_ops[key].get("operation_fingerprint") and not _same_recipe_but_wire_references(
-                            previous, index, document, target_indexes[key]):
+                    if fingerprint != target_ops[key].get("operation_fingerprint") and not same_but_wire_references(
+                            index, target_indexes[key], fingerprint):
                         raise _ambiguous_operation(old)
                     target = key
                 else:

@@ -265,20 +265,74 @@ def test_the_wire_lookup_and_section_rules_count_in_the_builder_hash(monkeypatch
     assert etk_derive.builder_hash() == before
 
 
+def _legacy_cuts(*lengths: int) -> dict:
+    wire = {"name": "Силиконовый 30AWG черный", "art": "", "qty": 1, "length": 100}
+    return {"assemblyName": "Жгут", "partQty": 10, "wires": [dict(wire)], "ops": [
+        {"type": "cutWire", "templateId": "cut-wire-автомат-резка", "opNum": "CUT_WIRE", "tPrep": 60, "tOp": 2,
+         "wires": [dict(wire, length=length)]} for length in lengths]}
+
+
+def _filled(config: dict) -> dict:
+    return enrich_wire_diameters(config, [], GAUGES, ROWS)
+
+
 def test_a_wire_newly_found_in_the_base_keeps_the_legacy_positional_key_of_its_operation():
     """Rehearsal of #1452 on a prod copy: 12 issued cards with legacy positional keys («CUT_WIRE::1::») went to
     «позиционный ключ не подтверждает прежнюю операцию» because the recipe fingerprint carried the wire's new Ø. The Ø,
-    the similar marks and the base's other Ø are reference data: the key still holds; a change of the work does not."""
-    from app.modules.techcards.project_cards import TechcardValidationError, operation_aliases
+    the similar marks and the base's other Ø are reference data: the key still holds (one operation per fingerprint)."""
+    from app.modules.techcards.project_cards import operation_aliases
 
-    wire = {"name": "Силиконовый 30AWG черный", "art": "", "qty": 1, "length": 100}
-    config = {"assemblyName": "Жгут", "partQty": 10, "wires": [dict(wire)], "ops": [
-        {"type": "cutWire", "templateId": "cut-wire-автомат-резка", "opNum": "CUT_WIRE", "tPrep": 60, "tOp": 2,
-         "wires": [dict(wire, length=length)]} for length in (100, 200)]}
+    config = _legacy_cuts(100, 200)
     previous = build_etk(config, CARDS)
     assert [op["connector"] for op in previous["operations"]] == ["1", "2"]
-    assert operation_aliases(previous, build_etk(enrich_wire_diameters(config, [], GAUGES, ROWS), CARDS)) == {}
-    changed = enrich_wire_diameters(config, [], GAUGES, ROWS)
-    changed["ops"][0]["wires"][0]["length"] = 150  # the work itself changed: still a conflict
+    assert operation_aliases(previous, build_etk(_filled(config), CARDS)) == {}
+
+
+def test_two_identical_legacy_operations_stay_a_conflict_after_a_diameter_fill():
+    """Re-review #1452: a positional key needs a UNIQUE source — two identical cuts are a conflict on main and stay one
+    when only the wire Ø was filled (the tolerance never hands the keys over by position)."""
+    from app.modules.techcards.project_cards import TechcardValidationError, operation_aliases
+
+    config = _legacy_cuts(100, 100)
+    previous = build_etk(config, CARDS)
+    with pytest.raises(TechcardValidationError, match="позиционный ключ"):
+        operation_aliases(previous, build_etk(config, CARDS))  # as on main, without the fill
+    with pytest.raises(TechcardValidationError, match="позиционный ключ"):
+        operation_aliases(previous, build_etk(_filled(config), CARDS))
+
+
+def _wire_name(config: dict) -> None:
+    config["ops"][0]["wires"][0]["name"] = "Силиконовый 28AWG черный"  # another wire: section and Ø
+
+
+def _wire_colour(config: dict) -> None:
+    config["ops"][0]["wires"][0]["name"] = "Силиконовый 30AWG красный"
+
+
+def _wire_quantity(config: dict) -> None:
+    config["ops"][0]["wires"][0]["qty"] = 2
+
+
+def _wire_length(config: dict) -> None:
+    config["ops"][0]["wires"][0]["length"] = 150
+
+
+def _terminal_norm(config: dict) -> None:
+    config["ops"][0]["terminalNorm"] = {"crimpHeight": "0,70–0,80"}
+
+
+def _pins(config: dict) -> None:
+    config["ops"][0]["pins"] = ["2"]
+
+
+@pytest.mark.parametrize("change", [_wire_name, _wire_colour, _wire_quantity, _wire_length, _terminal_norm, _pins])
+def test_a_real_change_next_to_a_diameter_fill_is_still_a_conflict(change):
+    from app.modules.techcards.project_cards import TechcardValidationError, operation_aliases
+
+    config = _legacy_cuts(100, 200)
+    config["ops"][0]["pins"] = ["1"]
+    previous = build_etk(config, CARDS)
+    changed = _filled(config)
+    change(changed)
     with pytest.raises(TechcardValidationError, match="позиционный ключ"):
         operation_aliases(previous, build_etk(changed, CARDS))
