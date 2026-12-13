@@ -108,6 +108,21 @@ def _parts(text: str) -> tuple[str, str | None] | None:
     return pair
 
 
+def is_wire_name_colour(text: str) -> bool:
+    """A colour written at the end of a wire's name in a card («черный», «Жёлто-зелёный», «бело-синий») — the same
+    palette as above. Only Cyrillic words of three letters and more: the short Latin and one-letter aliases («w», «кр»)
+    abbreviate core colours inside a list, they are never a word of a wire name («ПВВС 4x0,35мм, черный»)."""
+    folded = _fold(str(text or ""))
+    if len(folded) < 3 or not re.fullmatch(r"[а-я]+(?:[-/ ][а-я]+)*", folded):
+        return False
+    return all(len(piece) >= 3 for piece in re.split(r"[-/ ]", folded)) and _parts(folded) is not None
+
+
+def wire_colour_name(text: object) -> str | None:
+    """The palette name of one colour («серебро» → «серебристый», «черный» → «чёрный»); a pair, PE or no colour — None."""
+    return _SINGLE.get(_fold(str(text or "")))
+
+
 def core_colors_problem(fields: dict[str, str]) -> str | None:
     """The refusal for the «Цвета жил» cell of a многожильный cable, naming the bad item; None — fine or empty."""
     raw = str(fields.get(CORE_COLORS_FIELD) or "").strip()

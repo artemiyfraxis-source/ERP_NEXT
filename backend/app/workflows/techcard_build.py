@@ -10,9 +10,10 @@ Ownership of keys:
     their only source); the operations' `equipmentTools` and a coax `machine`'s `equipment_model_id`, name and number
     (`enrich_equipment`: the equipment models of БД.ОБ, migration 0171); `shrinkRequirements` (material temperature
     and its evidence, including explicit missing/review states, independently of snapshot metadata);
-  * wire `outerDiameter` / `conductorDiameter` — the one place where a person may also have typed a value. The
-    reference answer wins when there is one (as before); where the references are silent, a value this enricher set
-    earlier is dropped and a value it did not set (typed by hand, or from the generator) stays. Which values are its own
+  * wire `outerDiameter` / `conductorDiameter` — the one place where a person may also have typed a value. A value
+    this enricher did not set (typed by hand, or from the generator) always stays (review #1452: the reference fills
+    only what is empty; a different reference value goes to `refValue` and the ETK warns); a value it set earlier is
+    rebuilt, and dropped where the references are silent. Which values are its own
     is recorded in the top-level `refOwned` (path → value; a value changed since then is no longer ours). Keys the
     enrichers do not own (`l1`–`l3`, lengths, …) are never touched.
 The reference tables are read once per batch: `load_refs` → immutable `Refs`, `with_technology(config, refs=refs)`;
@@ -30,6 +31,7 @@ from functools import cached_property
 import hashlib
 import json
 import re
+import sys
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -52,10 +54,13 @@ from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, TechOperati
 from app.modules.references.wire_dia import outer_by_series
 from app.modules.references.shrink_temperature import ShrinkTemperature, read_stored as read_shrink_temperature
 from app.modules.references.technology import (
-    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, fold_wire_section, matching_terminal_records, resolve_terminal,
-    terminal_record_for_section, wire_section,
+    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, fold_wire_section, matching_terminal_records,
+    resolve_terminal, row_wire_section, terminal_record_for_section, wire_section,
 )
-from app.modules.techcards.etk_builder import ROTARY_CUTS, vswr_control
+from app.modules.references import technology as technology_rules, wire_marks as wire_marks_rules
+from app.modules.references.wire_marks import WireMarks, finish_mismatch
+from app.modules.techcards import etk_derive
+from app.modules.techcards.etk_builder import ROTARY_CUTS, WIRE_REFERENCE_KEY, WIRE_SIMILAR_KEY, vswr_control
 from app.modules.techcards.operation_cards import resolve_template_id
 from app.modules.techcards.etk_heat_shrink import (
     is_shrink, kvt_passport_series, match_shrink_material, material_association, missing_requirement, requirement_summary,
@@ -207,7 +212,7 @@ def with_technology(
         enriched = enrich_wire_diameters(config, refs.hookups, refs.gauges, refs.wire_rows)
         enriched = enrich_equipment(enriched, refs.equipment_models, refs.template_tools)
         return enrich_shrink_temperatures(enriched, refs.heat_shrink_rows), None
-    enriched = enrich_terminal_norms(config, refs.terminal_records, refs.gost_awg)
+    enriched = enrich_terminal_norms(config, refs.terminal_records, refs.gost_awg, wire_rows=refs.wire_rows)
     enriched = enrich_marking(enriched, refs.equipment, refs.operations)
     enriched = enrich_linear_timing(enriched, refs.operations)
     enriched = enrich_wire_diameters(enriched, refs.hookups, refs.gauges, refs.wire_rows)
@@ -331,13 +336,19 @@ def enrich_wire_diameters(
             prov_by_mark.setdefault(cable_key(row.get("Марка")), []).append(row)
     prov: dict[str, Mapping[str, Any]] = {key: rows[0] for key, rows in prov_by_mark.items()}
 
+    other_finish: set[str] = set()
+
     def known(label: object) -> str:
         words = str(label or "").split()
         for count in range(len(words), 1, -1):
             key = cable_key(" ".join(words[:count]))
             if key in by_mark or key in prov:
+                rest = " ".join(words[count:])
+                if finish_mismatch(rest, [row.get("Цвет") for row in prov_by_mark.get(key, ())]):
+                    other_finish.add(str(label))  # «… серебро» of a mark without that finish: another wire (#1452)
+                    return ""
                 if key in prov:  # «UL1007 24AWG красный»: the words after the mark name the colour
-                    prov[key] = pick_wire_row(prov_by_mark[key], " ".join(words[count:])) or prov[key]
+                    prov[key] = pick_wire_row(prov_by_mark[key], rest) or prov[key]
                 return key
         key = cable_key(label)
         return key if key in by_mark or key in prov else ""
@@ -375,12 +386,36 @@ def enrich_wire_diameters(
         return {"outerDiameter": _millimetres(series_outer.get((series, gauge.id))),
                 "conductorDiameter": _millimetres(gauge.conductor_d_mm)}
 
-    def diameters(wire: Mapping[str, Any]) -> dict[str, float]:
+    marks = WireMarks([*((key, str(rows[0].get("Марка") or "")) for key, rows in prov_by_mark.items()),
+                       *((wire.mark_key, wire.mark) for wire in hookups)],
+                      {key: [row.get("Цвет") for row in rows] for key, rows in prov_by_mark.items()})
+
+    def normalised(labels: Sequence[object]) -> tuple[str, tuple[str, ...]]:
+        """(reader key, similar marks) by the normalised name (`wire_marks`), first label that finds one."""
+        similar: tuple[str, ...] = ()
+        for label in labels:
+            if not str(label or "").strip():
+                continue
+            match = marks.find(label)
+            if match.key:
+                if match.key in prov_by_mark:
+                    prov[match.key] = pick_wire_row(prov_by_mark[match.key], match.colour) or prov[match.key]
+                return match.key, ()
+            similar = similar or match.similar
+        return "", similar
+
+    def diameters(wire: Mapping[str, Any]) -> tuple[dict[str, float], tuple[str, ...]]:
         labels = (wire.get("art"), wire.get("name"))
         found = next((by_record(key) for key in map(known, labels) if key), None)
+        if found is None and not other_finish & {str(label) for label in labels}:
+            # The series rule would read «… серебро» as the plain wire of the series: not for another finish.
+            found = next((item for item in map(by_series, labels) if item), None)
+        similar: tuple[str, ...] = ()
         if found is None:
-            found = next((item for item in map(by_series, labels) if item), {})
-        return {name: value for name, value in found.items() if value is not None}
+            # 13.12.2026: what the old lookup misses — the same mark written differently (`wire_marks`).
+            key, similar = normalised(labels)
+            found = by_record(key) if key else {}
+        return {name: value for name, value in found.items() if value is not None}, similar
 
     # Refresh: a value this enricher set last time (`refOwned`: path → value) is ours and is rebuilt from the references;
     # any other value is not (typed by hand) and stays where the references are silent.
@@ -392,14 +427,28 @@ def enrich_wire_diameters(
         for position, wire in enumerate(wires if isinstance(wires, list) else []):
             if not isinstance(wire, dict):
                 continue
-            found = diameters(wire)
+            found, similar = diameters(wire)
+            # Reference-owned like the Ø: rebuilt on every run, gone when the name finds its row.
+            wire.pop(WIRE_SIMILAR_KEY, None)
+            wire.pop(WIRE_REFERENCE_KEY, None)
+            if similar:
+                wire[WIRE_SIMILAR_KEY] = list(similar)
+            differs: dict[str, float] = {}
             for name in WIRE_DIAMETER_KEYS:
                 spot = f"{path}/{position}/{name}"
-                if name in found:
+                ours = spot in owned_before and wire.get(name) == owned_before[spot]
+                typed = not ours and wire.get(name) not in (None, "")
+                if name in found and not typed:
                     wire[name] = found[name]
                     owned_now[spot] = found[name]
-                elif spot in owned_before and wire.get(name) == owned_before[spot]:
+                elif name in found:
+                    # A value typed in the card wins (review #1452); the base's other value is said, not taken.
+                    if _millimetres(wire.get(name)) != found[name]:
+                        differs[name] = found[name]
+                elif ours:
                     wire.pop(name, None)  # the references no longer give it
+            if differs:
+                wire[WIRE_REFERENCE_KEY] = differs
     if owned_now:
         enriched["refOwned"] = dict(sorted(owned_now.items()))
     else:
@@ -816,19 +865,40 @@ def enrich_coax_vswr_norm(
     return enriched
 
 
+def wire_row_finder(rows: Iterable[Mapping[str, Any]]) -> Callable[[object], Mapping[str, Any] | None]:
+    """The row of the cable bases for a card's wire name, for its terminal norm: the exact normalised mark only
+    (`wire_marks`: the whole name, or the name without its colour); a name that only resembles a mark finds nothing."""
+    by_key: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        if cable_key(row.get("Марка")):
+            by_key.setdefault(cable_key(row.get("Марка")), []).append(row)
+    marks = WireMarks([(key, str(found[0].get("Марка") or "")) for key, found in by_key.items()],
+                      {key: [row.get("Цвет") for row in found] for key, found in by_key.items()})
+
+    def find(label: object) -> Mapping[str, Any] | None:
+        # Norms only from the exact normalised mark (+ the listed synonyms, a colour of the row); never the longest
+        # leading words («КСПВГ 4x0,20 экран» is not «КСПВГ 4x0,20», review #1452).
+        match = marks.find(label) if str(label or "").strip() else None
+        return pick_wire_row(by_key[match.key], match.colour) if match and match.key else None
+    return find
+
+
 def enrich_terminal_norms(
     config: Mapping[str, Any], records: Iterable[TerminalRecord],
-    gost_awg: Mapping[str, int] | None = None,
+    gost_awg: Mapping[str, int] | None = None, wire_rows: Iterable[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Return a copied generator config with terminal norms resolved per wire section.
 
-    `gost_awg` is the workshop ГОСТ section → AWG map («Сечения AWG ↔ мм²»).
+    `gost_awg` is the workshop ГОСТ section → AWG map («Сечения AWG ↔ мм²»). A wire whose name gives no section
+    («ПВВС 4x0,35мм, черный») takes it from its row of the cable bases `wire_rows` (`row_wire_section`: the row's AWG,
+    else the AWG of exactly its section, said in the section label) — 13.12.2026.
     """
     enriched = deepcopy(dict(config))
     terminal_records = tuple(records)
     operations = enriched.get("ops")
     if not isinstance(operations, list):
         return enriched
+    find_row = wire_row_finder(wire_rows)
 
     for operation in operations:
         if not isinstance(operation, dict):
@@ -840,13 +910,13 @@ def enrich_terminal_norms(
         # A cut that crimps both ends («Обе стороны») carries side В as `epB`: its norm goes to `terminalNormB`.
         sides = (("ep", "terminalNorm"), ("epB", "terminalNormB")) if operation.get("type") == "cutWireCrimp" else (("ep", "terminalNorm"),)
         for endpoint_key, norm_key in sides:
-            _enrich_side(operation, operation.get(endpoint_key), norm_key, terminal_records, gost_awg)
+            _enrich_side(operation, operation.get(endpoint_key), norm_key, terminal_records, gost_awg, find_row)
     return enriched
 
 
 def _enrich_side(
     operation: dict[str, Any], endpoint: object, norm_key: str, terminal_records: tuple[TerminalRecord, ...],
-    gost_awg: Mapping[str, int] | None,
+    gost_awg: Mapping[str, int] | None, find_row: Callable[[object], Mapping[str, Any] | None] = lambda _label: None,
 ) -> None:
     if not isinstance(endpoint, Mapping):
         return
@@ -854,11 +924,19 @@ def _enrich_side(
     wires = operation.get("wires")
     if not article or not isinstance(wires, list):
         return
-    labels = tuple(str(wire.get("art") or wire.get("name") or "") for wire in wires if isinstance(wire, Mapping))
-    sections = tuple(wire_section(label, gost_awg) for label in labels)
+    wires = [wire for wire in wires if isinstance(wire, Mapping)]
+    labels = tuple(str(wire.get("art") or wire.get("name") or "") for wire in wires)
+
+    def section_of(wire: Mapping[str, Any], label: str) -> WireSection:
+        section = wire_section(label, gost_awg)
+        if section.label:
+            return section
+        row = find_row(wire.get("art")) or find_row(wire.get("name"))
+        return row_wire_section(row, gost_awg) if row is not None else section
+    sections = tuple(section_of(wire, label) for wire, label in zip(wires, labels))
     if endpoint.get("fold"):
         # A core folded under the contact is crimped as a doubled cross-section.
-        sections = tuple(fold_wire_section(section) for section in sections)
+        sections = tuple(fold_wire_section(section, gost_awg) for section in sections)
     resolution = resolve_terminal(terminal_records, article, sections)
     # The ETK names each contact's norms per end: which wires a section row crimps and the contact's strip length.
     candidates = matching_terminal_records(terminal_records, article)
@@ -890,3 +968,8 @@ def _enrich_side(
             for item in resolution.by_section
         ],
     }
+
+
+# What this module and the reference rules it uses decide reaches the ETK document: a change in them alone must still
+# trigger the refresh check of the stored cards (review #1452).
+etk_derive.register_builder_modules(sys.modules[__name__], wire_marks_rules, technology_rules)

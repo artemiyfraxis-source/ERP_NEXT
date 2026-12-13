@@ -24,6 +24,7 @@ from functools import lru_cache
 import hashlib
 import inspect
 import json
+from types import ModuleType
 from typing import Any
 
 from . import etk_builder, etk_heat_shrink, etk_live, etk_marking, operation_cards, project_cards
@@ -45,6 +46,18 @@ NO_INPUTS_MESSAGE = "нет входных данных для пересбор�
 
 # The modules whose code decides what `build_etk` and `stamp_templates` give.
 _BUILDER_MODULES = (etk_builder, etk_heat_shrink, etk_live, etk_marking, operation_cards, project_cards, pf_split, route_domain)
+# The modules outside techcards whose code decides what the build gets (the references enrichment: `techcard_build`, the
+# wire lookup and the section rules — review #1452). They register themselves (`register_builder_modules`): this module
+# may not import them across the module boundary.
+_FEEDING_MODULES: list[ModuleType] = []
+
+
+def register_builder_modules(*modules: ModuleType) -> None:
+    """Count `modules` in `builder_hash`: a deploy that changes only them still triggers the refresh check."""
+    for module in modules:
+        if module not in _FEEDING_MODULES:
+            _FEEDING_MODULES.append(module)
+            builder_hash.cache_clear()
 
 
 def _canonical(value: Any) -> str:
@@ -56,7 +69,7 @@ def builder_hash() -> str:
     """A stable hash of the builder's source (line endings normalised, so Windows and the server agree): a deploy that
     changes the builder changes it, and every stored card is then due for a check."""
     digest = hashlib.sha256()
-    for module in _BUILDER_MODULES:
+    for module in (*_BUILDER_MODULES, *sorted(_FEEDING_MODULES, key=lambda item: item.__name__)):
         digest.update(module.__name__.encode("utf-8"))
         digest.update(inspect.getsource(module).replace("\r\n", "\n").encode("utf-8"))
     return digest.hexdigest()[:16]

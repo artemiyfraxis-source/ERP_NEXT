@@ -138,11 +138,16 @@ def test_a_hand_typed_wire_diameter_survives_where_the_references_are_silent():
     gauges, hookups = _gauge_and_hookup()
     once = enrich_wire_diameters(config, hookups, gauges)
     assert once["wires"][1]["conductorDiameter"] == 0.3  # unknown to the references: stays
-    assert once["wires"][0]["outerDiameter"] == 1.4  # known to the references: the reference answer (as before)
-    again = enrich_wire_diameters(once, [], [])  # the references lost the wire: the enriched value goes, a typed one stays
-    assert "outerDiameter" not in again["wires"][0] and again["wires"][1]["conductorDiameter"] == 0.3
+    # Known to the references too: the typed value stays, the base's other value is kept aside for the warning
+    # (review #1452: the reference fills only what is empty).
+    assert once["wires"][0]["outerDiameter"] == 2.2 and once["wires"][0]["refValue"] == {"outerDiameter": 1.4}
+    empty = enrich_wire_diameters(_config(), hookups, gauges)
+    assert empty["wires"][0]["outerDiameter"] == 1.4 and "refValue" not in empty["wires"][0]  # empty: filled
+    again = enrich_wire_diameters(empty, [], [])  # the references lost the wire: the enriched value goes, a typed one stays
+    assert "outerDiameter" not in again["wires"][0]
+    assert enrich_wire_diameters(once, [], [])["wires"][1]["conductorDiameter"] == 0.3
     # A value changed after the enrichment is no longer the enricher's own.
-    typed_over = deepcopy(once)
+    typed_over = deepcopy(empty)
     typed_over["wires"][0]["outerDiameter"] = 3.0
     assert enrich_wire_diameters(typed_over, [], [])["wires"][0]["outerDiameter"] == 3.0
 

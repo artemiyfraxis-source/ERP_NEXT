@@ -308,7 +308,7 @@ def test_the_batch_generator_reads_whole_sheets_across_the_split_bases(real_base
 def test_the_etk_build_takes_gost_awg_from_the_sizes_table_else_the_stored_map(real_base, monkeypatch):
     seen = []
     monkeypatch.setattr(techcard_build, "enrich_terminal_norms",
-                        lambda config, records, gost_awg: seen.append(dict(gost_awg)) or dict(config))
+                        lambda config, records, gost_awg, **_rows: seen.append(dict(gost_awg)) or dict(config))
     _config, stamp = techcard_build.with_technology({"ops": []}, real_base.factory)
     assert stamp["schema_version"] == TECH_SNAPSHOT_SCHEMA_VERSION
     assert seen[-1] == gauge_gost_awg(real_base.gauges) == gost_awg_from_wire_table(_old_table())

@@ -73,6 +73,11 @@ def _nearest_awg(mm2: Decimal) -> int:
 class WireSection:
     awg: int = 0
     mm2: Decimal = Decimal(0)
+    # Where the AWG came from when the wire's NAME does not carry it (13.12.2026, review #1452): "" — the name;
+    # `SOURCE_ROW` — the «AWG» cell of the wire's reference row (some cells were filled by an agent, so not a maker
+    # value: «0,35 мм² (22 AWG по справочнику)»); `SOURCE_SECTION` — the AWG of exactly the row's section in the sizes
+    # table («0,35 мм² (22 AWG по сечению)»).
+    source: str = ""
 
     @property
     def label(self) -> str:
@@ -80,11 +85,25 @@ class WireSection:
             return ""
         physical = WIRE_AWG_MM2.get(self.awg)
         mm2 = format(self.mm2.normalize(), "f").replace(".", ",")
+        if self.source in SOURCE_WORDS and self.awg:
+            # A section equal to the AWG's nominal one adds nothing (a row with an AWG and no section).
+            shown = self.mm2 and (physical is None or abs(self.mm2 - physical) > Decimal("0.005"))
+            return f"{mm2} мм² ({self.awg} AWG {SOURCE_WORDS[self.source]})" if shown else f"{self.awg} AWG {SOURCE_WORDS[self.source]}"
         if self.awg and self.mm2 and physical is not None and abs(self.mm2 - physical) > Decimal("0.005"):
             return f"{mm2} мм² ({self.awg} AWG)"
         if self.awg:
             return f"{self.awg} AWG"
         return f"{mm2} мм²"
+
+
+SOURCE_ROW = "row"
+SOURCE_SECTION = "section"
+SOURCE_WORDS = {SOURCE_ROW: "по справочнику", SOURCE_SECTION: "по сечению"}
+
+
+def _section_table(gost_awg: Mapping[str, int] | None) -> dict[Decimal, int]:
+    """ГОСТ section → AWG: the workshop sizes table, the crimp override (1 мм² → 18 AWG) over it."""
+    return {**{_decimal(key): int(value) for key, value in (gost_awg or {}).items()}, **GOST_AWG_CRIMP}
 
 
 def wire_section(value: str, gost_awg: Mapping[str, int] | None = None) -> WireSection:
@@ -115,12 +134,36 @@ def wire_section(value: str, gost_awg: Mapping[str, int] | None = None) -> WireS
     return WireSection(_nearest_awg(mm2), mm2)
 
 
-def fold_wire_section(section: WireSection) -> WireSection:
+def row_wire_section(row: Mapping[str, object], gost_awg: Mapping[str, int] | None = None) -> WireSection:
+    """The section of a wire by its row of the cable bases, for a wire whose name gives none (13.12.2026, «ПВВС
+    4x0,35мм, черный»): the row's «AWG» (`SOURCE_ROW`, with the row's section when it has one); else its «Сечение, мм2»
+    with the AWG of exactly that section in the sizes table (`gost_awg`, `SOURCE_SECTION`); a section between the
+    table's rows — the section alone, never the nearest AWG. Nothing in the row — an empty section."""
+    awg = re.fullmatch(r"\s*(\d{1,2})\s*(?:AWG)?\s*", str(row.get("AWG") or ""), re.IGNORECASE)
+    mm2 = _decimal(row.get("Сечение, мм2"))
+    mm2 = mm2 if mm2 > 0 else Decimal(0)
+    if awg:
+        return WireSection(int(awg.group(1)), mm2 or WIRE_AWG_MM2.get(int(awg.group(1)), Decimal(0)), source=SOURCE_ROW)
+    if not mm2:
+        return WireSection()
+    table = _section_table(gost_awg)
+    return WireSection(table[mm2], mm2, source=SOURCE_SECTION) if mm2 in table else WireSection(0, mm2, source=SOURCE_SECTION)
+
+
+def fold_wire_section(section: WireSection, gost_awg: Mapping[str, int] | None = None) -> WireSection:
+    """A core folded under the contact: the doubled section. A section of the wire's name — its nearest AWG, as before.
+    A section from the reference row (`source`) or one whose AWG is unknown — the AWG of exactly the doubled section in
+    the sizes table (`SOURCE_SECTION`), else the section alone: never a nearest AWG (review #1452: only the «nearest
+    section +10 %» rule bridges a missing norm, and it marks the value)."""
     base = section.mm2 or WIRE_AWG_MM2.get(section.awg, Decimal(0))
     if not base:
         return section
     doubled = (base * 2).quantize(Decimal("0.001"))
-    return WireSection(_nearest_awg(doubled), doubled)
+    if not section.source and section.awg:
+        return WireSection(_nearest_awg(doubled), doubled)
+    table = _section_table(gost_awg)
+    key = doubled.normalize()
+    return WireSection(table[key], doubled, source=SOURCE_SECTION) if key in table else WireSection(0, doubled, source=section.source)
 
 
 @dataclass(frozen=True)

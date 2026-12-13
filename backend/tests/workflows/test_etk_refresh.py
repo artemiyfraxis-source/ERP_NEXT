@@ -487,6 +487,40 @@ def test_a_pinout_warning_with_another_change_is_revised_and_carries_the_warning
     assert row.revision == 2 and PINOUT in row.document["warnings"]
 
 
+SIMILAR_WIRE = ("Провод «ParLan Patch U/UTP Cat5e 4x2x0,60» не найден в БД; похожая строка: «ParLan Patch U/UTP Cat5e "
+                "PVC 4х2х0,60» — проверьте название в составе")
+
+
+def test_a_new_similar_wire_warning_alone_leaves_an_issued_card_unchanged(base, monkeypatch):
+    """13.12.2026: the unknown wire name with a similar mark is quiet like the pinout one — no revision by itself."""
+    _store(base, _derive(base))
+    _settle(base)
+    _with_warning(monkeypatch, SIMILAR_WIRE)
+
+    report = run_refresh(base, now=T1, everything=True)
+
+    assert report.count("revised") == 0 and report.count("unchanged") == 1, report.text()
+    assert _row(base).revision == 1 and len(_revisions(base)) == 1
+
+
+def _warning_change(before: list[str], after: list[str]) -> bool:
+    changes = [{"operation_key": "", "label": "Карта", "field": "Предупреждения сборки", "old": "x", "new": "y"}]
+    return etk_refresh._only_new_quiet_warnings({"warnings": before}, {"warnings": after}, changes)
+
+
+def test_a_wire_warning_is_the_same_warning_when_only_its_similar_marks_or_numbers_change():
+    """Review #1452: a new similar row in the base or another base Ø does not turn an existing wire warning into a «new»
+    one; the pinout warning keeps its whole-text contract; a non-quiet warning still counts."""
+    more = SIMILAR_WIRE.replace("похожая строка: «", "похожие строки: «ParLan Patch U/UTP Cat5e LSZH 4х2х0,60», «")
+    assert _warning_change([SIMILAR_WIRE], [more]) is True
+    typed = "Ø провода «НВ4 0,2» в карте 1,4 мм, в БД 1,2 мм — оставлено введённое в карте"
+    assert _warning_change([typed], [typed.replace("1,2 мм", "1,3 мм")]) is True
+    assert _warning_change([], [typed]) is True
+    assert _warning_change([PINOUT], [PINOUT.replace("(2 из 2)", "(1 из 2)")]) is False
+    assert _warning_change([SIMILAR_WIRE], []) is False  # removed: not quiet
+    assert _warning_change([SIMILAR_WIRE], [more, WARNED]) is False
+
+
 def test_any_other_new_warning_still_revises_the_card(base, monkeypatch):
     _store(base, _derive(base))
     _settle(base)
