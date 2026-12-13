@@ -263,3 +263,22 @@ def test_the_wire_lookup_and_section_rules_count_in_the_builder_hash(monkeypatch
     monkeypatch.undo()
     etk_derive.builder_hash.cache_clear()
     assert etk_derive.builder_hash() == before
+
+
+def test_a_wire_newly_found_in_the_base_keeps_the_legacy_positional_key_of_its_operation():
+    """Rehearsal of #1452 on a prod copy: 12 issued cards with legacy positional keys («CUT_WIRE::1::») went to
+    «позиционный ключ не подтверждает прежнюю операцию» because the recipe fingerprint carried the wire's new Ø. The Ø,
+    the similar marks and the base's other Ø are reference data: the key still holds; a change of the work does not."""
+    from app.modules.techcards.project_cards import TechcardValidationError, operation_aliases
+
+    wire = {"name": "Силиконовый 30AWG черный", "art": "", "qty": 1, "length": 100}
+    config = {"assemblyName": "Жгут", "partQty": 10, "wires": [dict(wire)], "ops": [
+        {"type": "cutWire", "templateId": "cut-wire-автомат-резка", "opNum": "CUT_WIRE", "tPrep": 60, "tOp": 2,
+         "wires": [dict(wire, length=length)]} for length in (100, 200)]}
+    previous = build_etk(config, CARDS)
+    assert [op["connector"] for op in previous["operations"]] == ["1", "2"]
+    assert operation_aliases(previous, build_etk(enrich_wire_diameters(config, [], GAUGES, ROWS), CARDS)) == {}
+    changed = enrich_wire_diameters(config, [], GAUGES, ROWS)
+    changed["ops"][0]["wires"][0]["length"] = 150  # the work itself changed: still a conflict
+    with pytest.raises(TechcardValidationError, match="позиционный ключ"):
+        operation_aliases(previous, build_etk(changed, CARDS))

@@ -76,6 +76,45 @@ def _recipe_identity(operation: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in operation.items() if key not in _OPERATION_METADATA}
 
 
+# What the references write into a wire of the recipe (`techcard_build.enrich_wire_diameters`: its Ø, the similar marks,
+# the base's other Ø): reference data, not the work to do. A legacy positional key whose fingerprint differs only by them
+# still names the same operation (review #1452 rehearsal: a wire newly found in the base gave its Ø to 12 issued cards).
+_WIRE_REFERENCE_KEYS = frozenset({"outerDiameter", "conductorDiameter", "refSimilar", "refValue"})
+
+
+def _without_wire_references(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: ([{name: item for name, item in wire.items() if name not in _WIRE_REFERENCE_KEYS}
+                       if isinstance(wire, Mapping) else _without_wire_references(wire) for wire in item]
+                      if key == "wires" and isinstance(item, list) else _without_wire_references(item))
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without_wire_references(item) for item in value]
+    return value
+
+
+def _fingerprint(op: Mapping[str, Any], raw: Mapping[str, Any]) -> str:
+    identity = {"code": op.get("code"), "side": op.get("side") or "",
+                "recipe": _recipe_identity(raw), "connector_article": op.get("connector_article") or "",
+                # Display consumption totals depend on batch size; per-piece quantities
+                # and lengths belong to the recipe. Keep all other material attributes.
+                "materials": [{key: value for key, value in item.items() if key != "norm"}
+                              for item in op.get("components") or []]}
+    encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _same_recipe_but_wire_references(previous: Mapping[str, Any], old_index: int,
+                                     document: Mapping[str, Any], new_index: int) -> bool:
+    """Both operations have their aligned recipes and those are equal once the references' wire values are left out."""
+    old_raw, new_raw = _aligned_recipe(previous, old_index), _aligned_recipe(document, new_index)
+    if old_raw is None or new_raw is None or old_raw.get("opKey") or new_raw.get("opKey"):
+        return False
+    old_op, new_op = previous["operations"][old_index], document["operations"][new_index]
+    return (_fingerprint(old_op, _without_wire_references(old_raw))
+            == _fingerprint(new_op, _without_wire_references(new_raw)))
+
+
 def _aligned_recipe(document: Mapping[str, Any], index: int) -> Mapping[str, Any] | None:
     operations = document.get("operations") or []
     config = document.get("build_config") or {}
@@ -122,14 +161,7 @@ def with_operation_fingerprints(document: Mapping[str, Any] | None) -> dict[str,
         raw = _aligned_recipe(result, index)
         if raw is None or raw.get("opKey"):
             continue
-        identity = {"code": op.get("code"), "side": op.get("side") or "",
-                    "recipe": _recipe_identity(raw), "connector_article": op.get("connector_article") or "",
-                    # Display consumption totals depend on batch size; per-piece quantities
-                    # and lengths belong to the recipe. Keep all other material attributes.
-                    "materials": [{key: value for key, value in item.items() if key != "norm"}
-                                  for item in op.get("components") or []]}
-        encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        op["operation_fingerprint"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        op["operation_fingerprint"] = _fingerprint(op, raw)
     return result
 
 
@@ -165,6 +197,7 @@ def operation_aliases(previous: Mapping[str, Any] | None, document: Mapping[str,
     raw_ops = config.get("ops") or []
     targets = {operation_key(op) for op in document.get("operations") or []}
     target_ops = {operation_key(op): op for op in document.get("operations") or []}
+    target_indexes = {operation_key(op): index for index, op in enumerate(document.get("operations") or [])}
     manual_target = (document.get("build_config") or {}).get("mode") == "manual"
     source_counts = Counter(op.get("operation_fingerprint") for op in old_ops)
     by_fingerprint: dict[str, list[str]] = {}
@@ -210,7 +243,8 @@ def operation_aliases(previous: Mapping[str, Any] | None, document: Mapping[str,
                         raise _ambiguous_operation(old)
                     target = key
                 elif key in targets:
-                    if fingerprint != target_ops[key].get("operation_fingerprint"):
+                    if fingerprint != target_ops[key].get("operation_fingerprint") and not _same_recipe_but_wire_references(
+                            previous, index, document, target_indexes[key]):
                         raise _ambiguous_operation(old)
                     target = key
                 else:
