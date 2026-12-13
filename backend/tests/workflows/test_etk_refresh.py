@@ -487,6 +487,22 @@ def test_a_pinout_warning_with_another_change_is_revised_and_carries_the_warning
     assert row.revision == 2 and PINOUT in row.document["warnings"]
 
 
+SIMILAR_WIRE = ("Провод «ParLan Patch U/UTP Cat5e 4x2x0,60» не найден в БД; похожая строка: «ParLan Patch U/UTP Cat5e "
+                "PVC 4х2х0,60» — проверьте название в составе")
+
+
+def test_a_new_similar_wire_warning_alone_leaves_an_issued_card_unchanged(base, monkeypatch):
+    """13.12.2026: the unknown wire name with a similar mark is quiet like the pinout one — no revision by itself."""
+    _store(base, _derive(base))
+    _settle(base)
+    _with_warning(monkeypatch, SIMILAR_WIRE)
+
+    report = run_refresh(base, now=T1, everything=True)
+
+    assert report.count("revised") == 0 and report.count("unchanged") == 1, report.text()
+    assert _row(base).revision == 1 and len(_revisions(base)) == 1
+
+
 def test_any_other_new_warning_still_revises_the_card(base, monkeypatch):
     _store(base, _derive(base))
     _settle(base)

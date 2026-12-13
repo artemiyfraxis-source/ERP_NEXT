@@ -3396,6 +3396,10 @@ def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[
 
 
 NO_PINOUT_WARNING = "нет распиновки"
+# Warnings that alone never issue an automatic revision of an issued card (`etk_refresh._only_new_quiet_warnings`): they
+# show on the next manual build, «Пересобрать» or issue. The pinout one (12.12.2026) and the unknown wire name (13.12).
+WIRE_SIMILAR_WARNING = "не найден в БД; похож"
+QUIET_WARNINGS = (NO_PINOUT_WARNING, WIRE_SIMILAR_WARNING)
 
 
 def _wire_section(name: object) -> Decimal | None:
@@ -5633,6 +5637,26 @@ def _cable_cut_card_warnings(config: Mapping[str, Any], operations: Sequence[Map
     return result
 
 
+# 13.12.2026: a wire name the cable bases do not know, while a mark there only adds words to it («ParLan Patch U/UTP
+# Cat5e 4x2x0,60» vs «… Cat5e PVC 4х2х0,60»). The enricher (`techcard_build.enrich_wire_diameters`) puts those marks on
+# the wire under `WIRE_SIMILAR_KEY` and never takes their values (another sheath may exist): a person fixes the name.
+WIRE_SIMILAR_KEY = "refSimilar"
+
+
+def _wire_reference_warnings(config: Mapping[str, Any], operations: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One warning per wire name with similar marks, over the card's wires and the operations' wires."""
+    wires = [*(config.get("wires") or []), *(wire for op in operations for wire in op.get("wires") or [])]
+    found: dict[str, list[str]] = {}
+    for wire in wires:
+        similar = wire.get(WIRE_SIMILAR_KEY) if isinstance(wire, Mapping) else None
+        name = " ".join(str(wire.get("name") or wire.get("art") or "").split()) if isinstance(wire, Mapping) else ""
+        if name and isinstance(similar, list) and similar and name not in found:
+            found[name] = [str(item) for item in similar]
+    return [f"Провод «{name}» {WIRE_SIMILAR_WARNING}{'ая строка' if len(marks) == 1 else 'ие строки'}: "
+            f"{', '.join(f'«{mark}»' for mark in marks)} — проверьте название в составе"
+            for name, marks in found.items()]
+
+
 def _case_rows(config: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Shield to the connector case (10.12.2026, 713К.4 B05): no contact, so not a link «end·pin → end·pin» — a row of
     the connection table with the case end only: `{"wire": "LiYCY 4x0,5 · экран", "shield": True, "to": {"end": "А1",
@@ -5728,6 +5752,7 @@ def build_etk(
     if skipped := _kit_not_in_operations(config):
         warnings.append(f"{KIT_NOT_IN_OPERATIONS_WARNING}: {'; '.join(skipped)}")
     warnings.extend(_cable_cut_card_warnings(config, operations, codes))
+    warnings.extend(_wire_reference_warnings(config, operations))
 
     connections = _connections(config) + _case_rows(config)
     document = {

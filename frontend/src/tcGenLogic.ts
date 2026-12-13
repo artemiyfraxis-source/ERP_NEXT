@@ -1420,7 +1420,8 @@ export function makeGen(D: GenData, S: GenState) {
   function wireComps_() {
     const byType = getByTypes(["провод", "wire", "кабель", "cable"]);
     const looksWire = (c: Comp) => /u\/?utp|f\/?utp|awg|мм2|мм²|\dx\d+x\d|пвам|мгтф|кабель|провод/i.test(`${c.art || ""} ${c.name || ""}`);
-    return comps().filter((c) => byType.includes(c) || (looksWire(c) && !/^маркир/i.test(c.type || "")));
+    // Наконечник — не провод (13.12.2026: «ПМ 2.5-6» с типом «Наконечник кабельный» попал в слот провода — «кабель» в типе).
+    return comps().filter((c) => (byType.includes(c) || (looksWire(c) && !/^маркир/i.test(c.type || ""))) && !isLugConn_(c));
   }
 
   /** Запись БД.ПРОВ позиции состава: марка совпадает с артикулом или наименованием (без регистра, пробелов, точек),

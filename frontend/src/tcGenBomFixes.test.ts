@@ -187,6 +187,16 @@ describe("кабель с неверным типом в расчёте", () => 
     expect(makeGen(run(byArt).D, run(byArt).S).wireComps_().map((c) => c.id)).toEqual(["k0"]);
   });
 
+  it("наконечник с «кабель» в типе («Наконечник кабельный | ПМ 2.5-6») — не провод", () => {
+    const b = bom("Кабельная сборка Banana 4mm - НК 2,5-6", [
+      comp("k0", "Соед", "Banana 4mm", 1), comp("k1", "Наконечник кабельный", "ПМ 2.5-6", 1, "Наконечник кабельный ПМ 2.5–6 (КВТ)"),
+      comp("k2", "Провод", "ПВАМ 0,75 красный", "1.25"),
+    ]);
+    const { D, S } = run(b);
+    expect(makeGen(D, S).wireComps_().map((c) => c.id)).toEqual(["k2"]);
+    expect(S.wires.map((w) => w.compId)).toEqual(["k2"]);
+  });
+
   it("настоящий разъём с названием «Разъём…» кабелем не становится", () => {
     const { D, S } = run(b());
     expect(makeGen(D, S).bomLists().conns.map((c) => c.art)).toEqual(["LP-12-C04PE-02-001", "LP-12-C02PE-02-001"]);

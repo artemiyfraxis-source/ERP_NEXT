@@ -52,10 +52,11 @@ from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, TechOperati
 from app.modules.references.wire_dia import outer_by_series
 from app.modules.references.shrink_temperature import ShrinkTemperature, read_stored as read_shrink_temperature
 from app.modules.references.technology import (
-    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, fold_wire_section, matching_terminal_records, resolve_terminal,
-    terminal_record_for_section, wire_section,
+    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, fold_wire_section, matching_terminal_records,
+    resolve_terminal, row_wire_section, terminal_record_for_section, wire_section,
 )
-from app.modules.techcards.etk_builder import ROTARY_CUTS, vswr_control
+from app.modules.references.wire_marks import WireMarks
+from app.modules.techcards.etk_builder import ROTARY_CUTS, WIRE_SIMILAR_KEY, vswr_control
 from app.modules.techcards.operation_cards import resolve_template_id
 from app.modules.techcards.etk_heat_shrink import (
     is_shrink, kvt_passport_series, match_shrink_material, material_association, missing_requirement, requirement_summary,
@@ -207,7 +208,7 @@ def with_technology(
         enriched = enrich_wire_diameters(config, refs.hookups, refs.gauges, refs.wire_rows)
         enriched = enrich_equipment(enriched, refs.equipment_models, refs.template_tools)
         return enrich_shrink_temperatures(enriched, refs.heat_shrink_rows), None
-    enriched = enrich_terminal_norms(config, refs.terminal_records, refs.gost_awg)
+    enriched = enrich_terminal_norms(config, refs.terminal_records, refs.gost_awg, wire_rows=refs.wire_rows)
     enriched = enrich_marking(enriched, refs.equipment, refs.operations)
     enriched = enrich_linear_timing(enriched, refs.operations)
     enriched = enrich_wire_diameters(enriched, refs.hookups, refs.gauges, refs.wire_rows)
@@ -375,12 +376,34 @@ def enrich_wire_diameters(
         return {"outerDiameter": _millimetres(series_outer.get((series, gauge.id))),
                 "conductorDiameter": _millimetres(gauge.conductor_d_mm)}
 
-    def diameters(wire: Mapping[str, Any]) -> dict[str, float]:
+    marks = WireMarks([*((key, str(rows[0].get("Марка") or "")) for key, rows in prov_by_mark.items()),
+                       *((wire.mark_key, wire.mark) for wire in hookups)])
+
+    def normalised(labels: Sequence[object]) -> tuple[str, tuple[str, ...]]:
+        """(reader key, similar marks) by the normalised name (`wire_marks`), first label that finds one."""
+        similar: tuple[str, ...] = ()
+        for label in labels:
+            if not str(label or "").strip():
+                continue
+            match = marks.find(label)
+            if match.key:
+                if match.key in prov_by_mark:
+                    prov[match.key] = pick_wire_row(prov_by_mark[match.key], match.colour) or prov[match.key]
+                return match.key, ()
+            similar = similar or match.similar
+        return "", similar
+
+    def diameters(wire: Mapping[str, Any]) -> tuple[dict[str, float], tuple[str, ...]]:
         labels = (wire.get("art"), wire.get("name"))
         found = next((by_record(key) for key in map(known, labels) if key), None)
         if found is None:
-            found = next((item for item in map(by_series, labels) if item), {})
-        return {name: value for name, value in found.items() if value is not None}
+            found = next((item for item in map(by_series, labels) if item), None)
+        similar: tuple[str, ...] = ()
+        if found is None:
+            # 13.12.2026: what the old lookup misses — the same mark written differently (`wire_marks`).
+            key, similar = normalised(labels)
+            found = by_record(key) if key else {}
+        return {name: value for name, value in found.items() if value is not None}, similar
 
     # Refresh: a value this enricher set last time (`refOwned`: path → value) is ours and is rebuilt from the references;
     # any other value is not (typed by hand) and stays where the references are silent.
@@ -392,7 +415,11 @@ def enrich_wire_diameters(
         for position, wire in enumerate(wires if isinstance(wires, list) else []):
             if not isinstance(wire, dict):
                 continue
-            found = diameters(wire)
+            found, similar = diameters(wire)
+            # Reference-owned like the Ø: rebuilt on every run, gone when the name finds its row.
+            wire.pop(WIRE_SIMILAR_KEY, None)
+            if similar:
+                wire[WIRE_SIMILAR_KEY] = list(similar)
             for name in WIRE_DIAMETER_KEYS:
                 spot = f"{path}/{position}/{name}"
                 if name in found:
@@ -816,19 +843,45 @@ def enrich_coax_vswr_norm(
     return enriched
 
 
+def wire_row_finder(rows: Iterable[Mapping[str, Any]]) -> Callable[[object], Mapping[str, Any] | None]:
+    """The row of the cable bases for a card's wire name: as `enrich_wire_diameters` finds it — the mark (`cable_key`,
+    the longest leading words, the rest of the name picks the colour's row), else the normalised mark (`wire_marks`);
+    a name that only resembles a mark finds nothing."""
+    by_key: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        if cable_key(row.get("Марка")):
+            by_key.setdefault(cable_key(row.get("Марка")), []).append(row)
+    marks = WireMarks([(key, str(found[0].get("Марка") or "")) for key, found in by_key.items()])
+
+    def find(label: object) -> Mapping[str, Any] | None:
+        words = str(label or "").split()
+        for count in range(len(words), 1, -1):
+            key = cable_key(" ".join(words[:count]))
+            if key in by_key:
+                return pick_wire_row(by_key[key], " ".join(words[count:]))
+        if cable_key(label) in by_key:
+            return by_key[cable_key(label)][0]
+        match = marks.find(label) if str(label or "").strip() else None
+        return pick_wire_row(by_key[match.key], match.colour) if match and match.key else None
+    return find
+
+
 def enrich_terminal_norms(
     config: Mapping[str, Any], records: Iterable[TerminalRecord],
-    gost_awg: Mapping[str, int] | None = None,
+    gost_awg: Mapping[str, int] | None = None, wire_rows: Iterable[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Return a copied generator config with terminal norms resolved per wire section.
 
-    `gost_awg` is the workshop ГОСТ section → AWG map («Сечения AWG ↔ мм²»).
+    `gost_awg` is the workshop ГОСТ section → AWG map («Сечения AWG ↔ мм²»). A wire whose name gives no section
+    («ПВВС 4x0,35мм, черный») takes it from its row of the cable bases `wire_rows` (`row_wire_section`: the row's AWG,
+    else the AWG of exactly its section, said in the section label) — 13.12.2026.
     """
     enriched = deepcopy(dict(config))
     terminal_records = tuple(records)
     operations = enriched.get("ops")
     if not isinstance(operations, list):
         return enriched
+    find_row = wire_row_finder(wire_rows)
 
     for operation in operations:
         if not isinstance(operation, dict):
@@ -840,13 +893,13 @@ def enrich_terminal_norms(
         # A cut that crimps both ends («Обе стороны») carries side В as `epB`: its norm goes to `terminalNormB`.
         sides = (("ep", "terminalNorm"), ("epB", "terminalNormB")) if operation.get("type") == "cutWireCrimp" else (("ep", "terminalNorm"),)
         for endpoint_key, norm_key in sides:
-            _enrich_side(operation, operation.get(endpoint_key), norm_key, terminal_records, gost_awg)
+            _enrich_side(operation, operation.get(endpoint_key), norm_key, terminal_records, gost_awg, find_row)
     return enriched
 
 
 def _enrich_side(
     operation: dict[str, Any], endpoint: object, norm_key: str, terminal_records: tuple[TerminalRecord, ...],
-    gost_awg: Mapping[str, int] | None,
+    gost_awg: Mapping[str, int] | None, find_row: Callable[[object], Mapping[str, Any] | None] = lambda _label: None,
 ) -> None:
     if not isinstance(endpoint, Mapping):
         return
@@ -854,8 +907,16 @@ def _enrich_side(
     wires = operation.get("wires")
     if not article or not isinstance(wires, list):
         return
-    labels = tuple(str(wire.get("art") or wire.get("name") or "") for wire in wires if isinstance(wire, Mapping))
-    sections = tuple(wire_section(label, gost_awg) for label in labels)
+    wires = [wire for wire in wires if isinstance(wire, Mapping)]
+    labels = tuple(str(wire.get("art") or wire.get("name") or "") for wire in wires)
+
+    def section_of(wire: Mapping[str, Any], label: str) -> WireSection:
+        section = wire_section(label, gost_awg)
+        if section.label:
+            return section
+        row = find_row(wire.get("art")) or find_row(wire.get("name"))
+        return row_wire_section(row, gost_awg) if row is not None else section
+    sections = tuple(section_of(wire, label) for wire, label in zip(wires, labels))
     if endpoint.get("fold"):
         # A core folded under the contact is crimped as a doubled cross-section.
         sections = tuple(fold_wire_section(section) for section in sections)

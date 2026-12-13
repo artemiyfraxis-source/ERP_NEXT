@@ -73,6 +73,9 @@ def _nearest_awg(mm2: Decimal) -> int:
 class WireSection:
     awg: int = 0
     mm2: Decimal = Decimal(0)
+    # The AWG is not the wire's own: its reference row gives only the section, the AWG is that section's row of the
+    # sizes table (`row_wire_section`) — the label says so («0,35 мм² (22 AWG по сечению)»).
+    derived: bool = False
 
     @property
     def label(self) -> str:
@@ -80,6 +83,8 @@ class WireSection:
             return ""
         physical = WIRE_AWG_MM2.get(self.awg)
         mm2 = format(self.mm2.normalize(), "f").replace(".", ",")
+        if self.derived and self.awg and self.mm2:
+            return f"{mm2} мм² ({self.awg} AWG по сечению)"
         if self.awg and self.mm2 and physical is not None and abs(self.mm2 - physical) > Decimal("0.005"):
             return f"{mm2} мм² ({self.awg} AWG)"
         if self.awg:
@@ -113,6 +118,21 @@ def wire_section(value: str, gost_awg: Mapping[str, int] | None = None) -> WireS
     if mm2 in normalized_gost:
         return WireSection(normalized_gost[mm2], mm2)
     return WireSection(_nearest_awg(mm2), mm2)
+
+
+def row_wire_section(row: Mapping[str, object], gost_awg: Mapping[str, int] | None = None) -> WireSection:
+    """The section of a wire by its row of the cable bases, for a wire whose name gives none (13.12.2026, «ПВВС
+    4x0,35мм, черный»): the row's «AWG» as the maker states it; else its «Сечение, мм2» with the AWG of exactly that
+    section in the sizes table (`gost_awg`, as `wire_section` maps a ГОСТ section; marked `derived`); a section between
+    the table's rows — the section alone, never the nearest AWG. Nothing in the row — an empty section."""
+    awg = re.fullmatch(r"\s*(\d{1,2})\s*(?:AWG)?\s*", str(row.get("AWG") or ""), re.IGNORECASE)
+    if awg:
+        return wire_section(f"{int(awg.group(1))} AWG")
+    mm2 = _decimal(row.get("Сечение, мм2"))
+    if mm2 <= 0:
+        return WireSection()
+    table = {**{_decimal(key): int(value) for key, value in (gost_awg or {}).items()}, **GOST_AWG_CRIMP}
+    return WireSection(table[mm2], mm2, derived=True) if mm2 in table else WireSection(0, mm2)
 
 
 def fold_wire_section(section: WireSection) -> WireSection:
