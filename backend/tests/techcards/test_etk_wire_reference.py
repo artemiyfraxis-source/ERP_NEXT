@@ -6,7 +6,7 @@ a similar mark only warned about, the AWG of a section-only row for the terminal
 import pytest
 
 from app.modules.references.cable_structure import WireGauge
-from app.modules.references.technology import WireSection, row_wire_section
+from app.modules.references.technology import WireSection, fold_wire_section, row_wire_section, wire_section
 from app.modules.references.wire_marks import WireMarks, mark_key, mark_words, split_colour
 from app.modules.techcards.etk_builder import build_etk
 from app.workflows.techcard_build import enrich_terminal_norms, enrich_wire_diameters
@@ -141,9 +141,10 @@ def test_the_old_lookup_wins_where_it_found_the_wire():
 
 
 def test_row_section_the_awg_of_the_row_else_exactly_its_section_in_the_sizes_table():
-    # The row's own AWG is the maker's: not marked derived.
-    assert row_wire_section(PVVS_4) == WireSection(22, row_wire_section(PVVS_4).mm2)
-    assert row_wire_section(PVVS_4).label == "22 AWG"
+    # The row's AWG cell (some were filled by an agent — not a maker value): «по справочнику»; the name's own: plain.
+    assert row_wire_section(PVVS_4).label == "0,35 мм² (22 AWG по справочнику)"
+    assert row_wire_section({"AWG": "22"}).label == "22 AWG по справочнику"
+    assert wire_section("Провод 22AWG").label == "22 AWG"
     derived = row_wire_section(PVVS_2, {"0.35": 22})
     assert (derived.awg, derived.label) == (22, "0,35 мм² (22 AWG по сечению)")
     # Between the table's rows: the section alone, never the nearest AWG.
@@ -159,6 +160,8 @@ def test_a_section_only_wire_gets_the_terminal_norm_by_the_derived_awg_and_the_c
     [entry] = etk["operations"][0]["fields"]["crimpEnds"]
     assert (entry["section"], entry["crimpHeight"], entry["pullForce"]) == (
         "0,35 мм² (22 AWG по сечению)", "0,90 - 1,00", "34,3")
+    # The station / СТО / print read the size by tokens: the label still gives the AWG and the section.
+    assert "0,35 мм²" in entry["section"] and "22 AWG" in entry["section"]
     assert not {"crimpHeightNote", "pullForceNote"} & set(entry)
     assert not any("нет нормы терминала" in text for text in etk["warnings"])
     # Before (no rows): the name gives no section — no section, no height, no pull-off on the card.
@@ -176,3 +179,87 @@ def test_a_wire_name_with_its_own_section_keeps_it_over_the_row():
     rows = [{"Марка": "НВ4 0,5", "AWG": "18"}]
     config = enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "НВ4 0,5"), SYM_RECORDS, wire_rows=rows)
     assert config["ops"][0]["terminalNorm"]["bySection"][0]["section"] == "0,5 мм² (20 AWG)"
+
+
+def test_a_row_awg_wire_takes_its_norm_and_the_label_says_where_the_awg_came_from():
+    config = enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "ПВВС 4x0,35мм, черный"), SYM_RECORDS, {"0.35": 22},
+                                   wire_rows=ROWS)
+    row = config["ops"][0]["terminalNorm"]["bySection"][0]
+    assert (row["section"], row["crimpHeight"]) == ("0,35 мм² (22 AWG по справочнику)", "0,90 - 1,00")
+
+
+def test_a_folded_core_keeps_where_its_awg_came_from_and_never_takes_a_nearest_awg():
+    """Review #1452: «ПВВС 2x0,35» folded is 0,7 мм² — no table row, so the section alone (not «18 AWG»); a 0,3 мм²
+    row folds to 0,6 мм² — the section alone, not 20 AWG; a doubled section ON the table — its AWG, «по сечению»."""
+    derived = row_wire_section(PVVS_2, {"0.35": 22})
+    assert fold_wire_section(derived, {"0.35": 22, "0.75": 18}).label == "0,7 мм²"
+    between = row_wire_section({"Сечение, мм2": "0,3"}, {"0.35": 22})
+    assert fold_wire_section(between, {"0.5": 20, "0.75": 18}) == WireSection(0, between.mm2 * 2, source="section")
+    on_table = fold_wire_section(row_wire_section({"Сечение, мм2": "0,25"}, {"0.25": 23}), {"0.5": 20})
+    assert on_table.label == "0,5 мм² (20 AWG по сечению)"
+    # A section of the wire's NAME folds as before (nearest AWG of the doubled section).
+    assert fold_wire_section(wire_section("МГТФ 0,12 мм²")).label == "0,24 мм² (24 AWG)"
+    # Through the norms: the folded core of «ПВВС 2x0,35» gets no 18 AWG norm.
+    config = _one_side_cut("SYM-001T-P0.6", "ПВВС 2x0,35")
+    config["ops"][0]["ep"]["fold"] = True
+    folded = enrich_terminal_norms(config, SYM_RECORDS, {"0.35": 22, "0.75": 18}, wire_rows=ROWS)
+    assert folded["ops"][0]["terminalNorm"]["bySection"][0]["section"] == "0,7 мм²"
+
+
+def test_norms_take_only_an_exact_mark_never_a_shorter_one():
+    rows = [{"Марка": "КСПВГ 4x0,20", "AWG": "24"}]
+    config = enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "КСПВГ 4x0,20 экран"), SYM_RECORDS, wire_rows=rows)
+    assert config["ops"][0]["terminalNorm"]["bySection"] == []  # no section: the name gives none, no row is exact
+    exact = enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "КСПВГ 4х0,20"), SYM_RECORDS, wire_rows=rows)
+    assert exact["ops"][0]["terminalNorm"]["bySection"][0]["section"] == "24 AWG по справочнику"
+
+
+def test_a_typed_diameter_wins_and_a_different_base_value_is_a_quiet_warning():
+    wire = {"name": "Силиконовый 30AWG черный", "art": "", "qty": 1, "length": 100, "outerDiameter": 0.9}
+    config = enrich_wire_diameters(_diameter_config(wire), [], GAUGES, ROWS)
+    out = config["wires"][0]
+    assert out["outerDiameter"] == 0.9 and out["conductorDiameter"] == 0.26  # typed stays, the empty one is filled
+    assert out["refValue"] == {"outerDiameter": 0.8}
+    warnings = build_etk(config, CARDS)["warnings"]
+    assert warnings.count("Ø провода «Силиконовый 30AWG черный» в карте 0,9 мм, в БД 0,8 мм — оставлено введённое в карте") == 1
+    same = enrich_wire_diameters(_diameter_config({**wire, "outerDiameter": 0.8}), [], GAUGES, ROWS)["wires"][0]
+    assert same["outerDiameter"] == 0.8 and "refValue" not in same
+
+
+def test_a_finish_word_is_not_a_colour_of_a_row_without_it():
+    rows = [{"Марка": "МС 16-13 0,35", "Цвет": "белый", "Наружный диаметр, мм": "1,1"}]
+    config = enrich_wire_diameters(_diameter_config({"name": "МС 16-13 0,35 серебро", "art": "", "qty": 1}), [], GAUGES, rows)
+    assert "outerDiameter" not in config["wires"][0] and config["wires"][0]["refSimilar"] == ["МС 16-13 0,35"]
+    silver = [{**rows[0], "Цвет": "серебристый"}]
+    found = enrich_wire_diameters(_diameter_config({"name": "МС 16-13 0,35 серебро", "art": "", "qty": 1}), [], GAUGES, silver)
+    assert found["wires"][0]["outerDiameter"] == 1.1
+    assert WireMarks.of_rows(rows).find("МС 16-13 0,35 серебро").similar == ("МС 16-13 0,35",)
+    assert WireMarks.of_rows(silver).find("МС 16-13 0,35 серебро").key == "мс1613 0,35".replace(" ", "")
+
+
+def test_similar_names_at_most_three_closest_marks():
+    rows = [{"Марка": mark} for mark in ("ParLan Patch U/UTP Cat5e PVC 4х2х0,60", "ParLan Patch U/UTP Cat5e LSZH 4х2х0,60",
+                                         "ParLan Patch U/UTP Cat5e PVC LSZH 4х2х0,60", "ParLan Patch U/UTP Cat5e PE 4х2х0,60",
+                                         "ParLan Patch U/UTP Cat5e PVC нг 4х2х0,60")]
+    assert WireMarks.of_rows(rows).find("ParLan Patch U/UTP Cat5e 4x2x0,60").similar == (
+        "ParLan Patch U/UTP Cat5e LSZH 4х2х0,60", "ParLan Patch U/UTP Cat5e PE 4х2х0,60",
+        "ParLan Patch U/UTP Cat5e PVC 4х2х0,60")
+
+
+def test_the_wire_lookup_and_section_rules_count_in_the_builder_hash(monkeypatch):
+    """Review #1452: a release that changes only the enrichment (`techcard_build`) or the reference rules it uses still
+    changes the builder hash, so the stored cards are checked."""
+    import colorsys
+
+    from app.modules.references import technology, wire_marks
+    from app.modules.techcards import etk_derive
+    from app.workflows import techcard_build
+
+    assert {techcard_build, wire_marks, technology} <= set(etk_derive._FEEDING_MODULES)
+    before = etk_derive.builder_hash()
+    monkeypatch.setattr(etk_derive, "_FEEDING_MODULES", list(etk_derive._FEEDING_MODULES))
+    etk_derive.register_builder_modules(colorsys)  # one more module's source in the hash: the hash changes
+    assert etk_derive.builder_hash() != before
+    monkeypatch.undo()
+    etk_derive.builder_hash.cache_clear()
+    assert etk_derive.builder_hash() == before

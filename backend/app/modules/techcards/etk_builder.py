@@ -3399,7 +3399,26 @@ NO_PINOUT_WARNING = "нет распиновки"
 # Warnings that alone never issue an automatic revision of an issued card (`etk_refresh._only_new_quiet_warnings`): they
 # show on the next manual build, «Пересобрать» or issue. The pinout one (12.12.2026) and the unknown wire name (13.12).
 WIRE_SIMILAR_WARNING = "не найден в БД; похож"
-QUIET_WARNINGS = (NO_PINOUT_WARNING, WIRE_SIMILAR_WARNING)
+# A wire Ø typed in the card that the base gives otherwise (review #1452): the typed one stays, the warning says both.
+WIRE_TYPED_WARNING = "оставлено введённое в карте"
+QUIET_WARNINGS = (NO_PINOUT_WARNING, WIRE_SIMILAR_WARNING, WIRE_TYPED_WARNING)
+_QUIET_IDENTITY = (
+    # «Провод «X» не найден в БД; похожая строка: …» — the wire and the kind; the similar marks may change with the base.
+    re.compile(r"^(Провод «.*?» не найден в БД); похож"),
+    # «Ø провода «X» в карте 2,2 мм, в БД 1,4 мм» — the wire and the kind of Ø; the numbers may change.
+    re.compile(r"^((?:Ø|Ø жилы) провода «.*?») в карте .*, в БД "),
+)
+
+
+def quiet_warning_identity(text: str) -> str | None:
+    """What a quiet warning is about (`QUIET_WARNINGS`): the wire and the kind for the wire warnings — a later change of
+    the similar marks or the numbers is the same warning, not a new one; the whole text for the pinout one. A warning
+    that is not quiet — None."""
+    for pattern in _QUIET_IDENTITY:
+        match = pattern.match(text)
+        if match:
+            return match.group(1)
+    return text if NO_PINOUT_WARNING in text else None
 
 
 def _wire_section(name: object) -> Decimal | None:
@@ -5641,20 +5660,32 @@ def _cable_cut_card_warnings(config: Mapping[str, Any], operations: Sequence[Map
 # Cat5e 4x2x0,60» vs «… Cat5e PVC 4х2х0,60»). The enricher (`techcard_build.enrich_wire_diameters`) puts those marks on
 # the wire under `WIRE_SIMILAR_KEY` and never takes their values (another sheath may exist): a person fixes the name.
 WIRE_SIMILAR_KEY = "refSimilar"
+# The base's Ø of a wire whose Ø was typed in the card otherwise (`techcard_build.enrich_wire_diameters`): name → value.
+WIRE_REFERENCE_KEY = "refValue"
+_DIAMETER_WORDS = {"outerDiameter": "Ø провода", "conductorDiameter": "Ø жилы провода"}
 
 
 def _wire_reference_warnings(config: Mapping[str, Any], operations: Sequence[Mapping[str, Any]]) -> list[str]:
-    """One warning per wire name with similar marks, over the card's wires and the operations' wires."""
-    wires = [*(config.get("wires") or []), *(wire for op in operations for wire in op.get("wires") or [])]
-    found: dict[str, list[str]] = {}
+    """Over the card's wires and the operations' wires, one warning per wire name: similar marks in the base
+    (`WIRE_SIMILAR_KEY`), and per Ø typed in the card that the base gives otherwise (`WIRE_REFERENCE_KEY`)."""
+    wires = [wire for wire in (*(config.get("wires") or []), *(wire for op in operations for wire in op.get("wires") or []))
+             if isinstance(wire, Mapping)]
+    similar: dict[str, list[str]] = {}
+    typed: dict[tuple[str, str], tuple[object, object]] = {}
     for wire in wires:
-        similar = wire.get(WIRE_SIMILAR_KEY) if isinstance(wire, Mapping) else None
-        name = " ".join(str(wire.get("name") or wire.get("art") or "").split()) if isinstance(wire, Mapping) else ""
-        if name and isinstance(similar, list) and similar and name not in found:
-            found[name] = [str(item) for item in similar]
-    return [f"Провод «{name}» {WIRE_SIMILAR_WARNING}{'ая строка' if len(marks) == 1 else 'ие строки'}: "
-            f"{', '.join(f'«{mark}»' for mark in marks)} — проверьте название в составе"
-            for name, marks in found.items()]
+        name = " ".join(str(wire.get("name") or wire.get("art") or "").split())
+        marks = wire.get(WIRE_SIMILAR_KEY)
+        if name and isinstance(marks, list) and marks and name not in similar:
+            similar[name] = [str(item) for item in marks]
+        reference = wire.get(WIRE_REFERENCE_KEY)
+        for key in _DIAMETER_WORDS:
+            if name and isinstance(reference, Mapping) and key in reference and (name, key) not in typed:
+                typed[(name, key)] = (wire.get(key), reference[key])
+    return [*(f"Провод «{name}» {WIRE_SIMILAR_WARNING}{'ая строка' if len(marks) == 1 else 'ие строки'}: "
+              f"{', '.join(f'«{mark}»' for mark in marks)} — проверьте название в составе"
+              for name, marks in similar.items()),
+            *(f"{_DIAMETER_WORDS[key]} «{name}» в карте {_format(card)} мм, в БД {_format(base)} мм — {WIRE_TYPED_WARNING}"
+              for (name, key), (card, base) in typed.items())]
 
 
 def _case_rows(config: Mapping[str, Any]) -> list[dict[str, Any]]:

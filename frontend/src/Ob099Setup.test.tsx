@@ -241,6 +241,10 @@ it("matches a wire size by whole tokens: a number by value, AWG by its own token
   expect([...wireTokens("ПуГВ 2х0,50")]).toEqual(["mm0.5"]);
   expect([...wireTokens("AWG22")]).toEqual(["awg22"]);
   expect([...wireTokens("22 AWG")]).toEqual(["awg22"]);
+  // Section labels of the ETK that say where the AWG came from (13.12.2026): the words add no token.
+  expect([...wireTokens("0,35 мм² (22 AWG по справочнику)")].sort()).toEqual(["awg22", "mm0.35"]);
+  expect([...wireTokens("0,35 мм² (22 AWG по сечению)")].sort()).toEqual(["awg22", "mm0.35"]);
+  expect([...wireTokens("24 AWG по справочнику")]).toEqual(["awg24"]);
   const refs = ["1,5", "10,5", "0.5", "AWG 22", "A"].map((wire, index) => ({ ...REF, id: `w${index}`, wire, values: {} }));
   const ids = (wires: string[]) => referenceCandidates(refs, "61117-4", wires, "").map((item) => item.wire).sort();
   expect(ids(["1"])).toEqual([]);

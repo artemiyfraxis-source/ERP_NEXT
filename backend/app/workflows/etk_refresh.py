@@ -45,7 +45,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.coax_vswr import STATUS_OK, assembly_loss_norm
 from app.modules.techcards import etk_derive
-from app.modules.techcards.etk_builder import EQUIPMENT_ID, QUIET_WARNINGS
+from app.modules.techcards.etk_builder import EQUIPMENT_ID, quiet_warning_identity
 from app.modules.techcards.etk_derive import BUILD_FAILED, MISSING_OPERATION, NO_INPUTS, ROUTE_NOT_APPLIED, TEMPLATE_CHANGED
 from app.modules.techcards.infrastructure import ProjectTechcardRow, RefreshRequestRow, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.project_cards import (
@@ -319,18 +319,26 @@ def evaluate(
 
 
 def _only_new_quiet_warnings(old: Mapping[str, Any] | None, new: Mapping[str, Any], changes: list[dict[str, str]]) -> bool:
-    """The whole difference is the `warnings` list, and every added warning is a quiet one (`QUIET_WARNINGS`: the pinout
-    one, the unknown wire name); nothing was removed."""
+    """The whole difference is the `warnings` list, every added warning is a quiet one (`QUIET_WARNINGS`: the pinout
+    one, the unknown wire name, a typed wire Ø) and nothing was removed. A wire warning whose text changed but is about
+    the same wire and kind (`quiet_warning_identity`: new similar marks in the base, other numbers) is not new; the
+    pinout warning is compared by its whole text, as before."""
     if not changes or any(item["field"] != "Предупреждения сборки" for item in changes):
         return False
     before = [str(item) for item in (old or {}).get("warnings") or []]
-    after = [str(item) for item in new.get("warnings") or []]
-    added = list(after)
+    rest = [str(item) for item in new.get("warnings") or []]
+    changed = False
     for item in before:
-        if item not in added:
+        if item in rest:
+            rest.remove(item)
+            continue
+        identity = quiet_warning_identity(item)
+        twin = next((other for other in rest if identity is not None and quiet_warning_identity(other) == identity), None)
+        if twin is None:
             return False
-        added.remove(item)
-    return bool(added) and all(any(mark in item for mark in QUIET_WARNINGS) for item in added)
+        rest.remove(twin)
+        changed = True
+    return (bool(rest) or changed) and all(quiet_warning_identity(item) is not None for item in rest)
 
 
 def norm_loss_db(norm: Mapping[str, Any]) -> float | None:

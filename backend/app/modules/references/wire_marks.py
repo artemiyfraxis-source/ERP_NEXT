@@ -24,7 +24,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-from .core_colors import is_wire_name_colour
+from .core_colors import is_wire_name_colour, wire_colour_name
 from .domain import cable_key
 
 # The type word of a wire written in several ways for ONE wire (each entry: the pattern over the lowered name, the
@@ -72,10 +72,24 @@ def split_colour(label: object) -> tuple[str, str]:
     return str(label or "").strip(), ""
 
 
+# A coating or a material written where a colour stands («МС 16-13 0,35 серебро»): split off only when a row of the mark
+# has it as its «Цвет»; otherwise the name means another finish of the wire, never the plain row (review #1452).
+FINISHES = frozenset({"золотистый", "серебристый", "натуральный", "прозрачный"})
+# How many similar marks a warning names (the closest — fewest extra words, then by name).
+SIMILAR_LIMIT = 3
+
+
+def finish_mismatch(rest: object, row_colours: Iterable[object]) -> bool:
+    """The words after a mark are a finish (`FINISHES`) that none of the mark's rows has as its colour."""
+    finish = wire_colour_name(" ".join(str(rest or "").split()).strip(" ,;"))
+    return finish in FINISHES and finish not in {wire_colour_name(colour) for colour in row_colours}
+
+
 @dataclass(frozen=True)
 class WireMatch:
     """A wire found by the normalised name: `key` — its reader key (`cable_key` of the row's mark), `colour` — the
-    colour split off the card's name; or nothing found: `key` empty, `similar` — the marks that only add words."""
+    colour split off the card's name; or nothing found: `key` empty, `similar` — the closest marks that only add words
+    (at most `SIMILAR_LIMIT`), or the mark of another finish."""
     key: str = ""
     colour: str = ""
     similar: tuple[str, ...] = ()
@@ -85,10 +99,11 @@ class WireMarks:
     """The normalised index of the marks the readers know: reader key (`cable_key` of a БД.ПРОВ «Марка», a монтажный
     record's `mark_key`) by `mark_key`, and the words of every mark for the «similar row» check."""
 
-    def __init__(self, marks: Iterable[tuple[str, str]]):
-        """`marks` — (reader key, mark as written) pairs."""
+    def __init__(self, marks: Iterable[tuple[str, str]], colours: Mapping[str, Iterable[object]] | None = None):
+        """`marks` — (reader key, mark as written) pairs; `colours` — reader key → the «Цвет» of its rows."""
         self._by_key: dict[str, set[str]] = {}
         self._words: dict[str, tuple[tuple[str, ...], str]] = {}
+        self._colours = {key: tuple(values) for key, values in (colours or {}).items()}
         for key, mark in marks:
             if not key:
                 continue
@@ -97,24 +112,31 @@ class WireMarks:
 
     @classmethod
     def of_rows(cls, rows: Iterable[Mapping[str, Any]], extra: Iterable[tuple[str, str]] = ()) -> WireMarks:
-        return cls([*((cable_key(row.get("Марка")), str(row.get("Марка") or "")) for row in rows), *extra])
+        rows = list(rows)
+        colours: dict[str, list[object]] = {}
+        for row in rows:
+            colours.setdefault(cable_key(row.get("Марка")), []).append(row.get("Цвет"))
+        return cls([*((cable_key(row.get("Марка")), str(row.get("Марка") or "")) for row in rows), *extra], colours)
 
     def find(self, label: object) -> WireMatch:
         """The reader key of a card's wire name by the normalised mark (the whole name, then the name without its
-        colour); none — the marks that have the name's words in order plus more (`similar`)."""
+        colour); none — the closest marks that have the name's words in order plus more (`similar`)."""
         mark, colour = split_colour(label)
         for text, tail in ((label, ""), (mark, colour)):
             keys = self._by_key.get(mark_key(text), set())
             if len(keys) == 1:
-                return WireMatch(key=next(iter(keys)), colour=tail)
+                key = next(iter(keys))
+                if finish_mismatch(tail, self._colours.get(key, ())):
+                    return WireMatch(similar=(self._words[key][1],))
+                return WireMatch(key=key, colour=tail)
             if len(keys) > 1:  # two rows of one normalised name: not a match, both shown to the person
-                return WireMatch(similar=tuple(sorted(self._words[key][1] for key in keys)))
+                return WireMatch(similar=tuple(sorted(self._words[key][1] for key in keys))[:SIMILAR_LIMIT])
         words = mark_words(mark)
         if len(words) < 2:
             return WireMatch()
-        similar = sorted({shown for key, (row_words, shown) in self._words.items()
+        similar = sorted({(len(row_words) - len(words), shown) for row_words, shown in self._words.values()
                           if len(row_words) > len(words) and _in_order(words, row_words)})
-        return WireMatch(similar=tuple(similar))
+        return WireMatch(similar=tuple(shown for _extra, shown in similar[:SIMILAR_LIMIT]))
 
 
 def _in_order(words: tuple[str, ...], row_words: tuple[str, ...]) -> bool:
