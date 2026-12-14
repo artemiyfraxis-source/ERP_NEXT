@@ -53,7 +53,7 @@ def test_the_synonym_is_only_the_type_word_before_an_awg():
     assert mark_words("Силиконовая трубка 6мм") == ("силиконовая", "трубка", "6")
     assert mark_words("Силикон 22 AWG") == ("силиконовый", "провод", "22", "awg")
     # The multiplication sign between letters is a letter: «ПуГВ х» stays.
-    assert mark_words("Провод х ПВВС") == ("провод", "х", "пввс")
+    assert mark_words("ПуГВ х ПВВС") == ("пугв", "х", "пввс")
 
 
 @pytest.mark.parametrize(("label", "parts"), [

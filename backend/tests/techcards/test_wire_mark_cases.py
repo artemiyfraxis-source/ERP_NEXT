@@ -37,3 +37,11 @@ def test_find(case):
 def test_the_cases_cover_the_rules():
     names = {case["name"] for case in CASES["finds"]}
     assert {"Силикон 28 AWG красный", "ПВВС 2x0,35-0,66", "МС 16-13 0,35 серебро", "ParLan Patch U/UTP Cat5e 4x2x0,60"} <= names
+
+
+def test_the_leading_generic_nouns_are_a_closed_list_and_the_frontend_has_the_same():
+    from app.modules.references.wire_marks import GENERIC_LEADING_NOUNS
+
+    assert GENERIC_LEADING_NOUNS == {"кабель", "провод", "шнур"}
+    ts = (Path(__file__).parents[3] / "frontend" / "src" / "wireMarks.ts").read_text(encoding="utf-8")
+    assert 'new Set(["кабель", "провод", "шнур"])' in ts

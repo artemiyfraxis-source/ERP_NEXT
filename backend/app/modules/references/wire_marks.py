@@ -10,9 +10,11 @@ what that misses goes through `WireMarks`:
     after a number, punctuation; spaces and hyphens do not count (as in `cable_key`);
   * a colour at the end of the card's name («…, черный») is split off (`core_colors.is_wire_name_colour` — the wire palette)
     and picks the row of that colour where a mark has a row per colour (`domain.pick_wire_row`);
+  * a LEADING generic noun («Кабель RG316», «Провод ПВВС 4х0,35») is not part of the mark: `GENERIC_LEADING_NOUNS`, a closed
+    list, dropped on both sides before the comparison (14.12.2026: the generator used to find «Кабель CCCU-4G…» by substring);
   * the listed synonyms of the TYPE word (`TYPE_SYNONYMS`) — never a fuzzy or substring match;
   * a normalised name that is the mark of two different rows finds nothing (ambiguous);
-  * no match, but rows whose marks have the card's words in order plus more words («ParLan Patch U/UTP Cat5e 4x2x0,60»
+  * no match, but rows whose marks have the card's words in order plus more words, or whose mark leads the card's name («ParLan Patch U/UTP Cat5e 4x2x0,60»
     vs «… Cat5e PVC 4х2х0,60») — those marks are returned as `similar`: never their values (another sheath may exist),
     the ETK warns so that a person fixes the name.
 No reference data is written or invented here."""
@@ -36,6 +38,11 @@ TYPE_SYNONYMS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^силикон(?:овый)?(?:\s+провод)?\s+(?=\d+\s*awg\b)"), "силиконовый провод "),
 )
 
+# A generic noun at the very START of a name that only says what kind of thing it is: «Кабель RG316» is the mark «RG316».
+# Closed list — add a word only where the reference shows a real need (БД.ПРОВ marks start with «Кабель» / «Провод» / «Шнур»
+# only as such a noun). Whole words: «Кабель-канал», «Проводник» are not on it; a name that is only the noun keeps it.
+GENERIC_LEADING_NOUNS = frozenset({"кабель", "провод", "шнур"})
+
 _MULTIPLY = re.compile(r"(?<=\d)\s*[xх×]\s*(?=\d)")
 _DECIMAL_DOT = re.compile(r"(?<=\d)\.(?=\d)")
 _UNIT = re.compile(r"(?<=\d)\s*мм(?:2|²)?(?!\w)")
@@ -45,7 +52,10 @@ _PUNCTUATION = re.compile(r"(?<!\d)[,;.:]|[,;.:](?!\d)")
 def mark_words(text: object) -> tuple[str, ...]:
     """The words of a wire mark in the one normalised spelling both sides are compared in: «ПВВС 4x0,35мм,» and
     «пввс 4×0,35» → («пввс», «4x0,35»); hyphens inside a word dropped, as `cable_key` drops them."""
-    value = " ".join(str(text or "").casefold().replace("ё", "е").split())
+    parts = str(text or "").casefold().replace("ё", "е").split()
+    if len(parts) > 1 and parts[0].rstrip(",;.:") in GENERIC_LEADING_NOUNS:
+        parts = parts[1:]
+    value = " ".join(parts)
     for pattern, spelling in TYPE_SYNONYMS:
         value = pattern.sub(spelling, value)
     value = _MULTIPLY.sub("x", value)
@@ -134,10 +144,12 @@ class WireMarks:
         words = mark_words(mark)
         if len(words) < 2:
             return WireMatch()
-        similar = sorted({(len(row_words) - len(words), shown) for row_words, shown in self._words.values()
-                          if len(row_words) > len(words) and _in_order(words, row_words)})
+        # Rows whose mark only ADDS words to the name («… Cat5e» / «… Cat5e PVC …»), or whose whole mark leads the name and
+        # the name adds words after it («CCCU-4G серый 28AWG», «RG316 экран»): the closest first, never taken.
+        similar = sorted({(abs(len(row_words) - len(words)), shown) for row_words, shown in self._words.values()
+                          if (len(row_words) > len(words) and _in_order(words, row_words))
+                          or (len(row_words) < len(words) and words[:len(row_words)] == row_words)})
         return WireMatch(similar=tuple(shown for _extra, shown in similar[:SIMILAR_LIMIT]))
-
 
 def _in_order(words: tuple[str, ...], row_words: tuple[str, ...]) -> bool:
     """Every word of `words` is a whole word of `row_words`, in the same order (more words in between allowed)."""

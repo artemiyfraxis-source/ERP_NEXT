@@ -7,6 +7,8 @@
  *    после числа, знаки препинания; пробелы и дефисы не считаются;
  *  - цвет в конце названия («…, черный») отделяется (цвет палитры) и выбирает строку этого цвета;
  *  - покрытие («серебро / золото / натур / прозр») отделяется, только если у марки есть строка с таким «Цветом»;
+ *  - ведущее родовое слово («Кабель RG316», «Провод ПВВС 4х0,35») не часть марки: закрытый список GENERIC_LEADING_NOUNS, слово
+ *    отбрасывается с обеих сторон до сравнения;
  *  - одно перечисленное написание типа: «Силикон / Силиконовый / Силиконовый провод» + AWG;
  *  - две строки с одним нормализованным названием — не совпадение; марка, которая только добавляет слова, — «похожая», не берётся.
  */
@@ -17,6 +19,10 @@ const TYPE_SYNONYMS: Array<[RegExp, string]> = [
   [/^силикон(?:овый)?(?:\s+провод)?\s+(?=\d+\s*awg(?![\p{L}\p{N}_]))/u, "силиконовый провод "],
 ];
 
+/** Родовое слово в самом начале названия: «Кабель RG316» — это марка «RG316». Закрытый список (как в wire_marks.py); слово целиком:
+ *  «Кабель-канал», «Проводник» не в списке; название из одного такого слова остаётся как есть. */
+const GENERIC_LEADING_NOUNS = new Set(["кабель", "провод", "шнур"]);
+
 const MULTIPLY = /(?<=\d)\s*[xх×]\s*(?=\d)/g;
 const DECIMAL_DOT = /(?<=\d)\.(?=\d)/g;
 const UNIT = /(?<=\d)\s*мм(?:2|²)?(?![\p{L}\p{N}_])/gu;
@@ -26,7 +32,9 @@ const words = (text: string): string[] => text.split(/\s+/).filter(Boolean);
 
 /** Слова марки в едином написании: «ПВВС 4x0,35мм,» и «пввс 4×0,35» → ["пввс", "4x0,35"]. */
 export function markWords(text: unknown): string[] {
-  let value = words(String(text ?? "").toLowerCase().replace(/ё/g, "е")).join(" ");
+  let parts = words(String(text ?? "").toLowerCase().replace(/ё/g, "е"));
+  if (parts.length > 1 && GENERIC_LEADING_NOUNS.has(parts[0].replace(/[,;.:]+$/, ""))) parts = parts.slice(1);
+  let value = parts.join(" ");
   for (const [pattern, spelling] of TYPE_SYNONYMS) value = value.replace(pattern, spelling);
   value = value.replace(MULTIPLY, "x").replace(DECIMAL_DOT, ",").replace(UNIT, "").replace(PUNCTUATION, " ");
   return words(value).map((item) => item.replace(/-/g, "")).filter(Boolean);
@@ -131,10 +139,13 @@ export class WireMarks {
     const seen = new Set<string>();
     const similar: Array<[number, string]> = [];
     for (const row of this.wordsOf.values()) {
-      const id = `${row.words.length - own.length}\u0000${row.shown}`;
-      if (row.words.length > own.length && inOrder(own, row.words) && !seen.has(id)) {
+      const extra = Math.abs(row.words.length - own.length);
+      const adds = row.words.length > own.length && inOrder(own, row.words);
+      const leads = row.words.length < own.length && row.words.every((word, at) => word === own[at]);
+      const id = `${extra}\u0000${row.shown}`;
+      if ((adds || leads) && !seen.has(id)) {
         seen.add(id);
-        similar.push([row.words.length - own.length, row.shown]);
+        similar.push([extra, row.shown]);
       }
     }
     similar.sort((a, b) => a[0] - b[0] || compare(a[1], b[1]));
