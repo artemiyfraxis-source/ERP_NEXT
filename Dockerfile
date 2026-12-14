@@ -16,6 +16,8 @@ COPY backend/data/techcard-library-erp.json /src/backend/data/techcard-library-e
 COPY backend/tests/techcards/harness_generated_sample.json /src/backend/tests/techcards/harness_generated_sample.json
 COPY backend/tests/techcards/harness_generated_tails_sample.json /src/backend/tests/techcards/harness_generated_tails_sample.json
 COPY backend/tests/techcards/generator_713k4_config.json /src/backend/tests/techcards/generator_713k4_config.json
+# Общие случаи правила марки провода (wireMarks.test.ts читает их вместе с pytest).
+COPY backend/tests/techcards/fixtures/wire-mark-cases.json /src/backend/tests/techcards/fixtures/wire-mark-cases.json
 # СТО ФРАК-002-2026 — «Полный текст СТО» в «Методике проверки» ВАЦ (VnaMethod.tsx, импорт ?raw).
 COPY docs/quality/СТО-ФРАК-002-2026-методика-КСВН.md /src/docs/quality/СТО-ФРАК-002-2026-методика-КСВН.md
 COPY docs/quality/СТО-ФРАК-001-2026-типовые-дефекты.md /src/docs/quality/СТО-ФРАК-001-2026-типовые-дефекты.md

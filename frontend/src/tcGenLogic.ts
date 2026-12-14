@@ -7,7 +7,8 @@
  * Выход — тот же config, что форма отправляла portalTechmapGenerate, и его принимает
  * `POST /api/techcards/projects/{id}/build` (etk_builder.py читает ровно эти ключи).
  */
-import { matchCableRec } from "./cableMatch";
+import { lookupCableRec } from "./cableMatch";
+import { markKey } from "./wireMarks";
 import { hasMarkSerial } from "./markSerial";
 import { CORE_COLORS_FIELD, coreColorKnown, parseCoreList } from "./coreSchemes";
 import { coaxCardChoice } from "./coaxCableCard";
@@ -337,6 +338,10 @@ export function endJoined(S: Pick<GenState, "splices" | "tails">, idx: number, u
 }
 
 export type GenState = {
+  /** «Взять марку из БД» (14.12.2026): артикул строки состава (`compMarkKey`; id строки позиционный — `kit-N` — и сдвигается
+   *  вместе с составом) → марка БД.ПРОВ, которую технолог принял вместо написанного в
+   *  составе наименования («ПВВС 4x0,35» → «ПВВС 4×0,35 PVC»). Состав в расчёте не меняется — меняется то, что уйдёт в карту. */
+  compMarks?: Record<string, string>;
   /** Opt-in compiler contract, v1. Omitted on legacy drafts/configs. */
   topology?: PhysicalTopology;
   rework?: ReworkState;
@@ -1232,8 +1237,19 @@ export function emptyState(): GenState {
 }
 
 /** Генератор над данными D и состоянием S. Методы — функции TcGenInline с теми же правилами. */
+/** Ключ «Взять марку из БД»: артикул строки состава без регистра и крайних пробелов. */
+export const compMarkKey = (art: unknown): string => String(art ?? "").trim().toLowerCase();
+/** Название — марка строки БД.ПРОВ (по правилу марки, без учёта «Кабель»/регистра/× и т. п.). */
+export const isReferenceMark = (D: GenData, name: unknown): boolean => {
+  const key = markKey(name);
+  return !!key && (D.cableRecords || []).some((rec) => markKey(rec.mark) === key);
+};
+
 export function makeGen(D: GenData, S: GenState) {
   S = withSerialTemplate_(D, S);
+  const marks = S.compMarks || {};
+  const taken = (c: Comp) => (c.art ? marks[compMarkKey(c.art)] : undefined);
+  if (Object.keys(marks).length && D.components?.some(taken)) D = { ...D, components: D.components.map((c) => (taken(c) ? { ...c, name: taken(c)! } : c)) };
   const comps = () => typedComps_(D.components || []);
   const getCompById = (id: string | null | undefined) => (id ? comps().find((c) => c.id === id) || null : null);
   const getByTypes = (types: string[]) => comps().filter((c) => {
@@ -1426,14 +1442,17 @@ export function makeGen(D: GenData, S: GenState) {
 
   /** Запись БД.ПРОВ позиции состава: марка совпадает с артикулом или наименованием (без регистра, пробелов, точек),
    *  иначе самая длинная марка, входящая в артикул/наименование (не короче 4 знаков). */
-  const cableRecCache_ = new Map<string, CableRec | null>();
-  function cableRecOf_(c: Comp | null): CableRec | null {
-    if (!c || !(D.cableRecords || []).length) return null;
+  const cableRecCache_ = new Map<string, { rec: CableRec | null; similar: string[] }>();
+  function cableLookup_(c: Comp | null) {
+    if (!c || !(D.cableRecords || []).length) return { rec: null, similar: [] as string[] };
     if (cableRecCache_.has(c.id)) return cableRecCache_.get(c.id)!;
-    const found = matchCableRec(D.cableRecords || [], [c.art, c.name]);
+    const found = lookupCableRec(D.cableRecords || [], [c.art, c.name]);
     cableRecCache_.set(c.id, found);
     return found;
   }
+  function cableRecOf_(c: Comp | null): CableRec | null { return cableLookup_(c).rec; }
+  /** Строки БД.ПРОВ, чья марка только добавляет слова к названию позиции (14.12.2026: как «похожая строка» в ЭТК); значения из них не берутся. */
+  const cableSimilarOf_ = (c: Comp | null): string[] => cableLookup_(c).similar;
   const wireRec_ = (w: WireEntry) => cableRecOf_(w.compId ? getCompById(w.compId) : null);
   /** Жил в кабеле: заданное в строке «Кабели», иначе из наименования («4x0,5»), иначе «Число жил» записи БД.ПРОВ. */
   function wireCores_(w: WireEntry) {
@@ -5433,7 +5452,7 @@ export function makeGen(D: GenData, S: GenState) {
   return {
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
-    cableRecOf_, isUlMulticore_, wireScreened_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
+    cableRecOf_, cableSimilarOf_, isUlMulticore_, wireScreened_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
     endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
