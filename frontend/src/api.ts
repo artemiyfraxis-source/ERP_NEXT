@@ -6243,6 +6243,8 @@ export interface KdPullResult {
   attached: Array<[string, string]>;
   already_present: number;
   assemblies_without_files: string[];
+  /** КБ, в названии которых нет децимального номера: файл к ним не подобрать. */
+  assemblies_without_designation?: string[];
   files_unmatched: string[];
   failed: string[];
   /** Same name already attached, but the file on Drive differs in size — not replaced. */

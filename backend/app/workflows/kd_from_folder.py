@@ -17,8 +17,12 @@ from app.workflows import project_kitset as flow
 
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 PDF_MIME_TYPE = "application/pdf"
+# Two forms of a decimal designation in a name: the six-part one («БЦТС.002.02.00000.201.00») and the classic ЕСКД one —
+# developer code, six digits of the classifier, three of the serial, optionally the execution («НСАМ.685621.028»,
+# «НСАМ.685621.028-01»; owner 14.12.2026, 389К.3: the pull attached nothing and said nothing). The execution is part
+# of the designation: a «-01» drawing is not the drawing of the base assembly.
 DECIMAL_DESIGNATION_RE = re.compile(
-    r"(?P<designation>[А-ЯA-Z]{2,6}\.\d{3}\.\d{2}\.\d{5}\.\d{3}\.\d{2})",
+    r"(?<![А-ЯЁA-Z0-9])(?P<designation>[А-ЯЁA-Z]{2,6}\.(?:\d{3}\.\d{2}\.\d{5}\.\d{3}\.\d{2}|\d{6}\.\d{3}(?:-\d{2,3})?))(?!\d)",
     re.IGNORECASE,
 )
 # A word starting with one of these (not a substring: «Folder», «Holder» stay in).
@@ -38,6 +42,8 @@ class KdPullResult:
     attached: list[tuple[str, str]]
     already_present: int
     assemblies_without_files: list[str]
+    # Assemblies whose name carries no decimal designation: nothing can be matched to them, and the person must see it.
+    assemblies_without_designation: list[str]
     files_unmatched: list[str]
     failed: list[str]
     changed: list[str]
@@ -190,6 +196,9 @@ def pull_kd(
         attached=attached,
         already_present=already_present,
         assemblies_without_files=[index for index in assembly_designations if not matched[index]],
+        assemblies_without_designation=[
+            assembly.index for assembly in kitset.assemblies if assembly.index not in assembly_designations
+        ],
         files_unmatched=files_unmatched,
         failed=failed,
         changed=changed,
