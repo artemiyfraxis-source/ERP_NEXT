@@ -8,6 +8,7 @@
  * `POST /api/techcards/projects/{id}/build` (etk_builder.py читает ровно эти ключи).
  */
 import { lookupCableRec } from "./cableMatch";
+import { markKey } from "./wireMarks";
 import { hasMarkSerial } from "./markSerial";
 import { CORE_COLORS_FIELD, coreColorKnown, parseCoreList } from "./coreSchemes";
 import { coaxCardChoice } from "./coaxCableCard";
@@ -337,7 +338,8 @@ export function endJoined(S: Pick<GenState, "splices" | "tails">, idx: number, u
 }
 
 export type GenState = {
-  /** «Взять марку из БД» (14.12.2026): строка состава (id) → марка БД.ПРОВ, которую технолог принял вместо написанного в
+  /** «Взять марку из БД» (14.12.2026): артикул строки состава (`compMarkKey`; id строки позиционный — `kit-N` — и сдвигается
+   *  вместе с составом) → марка БД.ПРОВ, которую технолог принял вместо написанного в
    *  составе наименования («ПВВС 4x0,35» → «ПВВС 4×0,35 PVC»). Состав в расчёте не меняется — меняется то, что уйдёт в карту. */
   compMarks?: Record<string, string>;
   /** Opt-in compiler contract, v1. Omitted on legacy drafts/configs. */
@@ -1235,10 +1237,19 @@ export function emptyState(): GenState {
 }
 
 /** Генератор над данными D и состоянием S. Методы — функции TcGenInline с теми же правилами. */
+/** Ключ «Взять марку из БД»: артикул строки состава без регистра и крайних пробелов. */
+export const compMarkKey = (art: unknown): string => String(art ?? "").trim().toLowerCase();
+/** Название — марка строки БД.ПРОВ (по правилу марки, без учёта «Кабель»/регистра/× и т. п.). */
+export const isReferenceMark = (D: GenData, name: unknown): boolean => {
+  const key = markKey(name);
+  return !!key && (D.cableRecords || []).some((rec) => markKey(rec.mark) === key);
+};
+
 export function makeGen(D: GenData, S: GenState) {
   S = withSerialTemplate_(D, S);
   const marks = S.compMarks || {};
-  if (Object.keys(marks).length && D.components?.some((c) => marks[c.id])) D = { ...D, components: D.components.map((c) => (marks[c.id] ? { ...c, name: marks[c.id] } : c)) };
+  const taken = (c: Comp) => (c.art ? marks[compMarkKey(c.art)] : undefined);
+  if (Object.keys(marks).length && D.components?.some(taken)) D = { ...D, components: D.components.map((c) => (taken(c) ? { ...c, name: taken(c)! } : c)) };
   const comps = () => typedComps_(D.components || []);
   const getCompById = (id: string | null | undefined) => (id ? comps().find((c) => c.id === id) || null : null);
   const getByTypes = (types: string[]) => comps().filter((c) => {

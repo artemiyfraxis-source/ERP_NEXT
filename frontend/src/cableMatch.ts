@@ -7,13 +7,15 @@
  *  1) единое правило марки (`WireMarks`): регистр и «ё», x/х/×, запятая/точка, «мм/мм²», цвет в конце названия выбирает строку,
  *     «Силикон / Силиконовый / Силиконовый провод» + AWG;
  *  2) та же марка с иным написанием числа (0,2 = 0,20), дефиса и слова «провод» — `cableMatchKey` (один и тот же провод);
- *  3) «Артикул поставщика» — целым словом; 4) явный алиас владельца (CABLE_ALIASES_).
+ *  3) «Артикул поставщика» — целым токеном (между пробелами; «RG316-S» ≠ «RG316»); 4) явный алиас владельца (CABLE_ALIASES_).
  *  Марка, что лишь входит в длинное наименование («ПВВС 2x0,35» в «ПВВС 2x0,35-0,66»), больше не берётся: ничего не найдено,
  *  а строки, чья марка только добавляет слова, — `similar` (подсказка в форме; значения из них не берутся).
  */
 import { cableKey, pickWireRow, WireMarks } from "./wireMarks";
 
-const COLOR_STEMS_ = ["красн", "черн", "бел", "син", "желт", "зелен", "коричнев", "оранжев", "фиолет", "голуб", "сер", "розов", "прозрачн", "натуральн"];
+const COLOR_STEMS_ = ["красн", "черн", "бел", "син", "желт", "зелен", "коричнев", "оранжев", "фиолет", "голуб", "сер", "розов"];
+// «Прозрачный» и «натуральный» — покрытие/материал, не цвет жилы (правило марки отделяет их, только когда у строки есть такой «Цвет»):
+// в ключе второго шага они остаются, иначе «МС 16-13 0,35 прозрачный» молча берёт обычную строку «МС 16-13 0,35».
 const COLOR_END_ = "(?:ый|ий|ой|ая|ое|ые|ие)";
 const COLOR_RE_ = new RegExp(`(^|[^а-яa-z0-9])(?:${COLOR_STEMS_.join("|")})${COLOR_END_}(?=$|[^а-яa-z0-9])`, "g");
 const COLOR_FIND_RE_ = new RegExp(`(?:^|[^а-яa-z0-9])(${COLOR_STEMS_.join("|")})${COLOR_END_}(?=$|[^а-яa-z0-9])`);
@@ -56,11 +58,11 @@ const indexOf = (recs: CableMatchRec[]): WireMarks => {
   return index;
 };
 
-const wholeWord = (text: string, code: string): boolean => {
-  const at = fold_(text).indexOf(fold_(code));
-  if (at < 0) return false;
-  const before = fold_(text)[at - 1], after = fold_(text)[at + fold_(code).length];
-  return !/[a-zа-я0-9]/.test(before || "") && !/[a-zа-я0-9]/.test(after || "");
+/** Артикул поставщика в тексте — целым словом: между пробелами или краями строки; дефис и косая черта — часть слова
+ *  («RG316-S» — не «RG316»), запятая и скобки в конце — нет. */
+const wholeToken = (text: string, code: string): boolean => {
+  const want = fold_(code).trim();
+  return !!want && fold_(text).split(/\s+/).some((token) => token.replace(/^[(\[]+|[,;:.)\]]+$/g, "") === want);
 };
 
 /** Запись БД.ПРОВ позиции состава по её артикулу и наименованию (порядок — в шапке файла) и, когда записи нет, похожие марки.
@@ -80,7 +82,7 @@ export function lookupCableRec<T extends CableMatchRec>(recs: T[], texts: string
   const pick = (list: T[]) => (list.length ? list.find((r) => color && cableColorStem(r.color || "") === color) || list[0] : null);
   const byKey = pick(recs.filter((r) => { const k = cableMatchKey(r.mark); return !!k && keys.includes(k); }));
   if (byKey) return { rec: byKey, similar: [] };
-  const bySupplier = pick(recs.filter((r) => (r.supplierCodes || []).some((code) => { const k = cableMatchKey(code); return k.length >= 4 && (keys.includes(k) || own.some((t) => wholeWord(t, code))); })));
+  const bySupplier = pick(recs.filter((r) => (r.supplierCodes || []).some((code) => { const k = cableMatchKey(code); return k.length >= 4 && (keys.includes(k) || own.some((t) => wholeToken(t, code))); })));
   if (bySupplier) return { rec: bySupplier, similar: [] };
   for (const [re, mark] of CABLE_ALIASES_) {
     if (!own.some((t) => re.test(t))) continue;

@@ -15,13 +15,13 @@
 import { PALETTE } from "./wireColors";
 import { coreParts } from "./coreSchemes";
 
-const TYPE_SYNONYMS: Array<[RegExp, string]> = [
+export const TYPE_SYNONYMS: Array<[RegExp, string]> = [
   [/^силикон(?:овый)?(?:\s+провод)?\s+(?=\d+\s*awg(?![\p{L}\p{N}_]))/u, "силиконовый провод "],
 ];
 
 /** Родовое слово в самом начале названия: «Кабель RG316» — это марка «RG316». Закрытый список (как в wire_marks.py); слово целиком:
  *  «Кабель-канал», «Проводник» не в списке; название из одного такого слова остаётся как есть. */
-const GENERIC_LEADING_NOUNS = new Set(["кабель", "провод", "шнур"]);
+export const GENERIC_LEADING_NOUNS = new Set(["кабель", "провод", "шнур"]);
 
 const MULTIPLY = /(?<=\d)\s*[xх×]\s*(?=\d)/g;
 const DECIMAL_DOT = /(?<=\d)\.(?=\d)/g;
@@ -75,7 +75,7 @@ export function splitColour(label: unknown): [string, string] {
   return [String(label ?? "").trim(), ""];
 }
 
-const FINISHES = new Set(["золотистый", "серебристый", "натуральный", "прозрачный"]);
+export const FINISHES = new Set(["золотистый", "серебристый", "натуральный", "прозрачный"]);
 const SIMILAR_LIMIT = 3;
 
 /** Слова после марки — покрытие, которого нет «Цветом» ни у одной строки марки. */

@@ -1,6 +1,6 @@
 import { pinoutRecord, restorePinout } from "./pinoutCheck";
 import {
-  SPLICE_REST_, WRAP_SLOTS_, emptyRework, initState, makeGen, opOrderFromConfig, savedComplex, withOtkFromConfig, splMethodFromConfig, switchGenTab, type Comp, type Endpoint, type GenData, type GenState, type Side, type WireEntry,
+  SPLICE_REST_, WRAP_SLOTS_, compMarkKey, emptyRework, initState, isReferenceMark, makeGen, opOrderFromConfig, savedComplex, withOtkFromConfig, splMethodFromConfig, switchGenTab, type Comp, type Endpoint, type GenData, type GenState, type Side, type WireEntry,
 } from "./tcGenLogic";
 import { markRowsFromConfig, seedMarks } from "./tcGenMarks";
 import { wireMarksFromDefaults, type WireMarkDefaults } from "./tcGenWireMarks";
@@ -220,7 +220,9 @@ export function restoreLosses(built: Row | null, stored: Row): string[] {
 }
 
 /** Строки «Кабели» по `config.wires`: строка состава — по артикулу, затем по наименованию; дубли — по порядку. */
-function wiresFromConfig(components: Comp[], config: Row): { wires: WireEntry[]; missing: string[] } {
+function wiresFromConfig(D: GenData, config: Row): { wires: WireEntry[]; missing: string[]; compMarks: Record<string, string> } {
+  const components = D.components;
+  const compMarks: Record<string, string> = {};
   const used = new Map<string, number>();
   const missing: string[] = [];
   const wires: WireEntry[] = [];
@@ -229,12 +231,14 @@ function wiresFromConfig(components: Comp[], config: Row): { wires: WireEntry[];
     const hit = components.find((c) => art && norm(c.art) === art) || components.find((c) => name && norm(c.name) === name)
       || components.find((c) => art && norm(c.name) === art);
     if (!hit) missing.push(text(wire.art) || text(wire.name));
+    // «Взять марку из БД»: карта держит марку справочника вместо наименования состава — строка состава та же (по артикулу).
+    else if (hit.art && text(wire.name) && norm(wire.name) !== norm(hit.name) && isReferenceMark(D, wire.name)) compMarks[compMarkKey(hit.art)] = text(wire.name);
     used.set(hit?.id || "", (used.get(hit?.id || "") || 0) + 1);
     const colors = Array.isArray(wire.coreColors) ? wire.coreColors.map(text) : null;
     wires.push({ idx, compId: hit?.id || "", length: Number(wire.length) || 0, qty: Number(wire.qty) || 1,
       ...(Number(wire.cores) > 1 ? { cores: Number(wire.cores) } : {}), ...(colors ? { coreColors: colors } : {}) });
   });
-  return { wires, missing };
+  return { wires, missing, compMarks };
 }
 
 const EP_OP = /^(prsTerm|insTerm|solderConn)([AB])(\d+)$/;
@@ -301,7 +305,7 @@ const positions = (list: unknown, count: number): number[] | null => {
 function seedFromConfig(D: GenData, config: Row): { S: GenState; missing: string[]; gone: string[] } {
   const tab = savedComplex(config) ? "complex" : "inter";
   const seed = switchGenTab(initState(D), tab);
-  const { wires, missing } = wiresFromConfig(D.components, config);
+  const { wires, missing, compMarks } = wiresFromConfig(D, config);
   const { endpoints, missing: gone } = endpointsFromConfig(D.components, config, wires);
   const active = wires.filter((w) => w.compId).length;
   const twist = isRow(config.twist) ? config.twist : {};
@@ -354,7 +358,7 @@ function seedFromConfig(D: GenData, config: Row): { S: GenState; missing: string
   const tubeMarks = ops.filter((op) => /^onMark[AB]\d+$/.test(text(op.opKey)) || op.opKey === "printMarks").flatMap((op) => rows(op.marks));
   const markConfig = markRowsFromConfig(config).length || !tubeMarks.length ? config : { ...config, ops: [{ type: "insMark", marks: tubeMarks }] };
   let S: GenState = {
-    ...seed, tab, wires: wires.length ? wires : seed.wires, nextWireIdx: Math.max(wires.length, 1),
+    ...seed, tab, ...(Object.keys(compMarks).length ? { compMarks } : {}), wires: wires.length ? wires : seed.wires, nextWireIdx: Math.max(wires.length, 1),
     endpoints: dressed, nextEndpointId: dressed.length + 1,
     branches: [], splices: [], tails: [], advancedLength: true, drawingLength: 0, sharedLengthText: "", lenFromCalc: false,
     twist: { ...seed.twist, enabled: twist.enabled === true, mode: twist.mode === "all" ? "all" : "pairs", pairs: twistRows(twist.pairs),

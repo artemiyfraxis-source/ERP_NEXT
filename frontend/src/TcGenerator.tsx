@@ -92,6 +92,7 @@ import {
   COAX_PIN_COLLET,
   COAX_PIN_CRIMP,
   type CableRec,
+  compMarkKey,
   type Comp,
   type Endpoint,
   type GenData,
@@ -1683,11 +1684,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   function cableSimilarRow(w: WireEntry, n: number) {
     const comp = w.compId ? gen.getCompById(w.compId) : null;
     if (!comp) return null;
-    const taken = S.compMarks?.[comp.id];
+    const markKey = compMarkKey(comp.art);
+    const taken = comp.art ? S.compMarks?.[markKey] : undefined;
     if (taken) return <div className="cable-regroup" role="status" key="similar">
       <span>{`В карте «${comp.art || taken}» уйдёт под маркой из БД: «${taken}»`}</span>
       <button type="button" className="secondary small" aria-label={`Кабель ${n + 1}: вернуть название из состава`}
-        onClick={() => update((current) => { const { [comp.id]: _drop, ...rest } = current.compMarks || {}; return { ...current, compMarks: rest }; })}>Вернуть как в составе</button>
+        onClick={() => update((current) => { const { [markKey]: _drop, ...rest } = current.compMarks || {}; return { ...current, compMarks: rest }; })}>Вернуть как в составе</button>
     </div>;
     if (gen.cableRecOf_(comp)) return null;
     const similar = gen.cableSimilarOf_(comp);
@@ -1696,7 +1698,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     return <div className="cable-regroup" role="status" key="similar">
       <span>{`«${label}» не найден в БД; похожая строка: ${similar.map((mark) => `«${mark}»`).join(", ")}`}</span>
       {comp.art && similar.map((mark) => <button key={mark} type="button" className="secondary small" aria-label={`Кабель ${n + 1}: взять марку «${mark}» в название`}
-        onClick={() => update((current) => ({ ...current, compMarks: { ...current.compMarks, [comp.id]: mark } }))}>
+        onClick={() => update((current) => ({ ...current, compMarks: { ...current.compMarks, [markKey]: mark } }))}>
         {similar.length > 1 ? `Взять «${mark}»` : "Взять марку из БД"}</button>)}
     </div>;
   }

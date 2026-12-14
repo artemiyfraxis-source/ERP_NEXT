@@ -39,9 +39,16 @@ def test_the_cases_cover_the_rules():
     assert {"Силикон 28 AWG красный", "ПВВС 2x0,35-0,66", "МС 16-13 0,35 серебро", "ParLan Patch U/UTP Cat5e 4x2x0,60"} <= names
 
 
-def test_the_leading_generic_nouns_are_a_closed_list_and_the_frontend_has_the_same():
-    from app.modules.references.wire_marks import GENERIC_LEADING_NOUNS
+def test_the_python_lists_are_the_ones_the_typescript_port_is_checked_against():
+    """Parity (review #1453): the palette, coating words, generic nouns and type-synonym spellings of THIS side, dumped into
+    the shared file `parity`; `wireMarks.test.ts` asserts the same dump against the TypeScript lists. A change on one side
+    only fails one of the two tests."""
+    from app.modules.references.core_colors import _PALETTE
+    from app.modules.references.wire_marks import FINISHES, GENERIC_LEADING_NOUNS, TYPE_SYNONYMS
 
-    assert GENERIC_LEADING_NOUNS == {"кабель", "провод", "шнур"}
-    ts = (Path(__file__).parents[3] / "frontend" / "src" / "wireMarks.ts").read_text(encoding="utf-8")
-    assert 'new Set(["кабель", "провод", "шнур"])' in ts
+    parity = CASES["parity"]
+    assert parity["palette"] == [[name, stem, list(aliases)] for name, stem, aliases in _PALETTE]
+    assert parity["finishes"] == sorted(FINISHES)
+    assert parity["genericNouns"] == sorted(GENERIC_LEADING_NOUNS) == ["кабель", "провод", "шнур"]
+    assert parity["synonymSpellings"] == [spelling for _pattern, spelling in TYPE_SYNONYMS]
+    assert parity["synonymProbes"] == {text: list(mark_words(text)) for text in parity["synonymProbes"]}
