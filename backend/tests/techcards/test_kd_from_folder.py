@@ -183,3 +183,50 @@ def test_same_name_with_other_size_is_reported_not_replaced_and_bad_subfolder_is
         assert drive.downloaded == []
     finally:
         del app.state.drive_reader
+
+
+def test_designation_forms_the_six_part_one_and_the_classic_eskd_one():
+    """389К.3 (owner 14.12.2026): «НСАМ.685621.028» is a designation too; the execution «-01» is part of it."""
+    find = workflow._designation
+    assert find("Кабельная сборка НСАМ.685621.028 KAB_LP_PWR_УНЗ") == "нсам.685621.028"
+    assert find("НСАМ.685621.028 СБ.pdf") == "нсам.685621.028"
+    assert find("НСАМ.685621.028Э4.pdf") == "нсам.685621.028"
+    assert find("НСАМ.685621.028-01 СБ.pdf") == "нсам.685621.028-01"
+    assert find("НСАМ.685621.028-01 СБ.pdf") != find("НСАМ.685621.028 СБ.pdf")
+    assert find(f"Кабельная сборка {FIRST}") == FIRST.casefold()
+    # Not designations: a longer number, a part number, a plain name.
+    assert find("НСАМ.6856210.028.pdf") == ""
+    assert find("НСАМ.685621.0281.pdf") == ""
+    assert find("Счёт 123456.789.pdf") == ""
+    assert find("Кабель питания контроллера") == ""
+
+
+def test_pull_attaches_classic_eskd_drawings_and_names_assemblies_without_a_designation(kitset_api):  # noqa: F811
+    client, _lot = kitset_api
+    _load(client)
+    with app.state.techcards_uow_factory() as uow:
+        card = uow.kitsets.get("708К.4")
+        names = ("Кабельная сборка НСАМ.685621.028 KAB_LP_PWR", "Кабель без номера")
+        assemblies = tuple(replace(item, name=name) for item, name in zip(card.assemblies, names))
+        uow.kitsets.save(replace(card, assemblies=assemblies, version=card.version + 1))
+        uow.commit()
+    drive = FakeDrive()
+    drive.entries["new"] = [
+        DriveEntry("sb", "НСАМ.685621.028 СБ.pdf", "application/pdf", "2026-12-01T00:00:00Z"),
+        DriveEntry("e4", "НСАМ.685621.028Э4.pdf", "application/pdf", "2026-12-01T00:00:00Z"),
+        DriveEntry("other-execution", "НСАМ.685621.028-01 СБ.pdf", "application/pdf", "2026-12-01T00:00:00Z"),
+        DriveEntry("other", "НСАМ.685621.029 СБ.pdf", "application/pdf", "2026-12-01T00:00:00Z"),
+    ]
+    drive.entries["root-folder-id"] = [entry for entry in drive.entries["root-folder-id"] if entry.mime_type != "application/pdf"]
+    app.state.drive_reader = drive
+    try:
+        response = client.post(URL)
+        assert response.status_code == 200, response.text
+        result = response.json()["res"]
+        assert result["attached"] == [["КБ1", "НСАМ.685621.028 СБ.pdf"], ["КБ1", "НСАМ.685621.028Э4.pdf"]]
+        assert result["files_unmatched"] == ["НСАМ.685621.028-01 СБ.pdf", "НСАМ.685621.029 СБ.pdf"]
+        assert result["assemblies_without_files"] == []
+        assert result["assemblies_without_designation"] == ["КБ2"]
+        assert drive.downloaded == ["sb", "e4"]
+    finally:
+        del app.state.drive_reader
