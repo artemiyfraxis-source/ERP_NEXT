@@ -1678,6 +1678,28 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
 
   const sleeveWarning = typical ? gen.sleeveWarning_() : "";
 
+  /** Провод не найден в БД.ПРОВ, но есть строка, чья марка только добавляет слова («ParLan … Cat5e» и «… Cat5e PVC …»): как в ЭТК —
+   *  «похожая строка», значения из неё не берутся; технолог сам решает, брать ли её марку в название (14.12.2026). */
+  function cableSimilarRow(w: WireEntry, n: number) {
+    const comp = w.compId ? gen.getCompById(w.compId) : null;
+    if (!comp) return null;
+    const taken = S.compMarks?.[comp.id];
+    if (taken) return <div className="cable-regroup" role="status" key="similar">
+      <span>{`В карте «${comp.art || taken}» уйдёт под маркой из БД: «${taken}»`}</span>
+      <button type="button" className="secondary small" aria-label={`Кабель ${n + 1}: вернуть название из состава`}
+        onClick={() => update((current) => { const { [comp.id]: _drop, ...rest } = current.compMarks || {}; return { ...current, compMarks: rest }; })}>Вернуть как в составе</button>
+    </div>;
+    if (gen.cableRecOf_(comp)) return null;
+    const similar = gen.cableSimilarOf_(comp);
+    if (!similar.length) return null;
+    const label = comp.art || comp.name;
+    return <div className="cable-regroup" role="status" key="similar">
+      <span>{`«${label}» не найден в БД; похожая строка: ${similar.map((mark) => `«${mark}»`).join(", ")}`}</span>
+      {comp.art && similar.map((mark) => <button key={mark} type="button" className="secondary small" aria-label={`Кабель ${n + 1}: взять марку «${mark}» в название`}
+        onClick={() => update((current) => ({ ...current, compMarks: { ...current.compMarks, [comp.id]: mark } }))}>
+        {similar.length > 1 ? `Взять «${mark}»` : "Взять марку из БД"}</button>)}
+    </div>;
+  }
   /** «Термоусадка на срез оболочки» строки «Кабели» (владелец 15.10: «это настройка провода, а не разъёма»): стороны, где
    *  кабель заведён в разъём, трубка из состава и длина (пусто — 25 мм). */
   function cableJacketShrinkRow(w: WireEntry, n: number) {
@@ -1907,7 +1929,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       </div>}
       {lMinusGaps.length > 0 && <div className="warning-inline">Нет L− в БД.ТЕР: {lMinusGaps.join(", ")} — длина реза эти концы не вычитает. Впишите L− в разъёме и «Записать в БД».</div>}
       {complex
-        ? <ComplexCables wires={S.wires} anyCores={anyCores} coresOf={(w) => gen.wireCores_(w)} update={update}
+        ? <ComplexCables wires={S.wires} anyCores={anyCores} coresOf={(w) => gen.wireCores_(w)} update={update} hint={cableSimilarRow}
           select={(w, n) => selectComps(wireOptions, w.compId, (id) => update((current) => changeWireComp(D, current, w.idx, id)), `Кабель ${n + 1}`, "— выберите —")} />
         : <>
       <div className="wire-list">
@@ -1929,6 +1951,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
               onSet={(patch) => update((current) => setCableCoreColors(D, current, w.idx, patch))}
               onReset={() => update((current) => resetCableCoreColors(current, w.idx))} />}
             {cableJacketShrinkRow(w, n)}
+            {cableSimilarRow(w, n)}
             {/* Кабель в оболочке (UL2575…), набранный N проводами по 1 жиле — так сохранены карты до 14.10. Сами не меняем:
                 предлагаем одним щелчком сделать его кабелем на N жил (цвета и контакты жил сохраняются). */}
             {(() => {
