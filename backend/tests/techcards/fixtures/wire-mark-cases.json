@@ -1,0 +1,832 @@
+{
+ "words": [
+  {
+   "text": "ПВВС 4x0,35мм,",
+   "words": [
+    "пввс",
+    "4x0,35"
+   ]
+  },
+  {
+   "text": "пввс 4×0,35",
+   "words": [
+    "пввс",
+    "4x0,35"
+   ]
+  },
+  {
+   "text": "ПВВС 4х0,35 мм²",
+   "words": [
+    "пввс",
+    "4x0,35"
+   ]
+  },
+  {
+   "text": "пввс 4X0.35мм2",
+   "words": [
+    "пввс",
+    "4x0,35"
+   ]
+  },
+  {
+   "text": "Силиконовый 30AWG",
+   "words": [
+    "силиконовый",
+    "провод",
+    "30awg"
+   ]
+  },
+  {
+   "text": "Силикон 30 AWG",
+   "words": [
+    "силиконовый",
+    "провод",
+    "30",
+    "awg"
+   ]
+  },
+  {
+   "text": "Силиконовый провод 30AWG",
+   "words": [
+    "силиконовый",
+    "провод",
+    "30awg"
+   ]
+  },
+  {
+   "text": "Силиконовая трубка 6мм",
+   "words": [
+    "силиконовая",
+    "трубка",
+    "6"
+   ]
+  },
+  {
+   "text": "Провод х ПВВС",
+   "words": [
+    "провод",
+    "х",
+    "пввс"
+   ]
+  },
+  {
+   "text": "Силикон 22 AWG",
+   "words": [
+    "силиконовый",
+    "провод",
+    "22",
+    "awg"
+   ]
+  },
+  {
+   "text": "ParLan Patch U/UTP Cat5e PVC 4х2х0,60",
+   "words": [
+    "parlan",
+    "patch",
+    "u/utp",
+    "cat5e",
+    "pvc",
+    "4x2x0,60"
+   ]
+  },
+  {
+   "text": "ParLan Patch U/UTP Cat5e PVC 4x2x0.60",
+   "words": [
+    "parlan",
+    "patch",
+    "u/utp",
+    "cat5e",
+    "pvc",
+    "4x2x0,60"
+   ]
+  },
+  {
+   "text": "НВ-4 0,20",
+   "words": [
+    "нв4",
+    "0,20"
+   ]
+  },
+  {
+   "text": "Жёлто-зелёный Ё",
+   "words": [
+    "желтозеленый",
+    "е"
+   ]
+  },
+  {
+   "text": "МС 16-13 0,35, серебро;",
+   "words": [
+    "мс",
+    "1613",
+    "0,35",
+    "серебро"
+   ]
+  },
+  {
+   "text": "ПВВС 2x0,35-0,66",
+   "words": [
+    "пввс",
+    "2x0,350,66"
+   ]
+  },
+  {
+   "text": "Силикон 30AWGчерный",
+   "words": [
+    "силикон",
+    "30awgчерный"
+   ]
+  }
+ ],
+ "split": [
+  {
+   "label": "ПВВС 4x0,35мм, черный",
+   "mark": "ПВВС 4x0,35мм",
+   "colour": "черный"
+  },
+  {
+   "label": "UL1061 28AWG Жёлто-зелёный",
+   "mark": "UL1061 28AWG",
+   "colour": "Жёлто-зелёный"
+  },
+  {
+   "label": "НВ4 0,2 бело-синий",
+   "mark": "НВ4 0,2",
+   "colour": "бело-синий"
+  },
+  {
+   "label": "ПВВС 2x0,35 кр",
+   "mark": "ПВВС 2x0,35 кр",
+   "colour": ""
+  },
+  {
+   "label": "красный",
+   "mark": "красный",
+   "colour": ""
+  },
+  {
+   "label": "КСПВГ 4x0,08",
+   "mark": "КСПВГ 4x0,08",
+   "colour": ""
+  },
+  {
+   "label": "Силиконовый 30AWG черный",
+   "mark": "Силиконовый 30AWG",
+   "colour": "черный"
+  },
+  {
+   "label": "МС 16-13 0,35 серебро",
+   "mark": "МС 16-13 0,35",
+   "colour": "серебро"
+  },
+  {
+   "label": "ПВВС 4x0,35 , красный ",
+   "mark": "ПВВС 4x0,35",
+   "colour": "красный"
+  },
+  {
+   "label": "ПВВС 4x0,35 тёмно-синий",
+   "mark": "ПВВС 4x0,35",
+   "colour": "тёмно-синий"
+  },
+  {
+   "label": "Кабель серый",
+   "mark": "Кабель",
+   "colour": "серый"
+  },
+  {
+   "label": "ПВВС 4x0,35 NAVY",
+   "mark": "ПВВС 4x0,35 NAVY",
+   "colour": ""
+  }
+ ],
+ "finds": [
+  {
+   "name": "ПВВС 4x0,35мм, черный",
+   "rows": [
+    {
+     "mark": "ПВВС 4×0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2×0,35",
+     "color": ""
+    },
+    {
+     "mark": "ParLan Patch U/UTP Cat5e PVC 4х2х0,60",
+     "color": ""
+    }
+   ],
+   "match": "ПВВС 4×0,35",
+   "colour": "черный",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "ПВВС 4х0,35 мм²",
+   "rows": [
+    {
+     "mark": "ПВВС 4×0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2×0,35",
+     "color": ""
+    }
+   ],
+   "match": "ПВВС 4×0,35",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "пввс 4X0.35мм2",
+   "rows": [
+    {
+     "mark": "ПВВС 4×0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2×0,35",
+     "color": ""
+    }
+   ],
+   "match": "ПВВС 4×0,35",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "ПВВС 2x0,35",
+   "rows": [
+    {
+     "mark": "ПВВС 4×0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2×0,35",
+     "color": ""
+    }
+   ],
+   "match": "ПВВС 2×0,35",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "ПВВС 4x0,35",
+   "rows": [
+    {
+     "mark": "ПВВС 2×0,35",
+     "color": ""
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "Силиконовый 30AWG черный",
+   "rows": [
+    {
+     "mark": "Силиконовый провод 30AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "Силиконовый провод 30AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "Силиконовый провод 28AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "Силиконовый провод 28AWG",
+     "color": "чёрный"
+    }
+   ],
+   "match": "Силиконовый провод 30AWG",
+   "colour": "черный",
+   "rowColor": "чёрный",
+   "similar": []
+  },
+  {
+   "name": "Силикон 28 AWG красный",
+   "rows": [
+    {
+     "mark": "Силиконовый провод 30AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "Силиконовый провод 30AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "Силиконовый провод 28AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "Силиконовый провод 28AWG",
+     "color": "чёрный"
+    }
+   ],
+   "match": "Силиконовый провод 28AWG",
+   "colour": "красный",
+   "rowColor": "красный",
+   "similar": []
+  },
+  {
+   "name": "Силиконовый 22AWG черный",
+   "rows": [
+    {
+     "mark": "Силиконовый провод 30AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "Силиконовый провод 30AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "Силиконовый провод 28AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "Силиконовый провод 28AWG",
+     "color": "чёрный"
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "Силикон 30AWG",
+   "rows": [
+    {
+     "mark": "Силиконовый провод 30AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "Силиконовый провод 30AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "Силиконовый провод 28AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "Силиконовый провод 28AWG",
+     "color": "чёрный"
+    }
+   ],
+   "match": "Силиконовый провод 30AWG",
+   "colour": "",
+   "rowColor": "красный",
+   "similar": []
+  },
+  {
+   "name": "Силиконовый провод 30AWG, красный",
+   "rows": [
+    {
+     "mark": "Силиконовый провод 30AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "Силиконовый провод 30AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "Силиконовый провод 28AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "Силиконовый провод 28AWG",
+     "color": "чёрный"
+    }
+   ],
+   "match": "Силиконовый провод 30AWG",
+   "colour": "красный",
+   "rowColor": "красный",
+   "similar": []
+  },
+  {
+   "name": "ParLan Patch U/UTP Cat5e PVC 4x2x0,60",
+   "rows": [
+    {
+     "mark": "ParLan Patch U/UTP Cat5e PVC 4х2х0,60",
+     "color": ""
+    }
+   ],
+   "match": "ParLan Patch U/UTP Cat5e PVC 4х2х0,60",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "ParLan Patch U/UTP Cat5e 4x2x0,60",
+   "rows": [
+    {
+     "mark": "ParLan Patch U/UTP Cat5e PVC 4х2х0,60",
+     "color": ""
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": [
+    "ParLan Patch U/UTP Cat5e PVC 4х2х0,60"
+   ]
+  },
+  {
+   "name": "ParLan Patch U/UTP Cat5e 4x2x0,60",
+   "rows": [
+    {
+     "mark": "ParLan Patch U/UTP Cat5e PVC 4х2х0,60",
+     "color": ""
+    },
+    {
+     "mark": "ParLan Patch U/UTP Cat5e LSZH 4х2х0,60",
+     "color": ""
+    },
+    {
+     "mark": "ParLan Patch U/UTP Cat5e PVC LSZH 4х2х0,60",
+     "color": ""
+    },
+    {
+     "mark": "ParLan Patch U/UTP Cat5e PE 4х2х0,60",
+     "color": ""
+    },
+    {
+     "mark": "ParLan Patch U/UTP Cat5e PVC нг 4х2х0,60",
+     "color": ""
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": [
+    "ParLan Patch U/UTP Cat5e LSZH 4х2х0,60",
+    "ParLan Patch U/UTP Cat5e PE 4х2х0,60",
+    "ParLan Patch U/UTP Cat5e PVC 4х2х0,60"
+   ]
+  },
+  {
+   "name": "ParLan Patch",
+   "rows": [
+    {
+     "mark": "ParLan Patch U/UTP Cat5e PVC 4х2х0,60",
+     "color": ""
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": [
+    "ParLan Patch U/UTP Cat5e PVC 4х2х0,60"
+   ]
+  },
+  {
+   "name": "МС 16-13 0,35 серебро",
+   "rows": [
+    {
+     "mark": "МС 16-13 0,35",
+     "color": "белый"
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": [
+    "МС 16-13 0,35"
+   ]
+  },
+  {
+   "name": "МС 16-13 0,35 серебро",
+   "rows": [
+    {
+     "mark": "МС 16-13 0,35",
+     "color": "серебристый"
+    }
+   ],
+   "match": "МС 16-13 0,35",
+   "colour": "серебро",
+   "rowColor": "серебристый",
+   "similar": []
+  },
+  {
+   "name": "МС 16-13 0,35 белый",
+   "rows": [
+    {
+     "mark": "МС 16-13 0,35",
+     "color": "белый"
+    }
+   ],
+   "match": "МС 16-13 0,35",
+   "colour": "белый",
+   "rowColor": "белый",
+   "similar": []
+  },
+  {
+   "name": "МС 16-13 0,35",
+   "rows": [
+    {
+     "mark": "МС 16-13 0,35",
+     "color": "белый"
+    }
+   ],
+   "match": "МС 16-13 0,35",
+   "colour": "",
+   "rowColor": "белый",
+   "similar": []
+  },
+  {
+   "name": "ПВВС 4х0,35",
+   "rows": [
+    {
+     "mark": "ПВВС 4×0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 4x0.35",
+     "color": ""
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": [
+    "ПВВС 4x0.35",
+    "ПВВС 4×0,35"
+   ]
+  },
+  {
+   "name": "ПВВС 2x0,35",
+   "rows": [
+    {
+     "mark": "ПВВС 2x0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2x0,35-0,66",
+     "color": ""
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "UL1007 28AWG",
+     "color": ""
+    }
+   ],
+   "match": "ПВВС 2x0,35",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "ПВВС 2x0,35-0,66",
+   "rows": [
+    {
+     "mark": "ПВВС 2x0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2x0,35-0,66",
+     "color": ""
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "UL1007 28AWG",
+     "color": ""
+    }
+   ],
+   "match": "ПВВС 2x0,35-0,66",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "ПВВС 2x0,35-0,66",
+   "rows": [
+    {
+     "mark": "ПВВС 2x0,35",
+     "color": ""
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "UL1007 24AWG красный",
+   "rows": [
+    {
+     "mark": "ПВВС 2x0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2x0,35-0,66",
+     "color": ""
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "UL1007 28AWG",
+     "color": ""
+    }
+   ],
+   "match": "UL1007 24AWG",
+   "colour": "красный",
+   "rowColor": "красный",
+   "similar": []
+  },
+  {
+   "name": "UL1007 24AWG Чёрный",
+   "rows": [
+    {
+     "mark": "ПВВС 2x0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2x0,35-0,66",
+     "color": ""
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "UL1007 28AWG",
+     "color": ""
+    }
+   ],
+   "match": "UL1007 24AWG",
+   "colour": "Чёрный",
+   "rowColor": "чёрный",
+   "similar": []
+  },
+  {
+   "name": "UL1007 24AWG жёлтый",
+   "rows": [
+    {
+     "mark": "ПВВС 2x0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2x0,35-0,66",
+     "color": ""
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "UL1007 28AWG",
+     "color": ""
+    }
+   ],
+   "match": "UL1007 24AWG",
+   "colour": "жёлтый",
+   "rowColor": "красный",
+   "similar": []
+  },
+  {
+   "name": "UL1007 28AWG красный",
+   "rows": [
+    {
+     "mark": "ПВВС 2x0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2x0,35-0,66",
+     "color": ""
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "UL1007 28AWG",
+     "color": ""
+    }
+   ],
+   "match": "UL1007 28AWG",
+   "colour": "красный",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "UL1007 26AWG красный",
+   "rows": [
+    {
+     "mark": "ПВВС 2x0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2x0,35-0,66",
+     "color": ""
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "красный"
+    },
+    {
+     "mark": "UL1007 24AWG",
+     "color": "чёрный"
+    },
+    {
+     "mark": "UL1007 28AWG",
+     "color": ""
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "ПВВС",
+   "rows": [
+    {
+     "mark": "ПВВС 4×0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2×0,35",
+     "color": ""
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "",
+   "rows": [
+    {
+     "mark": "ПВВС 4×0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2×0,35",
+     "color": ""
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  },
+  {
+   "name": "Кабель ПВВС 4x0,35",
+   "rows": [
+    {
+     "mark": "ПВВС 4×0,35",
+     "color": ""
+    },
+    {
+     "mark": "ПВВС 2×0,35",
+     "color": ""
+    }
+   ],
+   "match": "",
+   "colour": "",
+   "rowColor": "",
+   "similar": []
+  }
+ ]
+}

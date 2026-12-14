@@ -2,7 +2,16 @@
  * Поиск записи БД.ПРОВ по позиции состава (генератор техкарт: форма и пакетная генерация — одна функция).
  * Состав и база пишут одну марку по-разному: «НВ4 0,2 красный» ↔ «НВ-4 0,20» + Цвет «красный», «ПВВС 4x0,35» ↔ «ПВВС 4×0,35»,
  * «Силикон 28AWG белый» ↔ «Силиконовый провод 28AWG» + Цвет. Записи базы не переименовываются — искать надо терпимо.
+ *
+ * 14.12.2026: порядок такой же, как у ЭТК на сервере (wireMarks.ts = wire_marks.py), и поиск по вхождению убран:
+ *  1) единое правило марки (`WireMarks`): регистр и «ё», x/х/×, запятая/точка, «мм/мм²», цвет в конце названия выбирает строку,
+ *     «Силикон / Силиконовый / Силиконовый провод» + AWG;
+ *  2) та же марка с иным написанием числа (0,2 = 0,20), дефиса и слова «провод» — `cableMatchKey` (один и тот же провод);
+ *  3) «Артикул поставщика» — целым словом; 4) явный алиас владельца (CABLE_ALIASES_).
+ *  Марка, что лишь входит в длинное наименование («ПВВС 2x0,35» в «ПВВС 2x0,35-0,66»), больше не берётся: ничего не найдено,
+ *  а строки, чья марка только добавляет слова, — `similar` (подсказка в форме; значения из них не берутся).
  */
+import { cableKey, pickWireRow, WireMarks } from "./wireMarks";
 
 const COLOR_STEMS_ = ["красн", "черн", "бел", "син", "желт", "зелен", "коричнев", "оранжев", "фиолет", "голуб", "сер", "розов", "прозрачн", "натуральн"];
 const COLOR_END_ = "(?:ый|ий|ой|ая|ое|ые|ие)";
@@ -38,30 +47,48 @@ export function cableColorStem(value: string): string {
 
 export type CableMatchRec = { mark: string; color?: string; supplierCodes?: string[] };
 
-/** Запись БД.ПРОВ позиции состава по её артикулу и наименованию:
- *  1) марка совпала по ключу; 2) совпал «Артикул поставщика»; 3) явный алиас (CABLE_ALIASES_);
- *  4) самая длинная марка (≥ 4 знаков), входящая в текст позиции.
- *  Записей одной марки несколько (строка на цвет) — берётся с тем же цветом, что в позиции, иначе первая. */
-export function matchCableRec<T extends CableMatchRec>(recs: T[], texts: string[]): T | null {
+export type CableLookup<T> = { rec: T | null; /** Марки, что только добавляют слова к названию (не взяты) — для подсказки. */ similar: string[] };
+
+const indexes = new WeakMap<object, WireMarks>();
+const indexOf = (recs: CableMatchRec[]): WireMarks => {
+  let index = indexes.get(recs);
+  if (!index) indexes.set(recs, (index = WireMarks.ofRows(recs)));
+  return index;
+};
+
+const wholeWord = (text: string, code: string): boolean => {
+  const at = fold_(text).indexOf(fold_(code));
+  if (at < 0) return false;
+  const before = fold_(text)[at - 1], after = fold_(text)[at + fold_(code).length];
+  return !/[a-zа-я0-9]/.test(before || "") && !/[a-zа-я0-9]/.test(after || "");
+};
+
+/** Запись БД.ПРОВ позиции состава по её артикулу и наименованию (порядок — в шапке файла) и, когда записи нет, похожие марки.
+ *  Записей одной марки несколько (строка на цвет) — берётся с цветом из названия, иначе первая (как `pick_wire_row`). */
+export function lookupCableRec<T extends CableMatchRec>(recs: T[], texts: string[]): CableLookup<T> {
   const own = texts.map((t) => String(t || "")).filter((t) => t.trim());
-  if (!recs.length || !own.length) return null;
+  if (!recs.length || !own.length) return { rec: null, similar: [] };
+  const rowsOf = (key: string) => recs.filter((r) => cableKey(r.mark) === key);
+  let similar: string[] = [];
+  for (const text of own) {
+    const found = indexOf(recs).find(text);
+    if (found.key) return { rec: pickWireRow(rowsOf(found.key), found.colour), similar: [] };
+    if (!similar.length) similar = found.similar;
+  }
   const keys = own.map(cableMatchKey).filter(Boolean);
   const color = own.map(cableColorStem).find(Boolean) || "";
   const pick = (list: T[]) => (list.length ? list.find((r) => color && cableColorStem(r.color || "") === color) || list[0] : null);
-  const markKey = (r: T) => cableMatchKey(r.mark);
-  const byMark = pick(recs.filter((r) => { const k = markKey(r); return !!k && keys.includes(k); }));
-  if (byMark) return byMark;
-  const codeKey = (code: string) => cableMatchKey(code);
-  const bySupplier = pick(recs.filter((r) => (r.supplierCodes || []).some((code) => { const k = codeKey(code); return k.length >= 4 && keys.some((t) => t === k || t.includes(k)); })));
-  if (bySupplier) return bySupplier;
+  const byKey = pick(recs.filter((r) => { const k = cableMatchKey(r.mark); return !!k && keys.includes(k); }));
+  if (byKey) return { rec: byKey, similar: [] };
+  const bySupplier = pick(recs.filter((r) => (r.supplierCodes || []).some((code) => { const k = cableMatchKey(code); return k.length >= 4 && (keys.includes(k) || own.some((t) => wholeWord(t, code))); })));
+  if (bySupplier) return { rec: bySupplier, similar: [] };
   for (const [re, mark] of CABLE_ALIASES_) {
     if (!own.some((t) => re.test(t))) continue;
     const aliasKey = cableMatchKey(mark);
-    const hit = pick(recs.filter((r) => markKey(r) === aliasKey));
-    if (hit) return hit;
+    const hit = pick(recs.filter((r) => cableMatchKey(r.mark) === aliasKey));
+    if (hit) return { rec: hit, similar: [] };
   }
-  const text = keys.join("|");
-  const contained = recs.filter((r) => { const k = markKey(r); return k.length >= 4 && text.includes(k); });
-  const longest = contained.reduce((n, r) => Math.max(n, markKey(r).length), 0);
-  return pick(contained.filter((r) => markKey(r).length === longest));
+  return { rec: null, similar };
 }
+
+export const matchCableRec = <T extends CableMatchRec>(recs: T[], texts: string[]): T | null => lookupCableRec(recs, texts).rec;

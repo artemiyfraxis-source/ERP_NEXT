@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { cableColorStem, cableMatchKey, matchCableRec, type CableMatchRec } from "./cableMatch";
+import { cableColorStem, cableMatchKey, lookupCableRec, matchCableRec, type CableMatchRec } from "./cableMatch";
 import { cableRecFromFields } from "./tcGenLogic";
 
 // Строки БД.ПРОВ как их видит генератор: монтажные — строка на цвет (Марка + Цвет), многожильные — одна строка.
@@ -70,8 +70,19 @@ describe("запись БД.ПРОВ по позиции состава", () => 
     expect(find("CCCU-4G")).toBe("CCCU-4G|");
     expect(find("U/UTP 2x2x0,48", "Кабель ParLan Patch U/UTP Cat5e 2x2x0,48")).toBe("U/UTP 2x2x0,48|");
   });
-  it("марка внутри длинного наименования (самая длинная из подходящих)", () => {
-    expect(find("Кабель CCCU-4G серый 28AWG")).toBe("CCCU-4G|");
+  it("марка внутри длинного наименования больше не берётся (14.12.2026: поиска по вхождению нет)", () => {
+    expect(find("Кабель CCCU-4G серый 28AWG")).toBeNull();
+    // «ПВВС 2x0,35» не находится внутри «ПВВС 2x0,35-0,66» и наоборот — это разные провода.
+    const base = [rec("ПВВС 2x0,35"), rec("ПВВС 2x0,35-0,66"), rec("UL1007 28AWG", "красный")];
+    expect(matchCableRec(base, ["ПВВС 2x0,35-0,66"])?.mark).toBe("ПВВС 2x0,35-0,66");
+    expect(matchCableRec(base, ["ПВВС 2x0,35"])?.mark).toBe("ПВВС 2x0,35");
+    expect(matchCableRec([rec("ПВВС 2x0,35")], ["ПВВС 2x0,35-0,66"])).toBeNull();
+    expect(matchCableRec([rec("UL1007 28AWG", "красный")], ["UL1007 28AWG-S красный"])).toBeNull();
+  });
+  it("артикул поставщика — только целым словом, не куском числа", () => {
+    const base = [rec("Кабель Х 3x0,5", "", ["778899"])];
+    expect(matchCableRec(base, ["Кабель арт. 778899 серый"])?.mark).toBe("Кабель Х 3x0,5");
+    expect(matchCableRec(base, ["Кабель 7788990"])).toBeNull();
   });
   it("нет записи — null, пустая база — null", () => {
     expect(find("НВ-9 9,9 красный")).toBeNull();
@@ -80,6 +91,22 @@ describe("запись БД.ПРОВ по позиции состава", () => 
   it("цвета у позиции нет — первая запись марки; цвета в базе нет — она же", () => {
     expect(find("НВ4 0,2")).toBe("НВ-4 0,20|красный");
     expect(find("Силиконовый 22AWG зелёный")).toBe("UL3135 22AWG|красный");
+  });
+});
+
+describe("похожая строка вместо молчаливого совпадения", () => {
+  const base = [rec("ParLan Patch U/UTP Cat5e PVC 4х2х0,60"), rec("МС 16-13 0,35", "белый"), rec("ПВВС 4×0,35")];
+  it("марка, которая только добавляет слова, — подсказка, значения не берутся", () => {
+    expect(lookupCableRec(base, ["", "ParLan Patch U/UTP Cat5e 4x2x0,60"])).toEqual({ rec: null, similar: ["ParLan Patch U/UTP Cat5e PVC 4х2х0,60"] });
+  });
+  it("покрытие («серебро») не цвет строки без него: строка — подсказка", () => {
+    expect(lookupCableRec(base, ["МС 16-13 0,35 серебро"])).toEqual({ rec: null, similar: ["МС 16-13 0,35"] });
+    expect(lookupCableRec(base, ["МС 16-13 0,35 белый"]).rec?.mark).toBe("МС 16-13 0,35");
+  });
+  it("найденная строка — без подсказки, ненайденная без похожих — пусто", () => {
+    expect(lookupCableRec(base, ["ПВВС 4x0,35мм, черный"])).toMatchObject({ similar: [] });
+    expect(lookupCableRec(base, ["ПВВС 4x0,35мм, черный"]).rec?.mark).toBe("ПВВС 4×0,35");
+    expect(lookupCableRec(base, ["Кабель Z 9x9"])).toEqual({ rec: null, similar: [] });
   });
 });
 
