@@ -192,6 +192,27 @@ def test_chosen_lot_only_and_a_lot_in_another_unit_is_refused(env):
     assert reserved_on(factory, lookalike.id) == Decimal("330")
 
 
+def test_picked_articles_come_from_the_lots_and_a_different_article_is_a_substitute(env):
+    """«Набрано» (владелец 17.12.2026): артикулы взятых партий из базы, без повторов; не артикул КД — «замена»."""
+    client, factory, _sessions = env
+    exact = lot(factory, "PPM.26.000272", "300", article=NVI[0], name=NVI[1])
+    second = lot(factory, "PPM.26.000300", "1000", article=NVI[0], name=NVI[1])
+    lookalike = lot(factory, "PPM.26.000154", "500", article="НВ4 0,2 крас", name="Провод НВ4 0,2 красный", unit="м")
+    kb_kit(client, "КБ1", (*NVI, "400", "шт"), (*WIRE, "210", "м"))
+    kb_kit(client, "КБ2", (*NVI, "300", "шт"))
+    rows = items_of(client)
+    # Ничего не взято — пусто, без пометки.
+    assert (rows[NVI[1]]["picked_articles"], rows[NVI[1]]["substitute"]) == ([], False)
+    assert (rows[WIRE[1]]["picked_articles"], rows[WIRE[1]]["substitute"]) == ([], False)
+    assert take(client, item(NVI), item(WIRE, "м", lot_id=str(lookalike.id), only_lot=True)).status_code == 200
+    rows = items_of(client)
+    # Две партии артикула КД — один артикул, без «замены».
+    assert (rows[NVI[1]]["picked_articles"], rows[NVI[1]]["substitute"]) == ([NVI[0]], False)
+    assert (reserved_on(factory, exact.id), reserved_on(factory, second.id)) == (Decimal("300"), Decimal("400"))
+    # Взята партия другого артикула — её артикул и «замена».
+    assert (rows[WIRE[1]]["picked_articles"], rows[WIRE[1]]["substitute"]) == (["НВ4 0,2 крас"], True)
+
+
 def test_scanned_box_goes_first_then_the_other_exact_lots(env):
     client, factory, _sessions = env
     first = lot(factory, "PPM.26.000272", "300", article=NVI[0], name=NVI[1])

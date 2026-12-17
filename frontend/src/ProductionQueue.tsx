@@ -10,7 +10,7 @@ import { formatDay, formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
 import { useNarrow } from "./EtkSheetShell";
 import { DowntimeControl, StopDowntimeButton } from "./DowntimeControl";
-import { useOpenDowntimes } from "./downtimeApi";
+import { useOpenDowntimes, type Downtime } from "./downtimeApi";
 import { isFirst, requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
 import { hours, stepKey } from "./productionShared";
 import { parseServerTime, serverDay } from "./serverTime";
@@ -62,13 +62,22 @@ export function startRank(operation: ProductionOperation | undefined): number {
   return !operation || operation.first || !state || state === "ready" || state === "assembly" ? 0 : 1;
 }
 
-type QueueEntry = { key: string; title: string; day: number; part: number; rank: number; start: number; render: () => ReactNode };
+type QueueEntry = { key: string; title: string; day: number; part: number; rank: number; start: number; order?: string; position?: number; render: () => ReactNode };
 
 /** Порядок очереди: день (начатая — первой), в дне — что можно начать, затем по плановому началу; при равенстве — по
- *  ключу карточки, чтобы одинаковые не менялись местами от перечитывания к перечитыванию. */
-export function orderQueue<T extends Pick<QueueEntry, "day" | "part" | "rank" | "start"> & { key?: string }>(entries: T[]): T[] {
+ *  заданию (`order` — номер ПЗ) и месту операции в нём (`position`: ПФ 4, 5, 6, 7 по порядку, обход 17.12 MYOPS-16), в
+ *  последнюю очередь — по ключу карточки, чтобы одинаковые не менялись местами от перечитывания к перечитыванию. */
+export function orderQueue<T extends Pick<QueueEntry, "day" | "part" | "rank" | "start"> & { key?: string; order?: string; position?: number }>(entries: T[]): T[] {
   return [...entries].sort((left, right) => left.day - right.day || left.part - right.part || left.rank - right.rank || left.start - right.start
+    || (left.order ?? "").localeCompare(right.order ?? "", "ru", { numeric: true }) || (left.position ?? 0) - (right.position ?? 0)
     || (left.key ?? "").localeCompare(right.key ?? ""));
+}
+
+/** Окно плана нулевой длины (норма операции не задана — «время: нет в карте»): «план истёк» сразу после назначения
+ *  неправда (обход 17.12, MYOPS-18). */
+export function zeroWindow(start: string | null | undefined, finish: string | null | undefined): boolean {
+  const from = parseServerTime(start ?? null), to = parseServerTime(finish ?? null);
+  return Boolean(from && to && to.getTime() <= from.getTime());
 }
 
 // Очередь оператора (редизайн 10.12, макет «Мои задания на планшете»): сверху полоса «Сейчас» — начатая работа или та,
@@ -136,14 +145,15 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     const running = isRunning(task) ? session : null;
     const done = isDone(task);
     const finishAt = parseServerTime(plannedFinish);
+    const noNorm = zeroWindow(plannedStart, plannedFinish);
     const pf = isPfOperation(operation);
     // Ждёт этап-вход, а коробок нет: «Начать» нет, причина в колонке «Состояние» (владелец 16.10).
     const blocked = !operation.first && (operation.readiness?.state === "waiting_stage" || operation.readiness?.state === "waiting_master");
     const left = operation.remaining !== undefined && Number.isFinite(Number(operation.remaining))
       ? Number(operation.remaining) : Math.max(0, requiredOf(task, operation) - Number(operation.fact?.processed ?? 0));
     return {
-      task, operation, key: keyOf(task), share, plannedStart, plannedFinish, running, done, pf, blocked, left,
-      startAt: parseServerTime(plannedStart), late: Boolean(finishAt && finishAt < now && !done),
+      task, operation, key: keyOf(task), share, plannedStart, plannedFinish, running, done, pf, blocked, left, noNorm,
+      startAt: parseServerTime(plannedStart), late: Boolean(finishAt && finishAt < now && !done && !noNorm),
       stage: operationName(operation), state: cardState(operation, running, done, now),
       canStart: !readOnly && !running && !done && !session && !blocked,
       back: returnedBoxes.filter((box) => box.task_id === task.id && box.operation_id === operation.id),
@@ -240,6 +250,9 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     const own = ownPieces(task, operation);
     const good = Number(operation.fact?.good ?? 0) || 0;
     const scrap = Number(operation.fact?.defect ?? 0) || 0;
+    // «из 97»: сколько этап может сдать, если брак выше не вернётся (то же число, от которого сервер считает «осталось»).
+    const reachable = reachableOf(task, operation);
+    const losses = operation.readiness?.losses ?? "";
     const boxes = running?.input_boxes ?? [];
     const since = running ? formatMoment(instant(running.started_at)) : "";
     const worked = running ? clock(workedSeconds(sessionAt(running), now)) : "";
@@ -270,12 +283,13 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
           <div><dt>{own != null ? "Осталось сделать" : "Осталось по этапу"}</dt><dd className="mo-now-big">{job.left}{" "}шт</dd></div>
           {/* «Осталось» = нужно − (годные + брак): брак показан отдельно, чтобы числа сходились. */}
           {own != null
-            ? <div><dt>Сдано вами (годные и брак)</dt><dd className="mo-now-mid">{Math.max(0, own - job.left)} из {own}</dd></div>
-            : <div><dt>Сдано годных</dt><dd className="mo-now-mid">{good} из {requiredOf(task, operation)}</dd></div>}
+            ? <div><dt>Сдано вами (годные и брак)</dt><dd className="mo-now-mid">{ownHanded(operation)} из {own}</dd></div>
+            : <div><dt>Сдано годных</dt><dd className="mo-now-mid">{good} из {reachable}</dd></div>}
           {own == null && scrap > 0 && <div><dt>Брак</dt><dd className="mo-now-mid tone-warn">{scrap} шт</dd></div>}
           {boxes.length > 0 && <div><dt>{boxes.length > 1 ? "Коробки" : "Коробка"}</dt><dd className="mo-now-box">{boxes.join(", ")}</dd></div>}
           {!running && job.state && <div><dt>Состояние</dt><dd className={`mo-now-state ${job.state.tone}`}>{job.state.text}</dd></div>}
         </dl>
+        {losses && <div className="mo-now-loss tone-warn" role="note">{losses}</div>}
         {job.back.map((box) => <button type="button" key={box.id} className="mo-returned" onClick={() => onShowBox?.(box.id)}>Коробку {box.number} вернули с ОТК{box.return_reason ? `: ${box.return_reason}` : ""} — показать в «Коробки на исправление» ↑</button>)}
         {stopped && <DowntimeControl hideStop={canStopDowntime} taskId={task.id} operationId={operation.id} primary performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
         {startError?.key === job.key && <div className="error-banner" role="alert">{startError.text}</div>}
@@ -313,11 +327,11 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     ...active.map((task) => {
       const operation = task.operations[0];
       const started = Number(operation?.fact?.processed ?? 0) > 0 || Boolean(operation?.my_share?.started_at);
-      return { key: keyOf(task), task, ...entry(planOf(task), isRunning(task), started, startRank(operation)), render: () => null };
+      return { key: keyOf(task), task, order: task.number, position: operation?.position, ...entry(planOf(task), isRunning(task), started, startRank(operation)), render: () => null };
     }),
     ...activeGroups.map((group) => ({
       // Начата: идёт (в том числе у другого оператора) или уже что-то сдано — прошлый день тогда «Начато ранее», не «Просрочено».
-      key: `group:${group.id}`, group, ...entry(group.planned_start, runsGroup(group), Boolean(group.session) || cuttingRows(group).some((row) => Number(row.good || 0) > 0),
+      key: `group:${group.id}`, group, order: group.number, ...entry(group.planned_start, runsGroup(group), Boolean(group.session) || cuttingRows(group).some((row) => Number(row.good || 0) > 0),
         group.session || group.partial_view ? 1 : 0),
       render: () => null,
     })),
@@ -325,33 +339,50 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   // В полосе «Сейчас»: начатая работа; иначе работа с моим открытым простоем (полоса жёлтая, «Закончить простой» в ней);
   // иначе первая, которую можно начать; иначе первая в очереди.
   const startable = (item: Entry) => item.task ? jobOf(item.task).canStart : Boolean(item.group && !item.group.session && !item.group.partial_view && !session && !readOnly);
+  // Простой группы резки, начатый до «Начать», записан на задания её КБ: сначала ищем группу по операции простоя — иначе
+  // «Сейчас» уходило к чужому ПФ того же задания (OP-GROUP, #1468). Затем — простой своей работы по заданию, как прежде.
+  const myDowntimes = (downtimes ?? []).filter((down) => down.operator_id === performerId);
   const nowEntry = activeEntries.find((item) => item.title === NOW_RUNNING)
-    ?? activeEntries.find((item) => item.task && downtimes?.some((down) => down.task_id === item.task?.id && down.operator_id === performerId))
+    ?? activeEntries.find((item) => item.group && myDowntimes.some((down) => isGroupDowntime(down, item.group as CuttingGroup)))
+    ?? activeEntries.find((item) => item.task && myDowntimes.some((down) => down.task_id === item.task?.id))
     ?? activeEntries.find(startable) ?? activeEntries[0];
   const nextEntries = activeEntries.filter((item) => item !== nowEntry);
-  const finishedEntries: Entry[] = [
-    ...finished.map((task) => ({ key: keyOf(task), task, ...entry(planOf(task), false, true, 0), render: () => null })),
-    ...finishedGroups.map((group) => ({ key: `group:${group.id}`, group, ...entry(group.planned_start, false, true, 0), render: () => null })),
-  ].sort((left, right) => left.start - right.start || left.key.localeCompare(right.key));
+  // Выполненное — по времени сдачи (факт «закончил»), сданное позже — ниже; без факта — по плану.
+  const finishedEntries: Entry[] = orderQueue<Entry>([
+    ...finished.map((task) => ({ key: keyOf(task), task, order: task.number, position: task.operations[0]?.position,
+      ...entry(planOf(task), false, true, 0), day: 0, part: 0,
+      start: parseServerTime(task.operations[0]?.my_share?.finished_at ?? null)?.getTime() ?? parseServerTime(planOf(task))?.getTime() ?? Infinity, render: () => null })),
+    ...finishedGroups.map((group) => ({ key: `group:${group.id}`, group, order: group.number, ...entry(group.planned_start, false, true, 0), day: 0, part: 0, render: () => null })),
+  ]);
 
-  /** Строка таблицы: план · операция · КБ · осталось · состояние · одно действие. Нажатие на строку — ЭТК (группа — её карточка). */
-  const renderRow = (item: Entry) => {
+  /** Строка «Дальше»: план · операция · КБ · осталось · состояние · одно действие. Нажатие на строку — ЭТК (группа — её
+   *  карточка). Строка «Выполнено»: когда сдано (факт, «дд.мм чч:мм») · операция · КБ · сдано годных · брак. */
+  const renderRow = (item: Entry, finishedTable: boolean) => {
     if (item.group) {
       const group = item.group;
       const rows = cuttingRows(group);
       const left = group.progress ? Math.max(0, group.progress.pieces_total - group.progress.pieces_done) : rows.reduce((sum, row) => sum + Math.max(0, Number(row.operation_quantity) - Number(row.good) - Number(row.defects)), 0);
       const done = doneGroup(group);
-      const late = !done && Boolean(parseServerTime(group.planned_finish ?? null) && (parseServerTime(group.planned_finish ?? null) as Date) < now);
+      const noNorm = zeroWindow(group.planned_start, group.planned_finish);
+      const late = !done && !noNorm && Boolean(parseServerTime(group.planned_finish ?? null) && (parseServerTime(group.planned_finish ?? null) as Date) < now);
       const state = done ? { text: "выполнена", tone: "tone-neutral" } : group.session
         ? { text: runsGroup(group) ? (group.session.status === "Пауза" ? "простой" : "в работе") : `ведёт ${group.session.operator_name || "другой сотрудник"}`, tone: runsGroup(group) ? "tone-ok" : "tone-warn" }
         : group.partial_view ? { text: "видна часть группы", tone: "tone-warn" } : { text: "можно начать", tone: session ? "tone-neutral" : "tone-ok" };
       const open = () => setGroupOpen(group.id);
+      const title = <td className="mo-col-op"><button type="button" className="link-button" aria-haspopup="dialog" onClick={(event) => { event.stopPropagation(); open(); }}>{cuttingTitle(group)}</button></td>;
+      if (finishedTable) {
+        const sum = (field: "good" | "defects") => rows.reduce((total, row) => total + (Number(row[field]) || 0), 0);
+        return <tr key={item.key} className="mo-row done" onClick={open}>
+          <td className="mo-col-time">—</td>{title}<td className="mo-col-kb">{group.project}</td>
+          <td className="mo-col-qty">{sum("good")}</td><td className="mo-col-qty">{sum("defects") || "—"}</td>
+        </tr>;
+      }
       return <tr key={item.key} className={`mo-row${late ? " late" : ""}${done ? " done" : ""}`} onClick={open}>
-        <td className="mo-col-time">{clockOf(group.planned_start)}</td>
-        <td className="mo-col-op"><button type="button" className="link-button" aria-haspopup="dialog" onClick={(event) => { event.stopPropagation(); open(); }}>{cuttingTitle(group)}</button></td>
+        <td className="mo-col-time">{clockOf(group.planned_start)}{noNorm && <small className="mo-no-norm">норма не задана</small>}</td>
+        {title}
         <td className="mo-col-kb">{group.project}</td>
         <td className="mo-col-qty">{done ? "—" : left}</td>
-        <td className={`mo-col-state ${state.tone}`}>{state.text}</td>
+        <td className={`mo-col-state ${state.tone}`}><span className="mo-state-text">{state.text}</span></td>
         <td className="mo-col-act">{startable(item) && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={(event) => {
           event.stopPropagation();
           void mutate(group.id, () => productionApi.startCuttingGroup(group.id, group.version, { onBehalfOf, key: `cut:${group.id}:${group.version}:start` }));
@@ -361,14 +392,25 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     const job = jobOf(item.task as ProductionTask);
     const stopped = downtimeOf(job.task);
     const open = () => setEtkOpen(job.key);
+    const title = <td className="mo-col-op"><button type="button" className="link-button" aria-haspopup="dialog" onClick={(event) => { event.stopPropagation(); open(); }}>{job.stage}</button></td>;
+    if (finishedTable) {
+      const defect = Number(job.operation.fact?.defect ?? 0) || 0;
+      // Время — факт «закончил» доли, с датой (обход 17.12, MYOPS-17: показывалось начало плана 08.12 без даты).
+      return <tr key={item.key} className="mo-row done" onClick={open}>
+        <td className="mo-col-time">{momentOf(job.share?.finished_at)}</td>{title}<td className="mo-col-kb">{taskItemLabel(job.task)}</td>
+        <td className="mo-col-qty">{Number(job.operation.fact?.good ?? 0) || 0}</td><td className="mo-col-qty">{defect || "—"}</td>
+      </tr>;
+    }
+    const stateText = stopped ? `простой: ${stopped.reason_name.toLowerCase()}` : job.state?.text ?? "";
     return <tr key={item.key} className={`mo-row${job.late ? " late" : ""}${job.done ? " done" : ""}${job.blocked ? " waiting" : ""}${job.back.length ? " returned" : ""}`} onClick={open}>
-      <td className="mo-col-time">{job.done ? clockOf(job.share?.finished_at ?? job.plannedStart) : clockOf(job.plannedStart)}</td>
-      <td className="mo-col-op"><button type="button" className="link-button" aria-haspopup="dialog" onClick={(event) => { event.stopPropagation(); open(); }}>{job.stage}</button></td>
+      <td className="mo-col-time">{clockOf(job.plannedStart)}{job.noNorm && <small className="mo-no-norm">норма не задана</small>}</td>
+      {title}
       <td className="mo-col-kb">{taskItemLabel(job.task)}</td>
       <td className="mo-col-qty">{job.done ? "—" : job.left}</td>
-      {/* Пока идёт другая работа, «можно начать» не зелёное: начать сейчас нельзя (причина — над таблицей). */}
+      {/* Пока идёт другая работа, «можно начать» не зелёное: начать сейчас нельзя (причина — над таблицей). Длинная
+          причина — не больше двух строк, целиком — в подсказке и в окне ЭТК (MYOPS-10). */}
       <td className={`mo-col-state ${stopped ? "tone-warn" : session && !job.running && job.state?.tone === "tone-ok" ? "tone-neutral" : job.state?.tone ?? ""}`}>
-        {stopped ? `простой: ${stopped.reason_name.toLowerCase()}` : job.state?.text ?? ""}
+        <span className="mo-state-text" title={stateText}>{stateText}</span>
         {startError?.key === job.key && job.key !== nowEntry?.key && <span className="mo-row-error" role="alert">{startError.text}</span>}
         {job.back.map((box) => <button type="button" key={box.id} className="mo-returned-chip" onClick={(event) => { event.stopPropagation(); onShowBox?.(box.id); }}>вернули коробку {box.number} ↑</button>)}
       </td>
@@ -377,16 +419,18 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   };
   const renderTable = (entries: Entry[], label: string, days: boolean) => {
     let last: string | null = null;
-    return <div className="mo-table-wrap"><table className="mo-table" aria-label={label}>
-      <thead><tr><th className="mo-col-time">{days ? "План" : "Когда"}</th><th>Операция</th><th>КБ</th><th className="mo-col-qty">Осталось, шт</th><th>Состояние</th><th className="mo-col-act" aria-label="Действие" /></tr></thead>
+    const head = days
+      ? <tr><th className="mo-col-time">План</th><th className="mo-col-op">Операция</th><th className="mo-col-kb">КБ</th><th className="mo-col-qty">Осталось, шт</th><th className="mo-col-state">Состояние</th><th className="mo-col-act" aria-label="Действие" /></tr>
+      : <tr><th className="mo-col-time mo-col-when">Сдано</th><th className="mo-col-op">Операция</th><th className="mo-col-kb">КБ</th><th className="mo-col-qty">Сдано годных, шт</th><th className="mo-col-qty">Брак, шт</th></tr>;
+    return <div className="mo-table-wrap"><table className={`mo-table${days ? "" : " mo-table-done"}`} aria-label={label}>
+      <thead>{head}</thead>
       <tbody>{entries.map((item) => {
         const header = days && item.title !== last ? <tr key={`day:${item.key}`} className="mo-day-row"><th colSpan={6} scope="rowgroup" role="heading" aria-level={3} className="mo-day">{item.title}</th></tr> : null;
         last = item.title;
-        return <Fragment key={item.key}>{header}{renderRow(item)}</Fragment>;
+        return <Fragment key={item.key}>{header}{renderRow(item, !days)}</Fragment>;
       })}</tbody>
     </table></div>;
   };
-
   // Окна — одно на очередь: ЭТК с подробностями, «Начать работу» (выбор коробок), «Сдать работу», карточка группы.
   const etkJob = etkOpen && taskByKey.get(etkOpen) ? jobOf(taskByKey.get(etkOpen) as ProductionTask) : null;
   const downtimeJob = downtimeFor && taskByKey.get(downtimeFor) ? jobOf(taskByKey.get(downtimeFor) as ProductionTask) : null;
@@ -403,7 +447,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     {nowGroup && renderGroup(nowGroup, true)}
     {nextEntries.length > 0 && <section className="mo-next" aria-label="Дальше">
       <div className="mo-next-head"><h2>Дальше</h2>
-        {!readOnly && session && nextEntries.some((item) => item.task ? !jobOf(item.task).blocked : !item.group?.session) && <span className="mo-why">Следующую работу можно начать после «Сдать…»</span>}</div>
+        {!readOnly && session && nextEntries.some((item) => item.task ? !jobOf(item.task).blocked : !item.group?.session) && <span className="mo-why">{nextHint(session, cuttingGroups)}</span>}</div>
       {renderTable(nextEntries, "Дальше", true)}
     </section>}
     {/* Идёт работа вне очереди (задание отменили) — её панель вверху страницы; «всё сдано» тогда неправда. */}
@@ -434,7 +478,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     {downtimeJob && <DowntimeControl windowed formOpen onFormClose={() => setDowntimeFor("")} title={downtimeJob.where} taskId={downtimeJob.task.id} operationId={downtimeJob.operation.id}
       performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
     {/* «Сдать…» — одно нажатие и окно (владелец 22.10), не форма, раскрывающаяся в карточке. */}
-    {!readOnly && submitJob?.running && <PageWindow label="Сдать работу" size="s" close={() => setCloseAsk((count) => count + 1)}>
+    {!readOnly && submitJob?.running && <PageWindow label="Сдать работу" size="s" initialFocus='input[name="good"]' close={() => setCloseAsk((count) => count + 1)}>
       <div className="panel mo-submit-window">
         <div className="manual-stock-head"><div><h2>Сдать работу</h2><small>{submitJob.where}</small></div>
           <button type="button" className="win-x" aria-label="Закрыть" onClick={() => setCloseAsk((count) => count + 1)}>×</button></div>
@@ -449,16 +493,55 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
         <StartWorkForm task={startJob.task} operation={startJob.operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onStarted={() => setStarting("")} onCancel={() => setStarting("")} />
       </div>
     </PageWindow>}
+    {/* Окно группы — как окно ЭТК: заголовок и × в шапке (обход 17.12, MYOPS-12: закрывалось только Esc и щелчком мимо). */}
     {openGroup && <PageWindow label={cuttingTitle(openGroup)} size="table" dismissable close={() => setGroupOpen("")}>
-      <div className="mo-group-window">{renderGroup(openGroup)}</div>
+      <div className="panel mo-group-window">
+        <div className="manual-stock-head"><div><h2>{cuttingTitle(openGroup)}</h2><small>{openGroup.project}{openGroup.site ? ` · ${openGroup.site}` : ""}{openGroup.planned_start ? ` · план ${windowText(instant(openGroup.planned_start), instant(openGroup.planned_finish))}` : ""}</small></div>
+          <button type="button" className="win-x" aria-label="Закрыть" onClick={() => setGroupOpen("")}>×</button></div>
+        {renderGroup(openGroup)}
+      </div>
     </PageWindow>}
   </div>;
+}
+
+/** Простой этой группы резки: записан на одну из её строк (операцию КБ) или — если КБ с этой строкой уже вышла из группы —
+ *  узнаётся по самой группе: сервер пишет простой группы с `item` «Группа резки» и номером группы в `task_number`. */
+export function isGroupDowntime(down: Pick<Downtime, "operation_id" | "item" | "task_number">, group: CuttingGroup): boolean {
+  if (down.item === "Группа резки" && down.task_number === group.number) return true;
+  return Boolean(down.operation_id && cuttingRows(group).some((row) => row.operation_id === down.operation_id));
 }
 
 /** «09:06» — время плана в строке; день — в заголовке дня таблицы. */
 function clockOf(value: string | null | undefined): string {
   const text = formatMoment(instant(value ?? null));
   return text ? text.slice(-5) : "—";
+}
+
+/** «17.12 12:10» — момент с датой (в «Выполнено» заголовков дней нет); нет момента — «—». */
+function momentOf(value: string | null | undefined): string {
+  return formatMoment(instant(value ?? null)) || "—";
+}
+
+/** Подсказка над «Дальше», пока идёт работа: какую кнопку нажать, чтобы начать следующую. У группы резки по КБ главная
+ *  кнопка — «Готово…», у этикеток и трубок — «Сдать…», у сводной группы строки отмечают в её таблице. */
+export function nextHint(session: Pick<ProductionWorkSession, "cutting_group_id">, groups: readonly CuttingGroup[]): string {
+  const group = session.cutting_group_id ? groups.find((item) => item.id === session.cutting_group_id) : undefined;
+  if (!group) return "Следующую работу можно начать после «Сдать…»";
+  const look = cuttingLook(group);
+  if (look === "batch") return "Следующую работу можно начать, когда группа будет сделана";
+  return `Следующую работу можно начать после «${look === "cut" || look === "mixed" ? "Готово…" : "Сдать…"}» в группе`;
+}
+
+/** «из 97»: сколько этап может сдать, если брак выше по графу не вернётся (сервер, `reachable_quantity`); нет поля — нужное. */
+export function reachableOf(task: ProductionTask, operation: ProductionOperation): number {
+  const value = Number(operation.reachable_quantity);
+  return operation.reachable_quantity !== undefined && operation.reachable_quantity !== "" && Number.isFinite(value) ? value : requiredOf(task, operation);
+}
+
+/** Сдано самим монтажником по его доле (годные + брак) — число сервера `my_share.output`, а не «доля − остаток»
+ *  (обход 17.12, MYOPS-02: «Сдано вами 3 из 40» у того, кто ничего не сдавал). */
+export function ownHanded(operation: ProductionOperation): number {
+  return Number(operation.my_share?.output ?? 0) || 0;
 }
 
 /** Название группы резки в строке очереди: вид работы, группа, сколько КБ. */
@@ -516,8 +599,7 @@ export function handedText(task: ProductionTask, operation: ProductionOperation)
   const defect = Number(operation.fact?.defect ?? 0) || 0;
   const required = requiredOf(task, operation);
   const own = ownPieces(task, operation);
-  const left = Number(operation.remaining);
-  const mine = own != null && operation.remaining !== undefined && Number.isFinite(left) ? Math.max(0, own - left) : null;
+  const mine = own != null ? ownHanded(operation) : null;
   if (mine != null && own != null) {
     if (!mine && !good) return "";
     return `сдано вами ${mine} из ${own} · по этапу ${good} из ${required}${defect ? `, брак ${defect}` : ""}`;

@@ -40,7 +40,7 @@ it("shows the КБ on every row, separators, header facts and progress", () => {
   expect(within(table).getByText(/Заправьте HB4 1,5 красный/)).toBeTruthy();
   expect(within(table).getByText("нет в ЭТК: режим зачистки")).toBeTruthy();
   expect(screen.getByText("1 из 2")).toBeTruthy();
-  expect(screen.getByText(/5 из 12 шт/)).toBeTruthy();
+  expect(screen.getByText("5 из 12")).toBeTruthy();
   expect(screen.getByText("Резка и зачистка ОБ.019 · № 3")).toBeTruthy();
   expect(screen.getByText("Макарова Полина")).toBeTruthy();
   expect(screen.getByText("ПЗ-004…ПЗ-009")).toBeTruthy();

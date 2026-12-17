@@ -246,7 +246,7 @@
   .kit-grid thead { display: none; }
   .kit-grid tr.kit-row { display: grid; grid-template-columns: 44px repeat(3, minmax(0, 1fr)) auto; gap: 4px 8px; padding: 10px 12px;
     border-bottom: 1px solid var(--border);
-    grid-template-areas: "chk name name name act" ". loc loc loc loc" ". marks marks marks marks" ". need got left left" ". grn grn free free" ". note note note note" "take take take take take"; }
+    grid-template-areas: "chk name name name act" ". loc loc loc loc" ". picked picked picked picked" ". marks marks marks marks" ". need got left left" ". grn grn free free" ". note note note note" "take take take take take"; }
   .kit-table .kit-grid tr.kit-row td { padding: 0; border: 0; background: transparent !important; box-shadow: none; min-width: 0; max-width: none; white-space: normal; }
   .kit-grid tr.kit-row.is-on { background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
   /* Артикул КД на телефоне не показывается: карточку узнают по позиции, скан ищет и по артикулу. */
@@ -255,6 +255,8 @@
   .kit-grid tr.kit-row td.kit-name { grid-area: name; font-weight: 500; }
   .kit-grid tr.kit-row td.kit-act { grid-area: act; }
   .kit-grid tr.kit-row td.loc { grid-area: loc; }
+  .kit-grid tr.kit-row td.kit-picked { grid-area: picked; position: static; width: auto; max-width: none; }
+  .kit-grid tr.kit-row td.kit-picked:empty { display: none; }
   .kit-grid tr.kit-row td.kit-need { grid-area: need; text-align: left; }
   .kit-grid tr.kit-row td.kit-got { grid-area: got; text-align: left; }
   .kit-grid tr.kit-row td.kit-left { grid-area: left; text-align: left; }
@@ -306,6 +308,33 @@
 .kit-grid td.kit-kb { min-width: 44px; padding: 4px 6px; border-left: 1px solid var(--card); font-weight: 500; }
 .kit-grid .kit-kb.is-first { border-left: 2px solid var(--border); }
 .kit-grid .kit-kb.is-last { border-right: 2px solid var(--border); }
+/* «Берём» и «⋯» (владелец 17.12.2026: «исправь кнопки»): кнопка строки одной ширины, прижата влево к «⋯», строки одной
+   высоты с кнопкой и без; взять со склада («Взять», «Выбрать…») — основная, с цветной рамкой и заливкой; «Есть, не
+   заведено…» — исключение (лежит в цеху, в ERP нет) — обычная кнопка без заливки. Без действия — пустая ячейка, не прочерк. */
+.kit-table { --kit-btn: 148px; --kit-picked: 184px; --kit-act: 44px; }
+@media (min-width: 641px) { .kit-grid tr.kit-row > td { height: 28px; } }
+.kit-grid .kit-act { box-sizing: border-box; max-width: var(--kit-act); }
+.kit-grid th.kit-take, .kit-grid td.kit-take { width: var(--kit-btn); min-width: var(--kit-btn); text-align: left; }
+@media (min-width: 641px) {
+  .kit-table .table-wrap .kit-grid :is(th, td).kit-take { padding-right: 2px; }
+  .kit-table .table-wrap .kit-grid :is(th, td).kit-act { padding-left: 2px; padding-right: 8px; text-align: left; }
+}
+.kit-grid .kit-take-one { width: var(--kit-btn); text-align: center; }
+.kit-grid .kit-take-one.is-main { border-color: color-mix(in srgb, var(--primary) 60%, var(--border)); background: color-mix(in srgb, var(--primary) 8%, var(--card)); }
+/* «Набрано» (владелец 17.12.2026) — между «Место» и «Позиция», закреплён с ними: артикул взятой партии из базы; не артикул
+   КД — метка «замена» и тон предупреждения. */
+.kit-grid .kit-picked { position: sticky; z-index: 1; left: calc(var(--kit-chk) + var(--kit-place)); width: var(--kit-picked); min-width: var(--kit-picked); max-width: var(--kit-picked); overflow: hidden; text-overflow: ellipsis; }
+.kit-table .table-wrap .kit-grid thead th.kit-picked { z-index: 3; }
+.kit-grid th.kit-name, .kit-grid td.kit-name { left: calc(var(--kit-chk) + var(--kit-place) + var(--kit-picked)); }
+.kit-grid td.kit-picked.is-sub { color: var(--chip-warning-fg); }
+/* Первый артикул режется многоточием, «замена» и «+N» видны всегда. */
+.kit-picked-in { display: flex; align-items: baseline; min-width: 0; }
+.kit-picked-art { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.kit-picked-more { flex: none; white-space: pre; }
+.kit-sub { flex: none; display: inline-block; margin-right: 6px; padding: 0 4px; border-radius: 4px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-family: system-ui, sans-serif; font-size: 11px; line-height: 16px; vertical-align: 1px; }
+@media (max-width: 1500px) { .kit-table { --kit-picked: 164px; } }
+@media (max-width: 1180px) { .kit-table { --kit-picked: 132px; --kit-btn: 136px; } .kit-grid th.kit-name, .kit-grid td.kit-name { min-width: 120px; max-width: 170px; } }
+@media (pointer: coarse) { .kit-table { --kit-act: 60px; } }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="none"] { color: var(--chip-danger-fg); background: var(--kb-none-bg); }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="part"] { color: var(--chip-warning-fg); background: var(--kb-part-bg); }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="ready"] { color: var(--chip-info-fg); background: var(--kb-ready-bg); }
