@@ -3077,8 +3077,9 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
     strip = config.get("strip") if operation_type == "cutWire" else op.get("strip") if operation_type in {"cutWireStrip", "cutWireCrimp", "stripCable"} else None
     if isinstance(strip, Mapping):
         fields["strip"] = {"a": bool(strip.get("a")), "b": bool(strip.get("b")), "lenA": strip.get("lenA") or "", "lenB": strip.get("lenB") or ""}
-        # Кабель в оболочке (владелец 15.10): кроме оболочки (lenA/lenB) зачищаются жилы — под обжим или пайку.
-        for key in ("coreA", "coreB"):
+        # Кабель в оболочке (владелец 15.10): кроме оболочки (lenA/lenB) зачищаются жилы — под обжим или пайку. Коаксиал
+        # под пайку (генератор G4, 17.12): ещё оплётка от торца (braidA/braidB), жилы — диэлектрик; нет поля — как раньше.
+        for key in ("coreA", "coreB", "braidA", "braidB"):
             if key in strip:
                 fields["strip"][key] = str(strip.get(key) or "")
         if operation_type == "cutWireCrimp" and op.get("tin"):
