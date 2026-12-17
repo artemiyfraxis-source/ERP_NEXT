@@ -1259,3 +1259,42 @@ def test_stage_with_an_unready_input_gets_one_before_previous_notice(production_
     assert [item.kind for item in plan.notices] == ["before_previous"]
     assert plan.notices[0].stage == 1 and "этапа 1" in plan.notices[0].text, plan.notices
     assert sum("предыдущего этапа" in text for text in plan.warnings) == 1
+
+
+# ── Имена в отказах «взял» и старых проверок (PB-MACHINE-NAMES) ────────────────────────────────────────
+
+def test_start_on_a_held_machine_names_who_holds_it_and_what_to_do(machine_shop):
+    """«Взял» у станка, который держит чужая открытая работа: монтажник видит станок, задание, этап, кто работает,
+    время и что делать."""
+    factory = machine_shop
+    first = _launch(factory, "КБ1", 1, at(21, 9))
+    _assign_on(factory, first, 1, (BORIS,), at(24, 10), at(21, 9))
+    second = _launch(factory, "КБ2", 1, at(21, 9))
+    second = _assign_on(factory, second, 1, (ANNA,), at(24, 14), at(21, 9))
+    _start(factory, second, ANNA, "Anna", at(24, 10, 30))
+
+    with pytest.raises(ResourceConflict) as refused:
+        _start(factory, _get(factory, first.id), BORIS, "Boris", at(24, 10, 40))
+
+    text = str(refused.value)
+    assert "станок" in text and "ПЗ-0002 · этап 1" in text and "работает: Anna" in text, text
+    assert "сначала нужно сдать или снять эту работу" in text and "24.09" in text, text
+
+
+def test_legacy_check_without_an_exact_machine_names_the_work_and_the_time(production_api):
+    """Старая проверка (назначение без точного станка): отказ называет задание, этап, кого и когда."""
+    from app.modules.production.resource_claims import ResourceKey, ResourceKind, ResourceWindow
+    from app.workflows.production_resource_context import SqlAlchemyProductionResourceContext
+
+    client, operator_id = production_api
+    clock(at(21, 9))
+    task = launch_from_card(client, "legacy-v1", "614К.1", "КБ13", 10, STAGES[:1]).json()["task"]
+    assign(client, task, 1, (operator_id,), "2026-09-24T10:00:00+03:00")
+    sessions = app.state.production_uow_factory().session_factory
+
+    with sessions() as session, pytest.raises(ResourceConflict) as refused:
+        SqlAlchemyProductionResourceContext(session).assert_legacy_available(
+            ResourceKey(ResourceKind.PERSON, str(operator_id)), ResourceWindow(at(24, 10, 30), at(24, 11, 30)))
+
+    text = str(refused.value)
+    assert "ПЗ-0001 · этап 1 (Оператор)" in text and "24.09 10:00–24.09 11:00" in text, text
