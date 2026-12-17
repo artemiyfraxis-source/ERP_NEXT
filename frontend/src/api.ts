@@ -1001,6 +1001,9 @@ export interface FulfillmentFoundItem {
   line_ids: string[]; picked_ids?: string[];
   /** «Набрано» (владелец 17.12.2026): артикулы взятых партий из базы, без повторов; `substitute` — не артикул КД. */
   picked_articles?: string[]; substitute?: boolean;
+  /** Сервер (`pick_relation`): same — то же написанное иначе; refined — уточнение артикула; unsure — сравнить не удалось;
+      replaced — замена (`substitute`). */
+  picked_relation?: "" | "same" | "refined" | "unsure" | "replaced";
 }
 /** «Взять» позиции на весь заказ: `lot_id` — выбранная («Выбрать…», `only_lot`) или отсканированная партия — первой. */
 export interface FulfillmentTakeItem { article: string; name: string; unit: string; lot_id?: string; only_lot?: boolean }
@@ -1843,7 +1846,8 @@ export interface CableAssemblyPassport {
   public_url?: string;
   /** Сборка из базы без задания (стенд ВАЦ): номер паспорта «дата-короткий номер», без заводского № и номера заказа. */
   adhoc?: { number: string; /** Выдан (закреплён заводской №): кто и когда. */ issued?: { at: string; by: string } | null;
-    /** Просмотр до выдачи: лист помечен «ПРОСМОТР», номер не закреплён. */ preview?: boolean } | null;
+    /** Просмотр до выдачи: лист помечен «ПРОСМОТР», номер не закреплён. */ preview?: boolean;
+    /** «без поправки на переход ВО.047» и кто задал ручную цепочку. */ note?: string | null; chain_set_by?: string | null } | null;
 }
 
 /** «Производство» → «Паспорта»: строка на проект. */

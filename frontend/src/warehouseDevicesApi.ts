@@ -58,6 +58,8 @@ export interface DocumentPrint {
   source: "upload" | "test" | "scan" | "passport";
   /** Цветная (true) или ч/б печать (0231); прежние задания — цветные. */
   color?: boolean;
+  /** Двусторонняя печать (0267); прежние задания — только паспорта. */
+  duplex?: boolean;
   pages: number;
   copies: number;
   printer: string;
@@ -101,17 +103,18 @@ export const warehouseDevicesApi = {
     api<PlainScan>(`${mfpPath(machineId)}/scan`, { method: "POST", body: JSON.stringify(fields) }),
   cancelScan: (id: string) => api<PlainScan>(`/api/stock/devices/scans/${encodeURIComponent(id)}`, { method: "DELETE" }),
   /** `key` — ключ повтора: тот же ключ с тем же запросом возвращает уже поставленное задание, а не печатает снова. */
-  print: (machineId: string, printer: string, copies: number, file: File, key: string, color = true) => {
+  print: (machineId: string, printer: string, copies: number, file: File, key: string, color = true, duplex?: boolean) => {
     const form = new FormData();
     form.append("file", file);
     const query = new URLSearchParams({ printer, copies: String(copies), idempotency_key: key, color: String(color) });
+    if (duplex !== undefined) query.set("duplex", String(duplex));
     return api<DocumentPrint>(`${mfpPath(machineId)}/print?${query}`, { method: "POST", body: form });
   },
   testPage: (machineId: string, printer: string, key: string, color = true) =>
     api<DocumentPrint>(`${mfpPath(machineId)}/print-test`, { method: "POST", body: JSON.stringify({ printer, idempotency_key: key, color }) }),
-  printScan: (scanId: string, printer: string, copies: number, key: string, color = true) =>
+  printScan: (scanId: string, printer: string, copies: number, key: string, color = true, duplex?: boolean) =>
     api<DocumentPrint>(`/api/stock/devices/scans/${encodeURIComponent(scanId)}/print`, {
-      method: "POST", body: JSON.stringify({ printer, copies, idempotency_key: key, color }) }),
+      method: "POST", body: JSON.stringify({ printer, copies, idempotency_key: key, color, ...(duplex === undefined ? {} : { duplex }) }) }),
   /** «Печатать паспорта ОТК» на этой очереди ПК; `printer: null` — снять. */
   passportPrinter: (machineId: string, printer: string | null, autoPrint: boolean) =>
     api<{ passport_printer: PassportPrinter | null }>(`${mfpPath(machineId)}/passport-printer`, {

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, UnknownResultError, type GeneratorDraftRecord } from "./api";
-import { buildMark, draftKey, type DraftServer, GeneratorDraftNote, OFFLINE_TEXT, useGeneratorDraft } from "./useGeneratorDraft";
+import { buildMark, draftKey, type DraftServer, GeneratorDraftNote, KEPT_TEXT, keptKey, OFFLINE_TEXT, useGeneratorDraft } from "./useGeneratorDraft";
 
 /** Сервер-стенд: черновики в памяти, версия +1 на запись, 409 на устаревшую версию; down — сервер недоступен. */
 function fakeServer() {
@@ -44,14 +44,14 @@ function fakeServer() {
 
 let server = fakeServer();
 
-type Props = { user?: string; index?: string; document?: Record<string, unknown> | null; seed?: string; auto?: string; api?: DraftServer | null };
+type Props = { user?: string; index?: string; document?: Record<string, unknown> | null; seed?: string; auto?: string; api?: DraftServer | null; validate?: (value: { text: string }) => boolean | "error" };
 
 /** Форма-стенд: засев при открытии КБ, как в генераторе (layout-эффект), поле ввода и «Создано» — успешная сборка. */
-function Form({ user = "u1", index = "КБ1", document = null, seed = "", auto, api }: Props) {
+function Form({ user = "u1", index = "КБ1", document = null, seed = "", auto, api, validate }: Props) {
   const [text, setText] = useState("");
   const value = useMemo(() => ({ text }), [text]);
   const draft = useGeneratorDraft({ user, project: "P-1", index, document, value, apply: (next) => setText(next.text),
-    server: api === undefined ? server : api });
+    server: api === undefined ? server : api, validate });
   useLayoutEffect(() => { setText(draft.open({ text: seed }).text); }, [index]); // eslint-disable-line react-hooks/exhaustive-deps
   // Автоподбор после засева (как stickTemplates) — не правка пользователя.
   useEffect(() => { if (auto) setText((current) => current + auto); }, [auto, index]);
@@ -391,4 +391,112 @@ it("keeps the draft only in the browser without a server layer", async () => {
   await settle(5000);
   expect(stored()).toMatchObject({ value: { text: "только здесь" } });
   expect(server.save).not.toHaveBeenCalled();
+});
+
+// 1462: черновик правильной формы, на котором генератор упал, не удаляется ни в браузере, ни на сервере — откладывается и
+// открывается снова по кнопке; неверный по форме — отбрасывается (TcGeneratorDraftBroken.test.tsx).
+it("keeps a draft the generator failed on: copies under their own keys, the server copy stays, nothing is saved until the person chooses", async () => {
+  const boom = (value: { text: string }) => (value.text === "сбой" ? "error" as const : true);
+  window.localStorage.setItem(KEY, JSON.stringify({ v: 1, rev: 2, savedAt: "2026-12-17T10:00:00Z", built: buildMark(null), value: { text: "сбой" }, server: 1, synced: true }));
+  server.put("сбой", 1, "2026-12-17T10:00:00Z");
+  render(<Form seed="засев" validate={boom} />);
+  await settle();
+  expect(screen.getByLabelText("Поле")).toHaveValue("засев");
+  expect(screen.getByText(KEPT_TEXT)).toBeInTheDocument();
+  expect(stored()).toBeNull();
+  expect(stored(keptKey(KEY))).toMatchObject({ value: { text: "сбой" } });
+  expect(stored(keptKey(KEY, "server"))).toMatchObject({ value: { text: "сбой" } });
+  expect(server.remove).not.toHaveBeenCalled();
+  // Пока не выбрано — правки формы не пишутся ни сюда, ни на сервер.
+  type("новое");
+  await settle(5000);
+  expect(stored()).toBeNull();
+  expect(server.text()).toBe("сбой");
+  fireEvent.click(screen.getByRole("button", { name: "Открыть черновик снова" }));
+  expect(screen.getByLabelText("Поле")).toHaveValue("сбой");
+  // Копии сборка не трогает — только человек.
+  expect(stored(keptKey(KEY))).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Создано" }));
+  expect(stored(keptKey(KEY))).not.toBeNull();
+  expect(stored(keptKey(KEY, "server"))).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Удалить сохранённую копию" }));
+  expect(stored(keptKey(KEY))).toBeNull();
+  expect(stored(keptKey(KEY, "server"))).toBeNull();
+});
+
+it("a local draft that crashes and an older server draft that works: the server one opens and edits are saved again", async () => {
+  server.put("хороший", 3, "2026-12-17T08:00:00Z");
+  window.localStorage.setItem(KEY, JSON.stringify({ v: 1, rev: 5, savedAt: "2026-12-17T09:00:00Z", built: buildMark(null), value: { text: "сбой" }, server: 3, synced: false }));
+  render(<Form seed="засев" validate={(value) => (value.text === "сбой" ? "error" : true)} />);
+  await settle(50);
+  expect(screen.getByLabelText("Поле")).toHaveValue("хороший");
+  expect(screen.getByText(/открыт черновик с сервера — правки сохраняются/)).toBeInTheDocument();
+  expect(stored(keptKey(KEY))).toMatchObject({ value: { text: "сбой" } });
+  type("хороший + правка");
+  await settle(5000);
+  expect(stored()).toMatchObject({ value: { text: "хороший + правка" } });
+  expect(server.text()).toBe("хороший + правка");
+  // «Собрать» отложенную копию не трогает.
+  fireEvent.click(screen.getByRole("button", { name: "Создано" }));
+  await settle(100);
+  expect(stored(keptKey(KEY))).toMatchObject({ value: { text: "сбой" } });
+});
+
+it("does not remove the original when the copy could not be written", async () => {
+  const boom = () => "error" as const;
+  window.localStorage.setItem(KEY, JSON.stringify({ v: 1, rev: 2, savedAt: "2026-12-17T10:00:00Z", built: buildMark(null), value: { text: "сбой" } }));
+  const setItem = window.localStorage.setItem.bind(window.localStorage);
+  const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation((k: string, v: string) => { if (k.includes("не-открылся")) throw new Error("quota"); setItem(k, v); });
+  render(<Form seed="засев" validate={(value) => (value.text === "сбой" ? boom() : true)} api={null} />);
+  await settle();
+  spy.mockRestore();
+  expect(stored()).toMatchObject({ value: { text: "сбой" } });
+  expect(screen.getByText(/отдельную копию записать не удалось — он оставлен на месте/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Удалить сохранённую копию" })).toBeNull();
+  type("новое");
+  await settle(3000);
+  expect(stored()).toMatchObject({ value: { text: "сбой" } });
+  // «Открыть черновик снова» открывает оставленный на месте оригинал.
+  fireEvent.click(screen.getByRole("button", { name: "Открыть черновик снова" }));
+  expect(screen.getByLabelText("Поле")).toHaveValue("сбой");
+});
+
+it("«Начать заново, старый удалить» removes the kept copies and the server draft", async () => {
+  window.localStorage.setItem(KEY, JSON.stringify({ v: 1, rev: 2, savedAt: "2026-12-17T10:00:00Z", built: buildMark(null), value: { text: "сбой" }, server: 1, synced: true }));
+  server.put("сбой", 1, "2026-12-17T10:00:00Z");
+  render(<Form seed="засев" validate={() => "error"} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Начать заново, старый удалить" }));
+  await settle();
+  expect(stored(keptKey(KEY))).toBeNull();
+  expect(stored(keptKey(KEY, "server"))).toBeNull();
+  expect(server.text()).toBeUndefined();
+});
+
+it("both drafts crash: no «Удалить сохранённую копию» while the choice is open; after «Открыть черновик снова» edits are saved", async () => {
+  server.put("сбой", 3, "2026-12-17T08:00:00Z");
+  window.localStorage.setItem(KEY, JSON.stringify({ v: 1, rev: 5, savedAt: "2026-12-17T09:00:00Z", built: buildMark(null), value: { text: "сбой" }, server: 3, synced: true }));
+  render(<Form seed="засев" validate={(value) => (value.text.startsWith("сбой") ? "error" : true)} />);
+  await settle(50);
+  expect(screen.queryByRole("button", { name: "Удалить сохранённую копию" })).toBeNull();
+  type("засев + правка");
+  await settle(5000);
+  expect(stored()).toBeNull();
+  expect(server.text()).toBe("сбой");
+  fireEvent.click(screen.getByRole("button", { name: "Открыть черновик снова" }));
+  type("сбой, исправлено");
+  await settle(5000);
+  expect(stored()).toMatchObject({ value: { text: "сбой, исправлено" } });
+  expect(server.text()).toBe("сбой, исправлено");
+  // Теперь форма сохраняется — копию можно удалить.
+  fireEvent.click(screen.getByRole("button", { name: "Удалить сохранённую копию" }));
+  expect(stored(keptKey(KEY))).toBeNull();
+});
+
+it("a set-aside copy made for an earlier build of the card is not offered after a rebuild", async () => {
+  window.localStorage.setItem(keptKey(KEY), JSON.stringify({ v: 1, rev: 1, savedAt: "2026-12-16T09:00:00Z", built: buildMark({ build_config: { old: 1 } }), value: { text: "сбой" } }));
+  render(<Form seed="засев" document={{ build_config: { now: 1 } }} />);
+  await settle(50);
+  expect(screen.queryByRole("button", { name: "Открыть черновик снова" })).toBeNull();
+  expect(stored(keptKey(KEY))).toBeNull();
 });

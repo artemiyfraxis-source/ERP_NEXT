@@ -4,6 +4,7 @@ import { AutoTextarea } from "./AutoTextarea";
 import { formatDay, formatNumber, toNumber } from "./format";
 import { ProjectWindow } from "./ProjectWindow";
 import { message } from "./projectsShared";
+import { serverDay } from "./serverTime";
 import { projectEditApi, type RunPreview, type RunSaved } from "./projectsApi";
 
 /* Правки карточки проекта маленькими окнами (UX-проход 09.12.2026, макет manager 06 «Изменить тираж»): было → станет,
@@ -194,11 +195,17 @@ export function DeadlineWindow({ project, current, close, saved }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [reasonError, setReasonError] = useState("");
+  // Дата раньше сегодняшней (дата цеха): проект сразу «просрочен» — просим подтвердить вторым нажатием.
+  const [pastAsked, setPastAsked] = useState(false);
+  const today = serverDay(new Date());
+  const past = Boolean(deadline) && deadline < today;
+  const first = !current;  // срока ещё не было: «почему сдвинули» нечего спрашивать
   const changed = Boolean(deadline) && deadline !== (current ?? "");
   const why = reason.trim();
   async function submit() {
     if (busy || !changed) return;
-    if (!why) { setReasonError("Напишите, почему сдвинули срок — это попадёт в «Историю» проекта."); return; }
+    if (!first && !why) { setReasonError("Напишите, почему сдвинули срок — это попадёт в «Историю» проекта."); return; }
+    if (past && !pastAsked) { setPastAsked(true); return; }
     setBusy(true); setError("");
     try {
       await kitsetsApi.journal(project, { kind: "deadline", text: why, deadline });
@@ -210,18 +217,19 @@ export function DeadlineWindow({ project, current, close, saved }: {
   const was = current ? formatDay(current) : "не задан";
   return <ProjectWindow title={`Дедлайн · ${project}`} label="Дедлайн проекта" dirty={deadline !== (current ?? "") || Boolean(why)} busy={busy}
     close={close} onSubmit={() => void submit()}
-    primary={{ label: busy ? "Сохраняю…" : changed ? `Поставить ${formatDay(deadline)}` : "Поставить дедлайн", disabled: !changed,
+    primary={{ label: busy ? "Сохраняю…" : changed ? `${pastAsked ? "Всё равно поставить" : "Поставить"} ${formatDay(deadline)}` : "Поставить дедлайн", disabled: !changed,
       hint: !changed ? "выберите новую дату" : undefined }}>
     <div className="pw-row">
       <div className="pw-narrow pw-was"><span className="pw-label">Было</span><strong>{was}</strong></div>
-      <label>Станет<input type="date" autoFocus aria-label="Станет" value={deadline} onChange={(event) => { setDeadline(event.target.value); setError(""); }} /></label>
+      <label>Станет<input type="date" autoFocus aria-label="Станет" min={today} value={deadline} onChange={(event) => { setDeadline(event.target.value); setPastAsked(false); setError(""); }} /></label>
     </div>
-    <label>Почему сдвинули<AutoTextarea aria-label="Почему сдвинули" aria-invalid={Boolean(reasonError)} aria-describedby="deadline-reason-error" maxRows={3}
-      placeholder="например: заказчик перенёс приёмку" value={reason} onChange={(value) => { setReason(value); setReasonError(""); }} />
+    {past && <div className="error-banner" role="alert">Дата уже прошла — проект сразу станет просроченным.{pastAsked ? " Нажмите ещё раз, чтобы поставить всё равно." : ""}</div>}
+    <label>{first ? "Откуда срок (необязательно)" : "Почему сдвинули"}<AutoTextarea aria-label={first ? "Откуда срок" : "Почему сдвинули"} aria-invalid={Boolean(reasonError)} aria-describedby="deadline-reason-error" maxRows={3}
+      placeholder={first ? "например: по договору, из письма заказчика" : "например: заказчик перенёс приёмку"} value={reason} onChange={(value) => { setReason(value); setReasonError(""); }} />
       {reasonError && <span id="deadline-reason-error" className="pw-field-error" role="alert">{reasonError}</span>}</label>
     <ul className="pw-list">
       <li>«Осталось» в карточке, список проектов, производственный план и главная пересчитают срок.</li>
-      <li>В «Историю» проекта: «Дедлайн {was} → {deadline ? formatDay(deadline) : "…"} · {why || "…"}».</li>
+      <li>В «Историю» проекта: «Дедлайн {was} → {deadline ? formatDay(deadline) : "…"}{first ? (why ? ` · ${why}` : "") : ` · ${why || "…"}`}».</li>
     </ul>
     {error && <div className="error-banner" role="alert">{error}</div>}
   </ProjectWindow>;

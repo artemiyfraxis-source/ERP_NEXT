@@ -387,6 +387,9 @@ Describe 'Паспорт ОТК: двусторонний цветной лис�
         Get-SumatraSettings -Copies 1 -Duplex -Color | Should Be 'duplexlong,color'
         Get-SumatraSettings -Copies 3 -Color | Should Be 'color,3x'
         Get-SumatraSettings -Copies 2 | Should Be 'monochrome,2x'
+        # 0267: двусторонние копии — «Nx» идёт после duplexlong, ту же строку получают и обычные документы, не только паспорта.
+        Get-SumatraSettings -Copies 2 -Duplex -Color | Should Be 'duplexlong,color,2x'
+        Get-SumatraSettings -Copies 3 -Duplex | Should Be 'duplexlong,monochrome,3x'
     }
     It 'SumatraPDF есть — печатает им с duplexlong,color, движок Windows не нужен' {
         $script:PassportJob = New-DocJob -Printer 'Canon iR C3326'

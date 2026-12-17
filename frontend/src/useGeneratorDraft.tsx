@@ -20,6 +20,15 @@ import { formatServerClock, formatServerDateTime, parseServerTime } from "./serv
 const PREFIX = "erp-tcgen-draft";
 const FORMAT = 1;
 export const OFFLINE_TEXT = "Черновик сохранён на этом компьютере (сервер недоступен)";
+/** Черновик старого или битого формата (e4, 17.12): не открывается, форма — по засеву. */
+export const BROKEN_TEXT = "Черновик формы старого формата или повреждён — отброшен, открыта форма по составу.";
+/** Черновик правильной формы, на котором генератор не смог посчитать сборку (ошибка генератора, 1462): не удаляется —
+ *  копия в браузере под своим ключом, серверный остаётся; форма открыта по засеву, черновик можно открыть снова. */
+export const KEPT_TEXT = "Черновик формы не открылся: генератор не смог по нему посчитать сборку. Черновик сохранён, форма открыта по составу — пока вы не выберете, правки здесь не сохраняются.";
+/** Отложенные копии черновика, что не открылся: браузерная и серверная — под своими ключами (1462). */
+/** Черновик этого компьютера не открылся (отложен), а серверный — открылся: правки снова сохраняются (1462). */
+export const SERVER_OPENED_TEXT = "Черновик этого компьютера не открылся и сохранён отдельно; открыт черновик с сервера — правки сохраняются.";
+export const keptKey = (key: string, from: "local" | "server" = "local") => `${key}:не-открылся${from === "server" ? ":сервер" : ""}`;
 
 /** server — версия серверного черновика, поверх которой сделана запись (0 — на сервере его не было); synced — запись
  *  уже на сервере. У записей до 11.10 этих полей нет: они считаются ещё не отправленными. */
@@ -92,7 +101,7 @@ export const stampText = (iso: string) => formatServerDateTime(iso);
 const serverConflictText = (at: string | null | undefined) =>
   `Черновик изменён на другом устройстве${at ? ` в ${clockText(at)}` : ""} — на сервере оставлен он, правки здесь сохраняются только на этом компьютере. Откройте генератор заново: откроется более новый.`;
 
-export function useGeneratorDraft<T>({ user, project, index, document, value, apply, delay = 1000, server = generatorDraftApi, serverDelay = 2000 }: {
+export function useGeneratorDraft<T>({ user, project, index, document, value, apply, validate, delay = 1000, server = generatorDraftApi, serverDelay = 2000 }: {
   /** Нет пользователя — черновик не ведётся (чужой черновик на общем компьютере цеха не открывается). */
   user?: string;
   project: string;
@@ -100,6 +109,9 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
   document: Record<string, unknown> | null | undefined;
   value: T;
   apply: (value: T) => void;
+  /** Черновик, слитый с засевом, годен для формы (e4, 17.12: старый/битый черновик ронял весь раздел). false — черновик
+   *  отбрасывается (в браузере; серверный — и на сервере), форма открывается по засеву со строкой BROKEN_TEXT. */
+  validate?: (value: T) => boolean | "error";
   delay?: number;
   /** Серверный слой; null — черновик только в браузере. */
   server?: DraftServer | null;
@@ -115,7 +127,7 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
   // offline — последний обмен с сервером не удался; epoch — номер открытия (ответ на старое открытие не применяется).
   const known = useRef({
     key: "", project: "", index: "", rev: 0, json: "", seed: null as T | null, base: 0,
-    conflict: false, blocked: false, offline: false, epoch: 0,
+    conflict: false, blocked: false, offline: false, epoch: 0, held: false,
   });
   const armed = useRef(false);
   const pending = useRef<{ key: string; json: string; value: T; timer: ReturnType<typeof setTimeout> } | null>(null);
@@ -124,15 +136,38 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
   const inflight = useRef<{ done: Promise<void>; next: { target: Target; keepalive: boolean } | null } | null>(null);
   // Отправленное без ответа (связь оборвалась), по ключу черновика.
   const lost = useRef(new Map<string, string>());
-  const live = useRef({ value, document, apply, server });
-  live.current = { value, document, apply, server };
+  const live = useRef({ value, document, apply, server, validate });
+  live.current = { value, document, apply, server, validate };
+  /** Годен ли черновик: проверка формы; сама проверка упала — не годен. */
+  /** true — открыть; false — черновик битый (неверная форма), отбросить; "error" — форма верная, но генератор на нём упал:
+   *  не удалять (1462: ошибка генератора не должна уничтожать работу технолога). */
+  const usable = (candidate: T): boolean | "error" => {
+    const check = live.current.validate;
+    if (!check) return true;
+    try { return check(candidate); } catch { return "error"; }
+  };
+  /** Отложенный черновик: `main` — копию записать не удалось, оригинал оставлен на своём месте (его и открывать). */
+  const [kept, setKept] = useState<{ key: string; savedAt: string; main?: boolean; opened?: boolean } | null>(null);
+  /** Отложить черновик, что не открылся: копия под своим ключом, прочитанная обратно (записалась ли). Пока человек не выбрал
+   *  («Открыть черновик снова» / «Начать заново, старый удалить»), форма не пишется ни в браузер, ни на сервер (`held`). */
+  const keep = (target: string, record: Stored<T>, from: "local" | "server"): boolean => {
+    store(keptKey(target, from), record);
+    const back = read<T>(keptKey(target, from));
+    const ok = !!back && JSON.stringify(back.value) === JSON.stringify(record.value);
+    known.current.held = true;
+    setKept({ key: target, savedAt: record.savedAt, ...(ok ? {} : { main: true }) });
+    setStatus({ kind: "note", text: KEPT_TEXT });
+    return ok;
+  };
+  const keptCopy = (target: string) => read<T>(keptKey(target, "local")) || read<T>(keptKey(target, "server"));
+  const dropKept = (target: string) => { remove(keptKey(target, "local")); remove(keptKey(target, "server")); };
 
   const here = (target: Target) => known.current.key === target.key;
   const quiet = () => known.current.conflict || known.current.blocked;
 
   function write(job: { key: string; json: string; value: T }) {
     const state = known.current;
-    if (state.key !== job.key || state.conflict) return;
+    if (state.key !== job.key || state.conflict || state.held) return;
     try {
       const current = read<T>(job.key);
       if (current && current.rev > state.rev) {
@@ -187,7 +222,7 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
     if (!api) return;
     if (inflight.current) { inflight.current.next = { target, keepalive }; return; }
     const record = read<T>(target.key);
-    if (!record || record.synced || (here(target) && quiet())) return;
+    if (!record || record.synced || (here(target) && (quiet() || known.current.held))) return;
     const sent = { rev: record.rev, json: JSON.stringify(record.value) };
     const slot: { done: Promise<void>; next: { target: Target; keepalive: boolean } | null } = { done: Promise.resolve(), next: null };
     inflight.current = slot;
@@ -263,7 +298,7 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
     const epoch = known.current.epoch + 1;
     known.current = {
       key, project, index, rev: 0, json: JSON.stringify(seed), seed, base: 0,
-      conflict: false, blocked: false, offline: false, epoch,
+      conflict: false, blocked: false, offline: false, epoch, held: false,
     };
     setStatus({ kind: "idle" });
     setRestored(null);
@@ -271,6 +306,22 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
     let result = seed;
     let stored = read<T>(key);
     if (stored && stored.built !== buildMark(live.current.document)) { remove(key); stored = null; }
+    setKept(null);
+    // Отложенная копия другой сборки карты (ЭТК с тех пор пересобрали) — как обычный черновик выше: не предлагается, убирается.
+    const mark = buildMark(live.current.document);
+    (["local", "server"] as const).forEach((from) => { const copy = read<T>(keptKey(key, from)); if (copy && copy.built !== mark) remove(keptKey(key, from)); });
+    const kept0 = keptCopy(key);
+    if (kept0) setKept({ key, savedAt: kept0.savedAt });
+    const verdict = stored ? usable(mergeSeed(seed, stored.value)) : true;
+    if (stored && verdict === false) {
+      remove(key);
+      stored = null;
+      setStatus({ kind: "note", text: BROKEN_TEXT });
+    } else if (stored && verdict === "error") {
+      // Оригинал убирается, только если копия действительно записана; иначе он остаётся на месте (форма его не перепишет: held).
+      if (keep(key, stored, "local")) remove(key);
+      stored = null;
+    }
     if (stored) {
       result = mergeSeed(seed, stored.value);
       Object.assign(known.current, { rev: stored.rev, json: JSON.stringify(result), base: stored.server ?? 0 });
@@ -331,6 +382,22 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
       }
       const seed = state.seed as T;
       const value = mergeSeed(seed, remote.payload as T);
+      const verdict = usable(value);
+      if (verdict === false) {
+        // Серверный черновик старого/битого формата: убирается и там, форма остаётся как открыта.
+        api.remove(target.project, target.index).catch(() => { /* уберётся при следующем открытии */ });
+        state.base = 0;
+        if (local) store(target.key, { ...local, server: 0, synced: false });
+        setStatus({ kind: "note", text: BROKEN_TEXT });
+        return;
+      }
+      if (verdict === "error") {
+        // Генератор не смог посчитать по серверному черновику: на сервере он остаётся (форма поверх него не пишется, пока
+        // человек не выбрал), здесь — копия под своим ключом.
+        state.base = remote.version;
+        keep(target.key, { v: FORMAT, rev: 0, savedAt: remote.updated_at, built: mark, value: remote.payload as T, server: remote.version, synced: true }, "server");
+        return;
+      }
       const record: Stored<T> = {
         v: FORMAT, rev: Math.max(local?.rev ?? 0, state.rev) + 1, savedAt: remote.updated_at, built: mark, value,
         server: remote.version, synced: true,
@@ -339,6 +406,9 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
       Object.assign(state, { rev: record.rev, base: remote.version, json: JSON.stringify(value) });
       live.current.apply(value);
       setRestored({ savedAt: remote.updated_at });
+      // Черновик этого компьютера не открылся и отложен, а серверный открылся — форма снова сохраняется (1462: иначе правки
+      // поверх открытого серверного черновика молча терялись).
+      if (state.held) { state.held = false; setStatus({ kind: "note", text: SERVER_OPENED_TEXT }); }
     }).catch(() => {
       const state = known.current;
       if (state.epoch !== epoch) return;
@@ -369,6 +439,8 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
   /** Сборка прошла: черновик больше не нужен, форма остаётся как есть. */
   function clear() {
     drop();
+    // Отложенные копии сборка не трогает (1462): их убирает только человек («Удалить сохранённую копию», «Начать заново»).
+    known.current.held = false;
     Object.assign(known.current, { rev: 0, base: 0, json: JSON.stringify(live.current.value), conflict: false, blocked: false });
   }
 
@@ -382,7 +454,7 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
 
   useEffect(() => {
     const state = known.current;
-    if (!key || state.key !== key || state.conflict) return;
+    if (!key || state.key !== key || state.conflict || state.held) return;
     const json = JSON.stringify(value);
     // До первой правки пользователя изменения формы — засев и автоподбор: они становятся точкой отсчёта.
     if (!armed.current) { state.json = json; return; }
@@ -415,22 +487,67 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
   const bind = { onPointerDownCapture: touch, onClickCapture: touch, onKeyDownCapture: touch, onInputCapture: touch, onChangeCapture: touch };
   /** Пользователь уже трогал форму после её открытия (клик, ввод) — засев и автоподбор не в счёт. */
   const touched = () => armed.current;
-  return { open, clear, discard, bind, status, restored, touched };
+  /** «Открыть черновик снова»: сохранённая копия возвращается в форму без проверки (человек решил сам). */
+  function reopenKept() {
+    const state = known.current;
+    if (!kept || kept.key !== state.key) return;
+    // Копию записать не удалось — оригинал остался на своём ключе: открывается он.
+    const record = keptCopy(state.key) || (kept.main ? read<T>(state.key) : null);
+    if (!record || state.seed === null) return;
+    const value = mergeSeed(state.seed, record.value);
+    const next: Stored<T> = { ...record, v: FORMAT, rev: state.rev + 1, synced: false, server: state.base };
+    store(state.key, next);
+    // Копии остаются, пока карту не соберут или человек их не удалит.
+    Object.assign(state, { rev: next.rev, json: JSON.stringify(value), held: false });
+    // Отложенные копии остаются, пока человек их не удалит; строка — уже без «Открыть снова».
+    setKept(kept.main ? null : { ...kept, opened: true });
+    setStatus({ kind: "idle" });
+    setRestored({ savedAt: record.savedAt });
+    live.current.apply(value);
+  }
+  /** «Начать заново, старый удалить»: отложенные копии и черновик — и здесь, и на сервере; форма — по засеву. */
+  function startOver() {
+    const state = known.current;
+    if (!state.key) return;
+    dropKept(state.key);
+    state.held = false;
+    setKept(null);
+    discard();
+  }
+  /** «Удалить сохранённую копию»: только отложенные копии; форма и её черновик остаются. */
+  function dropKeptCopies() {
+    const state = known.current;
+    if (!state.key || kept?.main) return;
+    dropKept(state.key);
+    setKept(null);
+    // Копий больше нет — ждать выбора нечего: форма сохраняется (1462: иначе состояние «не сохраняется» оставалось без выхода).
+    if (state.held) { state.held = false; setStatus({ kind: "idle" }); }
+  }
+  /** Ждёт ли форма выбора по отложенному черновику (пока ждёт — ничего не сохраняется). */
+  const holding = () => known.current.held;
+  return { open, clear, discard, bind, status, restored, touched, kept, reopenKept, startOver, dropKeptCopies, holding };
 }
 
 /** Строка у кнопки «Создать»: восстановленный черновик с «Отбросить» и состояние автосохранения. */
-export function GeneratorDraftNote({ draft, label }: { draft: Pick<ReturnType<typeof useGeneratorDraft>, "status" | "restored" | "discard">;
+export function GeneratorDraftNote({ draft, label }: { draft: Pick<ReturnType<typeof useGeneratorDraft>, "status" | "restored" | "discard"> & Partial<Pick<ReturnType<typeof useGeneratorDraft>, "kept" | "reopenKept" | "startOver" | "dropKeptCopies" | "holding">>;
   /** «Черновик пересборки» (выданная ЭТК) / «Черновик формы»: восстановленное называется так, с датой и «не выпущен». */
   label?: string }) {
   const { status, restored } = draft;
   const text = status.kind === "pending" ? "Сохраняю черновик…"
     : status.kind === "saved" ? `Черновик сохранён ${clockText(status.at)}`
       : status.kind === "local" || status.kind === "note" || status.kind === "error" ? status.text : "";
-  if (!restored && !text) return null;
+  const kept = draft.kept && draft.reopenKept ? draft.kept : null;
+  const saving = !!draft.holding && !draft.holding();
+  if (!restored && !text && !kept) return null;
   const tone = status.kind === "error" ? "tone-danger" : status.kind === "local" ? "tone-warn" : undefined;
   return <div className="gen-draft" role="status">
     {restored && <span>{label ? <><strong className="gen-draft-state">{label} от {stampText(restored.savedAt)}, не выпущен</strong> · </> : <>Восстановлен несохранённый черновик от {stampText(restored.savedAt)} · </>}<button type="button" className="link-button" onClick={draft.discard}>Отбросить</button></span>}
     {text && <span className={tone}>{text}</span>}
+    {kept?.opened && draft.dropKeptCopies && <span>Сохранённая копия черновика от {stampText(kept.savedAt)} · <button type="button" className="link-button" onClick={draft.dropKeptCopies}>Удалить сохранённую копию</button></span>}
+    {kept && !kept.opened && <span>{kept.main ? `Черновик от ${stampText(kept.savedAt)} не открылся, отдельную копию записать не удалось — он оставлен на месте` : `Черновик от ${stampText(kept.savedAt)} сохранён отдельно`} · <button type="button" className="link-button" onClick={draft.reopenKept}>Открыть черновик снова</button>
+      {/* Пока форма ждёт выбора — «Удалить сохранённую копию» не показывается (выход — «Начать заново»); показывается, когда форма снова сохраняется. */}
+      {saving && !kept.main && draft.dropKeptCopies && <> · <button type="button" className="link-button" onClick={draft.dropKeptCopies}>Удалить сохранённую копию</button></>}
+      {draft.startOver && <> · <button type="button" className="link-button" onClick={draft.startOver}>Начать заново, старый удалить</button></>}</span>}
   </div>;
 }
 

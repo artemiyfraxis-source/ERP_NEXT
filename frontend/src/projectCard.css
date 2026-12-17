@@ -72,3 +72,30 @@ tr.kb-off > td, .kit-spec.kb-off > p { color: var(--muted-foreground); }
 .kit-sostav .kb-act-button { color: var(--muted-foreground); text-decoration: none; }
 .kit-sostav tr:hover .kb-act-button, .kit-sostav .kb-act-button:focus-visible { color: var(--primary); text-decoration: underline; }
 @media (pointer: coarse) { .kit-sostav .kb-act-button { min-height: 44px; } .kb-off-mark { line-height: 24px; } }
+/* История: многострочный комментарий остаётся многострочным (PRJ-21); длинное слово без пробелов не растягивает строку. */
+.kit-journal-list li > span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* PRJ-18: «Состав» на 40 КБ — строка 32 px, КД счётчиком с окном списка, действия строки в одной ячейке, ссылки в цветах ERP. */
+.table-wrap.kit-sostav .grid td, .table-wrap.kit-sostav .grid th { padding-top: 2px; padding-bottom: 2px; }
+.kit-sostav .grid tbody tr { height: 32px; }
+.kit-sostav .grid td select { height: 28px; min-height: 0; padding-top: 0; padding-bottom: 0; }
+.kit-sostav .link-button, .kd-list .link-button { padding: 0; height: auto; min-height: 0; }
+.kit-sostav .kd-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kit-sostav .kd-add { color: var(--muted-foreground); }
+.kit-sostav .kd-add:hover, .kit-sostav .kd-add:focus-visible { color: var(--primary); }
+.kit-sostav .kb-act, .kd-list .kb-act { white-space: nowrap; }
+.kit-sostav .kb-act .link-button + .link-button, .kd-list .kb-act .link-button + .link-button { margin-left: 16px; }
+.kit-sostav .kb-act-button[aria-disabled="true"] { opacity: .55; }
+a.kd-link, .link-button.kd-link { color: var(--primary); text-decoration: none; font-weight: 500; }
+a.kd-link:hover, .link-button.kd-link:hover, a.kd-link:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+.kd-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.kd-list td, .kd-list th { white-space: nowrap; }
+.kd-list td.num, .kd-list th { text-align: left; }
+.kd-list .kd-unlinked td { color: var(--muted-foreground); }
+/* Выбор КБ над вкладкой «ТК» / «Чертёж» / «Маршрут». */
+.kb-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 8px 0; }
+.kb-picker label { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }
+.kb-picker select { min-width: 320px; max-width: 100%; height: 32px; }
+@media (pointer: coarse) {
+  .kit-sostav .kd-count, .kit-sostav .kb-act-button, .kd-list .link-button { min-height: 44px; }
+  .kit-sostav .grid td select, .kb-picker select { height: 40px; }
+}

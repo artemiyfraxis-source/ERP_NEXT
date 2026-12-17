@@ -69,7 +69,8 @@ export function VnaJournal() {
             {/* Причина повторного измерения (СТО ФРАК-002 п. 12.4.1, 0258) — с записью замера. */}
             {row.remeasure_reason?.trim() && <span className="machine-muted vna-journal-reason" title={row.remeasure_reason}>
               {" "}· повторно: {row.remeasure_reason}</span>}</td>
-          <td>{row.kind === "adhoc" ? "Своя сборка" : [row.item, row.project].filter(Boolean).join(" · ") || EMPTY}<span className="machine-muted"> · {row.product}</span></td>
+          <td>{row.kind === "adhoc" ? "Своя сборка" : [row.item, row.project].filter(Boolean).join(" · ") || EMPTY}<span className="machine-muted"> · {row.product}</span>
+            {row.adapter_note && <span className="tone-warn"> · {row.adapter_note}</span>}</td>
           <td className={verdict.tone}>{verdict.text}</td>
           <td className="num">{formatNumber(row.max_vswr, { digits: 2, minDigits: 2 })}<span className="machine-muted"> на {formatNumber(row.max_vswr_mhz, { digits: 0 })} МГц</span></td>
           <td>{row.operator || EMPTY}</td>

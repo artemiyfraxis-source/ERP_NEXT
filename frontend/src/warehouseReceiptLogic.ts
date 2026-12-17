@@ -268,6 +268,13 @@ export function deliveryProblem(header: ReceiptHeader, scanFile: string): Delive
   return null;
 }
 
+/** OLD — старый остаток без документов (0266): у поставки с УПД или счётом это покупка (сервер: `check_line`). */
+export function oldProblem(header: ReceiptHeader): string {
+  const upd = header.upd_number.trim();
+  const document = upd && !NO_UPD.has(upd) ? `УПД № ${upd}` : header.invoice_number.trim() ? `счёт № ${header.invoice_number.trim()}` : "";
+  return document ? `У поставки есть ${document}: это покупка, а не старый остаток — выберите категорию покупки (PPM, PAM, GOS)` : "";
+}
+
 /** The row with the delivery's «Категория ГРН для всех строк» unless it has its own. */
 export function withGrn(line: ReceiptLine, grn: GrnInput): ReceiptLine {
   if (line.grn_category) return line;
@@ -297,6 +304,10 @@ export function rowState(
   const effective = withGrn(line, grn);
   const grnText = grnError(effective);
   if (grnText) return { kind: "problem", problem: { text: grnText, cells: [] } };
+  if (effective.grn_category === "OLD") {
+    const purchase = oldProblem(header);
+    if (purchase) return { kind: "problem", problem: { text: purchase, cells: [] }, header: true };
+  }
   if (effective.grn_category === "PPM") {
     const delivery = deliveryProblem(header, scanFile);
     if (delivery) return { kind: "problem", problem: { text: delivery.text, cells: [] }, header: true };

@@ -97,7 +97,6 @@ NOT_YET_SWITCHED = {
     "/api/production/launch-ready",  # workflows/production_launch_ready_api
     "/api/production/registry",  # workflows/production_registry_api
     "/api/production/registry/kb",  # workflows/production_registry_api
-    "/api/production/today",  # workflows/production_today_api
     "/api/production/workload",  # workflows/production_workload_api
     "/api/production/qc/board",  # workflows/qc_items_api
     "/api/production/qc/items/{serial_id}",  # workflows/qc_items_api

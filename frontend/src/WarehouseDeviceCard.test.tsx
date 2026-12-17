@@ -331,3 +331,30 @@ it("МФУ Canon: «Подключить МФУ к Windows» скачивает 
     reload={() => undefined} machineId="pc" />);
   expect(screen.queryByRole("link", { name: "Подключить МФУ к Windows" })).toBeNull();
 });
+
+it("МФУ: «С двух сторон» есть от двух страниц и включён, у одной страницы его нет; выбор уходит в запрос", async () => {
+  const urls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => { urls.push(decodeURIComponent(String(input))); return json({ id: "p4", status: "pending" }); });
+  render(<MfpCardView view={mfp({ prints: [] })} reload={() => undefined} machineId="pc" />);
+  const pick = (file: File) => fireEvent.change(screen.getByLabelText("Файл для печати"), { target: { files: [file] } });
+  pick(new File(["<< /Type /Pages /Kids [3 0 R] /Count 3 >>"], "Паспорт.pdf", { type: "application/pdf" }));
+  const mine = () => document.querySelector<HTMLInputElement>("input[name=mfp-duplex]");
+  await waitFor(() => expect(mine()).not.toBeNull());
+  const box = mine()!;
+  expect(box.checked).toBe(true);
+  fireEvent.click(box);
+  fireEvent.click(screen.getByRole("button", { name: "Печатать" }));
+  await waitFor(() => expect(urls.some((url) => url.includes("/print?"))).toBe(true));
+  expect(urls.find((url) => url.includes("/print?"))).toContain("duplex=false");
+  pick(new File(["x"], "Фото.png", { type: "image/png" }));
+  await waitFor(() => expect(mine()).toBeNull());
+});
+
+it("МФУ: список заданий называет двустороннюю печать, паспорт — как раньше", () => {
+  const job = (id: string, source: "upload" | "passport", duplex: boolean) => ({ id, title: `${id}.pdf`, source, duplex, pages: 2, copies: 1,
+    printer: "Pantum BM2300 Series", status: "spooled" as const, error: "", by: "Кладовщик", at: "2026-11-20T09:45:00+03:00", finished_at: null });
+  render(<MfpCardView view={mfp({ prints: [job("a", "upload", true), job("b", "upload", false), job("c", "passport", true)] })}
+    reload={() => undefined} machineId="pc" />);
+  expect(screen.getAllByText(/· двусторонняя/)).toHaveLength(1);
+  expect(screen.getByText(/паспорт ОТК, двусторонний/)).toBeTruthy();
+});

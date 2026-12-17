@@ -74,7 +74,7 @@ EXPECTED_STEPS = {
 @pytest.mark.parametrize("stage", [*KIT_STAGES, *PROJECT_TERMINALS])
 def test_next_step_follows_every_stage_of_the_ladder(stage):
     """«Дальше» по этапу (ревью #1330): сделано 100 из 100, коробки в ОТК — это «Проверить в ОТК», а не «Изготовить»."""
-    step = project_now.next_step(stage, terminal=stage in PROJECT_TERMINALS, tc_ready=False, kit_picked=False,
+    step = project_now.next_step(stage, terminal=stage in PROJECT_TERMINALS, tc_ready=stage != "Новый", kit_picked=False,
                                  ordered=Decimal("10"), made=Decimal("4"), shipped=Decimal("0"))
     assert step == EXPECTED_STEPS.get(stage, "")
     assert set(EXPECTED_STEPS) == set(KIT_STAGES)
@@ -95,8 +95,8 @@ EXPECTED_PLACES = {
 @pytest.mark.parametrize("stage", [*KIT_STAGES, *PROJECT_TERMINALS])
 def test_every_next_step_names_the_place_where_it_is_done(stage):
     """Действие строки живёт в строке: у каждого шага — место, где он делается (экран открывает его по праву читателя)."""
-    text, place = project_now.next_action(stage, terminal=stage in PROJECT_TERMINALS, tc_ready=False, kit_picked=False,
-                                          ordered=Decimal("10"), made=Decimal("4"), shipped=Decimal("0"))
+    text, place = project_now.next_action(stage, terminal=stage in PROJECT_TERMINALS, tc_ready=stage != "Новый",
+                                          kit_picked=False, ordered=Decimal("10"), made=Decimal("4"), shipped=Decimal("0"))
     assert (text, place) == (EXPECTED_STEPS.get(stage, ""), EXPECTED_PLACES.get(stage, ""))
     assert place in (*project_now.STEP_PLACES, "")
 

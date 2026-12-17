@@ -18,12 +18,35 @@ export function fractionDigits(text: string): number {
   return match ? match[1].replace(/0+$/, "").length : 0;
 }
 
-/** «7,5» / «7.5» → 7.5; иначе текст ошибки под полем (сервер: больше 0, не больше 24, два знака). */
-export function hoursError(text: string): string {
+const minutesOf = (value: string): number | null => {
+  const match = /^(\d{1,2}):(\d{2})/.exec(value);
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+};
+
+/** Смена без перерывов, часов: перерывы объединяются и обрезаются сменой (как на сервере); времени нет — null. */
+export function shiftNetHours(shift: Pick<ProductionShift, "start" | "finish" | "breaks">): number | null {
+  const begin = minutesOf(shift.start);
+  const end = minutesOf(shift.finish);
+  if (begin === null || end === null || end <= begin) return null;
+  const spans = shift.breaks.map(([from, to]) => [Math.max(begin, minutesOf(from) ?? end), Math.min(end, minutesOf(to) ?? begin)] as const)
+    .filter(([from, to]) => to > from).sort((left, right) => left[0] - right[0]);
+  let covered = 0;
+  let reach = begin;
+  for (const [from, to] of spans) {
+    covered += Math.max(0, to - Math.max(from, reach));
+    reach = Math.max(reach, to);
+  }
+  return (end - begin - covered) / 60;
+}
+
+/** «7,5» / «7.5» → 7.5; иначе текст ошибки под полем (сервер: больше 0, не больше 24, не больше смены без перерывов,
+ *  два знака). `netHours` — смена без перерывов (`shiftNetHours`); null — смена не задана, проверяет сервер. */
+export function hoursError(text: string, netHours: number | null = null): string {
   const value = parseDecimal(text);
   if (value === null) return "Введите число часов, например 7,5";
   if (value <= 0 || value > 24) return "Больше 0 и не больше 24 ч";
   if (fractionDigits(text) > 2) return "Не больше двух знаков после запятой";
+  if (netHours !== null && value > netHours + 1e-9) return `Чистое время не может быть больше смены без перерывов (${formatNumber(netHours, { digits: 2 })} ч)`;
   return "";
 }
 
@@ -67,7 +90,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
   const [shift, setShift] = useState<ProductionShift>(DEFAULT_SHIFT);
   // «Чистое время» набирается текстом: «7,5» — семь с половиной часов в любом браузере (type=number терял запятую).
   const [hoursText, setHoursText] = useState(formatNumber(DEFAULT_SHIFT.effective_hours, { digits: 2 }));
-  const hoursProblem = hoursError(hoursText);
+  const hoursProblem = hoursError(hoursText, shiftNetHours(shift));
 
   // Walk 09.12: an absence added and the window closed without «Сохранить календарь» was lost silently — closing with
   // changes asks in an ERP window.
@@ -95,7 +118,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
   function changeHours(text: string) {
     setHoursText(text);
     const value = parseDecimal(text);
-    if (!hoursError(text) && value !== Number(shift.effective_hours)) setShift((current) => ({ ...current, effective_hours: String(value) }));
+    if (!hoursError(text, shiftNetHours(shift)) && value !== Number(shift.effective_hours)) setShift((current) => ({ ...current, effective_hours: String(value) }));
   }
 
   async function save() {
@@ -130,6 +153,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
   const period = (absence: ProductionAbsence) => absence.from_date === absence.to_date
     ? formatDay(absence.from_date) : `${formatDay(absence.from_date)}–${formatDay(absence.to_date)}`;
   const overlaps = overlappingAbsences(absences);
+  const datesReversed = Boolean(fromDate && toDate && toDate < fromDate);
   const toggleDay = (day: number) => setShift({ ...shift, weekdays: shift.weekdays.includes(day) ? shift.weekdays.filter((value) => value !== day) : [...shift.weekdays, day].sort() });
 
   return <PageWindow label="Календарь цеха" size="table" close={requestClose}><div className="psk-window production-calendar">
@@ -162,9 +186,11 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
           <label>Оператор<select value={operatorId} onChange={(event) => setOperatorId(event.target.value)}>{operators.map((operator) => <option key={operator.id} value={operator.id}>{operator.name}</option>)}</select></label>
           <label>Вид<select value={kind} onChange={(event) => setKind(event.target.value)}>{["Отпуск", "Больничный", "Отгул", "Командировка", "Учёба"].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>С<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label>
-          <label>По<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label>
+          <label>По<input type="date" value={toDate} aria-invalid={datesReversed ? true : undefined} aria-describedby={datesReversed ? "pcal-to-error" : undefined} onChange={(event) => setToDate(event.target.value)} />
+            {datesReversed && <small id="pcal-to-error" className="field-error">Дата «по» раньше даты «с»</small>}
+          </label>
         </div>
-        <div className="form-actions"><button className="secondary small cal-add" disabled={!operatorId || !fromDate || Boolean(toDate && toDate < fromDate)} onClick={addAbsence}>Добавить отсутствие</button></div>
+        <div className="form-actions"><button className="secondary small cal-add" disabled={!operatorId || !fromDate || datesReversed} onClick={addAbsence}>Добавить отсутствие</button></div>
         {overlaps.length > 0 && <div className="pcal-overlap" role="status">Отсутствия пересекаются — проверьте даты перед сохранением:
           <ul>{overlaps.map(([left, right], index) => <li key={index}>{absenceName(left)}: {left.kind.toLowerCase()} {period(left)} и {right.kind.toLowerCase()} {period(right)}</li>)}</ul>
         </div>}
@@ -243,9 +269,11 @@ export function SkillsForm({ operators, close }: {
   const [busy, setBusy] = useState(true);
   const [status, setStatus] = useState<{ tone: "error" | "ok"; text: string; stale?: boolean } | null>(null);
   const [asking, setAsking] = useState(false);
+  // Компетенции не пришли: таблицы и записи нет — пустое окно не должно выглядеть как «операций нет» и не пишет поверх.
+  const [loadFailed, setLoadFailed] = useState(false);
 
   function load() {
-    setBusy(true); setStatus(null);
+    setBusy(true); setStatus(null); setLoadFailed(false);
     productionApi.skills()
       .then((result) => {
         const loaded = new Map(result.skills.map((item: ProductionSkill) => [cellKey(item.operator_id, item.operation_code), {
@@ -253,7 +281,7 @@ export function SkillsForm({ operators, close }: {
         }]));
         setServer(loaded); setCells(new Map(loaded)); setDrafts({}); setCodes(result.operation_codes ?? []);
       })
-      .catch((reason) => setStatus({ tone: "error", text: failureText(reason, "Компетенции не загружены") }))
+      .catch((reason) => { setLoadFailed(true); setStatus({ tone: "error", text: failureText(reason, "Компетенции не загружены") }); })
       .finally(() => setBusy(false));
   }
   useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -306,8 +334,8 @@ export function SkillsForm({ operators, close }: {
     else setStatus((current) => (current?.stale ? current : null));
   }
 
-  async function save() {
-    if (invalid.length || !changed.length) return;
+  async function save(closeAfter = false) {
+    if (invalid.length || !changed.length || loadFailed) return;
     setBusy(true); setStatus(null);
     const rows = (source: Map<string, Cell>, operatorId: string): SkillRow[] => codes.flatMap(({ code }) => {
       const cell = source.get(cellKey(operatorId, code));
@@ -330,6 +358,8 @@ export function SkillsForm({ operators, close }: {
       }]));
       setServer(loaded); setCells(new Map(loaded)); setDrafts({}); setCodes(result.operation_codes ?? []);
       setStatus({ tone: "ok", text: `Сохранено: ${changesWord(done.cells)} у ${done.people} ${plural(done.people, ["монтажника", "монтажников", "монтажников"])}.` });
+      // Сохранение из вопроса при закрытии — окно закрывают, как просили (проход 17.12, PROD-24).
+      if (closeAfter) close();
     } catch (reason) {
       const stale = reason instanceof ApiError && reason.status === 409;
       setStatus({ tone: "error", text: failureText(reason, "Компетенции не сохранены"), stale });
@@ -338,8 +368,11 @@ export function SkillsForm({ operators, close }: {
 
   const requestClose = () => { if (busy) return; if (dirty) setAsking(true); else close(); };
   const needle = query.trim().toLowerCase();
+  // Общее название у нескольких кодов («Резка», «Монтаж»): строки различает код после названия.
+  const labelCount = new Map<string, number>();
+  codes.forEach(({ code, name }) => { const label = operationLabel(name, code); labelCount.set(label, (labelCount.get(label) ?? 0) + 1); });
   const rows = codes
-    .map(({ code, name }) => ({ code, label: operationLabel(name, code) }))
+    .map(({ code, name }) => { const label = operationLabel(name, code); return { code, label: (labelCount.get(label) ?? 0) > 1 && label !== code ? `${label} · ${code}` : label }; })
     .filter((row) => !needle || row.label.toLowerCase().includes(needle) || row.code.toLowerCase().includes(needle));
   const width = operators.length <= 2 ? 560 : operators.length <= 7 ? 960 : 1280;
   const saveLabel = changed.length ? `Сохранить ${changesWord(changed.length)}` : "Сохранить";
@@ -419,7 +452,9 @@ export function SkillsForm({ operators, close }: {
         : <><span><b>1</b> норма</span><span><b>1,2</b> на 20 % быстрее</span><span><b>0,8</b> медленнее</span><span><b>стрелки</b> по клеткам, <b>Enter</b> — вниз</span></>}</div>
     </div>
     <div className="psk-body">
-      {busy && !codes.length ? <div className="psk-empty">Загрузка…</div>
+      {loadFailed ? <div className="psk-empty" role="alert">Список компетенций не загрузился — таблица не показана, сохранять нечего.
+        <button type="button" className="secondary" disabled={busy} onClick={load}>Загрузить ещё раз</button></div>
+        : busy && !codes.length ? <div className="psk-empty">Загрузка…</div>
         : !codes.length ? <div className="psk-empty">Нет выданных техкарт — операций для таблицы пока нет.</div>
           : !operators.length ? <div className="psk-empty">Нет монтажников — заведите сотрудников цеха в «Сотрудниках».</div>
             : <div className="psk-wrap"><table className={showSites ? "psk-table has-sites" : "psk-table"} onKeyDown={navigate}>
@@ -446,14 +481,14 @@ export function SkillsForm({ operators, close }: {
       {status?.stale && <button type="button" className="secondary" disabled={busy} onClick={load}>{changed.length
         ? `Загрузить заново, отменив ${changed.length} ${plural(changed.length, ["правку", "правки", "правок"])}` : "Загрузить заново"}</button>}
       <button type="button" className="secondary" onClick={requestClose}>Отмена</button>
-      <button type="button" className="primary" disabled={busy || !changed.length || invalid.length > 0 || Boolean(status?.stale)} onClick={() => void save()}>{saveLabel}</button>
+      <button type="button" className="primary" disabled={busy || loadFailed || !changed.length || invalid.length > 0 || Boolean(status?.stale)} onClick={() => void save()}>{saveLabel}</button>
     </footer>
     {asking && <PageWindow label="Несохранённые изменения компетенций" size="confirm" close={() => setAsking(false)}><div className="panel">
       <h2>Закрыть без сохранения?</h2>
       <p>{changed.length ? `Не сохранено ${changesWord(changed.length)}: ${touchedPeople.map((id) => nameOf(id)).join(", ")}.` : "Есть поля с ошибкой."} Они будут потеряны.</p>
       <div className="form-actions"><button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
         <button type="button" className="secondary" onClick={() => setAsking(false)}>Вернуться</button>
-        <button type="button" className="primary" disabled={busy || !changed.length || invalid.length > 0} onClick={() => { setAsking(false); void save(); }}>{saveLabel}</button></div>
+        <button type="button" className="primary" disabled={busy || loadFailed || !changed.length || invalid.length > 0} onClick={() => { setAsking(false); void save(true); }}>{saveLabel}</button></div>
     </div></PageWindow>}
   </div></PageWindow>;
 }

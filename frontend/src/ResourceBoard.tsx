@@ -912,6 +912,8 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         <div className="rb-legend">
           {legend.map(([project, index]) => <span key={project}><i className={`p${index}`} />{project}</span>)}
           <span><i className="late" />затянулось</span>
+          <span><i className="missed" />не начато, срок прошёл</span>
+          <span><i className="group" />«N работ» — серия коротких</span>
           {kb && <span><i className="kb" />КБ на схеме ниже</span>}
           {draft && <span><i className="ghost" />предложено</span>}
         </div>
@@ -921,7 +923,8 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         <ResourceScheme kb={kb} nodes={nodes} ghosts={ghostsForScheme} selected={selectedPf} onSelect={(key) => { if (!blocked) setSelectedPf(key); }} onDragStart={startDragPf}
           candidates={candidates} onPickCandidate={(key, candidate) => placePf(key, candidate.operatorId, candidate.start)} onShowOnGantt={showOnGantt}
           onAutoplan={() => previewScope({ project: kb.task.project, kb: { taskId: kb.isFuture ? null : kb.task.id, techcardId: kb.task.techcard_id ?? null } })}
-          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to && !blocked} onClose={closeScheme} />
+          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to && !blocked} onClose={closeScheme}
+          calendar={{ shift: workShift, holidays }} />
       </div>}
       </div>
       <ResourceProjects
@@ -982,6 +985,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         <div className="manual-stock-head"><h2>Снять {removingName} с этапа?</h2></div>
         <p><b>{removingTask.number} · {taskItemLabel(removingTask)}</b> · {operationName(removingOp)}</p>
         <ul>{removalChanges(removingOp, removing.personId, operators, removingTask).map((line) => <li key={line}>{line}</li>)}</ul>
+        {sharesOf(removingOp, removing.personId)[0]?.started_at && <p className="danger-text">Отменить это действие будет нельзя: монтажник уже брал работу.</p>}
         <div className="form-actions">
           <button className="secondary" onClick={() => setRemoving(null)}>Отмена</button>
           <button className="danger" disabled={Boolean(busy)} onClick={() => unassign(removingTask, removingOp, removing.personId)}>Снять {removingName}</button>

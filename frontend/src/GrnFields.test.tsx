@@ -139,3 +139,15 @@ it('keeps a created owner when the owner list arrives after it, and closes the f
   fireEvent.change(screen.getByLabelText('Категория ГРН'),{target:{value:'CSM'}});
   expect(screen.queryByLabelText('Наименование *')).toBeNull();
 });
+
+it('OLD (0266): an old balance shows «БЕЗ ВК · старый остаток» in the warning colour, never «ВК не требуется»', () => {
+  const { rerender } = render(<QualityChip passport={{ grn_contract_version: 1, grn_category: 'OLD', quality_state: 'NOT_REQUIRED', quality_basis: 'Без ВК: старый остаток, документов поставщика нет' }} />);
+  const chip = screen.getByText('БЕЗ ВК · старый остаток');
+  expect(chip.closest('[title]')).toHaveAttribute('title', 'Без ВК: старый остаток, документов поставщика нет');
+  expect(screen.queryByText('ВК не требуется')).not.toBeInTheDocument();
+  // Quarantined later — its own word.
+  rerender(<QualityChip passport={{ grn_contract_version: 1, grn_category: 'OLD', quality_state: 'QTN' }} />);
+  expect(screen.getByText('КАРАНТИН')).toBeInTheDocument();
+  rerender(<QualityChip passport={{ grn_contract_version: 1, grn_category: 'GOS', quality_state: 'NOT_REQUIRED' }} />);
+  expect(screen.getByText('ВК не требуется')).toBeInTheDocument();
+});

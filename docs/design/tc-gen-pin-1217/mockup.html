@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Генератор: распиновка разъёма не из базы, ТУТ на чашки, состав вне операций</title>
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/pinTable.css">
+<style>
+  body { margin: 0; padding: 16px; background: var(--background); }
+  .tcgen .v:not(.on) { display: none; }
+  .tcgen .pt-conn { flex-basis: 100%; }
+  .note { font-size: 12px; }
+  .hint-name { color: var(--tone-warn); font-size: 12px; font-weight: 600; }
+  .chk { display: grid; gap: 6px; } .chk > div { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; }
+  .chk b { font-weight: 600; } .chk input { width: 320px; height: 32px; }
+</style></head>
+<body><div class="tcgen">
+<!-- 1. Распиновка: разъём не из базы -->
+<section class="v gsec full" id="pin" aria-label="Распиновка и сростки">
+  <div class="gsec-head"><h3>Распиновка и сростки</h3></div>
+  <div class="pt"><div class="pt-head"><span class="pt-summary">24 жилы · сростков 0 · свободных концов 0 · замечаний 18</span></div>
+  <div class="pt-conns">
+    <div class="pt-conn"><b class="ep-badge">А1</b><input value="X5"><span class="pt-conn-art">2РМ24КПН19Г1В1</span>
+      <input style="width:56px" placeholder="19" aria-label="Контактов X5"><span class="hint-name">19 — по названию, проверьте</span>
+      <input style="width:120px" placeholder="1-19" value="1-19" aria-label="Контакты по порядку X5"><button class="secondary small" type="button">Расставить</button>
+      <small class="tone-ok">Расставлено 19: № 1–19 → контакты 1–19</small></div>
+    <div class="pt-conn"><b class="ep-badge">В1</b><input value="X1"><span class="pt-conn-art">Колодка КЛ-6</span>
+      <input style="width:56px" placeholder="6" aria-label="Контактов X1"><span class="note" style="color:var(--muted-foreground)">из базы</span>
+      <input style="width:120px" placeholder="1-6"><button class="secondary small" type="button">Расставить</button></div>
+    <div class="pt-conn"><b class="ep-badge">В2</b><input value="X2"><span class="pt-conn-art">Колодка КЛ-6</span>
+      <input style="width:56px" placeholder="6"><span class="note" style="color:var(--muted-foreground)">из базы</span>
+      <input style="width:120px" placeholder="1-6"><button class="secondary small" type="button">Расставить</button></div>
+  </div>
+  <div class="pt-scroll"><table class="pt-table"><thead><tr><th class="pt-num">№</th><th>Провод</th><th class="pt-len">Длина, мм</th><th>Конец А</th><th>Конец В</th></tr></thead><tbody>
+    <tr class="pt-first"><td class="pt-num">1</td><td>МГТФ 0,5</td><td class="pt-len">800</td><td><div class="pt-end"><select><option>X5 · контакт 1</option></select></div></td><td><div class="pt-end"><select><option>X1 · контакт 1</option></select></div></td></tr>
+    <tr><td class="pt-num">2</td><td>МГТФ 0,5</td><td class="pt-len">″</td><td><div class="pt-end"><select><option>X5 · контакт 2</option></select></div></td><td><div class="pt-end"><select><option>X1 · контакт 2</option></select></div></td></tr>
+    <tr><td class="pt-num">3</td><td>МГТФ 0,5</td><td class="pt-len">″</td><td><div class="pt-end"><select><option>X5 · контакт 3</option></select></div></td><td><div class="pt-end"><select class="is-open"><option>— не задан —</option></select></div></td></tr>
+  </tbody></table></div></div>
+  <p class="note" style="color:var(--muted-foreground)">Вставка из чертежа: таблица в две колонки «№ провода — контакт» в поле «Контакты по порядку».</p>
+</section>
+<!-- 2. Паяльный разъём: ТУТ на чашки -->
+<section class="v gsec full" id="sdr" aria-label="Разъёмы">
+  <div class="gsec-head"><h3>Разъёмы</h3></div>
+  <div class="ep-card"><div class="ep-head"><b class="ep-badge">А1</b><span class="ep-title">2РМ24КПН19Г1В1</span><span class="ep-kind">пайка</span></div>
+    <div class="ep-ter">
+      <label class="gfield"><span class="gfield-label">Зачистка</span><input value="5" style="width:80px"></label>
+      <label class="gfield"><span class="gfield-label">Длина ТУТ</span><input value="10" style="width:80px"></label>
+      <label class="gfield"><span class="gfield-label">ТУТ на чашки</span><select><option>по Ø провода — ТУТ 2/1мм, черная</option><option>ТУТ 12/6мм, черная</option><option>ТУТ 2/1мм, черная</option></select></label>
+    </div>
+    <div class="warning-inline">ТУТ на чашки X5: на провод Ø 1,4 мм подходят ТУТ 2/1мм, черная, ТУТ 2,4/0,8мм — взята ТУТ 2/1мм, черная. Выберите трубку у разъёма.</div>
+  </div>
+</section>
+<!-- 3. Проверка: состав вне операций -->
+<section class="v gsec full" id="check" aria-label="Проверка">
+  <div class="gsec-head"><h3>Проверка</h3></div>
+  <div class="chk">
+    <div><span><b>Состав не вошёл в операции</b> · Трубка ПВХ ТВ-40 12 мм × 1,4 — пвх — монтажник её не получит.</span><input placeholder="Причина: ставится по месту, операции нет"></div>
+    <div><span><b>Состав не вошёл в операции</b> · Лак УР-231 × 0,02 — материал — монтажник его не получит.</span><input placeholder="Причина"></div>
+    <div><span><b>Состав не вошёл в операции</b> · Корпус КР-19 × 1 — корпус — монтажник его не получит.</span><input value="Корпус ставит сборщик после проверки цепей"></div>
+  </div>
+</section>
+<!-- 4. Черновик старого формата -->
+<section class="v gsec full" id="draft"><div class="gen-draft" role="status"><span class="tone-warn">Черновик формы старого формата или повреждён — отброшен, открыта форма по составу.</span></div></section>
+<!-- 5. Межплатная: обозначение разъёма -->
+<section class="v gsec full" id="inter" aria-label="Разъёмы">
+  <div class="gsec-head"><h3>Разъёмы</h3></div>
+  <div class="ep-card"><div class="ep-head"><b class="ep-badge">А1</b><span class="ep-title">Колодка КЛ-6</span><span class="ep-kind">обжим</span></div>
+    <div class="ep-grid"><label class="gfield"><span class="gfield-label">Разъём / корпус</span><select><option>Колодка КЛ-6</option></select></label>
+      <label class="gfield"><span class="gfield-label">Обозначение по чертежу</span><input value="X1" placeholder="X1, XS1…"></label></div></div>
+  <p class="note">Операции: «Опрессовка терминалов X1», метка «По разъёмам» — «X1» (было «А1»).</p>
+</section>
+</div>
+<script>const v = new URLSearchParams(location.search).get("v") || "pin"; document.getElementById(v).classList.add("on");</script>
+</body></html>

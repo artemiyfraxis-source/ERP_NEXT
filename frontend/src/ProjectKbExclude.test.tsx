@@ -31,7 +31,7 @@ const kb = (index: string, patch: Partial<KitsetAssembly> = {}): KitsetAssembly 
 const baseCard: KitsetCard = {
   project: "663К.3", customer: "ООО Заказчик", calc_source: "", updated_at: "2026-12-10T10:00:00", updated_by: "Технолог",
   version: 7, status: "Новый", blocker: "", stages: statuses.slice(0, 6), review_values: ["не проверена", "проверена", "с погрешностями"],
-  assemblies: [kb("КБ1"), kb("КБ4", { stage: null, excluded })],
+  assemblies: [kb("КБ1"), kb("КБ2", { techcard: null }), kb("КБ4", { stage: null, excluded })],
 };
 const now = {
   project: "663К.3", customer: "ООО Заказчик", deadline: null, work_days_left: null, burning: false, next_step: "", next_place: "",
@@ -109,11 +109,20 @@ describe("КБ снята с заказа — карточка проекта", 
     expect(within(off).queryByRole("button", { name: "＋ файл" })).toBeNull();
     expect(within(off).queryByRole("button", { name: /готова/ })).toBeNull();
     // Вкладки ТК у снятой КБ нет: работы по ней не будет.
-    expect(screen.getByRole("tab", { name: "ТК КБ1" })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "ТК КБ4" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "ТК" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /КБ4/ })).toBeNull(); // снятой КБ нет и в выборе КБ на вкладке «ТК»
     // Действие — в строке: у живой «Снять с заказа…», у снятой «Вернуть в заказ…».
     expect(within(row("КБ1")).getByRole("button", { name: "Снять КБ1 с заказа" })).toHaveTextContent("Снять с заказа…");
     expect(within(off).getByRole("button", { name: "Вернуть КБ4 в заказ" })).toHaveTextContent("Вернуть в заказ…");
+  });
+
+  it("последняя живая КБ не снимается: кнопка выключена с подсказкой «отмените проект»", async () => {
+    card = { ...baseCard, assemblies: [kb("КБ1"), kb("КБ4", { stage: null, excluded })] };
+    await openCard("Состав");
+    const last = within(row("КБ1")).getByRole("button", { name: "Снять КБ1 с заказа" });
+    expect(last).toHaveAttribute("aria-disabled", "true");
+    expect(last.getAttribute("title")).toMatch(/последняя КБ — отмените проект/);
+    expect(within(row("КБ4")).getByRole("button", { name: "Вернуть КБ4 в заказ" })).toBeEnabled();
   });
 
   it("без права правки — ни «Снять с заказа», ни «Вернуть в заказ», зачёркнутая КБ видна", async () => {

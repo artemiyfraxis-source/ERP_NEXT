@@ -40,6 +40,15 @@ export function projectShipments(cards: BoardCard[]): Array<{ shipment: Dispatch
   return cards.filter((card) => card.shipment).map((card) => ({ shipment: card.shipment!, action: card.action }));
 }
 
+/** Список КБ отправки в одну короткую запись: до 4 — как есть, дальше «КБ3, КБ4 +36»; полный список — в подсказке. */
+const KB_SHOWN = 4;
+function kbsText(list: string[]) {
+  const kbs = [...list].sort((left, right) => left.localeCompare(right, "ru", { numeric: true }));
+  if (!kbs.length) return "—";
+  if (kbs.length <= KB_SHOWN) return kbs.join(", ");
+  return <span title={kbs.join(", ")}>{kbs.slice(0, 2).join(", ")} +{kbs.length - 2}</span>;
+}
+
 function shipmentKbs(shipment: DispatchShipment, key: string) {
   return [...new Set(shipment.lines.filter((line) => normalizeProjectNumber(line.project) === key && num(line.picked) > 0).map((line) => line.item_index))];
 }
@@ -141,7 +150,7 @@ export function ProjectNowTab({ now, canManage, permitPacking, refreshKey }: {
         <thead><tr><th>PL</th><th>КБ</th><th className="num">Шт</th><th>Статус</th><th className="num">Отгружена</th><th>Трек</th><th>Тип УПД</th><th>УПД</th><th /></tr></thead>
         <tbody>{shipments.map(({ shipment, action }) => <tr key={shipment.id}>
           <td><button type="button" className="link-button" onClick={() => openSection("intake", { shipment: shipment.id })}><strong>{shipment.pl_number || shipment.number}</strong></button></td>
-          <td>{shipmentKbs(shipment, key).join(", ") || "—"}</td>
+          <td>{kbsText(shipmentKbs(shipment, key))}</td>
           <td className="num">{formatNumber(shipmentPieces(shipment, key))}</td>
           <td><StatusChip status={shipment.status} /></td>
           <td className="num">{shipment.shipped_at ? formatDay(shipment.shipped_at) : <span className="muted">—</span>}</td>

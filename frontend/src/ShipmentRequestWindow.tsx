@@ -187,9 +187,9 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
     <input placeholder={placeholder} value={draft[key]} onChange={(event) => edit({ [key]: event.target.value })} /></label>;
   const withLots = plans.filter((plan) => plan.shortage > 0 && plan.lots.length > 0);
 
-  // Что-то введено (проект, строки, ручная правка полей) — закрытие спрашивает, как «Календарь цеха» (#1296).
+  // Что-то введено (другой проект, строки, ручная правка полей; выбранный при открытии проект и поля из его карточки — не ввод) — закрытие спрашивает, как «Календарь цеха» (#1296).
   const [asking, setAsking] = useState(false);
-  const filled = project.trim() !== "" || selected.length > 0 || noDocs || Object.values(draft).some(Boolean) || edited;
+  const filled = project.trim() !== initialProject.trim() || selected.length > 0 || noDocs || edited;
   const leave = () => { if (filled) setAsking(true); else close(); };
   return <PageWindow label="Заявка на отгрузку" close={leave} size="table">
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); submit(); }}>

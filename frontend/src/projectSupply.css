@@ -1,0 +1,3 @@
+/* «Снабжение» проекта: длинные ячейки не центруются по высоте — строка читается с верха (PRJ-17). */
+.supply-pane .data-table tbody td { vertical-align: top; }
+.supply-pane .supply-deadline-note { font-size: 12px; max-width: 320px; white-space: normal; }
