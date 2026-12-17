@@ -1359,7 +1359,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       <Field label="Количество копий" className="short"><span className="gunit" data-unit="шт"><input type="text" inputMode="numeric" autoComplete="off"
         aria-label={`Количество копий разъёма ${name}`} aria-invalid={!ok || undefined} value={copyAsk?.n ?? ""}
         onChange={(event) => setCopyAsk({ id: ep.id, n: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") go(); }} /></span></Field>
-      <span className="opt-note" style={{ flex: "1 1 260px" }}>{ok ? `станут ${keys}${names.length ? ` (${rangeText_(names)})` : ""} — как ${name}, провода и контакты задаются в распиновке` : "от 1 до 200 копий"}</span>
+      <span className="opt-note" style={{ flex: "1 1 180px" }}>{ok ? `станут ${keys}${names.length ? ` (${rangeText_(names)})` : ""} — как ${name}, провода и контакты задаются в распиновке` : "от 1 до 200 копий"}</span>
       <button type="button" className="primary small" disabled={!ok} onClick={go}>Копировать разъём</button>
       <button type="button" className="secondary small" onClick={() => setCopyAsk(null)}>Отмена</button>
     </div>;
