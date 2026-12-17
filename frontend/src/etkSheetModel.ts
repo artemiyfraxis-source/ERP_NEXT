@@ -842,7 +842,16 @@ function listLabel(head: string): string {
 }
 
 /** Убрать из куска метки кавычечные надписи, скобки, размеры и висящие запятые. */
+/** Типоразмер трубки «16/8мм», «2,4/0,8 мм» — имя материала, а не длина: остаётся в короткой строке целиком (без него «ТУТ 16/ , черное»). */
+const TUBE_SIZE = /\d[\d.,]*\s*\/\s*\d[\d.,]*(?:\s*мм(?![\p{L}]))?/giu;
+
 function cleanLabel(part: string): string {
+  const sizes: string[] = [];
+  const kept = part.replace(TUBE_SIZE, (size) => `\u0000${sizes.push(size) - 1}\u0000`);
+  return stripLabel(kept).replace(/\u0000(\d+)\u0000/g, (_, at: string) => sizes[Number(at)]);
+}
+
+function stripLabel(part: string): string {
   return part.replace(/«[^»]*»/g, " ").replace(/\([^)]*\)/g, " ")
     .replace(/Ø\s*\d[\d.,]*(?:\s*[×xх]\s*\d[\d.,]*)?(?:\s*мм)?/gi, " ")
     .replace(/\d[\d.,]*\s*(?:[×xх]\s*\d[\d.,]*\s*)?(?:мм²?|м|см)(?![\p{L}])/giu, " ")
