@@ -23,6 +23,7 @@ from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.techcards.application import create_operation_templates_in, new_operation
 from app.modules.techcards.infrastructure import OperationCardTemplateRow, RefreshRequestRow, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.operation_cards import normalize_record_edit
+from app.modules.techcards.td_grades import FITTER, default_grade
 from app.modules.techcards.td_sto import sto_defect, sto_section
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
@@ -94,6 +95,27 @@ def test_codes_map_to_their_sto_sections_and_defects_cite_its_rows_by_name():
             if row is None or row["defect"] != name.strip() or not code.startswith(section + "."):
                 wrong.append(f"{item['code']}: {code} {name}")
     assert wrong == []
+
+
+def test_new_codes_get_a_grade_pot_compound_by_its_analog_seal():
+    assert default_grade("POT_COMPOUND") == default_grade("SEAL") == (FITTER, "3")
+    assert {code: default_grade(code)[1] for code in CODES} == dict.fromkeys(CODES, "3")
+
+
+def test_preconditions_are_steps_of_the_work_not_checks_read_after_it():
+    """Лист «У станка» уводит каждый шаг «Контроль» в таблицу «Проверить» после работы: условия начала — шагами
+    «Операция» в начале, «Контроль» — только проверки результата, после работы."""
+    for item in PAYLOAD:
+        steps = item["record"]["steps"]
+        assert steps[0]["kind"] == "Операция", item["code"]
+        for step in steps:
+            if step["kind"] == "Контроль":
+                assert not re.search(r"надет[ыа]? .*до|Начинать|без отметки|срок годности", step["text"]), (item["code"], step["text"])
+    texts = {item["code"]: [step["text"] for step in item["record"]["steps"]] for item in PAYLOAD}
+    for code in ("POT_COMPOUND", "INS_SEAL_TUBE"):
+        assert texts[code][0].startswith("Начинать только после отметки ОТК о приёмке пайки"), code
+    assert texts["INS_LACE"][0].startswith("Надеть на жгут отрезок ТУТ, который по КД ложится поверх бандажа")
+    assert texts["POT_COMPOUND"][1].startswith("Взять компаунд из комплекта операции")
 
 
 def _verified_clauses() -> dict[str, set[str]]:
