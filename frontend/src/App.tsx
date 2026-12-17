@@ -50,7 +50,7 @@ import {
 } from "./navigation";
 import { LoginPage, SessionChangedDialog, SessionExpiredDialog } from "./LoginPage";
 import { UpdateFailure } from "./UpdateBanner";
-import { hasUnsaved, useLeaveAsk } from "./EditSection";
+import { hasUnsaved, isAskingItself, useLeaveAsk } from "./EditSection";
 import { SectionErrorBoundary } from "./ErrorBoundary";
 import { HomeToday, myDeeds, sectionCounts, useToday } from "./HomeToday";
 import { FulfillmentPage } from "./FulfillmentPage";
@@ -354,28 +354,60 @@ export function App() {
   const [leave, leaveWindow] = useLeaveAsk();
   const goAsk = (next: Place) => leave(() => go(next));
   // Every other way out (Ctrl+K, the bell, the home deeds, a link in a notification, the browser's «Назад») meets the same
-  // question: `openPlace` asks through `erp:navigate-request`; a real «Назад» is turned back at once and asked about.
-  const shownUrl = useRef(window.location.href);
+  // question: `openPlace` asks through `erp:navigate-request`. A real «Назад» has already moved the browser: «Уйти без
+  // сохранения» just takes the new place, «Вернуться к правкам» steps forward again (`history.go`) — the exact address
+  // the person was on, tab parameters included, and no extra history entry. A window that asks its own «Закрыть без…?»
+  // keeps the only question; a second «Назад» while the question is open is counted and undone with the first.
+  const shown = useRef(withoutHash(window.location.href));
+  const backSteps = useRef(0);
+  const restoring = useRef(false);
   useEffect(() => {
-    const listener = (event: Event) => {
-      const target = window.location.href;
-      // Only a person's Back/Forward is trusted: the shell's own moves (`go`, `openPlace`) dispatch a synthetic popstate.
-      if (event.isTrusted && target !== shownUrl.current && hasUnsaved()) {
-        window.history.pushState({}, "", shownUrl.current);
-        leave(() => { window.history.replaceState({}, "", target); window.dispatchEvent(new PopStateEvent("popstate")); });
-        return;
-      }
-      shownUrl.current = target;
+    const accept = () => {
+      shown.current = withoutHash(window.location.href);
       setPlace(placeFromUrl()); setVisit((count) => count + 1); setNavOpen(false); setDenied("");
+    };
+    const listener = (event: Event) => {
+      // Only a person's Back/Forward is trusted: the shell's own moves (`go`, `openPlace`) dispatch a synthetic popstate.
+      if (event.isTrusted) {
+        if (restoring.current) { restoring.current = false; return; }
+        if (backSteps.current) { backSteps.current += 1; return; }
+        if (withoutHash(window.location.href) !== shown.current && (hasUnsaved() || isAskingItself())) {
+          backSteps.current = 1;
+          const stay = () => {
+            const steps = backSteps.current;
+            backSteps.current = 0;
+            restoring.current = true;
+            window.setTimeout(() => { restoring.current = false; }, 1000);
+            window.history.go(steps);
+          };
+          if (isAskingItself()) stay();
+          else leave(() => { backSteps.current = 0; accept(); }, undefined, stay);
+          return;
+        }
+      }
+      accept();
     };
     const request = (event: Event) => {
       const detail = (event as CustomEvent<NavigateRequest>).detail;
       detail.handled = true;
-      leave(detail.proceed);
+      if (!isAskingItself()) leave(detail.proceed);
     };
+    // The screens move the address themselves (`replaceState` for a tab or a filter): `shown` follows every such move, so
+    // only a person's Back/Forward to another address is ever compared against it.
+    const { pushState, replaceState } = window.history;
+    const follow = <T extends typeof pushState>(original: T) => function (this: History, ...args: Parameters<T>) {
+      const result = original.apply(this, args);
+      shown.current = withoutHash(window.location.href);
+      return result;
+    } as T;
+    window.history.pushState = follow(pushState);
+    window.history.replaceState = follow(replaceState);
     window.addEventListener("popstate", listener);
     window.addEventListener(NAVIGATE_REQUEST, request);
-    return () => { window.removeEventListener("popstate", listener); window.removeEventListener(NAVIGATE_REQUEST, request); };
+    return () => {
+      window.history.pushState = pushState; window.history.replaceState = replaceState;
+      window.removeEventListener("popstate", listener); window.removeEventListener(NAVIGATE_REQUEST, request);
+    };
   }, [leave]);
   const navigate = (section: Section) => goAsk({ section, block: null });
   const openItem = (item: NavItem) => goAsk({ section: item.id, block: null, tab: item.tab ?? null });
@@ -412,7 +444,12 @@ export function App() {
   }
 
   // «Смотреть как сотрудник» (из своей карточки): весь ERP глазами выбранного — с главного экрана, как у него.
-  async function startViewAs(employee: { id: string }) {
+  function startViewAs(employee: { id: string }): Promise<void> {
+    if (!hasUnsaved()) return switchToViewAs(employee);
+    leave(() => { void switchToViewAs(employee).catch((error) => setShellError(error instanceof Error ? error.message : "Просмотр не включён")); });
+    return Promise.resolve();
+  }
+  async function switchToViewAs(employee: { id: string }) {
     bindPersonalState(null);
     try {
       const viewed = await identityApi.viewAs(employee.id);
@@ -424,7 +461,12 @@ export function App() {
     }
   }
   // «Вернуться к себе» — туда, откуда начали: своя карточка.
-  async function exitViewAs() {
+  function exitViewAs(): Promise<void> {
+    if (!hasUnsaved()) return leaveViewAs();
+    leave(() => { void leaveViewAs().catch((error) => setShellError(error instanceof Error ? error.message : "Просмотр не закрыт")); });
+    return Promise.resolve();
+  }
+  async function leaveViewAs() {
     bindPersonalState(null);
     try {
       const own = await identityApi.stopViewAs();
@@ -500,8 +542,9 @@ export function App() {
   // warehouse section the screen hands over to the ordinary shell.
   if (place.tsd) {
     return <>
-      <TsdScreen key={principal.user.id} principal={principal} onSignOut={() => void signOut()}
+      <TsdScreen key={principal.user.id} principal={principal} onSignOut={() => leave(() => void signOut())}
         onLeave={() => goAsk({ section: "cabinet", block: null })} />
+      {leaveWindow}
       {expired && <div className="tsd-relogin"><TsdLogin onLogin={signInAgain}
         title={changedTo ? `Вошёл другой сотрудник (${changedTo.user.name}) — войдите снова` : "Сессия истекла — войдите снова"} /></div>}
     </>;
@@ -616,7 +659,7 @@ export function App() {
           <ThemeSwitch />
           <button
             className="link-button"
-            onClick={() => void signOut()}
+            onClick={() => leave(() => void signOut())}
           >
             Выйти
           </button>
@@ -711,6 +754,7 @@ function placeTitle(place: Place, principal: Principal | null, blocks: VisibleBl
 const TODAY_REFRESH_MS = 120_000;
 
 /** Layers that own their Esc over the page: any window plus PageWindow's own list of popups, menus, lists and dialogs. */
+const withoutHash = (href: string) => href.split("#")[0];
 const ESC_LAYERS = `[data-page-window], ${FOREIGN_LAYER}`;
 
 /** The width at which the sidebar becomes a drawer behind «☰» (styles.css, «Tablet and narrower»). */

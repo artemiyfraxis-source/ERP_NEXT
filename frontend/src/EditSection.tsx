@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { PageWindow } from "./PageWindow";
 
 /* Блок с правкой «всё сразу» (владелец 26.11, v2): «Редактировать» в шапке блока — все поля блока становятся полями
@@ -16,22 +16,39 @@ export const useSection = () => useContext(SectionContext);
 /** Блоки с несохранённой правкой (по области: id отправки) — экран спрашивает перед сворачиванием и сменой вкладки. */
 const unsaved = new Map<symbol, string>();
 export const hasUnsaved = (scope?: string) => [...unsaved.values()].some((value) => scope === undefined || value === scope);
+/** A window of a screen that asks its own «Закрыть без …?» right now: the shell then asks nothing on top of it. */
+const ownQuestions = new Set<symbol>();
+export const isAskingItself = () => ownQuestions.size > 0;
+export function useOwnQuestion(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    const key = Symbol("question");
+    ownQuestions.add(key);
+    return () => { ownQuestions.delete(key); };
+  }, [active]);
+}
+
 /** Вопрос при уходе от несохранённой правки — окно ERP, не `confirm`: «Вернуться к правкам» / «Уйти без сохранения».
     `leave(proceed, scope)` вызывает `proceed` сразу, если несохранённого нет, иначе спрашивает; окно (второй элемент)
     экран ставит у себя. Спрашивают только действия человека (клик по меню, «Закрыть»); программные переходы
     (выход по окончании сеанса, переход после действия) идут мимо вопроса. */
-export function useLeaveAsk(): [leave: (proceed: () => void, scope?: string) => void, window: ReactNode] {
-  const [pending, setPending] = useState<(() => void) | null>(null);
-  const leave = useCallback((proceed: () => void, scope?: string) => {
-    if (hasUnsaved(scope)) setPending(() => proceed);
+export function useLeaveAsk(): [leave: (proceed: () => void, scope?: string, onStay?: () => void) => void, window: ReactNode] {
+  const [pending, setPendingState] = useState<{ run: () => void; stay?: () => void } | null>(null);
+  const open = useRef(false);
+  const setPending = (next: { run: () => void; stay?: () => void } | null) => { open.current = next !== null; setPendingState(next); };
+  /** `onStay` runs when the person stays («Вернуться к правкам», Esc, ×) — or when a question is already open (never two). */
+  const leave = useCallback((proceed: () => void, scope?: string, onStay?: () => void) => {
+    if (open.current) { onStay?.(); return; }
+    if (hasUnsaved(scope)) { open.current = true; setPendingState({ run: proceed, stay: onStay }); }
     else proceed();
   }, []);
-  const node = pending && <PageWindow label="Несохранённые правки" size="confirm" close={() => setPending(null)}><div className="panel">
+  const stay = () => { const current = pending; setPending(null); current?.stay?.(); };
+  const node = pending && <PageWindow label="Несохранённые правки" size="confirm" close={stay}><div className="panel">
     <h2>Уйти без сохранения?</h2>
     <p>Есть несохранённые правки: если уйти сейчас, они будут потеряны.</p>
     <div className="form-actions">
-      <button type="button" className="primary" onClick={() => setPending(null)}>Вернуться к правкам</button>
-      <button type="button" className="secondary danger-text" onClick={() => { const run = pending; setPending(null); run(); }}>Уйти без сохранения</button>
+      <button type="button" className="primary" onClick={stay}>Вернуться к правкам</button>
+      <button type="button" className="secondary danger-text" onClick={() => { const run = pending.run; setPending(null); run(); }}>Уйти без сохранения</button>
     </div>
   </div></PageWindow>;
   return [leave, node];
