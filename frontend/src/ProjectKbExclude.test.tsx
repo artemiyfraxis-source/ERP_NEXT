@@ -109,8 +109,8 @@ describe("КБ снята с заказа — карточка проекта", 
     expect(within(off).queryByRole("button", { name: "＋ файл" })).toBeNull();
     expect(within(off).queryByRole("button", { name: /готова/ })).toBeNull();
     // Вкладки ТК у снятой КБ нет: работы по ней не будет.
-    expect(screen.getByRole("tab", { name: "ТК КБ1" })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "ТК КБ4" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "ТК" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /КБ4/ })).toBeNull(); // снятой КБ нет и в выборе КБ на вкладке «ТК»
     // Действие — в строке: у живой «Снять с заказа…», у снятой «Вернуть в заказ…».
     expect(within(row("КБ1")).getByRole("button", { name: "Снять КБ1 с заказа" })).toHaveTextContent("Снять с заказа…");
     expect(within(off).getByRole("button", { name: "Вернуть КБ4 в заказ" })).toHaveTextContent("Вернуть в заказ…");
@@ -120,7 +120,7 @@ describe("КБ снята с заказа — карточка проекта", 
     card = { ...baseCard, assemblies: [kb("КБ1"), kb("КБ4", { stage: null, excluded })] };
     await openCard("Состав");
     const last = within(row("КБ1")).getByRole("button", { name: "Снять КБ1 с заказа" });
-    expect(last).toBeDisabled();
+    expect(last).toHaveAttribute("aria-disabled", "true");
     expect(last.getAttribute("title")).toMatch(/последняя КБ — отмените проект/);
     expect(within(row("КБ4")).getByRole("button", { name: "Вернуть КБ4 в заказ" })).toBeEnabled();
   });

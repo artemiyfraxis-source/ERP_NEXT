@@ -4564,8 +4564,6 @@ export function makeGen(D: GenData, S: GenState) {
 
   /** Схема ПФ, которую построил последний вызов списка операций «Сложной сборки». */
   let graph_: PfGraph | null = null;
-  /** Последняя схема ПФ поставила рукав на ствол, когда свободного конца уже нет (G1): сборка останавливается. */
-  let trunkBlocked_ = false;
   /** ТУТ поверх бандажа: сколько мм той же трубки на изделие берут другие операции (последняя схема ПФ). */
   let laceCoverUsedMm_ = 0;
   /** Остаток строки ТУТ под бандаж — по схеме ПФ текущей формы. */
@@ -5049,10 +5047,9 @@ export function makeGen(D: GenData, S: GenState) {
       label: `Надеть метки — ${finalMarks.map(markTitle).join(", ")}` });
     // Ствол (G1): рукав на ствол, нитяной бандаж и усадка ТУТ поверх него — после трубок изделия (ветви с их трубками уже
     // собраны), до монтажа разъёмов стороны В: трубку на ствол и ТУТ бандажа надевают со свободного конца.
-    // Рукав на ствол надевают со стороны, где ни один разъём ещё не собран; такой стороны нет — карта невыполнима.
-    const trunkOpsNow = trunkOps_(trunks, lace_(), comps(), sleeveWords_, laceCoverUsedMm_);
-    trunkBlocked_ = (trunkOpsNow.length > 0 || shrinkLayers.some((layer) => layer.trunk)) && !(["A", "B"] as Side[]).some((side) => S.endpoints.filter((ep) => ep.side === side && !!ep.connId).every((ep) => !branches.includes(ep)));
-    finalOps.push(...trunkOpsNow);
+    // Свободный конец у трубки на ствол есть всегда: ветви — на одной стороне, разъёмы другой монтируются в изделии после
+    // неё, а ПФ «Разъём X собран» рукав на ствол отменяет (connBlocks).
+    finalOps.push(...trunkOps_(trunks, lace_(), comps(), sleeveWords_, laceCoverUsedMm_));
     shrinkLayers.filter((layer) => layer.trunk).forEach((layer, i) => finalOps.push(...shrinkLayerOps_(layer.comp, layer.len, `Trunk${i ? i + 1 : ""}`, "на ствол", "на стволе", "ствол")));
     finalOps.push(...kept.filter((o) => blockOf(o) === FINAL && !prepKeys(o) && o !== heatHs));
     // Усадка термоусадки на жгуте — после пайки и обжима концов (раньше шла сразу за надеванием).
@@ -5889,7 +5886,6 @@ export function makeGen(D: GenData, S: GenState) {
     }
     const laceStop = isComplex_() && newRules_() ? laceProblem_(lace_(), comps()) : "";
     if (laceStop) return { cfg, error: laceStop, warnings: [] };
-    if (isComplex_() && trunkBlocked_) return { cfg, error: "Трубку на ствол уже не надеть: оба конца собраны в ПФ до неё. Оставьте разъёмы одной стороны в изделии (сторона ветвей) или уберите рукав «на ствол» и бандаж.", warnings: [] };
     const finalCfg = { ...cfg, ops };
     return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), unusedOther: unusedOtherRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
       markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_(), trunkWarnings(), housingWarnings_()) };

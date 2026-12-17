@@ -194,7 +194,10 @@ export interface VnaChainPort {
   port: 1 | 2; side: "left" | "right"; end: string; manual: boolean;
   /** Плоскость калибровки: постоянный переход порта или кабель стенда. */
   plane: string; item: string;
-  adapters: (VnaChainOption & { corrected: boolean; reversed: boolean; options: VnaChainOption[] })[];
+  /** Автоподбор остановился раньше: на порту не «напрямую», а «не подобрано». */
+  unresolved?: boolean;
+  /** `exclude` — цепочка порта без этого перехода, уже стыкующаяся (сервер убирает и то, что без него не встанет). */
+  adapters: (VnaChainOption & { corrected: boolean; reversed: boolean; options: VnaChainOption[]; exclude?: string[] })[];
   add_options: VnaChainOption[];
 }
 export interface VnaChain { manual: boolean; warnings: string[]; ports: VnaChainPort[] }
@@ -208,6 +211,8 @@ export interface VnaBenchConnection {
 }
 
 export interface VnaBenchVerdict {
+  /** Своя сборка: затухание выше нормы — «затухание 21,3 дБ выше нормы 19,8 дБ»; паспорта нет (итог — худшее из двух). */
+  loss_fail?: string | null;
   code: VnaBenchVerdictCode;
   worst_vswr: number | null;
   worst_mhz: number | null;
@@ -284,11 +289,14 @@ export interface VnaBenchItem {
   label_status?: "queued" | "offline" | "failed" | "record_failed" | null;
   /** Текст сервера к label_status: «Этикетка напечатана», «Принтер склада не на связи — этикетка не напечатана». */
   label_message?: string | null;
-  /** Своя сборка: паспорт выдан — заводской № больше не меняется. */
-  passport_issued?: { at: string; by: string } | null;
+  /** Своя сборка: паспорт выдан — заводской № больше не меняется; `printed` — последнее задание на принтер ОТК. */
+  passport_issued?: { at: string; by: string; printed?: { at: string; by: string; job_id: string; printer: string } | null } | null;
   /** Своя сборка: тот же заводской № у других замеров — предупреждение (не отказ). */
   same_number?: VnaSameNumber[];
 }
+
+/** Задание печати паспорта на принтер ОТК (очередь документов). */
+export interface AdhocPrintJob { id: string; title: string; printer: string; status: "pending" | "taken" | "spooled" | "failed" | "unknown" | "cancelled"; error: string }
 
 /** Другой замер с тем же заводским №: своя сборка (когда, кто) или изделие КБ (задание, позиция). */
 export interface VnaSameNumber {
@@ -651,6 +659,14 @@ export const vnaBenchApi = {
   /** «Выдать и напечатать»: первая выдача закрепляет заводской №, повторная печатает тот же паспорт. */
   adhocPassport: (sessionId: string, itemId: string) =>
     post<CableAssemblyPassport>(`/sessions/${id(sessionId)}/items/${id(itemId)}/passport`),
+  /** PDF паспорта своей сборки в виде паспорта КБ; не выдан — лист «ПРОСМОТР». */
+  adhocPassportPdfUrl: (sessionId: string, itemId: string) => `${BASE}/sessions/${id(sessionId)}/items/${id(itemId)}/passport.pdf`,
+  /** «Выдать и напечатать» (`issue`) / «Напечатать» — на принтер паспортов ОТК; ключ — одно задание на нажатие. */
+  printAdhocPassport: (sessionId: string, itemId: string, key: string, issue: boolean) =>
+    post<{ job: AdhocPrintJob }>(`/sessions/${id(sessionId)}/items/${id(itemId)}/passport/print`, { idempotency_key: key, issue }),
+  /** Последнее задание печати паспорта своей сборки: принтер и состояние. */
+  adhocPrintState: (sessionId: string, itemId: string) =>
+    api<{ job: AdhocPrintJob | null }>(`${BASE}/sessions/${id(sessionId)}/items/${id(itemId)}/passport/print`),
   /** «Заводской №» своей сборки после замера: указать, исправить или убрать (null) — до выдачи паспорта. */
   setFactoryNumber: (sessionId: string, itemId: string, version: number, factoryNumber: string | null) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/factory-number`, { version, factory_number: factoryNumber }),
