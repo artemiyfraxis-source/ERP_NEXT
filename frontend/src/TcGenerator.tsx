@@ -1420,7 +1420,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const braidsHere = rules3 ? gen.activeWires_().filter((w) => routedSet.has(w.idx)).reduce((sum, w) => sum + gen.shieldCount_(w), 0) : 0;
     const bundle = braidsHere > 0 ? gen.shieldBundle_(ep) : null;
     // Карта пайки: выбранная у конца; по правилам 3 — и узнанная по артикулу или серии (D-Sub HD DS1035-78M — SDR_DB).
-    const sdrCard = ep.sdrTmpl || (gen.groupRules_() ? gen.solderCard_(ep) : "");
+    const sdrCard = gen.groupRules_() ? gen.solderCard_(ep) : ep.sdrTmpl;
     // Концы кабелей в оболочке у этого разъёма: сколько жил здесь, куда остальные, экран и незадействованные жилы.
     const cableLines = gen.cableEnds_(ep.side).filter((x) => x.eps.includes(ep)).map((x) => {
       const total = gen.unitCount_(x.w);

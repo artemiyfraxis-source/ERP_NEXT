@@ -234,9 +234,21 @@ class SqlAlchemyProductionResources:
             names = {}
         return MachineOccupancy({key: frozenset(value) for key, value in by_operation.items()}, reservations, names, groups)
 
+    def _working_names(self, operation_id) -> list[str]:
+        """Кто сейчас работает на этапе («В работе» или «Пауза»), по именам без повторов."""
+        from .infrastructure import ProductionWorkSessionRow, SqlAlchemyOperatorRepository
+
+        operators = SqlAlchemyOperatorRepository(self.session)
+        rows = self.session.scalars(select(ProductionWorkSessionRow.operator_id).where(
+            ProductionWorkSessionRow.operation_id == operation_id,
+            ProductionWorkSessionRow.status.in_(("В работе", "Пауза")),
+        ))
+        people = [operators.get(value) for value in dict.fromkeys(rows)]
+        return sorted(item.name for item in people if item is not None)
+
     def _named(self, error: ResourceConflict) -> ResourceConflict:
         """Отказ ресурса с именами (PB-PAST): станок или человек, задание и этап, чьё окно мешает, и кто сейчас работает."""
-        from .infrastructure import ProductionWorkSessionRow, SqlAlchemyProductionRepository, SqlAlchemyOperatorRepository
+        from .infrastructure import SqlAlchemyProductionRepository, SqlAlchemyOperatorRepository
 
         operators = SqlAlchemyOperatorRepository(self.session)
 
@@ -263,17 +275,18 @@ class SqlAlchemyProductionResources:
                 task = SqlAlchemyProductionRepository(self.session).get(allocation.task_id)
                 operation = next((item for item in task.operations if item.id == allocation.operation_id), None) if task else None
                 people = [operators.get(member.operator_id) for member in self._members(allocation.id) if member.current]
-                working = self.session.scalars(select(ProductionWorkSessionRow.operator_id).where(
-                    ProductionWorkSessionRow.operation_id == allocation.operation_id,
-                    ProductionWorkSessionRow.status.in_(("В работе", "Пауза")),
-                ))
-                busy = [operators.get(value) for value in working]
+                working = self._working_names(allocation.operation_id)
                 holder = (f"{task.number if task else 'задание'} · этап {operation.position if operation else '?'}"
                           f" ({', '.join(item.name for item in people if item is not None) or 'без исполнителей'})")
-                if busy:
-                    holder += f", работает: {', '.join(item.name for item in busy if item is not None)}"
+                if working:
+                    holder += f", работает: {', '.join(working)}"
         elif owner is not None:
             holder = "наладка"
+        if owner is not None:
+            held = self.session.get(ResourceReservationRow, (owner.kind, owner.id, resource.kind.value, resource.key))
+            if held is not None:
+                since, until = _moment(_utc(held.start)).astimezone(MOSCOW), _moment(_utc(held.finish)).astimezone(MOSCOW)
+                holder += f", {since:%d.%m %H:%M}–{until:%H:%M}" if since.date() == until.date() else f", {since:%d.%m %H:%M}–{until:%d.%m %H:%M}"
         text = f"{error}: {what}" + (f" — {holder}" if holder else "")
         return ResourceConflict(text, resource=resource, owner=owner, active=error.active)
 
@@ -422,7 +435,11 @@ class SqlAlchemyProductionResources:
                 self.claims.activate(_owner(allocation.id), run.id, machines, now)
             self.claims.activate(_owner(member.id), work.id, (ResourceKey(ResourceKind.PERSON, str(work.operator_id)),), now)
         except ResourceConflict as error:
-            raise self._named(error) from error
+            named = self._named(error)
+            # Текст читает монтажник у станка: кто держит станок и что делать.
+            advice = ("сначала нужно сдать или снять эту работу" if error.active
+                      else "дождитесь своего окна или попросите мастера переставить работу")
+            raise ResourceConflict(f"{named} — {advice}", resource=named.resource, owner=named.owner, active=named.active) from error
         self.session.add(ResourceSessionMemberRow(session_id=work.id, member_id=member.id, run_id=run.id, closed=False))
         self.session.flush()
 
