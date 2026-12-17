@@ -1,10 +1,12 @@
 """Слова шагов ЭТК (владелец 12.12.2026: «лист не показывает внутренних слов»): the operation templates speak the shop's
-shorthand — «по ДИ контакта», «из входа „Полуфабрикат 2“», the dead tolerance «2РМ — ГОСТ 23590-79, п. 31, 32» (there
-is no 2РМ connector anywhere), «провода (кабель, жгут)». The builder fills every template card through these rules, so
+shorthand — «по ДИ контакта», «из входа „Полуфабрикат 2“», the dead tolerance reference «2РМ — ГОСТ 23590-79, п. 31, 32»,
+«провода (кабель, жгут)». The builder fills every template card through these rules, so
 a new or refreshed card reads as a technologist writes it; the templates themselves stay as they are.
 
 Pure and idempotent (applying twice = once). The rules never touch standards references (ГОСТ/IPC/СТО/ОСТ numbers and
-their «п. N»), numbers or units — except the 2РМ clause, which is dropped whole. Hand-edited operations are not passed
+their «п. N»), numbers or units — except the dead reference «2РМ — ГОСТ 23590-79…» (also «2РМ: ГОСТ…», «2РМ — по
+ГОСТ…», «23590–79»), whose tolerance part is dropped whole. Text naming a real 2РМ / 2РМТ connector (389К.3 cards,
+17.12.2026) is not touched. Hand-edited operations are not passed
 here: the rebuild keeps their stored card.
 
 «по КД» in the steps (lane TC-WORDS-T3, owner 12.12.2026: every number comes from the card, a missing one reads «нет в
@@ -88,7 +90,7 @@ _WIRES_ENUM = re.compile(r"(?<![\w-])провода \(кабель, жгут\)")
 _BRAID_ENUM = re.compile(r"(?<![\w-])оплётки \(ленты\)")
 # The dead tolerance clause «2РМ — ГОСТ 23590-79, п. …»: that «; »-part only. Any other part naming a 2РМ / 2РМТ connector
 # (the 389К.3 cards for these connectors, 17.12.2026) is real text and stays.
-_TWO_RM = re.compile(r"\s*;?\s*(?<![\w-])2РМ\s*[—–-]\s*ГОСТ\s+23590-79(?![\w-])[^;\n]*")
+_TWO_RM = re.compile(r"\s*;?\s*(?<![\w-])2РМ\s*(?:[—–:-]\s*)?(?:по\s+)?ГОСТ\s+23590\s*[—–-]\s*79(?![\w-])[^;\n]*")
 
 
 def maker_docs(text: str) -> str:
@@ -111,7 +113,7 @@ def step_text(text: str, *, noun: str = "провода", tubes: str = "") -> st
 
 
 def tolerance_text(text: str) -> str:
-    """A step's tolerance: «ДИ» spelled out, the dead clause «2РМ — ГОСТ 23590-79…» dropped (any other part stays)."""
+    """A step's tolerance: «ДИ» spelled out, the dead reference «2РМ — ГОСТ 23590-79…» dropped (any other part stays)."""
     text = maker_docs(str(text or ""))
     if _TWO_RM.search(text):
         text = _TWO_RM.sub("", text)

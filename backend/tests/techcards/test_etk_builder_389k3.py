@@ -16,20 +16,24 @@ from app.modules.techcards.etk_builder import build_etk
 from app.modules.techcards.operation_cards import OperationCardStep, OperationCardTemplate
 
 
+DEFECT_4_4_2_12 = "4.4.2.12 Провод не на полную глубину чашки, более трёх проводов — Значительный."
 THREE_WIRES = ("Ввести облуженную жилу в чашку контакта на полную глубину; в одной чашке — не более трёх проводов — по "
                "ГОСТ Р МЭК 61191-4-2019, п. 5.4.11.2; зазор от торца изоляции — по чертежу.")
 
 
-def card(source: str, code: str, *steps: tuple[str, str]) -> OperationCardTemplate:
+def card(source: str, code: str, *steps: tuple[str, str], defects: str = "") -> OperationCardTemplate:
     return OperationCardTemplate(
         source_id=source, code=code, title=f"{code} | {source}", name=source, category="", designation="", revision="",
-        safety="", defects="", raw_rows=(), tooling=(),
+        safety="", defects=defects, raw_rows=(), tooling=(),
         steps=tuple(OperationCardStep(str(index), kind, text, "") for index, (kind, text) in enumerate(steps, start=1)))
 
 
 CARDS = [
     card("sdr-db", "SDR_DB", ("Операция", "Закрепить разъём чашками вверх."), ("Операция", THREE_WIRES),
+         ("Контроль", "Проверить заполнение чашек."), defects=DEFECT_4_4_2_12),
+    card("sdr-db-reworded", "SDR_DB", ("Операция", "Ввести жилу в чашку; не более 3 проводов в чашке."),
          ("Контроль", "Проверить заполнение чашек.")),
+    card("prs", "PRS_TERMINAL_hand", ("Операция", "Обжать терминалы."), ("Контроль", "Проверить высоту обжима.")),
     card("sdr-pin", "SDR_PIN", ("Операция", "Припаять провод к штекеру."), ("Контроль", "Проверить пайку.")),
     card("ins-term", "INS_term", ("Операция", "Вставить контакты в колодку."), ("Контроль", "Проверить фиксацию.")),
     card("housing", "INS_housing", ("Операция", "Собрать корпус разъёма."), ("Контроль", "Проверить корпус.")),
@@ -96,7 +100,8 @@ def test_a_grouped_op_says_what_does_not_add_up():
     warnings = build(no_table)["warnings"]
     assert any("× 4" in text and "таблиц" in text for text in warnings)
     wrong = build(grouped(units=3))
-    assert any("× 4" in text and "units 3" in text for text in wrong["warnings"])
+    assert any("× 4" in text and "указано 3" in text for text in wrong["warnings"])
+    assert not [text for text in wrong["warnings"] if "units" in text]
     assert wrong["operations"][0]["components"][0]["norm"] == "12"  # N = the ends, not `units`
     few = build(grouped(wires=[{"name": WIRE, "art": WIRE, "qty": 2, "length": 500}]))
     assert any("проводов 2" in text for text in few["warnings"])
@@ -201,8 +206,11 @@ def braids(method: str) -> dict[str, Any]:
 def test_the_drawing_method_replaces_the_three_wires_clause():
     operation = build(braids("свить оплётки в вывод и паять в чашку"))["operations"][0]
     step = texts(operation)[1]
-    assert "не более трёх проводов" not in step
-    assert "оплётки экранов — на контакты 1, 20, 21: свить оплётки в вывод и паять в чашку" in step
+    assert ("в одной чашке — не более трёх проводов, кроме контактов 1, 20, 21 (оплётки экранов: свить оплётки в вывод и "
+            "паять в чашку) — по ГОСТ Р МЭК 61191-4-2019, п. 5.4.11.2;") in step
+    assert operation["card"]["defects"].startswith(DEFECT_4_4_2_12)
+    assert operation["card"]["defects"].endswith("Контакты 1, 20, 21 (оплётки экранов): число проводов в чашке — по чертежу, "
+                                                 "не дефект 4.4.2.12.")
     assert step.endswith("зазор от торца изоляции — по чертежу.")
     assert operation["fields"]["shieldBundle"] == {"contacts": "1, 20, 21", "method": "свить оплётки в вывод и паять в чашку"}
     assert not build(braids("свить оплётки в вывод и паять в чашку"))["warnings"]
@@ -224,3 +232,84 @@ def test_a_card_without_the_clause_gets_the_line_before_its_checks():
 
 def test_without_shield_bundle_the_clause_stays():
     assert "не более трёх проводов" in texts(build(solder(templateId="sdr-db", opNum="SDR_DB"))["operations"][0])[1]
+
+
+def test_a_reworded_limit_gets_the_line_and_a_warning():
+    op = solder(templateId="sdr-db-reworded", opNum="SDR_DB", shieldBundle={"contacts": [1], "method": "перемычкой"})
+    document = build(op)
+    assert texts(document["operations"][0])[1] == "Оплётки экранов — на контакты 1: перемычкой."
+    assert any("своими словами" in text for text in document["warnings"])
+    assert not build(solder(templateId="sdr-db-reworded", opNum="SDR_DB"))["warnings"]
+
+
+def test_without_shield_bundle_the_defects_stay():
+    assert build(solder(templateId="sdr-db", opNum="SDR_DB"))["operations"][0]["card"]["defects"] == DEFECT_4_4_2_12
+
+
+# ── Terminals of a grouped crimp: counted per end ──
+
+def crimp(rows: list[tuple[str, str]], ep: dict[str, Any] | None = None, **extra: Any) -> dict[str, Any]:
+    """`rows` — (end id, contact) per wire end of the group."""
+    ids = list(dict.fromkeys(end for end, _ in rows))
+    return {"type": "prsTerm", "opKey": "prsA1", "templateId": "prs", "opNum": "PRS_TERMINAL_hand", "tOp": "6", "side": "A",
+            "label": "Обжим терминалов", "epIds": ids, "units": len(ids),
+            "groupEnds": [{"epId": end, "label": f"X{end}", "wire": WIRE, "pin": pin} for end, pin in rows],
+            "ep": {"termArt": "ТЕР-1", "termName": "Терминал 1", "label": "X1", **(ep or {})},
+            "wires": [{"name": WIRE, "art": WIRE, "qty": len(rows), "length": 500}], "wireSources": [""], **extra}
+
+
+def terminals(op: dict[str, Any]) -> str:
+    return build(op, part_qty=2)["operations"][0]["components"][0]["norm"]
+
+
+def test_double_cavities_are_counted_per_end():
+    # «× 3», 3 wires per end, two of them in cavity 1: 2 terminals per end → 6 per product, 12 for a run of 2.
+    rows = [(end, pin) for end in ("A1", "A2", "A3") for pin in ("1", "1", "2")]
+    assert terminals(crimp(rows, {"doublePins": [1]})) == "12"
+
+
+def test_wires_per_terminal_are_counted_per_end():
+    # perTerm 2, 3 wires per end: 2 terminals per end → 6 per product (not ceil(9 / 2) = 5).
+    rows = [(end, pin) for end in ("A1", "A2", "A3") for pin in ("1", "2", "3")]
+    assert terminals(crimp(rows, {"double": True, "perTerm": 2})) == "12"
+
+
+def test_ends_of_different_size_are_counted_each_by_its_own_rows():
+    rows = [("A1", "1"), ("A1", "1"), ("A1", "2"), ("A2", "1")]  # A1: cavity 1 doubled → 2; A2: 1
+    assert terminals(crimp(rows, {"doublePins": [1]})) == "6"
+
+
+def test_a_grouped_crimp_without_table_splits_even_wires_and_refuses_odd_ones():
+    even = crimp([(end, "1") for end in ("A1", "A1", "A2", "A2")], {"double": True, "perTerm": 2}, groupEnds=[])
+    assert terminals(even) == "4"
+    odd = crimp([("A1", "1"), ("A1", "1"), ("A2", "1")], {"double": True, "perTerm": 2}, groupEnds=[])
+    assert any("не делятся по концам" in text for text in build(odd)["warnings"])
+
+
+def test_a_crimp_without_ep_ids_counts_as_before():
+    plain = crimp([("A1", "1"), ("A1", "1"), ("A1", "2")], {"doublePins": [1]}, epIds=[], groupEnds=[])
+    assert terminals(plain) == "4"  # 3 wires − 1 doubled cavity = 2 per product
+
+
+def test_the_ends_table_must_match_the_ends():
+    op = grouped()
+    op["groupEnds"][0]["epId"] = "B9"
+    op["groupEnds"][1]["pin"] = ""
+    warnings = build(op)["warnings"]
+    assert any("нет строк у A1" in text and "лишние B9" in text for text in warnings)
+    assert any("без обозначения, провода или контакта — 1" in text for text in warnings)
+
+
+def test_a_grouped_housing_counts_its_ends():
+    ends = [{"epId": f"A{index}", "label": f"X{index}", "wire": WIRE, "pin": "1"} for index in (1, 2)]
+    op = housing(epIds=["A1", "A2"], units=2, groupEnds=ends, housingParts=[{"art": "КОЖ-25", "name": "Кожух", "qty": 1, "unit": "шт"}])
+    operation = build(op)["operations"][0]
+    assert operation["components"][0]["norm"] == "6"
+    assert operation["time"][0]["norm"] == "6"
+    assert operation["fields"]["groupEnds"] == [{"label": "X1", "wire": WIRE, "pin": "1"}, {"label": "X2", "wire": WIRE, "pin": "1"}]
+
+
+def test_a_material_without_unit_is_said_and_never_becomes_pieces():
+    document = build(pot(material={**COMPOUND, "unit": ""}))
+    assert document["operations"][0]["components"][0]["unit"] == ""
+    assert any("нет единицы" in text and "Компаунд К-1" in text for text in document["warnings"])
