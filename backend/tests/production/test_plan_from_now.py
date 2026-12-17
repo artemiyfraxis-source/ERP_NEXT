@@ -1259,3 +1259,84 @@ def test_stage_with_an_unready_input_gets_one_before_previous_notice(production_
     assert [item.kind for item in plan.notices] == ["before_previous"]
     assert plan.notices[0].stage == 1 and "этапа 1" in plan.notices[0].text, plan.notices
     assert sum("предыдущего этапа" in text for text in plan.warnings) == 1
+
+
+# ── Имена в отказах «взял», взятая доля и совместное окно станка (PB-MACHINE-NAMES) ───────────────────────────────
+
+def test_start_on_a_held_machine_names_who_holds_it_and_what_to_do(machine_shop):
+    """«Взял» у станка, который держит чужая открытая работа: монтажник видит станок, задание, этап, кто работает,
+    время и что делать."""
+    factory = machine_shop
+    first = _launch(factory, "КБ1", 1, at(21, 9))
+    _assign_on(factory, first, 1, (BORIS,), at(24, 10), at(21, 9))
+    second = _launch(factory, "КБ2", 1, at(21, 9))
+    second = _assign_on(factory, second, 1, (ANNA,), at(24, 14), at(21, 9))
+    _start(factory, second, ANNA, "Anna", at(24, 10, 30))
+
+    with pytest.raises(ResourceConflict) as refused:
+        _start(factory, _get(factory, first.id), BORIS, "Boris", at(24, 10, 40))
+
+    text = str(refused.value)
+    assert "станок" in text and "ПЗ-0002 · этап 1" in text and "работает: Anna" in text, text
+    assert "попросите Anna сдать или снять работу" in text and "24.09" in text, text
+
+
+def test_taken_and_closed_share_does_not_stretch_the_machine_window_over_running_work(machine_shop):
+    """А+В бригадой на М в понедельник: А взяла и сдала 3 шт (работа закрыта). С на М во вторник взял и работает.
+    В четверг В получает 5 шт — проходит, и снять В тоже можно: взятая доля А не растягивает окно станка."""
+    from app.modules.production.execution import SubmitWorkCommand, submit_work
+
+    factory = machine_shop
+    first = _launch(factory, "КБ1", 1, at(21, 9))
+    first = _assign_on(factory, first, 1, (ANNA, BORIS), at(21, 9), at(21, 9))
+    second = _launch(factory, "КБ2", 1, at(21, 9))
+    second = _assign_on(factory, second, 1, (CYRIL,), at(22, 10), at(21, 9))
+    work = _start(factory, first, ANNA, "Anna", at(21, 9, 5))
+    submit_work(SubmitWorkCommand(session_id=work.id, actor=Actor(id=ANNA, name="Anna", department="Производство"),
+                                  now=at(21, 9, 20), good_quantity=Decimal(3), defect_quantity=Decimal(0)), factory())
+    _start(factory, second, CYRIL, "Cyril", at(22, 10, 5))
+    current = _get(factory, first.id)
+
+    assign_share(AssignShareCommand(current.id, current.version, current.operations[0].id, BORIS, 5, None, MASTER,
+                                    at(24, 10, 30)), factory())
+    current = _get(factory, first.id)
+    assign_share(AssignShareCommand(current.id, current.version, current.operations[0].id, BORIS, None, None, MASTER,
+                                    at(24, 10, 30), remove=True), factory())
+
+    assert [share.operator_id for share in _get(factory, first.id).operations[0].shares] == [ANNA]
+
+
+def test_taken_share_does_not_push_overdue_work_of_the_machine(machine_shop):
+    """Взятая в понедельник доля А не растягивает окно станка: доля В в четверг не двигает просроченную работу С."""
+    factory = machine_shop
+    first = _launch(factory, "КБ1", 1, at(21, 9))
+    first = _assign_on(factory, first, 1, (ANNA, BORIS), at(21, 9), at(21, 9))
+    second = _launch(factory, "КБ2", 1, at(21, 9))
+    second = _assign_on(factory, second, 1, (CYRIL,), at(22, 10), at(21, 9))
+    _start(factory, first, ANNA, "Anna", at(21, 9, 5))
+    before = _get(factory, second.id).operations[0].shares
+    current = _get(factory, first.id)
+
+    _, _, lines = assign_share(AssignShareCommand(current.id, current.version, current.operations[0].id, BORIS, 5,
+                                                  None, MASTER, at(24, 10, 30)), factory())
+
+    assert _get(factory, second.id).operations[0].shares == before and not lines
+
+
+def test_legacy_check_without_an_exact_machine_names_the_work_and_the_time(production_api):
+    """Старая проверка (назначение без точного станка): отказ называет задание, этап, кого и когда."""
+    from app.modules.production.resource_claims import ResourceKey, ResourceKind, ResourceWindow
+    from app.workflows.production_resource_context import SqlAlchemyProductionResourceContext
+
+    client, operator_id = production_api
+    clock(at(21, 9))
+    task = launch_from_card(client, "legacy-v1", "614К.1", "КБ13", 10, STAGES[:1]).json()["task"]
+    assign(client, task, 1, (operator_id,), "2026-09-24T10:00:00+03:00")
+    sessions = app.state.production_uow_factory().session_factory
+
+    with sessions() as session, pytest.raises(ResourceConflict) as refused:
+        SqlAlchemyProductionResourceContext(session).assert_legacy_available(
+            ResourceKey(ResourceKind.PERSON, str(operator_id)), ResourceWindow(at(24, 10, 30), at(24, 11, 30)))
+
+    text = str(refused.value)
+    assert "ПЗ-0001 · этап 1 (Оператор)" in text and "24.09 10:00–24.09 11:00" in text, text
