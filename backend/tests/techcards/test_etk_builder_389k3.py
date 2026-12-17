@@ -202,6 +202,28 @@ def test_a_lace_cover_tube_is_put_on_slid_over_and_checked_by_the_field():
     assert [row["art"] for row in operation["components"]] == ["Нитки 10"]
 
 
+def test_the_cover_pieces_are_an_input_of_the_bandage_not_of_the_first_op_of_the_block():
+    cut = {"type": "cutTut", "opKey": "cutTubes", "templateId": "housing", "opNum": "CUT_TUT_short", "tOp": "1",
+           "label": "Резка трубок", "tutParts": [{"art": "ТУТ 18/6 черная", "name": "ТУТ 18/6 черная", "count": 2, "len": "50"},
+                                                 {"art": "ТТК 8/2", "name": "ТТК 8/2", "count": 1, "len": "20"}]}
+    first = solder(opKey="solderConnA1")
+    bandage = lace(cover={"art": "ТУТ 18/6 черная", "name": "ТУТ 18/6 черная", "lengthMm": "50"})
+    cfg = config(cut, first, bandage)
+    cfg["route"] = {"source": "generated",
+                    "blocks": [{"key": "pf-tubes", "name": "Резка трубок", "ops": [1], "kit": True, "final": False},
+                               {"key": "pf-final", "name": "Жгут тестовый", "ops": [2, 3], "final": True}],
+                    "edges": [{"from": "pf-tubes", "to": "pf-final", "per_unit": 1, "item": "ТУТ 18/6 — 2 шт; ТТК 8/2 — 1 шт"}]}
+    operations = build_etk(cfg, CARDS)["operations"]
+    assert [row["name"] for row in operations[1]["semis"]] == ["ТТК 8/2 — 1 шт"]
+    taken = [row["name"] for row in operations[2]["semis"]]
+    assert "ТУТ 18/6 — 2 шт" in taken and "ТТК 8/2 — 1 шт" not in taken
+    # Without a cover the same scheme gives everything to the first op, as before.
+    bare = config(cut, first, lace())
+    bare["route"] = cfg["route"]
+    plain = build_etk(bare, CARDS)["operations"]
+    assert [row["name"] for row in plain[1]["semis"]] == ["ТУТ 18/6 — 2 шт", "ТТК 8/2 — 1 шт"]
+
+
 def test_a_cover_without_length_says_by_the_drawing():
     operation = build(solder(), lace(cover={"name": "ТУТ 18/6"}))["operations"][1]
     assert operation["fields"]["lace"]["cover"] == {"name": "ТУТ 18/6", "lengthMm": ""}

@@ -126,6 +126,11 @@ it("G1: layer «на ствол» — one piece by its own length, put on in the
   expect(screen.getByLabelText("Мест бандажа")).toHaveAttribute("placeholder", "2");
   expect(screen.getByLabelText("ТУТ поверх бандажа")).toHaveDisplayValue("— без трубки —");
   expect(screen.getByLabelText("Длина ТУТ поверх бандажа")).toBeDisabled();
+  // Числа бандажа — полями генератора: «5О» с буквой подсвечивается под полем (сборку не пустит NumGuard).
+  const places = screen.getByLabelText("Мест бандажа");
+  fireEvent.change(places, { target: { value: "5О" } });
+  fireEvent.blur(places);
+  expect(places).toHaveAttribute("aria-invalid", "true");
 });
 
 it("G1: without onWhere (form under the old rules) «Где» stays the plain text", () => {

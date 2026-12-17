@@ -61,12 +61,13 @@ export function lacePlaces_(lace: LaceState): number {
   if (own > 0) return own;
   return lace.end === "both" ? 2 : lace.end === "one" ? 1 : 0;
 }
-/** Длина отрезка ТУТ поверх бандажа, мм: своя; нет — строка состава в метрах поровну на места («0,1 м» на 2 места — 50). */
-export function laceTutLen_(lace: LaceState, tut: Comp | null, places: number): string {
+/** Длина отрезка ТУТ поверх бандажа, мм: своя; нет — остаток строки состава в метрах (за вычетом `usedMm` — отрезков той же
+ *  трубки в других операциях изделия) поровну на места («0,1 м» на 2 места — 50). Остатка нет — "" (форма спросит длину). */
+export function laceTutLen_(lace: LaceState, tut: Comp | null, places: number, usedMm = 0): string {
   const own = lace.tutLen.trim().replace(",", ".");
   if (own) return own;
   if (!tut || places <= 0 || !/^\s*м\.?\s*$/i.test(tut.unit || "")) return "";
-  const mm = Math.round((qty_(tut) * 1000) / places);
+  const mm = Math.round((qty_(tut) * 1000 - usedMm) / places);
   return mm > 0 ? String(mm) : "";
 }
 
@@ -86,7 +87,7 @@ export function laceEndText_(lace: LaceState, trunks: TrunkSleeve[], words: Slee
 
 /** Операции изделия: надеть рукава ствола → бандаж (с ТУТ поверх и её усадкой, если задана). Ставятся после трубок изделия,
  *  до монтажа разъёмов стороны В (ветви стороны А уже собраны в свои ПФ со своими трубками). */
-export function trunkOps_(trunks: TrunkSleeve[], lace: LaceState | null, comps: Comp[], words: SleeveWords): OpSpec[] {
+export function trunkOps_(trunks: TrunkSleeve[], lace: LaceState | null, comps: Comp[], words: SleeveWords, coverUsedMm = 0): OpSpec[] {
   const out: OpSpec[] = trunks.map((t, i) => ({
     // Норма INS_TUT — на короткий отрезок на проводе, не на трубку по всему стволу: время не берётся, его ставит технолог.
     type: "insWrap", opKey: `trunk${i ? i + 1 : ""}`, tmplHint: words.onCard(t.kind), cat: "Монтаж", wrapKind: t.kind, wrapCut: true, noNorm: true,
@@ -104,23 +105,29 @@ export function trunkOps_(trunks: TrunkSleeve[], lace: LaceState | null, comps: 
     ...(dist ? { distanceMm: dist } : {}),
     ...(thread ? { material: { art: artOf_(thread), name: thread.name || artOf_(thread), qty: qty_(thread), unit: thread.unit || "" } } : {}),
     // ТУТ поверх бандажа (контракт сборщика, G1): её шаги на листе бандажа — только по этому полю.
-    ...(tut ? { cover: { art: artOf_(tut), name: tut.name || artOf_(tut), lengthMm: laceTutLen_(lace, tut, places) } } : {}),
+    ...(tut ? { cover: { art: artOf_(tut), name: tut.name || artOf_(tut), lengthMm: laceTutLen_(lace, tut, places, coverUsedMm) } } : {}),
     label: `Нитяной бандаж — ${places || "?"} ${places === 1 ? "место" : places > 1 && places < 5 ? "места" : "мест"}: ${end}${dist ? `, ${dist.replace(".", ",")} мм от торца` : ""}${tut ? `, поверх ${artOf_(tut)}` : ""}`,
   });
   return out;
 }
 
 /** Отрезки ТУТ поверх бандажа — в «Резку трубок» (идут в изделие). */
-export function laceTutPieces_(lace: LaceState | null, comps: Comp[]): Array<{ art: string; name: string; len: string; count: number }> {
+export function laceTutPieces_(lace: LaceState | null, comps: Comp[], usedMm = 0): Array<{ art: string; name: string; len: string; count: number }> {
   if (!lace?.on) return [];
   const tut = laceTut_(comps, lace).comp;
   const places = lacePlaces_(lace);
   if (!tut || places <= 0) return [];
-  return [{ art: artOf_(tut), name: tut.name || artOf_(tut), len: laceTutLen_(lace, tut, places), count: places }];
+  return [{ art: artOf_(tut), name: tut.name || artOf_(tut), len: laceTutLen_(lace, tut, places, usedMm), count: places }];
+}
+/** Что не даёт собрать бандаж (ошибка, не предупреждение): ТУТ поверх без числа мест — её не отрезать. */
+export function laceProblem_(lace: LaceState | null, comps: Comp[]): string {
+  if (!lace?.on) return "";
+  if (laceTut_(comps, lace).comp && lacePlaces_(lace) <= 0) return "Нитяной бандаж: укажите число мест — без него ТУТ поверх бандажа не отрезать.";
+  return "";
 }
 
 /** Что мешает стволу и бандажу дать верную карту — предупреждения «Проверки» (принимаются с причиной). */
-export function trunkWarnings_(trunks: TrunkSleeve[], lace: LaceState | null, comps: Comp[], hasCard: (code: string) => boolean, words: SleeveWords): string[] {
+export function trunkWarnings_(trunks: TrunkSleeve[], lace: LaceState | null, comps: Comp[], hasCard: (code: string) => boolean, words: SleeveWords, coverUsedMm = 0): string[] {
   const out: string[] = [];
   trunks.filter((t) => !(parseDecimal_(t.len) > 0)).forEach((t) => out.push(`Рукав на ствол ${words.art(t.kind, artOf_(t.comp))}: не задана длина по чертежу — укажите её в слое.`));
   if (!lace?.on) return out;
@@ -133,7 +140,9 @@ export function trunkWarnings_(trunks: TrunkSleeve[], lace: LaceState | null, co
   if (!(parseDecimal_(lace.dist) > 0)) out.push("Нитяной бандаж: расстояние бандажа от торца не задано — на листе будет «по чертежу».");
   const tut = laceTut_(comps, lace);
   if (tut.gone) out.push(`Нитяной бандаж: выбранной ТУТ «${lace.tut}» нет в составе — выберите трубку или «без трубки».`);
-  else if (tut.comp && !laceTutLen_(lace, tut.comp, lacePlaces_(lace))) out.push(`Нитяной бандаж: длина ТУТ поверх бандажа (${artOf_(tut.comp)}) не задана — укажите её.`);
+  else if (tut.comp && !laceTutLen_(lace, tut.comp, lacePlaces_(lace), coverUsedMm)) out.push(coverUsedMm > 0
+    ? `Нитяной бандаж: длина ТУТ поверх бандажа (${artOf_(tut.comp)}) не задана, а строка состава уже занята другими операциями (${Math.round(coverUsedMm)} мм на изделие) — укажите длину.`
+    : `Нитяной бандаж: длина ТУТ поверх бандажа (${artOf_(tut.comp)}) не задана — укажите её.`);
   if (!hasCard(LACE_CODE_)) out.push(`Нет карты ${LACE_CODE_} «Нитяной бандаж» в библиотеке шаблонов — бандаж не попадёт в ЭТК.`);
   return out;
 }

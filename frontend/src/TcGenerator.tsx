@@ -125,7 +125,7 @@ import {
 import { ComplexCables } from "./ComplexCables";
 import { KitComponentAdd } from "./KitComponentAdd";
 import { CableCoreColors } from "./CableCoreColors";
-import { CardSelect, CheckMark, Chip, Field, NumGuard, NumInput, NumNeed, Seg, ShieldSelect, Toggle, UnitInput, type CardOption, type NumFieldError } from "./GenControls";
+import { CardSelect, CheckMark, Chip, Field, NumGuard, NumInput, NumNeed, Seg, ShieldSelect, Toggle, type CardOption, type NumFieldError } from "./GenControls";
 import { TER_L_MINUS_HINT, TER_L_PLUS_HINT } from "./referenceLabels";
 import { lMinusMissing, lMinusSuggestion, terChanges, terEditProblem, terLost, terNewFields, terSaved, terSavedText, withTerRecord } from "./terDbSave";
 import { MarkTable, markPlan, markTotal } from "./GenMarkTable";
@@ -1905,13 +1905,14 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const art = (c: { art?: string; name?: string }) => c.art || c.name || "";
     const threads = threadRows_(list), tuts = laceTutRows_(list);
     const places = lacePlaces_(lace);
-    const tutLen = tut.comp ? laceTutLen_({ ...lace, tutLen: "" }, tut.comp, places) : "";
+    const tutLen = tut.comp ? laceTutLen_({ ...lace, tutLen: "" }, tut.comp, places, gen.laceCoverUsed_()) : "";
     const qty = (c: { qty: number | string; unit?: string }) => `${String(c.qty ?? "").replace(".", ",")}${c.unit ? ` ${c.unit}` : ""}`;
     return <div className="opt-grid lace-grid">
       <Field label="Где" className="lace-where"><select aria-label="Где бандаж" value={lace.end} onChange={(event) => set({ end: event.target.value as LaceEnd })}>
         {LACE_ENDS_.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
-      <Field label="Мест"><input aria-label="Мест бандажа" inputMode="numeric" autoComplete="off" value={lace.places} placeholder={places ? String(places) : "по КД"} onChange={(event) => set({ places: event.target.value })} /></Field>
-      <Field label="От торца"><UnitInput unit="мм" aria-label="Бандаж от торца трубки" autoComplete="off" value={lace.dist} placeholder="по КД" onChange={(event) => set({ dist: event.target.value })} /></Field>
+      {/* Числа — полями генератора (NumInput): «5О» с буквой подсвечивается под полем и не даёт собрать карту. */}
+      <Field label="Мест"><NumInput integer min={1} unit="шт" aria-label="Мест бандажа" value={lace.places} placeholder={places ? String(places) : "по КД"} onChange={(event) => set({ places: event.target.value })} /></Field>
+      <Field label="От торца"><NumInput unit="мм" min={0} aria-label="Бандаж от торца трубки" value={lace.dist} placeholder="по КД" onChange={(event) => set({ dist: event.target.value })} /></Field>
       <Field label="Нить из состава"><select aria-label="Нить бандажа" value={thread.gone ? lace.thread : thread.comp ? art(thread.comp) : ""} onChange={(event) => set({ thread: event.target.value })}>
         {!thread.comp && !thread.gone && <option value="">— нет ниток в составе —</option>}
         {thread.gone && <option value={lace.thread}>{lace.thread} — нет в составе</option>}
@@ -1920,7 +1921,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <option value="">— без трубки —</option>
         {tut.gone && <option value={lace.tut}>{lace.tut} — нет в составе</option>}
         {tuts.map((c) => <option key={c.id} value={art(c)}>{art(c)}</option>)}</select></Field>
-      <Field label="Длина ТУТ"><UnitInput unit="мм" aria-label="Длина ТУТ поверх бандажа" autoComplete="off" disabled={!tut.comp} value={tut.comp ? lace.tutLen : ""} placeholder={tut.comp ? tutLen || "по КД" : "—"} onChange={(event) => set({ tutLen: event.target.value })} /></Field>
+      <Field label="Длина ТУТ"><NumInput unit="мм" min={1} aria-label="Длина ТУТ поверх бандажа" disabled={!tut.comp} value={tut.comp ? lace.tutLen : ""} placeholder={tut.comp ? tutLen || "по КД" : "—"} onChange={(event) => set({ tutLen: event.target.value })} /></Field>
     </div>;
   }
   const harness = [

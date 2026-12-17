@@ -168,3 +168,72 @@ describe("нитяной бандаж", () => {
     expect(keys(ops(D, form(D, { rules: null })))).not.toContain("lace");
   });
 });
+
+describe("ствол там, где нет свободного конца (ревью 1488)", () => {
+  it("жгут со сростками и разъёмами без ветвей: рукав на ствол снимает ПФ «Разъём X собран» — трубка идёт до монтажа разъёмов", async () => {
+    const { DSA, harness } = await import("./tcGenRealHarness.fixture");
+    const S0 = { ...harness(DSA), genRules: GEN_RULES_ };
+    const before = makeGen(DSA, S0).getActiveOps();
+    expect(before.some((o) => /^pf-A\d$/.test(o.pf || "") && o.type === "insTerm")).toBe(true); // «Разъём X собран»
+    const S = { ...S0, wrap: { enabled: true, slots: S0.wrap.slots.map((slot, i) => (i === 0 ? { mat: "xp3", kind: "braid" as const, len: "300", where: "trunk" as const } : { ...slot, mat: "" })) } };
+    const g = makeGen(DSA, S), list = g.getActiveOps();
+    expect(list.filter((o) => o.type === "insTerm").every((o) => o.pf === "pf-final")).toBe(true);
+    const final = list.filter((o) => o.pf === "pf-final").map((o) => o.opKey);
+    expect(final.indexOf("trunk")).toBeLessThan(Math.min(...final.map((k, i) => (/^insTerm/.test(k) ? i : 99))));
+    expect(g.validate().error).toBe("");
+  });
+
+  it("разъёмы только на одной стороне и одна ветвь — трубка на ствол ставится, сборка не останавливается", () => {
+    const D = data();
+    const S0 = form(D, { lace: null });
+    const oneSide = { ...S0, endpoints: S0.endpoints.filter((e) => e.side === "A") };
+    expect(makeGen(D, oneSide).validate().error).toBe("");
+    expect(keys(makeGen(D, oneSide).getActiveOps())).toContain("trunk");
+    const single = { ...S0, endpoints: S0.endpoints.map((e, i) => (e.side === "A" && i > 0 ? { ...e, braidLen: "0" } : e)) };
+    const cfg = build(D, single);
+    expect(cfg.route.blocks.filter((b) => /^pf-A\d$/.test(b.key))).toHaveLength(1);
+    expect(makeGen(D, single).validate().error).toBe("");
+  });
+
+  it("ТУТ поверх бандажа: длина по умолчанию — остаток строки за вычетом той же трубки в других операциях; остатка нет — пусто и замечание", () => {
+    const D = data([SHRINK]);
+    const S0 = form(D, { lace: { tut: "ТУТ 18/6мм, черная", dist: "10" } });
+    const withHs = (len: string) => ({ ...S0, hs: { enabled: true, manual: true, rows: [{ compId: "k6", len, cnt: "1", auto: false }] } });
+    expect(build(D, withHs("50")).ops.find((o) => o.opKey === "lace")).toMatchObject({ cover: { lengthMm: "25" } });
+    const full = withHs("100");
+    expect(build(D, full).ops.find((o) => o.opKey === "lace")).toMatchObject({ cover: { lengthMm: "" } });
+    expect(makeGen(D, full).validate().warnings.join("\n")).toMatch(/строка состава уже занята другими операциями \(100 мм на изделие\)/);
+  });
+
+  it("«По чертежу» без числа мест с ТУТ поверх — сборка остановлена с вопросом о числе мест", () => {
+    const D = data([SHRINK]);
+    const S = form(D, { trunk: false, lace: { end: "kd", tut: "ТУТ 18/6мм, черная", dist: "10" } });
+    expect(makeGen(D, S).validate().error).toBe("Нитяной бандаж: укажите число мест — без него ТУТ поверх бандажа не отрезать.");
+    const counted = form(D, { trunk: false, lace: { end: "kd", places: "3", tut: "ТУТ 18/6мм, черная", dist: "10" } });
+    expect(makeGen(D, counted).validate().error).toBe("");
+  });
+
+  it("та же трубка на ветвях и на стволе — в названии резки один раз", () => {
+    const D = data(), S0 = form(D, { lace: null });
+    const S = { ...S0, wrap: { ...S0.wrap, slots: S0.wrap.slots.map((slot, i) => (i === 1 ? { ...slot, mat: "k4" } : slot)) } };
+    expect(String(build(D, S).ops.find((o) => o.opKey === "cutPvcTube")!.label)).toBe("Резка трубки ПВХ ТВ-40 6мм белая — X1 1400 мм, X2 1400 мм, X3 1400 мм, X4 1400 мм, ствол 1200 мм");
+  });
+
+  it("схема ПФ и чертёж жгута знают «Где»: ствол — полосой по стволу, ветви — своим слоем", async () => {
+    const { harnessModel, harnessOverview } = await import("./etkPfScheme");
+    const { genSnapshot } = await import("./genBuildState");
+    const { planFromGenerator } = await import("./generatorToHarness");
+    const D = data(), S = form(D, { lace: null });
+    const config = { ...build(D, S), gen_state: genSnapshot(D.components, S, {}, {}) };
+    const model = harnessModel(config)!;
+    // Имена схемы — по ключам состава снимка (как у оплётки ветвей).
+    expect(model.trunk).toEqual({ kind: "tube", name: "трубка тв-40 15мм белая", len: "1200" });
+    expect(model.braid).not.toMatch(/15мм/);
+    const svg = harnessOverview(model).body;
+    expect(svg).toContain('data-part="trunk-sleeve"');
+    expect(svg).toContain("трубка ПВХ тв-40 15мм белая · 1200 мм на стволе");
+    const plan = planFromGenerator(D, S);
+    expect(plan.coverings.filter((c) => c.kind === "wrap").map((c) => [c.name, c.lengthMm])).toEqual([["Трубка ТВ-40 15мм белая", 1200]]);
+    expect(plan.connectors.filter((c) => c.braid).every((c) => c.braid!.name === "Трубка ТВ-40 6мм белая")).toBe(true);
+  });
+});
