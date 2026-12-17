@@ -1,0 +1,60 @@
+/* Карточка задания: шапка в две строки, этапы одной неделей; окно «Назначить этап» с людьми и Гантом недели (PB-TASK-B). */
+
+/* Шапка: назад · название · статус · действия — одна строка; под ней сроки и фишки. */
+.tk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.tk-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
+.tk-head .tk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.tk-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0 10px; color: var(--muted-foreground); font-size: 12px; }
+.tk-meta .task-deadlines { display: inline-flex; gap: 6px; }
+
+/* Этапы задания: название и кто назначен — в одной строке; факт — только если он есть. */
+.tk-stages .gantt-label { flex-basis: 360px; width: 360px; padding: 4px 10px; display: flex; flex-direction: column; justify-content: center; }
+.tk-stages .gantt-row { min-height: 44px; }
+.tk-stages .gantt-bar { top: 11px; }
+.tk-stage { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.tk-stage > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-stage-sub { color: var(--muted-foreground); font-size: 12px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-stage-sub.none { color: var(--fg-orange-8); }
+.tk-stage-sub .tk-fact { color: var(--foreground); }
+
+/* Окно «Назначить этап»: шапка и подвал на месте, люди и неделя прокручиваются между ними. */
+.sa-win { display: flex; flex-direction: column; max-height: calc(var(--pw-max-h) - 2px); gap: 0; }
+.page-window > .sa-win { padding: 0; }
+.sa-top { padding: 16px 20px 10px; border-bottom: 1px solid var(--border); }
+.sa-top h2 { margin: 0; font-size: 16px; font-weight: 700; }
+.sa-top small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; color: var(--muted-foreground); font-size: 12px; }
+.sa-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 10px 20px 4px; }
+.sa-start { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; margin-right: 6px; }
+.sa-start { white-space: nowrap; }
+.sa-start input { width: auto; font-weight: 400; }
+.sa-hint { font-size: 12px; color: var(--muted-foreground); margin-right: auto; }
+.sa-body .gantt-nav { margin-bottom: 8px; }
+.sa-body .gantt-wrap { overflow: visible; }
+.sa-body .gantt-head { position: sticky; top: -10px; z-index: 5; }
+.sa-body .gantt-label { flex-basis: 270px; width: 270px; padding: 3px 10px; display: flex; align-items: center; gap: 8px; }
+.sa-body .gantt-row { min-height: 34px; }
+.sa-body .gantt-bar { top: 6px; }
+.sa-who { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; white-space: nowrap; cursor: pointer; }
+.sa-who input { flex: none; width: auto; min-height: 0; margin: 0; }
+.sa-name { overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.sa-skill { flex: none; color: var(--muted-foreground); font-size: 11px; }
+.sa-skill.none { color: var(--fg-red-1); }
+.sa-load { flex: none; min-width: 3.2em; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+.sa-load.full { color: var(--fg-red-1); font-weight: 600; }
+.sa-site { font-weight: 700; }
+.sa-foot { padding: 10px 20px 14px; border-top: 1px solid var(--border); background: var(--card); }
+.sa-plan { font-size: 13px; }
+.sa-plan.err { color: var(--fg-red-1); }
+.sa-plan .tc-lines { margin: 4px 0 0; }
+.sa-foot .form-actions { margin-top: 10px; }
+@media (pointer: coarse) { .sa-who { min-height: 40px; } .sa-who input { width: 22px; height: 22px; } }
+@media (max-width: 900px) { .sa-body .gantt-label { flex-basis: 190px; width: 190px; } .sa-skill { display: none; } }
+
+/* «Сейчас»: линия по часам внутри дня, в шкале полос. */
+.gantt-now { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--primary); z-index: 2; pointer-events: none; }
+.gantt-day.now { color: var(--primary); font-weight: 700; }
+.sa-head-load { margin-left: auto; font-weight: 400; font-size: 12px; color: var(--muted-foreground); }
+.sa-x { margin-left: auto; align-self: flex-start; }
+.sa-top { display: flex; align-items: flex-start; gap: 12px; }
+.sa-top > div { min-width: 0; flex: 1; }
+.sa-leave { margin: 0 0 6px; }

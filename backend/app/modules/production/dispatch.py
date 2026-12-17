@@ -12,7 +12,7 @@ SUPPLYMAP ставит операцию ровно с выбранного ча�
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from heapq import heapify, heappop, heappush
@@ -59,10 +59,17 @@ class MachineOccupancy:
     by_operation: dict[tuple[UUID, UUID], frozenset[str]]  # (операция, человек) → станки его назначения
     reservations: tuple[tuple[str, datetime, datetime, UUID | None], ...]
     names: dict[str, str]
+    # (операция, человек) → назначение. Станок назначения резервируется ОДНИМ окном — от начала первой доли его людей
+    # до конца последней (resource_assignment_infrastructure._plans; «станки заняты до завершения всей работы
+    # операции»): план видит то же окно (hull), а не отдельные доли.
+    groups: dict[tuple[UUID, UUID], UUID] = field(default_factory=dict)
 
     @classmethod
     def empty(cls) -> MachineOccupancy:
         return cls({}, (), {})
+
+    def group(self, operation_id: UUID, operator_ids: Iterable[UUID]) -> UUID | None:
+        return next((self.groups[(operation_id, person)] for person in operator_ids if (operation_id, person) in self.groups), None)
 
     def label(self, key: str) -> str:
         return self.names.get(key) or key[:8]
@@ -340,6 +347,38 @@ def _clear_of_absences(
     raise ProductionValidationError("Не нашлось рабочего окна без отсутствий")
 
 
+def machine_hulls(nodes: Iterable[Node], windows: dict, calendar: DispatchCalendar) -> dict:
+    """Окна станков так, как их резервирует запись: (назначение, станок) → [начало, конец, закреплено, узлы] — от начала
+    первой доли людей назначения до конца последней (по плану и по затянувшемуся окну от «сейчас»)."""
+    result: dict = {}
+    for node in nodes:
+        group = calendar.machines.group(node.operation.id, node.operator_ids)
+        if group is None:
+            continue
+        start, finish = windows[node.key]
+        stored = [
+            (share.planned_start, share.planned_finish) for share in node.operation.shares
+            if share.operator_id in node.operator_ids and share.planned_start is not None and share.finished_at is None
+        ]
+        start = min([start, *(item[0] for item in stored)])
+        finish = max([finish, *(item[1] for item in stored)])
+        for machine in calendar.machines_of(node.operation.id, node.operator_ids):
+            entry = result.setdefault((group, machine), [start, finish, False, []])
+            entry[0], entry[1] = min(entry[0], start), max(entry[1], finish)
+            entry[2] = entry[2] or node.fixed
+            entry[3].append(node.key)
+    return result
+
+
+def _hull_hits(hulls: dict, machines, group, start: datetime, finish: datetime, floor: datetime) -> list[datetime]:
+    """Концы окон станков других назначений, на которые залезает [start, finish): закреплённых или начавшихся раньше."""
+    return [
+        until for (other, machine), (since, until, fixed, _) in hulls.items()
+        if machine in machines and other != group and since < finish and start < until
+        and (fixed or max(since, floor) < start)
+    ]
+
+
 def place(
     *,
     tasks: Iterable[ProductionTask],
@@ -352,8 +391,10 @@ def place(
     skills: dict[str, dict[UUID, OperatorSkill]],
     progress: Progress,
     now: datetime | None = None,
+    machines: frozenset[str] | None = None,
 ) -> tuple[datetime, datetime]:
-    """Окно доли монтажника с выбранного момента: первое время, где она не залезает на уже идущую работу
+    """Окно доли монтажника с выбранного момента (machines — станки, выбранные в этой же команде; None — его нынешнее
+    назначение): первое время, где она не залезает на уже идущую работу
     (начатую раньше этого момента, начатую по факту — затянувшуюся тоже, от «сейчас», — или прежние этапы этой же
     сборки), и не раньше его прежних этапов этой сборки. now — «сейчас» для затянувшейся работы (без него — только
     плановые окна). Прежние этапы — те, чей полуфабрикат доходит до этой операции по схеме (в цепочке — все
@@ -361,9 +402,12 @@ def place(
     не мешает — её потом сдвигает reflow. Хвост — на следующие рабочие дни, отсутствия (отпуск, больничный)
     перепрыгиваются."""
     seconds = share_seconds(task, operation, quantity, (operator_id,), skills)
-    machine = calendar.machines_of(operation.id, (operator_id,))
+    machine = calendar.machines_of(operation.id, (operator_id,)) if machines is None else machines
     held = {operator_id, *machine}
     every = nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress) if now else None)
+    hulls = machine_hulls(every.values(), {key: (node.start, node.finish) for key, node in every.items()}, calendar)
+    own = calendar.machines.group(operation.id, (operator_id,)) if machines is None else None
+    floor = plan_floor(now or requested_start, calendar)
     # Другие доли этой же операции на том же станке — тоже препятствие: станок один (ревью #1470).
     others = [
         node for node in every.values()
@@ -382,7 +426,7 @@ def place(
             and (node.start < start or node.fixed or node in earlier or node.operation.id == operation.id)
         ] + [until for since, until in calendar.absences.get(operator_id, ()) if since < finish and start < until] + [
             until for since, until, _, _ in foreign if since < finish and start < until
-        ]
+        ] + _hull_hits(hulls, machine, own, start, finish, floor)
         if not hits:
             return start, finish
         start = _whole_minute(max(hits), calendar)
@@ -416,6 +460,8 @@ def free_slot(
     machine = calendar.machines_of(operation.id, operator_ids)
     held = {*operator_ids, *machine}
     every = nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress))
+    hulls = machine_hulls(every.values(), {key: (node.start, node.finish) for key, node in every.items()}, calendar)
+    own = calendar.machines.group(operation.id, operator_ids)
     others = [
         node for node in every.values()
         if not (node.operation.id == operation.id and set(node.operator_ids) & set(operator_ids))
@@ -435,7 +481,8 @@ def free_slot(
         ] + [
             until for operator_id in operator_ids for since, until in calendar.absences.get(operator_id, ())
             if since < finish and start < until
-        ] + [until for since, until, _, _ in foreign if since < finish and start < until]
+        ] + [until for since, until, _, _ in foreign if since < finish and start < until] + _hull_hits(
+            hulls, machine, own, start, finish, floor)
         if not hits:
             return start, finish
         start = _whole_minute(max(hits), calendar)
@@ -602,6 +649,57 @@ def _network_order(
 
 
 def reflow(
+    *,
+    tasks: Iterable[ProductionTask],
+    sources: dict[NodeKey, tuple[datetime, datetime] | None],
+    pull: bool,
+    now: datetime,
+    calendar: DispatchCalendar,
+    skills: dict[str, dict[UUID, OperatorSkill]],
+    progress: Progress,
+) -> dict[NodeKey, Move]:
+    """Сдвиг плана (_reflow_once), затем окна станков: назначение резервирует станок одним окном от первой доли до
+    последней (machine_hulls). Если тронутое назначение теперь залезает на окно станка другого — не закреплённого и не
+    тронутого — назначения, работа того сдвигается за ним, и сдвиг идёт дальше по её людям и схеме (до 5 кругов)."""
+    tasks = {task.id: task for task in tasks}
+    moves: dict[NodeKey, Move] = {}
+    current = dict(sources)
+    for _ in range(5):
+        found = _reflow_once(tasks=tasks.values(), sources=current, pull=pull, now=now, calendar=calendar,
+                             skills=skills, progress=progress)
+        moves.update(found)
+        for task_id in {move.task.id for move in found.values()}:
+            tasks[task_id] = apply_moves(tasks[task_id], [move for move in found.values() if move.task.id == task_id])
+        if not calendar.machines.groups:
+            break
+        nodes = nodes_of(tasks.values(), progress, LoadClock(now, calendar, skills, progress))
+        windows = {key: (node.start, node.finish) for key, node in nodes.items()}
+        hulls = machine_hulls(nodes.values(), windows, calendar)
+        touched = set(found) | set(current) | set(moves)
+        pushed: dict[NodeKey, tuple[datetime, datetime]] = {}
+        for (group, machine), (start, finish, _, keys) in hulls.items():
+            if not touched & set(keys):
+                continue
+            for (other, same), (since, until, fixed, members) in hulls.items():
+                if same != machine or other == group or fixed or touched & set(members) or not (since < finish and start < until):
+                    continue
+                for key in members:
+                    node = nodes[key]
+                    if key in pushed or node.fixed:
+                        continue
+                    seconds = share_seconds(node.task, node.operation, node.quantity, node.operator_ids, skills)
+                    moved = _clear_of_absences(max(finish, plan_floor(now, calendar), node.start), seconds, node.operator_ids, calendar)
+                    if moved != windows[key]:
+                        pushed[key] = windows[key]
+                        moves[key] = Move(node.task, node.operation, node.operator_ids, *moved)
+                        tasks[node.task.id] = apply_moves(tasks[node.task.id], [moves[key]])
+        if not pushed:
+            break
+        current = pushed
+    return moves
+
+
+def _reflow_once(
     *,
     tasks: Iterable[ProductionTask],
     sources: dict[NodeKey, tuple[datetime, datetime] | None],

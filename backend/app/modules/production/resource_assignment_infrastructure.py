@@ -207,15 +207,17 @@ class SqlAlchemyProductionResources:
         commit. Two reads for the command; nothing is written."""
         from .dispatch import MachineOccupancy
         query = (select(ResourceAllocationMemberRow.operation_id, ResourceAllocationMemberRow.operator_id,
-                        ResourceAllocationMachineRow.machine_id)
+                        ResourceAllocationMachineRow.machine_id, ResourceAllocationMemberRow.allocation_id)
                  .join(ResourceAllocationMachineRow,
                        ResourceAllocationMachineRow.allocation_id == ResourceAllocationMemberRow.allocation_id)
                  .where(ResourceAllocationMemberRow.current.is_(True)))
         if operation_ids is not None:
             query = query.where(ResourceAllocationMemberRow.operation_id.in_(tuple(operation_ids)))
         by_operation = {}
-        for operation_id, operator_id, machine_id in self.session.execute(query):
+        groups = {}
+        for operation_id, operator_id, machine_id, allocation_id in self.session.execute(query):
             by_operation.setdefault((operation_id, operator_id), set()).add(str(machine_id))
+            groups[(operation_id, operator_id)] = allocation_id
         rows = self.session.execute(
             select(ResourceReservationRow.resource_key, ResourceReservationRow.start, ResourceReservationRow.finish,
                    ResourceReservationRow.owner_kind, ResourceAllocationRow.operation_id)
@@ -230,7 +232,50 @@ class SqlAlchemyProductionResources:
                      for unit in self.resolver.catalog()}
         except Exception:  # noqa: BLE001 — names only label messages; planning does not depend on them
             names = {}
-        return MachineOccupancy({key: frozenset(value) for key, value in by_operation.items()}, reservations, names)
+        return MachineOccupancy({key: frozenset(value) for key, value in by_operation.items()}, reservations, names, groups)
+
+    def _named(self, error: ResourceConflict) -> ResourceConflict:
+        """Отказ ресурса с именами (PB-PAST): станок или человек, задание и этап, чьё окно мешает, и кто сейчас работает."""
+        from .infrastructure import ProductionWorkSessionRow, SqlAlchemyProductionRepository, SqlAlchemyOperatorRepository
+
+        operators = SqlAlchemyOperatorRepository(self.session)
+
+        resource, owner = error.resource, error.owner
+        if resource is None:
+            return error
+        if resource.kind is ResourceKind.MACHINE:
+            try:
+                names = {str(unit.id): " ".join(part for part in (unit.inventory_number, unit.name) if part)
+                         for unit in self.resolver.catalog()}
+            except Exception:  # noqa: BLE001 — имя станка только подписывает отказ
+                names = {}
+            what = f"станок {names.get(resource.key) or resource.key[:8]}"
+        else:
+            person = operators.get(UUID(resource.key))
+            what = person.name if person is not None else "монтажник"
+        holder = ""
+        if owner is not None and owner.kind == "production":
+            allocation = self.session.get(ResourceAllocationRow, owner.id)
+            if allocation is None:
+                member = self.session.get(ResourceAllocationMemberRow, owner.id)
+                allocation = self.session.get(ResourceAllocationRow, member.allocation_id) if member is not None else None
+            if allocation is not None:
+                task = SqlAlchemyProductionRepository(self.session).get(allocation.task_id)
+                operation = next((item for item in task.operations if item.id == allocation.operation_id), None) if task else None
+                people = [operators.get(member.operator_id) for member in self._members(allocation.id) if member.current]
+                working = self.session.scalars(select(ProductionWorkSessionRow.operator_id).where(
+                    ProductionWorkSessionRow.operation_id == allocation.operation_id,
+                    ProductionWorkSessionRow.status.in_(("В работе", "Пауза")),
+                ))
+                busy = [operators.get(value) for value in working]
+                holder = (f"{task.number if task else 'задание'} · этап {operation.position if operation else '?'}"
+                          f" ({', '.join(item.name for item in people if item is not None) or 'без исполнителей'})")
+                if busy:
+                    holder += f", работает: {', '.join(item.name for item in busy if item is not None)}"
+        elif owner is not None:
+            holder = "наладка"
+        text = f"{error}: {what}" + (f" — {holder}" if holder else "")
+        return ResourceConflict(text, resource=resource, owner=owner, active=error.active)
 
     def _machines(self, allocation_id):
         """[{etk_position, machine_id: canonical unit UUID}] of an allocation, by ETK position."""
@@ -372,9 +417,12 @@ class SqlAlchemyProductionResources:
             self.session.flush()
         machines = self._machine_keys(allocation.id)
         now = _moment(work.started_at)
-        if machines:
-            self.claims.activate(_owner(allocation.id), run.id, machines, now)
-        self.claims.activate(_owner(member.id), work.id, (ResourceKey(ResourceKind.PERSON, str(work.operator_id)),), now)
+        try:
+            if machines:
+                self.claims.activate(_owner(allocation.id), run.id, machines, now)
+            self.claims.activate(_owner(member.id), work.id, (ResourceKey(ResourceKind.PERSON, str(work.operator_id)),), now)
+        except ResourceConflict as error:
+            raise self._named(error) from error
         self.session.add(ResourceSessionMemberRow(session_id=work.id, member_id=member.id, run_id=run.id, closed=False))
         self.session.flush()
 
@@ -418,7 +466,10 @@ class SqlAlchemyProductionResources:
         for owner in releases:
             self.claims.release_plan(owner)
         if plans:
-            self.claims.replace_plans(tuple(plans))
+            try:
+                self.claims.replace_plans(tuple(plans))
+            except ResourceConflict as error:
+                raise self._named(error) from error
         self.session.flush()
 
     def flush(self):
