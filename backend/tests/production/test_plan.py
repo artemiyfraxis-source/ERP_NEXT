@@ -135,12 +135,12 @@ def test_kit_stage_carries_techcard_and_kit_facts_under_a_manual_stage():
     ))
     stage = project_stage("708К.4", ("КБ1", "КБ2"), {"tc": {first}, "kit": {first}}, marks=marks)
 
-    # КБ2 «В работе» вручную: работа начата — «КБ набрана» да (правило листа), ТК — нет.
+    # КБ2 «В работе» вручную: этап комплект не набирает (PRJ-08, правило «ЗАГРУЗ» снято) — «КБ набрана» нет, ТК — нет.
     assert [(item.status, item.manual, item.tc, item.kit) for item in stage.kits] == [
         ("Новый", False, True, True),
-        ("В работе", True, False, True),
+        ("В работе", True, False, False),
     ]
-    assert (stage.tc, stage.kit) == (False, True)
+    assert (stage.tc, stage.kit) == (False, False)
     # A manual-techcard project counts «ТК выдана» for every KB without a card.
     manual_tc = project_stage("714К.", ("КБ1",), {"tc_project": {normalize_project_number("714К.")}})
     assert (manual_tc.kits[0].status, manual_tc.kits[0].tc, manual_tc.kits[0].kit) == ("Новый", True, False)

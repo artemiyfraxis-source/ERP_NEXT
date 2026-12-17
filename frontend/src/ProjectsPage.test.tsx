@@ -161,7 +161,7 @@ describe("ProjectsPage", () => {
     expect(within(within(table).getByText("600К.1").closest("tr")!).getByText("не проверена 1")).toBeTruthy();
     expect(within(within(table).getByText("610К.1").closest("tr")!).getByText("с погрешностями 1").getAttribute("data-tone")).toBe("danger");
     expect(within(within(table).getByText("620К.1").closest("tr")!).getByText("проверена")).toBeTruthy();
-    expect(within(within(table).getByText("630К.1").closest("tr")!).getByText("нет")).toBeTruthy();
+    expect(within(within(table).getByText("630К.1").closest("tr")!).getByText("нет · отмечено вручную: готова")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "ТК не проверены · 2" }));
     expect(within(table).queryByText("620К.1")).toBeNull();
     expect(within(table).queryByText("630К.1")).toBeNull(); // ТК нет вовсе — это «Без техкарты», не «не проверены»

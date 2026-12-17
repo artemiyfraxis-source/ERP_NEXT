@@ -88,8 +88,8 @@ PLAN_DAY_NOTE_MAX = 16
 # qc — сделанное у ОТК (в очереди / проверено), passed — ОТК проверил весь тираж, stock — ГП принята, packed —
 # упакована в отправки, shipped — уехало. tc / kit — отметки, не этапы.
 _KIT_STAGE_FACTS = ("", "work", "made", "qc", "passed", "stock", "packed", "shipped")
-# С начала работы КБ считается набранной (правило листа «ЗАГРУЗ»): этап «В работе» и дальше — «КБ набрана» да.
-_WORK_INDEX = KIT_STAGES.index("В работе")
+# PRJ-08 (17.12.2026): правило листа «ЗАГРУЗ» «с этапа «В работе» КБ набрана» снято — «КБ набрана» берётся из заявки на
+# комплектацию (`facts["kit"]`) или ручной отметки; этап сам комплект набранным не делает.
 # № проекта сравнивается по `app.shared.project_number` (normalize_project_number / project_from_purpose выше).
 MANUAL_TECHCARD_PROJECTS = frozenset(("714К.1", "35К.М.34"))
 
@@ -358,7 +358,7 @@ def project_stage(
             manual_index >= 0,
             mark.review,
             tc=key in facts.get("tc", ()) or manual_tc or mark.tc,
-            kit=key in facts.get("kit", ()) or mark.kit or status_index >= _WORK_INDEX,
+            kit=key in facts.get("kit", ()) or mark.kit,
             skipped=tuple(stage for stage in mark.skipped if stage_index < KIT_STAGES.index(stage) < status_index),
             progress=mark.progress,
         ))
@@ -372,7 +372,7 @@ def project_stage(
         tc, kit = all(stage.tc for stage in stages), all(stage.kit for stage in stages)
     else:
         tc = manual_tc or project_mark.tc
-        kit = project_mark.kit or KIT_STAGES.index(status) >= _WORK_INDEX
+        kit = project_mark.kit
     if terminal_status:
         return ProjectStage(terminal_status, tuple(stages), tc=tc, kit=kit)
     return ProjectStage(status, tuple(stages), manual=manual, tc=tc, kit=kit)

@@ -28,3 +28,9 @@ tr.projects-row-closed td { color: var(--muted-foreground); }
 .projects-number { white-space: nowrap; }
 .projects-number > strong { display: inline; }
 .projects-excluded { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--muted-foreground); white-space: nowrap; }
+/* 1500–1599 px (16", PRJ-19): «Блокер» одной строкой с многоточием, полный текст — в подсказке; «Дальше» остаётся в экране. */
+@media (min-width: 1500px) and (max-width: 1599px) {
+  .projects-wide .grid td.text { max-width: 260px; }
+  .projects-wide .projects-blocker { flex-wrap: nowrap; }
+  .projects-wide .projects-blocker .muted { display: block; flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
+}

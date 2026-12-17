@@ -991,11 +991,11 @@ def test_markers_are_computed_and_the_manual_toggle_overrides_them(kitset_api):
     assert markers(plan_row) == markers(tc_no)
     assert (plan_row["sheet"]["kit_picked"]["value"], plan_row["sheet"]["kit_picked"]["manual"]) == ("да", True)
 
-    # Работа начата — «КБ набрана» да по факту; «авто» снимает ручное значение.
+    # Этап «В работе» комплект не набирает (PRJ-08); «авто» снимает ручное значение.
     client.post(url, json={"action": "status", "value": "В работе"})
     auto = client.post(url, json={"action": "marker", "field": "kit_picked", "value": "авто"}).json()["card"]
-    assert (auto["status"], auto["kit_picked"], auto["kit_manual"]) == ("В работе", True, None)
-    assert {item["stage"]["kit"] for item in auto["assemblies"]} == {True}
+    assert (auto["status"], auto["kit_picked"], auto["kit_manual"]) == ("В работе", False, None)
+    assert {item["stage"]["kit"] for item in auto["assemblies"]} == {False}
     # Ручное «нет» сильнее факта.
     off = client.post(url, json={"action": "marker", "field": "kit_picked", "value": "нет"}).json()["card"]
     assert (off["kit_picked"], off["kit_manual"]) == (False, "нет")

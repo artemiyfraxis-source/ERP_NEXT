@@ -16,8 +16,10 @@ import "./projectsList.css";
 const BURNING_DAYS = 5;
 const SOON_DAYS = 12;
 
-/** 16" ноутбук и уже: колонку «Комплект» прячем по умолчанию, чтобы «Дальше» была видна без прокрутки вбок. */
-const narrowScreen = () => typeof window !== "undefined" && window.innerWidth <= 1500;
+/** 16" ноутбук (1536 px) и уже: колонки «Комплект» и «Отгружено» прячем по умолчанию (они остаются в «Колонках»), чтобы «Дальше»
+    была видна без прокрутки вбок. */
+const NARROW_BELOW = 1600;
+const narrowScreen = () => typeof window !== "undefined" && window.innerWidth < NARROW_BELOW;
 
 /** Ширина экрана → раскладка таблицы (владелец, 10.12: на 27" таблица занимала левую половину). До 1500 px — прежняя, выверенная
     под 1366: тексты в узких колонках с переносом. От 1500 px три текстовые колонки («Блокер», «Заказчик», «Дальше») делят весь
@@ -64,6 +66,12 @@ export function tcReady(row: ProjectRow): boolean {
   return total > 0 && done === total;
 }
 
+/** ТК выданы на все КБ — тот же сигнал, что в колонке «ТК»; ручная отметка «да» его не меняет (фильтр «Без техкарты»). */
+export function tcIssued(row: ProjectRow): boolean {
+  const { total, done } = share(row, "tc");
+  return total > 0 && done === total;
+}
+
 export function kitPicked(row: ProjectRow): boolean {
   if (row.kit_picked !== undefined) return Boolean(row.kit_picked);
   const { total, done } = share(row, "kit");
@@ -80,7 +88,7 @@ export function tcState(row: ProjectRow): { text: string; tone: "success" | "inf
   const { total, done } = share(row, "tc");
   // Ручная отметка «ТК готова» без выданных ТК — не «проверена»: показываем, что выдано на самом деле.
   const manual = row.tc_manual ? `отмечено вручную: ТК ${row.tc_manual === "да" ? "готова" : "не готова"}` : undefined;
-  if (!done) return { text: "нет", tone: "warning", title: manual };
+  if (!done) return { text: row.tc_manual === "да" ? "нет · отмечено вручную: готова" : "нет", tone: "warning", title: manual };
   if (done < total) return { text: `${done} из ${total}`, tone: "info", title: manual ?? `ТК выдана на ${done} КБ из ${total}` };
   const issued = row.kb_stages.filter((kb) => kb.tc);
   const defects = issued.filter((kb) => kb.review?.value === "с погрешностями").map((kb) => kb.index);
@@ -144,7 +152,7 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
       render: (row) => { const state = tcState(row); return <StatusChip status={state.text} tone={state.tone} title={state.title} />; },
       hint: "ТК: нет / выдана на часть КБ / не проверена N / с погрешностями N / проверена",
     },
-    // На узком экране (до 1500 px) по умолчанию выключена в «Колонках» — «Дальше» говорит «Набрать комплект», чип «Ждут
+    // На узком экране (до 1600 px) по умолчанию выключена в «Колонках» — «Дальше» говорит «Набрать комплект», чип «Ждут
     // комплект» работает; включённая руками — видна.
     { key: "kit", title: "Комплект", value: (row) => (kitPicked(row) ? "набран" : "не набран"), render: kitChip, filter: true, hidden: narrowScreen() },
     { key: "deadline", title: "Дедлайн", value: (row) => row.deadline ?? "", render: (row) => (row.deadline ? formatDay(row.deadline) : <span className="tone-warn">не задан</span>), align: "right" },
@@ -154,7 +162,7 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
       hint: `Осталось рабочих дней до дедлайна по графику цеха; красным — ${BURNING_DAYS} и меньше («Горят»), жёлтым — до ${SOON_DAYS}`,
     },
     { key: "made", title: "Сделано, шт", value: (row) => ofText(row.made, row.ordered), align: "right", hint: "Изготовлено и принято на склад готовой продукции — по КБ набора, не больше их тиража" },
-    { key: "shipped", title: "Отгружено, шт", value: (row) => ofText(row.shipped, row.ordered), align: "right", hint: "Уехало заказчику — по КБ набора, не больше их тиража" },
+    { key: "shipped", title: "Отгружено, шт", value: (row) => ofText(row.shipped, row.ordered), align: "right", hidden: narrowScreen(), hint: "Уехало заказчику — по КБ набора, не больше их тиража" },
     {
       key: "blocker", title: "Блокер", value: (row) => row.blocker, filter: true, wrap: true, ...(roomy ? { grow: true, maxWidth: "none", minWidth: layout === "wide" ? 140 : 320 } : { maxWidth: 230 }),
       render: (row) => (row.blocker ? <span className="projects-blocker" title={row.blocker_text || undefined}><StatusChip status={row.blocker} />{row.blocker_text && <span className="muted">{row.blocker_text}</span>}</span> : <span className="muted">—</span>),
@@ -168,7 +176,7 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
   const presets: DataPreset<ProjectRow>[] = [
     { label: "Открытые", test: (row) => !isClosed(row) },
     { label: "Горят", test: burning },
-    { label: "Без техкарты", test: (row) => !isClosed(row) && !tcReady(row) },
+    { label: "Без техкарты", test: (row) => !isClosed(row) && !tcIssued(row) },
     { label: "ТК не проверены", test: (row) => !isClosed(row) && tcNotChecked(row) },
     { label: "Ждут комплект", test: (row) => !isClosed(row) && !kitPicked(row) },
     { label: "С блокером", test: (row) => !isClosed(row) && Boolean(row.blocker) },
