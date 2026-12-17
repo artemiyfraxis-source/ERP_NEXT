@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ProjectsTable, tcIssued, tcState } from "./ProjectsTable";
 import type { ProjectRow } from "./projectsApi";
 
-const kb = (index: string, tc: boolean) => ({ index, status: "Новый", manual: false, tc, kit: false, skipped: [] });
+const kb = (index: string, tc: boolean) => ({ index, status: "Новый", manual: false, tc, kit: false, skipped: [], review: null });
 const row = (patch: Partial<ProjectRow> = {}): ProjectRow => ({
   project: "713К.4", customer: "АО Заказчик", calc_source: "", updated_at: "2026-12-17T09:00:00", updated_by: "", assemblies: 2, lines: 4,
   kbs: ["КБ1", "КБ2"], status: "Новый", kb_stages: [kb("КБ1", false), kb("КБ2", false)], blocker: "", ...patch,
@@ -13,7 +13,8 @@ afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals(); });
 
 it("shows the manual «ТК готова» next to the real «нет» and keeps the filter on the same signal as the column", () => {
   const manual = row({ tc_ready: true, tc_manual: "да" });
-  expect(tcState(manual).text).toBe("нет · отмечено вручную: готова");
+  expect(tcState(manual).text).toBe("нет · вручную «готова»");
+  expect(tcState(manual).title).toContain("отмечено вручную: ТК готова");
   expect(tcIssued(manual)).toBe(false);
   expect(tcState(row()).text).toBe("нет");
   const issued = row({ kb_stages: [kb("КБ1", true), kb("КБ2", true)] });

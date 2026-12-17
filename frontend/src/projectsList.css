@@ -28,3 +28,5 @@ tr.projects-row-closed td { color: var(--muted-foreground); }
 .projects-number { white-space: nowrap; }
 .projects-number > strong { display: inline; }
 .projects-excluded { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--muted-foreground); white-space: nowrap; }
+/* «Заказчик»: не больше двух строк, полное имя — в подсказке (PRJ-19). */
+.projects-customer { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }

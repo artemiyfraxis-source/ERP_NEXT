@@ -88,7 +88,7 @@ export function tcState(row: ProjectRow): { text: string; tone: "success" | "inf
   const { total, done } = share(row, "tc");
   // Ручная отметка «ТК готова» без выданных ТК — не «проверена»: показываем, что выдано на самом деле.
   const manual = row.tc_manual ? `отмечено вручную: ТК ${row.tc_manual === "да" ? "готова" : "не готова"}` : undefined;
-  if (!done) return { text: row.tc_manual === "да" ? "нет · отмечено вручную: готова" : "нет", tone: "warning", title: manual };
+  if (!done) return { text: row.tc_manual === "да" ? "нет · вручную «готова»" : "нет", tone: "warning", title: manual ? `${manual}; выданных ТК нет` : undefined };
   if (done < total) return { text: `${done} из ${total}`, tone: "info", title: manual ?? `ТК выдана на ${done} КБ из ${total}` };
   const issued = row.kb_stages.filter((kb) => kb.tc);
   const defects = issued.filter((kb) => kb.review?.value === "с погрешностями").map((kb) => kb.index);
@@ -140,6 +140,7 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
     // КБ, снятые с заказа, — коротко рядом с номером, без своей колонки: «снята КБ4».
     { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <span className="projects-number"><strong className="tabular">{row.project}</strong>{excludedText(row) && <span className="projects-excluded" title={`Сняты с заказа: ${row.excluded_kbs!.join(", ")}`}>{excludedText(row)}</span>}</span> },
     { key: "customer", title: "Заказчик", value: (row) => row.customer,
+      render: (row) => <span className="projects-customer" title={row.customer}>{row.customer}</span>,
       ...(roomy ? (layout === "huge" ? { wrap: true, maxWidth: 420, minWidth: 160 } : { wrap: true, grow: true, maxWidth: "none", minWidth: layout === "wide" ? 120 : 160 }) : { wrap: true, maxWidth: 170 }) },
     {
       key: "status", title: "Этап", value: (row) => row.status, filter: true,
