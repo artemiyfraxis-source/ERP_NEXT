@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { ProductionOperation, ProductionReadiness, ProductionTask } from "./api";
-import { PfWorkerStrip, pfQty, pfWorkerStrip } from "./PfWorkerStrip";
+import type { ProductionNeighbour, ProductionOperation, ProductionReadiness, ProductionTask } from "./api";
+import { PfWorkerStrip, pfPeople, pfQty, pfWorkerStrip } from "./PfWorkerStrip";
 import { PF_FIXTURE_6, PF_REAL_16 } from "./pfSchemeFixtures";
 
 /* Строка «Получить / Сдать» под схемой в задании монтажника (TC-E T5): данные только из «Моих заданий» и схемы карточки. */
@@ -85,6 +85,35 @@ describe("PfWorkerStrip — the strip under the scheme", () => {
     expect(container).toBeEmptyDOMElement();
     rerender(<PfWorkerStrip route={PF_REAL_16.route} blockKey="s1" task={task([], { state: "done", boxes: [] }, { state: "выполнена" })} />);
     expect(screen.getByRole("group", { name: "Что взять и кому сдать" })).not.toHaveTextContent("Получить");
+  });
+
+  it("names who makes each source and who receives the output, with the neighbour's progress (макет 06)", () => {
+    const near = (number: number, key: string, name: string, state: ProductionNeighbour["state"], done: string, people: string[]): ProductionNeighbour =>
+      ({ number, key, name, state, done, required: "40", people });
+    const neighbours = {
+      sources: [near(2, "parts", "Трубки, оплётка, метки", "done", "40", ["Иванова А."]), near(3, "s1", "Сросток С1", "in_work", "18", ["Смирнова Е."])],
+      consumers: [near(6, "end", "Жгут ЖД-1", "waiting", "0", ["Волков Д."])],
+    };
+    render(<PfWorkerStrip route={PF_FIXTURE_6.route} blockKey="a6"
+      task={task([[2, "Трубки, оплётка, метки", "1"], [3, "Сросток С1", "1"]], { state: "waiting_stage", boxes: [box(2, "40")], source_position: 3, handed: "18", need: "40" }, { neighbours }, "a6")} />);
+    const strip = screen.getByRole("group", { name: "Что взять и кому сдать" });
+    expect(strip).toHaveTextContent("ПФ 3 Сросток С1— Смирнова Е., в работе 18 / 40в коробках пока нет");
+    expect(strip).toHaveTextContent("ПФ 2 Трубки, оплётка, метки— Иванова А., сделано 40 / 40готово 40 шт");
+    expect(strip).toHaveTextContent("→ ПФ 6 «Жгут ЖД-1»— Волков Д.");
+    expect(within(strip).getByText("— Смирнова Е., в работе 18 / 40").getAttribute("title")?.replace(/\u00a0/g, " ")).toBe("Смирнова Е., в работе 18 / 40");
+  });
+
+  it("says «не назначен» in words when nobody is assigned, and folds a crowd into «+N»", () => {
+    const neighbours = {
+      sources: [{ number: 3, key: "s1", name: "Сросток С1", state: "unassigned" as const, done: "0", required: "40", people: [] }],
+      consumers: [{ number: 6, key: "end", name: "Жгут ЖД-1", state: "unassigned" as const, done: "0", required: "40", people: [] }],
+    };
+    render(<PfWorkerStrip route={PF_FIXTURE_6.route} blockKey="a6" task={task([[3, "Сросток С1", "1"]], { state: "waiting_stage", boxes: [] }, { neighbours }, "a6")} />);
+    const strip = screen.getByRole("group", { name: "Что взять и кому сдать" });
+    expect(strip).toHaveTextContent("ПФ 3 Сросток С1— не назначен");
+    expect(strip).toHaveTextContent("→ ПФ 6 «Жгут ЖД-1»— не назначен");
+    expect([pfPeople([]), pfPeople(["А Б."]), pfPeople(["А Б.", "В Г."]), pfPeople(["А Б.", "В Г.", "Д Е."])])
+      .toEqual(["не назначен", "А Б.", "А Б., В Г.", "А Б. +2"]);
   });
 
   it("formats quantities to a tenth with a comma", () => {

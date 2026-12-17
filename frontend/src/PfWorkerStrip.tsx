@@ -1,12 +1,20 @@
-import type { EtkRoute, ProductionOperation, ProductionTask } from "./api";
+import type { EtkRoute, ProductionNeighbour, ProductionOperation, ProductionTask } from "./api";
 import type { PfBlockProgress } from "./PfScheme";
 import { pfSchemeGraph } from "./pfSchemeLayout";
 import "./PfWorkerStrip.css";
 
 /* Строка под схемой в задании монтажника (TC-E T5, макет TC-MOCK 06): «Получить: … — готово · Сдать: ПФ N «имя»».
    Данные — только то, что окно задания уже имеет: операция монтажника из «Моих заданий» (входы с «штук на изделие»,
-   коробки готовых входов, «ждёт этап N: сдано X из Y», сколько сдать) и схема карточки (кому идёт выход). Кто делает
-   источник и кто получает выход, «Мои задания» не отдают — этих имён строка не пишет. */
+   коробки готовых входов, «ждёт этап N: сдано X из Y», сколько сдать, соседние ПФ — кто их делает и ход: «Смирнова Е.,
+   в работе 18 / 40») и схема карточки (кому идёт выход). Соседа в ответе нет (старый ответ) — имён строка не пишет. */
+
+/** Кто делает соседний ПФ и сколько сделано (из `neighbours` «Моих заданий»). */
+export interface PfStripWho {
+  people: string[];
+  state: ProductionNeighbour["state"];
+  done: number;
+  required: number;
+}
 
 export interface PfStripSource {
   key: string;
@@ -22,9 +30,10 @@ export interface PfStripSource {
   /** Источник ещё делается: сдано X из Y (ответ «ждёт этап N»). */
   waiting: { handed: number; need: number } | null;
   state: "ready" | "partial" | "waiting" | "none";
+  who?: PfStripWho;
 }
 
-export interface PfStripTarget { key: string; number: number; name: string }
+export interface PfStripTarget { key: string; number: number; name: string; who?: PfStripWho }
 
 export interface PfStripModel {
   /** Операция монтажника выполнена: брать нечего. */
@@ -55,6 +64,12 @@ function ownOperation(task: Pick<ProductionTask, "operations"> | undefined, key:
   return operations.find((operation) => operation.stage_key === key) ?? operations[0];
 }
 
+/** Сосед по ключу блока, иначе по номеру ПФ (номер — место блока в route.blocks, как позиция операции задания по ПФ). */
+function whoOf(list: readonly ProductionNeighbour[] | undefined, key: string, number: number): PfStripWho | undefined {
+  const found = (list ?? []).find((item) => item.key === key) ?? (list ?? []).find((item) => !item.key && item.number === number);
+  return found ? { people: found.people ?? [], state: found.state, done: toNumber(found.done), required: toNumber(found.required) } : undefined;
+}
+
 export function pfWorkerStrip(route: Pick<EtkRoute, "blocks" | "edges"> & { final?: string }, key: string,
   task: Pick<ProductionTask, "operations" | "quantity"> | undefined, progress?: PfBlockProgress): PfStripModel | null {
   const graph = pfSchemeGraph(route);
@@ -78,10 +93,16 @@ export function pfWorkerStrip(route: Pick<EtkRoute, "blocks" | "edges"> & { fina
     // Ждёт: источник ещё делается (сдано X из Y). Готово — коробки есть; меньше нужного — частично.
     const state: PfStripSource["state"] = waiting ? "waiting"
       : ready > 0 ? (need !== null && ready < need - 0.05 ? "partial" : "ready") : "none";
-    return [{ key: source.key, number: source.number, name: source.name, kit: source.kit, need, ready, boxes: boxes.length, waiting, state }];
+    const who = whoOf(operation?.neighbours?.sources, source.key, source.number);
+    return [{ key: source.key, number: source.number, name: source.name, kit: source.kit, need, ready, boxes: boxes.length, waiting, state, ...(who ? { who } : {}) }];
   }).sort((a, b) => a.number - b.number);
   const targets = [...new Set(graph.links.filter((link) => link.from === key).map((link) => link.to))]
-    .flatMap((to) => { const item = byKey.get(to); return item ? [{ key: item.key, number: item.number, name: item.name }] : []; })
+    .flatMap((to) => {
+      const item = byKey.get(to);
+      if (!item) return [];
+      const who = whoOf(operation?.neighbours?.consumers, item.key, item.number);
+      return [{ key: item.key, number: item.number, name: item.name, ...(who ? { who } : {}) }];
+    })
     .sort((a, b) => a.number - b.number);
   const finished = operation?.state === "выполнена" || readiness?.state === "done";
   return {
@@ -91,8 +112,25 @@ export function pfWorkerStrip(route: Pick<EtkRoute, "blocks" | "edges"> & { fina
   };
 }
 
+/** «Смирнова Е.», двое — через запятую, больше — «Смирнова Е. +2»; никого — «не назначен». */
+export const pfPeople = (people: readonly string[]): string =>
+  people.length === 0 ? "не назначен" : people.length <= 2 ? people.join(", ") : `${people[0]} +${people.length - 1}`;
+
+const WHO_STATE: Record<ProductionNeighbour["state"], string> = { done: "сделано", in_work: "в работе", waiting: "не начато", unassigned: "" };
+
+/** «Смирнова Е., в работе 18 / 40» (макет 06); у неназначенного — только «не назначен». */
+export function pfWhoText(who: PfStripWho, progress = true): string {
+  const people = pfPeople(who.people);
+  if (!progress || who.state === "unassigned") return people;
+  // Неразрывные пробелы: «18 / 40» не переносится по частям на узкой строке телефона.
+  const count = who.required > 0 ? `\u00a0${pfQty(who.done)}\u00a0/\u00a0${pfQty(who.required)}` : "";
+  return `${people}, ${WHO_STATE[who.state]}${count}`;
+}
+
 const sourceText = (source: PfStripSource): string => {
   const need = source.need !== null ? ` из ${pfQty(source.need)}` : "";
+  // Ход соседа уже назван («в работе 18 / 40») — здесь только то, что лежит в коробках.
+  if (source.state === "waiting" && source.who) return "в коробках пока нет";
   if (source.state === "waiting" && source.waiting) return `ждёт: сдано ${pfQty(source.waiting.handed)} из ${pfQty(source.waiting.need)} шт`;
   if (source.state === "partial") return `готово ${pfQty(source.ready)}${need} шт`;
   if (source.state === "ready") return `готово ${pfQty(source.ready)} шт`;
@@ -119,6 +157,7 @@ export function PfWorkerStrip({ route, blockKey, task, progress }: {
       <ul className="pfws-list">
         {sources.map((source) => <li key={source.key} className="pfws-item">
           <span className="pfws-src"><b className="pfws-no">ПФ {source.number}</b> {source.name}</span>
+          {source.who && <span className={`pfws-who${source.who.state === "unassigned" ? " tone-warn" : ""}`} title={pfWhoText(source.who)}>— {pfWhoText(source.who)}</span>}
           <span className={`pfws-st tone-${tone(source.state)}`}>{sourceText(source)}</span>
           {source.need !== null && source.state !== "partial" && source.state !== "waiting" && <small className="pfws-need">нужно {pfQty(source.need)} шт</small>}
         </li>)}
@@ -136,7 +175,10 @@ export function PfWorkerStrip({ route, blockKey, task, progress }: {
           {model.handed !== null && <small className="pfws-need"> · сдано {pfQty(model.handed)} из {pfQty(model.handOver)}</small>}
         </div>}
         {targets.length > 0
-          ? targets.map((target) => <div key={target.key}>→ <b className="pfws-no">ПФ {target.number}</b> «{target.name}»</div>)
+          ? targets.map((target) => <div key={target.key} className="pfws-item">
+            <span className="pfws-src">→ <b className="pfws-no">ПФ {target.number}</b> «{target.name}»</span>
+            {target.who && <span className={`pfws-who${target.who.state === "unassigned" ? " tone-warn" : ""}`} title={pfWhoText(target.who, false)}>— {pfWhoText(target.who, false)}</span>}
+          </div>)
           : <div>→ в ОТК и на склад готовой продукции</div>}
       </div>
     </div>}
