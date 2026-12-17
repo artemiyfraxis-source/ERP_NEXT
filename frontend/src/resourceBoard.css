@@ -1,6 +1,7 @@
 /* «Ресурсное планирование»: Гант по людям + проекты + схема ПФ (прототип 07.12.2026). Цвета проектов — токены --rb-p* в :root. */
 .rb { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .rb-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 1fr); gap: 12px; align-items: start; }
+.rb-left { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .rb .panel + .panel { margin-top: 0; }
 .rb-sp { flex: 1; }
 .rb-count, .rb-muted { color: var(--muted-foreground); font-size: 13px; }
@@ -188,4 +189,38 @@
 @media (max-width: 1100px) {
   .rb-layout { grid-template-columns: minmax(0, 1fr); }
   .rb-p-list { max-height: 420px; }
+}
+
+/* Выбрана КБ: сверху Гант (сжатый, листается внутри) и проекты, под ними схема ПФ на всю ширину — люди и блоки видны вместе,
+   блок можно дотащить до строки. Схема вписывается по ширине (6 столбцов блоков ≈ 1270 px при 100 %), поэтому ей нужна вся
+   ширина, а не 3/4: в узкой колонке 16 ПФ сжимались до 54 % и подписи были мельче 9 px. Доска занимает высоту окна. */
+@media (min-width: 1101px) {
+  /* 109 = заголовок страницы (79) + нижнее поле окна (30); нижний отступ страницы (50) схлопнут, чтобы страница не листалась. */
+  .rb-layout.split { height: max(560px, calc(100dvh - 109px)); margin-bottom: -50px; grid-template-rows: clamp(220px, 36%, 560px) minmax(0, 1fr); gap: 8px 12px; align-items: stretch; }
+  .rb-layout.split .rb-left { display: contents; }
+  .rb-layout.split .rb-gantt-panel { grid-column: 1; grid-row: 1; display: flex; flex-direction: column; min-height: 0; }
+  .rb-layout.split .rb-projects { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-height: 0; }
+  .rb-layout.split .rb-scheme-slot { grid-column: 1 / -1; grid-row: 2; min-height: 0; display: flex; flex-direction: column; }
+  .rb-layout.split .rb-gantt { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .rb-layout.split .rb-head { position: sticky; top: 0; z-index: 5; background: var(--card); }
+  .rb-layout.split .rb-head .rb-name, .rb-layout.split .rb-head .rb-lane { height: 34px; }
+  .rb-layout.split .rb-head .rb-day { padding-top: 2px; }
+  .rb-layout.split .rb-head .rb-name { font-size: 11px; line-height: 13px; overflow: hidden; padding-right: 4px; }
+  .rb-layout.split .rb-toolbar { padding: 6px 12px; flex: none; }
+  .rb-layout.split .rb-legend, .rb-layout.split .rb-handed { display: none; }
+  .rb-layout.split .rb-name { padding: 4px 6px 4px 10px; display: flex; align-items: center; gap: 6px; }
+  .rb-layout.split .rb-name b { flex: 0 0 auto; max-width: 100%; line-height: 22px; }
+  .rb-layout.split .rb-name small { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rb-layout.split .rb-bar { padding: 0 6px; line-height: 20px; }
+  .rb-layout.split .rb-bar b, .rb-layout.split .rb-bar .rb-bar-s { display: inline; }
+  .rb-layout.split .rb-bar .rb-bar-s::before { content: " · "; }
+  .rb-layout.split .rb-p-head { padding: 8px 12px 4px; }
+  .rb-layout.split .rb-p-tools { gap: 4px; padding: 0 12px 6px; }
+  .rb-layout.split .rb-search { height: 28px; }
+  .rb-layout.split .rb-p-list { flex: 1 1 auto; max-height: none; min-height: 0; }
+}
+.rb-bar { scroll-margin-top: 44px; scroll-margin-bottom: 8px; }
+/* Высокий экран (27", 2560×1300): все 12 строк людей помещаются в верхний ряд. */
+@media (min-width: 1101px) and (min-height: 1000px) {
+  .rb-layout.split { grid-template-rows: clamp(220px, 40%, 560px) minmax(0, 1fr); }
 }

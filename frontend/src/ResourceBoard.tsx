@@ -8,7 +8,7 @@ import { boardMoveApi, rebaseSteps, versionsBefore, type BoardMoveResult } from 
 import { formatDayMonth } from "./format";
 import {
   DEFAULT_SHIFT, firstFreeStart, installers, isoDay, mondayOf, periodLabel, rangeDays, removalChanges, requestedAt, SCALE_LABEL, scaleStep,
-  typedRun, withRun, addDays, sharesOf, type GanttScale, type ProjectDeadlines,
+  typedRun, withRun, addDays, sharesOf, shopDay, type GanttScale, type ProjectDeadlines,
 } from "./masterBoardModel";
 import { PageWindow } from "./PageWindow";
 import { operationName } from "./PfTaskBlocks";
@@ -79,6 +79,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const [runs, setRuns] = useState<Record<string, string>>({});
   const [selectedPf, setSelectedPf] = useState<PfKey | null>(null);
   const [focusPf, setFocusPf] = useState<PfKey | null>(null);
+  const [focusSeq, setFocusSeq] = useState(0);
   const [note, setNote] = useState<{ refused: string[]; warnings: string[] } | null>(null);
   const [undoStack, setUndoStack] = useState<UndoStep[]>([]);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -396,7 +397,17 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     setSelectedPf(key);
   }
 
+  /** «На Ганте»: Гант переходит к дню окна ПФ (если окна нет в показанных днях), потом строка человека прокручивается в вид
+   *  (ResourceGantt) и полоса подсвечивается. Окно ПФ — любое из окон людей; то, что уже на экране, не двигает Гант. */
   function showOnGantt(key: PfKey) {
+    const slots = nodes.find((node) => node.key === key)?.slots ?? [];
+    const first = days[0];
+    const last = days[days.length - 1];
+    if (slots.length && !slots.some((slot) => shopDay(slot.finish) >= first && shopDay(slot.start) <= last)) {
+      const target = shopDay(slots[0].start);
+      setAnchor(scale === "day" ? target : mondayOf(target));
+    }
+    setFocusSeq((value) => value + 1);
     setFocusPf(key);
     window.setTimeout(() => setFocusPf((current) => (current === key ? null : current)), 6000);
   }
@@ -472,7 +483,8 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         </>
         : <span className="danger-text">{autoplan.error}</span>}
     </div>}
-    <div className="rb-layout">
+    <div className={`rb-layout${kb ? " split" : ""}`}>
+      <div className="rb-left">
       <section className="panel rb-gantt-panel" aria-label="Монтажники">
         <div className="rb-toolbar">
           <h2>Монтажники</h2>
@@ -498,7 +510,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         <ResourceGantt
           people={people} tasks={live} days={days} now={now} shift={workShift} holidays={holidays} absences={absences} skills={skills}
           states={states} colors={colors} ghosts={ghostsForGantt} canEdit={canEdit} busy={Boolean(busy)} pickMode={pickMode}
-          focusTaskId={kb?.task.id} focusPf={focusPf}
+          focusTaskId={kb?.task.id} focusPf={focusPf} focusSeq={focusSeq} compact={Boolean(kb)}
           onPlace={(personId, moment) => { if (selectedPf) placePf(selectedPf, personId, moment); }}
           onDropPf={(personId, moment, key) => placePf(key, personId, moment)}
           onDropBar={moveBar}
@@ -516,6 +528,13 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
           {draft && <span><i className="ghost" />предложено</span>}
         </div>
       </section>
+      {kb && <div className="rb-scheme-slot">
+        <ResourceScheme kb={kb} nodes={nodes} ghosts={ghostsForScheme} selected={selectedPf} onSelect={setSelectedPf} onDragStart={startDragPf}
+          candidates={candidates} onPickCandidate={(key, candidate) => placePf(key, candidate.operatorId, candidate.start)} onShowOnGantt={showOnGantt}
+          onAutoplan={() => previewScope({ project: kb.task.project, kb: { taskId: kb.isFuture ? null : kb.task.id, techcardId: kb.task.techcard_id ?? null } })}
+          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to} />
+      </div>}
+      </div>
       <ResourceProjects
         tasks={tasks} ready={ready} tiles={tiles} projectDeadlines={projectDeadlines} stuck={today?.stuck ?? []} boards={boards} open={open}
         selected={selectedKb && kb ? { project: selectedKb.project, taskId: kb.task.id } : selectedKb} runs={runs} today={todayIso} canEdit={canEdit} busy={Boolean(busy)} autoplanBusy={autoplan.busy}
@@ -524,14 +543,9 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         onAutoplan={previewScope} onHandBack={(task) => handOver(task, "")} onOpenProject={(project) => openProject?.(project)}
       />
     </div>
-    <div className="rb-scheme-slot">
-      {kb
-        ? <ResourceScheme kb={kb} nodes={nodes} ghosts={ghostsForScheme} selected={selectedPf} onSelect={setSelectedPf} onDragStart={startDragPf}
-          candidates={candidates} onPickCandidate={(key, candidate) => placePf(key, candidate.operatorId, candidate.start)} onShowOnGantt={showOnGantt}
-          onAutoplan={() => previewScope({ project: kb.task.project, kb: { taskId: kb.isFuture ? null : kb.task.id, techcardId: kb.task.techcard_id ?? null } })}
-          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to} />
-        : <div className="panel rb-scheme-empty">Выберите КБ в панели «Проекты» — здесь появится схема её ПФ: кто что делает и когда.</div>}
-    </div>
+    {!kb && <div className="rb-scheme-slot">
+      <div className="panel rb-scheme-empty">Выберите КБ в панели «Проекты» — здесь появится схема её ПФ: кто что делает и когда.</div>
+    </div>}
 
     {toast && <div className="rb-toast" role="status">
       <span>{toast.text}</span>

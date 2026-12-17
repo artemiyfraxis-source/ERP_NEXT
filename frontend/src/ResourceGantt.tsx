@@ -60,6 +60,10 @@ export interface ResourceGanttProps extends BarActions {
   /** Выделить полосы этого задания (КБ на схеме) и, если задан, одну операцию («Показать на Ганте»). */
   focusTaskId?: string;
   focusPf?: PfKey | null;
+  /** Каждое «На Ганте» — новый номер: повторное нажатие на тот же блок снова прокручивает к полосе. */
+  focusSeq?: number;
+  /** Сжатые строки (30 px вместо 46): выбрана КБ, Гант делит экран со схемой и листается внутри. На касании не действует. */
+  compact?: boolean;
   onPlace: (personId: string, moment: number) => void;
   onDropPf: (personId: string, moment: number, key: PfKey) => void;
   onDropBar: (bar: { taskId: string; operationId: string; fromOperatorId: string }, personId: string, moment: number) => void;
@@ -76,8 +80,12 @@ const works = (count: number) => {
 
 /** Геометрия строки: одна подстрока — полоса 34 px (на касании 40); несколько — по 26 px (на касании 44, цель ≥ 40 px).
  *  Над полосами — полоса подписи отсутствия, если оно есть в окне. */
-const GEOMETRY = { fine: { single: 34, step: 26, minPx: 12 }, coarse: { single: 40, step: 44, minPx: 40 } };
+const GEOMETRY = { fine: { single: 34, step: 26, minPx: 12 }, compact: { single: 22, step: 24, minPx: 12 }, coarse: { single: 40, step: 44, minPx: 40 } };
 const PAD = 6;
+const PAD_COMPACT = 4;
+/** Край окна Ганта, у которого перетаскивание листает строки, и наибольший шаг за один кадр dragover. */
+const EDGE_PX = 36;
+const EDGE_STEP = 18;
 const ABSENT_LABEL = 14;
 /** Больше трёх наложенных полос в одном месте — одна полоса «N работ» со списком (шириной не меньше 28 px). */
 const MAX_LANES = 3;
@@ -160,9 +168,12 @@ export function ResourceGantt(props: ResourceGanttProps) {
   const [dropRow, setDropRow] = useState("");
   const [dragging, setDragging] = useState<{ taskId: string; operationId: string; personId: string } | null>(null);
   const barNodes = useRef(new Map<string, HTMLElement>());
+  const scroller = useRef<HTMLDivElement>(null);
   const lane = useLaneWidth();
   const [touch] = useState(usesTouch);
-  const geometry = touch ? GEOMETRY.coarse : GEOMETRY.fine;
+  const dense = Boolean(props.compact) && !touch;
+  const geometry = touch ? GEOMETRY.coarse : dense ? GEOMETRY.compact : GEOMETRY.fine;
+  const pad = dense ? PAD_COMPACT : PAD;
   const minWidth = lane.width > 0 ? Math.min(0.5, geometry.minPx / lane.width) : 0.004;
   const today = shopDay(now);
   const capacity = shiftCapacity(shift);
@@ -196,9 +207,9 @@ export function ResourceGantt(props: ResourceGanttProps) {
       if (!workingDay(day, shift, holidays) || absent) continue;
       free += Math.max(0, capacity - dayHours(person.id, day, tasks, shift, load));
     }
-    const top = PAD + (away.length ? ABSENT_LABEL : 0);
+    const top = pad + (away.length ? ABSENT_LABEL : 0);
     const barHeight = count === 1 ? geometry.single : geometry.step - 2;
-    const height = top + (count === 1 ? barHeight : count * geometry.step - 2) + PAD;
+    const height = top + (count === 1 ? barHeight : count * geometry.step - 2) + pad;
     return { person, bars, all, items, count, away, free, top, barHeight, height };
   });
 
@@ -210,6 +221,13 @@ export function ResourceGantt(props: ResourceGanttProps) {
   const handed = tasks.filter((item) => item.handed_to && item.status === "Запущено");
 
   useEffect(() => { if (popup && !popBar && !popCluster) setPopup(null); }, [popup, popBar, popCluster]);
+
+  // «На Ганте»: после того как Гант перешёл на нужную неделю, строка человека показывается в окне, и только потом полоса подсвечена.
+  const focusBar = props.focusPf ? rows.flatMap((row) => row.all).find((bar) => !bar.ghost && bar.key === props.focusPf) : undefined;
+  useEffect(() => {
+    if (focusBar) barNodes.current.get(focusBar.id)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.focusPf, props.focusSeq, focusBar?.id]);
 
   function momentAt(event: { clientX: number }, laneNode: HTMLElement) {
     const rect = laneNode.getBoundingClientRect();
@@ -251,6 +269,19 @@ export function ResourceGantt(props: ResourceGanttProps) {
     }
     event.preventDefault();
     if (dropRow !== personId) setDropRow(personId);
+  }
+
+  /** Перетаскивание у верхнего/нижнего края окна листает строки людей: dragover идёт непрерывно, пока рука на месте. */
+  function edgeScroll(event: DragEvent) {
+    const box = scroller.current;
+    if (!box || box.scrollHeight <= box.clientHeight + 1) return;
+    const rect = box.getBoundingClientRect();
+    // Под липкой шапкой дат (≈34 px) верхняя зона начинается ниже неё.
+    const head = box.querySelector<HTMLElement>(".rb-head")?.offsetHeight ?? 0;
+    const up = rect.top + head + EDGE_PX - event.clientY;
+    const down = event.clientY - (rect.bottom - EDGE_PX);
+    if (up > 0 && event.clientY >= rect.top) box.scrollTop -= Math.ceil(Math.min(1, up / EDGE_PX) * EDGE_STEP);
+    else if (down > 0 && event.clientY <= rect.bottom) box.scrollTop += Math.ceil(Math.min(1, down / EDGE_PX) * EDGE_STEP);
   }
 
   function laneClick(event: MouseEvent, personId: string) {
@@ -322,7 +353,7 @@ export function ResourceGantt(props: ResourceGanttProps) {
   }
 
   return <>
-    <div className="rb-gantt" role="region" aria-label="Гант по людям">
+    <div ref={scroller} className="rb-gantt" role="region" aria-label="Гант по людям" onDragOver={edgeScroll}>
       <div className="rb-g">
         <div className="rb-row rb-head">
           <div className="rb-name">{pickMode ? "Нажмите или перетащите на человека" : "Монтажник"}</div>
@@ -349,7 +380,7 @@ export function ResourceGantt(props: ResourceGanttProps) {
             <div className="rb-name">
               <b title={person.name}>{person.name}</b>
               <small className={free < capacity && days.length <= 7 ? "lo" : ""}>
-                свободно {oneDecimal(free)} ч{state && state !== "свободен" ? <> · <span className={`rb-state s-${state}`}>{state}</span></> : null}
+                {dense ? "" : "свободно "}{oneDecimal(free)} ч{state && state !== "свободен" ? <> · <span className={`rb-state s-${state}`}>{state}</span></> : null}
               </small>
             </div>
             <div className="rb-lane" data-lane={rowIndex} style={{ height: row.height }} onClick={(event) => laneClick(event, person.id)}>
