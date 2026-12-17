@@ -1179,9 +1179,10 @@ def _machine_windows(factory):
             __import__("sqlalchemy").select(ResourceReservationRow).where(ResourceReservationRow.resource_kind == "machine")))
 
 
-def test_share_of_a_taken_crew_on_a_machine_moves_the_machine_neighbour_behind_the_joint_window(machine_shop):
-    """А+В бригадой на М в понедельник, А взяла работу; С на М во вторник. В четверг В получает 5 шт: станок
-    назначения резервируется одним окном (понедельник…конец доли В) — план видит его же и ставит С за ним."""
+def test_share_of_a_taken_crew_on_a_machine_keeps_machine_windows_apart(machine_shop):
+    """А+В бригадой на М в понедельник, А взяла работу; С на М во вторник. В четверг В получает 5 шт: совместное
+    окно станка считается по работе впереди (взятая доля А его не растягивает, PB-MACHINE-NAMES) — окна станка не
+    пересекаются, и просроченную работу С никто не двигает."""
     factory = machine_shop
     first = _launch(factory, "КБ1", 1, at(21, 9))
     first = _assign_on(factory, first, 1, (ANNA, BORIS), at(21, 9), at(21, 9))
@@ -1195,7 +1196,7 @@ def test_share_of_a_taken_crew_on_a_machine_moves_the_machine_neighbour_behind_t
 
     windows = _machine_windows(factory)
     assert all(left[1] <= right[0] for left, right in zip(windows, windows[1:])), windows
-    assert any("ПЗ-0002" in line for line in lines), lines
+    assert not any("ПЗ-0002" in line for line in lines), lines
 
 
 def test_open_work_holds_the_machine_until_its_end_and_a_later_window_is_allowed(machine_shop):
@@ -1278,7 +1279,7 @@ def test_start_on_a_held_machine_names_who_holds_it_and_what_to_do(machine_shop)
 
     text = str(refused.value)
     assert "станок" in text and "ПЗ-0002 · этап 1" in text and "работает: Anna" in text, text
-    assert "попросите Anna сдать или снять работу" in text and "24.09" in text, text
+    assert "сдать или снять работу должен тот, кто работает: Anna" in text and "24.09" in text, text
 
 
 def test_taken_and_closed_share_does_not_stretch_the_machine_window_over_running_work(machine_shop):

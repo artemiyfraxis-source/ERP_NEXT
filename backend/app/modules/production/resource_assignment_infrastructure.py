@@ -437,7 +437,7 @@ class SqlAlchemyProductionResources:
             named = self._named(error)
             # Текст читает монтажник у станка: кто держит станок и что делать.
             who = str(named).split("работает: ", 1)[1].split(",")[0] if "работает: " in str(named) else "работающего"
-            advice = (f" — попросите {who} сдать или снять работу" if error.active
+            advice = (f" — сдать или снять работу должен тот, кто работает: {who}" if error.active
                       else " — дождитесь своего окна или попросите мастера переставить работу")
             raise ResourceConflict(f"{named}{advice}", resource=named.resource, owner=named.owner, active=named.active) from error
         self.session.add(ResourceSessionMemberRow(session_id=work.id, member_id=member.id, run_id=run.id, closed=False))
