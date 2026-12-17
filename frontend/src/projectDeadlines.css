@@ -1,0 +1,6 @@
+/* «Сроки проектов»: таблица помещается в 16″ (1536 px); колонка действия прижата к правому краю и видна всегда. */
+.deadlines-table td:last-child, .deadlines-table th:last-child {
+  position: sticky; right: 0; z-index: 1; background: var(--card); box-shadow: -1px 0 0 var(--border); white-space: nowrap;
+}
+.deadlines-table .deadline-step { display: block; max-width: 280px; white-space: normal; }
+.deadlines-table td button.small { white-space: nowrap; }

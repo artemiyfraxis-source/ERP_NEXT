@@ -18,6 +18,8 @@ export interface DeadlineRow {
   burning: boolean;
   /** Прогноз готовности «Загрузки». */
   ready: string | null;
+  /** Конец плана: самое позднее плановое окно операций запущенных заданий проекта (то, что назначил мастер). */
+  planned_finish: string | null;
   /** Из запаса в рабочих днях: < 0 «не успевает», 0–2 «риск», ≥ 3 «в срок». */
   state: DeadlineState;
   /** Почему нет прогноза (пусто, если он есть). */
@@ -26,7 +28,7 @@ export interface DeadlineRow {
   slack_days: number | null;
   hours: number | null;
   stage: string;
-  /** Операций запущенных заданий без исполнителя. */
+  /** ПФ запущенных заданий без исполнителя (как на доске); пока они есть, прогноза нет. */
   unassigned: number;
   step: string;
   owner: string;

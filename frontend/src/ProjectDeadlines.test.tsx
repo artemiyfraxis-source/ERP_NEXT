@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Principal } from "./api";
-import { ProjectDeadlines, signedDays } from "./ProjectDeadlines";
+import { ProjectDeadlines, shortReason, signedDays } from "./ProjectDeadlines";
 import type { DeadlineRow } from "./projectDeadlinesApi";
 
 function json(body: unknown, status = 200) {
@@ -17,13 +17,13 @@ const planner: Principal = {
 } as unknown as Principal;
 
 function row(overrides: Partial<DeadlineRow>): DeadlineRow {
-  return { project: "801К.1", customer: "Заказчик", deadline: "2026-12-23", work_days_left: 9, ready: "2026-12-12", state: "в срок",
+  return { project: "801К.1", customer: "Заказчик", deadline: "2026-12-23", work_days_left: 9, ready: "2026-12-12", planned_finish: null, state: "в срок",
     no_forecast: "", slack_days: 7, hours: 12, stage: "В работе", unassigned: 0, step: "Изготовить 40 шт", owner: "цех", place: "plan",
     burning: false, can: true, ...overrides };
 }
 
 const rows = [
-  row({ project: "716К.1", state: "не успевает", deadline: "2026-12-11", ready: "2026-12-15", slack_days: -2, step: "Распределить 7 оп.", owner: "мастер",
+  row({ project: "716К.1", state: "не успевает", deadline: "2026-12-11", ready: "2026-12-15", slack_days: -2, planned_finish: "2026-12-29", step: "Распределить 7 ПФ", owner: "мастер",
     work_days_left: 1, burning: true }),
   row({ project: "802К.1", state: "нет прогноза", ready: null, slack_days: null, no_forecast: "ЭТК не выдана — часов работы нет",
     step: "Выпустить ТК", owner: "технолог", place: "techcards", can: false }),
@@ -47,7 +47,9 @@ it("lists projects with forecast, signed slack in working days, the holding step
   expect(openPlan).toHaveBeenCalledWith("716К.1");
 
   const bare = within(table).getByText("802К.1").closest("tr")!;
-  expect(within(bare).getByText("нет прогноза: ЭТК не выдана — часов работы нет")).toBeInTheDocument();
+  // Причина — коротко в ячейке, полностью в подсказке; план виден рядом с прогнозом.
+  expect(within(bare).getByText("ЭТК не выдана")).toHaveAttribute("title", "ЭТК не выдана — часов работы нет");
+  expect(within(late).getByText("29.12")).toBeInTheDocument();
   // Шаг не его — текстом, кто делает.
   expect(within(bare).queryByRole("button", { name: "Выпустить ТК…" })).toBeNull();
   expect(within(bare).getByText("делает технолог")).toBeInTheDocument();
@@ -72,6 +74,11 @@ it("reads once on open and again only by «Обновить»", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
   await screen.findByRole("button", { name: "Обновить" });
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("says how many ПФ are not distributed instead of a forecast", () => {
+  expect(shortReason("не распределено 2 ПФ")).toBe("не распределено 2 ПФ");
+  expect(shortReason("нормы времени не заданы: 3 оп.")).toBe("нормы не заданы");
 });
 
 it("signs working days", () => {

@@ -5,6 +5,7 @@ import { EMPTY, formatDay, formatDayMonth } from "./format";
 import { openPlace, visibleNav } from "./navigation";
 import { projectDeadlinesApi, type DeadlineRow, type ProjectDeadlinesData } from "./projectDeadlinesApi";
 import "./shopNow.css";
+import "./projectDeadlines.css";
 
 /* «Сроки проектов» (RD6, макет production 05): планировщик открывает вкладку и сразу видит, какие проекты не успевают,
    на сколько рабочих дней, что их держит, чей это шаг — и, если шаг его, делает его кнопкой в ячейке шага. Две вещи, у
@@ -27,8 +28,8 @@ function day(value: string | null, today: string): string {
   return value.slice(0, 4) === today.slice(0, 4) ? formatDayMonth(value) : formatDay(value);
 }
 
-/** Заказчик — с 1500 px: уже узкий экран отдаёт ширину шагу (на планшете — в «Колонках»). */
-const wideScreen = () => typeof window === "undefined" || window.innerWidth >= 1500;
+/** Заказчик — с 1700 px (на 16″ место нужно шагу и кнопке): уже узкий экран отдаёт ширину шагу (на планшете — в «Колонках»). */
+const wideScreen = () => typeof window === "undefined" || window.innerWidth >= 1700;
 
 /** Кнопка шага — по самому шагу (что сделает человек), а не «Открыть …». */
 export function stepLabel(row: DeadlineRow): string {
@@ -42,6 +43,14 @@ export function stepLabel(row: DeadlineRow): string {
     case "project": return row.step.startsWith("Проект на") ? "Снять блокер…" : row.step.startsWith("Отгрузить") ? "Отгрузить…" : "Открыть проект";
     default: return "";
   }
+}
+
+/** Причина «нет прогноза» в одно-два слова для ячейки; полный текст — в подсказке. */
+export function shortReason(reason: string): string {
+  if (reason.startsWith("не распределено")) return reason;
+  if (reason.startsWith("ЭТК не выдана")) return "ЭТК не выдана";
+  if (reason.startsWith("нормы времени")) return "нормы не заданы";
+  return "нет прогноза";
 }
 
 /** Рабочие дни со знаком: «+4», «−3», «0». */
@@ -108,27 +117,35 @@ export function ProjectDeadlines({ principal, openPlan }: ProjectDeadlinesProps)
       render: (row) => open.has("projects")
         ? <button type="button" className="link-button" title="Карточка проекта" onClick={() => openPlace("projects", { project: row.project })}>{row.project}</button>
         : <strong>{row.project}</strong> },
-    { key: "customer", title: "Заказчик", value: (row) => row.customer || null, wrap: true, maxWidth: 280, hidden: !wide },
-    { key: "deadline", title: "Срок", value: (row) => row.deadline, render: (row) => (row.deadline ? day(row.deadline, today) : <span className="muted">{EMPTY}</span>),
+    { key: "customer", title: "Заказчик", value: (row) => row.customer || null, wrap: true, width: 130, maxWidth: 170, hidden: !wide },
+    { key: "deadline", title: "Срок", width: 92, value: (row) => row.deadline, render: (row) => (row.deadline ? day(row.deadline, today) : <span className="muted">{EMPTY}</span>),
       hint: "Дедлайн проекта: журнал плана → реестр проектов → срок техкарт" },
-    { key: "left", title: "До срока, раб. дн.", numeric: true, value: (row) => row.work_days_left,
+    { key: "left", title: "До срока, раб. дн.", numeric: true, width: 104, value: (row) => row.work_days_left,
       render: (row) => (row.work_days_left === null ? <span className="muted">{EMPTY}</span>
         : <span className={row.burning ? "tone-danger deadline-burning" : ""} title={row.burning ? "Горит: до срока не больше 5 рабочих дней или он прошёл — как в «Проектах» и на главной" : undefined}>
           {signedDays(row.work_days_left)}</span>),
       hint: "Рабочих дней по календарю цеха от сегодня до срока; красным — горит: не больше 5 или срок прошёл (как в «Проектах»)" },
-    { key: "ready", title: "Прогноз", value: (row) => row.ready ?? (row.no_forecast ? `нет прогноза: ${row.no_forecast}` : null), wrap: true, maxWidth: wide ? 360 : 150,
-      render: (row) => row.ready ? day(row.ready, today) : <span className="muted">{row.no_forecast ? `нет прогноза: ${row.no_forecast}` : EMPTY}</span>,
-      hint: "Когда будет готово по «Загрузке»: работа по выданным ЭТК, мощность участков и календарь цеха" },
-    { key: "slack", title: "Запас, раб. дн.", numeric: true, value: (row) => row.slack_days,
+    // Причина «нет прогноза» — в подсказке (она уже сказана в «Состоянии»), в ячейке — коротко.
+    { key: "ready", title: "Прогноз", width: 130, value: (row) => row.ready ?? (row.no_forecast ? `нет прогноза: ${row.no_forecast}` : null),
+      render: (row) => row.ready ? day(row.ready, today)
+        : <span className="muted" title={row.no_forecast || undefined}>{row.no_forecast ? shortReason(row.no_forecast) : EMPTY}</span>,
+      hint: "Когда будет готово по «Загрузке»: работа по выданным ЭТК, мощность участков и календарь цеха. Нет прогноза — причина в подсказке ячейки" },
+    { key: "planned", title: "По плану", width: 92, value: (row) => row.planned_finish,
+      render: (row) => row.planned_finish ? day(row.planned_finish, today) : <span className="muted">{EMPTY}</span>,
+      hint: "Конец плана: самое позднее окно операций, которые назначил мастер («Применить» в автораспределении). Прогноз «Загрузки» считает по мощности и может отличаться" },
+    { key: "slack", title: "Запас, раб. дн.", numeric: true, width: 96, value: (row) => row.slack_days,
       render: (row) => row.slack_days === null ? <span className="muted">{EMPTY}</span>
         : <span className={`tone-${STATE_TONE[row.state] ?? "neutral"}`}>{signedDays(row.slack_days)}</span>,
       hint: "Срок минус прогноз в рабочих днях по календарю цеха: плюс — запас, минус — опоздание. Состояние — из него: меньше 0 — не успевает, 0–2 — риск, от 3 — в срок" },
-    { key: "state", title: "Состояние", value: (row) => row.state,
+    { key: "state", title: "Состояние", width: 118, value: (row) => row.state,
       render: (row) => <span className={`shop-state tone-${STATE_TONE[row.state] ?? "neutral"}`}>{row.state}</span> },
-    { key: "owner", title: "Чей шаг", value: (row) => row.owner || null },
+    { key: "owner", title: "Чей шаг", width: 96, wrap: true, value: (row) => row.owner || null },
     // Действие — в ячейке шага, к которому оно относится (PRINCIPLES §3, правка владельца 10.12).
-    { key: "step", title: "Что держит", value: (row) => row.step || null, wrap: true, minWidth: wide ? 340 : 230, grow: true,
-      render: (row) => <span className="deadline-step"><span>{row.step || EMPTY}</span>{action(row)}</span> },
+    { key: "step", title: "Что держит", value: (row) => row.step || null, wrap: true, minWidth: 240, maxWidth: 280, grow: true,
+      render: (row) => <span className="deadline-step">{row.step || EMPTY}</span> },
+    // Кнопка шага — в своей колонке, прижатой к правому краю: на 16″ она всегда на виду.
+    { key: "action", title: "Действие", export: false, value: (row) => (row.can ? stepLabel(row) : row.owner ? `делает ${row.owner}` : null),
+      render: (row) => action(row) ?? <span className="muted">{EMPTY}</span> },
   ];
   const presets: DataPreset<DeadlineRow>[] = [
     { label: "Горят", test: (row) => row.burning },
