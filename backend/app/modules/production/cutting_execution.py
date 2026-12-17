@@ -155,8 +155,13 @@ def _submit(group, members, work, session, payload, actor, worker, now, key, uow
                                         member_id=member.id, action_key=key))
         if fill_lines and group.recipe_version == BATCH_RECIPE_VERSION:
             fill_member_lines(member, operation_quantity(task, op), uow.outputs.total_for_operation(op.id), now, uow)
+        uow.session.flush()
         results.append({"member_id": str(member.id), "output_id": str(output.id),
-                        "box_id": str(box.id), "box_number": box.number})
+                        "box_id": str(box.id), "box_number": box.number,
+                        # «Подпишите коробку» после сдачи группы (MYOPS-07): код и количество новой коробки.
+                        "box_code": box.code, "quantity": format(Decimal(box.quantity).normalize(), "f"),
+                        "item": box.item, "operation_position": box.operation_position,
+                        "closed_at": box.closed_at.isoformat() if box.closed_at else None})
     work.accounted_seconds = elapsed
     if all(uow.outputs.total_for_operation(op.id) >= operation_quantity(task, op) for _, task, op in members):
         uow.work.save(session.complete(now))
@@ -277,6 +282,39 @@ def _downtime(group, members, work, session, action, payload, actor, worker, now
          changed, event, task, operation)
 
 
+def _downtime_before_start(group, members, action, payload, actor, worker, now, uow):
+    """Простой группы до «Начать» (walk 17.12, MYOPS-14): «нет материала» чаще всего бывает именно тогда. Сессии нет —
+    ничего не ставится на паузу; простой пишется на каждое невыполненное задание группы (как «Простой…» операции до
+    начала), с операцией этого КБ. «Закончить простой» закрывает простои этого исполнителя на операциях группы;
+    «Начать» группы заканчивает их сам (`end_own_downtime`)."""
+    repository = SqlAlchemyDowntimeRepository(uow.session)
+    operations = {operation.id for _, _, operation in members}
+    if action == "downtime/start":
+        open_rows = [(member, task, operation) for member, task, operation in members
+                     if uow.outputs.total_for_operation(operation.id) < operation_quantity(task, operation)]
+        if not open_rows:
+            raise ProductionValidationError("Группа уже выполнена")
+        if any(repository.open_for_task(task.id) for _, task, _ in open_rows):
+            raise ProductionValidationError("У КБ уже открыт простой — сначала закончите его")
+        seen = set()
+        for member, task, operation in open_rows:
+            if task.id in seen:
+                continue
+            seen.add(task.id)
+            repository.add(Downtime(id=uuid4(), task_id=task.id, operation_id=operation.id,
+                operator_id=worker.id, operator_name=worker.name, reason=DowntimeReason(payload["reason"]),
+                comment=payload.get("comment", ""), started_at=now, started_by_id=actor.id,
+                started_by_name=actor.name, project=cutting_project_label(task.project, member.row_snapshot.get("document")),
+                task_number=group.number, item=task.item, stage="Заготовки"))
+        return
+    items = [item for item in repository.open_all()
+             if item.operation_id in operations and item.operator_id == worker.id and item.equipment_id is None]
+    if not items:
+        raise ProductionValidationError("У группы нет открытого простоя")
+    for item in items:
+        repository.close(item.close(now, actor.id, actor.name))
+
+
 def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, current_cards=None):
     with uow:
         initial = uow.cutting.get(group_id)
@@ -314,9 +352,11 @@ def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, cu
         else:
             work = uow.cutting.work(group.id)
             session = uow.work.get(work.session_id) if work else None
-            if session is None or session.operator_id != worker.id:
+            if session is None and action.startswith("downtime/"):
+                _downtime_before_start(group, members, action, payload, actor, worker, now, uow)
+            elif session is None or session.operator_id != worker.id:
                 raise ProductionValidationError("Группа не начата этим исполнителем")
-            if action == "submit":
+            elif action == "submit":
                 outputs = _submit(group, members, work, session, payload, actor, worker, now, key, uow)
             elif action == "line":
                 outputs = _line(group, members, work, session, payload, actor, worker, now, key, uow)
