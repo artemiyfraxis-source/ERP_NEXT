@@ -36,6 +36,9 @@ type Props = {
 const SCAN_POLL_MS = 1500;
 const isEdoFile = (file: File) => /\.(xml|zip)$/i.test(file.name) || /^(application|text)\/(xml|zip)$/.test(file.type);
 const SCAN_WAIT_MS = 130_000;
+/** The document fields of the header: an old-balance (OLD) delivery goes up without them. */
+const DOC_KEYS = ["upd_number", "upd_date", "invoice_number", "invoice_date", "prd_number", "prd_date"] as const;
+
 /** A model reads a УПД page in 8–100 s, its fallback longer: the answer is waited for up to 4 minutes. */
 const RECOGNISE_WAIT_MS = 240_000;
 /** Almost every delivery is bought production material (walk 09.12): the category every row takes unless it has its own. */
@@ -200,7 +203,13 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     return [...new Set(names.map((name) => name.trim()).filter(Boolean))];
   }, [recent, knownLots]);
 
-  const states: RowState[] = lines.map((line) => rowState(line, typeChoices, header, scanFile, grn, layout));
+  // a delivery that already holds a document (saved УПД № / scan) cannot take old balances: the server refuses, the hint says why
+  const savedDoc = receipt ? (receipt.scan_file ? "скан" : ["—", "–", "-"].includes((receipt.upd_number ?? "").trim()) ? "" : (receipt.upd_number ?? "").trim()) : "";
+  const oldOnly = !savedDoc && grn.grn_category === "OLD" && lines.every((line) => isBlankLine(line) || line.accepted || withGrn(line, grn).grn_category === "OLD");
+  // the rows are judged without the document fields of an old-balance delivery (typed values stay in `header` for a switch back)
+  const judged = oldOnly ? { ...header, ...Object.fromEntries(DOC_KEYS.map((key) => [key, ""])) } as ReceiptHeader : header;
+  const judgedScan = oldOnly ? "" : scanFile;
+  const states: RowState[] = lines.map((line) => rowState(line, typeChoices, judged, judgedScan, grn, layout));
   const ready = lines.filter((_, row) => states[row].kind === "ready");
   // accepted rows whose labels were not printed yet (the accept no longer prints, owner 10.12)
   const unprinted = lines.filter((line) => line.accepted && !printedOf(line.accepted) && !printing.has(line.accepted.lotId));
@@ -219,9 +228,10 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const wantsUpd = lines.some((line, row) => states[row].kind !== "blank" && !line.accepted && withGrn(line, grn).grn_category === "PPM");
   const delivery = wantsUpd ? deliveryProblem(header, scanFile) : null;
   // every typed row is an old balance (OLD): such stock has no document — the УПД fields wait, typed values stay in the form
-  const oldOnly = grn.grn_category === "OLD" && lines.every((line, row) => states[row].kind === "blank" || line.accepted || withGrn(line, grn).grn_category === "OLD");
   const docOff = headerLocked || oldOnly;
   const NO_DOCS = "у старых остатков документов нет";
+  const oldRef = useRef(false);
+  oldRef.current = oldOnly;
   const ownGrnRows = lines.filter((line) => !line.accepted && line.grn_category).length;
   const moreFilled = (["invoice_number", "invoice_date", "prd_number", "prd_date", "supplier_inn", "purpose"] as const).filter((key) => header[key].trim()).length;
 
@@ -721,8 +731,13 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
    *  refs at the time the queued «Принять» runs. null — the server returned an open delivery of this УПД (another tab /
    *  PC / a reload): the window took it over and nothing is accepted until the storekeeper looks at its rows. */
   async function ensureReceipt(): Promise<ReceiptDoc | null> {
-    const fields = headerFields(headerRef.current, scanFileRef.current);
     const current = receiptRef.current;
+    // old balances only: the saved delivery goes WITHOUT the document fields; the form keeps them in memory (switch back → they are there)
+    const base = current ? headerFromReceipt(current) : null;
+    const docless = oldRef.current;
+    const sentHeader = docless ? { ...headerRef.current, ...Object.fromEntries(DOC_KEYS.map((key) => [key, base ? base[key] : ""])) } as ReceiptHeader : headerRef.current;
+    const sentScan = docless ? (current?.scan_file ?? "") : scanFileRef.current;
+    const fields = headerFields(sentHeader, sentScan);
     if (!current) {
       const created = await warehouseApi.createReceipt(fields);
       earlierRef.current = earlierLines((created as { earlier?: unknown }).earlier);
@@ -731,7 +746,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       await joinOpen(created);
       return null;
     }
-    if (!headerChanged(current, headerRef.current, scanFileRef.current)) return current;
+    if (!headerChanged(current, sentHeader, sentScan)) return current;
     const updated = await warehouseApi.updateReceipt(current.id, { ...fields, version: current.version });
     setReceiptDoc(updated);
     return updated;
@@ -781,7 +796,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const rows = (row === null ? snapshot.map((_, index) => index) : [row]).filter((index) => {
       const line = snapshot[index];
       return line && !inFlight.has(line.acceptance_id ?? "")
-        && rowState(line, typeChoices, headerRef.current, scanFile, grn, layout).kind === "ready";
+        && rowState(line, typeChoices, oldRef.current ? { ...headerRef.current, ...Object.fromEntries(DOC_KEYS.map((key) => [key, ""])) } as ReceiptHeader : headerRef.current, oldRef.current ? "" : scanFile, grn, layout).kind === "ready";
     });
     if (!rows.length || busy) return;
     if (row !== null && !again) {
@@ -1163,7 +1178,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     </div>;
   }
   const pick = (code: string) => { if (placeRow !== null) patchLine(placeRow, (line) => editCell(line, "place", code)); };
-  const subtitle = [scanEdo ? "ЭДО" : scanFile ? "скан УПД" : "бумажный УПД", filledCount ? `${filledCount} ${plural(filledCount, ["строка", "строки", "строк"])}` : ""].filter(Boolean).join(" · ");
+  const subtitle = [oldOnly ? "старые остатки, без документов" : scanEdo ? "ЭДО" : scanFile ? "скан УПД" : "бумажный УПД", filledCount ? `${filledCount} ${plural(filledCount, ["строка", "строки", "строк"])}` : ""].filter(Boolean).join(" · ");
 
   return (
     // the wide table window (owner 10.12: «и пошире») — the exception to 560/960/1280: up to 96vw / 1760 px
@@ -1238,15 +1253,16 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
                   {RECEIPT_CATEGORIES.map(([code, name]) => <option key={code} value={code}>{code} · {name.toLocaleLowerCase("ru")}</option>)}
                 </select>
               </label>
+              {grn.grn_category === "OLD" && savedDoc && <small className="wr-field-error">в этой поставке есть УПД{savedDoc === "скан" ? " (скан)" : ` № ${savedDoc}`} — старые остатки внесите отдельной поставкой</small>}
               {headNote()}
             </div>
             <details className="wr-more" open={moreFields} onToggle={(event) => setMoreFields((event.target as HTMLDetailsElement).open)}>
               <summary>Ещё поля: счёт, ПРД, ИНН, назначение, проект{moreFilled ? ` · заполнено ${moreFilled}` : ""}</summary>
               <div className="wr-more-grid">
-                {headerField("invoice_number", "№ счёта")}
-                {headerField("invoice_date", "Дата счёта", "date")}
-                {headerField("prd_number", "№ ПРД")}
-                {headerField("prd_date", "Дата ПРД", "date")}
+                {headerField("invoice_number", "№ счёта", "text", docOff)}
+                {headerField("invoice_date", "Дата счёта", "date", docOff)}
+                {headerField("prd_number", "№ ПРД", "text", docOff)}
+                {headerField("prd_date", "Дата ПРД", "date", docOff)}
                 <label>ИНН поставщика
                   <input name="supplier_inn" aria-label="ИНН поставщика" inputMode="numeric" autoComplete="off" spellCheck={false}
                     maxLength={12} value={header.supplier_inn} disabled={headerLocked} onChange={(event) => setHead("supplier_inn", event.target.value)} />
