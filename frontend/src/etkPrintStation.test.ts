@@ -5,6 +5,7 @@ import { etkStationDocumentHtml } from "./etkPrintStation";
 import { etkCheckNorm } from "./etkStationData";
 import { buildPrintDocumentHtml } from "./print";
 import fixture from "./fixtures/ds1071OpenEndKb2.json";
+import { opsGroup78, opsLace } from "./etkFigOpsFixtures";
 
 type Row = Record<string, unknown>;
 
@@ -189,5 +190,27 @@ describe("комплект: подписи один раз", () => {
     expect(pages.slice(1).some(withSign)).toBe(false);
     expect(pages[1].sign).toBe("Ревизия 3");
     expect(JSON.stringify(pages[1].blocks)).toContain("ТК.999К.1.КБ1.01");
+  });
+});
+
+describe("лист операции: операции 389К.3", () => {
+  it("«× N»: таблица концов на листе — те же 78 строк в трёх столбцах", () => {
+    const [page] = sheets(etkStationDocumentHtml("Л", card([opsGroup78()])));
+    expect(page).toContain("Концы операции × 26 · 78 проводов");
+    expect(page.split('<table class="t grp">').length - 1).toBe(3);
+    expect(page.split("<tr>").length - 1).toBeGreaterThanOrEqual(78);
+    expect(page).not.toMatch(FORBIDDEN);
+  });
+
+  it("бандаж: тот же рисунок, что на экране", () => {
+    const [page] = sheets(etkStationDocumentHtml("Л", card([opsLace()])));
+    expect(page).toContain('data-fig="lace"');
+  });
+
+  it("допуск со ссылкой в скобках: без «( , )»", () => {
+    const operation = op("solderConn", {}, { card: { name: "Пайка", steps: [{ number: "1", kind: "Контроль", text: "Проверить чашку.", tolerance: "чашка ≥ 75 % (ГОСТ Р МЭК 61191-4-2019, п. 5.4.11.2)" }], tooling: [] } });
+    const [page] = sheets(etkStationDocumentHtml("Л", card([operation])));
+    expect(page).toContain("чашка ≥ 75 %");
+    expect(page.replace(/<[^>]+>/g, "")).not.toMatch(/\(\s*[,;]?\s*\)/);
   });
 });

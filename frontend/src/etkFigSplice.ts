@@ -15,7 +15,9 @@ const comma = (value: string) => value.replace(/(\d)\.(?=\d)/g, "$1,");
 
 /** Что рисунку нужно сверх самой операции: снимок формы генератора, строка генератора этой операции и ветвь — что уже надето
  *  на провода этой ветви ДО операции (`etkFigContext`); экран, окно, печать листа и печать комплекта собирают её одинаково. */
-export type FigContext = { config?: Row; generator?: Row; branch?: PfBranch | null; facts?: FigFacts };
+/** `designation` — обозначение разъёма операции по КД («X1», etkOperationEndpoint): рисунок подписывает им разъём вместо поля
+ *  `connector`, в котором у сложной сборки служебный перечень концов. */
+export type FigContext = { config?: Row; generator?: Row; branch?: PfBranch | null; facts?: FigFacts; designation?: string };
 
 /** Провод одной стороны сростка: имя из карты, цвет, и сечение, если оно в названии. */
 type SideWire = { name: string; color: string };

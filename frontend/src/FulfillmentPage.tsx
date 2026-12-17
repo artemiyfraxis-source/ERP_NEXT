@@ -754,8 +754,8 @@ function IssueChooser({ project, requests, busy, onCancel, onIssue }: {
     </details>
     <ReceiverSelect choice={receiver} />
     <div className="fulfillment-actions">
-      <button className="primary" disabled={busy || !chosen.length || !receiver.receiver} onClick={() => receiver.receiver && onIssue(chosen, receiver.receiver)}>{chosen.length ? `Выдать выбранные (${chosen.length})` : "Выдать выбранные"}</button>
       <button className="secondary" onClick={onCancel}>Отмена</button>
+      <button className="primary" disabled={busy || !chosen.length || !receiver.receiver} onClick={() => receiver.receiver && onIssue(chosen, receiver.receiver)}>{chosen.length ? `Выдать выбранные (${chosen.length})` : "Выдать выбранные"}</button>
     </div>
   </div>;
 }
@@ -899,8 +899,8 @@ function ExtraIssueForm({ request, busy, mutate, onClose }: {
     </tbody></table></div>
     <label>Причина<AutoTextarea aria-label="Причина довыдачи" maxLength={200} value={reason} placeholder="брак при опрессовке, не хватило провода…" onChange={setReason} /></label>
     <div className="fulfillment-actions">
-      <button className="primary" disabled={busy || !ready} onClick={submit}>{chosen.length ? `Создать довыдачу (${chosen.length} поз.)` : "Создать довыдачу"}</button>
       <button className="secondary" onClick={onClose}>Отмена</button>
+      <button className="primary" disabled={busy || !ready} onClick={submit}>{chosen.length ? `Создать довыдачу (${chosen.length} поз.)` : "Создать довыдачу"}</button>
     </div>
   </div>;
 }
@@ -923,7 +923,7 @@ function IssuePickedWindow({ request, place, busy, close, onIssue }: {
   return <PageWindow label={`Выдать набранное · ${request.number}`} close={close} width={900}>
     <div className="panel issue-picked">
       <header className="page-head"><h2>Выдать набранное · {request.number}</h2>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+        <button type="button" className="fb-window-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p className="muted">Набранное уйдёт на выдачу (место: {place}), сразу будет выдано и спишется со склада, заявка станет «Закрыто». Остальное уйдёт в новую довыдачу этой КБ и будет ждать ГРН.</p>
       <h3>Выдаётся сейчас: {given.length} поз.{writtenOff < given.length ? ` · без списания («есть, не заведено»): ${given.length - writtenOff}` : ""}</h3>
       <div className="table-wrap"><table className="grid wide" aria-label="Выдаётся сейчас"><thead><tr><th>Артикул</th><th>Наименование</th><th className="num">Количество</th><th>Ед.</th><th>Партия (ГРН)</th></tr></thead><tbody>
@@ -942,8 +942,8 @@ function IssuePickedWindow({ request, place, busy, close, onIssue }: {
       </tbody></table></div>
       <ReceiverSelect choice={receiver} />
       <div className="fulfillment-actions">
-        <button type="button" className="primary" disabled={busy || !receiver.receiver} onClick={() => receiver.receiver && onIssue(receiver.receiver)}>Выдать набранное ({given.length} поз.)</button>
         <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="primary" disabled={busy || !receiver.receiver} onClick={() => receiver.receiver && onIssue(receiver.receiver)}>Выдать набранное ({given.length} поз.)</button>
       </div>
     </div>
   </PageWindow>;
@@ -1042,8 +1042,8 @@ function HandoutPlaceForm({ request, places, offered, busy, mutate, onCancel }: 
     </div>}
     <label>{places ? "Или место текстом" : "Место выдачи"}<input aria-label="Место выдачи текстом" value={text} disabled={Boolean(address)} onChange={(event) => setText(event.target.value)} /></label>
     <div className="fulfillment-actions">
-      <button className="primary" disabled={busy || !ready} onClick={send}>Отправить</button>
       <button className="secondary" onClick={onCancel}>Отмена</button>
+      <button className="primary" disabled={busy || !ready} onClick={send}>Отправить</button>
     </div>
   </div>;
 }
@@ -1309,8 +1309,8 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
     {shorts.length > 0 && <p className="fulfillment-progress">Не хватает на складе: {shorts.map((item) => `${item.name} — ${formatQty(item.qty, item.unit)}`).join("; ")}. Заявка оформится, недостающее будет ждать поставки.</p>}
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <div className="fulfillment-actions">
-      <button type="button" className="primary" disabled={saving || (!added.length && !shorts.length)} onClick={() => void submit()}>Оформить заявку</button>
       <button type="button" className="secondary" onClick={onClose}>Отмена</button>
+      <button type="button" className="primary" disabled={saving || (!added.length && !shorts.length)} onClick={() => void submit()}>Оформить заявку</button>
     </div>
   </div>;
 }
@@ -1402,8 +1402,8 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
     </>}
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <div className="fulfillment-actions">
-      <button type="button" className="primary" disabled={busy || !lines?.some((line) => line.picks.length)} onClick={() => void send()}>Оформить заявку</button>
       <button type="button" className="secondary" onClick={onClose}>Отмена</button>
+      <button type="button" className="primary" disabled={busy || !lines?.some((line) => line.picks.length)} onClick={() => void send()}>Оформить заявку</button>
     </div>
   </div>;
 }

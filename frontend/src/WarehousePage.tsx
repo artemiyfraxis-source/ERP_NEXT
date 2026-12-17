@@ -18,7 +18,8 @@ import {
 } from "./api";
 import { openPrintSheet } from "./print";
 import { useCanPrint } from "./rights";
-import { countLabel } from "./format";
+import { countLabel, formatNumber, formatQty } from "./format";
+import "./warehouseTable.css";
 import { stockUnitTotalsText } from "./stockUnitTotals";
 import { BUSY_TITLE } from "./WarehousePlaceHint";
 import { WarehouseScanResults, type ScanRequest } from "./WarehouseScan";
@@ -119,10 +120,25 @@ function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { a
   const [groupBy, setGroupBy] = useState<"" | "type" | "place" | "name" | "series" | "grn">("series");
   const [flat, setFlat] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "article", desc: false });
+  // «Таблица склада» has its own order, by ГРН at first (the server sorts the whole filter, not the page that was read).
+  const [flatSort, setFlatSort] = useState<{ key: SortKey; desc: boolean }>({ key: "grn", desc: false });
+  const activeSort = flat ? flatSort : sort;
   // The lot open in its window (by id: the window shows the lot as the table has it now, after every operation).
   const [openLot, setOpenLot] = useState<WarehouseLot | null>(null);
   const openRef = useRef<WarehouseLot | null>(null);
   openRef.current = openLot;
+  // The lot whose row button opened the window: after the window (and an action window on it) is gone, focus goes back to
+  // that button, found again in the table as it is drawn now — the node the window remembered may have been replaced.
+  const focusBack = useRef("");
+  const closeLot = () => { focusBack.current = openRef.current?.id ?? ""; setOpenLot(null); };
+  useEffect(() => {
+    const id = focusBack.current;
+    if (openLot || !id) return;
+    focusBack.current = "";
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    document.querySelector<HTMLElement>(`button[data-lot-open="${id}"]`)?.focus();
+  }, [openLot, lots]);
   // Why the lot window closed by itself (the lot left the stock while it was open).
   const [openNotice, setOpenNotice] = useState("");
   // Columns filled in under 5 % of the lots: decided once per read of the stock (a reload), not on every «Показать ещё»,
@@ -201,7 +217,9 @@ function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { a
   // A sort column that left the table (switched off, grouped by, or empty on every lot) hands the order back to the
   // article, so rows are never ordered by something the table does not show.
   const sortShown = sort.key === "article" || shownColumns.includes(sort.key as ColumnKey);
-  useEffect(() => { if (!sortShown) setSort({ key: "article", desc: false }); }, [sortShown]);
+  useEffect(() => { if (!flat && !sortShown) setSort({ key: "article", desc: false }); }, [flat, sortShown]);
+  const flatSortShown = flatSort.key === "grn" || shownColumns.includes(flatSort.key as ColumnKey);
+  useEffect(() => { if (flat && !flatSortShown) setFlatSort({ key: "grn", desc: false }); }, [flat, flatSortShown]);
   // The leftmost column stays in view when the table is scrolled sideways.
   const pinned = shownColumns[0];
   const changeLayout = (change: (current: ColumnLayout) => ColumnLayout) => {
@@ -217,9 +235,9 @@ function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { a
   };
   useEffect(() => writeLayouts(layouts), [layouts]);
 
-  /** The grouped table is ordered by the server over the whole filter (a page holds the top of the whole warehouse,
-   *  not of what happened to be loaded); the flat table keeps the id order. */
-  const serverOrder = () => flat ? {} : { sort: sort.key, desc: sort.desc, group: groupBy };
+  /** Both tables are ordered by the server over the whole filter (a page holds the top of the whole warehouse, not of what
+   *  happened to be loaded); the flat one has no grouping. */
+  const serverOrder = () => ({ sort: activeSort.key, desc: activeSort.desc, group: flat ? "" as const : groupBy });
 
   /** The first server page only: the table is on screen after one request; the rest comes on demand. */
   async function reload(received: WarehouseLot[] = receivedLots.current) {
@@ -280,7 +298,7 @@ function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { a
   useEffect(() => {
     const timer = window.setTimeout(() => void reload(), 250);
     return () => window.clearTimeout(timer);
-  }, [query, warehouse, includeZero, flat, sort.key, sort.desc, groupBy]);
+  }, [query, warehouse, includeZero, flat, activeSort.key, activeSort.desc, groupBy]);
 
   useEffect(() => {
     if (lots.length === 0) { setLotItems({}); return; }
@@ -480,13 +498,17 @@ function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { a
       {/* The lot window steps aside while «Переместить…» it opened is up, and comes back after it. */}
       {shownLot && !moveOpen && <LotWindow key={shownLot.id} lot={shownLot} busy={busy === shownLot.id} disabled={Boolean(busy) || loading}
         mutate={mutate} onMove={(item) => { setMoveLot(item); setMoveOpen(true); }} history={admin || !readOnly} readOnly={readOnly}
-        canLink={canEditReferences} canFinish={canFinish} typeChoices={typeChoices} close={() => setOpenLot(null)} />}
+        canLink={canEditReferences} canFinish={canFinish} typeChoices={typeChoices} close={closeLot} />}
       {flat ? <div className="table-wrap">
         <table className="grid wide compact stock-table" aria-label="Таблица склада"
           style={docsLayout ? { minWidth: docsLayout.minWidth } : undefined}>
           <colgroup>{shownColumns.map((key) => <col key={key} className={`stock-col-${key}`}
             style={docsLayout?.widths[key] ? { width: docsLayout.widths[key] } : undefined} />)}</colgroup>
-          <thead><tr>{shownColumns.map((key) => <th key={key} className={classes(columnClass(key), key === pinned && "stock-pin")} title={COLUMN_HINTS[key]}>{columnTitle(key)}</th>)}</tr></thead>
+          <thead><tr>{shownColumns.map((key) => <th key={key} className={classes(columnClass(key), key === pinned && "stock-pin")} aria-sort={flatSort.key === key ? (flatSort.desc ? "descending" : "ascending") : undefined}>
+            {isSortKey(key)
+              ? <button type="button" className="th-sort" title={COLUMN_HINTS[key]} onClick={() => setFlatSort((current) => ({ key, desc: current.key === key ? !current.desc : false }))}>{columnTitle(key)}{flatSort.key === key ? (flatSort.desc ? " ▼" : " ▲") : ""}</button>
+              : <span title={COLUMN_HINTS[key]}>{columnTitle(key)}</span>}
+          </th>)}</tr></thead>
           {/* A row opens the same lot window as in the grouped table: write-off, move, edit and history from here too. */}
           <tbody>{lots.map((lot) => {
             const open = () => { setOpenNotice(""); setOpenLot(lot); };
@@ -521,7 +543,9 @@ function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { a
         <LoadMore busy={loadingMore || loading} token={lots.length} onMore={() => void loadMore(false)} />
         <button className="secondary small" disabled={loadingMore || loading} onClick={() => void loadMore(true)}>Загрузить всё</button>
       </div>}
-      {!lots.length && !loading && !error && <div className="empty">{includeZero ? "Склад пуст." : "Позиций с остатком нет. Включите «показывать нулевые», чтобы увидеть израсходованные партии."}</div>}
+      {!lots.length && !loading && !error && (query.trim()
+        ? <div className="empty">По «{query.trim()}» ничего не найдено. <button type="button" className="link-button" onClick={() => { setQuery(""); setScanRequest(null); }}>Сбросить поиск</button></div>
+        : <div className="empty">{includeZero ? "Склад пуст." : "Позиций с остатком нет. Включите «показывать нулевые», чтобы увидеть израсходованные партии."}</div>)}
     </section>
     </LotItems.Provider>
   );
@@ -745,26 +769,25 @@ function quantity(lots: WarehouseLot[], field: "balance" | "available" | "reserv
 /** «Под какие заявки»: one line per holder of the reserve — «REQ.26.0000012 · 719К.2 КБ12 — 100 шт». */
 function holdersTitle(lots: WarehouseLot[]) {
   return lots.flatMap((lot) => lot.reserve_holders ?? [])
-    .map((holder) => `${holder.label} — ${holder.quantity} ${holder.unit}`.trim()).join("\n") || undefined;
+    .map((holder) => `${holder.label} — ${formatQty(holder.quantity, holder.unit)}`.trim()).join("\n") || undefined;
 }
 
 /** Group header: free stock first when something is reserved — «свободно 21 шт (остаток 101, резерв 80)»; otherwise «остаток 101 шт». */
 function groupStockText(totals: RowTotals, unit: string) {
-  if (!(Number(totals.reserved) > 0)) return ` · остаток ${totals.balance} ${unit}`;
+  if (!(Number(totals.reserved) > 0)) return ` · остаток ${formatQty(totals.balance, unit)}`;
   const free = totals.available ?? String(Math.round((Number(totals.balance) - Number(totals.reserved)) * 1_000_000) / 1_000_000);
-  return ` · свободно ${free} ${unit} (остаток ${totals.balance}, резерв ${totals.reserved})`;
+  return ` · свободно ${formatQty(free, unit)} (остаток ${formatNumber(totals.balance)}, резерв ${formatNumber(totals.reserved)})`;
 }
 
 /** Tooltip of «Свободно»: the raw balance and the reserve it is made of, «остаток 101 шт · резерв 80 шт». */
 function balanceTitle(balance: string, reserved: string, unit: string) {
-  const tail = unit ? ` ${unit}` : "";
-  return `остаток ${balance}${tail}${Number(reserved) > 0 ? ` · резерв ${reserved}${tail}` : ""}`;
+  return `остаток ${formatQty(balance, unit)}${Number(reserved) > 0 ? ` · резерв ${formatQty(reserved, unit)}` : ""}`;
 }
 
 /** «Резерв»: the quantity with the unit, a dim «—» when nothing is reserved; the tooltip says by whom. */
 function reserveCell(key: ColumnKey, amount: string, unit: string, lots: WarehouseLot[], pinned: boolean) {
   const held = Number(amount) > 0;
-  return <td key={key} className={classes("num", pinned && "stock-pin", !held && "stock-dim")} title={held ? holdersTitle(lots) : undefined}>{held ? `${amount}${unit ? ` ${unit}` : ""}` : "—"}</td>;
+  return <td key={key} className={classes("num", pinned && "stock-pin", !held && "stock-dim")} title={held ? holdersTitle(lots) : undefined}>{held ? formatQty(amount, unit) : "—"}</td>;
 }
 
 /** A cell cut to its column with «…»; the full text is the tooltip. */
@@ -778,14 +801,14 @@ function flatCell(key: ColumnKey, lot: WarehouseLot, pinned: boolean, brief?: It
   switch (key) {
     case "name": return <td key={key} className={classes("stock-name", pinned && "stock-pin")} title={lot.name || undefined}>
       {/* The name is the keyboard way into the row's lot window (the row itself takes the mouse). */}
-      {open ? <button type="button" className="link-button table-link" title={lot.name || undefined} aria-haspopup="dialog"
+      {open ? <button type="button" className="link-button table-link" data-lot-open={lot.id} title={lot.name || undefined} aria-haspopup="dialog"
         aria-label={`Открыть партию ${lot.grn}${lot.package ? ` / ${lot.package}` : ""}`}
         onClick={(event) => { event.stopPropagation(); open(); }}>{lot.name || lot.article || "—"}</button> : lot.name || "—"}
       {brief && itemMark(lot.name || "", brief.name, `Позиция номенклатуры (связь: ${VIA_LABELS[brief.via]})`)}</td>;
     case "article": return cutCell(key, lot.article || "—", pinned);
     case "grn": return cutCell(key, `${lot.grn}${lot.package ? ` · ${lot.package}` : ""}`, pinned, "stock-grn");
-    case "balance": return <td key={key} className={classes("num", pinned && "stock-pin")}><strong>{lot.balance} {lot.unit}</strong></td>;
-    case "available": return <td key={key} className={classes("num", pinned && "stock-pin")} title={balanceTitle(lot.balance, lot.reserved, lot.unit)}><strong>{lot.available} {lot.unit}</strong></td>;
+    case "balance": return <td key={key} className={classes("num", pinned && "stock-pin")}><strong>{formatQty(lot.balance, lot.unit)}</strong></td>;
+    case "available": return <td key={key} className={classes("num", pinned && "stock-pin")} title={balanceTitle(lot.balance, lot.reserved, lot.unit)}><strong>{formatQty(lot.available, lot.unit)}</strong></td>;
     case "reserved": return reserveCell(key, lot.reserved, lot.unit, [lot], pinned);
     case "place": return cutCell(key, lot.storage_location || "—", pinned);
     case "received_on": return receivedCell(key, [lot], pinned);
@@ -829,14 +852,14 @@ function articleCell(key: ColumnKey, item: WarehouseArticle, open: () => void, p
       // Nomenclature item(s) of the article's lots («Номенклатура»): one name, or «N позиций» when they differ.
       const items = [...new Set(item.lots.map((lot) => briefs[lot.id]?.name).filter(Boolean))];
       const chip = items.length === 1 ? items[0] : items.length > 1 ? `${items.length} позиции номенклатуры` : "";
-      return <td key={key} className={classes("stock-name", pinned && "stock-pin")}><button type="button" className="link-button table-link" title={name} aria-haspopup="dialog" aria-label={`Открыть партию ${item.lots.map((lot) => lot.grn + (lot.package ? ` / ${lot.package}` : "")).join(", ")}`} onClick={(event) => { event.stopPropagation(); open(); }}>{name}</button>{chip && itemMark(name, chip, "Позиция номенклатуры")}</td>;
+      return <td key={key} className={classes("stock-name", pinned && "stock-pin")}><button type="button" className="link-button table-link" data-lot-open={item.lots.length === 1 ? item.lots[0].id : undefined} title={name} aria-haspopup="dialog" aria-label={`Открыть партию ${item.lots.map((lot) => lot.grn + (lot.package ? ` / ${lot.package}` : "")).join(", ")}`} onClick={(event) => { event.stopPropagation(); open(); }}>{name}</button>{chip && itemMark(name, chip, "Позиция номенклатуры")}</td>;
     }
     case "article": return cutCell(key, item.article || "—", pinned);
     case "grn": return grnCell(key, item.lots, pinned);
     case "balance": {
       if (!item.totals) return <td key={key} className={classes("num", pinned && "stock-pin")} title="Итог считается">…</td>;
       const unit = item.totals.units.join(" · ");
-      return <td key={key} className={classes("num", pinned && "stock-pin")}><strong>{item.totals.balance}{unit ? ` ${unit}` : ""}</strong></td>;
+      return <td key={key} className={classes("num", pinned && "stock-pin")}><strong>{formatQty(item.totals.balance, unit)}</strong></td>;
     }
     case "reserved": {
       if (!item.totals) return <td key={key} className={classes("num", pinned && "stock-pin")} title="Итог считается">…</td>;
@@ -846,7 +869,7 @@ function articleCell(key: ColumnKey, item: WarehouseArticle, open: () => void, p
       if (!item.totals) return <td key={key} className={classes("num", pinned && "stock-pin")} title="Итог считается">…</td>;
       const unit = item.totals.units.join(" · ");
       const free = item.totals.available ?? quantity(item.lots, "available");
-      return <td key={key} className={classes("num", pinned && "stock-pin")} title={balanceTitle(item.totals.balance, item.totals.reserved ?? quantity(item.lots, "reserved"), unit)}><strong>{free}{unit ? ` ${unit}` : ""}</strong></td>;
+      return <td key={key} className={classes("num", pinned && "stock-pin")} title={balanceTitle(item.totals.balance, item.totals.reserved ?? quantity(item.lots, "reserved"), unit)}><strong>{formatQty(free, unit)}</strong></td>;
     }
     case "lots": return <td key={key} className={classes("num", pinned && "stock-pin")}>{item.totals ? item.totals.lots : "…"}</td>;
     case "place": return <td key={key} className={classes("cut", pinned && "stock-pin")} title={distinct(item.lots, "storage_location") || undefined}>{places(item.lots)}</td>;
@@ -974,6 +997,8 @@ function MoveStockDialog({ preset, lots, busy, mutate, onClose }: {
   const [occupied, setOccupied] = useState<string[]>([]);
   const [nextNumber, setNextNumber] = useState<number | null>(null);
   const [error, setError] = useState("");
+  // A transfer to the other warehouse lands on a place of THAT warehouse; «Без места» is the explicit way to leave it empty.
+  const [noPlace, setNoPlace] = useState(false);
 
   useEffect(() => {
     warehouseApi.rackLayout().then((result) => setLayout(result.layout), () => setError("Не удалось загрузить раскладку стеллажей"));
@@ -1005,6 +1030,7 @@ function MoveStockDialog({ preset, lots, busy, mutate, onClose }: {
   const shelvesIn = rack && layout ? layout.perRack[rack] ?? layout.shelves : 0;
   const target = rack && shelf && Number(num) >= 1 ? `${rack}${shelf}${Number(num)}${slot}` : "";
   const targetBusy = Boolean(target) && occupied.includes(target);
+  const showNoPlace = mode === "lot" && transfer && !target;
 
   // SK-15 placeNextNum_: the first № where nothing lies, on the shelf of the warehouse the lot ends up in.
   useEffect(() => {
@@ -1030,26 +1056,27 @@ function MoveStockDialog({ preset, lots, busy, mutate, onClose }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
-    if (rack && !target) return setError("Выбери полку и № на полке.");
+    if (rack && !target) return setError("Выберите полку и № на полке.");
     try {
       if (mode === "lot") {
         let lot = selected;
         const typed = grn.replace(/\s+/g, "");
-        if (!typed) return setError("Укажи ГРН партии.");
-        if (!target && !transfer) return setError("Укажи новое место или склад.");
-        if (!lot && matches.length > 1) return setError("Под этим ГРН несколько пакетов — выбери пакет.");
+        if (!typed) return setError("Укажите ГРН партии.");
+        if (!target && !transfer) return setError("Укажите новое место или склад.");
+        if (transfer && !target && !noPlace) return setError(`Укажите место на складе ${targetWarehouse} или отметьте «Без места».`);
+        if (!lot && matches.length > 1) return setError("Под этим ГРН несколько пакетов — выберите пакет.");
         if (!lot) {
           const found = (await warehouseApi.list({ query: typed, includeZero: false, warehouse })).lots
             .filter((item) => item.grn.toUpperCase() === typed.toUpperCase());
-          if (found.length > 1) return setError("Под этим ГРН несколько пакетов — найди партию в списке и нажми «Переместить» на её карточке.");
+          if (found.length > 1) return setError("Под этим ГРН несколько пакетов — найдите партию в списке и нажмите «Переместить» на её карточке.");
           lot = found[0] ?? null;
         }
         if (!lot) return setError(`Партии ${typed} на складе ${warehouse} нет.`);
         const chosen = lot;
         await mutate(chosen.id, () => warehouseApi.move(chosen.id, chosen.version, target, transfer ? targetWarehouse : ""));
       } else {
-        if (!from) return setError("Укажи, откуда: например 18C3.");
-        if (!target) return setError("Укажи, куда: стеллаж, полку и № на полке.");
+        if (!from) return setError("Укажите, откуда: например 18C3.");
+        if (!target) return setError("Укажите, куда: стеллаж, полку и № на полке.");
         if (slot && !from.slot) return setError("Место целиком переносится без ячейки — ячейки едут со своими буквами.");
         await mutate("move-location", () => warehouseApi.moveLocation(warehouse, from.code, target));
       }
@@ -1080,12 +1107,12 @@ function MoveStockDialog({ preset, lots, busy, mutate, onClose }: {
         </div>
         {mode === "lot" && matches.length > 1 && <label>Пакет<select aria-label="Пакет" value={selected?.id ?? ""} onChange={(event) => setLotId(event.target.value)}>
           <option value="">—</option>
-          {matches.map((item) => <option key={item.id} value={item.id}>{item.package || "без пакета"} · {item.balance} {item.unit}{item.storage_location ? ` · ${item.storage_location}` : ""}</option>)}
+          {matches.map((item) => <option key={item.id} value={item.id}>{item.package || "без пакета"} · {formatQty(item.balance, item.unit)}{item.storage_location ? ` · ${item.storage_location}` : ""}</option>)}
         </select></label>}
         <p className="page-sub move-preview" role="status">{mode === "lot"
           ? selected ? lotLine(selected) : grn.trim() && !matches.length ? "В загруженном списке такой партии нет — проверим на сервере." : ""
           : !source.trim() ? "" : !from ? "Место пишется так: 18C3 или 18C3B."
-          : onPlace.length ? `Уедет партий: ${onPlace.length} — ${onPlace.map((item) => `${item.storage_location} · ${item.name || item.article} · ${item.balance} ${item.unit}`).join("; ")}`
+          : onPlace.length ? `Уедет партий: ${onPlace.length} — ${onPlace.map((item) => `${item.storage_location} · ${item.name || item.article} · ${formatQty(item.balance, item.unit)}`).join("; ")}`
           : "В загруженном списке на этом месте ничего нет — проверим на сервере."}</p>
       </>}
       <h3>Куда</h3>
@@ -1109,7 +1136,8 @@ function MoveStockDialog({ preset, lots, busy, mutate, onClose }: {
         <option value="">остаётся тот же</option>
         {WAREHOUSES.filter((item) => item !== (selected?.warehouse ?? warehouse)).map((item) => <option key={item} value={item}>{item}</option>)}
       </select></label>}
-      {transfer && <p className="page-sub">Партия уедет на {targetWarehouse} целиком: с остатком и историей списаний{target ? "" : ", место останется прежним"}.</p>}
+      {showNoPlace && <label className="check-inline"><input type="checkbox" checked={noPlace} onChange={(event) => setNoPlace(event.target.checked)} />Без места</label>}
+      {transfer && <p className="page-sub">Партия уедет на {targetWarehouse} целиком: с остатком и историей списаний{target ? "" : noPlace ? ", без места — назначьте его на новом складе позже" : ""}.</p>}
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="move-actions">
         <button type="button" className="secondary" onClick={onClose}>Отмена</button>

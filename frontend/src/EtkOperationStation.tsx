@@ -6,12 +6,14 @@ import { etkCardSourceNote, type EtkCardSourceFields } from "./etkCardSource";
 import { EtkFold } from "./etkFold";
 import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
+import { etkGroupColumns, etkGroupEnds, etkGroupTitleTail, type GroupEndRow } from "./etkFigOps";
 import { etkCheckRows, etkHandoff, etkOpKind, etkOpLabel, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
 import {
-  ETK_GAP, equipmentLine, etkContactArticle, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinks, etkSolderParts, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
+  ETK_GAP, equipmentLine, etkContactArticle, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinkInfo, etkSolderLayoutNote, etkSolderParts, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
   type NumberRow, type StationNumbers,
 } from "./etkStationData";
 import { SAFETY_HEAD } from "./TcCardEditForm";
+import { etkConnectorName } from "./etkEndpoint";
 import { countLabel } from "./format";
 import "./EtkOperationStation.css";
 
@@ -71,14 +73,17 @@ function NumbersTable({ numbers }: { numbers: StationNumbers }) {
   </section>;
 }
 
-function PinsTable({ rows, link, title, contact = "" }: { rows: StationPinRow[]; link: (row: StationPinRow) => string; title: string; /** Артикул контакта, общий для всех гнёзд. */ contact?: string }) {
+function PinsTable({ rows, link, title, contact = "", ambiguous = "", note = "" }: { rows: StationPinRow[]; link: (row: StationPinRow) => string; title: string; /** Артикул контакта, общий для всех гнёзд. */ contact?: string;
+  /** Разъём операции не определён — колодка, чьи разъёмы показаны все. */ ambiguous?: string; /** «расположение контактов — по чертежу». */ note?: string }) {
   const links = rows.map(link);
   const anyLink = links.some(Boolean), anyNet = etkPinsHaveNets(rows), same = etkPinsSameCore(rows);
   const anySection = rows.some((row) => !row.empty && Boolean(row.section));
   const span = 2 + (anySection ? 1 : 0) + (anyLink ? 1 : 0) + (anyNet ? 1 : 0);
   return <section className="etk-st-box">
     <h4>{title}</h4>
+    {note && <p className="etk-st-contact">{note}</p>}
     {contact && <p className="etk-st-contact">контакт <b>{contact}</b> во всех гнёздах</p>}
+    {ambiguous && anyLink && <p className="warning-inline etk-st-ambiguous">Разъём операции не определён: показаны концы всех разъёмов {ambiguous} — сверить с чертежом</p>}
     <table className="etk-st-table etk-st-pins">
       <thead><tr><th scope="col" className="num">Гнездо</th><th scope="col">Цвет</th>{anyNet && <th scope="col" className="etk-st-net-head">Цепь</th>}<th scope="col">Провод</th>{anySection && <th scope="col" className="num etk-st-section">Сечение, мм²</th>}{anyLink && <th scope="col">Откуда → куда</th>}</tr></thead>
       <tbody>{rows.map((row, index) => {
@@ -97,6 +102,23 @@ function PinsTable({ rows, link, title, contact = "" }: { rows: StationPinRow[];
       })}</tbody>
     </table>
     {same && <p className="etk-st-same">{ETK_SAME_CORE_NOTE}</p>}
+  </section>;
+}
+
+/** Операция «× N» (V1): обозначение → провод → контакт из таблицы сборщика (`fields.groupEnds`), столбцами — 78 строк читаются
+ *  на 1366 без прокрутки вбок; обозначение один раз на свои строки. Пустое значение — «нет в карте». */
+function GroupEndsTable({ rows }: { rows: GroupEndRow[] }) {
+  const ends = new Set(rows.map((row) => row.label)).size;
+  const cell = (value: string) => (value || <span className="etk-st-gap">{ETK_GAP}</span>);
+  return <section className="etk-st-box etk-st-group">
+    <h4>Концы операции × {ends}<span className="etk-st-count">{etkGroupTitleTail(rows.length)}</span></h4>
+    <div className="etk-st-group-cols">{etkGroupColumns(rows).map((column, at) => <table key={at} className="etk-st-table etk-st-group-table">
+      <thead><tr><th scope="col">Обозначение</th><th scope="col">Провод</th><th scope="col" className="num">Контакт</th></tr></thead>
+      <tbody>{column.map((block, b) => block.rows.map((row, i) => <tr key={`${b}:${i}`} className={i === 0 ? "etk-st-group-first" : undefined}>
+        {i === 0 && <th scope="rowgroup" rowSpan={block.rows.length} className="etk-st-group-label">{cell(block.label)}</th>}
+        <td>{cell(row.wire)}</td><td className="num"><b>{cell(row.pin)}</b></td>
+      </tr>))}</tbody>
+    </table>)}</div>
   </section>;
 }
 
@@ -171,13 +193,14 @@ export function EtkStationTop({ operation, allOps, document, pfArt, sketch }: {
   const figure = etkFigure(operation, etkFigBatch(document), etkFigContext(document, operation, etkFigBatch(document)));
   const numbers = etkStationNumbers(operation);
   const pins = etkStationPins(operation);
-  const connector = str(operation.connector).trim();
-  const pinTitle = `Присоединения${connector && !/^\d+$/.test(connector) ? ` ${connector}` : ""}`;
+  const groupEnds = etkGroupEnds(operation);
+  const connector = etkConnectorName(document, operation);
+  const pinTitle = `Присоединения${connector ? ` ${connector}` : ""}`;
   const picture = figure
     ? <EtkFigureZoom title={`Рисунок операции: ${label}`} svg={figure} />
     : pfArt ? <EtkFigureZoom title={pfArt.title}>{pfArt.node}</EtkFigureZoom> : null;
   const hasNumbers = numbers.rows.length > 0 || Boolean(numbers.matrix);
-  const pinLink = etkPinLinks(document, operation, { topology: true });
+  const pinInfo = etkPinLinkInfo(document, operation, { topology: true }), pinLink = pinInfo.link;
   // Узкое окно (макет 05): числа и присоединения двумя колонками рядом, пока ни у одной таблицы нет лишней колонки («Где»,
   // «Откуда → куда», матрица проводов) — иначе друг под другом.
   const side = hasNumbers && pins.length > 0 && !numbers.matrix && !numbers.rows.some((row) => row.where) && !pins.some((row) => pinLink(row)) && !etkPinsHaveNets(pins);
@@ -186,8 +209,10 @@ export function EtkStationTop({ operation, allOps, document, pfArt, sketch }: {
     {(hasNumbers || pins.length > 0) && <div className={side ? "etk-st-pair etk-st-pair-side" : "etk-st-pair"}>
       {hasNumbers && <NumbersTable numbers={numbers} />}
       {pins.length > 0 && <PinsTable rows={pins} link={pinLink} title={pinTitle}
-        contact={etkOpKind(operation) === "insert" ? etkContactArticle(document, operation) : ""} />}
+        contact={etkOpKind(operation) === "insert" ? etkContactArticle(document, operation) : ""}
+        ambiguous={pinInfo.ambiguous ? str(operation.connector_article).trim() : ""} note={etkSolderLayoutNote(operation)} />}
     </div>}
+    {groupEnds.length > 0 && <GroupEndsTable rows={groupEnds} />}
   </>;
 }
 

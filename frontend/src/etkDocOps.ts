@@ -2,6 +2,7 @@ import type { ProjectTechcard } from "./api";
 import { pinCoreColor, pinCoreName, pinCoreNet, withCoreColors } from "./etkCoreColors";
 import { etkOperationName, recordCategory } from "./etkOperation";
 import { parseColors } from "./wireColors";
+import { etkConnectorText } from "./etkEndpoint";
 
 /* Операции собранного документа ЭТК так, как их показывают схема ПФ и маршрут: техкарта (ProjectEtk) и схема ПФ
    генератора (GenPfScheme) читают их одними функциями. */
@@ -59,8 +60,7 @@ export function reviewNoteText(note: string): string {
 
 /** Вторая строка пункта маршрута: код карты операции и сторона/разъём; номер разъёма без букв не показываем. */
 export function navSub(operation: EtkDocOperation, withCode = true): string {
-  const connector = String(operation.connector || "").trim();
-  return [withCode ? opCode(operation) : "", /^\d+$/.test(connector) ? "" : connector].filter(Boolean).join(" · ");
+  return [withCode ? opCode(operation) : "", etkConnectorText(operation as Record<string, unknown>)].filter(Boolean).join(" · ");
 }
 
 /** Русское название операции: имя карты → название шаблона без кода («CUT_WIRE+1crimp | Автомат резка…») →
@@ -92,7 +92,9 @@ export function wireSection(name: string): string {
 export function etkPfPinRows(operations: EtkDocOperation[]): EtkPinRow[] {
   const rows: EtkPinRow[] = [];
   operations.forEach((operation) => {
-    const connector = [String(operation.connector || "").trim(), String(operation.side || "").trim()].filter(Boolean).join(" · ");
+    // Служебный перечень концов сборщика («провод 1, жила 1, конец А; …») — не имя разъёма: тогда артикул колодки.
+    const own = etkConnectorText(operation as Record<string, unknown>) || String((operation as Record<string, unknown>).connector_article ?? "").trim();
+    const connector = [own, String(operation.side || "").trim()].filter(Boolean).join(" · ");
     (operation.fields?.wires ?? []).forEach((wire) => {
       const name = String(wire.art || wire.name || "").trim();
       const tail = name.replace(/^.*?\d(?:[.,]\d+)?\s+(?=\D)/, "");

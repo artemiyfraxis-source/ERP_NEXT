@@ -14,6 +14,13 @@ it("metres, pieces and packs are summed apart, metres first, numbers in Russian 
   expect(plain(text)).toBe("в резерве 80 шт · свободно 5 200,5 м, 480 шт, 16 уп");
 });
 
-it("nothing reserved — no line, as before", () => {
-  expect(stockUnitTotalsText([{ unit: "м", reserved: "0", available: "10" }])).toBe("");
+it("nothing reserved — «свободно» alone, per unit", () => {
+  expect(plain(stockUnitTotalsText([{ unit: "м", reserved: "0", available: "10" }]))).toBe("свободно 10 м");
+  expect(plain(stockUnitTotalsText([
+    { unit: "шт", reserved: "0", available: "400" }, { unit: "уп", reserved: "0", available: "24" },
+  ]))).toBe("свободно 400 шт, 24 уп");
+});
+
+it("no rows — no line", () => {
+  expect(stockUnitTotalsText([])).toBe("");
 });

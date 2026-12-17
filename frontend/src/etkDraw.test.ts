@@ -526,8 +526,15 @@ describe("etkDraw* sketches", () => {
   it("shows the other end of each wire in the housing legend and lists the connections", () => {
     const links = [{ pin: 3, wire: "черный", dir: "from", peer: { end: "А1", pin: 1 } }, { pin: 1, wire: "черный", dir: "from", peer: { end: "А1", pin: 2 } }];
     const svg = etkDrawPinout({ type: "insTerm", housing, fields: { wires: [{ art: "черный", pins: [3, 1] }], links } });
-    expect(svg).toContain("конт. 1 — черный <tspan font-weight=\"700\" fill=\"#00554f\">← А1 конт. 2</tspan>");
-    expect(svg).toContain("конт. 3 — черный <tspan font-weight=\"700\" fill=\"#00554f\">← А1 конт. 1</tspan>");
+    expect(svg).toContain("конт. 1 — черный <tspan font-weight=\"700\" fill=\"#00554f\">← А1:2</tspan>");
+    expect(svg).toContain("конт. 3 — черный <tspan font-weight=\"700\" fill=\"#00554f\">← А1:1</tspan>");
+    // Обозначение по КД главнее ключа; у физической схемы конец — объект, а не строка (не «[object Object]»).
+    const named = [{ pin: 1, wire: "черный", dir: "to", peer: { end: "В1", conn: "999-B", label: "X5", pin: 2 } },
+      { pin: 3, wire: "черный", dir: "to", peer: { end: { idx: 0, unit: 1, side: "B" }, kind: "pin", epId: "e2", conn: "999-B", label: "X6", pin: 4 } }];
+    const legend = etkDrawPinout({ type: "insTerm", housing, fields: { wires: [{ art: "черный", pins: [3, 1] }], links: named } });
+    expect(legend).toContain("→ X5:2");
+    expect(legend).toContain("→ X6:4");
+    expect(legend).not.toContain("object");
     expect(etkConnectionRows([
       { wire: "черный", from: { end: "А1", conn: "SHR-06V-S-B", label: "", pin: 1 }, to: { end: "В1", conn: "SHR-06V-S-B", label: "GIMBAL", pin: 3 } },
       "мусор",
