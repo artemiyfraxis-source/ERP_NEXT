@@ -14,6 +14,8 @@ import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
 import { formatServerClock } from "./serverTime";
+import { projectSpecApi, specSaves, type StaleKitRequest } from "./projectSpecApi";
+import { useFormDraft } from "./formDrafts";
 import { ExcludedMark, exclusionText } from "./ProjectSostavTab";
 
 /** «Выдаём вровень» (владелец, 10.10.2026): запас на брак пока не добавляется — как `SCRAP_APPLIED` на сервере. */
@@ -43,53 +45,378 @@ export function lotLabel(lot: KitsetLot | null, reserve: KitsetReserve | null | 
 
 const STALE_LOT_TEXT = "Партия изменилась — обновите список ГРН";
 
+/** «1.2» с сервера — «1,2», как во всей ERP (сервер принимает и запятую, и точку). */
+export function specNumber(value: string) {
+  return String(value ?? "").replace(".", ",");
+}
+
 type Draft = { per: string; scrap: string; name: string; link: string; lot: KitsetLot | null };
 
+/** Ячейки строки, которые правят руками; ГРН выбирается отдельно и уходит своим сохранением. */
+type Cell = "per" | "scrap" | "name" | "link";
+const CELLS: Cell[] = ["per", "scrap", "name", "link"];
+const LOT_JOB = "\u0001lot";
+
 type SpecRow = { assembly: KitsetAssembly; component: KitsetComponent };
+
+/** Строка, чья правка не сохранилась: текст отказа; `field` — ячейка с неверным числом (в ней вернулось прежнее
+ *  значение); `conflict` — ячейку уже изменили с другого экрана (`current` — что там сейчас), иначе «Повторить». */
+/** `stale` — строки КБ изменились с момента загрузки: повторять бесполезно, только «Убрать» и обновить страницу. */
+type RowFailure = { text: string; field?: "per" | "scrap"; conflict?: { cell: Cell; current: string }; stale?: boolean };
+
+/** Отклонённая строка, отложенная до следующего открытия карточки: черновик пользователя в оболочке (`useFormDraft`,
+ *  по id пользователя; «Выйти» его стирает). `base` — что экран показывал в ячейках до правки. */
+type UnsavedRow = {
+  index: string; art: string; pos: number; text: string; conflict?: RowFailure["conflict"]; stale?: boolean;
+  cells: Partial<Record<Cell, string>>; base: Partial<Record<Cell, string>>;
+};
+const EARLIER = "не сохранено с прошлого раза: ";
+
+/** Очередь сохранений (обход 17.12, PRJ-02; ревью #1463): правки уходят по одной, следующая — после ответа на
+ *  предыдущую. Уходят только изменённые ячейки строки вместе с тем, что экран в них видел (`base`) — сервер не
+ *  перезапишет чужую правку той же ячейки, а правки разных ячеек сливаются. Выбор ГРН — отдельной отправкой. */
+type SaveJob = { row: SpecRow; lot: boolean; waiters: Array<(failure: string) => void> };
+
+function failureDetail(reason: unknown): Record<string, unknown> | null {
+  return reason instanceof ApiError && reason.detail && typeof reason.detail === "object" ? reason.detail as Record<string, unknown> : null;
+}
+
+function lotBase(lot: KitsetLot | null) {
+  return lot ? { lot_id: lot.lot_id, warehouse: lot.warehouse, grn: lot.grn, package: lot.package } : null;
+}
 
 export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   card: KitsetCard; canEdit: boolean; setNote: (text: string) => void; setWarning: (text: string) => void; reload: () => Promise<void>;
 }) {
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [, setDrafts] = useState<Record<string, Draft>>({});  // перерисовка; значения — в draftsRef
+  const draftsRef = useRef<Record<string, Draft>>({});
+  const saved = useRef<Record<string, Draft>>({});
+  const dirty = useRef<Record<string, Set<Cell>>>({});
+  const queue = useRef(new Map<string, SaveJob>());
+  const running = useRef<Promise<void> | null>(null);
+  const version = useRef(card.version);
+  const [saving, setSaving] = useState(false);
+  const [failures, setFailures] = useState<Record<string, RowFailure>>({});
+  const failuresRef = useRef<Record<string, RowFailure>>({});
+  const [staleKits, setStaleKits] = useState<Record<string, StaleKitRequest>>({});
+  const [recounting, setRecounting] = useState("");
   const [autosave, setAutosave] = useState("правки сохраняются сами");
   const [picking, setPicking] = useState<{ assembly: KitsetAssembly; component: KitsetComponent } | null>(null);
   const [issuing, setIssuing] = useState(false);
-  const key = (index: string, art: string) => `${index}\u0000${art}`;
+  useEffect(() => { version.current = Math.max(version.current, card.version); }, [card.version]);
+  // Строка — КБ + артикул + место в КБ: две строки одного артикула в КБ правятся каждая своя (ревью #1463).
+  const key = (assembly: KitsetAssembly, component: KitsetComponent) =>
+    `${assembly.index}\u0000${component.art}\u0000${Math.max(assembly.components.indexOf(component), 0)}`;
+  const fromServer = (component: KitsetComponent): Draft => ({
+    per: specNumber(component.per), scrap: specNumber(component.scrap), name: component.name, link: component.link, lot: component.lot,
+  });
   const draftOf = (assembly: KitsetAssembly, component: KitsetComponent): Draft =>
-    drafts[key(assembly.index, component.art)] || { per: component.per, scrap: component.scrap, name: component.name, link: component.link, lot: component.lot };
+    draftsRef.current[key(assembly, component)] || fromServer(component);
+  const savedOf = (rowKey: string, component: KitsetComponent) => saved.current[rowKey] ?? fromServer(component);
 
-  function edit(assembly: KitsetAssembly, component: KitsetComponent, patch: Partial<Draft>) {
-    setDrafts((current) => ({ ...current, [key(assembly.index, component.art)]: { ...draftOf(assembly, component), ...patch } }));
+  const rows = useRef<Record<string, SpecRow>>({});
+  const rowOf = (assembly: KitsetAssembly, component: KitsetComponent) => {
+    const rowKey = key(assembly, component);
+    rows.current[rowKey] = { assembly, component };
+    return rowKey;
+  };
+
+  // Не сохранённые строки прошлого открытия карточки (её закрыли «Назад» или другим разделом, пока строка была
+  // отклонена): снова в таблице, отмеченные, с «Повторить» / «Убрать». Строка не на прежнем месте — только текстом.
+  const unsavedDraft = useFormDraft<UnsavedRow[]>(`spec-unsaved:${card.project}`);
+  const orphansRef = useRef<UnsavedRow[]>([]);
+  const [orphans, setOrphans] = useState<UnsavedRow[]>([]);
+  const restored = useRef(false);
+  if (!restored.current) {
+    restored.current = true;
+    for (const entry of unsavedDraft.initial ?? []) {
+      const assembly = card.assemblies.find((item) => item.index === entry.index);
+      const component = assembly?.components[entry.pos];
+      if (!assembly || !component || component.art !== entry.art || entry.stale) { orphansRef.current.push(entry); continue; }
+      const rowKey = rowOf(assembly, component);
+      draftsRef.current[rowKey] = { ...fromServer(component), ...entry.cells };
+      saved.current[rowKey] = { ...fromServer(component), ...entry.base };
+      dirty.current[rowKey] = new Set(Object.keys(entry.cells) as Cell[]);
+      failuresRef.current[rowKey] = { text: EARLIER + entry.text, conflict: entry.conflict };
+    }
+  }
+  useEffect(() => {
+    if (Object.keys(failuresRef.current).length) setFailures({ ...failuresRef.current });
+    if (orphansRef.current.length) setOrphans([...orphansRef.current]);
+  }, []);
+
+  // Карточка перечитана: строки без несохранённых правок показывают то, что теперь на сервере.
+  useEffect(() => {
+    const next = { ...draftsRef.current };
+    let changed = false;
+    for (const rowKey of Object.keys(next)) {
+      if (dirty.current[rowKey]?.size || failuresRef.current[rowKey] || queue.current.has(rowKey) || queue.current.has(rowKey + LOT_JOB)) continue;
+      delete next[rowKey];
+      delete saved.current[rowKey];
+      changed = true;
+    }
+    if (changed) { draftsRef.current = next; setDrafts(next); }
+    // Открытые заявки со старым количеством — по карточке: пересчитали где угодно — предупреждение уходит.
+    const fresh = (card as KitsetCard & { kit_stale?: Array<Omit<StaleKitRequest, "resizable">> }).kit_stale ?? [];
+    setStaleKits((current) => ({
+      ...Object.fromEntries(Object.entries(current).filter(([, kit]) => !kit.resizable)),
+      ...Object.fromEntries(fresh.map((kit) => [kit.index, { ...kit, resizable: true }])),
+    }));
+  }, [card]);
+
+  /** Несохранённое: отклонённая строка (кроме неверного числа — в ячейке уже прежнее значение) и правка, которая
+   *  ещё не встала в очередь (ячейка в фокусе). Очередь допишет себя сама. */
+  const unsaved = () => Object.values(failuresRef.current).some((failure) => !failure.field)
+    || Object.entries(dirty.current).some(([rowKey, cells]) => cells.size > 0 && !queue.current.has(rowKey) && !failuresRef.current[rowKey]);
+  // Карточка проекта открывает «Снабжение» после очереди сохранений.
+  useEffect(() => specSaves.register(card.project, {
+    idle: async () => { while (running.current) await running.current; },
+    unsaved,
+  }), [card.project]);
+  // Карточку закрыли (другой раздел, «Назад»): правка в фокусе уходит в очередь, очередь дописывает себя сама.
+  useEffect(() => () => {
+    for (const [rowKey, cells] of Object.entries(dirty.current)) {
+      const row = rows.current[rowKey];
+      if (cells.size && row && !failuresRef.current[rowKey]) void save(row.assembly, row.component);
+    }
+  }, []);
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => { if (unsaved()) { event.preventDefault(); event.returnValue = ""; } };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+
+  function edit(assembly: KitsetAssembly, component: KitsetComponent, patch: Partial<Draft>, { mark = true } = {}) {
+    const rowKey = rowOf(assembly, component);
+    const next = { ...draftsRef.current, [rowKey]: { ...draftOf(assembly, component), ...patch } };
+    draftsRef.current = next;
+    if (mark) {
+      const cells = dirty.current[rowKey] ?? (dirty.current[rowKey] = new Set());
+      CELLS.forEach((cell) => { if (cell in patch) cells.add(cell); });
+    }
+    setDrafts(next);
   }
 
-  /* Автосохранение ОДНОЙ строки (владелец 02.09.2026): правка одной ячейки не перезаписывает соседние двадцать. */
-  async function save(assembly: KitsetAssembly, component: KitsetComponent, patch: Partial<Draft> = {}): Promise<string> {
-    const draft = { ...draftOf(assembly, component), ...patch };
+  function setFailure(rowKey: string, failure: RowFailure | null) {
+    const next = { ...failuresRef.current };
+    if (failure) next[rowKey] = failure; else delete next[rowKey];
+    failuresRef.current = next;
+    setFailures(next);
+    persist();
+  }
+
+  /** Отклонённые строки с правками переживают закрытие карточки: черновик пользователя в оболочке. */
+  function persist() {
+    const kept = Object.entries(failuresRef.current).flatMap(([rowKey, item]): UnsavedRow[] => {
+      const cells = [...(dirty.current[rowKey] ?? [])];
+      const draft = draftsRef.current[rowKey];
+      const row = rows.current[rowKey];
+      if (item.field || !cells.length || !draft || !row) return [];
+      const base = savedOf(rowKey, row.component);  // что экран действительно показывал до правки
+      const [index, art, pos] = rowKey.split("\u0000");
+      return [{
+        index, art, pos: Number(pos), text: item.text.startsWith(EARLIER) ? item.text.slice(EARLIER.length) : item.text,
+        conflict: item.conflict, stale: item.stale,
+        cells: Object.fromEntries(cells.map((cell) => [cell, draft[cell]])),
+        base: Object.fromEntries(cells.map((cell) => [cell, base[cell]])),
+      }];
+    });
+    const all = [...orphansRef.current, ...kept];
+    unsavedDraft.save(all.length ? all : null);
+  }
+
+  function dropOrphan(entry: UnsavedRow) {
+    orphansRef.current = orphansRef.current.filter((item) => item !== entry);
+    setOrphans([...orphansRef.current]);
+    persist();
+  }
+
+  /** «Убрать»: правка строки отменяется, в ячейках снова то, что на сервере. */
+  function discard(assembly: KitsetAssembly, component: KitsetComponent) {
+    const rowKey = key(assembly, component);
+    delete dirty.current[rowKey];
+    const next = { ...draftsRef.current };
+    delete next[rowKey];
+    delete saved.current[rowKey];
+    draftsRef.current = next;
+    setDrafts(next);
+    setFailure(rowKey, null);
+  }
+
+  /* Автосохранение ОДНОЙ строки (владелец 02.09.2026): правка одной ячейки не перезаписывает соседние двадцать.
+     Ответ — '' (сохранено или нечего сохранять) или текст отказа. */
+  function save(assembly: KitsetAssembly, component: KitsetComponent, { lot = false } = {}): Promise<string> {
+    const rowKey = key(assembly, component);
+    const jobKey = lot ? rowKey + LOT_JOB : rowKey;
+    if (!lot && !queue.current.has(jobKey) && !dirty.current[rowKey]?.size) return Promise.resolve("");
+    return new Promise((resolve) => {
+      const job = queue.current.get(jobKey);
+      if (job) job.waiters.push(resolve);
+      else queue.current.set(jobKey, { row: { assembly, component }, lot, waiters: [resolve] });
+      void pump();
+    });
+  }
+
+  function pump(): Promise<void> {
+    if (running.current) return running.current;
+    setSaving(true);
     setAutosave("сохраняю…");
+    running.current = (async () => {
+      try {
+        while (queue.current.size) {
+          const [jobKey, job] = queue.current.entries().next().value as [string, SaveJob];
+          queue.current.delete(jobKey);
+          const failure = await send(job);
+          job.waiters.forEach((resolve) => resolve(failure));
+        }
+      } finally {
+        running.current = null;
+        setSaving(false);
+      }
+    })();
+    return running.current;
+  }
+
+  async function send(job: SaveJob): Promise<string> {
+    const { assembly, component } = job.row;
+    const rowKey = key(assembly, component);
+    const draft = draftOf(assembly, component);  // последние значения строки на момент отправки
+    const base = savedOf(rowKey, component);
+    const cells = job.lot ? [] : [...(dirty.current[rowKey] ?? [])];
+    if (!job.lot && !cells.length) return "";
+    const sent: Partial<Draft> = {};
+    const seen: Record<string, unknown> = {};
+    if (job.lot) { sent.lot = draft.lot; seen.lot = lotBase(base.lot); }
+    cells.forEach((cell) => { sent[cell] = draft[cell]; seen[cell] = base[cell]; });
     try {
-      await kitsetsApi.saveLines(card.project, [{
-        index: assembly.index, art: component.art, per: draft.per, scrap: draft.scrap,
-        name: draft.name, link: draft.link, lot: draft.lot,
-      }]);
+      const pos = Math.max(assembly.components.indexOf(component), 0);
+      const { res } = await projectSpecApi.saveLines(card.project, [{ index: assembly.index, art: component.art, pos, ...sent, base: seen }]);
+      saved.current[rowKey] = { ...savedOf(rowKey, component), ...sent };
+      cells.forEach((cell) => { if (draftOf(assembly, component)[cell] === sent[cell]) dirty.current[rowKey]?.delete(cell); });
+      version.current = Math.max(version.current, res.version ?? 0);
+      if (!job.lot) setFailure(rowKey, null);
+      if (res.kits?.length) setStaleKits((current) => ({ ...current, ...Object.fromEntries(res.kits.map((kit) => [kit.index, kit])) }));
       setAutosave(`сохранено ${formatServerClock(new Date())}`);
-      if (patch.lot !== undefined) await reload();  // резерв под выбранный ГРН уже стоит: ячейка покажет его
+      if (job.lot) await reload();  // резерв под выбранный ГРН уже стоит: ячейка покажет его
       return "";
     } catch (reason) {
-      // 409: партию успели изменить с момента, когда список ГРН был загружен — выбор не принят.
-      const text = reason instanceof ApiError && reason.status === 409 ? STALE_LOT_TEXT : message(reason, "ошибка");
-      setAutosave(`не сохранено: ${text}`);
+      const text = message(reason, "ошибка");
+      const detail = failureDetail(reason);
+      setAutosave("не сохранено");
+      if (job.lot) {
+        // Отказ выбора ГРН показывает окно выбора; правки чисел строки идут своей отправкой и не теряются.
+        return reason instanceof ApiError && reason.status === 409 && !detail?.conflict ? STALE_LOT_TEXT : text;
+      }
+      const field = detail?.field;
+      if (reason instanceof ApiError && reason.status === 422 && (field === "per" || field === "scrap")) {
+        // Неверное число не сохранено: в ячейке снова последнее сохранённое значение, отказ — над таблицей.
+        if (draftOf(assembly, component)[field] === draft[field]) edit(assembly, component, { [field]: base[field] }, { mark: false });
+        dirty.current[rowKey]?.delete(field);
+        setFailure(rowKey, { text, field });
+        if (dirty.current[rowKey]?.size) void save(assembly, component);  // другие ячейки строки — следом
+        return text;
+      }
+      if (reason instanceof ApiError && reason.status === 409 && detail?.conflict === "row") {
+        setFailure(rowKey, { text, stale: true });  // строки КБ изменились: повтор бесполезен — обновить страницу
+        return text;
+      }
+      const cell = detail?.conflict;
+      if (reason instanceof ApiError && reason.status === 409 && typeof cell === "string" && (CELLS as string[]).includes(cell)) {
+        const current = cell === "per" || cell === "scrap" ? specNumber(String(detail?.current ?? "")) : String(detail?.current ?? "");
+        setFailure(rowKey, { text, conflict: { cell: cell as Cell, current } });
+        return text;
+      }
+      setFailure(rowKey, { text });
       return text;
     }
+  }
+
+  /** Чужая правка той же ячейки: «Записать моё» — поверх неё (сервер сверит с тем, что там сейчас), «Оставить» — их. */
+  function resolveConflict(assembly: KitsetAssembly, component: KitsetComponent, mine: boolean) {
+    const rowKey = key(assembly, component);
+    const conflict = failuresRef.current[rowKey]?.conflict;
+    if (!conflict) return;
+    saved.current[rowKey] = { ...savedOf(rowKey, component), [conflict.cell]: conflict.current };
+    if (mine) { void save(assembly, component); return; }
+    edit(assembly, component, { [conflict.cell]: conflict.current }, { mark: false });
+    dirty.current[rowKey]?.delete(conflict.cell);
+    setFailure(rowKey, null);
+    if (dirty.current[rowKey]?.size) void save(assembly, component);
   }
 
   /** Выбор ГРН: пока сохранение не прошло, выбор в строке не остаётся; пустая строка — принято. */
   async function pickLot(row: SpecRow, lot: KitsetLot | null): Promise<string> {
     const before = draftOf(row.assembly, row.component).lot;
-    edit(row.assembly, row.component, { lot });
-    const failure = await save(row.assembly, row.component, { lot });
-    if (failure) edit(row.assembly, row.component, { lot: before });
+    edit(row.assembly, row.component, { lot }, { mark: false });
+    const failure = await save(row.assembly, row.component, { lot: true });
+    if (failure) edit(row.assembly, row.component, { lot: before }, { mark: false });
     return failure;
   }
+
+  /** Открытая заявка на комплектацию правкой спецификации не меняется: тот же тираж ещё раз пересчитывает её. */
+  async function recount(kit: StaleKitRequest) {
+    const assembly = card.assemblies.find((item) => item.index === kit.index);
+    if (!assembly || recounting) return;
+    setRecounting(kit.index);
+    try {
+      // Нажатие уводит фокус из ячейки — её правка встаёт в очередь: пересчёт идёт после неё, по сохранённому составу.
+      while (running.current) await running.current;
+      let res;
+      try {
+        res = (await projectSpecApi.recountKit(card.project, assembly.index, assembly.run, version.current)).res;
+      } catch (reason) {
+        const detail = failureDetail(reason);
+        if (!detail?.already) throw reason;  // карточка успела измениться, тираж тот же — пересчёт с её версией
+        res = (await projectSpecApi.recountKit(card.project, assembly.index, String(detail.run), Number(detail.version))).res;
+      }
+      version.current = Math.max(version.current, res.version);
+      if (res.kit_error) {
+        setWarning(`Заявка ${kit.no} не пересчитана: ${res.kit_error}`);
+      } else {
+        setStaleKits((current) => { const { [kit.index]: _done, ...rest } = current; return rest; });
+        setNote(res.kit ? `Заявка ${res.kit.no} пересчитана по спецификации ${kit.index}.` : `У ${kit.index} больше нет открытой заявки на комплектацию.`);
+        setWarning(res.reserve_error ? `Резерв ГРН пересчитан не полностью: ${res.reserve_error}` : "");
+      }
+      await reload();
+    } catch (reason) {
+      setWarning(`Заявка ${kit.no} не пересчитана: ${message(reason, "ошибка")}`);
+    } finally {
+      setRecounting("");
+    }
+  }
+
+  const failed = Object.keys(failures).length + orphans.length;
+  const status = saving ? "сохраняю…" : failed ? `не сохранено строк: ${failed} — см. над таблицей` : autosave;
+  const failureOf = (assembly: KitsetAssembly, component: KitsetComponent) => failures[key(assembly, component)];
+  const failureId = (assembly: KitsetAssembly, component: KitsetComponent) => `spec-unsaved-${assembly.index}-${component.art}`;
+  const numberCell = (field: "per" | "scrap", label: string) => ({ assembly, component }: SpecRow) => {
+    const failure = failureOf(assembly, component);
+    const wrong = failure?.field === field || failure?.conflict?.cell === field;
+    return <input aria-label={`${label} ${component.art}`} inputMode="decimal" value={draftOf(assembly, component)[field]} disabled={!editable(assembly)}
+      aria-invalid={wrong || undefined} aria-describedby={wrong ? failureId(assembly, component) : undefined}
+      style={wrong ? { borderColor: "var(--tone-danger)" } : undefined}
+      onChange={(event) => edit(assembly, component, { [field]: event.target.value })} onBlur={() => void save(assembly, component)} />;
+  };
+  /** Несохранённые строки КБ — над её таблицей: позиция, отказ сервера и что можно сделать: «Повторить»; при чужой
+   *  правке той же ячейки — «Записать моё» или «Оставить»; неверное число правят в ячейке заново. */
+  const failureList = (assembly: KitsetAssembly) => {
+    const rows = assembly.components.filter((component) => failureOf(assembly, component));
+    if (!rows.length) return null;
+    return <div className="error-banner" role="alert">{rows.map((component) => {
+      const failure = failureOf(assembly, component)!;
+      const off = !editable(assembly);
+      return <div key={component.art} id={failureId(assembly, component)}>
+        Не сохранено «{component.art}»: {failure.text}{" "}
+        {failure.conflict
+          ? <>
+            <button type="button" className="secondary small" disabled={off} onClick={() => resolveConflict(assembly, component, true)}>Записать моё</button>{" "}
+            <button type="button" className="secondary small" disabled={off} onClick={() => resolveConflict(assembly, component, false)}>Оставить «{failure.conflict.current}»</button>
+          </>
+          : !failure.field && !failure.stale && <button type="button" className="secondary small" disabled={off} onClick={() => void save(assembly, component)}>Повторить</button>}
+        {!failure.field && <>{" "}<button type="button" className="secondary small" disabled={off} onClick={() => discard(assembly, component)}>Убрать</button></>}
+      </div>;
+    })}</div>;
+  };
 
   // Снятая с заказа КБ — только на чтение: ни правок строк, ни выбора ГРН.
   const editable = (assembly: KitsetAssembly) => canEdit && !assembly.excluded;
@@ -107,9 +434,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       </div>;
     } },
     { key: "per", title: "На 1 шт", width: 72, numeric: true, value: ({ assembly, component }) => draftOf(assembly, component).per,
-      render: ({ assembly, component }) => <input aria-label={`На 1 шт ${component.art}`} value={draftOf(assembly, component).per} disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { per: event.target.value })} onBlur={() => void save(assembly, component)} /> },
+      render: numberCell("per", "На 1 шт") },
     { key: "scrap", title: "% брака", width: 72, numeric: true, value: ({ assembly, component }) => draftOf(assembly, component).scrap,
-      render: ({ assembly, component }) => <input aria-label={`% брака ${component.art}`} value={draftOf(assembly, component).scrap} disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { scrap: event.target.value })} onBlur={() => void save(assembly, component)} /> },
+      render: numberCell("scrap", "% брака") },
     { key: "batch", title: "На партию", width: 84, numeric: true, value: ({ assembly, component }) => {
       const draft = draftOf(assembly, component);
       return kitBatch(draft.per, assembly.run, draft.scrap, component.unit);
@@ -125,12 +452,25 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       </button>;
     } },
   ];
+  const kits = Object.values(staleKits);
 
   return <div className="kit-pane">
     <p className="page-sub">«ГРН склада» резервируется сразу при выборе; без ГРН позиция ждёт поставки. Правки сохраняются сами.{KIT_SCRAP_APPLIED ? "" : " Выдаём вровень: «% брака» пока не добавляется к «На партию», нехватку довыдают."}</p>
     {canEdit
-      ? <div className="page-actions"><button className="secondary" onClick={() => setIssuing(true)}>Отправить на комплектацию…</button><span className="muted kit-autosave">{autosave}</span></div>
+      ? <div className="page-actions"><button className="secondary" onClick={() => setIssuing(true)}>Отправить на комплектацию…</button><span className={failed ? "kit-autosave tone-danger" : "muted kit-autosave"} role="status">{status}</span></div>
       : <p className="page-sub">Раздел открыт на просмотр — править и отправлять нельзя.</p>}
+    {orphans.length > 0 && <div className="error-banner" role="alert">{orphans.map((entry) => <div key={`${entry.index}-${entry.art}-${entry.pos}`}>
+      Не сохранено «{entry.art}» ({entry.index}): {EARLIER}{entry.text} Строки КБ с тех пор изменились — обновите страницу и внесите правку заново.{" "}
+      <button type="button" className="secondary small" onClick={() => dropOrphan(entry)}>Убрать</button>
+    </div>)}</div>}
+    {kits.map((kit) => <div key={kit.index} className="warning-inline" role="status">
+      Заявка на комплектацию {kit.no} ({kit.status}) по {kit.index} осталась со старым количеством — правка спецификации её не меняет.{" "}
+      {kit.resizable
+        ? <button type="button" className="secondary small" disabled={Boolean(recounting)} onClick={() => void recount(kit)}>
+          {recounting === kit.index ? "Пересчитываю…" : `Пересчитать заявку ${kit.no}`}
+        </button>
+        : "Комплект уже на выдаче или выдан — недостающее оформите «Довыдачей» в «Комплектации»."}
+    </div>)}
     {issuing && <IssueKitWindow project={card.project} deadline={card.deadline} close={() => setIssuing(false)} done={(text, reserveError) => {
       setIssuing(false); setNote(text);
       setWarning(reserveError ? `Резерв ГРН пересчитан не полностью: ${reserveError}` : "");
@@ -151,10 +491,12 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
           <p className="kb-off-note">Снята с заказа: {exclusionText(assembly.excluded)}. На комплектацию не отправляется, строки только для просмотра.</p>
         </>
         : <p><strong>{assembly.index}</strong> {assembly.name} <span className="muted">кол-во {assembly.run}</span></p>}
+      {failureList(assembly)}
       <DataTable
         rows={specRows.filter((row) => row.assembly.index === assembly.index)}
         columns={specColumns}
-        rowKey={({ component }) => key(assembly.index, component.art)}
+        rowKey={({ component }) => key(assembly, component)}
+        rowClassName={({ component }) => failureOf(assembly, component) ? "tone-danger" : ""}
         storageKey="kit-spec"
         label={`Спецификация ${assembly.index}`}
         exportName={`Спецификация ${card.project} ${assembly.index}`}

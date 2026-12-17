@@ -1360,7 +1360,8 @@ it("greys out «Начать» on a stage waiting for its input with the reason 
 });
 
 it("shows the fitter's own share, what was handed of it and how many pieces can be started now", async () => {
-  const share = { operator_id: fitter.user.id, quantity: 4, planned_start: "2026-09-22T09:00:00+03:00", planned_finish: "2026-09-22T09:06:00+03:00", started_at: null, finished_at: null };
+  // `output` — сданное по доле, число сервера (обход 17.12, MYOPS-02: не «доля − остаток»).
+  const share = { operator_id: fitter.user.id, quantity: 4, planned_start: "2026-09-22T09:00:00+03:00", planned_finish: "2026-09-22T09:06:00+03:00", started_at: null, finished_at: null, output: "1" };
   fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: readyBoxes, available: "10" },
     { my_share: share, remaining: "3", fact: { good: "5", defect: "0", processed: "5" }, state: "в работе" }));
   render(<ProductionPage principal={masterFitter} mine />);

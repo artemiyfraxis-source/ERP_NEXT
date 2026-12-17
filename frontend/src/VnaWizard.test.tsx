@@ -481,3 +481,115 @@ it("asks the reason for a КБ item already on record, sends it, and starts the 
   await waitFor(() => expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument());
   expect(measure).toHaveBeenCalledTimes(1);
 });
+
+// «Заводской №» своей сборки (владелец 17.12.2026): необязательный, как набран; после замера — в окне, до выдачи паспорта.
+it("sends the factory number typed in «Что меряем» with «Измерить», trimmed; empty — no number", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue(ADHOC_CHOICES);
+  vi.spyOn(vnaBenchApi, "adhocNorm").mockResolvedValue({ status: "ok", reason: "", vswrMax: 1.85, bandMhz: [1, 6000],
+    s21Db: 0.3, lengthM: 0.15, cable: { name: "RG-316", lossDbM: 2 }, ends: [] });
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, band_mhz: [1, 6000], norm_vswr: 1.85 });
+  const measured = vi.spyOn(vnaBenchApi, "measure").mockImplementation(() => vnaBenchApi.state());
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "выбрать без скана" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Своя сборка" }));
+  pick(await screen.findByRole("button", { name: /^Тип кабеля/ }), "RG-316");
+  pick(screen.getByRole("button", { name: /^Изготовитель кабеля/ }), /Изготовитель неизвестен — общий стандарт RG-316/);
+  pick(screen.getByRole("button", { name: /^Серия разъёма А/ }), "SMA");
+  fireEvent.click(screen.getByRole("button", { name: "как А" }));
+  fireEvent.change(screen.getByLabelText("Длина, мм"), { target: { value: "150" } });
+  const number = screen.getByLabelText("Заводской №");
+  expect(number).toHaveValue("");
+  fireEvent.change(number, { target: { value: "  FRX.M.x.SMSF.1 " } });
+  await waitFor(() => expect(planned).toHaveBeenCalled());
+  fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));
+  await waitFor(() => expect(measured).toHaveBeenCalledWith("s1", 7, expect.objectContaining({ kind: "adhoc", factory_number: "FRX.M.x.SMSF.1" })));
+  // The plan never carries the number: typing it does not re-plan nor re-send the screen to the VNA.
+  expect(planned.mock.calls.every(([, target]) => !("factory_number" in target))).toBe(true);
+  fireEvent.change(number, { target: { value: "   " } });
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  await waitFor(() => expect(measured).toHaveBeenLastCalledWith("s1", 7, expect.objectContaining({ factory_number: null })));
+});
+
+const ownAssembly = { kind: "adhoc" as const, connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-316", length_mm: 150,
+  name: "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм" };
+
+it("names a measured own assembly later in its own window and warns about the same number on another measurement", async () => {
+  const item: VnaBenchItem = { ...passedItem({ ...ownAssembly, factory_number: null }), same_number: [] };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  const named: VnaBenchItem = { ...item, target: { ...ownAssembly, factory_number: "FRX.M.x.SMSF.1" },
+    same_number: [{ kind: "adhoc", measured_at: "2026-12-16T12:42:00Z", name: ownAssembly.name }] };
+  const saved = vi.spyOn(vnaBenchApi, "setFactoryNumber").mockResolvedValue(state({ session: session({ items: [named] }) }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText("не указан")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "указать" }));
+  const window_ = await screen.findByRole("dialog", { name: "Заводской № сборки" });
+  fireEvent.change(within(window_).getByLabelText("Заводской №"), { target: { value: " FRX.M.x.SMSF.1 " } });
+  fireEvent.click(within(window_).getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(saved).toHaveBeenCalledWith("s1", "i1", 7, "FRX.M.x.SMSF.1"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  const result = screen.getByRole("region", { name: "Замер" });
+  expect(within(result).getByText("FRX.M.x.SMSF.1")).toBeInTheDocument();
+  expect(within(result).getByText(/Этот номер уже есть: замер 16\.12.* — Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм/)).toBeInTheDocument();
+  expect(within(result).getByRole("button", { name: "изменить" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Заводской №")).toHaveValue("FRX.M.x.SMSF.1");   // the next measurement starts from it
+});
+
+it("locks the number once the passport is issued and prints it through the issuing request", async () => {
+  const item: VnaBenchItem = { ...passedItem({ ...ownAssembly, factory_number: "FRX.M.x.SMSF.1" }),
+    passport_issued: { at: "2026-12-17T07:20:00Z", by: "Иванов И." }, same_number: [] };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/паспорт выдан 17\.12.* — номер не меняется/)).toBeInTheDocument();
+  const result = screen.getByRole("region", { name: "Замер" });
+  expect(within(result).queryByRole("button", { name: "изменить" })).not.toBeInTheDocument();
+  expect(within(result).queryByText(/Этот номер уже есть/)).not.toBeInTheDocument();
+});
+
+it("an own assembly of an old item (no number key) shows «не указан» and nothing else changes", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem(ownAssembly)] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText("не указан")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Паспорт" })).toBeInTheDocument();
+});
+
+it("«Паспорт» of an own assembly opens a window: «Посмотреть» only previews, «Выдать и напечатать» issues and refreshes", async () => {
+  const item: VnaBenchItem = { ...passedItem({ ...ownAssembly, factory_number: "FRX.M.x.SMSF.1" }), same_number: [] };
+  const states = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  const sheet = { adhoc: { number: "17.12.2026-A1B2C3", preview: true } } as unknown as Awaited<ReturnType<typeof vnaBenchApi.adhocPassport>>;
+  const preview = vi.spyOn(vnaBenchApi, "adhocPassportPreview").mockResolvedValue(sheet);
+  const issue = vi.spyOn(vnaBenchApi, "adhocPassport").mockResolvedValue({ ...sheet, adhoc: { number: "17.12.2026-A1B2C3", preview: false } });
+  const print = await import("./coaxPassportPrint");
+  const printed = vi.spyOn(print, "printCoaxPassport").mockImplementation(() => undefined);
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Паспорт" }));
+  const window_ = await screen.findByRole("dialog", { name: "Паспорт сборки" });
+  expect(within(window_).getByText("Паспорт № FRX.M.x.SMSF.1")).toBeInTheDocument();
+  expect(within(window_).getByText("После выдачи номер не изменить.")).toBeInTheDocument();
+  fireEvent.click(within(window_).getByRole("button", { name: "Посмотреть" }));
+  await waitFor(() => expect(preview).toHaveBeenCalledWith("s1", "i1"));
+  expect(issue).not.toHaveBeenCalled();
+  const before = states.mock.calls.length;
+  fireEvent.click(within(window_).getByRole("button", { name: "Выдать и напечатать" }));
+  await waitFor(() => expect(issue).toHaveBeenCalledWith("s1", "i1"));
+  await waitFor(() => expect(states.mock.calls.length).toBeGreaterThan(before));
+  expect(printed).toHaveBeenCalledTimes(2);
+});
+
+it("a failed own assembly has no «Паспорт»", async () => {
+  const failed: VnaBenchItem = { ...passedItem(ownAssembly), verdict: { ...passedItem().verdict!, code: "fail", reason: "Выше нормы" } };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [failed] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  render(<VnaBench canEdit />);
+  expect(await screen.findByRole("button", { name: "Следующая сборка — выберите" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Паспорт" })).not.toBeInTheDocument();
+});

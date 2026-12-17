@@ -10,7 +10,7 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 import re
-from typing import Callable, Iterable, Protocol, Sequence
+from typing import Callable, Iterable, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4, uuid5
 
 from app.modules.procurement.domain import StockCover, project_key
@@ -21,7 +21,7 @@ from app.modules.warehouse.domain import (
     WriteOffEntry,
     issue_writeoff_reason,
 )
-from app.shared.article_match import binding_kind
+from app.shared.article_match import binding_kind, compact
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.notifications import (
@@ -2553,13 +2553,28 @@ def _display_number(value: Decimal) -> str:
 # Печатные бланки (браузерная печать — см. app.shared.print_sheet). Портированы из SUPPLYMAP
 # Issue.gs: buildIssueDoc_ (295-308) и buildIssueReturnDoc (572-587). Чтение, без транзакции.
 
-def build_issue_print_sheet(request: FulfillmentRequest, now: datetime) -> PrintSheet:
+def picked_differs(kd_article: str, lot_article: str) -> bool:
+    """«Замена» (владелец 17.12.2026): артикул взятой партии — не артикул КД. Регистр, пробелы, дефисы и кириллические
+    двойники не в счёт; у позиции без артикула КД сравнивать не с чем."""
+    return bool(compact(kd_article)) and bool(compact(lot_article)) and compact(kd_article) != compact(lot_article)
+
+
+def picked_text(kd_article: str, lot_article: str) -> str:
+    """«Набрано» на печатном листе: артикул партии из базы, у замены — «(замена)»."""
+    lot_article = str(lot_article or "").strip()
+    return f"{lot_article} (замена)" if picked_differs(kd_article, lot_article) else lot_article
+
+
+def build_issue_print_sheet(request: FulfillmentRequest, now: datetime,
+                            lot_articles: Mapping[UUID, str] | None = None) -> PrintSheet:
     """«Заявка на выдачу №…»: строка на позицию, «Нужно» (requirement) отдельно от «Набрать»
-    (issued, пока не выдано — reserved); позиция без партии ждёт поставки и уходит в «недобор»."""
+    (issued, пока не выдано — reserved); позиция без партии ждёт поставки и уходит в «недобор».
+    «Набрано» — артикул взятой партии из базы (`lot_articles`: партия → её артикул), рядом с артикулом КД."""
     columns = (
-        "№", "Артикул КД", "Наименование", "ГРН", "Пакет", "Нужно", "Набрать", "Ед.",
+        "№", "Артикул КД", "Набрано", "Наименование", "ГРН", "Пакет", "Нужно", "Набрать", "Ед.",
         "Место хранения", "✓",
     )
+    articles = lot_articles or {}
     rows: list[tuple[str, ...]] = []
     waiting_names: list[str] = []
     for index, line in enumerate(request.lines, start=1):
@@ -2575,8 +2590,9 @@ def build_issue_print_sheet(request: FulfillmentRequest, now: datetime) -> Print
             picked = line.issued
         else:
             picked = line.requirement if line.off_book else line.reserved
+        lot_article = articles.get(line.lot.lot_id, "") if line.lot else ""
         rows.append((
-            str(index), line.article or "", line.name, grn, package,
+            str(index), line.article or "", picked_text(line.article, lot_article), line.name, grn, package,
             _display_number(line.requirement), _display_number(picked), line.unit, place, "",
         ))
         if line.lot is None and not line.off_book:
