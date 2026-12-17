@@ -160,6 +160,9 @@ export function restoreFromSnapshot(components: Comp[], seed: GenState, snap: Ge
   let nextEndpointId = Math.max(S.nextEndpointId || 0, S.endpoints.length);
   const endpoints: Endpoint[] = S.endpoints.map((e) => ({
     ...e, connId: map(e.connId), termId: map(e.termId), shrinkMat: e.shrinkMat ? map(e.shrinkMat) : e.shrinkMat,
+    // ТУТ на чашки (1462): id строки состава позиционный — сдвиг состава не должен молча подменить трубку. Строка ушла —
+    // «gone:…»: такой строки нет, форма спрашивает («выбранной трубки нет в составе»), а не берёт соседнюю.
+    ...(e.tutMat ? { tutMat: map(e.tutMat) || `gone:${e.tutMat}` } : {}),
     wireIdxs: (e.wireIdxs || []).filter(live), ...(e.pins ? { pins: dropKeys(e.pins) } : {}),
   }));
   seed.endpoints.filter((e) => e.connId && addedIds.has(e.connId)).forEach((e) => {

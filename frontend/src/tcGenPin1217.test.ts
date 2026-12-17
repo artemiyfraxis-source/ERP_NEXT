@@ -3,7 +3,7 @@ import { pinoutEnds, pinUnits } from "./pinoutCheck";
 import { DSA, fullHarness } from "./tcGenRealHarness.fixture";
 import { pinConns, pinCountFromName, pinRows, pinSpan, quickPins } from "./tcGenPinTable";
 import {
-  addEndpoint, complexByHand, connDesignation_, initState, makeGen, updateEndpoint, wireDiaFromRecords, type Comp, type GenData, type GenState,
+  addEndpoint, complexByHand, connDesignation_, GEN_RULES_, initState as initOld, makeGen, updateEndpoint, wireDiaFromRecords, type Comp, type GenData, type GenState,
 } from "./tcGenLogic";
 
 /* 17.12 (технолог на стенде, выдуманные данные той же формы): разъём не из базы в «Сложной сборке» — число контактов и
@@ -29,6 +29,8 @@ const data = (components: Comp[], extra: Partial<GenData> = {}): GenData => ({
   components, assemblyInfo: { "Индекс": "КБ1", "Наименование": "Жгут демо" }, templates: TEMPLATES, ops: [], terRecords: [], coaxRecords: [],
   wireDia: WIRE_DIA, coaxCableDia: null, calcOps: [], ...extra,
 });
+/** Новая форма — правила 17.12 (GEN_RULES_); снимок выданной карты без версии — прежние (см. «пересборка без правок»). */
+const initState = (D: GenData): GenState => ({ ...initOld(D), genRules: GEN_RULES_ });
 const solderA = (D: GenData, S0 = initState(D), patch: Record<string, unknown> = {}) =>
   updateEndpoint(D, S0, S0.endpoints.find((e) => e.side === "A")!.id, { method: "solder", methodAuto: false, ...patch });
 
@@ -132,7 +134,7 @@ describe("«Контакты по порядку» у разъёма (d2)", () =
     const { D, S } = complex24();
     const t = table(D, S);
     expect(quickPins(D, S, t.conns, t.rows, "a1", "1-20")).toMatchObject({ state: S, error: true, note: "Контакт 20 вне разъёма X5: контактов 19" });
-    expect(quickPins(D, S, t.conns, t.rows, "a1", "1, 2, 1")).toMatchObject({ state: S, error: true, note: "Контакт 1 дважды: № 1.1 и № 1.3" });
+    expect(quickPins(D, S, t.conns, t.rows, "a1", "1, 2, 1")).toMatchObject({ state: S, error: true, note: "Контакт 1 дважды: № 1.1 и № 1.3. Ничего не расставлено." });
     expect(quickPins(D, S, t.conns, t.rows, "a1", "абв").error).toBe(true);
     const b1 = S.endpoints.find((e) => e.side === "B")!.id;
     const own = updateEndpoint(D, S, b1, { pinCount: "40" });
@@ -172,7 +174,7 @@ describe("ТУТ на чашки паяльного разъёма (b6)", () => 
     const blind = data([...BASE, ...TUBES], { wireDia: null });
     const Sb = solderA(blind);
     expect(makeGen(blind, Sb).solderTutPick_(Sb.endpoints[0]).comp?.id).toBe("t1");
-    expect(makeGen(blind, Sb).solderTutPick_(Sb.endpoints[0]).note).toMatch(/^Ø провода не известен — взята ТУТ 12\/6мм, черная/);
+    expect(makeGen(blind, Sb).solderTutPick_(Sb.endpoints[0]).note).toMatch(/^Ø МГТФ 0,5 не известен — взята ТУТ 12\/6мм, черная/);
 
     const chosen = solderA(blind, initState(blind), { tutMat: "t3" });
     expect(makeGen(blind, chosen).solderTutPick_(chosen.endpoints[0])).toMatchObject({ comp: { id: "t3" }, note: "" });
@@ -247,17 +249,115 @@ describe("соединения по порядку (b10)", () => {
 
 describe("состав вне операций (b9)", () => {
   it("строки, не вошедшие ни в одну операцию, — списком до сборки; вошедшие и обнулённые — нет", () => {
-    expect(makeGen(DSA, fullHarness()).validate().unusedOther).toEqual([]);
+    expect(makeGen(DSA, { ...fullHarness(), genRules: GEN_RULES_ }).validate().unusedOther).toEqual([]);
     const extra: Comp[] = [
       { id: "pvc", type: "Др", name: "Трубка ТВ-40 12мм белая", art: "Трубка ТВ-40 12мм белая", qty: 1.4 },
       { id: "lak", type: "Др", name: "Лак УР-231", art: "Лак УР-231", qty: 0.02 },
       { id: "zero", type: "Др", name: "Нитки", art: "Нитки", qty: 0 },
     ];
     const D: GenData = { ...DSA, components: [...DSA.components, ...extra] };
-    const check = makeGen(D, fullHarness(D)).validate();
+    const check = makeGen(D, { ...fullHarness(D), genRules: GEN_RULES_ }).validate();
     expect(check.error).toBe("");
     expect(check.unusedOther).toEqual(["Трубка ТВ-40 12мм белая × 1,4 — др", "Лак УР-231 × 0,02 — др"]);
     // Контакты и провода — прежним списком (`unusedKit`), их там нет.
     expect(check.unusedKit).toEqual([]);
+  });
+});
+
+describe("ревью 1462", () => {
+  it("пересборка без правок: снимок без версии правил собирается как раньше; правка переводит на новые, разница — подсказкой", () => {
+    const D = data([...BASE, ...TUBES]);
+    const old = { ...initOld(D) };
+    const a = old.endpoints.find((e) => e.side === "A")!;
+    const S0 = updateEndpoint(D, old, a.id, { method: "solder", methodAuto: false, label: "X9" });
+    const gen = makeGen(D, S0);
+    // Прежние правила: первая ТУТ состава, «Пайка разъёма А1», состав вне операций не считается.
+    expect(gen.getActiveOps().find((o) => o.opKey === "cutTut")!.tutArt).toBe("ТУТ 12/6мм, черная");
+    expect(gen.getActiveOps().map((o) => o.label)).toContain("Пайка разъёма А1 — 2РМ24КПН19Г1В1");
+    expect(gen.solderTutPick_(S0.endpoints[0]).note).toBe("");
+    const hint = gen.rulesHint_();
+    expect(hint).toHaveLength(1);
+    expect(hint[0]).toContain("названия операций (4): «Надеть детали корпуса (стороны А и В): детали корпуса А1 (2РМ24КПН19Г1В1)» → «Надеть детали корпуса (стороны А и В): детали корпуса X9 (2РМ24КПН19Г1В1)»");
+    expect(hint[0]).toContain("ТУТ на чашки А1: ТУТ 12/6мм, черная → ТУТ 2/1мм, черная");
+    const next = makeGen(D, { ...S0, genRules: GEN_RULES_ });
+    expect(next.getActiveOps().find((o) => o.opKey === "cutTut")!.tutArt).toBe("ТУТ 2/1мм, черная");
+    expect(next.rulesHint_()).toEqual([]);
+  });
+
+  it("выбор трубки у разъёма — только ТУТ состава; ушедшая или чужая строка — вопрос, а не молча другая трубка", () => {
+    const D = data([...BASE, ...TUBES, { id: "pvc", type: "Др", name: "Трубка ТВ-40 12мм", art: "Трубка ТВ-40 12мм", qty: 1 }]);
+    const gone = solderA(D, initState(D), { tutMat: "gone:kit-6" });
+    expect(makeGen(D, gone).solderTutPick_(gone.endpoints[0]).note).toBe("выбранной трубки нет в составе; ");
+    const alien = solderA(D, initState(D), { tutMat: "pvc" });
+    const pick = makeGen(D, alien).solderTutPick_(alien.endpoints[0]);
+    expect(pick.comp?.id).toBe("t2");
+    expect(pick.note).toBe("выбранная «Трубка ТВ-40 12мм» — не ТУТ состава; ");
+  });
+
+  it("кабель в оболочке: в чашки идут жилы — Ø оболочки не берётся, Ø жил не известен — вопрос", () => {
+    const D = data([...BASE.filter((c) => c.id !== "w"), { id: "w", type: "Кабель", name: "U/UTP Cat5e 4x2x0,5", art: "U/UTP Cat5e 4x2x0,5", qty: 2 }, ...TUBES,
+      { id: "t8", type: "ТУТ", name: "ТУТ 8/4мм, черная", art: "ТУТ 8/4мм, черная", qty: 0.1 }]);
+    const S = solderA(D);
+    const pick = makeGen(D, S).solderTutPick_(S.endpoints[0]);
+    expect(pick.comp?.art).not.toBe("ТУТ 8/4мм, черная");
+    expect(pick.note).toMatch(/^Ø жил U\/UTP Cat5e 4x2x0,5 не известен/);
+  });
+
+  it("трубка по самому толстому проводу не держит самый тонкий — вопрос", () => {
+    const D = data([...BASE, { id: "w2", type: "Провод", name: "МГТФ 1,0", art: "МГТФ 1,0", qty: 2 }, TUBES[0],
+      { id: "t5", type: "ТУТ", name: "ТУТ 2,4/1,6мм", art: "ТУТ 2,4/1,6мм", qty: 0.1 }]);
+    let S = solderA(D);
+    S = { ...S, wires: [{ idx: 0, compId: "w", length: 300, qty: 1 }, { idx: 1, compId: "w2", length: 300, qty: 1 }], nextWireIdx: 2 };
+    const pick = makeGen(D, S).solderTutPick_(S.endpoints[0]);
+    expect(pick.comp?.id).toBe("t5");
+    expect(pick.note).toBe("на тонком проводе Ø 1,35 мм ТУТ 2,4/1,6мм не держит (после усадки 1,6 мм)");
+  });
+
+  it("подсказка числа контактов: ряды × контакты; коаксиальная серия — без подсказки", () => {
+    expect(pinCountFromName("IDC 2x20 pin")).toBe(40);
+    expect(pinCountFromName("Вилка 2x25 конт.")).toBe(50);
+    expect(pinCountFromName("BNC-50-3F")).toBeNull();
+    expect(pinCountFromName("SMA-50-7F")).toBeNull();
+  });
+
+  it("таблица из чертежа: один способ сопоставления, повтор провода и непрочитанные строки — отказ целиком, двойной — с подтверждением", () => {
+    const { D, S } = complex24();
+    const t = table(D, S);
+    // № «1», «2» — строк с таким № нет («1.1»): вся таблица по номеру строки.
+    const res = quickPins(D, S, t.conns, t.rows, "a1", "Провод\tКонт.\n1\t5\n2\t6\n");
+    expect(res.error).toBe(false);
+    expect(res.note).toBe("Расставлено 2: № 1.1, 1.2 → контакты 5, 6; строка «Провод\tКонт.» пропущена — шапка");
+    expect(quickPins(D, S, t.conns, t.rows, "a1", "1\t5\n1\t6")).toMatchObject({ state: S, error: true, note: "Провод № 1.1 в таблице дважды (контакты 5 и 6). Ничего не расставлено." });
+    expect(quickPins(D, S, t.conns, t.rows, "a1", "1\t5\nGND 6\n2\t7")).toMatchObject({ state: S, error: true, note: "Не прочитаны строки: «GND 6» — нужны две колонки: № провода и номер контакта. Ничего не расставлено." });
+    // Смесь «1.2» (есть) и «30» (нет ни такого №, ни такой строки) — отказ, ничего не записано.
+    expect(quickPins(D, S, t.conns, t.rows, "a1", "1.2\t5\n30\t6")).toMatchObject({ state: S, error: true });
+    const dbl = quickPins(D, S, t.conns, t.rows, "a1", "1\t5\n2\t5");
+    expect(dbl).toMatchObject({ state: S, error: true, confirm: true });
+    const yes = quickPins(D, S, t.conns, t.rows, "a1", "1\t5\n2\t5", { doubles: true });
+    expect(yes.error).toBe(false);
+    expect(table(D, yes.state).rows.slice(0, 2).map((r) => r.cells.A.text)).toEqual(["X5·5", "X5·5"]);
+  });
+
+  it("два разъёма никогда не получают одно имя: «X2» у А1 и номер по порядку «X2» у неподписанного А2", () => {
+    const D = data([...BASE, { id: "cc", type: "Соед", name: "Колодка КЛ-4", art: "КЛ-4", qty: 1 }]);
+    let S = complexByHand(initState(D));
+    S = addEndpoint(S, "A");
+    const [a1, a2] = S.endpoints.filter((e) => e.side === "A");
+    S = updateEndpoint(D, S, a1.id, { connId: "cb", termId: "t", termAuto: false, label: "X2" });
+    S = updateEndpoint(D, S, a2.id, { connId: "cc", termId: "t", termAuto: false, label: "" });
+    S = { ...S, wires: [{ idx: 0, compId: "w", length: 300, qty: 2 }], nextWireIdx: 1 };
+    const t = table(D, S);
+    S = quickPins(D, S, t.conns, t.rows, a1.id, "1").state;
+    const t2 = table(D, S);
+    S = quickPins(D, S, t2.conns, t2.rows, a2.id, "1").state;
+    const labels = makeGen(D, S).getActiveOps().map((o) => o.label).filter((l) => /разъём/.test(l));
+    const names = labels.map((l) => /разъём (\S+)/.exec(l)?.[1]);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names).toContain("X2");
+    // Одно обозначение у двух разъёмов — ни один не берёт его в названия, вопрос технологу.
+    const dup = updateEndpoint(D, S, a2.id, { label: "X2" });
+    expect(makeGen(D, dup).designationWarnings_()).toEqual(["Обозначение X2 у 2 разъёмов (А1, А2) — в названиях операций они идут по ключам; задайте разные."]);
+    const dupNames = makeGen(D, dup).getActiveOps().map((o) => /разъём (\S+)/.exec(o.label)?.[1]).filter(Boolean);
+    expect(new Set(dupNames).size).toBe(dupNames.length);
   });
 });

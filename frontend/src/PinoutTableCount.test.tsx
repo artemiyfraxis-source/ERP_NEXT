@@ -32,8 +32,8 @@ it("«Расставить» sends the line and shows the result; a pasted two-c
   const input = screen.getByLabelText("Контакты по порядку X5");
   fireEvent.change(input, { target: { value: "1-19" } });
   fireEvent.click(screen.getByRole("button", { name: "Расставить" }));
-  expect(onQuickPins).toHaveBeenCalledWith("a1", "1-19");
+  expect(onQuickPins).toHaveBeenCalledWith("a1", "1-19", false);
   expect(screen.getByText("Расставлено 19: № 1.1…1.19 → контакты 1…19")).toHaveClass("tone-ok");
   fireEvent.paste(input, { clipboardData: { getData: () => "1\t2\n2\t5" } });
-  expect(onQuickPins).toHaveBeenLastCalledWith("a1", "1\t2\n2\t5");
+  expect(onQuickPins).toHaveBeenLastCalledWith("a1", "1\t2\n2\t5", false);
 });

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, UnknownResultError, type GeneratorDraftRecord } from "./api";
-import { buildMark, draftKey, type DraftServer, GeneratorDraftNote, OFFLINE_TEXT, useGeneratorDraft } from "./useGeneratorDraft";
+import { buildMark, draftKey, type DraftServer, GeneratorDraftNote, KEPT_TEXT, keptKey, OFFLINE_TEXT, useGeneratorDraft } from "./useGeneratorDraft";
 
 /** Сервер-стенд: черновики в памяти, версия +1 на запись, 409 на устаревшую версию; down — сервер недоступен. */
 function fakeServer() {
@@ -44,14 +44,14 @@ function fakeServer() {
 
 let server = fakeServer();
 
-type Props = { user?: string; index?: string; document?: Record<string, unknown> | null; seed?: string; auto?: string; api?: DraftServer | null };
+type Props = { user?: string; index?: string; document?: Record<string, unknown> | null; seed?: string; auto?: string; api?: DraftServer | null; validate?: (value: { text: string }) => boolean | "error" };
 
 /** Форма-стенд: засев при открытии КБ, как в генераторе (layout-эффект), поле ввода и «Создано» — успешная сборка. */
-function Form({ user = "u1", index = "КБ1", document = null, seed = "", auto, api }: Props) {
+function Form({ user = "u1", index = "КБ1", document = null, seed = "", auto, api, validate }: Props) {
   const [text, setText] = useState("");
   const value = useMemo(() => ({ text }), [text]);
   const draft = useGeneratorDraft({ user, project: "P-1", index, document, value, apply: (next) => setText(next.text),
-    server: api === undefined ? server : api });
+    server: api === undefined ? server : api, validate });
   useLayoutEffect(() => { setText(draft.open({ text: seed }).text); }, [index]); // eslint-disable-line react-hooks/exhaustive-deps
   // Автоподбор после засева (как stickTemplates) — не правка пользователя.
   useEffect(() => { if (auto) setText((current) => current + auto); }, [auto, index]);
@@ -391,4 +391,23 @@ it("keeps the draft only in the browser without a server layer", async () => {
   await settle(5000);
   expect(stored()).toMatchObject({ value: { text: "только здесь" } });
   expect(server.save).not.toHaveBeenCalled();
+});
+
+// 1462: черновик правильной формы, на котором генератор упал, не удаляется ни в браузере, ни на сервере — откладывается и
+// открывается снова по кнопке; неверный по форме — отбрасывается (TcGeneratorDraftBroken.test.tsx).
+it("keeps a draft the generator failed on: a copy here, the server copy stays, «Открыть черновик снова» brings it back", async () => {
+  const boom = (value: { text: string }) => (value.text === "сбой" ? "error" as const : true);
+  window.localStorage.setItem(KEY, JSON.stringify({ v: 1, rev: 2, savedAt: "2026-12-17T10:00:00Z", built: buildMark(null), value: { text: "сбой" }, server: 1, synced: true }));
+  server.put("сбой", 1, "2026-12-17T10:00:00Z");
+  render(<Form seed="засев" validate={boom} />);
+  await settle();
+  expect(screen.getByLabelText("Поле")).toHaveValue("засев");
+  expect(screen.getByText(KEPT_TEXT)).toBeInTheDocument();
+  expect(stored()).toBeNull();
+  expect(stored(keptKey(KEY))).toMatchObject({ value: { text: "сбой" } });
+  expect(server.remove).not.toHaveBeenCalled();
+  expect(server.text()).toBe("сбой");
+  fireEvent.click(screen.getByRole("button", { name: "Открыть черновик снова" }));
+  expect(screen.getByLabelText("Поле")).toHaveValue("сбой");
+  expect(stored(keptKey(KEY))).toBeNull();
 });

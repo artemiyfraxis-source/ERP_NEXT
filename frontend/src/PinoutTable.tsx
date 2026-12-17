@@ -45,16 +45,16 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
   /** Контактов в корпусе, заданное технологом (разъём не из базы); пусто — из базы или по названию. */
   onPinCount?: (epId: string, value: string) => void;
   /** «Контакты по порядку» разъёма («1-48» или таблица из чертежа): итог для строки разъёма. */
-  onQuickPins?: (epId: string, text: string) => { note: string; error: boolean };
+  onQuickPins?: (epId: string, text: string, doubles?: boolean) => { note: string; error: boolean; confirm?: boolean };
   onSplit: (end: WireEnd) => void;
   onRemoveSplice: (id: string) => void;
   /** Своё название сростка по чертежу («Spl1»); пустое — по порядку («С1»). */
   onRenameSplice: (id: string, name: string) => void;
 }) {
-  const [quick, setQuick] = useState<Record<string, { text: string; note: string; error: boolean }>>({});
-  const runQuick = (epId: string, text: string) => {
+  const [quick, setQuick] = useState<Record<string, { text: string; note: string; error: boolean; confirm?: boolean }>>({});
+  const runQuick = (epId: string, text: string, doubles = false) => {
     if (!onQuickPins) return;
-    const result = onQuickPins(epId, text);
+    const result = onQuickPins(epId, text, doubles);
     setQuick((current) => ({ ...current, [epId]: { text: result.error ? text : "", ...result } }));
   };
   const select = (row: PinRow, side: Side) => {
@@ -117,6 +117,7 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
               onPaste={(event) => { const text = event.clipboardData.getData("text"); if (/[\n\t]/.test(text.trim())) { event.preventDefault(); runQuick(c.id, text); } }} />
             <button type="button" className="secondary small" disabled={!(q?.text || "").trim()} onClick={() => runQuick(c.id, q?.text || "")}>Расставить</button>
             {q?.note && <small className={q.error ? "tone-danger" : "tone-ok"} role={q.error ? "alert" : "status"}>{q.note}</small>}
+            {q?.confirm && <button type="button" className="secondary small" onClick={() => runQuick(c.id, q.text, true)}>Да, двойной обжим</button>}
           </>}
         </div>;
       })}

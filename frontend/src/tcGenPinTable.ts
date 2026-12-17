@@ -5,7 +5,7 @@
  * Состояние формы то же (контакты разъёмов `pins`, `splices`, `tails`) — таблица лишь второй способ править его,
  * черновики и собранные карты открываются как раньше. Логика правок — pinoutCheck.ts и tcGenSplices.ts.
  */
-import { assignPhysicalPin, pinUnits, unassignPin, type PinoutEnd, type PinUnit } from "./pinoutCheck";
+import { assignPhysicalPin, doublePin, pinUnits, unassignPin, type PinoutEnd, type PinUnit } from "./pinoutCheck";
 import { assignPinJoined, joinSplice, leaveJoin, setTail, spliceLabel } from "./tcGenSplices";
 import { endJoined, makeGen, parsePinList_, type GenData, type GenState, type Side, type WireEnd } from "./tcGenLogic";
 
@@ -47,10 +47,21 @@ export type PinConn = { id: string; key: string; side: Side; designation: string
 export function pinCountFromName(text: string): number | null {
   const s = String(text || "");
   const found = new Set<number>();
-  const take = (re: RegExp) => { for (const m of s.matchAll(re)) { const n = Number(m[1]); if (n > 0 && n <= 400) found.add(n); } };
-  take(/(?:^|[^\d.,])(\d{1,3})\s*(?:-?\s*конт|-?\s*pin\b|-?\s*pins\b|-?\s*pos\b|-?\s*way\b|-?\s*полюс)/gi);
-  take(/-(\d{1,3})\s*[MFPS](?![\p{L}\d])/giu);
-  take(/2РМ[А-ЯЁ]{0,2}\d{2}[А-ЯЁ]{1,3}(\d{1,2})[ГШ]/giu);
+  const add = (n: number) => { if (n > 0 && n <= 400) found.add(n); };
+  const unit = "(?:-?\\s*конт|-?\\s*pin\\b|-?\\s*pins\\b|-?\\s*pos\\b|-?\\s*way\\b|-?\\s*полюс)";
+  // «2x20 pin», «2×25 конт.» — ряды × контактов в ряду (1462: было «20»).
+  for (const m of s.matchAll(new RegExp(`(?:^|[^\\d.,])(\\d{1,2})\\s*[xх×*]\\s*(\\d{1,3})\\s*${unit}`, "giu"))) add(Number(m[1]) * Number(m[2]));
+  // Число сразу после «x» — уже взято произведением.
+  for (const m of s.matchAll(new RegExp(`(?:^|[^\\d.,xх×*\\s])\\s*(\\d{1,3})\\s*${unit}`, "giu"))) add(Number(m[1]));
+  // «DHS-78M», «MF-6F»: число перед M/F/P/S в конце артикула. Не у коаксиальных серий («BNC-50-3F»: 50 Ом, 3 — исполнение)
+  // и не когда до него в артикуле есть ещё «-число-» — что значит число, не ясно.
+  if (!/\b(?:BNC|TNC|SMA|SMB|SMC|SMP|MCX|MMCX|FAKRA|HFM|U\.?FL|N)[-\s]/i.test(s)) {
+    for (const m of s.matchAll(/-(\d{1,3})\s*[MFPS](?![\p{L}\d])/giu)) {
+      if (/-\d+-/.test(s.slice(0, m.index! + 1))) continue;
+      add(Number(m[1]));
+    }
+  }
+  for (const m of s.matchAll(/2РМ[А-ЯЁ]{0,2}\d{2}[А-ЯЁ]{1,3}(\d{1,2})[ГШ]/giu)) add(Number(m[1]));
   return found.size === 1 ? [...found][0] : null;
 }
 
@@ -192,10 +203,12 @@ export function pinSummary(rows: PinRow[], S: Pick<GenState, "splices" | "tails"
  *  стоит на этом разъёме; жилы этого разъёма сверх списка снимаются. Таблица из чертежа в две колонки («№ провода → контакт»,
  *  строки через перевод строки, колонки — табуляцией, «;» или пробелом) ставит каждую жилу на свой контакт. Порядок
  *  «провод → контакт» и дальше правится в строках. Ошибка (контакт вне корпуса, дважды, занят другой жилой) — ничего не меняется. */
-export type QuickPinsResult = { state: GenState; note: string; error: boolean };
-export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRow[], epId: string, text: string): QuickPinsResult {
+export type QuickPinsResult = { state: GenState; note: string; error: boolean;
+  /** Один контакт у двух проводов: нужен ответ человека — двойной обжим это или ошибка (повтор с `doubles`). */
+  confirm?: boolean };
+export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRow[], epId: string, text: string, opts: { doubles?: boolean } = {}): QuickPinsResult {
   const conn = conns.find((c) => c.id === epId);
-  const fail = (note: string): QuickPinsResult => ({ state: S, note, error: true });
+  const fail = (note: string, confirm = false): QuickPinsResult => ({ state: S, note, error: true, ...(confirm ? { confirm } : {}) });
   if (!conn) return fail("Разъём не найден");
   const name = connName(conn);
   const side = conn.side;
@@ -204,19 +217,31 @@ export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRo
   const table = lines.length > 1 || /\t/.test(text);
   let plan: Array<{ row: PinRow; pin: number }> = [];
   let clear: PinRow[] = [];
+  let header = "";
   if (table) {
-    for (const line of lines) {
+    // Таблица из чертежа — всё или ничего (1462): сначала вся разбирается и сверяется, потом пишется. Шапка (первая строка
+    // без цифр) пропускается и называется; любая другая непрочитанная строка («GND 6») — отказ со списком таких строк.
+    const data: Array<{ num: string; pin: number }> = [];
+    const bad: string[] = [];
+    lines.forEach((line, i) => {
       const cells = line.split(/[\t;]+|\s+/).map((x) => x.trim()).filter(Boolean);
-      if (cells.length < 2) return fail(`Строка «${line}»: нужны две колонки — № провода и контакт`);
-      // № провода — как в таблице («1», «1.2»), иначе номер строки таблицы по порядку (жилы одного кабеля — «1.1…1.48»).
-      const row = rows.find((r) => r.num === cells[0]) || (/^\d+$/.test(cells[0]) ? rows[Number(cells[0]) - 1] : undefined);
-      // Шапка таблицы из чертежа («№», «Конт.») — пропускается.
-      if (!row && !/\d/.test(cells[0])) continue;
-      if (!row) return fail(`Провода № ${cells[0]} нет в таблице`);
-      const pin = Number(cells[1]);
-      if (!Number.isInteger(pin) || pin <= 0) return fail(`Строка «${line}»: контакт должен быть числом`);
-      plan.push({ row, pin });
+      if (i === 0 && !/\d/.test(line)) { header = line; return; }
+      if (cells.length !== 2 || !/^\d+(?:\.\d+)?$/.test(cells[0]) || !/^\d+$/.test(cells[1]) || Number(cells[1]) <= 0) { bad.push(line); return; }
+      data.push({ num: cells[0], pin: Number(cells[1]) });
+    });
+    if (bad.length) return fail(`Не прочитаны строки: «${bad.join("», «")}» — нужны две колонки: № провода и номер контакта. Ничего не расставлено.`);
+    if (!data.length) return fail("В таблице нет строк «№ провода — контакт»");
+    // Один способ сопоставления на всю таблицу: по № провода, как в таблице («1», «1.2»), а если так находятся не все —
+    // по номеру строки таблицы (жилы одного кабеля — «1.1…1.48», а в чертеже 1…48). Смешивать нельзя.
+    const byNum = data.every((d) => rows.some((r) => r.num === d.num));
+    const byPos = data.every((d) => /^\d+$/.test(d.num) && Number(d.num) >= 1 && Number(d.num) <= rows.length);
+    if (!byNum && !byPos) {
+      const missing = data.filter((d) => !rows.some((r) => r.num === d.num)).map((d) => d.num);
+      return fail(`Проводов № ${missing.join(", ")} нет в таблице (и строк с такими номерами нет). Ничего не расставлено.`);
     }
+    plan = data.map((d) => ({ row: byNum ? rows.find((r) => r.num === d.num)! : rows[Number(d.num) - 1], pin: d.pin }));
+    const twice = plan.find((p, i) => plan.findIndex((q) => q.row.key === p.row.key) !== i);
+    if (twice) return fail(`Провод № ${twice.row.num} в таблице дважды (контакты ${plan.filter((p) => p.row.key === twice.row.key).map((p) => p.pin).join(" и ")}). Ничего не расставлено.`);
   } else {
     const pins = parsePinList_(text);
     if (!pins.length) return fail("Контакты не прочитаны: напишите «1-48» или «2, 5, 3»");
@@ -230,7 +255,9 @@ export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRo
   if (out) return fail(`Контакт ${out.pin} вне разъёма ${name}: контактов ${conn.count}`);
   const seen = new Map<number, string>();
   for (const p of plan) {
-    if (seen.has(p.pin)) return fail(`Контакт ${p.pin} дважды: № ${seen.get(p.pin)} и № ${p.row.num}`);
+    if (seen.has(p.pin) && !(table && opts.doubles)) {
+      return fail(`Контакт ${p.pin} дважды: № ${seen.get(p.pin)} и № ${p.row.num}${table ? " — если это двойной обжим, подтвердите" : ""}. Ничего не расставлено.`, table);
+    }
     seen.set(p.pin, p.row.num);
   }
   const moving = new Set(plan.map((p) => p.row.key));
@@ -242,9 +269,15 @@ export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRo
     state = applyEnd(D, state, conns, pinUnits(g, state), row, side, value);
   };
   clear.forEach((row) => step(row, ""));
-  plan.forEach((p) => step(p.row, `pin:${epId}:${p.pin}`));
+  const placed = new Set<number>();
+  plan.forEach((p) => {
+    // Подтверждённый двойной обжим: второй провод в тот же контакт — отметкой двойного (без топологии; с ней — просто контакт).
+    if (placed.has(p.pin) && !state.topology) state = doublePin(D, state, epId, p.row.idx, p.row.unit, p.pin);
+    else step(p.row, `pin:${epId}:${p.pin}`);
+    placed.add(p.pin);
+  });
   const nums = plan.map((p) => p.row.num);
   const pinsText = plan.map((p) => p.pin);
   const range = (list: Array<string | number>) => (list.length > 2 ? `${list[0]}…${list[list.length - 1]}` : list.join(", "));
-  return { state, note: `Расставлено ${plan.length}: № ${range(nums)} → контакты ${range(pinsText)}${clear.length ? `, снято ${clear.length}` : ""}`, error: false };
+  return { state, note: `Расставлено ${plan.length}: № ${range(nums)} → контакты ${range(pinsText)}${clear.length ? `, снято ${clear.length}` : ""}${header ? `; строка «${header}» пропущена — шапка` : ""}`, error: false };
 }
