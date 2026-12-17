@@ -4,7 +4,7 @@ import {
   addEndpoint, complexByHand, configDiff_, GEN_RULES_, GEN_RULES_1217_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type Tmpl,
 } from "./tcGenLogic";
 import { assignPinJoined } from "./tcGenSplices";
-import { copyEndpoint_, isCompound_, isSealant_, nextDesignations_, rangeText_ } from "./tcGenGroups";
+import { copyEndpoint_, groupEndOps_, isCompound_, isSealant_, nextDesignations_, rangeText_ } from "./tcGenGroups";
 
 /*
  * G3 (17.12): заливка компаундом и одинаковые концы «× N». Жгут выдуман: 6 проводов, штекер «Ш-4» на каждом конце
@@ -60,7 +60,7 @@ describe("компаунд и герметик", () => {
     const D = data(), cfg = build(D, form(D));
     const pot = cfg.ops.find((o) => o.type === "pot")!;
     expect(pot).toMatchObject({ templateId: "pot", places: 12, material: { art: "КЗ-2", name: "КЗ-2", qty: 1, unit: "шт" }, tOp: "40" });
-    expect(pot.label).toBe("Заливка компаундом КЗ-2 — 12 мест: X1…X12");
+    expect(pot.label).toBe("Заливка компаундом КЗ-2 во вход провода собранных корпусов штекеров — 12 мест: X1…X12");
     const at = cfg.ops.indexOf(pot);
     expect(cfg.ops.slice(0, at).filter((o) => o.type === "solderConn").length).toBe(2);
     expect(cfg.ops.some((o) => o.type === "seal")).toBe(false);
@@ -70,10 +70,10 @@ describe("компаунд и герметик", () => {
     const D = data();
     const S = { ...form(D), seal: { enabled: true, mat: "k2", places: "12" } };
     expect(build(D, S).ops.some((o) => o.type === "seal")).toBe(false);
-    const only = build(D, { ...S, pot: { on: true, mat: "", conns: ["DB-9M"] } });
-    expect(only.ops.find((o) => o.type === "pot")?.places).toBe(1);
-    expect(makeGen(D, { ...S, pot: { on: true, mat: "", conns: ["DB-9M"] } }).validate().warnings)
-      .toContain("Заливка компаундом: не отмечены концы, которые заливаются, — отметьте разъёмы в «Заливке компаундом».");
+    // Выбран разъём, которого нет у концов (DB-9M), — залить нечего: операции нет, сборка остановлена.
+    const only = { ...S, pot: { on: true, mat: "", conns: ["DB-9M"] } };
+    expect(build(D, only).ops.some((o) => o.type === "pot")).toBe(false);
+    expect(makeGen(D, only).validate().error).toMatch(/^Заливка компаундом: не отмечены концы/);
     expect(build(D, { ...S, pot: { on: false, mat: "", conns: null } }).ops.some((o) => o.type === "pot")).toBe(false);
   });
 
@@ -118,7 +118,7 @@ describe("одинаковые концы «× N»", () => {
     expect(a.label).toBe("Пайка разъёма А1…А6 × 6 — Штекер Ш-4 banana");
     expect(b.label).toBe("Пайка разъёма В1…В6 × 6 — Штекер Ш-4 banana");
     expect((b.groupEnds as Array<{ label: string }>).map((r) => r.label)).toEqual(["X1", "X2", "X3", "X4", "X5", "X6"]);
-    expect(cfg.ops.find((o) => o.type === "pot")?.label).toBe("Заливка компаундом КЗ-2 — 12 мест: А1…А6, В1…В6");
+    expect(cfg.ops.find((o) => o.type === "pot")?.label).toBe("Заливка компаундом КЗ-2 во вход провода собранных корпусов штекеров — 12 мест: А1…А6, В1…В6");
   });
 
   it("конец, что отличается (свой разъём, карта, зачистка или контакт), остаётся отдельно", () => {
@@ -156,6 +156,57 @@ describe("одинаковые концы «× N»", () => {
     expect(diff.some((row) => /genRules/.test(row.what))).toBe(false);
     expect(diff.some((row) => /Заливка компаундом/.test(row.after))).toBe(true);
     expect(makeGen(D, form(D)).rulesDiff_()).toEqual([]);
+  });
+});
+
+describe("ревью 1495", () => {
+  it("заливка — после усадки ТУТ на чашках залитых концов, не до неё", () => {
+    const kit = [...KIT, C("k5", "ТУТ", "ТУТ 2/1мм, черная", 0.24, "м")];
+    const D = data(kit);
+    const S = { ...form(D), endpoints: form(D).endpoints.map((e) => ({ ...e, tutOff: false, tutLen: "10" })) };
+    const ops = build(D, S).ops;
+    const heat = ops.findIndex((o) => o.type === "heatTut" && o.opKey === "heatTut"), pot = ops.findIndex((o) => o.type === "pot");
+    expect(heat).toBeGreaterThan(-1);
+    expect(pot).toBeGreaterThan(heat);
+    expect(ops.slice(0, heat).filter((o) => o.type === "solderConn")).toHaveLength(2);
+  });
+
+  it("компаунд есть, паяных одноконтактных концов нет: заливка сама не включается; включённая без концов — ошибка сборки", () => {
+    const D = data();
+    const crimp = { ...form(D), endpoints: form(D).endpoints.map((e) => ({ ...e, method: "crimp" as const })) };
+    expect(build(D, crimp).ops.some((o) => o.type === "pot")).toBe(false);
+    expect(makeGen(D, crimp).validate().warnings.some((w) => /Заливка/.test(w))).toBe(false);
+    // Включённая технологом заливка с концами «сам» при одном обжиме — тоже нечего заливать.
+    const forced = { ...crimp, pot: { on: true, mat: "", conns: null } };
+    expect(build(D, forced).ops.some((o) => o.type === "pot")).toBe(false);
+  });
+
+  it("окно перевода у карты версии 2: «вне операций» — только разница; перевод ничего не меняет — окна нет", () => {
+    const D = data();
+    // DB-9M вне операций и по версии 2, и по 3 — строкой окна не идёт; компаунд по версии 3 входит в заливку — строка «войдёт».
+    expect(makeGen(D, form(D, GEN_RULES_1217_)).rulesDiff_().filter((r) => r.path === "kitNotInOperations")).toEqual([
+      { what: "Состав вне операций — войдёт в операции", before: "КЗ-2 × 1 — др", after: "", path: "kitNotInOperations" }]);
+    // Нет компаунда и все концы разные — версия 3 ничего не меняет.
+    const D2 = data(KIT.filter((c) => c.id !== "k2"));
+    const S2 = form(D2, GEN_RULES_1217_);
+    const distinct = { ...S2, endpoints: S2.endpoints.map((e, i) => ({ ...e, solderStrip: String(4 + i) })) };
+    expect(makeGen(D2, distinct).rulesDiff_()).toEqual([]);
+  });
+
+  it("концы на разных ПФ (ветви) в одну операцию не сливаются", () => {
+    const op = (key: string, epId: string, pf: string) => ({ type: "solderConn", opKey: key, label: `Пайка ${epId}`, epId, side: "A" as const, pf });
+    const ctx = { ownerOf: (o: { epId?: string }) => o.epId || null, endSig: () => "same", opSig: () => "same", nameOf: (id: string) => id, sideWord: () => "" };
+    const split = groupEndOps_([op("s1", "X1", "pf-A1"), op("s2", "X2", "pf-A2"), op("s3", "X3", "pf-A2")], ctx);
+    expect(split.map((o) => o.opKey)).toEqual(["s1", "s2G"]);
+    expect(split[1].epIds).toEqual(["X2", "X3"]);
+  });
+
+  it("строки окна о ПФ и стрелках — словами", () => {
+    const route = (edges: Array<Record<string, unknown>>) => ({ route: { blocks: [{ key: "pf-a", name: "Резка" }, { key: "pf-b", name: "Изделие" }, { key: "pf-c", name: "Ветвь X1" }], edges } });
+    const rows = configDiff_(route([{ from: "pf-a", to: "pf-b", items: ["МГТФ — 2 шт"] }]),
+      route([{ from: "pf-a", to: "pf-b", items: ["МГТФ — 2 шт"] }, { from: "pf-c", to: "pf-b", items: ["Ветвь X1"] }]));
+    expect(rows).toEqual([{ what: "Стрелка ПФ «Ветвь X1» → «Изделие» — новая", before: "", after: "Ветвь X1", path: "route.edges.[pf-c>pf-b]" }]);
+    expect(rows.every((r) => !/undefined|[{}]/.test(r.what + r.before + r.after))).toBe(true);
   });
 });
 
@@ -198,7 +249,8 @@ describe("подписи и копия разъёма", () => {
     const next = copyEndpoint_(S, a1.id, 3);
     const copies = next.endpoints.slice(before);
     expect(copies).toHaveLength(3);
-    expect(copies.map((e) => e.label)).toEqual(["X13", "X14", "X15"]);
+    // Номер — по своей стороне (ревью 1495): на А заняты X1…X6 — копии X7…X9, хотя X7… есть на стороне В (КД «Xn → Xn»).
+    expect(copies.map((e) => e.label)).toEqual(["X7", "X8", "X9"]);
     copies.forEach((e) => expect(e).toMatchObject({ side: "A", connId: "k0", method: "solder", solderStrip: "6", wireIdxs: [] }));
     copies.forEach((e) => expect(e.pins).toBeUndefined());
     expect(new Set(next.endpoints.map((e) => e.id)).size).toBe(next.endpoints.length);

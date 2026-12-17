@@ -1146,6 +1146,29 @@ export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string>
       y.filter((o) => !before.has(String(o.opKey))).forEach((o) => out.push({ what: "Новая операция", before: "", after: String(o.label || o.opKey), path: `ops.[${String(o.opKey)}]` }));
       return;
     }
+    // Блоки и стрелки схемы ПФ, которых стало больше или меньше: по ключу блока / паре «откуда → куда», словами (ревью 1495:
+    // «Стрелка ПФ undefined: edges [{…}]»).
+    const routeList = path.length === 2 && path[0] === "route" && (path[1] === "blocks" || path[1] === "edges");
+    if (routeList && Array.isArray(x) && Array.isArray(y) && [...x, ...y].every(isObj)) {
+      const edge = path[1] === "edges";
+      const pfNamesB = blocks(b);
+      const name = (key: unknown) => pfNames.get(String(key)) || pfNamesB.get(String(key)) || "";
+      const keyOf = (o: Record<string, unknown>) => (edge ? `${String(o.from)}>${String(o.to)}` : String(o.key));
+      const xs = x as Array<Record<string, unknown>>, ys = y as Array<Record<string, unknown>>;
+      const ks = (list: Array<Record<string, unknown>>) => list.map(keyOf).join("\u0001");
+      if (xs.length !== ys.length || ks(xs) !== ks(ys)) {
+        const after = new Map(ys.map((o) => [keyOf(o), o])), had = new Set(xs.map(keyOf));
+        const title = (o: Record<string, unknown>) => (edge ? `Стрелка ПФ «${name(o.from)}» → «${name(o.to)}»` : `ПФ «${String(o.name || name(o.key))}»`);
+        const items = (o: Record<string, unknown>) => (edge ? (Array.isArray(o.items) ? (o.items as unknown[]).map(String).join("; ") : "") : String(o.name || ""));
+        xs.forEach((o) => {
+          const other = after.get(keyOf(o));
+          if (other) walk(o, other, [...path, `[${keyOf(o)}]`], edge ? { ...ctx, edge: `«${name(o.from)}» → «${name(o.to)}»` } : { ...ctx, op: undefined });
+          else out.push({ what: `${title(o)} уйдёт`, before: items(o), after: "", path: `${path.join(".")}.[${keyOf(o)}]` });
+        });
+        ys.filter((o) => !had.has(keyOf(o))).forEach((o) => out.push({ what: `${title(o)} — новая`, before: "", after: items(o), path: `${path.join(".")}.[${keyOf(o)}]` }));
+        return;
+      }
+    }
     if (Array.isArray(x) && Array.isArray(y) && x.length === y.length) {
       x.forEach((item, i) => {
         const other = y[i] as Record<string, unknown> | undefined;
@@ -1162,7 +1185,7 @@ export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string>
     const inner = path.slice(path.findIndex((p) => p.startsWith("[")) + 1).filter((p) => !p.startsWith("[")).map((p) => RULES_FIELD_RU_[p] || p).join(" · ");
     const what = path[0] === "ops" ? (last === "label" ? "Название операции" : `Операция «${ctx.op}»: ${inner || field}`)
       : path[0] === "route" && path[1] === "blocks" ? (last === "name" ? "Название ПФ" : `ПФ «${pfNames.get(path[2]?.slice(1, -1) || "") || ""}»: ${field}`)
-        : path[0] === "route" && path[1] === "edges" ? `Стрелка ПФ ${ctx.edge}: ${field}`
+        : path[0] === "route" && path[1] === "edges" ? (ctx.edge ? `Стрелка ПФ ${ctx.edge}: ${field}` : `Стрелки ПФ: ${field}`)
           : path[0] === "connections" ? `Таблица соединений: ${path.slice(1).filter((p) => !p.startsWith("[")).join(" · ")}`
             : `Параметры сборки: ${path.join(" · ")}`;
     // Концы «× N» — числом: id концов формы («e12») человеку ничего не говорят, обозначения — в таблице концов.
@@ -4568,7 +4591,9 @@ export function makeGen(D: GenData, S: GenState) {
   const pot_ = (): PotState | null => {
     if (!isComplex_() || !groupRules_()) return null;
     if (S.pot) return S.pot.on ? S.pot : null;
-    return compoundRows_(comps()).length ? { on: true, mat: "", conns: null } : null;
+    // Сама заливка включается, только когда есть что заливать (паяные одноконтактные концы): компаунд при одном обжиме
+    // не списывается «0 мест».
+    return compoundRows_(comps()).length && S.endpoints.some(potAuto_) ? { on: true, mat: "", conns: null } : null;
   };
   /** Концы, которые заливаются сами (выбора нет): паяные одноконтактные — банан, наконечник. */
   const potAuto_ = (ep: Endpoint) => ep.method === "solder" && !!ep.connId && !multiContact_(ep);
@@ -4585,15 +4610,32 @@ export function makeGen(D: GenData, S: GenState) {
     const pot = pot_();
     if (!pot) return ops;
     const ends = potEndList_(), ids = new Set(ends.map((e) => e.id));
+    // Концов нет — операции нет (форма с включённой заливкой без концов — ошибка сборки, potProblem_).
+    if (!ends.length) return ops;
     const comp = potMaterial_(comps(), pot).comp;
-    const op = { ...potOp_(comp, ends.map(epName_), comp ? qtyNum(comp) : 0), potEnds: ends.map((e) => e.id) };
+    // Штекеры «банан»: корпус надвигает карта пайки (SDR_BANANA), компаунд льют во вход провода собранного корпуса.
+    const where = ends.every((e) => /banana|банан/i.test(connArtOf_(e))) ? "во вход провода собранных корпусов штекеров" : "";
+    const op = { ...potOp_(comp, ends.map(epName_), comp ? qtyNum(comp) : 0, where), potEnds: ends.map((e) => e.id) };
+    // Заливают собранный и принятый конец: после пайки, сборки корпуса и усадки ТУТ залитых концов (ТУТ не надвигают на
+    // незастывший компаунд). У банана корпус надвигает сама карта пайки — компаунд льют во вход провода собранного корпуса.
+    const covered = (o: OpSpec) => (o.type === "solderConn" || o.type === "insHousing") && [o.epId, ...(o.epIds || [])].some((id) => !!id && ids.has(id));
+    const first = ops.findIndex(covered);
     let at = -1;
-    ops.forEach((o, i) => { if ((o.type === "solderConn" || o.type === "insHousing") && [o.epId, ...(o.epIds || [])].some((id) => !!id && ids.has(id))) at = i; });
+    ops.forEach((o, i) => { if (covered(o)) at = i; });
+    if (first >= 0) {
+      const pf0 = ops[at].pf;
+      ops.forEach((o, i) => { if (i > first && o.pf === pf0 && o.type === "heatTut" && (o.opKey === "heatTut" || (!!o.epId && ids.has(o.epId)))) at = Math.max(at, i); });
+    }
     if (at < 0) { ops.forEach((o, i) => { if (o.pf === finalKey && o.type !== "insMark" && !o.markTube) at = i; }); }
     const pf = at >= 0 ? ops[at].pf || finalKey : finalKey;
     return [...ops.slice(0, at + 1), { ...op, pf }, ...ops.slice(at + 1)];
   }
-  /** Предупреждения заливки (G3): нет компаунда, количества, концов или карты. */
+  /** Заливка включена, а залить нечего — ошибка сборки (не принимается с причиной): компаунд списался бы без мест. */
+  function potProblem_(): string {
+    return pot_() && !potEndList_().length
+      ? "Заливка компаундом: не отмечены концы, которые заливаются, — отметьте разъёмы в «Заливке компаундом» или выключите заливку." : "";
+  }
+  /** Предупреждения заливки (G3): нет компаунда, количества или карты. */
   function potWarnings_(): string[] {
     const pot = pot_();
     if (!pot) return [];
@@ -4602,7 +4644,6 @@ export function makeGen(D: GenData, S: GenState) {
     if (mat.gone) out.push(`Заливка компаундом: выбранного компаунда «${pot.mat}» нет в составе — выберите строку компаунда.`);
     else if (!mat.comp) out.push("Заливка компаундом: в составе нет компаунда — добавьте строку в состав, иначе в комплект он не попадёт.");
     else if (!(qtyNum(mat.comp) > 0)) out.push(`Заливка компаундом: у строки «${mat.comp.art || mat.comp.name}» не задано количество — компаунд берётся из состава.`);
-    if (!potEndList_().length) out.push("Заливка компаундом: не отмечены концы, которые заливаются, — отметьте разъёмы в «Заливке компаундом».");
     if (!hasTemplateCode_(POT_CODE_)) out.push(`Нет карты ${POT_CODE_} «Заливка компаундом» в библиотеке шаблонов — заливка не попадёт в ЭТК.`);
     return out;
   }
@@ -6060,11 +6101,14 @@ export function makeGen(D: GenData, S: GenState) {
     const told = new Set(cfgRows.filter((r) => r.path.startsWith("ops.") && r.path.endsWith(".label")).map((r) => r.path.split(".")[1]));
     const renamed = opsAfter.filter((o) => !told.has(`[${o.opKey}]`) && names.has(o.opKey) && names.get(o.opKey) !== o.label)
       .map((o) => ({ what: "Название операции", before: names.get(o.opKey) || "", after: o.label, path: "" }));
-    try { const v = validate(); warnBefore = v.error ? [] : v.warnings; } catch { /* предупреждения не посчитались */ }
+    let unusedBefore: string[] = [];
+    try { const v = validate(); warnBefore = v.error ? [] : v.warnings; unusedBefore = v.unusedOther || []; } catch { /* предупреждения не посчитались */ }
     try { const v = next.validate(); warnAfter = v.error ? [] : v.warnings; unused = v.unusedOther || []; } catch { /* то же */ }
     return [...mergeRulesRows_(cfgRows), ...renamed, ...warnAfter.filter((w) => !warnBefore.includes(w)).map((w) => ({ what: "Новое предупреждение", before: "", after: w, path: "" })),
       ...warnBefore.filter((w) => !warnAfter.includes(w)).map((w) => ({ what: "Предупреждение уйдёт", before: w, after: "", path: "" })),
-      ...unused.map((line) => ({ what: "Состав вне операций (в сборку, принять с причиной)", before: "", after: line, path: "kitNotInOperations" }))];
+      // Состав вне операций — только разница: у карты версии 2 тот же список уже есть (и принят) — его не повторять.
+      ...unused.filter((line) => !unusedBefore.includes(line)).map((line) => ({ what: "Состав вне операций (в сборку, принять с причиной)", before: "", after: line, path: "kitNotInOperations" })),
+      ...unusedBefore.filter((line) => !unused.includes(line)).map((line) => ({ what: "Состав вне операций — войдёт в операции", before: line, after: "", path: "kitNotInOperations" }))];
   }
   function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; unusedKit?: string[]; unusedOther?: string[] } {
     const problems = topologyProblems_();
@@ -6115,6 +6159,8 @@ export function makeGen(D: GenData, S: GenState) {
     }
     const laceStop = isComplex_() && newRules_() ? laceProblem_(lace_(), comps()) : "";
     if (laceStop) return { cfg, error: laceStop, warnings: [] };
+    const potStop = potProblem_();
+    if (potStop) return { cfg, error: potStop, warnings: [] };
     const finalCfg = { ...cfg, ops };
     return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), unusedOther: unusedOtherRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
       markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_(), trunkWarnings(), housingWarnings_(), potWarnings_()) };

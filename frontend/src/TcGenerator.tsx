@@ -448,6 +448,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // Свои цвета жил карты (S.colorHex) нужны всем рисовальщикам по названию: схема, чертёж, ЭТК.
   setCustomColors(S.colorHex);
   const gen = useMemo(() => makeGen(D, S), [D, S]);
+  // Карта по прежним правилам: предложение перевода — только когда перевод что-то меняет (ревью 1495: версия 2 без разницы — без окна).
+  const rulesChange = useMemo(() => ((S.tab === "inter" || S.tab === "complex") && !!card.document?.build_config && gen.rulesBehind_()
+    ? gen.rulesDiff_().length > 0 : false), [gen, S.tab, card.document]);
   const compiled = useMemo(() => {
     const problems = gen.topologyProblems_();
     try {
@@ -1353,7 +1356,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const ok = n >= 1 && n <= 200;
     const first = S.endpoints.filter((e) => e.side === ep.side).length + 1;
     const keys = ok ? rangeText_(Array.from({ length: n }, (_x, i) => `${sideRu_(ep.side)}${first + i}`)) : "";
-    const names = ok ? nextDesignations_(ep.label || "", S.endpoints.map((e) => e.label || ""), n).filter(Boolean) : [];
+    const names = ok ? nextDesignations_(ep.label || "", S.endpoints.filter((e) => e.side === ep.side).map((e) => e.label || ""), n).filter(Boolean) : [];
     const go = () => { if (!ok) return; update((current) => copyEndpoint_(current, ep.id, n)); setCopyAsk(null); };
     return <div className="ep-copy" style={COPY_STRIP_STYLE} role="group" aria-label={`Копировать разъём ${name}`}>
       <Field label="Количество копий" className="short"><span className="gunit" data-unit="шт"><input type="text" inputMode="numeric" autoComplete="off"
@@ -1729,8 +1732,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // новые…»: окно с полным списком изменений; перевод до сохранения — обратимый («Вернуть прежние»).
   const savedRules = Number((card.document?.build_config as { genRules?: unknown } | undefined)?.genRules) || 0;
   const rulesTab = !manualTab && (S.tab === "inter" || S.tab === "complex") && !!card.document?.build_config;
-  const oldRules = rulesTab && gen.rulesBehind_();
-  const switchedUnsaved = rulesTab && !oldRules && savedRules < GEN_RULES_;
+  const oldRules = rulesTab && rulesChange;
+  const switchedUnsaved = rulesTab && !gen.rulesBehind_() && savedRules < GEN_RULES_;
   const rulesLine = oldRules ? <div className="gen-rules-line" role="note" style={RULES_LINE_STYLE}>Карта собрана по прежним правилам генератора · <button type="button" className="link-button" onClick={() => setRulesAsk(true)}>Перевести на новые…</button></div>
     : switchedUnsaved ? <div className="gen-rules-line" role="note" style={RULES_LINE_STYLE}>Карта переведена на новые правила генератора — не сохранено · <button type="button" className="link-button"
       onClick={() => update((current) => { const next = { ...current }; if (savedRules) next.genRules = savedRules; else delete next.genRules; return next; })}>Вернуть прежние</button></div> : null;

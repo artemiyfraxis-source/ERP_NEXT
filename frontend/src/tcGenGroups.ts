@@ -52,13 +52,15 @@ export function potEnds_(eps: Endpoint[], pot: PotState, connArt: (ep: Endpoint)
 
 const PLACES_ = (n: number) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? "место" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "места" : "мест"}`;
 
-/** Операция заливки (`pot`): места — концы, компаунд — строка состава целиком на изделие. */
-export function potOp_(comp: Comp | null, ends: string[], qty: number): OpSpec {
+/** Операция заливки (`pot`): места — концы, компаунд — строка состава целиком на изделие; `where` — куда льют («во вход провода
+ *  собранных корпусов штекеров»: КБ4 СБ п.8 — выноска на ввод провода в собранный корпус вилки; чтение чертежа, ОСТ 92-8589 в
+ *  репозитории нет). */
+export function potOp_(comp: Comp | null, ends: string[], qty: number, where = ""): OpSpec {
   const art = comp ? artOf_(comp) : "";
   return {
     type: "pot", opKey: "pot", tmplHint: POT_CODE_, cat: "Герметизация", places: Math.max(1, ends.length),
     ...(comp ? { material: { art, name: comp.name || art, qty, unit: comp.unit || "" } } : {}),
-    label: `Заливка компаундом${art && !/^\s*компаунд\s*$/i.test(art) ? ` ${art}` : ""} — ${PLACES_(ends.length)}${ends.length ? `: ${rangeText_(ends)}` : ""}`,
+    label: `Заливка компаундом${art && !/^\s*компаунд\s*$/i.test(art) ? ` ${art}` : ""}${where ? ` ${where}` : ""} — ${PLACES_(ends.length)}${ends.length ? `: ${rangeText_(ends)}` : ""}`,
   };
 }
 
@@ -152,13 +154,14 @@ export function nextDesignations_(label: string, taken: string[], count: number)
 
 /** Копии разъёма (d3): тот же разъём, монтаж, карта, терминал, зачистка, ТУТ и детали корпуса — независимые концы в конце
  *  своей стороны (порядковые номера остальных не сдвигаются). Провода, контакты и обозначение не копируются: обозначение —
- *  следующее свободное по образцу («X1» → X2, X3…), контакты задаются в распиновке. */
+ *  следующее свободное по образцу на СВОЕЙ стороне («X1» → X2, X3…; КД «Xn → Xn»: те же X2… есть и на другой стороне),
+ *  контакты задаются в распиновке. */
 export function copyEndpoint_(S: GenState, id: string, count: number): GenState {
   const src = S.endpoints.find((e) => e.id === id);
   const n = Math.max(0, Math.min(200, Math.floor(count)));
   if (!src || !n) return S;
   const { pins: _pins, pinChecked: _checked, doublePins: _double, kdBranch: _branch, label: _label, ...keep } = src;
-  const names = nextDesignations_(src.label || "", S.endpoints.map((e) => e.label || ""), n);
+  const names = nextDesignations_(src.label || "", S.endpoints.filter((e) => e.side === src.side).map((e) => e.label || ""), n);
   const copies: Endpoint[] = names.map((label, i) => ({ ...keep, id: `e${S.nextEndpointId + i}`, wireIdxs: [], label,
     ...(src.housingParts ? { housingParts: src.housingParts.map((p) => ({ ...p })) } : {}) }));
   return { ...S, endpoints: [...S.endpoints, ...copies], nextEndpointId: S.nextEndpointId + n };

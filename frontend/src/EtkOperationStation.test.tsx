@@ -515,14 +515,16 @@ describe("«У станка»: операции 389К.3", () => {
   afterEach(cleanup);
   const stationOf = (operation: Row) => render(<EtkOperationStation operation={operation} allOps={[operation]} document={{ operations: [operation] }} number={1} total={1} />);
 
-  it("«× N»: таблица концов — 78 строк столбцами, обозначение один раз на свои провода; рисунка одного конца нет", () => {
+  it("«× N»: таблица концов — 78 строк столбцами, обозначение один раз на свои провода; рисунок разъёма — один раз с «× 26»", () => {
     const { container } = stationOf(opsGroup78());
     const box = container.querySelector(".etk-st-group")!;
     expect(box.querySelector("h4")).toHaveTextContent(/Концы операции × 26\s*78 проводов/);
     expect(box.querySelectorAll("table")).toHaveLength(3);
     expect(box.querySelectorAll("tbody tr")).toHaveLength(78);
     expect(box.querySelectorAll("th.etk-st-group-label")).toHaveLength(26);
-    expect(container.querySelector(".etk-fig")).toBeNull();
+    // G3 (ревью 1495): разъём на несколько контактов — свой рисунок один раз, по контактам первого конца, с «× N».
+    expect(container.querySelector('[data-fig="solder"]')).not.toBeNull();
+    expect(container.querySelector('[data-times="1"]')).toHaveTextContent("× 26 концов");
   });
 
   it("«× N»: пустой провод или контакт — «нет в карте»", () => {
