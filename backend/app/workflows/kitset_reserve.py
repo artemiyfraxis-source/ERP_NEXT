@@ -27,9 +27,9 @@ from app.modules.fulfillment.application import (
     kit_requested_kbs,
     kit_requests_of,
 )
-from app.modules.fulfillment.domain import RESIZE_FROM, KitReserve, item_index_key
+from app.modules.fulfillment.domain import RESIZE_FROM, ItemNeed, KitReserve, item_index_key
 from app.modules.techcards.kitsets import (
-    Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printer_label_tape,
+    Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printer_label_tape, issue_tasks,
 )
 from app.shared.identity import Actor
 
@@ -316,6 +316,40 @@ def _restore(
             _log.error("kit reserve restore %s: %s", project, "; ".join(errors))
     except Exception:  # noqa: BLE001 — the original failure is what the person sees
         _log.exception("kit reserve restore %s", project)
+
+
+def open_stale_kits(
+    kitset: Kitset, requests: Iterable[Any], *, reference_units: Mapping[str, str] | None = None,
+) -> list[dict[str, str]]:
+    """КБ whose open kit request (a status it is resized from, `RESIZE_FROM`) asks for other quantities than the spec
+    now: the request's own `resized()` against the spec's needs would change it. The card shows it until the request
+    is recounted — here or anywhere else. A request that refuses to be resized is not reported here (the save's
+    answer says «Довыдача»). `requests` — the project's kit requests already read (the card's facts). →
+    [{index, no, status}]."""
+    live = kit_requests_of(requests, kitset.project)
+    live = {kb: request for kb, request in live.items() if request.status in RESIZE_FROM}
+    if not live:
+        return []
+    tasks = {item_index_key(task.index): task for task in issue_tasks(kitset, set(), reference_units=reference_units)}
+    stale = []
+    for assembly in kitset.live_assemblies:
+        kb = item_index_key(assembly.index)
+        request = live.get(kb)
+        if request is None:
+            continue
+        task = tasks.get(kb)
+        needs = tuple(
+            ItemNeed(article=item.article, name=item.name, unit=item.unit, need=item.need)
+            for item in (task.items if task is not None else ())
+        )
+        try:
+            if request.resized(needs) is request:
+                continue
+        except Exception:  # noqa: BLE001 — a request the domain refuses to resize is not «stale» here
+            _log.exception("kit request %s: stale check", request.number)
+            continue
+        stale.append({"index": assembly.index, "no": request.number, "status": request.status.value})
+    return stale
 
 
 def resync_project(

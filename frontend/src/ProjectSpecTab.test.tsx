@@ -4,7 +4,7 @@ import { ApiError, kitsetsApi, type KitsetAssembly, type KitsetCard, type Kitset
 import { projectSpecApi, type SpecLinesSaved } from "./projectSpecApi";
 import { SpecTab } from "./ProjectSpecTab";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); window.sessionStorage.clear(); });
 
 const component = (art: string, per: string): KitsetComponent => ({
   art, type: "Разъём", name: `Имя ${art}`, link: "", per, scrap: "0", batch: "", unit: "шт", lot: null,
@@ -147,11 +147,11 @@ describe("SpecTab — сохранение строк по очереди", () =
     fireEvent.blur(screen.getByLabelText("На 1 шт XHP-4"));
     type("% брака SXH-001T-P0.6", "3");
     await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(1));
-    expect(saveLines.mock.calls[0][1]).toEqual([{ index: "КБ1", art: "SXH-001T-P0.6", scrap: "3", base: { scrap: "0" } }]);
+    expect(saveLines.mock.calls[0][1]).toEqual([{ index: "КБ1", art: "SXH-001T-P0.6", pos: 1, scrap: "3", base: { scrap: "0" } }]);
 
     type("% брака SXH-001T-P0.6", "4");  // следующая правка той же ячейки — от сохранённого 3
     await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(2));
-    expect(saveLines.mock.calls[1][1]).toEqual([{ index: "КБ1", art: "SXH-001T-P0.6", scrap: "4", base: { scrap: "3" } }]);
+    expect(saveLines.mock.calls[1][1]).toEqual([{ index: "КБ1", art: "SXH-001T-P0.6", pos: 1, scrap: "4", base: { scrap: "3" } }]);
   });
 
   it("ячейку изменили с другого экрана: строка отмечена, «Записать моё» — поверх их значения, «Оставить» — их", async () => {
@@ -168,7 +168,7 @@ describe("SpecTab — сохранение строк по очереди", () =
     expect(screen.getByLabelText("На 1 шт XHP-4")).toHaveValue("4");  // своё значение не пропало
     fireEvent.click(screen.getByRole("button", { name: "Записать моё" }));
     await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(2));
-    expect(saveLines.mock.calls[1][1][0]).toEqual({ index: "КБ1", art: "XHP-4", per: "4", base: { per: "3" } });
+    expect(saveLines.mock.calls[1][1][0]).toEqual({ index: "КБ1", art: "XHP-4", pos: 0, per: "4", base: { per: "3" } });
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 
     type("На 1 шт XHP-4", "5");
@@ -199,7 +199,7 @@ describe("SpecTab — сохранение строк по очереди", () =
 
     await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(3));
     const sent = saveLines.mock.calls.map(([, edits]) => edits[0]);
-    expect(sent[1]).toEqual({ index: "КБ1", art: "XHP-4", per: "4", base: { per: "1" } });
+    expect(sent[1]).toEqual({ index: "КБ1", art: "XHP-4", pos: 0, per: "4", base: { per: "1" } });
     expect(sent[2]).toMatchObject({ index: "КБ1", art: "XHP-4", lot: { grn: "ГРН-1" }, base: { lot: null } });
     expect(sent[2]).not.toHaveProperty("per");
     await waitFor(() => expect(document.body.textContent).toContain("Партия изменилась — обновите список ГРН"));
@@ -213,5 +213,48 @@ describe("SpecTab — сохранение строк по очереди", () =
     type("На 1 шт XHP-4", "4");
     expect(await screen.findByText(/недостающее оформите «Довыдачей»/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Пересчитать заявку/ })).toBeNull();
+  });
+
+  it("закрытая карточка: правка в фокусе уходит, отклонённая строка возвращается при следующем открытии", async () => {
+    const saveLines = vi.spyOn(projectSpecApi, "saveLines")
+      .mockRejectedValueOnce(new ApiError("Нет связи с ERP", 503, "Нет связи с ERP"))
+      .mockResolvedValue(ok());
+    const view = show();
+    fireEvent.change(screen.getByLabelText("На 1 шт XHP-4"), { target: { value: "4" } });  // фокус ещё в ячейке
+    view.unmount();  // «Назад» браузера или другой раздел
+    await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(1));
+    expect(saveLines.mock.calls[0][1][0]).toEqual({ index: "КБ1", art: "XHP-4", pos: 0, per: "4", base: { per: "1" } });
+    await waitFor(() => expect(window.sessionStorage.getItem("erp-spec-unsaved:713К.4")).toContain("XHP-4"));
+
+    show();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Не сохранено «XHP-4»: не сохранено с прошлого раза: Нет связи с ERP");
+    expect(screen.getByLabelText("На 1 шт XHP-4")).toHaveValue("4");
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(2));
+    expect(saveLines.mock.calls[1][1][0]).toEqual({ index: "КБ1", art: "XHP-4", pos: 0, per: "4", base: { per: "1" } });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(window.sessionStorage.getItem("erp-spec-unsaved:713К.4")).toBeNull();
+  });
+
+  it("«Убрать» отменяет отложенную строку: в ячейке снова значение сервера", async () => {
+    window.sessionStorage.setItem("erp-spec-unsaved:713К.4", JSON.stringify([
+      { index: "КБ1", art: "XHP-4", pos: 0, text: "Нет связи с ERP", cells: { per: "4" }, base: { per: "1" } },
+    ]));
+    const saveLines = vi.spyOn(projectSpecApi, "saveLines").mockResolvedValue(ok());
+    show();
+    expect(screen.getByLabelText("На 1 шт XHP-4")).toHaveValue("4");
+    fireEvent.click(await screen.findByRole("button", { name: "Убрать" }));
+    expect(screen.getByLabelText("На 1 шт XHP-4")).toHaveValue("1");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(window.sessionStorage.getItem("erp-spec-unsaved:713К.4")).toBeNull();
+    expect(saveLines).not.toHaveBeenCalled();
+  });
+
+  it("предупреждение о заявке уходит, когда карточка её больше не называет (пересчитали в другом месте)", async () => {
+    const stale = { ...card, kit_stale: [{ index: "КБ1", no: "REQ.26.0000001", status: "Новая" }] } as unknown as KitsetCard;
+    const view = render(<SpecTab card={stale} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} />);
+    expect(await screen.findByRole("button", { name: "Пересчитать заявку REQ.26.0000001" })).toBeInTheDocument();
+    view.rerender(<SpecTab card={{ ...stale, kit_stale: [] } as unknown as KitsetCard} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} />);
+    await waitFor(() => expect(screen.queryByText(/осталась со старым количеством/)).toBeNull());
   });
 });

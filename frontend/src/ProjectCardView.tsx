@@ -187,7 +187,6 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   // «Спецификация», раз открытая, остаётся смонтированной (скрытой): её очередь и несохранённые строки переживают смену вкладки.
   const specOpened = useRef(false);
   if (tab === "spec") specOpened.current = true;
-  const [askLeave, setAskLeave] = useState(false);
   // «Где сейчас» и строка фактов (UX 09.12.2026): срок, осталось, изготовлено / отгружено, строка на каждую КБ.
   const [now, setNow] = useState<ProjectNow | null>(null);
   // Доставка по КБ — только тому, кому открыта отгрузка (как на доске приёмки).
@@ -288,7 +287,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     if (assembly?.techcard && assembly.techcard.stages > 0) setTab(`tc:${index}`);
   }
 
-  const toList = <button className="secondary small" onClick={() => { if (specSaves.unsaved(card?.project ?? project)) setAskLeave(true); else back(); }}>← Проекты</button>;
+  const toList = <button className="secondary small" onClick={() => back()}>← Проекты</button>;
   if (missing) return <section className="page projects-page">
     <header className="page-head">{toList}<h1>{project}</h1></header>
     <div className="warning-inline kit-missing" role="alert">
@@ -388,14 +387,6 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     {specOpened.current && <div hidden={tab !== "spec"}>
       <SpecTab card={card} canEdit={canEdit} setNote={setNote} setWarning={setWarning} reload={load} />
     </div>}
-    {askLeave && <PageWindow label="Несохранённые правки" size="confirm" close={() => setAskLeave(false)}><div className="panel">
-      <h2>Уйти без сохранения?</h2>
-      <p>В «Спецификации» есть несохранённые строки: если уйти к списку проектов сейчас, правки пропадут.</p>
-      <div className="form-actions">
-        <button type="button" className="secondary danger-text" onClick={() => { setAskLeave(false); back(); }}>Уйти без сохранения</button>
-        <button type="button" className="primary" onClick={() => { setAskLeave(false); showTab("spec"); }}>Вернуться к правке</button>
-      </div>
-    </div></PageWindow>}
     {tab === "gen" && canGen && <GenTab card={card} principal={principal} openDrawing={(index) => setTab(`hn:${index}`)} index={genIndex} pick={setGenIndex} builtId={builtDrafts[genIndex] || ""}
       onBuiltChange={(id) => setBuiltDrafts((current) => ({ ...current, [genIndex]: id }))}
       done={(index) => { void load(); setTab(`tc:${index}`); setNote(`Техкарта ${index} готова — открыта вкладка «ТК ${index}».`); }} />}

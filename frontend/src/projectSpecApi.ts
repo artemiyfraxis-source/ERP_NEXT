@@ -23,6 +23,8 @@ export interface SpecLinesSaved {
 export interface SpecLineEdit {
   index: string;
   art: string;
+  /** Место строки в КБ: две строки одного артикула правятся каждая своя. */
+  pos?: number;
   per?: string;
   scrap?: string;
   name?: string;

@@ -424,9 +424,20 @@ def _card(request: Request, kitset: Kitset) -> dict:
                     "package": component.lot.package,
                 },
                 "reserve": _reserve_json(reserves.get(reserve_flow.row_key(assembly.index, component.article))),
-            } for component in assembly.components],
+                "pos": pos,
+            } for pos, component in enumerate(assembly.components)],
         } for assembly in kitset.assemblies],
+        # Открытые заявки на комплектацию со старым количеством: пересчитаны где угодно — здесь их больше нет.
+        "kit_stale": _kit_stale(kitset, facts.fulfillment, units),
     }
+
+
+def _kit_stale(kitset: Kitset, requests, units) -> list[dict[str, str]]:
+    try:
+        return reserve_flow.open_stale_kits(kitset, requests, reference_units=units)
+    except Exception:  # noqa: BLE001 — the card opens without the warning rather than not at all
+        logging.exception("kitset card %s: stale kit requests", kitset.project)
+        return []
 
 
 def _reserve_json(reserves) -> dict | None:
@@ -462,6 +473,8 @@ class LinePayload(BaseModel):
     # Что экран видел в ячейках перед правкой ({ячейка: значение}): ячейку, которую с тех пор изменили, сервер не
     # перезаписывает — 409 `{message, conflict, current}` (ревью #1463). Экран шлёт только изменённые ячейки.
     base: dict[str, Any] | None = None
+    # Место строки в КБ (`pos` карточки): две строки одного артикула в КБ правятся каждая своя.
+    pos: Annotated[int, Field(ge=0, le=10000)] | None = None
 
 
 class LinesPayload(BaseModel):

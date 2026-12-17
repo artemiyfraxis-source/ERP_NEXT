@@ -141,6 +141,17 @@ def _cell_text(component: "KitComponent", field: str) -> str:
     return str(getattr(component, field))
 
 
+def _seen_number(value: object) -> Decimal | None:
+    """A number the screen showed, read without the input bounds: a stored «-2» or «150» (imports have no bounds) must
+    still match, or the row could never be corrected."""
+    text = re.sub(r"\s", "", str(value if value is not None else "")).replace(",", ".")
+    try:
+        number = Decimal(text) if text else Decimal("0")
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
 def _check_base(component: "KitComponent", base: Mapping[str, Any], who: str) -> None:
     """The cells the person's screen read before the edit (`base`) must still be what is stored: a cell somebody changed
     meanwhile is refused with what is there now — two tabs never overwrite each other's cell silently. Cells not in
@@ -152,14 +163,11 @@ def _check_base(component: "KitComponent", base: Mapping[str, Any], who: str) ->
             same = _same_lot(component.lot, seen)
         elif field in ("per", "scrap"):
             stored = component.per_unit if field == "per" else (component.scrap_pct or Decimal("0"))
-            try:
-                same = edit_number(seen, field) == stored
-            except KitsetFieldError:
-                same = False
+            same = _seen_number(seen) == stored
         else:
             same = str(seen if seen is not None else "") == str(getattr(component, field))
         if not same:
-            by = f" ({who})" if who else ""
+            by = f" (карточку последним сохранял(а) {who})" if who else ""
             current: object = (
                 None if component.lot is None else {
                     "lot_id": str(component.lot.lot_id or ""), "warehouse": component.lot.warehouse,
@@ -451,17 +459,35 @@ class Kitset:
         per/scrap/name/link/lot missing or None = unchanged; lot {} or "" clears the binding (the person changed their
         mind). per/scrap are checked (`edit_number`): a wrong number refuses the whole save, it is never stored as 0.
         `base` {cell: value the screen read} — a cell changed since is refused (`KitsetCellConflict`).
+        `pos` — the row's place in its КБ (the card gives it): two rows of one article in a КБ are edited one by one;
+        a `pos` whose row is not that article any more is refused (`KitsetCellConflict`, «row»). Without `pos` every
+        row of the article in the КБ is edited, as before.
         """
         wanted: dict[tuple[str, str], dict[str, Any]] = {}
+        placed: dict[tuple[str, int], dict[str, Any]] = {}
         for edit in edits:
-            key = (str(edit.get("index") or "").strip(), str(edit.get("art") or "").strip())
-            wanted[key] = edit
+            index, art = str(edit.get("index") or "").strip(), str(edit.get("art") or "").strip()
+            if edit.get("pos") is not None:
+                try:
+                    pos = int(edit["pos"])
+                except (TypeError, ValueError) as error:
+                    raise KitsetValidationError("Место строки передано не числом") from error
+                assembly = self.assembly(index)
+                found = assembly.components[pos] if assembly is not None and 0 <= pos < len(assembly.components) else None
+                if found is None or found.article != art:
+                    raise KitsetCellConflict(
+                        f"Строки {index or 'КБ'} изменились с момента загрузки — «{art}» не на прежнем месте. Обновите страницу.",
+                        "row", None,
+                    )
+                placed[(assembly.index, pos)] = edit
+            else:
+                wanted[(index, art)] = edit
         updated = 0
         assemblies = []
         for assembly in self.assemblies:
             components = []
-            for component in assembly.components:
-                edit = wanted.get((assembly.index, component.article))
+            for pos, component in enumerate(assembly.components):
+                edit = placed.get((assembly.index, pos)) or wanted.get((assembly.index, component.article))
                 if edit is None:
                     components.append(component)
                     continue

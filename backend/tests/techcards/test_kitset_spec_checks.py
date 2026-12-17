@@ -135,6 +135,73 @@ def test_an_edit_under_an_open_kit_request_names_it_and_the_same_run_recounts_it
     after = client.get("/api/techcards/kitsets/708К.4").json()
     assert (after["version"], after["assemblies"][0]["run_manual"]) == (card["version"], False)
     assert again.json()["res"]["version"] == card["version"]
+    assert after["kit_stale"] == []  # recounted: the card no longer warns
+
+
+def test_the_card_warns_about_an_open_request_until_it_is_recounted_anywhere(kitset_api):
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1"]}).status_code == 200
+    assert client.get("/api/techcards/kitsets/708К.4").json()["kit_stale"] == []
+    assert _edit(client, per="6").status_code == 200
+    card = client.get("/api/techcards/kitsets/708К.4").json()
+    assert card["kit_stale"] == [{"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая"}]
+    assert _edit(client, per="1,5").status_code == 200  # back to what the request holds
+    assert client.get("/api/techcards/kitsets/708К.4").json()["kit_stale"] == []
+
+
+def _store_rows(mutate):
+    with app.state.techcards_uow_factory() as uow:
+        kitset = uow.kitsets.get("708К.4")
+        uow.kitsets.save(mutate(kitset))
+        uow.commit()
+
+
+def test_a_stored_value_outside_the_bounds_can_still_be_corrected(kitset_api):
+    """An import stored «-2» and «150» (imports have no bounds): the screen shows them and must be able to fix them."""
+    from dataclasses import replace
+
+    client, _lot = kitset_api
+    _load(client)
+
+    def broken(kitset):
+        kb1 = kitset.assembly("КБ1")
+        rows = tuple(replace(row, per_unit=Decimal("-2"), scrap_pct=Decimal("150")) if row.article == WIRE else row
+                     for row in kb1.components)
+        return replace(kitset, assemblies=(replace(kb1, components=rows), *kitset.assemblies[1:]))
+
+    _store_rows(broken)
+    assert (_wire(client)["per"], _wire(client)["scrap"]) == ("-2", "150")
+    fixed = _edit(client, per="1", scrap="5", base={"per": "-2", "scrap": "150"})
+    assert fixed.status_code == 200, fixed.text
+    assert (_wire(client)["per"], _wire(client)["scrap"]) == ("1", "5")
+
+
+def test_two_rows_of_one_article_in_a_kb_are_edited_each_by_its_place(kitset_api):
+    from dataclasses import replace
+
+    client, _lot = kitset_api
+    _load(client)
+
+    def doubled(kitset):
+        kb1 = kitset.assembly("КБ1")
+        wire = next(row for row in kb1.components if row.article == WIRE)
+        rows = (*kb1.components, replace(wire, per_unit=Decimal("4")))
+        return replace(kitset, assemblies=(replace(kb1, components=rows), *kitset.assemblies[1:]))
+
+    _store_rows(doubled)
+    rows = [item for item in client.get("/api/techcards/kitsets/708К.4").json()["assemblies"][0]["components"] if item["art"] == WIRE]
+    assert [(row["pos"], row["per"]) for row in rows] == [(0, "1.5"), (2, "4")]
+
+    second = client.put(LINES, json={"edits": [{"index": "КБ1", "art": WIRE, "pos": 2, "per": "5", "base": {"per": "4"}}]})
+    assert second.status_code == 200, second.text
+    first = client.put(LINES, json={"edits": [{"index": "КБ1", "art": WIRE, "pos": 0, "per": "2", "base": {"per": "1,5"}}]})
+    assert first.status_code == 200, first.text
+    rows = [item for item in client.get("/api/techcards/kitsets/708К.4").json()["assemblies"][0]["components"] if item["art"] == WIRE]
+    assert [row["per"] for row in rows] == ["2", "5"]
+
+    moved = client.put(LINES, json={"edits": [{"index": "КБ1", "art": WIRE, "pos": 1, "per": "9"}]})
+    assert moved.status_code == 409 and moved.json()["detail"]["conflict"] == "row"
 
 
 @pytest.mark.parametrize("status", ["PARTLY_ISSUED", "READY", "ISSUED", "RETURNED", "DONE"])
@@ -243,7 +310,10 @@ def test_a_cell_changed_from_another_screen_is_not_overwritten_and_other_cells_m
     assert stale.status_code == 409
     detail = stale.json()["detail"]
     assert (detail["conflict"], detail["current"]) == ("per", "2")
-    assert detail["message"] == "«На 1 шт» у UL1007 22AWG уже изменили (Технолог): сейчас «2». Ваше значение не записано."
+    assert detail["message"] == (
+        "«На 1 шт» у UL1007 22AWG уже изменили (карточку последним сохранял(а) Технолог): сейчас «2». "
+        "Ваше значение не записано."
+    )
     assert _wire(client)["per"] == "2"
 
     merged = _edit(client, name="Провод красный", base={"name": _wire(client)["name"]})  # another cell of the row
