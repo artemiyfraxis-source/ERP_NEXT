@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { BoardTask, HandOverCheck, ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShift, ProductionSkill, ProductionTask } from "./api";
+import type { BoardTask, HandOverCheck as ApiHandOverCheck, ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShift, ProductionSkill, ProductionTask } from "./api";
 import { parseDecimal } from "./decimalInput";
 import { formatDayMonth } from "./format";
 import {
-  DEFAULT_SHIFT, absenceOver, defaultPieces, dayHours, fractionToMoment, handOverLoss, inRange, loadWindow, localClock, madeLeft, momentsText,
-  opProgress, packLanes, planWindowText, remainderOf, sharesOf, shiftHours, shopDay, timeToFraction, workingDay, type LoadClock, type PackedItem,
+  DEFAULT_SHIFT, absenceOver, defaultPieces, fractionToMoment, handOverLoss, inRange, loadWindow, localClock, madeLeft, momentsText,
+  opProgress, packLanes, planWindowText, remainderOf, sharesOf, shiftHours, shopDay, timeToFraction, windowDayHours, windowsOf, workingDay, type LoadClock, type PackedItem,
 } from "./masterBoardModel";
 import { PageWindow } from "./PageWindow";
 import { operationName } from "./PfTaskBlocks";
@@ -14,6 +14,7 @@ import { taskItemLabel } from "./productionGraph";
 import { DRAG_BAR, DRAG_PF, type GhostSlot, type PfKey } from "./resourceBoardTypes";
 import { pfKey } from "./pfGraph";
 import "./resourceBoard.css";
+import "./resourceGantt.css";
 
 /* Гант по людям (владелец, 07.12.2026, прототип «Ресурсное планирование»): строка — монтажник, полосы — его доли ПФ по дням,
    цвет — проект, красная линия — сейчас. Бросок ПФ со схемы или полосы на строку человека — назначить/перенести.
@@ -22,6 +23,10 @@ import "./resourceBoard.css";
    списком под Гантом с «Вернуть на распределение». Время — настоящие моменты (часы цеха), подписи — по часам смотрящего. */
 
 export const HANDOVER_SITE = "ЖУК";
+
+/** Группа резки, где строки задания ещё стоят (GET /tasks/{id}/handover, PB-BOARD): пока она есть, передача на другую площадку откажет. */
+export interface HandOverCuttingGroup { id: string; number: string; kind_name?: string; site?: string; state?: string }
+export type HandOverCheck = ApiHandOverCheck & { cutting_groups?: HandOverCuttingGroup[] };
 
 export interface BarActions {
   /** «Снять» — окно подтверждения у доски. */
@@ -90,7 +95,11 @@ const ABSENT_LABEL = 14;
 /** Больше трёх наложенных полос в одном месте — одна полоса «N работ» со списком (шириной не меньше 28 px). */
 const MAX_LANES = 3;
 const CLUSTER_PX = 28;
-const STATE_WORD: Record<BarModel["state"], string> = { done: "сделано", late: "затянулось", run: "в работе", plan: "план", ghost: "предложено" };
+/** Короткая полоса (< 64 px) и зазор до следующей той же КБ (≤ 48 px): такие подряд — одна подписанная полоса «КБ · N работ». */
+const SHORT_PX = 64;
+const GROUP_GAP_PX = 48;
+const GROUP_PX = 104;
+const STATE_WORD: Record<BarModel["state"], string> = { done: "сделано", late: "затянулось", missed: "не начато, срок прошёл", run: "в работе", plan: "план", ghost: "предложено" };
 
 type BarModel = {
   id: string;
@@ -99,7 +108,7 @@ type BarModel = {
   personId: string;
   start: number;
   finish: number;
-  state: "ghost" | "late" | "done" | "run" | "plan";
+  state: "ghost" | "late" | "missed" | "done" | "run" | "plan";
   label: string;
   title: string;
   pf: string;
@@ -122,7 +131,9 @@ function barsOf(person: ProductionOperator, tasks: ProductionTask[], shift: Prod
         const window = loadWindow(task, operation, share, shift, load);
         if (!window) continue;
         const finished = operation.state === "выполнена" || Boolean(share.finished_at);
-        const state = finished ? "done" : window.overrun || window.finish < now ? "late" : share.started_at ? "run" : "plan";
+        // «Затянулось» — взято и не уложилось (владелец 22.10); срок прошёл, а работу не брали — «не начато».
+        const started = Boolean(share.started_at);
+        const state = finished ? "done" : window.overrun || (started && window.finish < now) ? "late" : window.finish < now ? "missed" : started ? "run" : "plan";
         const pieces = share.quantity != null && share.quantity < task.quantity ? ` · ${share.quantity} шт` : "";
         const away = finished ? undefined : absenceOver(person.id, window.start, window.finish, load.absences);
         result.push({
@@ -131,7 +142,7 @@ function barsOf(person: ProductionOperator, tasks: ProductionTask[], shift: Prod
           // Бригадную долю (без штук, в бригаде не один) сервер переносить не даёт — её не тащим.
           crew: share.quantity == null && (operation.shares?.length ?? 0) > 1,
           away,
-          title: `${taskItemLabel(task)} · ${operationName(operation)} · ${planWindowText(share.planned_start, share.planned_finish)}${window.overrun ? " · затянулось" : ""}${away ? ` · в отсутствие (${away.kind} до ${formatDayMonth(away.to_date)})` : ""}`,
+          title: `${taskItemLabel(task)} · ${operationName(operation)} · ${planWindowText(share.planned_start, share.planned_finish)}${state === "late" ? " · затянулось" : state === "missed" ? " · не начато, срок прошёл" : ""}${away ? ` · в отсутствие (${away.kind} до ${formatDayMonth(away.to_date)})` : ""}`,
         });
       }
     }
@@ -141,6 +152,47 @@ function barsOf(person: ProductionOperator, tasks: ProductionTask[], shift: Prod
 
 function usesTouch() {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+}
+
+/** Единицы строки: короткие (< 64 px) полосы одной КБ подряд — одна единица; сделанное и несделанное не смешивается, ждущие и затянувшиеся
+ *  остаются своими полосами (красное не прячется в группе). Индексы единиц — по порядку начала. Ширина полосы неизвестна — по одной. */
+function groupShort(all: BarModel[], spans: Array<{ start: number; width: number }>, laneWidth: number): number[][] {
+  const order = all.map((_, index) => index).sort((a, b) => spans[a].start - spans[b].start || a - b);
+  const units: number[][] = [];
+  const ends: number[] = [];
+  const keys: string[] = [];
+  for (const index of order) {
+    const bar = all[index];
+    const end = spans[index].start + spans[index].width;
+    const mergeable = laneWidth > 0 && !bar.ghost && bar.state !== "late" && bar.state !== "missed" && spans[index].width * laneWidth < SHORT_PX;
+    const key = mergeable ? `${bar.task.id}|${bar.state === "done"}` : "";
+    const at = units.length - 1;
+    if (key && at >= 0 && keys[at] === key && (spans[index].start - ends[at]) * laneWidth <= GROUP_GAP_PX) {
+      units[at].push(index);
+      ends[at] = Math.max(ends[at], end);
+    } else {
+      units.push([index]);
+      ends.push(end);
+      keys.push(key);
+    }
+  }
+  return units;
+}
+
+/** «Свободно N ч»: только время впереди — от «сейчас» до конца периода, минус окна планов в этом отрезке (часы и дни позади не считаются). */
+function freeHours(personId: string, days: string[], now: number, tasks: ProductionTask[], shift: ProductionShift, load: LoadClock,
+  absences: ProductionAbsence[], holidays: string[]) {
+  const windows = windowsOf(personId, tasks, shift, "", load);
+  let free = 0;
+  for (const day of days) {
+    const absent = absences.some((item) => item.operator_id === personId && item.from_date <= day && day <= item.to_date);
+    if (!workingDay(day, shift, holidays) || absent) continue;
+    const left = windowDayHours(now, Infinity, day, shift);
+    if (left <= 0) continue;
+    const busy = windows.reduce((sum, window) => sum + windowDayHours(Math.max(window.start, now), window.finish, day, shift), 0);
+    free += Math.max(0, left - busy);
+  }
+  return free;
 }
 
 /** Ширина полосы времени (px): по ней минимальная ширина полосы в долях — 12 px мышью, 40 px пальцем. */
@@ -193,29 +245,36 @@ export function ResourceGantt(props: ResourceGanttProps) {
       title: `Предложено автораспределением: ${localClock(ghost.start)}–${localClock(ghost.finish)}`,
     }));
     const all = [...bars, ...ghostBars];
-    // Отрезки в долях ширины с минимальной шириной: по ним подстроки — короткие и наложенные полосы не прячутся друг под другом.
-    const spans = all.map((bar) => {
+    // Отрезки в долях ширины с минимальной шириной. Короткие подряд работы одной КБ — одна единица (полоса «КБ · N работ»),
+    // остальное — по одной; по единицам строятся подстроки, плотные кучки — «N работ».
+    const raw = all.map((bar) => {
       const start = timeToFraction(bar.start, days, shift);
-      const width = Math.max(timeToFraction(bar.finish, days, shift) - start, minWidth);
-      return { start: Math.max(0, Math.min(start, 1 - width)), finish: Math.max(0, Math.min(start, 1 - width)) + width };
+      return { start, width: Math.max(timeToFraction(bar.finish, days, shift) - start, minWidth) };
     });
-    const { items, count } = packLanes(spans, MAX_LANES, Math.max(minWidth, lane.width > 0 ? CLUSTER_PX / lane.width : 0.01), (index) => all[index].state !== "done");
+    const units = groupShort(all, raw, lane.width);
+    const spans = units.map((unit) => {
+      const first = raw[unit[0]];
+      const last = unit.reduce((end, index) => Math.max(end, raw[index].start + raw[index].width), 0);
+      const width = Math.max(last - first.start, unit.length > 1 && lane.width > 0 ? GROUP_PX / lane.width : 0, minWidth);
+      const start = Math.max(0, Math.min(first.start, 1 - width));
+      return { start, finish: start + width };
+    });
+    const { items, count } = packLanes(spans, MAX_LANES, Math.max(minWidth, lane.width > 0 ? CLUSTER_PX / lane.width : 0.01), (index) => all[units[index][0]].state !== "done");
     const away = absences.filter((item) => item.operator_id === person.id && item.from_date <= last && item.to_date >= first);
-    let free = 0;
-    for (const day of days) {
-      const absent = absences.some((item) => item.operator_id === person.id && item.from_date <= day && day <= item.to_date);
-      if (!workingDay(day, shift, holidays) || absent) continue;
-      free += Math.max(0, capacity - dayHours(person.id, day, tasks, shift, load));
-    }
+    const free = freeHours(person.id, days, now, tasks, shift, load, absences, holidays);
     const top = pad + (away.length ? ABSENT_LABEL : 0);
     const barHeight = count === 1 ? geometry.single : geometry.step - 2;
     const height = top + (count === 1 ? barHeight : count * geometry.step - 2) + pad;
-    return { person, bars, all, items, count, away, free, top, barHeight, height };
+    return { person, bars, all, units: units.map((unit) => unit.map((index) => all[index])), items, count, away, free, top, barHeight, height };
   });
 
+  const anyMissed = rows.some((row) => row.bars.some((bar) => bar.state === "missed"));
+  const anyGroup = rows.some((row) => row.units.some((unit) => unit.length > 1));
+  const stateNote = anyMissed || anyGroup;
   const popBar = popup ? rows.flatMap((row) => row.bars).find((bar) => bar.id === popup) ?? null : null;
-  const popCluster = popup?.startsWith("cluster|") ? rows.flatMap((row) => row.items.filter((item) => item.members.length > 1)
-    .map((item) => ({ id: clusterId(row.person.id, row.all[item.members[0]].id), bars: item.members.map((index) => row.all[index]) })))
+  const popCluster = popup?.startsWith("cluster|") ? rows.flatMap((row) => row.items.map((item) => ({ item, row, bars: item.members.flatMap((index) => row.units[index]) }))
+    .filter((entry) => entry.bars.length > 1)
+    .map((entry) => ({ id: clusterId(row.person.id, entry.bars[0].id), bars: entry.bars, group: new Set(entry.bars.map((bar) => bar.task.id)).size === 1 })))
     .find((item) => item.id === popup) ?? null : null;
   const handingTask = handing ? tasks.find((item) => item.id === handing && !item.handed_to && item.status === "Запущено") : undefined;
   const handed = tasks.filter((item) => item.handed_to && item.status === "Запущено");
@@ -311,8 +370,9 @@ export function ResourceGantt(props: ResourceGanttProps) {
   }
 
   function itemNode(row: (typeof rows)[number], item: PackedItem) {
-    if (item.members.length > 1) return clusterNode(row, item);
-    const bar = row.all[item.members[0]];
+    const bars = item.members.flatMap((index) => row.units[index]);
+    if (bars.length > 1) return clusterNode(row, item, bars);
+    const bar = bars[0];
     const width = item.finish - item.start;
     const thin = row.count > 1;
     // Подпись по ширине полосы: две строки «КБ · ПФ», только КБ или пусто (подробности — в подсказке и окне полосы).
@@ -335,20 +395,25 @@ export function ResourceGantt(props: ResourceGanttProps) {
       onClick={(event) => { if (pickMode) return; event.stopPropagation(); setPopup(popup === bar.id ? null : bar.id); }}>{body}</button>;
   }
 
-  /** «N работ»: плотная кучка наложенных полос (например, сделанное одним разом) — одна полоса, по щелчку — список. */
-  function clusterNode(row: (typeof rows)[number], item: PackedItem) {
-    const bars = item.members.map((index) => row.all[index]);
+  /** Несколько работ одной полосой. Короткие подряд работы одной КБ — «999К.3 КБ1 · 6 работ» (подпись КБ и число); плотная кучка
+   *  наложенных (в т.ч. разных КБ) — «N работ». По щелчку — список. */
+  function clusterNode(row: (typeof rows)[number], item: PackedItem, bars: BarModel[]) {
     const id = clusterId(row.person.id, bars[0].id);
     const projects = new Set(bars.map((bar) => bar.task.project));
-    const state = bars.some((bar) => bar.state === "late") ? "late" : bars.every((bar) => bar.state === "done") ? "done" : bars.some((bar) => bar.state === "run") ? "run" : "plan";
+    const sameKb = new Set(bars.map((bar) => bar.task.id)).size === 1;
+    const state = bars.some((bar) => bar.state === "late") ? "late" : bars.some((bar) => bar.state === "missed") ? "missed"
+      : bars.every((bar) => bar.state === "done") ? "done" : bars.some((bar) => bar.state === "run") ? "run" : "plan";
     const width = item.finish - item.start;
-    const classes = ["rb-bar", "rb-cluster", projects.size === 1 ? `p${colors[bars[0].task.project] ?? 1}` : "mix", state, row.count > 1 ? "thin" : "",
+    const classes = ["rb-bar", "rb-cluster", sameKb ? "group" : "", projects.size === 1 ? `p${colors[bars[0].task.project] ?? 1}` : "mix", state, row.count > 1 ? "thin" : "",
       bars.some((bar) => bar.away) ? "away" : "", popup === id || bars.some((bar) => bar.id === popup) ? "sel" : ""].filter(Boolean).join(" ");
+    const kb = bars[0].label;
     return <button type="button" key={id} className={classes} style={place(row, item)} ref={(node) => remember([id, ...bars.map((bar) => bar.id)], node)}
-      title={`${works(bars.length)}: ${bars.map((bar) => `${bar.label} · ${bar.pf}`).join("; ")}`}
-      aria-label={`${works(bars.length)} в одно время`} aria-haspopup="dialog" aria-expanded={popup === id}
+      title={`${sameKb ? `${kb} · ` : ""}${works(bars.length)}: ${bars.map((bar) => sameKb ? bar.pf : `${bar.label} · ${bar.pf}`).join("; ")}`}
+      aria-label={sameKb ? `${kb} · ${works(bars.length)}` : `${works(bars.length)} в одно время`} aria-haspopup="dialog" aria-expanded={popup === id}
       onClick={(event) => { if (pickMode) return; event.stopPropagation(); setPopup(popup === id ? null : id); }}>
-      <b>{width >= 0.045 ? works(bars.length) : bars.length}</b>
+      {sameKb
+        ? <><b>{width >= 0.045 ? kb : bars.length}</b>{width >= 0.045 && <span className="rb-bar-s">{works(bars.length)}</span>}</>
+        : <b>{width >= 0.045 ? works(bars.length) : bars.length}</b>}
     </button>;
   }
 
@@ -415,6 +480,10 @@ export function ResourceGantt(props: ResourceGanttProps) {
         {!people.length && <div className="empty">На участке нет монтажников — отметьте «Монтажник» в карточке сотрудника.</div>}
       </div>
     </div>
+    {stateNote && <div className="rb-gantt-states" aria-label="Состояния полос">
+      {anyMissed && <span><i className="missed" />не начато, срок прошёл</span>}
+      {anyGroup && <span><i className="group" />«КБ · N работ» — короткие работы одной КБ подряд; щелчок открывает список</span>}
+    </div>}
     {handed.length > 0 && <div className="rb-handed" role="group" aria-label={`Отдано в ${HANDOVER_SITE}`}>
       <b className="rb-handed-h">Отдано в {Array.from(new Set(handed.map((item) => item.handed_to))).join(", ")}</b>
       {handed.map((item) => <span key={item.id} className="rb-handed-i">
@@ -423,7 +492,7 @@ export function ResourceGantt(props: ResourceGanttProps) {
           aria-label={`Вернуть на распределение ${item.number}`} onClick={() => props.onHandOver(item, "")}>Вернуть на распределение</button>}
       </span>)}
     </div>}
-    {popCluster && <ClusterPopover key={popCluster.id} bars={popCluster.bars} anchor={barNodes.current.get(popCluster.id) ?? null}
+    {popCluster && <ClusterPopover key={popCluster.id} bars={popCluster.bars} group={popCluster.group} anchor={barNodes.current.get(popCluster.id) ?? null}
       close={() => setPopup(null)} open={(bar) => setPopup(bar.id)} />}
     {popBar && <BarPopover key={popBar.id} bar={popBar} anchor={barNodes.current.get(popBar.id) ?? null} people={people} canEdit={canEdit} busy={Boolean(busy)}
       actions={props} close={() => setPopup(null)} now={now} onHandOver={(task) => setHanding(task.id)} />}
@@ -498,13 +567,14 @@ function Floating({ anchor, label, close, layoutKey, children }: {
 }
 
 /** Список полос кучки «N работ»: каждая строка открывает окно своей полосы. */
-function ClusterPopover({ bars, anchor, close, open }: { bars: BarModel[]; anchor: HTMLElement | null; close: () => void; open: (bar: BarModel) => void }) {
-  return <Floating anchor={anchor} label={`${works(bars.length)} в одно время`} close={close}>
-    <h3>{works(bars.length)} в одно время</h3>
+function ClusterPopover({ bars, group, anchor, close, open }: { bars: BarModel[]; group: boolean; anchor: HTMLElement | null; close: () => void; open: (bar: BarModel) => void }) {
+  const title = group ? `${bars[0].label} · ${works(bars.length)}` : `${works(bars.length)} в одно время`;
+  return <Floating anchor={anchor} label={title} close={close}>
+    <h3>{title}</h3>
     <ul className="rb-pop-list">
       {bars.map((bar) => <li key={bar.id}>
         <button type="button" className={`link-button${bar.away ? " danger-text" : ""}`} onClick={() => open(bar)}>
-          {bar.label} · {bar.pf}
+          {group ? bar.pf : `${bar.label} · ${bar.pf}`}
         </button>
         <span className="rb-pop-l">{momentsText(bar.start, bar.finish)} · {STATE_WORD[bar.state]}{bar.away ? " · в отсутствие" : ""}</span>
       </li>)}
@@ -540,7 +610,8 @@ function BarPopover({ bar, anchor, people, canEdit, busy, actions, close, now, o
     <div className="rb-pop-l">{person?.name ?? "Монтажник"} · {task.number} × {task.quantity} шт</div>
     <div className="rb-pop-l">План <b>{planWindowText(share?.planned_start ?? operation.planned_start, share?.planned_finish ?? operation.planned_finish)}</b></div>
     <div className="rb-pop-l">Факт: сдано <b>{progress.good} из {progress.required}</b>{progress.waiting > 0 ? ` · ${progress.waiting} ждут ОТК` : ""}{share?.started_at ? " · взято в работу" : ""}</div>
-    {bar.state === "late" && <div className="rb-pop-warn">Затянулось — следующая работа сдвинулась</div>}
+    {bar.state === "late" && <div className="rb-pop-warn">Затянулось — взяли в работу, но не уложились в план; следующая работа сдвинулась</div>}
+    {bar.state === "missed" && <div className="rb-pop-warn">Не начато, срок прошёл — монтажник работу не брал</div>}
     {bar.away && <div className="rb-pop-warn">{person?.name ?? "Монтажник"}: {bar.away.kind.toLowerCase()} до {formatDayMonth(bar.away.to_date)} — работа в дни отсутствия, перенесите её</div>}
     {done && <div className="rb-pop-ok">Сделано</div>}
     {!done && !canEdit && <div className="rb-pop-l">Перенести — перетащите полосу на другой день или человека</div>}
@@ -603,7 +674,8 @@ function HandOverWindow({ task, people, busy, close, confirm, load }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- перепроверка — на смену задания или его версии
   }, [task.id, task.version]);
   const open = check?.open_work ?? [];
-  const blocked = open.length > 0;
+  const groups = (check?.cutting_groups ?? []).filter((item) => item.state !== "cancelled");
+  const blocked = open.length > 0 || groups.length > 0;
   async function send() {
     setSending(true);
     setError("");
@@ -632,8 +704,15 @@ function HandOverWindow({ task, people, busy, close, confirm, load }: {
         <li>Задание останется видно под Гантом и в панели «Проекты» с отметкой «отдано в {HANDOVER_SITE}». «Вернуть на распределение»
           вернёт его на доску, но назначения и план не восстановятся — их нужно будет расставить заново.</li>
       </ul>
-      {blocked && <p className="danger-text rb-handover-block">Сначала завершите или отмените начатую работу:{" "}
+      {open.length > 0 && <p className="danger-text rb-handover-block">Сначала завершите или отмените начатую работу:{" "}
         {open.map((item) => `${item.operator_name || "монтажник"} — этап ${item.position} «${item.stage}»`).join("; ")}.</p>}
+      {groups.length > 0 && <div className="danger-text rb-handover-block" role="alert">
+        Передача на другую площадку невозможна, пока строки стоят в группе резки:
+        <ul className="rb-handover-groups">
+          {groups.map((item) => <li key={item.id}>В группе резки <b>{item.number}</b>{item.kind_name ? ` (${item.kind_name.toLowerCase()})` : ""} — отделите строку в{" "}
+            <a href="?section=myops" target="_blank" rel="noopener">«Резка»</a>.</li>)}
+        </ul>
+      </div>}
       {error && <p className="danger-text" role="alert">{error}</p>}
       <div className="form-actions">
         <button type="button" className="secondary" disabled={sending} onClick={close}>Отмена</button>
