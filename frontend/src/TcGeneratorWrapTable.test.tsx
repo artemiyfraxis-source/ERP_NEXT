@@ -119,6 +119,8 @@ it("G1: layer «на ствол» — one piece by its own length, put on in the
   expect(table.getByLabelText("Длина на изделие")).toBeInTheDocument();
   expect(table.getByText(/на ствол одним отрезком, в изделии после ветвей, до разъёмов стороны В/)).toBeInTheDocument();
   expect(await screen.findByText(/на ствол — /)).toBeInTheDocument();
+  // Норма карты — на короткий отрезок: время трубки на ствол ставит технолог.
+  expect(screen.getByText("норма не задана — поставьте")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("switch", { name: /Нитяной бандаж/ }));
   expect(screen.getByLabelText("Где бандаж")).toHaveDisplayValue("Оба конца трубки ствола");
   expect(screen.getByLabelText("Мест бандажа")).toHaveAttribute("placeholder", "2");

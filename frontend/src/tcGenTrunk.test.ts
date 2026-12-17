@@ -26,7 +26,8 @@ const TEMPLATES: Tmpl[] = ([
 const ter: TerRec = { article: "КТ-16", step: "4,2", strip: "3", lPlus: "5", lMinus: "", applicator: "", awgFrom: "", awgTo: "", mm2From: "0,5", mm2To: "1,5",
   fields: { terArticle: "КТ-16", terSeries: "РШ" } };
 const data = (extra: Comp[] = [], templates = TEMPLATES): GenData => ({
-  assemblyInfo: { "Индекс": "КБ9", "Наименование": "Кабельная сборка Пример-4", "Кол-во": "8" }, templates, ops: [], coaxRecords: [],
+  assemblyInfo: { "Индекс": "КБ9", "Наименование": "Кабельная сборка Пример-4", "Кол-во": "8" }, templates,
+  ops: [{ opNumber: "INS_TUT", opName: "Монтаж", tOp: "3", tPrep: "120", tMachine: "0" }], coaxRecords: [],
   wireDia: null, coaxCableDia: null, calcOps: [], components: [...KIT, ...extra], terRecords: [ter],
 });
 
@@ -73,6 +74,15 @@ describe("рукав на ствол", () => {
     const trunk = cfg.ops.find((o) => o.opKey === "trunk")!;
     expect(trunk).toMatchObject({ type: "insWrap", wrapKind: "tube", wrapCut: true, wrapArt: "Трубка ТВ-40 15мм белая", wrapLen: "1200", templateId: "ins-tut" });
     expect(trunk.label).toBe("Надеть трубку ПВХ на ствол — ТВ-40 15мм белая, 1200 мм");
+    // Норма INS_TUT — на короткий отрезок: время на ствол не берётся («норма не задана — поставьте»), своё — остаётся.
+    expect(trunk.tOp).toBe("");
+    expect(trunk.tPrep).toBe("120");
+    expect(cfg.ops.find((o) => o.opKey === "braidA1")!.tOp).toBe("3");
+    const g = makeGen(D, S), spec = g.getActiveOps().find((o) => o.opKey === "trunk")!;
+    expect(g.opRow(spec).noNorm).toBe(true);
+    const own = { ...S, times: { ...S.times, trunk: { tmpl: "ins-tut", tPrep: "120", tOp: "40", tMachine: "" } } };
+    expect(build(D, own).ops.find((o) => o.opKey === "trunk")!.tOp).toBe("40");
+    expect(makeGen(D, own).opRow(spec).noNorm).toBe(false);
     // Ни одна ветвь не надевает Ø15.
     expect(cfg.ops.filter((o) => o.type === "insWrap" && o.wrapArt === "Трубка ТВ-40 15мм белая")).toHaveLength(1);
   });
@@ -112,21 +122,21 @@ describe("нитяной бандаж", () => {
     expect(lace).toMatchObject({ type: "lace", templateId: "ins-lace", places: 2, end: "оба конца трубки ТВ-40 15мм белая на стволе",
       material: { art: "Нитки", name: "Нитки", qty: 1, unit: "шт" } });
     expect(lace.distanceMm).toBeUndefined();
+    expect(lace.cover).toBeUndefined();
     expect(lace.label).toBe("Нитяной бандаж — 2 места: оба конца трубки ТВ-40 15мм белая на стволе");
     expect(keys(ops(D, S))).not.toContain("heatLace");
     const v = makeGen(D, S).validate(); expect(v.error).toBe(""); expect(v.unusedOther).toEqual([]);
   });
 
-  it("ТУТ поверх бандажа: отрезки в «Резке трубок» (длина — строка в метрах поровну на места), усадка после бандажа", () => {
+  it("ТУТ поверх бандажа: отрезки в «Резке трубок» (длина — строка в метрах поровну на места), надевает и усаживает лист бандажа", () => {
     const D = data([SHRINK]), S = form(D, { lace: { tut: "ТУТ 18/6мм, черная", dist: "10" } });
     const cfg = build(D, S);
     const list = keys(ops(D, S));
     expect(cfg.ops.find((o) => o.opKey === "cutTubes")).toMatchObject({ tutParts: [{ art: "ТУТ 18/6мм, черная", name: "ТУТ 18/6мм, черная", count: 2, len: "50" }] });
     expect(cfg.route.edges.find((e) => e.from === "pf-tubes")).toMatchObject({ to: "pf-final", item: "ТУТ 18/6 — 2 шт" });
-    expect(list.indexOf("heatLace")).toBe(list.indexOf("lace") + 1);
-    const heat = cfg.ops.find((o) => o.opKey === "heatLace")!;
-    expect(heat).toMatchObject({ type: "heatTut", templateId: "heat-tyt-short", tutCount: 2, tutArt: "ТУТ 18/6мм, черная" });
-    expect(cfg.ops.find((o) => o.opKey === "lace")).toMatchObject({ distanceMm: "10" });
+    // Своей операции усадки нет: карта HEAT_* — про паяное соединение; усадку по полю `cover` пишет лист бандажа.
+    expect(list.some((key) => /heat/i.test(key))).toBe(false);
+    expect(cfg.ops.find((o) => o.opKey === "lace")).toMatchObject({ distanceMm: "10", cover: { art: "ТУТ 18/6мм, черная", name: "ТУТ 18/6мм, черная", lengthMm: "50" } });
   });
 
   it("места: свои, по «Где» и по чертежу", () => {
@@ -147,7 +157,9 @@ describe("нитяной бандаж", () => {
     expect(w(D, form(D, { lace: { tut: "ТУТ 99/1" } }))).toMatch(/выбранной ТУТ «ТУТ 99\/1» нет в составе/);
     const noCard = data([], TEMPLATES.filter((t) => t.id !== "ins-lace"));
     expect(w(noCard, form(noCard))).toMatch(/Нет карты INS_LACE/);
-    expect(w(D, form(D))).not.toMatch(/бандаж|ствол/i);
+    // Расстояние от торца не задано — замечание (не ошибка); заданное — без него.
+    expect(w(D, form(D))).toMatch(/расстояние бандажа от торца не задано/);
+    expect(w(D, form(D, { lace: { dist: "10" } }))).not.toMatch(/бандаж|ствол/i);
   });
 
   it("выключенный бандаж и форма по прежним правилам — без операции", () => {

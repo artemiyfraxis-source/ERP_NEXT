@@ -175,6 +175,39 @@ def test_a_lace_issues_its_thread_counts_its_places_and_names_them_first():
     assert not build(solder(), lace())["warnings"]
 
 
+def test_a_lace_without_a_cover_tube_says_nothing_about_one():
+    operation = build(solder(), lace())["operations"][1]
+    assert "cover" not in operation["fields"]["lace"]
+    assert not any("ТУТ" in text or "Усадить" in text for text in texts(operation))
+    assert not any("термовоздушн" in tool["name"] for tool in operation["card"]["tooling"])
+
+
+def test_a_lace_cover_tube_is_put_on_slid_over_and_checked_by_the_field():
+    operation = build(solder(), lace(cover={"art": "ТУТ 18/6", "name": "ТУТ 18/6 черная", "lengthMm": "50"}))["operations"][1]
+    assert operation["fields"]["lace"]["cover"] == {"name": "ТУТ 18/6 черная", "lengthMm": "50"}
+    steps = operation["card"]["steps"]
+    said = [step["text"] for step in steps]
+    assert said[0].startswith("Места бандажа — 2")
+    assert said[1] == "Надеть на жгут отрезки ТУТ 18/6 черная L 50 мм — 2 шт, по одному на место бандажа, и отодвинуть их от мест бандажа."
+    slide = next(index for index, text in enumerate(said) if text.startswith("Надвинуть отрезок ТУТ 18/6 черная на каждый бандаж"))
+    first_check = next(index for index, step in enumerate(steps) if step["kind"] == "Контроль")
+    # Order: tube on, bandage, tube over the bandage, shrink — then the checks.
+    assert slide == first_check - 2 and said[slide + 1].startswith("Усадить отрезки термовоздушной станцией")
+    assert steps[-1]["kind"] == "Контроль" and steps[-1]["tolerance"] == "по чертежу"
+    assert steps[-1]["text"].startswith("Проверить на каждом бандаже отрезок ТУТ 18/6 черная L 50 мм: бандаж под ним посередине, трубка усажена")
+    assert [tool["name"] for tool in operation["card"]["tooling"] if tool["section"] == "Оборудование"] == [
+        "Станция паяльная термовоздушная (фен) — для усадки ТУТ поверх бандажа"]
+    assert [step["number"] for step in steps] == [str(n) for n in range(1, len(steps) + 1)]
+    # The thread stays the only kit row: the tube pieces come from the tube cut.
+    assert [row["art"] for row in operation["components"]] == ["Нитки 10"]
+
+
+def test_a_cover_without_length_says_by_the_drawing():
+    operation = build(solder(), lace(cover={"name": "ТУТ 18/6"}))["operations"][1]
+    assert operation["fields"]["lace"]["cover"] == {"name": "ТУТ 18/6", "lengthMm": ""}
+    assert any("ТУТ 18/6 (длина — по чертежу) — 2 шт" in text for text in texts(operation))
+
+
 def test_a_pot_issues_its_compound_and_counts_its_places():
     operation = build(solder(), pot())["operations"][1]
     assert operation["components"] == [{"art": "Компаунд К-1", "name": "Компаунд К-1", "norm": "0,15", "unit": "кг"}]

@@ -1792,6 +1792,19 @@ def _places(op: Mapping[str, Any]) -> Decimal:
     return _decimal(op.get("places"))
 
 
+def _lace_cover(op: Mapping[str, Any]) -> dict[str, str] | None:
+    """The shrink tube the drawing lays over each bandage (`cover` of a `lace`: art / name, `lengthMm` per place, G1 17.12);
+    None — no tube: the sheet says nothing about one."""
+    cover = op.get("cover") if op.get("type") == "lace" else None
+    if not isinstance(cover, Mapping):
+        return None
+    name = str(cover.get("name") or cover.get("art") or "").strip()
+    if not name:
+        return None
+    length = _decimal(cover.get("lengthMm"))
+    return {"name": name, "lengthMm": _format(length) if length > 0 else ""}
+
+
 def _shield_bundle(op: Mapping[str, Any]) -> dict[str, str] | None:
     """Screen braids gathered to solder cups (`shieldBundle` of a `solderConn`): contacts as text, the drawing's method
     ("" — not chosen)."""
@@ -1816,6 +1829,8 @@ def _shape_fields(op: Mapping[str, Any]) -> dict[str, Any]:
         fields["lace"] = {"places": int(_places(op)), "end": str(op.get("end") or "").strip(),
                           "distanceMm": _format(op.get("distanceMm")) if _decimal(op.get("distanceMm")) > 0 else "",
                           "material": name}
+        if (cover := _lace_cover(op)) is not None:
+            fields["lace"]["cover"] = cover
     if op.get("type") == "pot":
         fields["pot"] = {"places": int(_places(op)), "material": name}
     if (bundle := _shield_bundle(op)) is not None:
@@ -1882,6 +1897,45 @@ def _numbered(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{**step, "number": str(index)} for index, step in enumerate(steps, start=1)]
 
 
+_SHRINK_NAMED = re.compile(r"\s*(?:тут|ттк|трубк)", re.IGNORECASE)
+
+
+def _lace_cover_steps(steps: list[dict[str, Any]], cover: Mapping[str, str], places: int) -> list[dict[str, Any]]:
+    """The cover tube of a bandage, by the operation's field (the INS_LACE card says nothing about one): put the pieces on
+    before the bandage, slide one over each bandage after tying it, shrink it here and check it. The shrinking is part of
+    this sheet: the shop's shrink cards (HEAT_TYT_short…) speak of a soldered joint and its overlap, not of a bandage."""
+    tube = cover["name"] if _SHRINK_NAMED.match(cover["name"]) else f"ТУТ {cover['name']}"
+    piece = tube + (f" L {cover['lengthMm']} мм" if cover["lengthMm"] else " (длина — по чертежу)")
+    count = f"{places} шт" if places else "по числу мест"
+    put_on = {"number": "", "kind": "Операция", "tolerance": "",
+              "text": f"Надеть на жгут отрезки {piece} — {count}, по одному на место бандажа, и отодвинуть их от мест бандажа."}
+    slide = {"number": "", "kind": "Операция", "tolerance": "",
+             "text": f"Надвинуть отрезок {tube} на каждый бандаж: бандаж — посередине отрезка."}
+    shrink = {"number": "", "kind": "Операция", "tolerance": "по документации изготовителя трубки",
+              "text": "Усадить отрезки термовоздушной станцией (феном) через рефлектор: температура и расход воздуха — по "
+                      "документации изготовителя трубки, от середины к торцам, без местного перегрева; нитки и трубку под "
+                      "ТУТ не прожигать."}
+    check = {"number": "", "kind": "Контроль", "tolerance": "по чертежу",
+             "text": f"Проверить на каждом бандаже отрезок {piece}: бандаж под ним посередине, трубка усажена, плотно облегает "
+                     "бандаж и жгут, без складок, пузырей и прожогов."}
+    at = next((index for index, step in enumerate(steps) if step.get("kind") == "Контроль"), len(steps))
+    return _numbered([*steps[:1], put_on, *steps[1:at], slide, shrink, *steps[at:], check])
+
+
+LACE_SHRINK_TOOL = "Станция паяльная термовоздушная (фен) — для усадки ТУТ поверх бандажа"
+
+
+def _lace_cover_tooling(card: dict[str, Any]) -> None:
+    """A bandage with a cover tube is shrunk on this sheet: the hot-air station joins the equipment (once)."""
+    tooling = list(card.get("tooling") or [])
+    if any(re.search(r"термовоздушн|фен\b", str(tool.get("name") or ""), re.IGNORECASE) for tool in tooling):
+        return
+    number = sum(1 for tool in tooling if tool.get("section") == "Оборудование") + 1
+    tooling.append({"section": "Оборудование", "number": str(number), "name": LACE_SHRINK_TOOL, "inventory_number": "",
+                    "program": "", "parameters": "", "norm": "", "unit": ""})
+    card["tooling"] = tooling
+
+
 def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
     """The card's steps say the data of the new shapes: the bandage places, the potting places, the braids' method."""
     steps = list(card.get("steps") or [])
@@ -1892,6 +1946,9 @@ def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
         text = (f"Места бандажа — {values['places'] or NOT_SET}: {values['end'] or 'по чертежу'}"
                 + (f"; от торца — {values['distanceMm']} мм" if values["distanceMm"] else "") + f". Нить — {name}.")
         steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])
+        if (cover := _lace_cover(op)) is not None:
+            steps = _lace_cover_steps(steps, cover, values["places"])
+            _lace_cover_tooling(card)
     if op.get("type") == "pot":
         text = f"Места заливки — {int(_places(op)) or NOT_SET}. Компаунд — {name}."
         steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])

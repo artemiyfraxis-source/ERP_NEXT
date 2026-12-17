@@ -715,6 +715,11 @@ export type OpSpec = {
   parts?: Array<{ art: string; name: string; qty: number; unit?: string }>; noTooling?: boolean;
   /** Нитяной бандаж (type «lace», G1): мест, где (словами листа), расстояние от торца, мм, нить — строка состава целиком. */
   places?: number; laceEnd?: string; distanceMm?: string; material?: { art: string; name: string; qty: number; unit: string };
+  /** ТУТ поверх бандажа (lace, G1): материал и длина отрезка на место, мм ("" — по чертежу). */
+  cover?: { art: string; name: string; lengthMm: string };
+  /** Норма карты к операции не подходит (рукав на ствол на карте INS_TUT, G1): время не берётся из БД.ОП — «норма не
+   *  задана — поставьте», сборщик ЭТК предупреждает «не задана норма времени». */
+  noNorm?: boolean;
   /** Резка проводов «Сложной сборки»: жилы партии — [строка «Кабели», жила], по ним стрелки к ПФ, что их берут. */
   cutUnits?: Array<[number, number]>;
   /** Монтаж оплётки ветви: оплётку отрезала «Резка оплётки» — материал у резки, здесь его нет. */
@@ -5084,10 +5089,12 @@ export function makeGen(D: GenData, S: GenState) {
     const nt = (v: string) => (v ? String(v).replace(",", ".") : "");
     const own = S.times[spec.opKey];
     const times = own && own.tmpl === templateId ? own
-      : { tmpl: templateId, tPrep: matched ? nt(matched.tPrep) : "", tOp: matched ? nt(matched.tOp) : "", tMachine: matched ? nt(matched.tMachine) : "" };
+      : { tmpl: templateId, tPrep: matched ? nt(matched.tPrep) : "", tOp: matched && !spec.noNorm ? nt(matched.tOp) : "", tMachine: matched ? nt(matched.tMachine) : "" };
     const info = matched ? `✓ БД.ОП: ${matched.opName}${matched.opNumber ? " | " + matched.opNumber : ""}`
       : title.trim() ? "— операция в БД.ОП не найдена, введите времена вручную" : "— выберите шаблон —";
-    return { templateId, matched, times, info };
+    /** Норма не задана (G1): у операции своя норма, а время на штуку не поставлено. */
+    const noNorm = !!spec.noNorm && !String(times.tOp ?? "").trim();
+    return { templateId, matched, times, info, noNorm };
   }
 
   // ── Config ──
@@ -5432,6 +5439,7 @@ export function makeGen(D: GenData, S: GenState) {
         op.places = spec.places || 1; op.end = spec.laceEnd || "";
         if (spec.distanceMm) op.distanceMm = spec.distanceMm;
         if (spec.material) op.material = spec.material;
+        if (spec.cover) op.cover = spec.cover;
       }
       if (spec.type === "seal") { op.sealArt = spec.sealArt; op.sealName = spec.sealName; op.sealQty = spec.sealQty; op.sealPlaces = spec.sealPlaces; }
       // Усадка трубки стороны (поверх разъёма, на месте разделки) — со своей стороной: ПФ на сервере и ключ операции ЭТК

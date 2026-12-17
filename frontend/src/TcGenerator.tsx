@@ -1540,10 +1540,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       <div className="op-card">
         <CardSelect label={`Карточка: ${spec.label}`} value={row.templateId} groups={groups} byId={cards.byId} warn={!row.templateId}
           onChange={(id) => update((current) => ({ ...current, selectedTemplates: { ...current.selectedTemplates, [spec.opKey]: id }, manualTemplates: current.manualTemplates.includes(spec.opKey) ? current.manualTemplates : [...current.manualTemplates, spec.opKey] }))} />
-        {row.matched ? <CheckMark title={`Нормы из БД.ОП: ${row.matched.opName}${row.matched.opNumber ? ` · ${row.matched.opNumber}` : ""}`} />
+        {row.noNorm ? <small className="op-nodb tone-warn" title="Норма карты — на короткий отрезок; для трубки на ствол время ставит технолог">норма не задана — поставьте</small>
+          : row.matched ? <CheckMark title={`Нормы из БД.ОП: ${row.matched.opName}${row.matched.opNumber ? ` · ${row.matched.opNumber}` : ""}`} />
           : <small className="op-nodb">{row.templateId ? "нет в БД.ОП — время вручную" : reworkTab ? "выберите карточку" : "без карточки не войдёт в ТК"}</small>}
       </div>
-      {OP_TIMES.map(([key, , aria]) => <NumInput key={key} unit="сек" min={0} placeholder="0" aria-label={`${aria}: ${spec.label}`}
+      {OP_TIMES.map(([key, , aria]) => <NumInput key={key} unit="сек" min={0} placeholder={row.noNorm && key === "tOp" ? "—" : "0"} aria-label={`${aria}: ${spec.label}`}
         value={row.times[key]} onChange={(event) => setTime(key, event.target.value)} />)}
     </div>;
   }

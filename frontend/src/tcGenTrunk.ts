@@ -5,8 +5,9 @@
  * 1200 мм поверх четырёх жгутов) — тот же слой с «Где: на ствол»: один отрезок длины по чертежу, режется целиком вместе с
  * отрезками ветвей (одна резка рукавов) и надевается в изделии, после трубок ветвей, до монтажа разъёмов стороны В.
  * «Нитяной бандаж» (ГОСТ 23586-96, карта INS_LACE) — места, где (по умолчанию оба конца трубки ствола), расстояние от
- * торца, нить — строка состава целиком (нормы расхода нет), по желанию ТУТ поверх бандажа (резка с трубками, надевает
- * сама карта бандажа — её первый шаг, усадка HEAT_TYT_short). Всё — только по правилам генератора 17.12 (`genRules`).
+ * торца, нить — строка состава целиком (нормы расхода нет), по желанию ТУТ поверх бандажа (поле `cover`: режется с трубками,
+ * надевает, надвигает на бандаж и усаживает лист бандажа — сборщик ЭТК добавляет эти шаги по полю; карты усадки HEAT_* говорят
+ * о паяном соединении, не о бандаже). Всё — только по правилам генератора 17.12 (`genRules`).
  */
 import { normalizeArt_, parseDecimal_, type Comp, type OpSpec, type SleeveKind, type WrapSlot } from "./tcGenLogic";
 
@@ -18,7 +19,6 @@ export type LaceEnd = "both" | "one" | "kd";
 export type LaceState = { on: boolean; places: string; end: LaceEnd; dist: string; thread: string; tut: string; tutLen: string };
 
 export const LACE_CODE_ = "INS_LACE";
-export const LACE_HEAT_CODE_ = "HEAT_TYT_short";
 export const LACE_ENDS_: Array<[LaceEnd, string]> = [["both", "Оба конца трубки ствола"], ["one", "Один конец трубки ствола"], ["kd", "По чертежу"]];
 /** Бандаж по умолчанию (владелец/заказчик не указал места): оба конца трубки ствола, без ТУТ поверх. */
 export const laceDefault_ = (): LaceState => ({ on: true, places: "", end: "both", dist: "", thread: "", tut: "", tutLen: "" });
@@ -84,11 +84,12 @@ export function laceEndText_(lace: LaceState, trunks: TrunkSleeve[], words: Slee
   return `${lace.end === "both" ? "оба конца" : "один конец"} трубки ${tube} на стволе`;
 }
 
-/** Операции изделия: надеть рукава ствола → бандаж → усадка ТУТ поверх бандажа. Ставятся после трубок изделия, до монтажа
- *  разъёмов стороны В (ветви стороны А уже собраны в свои ПФ со своими трубками). */
+/** Операции изделия: надеть рукава ствола → бандаж (с ТУТ поверх и её усадкой, если задана). Ставятся после трубок изделия,
+ *  до монтажа разъёмов стороны В (ветви стороны А уже собраны в свои ПФ со своими трубками). */
 export function trunkOps_(trunks: TrunkSleeve[], lace: LaceState | null, comps: Comp[], words: SleeveWords): OpSpec[] {
   const out: OpSpec[] = trunks.map((t, i) => ({
-    type: "insWrap", opKey: `trunk${i ? i + 1 : ""}`, tmplHint: words.onCard(t.kind), cat: "Монтаж", wrapKind: t.kind, wrapCut: true,
+    // Норма INS_TUT — на короткий отрезок на проводе, не на трубку по всему стволу: время не берётся, его ставит технолог.
+    type: "insWrap", opKey: `trunk${i ? i + 1 : ""}`, tmplHint: words.onCard(t.kind), cat: "Монтаж", wrapKind: t.kind, wrapCut: true, noNorm: true,
     wrapArt: artOf_(t.comp), wrapName: t.comp.name || artOf_(t.comp), wrapLen: t.len, branch: "ствол",
     label: `Надеть ${words.on(t.kind, artOf_(t.comp))} на ствол — ${words.art(t.kind, artOf_(t.comp))}, ${mm_(t.len)}`,
   }));
@@ -102,13 +103,10 @@ export function trunkOps_(trunks: TrunkSleeve[], lace: LaceState | null, comps: 
     type: "lace", opKey: "lace", tmplHint: LACE_CODE_, cat: "Монтаж", places: Math.max(1, places), laceEnd: end,
     ...(dist ? { distanceMm: dist } : {}),
     ...(thread ? { material: { art: artOf_(thread), name: thread.name || artOf_(thread), qty: qty_(thread), unit: thread.unit || "" } } : {}),
+    // ТУТ поверх бандажа (контракт сборщика, G1): её шаги на листе бандажа — только по этому полю.
+    ...(tut ? { cover: { art: artOf_(tut), name: tut.name || artOf_(tut), lengthMm: laceTutLen_(lace, tut, places) } } : {}),
     label: `Нитяной бандаж — ${places || "?"} ${places === 1 ? "место" : places > 1 && places < 5 ? "места" : "мест"}: ${end}${dist ? `, ${dist.replace(".", ",")} мм от торца` : ""}${tut ? `, поверх ${artOf_(tut)}` : ""}`,
   });
-  if (tut) {
-    out.push({ type: "heatTut", opKey: "heatLace", tmplHint: LACE_HEAT_CODE_, cat: "Усадка", tutCount: Math.max(1, places),
-      tutArt: artOf_(tut), tutName: tut.name || artOf_(tut), shrinkMaterials: [{ art: artOf_(tut), name: tut.name || artOf_(tut) }],
-      label: `Усадка ТУТ поверх бандажа — ${artOf_(tut)}, ${Math.max(1, places)} шт` });
-  }
   return out;
 }
 
@@ -132,6 +130,7 @@ export function trunkWarnings_(trunks: TrunkSleeve[], lace: LaceState | null, co
   else if (!(qty_(thread.comp) > 0)) out.push(`Нитяной бандаж: у строки «${artOf_(thread.comp)}» не задано количество — нить берётся из состава.`);
   if (lace.end !== "kd" && !trunks.length) out.push("Нитяной бандаж на концах трубки ствола, а рукава «на ствол» нет — выберите у слоя «Где: на ствол» или «По чертежу».");
   if (lacePlaces_(lace) <= 0) out.push("Нитяной бандаж: укажите число мест.");
+  if (!(parseDecimal_(lace.dist) > 0)) out.push("Нитяной бандаж: расстояние бандажа от торца не задано — на листе будет «по чертежу».");
   const tut = laceTut_(comps, lace);
   if (tut.gone) out.push(`Нитяной бандаж: выбранной ТУТ «${lace.tut}» нет в составе — выберите трубку или «без трубки».`);
   else if (tut.comp && !laceTutLen_(lace, tut.comp, lacePlaces_(lace))) out.push(`Нитяной бандаж: длина ТУТ поверх бандажа (${artOf_(tut.comp)}) не задана — укажите её.`);
