@@ -963,6 +963,7 @@ def _enrich_side(
                 "strip": section_strip(item.section),
                 # Outside the maker's table (owner 10.12.2026): what is calculated and from what — only then the keys.
                 **({"crimpHeightFrom": item.height_from, "crimpHeightNote": item.height_note} if item.calculated else {}),
+                **({"crimpHeightThinner": True} if item.calculated and item.height_thinner else {}),
                 **({"pullForceNote": item.pull_note} if item.pull_note else {}),
             }
             for item in resolution.by_section

@@ -3826,12 +3826,13 @@ def _calculated_norm_warning(position: int, code: str, terminal: str, rows: Sequ
     """The warning of a norm calculated outside the maker's table (owner 10.12.2026): which sections, from which
     section the height, where the pull-off force came from — no «не задано», the card has a value to check."""
     sections = ", ".join(dict.fromkeys(str(item.get("section") or "") for item in rows))
-    basis = ", ".join(dict.fromkeys(str(item["crimpHeightFrom"]) for item in rows))
+    basis = ", ".join(dict.fromkeys(
+        f"{item['crimpHeightFrom']} {('−10 %' if item.get('crimpHeightThinner') else '+10 %')}" for item in rows))
     pulls = list(dict.fromkeys(str(item.get("pullForceNote") or "") for item in rows if item.get("pullForceNote")))
     pull = (f"отрыв {pulls[0]}" if len(pulls) == 1 else f"отрыв {'; '.join(pulls)}") if pulls \
         else "отрыв из таблицы производителя" if all(item.get("pullForce") for item in rows) else "отрыв не задан"
     return (f"Операция {position} ({code}): {CALCULATED_TERMINAL_NORM} {terminal} для {sections} {CALCULATED_TERMINAL_MARK}, вне диапазона "
-            f"производителя — высота обжима от {basis} +10 %, {pull}; подтвердить на пробных образцах")
+            f"производителя — высота обжима от {basis}, {pull}; подтвердить на пробных образцах")
 
 
 def _typed_connector(op: Mapping[str, Any], fallback: object) -> str:
