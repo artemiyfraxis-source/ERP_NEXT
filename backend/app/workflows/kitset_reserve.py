@@ -25,9 +25,10 @@ from app.modules.fulfillment.application import (
     active_kit_reserves,
     hold_kit_reserve,
     kit_requested_kbs,
+    same_unit,
     kit_requests_of,
 )
-from app.modules.fulfillment.domain import RESIZE_FROM, ItemNeed, KitReserve, item_index_key
+from app.modules.fulfillment.domain import RESIZE_FROM, KitReserve, item_index_key, item_line_key
 from app.modules.techcards.kitsets import (
     Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printer_label_tape, issue_tasks,
 )
@@ -223,11 +224,40 @@ def stale_kit_requests(
         return []
     with fulfillment_uow() as uow:
         live = kit_requests_of(uow.fulfillment.for_project(after.project), after.project)
+    tasks = _tasks(after, reference_units)
     return [
         {"index": index, "no": live[kb].number, "status": live[kb].status.value,
          "resizable": live[kb].status in RESIZE_FROM}
-        for kb, index in changed.items() if kb in live
+        for kb, index in changed.items() if kb in live and _quantities_differ(live[kb], tasks.get(kb))
     ]
+
+
+def _tasks(kitset: Kitset, reference_units: Mapping[str, str] | None) -> dict[str, Any]:
+    return {item_index_key(task.index): task for task in issue_tasks(kitset, set(), reference_units=reference_units)}
+
+
+def _quantities_differ(request: Any, task: Any) -> bool:
+    """The request asks for other QUANTITIES than the КБ's composition, position by position (article + name). A
+    position whose unit differs between the request and the composition (prod: ТВ-40 «шт» against «м») is not
+    compared — that is a unit question, not an old quantity."""
+    have: dict[tuple[str, str], Decimal] = {}
+    have_units: dict[tuple[str, str], set[str]] = {}
+    for line in request.lines:
+        key = item_line_key(line.article, line.name)
+        have[key] = have.get(key, Decimal("0")) + line.requirement
+        have_units.setdefault(key, set()).add(line.unit)
+    want: dict[tuple[str, str], Decimal] = {}
+    want_units: dict[tuple[str, str], str] = {}
+    for item in (task.items if task is not None else ()):
+        key = item_line_key(item.article, item.name)
+        want[key] = want.get(key, Decimal("0")) + item.need
+        want_units[key] = item.unit
+    for key in set(have) | set(want):
+        if key in have and key in want and not all(same_unit(unit, want_units[key]) for unit in have_units[key]):
+            continue
+        if have.get(key, Decimal("0")) != want.get(key, Decimal("0")):
+            return True
+    return False
 
 
 def add_row(
@@ -322,31 +352,19 @@ def open_stale_kits(
     kitset: Kitset, requests: Iterable[Any], *, reference_units: Mapping[str, str] | None = None,
 ) -> list[dict[str, str]]:
     """КБ whose open kit request (a status it is resized from, `RESIZE_FROM`) asks for other quantities than the spec
-    now: the request's own `resized()` against the spec's needs would change it. The card shows it until the request
-    is recounted — here or anywhere else. A request that refuses to be resized is not reported here (the save's
+    now (`_quantities_differ`). The card shows it until the request is recounted — here or anywhere else. A request that refuses to be resized is not reported here (the save's
     answer says «Довыдача»). `requests` — the project's kit requests already read (the card's facts). →
     [{index, no, status}]."""
     live = kit_requests_of(requests, kitset.project)
     live = {kb: request for kb, request in live.items() if request.status in RESIZE_FROM}
     if not live:
         return []
-    tasks = {item_index_key(task.index): task for task in issue_tasks(kitset, set(), reference_units=reference_units)}
+    tasks = _tasks(kitset, reference_units)
     stale = []
     for assembly in kitset.live_assemblies:
         kb = item_index_key(assembly.index)
         request = live.get(kb)
-        if request is None:
-            continue
-        task = tasks.get(kb)
-        needs = tuple(
-            ItemNeed(article=item.article, name=item.name, unit=item.unit, need=item.need)
-            for item in (task.items if task is not None else ())
-        )
-        try:
-            if request.resized(needs) is request:
-                continue
-        except Exception:  # noqa: BLE001 — a request the domain refuses to resize is not «stale» here
-            _log.exception("kit request %s: stale check", request.number)
+        if request is None or not _quantities_differ(request, tasks.get(kb)):
             continue
         stale.append({"index": assembly.index, "no": request.number, "status": request.status.value})
     return stale

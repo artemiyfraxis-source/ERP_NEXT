@@ -15,6 +15,7 @@ import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
 import { formatServerClock } from "./serverTime";
 import { projectSpecApi, specSaves, type StaleKitRequest } from "./projectSpecApi";
+import { useFormDraft } from "./formDrafts";
 import { ExcludedMark, exclusionText } from "./ProjectSostavTab";
 
 /** «Выдаём вровень» (владелец, 10.10.2026): запас на брак пока не добавляется — как `SCRAP_APPLIED` на сервере. */
@@ -60,28 +61,16 @@ type SpecRow = { assembly: KitsetAssembly; component: KitsetComponent };
 
 /** Строка, чья правка не сохранилась: текст отказа; `field` — ячейка с неверным числом (в ней вернулось прежнее
  *  значение); `conflict` — ячейку уже изменили с другого экрана (`current` — что там сейчас), иначе «Повторить». */
-type RowFailure = { text: string; field?: "per" | "scrap"; conflict?: { cell: Cell; current: string }; earlier?: boolean };
+/** `stale` — строки КБ изменились с момента загрузки: повторять бесполезно, только «Убрать» и обновить страницу. */
+type RowFailure = { text: string; field?: "per" | "scrap"; conflict?: { cell: Cell; current: string }; stale?: boolean };
 
-/** Отклонённая строка, отложенная в sessionStorage до следующего открытия карточки в этой вкладке браузера. */
+/** Отклонённая строка, отложенная до следующего открытия карточки: черновик пользователя в оболочке (`useFormDraft`,
+ *  по id пользователя; «Выйти» его стирает). `base` — что экран показывал в ячейках до правки. */
 type UnsavedRow = {
-  index: string; art: string; pos: number; text: string; conflict?: RowFailure["conflict"];
+  index: string; art: string; pos: number; text: string; conflict?: RowFailure["conflict"]; stale?: boolean;
   cells: Partial<Record<Cell, string>>; base: Partial<Record<Cell, string>>;
 };
-const unsavedKey = (project: string) => `erp-spec-unsaved:${project}`;
-
-function readUnsaved(project: string): UnsavedRow[] {
-  try {
-    const rows = JSON.parse(window.sessionStorage.getItem(unsavedKey(project)) ?? "[]");
-    return Array.isArray(rows) ? rows.filter((row) => row && typeof row.index === "string" && typeof row.art === "string" && row.cells) : [];
-  } catch { return []; }
-}
-
-function writeUnsaved(project: string, rows: UnsavedRow[]) {
-  try {
-    if (rows.length) window.sessionStorage.setItem(unsavedKey(project), JSON.stringify(rows));
-    else window.sessionStorage.removeItem(unsavedKey(project));
-  } catch { /* хранилище недоступно — строки остаются только на экране */ }
-}
+const EARLIER = "не сохранено с прошлого раза: ";
 
 /** Очередь сохранений (обход 17.12, PRJ-02; ревью #1463): правки уходят по одной, следующая — после ответа на
  *  предыдущую. Уходят только изменённые ячейки строки вместе с тем, что экран в них видел (`base`) — сервер не
@@ -132,24 +121,29 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     return rowKey;
   };
 
-  // Не сохранённые строки прошлого открытия этой вкладки браузера (карточку закрыли «Назад» или другим разделом,
-  // пока строка была отклонена): снова в таблице, отмеченные, с «Повторить» / «Убрать».
+  // Не сохранённые строки прошлого открытия карточки (её закрыли «Назад» или другим разделом, пока строка была
+  // отклонена): снова в таблице, отмеченные, с «Повторить» / «Убрать». Строка не на прежнем месте — только текстом.
+  const unsavedDraft = useFormDraft<UnsavedRow[]>(`spec-unsaved:${card.project}`);
+  const orphansRef = useRef<UnsavedRow[]>([]);
+  const [orphans, setOrphans] = useState<UnsavedRow[]>([]);
   const restored = useRef(false);
   if (!restored.current) {
     restored.current = true;
-    for (const entry of readUnsaved(card.project)) {
+    for (const entry of unsavedDraft.initial ?? []) {
       const assembly = card.assemblies.find((item) => item.index === entry.index);
-      const component = assembly?.components[entry.pos]?.art === entry.art ? assembly.components[entry.pos]
-        : assembly?.components.find((item) => item.art === entry.art);
-      if (!assembly || !component) continue;
+      const component = assembly?.components[entry.pos];
+      if (!assembly || !component || component.art !== entry.art || entry.stale) { orphansRef.current.push(entry); continue; }
       const rowKey = rowOf(assembly, component);
       draftsRef.current[rowKey] = { ...fromServer(component), ...entry.cells };
       saved.current[rowKey] = { ...fromServer(component), ...entry.base };
       dirty.current[rowKey] = new Set(Object.keys(entry.cells) as Cell[]);
-      failuresRef.current[rowKey] = { text: `не сохранено с прошлого раза: ${entry.text}`, conflict: entry.conflict, earlier: true };
+      failuresRef.current[rowKey] = { text: EARLIER + entry.text, conflict: entry.conflict };
     }
   }
-  useEffect(() => { if (Object.keys(failuresRef.current).length) setFailures({ ...failuresRef.current }); }, []);
+  useEffect(() => {
+    if (Object.keys(failuresRef.current).length) setFailures({ ...failuresRef.current });
+    if (orphansRef.current.length) setOrphans([...orphansRef.current]);
+  }, []);
 
   // Карточка перечитана: строки без несохранённых правок показывают то, что теперь на сервере.
   useEffect(() => {
@@ -208,19 +202,33 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     if (failure) next[rowKey] = failure; else delete next[rowKey];
     failuresRef.current = next;
     setFailures(next);
-    // Отклонённые строки с правками переживают закрытие карточки (sessionStorage этой вкладки браузера).
-    writeUnsaved(card.project, Object.entries(next).flatMap(([rowKey, item]) => {
+    persist();
+  }
+
+  /** Отклонённые строки с правками переживают закрытие карточки: черновик пользователя в оболочке. */
+  function persist() {
+    const kept = Object.entries(failuresRef.current).flatMap(([rowKey, item]): UnsavedRow[] => {
       const cells = [...(dirty.current[rowKey] ?? [])];
       const draft = draftsRef.current[rowKey];
-      const base = saved.current[rowKey];
-      if (item.field || !cells.length || !draft) return [];
+      const row = rows.current[rowKey];
+      if (item.field || !cells.length || !draft || !row) return [];
+      const base = savedOf(rowKey, row.component);  // что экран действительно показывал до правки
       const [index, art, pos] = rowKey.split("\u0000");
       return [{
-        index, art, pos: Number(pos), text: item.text.replace(/^не сохранено с прошлого раза: /, ""), conflict: item.conflict,
+        index, art, pos: Number(pos), text: item.text.startsWith(EARLIER) ? item.text.slice(EARLIER.length) : item.text,
+        conflict: item.conflict, stale: item.stale,
         cells: Object.fromEntries(cells.map((cell) => [cell, draft[cell]])),
-        base: base ? Object.fromEntries(cells.map((cell) => [cell, base[cell]])) : {},
+        base: Object.fromEntries(cells.map((cell) => [cell, base[cell]])),
       }];
-    }));
+    });
+    const all = [...orphansRef.current, ...kept];
+    unsavedDraft.save(all.length ? all : null);
+  }
+
+  function dropOrphan(entry: UnsavedRow) {
+    orphansRef.current = orphansRef.current.filter((item) => item !== entry);
+    setOrphans([...orphansRef.current]);
+    persist();
   }
 
   /** «Убрать»: правка строки отменяется, в ячейках снова то, что на сервере. */
@@ -308,6 +316,10 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         if (dirty.current[rowKey]?.size) void save(assembly, component);  // другие ячейки строки — следом
         return text;
       }
+      if (reason instanceof ApiError && reason.status === 409 && detail?.conflict === "row") {
+        setFailure(rowKey, { text, stale: true });  // строки КБ изменились: повтор бесполезен — обновить страницу
+        return text;
+      }
       const cell = detail?.conflict;
       if (reason instanceof ApiError && reason.status === 409 && typeof cell === "string" && (CELLS as string[]).includes(cell)) {
         const current = cell === "per" || cell === "scrap" ? specNumber(String(detail?.current ?? "")) : String(detail?.current ?? "");
@@ -373,7 +385,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     }
   }
 
-  const failed = Object.keys(failures).length;
+  const failed = Object.keys(failures).length + orphans.length;
   const status = saving ? "сохраняю…" : failed ? `не сохранено строк: ${failed} — см. над таблицей` : autosave;
   const failureOf = (assembly: KitsetAssembly, component: KitsetComponent) => failures[key(assembly, component)];
   const failureId = (assembly: KitsetAssembly, component: KitsetComponent) => `spec-unsaved-${assembly.index}-${component.art}`;
@@ -400,7 +412,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
             <button type="button" className="secondary small" disabled={off} onClick={() => resolveConflict(assembly, component, true)}>Записать моё</button>{" "}
             <button type="button" className="secondary small" disabled={off} onClick={() => resolveConflict(assembly, component, false)}>Оставить «{failure.conflict.current}»</button>
           </>
-          : !failure.field && <button type="button" className="secondary small" disabled={off} onClick={() => void save(assembly, component)}>Повторить</button>}
+          : !failure.field && !failure.stale && <button type="button" className="secondary small" disabled={off} onClick={() => void save(assembly, component)}>Повторить</button>}
         {!failure.field && <>{" "}<button type="button" className="secondary small" disabled={off} onClick={() => discard(assembly, component)}>Убрать</button></>}
       </div>;
     })}</div>;
@@ -447,6 +459,10 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     {canEdit
       ? <div className="page-actions"><button className="secondary" onClick={() => setIssuing(true)}>Отправить на комплектацию…</button><span className={failed ? "kit-autosave tone-danger" : "muted kit-autosave"} role="status">{status}</span></div>
       : <p className="page-sub">Раздел открыт на просмотр — править и отправлять нельзя.</p>}
+    {orphans.length > 0 && <div className="error-banner" role="alert">{orphans.map((entry) => <div key={`${entry.index}-${entry.art}-${entry.pos}`}>
+      Не сохранено «{entry.art}» ({entry.index}): {EARLIER}{entry.text} Строки КБ с тех пор изменились — обновите страницу и внесите правку заново.{" "}
+      <button type="button" className="secondary small" onClick={() => dropOrphan(entry)}>Убрать</button>
+    </div>)}</div>}
     {kits.map((kit) => <div key={kit.index} className="warning-inline" role="status">
       Заявка на комплектацию {kit.no} ({kit.status}) по {kit.index} осталась со старым количеством — правка спецификации её не меняет.{" "}
       {kit.resizable

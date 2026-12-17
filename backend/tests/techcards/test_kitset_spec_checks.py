@@ -203,6 +203,35 @@ def test_two_rows_of_one_article_in_a_kb_are_edited_each_by_its_place(kitset_api
     moved = client.put(LINES, json={"edits": [{"index": "КБ1", "art": WIRE, "pos": 1, "per": "9"}]})
     assert moved.status_code == 409 and moved.json()["detail"]["conflict"] == "row"
 
+    lot = _wire_lot()
+    binding = {"lot_id": str(lot.id), "warehouse": "ЦАР", "grn": lot.grn, "package": ""}
+    second_lot = client.put(LINES, json={"edits": [{"index": "КБ1", "art": WIRE, "pos": 2, "lot": binding}]})
+    assert second_lot.status_code == 422
+    assert second_lot.json()["detail"] == f"«{WIRE}» в КБ1 не одной строкой: ГРН выбирайте в первой строке этого артикула."
+    assert _held(lot) == []
+    first_lot = client.put(LINES, json={"edits": [{"index": "КБ1", "art": WIRE, "pos": 0, "lot": binding}]})
+    assert first_lot.status_code == 200, first_lot.text
+    assert _held(lot) == [Decimal("20")]  # the first row's «на партию»: 2 × 10
+
+
+def test_a_position_in_another_unit_than_the_request_is_not_an_old_quantity(kitset_api):
+    """Prod: ТВ-40 «шт» in the request against «м» in the composition — a unit question, not «осталась со старым
+    количеством»."""
+    from dataclasses import replace
+
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1"]}).status_code == 200
+    with app.state.fulfillment_uow_factory() as uow:
+        request = uow.fulfillment.list(limit=10)[0]
+        lines = tuple(replace(line, unit="шт") if line.article == WIRE else line for line in request.lines)
+        uow.fulfillment.add(replace(request, lines=lines))
+        uow.commit()
+
+    assert _edit(client, per="6").json()["res"]["kits"] == []
+    assert client.get("/api/techcards/kitsets/708К.4").json()["kit_stale"] == []
+    assert _edit(client, index="КБ1", art="43025-0400", per="3").json()["res"]["kits"] != []  # same unit: still said
+
 
 @pytest.mark.parametrize("status", ["PARTLY_ISSUED", "READY", "ISSUED", "RETURNED", "DONE"])
 def test_a_kit_request_that_is_never_resized_is_named_without_a_recount(kitset_api, status):

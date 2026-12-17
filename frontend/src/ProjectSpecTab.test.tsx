@@ -3,8 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, kitsetsApi, type KitsetAssembly, type KitsetCard, type KitsetComponent } from "./api";
 import { projectSpecApi, type SpecLinesSaved } from "./projectSpecApi";
 import { SpecTab } from "./ProjectSpecTab";
+import { DraftProvider, DraftStore } from "./formDrafts";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); window.sessionStorage.clear(); });
+let drafts = new DraftStore();
+const KEPT = "spec-unsaved:713К.4";
+afterEach(() => { cleanup(); vi.restoreAllMocks(); drafts = new DraftStore(); });
 
 const component = (art: string, per: string): KitsetComponent => ({
   art, type: "Разъём", name: `Имя ${art}`, link: "", per, scrap: "0", batch: "", unit: "шт", lot: null,
@@ -24,7 +27,9 @@ function deferred<T>() {
 }
 
 function show(props: Partial<Parameters<typeof SpecTab>[0]> = {}) {
-  return render(<SpecTab card={card} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} {...props} />);
+  return render(<DraftProvider store={drafts} userId="u1">
+    <SpecTab card={card} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} {...props} />
+  </DraftProvider>);
 }
 
 function type(label: string, value: string) {
@@ -224,7 +229,9 @@ describe("SpecTab — сохранение строк по очереди", () =
     view.unmount();  // «Назад» браузера или другой раздел
     await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(1));
     expect(saveLines.mock.calls[0][1][0]).toEqual({ index: "КБ1", art: "XHP-4", pos: 0, per: "4", base: { per: "1" } });
-    await waitFor(() => expect(window.sessionStorage.getItem("erp-spec-unsaved:713К.4")).toContain("XHP-4"));
+    await waitFor(() => expect(drafts.get(`u1`, KEPT)).toEqual([
+      { index: "КБ1", art: "XHP-4", pos: 0, text: "Нет связи с ERP", cells: { per: "4" }, base: { per: "1" } },
+    ]));
 
     show();
     expect(await screen.findByRole("alert")).toHaveTextContent("Не сохранено «XHP-4»: не сохранено с прошлого раза: Нет связи с ERP");
@@ -233,21 +240,71 @@ describe("SpecTab — сохранение строк по очереди", () =
     await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(2));
     expect(saveLines.mock.calls[1][1][0]).toEqual({ index: "КБ1", art: "XHP-4", pos: 0, per: "4", base: { per: "1" } });
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    expect(window.sessionStorage.getItem("erp-spec-unsaved:713К.4")).toBeNull();
+    expect(drafts.get("u1", KEPT)).toBeUndefined();
   });
 
   it("«Убрать» отменяет отложенную строку: в ячейке снова значение сервера", async () => {
-    window.sessionStorage.setItem("erp-spec-unsaved:713К.4", JSON.stringify([
-      { index: "КБ1", art: "XHP-4", pos: 0, text: "Нет связи с ERP", cells: { per: "4" }, base: { per: "1" } },
-    ]));
+    drafts.set("u1", KEPT, [{ index: "КБ1", art: "XHP-4", pos: 0, text: "Нет связи с ERP", cells: { per: "4" }, base: { per: "1" } }]);
     const saveLines = vi.spyOn(projectSpecApi, "saveLines").mockResolvedValue(ok());
     show();
     expect(screen.getByLabelText("На 1 шт XHP-4")).toHaveValue("4");
     fireEvent.click(await screen.findByRole("button", { name: "Убрать" }));
     expect(screen.getByLabelText("На 1 шт XHP-4")).toHaveValue("1");
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(window.sessionStorage.getItem("erp-spec-unsaved:713К.4")).toBeNull();
+    expect(drafts.get("u1", KEPT)).toBeUndefined();
     expect(saveLines).not.toHaveBeenCalled();
+  });
+
+  it("отложенная строка помнит, что экран показывал: чужое значение с тех пор — 409, не тихая перезапись", async () => {
+    const saveLines = vi.spyOn(projectSpecApi, "saveLines")
+      .mockRejectedValueOnce(new ApiError("Нет связи с ERP", 503, "Нет связи с ERP"))
+      .mockRejectedValueOnce(new ApiError("«На 1 шт» у XHP-4 уже изменили (карточку последним сохранял(а) Иванов): сейчас «7».", 409, {
+        message: "«На 1 шт» у XHP-4 уже изменили (карточку последним сохранял(а) Иванов): сейчас «7».", conflict: "per", current: "7",
+      }));
+    const view = show();
+    type("На 1 шт XHP-4", "5");  // первая правка строки — и сразу отказ
+    await screen.findByRole("button", { name: "Повторить" });
+    view.unmount();
+    expect(drafts.get<Array<{ base: unknown }>>("u1", KEPT)?.[0].base).toEqual({ per: "1" });
+
+    const changed = { ...card, assemblies: [{ ...assembly, components: [component("XHP-4", "7"), assembly.components[1]] }] } as unknown as KitsetCard;
+    show({ card: changed });  // на сервере уже 7
+    fireEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(2));
+    expect(saveLines.mock.calls[1][1][0]).toEqual({ index: "КБ1", art: "XHP-4", pos: 0, per: "5", base: { per: "1" } });
+    expect(await screen.findByRole("button", { name: "Оставить «7»" })).toBeInTheDocument();
+  });
+
+  it("строка не на прежнем месте — только текстом с «Убрать»; «Выйти» стирает отложенное", async () => {
+    drafts.set("u1", KEPT, [{ index: "КБ1", art: "XHP-4", pos: 1, text: "Нет связи с ERP", cells: { per: "4" }, base: { per: "1" } }]);
+    const saveLines = vi.spyOn(projectSpecApi, "saveLines").mockResolvedValue(ok());
+    show();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Не сохранено «XHP-4» (КБ1): не сохранено с прошлого раза: Нет связи с ERP");
+    expect(screen.getByRole("status")).toHaveTextContent("не сохранено строк: 1");
+    expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
+    expect(screen.getByLabelText("На 1 шт XHP-4")).toHaveValue("1");  // по артикулу не подставляется
+    fireEvent.click(screen.getByRole("button", { name: "Убрать" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(drafts.get("u1", KEPT)).toBeUndefined();
+    expect(saveLines).not.toHaveBeenCalled();
+
+    drafts.set("u1", KEPT, [{ index: "КБ1", art: "XHP-4", pos: 0, text: "x", cells: { per: "4" }, base: { per: "1" } }]);
+    drafts.clearUser("u1");  // «Выйти»
+    cleanup();
+    show();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("строки КБ изменились (409 «row»): «обновите страницу», без «Повторить»", async () => {
+    vi.spyOn(projectSpecApi, "saveLines").mockRejectedValue(new ApiError("Строки КБ1 изменились с момента загрузки — «XHP-4» не на прежнем месте. Обновите страницу.", 409, {
+      message: "Строки КБ1 изменились с момента загрузки — «XHP-4» не на прежнем месте. Обновите страницу.", conflict: "row", current: null,
+    }));
+    show();
+    type("На 1 шт XHP-4", "4");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Обновите страницу.");
+    expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Убрать" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("не сохранено строк: 1");
   });
 
   it("предупреждение о заявке уходит, когда карточка её больше не называет (пересчитали в другом месте)", async () => {

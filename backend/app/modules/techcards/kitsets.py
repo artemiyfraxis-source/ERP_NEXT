@@ -479,6 +479,12 @@ class Kitset:
                         f"Строки {index or 'КБ'} изменились с момента загрузки — «{art}» не на прежнем месте. Обновите страницу.",
                         "row", None,
                     )
+                first = next(i for i, row in enumerate(assembly.components) if row.article == art)
+                if "lot" in edit and pos != first:
+                    # Резерв ГРН ведётся по первой строке артикула в КБ (`kitset_reserve.row_wants`).
+                    raise KitsetValidationError(
+                        f"«{art}» в {assembly.index} не одной строкой: ГРН выбирайте в первой строке этого артикула."
+                    )
                 placed[(assembly.index, pos)] = edit
             else:
                 wanted[(index, art)] = edit
