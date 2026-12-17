@@ -1988,6 +1988,80 @@ def _lace_cover_tooling(card: dict[str, Any]) -> None:
     card["tooling"] = tooling
 
 
+def _housing_on(op: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Housing parts put on the cable before soldering (`housingOn` of «Надеть детали корпуса», generator rules 3): the
+    part's article and the end it waits on. [] — the operation names none (older cards)."""
+    if op.get("type") != "insTut":
+        return []
+    return [{"art": str(item.get("art") or "").strip(), "end": str(item.get("end") or "").strip()}
+            for item in _list(op.get("housingOn")) if isinstance(item, Mapping) and str(item.get("art") or "").strip()]
+
+
+def _housing_only(op: Mapping[str, Any]) -> bool:
+    """«Надеть детали корпуса» without any tube: the card's tube text and its short-sleeve norm do not apply."""
+    return bool(_housing_on(op)) and not _decimal(op.get("tutCount")) and not op.get("shrinkMaterials") and not op.get("tutArt")
+
+
+def _housing_steps(steps: list[dict[str, Any]], op: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Put-on of housing parts: which part, how many, on which end, which way round, moved clear of the soldering zone,
+    and the check of the same. With tubes in the same operation the tube steps stay and these lines join before checks."""
+    parts = _housing_on(op)
+    counts: dict[tuple[str, str], int] = {}
+    for part in parts:
+        counts[(part["art"], part["end"])] = counts.get((part["art"], part["end"]), 0) + 1
+    listed = "; ".join(f"{art} — {count} шт. на конец {end or NOT_SET}" for (art, end), count in counts.items())
+    lines = [
+        f"Надеть на кабель до пайки детали корпуса из комплекта операции: {listed}.",
+        "Каждую деталь надеть стороной, обращённой к разъёму, к своему концу кабеля — ориентация по чертежу разъёма.",
+        "Сдвинуть детали от концов за зону разделки и пайки, чтобы они не мешали пайке и не нагревались.",
+    ]
+    check = {"number": "", "kind": "Контроль",
+             "text": f"Детали корпуса надеты все ({len(parts)} шт.), каждая на свой конец, обращена к разъёму, вне зоны пайки",
+             "tolerance": "по чертежу разъёма"}
+    own = [{"number": "", "kind": "Операция", "text": text, "tolerance": ""} for text in lines]
+    if _housing_only(op):
+        return _numbered([*own, check])
+    at = next((index for index, step in enumerate(steps) if step.get("kind") == "Контроль"), len(steps))
+    return _numbered([*steps[:at], *own, *steps[at:], check])
+
+
+# Разъёмный кожух (две половины вокруг распаянного разъёма; генератор, правила 3 — `hoodSplit`): карта D-Sub / DH / СНП
+# написана для деталей, надеваемых до пайки; её строки об этом заменяются, экран при оплётках на контакты — не на зажим.
+_HOOD_ON_CHECK = re.compile(r"^Проверить, что детали кожуха[^.]*надеты на кабель до заделки контактов\.?$")
+_HOOD_ASSEMBLE = re.compile(r"^Собрать кожух:\s*")
+_HOOD_SCREEN = re.compile(r"^Подключить экран кабеля к зажиму кожуха[^.]*\.?$")
+_HOOD_PUT_ON_SOLDER = re.compile(r"\s+и детали кожуха, надеваемые на кабель")
+_HOOD_ON_DEFECT = re.compile(r"4\.7\.2 Детали кожуха не надеты до заделки;\s*")
+
+
+def _hood_steps(card: dict[str, Any], steps: list[dict[str, Any]], op: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Split hood and braids to contacts in the hood assembly and the soldering of its connector."""
+    split = op.get("hoodSplit") is True
+    contacts = str(op.get("braidContacts") or "").strip()
+    out = []
+    for step in steps:
+        text = str(step.get("text") or "")
+        if op.get("type") == "insHousing" and split and _HOOD_ON_CHECK.match(text):
+            text = "Кожух разъёмный (две половины): до пайки на кабель не надевается — проверить комплект: половины кожуха, кабельный зажим, винты."
+        elif op.get("type") == "insHousing" and split and _HOOD_ASSEMBLE.match(text):
+            text = _HOOD_ASSEMBLE.sub("Сложить половины кожуха вокруг распаянного разъёма: ", text, count=1)
+        elif op.get("type") == "insHousing" and contacts and _HOOD_SCREEN.match(text):
+            text = f"Экран к зажиму кожуха не подключать: оплётки экранов — на контактах {contacts} (операция пайки)."
+        elif op.get("type") == "insHousing" and contacts and step.get("kind") == "Контроль" and "экран подключён" in text:
+            text = text.replace("экран подключён", f"оплётки экранов — на контактах {contacts}")
+        elif op.get("type") == "solderConn" and split and _HOOD_PUT_ON_SOLDER.search(text):
+            text = _HOOD_PUT_ON_SOLDER.sub("", text).rstrip(".") + "; кожух разъёмный — его половины ставят после пайки."
+        out.append({**step, "text": text})
+    if op.get("type") == "insHousing" and split:
+        card["defects"] = _HOOD_ON_DEFECT.sub("", str(card.get("defects") or ""))
+    return out
+
+
+HOUSING_DEFECTS = ("Деталь корпуса не надета до пайки: разъём приходится распаивать снова.\n"
+                   "Деталь надета не той стороной к разъёму: корпус не собирается.\n"
+                   "Деталь осталась в зоне пайки: оплавлена или мешает пайке.")
+
+
 def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
     """The card's steps say the data of the new shapes: the bandage places, the potting places, the braids' method."""
     steps = list(card.get("steps") or [])
@@ -2006,6 +2080,13 @@ def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
         grade = _pot_grade(name) if material else name
         text = f"Места заливки — {int(_places(op)) or NOT_SET}. Компаунд — {grade or POT_NO_GRADE}."
         steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])
+    if op.get("hoodSplit") is True or op.get("braidContacts"):
+        steps = _hood_steps(card, steps, op)
+    if _housing_on(op):
+        # «Надеть детали корпуса» (генератор, правила 3): текст о деталях корпуса, не о трубках карты INS_TUT.
+        steps = _housing_steps(steps, op)
+        if _housing_only(op):
+            card["defects"] = HOUSING_DEFECTS
     if (bundle := _shield_bundle(op)) is not None:
         contacts, method = bundle["contacts"] or NOT_SET, bundle["method"] or NOT_SET
         at = next((index for index, step in enumerate(steps) if _THREE_WIRES.search(str(step.get("text") or ""))), None)
@@ -4514,7 +4595,8 @@ def _typed_operation(
     if op.get("type") == "insMark" and _kd_marks(_mark_items(op)):
         # Маркировка по КД: ход операции, дефекты, оборудование и время — по видам меток (etk_marking).
         apply_marking(operation, op, _mark_items(op), _part_quantity(config), warnings)
-    apply_requirements(operation, _short_shrink_op(op, config) if short is not None else op, config)
+    if not _housing_only(op):
+        apply_requirements(operation, _short_shrink_op(op, config) if short is not None else op, config)
     if operation["card"] is not None:
         _tube_cut_tolerance(operation["card"]["steps"], op)
     # The sheet's words: no «ДИ», «Полуфабрикат N», 2РМ; «по КД» → the card's own value (etk_wording).

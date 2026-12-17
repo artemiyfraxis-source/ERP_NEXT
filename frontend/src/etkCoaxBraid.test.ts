@@ -94,3 +94,14 @@ it("hood parts put on: the parts on the cable, ends not yet soldered; without `h
   expect(svg).toContain("концы X1, X2 ещё не распаяны");
   expect(etkDrawHousingOn(op, { config: { ops: [{ opKey: "insSleeves" }] } })).toBe("");
 });
+
+it("split hood assembly: two halves around the soldered connector, the tube ends at the hood; only with `hoodSplit`", async () => {
+  const { etkDrawSplitHood } = await import("./etkDraw");
+  const op = { type: "insHousing", opKey: "housingA1", connector_article: "DHS-26M", components: [{ art: "DHS-26M" }, { art: "Кожух К-26" }] };
+  const svg = etkDrawSplitHood(op, { config: { ops: [{ opKey: "housingA1", hoodSplit: true, braidContacts: "1, 20" }] } });
+  expect(svg.match(/data-part="hood-(?:upper|lower)"/g)).toHaveLength(2);
+  expect(svg).toContain("Кожух К-26");
+  expect(svg).toContain("кончается у кожуха");
+  expect(svg).toContain("1, 20");
+  expect(etkDrawSplitHood(op, { config: { ops: [{ opKey: "housingA1" }] } })).toBe("");
+});

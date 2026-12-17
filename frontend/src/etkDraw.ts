@@ -1239,7 +1239,7 @@ export function etkDrawTwist(operation: Row): string {
   return svg(W + 180, yd + 12, body);
 }
 
-/* ── Коаксиал под пайку с оплётками на контакты (G4, 17.12, КБ7/КБ8 389К.3) ───────────────────────────────────────────
+/* ── Коаксиал под пайку с оплётками на контакты (G4, 17.12) ───────────────────────────────────────────
  * Только у операций с новыми полями генератора правил 3: резка с `strip.braidA/braidB`, скрутка с экраном «на контакты …»,
  * пайка с `shieldBundle`. У прежних карт этих полей нет — их рисунки не меняются. */
 
@@ -1411,6 +1411,36 @@ export function etkDrawHousingOn(operation: Row, ctx: FigContext = {}): string {
   return svg(W, cy + 92, body);
 }
 
+/** «Сборка корпуса после пайки» с разъёмным кожухом (генератор, правила 3 — `hoodSplit` строки сборки): две половины
+ *  кожуха вокруг распаянного разъёма, кабельный зажим на оболочке, трубка на жгуте кончается у кожуха (в кожух не входит —
+ *  проход кожуха и Ø трубки не сверены). Оплётки на контактах — подписью. Без `hoodSplit` — рисунка здесь нет. */
+export function etkDrawSplitHood(operation: Row, ctx: FigContext = {}): string {
+  if (str(operation.type) !== "insHousing") return "";
+  const own = list(obj(ctx.config).ops).find((op) => str(op.opKey) === str(operation.opKey));
+  if (own?.hoodSplit !== true) return "";
+  const contacts = str(own.braidContacts).trim();
+  const parts = list(operation.components).map((row) => str(row.art || row.name).trim()).filter(Boolean);
+  const hood = parts.find((art) => art !== str(operation.connector_article).trim()) || "кожух";
+  const W = 760, cy = 118;
+  let body = `<text x="40" y="24" font-size="14" font-weight="600">${esc(str(operation.connector_article || operation.connector))} · ${esc(hood)}</text>` +
+    // Разъём (лицом влево) и две половины кожуха — верхняя приподнята: её кладут на нижнюю.
+    `<rect data-part="connector" x="40" y="${cy - 34}" width="36" height="68" rx="4" fill="#9aa3a8" stroke="#55666b"/>` +
+    `<path data-part="hood-lower" d="M76,${cy} h150 l40,12 v22 h-40 l-150,0 z" fill="#c9ced1" stroke="#55666b" stroke-width="1.2"/>` +
+    `<path data-part="hood-upper" d="M76,${cy - 22} h150 l40,-12 v-22 h-40 l-150,0 z" fill="#dfe3e5" stroke="#55666b" stroke-width="1.2" transform="translate(0,-14)"/>` +
+    `<text x="290" y="${cy - 52}" font-size="12">половина кожуха</text>` +
+    `<text x="150" y="${cy + 54}" text-anchor="middle" font-size="12">половина кожуха</text>` +
+    // Кабель: зажим на оболочке у выхода кожуха, трубка ПВХ с зазором после кожуха.
+    `<rect data-band="cable" x="266" y="${cy - 9}" width="460" height="18" fill="#2b2f31"/>` +
+    `<rect data-part="clamp" x="240" y="${cy - 14}" width="22" height="28" rx="2" fill="#b9853a" stroke="#7a5a17"/>` +
+    `<text x="272" y="${cy + 30}" font-size="12">зажим на оболочку</text>` +
+    `<rect data-band="tube" x="320" y="${cy - 13}" width="400" height="26" rx="6" fill="#e6ebee" fill-opacity=".85" stroke="#55666b"/>` +
+    `<text x="520" y="${cy - 22}" text-anchor="middle" font-size="12.5">трубка на жгуте — кончается у кожуха</text>`;
+  const y = cy + 92;
+  body += `<text x="40" y="${y}" font-size="13.5">Половины кожуха сложить вокруг распаянного разъёма; кабельный зажим — на оболочку кабеля.</text>` +
+    (contacts ? `<text x="40" y="${y + 22}" font-size="13.5">Экран к зажиму не подключать: оплётки — на контактах <tspan font-weight="700">${esc(contacts)}</tspan>.</text>` : "");
+  return svg(W, y + (contacts ? 34 : 12), body);
+}
+
 /** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_. */
 export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string {
   // Разъём на рисунке — обозначением по КД, иначе именем из операции; служебный перечень концов сборщика не подпись.
@@ -1418,7 +1448,7 @@ export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string 
   const operation = connector === str(source.connector) ? source : { ...source, connector };
   // Операции 389К.3 (бандаж, заливка, пайка и патрубок 2РМ, уплотнение входа) — свои рисунки, и у пайки 2РМ на много контактов тоже.
   // Коаксиал под пайку и оплётки на контакты (G4): свои рисунки одного конца, не жгута.
-  const coax = etkDrawCoaxBraidCut(operation) || etkDrawBraidTwist(operation, ctx) || etkDrawBraidSolder(operation) || etkDrawHousingOn(operation, ctx);
+  const coax = etkDrawCoaxBraidCut(operation) || etkDrawBraidTwist(operation, ctx) || etkDrawBraidSolder(operation) || etkDrawHousingOn(operation, ctx) || etkDrawSplitHood(operation, ctx);
   if (coax) return coax;
   const ops = etkFigOps(operation, ctx.config);
   if (ops !== null) return ops;

@@ -121,7 +121,7 @@ it("rules 3 in «Межплатная»: the hood row of the kit goes to the D-s
   expect(housing(at(2))).toEqual(["", ""]);
 });
 
-it("rules 3: a D-Sub HD by its series (DS1035-78M) solders by SDR_DB with the D-Sub hood card; labels go to the sheet", () => {
+it("rules 3: a D-Sub HD by its series (DS1035-78M) solders by SDR_DH with the D-Sub hood card; labels go to the sheet", () => {
   const hd = { ...D, components: [{ ...D.components[0] }, { id: "conn", type: "Соед", name: "DS1035-78M", art: "DS1035-78M", qty: 2 },
     { id: "hood", type: "Корпус", name: "DS1045-50PA1", art: "DS1045-50PA1", qty: 2 }] };
   const at = (rules: number | undefined) => {
@@ -135,19 +135,140 @@ it("rules 3: a D-Sub HD by its series (DS1035-78M) solders by SDR_DB with the D-
   };
   const v3 = at(3), v2 = at(2);
   const solder = (g: ReturnType<typeof makeGen>) => g.getActiveOps().filter((op) => op.type === "solderConn").map((op) => op.tmplHint);
-  expect(solder(v3)).toEqual(["SDR_DB", "SDR_DB"]);
+  expect(solder(v3)).toEqual(["SDR_DH", "SDR_DH"]);
   expect(solder(v2)).toEqual([undefined, undefined]);
   const housing = v3.getActiveOps().filter((op) => op.type === "insHousing");
   expect(housing.map((op) => [op.tmplHint, op.label])).toEqual([
     ["INS_housing_DB/DH/СНП", "Сборка корпуса после пайки X1 — DS1035-78M, DS1045-50PA1"],
     ["INS_housing_DB/DH/СНП", "Сборка корпуса после пайки X2 — DS1035-78M, DS1045-50PA1"]]);
-  expect(v3.getActiveOps().find((op) => op.opKey === "insSleeves")!.label).toBe("Надеть детали корпуса (стороны А и В): DS1045-50PA1 на X1; DS1045-50PA1 на X2");
+  // Кожух D-Sub — две половины: до пайки его не надевают (своей операции «Надеть детали корпуса» нет).
+  expect(v3.getActiveOps().some((op) => op.opKey === "insSleeves")).toBe(false);
   // Лист ЭТК берёт названия генератора только у карт правил 3 «Межплатной»; версия 2 — без них, как раньше.
   const labels = (g: ReturnType<typeof makeGen>) => (g.buildConfig() as { ops: Array<{ label?: string }> }).ops.map((op) => op.label);
   expect(labels(v3).every(Boolean)).toBe(true);
   // Рисунок «Надеть детали корпуса» берёт из сборки, что и на какой конец надето (только правила 3).
   const sleeves = (g: ReturnType<typeof makeGen>) => (g.buildConfig() as { ops: Array<{ opKey: string; housingOn?: unknown }> }).ops.find((op) => op.opKey === "insSleeves")?.housingOn;
-  expect(sleeves(v3)).toEqual([{ art: "DS1045-50PA1", end: "X1", side: "A" }, { art: "DS1045-50PA1", end: "X2", side: "B" }]);
+  expect(sleeves(v3)).toBeUndefined();
   expect(sleeves(v2)).toBeUndefined();
   expect(labels(v2).some(Boolean)).toBe(false);
+});
+
+/** Форма «Межплатной» по правилам `rules`: кабели `wires`, концы А и В — свой разъём, способ монтажа и поля. */
+function form(d: GenData, rules: number | undefined, wires: Array<{ idx: number; compId: string; length: number; qty: number }>,
+  ends: { A: Record<string, unknown>; B: Record<string, unknown> }, extra: Partial<GenState> = {}): GenState {
+  let S: GenState = { ...initState(d), tab: "inter", rotor: true, wires, nextWireIdx: wires.length, ...extra };
+  if (rules) S = { ...S, genRules: rules }; else delete (S as { genRules?: number }).genRules;
+  for (const ep of S.endpoints) {
+    const own = ep.side === "A" ? ends.A : ends.B;
+    S = updateEndpoint(d, S, ep.id, { connId: String(own.connId) });
+    const { connId: _conn, ...rest } = own;
+    S = updateEndpoint(d, S, ep.id, { methodAuto: false, label: ep.side === "A" ? "X1" : "X2", ...rest });
+  }
+  return S;
+}
+const RF = { id: "sma", type: "Соед", name: "SMA-J обжимной", art: "SMA-J-RG316", qty: 2 };
+
+it("review 1: coax with crimped RF connectors on both ends is cut as before — no jacket strip, no screen twist", () => {
+  const d = { ...D, components: [D.components[0], RF] };
+  const S = form(d, 3, [{ idx: 0, compId: "cab", length: 500, qty: 2 }], { A: { connId: "sma", method: "crimp" }, B: { connId: "sma", method: "crimp" } });
+  const gen = makeGen(d, S);
+  expect(gen.isJacketedCable_(S.wires[0])).toBe(false);
+  const keys = gen.getActiveOps().map((op) => op.opKey);
+  expect(keys.some((key) => /^(stripCable|shield|stripCores)/.test(key))).toBe(false);
+  const old = makeGen(d, { ...S, genRules: 2 }).buildConfig();
+  expect((gen.buildConfig() as { ops: Array<Record<string, unknown>> }).ops.map(({ label: _label, ...rest }) => rest)).toEqual((old as { ops: unknown[] }).ops);
+});
+
+it("review 1: coax soldered on one end, crimped RF on the other — the coax path only at the soldered end", () => {
+  const d = { ...D, components: [...D.components, RF] };
+  const S = form(d, 3, [{ idx: 0, compId: "cab", length: 500, qty: 6 }], { A: { connId: "conn", method: "solder", solderStrip: "3" }, B: { connId: "sma", method: "crimp" } });
+  const ops = makeGen(d, S).getActiveOps();
+  const cut = ops.find((op) => op.opKey === "cutWire")!;
+  expect(cut.tmplHint).toBe("CUT_COAX+1strip");
+  expect(cut.strip).toEqual({ a: true, lenA: "", b: false, lenB: "", braidA: "", coreA: "3" });
+  expect(ops.filter((op) => op.tmplHint === "TWST_SHILED").map((op) => op.side)).toEqual(["A"]);
+  expect(ops.some((op) => /Разделка кабеля под обжим/.test(op.label))).toBe(false);
+});
+
+it("review 2: one connector with coax and a screened multi-core cable — each by its own rule, nothing invented for the coax", () => {
+  const d = { ...D, components: [...D.components, { id: "mc", type: "Кабель", name: "Кабель 4x0,5 экран", art: "Кабель 4x0,5 экран", qty: 1 }] };
+  const wires = [{ idx: 0, compId: "cab", length: 500, qty: 2 }, { idx: 1, compId: "mc", length: 500, qty: 1 }];
+  const ends = { A: { connId: "conn", method: "solder", solderStrip: "3" }, B: { connId: "conn", method: "solder", solderStrip: "3" } };
+  const hand = makeGen(d, form(d, 3, wires, ends, { rotor: false })).getActiveOps().filter((op) => op.side === "A" && /^strip(Cable|Coax)/.test(op.opKey));
+  expect(hand.map((op) => [op.opKey, op.label, op.strip])).toEqual([
+    ["stripCableA1", "Разделка кабеля под пайку X1 (оболочка 20 мм, жилы 3 мм) — 1 конц.", { a: true, lenA: "20", b: false, lenB: "", coreA: "3" }],
+    ["stripCoaxA1", "Разделка коаксиала под пайку X1 (оболочка ? мм, оплётка ? мм, диэлектрик 3 мм) — 2 конц.", { a: true, lenA: "", b: false, lenB: "", coreA: "3", braidA: "" }],
+  ]);
+  // На роторе диэлектрик коаксиала снимает резка, жилы многожильного — своя зачистка у разъёма (только его 4 жилы).
+  const rotor = makeGen(d, form(d, 3, wires, ends)).getActiveOps();
+  expect(rotor.find((op) => op.opKey === "stripCoresA1")!.label).toBe("Зачистка жил под пайку X1 (3 мм) — 4 шт");
+  expect(rotor.filter((op) => /^cutWire/.test(op.opKey)).map((op) => op.strip?.coreA ?? null)).toContain("3");
+});
+
+it("review 3: braids listed to contacts and also wired in the pinout are not counted twice in soldering", () => {
+  const S = state(3, { shieldContacts: "1, 2" });
+  const wiredShields = { ...S, endpoints: S.endpoints.map((ep) => ({ ...ep, pins: { 0: "1-6, 1, 1, 1, 2, 2, 2" } })) };
+  const solderUnits = (X: GenState) => built(X).filter((op) => op.type === "solderConn")
+    .map((op) => ((op as { wires?: Array<{ qty: number }> }).wires || []).reduce((n, w) => n + Number(w.qty), 0));
+  expect(solderUnits(S)).toEqual([6, 6]);
+  expect(solderUnits(wiredShields)).toEqual([6, 6]);
+});
+
+it("hood construction: a D-Sub hood (two halves) is not put on before soldering; a trunk tube goes on before parts slid from the ends", () => {
+  const hd = { ...D, components: [D.components[0], { id: "conn", type: "Соед", name: "DS1035-78M", art: "DS1035-78M", qty: 2 },
+    { id: "hood", type: "Корпус", name: "DS1045-50PA1", art: "DS1045-50PA1", qty: 2 }] };
+  const ends = { A: { connId: "conn", method: "solder", solderStrip: "3" }, B: { connId: "conn", method: "solder", solderStrip: "3" } };
+  const v3 = makeGen(hd, form(hd, 3, [{ idx: 0, compId: "cab", length: 500, qty: 6 }], ends)).getActiveOps();
+  expect(v3.some((op) => op.opKey === "insSleeves")).toBe(false);
+  expect(v3.filter((op) => op.type === "insHousing").map((op) => op.label)).toEqual([
+    "Сборка корпуса после пайки X1 — DS1035-78M, DS1045-50PA1", "Сборка корпуса после пайки X2 — DS1035-78M, DS1045-50PA1"]);
+  // Круглый разъём (детали корпуса надеваются до пайки) и трубка ПВХ на весь пучок: трубка — раньше.
+  const gx = { ...D, components: [{ id: "w", type: "Провод", name: "МГТФ 0,35", art: "МГТФ 0,35", qty: 1 }, { id: "conn", type: "Соед", name: "GX16-4 вилка", art: "GX16-4M", qty: 2 },
+    { id: "pvc", type: "Др", name: "Трубка ТВ-40 8мм", art: "Трубка ТВ-40 8мм", qty: 1 }] };
+  const wrap = { enabled: true, slots: [{ mat: "pvc", kind: "braid" as const, len: "500" }, { mat: "", kind: "tape" as const, len: "" }, { mat: "", kind: "tape" as const, len: "" }, { mat: "", kind: "tape" as const, len: "" }] };
+  const order = (rules: number) => makeGen(gx, form(gx, rules, [{ idx: 0, compId: "w", length: 500, qty: 4 }], ends, { wrap })).getActiveOps().map((op) => op.opKey)
+    .filter((key) => key === "insSleeves" || /^insWrap/.test(key));
+  expect(order(3)).toEqual(["insWrap", "insSleeves"]);
+  expect(order(2)).toEqual(["insSleeves", "insWrap"]);
+});
+
+it("review 4: a form whose only difference under rules 3 is the operation names gets no translation offer", () => {
+  // Единственное исключение из «каждое отличие сборки — строка окна» (tcGenPin1217): названия операций в листе ЭТК.
+  const d = { ...D, components: [{ id: "w", type: "Провод", name: "МГТФ 0,35", art: "МГТФ 0,35", qty: 1 }, RF] };
+  const S = form(d, undefined, [{ idx: 0, compId: "w", length: 500, qty: 1 }], { A: { connId: "sma", method: "crimp", label: "" }, B: { connId: "sma", method: "crimp", label: "" } });
+  const before = makeGen(d, S).buildConfig() as { ops: Array<Record<string, unknown>> };
+  const after = makeGen(d, { ...S, genRules: 3 }).buildConfig() as { ops: Array<Record<string, unknown>>; genRules?: number };
+  expect(after.ops.map(({ label: _label, ...rest }) => rest)).toEqual(before.ops);
+  expect(after.ops.every((op) => !!op.label)).toBe(true);
+  expect(makeGen(d, S).rulesDiff_()).toEqual([]);
+});
+
+it("high-density D-Sub is recognised before ordinary D-Sub; DB-9/15/25/37/50 stay SDR_DB", async () => {
+  const { isHdDsub_, detectSolderConn_ } = await import("./tcGenLogic");
+  for (const hd of ["DHS-78M", "DS1035-78M", "DHR-26F", "DH-44", "D-Sub HD 15", "HD-15 вилка", "D-Sub 26 вилка", "D-Sub повышенной плотности 62", "HDB-44"]) {
+    expect([hd, isHdDsub_(hd)]).toEqual([hd, true]);
+  }
+  for (const db of ["DB-9 вилка", "D-Sub 15 розетка", "DB-15M", "DB-25F", "D-Sub 37", "DB-50M", "DS1033-25M"]) {
+    expect([db, isHdDsub_(db)]).toEqual([db, false]);
+  }
+  // Прежние правила не меняются: «D-Sub HD 26» по-прежнему SDR_DB, «DHS-78M» — карты нет.
+  expect(detectSolderConn_("D-Sub HD 26")).toBe("SDR_DB");
+  expect(detectSolderConn_("DHS-78M")).toBeNull();
+  const hd = { ...D, components: [D.components[0], { id: "conn", type: "Соед", name: "D-Sub HD 26 вилка", art: "D-Sub HD 26 вилка", qty: 2 }] };
+  const ends = { A: { connId: "conn", method: "solder", solderStrip: "3" }, B: { connId: "conn", method: "solder", solderStrip: "3" } };
+  const solder = (rules: number) => makeGen(hd, form(hd, rules, [{ idx: 0, compId: "cab", length: 500, qty: 6 }], ends)).getActiveOps()
+    .filter((op) => op.type === "solderConn" || op.type === "insHousing").map((op) => op.tmplHint).sort();
+  expect(solder(3)).toEqual(["INS_housing_DB/DH/СНП", "INS_housing_DB/DH/СНП", "SDR_DH", "SDR_DH"]);
+  expect(solder(2).filter((code) => /^SDR/.test(String(code)))).toEqual(["SDR_DB", "SDR_DB"]);
+});
+
+it("a high-density D-Sub with SDR_DB picked by hand earlier gets a check line naming SDR_DH", () => {
+  const hd = { ...D, templates: [...D.templates, { id: "dh", title: "SDR_DH | Пайка", category: "Пайка" }],
+    components: [D.components[0], { id: "conn", type: "Соед", name: "DS1035-78M", art: "DS1035-78M", qty: 2 }] };
+  const ends = { A: { connId: "conn", method: "solder", solderStrip: "3" }, B: { connId: "conn", method: "solder", solderStrip: "3" } };
+  const S = form(hd, 3, [{ idx: 0, compId: "cab", length: 500, qty: 6 }], ends);
+  const picked = { ...S, selectedTemplates: { ...S.selectedTemplates, solderConnA1: "sd" }, manualTemplates: ["solderConnA1"] };
+  const warnings = makeGen(hd, picked).housingWarnings_();
+  expect(warnings.filter((w) => /SDR_DH — выберите её/.test(w))).toEqual(["Разъём X1 — D-Sub высокой плотности: у операции «Пайка разъёма X1 — DS1035-78M» выбрана карта SDR_DB, для него есть SDR_DH — выберите её."]);
+  expect(makeGen(hd, S).housingWarnings_().some((w) => /SDR_DH — выберите её/.test(w))).toBe(false);
 });
