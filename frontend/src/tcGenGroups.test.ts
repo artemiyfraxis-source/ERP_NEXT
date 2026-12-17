@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
-  addEndpoint, complexByHand, GEN_RULES_, GEN_RULES_1217_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type Tmpl,
+  addEndpoint, complexByHand, configDiff_, GEN_RULES_, GEN_RULES_1217_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type Tmpl,
 } from "./tcGenLogic";
 import { assignPinJoined } from "./tcGenSplices";
 import { copyEndpoint_, isCompound_, isSealant_, nextDesignations_, rangeText_ } from "./tcGenGroups";
@@ -156,6 +156,24 @@ describe("одинаковые концы «× N»", () => {
     expect(diff.some((row) => /genRules/.test(row.what))).toBe(false);
     expect(diff.some((row) => /Заливка компаундом/.test(row.after))).toBe(true);
     expect(makeGen(D, form(D)).rulesDiff_()).toEqual([]);
+  });
+});
+
+describe("окно перевода — словами", () => {
+  it("таблица концов, концы, компаунд и места — словами, не JSON", () => {
+    const op = (extra: Record<string, unknown>) => ({ opKey: "potG", label: "Заливка", ...extra });
+    const rows = configDiff_({ ops: [op({ places: 2, material: { art: "КЗ-2", name: "КЗ-2", qty: 1, unit: "шт" },
+      groupEnds: [{ epId: "e1", label: "X1", wire: "МПО 0,5", pin: "1" }], epIds: ["e1", "e2"] })] },
+    { ops: [op({ places: 3, material: { art: "КЗ-2", name: "КЗ-2", qty: 0.5, unit: "кг" },
+      groupEnds: [{ epId: "e1", label: "X1", wire: "МПО 0,5", pin: "1" }, { epId: "e2", label: "X2", wire: "МПО 0,5", pin: "1" }], epIds: ["e1", "e2", "e3"] })] });
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ what: "Операция «Заливка»: мест", before: "2", after: "3" }),
+      expect.objectContaining({ what: "Операция «Заливка»: материал · количество", before: "1", after: "0.5" }),
+      expect.objectContaining({ what: "Операция «Заливка»: материал · единица", before: "шт", after: "кг" }),
+      expect.objectContaining({ what: "Операция «Заливка»: концов в операции", before: "2", after: "3" }),
+    ]));
+    expect(rows.find((r) => r.path.endsWith("groupEnds"))?.after ?? rows.find((r) => /таблица концов/.test(r.what))?.after).toMatch(/X2 — МПО 0,5, конт\. 1/);
+    expect(rows.every((r) => !/[{}"]/.test(r.before + r.after))).toBe(true);
   });
 });
 

@@ -1098,11 +1098,26 @@ export function mergeRulesRows_(rows: RulesChange[]): RulesChange[] {
 }
 const RULES_FIELD_RU_: Record<string, string> = { label: "название", branch: "ветвь", tutArt: "трубка", tutName: "трубка, название", tutParts: "отрезки трубок",
   tutSegs: "отрезки трубки", tutCount: "трубок, шт", shrinkMaterials: "материал усадки", name: "название", item: "что передаётся", marks: "метки",
-  art: "артикул", len: "длина, мм", count: "шт", cupTube: "ТУТ на чашки" };
+  art: "артикул", len: "длина, мм", count: "шт", cupTube: "ТУТ на чашки",
+  // G3: операция «× N» и заливка компаундом.
+  epIds: "концов в операции", qty: "количество", unit: "единица", units: "концов, шт", groupEnds: "таблица концов", places: "мест", material: "материал", wires: "провода",
+  templateId: "карта", opNum: "карта", tOp: "время на шт., с", tPrep: "подготовка, с", tMachine: "машинное, с", ep: "разъём", firstTerm: "первая опрессовка" };
 /** Значение в окне перевода — словами: трубка «ТУТ 2/1мм, черная, 10 мм», а не JSON. */
 const rulesText_ = (v: unknown) => {
   const tube = v && typeof v === "object" && !Array.isArray(v) ? v as { art?: unknown; name?: unknown; len?: unknown } : null;
   if (tube && typeof tube.name === "string" && "len" in tube) return [tube.name || String(tube.art || ""), tube.len ? `${String(tube.len)} мм` : ""].filter(Boolean).join(", ").slice(0, 400);
+  const row = (x: unknown): string | null => {
+    if (!x || typeof x !== "object" || Array.isArray(x)) return typeof x === "string" || typeof x === "number" ? String(x) : null;
+    const o = x as Record<string, unknown>;
+    // Строка таблицы концов «× N»: «X1 — МГТФ 0,2, конт. 1».
+    if ("label" in o && "wire" in o && "pin" in o) return `${String(o.label || "")} — ${String(o.wire || "")}, конт. ${String(o.pin || "")}`;
+    // Материал (компаунд, нить) и провод: название, количество, единица / длина.
+    if ("art" in o || "name" in o) return [String(o.name || o.art || ""), o.qty != null && o.qty !== "" ? `${String(o.qty).replace(".", ",")}${o.unit ? ` ${String(o.unit)}` : " шт"}` : "",
+      o.length ? `${String(o.length)} мм` : ""].filter(Boolean).join(", ");
+    return null;
+  };
+  if (Array.isArray(v)) { const parts = v.map(row); if (parts.every((x) => x !== null)) return parts.join("; ").slice(0, 400); }
+  else if (v && typeof v === "object") { const one = row(v); if (one !== null) return one.slice(0, 400); }
   return (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v)).slice(0, 400);
 };
 /** Отличия двух сборок по листьям: списки операций — по `opKey`, блоки ПФ — по `key`, прочие списки — по месту. */
@@ -1118,7 +1133,8 @@ export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string>
     // Операций стало больше или меньше (G3: концы — одной операцией «× N»): операции — по ключу, ушедшие и новые — строкой
     // с названием, а не весь список одной строкой.
     const keyed = (v: unknown): v is Array<Record<string, unknown>> => Array.isArray(v) && v.every((o) => isObj(o) && "opKey" in o);
-    if (path.length === 1 && path[0] === "ops" && keyed(x) && keyed(y) && x.length !== y.length) {
+    if (path.length === 1 && path[0] === "ops" && keyed(x) && keyed(y)
+      && (x.length !== y.length || x.some((o, i) => String(o.opKey) !== String(y[i].opKey)))) {
       const after = new Map(y.map((o) => [String(o.opKey), o])), before = new Set(x.map((o) => String(o.opKey)));
       x.forEach((o) => {
         const key = String(o.opKey), name = String(o.label || opNames.get(key) || key), other = after.get(key);
@@ -1147,7 +1163,9 @@ export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string>
         : path[0] === "route" && path[1] === "edges" ? `Стрелка ПФ ${ctx.edge}: ${field}`
           : path[0] === "connections" ? `Таблица соединений: ${path.slice(1).filter((p) => !p.startsWith("[")).join(" · ")}`
             : `Параметры сборки: ${path.join(" · ")}`;
-    out.push({ what, before: rulesText_(x), after: rulesText_(y), path: path.join(".") });
+    // Концы «× N» — числом: id концов формы («e12») человеку ничего не говорят, обозначения — в таблице концов.
+    const shown = (v: unknown) => (last === "epIds" && Array.isArray(v) ? String(v.length) : rulesText_(v));
+    out.push({ what, before: shown(x), after: shown(y), path: path.join(".") });
   };
   walk(a, b, [], {});
   return out;
