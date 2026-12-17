@@ -19,6 +19,7 @@ import { bundleDiaMm, WIRE_MARK_TUBE_MARGIN_MM, laserMarkOf, laserPrintedKey, ma
 import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups";
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
+import { isTrunkSlot_, laceTutPieces_, trunkOps_, trunkWarnings_, type LaceState, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
 
 /** `art` — what the row actually uses (selects, gauge, terminals, ETK); `kd` — the КД article it replaced, display only. */
 export type Comp = { id: string; type: string; name: string; art: string; title?: string; kd?: string; qty: number | string; unit?: string; length?: number;
@@ -164,7 +165,9 @@ export type WrapKind = "tape" | "braid" | "under";
 /** Слой ленты/оплётки/рукава ствола. `fix` (владелец 25.10, 663К.1 КБ14, 708К.5): «точками» — `points` точек с шагом `step` мм
  *  (изолента, 8 точек с шагом 50), «спиралью» — по участкам `segs` («40, 40, 140, 40, 40»); нет поля — сплошная намотка на `len`. */
 export type WrapFix = "spots" | "spiral";
-export type WrapSlot = { mat: string; kind: WrapKind; len: string; fix?: WrapFix; points?: string; step?: string; segs?: string };
+/** `where` (G1, 17.12, только по правилам генератора 17.12): рукав «на ствол» — один отрезок длины по чертежу на изделие
+ *  (tcGenTrunk); нет поля — отрезками на ветви, как раньше. */
+export type WrapSlot = { mat: string; kind: WrapKind; len: string; fix?: WrapFix; points?: string; step?: string; segs?: string; where?: "trunk" };
 /** Сумма участков «40, 40, 140» → 260; пусто или не числа — 0. */
 export function wrapSegsTotal(segs?: string): number {
   return wrapSegParts(segs).map(Number).reduce((sum, n) => sum + n, 0);
@@ -410,6 +413,8 @@ export type GenState = {
    *  Длина зачистки — из записи наконечника, нет — «Зачистка хвоста» (tailTin.strip); припуски L+/L− — как у контактов. */
   tailLug?: { enabled: boolean; type: string; arts?: Record<string, string> };
   wrap: { enabled: boolean; slots: WrapSlot[] };
+  /** «Нитяной бандаж» «Сложной сборки» (G1, 17.12; tcGenTrunk): нет поля — бандажа нет. Только по правилам генератора 17.12. */
+  lace?: LaceState;
   /** «Термоусадка на место разделки» по сторонам — форма до переноса в строку «Кабели» (WireEntry.jacketShrink): читается
    *  запасным значением для кабеля без своего поля и больше не пишется (setCableJacketShrink). */
   jacketShrink?: Partial<Record<Side, JacketShrink>>;
@@ -708,6 +713,8 @@ export type OpSpec = {
   /** Маркировочная трубка заводского номера, напечатанная на Supvan TP80E: расходник принтера, не ТУТ состава. */
   printedTube?: boolean;
   parts?: Array<{ art: string; name: string; qty: number; unit?: string }>; noTooling?: boolean;
+  /** Нитяной бандаж (type «lace», G1): мест, где (словами листа), расстояние от торца, мм, нить — строка состава целиком. */
+  places?: number; laceEnd?: string; distanceMm?: string; material?: { art: string; name: string; qty: number; unit: string };
   /** Резка проводов «Сложной сборки»: жилы партии — [строка «Кабели», жила], по ним стрелки к ПФ, что их берут. */
   cutUnits?: Array<[number, number]>;
   /** Монтаж оплётки ветви: оплётку отрезала «Резка оплётки» — материал у резки, здесь его нет. */
@@ -4417,10 +4424,27 @@ export function makeGen(D: GenData, S: GenState) {
   function braidSlots_(): Array<{ comp: Comp; len: string; kind: SleeveKind }> {
     if (!S.wrap.enabled) return [];
     return S.wrap.slots.slice(0, isComplex_() ? 4 : 1).flatMap((slot) => {
-      const comp = slot.kind === "braid" ? getCompById(slot.mat) : null;
+      const comp = slot.kind === "braid" && !trunkSlot_(slot) ? getCompById(slot.mat) : null;
       return comp ? [{ comp, len: (slot.len || "").trim(), kind: sleeveKind_(comp) }] : [];
     });
   }
+  /** Слой «на ствол» (G1): только «Сложная сборка» по правилам 17.12 — иначе слой режется на ветви, как раньше. */
+  const trunkSlot_ = (slot: WrapSlot) => isComplex_() && newRules_() && isTrunkSlot_(slot);
+  /** Рукава на ствол: по отрезку длины по чертежу на изделие. */
+  function trunkSlots_(): TrunkSleeve[] {
+    if (!S.wrap.enabled) return [];
+    return S.wrap.slots.slice(0, 4).flatMap((slot) => {
+      const comp = trunkSlot_(slot) ? getCompById(slot.mat) : null;
+      return comp ? [{ comp, len: (slot.len || "").trim().replace(",", "."), kind: sleeveKind_(comp) }] : [];
+    });
+  }
+  /** Бандаж формы: «Сложная сборка» по правилам 17.12, включён. */
+  const lace_ = (): LaceState | null => (isComplex_() && newRules_() && S.lace?.on ? S.lace : null);
+  const sleeveWords_: SleeveWords = {
+    on: (kind, art) => sleeveWord_(kind, "on", [art]), art: (kind, art) => sleeveArt_(kind, art), onCard: (kind) => SLEEVE_KINDS_[kind].on,
+  };
+  /** Предупреждения ствола и бандажа (G1). */
+  const trunkWarnings = () => (isComplex_() && newRules_() ? trunkWarnings_(trunkSlots_(), lace_(), comps(), hasTemplateCode_, sleeveWords_) : []);
   /** Разъём стороны А, на ветвь которого надевают оплётку: разъём с проводами, «Оплётка ветви» не «0». */
   const braidEp_ = (ep: Endpoint) => isComplex_() && ep.side === "A" && !!ep.connId && braidSlots_().length > 0
     && activeWires_().some((w) => routedWireIdxs_(ep).includes(w.idx)) && (ep.braidLen ?? "").trim() !== "0";
@@ -4709,6 +4733,8 @@ export function makeGen(D: GenData, S: GenState) {
     sleeves.conn.forEach((x) => tubes.push({ ...tubeOf(x.comp), len: x.len, count: 1, to: blockOfEp(x.ep) }));
     sleeves.jacket.forEach((x) => tubes.push({ ...tubeOf(x.comp), len: x.len, count: x.count, to: FINAL }));
     sleeves.harness.forEach((x) => tubes.push({ ...tubeOf(x.comp), len: x.len, count: x.cnt, to: hsPf ? HS : FINAL }));
+    // ТУТ поверх нитяного бандажа (G1) режется с прочими трубками и идёт в изделие: её надевает карта бандажа.
+    laceTutPieces_(lace_(), comps()).forEach((piece) => tubes.push({ ...piece, to: FINAL }));
     const splTube = spliceTube_();
     if (splTube) groups.forEach((g) => tubes.push({ ...tubeOf(splTube.comp), len: splTube.len, count: g.splices.filter((s) => !explicitSpliceTube_(s.id)).length + g.rest, to: g.key }));
     // ТУТ на чашки разных разъёмов разными трубками (b6, 17.12) — отрезки по трубкам (`tutParts`); одна трубка — как раньше.
@@ -4746,16 +4772,22 @@ export function makeGen(D: GenData, S: GenState) {
     // ── 1. Резка оплётки: отрезок на каждую ветвь ──
     const braids = braidSlots_();
     const braided = branches.filter(braidEp_);
+    // Рукава на ствол (G1): отрезок длины по чертежу на изделие — в той же резке своего вида, идёт в изделие.
+    const trunks = trunkSlots_();
     // Каждый вид рукава — своя резка: оплётка горячим ножом (CUT_NEYLON), трубка ПВХ и гофра — без оплавления (SLEEVE_KINDS_).
-    const sleeveKinds = [...new Set(braids.map((slot) => slot.kind))];
-    if (braids.length && braided.length) sleeveKinds.forEach((kind) => {
-      const own_ = braids.filter((slot) => slot.kind === kind), words = SLEEVE_KINDS_[kind];
-      const pieces: Piece[] = own_.flatMap((slot) => braided.map((ep) => ({ ...tubeOf(slot.comp), len: braidLenOf_(ep, slot.len), count: 1, to: epKey(ep) })));
+    const sleeveKinds = [...new Set([...(braided.length ? braids : []).map((slot) => slot.kind), ...trunks.map((t) => t.kind)])];
+    if ((braids.length && braided.length) || trunks.length) sleeveKinds.forEach((kind) => {
+      const own_ = (braided.length ? braids : []).filter((slot) => slot.kind === kind), words = SLEEVE_KINDS_[kind];
+      const ownTrunks = trunks.filter((t) => t.kind === kind);
+      const pieces: Piece[] = [...own_.flatMap((slot) => braided.map((ep) => ({ ...tubeOf(slot.comp), len: braidLenOf_(ep, slot.len), count: 1, to: epKey(ep) }))),
+        ...ownTrunks.map((t) => ({ ...tubeOf(t.comp), len: t.len, count: 1, to: FINAL }))];
       const own = parts(pieces);
       const one = own.every((p) => p.art === own[0].art) ? own[0] : null;
+      const arts = [...own_.map((s) => artOf(s.comp)), ...ownTrunks.map((t) => artOf(t.comp))];
+      const where = [...(own_.length ? braided.map((ep) => `${xTag(ep)} ${mm(braidLenOf_(ep, own_[0].len))}`) : []), ...ownTrunks.map((t) => `ствол ${mm(t.len)}`)];
       sources.push({ type: "cutTut", opKey: kind === "braid" ? "cutBraid" : kind === "tube" ? "cutPvcTube" : "cutCorrugated",
         tmplHint: kind === "braid" ? BRAID_CUT_CODE_ : words.cut, cat: "Резка", pf: BRAID, wrapKind: kind,
-        label: `Резка ${sleeveWord_(kind, "cut", own_.map((s) => artOf(s.comp)))} ${own_.map((s) => sleeveArt_(kind, artOf(s.comp))).join(", ")} — ${braided.map((ep) => `${xTag(ep)} ${mm(braidLenOf_(ep, own_[0].len))}`).join(", ")}`,
+        label: `Резка ${sleeveWord_(kind, "cut", arts)} ${arts.map((art) => sleeveArt_(kind, art)).join(", ")} — ${where.join(", ")}`,
         tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: pieces.length, tutSegs: segsOf(own), tutParts: own });
       pieces.forEach((p) => link(BRAID, p.to, `${sleeveWord_(kind, "noun", [p.art])} ${sleeveArt_(kind, p.art)} ${mm(p.len)}`, 1));
     });
@@ -4885,6 +4917,9 @@ export function makeGen(D: GenData, S: GenState) {
     if (finalMarks.length) finalOps.push({ type: "insTut", opKey: "onMark", tmplHint: "INS_TUT", cat: "Монтаж", markTube: true,
       tutCount: finalMarks.reduce((n, t) => n + t.spec.qty, 0), shrinkMaterials: tubeMaterials_(finalMarks), marks: finalMarks.map((t) => t.spec),
       label: `Надеть метки — ${finalMarks.map(markTitle).join(", ")}` });
+    // Ствол (G1): рукав на ствол, нитяной бандаж и усадка ТУТ поверх него — после трубок изделия (ветви с их трубками уже
+    // собраны), до монтажа разъёмов стороны В: трубку на ствол и ТУТ бандажа надевают со свободного конца.
+    finalOps.push(...trunkOps_(trunks, lace_(), comps(), sleeveWords_));
     finalOps.push(...kept.filter((o) => blockOf(o) === FINAL && !prepKeys(o) && o !== heatHs));
     // Усадка термоусадки на жгуте — после пайки и обжима концов (раньше шла сразу за надеванием).
     if (heatHs && !hsPf) finalOps.push(heatHs);
@@ -5392,6 +5427,12 @@ export function makeGen(D: GenData, S: GenState) {
         op.units = spec.units;
         op.wireIdxs = activeWires.flatMap((w, pos) => (set.has(w.idx) ? [pos] : []));
       }
+      // Нитяной бандаж (G1 → контракт сборщика ЭТК, T2): места, где, от торца, нить из строки состава.
+      if (spec.type === "lace") {
+        op.places = spec.places || 1; op.end = spec.laceEnd || "";
+        if (spec.distanceMm) op.distanceMm = spec.distanceMm;
+        if (spec.material) op.material = spec.material;
+      }
       if (spec.type === "seal") { op.sealArt = spec.sealArt; op.sealName = spec.sealName; op.sealQty = spec.sealQty; op.sealPlaces = spec.sealPlaces; }
       // Усадка трубки стороны (поверх разъёма, на месте разделки) — со своей стороной: ПФ на сервере и ключ операции ЭТК
       // (две усадки сторон А и В иначе совпадали и сборка ЭТК отказывала).
@@ -5709,7 +5750,7 @@ export function makeGen(D: GenData, S: GenState) {
     }
     const finalCfg = { ...cfg, ops };
     return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), unusedOther: unusedOtherRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
-      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_()) };
+      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_(), trunkWarnings()) };
   }
 
   return {
@@ -5744,7 +5785,7 @@ export function makeGen(D: GenData, S: GenState) {
     /** Трубка заделки, которую засев ставит сам: только ТУТ (как до 16.10 — засев старых карт не меняется). */
     capSeedTubes_: () => byTubeDia_(comps().filter((c) => /тут|термоусад/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`))),
     splMethod_, spliceSleeveComps_, spliceSlots_, spliceRows_, spliceSizes_, spliceSleeveOf_, spliceSleeves_, tailEnds_, bomWarnings_,
-    braidEp_, braidLenDefault_,
+    braidEp_, braidLenDefault_, trunkSlots_, trunkWarnings, comps,
     /** Схема ПФ «Сложной сборки» по текущему списку операций (до номеров ЭТК); другие вкладки — null. */
     pfGraph: (): PfGraph | null => { if (!isComplex_()) return null; getActiveOps(); return graph_; },
     wrapCandidates: () => {

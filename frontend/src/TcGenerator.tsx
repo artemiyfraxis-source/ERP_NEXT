@@ -125,7 +125,7 @@ import {
 import { ComplexCables } from "./ComplexCables";
 import { KitComponentAdd } from "./KitComponentAdd";
 import { CableCoreColors } from "./CableCoreColors";
-import { CardSelect, CheckMark, Chip, Field, NumGuard, NumInput, NumNeed, Seg, ShieldSelect, Toggle, type CardOption, type NumFieldError } from "./GenControls";
+import { CardSelect, CheckMark, Chip, Field, NumGuard, NumInput, NumNeed, Seg, ShieldSelect, Toggle, UnitInput, type CardOption, type NumFieldError } from "./GenControls";
 import { TER_L_MINUS_HINT, TER_L_PLUS_HINT } from "./referenceLabels";
 import { lMinusMissing, lMinusSuggestion, terChanges, terEditProblem, terLost, terNewFields, terSaved, terSavedText, withTerRecord } from "./terDbSave";
 import { MarkTable, markPlan, markTotal } from "./GenMarkTable";
@@ -155,6 +155,7 @@ import { etkRouteOf } from "./etkRoute";
 import { assignPinJoined, joinSplice, leaveJoin, renameSplice, setTail } from "./tcGenSplices";
 import { PinoutTable, TopologyMaterialSelect, TopologyTubes, type MaterialOption } from "./PinoutTable";
 import { WrapTable } from "./WrapTable";
+import { LACE_ENDS_, laceDefault_, lacePlaces_, laceThread_, laceTut_, laceTutLen_, laceTutRows_, threadRows_, type LaceEnd, type LaceState } from "./tcGenTrunk";
 import { CoaxCableCardField, CoaxLength, CoaxMarking, CoaxReseed } from "./GenCoaxSettings";
 import { coaxReseedPatch, coaxSerialPatch } from "./tcGenLogic";
 import { markingApi } from "./markingApi";
@@ -1596,10 +1597,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const wrapName = (slot: { mat: string }) => { const c = gen.getCompById(slot.mat); return c ? c.art || c.name : ""; };
   const wrapUsed = S.wrap.enabled ? S.wrap.slots.slice(0, complex ? 4 : 1).filter((slot) => slot.mat && wrapName(slot)) : [];
   const hasBraid = wrapUsed.some((slot) => slot.kind === "braid");
+  // Рукав «на ствол» и нитяной бандаж (G1) — «Сложная сборка» по правилам генератора 17.12.
+  const trunkOn = complex && gen.newRules_();
   const wrapPlan = [
     ...wrapUsed.filter((slot) => slot.kind === "under" && hasBraid).map((slot) => `${wrapName(slot)} — лента первым слоем, до оплётки`),
     ...wrapUsed.filter((slot) => slot.kind === "braid").map((slot) => {
       const kind = gen.sleeveKind_(gen.getCompById(slot.mat));
+      if (trunkOn && slot.where === "trunk") return `${wrapName(slot)} — на ствол одним отрезком, в изделии после ветвей, до разъёмов стороны В`;
       return `${wrapName(slot)} — ${kind === "braid" ? "оплётка, до обжима контактов и термоусадки" : `${SLEEVE_KINDS_[kind].noun.toLowerCase()}, до монтажа второго конца; не усаживается`}`;
     }),
     ...wrapUsed.filter((slot) => slot.kind === "tape" || (slot.kind === "under" && !hasBraid)).map((slot) => `${wrapName(slot)} — лента последней операцией, после монтажа`),
@@ -1669,7 +1673,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const braidCuts = complex ? S.endpoints.filter(gen.braidEp_).map((ep) => ({ name: ep.label || sideRu_(ep.side) + gen.endpointOrdinal_(ep), own: (ep.braidLen || "").trim().replace(",", ".") })) : [];
   const braidBranches = complex && S.wrap.enabled ? S.endpoints.filter((ep) => gen.braidEp_(ep) || (ep.side === "A" && !!ep.connId && (ep.braidLen ?? "").trim() === "0")).map((ep) => ({ id: ep.id, key: sideRu_(ep.side) + gen.endpointOrdinal_(ep), name: ep.label || sideRu_(ep.side) + gen.endpointOrdinal_(ep), own: ep.braidLen ?? "", placeholder: gen.braidLenDefault_() })) : [];
   const braidSummary = (() => {
-    const first = S.wrap.slots.find((slot) => slot.kind === "braid" && slot.mat);
+    const first = S.wrap.slots.find((slot) => slot.kind === "braid" && slot.mat && !(trunkOn && slot.where === "trunk"));
     if (!braidCuts.length || !first) return "";
     const cuts = braidCuts.map((c) => ({ ...c, len: parseDecimal_(c.own || gen.braidLenDefault_(first.len)) }));
     const total = cuts.reduce((sum, c) => sum + c.len, 0);
@@ -1891,6 +1895,33 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       </div>
     </Toggle>,
   ].filter(Boolean);
+  /** «Нитяной бандаж» (G1): где, мест, от торца, нить и ТУТ поверх — строками состава по артикулу. */
+  function laceBody() {
+    const lace: LaceState = S.lace || laceDefault_();
+    const set = (patch: Partial<LaceState>) => update((current) => ({ ...current, lace: { ...(current.lace || laceDefault_()), ...patch } }));
+    const list = gen.comps();
+    const thread = laceThread_(list, lace), tut = laceTut_(list, lace);
+    const art = (c: { art?: string; name?: string }) => c.art || c.name || "";
+    const threads = threadRows_(list), tuts = laceTutRows_(list);
+    const places = lacePlaces_(lace);
+    const tutLen = tut.comp ? laceTutLen_({ ...lace, tutLen: "" }, tut.comp, places) : "";
+    const qty = (c: { qty: number | string; unit?: string }) => `${String(c.qty ?? "").replace(".", ",")}${c.unit ? ` ${c.unit}` : ""}`;
+    return <div className="opt-grid lace-grid">
+      <Field label="Где" className="lace-where"><select aria-label="Где бандаж" value={lace.end} onChange={(event) => set({ end: event.target.value as LaceEnd })}>
+        {LACE_ENDS_.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+      <Field label="Мест"><input aria-label="Мест бандажа" inputMode="numeric" autoComplete="off" value={lace.places} placeholder={places ? String(places) : "по КД"} onChange={(event) => set({ places: event.target.value })} /></Field>
+      <Field label="От торца"><UnitInput unit="мм" aria-label="Бандаж от торца трубки" autoComplete="off" value={lace.dist} placeholder="по КД" onChange={(event) => set({ dist: event.target.value })} /></Field>
+      <Field label="Нить из состава"><select aria-label="Нить бандажа" value={thread.gone ? lace.thread : thread.comp ? art(thread.comp) : ""} onChange={(event) => set({ thread: event.target.value })}>
+        {!thread.comp && !thread.gone && <option value="">— нет ниток в составе —</option>}
+        {thread.gone && <option value={lace.thread}>{lace.thread} — нет в составе</option>}
+        {threads.map((c) => <option key={c.id} value={art(c)}>{`${art(c)} · ${qty(c)}`}</option>)}</select></Field>
+      <Field label="ТУТ поверх"><select aria-label="ТУТ поверх бандажа" value={lace.tut} onChange={(event) => set({ tut: event.target.value, tutLen: "" })}>
+        <option value="">— без трубки —</option>
+        {tut.gone && <option value={lace.tut}>{lace.tut} — нет в составе</option>}
+        {tuts.map((c) => <option key={c.id} value={art(c)}>{art(c)}</option>)}</select></Field>
+      <Field label="Длина ТУТ"><UnitInput unit="мм" aria-label="Длина ТУТ поверх бандажа" autoComplete="off" disabled={!tut.comp} value={tut.comp ? lace.tutLen : ""} placeholder={tut.comp ? tutLen || "по КД" : "—"} onChange={(event) => set({ tutLen: event.target.value })} /></Field>
+    </div>;
+  }
   const harness = [
     twistToggle,
     complex && <Toggle key="spl" checked={S.spl.enabled} title="Сростки" hint="соединение проводов в стволе"
@@ -1990,8 +2021,17 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           if (!next.fix) { delete next.fix; delete next.points; delete next.step; delete next.segs; }
           return next;
         }) } }))}
-        onBranchLen={(epId, braidLen) => update((current) => updateEndpoint(D, current, epId, { braidLen }))} />
+        onBranchLen={(epId, braidLen) => update((current) => updateEndpoint(D, current, epId, { braidLen }))}
+        onWhere={trunkOn ? (i, where) => update((current) => ({ ...current, wrap: { ...current.wrap, slots: current.wrap.slots.map((s, j) => {
+          if (j !== i) return s;
+          const { where: _old, ...rest } = s;
+          return where ? { ...rest, where } : rest;
+        }) } })) : undefined} />
       <p className="opt-note">{complex && braidCuts.length ? "Оплётка режется отрезками на ветви разъёмов стороны А, лента идёт по всему стволу." : "Материал надевается на весь жгут; длина — на одно изделие."}</p>
+    </Toggle>,
+    trunkOn && <Toggle key="lace" checked={!!S.lace?.on} title="Нитяной бандаж" hint="места, нить из состава, ТУТ поверх"
+      onChange={(on) => update((current) => ({ ...current, lace: { ...(current.lace || laceDefault_()), on } }))}>
+      {laceBody()}
     </Toggle>,
   ].filter(Boolean);
   const machine = [
