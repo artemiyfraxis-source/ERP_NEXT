@@ -16,12 +16,13 @@ vi.mock("./useBoardAutoplan", () => ({
   },
 }));
 vi.mock("./ResourceScheme", () => ({
-  ResourceScheme: (props: { kb: { task: { id: string }; isFuture: boolean } | null; onSelect: (key: string | null) => void; onDragStart: (key: string, event: unknown) => void; onAutoplan: () => void; onShowOnGantt: (key: string) => void }) =>
+  ResourceScheme: (props: { kb: { task: { id: string }; isFuture: boolean } | null; onSelect: (key: string | null) => void; onDragStart: (key: string, event: unknown) => void; onAutoplan: () => void; onShowOnGantt: (key: string) => void; onClose?: () => void }) =>
     <div data-testid="scheme" data-kb={props.kb?.task.id}>
       <button onClick={() => props.onSelect(props.kb?.isFuture ? "tc-9:2" : "o1")}>выбрать ПФ</button>
       <div role="img" aria-label="блок ПФ" draggable onDragStart={(event) => props.onDragStart(props.kb?.isFuture ? "tc-9:2" : "o1", event)} />
       <button onClick={props.onAutoplan}>Автораспределить КБ</button>
       <button onClick={() => props.onShowOnGantt("o1")}>На Ганте</button>
+      <button aria-label="Закрыть схему" onClick={props.onClose}>×</button>
     </div>,
 }));
 
@@ -229,6 +230,30 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.click(screen.getByRole("button", { name: "На Ганте" }));
     expect(await screen.findByText("Неделя 21.12–27.12")).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /Опрессовка/ })).toHaveClass("focus");
+  });
+
+  it("схему можно закрыть: ×, повторный щелчок по выбранной КБ и Esc (первый Esc снимает выбор ПФ); вид возвращается", async () => {
+    const { container } = mount();
+    const open = async () => {
+      if (!screen.queryByRole("button", { name: /Показать схему ПФ AAA/ }) && !screen.queryByTitle(/Показать схему ПФ AAA/)) fireEvent.click(await screen.findByRole("button", { name: "Проект AAA" }));
+      fireEvent.click(await screen.findByTitle(/Показать схему ПФ AAA/));
+      await screen.findByTestId("scheme");
+    };
+    await open();
+    expect(container.querySelector(".rb-layout")).toHaveClass("split");
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть схему" }));
+    expect(screen.queryByTestId("scheme")).not.toBeInTheDocument();
+    expect(container.querySelector(".rb-layout")).not.toHaveClass("split");
+    expect(container.querySelector(".rb-legend")).toBeInTheDocument();
+    await open();
+    fireEvent.click(screen.getByTitle(/Показать схему ПФ AAA/));
+    expect(screen.queryByTestId("scheme")).not.toBeInTheDocument();
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "выбрать ПФ" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByTestId("scheme")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("scheme")).not.toBeInTheDocument();
   });
 
   it("выбрана КБ — доска делится на Гант и схему (split), строки Ганта сжаты; без КБ — прежний вид", async () => {

@@ -24,6 +24,8 @@ export interface ResourceSchemeProps {
   onAutoplan: () => void;
   autoplanBusy: boolean;
   canEdit: boolean;
+  /** Закрыть схему: Гант снова на всю доску. */
+  onClose?: () => void;
 }
 
 const OPS_SHOWN = 4;
@@ -58,7 +60,7 @@ export function ResourceScheme(props: ResourceSchemeProps) {
   const { kb, nodes, ghosts, selected, onAutoplan, autoplanBusy, canEdit } = props;
   const title = kb ? `Схема ПФ · ${kbLabel(kb.task.project, kb.task.item)} · ${kb.task.run ?? kb.task.quantity} шт` : "Схема ПФ";
   if (!kb) return <section className="rs panel" aria-label="Схема ПФ"><div className="rs-head"><h2>{title}</h2></div><p className="rs-empty">Выберите КБ справа</p></section>;
-  if (!nodes.length) return <section className="rs panel" aria-label="Схема ПФ"><div className="rs-head"><h2>{title}</h2></div><p className="rs-empty">Нет ЭТК — схему не построить</p></section>;
+  if (!nodes.length) return <section className="rs panel" aria-label="Схема ПФ"><div className="rs-head"><h2>{title}</h2><span className="rs-sp" />{props.onClose && <button type="button" className="rs-close" aria-label="Закрыть схему" title="Закрыть схему" onClick={props.onClose}>×</button>}</div><p className="rs-empty">Нет ЭТК — схему не построить</p></section>;
 
   const ghostOf = new Map(ghosts.map((item) => [item.key, item]));
   const free = nodes.filter((node) => node.state === "free" && !node.slots.length);
@@ -151,7 +153,10 @@ function PfSchemeBody(props: BodyProps) {
         <span className="rs-id"><h2>{title}</h2><span className="rs-count"><span className="rs-n">{nodes.length} ПФ · </span>не назначено {free.length}</span></span>
         <div className="rs-sug" aria-live="polite">{suggestion}</div>
       </>}
-      actions={canEdit ? <button type="button" className="secondary small" disabled={autoplanBusy || !free.length} onClick={onAutoplan}>{autoplanBusy ? "Считаю…" : "Автораспределить КБ"}</button> : undefined}
+      actions={<>
+        {canEdit && <button type="button" className="secondary small" disabled={autoplanBusy || !free.length} onClick={onAutoplan}>{autoplanBusy ? "Считаю…" : "Автораспределить КБ"}</button>}
+        {props.onClose && <button type="button" className="rs-close" aria-label="Закрыть схему" title="Закрыть схему" onClick={props.onClose}>×</button>}
+      </>}
       zoomKey={`plan:${kb?.task.techcard_id ?? kb?.task.id ?? ""}`}
       selected={selected} onSelect={(key) => { if (key === null || freeKeys.has(key)) onSelect(key); }}
       renderOps={ops} blockFooter={footer} compactFooter={compactFooter} card={false} kitLegend={shareKits.size > 0 ? undefined : false} blockProps={({ key }) => dragProps(key)}

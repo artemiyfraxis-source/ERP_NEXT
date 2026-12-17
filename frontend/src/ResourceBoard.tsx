@@ -80,6 +80,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const [selectedPf, setSelectedPf] = useState<PfKey | null>(null);
   const [focusPf, setFocusPf] = useState<PfKey | null>(null);
   const [focusSeq, setFocusSeq] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState<{ refused: string[]; warnings: string[] } | null>(null);
   const [undoStack, setUndoStack] = useState<UndoStep[]>([]);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -198,7 +199,17 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     setOpen((old) => (old.includes(project) ? old.filter((item) => item !== project) : [...old, project]));
   }
 
+  /** Закрыть схему: Гант на всю доску, выбор ПФ и подсветка «На Ганте» сняты, предпросмотр автораспределения отменён. */
+  function closeScheme() {
+    setSelectedKb(null);
+    setSelectedPf(null);
+    setFocusPf(null);
+    autoplan.cancel();
+  }
+
   function selectKb(project: string, item: KbRef) {
+    // Щелчок по уже выбранной КБ закрывает схему.
+    if (kb && selectedKb?.project === project && kb.task.id === item.task.id) { closeScheme(); return; }
     setSelectedKb({ project, taskId: item.task.id, techcardId: item.task.techcard_id ?? null });
     setSelectedPf(null);
     autoplan.cancel();
@@ -370,8 +381,10 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const modalOpen = Boolean(machineRequest || removing || applyMachines);
   const modalRef = useRef(false);
   modalRef.current = modalOpen;
+  const escRef = useRef({ pick: false, kb: false, draft: false, close: () => {} });
   const undoRef = useRef(undo);
   undoRef.current = undo;
+  escRef.current = { pick: Boolean(selectedPf), kb: Boolean(kb), draft: Boolean(autoplan.draft), close: closeScheme };
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
@@ -380,10 +393,16 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && (event.code === "KeyZ" || event.key.toLowerCase() === "z")) {
         event.preventDefault();
         void undoRef.current();
-      } else if (event.key === "Escape") { setSelectedPf(null); }
+      } else if (event.key === "Escape") {
+        // Первый Esc снимает выбор ПФ; закрывает схему только когда нет выбора, окна Ганта и предпросмотра автораспределения.
+        const state = escRef.current;
+        if (state.pick) setSelectedPf(null);
+        else if (state.kb && !state.draft && !document.querySelector("[data-esc-layer]")) state.close();
+      }
     }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Захват: Esc видит выбор ПФ до того, как схема сама его сняла (иначе первый Esc снял бы выбор и сразу закрыл схему).
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, []);
   useEffect(() => {
     if (!toast) return;
@@ -452,6 +471,19 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     void mutate(`handover:${task.id}`, async () => ({}));
   }
 
+  // Выбранная КБ видна в списке проектов: при выборе и при переходе доски в раскладку «split» (список стал ниже) список —
+  // только он, не страница — прокручивается к её строке.
+  const boardReady = Boolean(selectedKb && boards[selectedKb.project]);
+  useEffect(() => {
+    const list = rootRef.current?.querySelector<HTMLElement>(".rb-p-list");
+    const rowNode = list?.querySelector<HTMLElement>(".rb-kbr.cur");
+    if (!list || !rowNode) return;
+    const box = list.getBoundingClientRect();
+    const rect = rowNode.getBoundingClientRect();
+    if (rect.top < box.top || rect.bottom > box.bottom) list.scrollTop += rect.top - box.top - Math.max(0, (box.height - rect.height) / 2);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedKb?.taskId, boardReady, Boolean(kb)]);
+
   const draft = autoplan.draft;
   const ghostsForGantt = draft?.ghosts ?? [];
   const ghostsForScheme = kb ? ghostsForGantt.filter((ghost) => (ghost.taskId && ghost.taskId === kb.task.id) || (ghost.techcardId && ghost.techcardId === kb.task.techcard_id)) : [];
@@ -462,7 +494,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const removingName = removing ? operators.find((entry) => entry.id === removing.personId)?.name ?? "Монтажник" : "";
   const toastUndo = undoStack.length > 0;
 
-  return <div className="rb">
+  return <div className="rb" ref={rootRef}>
     {loadError && <div className="warning-inline" role="status">{loadError}</div>}
     {note && (note.refused.length > 0 || note.warnings.length > 0) && <div className="warning-inline rb-note" role="status">
       {note.refused.map((line) => <div key={`r:${line}`}>Не назначено: {line}</div>)}
@@ -532,7 +564,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         <ResourceScheme kb={kb} nodes={nodes} ghosts={ghostsForScheme} selected={selectedPf} onSelect={setSelectedPf} onDragStart={startDragPf}
           candidates={candidates} onPickCandidate={(key, candidate) => placePf(key, candidate.operatorId, candidate.start)} onShowOnGantt={showOnGantt}
           onAutoplan={() => previewScope({ project: kb.task.project, kb: { taskId: kb.isFuture ? null : kb.task.id, techcardId: kb.task.techcard_id ?? null } })}
-          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to} />
+          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to} onClose={closeScheme} />
       </div>}
       </div>
       <ResourceProjects
