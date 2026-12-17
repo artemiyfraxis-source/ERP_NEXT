@@ -209,12 +209,6 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
     </>;
   };
 
-  /** Счётчики «Начато / Готово / На ОТК / ОТК прошло» — в подсказке кнопки «Количества»: в строке им места нет. */
-  const progressTitle = (assembly: KitsetAssembly) => {
-    const counts = assembly.stage?.progress?.counts;
-    return counts ? `Начато ${counts.started ?? "—"} · Готово ${counts.done ?? "—"} · На ОТК ${counts.qc ?? "—"} · ОТК прошло ${counts.passed ?? "—"}` : undefined;
-  };
-
   /** Снятая с заказа КБ — только на чтение: ни тиража, ни КД, ни этапа; в строке остаётся «Вернуть в заказ…». */
   const editable = (assembly: KitsetAssembly) => canEdit && !assembly.excluded;
 
@@ -242,11 +236,16 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
         <td data-label="Техкарта">{assembly.techcard && assembly.techcard.stages > 0
           ? off ? <span>{assembly.techcard.issued ? "готова" : "черновик"} · {assembly.techcard.stages} эт.</span> : <button className="link-button" onClick={() => (assembly.techcard!.issued ? openTc : openGen)(assembly.index)}>{assembly.techcard.issued ? "готова" : "черновик"} · {assembly.techcard.stages} эт.</button>
           : <span className="muted">{assembly.techcard ? "не собрана" : "нет"}</span>}</td>
-        <td data-label="Этап">{stageCell(assembly)}</td>
+        <td data-label="Этап">{stageCell(assembly)}
+          {assembly.stage?.progress && <div className="t-sub" style={{ fontVariantNumeric: "tabular-nums" }} aria-label={`Количества ${assembly.index}`}>
+            Начато: {assembly.stage.progress.counts.started ?? "—"} · Готово: {assembly.stage.progress.counts.done ?? "—"}<br />
+            На ОТК: {assembly.stage.progress.counts.qc ?? "—"} · ОТК прошло: {assembly.stage.progress.counts.passed ?? "—"}
+          </div>}
+        </td>
         <td data-label="Проверка ТК">{reviewCell(assembly)}</td>
         {canEdit && <td className="kb-act" data-label="Действия">
           {editable(assembly) && <button type="button" className="link-button kb-act-button" aria-haspopup="dialog" aria-label={`Количества ${assembly.index}`}
-            title={progressTitle(assembly)} onClick={() => setProgressPick(assembly.index)}>Количества</button>}
+            onClick={() => setProgressPick(assembly.index)}>Количества</button>}
           <button type="button" className="link-button kb-act-button" aria-haspopup="dialog"
             aria-label={off ? `Вернуть ${assembly.index} в заказ` : `Снять ${assembly.index} с заказа`}
             aria-disabled={!off && liveCount <= 1 ? true : undefined} title={!off && liveCount <= 1 ? LAST_KB_HINT : undefined}

@@ -89,7 +89,7 @@ a.kd-link, .link-button.kd-link { color: var(--primary); text-decoration: none; 
 a.kd-link:hover, .link-button.kd-link:hover, a.kd-link:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 .kd-bar { display: flex; flex-wrap: wrap; gap: 8px; }
 .kd-list td, .kd-list th { white-space: nowrap; }
-.kd-list td.num, .kd-list th:nth-child(3) { text-align: left; }
+.kd-list td.num, .kd-list th { text-align: left; }
 .kd-list .kd-unlinked td { color: var(--muted-foreground); }
 /* Выбор КБ над вкладкой «ТК» / «Чертёж» / «Маршрут». */
 .kb-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 8px 0; }

@@ -108,4 +108,22 @@ describe("KitsetCardView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 713К.4" }));
     expect(await screen.findByRole("menuitem", { name: "Отправить на комплектацию…" })).toBeInTheDocument();
   });
+
+  it("«Генератор»: 8 КБ или меньше — кнопки, больше — выбор списком; снятая с заказа видна, но не выбирается", async () => {
+    const few = { ...card, assemblies: ["КБ1", "КБ2"].map((index) => ({ ...assembly, index })) } as unknown as KitsetCard;
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(few);
+    const { unmount } = render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Генератор" }));
+    expect(await screen.findByRole("tab", { name: "КБ2" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "КБ для вкладки «Генератор»" })).toBeNull();
+    unmount();
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(forty((n) => (n === 3 ? { excluded: { who: "A", at: "2026-12-01T10:00:00", reason: "x" } } : { techcard: null })));
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Генератор" }));
+    const picker = await screen.findByRole("combobox", { name: "КБ для вкладки «Генератор»" });
+    expect(screen.queryByRole("tab", { name: "КБ2" })).toBeNull();
+    expect(screen.getByRole("option", { name: /КБ3 .*снята с заказа/ })).toBeDisabled();
+    fireEvent.change(picker, { target: { value: "КБ9" } });
+    expect(await screen.findByRole("button", { name: /первое действие pending:713К\.4:КБ9/ })).toBeInTheDocument();
+  });
 });

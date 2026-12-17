@@ -71,11 +71,14 @@ function GenTab({ card, principal, index, pick, done, builtId, onBuiltChange, op
   const first = !index && live.length > 0 && live.length <= 2 ? live[0].index : "";
   useEffect(() => { if (first) pick(first); }, [first]);  // eslint-disable-line react-hooks/exhaustive-deps
   return <div className="kit-pane">
-    <div className="seg-tabs sub" role="tablist" aria-label="Сборка">{card.assemblies.map((item) =>
+    {card.assemblies.length > GEN_BUTTONS_MAX
+      // Много КБ: выбор списком (как на вкладке «ТК»); тот же `pick`, что у кнопок, — форма генератора ведёт себя так же.
+      ? <KbPicker assemblies={card.assemblies} value={index} pick={pick} what="Генератор" />
+      : <div className="seg-tabs sub" role="tablist" aria-label="Сборка">{card.assemblies.map((item) =>
       // Снятая с заказа КБ — зачёркнута и не выбирается: генератор завёл бы ей техкарту.
       item.excluded
         ? <button key={item.index} role="tab" aria-selected={false} className="kb-off-tab" disabled title={`${item.index} снята с заказа: ${exclusionText(item.excluded)}`}>{item.index}</button>
-        : <button key={item.index} role="tab" aria-selected={item.index === index} className={item.index === index ? "on" : ""} onClick={() => pick(item.index)}>{item.index}</button>)}</div>
+        : <button key={item.index} role="tab" aria-selected={item.index === index} className={item.index === index ? "on" : ""} onClick={() => pick(item.index)}>{item.index}</button>)}</div>}
     {!index && !first && <div className="empty">{card.assemblies.length ? "Выберите сборку — генератор откроется здесь." : "В проекте нет сборок."}</div>}
     {assembly && <p className="kit-meta"><strong>{assembly.index}</strong> {assembly.name} · кол-во {assembly.run} · ТК: {assembly.techcard?.issued ? `готова, ревизия ${assembly.techcard.revision}` : assembly.techcard?.stages ? "черновик" : assembly.techcard ? "не собрана" : "нет"}{assembly.kd.some((document) => document.kind === "harness") && <> · <button className="link-button" onClick={() => openDrawing(assembly.index)}>Чертёж жгута</button></>}</p>}
     {loadError && <div className="error-banner" role="alert">{loadError}</div>}
@@ -168,14 +171,19 @@ const TABS = /^(now|sostav|supply|spec|gen|history|(tc|hn|rt):.+)$/;
 /** Одна вкладка на все КБ (PRJ-18): «ТК», «Чертёж», «Маршрут»; какая КБ открыта — в адресе (`tab=tc:5`) и в выборе КБ над содержимым. */
 const KB_TABS = [["tc", "ТК"], ["hn", "Чертёж"], ["rt", "Маршрут"]] as const;
 
+/** До стольких КБ в «Генераторе» остаются кнопки, больше — список. */
+const GEN_BUTTONS_MAX = 8;
+
 /** Выбор КБ над вкладкой «ТК» / «Чертёж» / «Маршрут»: при одной КБ молчит (выбирать нечего), при многих — список «КБ5 · название». */
 function KbPicker({ assemblies, value, pick, what }: { assemblies: KitsetAssembly[]; value: string; pick: (index: string) => void; what: string }) {
   if (assemblies.length < 2) return null;
   const at = assemblies.findIndex((item) => item.index === value);
   return <div className="kb-picker">
     <label>КБ <select aria-label={`КБ для вкладки «${what}»`} value={value} onChange={(event) => pick(event.target.value)}>
-      {at < 0 && <option value={value}>{value}</option>}
-      {assemblies.map((item) => <option key={item.index} value={item.index}>{item.index} · {item.name}</option>)}
+      {at < 0 && <option value={value}>{value || "Выберите КБ"}</option>}
+      {assemblies.map((item) => item.excluded
+        ? <option key={item.index} value={item.index} disabled title={`${item.index} снята с заказа: ${exclusionText(item.excluded)}`}>{item.index} · {item.name} — снята с заказа</option>
+        : <option key={item.index} value={item.index}>{item.index} · {item.name}</option>)}
     </select></label>
     <span className="muted">{at >= 0 ? `${at + 1} из ${assemblies.length}` : `${assemblies.length} КБ`}</span>
   </div>;
