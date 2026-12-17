@@ -2,7 +2,7 @@
  *  планированию принадлежит содержимое блока — кто/когда назначен, пунктир автоплана, «На Ганте», перетаскивание на человека. */
 import { useMemo, type DragEvent } from "react";
 import { kbLabel } from "./format";
-import { momentText, pfKey, pfKits, pfPrecedence, pfSchemeInput, pfSources, type PfPlanOperation } from "./pfGraph";
+import { momentText, pfKey, pfKits, pfPrecedence, pfSchemeInput, pfSources, type PfCalendar, type PfPlanOperation } from "./pfGraph";
 import { PfScheme, type PfBlockContext } from "./PfScheme";
 import type { GhostSlot, KbRef, PfCandidate, PfKey, PfNode } from "./resourceBoardTypes";
 import { DRAG_PF } from "./resourceBoardTypes";
@@ -24,6 +24,9 @@ export interface ResourceSchemeProps {
   onAutoplan: () => void;
   autoplanBusy: boolean;
   canEdit: boolean;
+  /** Смена и праздники доски — для передаточных партий («раньше входа» по правилу планировщика). Без них метка ставится только
+   *  по партии «целиком» (после конца входа) и по входу без плана; с партией меньше входа решить нельзя — метки нет. */
+  calendar?: PfCalendar;
   /** Закрыть схему: Гант снова на всю доску. */
   onClose?: () => void;
 }
@@ -83,15 +86,17 @@ function PfSchemeBody(props: BodyProps) {
   const kits = useMemo(() => new Set([...shareKits, ...pfSources(nodes)]), [shareKits, nodes]);
   const setups = useMemo(() => new Map((kb?.task.operations ?? []).map((operation) => [pfKey(kb!.task, operation.position, operation.id), Number(operation.setup_seconds) || 0] as const)), [kb]);
   const input = useMemo(() => pfSchemeInput(nodes, quantity, kits, setups), [nodes, quantity, kits, setups]);
-  const early = useMemo(() => pfPrecedence(nodes), [nodes]);
-  const earlyText = (key: PfKey) => (early.get(key) ?? []).join("; ");
+  const early = useMemo(() => (kb ? pfPrecedence(nodes, kb.task, props.calendar) : new Map()), [nodes, kb, props.calendar]);
+  const earlyText = (key: PfKey) => (early.get(key) ?? []).map((note) => note.text).join("; ");
   const earlyMark = (key: PfKey) => {
-    const text = earlyText(key);
-    if (!text) return null;
-    const first = early.get(key)![0];
-    const number = /ПФ (\d+)/.exec(first)?.[1];
-    return <div className="rs-early-mark" role="note" title={text}>⚠ раньше входа{number ? ` ПФ ${number}` : ""}{early.get(key)!.length > 1 ? ` +${early.get(key)!.length - 1}` : ""}</div>;
+    const notes = early.get(key) ?? [];
+    if (!notes.length) return null;
+    return <div className="rs-early-mark" role="note" title={earlyText(key)}>⚠ раньше входа ПФ {notes[0].input}{notes.length > 1 ? ` +${notes.length - 1}` : ""}</div>;
   };
+  // Строка схемы: кто раньше входа — первые две заметки, остальные «ещё N» (все — во всплывающей подсказке), чтобы кнопки не уехали.
+  const orderNotes = [...early.values()].flat();
+  const orderLine = orderNotes.slice(0, 2).map((note) => note.text).join("; ") + (orderNotes.length > 2 ? `; ещё ${orderNotes.length - 2}` : "");
+
   const byKey = useMemo(() => new Map(nodes.map((node) => [node.key, node])), [nodes]);
   const freeKeys = useMemo(() => new Set(free.map((node) => node.key)), [free]);
   const statusKind = (node: PfNode) => statusOf(node, ghostOf.get(node.key)).kind;
@@ -164,7 +169,7 @@ function PfSchemeBody(props: BodyProps) {
     <PfScheme<PfPlanOperation>
       route={input.route} list={input.list} batch={quantity} title={(operation) => operation.title} summary={false}
       lead={<>
-        <span className="rs-id"><h2>{title}</h2><span className="rs-count"><span className="rs-n">{nodes.length} ПФ · </span>не назначено {free.length}</span>{early.size > 0 && <span className="rs-order" role="note">⚠ порядок: {[...early.values()].flat().join("; ")}</span>}</span>
+        <span className="rs-id"><h2>{title}</h2><span className="rs-count"><span className="rs-n">{nodes.length} ПФ · </span>не назначено {free.length}</span>{early.size > 0 && <span className="rs-order" role="note" title={orderNotes.map((note) => note.text).join("; ")}>⚠ {orderLine}</span>}</span>
         <div className="rs-sug" aria-live="polite">{suggestion}</div>
       </>}
       actions={<>

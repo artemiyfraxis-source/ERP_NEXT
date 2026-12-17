@@ -58,16 +58,18 @@ from .application import (
     place_share,
 )
 from .autoplan import NEW_TASK_PREFIX
-from .dispatch import DispatchCalendar, LoadClock, Progress, _whole_minute, local, localize, nodes_of, share_seconds, shop_time
+from .dispatch import DispatchCalendar, LoadClock, Progress, _whole_minute, local, localize, nodes_of, ready_by_input, share_seconds, shop_time
 from .execution import ManualOutputCommand, enter_manual_output
 from .domain import (
     EtkOperation,
+    OperationInput,
     OperationShare,
     ProductionOperation,
     ProductionStatus,
     ProductionTask,
     ProductionValidationError,
     add_work_seconds,
+    clock_seconds,
 )
 from .launchable import ReadyCard, launch_operations, launch_remainders, operation_code, route_from_document, stage_name
 from .equipment_catalog import EquipmentCatalog
@@ -505,7 +507,7 @@ def assign_board(
             cursor = max(cursor, plan.finish)
         for task_id in dict.fromkeys(item.task_id for item in placed):
             mine = [tasks[task_id].operation(item.operation_id) for item in placed if item.task_id == task_id]
-            warnings.extend(precedence_notes(tasks[task_id], mine, now))
+            warnings.extend(precedence_notes(tasks[task_id], mine, now, calendar, skills, _progress(uow, [task_id])))
         touched = list(dict.fromkeys(item.task_id for item in placed))
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=command.operator_id, event_type="production.board_assigned",
@@ -531,37 +533,53 @@ def _pf_number(task: ProductionTask, operation: ProductionOperation) -> int:
     return next(index for index, item in enumerate(ordered, 1) if item.id == operation.id)
 
 
-def precedence_notes(task: ProductionTask, placed: Sequence[ProductionOperation], now: datetime) -> list[str]:
+def _input_done(task: ProductionTask, operation: ProductionOperation, progress: Progress) -> bool:
+    """Вход готов целиком: все доли закрыты или сдано не меньше нужного (`stage_done`, одно правило с доской и
+    клиентом: сдан полностью, но не закрыт — тоже готов)."""
+    if operation.shares and all(share.finished_at is not None for share in operation.shares):
+        return True
+    return task.stage_done(operation.id, progress.by_operation.get(operation.id, Decimal(0)))
+
+
+def precedence_notes(
+    task: ProductionTask,
+    placed: Sequence[ProductionOperation],
+    now: datetime,
+    calendar: DispatchCalendar,
+    skills: Mapping[str, Any],
+    progress: Progress,
+) -> list[str]:
     """Порядок ПФ после назначения (обход 17.12, PROD-04; владелец: на время испытаний порядок и штуки — предупреждать,
-    не запрещать). Для каждой поставленной операции: вход без плана («Вход ПФ N ещё не назначен»), вход, который кончится
-    позже её старта («ПФ N будет готов …»), и потребитель, уже стоящий раньше её конца («ПФ M уже стоит раньше …»).
-    Выполненные входы готовы. Тот же вход «ждёт позже старта», что считает application.place_share (waited_input)."""
+    не запрещать). Правило планировщика, не своё: потребитель не раньше `dispatch.ready_by_input` по стрелке — первая
+    передаточная партия входа (партия ребра, иначе задание целиком) и последняя партия потребителя не обгоняет конец
+    входа. Проверяются стрелки поставленных операций и стрелки из них к уже стоящим потребителям. Вход без плана —
+    «ещё не назначен»; закрытый или полностью сданный вход готов. Тот же расчёт, что `inputs_ready` в #1470."""
     by_id = {operation.id: operation for operation in task.operations}
+    nodes = nodes_of([task], progress, LoadClock(now, calendar, dict(skills), progress)).values()
+    touched = {operation.id for operation in placed}
     notes: list[str] = []
-    for item in placed:
-        operation = by_id.get(item.id)
-        if operation is None or operation.planned_start is None or operation.planned_finish is None:
-            continue
-        number = _pf_number(task, operation)
-        start, finish = local(operation.planned_start, now), local(operation.planned_finish, now)
+
+    def check(consumer: ProductionOperation, edge: OperationInput) -> None:
+        source = by_id.get(edge.input_operation_id)
+        mine = [node for node in nodes if node.operation.id == consumer.id]
+        if source is None or not mine or _input_done(task, source, progress):
+            return
+        windows = [(node, (node.start, node.finish)) for node in nodes if node.operation.id == source.id]
+        number, name = _pf_number(task, consumer), _pf_number(task, source)
+        if not windows:
+            notes.append(f"Вход ПФ {name} ещё не назначен — ПФ {number} может встать раньше входа")
+            return
+        for node in mine:
+            span = clock_seconds(share_seconds(task, consumer, node.quantity, node.operator_ids, skills), calendar.shift)
+            ready = ready_by_input(node, span, edge, windows, calendar)
+            if node.start < ready:
+                notes.append(f"ПФ {number} раньше входа: ПФ {name} будет готов {ready:%d.%m.%Y %H:%M}")
+                return
+
+    for operation in task.operations:
         for edge in operation.inputs:
-            source = by_id.get(edge.input_operation_id)
-            if source is None or (source.shares and all(share.finished_at for share in source.shares)):
-                continue
-            name = _pf_number(task, source)
-            ready = local(source.planned_finish, now)
-            if ready is None:
-                notes.append(f"Вход ПФ {name} ещё не назначен — ПФ {number} может встать раньше входа")
-            elif ready > start:
-                notes.append(f"ПФ {name} будет готов {ready:%d.%m.%Y %H:%M} — ПФ {number} стоит раньше входа")
-        for other in task.operations:
-            if other.id == operation.id or other.planned_start is None:
-                continue
-            if any(edge.input_operation_id == operation.id for edge in other.inputs) and local(other.planned_start, now) < finish:
-                notes.append(
-                    f"ПФ {_pf_number(task, other)} уже стоит раньше конца ПФ {number} "
-                    f"({finish:%d.%m.%Y %H:%M}) — раньше своего входа"
-                )
+            if operation.id in touched or edge.input_operation_id in touched:
+                check(operation, edge)
     return notes
 
 
@@ -813,7 +831,10 @@ def move_board(command: BoardMoveCommand, uow: UnitOfWork) -> BoardAssigned:
         share = updated.operation(operation.id).share_of(command.to_operator_id)
         warnings.extend(plan.warnings)
         warnings.extend(lines)
-        warnings.extend(precedence_notes(tasks[task.id], [tasks[task.id].operation(operation.id)], now))
+        warnings.extend(precedence_notes(
+            tasks[task.id], [tasks[task.id].operation(operation.id)], now,
+            _dispatch_calendar(uow, now), _skills(uow), _progress(uow, [task.id]),
+        ))
         _audit(updated, "production.board_moved", command.actor, now, {
             "operation_id": str(operation.id), "from_operator_id": str(command.from_operator_id),
             "to_operator_id": str(command.to_operator_id),

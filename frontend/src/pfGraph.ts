@@ -2,7 +2,7 @@
  *  Время — миллисекунды эпохи; расчёт окон — те же функции, что у доски мастера (loadWindow / firstFreeStart / workFinish). */
 import type { BoardTask, EtkRoute, ProductionShare, ProductionSkill } from "./api";
 import { formatServerMoment } from "./serverTime";
-import { firstFreeStart, loadWindow, workFinish, type LoadClock } from "./masterBoardModel";
+import { addDays, dayMoment, firstFreeStart, loadWindow, shopDay, workFinish, workingDay, workSpans, type LoadClock } from "./masterBoardModel";
 import type { PfCandidate, PfKey, PfNode, PfSlot, PfState, PlanContext } from "./resourceBoardTypes";
 
 /** Ключ ПФ операции задания (id операции) или будущего задания (`techcard_id:position`). */
@@ -37,7 +37,10 @@ function opsLine(operation: Op): string {
 
 function stateOf(operation: Op): PfState {
   const shares = operation.shares ?? [];
-  if (operation.state === "выполнена" || (shares.length > 0 && shares.every((share) => share.finished_at))) return "done";
+  // Одно правило с сервером (`stage_done`): закрыта, все доли закрыты или сдано (годные + брак) не меньше нужного.
+  const required = Number(operation.required_quantity) || 0;
+  if (operation.state === "выполнена" || (shares.length > 0 && shares.every((share) => share.finished_at))
+    || (required > 0 && Number(operation.fact?.processed ?? 0) >= required)) return "done";
   if (operation.state === "в работе" || shares.some((share) => share.started_at && !share.finished_at)) return "progress";
   return shares.length > 0 ? "assigned" : "free";
 }
@@ -119,23 +122,103 @@ export function pfUpstream(key: PfKey, nodes: PfNode[]): Set<PfKey> {
   return found;
 }
 
-/** Порядок ПФ: блок с окном людей раньше конца входа («ПФ N будет готов …») или при входе без плана — текст для метки
- *  «раньше входа ПФ N» на схеме и для заметки на доске. Те же слова, что в предупреждениях сервера (board.precedence_notes). */
-export function pfPrecedence(nodes: PfNode[]): Map<PfKey, string[]> {
+/** Календарь для расчёта партий: смена и праздники доски (`PlanContext.shift` / `holidays`). */
+export type PfCalendar = Pick<PlanContext, "shift" | "holidays">;
+
+function spansOf(day: string, calendar: PfCalendar): Array<[number, number]> {
+  return workingDay(day, calendar.shift, calendar.holidays)
+    ? workSpans(calendar.shift).map(([from, to]) => [dayMoment(day, from), dayMoment(day, to)] as [number, number]) : [];
+}
+
+/** Секунды смены на часах между моментами (перерывы и выходные не считаются) — `domain.clock_between`. */
+function clockBetween(start: number, finish: number, calendar: PfCalendar): number {
+  if (finish <= start) return 0;
+  let total = 0;
+  let day = shopDay(start);
+  for (let guard = 0; guard < 800 && dayMoment(day, 0) < finish; guard += 1, day = addDays(day, 1)) {
+    for (const [from, to] of spansOf(day, calendar)) total += Math.max(0, Math.min(to, finish) - Math.max(from, start));
+  }
+  return Math.round(total / 1000);
+}
+
+/** Момент через `seconds` секунд смены на часах с первого рабочего момента — `domain.advance_clock`. */
+function advanceClock(moment: number, seconds: number, calendar: PfCalendar): number {
+  let rest = Math.max(0, seconds) * 1000;
+  let day = shopDay(moment);
+  for (let guard = 0; guard < 400; guard += 1, day = addDays(day, 1)) {
+    for (const [from, to] of spansOf(day, calendar)) {
+      const a = Math.max(moment, from);
+      if (to <= a) continue;
+      if (rest <= to - a) return a + rest;
+      rest -= to - a;
+    }
+  }
+  return moment;
+}
+
+/** Момент за `seconds` секунд смены на часах до moment — `domain.rewind_clock`. */
+function rewindClock(moment: number, seconds: number, calendar: PfCalendar): number {
+  let rest = Math.max(0, seconds) * 1000;
+  if (!rest) return moment;
+  let day = shopDay(moment);
+  for (let guard = 0; guard < 400; guard += 1, day = addDays(day, -1)) {
+    for (const [from, to] of [...spansOf(day, calendar)].reverse()) {
+      const b = Math.min(moment, to);
+      if (b <= from) continue;
+      if (rest <= b - from) return b - rest;
+      rest -= b - from;
+    }
+  }
+  return moment;
+}
+
+/** Самый ранний старт потребителя по стрелке — `dispatch.ready_by_input`: первая передаточная партия входа (партия ребра,
+ *  иначе задание целиком) готова и последняя партия потребителя не обгоняет конец входа. Партия целиком — «после конца
+ *  входа» и календарь не нужен. null — партия меньше штук входа, а календаря нет: решить нельзя. */
+export function readyByInput(consumer: PfSlot, taskQuantity: number, edgeBatch: number | null, inputs: PfSlot[], calendar?: PfCalendar): number | null {
+  const batch = edgeBatch != null ? Math.max(1, Math.ceil(edgeBatch)) : taskQuantity;
+  const piecesOf = (slot: PfSlot) => slot.quantity || taskQuantity;
+  const last = Math.max(...inputs.map((slot) => slot.finish));
+  if (inputs.every((slot) => batch >= piecesOf(slot))) return last;
+  if (!calendar) return null;
+  const first = Math.min(...inputs.map((slot) => batch >= piecesOf(slot) ? slot.finish
+    : advanceClock(slot.start, Math.ceil(batch * clockBetween(slot.start, slot.finish, calendar) / piecesOf(slot)), calendar)));
+  const own = clockBetween(consumer.start, consumer.finish, calendar);
+  const pieces = piecesOf(consumer);
+  const tail = own - Math.ceil(Math.min(batch, pieces) * own / pieces);
+  return Math.max(first, rewindClock(last, tail, calendar));
+}
+
+export interface PfOrderNote { input: number; text: string }
+
+/** Порядок ПФ: блок раньше входа по правилу планировщика (`readyByInput`) или при входе без плана — для метки «раньше входа
+ *  ПФ N» на схеме и заметки на доске. Слова те же, что в предупреждениях сервера (board.precedence_notes). Вход готов,
+ *  когда он «сделано» (`state`: закрыт или сдано не меньше нужного). Партия ребра — `inputs[].transfer_batch` задания. */
+export function pfPrecedence(nodes: PfNode[], task: BoardTask, calendar?: PfCalendar): Map<PfKey, PfOrderNote[]> {
   const ordered = [...nodes].sort((left, right) => left.position - right.position);
   const number = new Map(ordered.map((node, index) => [node.key, index + 1]));
   const byKey = new Map(nodes.map((node) => [node.key, node]));
-  const result = new Map<PfKey, string[]>();
-  for (const node of nodes) {
+  const operations = new Map((task.operations ?? []).map((operation) => [pfKey(task, operation.position, operation.id), operation]));
+  const keyById = new Map((task.operations ?? []).map((operation) => [operation.id, pfKey(task, operation.position, operation.id)]));
+  const result = new Map<PfKey, PfOrderNote[]>();
+  for (const node of ordered) {
     if (!node.slots.length || node.state === "done") continue;
-    const start = Math.min(...node.slots.map((slot) => slot.start));
-    const notes: string[] = [];
-    for (const input of node.inputs) {
-      const source = byKey.get(input);
-      if (!source || source.state === "done") continue;
-      if (!source.slots.length) { notes.push(`Вход ПФ ${number.get(input)} ещё не назначен`); continue; }
-      const ready = Math.max(...source.slots.map((slot) => slot.finish));
-      if (ready > start) notes.push(`ПФ ${number.get(input)} будет готов ${momentText(ready)}`);
+    const notes: PfOrderNote[] = [];
+    for (const edge of operations.get(node.key)?.inputs ?? []) {
+      const input = keyById.get(edge.operation_id);
+      const source = input ? byKey.get(input) : undefined;
+      if (!input || !source || source.state === "done") continue;
+      const label = number.get(input)!;
+      if (!source.slots.length) { notes.push({ input: label, text: `Вход ПФ ${label} ещё не назначен — ПФ ${number.get(node.key)} может встать раньше входа` }); continue; }
+      const batch = edge.transfer_batch != null && edge.transfer_batch !== "" ? Number(edge.transfer_batch) : null;
+      const early = node.slots.some((slot) => {
+        const ready = readyByInput(slot, task.quantity, batch, source.slots, calendar);
+        return ready != null && slot.start < ready;
+      });
+      if (early) {
+        const ready = Math.max(...node.slots.map((slot) => readyByInput(slot, task.quantity, batch, source.slots, calendar) ?? 0));
+        notes.push({ input: label, text: `ПФ ${number.get(node.key)} раньше входа: ПФ ${label} будет готов ${momentText(ready)}` });
+      }
     }
     if (notes.length) result.set(node.key, notes);
   }

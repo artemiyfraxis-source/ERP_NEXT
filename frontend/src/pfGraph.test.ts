@@ -187,6 +187,16 @@ describe("порядок ПФ (PROD-04) и норма на штуку (PROD-06)"
     expect(pfUpstream("a", nodes).size).toBe(0);
   });
 
+  const task = (nodes: PfNode[], batch: number | null = null, quantity = 50) => ({
+    id: "t", quantity, operations: nodes.map((item) => ({ id: item.key, position: item.position, inputs: item.inputs.map((input) => ({ operation_id: input, transfer_batch: batch == null ? null : String(batch) })) })),
+  }) as unknown as BoardTask;
+  const calendar = { shift: SHIFT, holidays: [] as string[] };
+  const day = (hhmm: string) => new Date(`2026-12-08T${hhmm}:00`).getTime();
+  const pair = (consumerStart: string, consumerFinish: string, over: Partial<PfNode> = {}) => [
+    node("a", 1, [], { state: "assigned", slots: [{ ...slot(day("09:00"), day("11:00")), quantity: 50 }] }),
+    node("b", 2, ["a"], { state: "assigned", slots: [{ ...slot(day(consumerStart), day(consumerFinish)), quantity: 50 }], ...over }),
+  ];
+
   it("pfPrecedence: потребитель раньше конца входа и вход без плана — в статусе, выполненный вход не мешает", () => {
     const hour = 3600_000;
     const nodes = [
@@ -197,10 +207,33 @@ describe("порядок ПФ (PROD-04) и норма на штуку (PROD-06)"
       node("e", 5, [], { state: "done", slots: [slot(NOW + 20 * hour, NOW + 21 * hour)] }),
       node("f", 6, ["e"], { state: "assigned", slots: [slot(NOW, NOW + hour)] }),
     ];
-    const status = pfPrecedence(nodes);
-    expect(status.get("b")?.[0]).toMatch(/^ПФ 1 будет готов \d\d\.\d\d \d\d:\d\d$/);
-    expect(status.get("d")).toEqual(["Вход ПФ 3 ещё не назначен"]);
+    const status = pfPrecedence(nodes, task(nodes));
+    expect(status.get("b")?.[0].text).toMatch(/^ПФ 2 раньше входа: ПФ 1 будет готов \d\d\.\d\d \d\d:\d\d$/);
+    expect(status.get("d")?.map((note) => note.text)).toEqual(["Вход ПФ 3 ещё не назначен — ПФ 4 может встать раньше входа"]);
     expect(status.has("a") || status.has("f")).toBe(false);
+  });
+
+  it("партия целиком: старт ровно в конец входа — без заметки, на минуту раньше — одна заметка (календарь не нужен)", () => {
+    expect(pfPrecedence(pair("11:00", "12:00"), task(pair("11:00", "12:00"))).size).toBe(0);
+    const early = pair("10:59", "11:59");
+    const status = pfPrecedence(early, task(early));
+    expect([...status.values()].flat()).toHaveLength(1);
+  });
+
+  it("партия 10 из 50: потребитель вправе начать раньше конца входа; граница — минута (как dispatch.ready_by_input)", () => {
+    // Вход 09:00–11:00 (7200 с), первая партия — 1440 с → 09:24; потребитель 1 ч: хвост 3600 − 720 = 2880 с → не раньше 11:00 − 48 мин = 10:12.
+    const ok = pair("10:12", "11:12");
+    expect(pfPrecedence(ok, task(ok, 10), calendar).size).toBe(0);
+    const early = pair("10:11", "11:11");
+    expect([...pfPrecedence(early, task(early, 10), calendar).values()].flat()).toHaveLength(1);
+    // Без календаря партию меньше входа не решить — метки нет, а не ложная красная.
+    expect(pfPrecedence(early, task(early, 10)).size).toBe(0);
+  });
+
+  it("вход сдан полностью, но не закрыт (сдано ≥ нужного) — готов, как на сервере (stage_done)", () => {
+    const rows = [{ id: "x", position: 1, stage: "Резка", norm_seconds: 60, required_quantity: "10", fact: { good: "8", defect: "2", processed: "10" }, shares: [{ operator_id: "p", planned_start: "2026-12-08T09:00:00", planned_finish: "2026-12-08T10:00:00" }] }];
+    const parsed = pfNodes({ id: "t", techcard_id: "tc", quantity: 10, pending: false, operations: rows } as unknown as BoardTask, { operators: [{ id: "p", name: "П" }], tasks: [], shift: SHIFT, holidays: [], absences: [], skills: [], now: NOW } as unknown as PlanContext);
+    expect(parsed[0].state).toBe("done");
   });
 
   it("pfSchemeInput: наладка не делится на тираж — штучная норма стоит при любом тираже", () => {

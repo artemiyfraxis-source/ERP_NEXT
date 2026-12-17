@@ -143,7 +143,7 @@ it("PROD-06: у нового задания с набранным тиражом
   expect(container.querySelector('[data-pf="o1"] .pfs-btime')?.textContent).toBe("1,5 мин");
 });
 
-it("PROD-04: блок раньше конца входа помечен «раньше входа ПФ N», вход без плана — тоже", () => {
+it("PROD-04: блок раньше конца входа помечен «раньше входа ПФ N», вход без плана — тоже; строка схемы называет блок", () => {
   const slot = (from: string, to: string) => ({ operatorId: "p", operatorName: "Смирнова А.", start: at(from), finish: at(to), quantity: null });
   const early = [
     node("a", 1, 0, [], { state: "assigned", slots: [slot("17:00", "18:30")] }),
@@ -151,13 +151,29 @@ it("PROD-04: блок раньше конца входа помечен «ран
     node("c", 3, 0, [], { final: true }),
     node("d", 4, 1, ["c"], { slots: [slot("10:00", "11:00")], state: "assigned" }),
   ];
-  const { container } = render(<ResourceScheme {...props({ nodes: early })} />);
+  const task = { ...kb.task, operations: early.map((item) => ({ id: item.key, position: item.position, inputs: item.inputs.map((input) => ({ operation_id: input, transfer_batch: null })) })) } as unknown as BoardTask;
+  const { container } = render(<ResourceScheme {...props({ kb: { task, isFuture: false }, nodes: early })} />);
   const mark = container.querySelector('[data-pf="b"] .rs-early-mark');
   expect(mark?.textContent).toContain("раньше входа ПФ 1");
-  expect(mark?.getAttribute("title")).toContain("ПФ 1 будет готов 08.12 18:30");
+  expect(mark?.getAttribute("title")).toContain("ПФ 2 раньше входа: ПФ 1 будет готов 08.12 18:30");
   expect(container.querySelector('[data-pf="d"] .rs-early-mark')?.getAttribute("title")).toContain("Вход ПФ 3 ещё не назначен");
   expect(container.querySelector('[data-pf="a"] .rs-early-mark')).toBeNull();
-  expect(container.querySelector(".rs-order")?.textContent).toContain("ПФ 1 будет готов");
+  expect(container.querySelector(".rs-order")?.textContent).toContain("ПФ 2 раньше входа: ПФ 1 будет готов 08.12 18:30");
+});
+
+it("строка порядка при трёх и более заметках: первые две и «ещё N», все — в подсказке", () => {
+  const slot = (from: string, to: string) => ({ operatorId: "p", operatorName: "Смирнова А.", start: at(from), finish: at(to), quantity: null });
+  const many = [
+    node("a", 1, 0, [], { state: "assigned", slots: [slot("17:00", "18:30")] }),
+    node("b", 2, 1, ["a"], { slots: [slot("16:00", "16:30")], state: "assigned" }),
+    node("c", 3, 1, ["a"], { slots: [slot("16:00", "16:30")], state: "assigned" }),
+    node("d", 4, 1, ["a"], { slots: [slot("16:00", "16:30")], state: "assigned" }),
+  ];
+  const task = { ...kb.task, operations: many.map((item) => ({ id: item.key, position: item.position, inputs: item.inputs.map((input) => ({ operation_id: input, transfer_batch: null })) })) } as unknown as BoardTask;
+  const { container } = render(<ResourceScheme {...props({ kb: { task, isFuture: false }, nodes: many })} />);
+  const line = container.querySelector(".rs-order") as HTMLElement;
+  expect(line.textContent).toContain("; ещё 1");
+  expect(line.getAttribute("title")?.split("; ")).toHaveLength(3);
 });
 
 it("PROD-27: свободный ПФ достаётся с клавиатуры — заголовок блока в порядке Tab (нативная кнопка), Enter/пробел = щелчок", () => {
