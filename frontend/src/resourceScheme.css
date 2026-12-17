@@ -71,3 +71,11 @@
 .rs-close { flex: none; width: 30px; height: 30px; min-height: 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--muted-foreground); font-size: 18px; line-height: 1; cursor: pointer; }
 .rs-close:hover { color: var(--foreground); background: var(--sheet-selected); }
 .rs .pfs-actions { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Порядок ПФ (PROD-04): блок стоит раньше конца входа. */
+.rs-early-mark { color: var(--danger, #b42318); font-weight: 600; font-size: 11px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pfs-block.rs-early { box-shadow: inset 0 0 0 2px var(--danger, #b42318); }
+.rs-cfoot.rs-early { color: var(--danger, #b42318); }
+.rs-order { display: block; max-width: 44ch; margin-top: 2px; color: var(--danger, #b42318); font-size: 11px; font-weight: 600; line-height: 1.3; white-space: normal; }
+/* PROD-27: свободный ПФ достают с клавиатуры (Tab на заголовок блока, Enter) — рамка видна на всём блоке. */
+.pfs-block.rs-pick:focus-within { outline: 2px solid var(--primary); outline-offset: 1px; }
