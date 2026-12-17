@@ -3806,6 +3806,8 @@ export function makeGen(D: GenData, S: GenState) {
     const activeWires = activeWires_();
     let solderEnds = 0;
     const solderEndsBySide: Record<Side, number> = { A: 0, B: 0 };
+    /** Разъёмы стороны, чьи ТУТ на чашках входят в счёт (без «ТУТ на каждый провод» — нет), — для названия усадки стороны. */
+    const solderTagsBySide: Record<Side, Endpoint[]> = { A: [], B: [] };
     // ТУТ на чашки — трубкой каждого разъёма (b6, 17.12): выбранной технологом у разъёма или подобранной по Ø провода. Разъёмы
     // с одной трубкой — одной группой; одна группа на всё изделие (как до 17.12) даёт ту же резку, что и раньше.
     const tutGroups: Array<{ comp: Comp | null; ends: number; byLen: Record<string, number> }> = [];
@@ -3826,6 +3828,7 @@ export function makeGen(D: GenData, S: GenState) {
       if (!n) return;
       solderEnds += n;
       solderEndsBySide[e.side] += n;
+      solderTagsBySide[e.side].push(e);
       const comp = solderTutOf_(e);
       let group = tutGroups.find((x) => x.comp === comp);
       if (!group) { group = { comp, ends: 0, byLen: {} }; tutGroups.push(group); }
@@ -4214,11 +4217,12 @@ export function makeGen(D: GenData, S: GenState) {
 
     // Правила 3: корпус стороны А собирают после пайки стороны В — тогда ПФ «Сторона А собрана» кончался бы после работ
     // стороны В. Усадка ТУТ — у каждой стороны сразу после её пайки, корпус стороны — сразу за ней.
-    const sideHeat = groupRules_() && ops.some((o) => o.opKey === "insTut") && solderEndsBySide.A > 0 && solderEndsBySide.B > 0
-      && S.endpoints.some((ep) => ep.side === "A" && housingOn_(ep));
+    // Только «Межплатная»: в «Сложной сборке» ПФ строит своя схема (complexGraph_) по ветвям, усадка — общая, как раньше.
+    const sideHeat = groupRules_() && S.tab === "inter" && ops.some((o) => o.opKey === "insTut") && solderEndsBySide.A > 0 && solderEndsBySide.B > 0
+      && S.endpoints.some((ep) => ep.side === "A" && housingOn_(ep) && splitHood_(ep));
     if (sideHeat) {
       (["A", "B"] as Side[]).forEach((side) => {
-        const tags = endpointsOnSide_(side).filter((ep) => ep.method === "solder").map(epName_).join(", ");
+        const tags = solderTagsBySide[side].map(epName_).join(", ");
         const heat: OpSpec = { type: "heatTut", opKey: "heatTut" + side, side, label: `Усадка ТУТ ${tags} — ${solderEndsBySide[side]} шт`,
           tmplHint: "HEAT_TYT_short", cat: "Усадка", tutCount: solderEndsBySide[side] };
         let last = -1;
@@ -5215,7 +5219,8 @@ export function makeGen(D: GenData, S: GenState) {
       || !!o.lugEnds || o.opKey.startsWith("stripLug");
     const cutOps = generic.filter((o) => /^cutWire/.test(o.type));
     const blockOf = (o: OpSpec): string => {
-      if (o.opKey === "insTut" || o.opKey === "heatTut") return blockOfEp(solderEp);
+      // Усадка ТУТ по сторонам (правила 3: heatTutA / heatTutB) — туда же, куда общая усадка.
+      if (o.opKey === "insTut" || /^heatTut[AB]?$/.test(o.opKey)) return blockOfEp(solderEp);
       const ep = epOfOp(o);
       return ep ? blockOfEp(ep) : FINAL;
     };
