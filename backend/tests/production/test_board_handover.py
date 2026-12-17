@@ -245,3 +245,35 @@ def test_work_started_while_the_hand_over_waited_for_the_lock_refuses_it_and_kee
     after = tasks_of(http)[task["id"]]
     assert (after["handed_to"], after["version"]) == ("", task["version"])
     assert after["operations"][0]["operator_ids"] == [str(ANNA)]
+
+
+def test_the_hand_over_check_names_the_cutting_groups_that_hold_the_task(client):
+    """PROD-18 (walk 17.12): передачу на другую площадку держит строка в группе резки — проверка называет группу."""
+    from decimal import Decimal
+
+    from app.modules.production.cutting_infrastructure import CuttingGroupRow, CuttingMemberRow
+
+    http, sessions = client
+    task = launch(http, "КБ1")
+    other = launch(http, "КБ2")
+    assert handover_check(http, task)["cutting_groups"] == []
+    # Строка операции — в одной группе (уникальность operation_id): открытая группа на этапе 1, отменённая — на этапе 2.
+    with sessions() as session:
+        for operation, number, state, member_state in zip(task["operations"], ("РЗ-0007", "РЗ-0008"), ("open", "cancelled"), ("active", "active")):
+            group = CuttingGroupRow(
+                id=uuid4(), number=number, idempotency_key=f"test:{number}", project_key="708К", site="ЦАР", recipe_key=number,
+                recipe_version=2, recipe={"version": 2, "kind": "cut"}, state=state, created_at=NOW,
+            )
+            session.add(group)
+            session.flush()
+            session.add(CuttingMemberRow(
+                id=uuid4(), group_id=group.id, task_id=UUID(task["id"]), operation_id=UUID(operation["id"]), position=operation["position"],
+                assembly_quantity=task["quantity"], blank_quantity=Decimal("1"), row_snapshot={}, state=member_state,
+            ))
+        session.commit()
+
+    [group] = handover_check(http, task)["cutting_groups"]
+
+    assert (group["number"], group["kind"], group["site"], group["state"]) == ("РЗ-0007", "cut", "ЦАР", "open")
+    assert group["kind_name"]
+    assert handover_check(http, other)["cutting_groups"] == []

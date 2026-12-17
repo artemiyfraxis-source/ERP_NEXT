@@ -644,14 +644,14 @@ def _print_response(
     request_id: UUID,
     uow_factory: Callable[[], UnitOfWork],
     now: datetime,
-    build: Callable[[FulfillmentRequest, datetime], PrintSheet],
+    build: Callable[[FulfillmentRequest, datetime, UnitOfWork], PrintSheet],
 ) -> dict:
     with uow_factory() as uow:
         request = uow.fulfillment.get(request_id)
         if request is None:
             raise HTTPException(status_code=404, detail="Заявка на выдачу не найдена")
         try:
-            sheet = build(request, now)
+            sheet = build(request, now, uow)
         except FulfillmentValidationError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
     return {"sheet": sheet.to_dict()}
@@ -664,7 +664,17 @@ def print_issue(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
-    return _print_response(request_id, uow_factory, now, build_issue_print_sheet)
+    return _print_response(request_id, uow_factory, now, _issue_sheet)
+
+
+def _issue_sheet(request: FulfillmentRequest, now: datetime, uow: UnitOfWork) -> PrintSheet:
+    """Лист выдачи с «Набрано»: артикул каждой взятой партии — как его помнит склад."""
+    articles: dict[UUID, str] = {}
+    for line in request.lines:
+        if line.lot is not None and line.lot.lot_id not in articles:
+            lot = uow.warehouse.get(line.lot.lot_id)
+            articles[line.lot.lot_id] = lot.article if lot is not None else ""
+    return build_issue_print_sheet(request, now, lot_articles=articles)
 
 
 @router.get("/{request_id}/return-sheet")
@@ -674,7 +684,7 @@ def print_return_sheet(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
-    return _print_response(request_id, uow_factory, now, build_issue_return_sheet)
+    return _print_response(request_id, uow_factory, now, lambda request, now, _uow: build_issue_return_sheet(request, now))
 
 
 @router.post("")
@@ -1081,6 +1091,8 @@ def _item(item: FoundItem) -> dict:
         } for lot in item.lots],
         "line_ids": [str(line_id) for line_id in item.line_ids],
         "picked_ids": [str(line_id) for line_id in item.picked_ids],
+        "picked_articles": list(item.picked_articles),
+        "substitute": item.substitute,
     }
 
 

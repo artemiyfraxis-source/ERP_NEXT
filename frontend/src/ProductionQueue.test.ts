@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { instant, orderQueue, queueDay, shopDay, startRank } from "./ProductionQueue";
-import type { ProductionOperation } from "./api";
+import { instant, nextHint, orderQueue, queueDay, reachableOf, shopDay, startRank, zeroWindow } from "./ProductionQueue";
+import type { ProductionOperation, ProductionTask } from "./api";
+import type { CuttingGroup } from "./cuttingGroups";
 
 describe("shop day and queue headers (walk 08.12, OP-2)", () => {
   it("takes the shop's Moscow calendar day, not the viewer's clock", () => {
@@ -58,5 +59,38 @@ describe("shop day and queue headers (walk 08.12, OP-2)", () => {
     expect(startRank(op(false, "ready"))).toBe(0);
     expect(startRank(op(false, "waiting_stage"))).toBe(1);
     expect(startRank(op(false, "waiting_master"))).toBe(1);
+  });
+});
+
+describe("walk 17.12 (OP-QUEUE)", () => {
+  it("MYOPS-16: equal starts keep task then operation position order, not the random card key", () => {
+    const same = { day: 0, part: 0, rank: 0, start: 1 };
+    const ordered = orderQueue([
+      { ...same, key: "f", order: "ПЗ-0003", position: 4 }, { ...same, key: "a", order: "ПЗ-0003", position: 6 },
+      { ...same, key: "z", order: "ПЗ-0003", position: 7 }, { ...same, key: "b", order: "ПЗ-0003", position: 5 },
+      { ...same, key: "c", order: "ПЗ-0002", position: 9 },
+    ]);
+    expect(ordered.map((item) => `${item.order}/${item.position}`)).toEqual(["ПЗ-0002/9", "ПЗ-0003/4", "ПЗ-0003/5", "ПЗ-0003/6", "ПЗ-0003/7"]);
+    expect(orderQueue([{ ...same, key: "x", order: "ПЗ-0010" }, { ...same, key: "y", order: "ПЗ-0009" }]).map((item) => item.order)).toEqual(["ПЗ-0009", "ПЗ-0010"]);
+  });
+
+  it("MYOPS-18: a zero-length plan window means no norm, not an overdue plan", () => {
+    expect(zeroWindow("2026-12-17T09:00:00", "2026-12-17T09:00:00")).toBe(true);
+    expect(zeroWindow("2026-12-17T09:00:00", "2026-12-17T09:30:00")).toBe(false);
+    expect(zeroWindow(null, "2026-12-17T09:00:00")).toBe(false);
+  });
+
+  it("MYOPS-01: «из» is the server's reachable quantity, the required one for an old answer", () => {
+    const task = { quantity: 100 } as ProductionTask;
+    expect(reachableOf(task, { required_quantity: "100", reachable_quantity: "97" } as ProductionOperation)).toBe(97);
+    expect(reachableOf(task, { required_quantity: "100" } as ProductionOperation)).toBe(100);
+  });
+
+  it("names the running group's own button in the «Дальше» hint", () => {
+    const group = (extra: Partial<CuttingGroup>) => ({ id: "g", recipe_version: 1, kind: "cut", rows: [], ...extra }) as unknown as CuttingGroup;
+    expect(nextHint({ cutting_group_id: null }, [])).toBe("Следующую работу можно начать после «Сдать…»");
+    expect(nextHint({ cutting_group_id: "g" }, [group({})])).toBe("Следующую работу можно начать после «Готово…» в группе");
+    expect(nextHint({ cutting_group_id: "g" }, [group({ kind: "labels" })])).toBe("Следующую работу можно начать после «Сдать…» в группе");
+    expect(nextHint({ cutting_group_id: "g" }, [group({ recipe_version: 3 })])).toBe("Следующую работу можно начать, когда группа будет сделана");
   });
 });

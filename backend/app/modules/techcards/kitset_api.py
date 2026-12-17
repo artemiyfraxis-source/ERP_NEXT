@@ -56,6 +56,8 @@ from .kitsets import (
     Kitset,
     KitsetNotFound,
     clean_folder_url,
+    KitsetCellConflict,
+    KitsetFieldError,
     KitsetValidationError,
     component_unit,
     document_json,
@@ -422,9 +424,20 @@ def _card(request: Request, kitset: Kitset) -> dict:
                     "package": component.lot.package,
                 },
                 "reserve": _reserve_json(reserves.get(reserve_flow.row_key(assembly.index, component.article))),
-            } for component in assembly.components],
+                "pos": pos,
+            } for pos, component in enumerate(assembly.components)],
         } for assembly in kitset.assemblies],
+        # Открытые заявки на комплектацию со старым количеством: пересчитаны где угодно — здесь их больше нет.
+        "kit_stale": _kit_stale(kitset, facts.fulfillment, units),
     }
+
+
+def _kit_stale(kitset: Kitset, requests, units) -> list[dict[str, str]]:
+    try:
+        return reserve_flow.open_stale_kits(kitset, requests, reference_units=units)
+    except Exception:  # noqa: BLE001 — the card opens without the warning rather than not at all
+        logging.exception("kitset card %s: stale kit requests", kitset.project)
+        return []
 
 
 def _reserve_json(reserves) -> dict | None:
@@ -451,11 +464,17 @@ def kitset(
 class LinePayload(BaseModel):
     index: str = Field(min_length=1, max_length=64)
     art: str = Field(min_length=1, max_length=255)
-    per: str = Field(default="0", max_length=32)
-    scrap: str = Field(default="0", max_length=32)
+    # Нет поля (или null) — значение не меняется; неверное число — 422 `{message, field}`, а не 0 (обход 17.12, PRJ-01).
+    per: str | None = Field(default=None, max_length=32)
+    scrap: str | None = Field(default=None, max_length=32)
     name: str | None = Field(default=None, max_length=1024)
     link: str | None = Field(default=None, max_length=2000)
     lot: dict[str, Any] | None = None
+    # Что экран видел в ячейках перед правкой ({ячейка: значение}): ячейку, которую с тех пор изменили, сервер не
+    # перезаписывает — 409 `{message, conflict, current}` (ревью #1463). Экран шлёт только изменённые ячейки.
+    base: dict[str, Any] | None = None
+    # Место строки в КБ (`pos` карточки): две строки одного артикула в КБ правятся каждая своя.
+    pos: Annotated[int, Field(ge=0, le=10000)] | None = None
 
 
 class LinesPayload(BaseModel):
@@ -472,7 +491,11 @@ def save_lines(
 ) -> dict:
     """`portalKitsetSave`: autosave of ONE spec row — an edit of one cell must not overwrite twenty others.
     A picked ГРН is reserved for the row's КБ at once (a re-pick moves the reserve, a cleared ГРН releases it);
-    `lot.version` from the picker refuses a lot changed since the list was loaded (409)."""
+    `lot.version` from the picker refuses a lot changed since the list was loaded (409).
+    A wrong «На 1 шт» / «% брака» is refused with the column (`field`), nothing is stored. `kits` — КБ whose live kit
+    request keeps the old quantities after this edit (the same run again in `PUT /run` recounts it)."""
+    units = flow.material_units(flow.reference_records(references_factory(request)))
+    fulfillment = fulfillment_factory(request)
 
     def save():
         edits = []
@@ -481,11 +504,22 @@ def save_lines(
             if "lot" in edit and edit["lot"] is None:
                 edit["lot"] = {}
             edits.append(edit)
-        updated, count = reserve_flow.save_rows(
-            project, edits, principal.actor, now, techcards_factory(request), fulfillment_factory(request),
-            reference_units=flow.material_units(flow.reference_records(references_factory(request))),
-        )
-        return {"project": updated.project, "updated": count}
+        try:
+            updated, count, before = reserve_flow.save_rows(
+                project, edits, principal.actor, now, techcards_factory(request), fulfillment, reference_units=units,
+            )
+        except KitsetFieldError as error:  # под ячейкой, не баннером
+            raise HTTPException(status_code=422, detail={"message": str(error), "field": error.field}) from error
+        except KitsetCellConflict as error:  # ячейку изменили с другого экрана: кто/что — в тексте, строка остаётся
+            raise HTTPException(status_code=409, detail={
+                "message": str(error), "conflict": error.field, "current": error.current,
+            }) from error
+        try:  # the rows are saved: a failed read of the kit requests never turns that into an error
+            kits = reserve_flow.stale_kit_requests(before, updated, edits, fulfillment, reference_units=units)
+        except Exception:  # noqa: BLE001
+            logging.exception("kitset lines %s: kit requests", project)
+            kits = []
+        return {"project": updated.project, "updated": count, "version": updated.version, "kits": kits}
 
     return {"res": _run(save)}
 
@@ -733,8 +767,10 @@ def order_missing(
     request: Request,
     principal: Annotated[Principal, Depends(projects_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
+    today: Annotated[date, Depends(moscow_today)],
 ) -> dict:
-    """Заявки на закупку недостающего: Нужно − Свободно − Без ГРН − В закупке по каждой позиции; повтор не дублирует."""
+    """Заявки на закупку недостающего: Нужно − Свободно − Без ГРН − В закупке по каждой позиции; повтор не дублирует.
+    Срок закупки раньше сегодняшнего (дата цеха) — 422 (обход 17.12, PRJ-06)."""
     if principal.permissions.get("newrequest") != "edit":
         raise HTTPException(status_code=403, detail="Раздел «Оформить заявку» вам не открыт")
     factory = requests_factory(request)
@@ -742,7 +778,7 @@ def order_missing(
         raise HTTPException(status_code=503, detail="База заявок не настроена")
     command = flow.OrderMissingCommand(
         project=project, articles=tuple(str(item) for item in payload.articles), actor=principal.actor, now=now,
-        deadline=payload.deadline, delivery_point=payload.delivery_point,
+        deadline=payload.deadline, delivery_point=payload.delivery_point, today=today,
     )
 
     def run():

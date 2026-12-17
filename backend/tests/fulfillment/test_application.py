@@ -19,6 +19,7 @@ from app.modules.fulfillment.application import (
     set_off_book,
     unbind_lot,
     build_issue_print_sheet,
+    picked_differs,
     build_issue_return_sheet,
     cancel_fulfillment,
     complete_kit,
@@ -378,8 +379,8 @@ def test_print_sheet_marks_shortage_and_return_sheet_lists_only_issued_lines():
 
     before_binding = build_issue_print_sheet(created, now)
     assert before_binding.title == f"ЗАЯВКА НА ВЫДАЧУ {created.number}"
-    assert before_binding.columns[:3] == ("№", "Артикул КД", "Наименование")
-    assert before_binding.rows[0] == ("1", "КД-9", "Разъём", "— ждём поставки —", "", "6", "0", "шт", "", "")
+    assert before_binding.columns[:4] == ("№", "Артикул КД", "Набрано", "Наименование")
+    assert before_binding.rows[0] == ("1", "КД-9", "", "Разъём", "— ждём поставки —", "", "6", "0", "шт", "", "")
     assert "Разъём" in before_binding.note and "Кабель без партии" in before_binding.note
 
     bound = bind_lot(
@@ -395,8 +396,11 @@ def test_print_sheet_marks_shortage_and_return_sheet_lists_only_issued_lines():
     )
     after_binding = build_issue_print_sheet(bound, now)
     bound_row = next(row for row in after_binding.rows if row[1] == "КД-9")
-    assert bound_row[3] == lot.grn
-    assert bound_row[6] == "6"  # «Набрать» = резерв, ещё не выдано
+    assert bound_row[4] == lot.grn
+    assert bound_row[7] == "6"  # «Набрать» = резерв, ещё не выдано
+    # «Набрано» — артикул партии из базы; другой, чем в КД, — «(замена)»; тот же (регистр, дефисы) — без пометки.
+    assert build_issue_print_sheet(bound, now, lot_articles={lot.id: "PLUG-4MM"}).rows[0][2] == "PLUG-4MM (замена)"
+    assert build_issue_print_sheet(bound, now, lot_articles={lot.id: "кд 9"}).rows[0][2] == "кд 9"
     assert "Разъём" not in after_binding.note
     assert "Кабель без партии" in after_binding.note
 
@@ -513,3 +517,13 @@ def test_handout_place_offers_the_last_place_of_the_site_or_the_handout_zone():
     assert handout_place(request, uow) == "Зона выдачи"
     uow.kit_sites = Sites("ЦАР", [], last="12C7")
     assert handout_place(request, uow) == "12C7"
+
+
+def test_picked_differs_ignores_spelling_and_needs_both_articles():
+    """«Замена» (владелец 17.12.2026): регистр, пробелы, дефисы и кириллические двойники — не замена; позиция без артикула
+    КД или партия без артикула — сравнивать не с чем."""
+    assert picked_differs("PB-01", "PLUG-4MM-RD") is True
+    assert picked_differs("XHP-4", "xhp 4") is False
+    assert picked_differs("НВИ 1,5-4", "нви1,5-4") is False
+    assert picked_differs("", "PLUG-4MM-RD") is False
+    assert picked_differs("PB-01", "") is False
