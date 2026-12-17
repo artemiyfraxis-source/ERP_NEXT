@@ -125,16 +125,35 @@ describe("2РМ / 2РМТ и детали корпуса", () => {
     expect(makeGen(D, S).validate().unusedOther).not.toContain("Трубка ТВ-40 30мм белая × 0,25 — др");
   });
 
-  it("корпус из состава — к разъёму с тем же числом на изделие; не ясно — вопрос, не догадка", () => {
-    const hood = C("k8", "Корпус", "Кожух К-9", 1, "шт");
-    const D = data([...KIT, hood]);
-    expect([...autoHousingPairs_(D.components, [KIT[0], KIT[1]]).entries()].map(([id, rows]) => [id, rows.map((r) => r.art)])).toEqual([["k0", ["Кожух К-9"]]]);
-    const cfg = build(D, form(D));
-    expect(cfg.ops.find((o) => o.opKey === "housingA1")).toMatchObject({ housingParts: [{ art: "Кожух К-9", name: "Кожух К-9", qty: 1, unit: "шт" }] });
-    // Два кожуха на изделие, разъёмов с таким числом нет — генератор спрашивает.
-    const two = data([...KIT, { ...hood, qty: 2 }]);
-    expect(makeGen(two, form(two)).validate().warnings.join("\n")).toMatch(/Деталь корпуса «Кожух К-9» — к какому разъёму, по составу не ясно/);
-    expect(build(two, form(two)).ops.find((o) => o.opKey === "housingA1")?.housingParts).toBeUndefined();
+  it("корпус из состава сам — только когда называет разъём или его серию; ×1 к ×1 — вопрос, не догадка", () => {
+    const pairs = (D: GenData) => [...autoHousingPairs_(D.components, [D.components[0], D.components[1]]).entries()].map(([id, list]) => [id, list.map((p) => p.part.art)]);
+    // Кожух без серии: число на изделие то же (1), но это случайность — генератор спрашивает.
+    const hood = data([...KIT, C("k8", "Корпус", "Кожух К-9", 1, "шт")]);
+    expect(pairs(hood)).toEqual([]);
+    expect(makeGen(hood, form(hood)).validate().warnings.join("\n")).toMatch(/Деталь корпуса «Кожух К-9» — к какому разъёму, по составу не ясно/);
+    expect(build(hood, form(hood)).ops.find((o) => o.opKey === "housingA1")?.housingParts).toBeUndefined();
+    // Патрубок называет серию разъёма (2РМ18 ↔ 2РМТ18) — ставится сам, и «Проверка» это говорит.
+    const named = data([...KIT, C("k8", "Корпус", "Патрубок 2РМ18 прямой", 1, "шт")]);
+    expect(pairs(named)).toEqual([["k0", ["Патрубок 2РМ18 прямой"]]]);
+    expect(build(named, form(named)).ops.find((o) => o.opKey === "housingA1")).toMatchObject({ housingParts: [{ art: "Патрубок 2РМ18 прямой", qty: 1 }] });
+    expect(makeGen(named, form(named)).validate().warnings.join("\n")).toMatch(/Деталь корпуса «Патрубок 2РМ18 прямой» поставлена к разъёму X1 сама \(называет разъём 2РМТ18КПН7Г1В1\)/);
+  });
+
+  it("кожух D-Sub — к единственному D-Sub по виду (DS1045 к DS1035-78M, не к бананам)", () => {
+    const rows = [C("c1", "Соед", "DS1035-78M", 1, "шт"), C("c2", "Соед", "TS-1 Banana", 78, "шт"), C("h1", "Корпус", "DS1045-50PA1", 1, "шт")];
+    const got = autoHousingPairs_(rows, [rows[0], rows[1]]);
+    expect([...got.entries()].map(([id, list]) => [id, list.map((p) => [p.part.art, p.why])])).toEqual([["c1", [["DS1045-50PA1", "по виду: D-Sub — единственный такой паяльный разъём"]]]]);
+  });
+
+  it("строка-разъём («Корпус MHU-2» у X2) деталью корпуса X1 не бывает — ни сама, ни выбором (замечание)", () => {
+    const D = data([...KIT, C("k9", "Корпус", "Корпус MHU-2", 1, "шт")]);
+    const S0 = form(D);
+    const b1 = S0.endpoints.find((e) => e.side === "B")!.id;
+    let S = updateEndpoint(D, S0, b1, { connId: "k9" });
+    expect(build(D, S).ops.find((o) => o.opKey === "housingA1")?.housingParts).toBeUndefined();
+    S = { ...S, endpoints: S.endpoints.map((e) => (e.side === "A" ? { ...e, housingParts: [{ art: "Корпус MHU-2", role: "housing" as const }] } : e)) };
+    expect(build(D, S).ops.find((o) => o.opKey === "housingA1")?.housingParts).toBeUndefined();
+    expect(makeGen(D, S).validate().warnings.join("\n")).toMatch(/деталью корпуса выбрана «Корпус MHU-2» — это разъём/);
   });
 
   it("строка «корпус» не включает сборку корпуса у каждого паяльного конца (по прежним правилам — включала)", () => {
@@ -188,13 +207,66 @@ describe("одноконтактные концы и единицы (ревью 
     const model = harnessModel({ ...makeGen(D, S).buildConfig(), gen_state: genSnapshot(D.components, S, {}, {}) })!;
     expect(model.conns.filter((c) => c.side === "B").map((c) => c.braidLen)).toEqual(["300", "300", "300"]);
     const body = harnessOverview(model).body;
-    expect(body.split('data-part="braid"').length - 1).toBe(3);
-    expect(body).toContain("300 мм на ветвях");
+    // Термоусадка слоем — трубкой «ТУТ», не оплёткой.
+    expect(body.split('data-part="heat-shrink"').length - 1).toBe(3);
+    expect(body).toContain("ТУТ 16/8мм, черная · 300 мм на ветвях");
+    expect(body).not.toMatch(/оплётка тут/i);
     const { planFromGenerator } = await import("./generatorToHarness");
     expect(planFromGenerator(D, S).connectors.filter((c) => c.braid).map((c) => [c.side, c.braid!.lengthMm])).toEqual([["B", 300], ["B", 300], ["B", 300]]);
     // По прежним правилам длины у стороны В не рисуются — как было.
     const { genRules: _r, ...old } = S;
     const oldModel = harnessModel({ ...makeGen(D, old).buildConfig(), gen_state: genSnapshot(D.components, old, {}, {}) })!;
     expect(oldModel.conns.filter((c) => c.side === "B").every((c) => !c.braidLen)).toBe(true);
+  });
+});
+
+describe("ревью #1491", () => {
+  it("2РМ не из латинского «2PM» в чужом коде и не из детали, что только называет серию", () => {
+    expect(rmConn_(C("x", "Соед", "XLR-2PM3", 1))).toBeNull();
+    expect(rmConn_(C("x", "Соед", "Патрубок к 2РМ18", 1))).toBeNull();
+    expect(rmConn_(C("x", "Др", "PT-18", 1, "", { name: "Патрубок к 2РМ18" }))).toBeNull();
+    expect(rmConn_(C("x", "Соед", "2РМ18КПН7Ш1В1", 1))).toEqual({ byBase: false });
+  });
+
+  it("трубка ПВХ с типом «ТУТ» — не термоусадка (без фена), замечание с названием строки", () => {
+    const pvc = C("k4", "ТУТ", "Трубка ТВ-50 ПВХ 8мм (кембрик)", 0.9, "м");
+    const D = data(KIT.map((c) => (c.id === "k4" ? pvc : c)));
+    const S = form(D);
+    const list = makeGen(D, S).getActiveOps().map((o) => o.opKey);
+    expect(list.some((k) => /^layer(On|Heat)B/.test(k))).toBe(false);
+    expect(makeGen(D, S).validate().warnings.join("\n")).toMatch(/Строка состава «Трубка ТВ-50 ПВХ 8мм \(кембрик\)» — тип «ТУТ», а по названию это трубка ПВХ/);
+  });
+
+  it("ТУТ на чашки разъёма — своя трубка и её отрезок у операции пайки (рисунок берёт её, не отрезок ветви)", async () => {
+    const D = data(), S0 = form(D);
+    // ТУТ на чашки X1 выбрана у разъёма (Ø проводов в наборе нет — сама трубка не подбирается).
+    const S = { ...S0, endpoints: S0.endpoints.map((e) => (e.side === "A" ? { ...e, tutMat: "k7" } : e)) };
+    const solder = build(D, S).ops.find((o) => o.opKey === "solderConnA1")!;
+    expect(solder.cupTube).toEqual({ art: "ТУТ 2/1мм, черная", name: "ТУТ 2/1мм, черная", len: "10" });
+    const { etkCupTube } = await import("./etkFigOps");
+    expect(etkCupTube(build(D, S), { opKey: "solderConnA1" })).toEqual({ name: "ТУТ 2/1мм, черная", len: "10" });
+    expect(etkCupTube(build(D, S), { opKey: "layerOnB1" })).toBeNull();
+    // По прежним правилам поля нет — сборка как была.
+    const { genRules: _r, ...old } = S;
+    expect(build(D, old).ops.find((o) => o.opKey === "solderConnA1")!.cupTube).toBeUndefined();
+  });
+
+  it("сторона «сам» в форме — та же, что у генератора; разъём без распиновки — многоконтактный (XP4 + XS13 на А против двух на В → В)", () => {
+    const kit: Comp[] = [C("k0", "Соед", "XP4-8", 1, "шт"), C("k1", "Соед", "XS13", 1, "шт"), C("k2", "Соед", "РШ-2", 2, "шт"),
+      C("k3", "Провод", "МПО 0,5", 6, "м"), C("k4", "ТУТ", "ТУТ 16/8мм, черная", 0.9, "м"), C("t", "Терминал", "КТ-16", 6, "шт")];
+    const D = data(kit);
+    let S = complexByHand(initState(D));
+    S = { ...S, markRows: [], mark: false, hs: { ...S.hs, enabled: false }, genRules: GEN_RULES_ };
+    while (S.endpoints.filter((e) => e.side === "A").length < 2) S = addEndpoint(S, "A");
+    while (S.endpoints.filter((e) => e.side === "B").length < 2) S = addEndpoint(S, "B");
+    S = { ...S, wires: [{ idx: 0, compId: "k3", length: 1000, qty: 5 }], nextWireIdx: 1, advancedLength: true };
+    const [a1, a2] = S.endpoints.filter((e) => e.side === "A").map((e) => e.id), bs = S.endpoints.filter((e) => e.side === "B").map((e) => e.id);
+    S = updateEndpoint(D, S, a1, { connId: "k0" }); S = updateEndpoint(D, S, a2, { connId: "k1" });
+    bs.forEach((ep) => { S = updateEndpoint(D, S, ep, { connId: "k2" }); });
+    for (let u = 0; u < 4; u++) S = assignPinJoined(D, S, a1, 0, u, u + 1);
+    S = assignPinJoined(D, S, a2, 0, 4, 1);
+    const g = makeGen(D, S);
+    expect(g.autoBranchSide_()).toBe("B"); // XP4 — разъём, XS13 — одноконтактный; на В разъёмов без распиновки — два
+    expect(g.branchSide_()).toBe("B");
   });
 });

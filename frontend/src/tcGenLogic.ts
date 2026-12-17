@@ -1869,7 +1869,12 @@ export function makeGen(D: GenData, S: GenState) {
   const solderConnRows_ = () => [...new Set(S.endpoints.filter((e) => e.method === "solder" && e.connId).map((e) => e.connId))]
     .map((id) => getCompById(id)).filter((c): c is Comp => !!c);
   /** Детали корпуса разъёма (G2): свои или однозначная пара по составу; по прежним правилам — нет. */
-  const housingPartsAt_ = (e: Endpoint) => (isComplex_() && newRules_() ? housingPartsOf_(e, comps(), solderConnRows_()) : []);
+  const housingPartsAt_ = (e: Endpoint) => (isComplex_() && newRules_() ? housingPartsOf_(e, comps(), solderConnRows_(), connRowIds_()).filter((p) => !p.blocked) : []);
+  /** Строки состава — разъёмы: стоят разъёмом у какого-нибудь конца или в списке разъёмов состава; деталью корпуса не бывают.
+   *  Строка типа «Корпус», которой нет ни у одного конца, — кожух / патрубок (DS1045 к DHS-78M): в список разъёмов её
+   *  кладёт только тип, разъёмом она не стоит. */
+  const connRowIds_ = () => new Set([...S.endpoints.map((e) => e.connId).filter(Boolean),
+    ...bomLists().conns.filter((c) => !/корпус|housing/i.test(c.type || "")).map((c) => c.id)]);
   /** Сколько разъёмов берут деталь (поровну на них — строка состава на изделие). */
   const housingHolders_ = (art: string) => S.endpoints.filter((e) => e.method === "solder" && housingPartsAt_(e).some((p) => normalizeArt_(p.art) === normalizeArt_(art))).length;
   /** Карта сборки корпуса: по корпусу из состава или по разъёму (USB, GX/LP, D-Sub/DH/СНП); не подобрана — "". */
@@ -1919,7 +1924,11 @@ export function makeGen(D: GenData, S: GenState) {
   /** Термоусадка слоем «Оплётка, рукав» (G2, 17.12): ТУТ / ТТК отрезком на ветвь (ТУТ 16/8 × 420 на каждую из 8 ветвей)
    *  или на ствол. Только «Сложная сборка» по правилам 17.12; по прежним правилам такой слой режется как оплётка. */
   const shrinkLayerComp_ = (c: Comp | null | undefined) => !!c && isComplex_() && newRules_()
-    && (/^\s*(?:тут|ттк)/i.test(c.type || "") || SHRINK_WORD_RE_.test(`${c.name || ""} ${c.art || ""}`)) && !PROTECT_TUBE_RE_.test(compText_(c));
+    && (/^\s*(?:тут|ттк)/i.test(c.type || "") || SHRINK_WORD_RE_.test(`${c.name || ""} ${c.art || ""}`)) && !PROTECT_TUBE_RE_.test(compText_(c))
+    && !pvcByName_(c);
+  /** Трубка ПВХ по названию или артикулу: кембрик, ТВ-40 / ТВ-50, «ПВХ» без слова «термоусадочная» — не термоусадка, какой бы
+   *  тип ни стоял в составе (ревью G2: «Трубка ТВ-50 ПВХ 8мм (кембрик)» с типом «ТУТ» шла под фен). */
+  const pvcByName_ = (c: Comp) => { const t = `${c.name || ""} ${c.art || ""}`; return /кембрик|(?<![а-яёa-z])тв[\s-]*\d{2}(?!\d)/i.test(t) || (/пвх/i.test(t) && !SHRINK_WORD_RE_.test(t)); };
   const hsDefaultOn_ = (hs: Comp[], rjEnds: number) => hs.length > 0 && (braidOn_() || rjEnds > 1);
 
   // ── Концы, сростки, заделка ──
@@ -3590,6 +3599,8 @@ export function makeGen(D: GenData, S: GenState) {
       }
     });
     const tutSegs = tutGroups.flatMap((g) => Object.keys(g.byLen).map((len) => ({ len, count: g.byLen[len] })));
+    // ТУТ на чашки по трубкам: длины отрезков резки (для «ТУТ на чашки» у операции пайки, G2 — рисунок листа пайки).
+    cupLens_ = new Map(tutGroups.map((g) => [g.comp?.id || "", Object.keys(g.byLen).filter(Boolean)]));
     // Разные трубки на чашках разных разъёмов — отрезки по трубкам (`tutParts`); одна трубка — как до 17.12, без них.
     const tutParts = tutGroups.length > 1 ? tutGroups.flatMap((g) => Object.keys(g.byLen).map((len) => ({
       art: g.comp ? g.comp.art || g.comp.name || "" : "", name: g.comp ? g.comp.name || g.comp.art || "" : "", count: g.byLen[len], len }))) : null;
@@ -4526,8 +4537,17 @@ export function makeGen(D: GenData, S: GenState) {
     comps().filter((c) => /^\s*шт/i.test(c.unit || "") && (isPvcText_(compText_(c)) || isCorrugatedText_(compText_(c), c) || isBraidComp_(c)
       || (SHRINK_WORD_RE_.test(compText_(c)) && !/маркир/i.test(compText_(c)))))
       .forEach((c) => out.push(`Строка состава «${c.art || c.name}» — в «${(c.unit || "").trim()}», а режется в длину (${String(c.qty ?? "").replace(".", ",")} на изделие — это метры?): в ЭТК количество будет в штуках. Единицу исправьте в справочнике состава.`));
+    // Тип «ТУТ» / «ТТК» у трубки ПВХ по названию: режется и надевается как трубка ПВХ, без усадки — тип в составе неверен.
+    comps().filter((c) => /^\s*(?:тут|ттк)/i.test(c.type || "") && pvcByName_(c))
+      .forEach((c) => out.push(`Строка состава «${c.art || c.name}» — тип «${(c.type || "").trim()}», а по названию это трубка ПВХ: генератор надевает её как трубку ПВХ, без усадки. Исправьте тип в составе.`));
     const chosen = new Set(S.endpoints.flatMap((e) => (e.housingParts || []).map((p) => normalizeArt_(p.art))));
-    ambiguousHousingRows_(comps(), solderConnRows_(), chosen).forEach((c) => out.push(
+    // Строка-разъём, выбранная деталью корпуса, — не деталь (убрана); пара, поставленная самим генератором, — строкой проверки.
+    S.endpoints.filter((e) => e.method === "solder" && e.connId).forEach((e) => {
+      housingPartsOf_(e, comps(), solderConnRows_(), connRowIds_()).filter((p) => p.blocked)
+        .forEach((p) => out.push(`У разъёма ${epName_(e)} деталью корпуса выбрана «${p.art}» — это разъём (строка разъёмов состава): деталью корпуса не считается, уберите её.`));
+      if (housingOn_(e)) housingPartsAt_(e).filter((p) => p.auto).forEach((p) => out.push(`Деталь корпуса «${p.art}» поставлена к разъёму ${epName_(e)} сама (${p.why}) — проверьте у разъёма.`));
+    });
+    ambiguousHousingRows_(comps(), solderConnRows_(), chosen, connRowIds_()).forEach((c) => out.push(
       `Деталь корпуса «${c.art || c.name}» — к какому разъёму, по составу не ясно: выберите её у разъёма («Детали корпуса»), сама не ставится.`));
     return out;
   }
@@ -4538,6 +4558,11 @@ export function makeGen(D: GenData, S: GenState) {
   function branchSide_(): Side {
     if (!isComplex_() || !newRules_()) return "A";
     if (S.branchSide === "A" || S.branchSide === "B") return S.branchSide;
+    return autoBranchSide_();
+  }
+  /** Сторона ветвей «сам» (то, что показывает форма в «Ветви — на стороне»): считаются только разъёмы с корпусом или с двумя
+   *  и больше контактами. */
+  function autoBranchSide_(): Side {
     const conns = (side: Side) => endpointsOnSide_(side).filter((ep) => !!ep.connId && multiContact_(ep)).length;
     return conns("A") === 1 && conns("B") >= 2 ? "B" : "A";
   }
@@ -4547,7 +4572,8 @@ export function makeGen(D: GenData, S: GenState) {
   function multiContact_(ep: Endpoint): boolean {
     if (housingOn_(ep)) return true;
     const units = activeWires_().filter((w) => routedWireIdxs_(ep).includes(w.idx)).reduce((n, w) => n + endUnits_(ep, w), 0);
-    return units >= 2;
+    // Без распиновки (контактов не насчитать) — разъём, как было; один контакт — одноконтактный конец.
+    return units !== 1;
   }
   /** Разъём стороны ветвей, на ветвь которого надевают оплётку: разъём с проводами, «Оплётка ветви» не «0». */
   const braidEp_ = (ep: Endpoint) => isComplex_() && ep.side === branchSide_() && !!ep.connId
@@ -4577,6 +4603,8 @@ export function makeGen(D: GenData, S: GenState) {
 
   /** Схема ПФ, которую построил последний вызов списка операций «Сложной сборки». */
   let graph_: PfGraph | null = null;
+  /** ТУТ на чашки: длины отрезков по трубке (id строки состава) — последний список операций. */
+  let cupLens_ = new Map<string, string[]>();
   /** ТУТ поверх бандажа: сколько мм той же трубки на изделие берут другие операции (последняя схема ПФ). */
   let laceCoverUsedMm_ = 0;
   /** Остаток строки ТУТ под бандаж — по схеме ПФ текущей формы. */
@@ -5599,6 +5627,11 @@ export function makeGen(D: GenData, S: GenState) {
       if (spec.epId) {
         const ep = epById_(spec.epId)!;
         op.side = spec.side; op.firstTerm = !!spec.firstTerm; op.ep = epSnap(ep);
+        // ТУТ на чашки этого разъёма (G2, правила 17.12): своя трубка и длина её отрезка — рисунок листа пайки берёт их отсюда.
+        if (spec.type === "solderConn" && newRules_() && isComplex_() && !ep.tutOff) {
+          const tube = solderTutOf_(ep), own = (ep.tutLen || "").trim(), lens = tube ? cupLens_.get(tube.id) || [] : [];
+          if (tube) op.cupTube = { art: tube.art || tube.name || "", name: tube.name || tube.art || "", len: own || (lens.length === 1 ? lens[0] : "") };
+        }
         if (topologyOn_()) {
           op.epId = ep.id;
           op.physicalEnds = activeWires.flatMap((w) => physicalPinsAt_(ep, w).map((p) => p.end));
@@ -5936,7 +5969,7 @@ export function makeGen(D: GenData, S: GenState) {
     /** Трубка заделки, которую засев ставит сам: только ТУТ (как до 16.10 — засев старых карт не меняется). */
     capSeedTubes_: () => byTubeDia_(comps().filter((c) => /тут|термоусад/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`))),
     splMethod_, spliceSleeveComps_, spliceSlots_, spliceRows_, spliceSizes_, spliceSleeveOf_, spliceSleeves_, tailEnds_, bomWarnings_,
-    braidEp_, braidLenDefault_, trunkSlots_, trunkWarnings, comps, laceCoverUsed_, branchSide_, housingPartsAt_, housingWarnings_, rm2Card_, solderConnRows_, shrinkLayers_,
+    braidEp_, braidLenDefault_, trunkSlots_, trunkWarnings, comps, laceCoverUsed_, branchSide_, autoBranchSide_, connRowIds_, housingPartsAt_, housingWarnings_, rm2Card_, solderConnRows_, shrinkLayers_,
     /** Схема ПФ «Сложной сборки» по текущему списку операций (до номеров ЭТК); другие вкладки — null. */
     pfGraph: (): PfGraph | null => { if (!isComplex_()) return null; getActiveOps(); return graph_; },
     wrapCandidates: () => {
