@@ -236,7 +236,7 @@ def exclude_kb(
         if not updated.live_assemblies:
             raise KbExclusionRefused(
                 f"Нельзя снять {index} с заказа: это последняя КБ проекта «{current.project}» в заказе — "
-                "снимите проект целиком.")
+                "отмените проект: этап ▾ → «Отменён».")
         shipping = _shipping(uow.session)
         problems = _obstacles(uow.session, current, index, shipping)
         if problems:

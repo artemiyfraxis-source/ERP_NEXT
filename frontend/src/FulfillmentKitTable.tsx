@@ -517,11 +517,16 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
 /** «Набрано» (владелец 17.12.2026): артикул партии, которую взяли, — из базы, а не из КД; партий с разными артикулами
     несколько — первый и «+N», как в «ГРН» (полностью — в подсказке); не артикул КД — метка «замена». Ничего не взято —
     пусто. */
-export function pickedText(item: Pick<FulfillmentFoundItem, "article" | "picked_articles" | "substitute">) {
+export function pickedText(item: Pick<FulfillmentFoundItem, "article" | "picked_articles" | "substitute" | "picked_relation">) {
   const articles = item.picked_articles ?? [];
   if (!articles.length) return "";
   const list = articles.join(", ");
-  return item.substitute ? `Замена: в КД ${item.article || "—"}, набрано ${list}` : `Набрано: ${list}`;
+  const kd = item.article || "—";
+  // Метка «замена» — только у настоящей замены (сервер, 17.12 после выпуска); уточнение и «не сравнить» — в подсказке.
+  if (item.substitute) return `Замена: в КД ${kd}, набрано ${list}`;
+  if (item.picked_relation === "refined") return `Уточнение артикула: в КД ${kd}, набрано ${list}`;
+  if (item.picked_relation === "unsure") return `Набрано: ${list} · в КД ${kd} — сравнить не удалось`;
+  return `Набрано: ${list}`;
 }
 
 function PickedCell({ item }: { item: FulfillmentFoundItem }) {

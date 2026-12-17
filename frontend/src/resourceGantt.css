@@ -1,0 +1,23 @@
+/* Гант по людям (PB-GANTT, 17.12.2026): сгруппированные короткие работы одной КБ, «не начато, срок прошёл», подпись у легенды состояний. */
+/* Штриховка «не начато»: тёплая, не красная. */
+:root { --rb-missed-hatch: rgba(161, 98, 7, .22); }
+:root[data-theme="dark"] { --rb-missed-hatch: rgba(224, 176, 74, .30); }
+/* Сгруппированная полоса «999К.3 КБ1 · 6 работ»: две строки — КБ и число работ; щелчок открывает список. */
+.rb-bar.group { padding: 2px 6px; }
+.rb-bar.group b, .rb-bar.group .rb-bar-s { display: block; overflow: hidden; text-overflow: ellipsis; }
+.rb-bar.group .rb-bar-s { font-variant-numeric: tabular-nums; }
+.rb-bar.group.thin { line-height: 22px; }
+.rb-bar.group.thin b, .rb-bar.group.thin .rb-bar-s { display: inline; }
+.rb-bar.group.thin .rb-bar-s::before { content: " · "; }
+/* Не начато, срок прошёл: цвет проекта остаётся, поверх — тёплая штриховка и пунктирная рамка; «затянулось» — красная полоса целиком. */
+.rb-bar.missed { border-style: dashed; border-color: var(--tone-warn); background-image: repeating-linear-gradient(135deg, transparent 0 5px, var(--rb-missed-hatch) 5px 8px); }
+.rb-legend i.missed { background: var(--card) repeating-linear-gradient(135deg, transparent 0 3px, var(--rb-missed-hatch) 3px 5px); border: 1px dashed var(--tone-warn); }
+.rb-legend i.group { background: var(--rb-p5); border-color: var(--rb-p5b); width: 22px; }
+/* Кучка «N работ» разных КБ: нейтральная серо-синяя заливка и та же рамка, что у остальных полос. */
+.rb-bar.mix { background: var(--rb-p5); border-color: var(--rb-p5b); color: var(--rb-p5t); }
+/* Окно «Отдать в ЖУК»: группа резки держит передачу — строка с номером и ссылкой в «Резку». */
+.rb-handover-groups { margin: 0; padding-left: 18px; }
+.rb-handover-groups li { margin: 2px 0; }
+/* Тёмная тема: «прошедшее» — затемнение, а не белая вуаль из resourceBoard.css. */
+:root[data-theme="dark"] .rb-past { background: rgba(0, 0, 0, .32); }
+.rb-handover-groups a { color: inherit; text-decoration: underline; font-weight: 600; }

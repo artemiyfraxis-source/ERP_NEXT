@@ -79,6 +79,9 @@ export function KbOrderWindow({ project, assembly, version, close, reload, done 
   </ProjectWindow>;
 }
 
+/** Последняя КБ заказа не снимается: проект закрывают этапом «Отменён» (как пишет и сервер). */
+export const LAST_KB_HINT = "Это последняя КБ — отмените проект: этап ▾ → «Отменён»";
+
 const REVIEW_TONE: Record<string, string> = { "проверена": "ok", "с погрешностями": "danger", "не проверена": "neutral" };
 
 export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openGen, openTc, openDrawing }: {
@@ -93,6 +96,9 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
   const [stagePick, setStagePick] = useState<{ assembly: KitsetAssembly; value: string } | null>(null);
   const [progressPick, setProgressPick] = useState<string | null>(null);
   const [orderPick, setOrderPick] = useState<string | null>(null);
+  // Подтверждение необратимого в окне ERP (не браузерное): что произойдёт и красная кнопка с глаголом.
+  const [ask, setAsk] = useState<{ title: string; text: string; verb: string; run: () => Promise<void> } | null>(null);
+  const liveCount = card.assemblies.filter((item) => !item.excluded).length;
   const orderAssembly = orderPick ? card.assemblies.find((item) => item.index === orderPick) ?? null : null;
   async function applyKbStage(assembly: KitsetAssembly, value: string, reason: string, previewToken: string, confirmCancel: boolean, confirmNotReady: boolean) {
     const result = await kitsetsApi.mark(card.project, { kb: assembly.index, kind: "stage", value, text: "", reason, preview_token: previewToken, ...(confirmCancel ? { confirm_cancel: true } : {}), ...(confirmNotReady ? { confirm_not_ready: true } : {}) });
@@ -145,7 +151,6 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
   // Привязанный чертёж жгута не удаляется: «Отвязать» оставляет его в КД позиции отвязанным, «Вернуть» привязывает обратно,
   // «Удалить» стирает только отвязанный.
   async function unlinkHarness(index: string) {
-    if (!window.confirm(`Отвязать чертёж жгута от ${index}? Он останется в КД отвязанным — вернуть можно кнопкой «Вернуть».`)) return;
     try { await harnessApi.unlink(card.project, index); setNote(`${index}: чертёж жгута отвязан.`); await reload(); }
     catch (reason) { setError(message(reason, "Чертёж не отвязан")); }
   }
@@ -157,13 +162,11 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
 
   /** «Удалить» отвязанный чертёж насовсем (вместе с историей версий): только отвязанный, привязанный — сначала «Отвязать». */
   async function removeUnlinked(index: string, document: KitsetDocument) {
-    if (!window.confirm(`Удалить отвязанный чертёж жгута (сохранён ${formatDate(document.uploaded_at)})? Вернуть его будет нельзя.`)) return;
     try { await harnessApi.removeUnlinked(card.project, index, document.id); setNote(`${index}: отвязанный чертёж жгута удалён.`); await reload(); }
     catch (reason) { setError(message(reason, "Чертёж не удалён")); }
   }
 
   async function detach(documentId: string) {
-    if (!window.confirm("Отвязать КД? Файл и строка вложения удалятся из ERP.")) return;
     try { await kitsetsApi.removeDocument(card.project, documentId); setNote("Отвязано."); await reload(); }
     catch (reason) { setError(message(reason, "КД не отвязана")); }
   }
@@ -175,20 +178,20 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
     return <>
     {harness && <div className="kit-kd">
       <button className="link-button" onClick={() => openDrawing(assembly.index)}>Чертёж жгута</button>
-      {canEdit && <button className="link-button kit-kd-action" onClick={() => void unlinkHarness(assembly.index)}>Отвязать</button>}
+      {canEdit && <button className="link-button kit-kd-action" onClick={() => setAsk({ title: `Отвязать чертёж жгута от ${assembly.index}`, text: "Чертёж останется в КД отвязанным — вернуть его можно кнопкой «Вернуть».", verb: "Отвязать", run: () => unlinkHarness(assembly.index) })}>Отвязать</button>}
     </div>}
     {unlinked.map((document) => <div key={document.id} className="kit-kd kit-kd-unlinked">
       <span className="muted">Отвязанный чертёж жгута · сохранён {formatDate(document.uploaded_at)}</span>
       {canEdit && <button className="link-button kit-kd-action" disabled={Boolean(harness)}
         title={harness ? "У позиции уже есть чертёж — сначала отвяжите его" : undefined}
         onClick={() => void restoreHarness(assembly.index, document.id)}>Вернуть</button>}
-      {canEdit && <button className="link-button kit-kd-action kit-kd-delete" onClick={() => void removeUnlinked(assembly.index, document)}>Удалить</button>}
+      {canEdit && <button className="link-button kit-kd-action kit-kd-delete" onClick={() => setAsk({ title: `Удалить отвязанный чертёж ${assembly.index}`, text: `Отвязанный чертёж жгута (сохранён ${formatDate(document.uploaded_at)}) удалится вместе с историей версий. Вернуть его будет нельзя.`, verb: "Удалить чертёж", run: () => removeUnlinked(assembly.index, document) })}>Удалить</button>}
     </div>)}
     {assembly.kd.filter((document) => document.kind !== "harness" && document.kind !== "harness_unlinked").map((document) => <div key={document.id} className="kit-kd">
       {document.stored || !document.url
         ? <a href={kitsetsApi.documentUrl(card.project, document.id)} target="_blank" rel="noopener">{document.name.replace(/^\S+\s+—\s+/, "")}</a>
         : <><a href={document.url} target="_blank" rel="noopener">{document.name.replace(/^\S+\s+—\s+/, "")}</a> <span className="muted">на Диске (архив)</span></>}
-      {canEdit && <button className="link-button" title="Отвязать" onClick={() => void detach(document.id)}>✕</button>}
+      {canEdit && <button className="link-button" title="Отвязать" aria-label={`Отвязать КД ${document.name}`} onClick={() => setAsk({ title: `Отвязать КД от ${assembly.index}`, text: "Файл и строка вложения удалятся из ERP.", verb: "Отвязать КД", run: () => detach(document.id) })}>✕</button>}
     </div>)}
     {canEdit && !harness && <button className="kit-file" onClick={() => openDrawing(assembly.index)}>Создать в редакторе</button>}
     {canEdit && <button className="kit-file" onClick={() => { setKdIndex(assembly.index); fileRef.current?.click(); }}>＋ файл</button>}
@@ -255,9 +258,14 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
         <td data-label="Проверка ТК">{reviewCell(assembly)}</td>
         {canEdit && <td className="kb-act" data-label="Заказ"><button type="button" className="link-button kb-act-button" aria-haspopup="dialog"
           aria-label={off ? `Вернуть ${assembly.index} в заказ` : `Снять ${assembly.index} с заказа`}
+          disabled={!off && liveCount <= 1} title={!off && liveCount <= 1 ? LAST_KB_HINT : undefined}
           onClick={() => setOrderPick(assembly.index)}>{off ? "Вернуть в заказ…" : "Снять с заказа…"}</button></td>}
       </tr>; })}</tbody>
     </table></div>}
+    {ask && <ProjectWindow title={ask.title} label={ask.title} close={() => setAsk(null)} primary={{ label: ask.verb, danger: true }}
+      onSubmit={() => { const run = ask.run; setAsk(null); void run(); }}>
+      <p className="page-sub">{ask.text}</p>
+    </ProjectWindow>}
     {stagePick && <StageChangeDialog project={card.project} kb={stagePick.assembly.index}
       current={stagePick.assembly.stage?.status || "—"} value={stagePick.value}
       loadPreview={() => kitsetsApi.stagePreview(card.project, stagePick.value, stagePick.assembly.index)}

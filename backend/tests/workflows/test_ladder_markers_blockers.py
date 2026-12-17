@@ -86,9 +86,9 @@ def test_ready_and_qc_are_produced_but_not_closed():
 def test_an_old_marker_stage_row_is_no_manual_stage_and_turns_its_markers_on(word, markers):
     kit = _kit(_stage_event(word))
     assert (kit.status, kit.manual, (kit.tc, kit.kit), kit.skipped) == ("Новый", False, markers, ())
-    # Факты решают этап: начатая работа — «В работе», отметки остаются.
+    # Факты решают этап: начатая работа — «В работе», отметки остаются; сам этап «КБ набрана» не ставит.
     worked = _kit(_stage_event(word), facts={"work": {kit_stage_key(PROJECT, "КБ1")}})
-    assert (worked.status, worked.manual, worked.tc, worked.kit) == ("В работе", False, True, True)
+    assert (worked.status, worked.manual, worked.tc, worked.kit) == ("В работе", False, True, markers[1])
     now = project_stage_now(PROJECT, ("КБ1",), {}, summarize_kit_marks((_stage_event(word),)))[0]
     assert (now.status, now.manual, now.auto_status) == ("Новый", False, "Новый")
 

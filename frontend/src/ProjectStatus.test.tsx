@@ -130,3 +130,20 @@ it("a click on the marks or the blocker reaches the tile; the status button, men
   fireEvent.click(screen.getByLabelText("Причина отмены проекта"));
   expect(tile).toHaveBeenCalledTimes(2);
 });
+
+it("opening the stage menu focuses the first item and arrows, Home and End walk the items (PRJ-25)", () => {
+  render(<ProjectStatus project="709К.1" status="Новый" blocker="" canEdit onChanged={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: /Статус проекта 709К.1/ }));
+  const menu = screen.getByRole("menu", { name: "Статус проекта 709К.1" });
+  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("[role^=menuitem]")).filter((item) => !item.disabled);
+  expect(document.activeElement).toBe(items[0]);
+  fireEvent.keyDown(items[0], { key: "ArrowDown" });
+  expect(document.activeElement).toBe(items[1]);
+  fireEvent.keyDown(items[1], { key: "ArrowUp" });
+  fireEvent.keyDown(items[0], { key: "ArrowUp" });
+  expect(document.activeElement).toBe(items[items.length - 1]);
+  fireEvent.keyDown(items[items.length - 1], { key: "Home" });
+  expect(document.activeElement).toBe(items[0]);
+  fireEvent.keyDown(items[0], { key: "End" });
+  expect(document.activeElement).toBe(items[items.length - 1]);
+});

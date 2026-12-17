@@ -593,3 +593,56 @@ it("a failed own assembly has no «Паспорт»", async () => {
   expect(await screen.findByRole("button", { name: "Следующая сборка — выберите" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Паспорт" })).not.toBeInTheDocument();
 });
+
+// Ручная цепочка своей сборки (владелец 17.12.2026: «нужна функция ручной смены и исключения»).
+const option = (id: string, number: string, usable = true) => ({ instrument_id: id, number, name: `Переход ${number}`, text: "SMA розетка – SMA вилка",
+  serial_number: "11", characterized: usable, usable, fits: true });
+const chainPlan = (manual: boolean, port2: string[], warnings: string[] = []): VnaBenchPlan => ({
+  ...plan, refusal: manual || !port2.includes("a47") ? null : { code: "adapter_uncharacterized",
+    message: "Сначала померьте переход ВО.047 (SMA розетка – SMA вилка) — без его файла поправку не учесть" },
+  adapter_to_measure: manual || !port2.includes("a47") ? null : { end: "B", instrument_id: "a47", number: "ВО.047", name: "Переход", text: "SMA розетка – SMA вилка", characterized: false },
+  adapters: [{ end: "A", instrument_id: "a03", number: "ВО.003", name: "", text: "", characterized: true, corrected: true },
+    ...port2.map((id) => ({ end: "B", instrument_id: id, number: id === "a04" ? "ВО.004" : "ВО.047", name: "", text: "", characterized: id === "a04", corrected: id === "a04" }))],
+  chain: { manual, warnings, ports: [
+    { port: 1, side: "left", end: "A", manual, plane: "ВО.001", item: "сторона А · SMA-C174P вилка", add_options: [],
+      adapters: [{ ...option("a03", "ВО.003"), corrected: true, reversed: false, options: [option("a03", "ВО.003")] }] },
+    { port: 2, side: "right", end: "B", manual, plane: "ВО.002", item: "сторона Б · SMA-C316F розетка", add_options: [option("a04", "ВО.004")],
+      adapters: port2.map((id) => ({ ...option(id, id === "a04" ? "ВО.004" : "ВО.047", id === "a04"), corrected: id === "a04", reversed: false,
+        options: [option("a47", "ВО.047", false), option("a48", "ВО.048")] })) },
+  ] },
+});
+
+it("changes, excludes and restores the adapters of an own assembly right from the refusal; confirms the warnings", async () => {
+  const own = { kind: "adhoc" as const, connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-174", length_mm: 10000, name: "Сборка" };
+  // The last attempt was refused for the adapter without a file: the person is stuck right here.
+  const item: VnaBenchItem = { id: "i1", version: 7, target: own, plan, connections_total: 1, connections: [], trace: [], verdict: null,
+    refusal: { code: "adapter_uncharacterized", message: "без файла перехода" }, recorded_at: null, recorded_to: null };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  const warning = "Обычный SMA на прецизионный ВО.002: износ перехода";
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_session, target) => {
+    const chain2 = (target as { chain2?: string[] | null }).chain2;
+    return chain2 === undefined ? chainPlan(false, ["a04", "a47"]) : chainPlan(true, chain2 ?? [], chain2?.length ? [] : [warning]);
+  });
+  const measured = vi.spyOn(vnaBenchApi, "measure").mockImplementation(() => vnaBenchApi.state());
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/^Сначала померьте переход ВО\.047/)).toBeInTheDocument();
+  const editor = screen.getByRole("region", { name: "Переходы по портам" });
+  expect(within(editor).getByText("автоподбор", { exact: false })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Исключить ВО.047" }));   // right at the refusal
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", expect.objectContaining({ chain1: ["a03"], chain2: ["a04"] })));
+  // Exclude the last one of port 2 in the editor: a direct connection, with the precision warning.
+  const port2 = within(screen.getByRole("region", { name: "Переходы по портам" })).getByRole("group", { name: "Порт 2" });
+  fireEvent.click(within(port2).getByRole("button", { name: "Исключить" }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", expect.objectContaining({ chain2: [] })));
+  expect(await screen.findByText("напрямую к ВО.002")).toBeInTheDocument();
+  expect(screen.getByText(warning)).toBeInTheDocument();
+  const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  expect(ask).toHaveBeenCalledWith(`${warning}. Подключить всё равно?`);
+  expect(measured).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  await waitFor(() => expect(measured).toHaveBeenCalledWith("s1", 7, expect.objectContaining({ chain2: [], chain_confirmed: true })));
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть автоподбор" }));
+  await waitFor(() => expect(planned.mock.calls.at(-1)?.[1]).not.toHaveProperty("chain1"));
+});
