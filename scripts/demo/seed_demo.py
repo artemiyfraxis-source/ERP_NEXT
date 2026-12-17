@@ -3,7 +3,8 @@
 
     cd backend; <venv python> ../scripts/demo/seed_demo.py   (API running on 8021 over ERP_DATABASE_URL)
 
-Every step is wrapped: a failure is printed and the rest keeps going.
+Every step is wrapped: a failure is printed with the step's name and the rest keeps going (so one run lists everything
+that is broken), but the script then exits with code 1 — a seed that did not fully run is not a success.
 """
 import base64
 import json
@@ -27,6 +28,7 @@ RAM = "г. Раменское, ул. 100-й Свирской Дивизии, д.
 
 COUNT: dict[str, int] = {}
 FAILS: list[str] = []
+CURRENT = ["—"]  # the step that is running: every failure line names it
 
 
 def bump(key: str, n: int = 1) -> None:
@@ -54,7 +56,7 @@ class Client:
         try:
             r = self.call(method, path, **kw)
         except Exception as error:  # noqa: BLE001
-            FAILS.append(f"{method} {path}: transport {error!r}")
+            FAILS.append(f"[{CURRENT[0]}] {method} {path}: transport {error!r}")
             print(f"  FAIL {method} {path}: transport {error!r}")
             return None
         try:
@@ -62,7 +64,7 @@ class Client:
         except Exception:  # noqa: BLE001
             body = r.text
         if r.status_code >= 400:
-            msg = f"{method} {path} -> {r.status_code} {str(body)[:260]}"
+            msg = f"[{CURRENT[0]}] {method} {path} -> {r.status_code} {str(body)[:260]}"
             FAILS.append(msg)
             print("  FAIL " + msg)
             return None
@@ -75,10 +77,11 @@ def step(title):
     def deco(fn):
         def run(*a, **kw):
             print(f"== {title}")
+            CURRENT[0] = title
             try:
                 return fn(*a, **kw)
             except Exception as error:  # noqa: BLE001
-                FAILS.append(f"STEP {title}: {error!r}")
+                FAILS.append(f"[{title}] шаг упал: {error!r}")
                 print(f"  STEP FAILED {title}: {error!r}")
                 traceback.print_exc()
         return run
@@ -213,7 +216,7 @@ def procurement():
             "Кабель КСПВГ", "Разъём DB-9", "Стяжки"]
     missing = [k for k in take if k not in lines]
     if missing:
-        FAILS.append(f"procurement: not in buyer's «В работе» after handoff: {missing}")
+        FAILS.append(f"[{CURRENT[0]}] procurement: not in buyer's «В работе» after handoff: {missing}")
         return
     bump("taken", len(take))
     ver = {lines[k]["id"]: lines[k]["version"] for k in take}
@@ -271,7 +274,7 @@ def rfq():
     want = ("Гильзы НШВИ", "Лента polyimide", "Трубка ТУТ")
     lines = [l for l in buyer.ok("GET", "/api/purchasing/rfqs/candidates")["lines"] if l["name"].startswith(want)]
     if len(lines) != len(want):
-        FAILS.append(f"rfq: ожидались строки {want}, в кандидатах {[l['name'] for l in lines]}")
+        FAILS.append(f"[{CURRENT[0]}] rfq: ожидались строки {want}, в кандидатах {[l['name'] for l in lines]}")
         return
     suppliers = ["ООО «ЧипДип»", "ООО «Электро-Сервис»", "ООО «Кабельторг»"]
     made = buyer.ok("POST", "/api/purchasing/rfqs", "rfqs", json={
@@ -328,7 +331,9 @@ def receiving():
             "series": series, "manufacturer": "ОАО «Завод кабельных изделий»" if "Провод" in key else "JST Mfg.",
             "country": "Россия" if "Провод" in key else "Япония", "quality_document_type": qdt,
             "quality_document_number": f"{series}-К", "document_number": f"УПД-{series[-4:]}",
-            "document_date": D(-1)})
+            "document_date": D(-1),
+            # Как на экране приёмки: категория ГРН берётся из строки заказа, а без неё выбирает приёмщик — покупное идёт как PPM.
+            "grn_category": l.get("grn_category") or "PPM", "grn_context": l.get("grn_context") or {}})
         if not r:
             continue
         line = r["line"]
@@ -342,34 +347,45 @@ def receiving():
         if l["article"].startswith("Термоусадочная"):
             kuz.ok("POST", f"/api/receiving/{l['id']}/inspect", "receiving_waiting", json={
                 "version": l["version"], "fact_quantity": l["ordered_quantity"],
-                "document_quantity": l["ordered_quantity"], "has_shipping_document": True})
+                "document_quantity": l["ordered_quantity"], "has_shipping_document": True,
+                "grn_category": l.get("grn_category") or "PPM", "grn_context": l.get("grn_context") or {}})
     outbox()
 
 
 # ── 5. Stock ────────────────────────────────────────────────────────────────────────────────────────
 
 
+STOCK_TSAR = [
+    ("MOLEX-430250800", "MX-2611", "Терминал Molex 43025-0800 (Micro-Fit)", "Комплектующие", "шт", "2500", "3A2"),
+    ("PVAM-1.5-BL", "ПВ-0815", "Провод ПВАМ 1,5 белый", "Комплектующие", "м", "800", "1F6"),
+    ("PVAM-1.5-BK", "ПВ-0815", "Провод ПВАМ 1,5 чёрный", "Комплектующие", "м", "650", "1F6"),
+    ("SMA-J-RG316", "SMA-0902", "Разъём SMA вилка под RG-316", "Комплектующие", "шт", "60", "2C1"),
+    ("TUT-3-1-9", "ТУТ-0710", "Термоусадка 3:1, 9 мм, чёрная", "Расходники", "м", "120", "4A1"),
+]
+STOCK_ZHUK = [
+    ("GHR-04V-S", "JST-2601", "Клемма JST GHR-04V-S", "Комплектующие", "шт", "400", "1A1"),
+    ("NYLON-200", "СТ-0611", "Стяжки нейлоновые 200х3.6 (пачка 100 шт)", "Расходники", "уп", "24", "2A3"),
+    ("FLUX-FTS", "ФЛ-0501", "Флюс-гель ФТС, 10 мл", "Расходники", "шт", "18", "3B1"),
+]
+
+
+def stock_payload(wh, rows):
+    """Body of «Внести позиции» (`POST /api/stock/batches`) for one warehouse; a test validates it against the API schema."""
+    # Как «Внести позиции» на складе: категория ГРН у каждой строки (покупное — PPM, как по умолчанию на экране),
+    # operation_id — один идентификатор на одну операцию ввода (повтор с теми же данными — та же операция, с другими — 409).
+    # Идентификатор от склада и строк: повторный запуск посева даёт ту же операцию, а не вторую партию.
+    operation = uuid.uuid5(uuid.NAMESPACE_URL, f"erp-demo-seed/stock/{wh}/" + "|".join(r[0] for r in rows))
+    return {"operation_id": str(operation),
+            "items": [dict(warehouse=wh, article=a, series=s, name=n, item_type=t, purpose="Склад", unit=u,
+                           quantity=q, storage_location=loc, manufacturer="Demo", grn_category="PPM", grn_context={})
+                      for a, s, n, t, u, q, loc in rows]}
+
+
 @step("5. Stock")
 def stock():
     sid, kuz = S["sidorova.wh"], S["kuznetsov.wh"]
-    tsar = [
-        ("MOLEX-430250800", "MX-2611", "Терминал Molex 43025-0800 (Micro-Fit)", "Комплектующие", "шт", "2500", "3A2"),
-        ("PVAM-1.5-BL", "ПВ-0815", "Провод ПВАМ 1,5 белый", "Комплектующие", "м", "800", "1F6"),
-        ("PVAM-1.5-BK", "ПВ-0815", "Провод ПВАМ 1,5 чёрный", "Комплектующие", "м", "650", "1F6"),
-        ("SMA-J-RG316", "SMA-0902", "Разъём SMA вилка под RG-316", "Комплектующие", "шт", "60", "2C1"),
-        ("TUT-3-1-9", "ТУТ-0710", "Термоусадка 3:1, 9 мм, чёрная", "Расходники", "м", "120", "4A1"),
-    ]
-    zhuk = [
-        ("GHR-04V-S", "JST-2601", "Клемма JST GHR-04V-S", "Комплектующие", "шт", "400", "1A1"),
-        ("NYLON-200", "СТ-0611", "Стяжки нейлоновые 200х3.6 (пачка 100 шт)", "Расходники", "уп", "24", "2A3"),
-        ("FLUX-FTS", "ФЛ-0501", "Флюс-гель ФТС, 10 мл", "Расходники", "шт", "18", "3B1"),
-    ]
-
-    def payload(wh, rows):
-        return {"items": [dict(warehouse=wh, article=a, series=s, name=n, item_type=t, purpose="Склад", unit=u,
-                               quantity=q, storage_location=loc, manufacturer="Demo") for a, s, n, t, u, q, loc in rows]}
-    for c, wh, rows in ((sid, "ЦАР", tsar), (kuz, "ЖУК", zhuk)):
-        r = c.ok("POST", "/api/stock/batches", json=payload(wh, rows))
+    for c, wh, rows in ((sid, "ЦАР", STOCK_TSAR), (kuz, "ЖУК", STOCK_ZHUK)):
+        r = c.ok("POST", "/api/stock/batches", json=stock_payload(wh, rows))
         if r:
             bump("stock_batches", len(r["lots"]))
     lots = {l["article"]: l for l in sid.ok("GET", "/api/stock")["lots"]}
@@ -526,6 +542,16 @@ def _real_route(blocks, edges):
     return tweak
 
 
+def _issue_card(eng, built):
+    """«Выпустить ЭТК»: предупреждения сборки, которые не исправлены, принимаются как есть с причиной — так же, как кнопка
+    «Выпустить с N предупреждениями» листа ЭТК (сервер не выпускает карту с непринятым предупреждением)."""
+    document = built.get("document") if isinstance(built.get("document"), dict) else built
+    warnings = [str(text).strip() for text in document.get("warnings") or [] if str(text).strip()]
+    accepted = [{"key": text, "text": text, "reason": "Демо-данные: принято как есть"} for text in warnings]
+    return eng.ok("POST", f"/api/techcards/projects/{built['id']}/issue", "techcards_issued",
+                  json={"version": built["version"], **({"accepted_warnings": accepted} if accepted else {})})
+
+
 def _card(eng, project, index, name, kit_file, qty, *, issue, tweak=None):
     cfg = json.loads(json.dumps(FIX[kit_file]["payload"]["config"]))
     cfg.update(projectNo=project, assemblyIndex=index, assemblyName=name, partQty=qty)
@@ -540,9 +566,7 @@ def _card(eng, project, index, name, kit_file, qty, *, issue, tweak=None):
     if not built:
         return created
     if issue:
-        issued = eng.ok("POST", f"/api/techcards/projects/{created['id']}/issue", "techcards_issued",
-                        json={"version": built["version"]})
-        return issued or built
+        return _issue_card(eng, built) or built
     return built
 
 
@@ -798,8 +822,9 @@ def _marking_card(eng, m):
                (json.dumps(document, ensure_ascii=False), *keys))
     db.commit()
     db.close()
-    issued = eng.ok("POST", f"/api/techcards/projects/{created['id']}/issue", "techcards_issued",
-                    json={"version": built["version"]})
+    # The patch above changed the stored document: the version moved on, the warnings are the card's own.
+    fresh = eng.ok("GET", f"/api/techcards/projects/{created['id']}") or built
+    issued = _issue_card(eng, {**fresh, "id": created["id"], "version": fresh.get("version", built["version"])})
     card = issued or built
     made = m.ok("POST", "/api/production/tasks", "tasks", json={"techcard_id": card["id"], "quantity": 12, "deadline": D(20)})
     print("  716К.1 task:", (made or {}).get("task", {}).get("number"))
@@ -837,12 +862,13 @@ def marking_pult():
     def machines():
         return {item["inventory_number"]: item for item in (adm.ok("GET", base + "/machines") or {}).get("machines", [])}
 
-    label = {"width_mm": 25, "height_mm": 9, "zones": [{"x": 1, "y": 1, "width": 23, "height": 7}], "blank_zones": [],
+    # Правый край зоны — в печатной ширине Godex: этикетка 25 мм минус поля драйвера (~4,3 мм), иначе ERP отказывает.
+    label = {"width_mm": 25, "height_mm": 9, "zones": [{"x": 1, "y": 1, "width": 19, "height": 7}], "blank_zones": [],
              "max_lines": 2, "max_font_mm": 4}
     for inventory, preset in (("ОБ.101", "92,5×20"), ("ОБ.102", "30×60")):
         machine = machines().get(inventory)
         if not machine:
-            FAILS.append(f"marking: {inventory} нет в оборудовании")
+            FAILS.append(f"[{CURRENT[0]}] marking: {inventory} нет в оборудовании")
             continue
         adm.ok("POST", f"{base}/machines/{machine['equipment_id']}/profiles", "marking_profiles",
                json={"name": "25×9", "geometry": label})
@@ -902,7 +928,7 @@ def fulfillment():
         r1 = bind(r1, [mgtf, jst])
         r1 = adv(r1, "complete")
         r1 = adv(r1, "ready", handout_location="Полка выдачи 2")
-        r1 = adv(r1, "issue")
+        r1 = adv(r1, "issue", received_by={"name": "Смирнова Елена"})  # «Получил» обязателен
         print("  issue 1 status:", r1["status"])
     r2 = make("614К.1 / КБ2", [
         {"article": "MOLEX-430250800", "name": "Терминал Molex 43025-0800 (Micro-Fit)", "unit": "шт", "requirement": "80"}], 8)
@@ -966,7 +992,7 @@ def shipping():
             # Отгрузить можно только с № УПД и треком ТК (правило владельца 29.10 / 20.11): впишем их перед отгрузкой.
             docs = wh.ok("PUT", f"/api/shipping/shipments/{sh['id']}/documents", json={
                 "version": sh["version"], "upd_type": "ЭДО", "upd_number": "УПД-0614/1", "upd_date": D(-1),
-                "track_number": "СДЭК-1048822031"})
+                "track_number": "SDEK-1048822031"})
             if docs:
                 sh = docs["shipment"]
             s2 = wh.ok("POST", f"/api/shipping/shipments/{sh['id']}/ship", "shipments_shipped", json={"version": sh["version"]})
@@ -992,7 +1018,7 @@ def shipping():
         if made:
             sh = made["shipment"]
             docs = wh.ok("PUT", f"/api/shipping/shipments/{sh['id']}/documents", json={
-                "version": sh["version"], "upd_type": "ЭДО", "upd_number": "УПД-0591/1", "upd_date": D(-1), "track_number": "САМОВЫВОЗ-1"})
+                "version": sh["version"], "upd_type": "ЭДО", "upd_number": "УПД-0591/1", "upd_date": D(-1), "track_number": "SAMOVYVOZ-1"})
             if docs:
                 sh = docs["shipment"]
             done = wh.ok("POST", f"/api/shipping/shipments/{sh['id']}/ship", "shipments_shipped", json={"version": sh["version"]})
@@ -1056,7 +1082,8 @@ def quality_screen():
                 "kind": kind, "file_name": file_name,
                 "content_base64": base64.b64encode(b"%PDF-1.4\n% Local demo document\n%%EOF\n").decode()})
     coax_tasks = (qc.ok("GET", "/api/production/vswr/tasks") or {}).get("tasks", [])
-    if coax_tasks:
+    # Сборка 716К.1 из шага 7b тоже в очереди КСВН: пропускаем только если уже есть задание этой фикстуры (591К.3).
+    if any("591К.3" in json.dumps(task, ensure_ascii=False) for task in coax_tasks):
         return
     card = eng.ok("POST", "/api/techcards/projects", "quality_techcards", json={
         "project": "591К.3", "item_index": "КБ1", "product_name": "Кабельная сборка RG-316 SMA–SMA", "deadline": D(12)})
@@ -1149,6 +1176,10 @@ def main():
     print(f"FAILURES ({len(FAILS)}):")
     for f in FAILS:
         print(" -", f)
+    if FAILS:
+        print("\nSEED FAILED in steps:", "; ".join(dict.fromkeys(f[1:f.index("]")] for f in FAILS)))
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
