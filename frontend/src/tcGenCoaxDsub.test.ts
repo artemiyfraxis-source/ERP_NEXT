@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import { autoFillPinout } from "./pinoutCheck";
-import { GEN_RULES_, initState, makeGen, updateEndpoint, type GenData, type GenState } from "./tcGenLogic";
+import { addEndpoint, GEN_RULES_, initState, makeGen, switchGenTab, updateEndpoint, type GenData, type GenState } from "./tcGenLogic";
 
 // G4 (17.12): коаксиальный кабель без записи БД.ПРОВ («РК 50-2-11») пайкой в D-sub с двух сторон, оплётки — на контакты.
 // Синтетические данные: 6 кабелей, вилки DHS-26M.
@@ -321,4 +321,43 @@ it("review: coax soldered on A, crimped on B — the crimp end may still be crim
   const b = S.endpoints.find((ep) => ep.side === "B")!;
   expect(gen.crimpCutEpBlock_(b)).not.toBe("other");
   expect(gen.cableEnds_("B")).toEqual([]);
+});
+
+it("final review 1: a round connector on side A (parts put on before soldering) keeps one common shrink as before", () => {
+  const gx = { ...D, components: [{ id: "w", type: "Провод", name: "МГТФ 0,35", art: "МГТФ 0,35", qty: 1 }, { id: "conn", type: "Соед", name: "GX16-4 вилка", art: "GX16-4M", qty: 2 },
+    { id: "tut", type: "ТУТ", name: "ТУТ 2/1мм, черная", art: "ТУТ 2/1мм, черная", qty: 0.2 }] };
+  const ends = { A: { connId: "conn", method: "solder", solderStrip: "3" }, B: { connId: "conn", method: "solder", solderStrip: "3" } };
+  const keys = makeGen(gx, form(gx, 3, [{ idx: 0, compId: "w", length: 500, qty: 4 }], ends)).getActiveOps().map((op) => op.opKey).filter((key) => /^heatTut/.test(key));
+  expect(keys).toEqual(["heatTut"]);
+});
+
+it("final review 3: the side shrink names only the connectors whose cup tubes it counts", () => {
+  const db = { ...D, components: [{ id: "w", type: "Провод", name: "МГТФ 0,35", art: "МГТФ 0,35", qty: 1 }, { id: "conn", type: "Соед", name: "DB-9M", art: "DB-9M", qty: 3 },
+    { id: "tut", type: "ТУТ", name: "ТУТ 2/1мм, черная", art: "ТУТ 2/1мм, черная", qty: 0.2 }] };
+  let S = form(db, 3, [{ idx: 0, compId: "w", length: 500, qty: 9 }], { A: { connId: "conn", method: "solder", solderStrip: "3" }, B: { connId: "conn", method: "solder", solderStrip: "3" } });
+  S = { ...S, endpoints: S.endpoints.map((ep) => (ep.side === "B" ? { ...ep, tutOff: true } : ep)) };
+  // Сторона В без ТУТ на чашках: усадки стороны В нет, у стороны А — только X1.
+  const heats = makeGen(db, S).getActiveOps().filter((op) => /^heatTut/.test(op.opKey)).map((op) => op.label);
+  expect(heats.every((label) => !/X2/.test(label))).toBe(true);
+});
+
+it("final review 2: «Сложная сборка» with branches keeps one cup shrink in the soldered connector's branch, as under rules 2", () => {
+  const d: GenData = { ...D, templates: [...D.templates, { id: "ht", title: "HEAT_TYT_short | Усадка", category: "Усадка" }, { id: "it", title: "INS_TUT | Монтаж", category: "Монтаж" },
+    { id: "hb", title: "INS_housing_DB/DH/СНП | Монтаж корпуса", category: "Монтаж" }],
+  components: [D.components[0], { id: "conn", type: "Соед", name: "DB-25M", art: "DB-25M", qty: 3 }, { id: "hood", type: "Корпус", name: "Кожух К-26", art: "К-26", qty: 3 }, D.components[2]] };
+  let S: GenState = switchGenTab({ ...initState(d), rotor: true, genRules: 3 }, "complex");
+  S = { ...S, wires: [{ idx: 0, compId: "cab", length: 500, qty: 2 }, { idx: 1, compId: "cab", length: 600, qty: 2 }], nextWireIdx: 2 };
+  S = addEndpoint(S, "A");
+  S.endpoints.forEach((ep, i) => {
+    S = updateEndpoint(d, S, ep.id, { connId: "conn" });
+    S = updateEndpoint(d, S, ep.id, { method: "solder", methodAuto: false, solderStrip: "3", label: `X${i + 1}`, ...(ep.side === "A" ? { shrinkOn: true } : {}),
+      wireIdxs: ep.side === "B" ? [0, 1] : i === 0 ? [0] : [1] });
+  });
+  const block = (X: GenState) => {
+    const cfg = makeGen(d, X).buildConfig() as { ops: Array<{ opKey: string }>; route: { blocks: Array<{ key: string; ops: number[] }> } };
+    const heats = cfg.ops.map((op, i) => [op.opKey, i + 1] as const).filter(([key]) => /^heatTut/.test(key));
+    return heats.map(([key, at]) => [key, cfg.route.blocks.find((b) => b.ops.includes(at))?.key]);
+  };
+  expect(block(S)).toEqual([["heatTut", "pf-A1"]]);
+  expect(block(S)).toEqual(block({ ...S, genRules: 2 }));
 });
