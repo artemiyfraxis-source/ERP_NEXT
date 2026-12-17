@@ -314,8 +314,11 @@
 .kit-table { --kit-btn: 148px; --kit-picked: 184px; --kit-act: 44px; }
 @media (min-width: 641px) { .kit-grid tr.kit-row > td { height: 28px; } }
 .kit-grid .kit-act { box-sizing: border-box; max-width: var(--kit-act); }
-.kit-grid th.kit-take, .kit-grid td.kit-take { text-align: left; padding-right: 2px; }
-.kit-grid td.kit-act { padding-left: 2px; text-align: left; }
+.kit-grid th.kit-take, .kit-grid td.kit-take { width: var(--kit-btn); min-width: var(--kit-btn); text-align: left; }
+@media (min-width: 641px) {
+  .kit-table .table-wrap .kit-grid :is(th, td).kit-take { padding-right: 2px; }
+  .kit-table .table-wrap .kit-grid :is(th, td).kit-act { padding-left: 2px; padding-right: 8px; text-align: left; }
+}
 .kit-grid .kit-take-one { width: var(--kit-btn); text-align: center; }
 .kit-grid .kit-take-one.is-main { border-color: color-mix(in srgb, var(--primary) 60%, var(--border)); background: color-mix(in srgb, var(--primary) 8%, var(--card)); }
 .kit-grid .kit-take-one.kit-offbook-one { border-style: dashed; background: transparent; color: var(--muted-foreground); font-weight: 500; }
