@@ -494,7 +494,9 @@ describe("доска «Ресурсное планирование»", () => {
       warnings: ["Отменить нельзя: монтажник уже брал работу"], before: [] });
     const confirm = await openRemoveDialog();
     fireEvent.click(within(confirm).getByRole("button", { name: "Снять Иванов Иван" }));
-    expect(await screen.findByText("Снят Иванов Иван: AAA · КБ1 · Опрессовка · отменить нельзя")).toBeInTheDocument();
+    expect(await screen.findByText("Снят Иванов Иван: AAA · КБ1 · Опрессовка · отменить нельзя: монтажник уже брал работу")).toBeInTheDocument();
+    // Причина — в тосте; заметка над Гантом её не повторяет.
+    expect(screen.queryByText("Отменить нельзя: монтажник уже брал работу")).toBeNull();
     expect(screen.queryByRole("button", { name: "Отменить" })).toBeNull();
     fireEvent.keyDown(window, { key: "z", code: "KeyZ", ctrlKey: true });
     await new Promise((resolve) => setTimeout(resolve, 20));

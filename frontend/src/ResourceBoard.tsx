@@ -525,10 +525,13 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         const result = await boardMoveApi.unassign({ task_id: task.id, task_version: task.version, operation_id: op.id, operator_id: personId });
         // Предупреждения — одной строкой каждое в заметке над Гантом; странице результат не отдаём, иначе тот же текст
         // встал бы ещё и зелёным «успехом» сверху (PROD-15).
-        setNote({ refused: [], warnings: result.warnings });
+        // «Отменить нельзя: …» сервера (доля взята в работу, у доли были станки) — причина в тосте, в заметке её не повторяем.
+        const noUndo = result.warnings.find((line) => line.startsWith("Отменить нельзя"));
+        setNote({ refused: [], warnings: result.warnings.filter((line) => line !== noUndo) });
         // Снятие последнего исполнителя отменило задание: before пуст — отменять нечем, тост говорит это словами.
         const cancelled = result.task?.status === "Отменено";
-        pushUndo({ label, before: result.before, from: versionsBefore(result.before, known) }, label, cancelled ? `задание отменено — ${NO_UNDO}` : NO_UNDO);
+        const reason = noUndo ? noUndo.replace(/^Отменить нельзя/, NO_UNDO) : cancelled ? `задание отменено — ${NO_UNDO}` : NO_UNDO;
+        pushUndo({ label, before: result.before, from: versionsBefore(result.before, known) }, label, reason);
         return {};
       } catch (reason) {
         if (reason instanceof ApiError && reason.status === 409) { setNote({ refused: [STALE], warnings: [] }); void loadBoardIfShown(task.project); return {}; }
