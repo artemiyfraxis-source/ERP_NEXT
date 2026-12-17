@@ -30,6 +30,10 @@ from .domain import (
 )
 
 
+class AllStagesDone(ProductionValidationError):
+    """Все этапы задания сданы: в предпросмотре — отказ с этим текстом, в «Применить» — ничего не меняется."""
+
+
 @dataclass(frozen=True)
 class ScheduledOperation:
     operation_id: UUID
@@ -279,19 +283,25 @@ def schedule_task(
     done: frozenset[UUID] = frozenset(),
     remaining: Mapping[UUID, Decimal] | None = None,
     pinned: frozenset[UUID] = frozenset(),
+    machines: Mapping[UUID, frozenset[str]] | None = None,
+    machine_busy: Mapping[str, tuple[BusyInterval, ...]] | None = None,
 ) -> ScheduleVariant:
     """Вариант плана задания при передаточной партии transfer_batch.
 
     done — сданные этапы (обход 17.12, PROD-09): не планируются и в вариант не входят, их полуфабрикат уже готов.
     remaining — штуки операции, которые осталось сделать у начатых этапов (нужное минус сданное): этап планируется
     только на них и без подготовки (она позади). pinned — этапы, которые кто-то взял в работу: остаются на своём окне
-    и при replan (идущую работу авторасчёт не двигает). Без них — всё как раньше: каждый этап на весь тираж."""
+    и при replan (идущую работу авторасчёт не двигает). machines — станки операций задания, machine_busy — их занятость
+    другой работой: этап не встаёт на занятый станок, этапы задания на одном станке идут друг за другом (ревью #1470).
+    Без них — всё как раньше: каждый этап на весь тираж, станки не учитываются."""
     if task.status.value == "Отменено":
         raise ProductionValidationError(f"Задание {task.number} отменено — планировать нельзя")
     if not task.operations:
         raise ProductionValidationError("В задании нет операций")
     occupied = {operator_id: list(intervals) for operator_id, intervals in busy.items()}
     remaining = remaining or {}
+    machines = machines or {}
+    on_machine: dict[str, list[BusyInterval]] = {key: list(value) for key, value in (machine_busy or {}).items()}
     fixed_ids = {
         operation.id for operation in task.operations
         if operation.id not in done
@@ -299,9 +309,10 @@ def schedule_task(
         and operation.operator_ids and operation.planned_start and operation.planned_finish
     }
     if done and all(operation.id in done for operation in task.operations):
-        raise ProductionValidationError(f"Все этапы задания {task.number} сданы — планировать нечего")
+        raise AllStagesDone(f"Все этапы задания {task.number} сданы — планировать нечего")
     for operation in task.operations:
-        if operation.id not in fixed_ids:
+        # Сданный этап, чьё окно ещё впереди, держит людей (и их резервации) до конца окна.
+        if operation.id not in fixed_ids and operation.id not in done:
             continue
         # Занятость — по долям: у раздробленной по штукам операции у каждого своё окно.
         for share in operation.shares:
@@ -361,6 +372,9 @@ def schedule_task(
                     "нет допущенных операторов — заведите компетенции"
                 )
 
+            # Занятость станков этапа — препятствие для любого состава (как своя занятость каждого человека).
+            blocked = tuple(item for key in machines.get(operation.id, ()) for item in on_machine.get(key, ()))
+
             def fit(crew: tuple[UUID, ...]) -> ScheduledOperation:
                 rate = _rate(skills, operation.skill_codes, crew)
                 earliest = max([now, *(needed for _, needed in ready(operation, rate))])
@@ -368,7 +382,7 @@ def schedule_task(
                     operation=replace(operation, setup_seconds=Decimal(0)) if operation.id in remaining else operation,
                     quantity=remaining.get(operation.id, task.operation_units(operation.id)), operator_ids=crew,
                     requested_start=None, earliest_start=earliest,
-                    busy={key: tuple(value) for key, value in occupied.items()},
+                    busy={key: (*occupied.get(key, ()), *blocked) for key in {*occupied, *crew}},
                     holidays=holidays, shift=shift, operator_rate=rate,
                 )
                 assert plan.start is not None and plan.finish is not None
@@ -391,6 +405,10 @@ def schedule_task(
                 occupied.setdefault(operator_id, []).append(BusyInterval(
                     f"{task.number} · этап {operation.position}", placed.start, placed.finish,
                 ))
+        for key in machines.get(operation.id, ()):
+            on_machine.setdefault(key, []).append(BusyInterval(
+                f"{task.number} · этап {operation.position}", placed.start, placed.finish,
+            ))
         plans[operation.id] = placed
         rates[operation.id] = current_rate
 

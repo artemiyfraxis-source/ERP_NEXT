@@ -52,10 +52,49 @@ NodeKey = tuple[UUID, UUID | None]
 
 
 @dataclass(frozen=True)
+class MachineOccupancy:
+    """Станки в плане (PB-PAST, ревью #1470): какие станки держит каждая операция и все резервации станков — те же
+    строки, что проверяются при записи (resource_infrastructure.replace_plans), с операцией-владельцем (None — не
+    производственное назначение: наладка и т. п.). Учёт ресурсов выключен — пусто."""
+    by_operation: dict[tuple[UUID, UUID], frozenset[str]]  # (операция, человек) → станки его назначения
+    reservations: tuple[tuple[str, datetime, datetime, UUID | None], ...]
+    names: dict[str, str]
+
+    @classmethod
+    def empty(cls) -> MachineOccupancy:
+        return cls({}, (), {})
+
+    def label(self, key: str) -> str:
+        return self.names.get(key) or key[:8]
+
+
+@dataclass(frozen=True)
 class DispatchCalendar:
     holidays: frozenset[date]
     shift: WorkShift
     absences: dict[UUID, tuple[tuple[datetime, datetime], ...]]
+    machines: MachineOccupancy = MachineOccupancy({}, (), {})
+
+    def machines_of(self, operation_id: UUID, operator_ids: Iterable[UUID] | None = None) -> frozenset[str]:
+        """Станки операции у этих людей (None — у всех её исполнителей)."""
+        people = None if operator_ids is None else set(operator_ids)
+        return frozenset(
+            machine for (operation, person), machines in self.machines.by_operation.items()
+            if operation == operation_id and (people is None or person in people) for machine in machines
+        )
+
+    def held(self, node: Node) -> set:
+        """Ресурсы узла плана: его люди и станки их назначения."""
+        return {*node.operator_ids, *self.machines_of(node.operation.id, node.operator_ids)}
+
+    def foreign(self, machines, live: set[UUID], reference: datetime) -> list[tuple[datetime, datetime, str, UUID | None]]:
+        """Резервации станков machines, чьих операций нет среди живых узлов плана (их окна план не двигает), — в поясе
+        reference: (начало, конец, станок, операция)."""
+        return [
+            (wall_time(start, reference), wall_time(finish, reference), key, owner)
+            for key, start, finish, owner in self.machines.reservations
+            if key in machines and owner not in live
+        ]
 
 
 @dataclass(frozen=True)
@@ -99,6 +138,13 @@ def shop_time(value: datetime | None) -> datetime | None:
     if value is None or value.tzinfo is None or value.utcoffset() is None:
         return value
     return value.astimezone(MOSCOW)
+
+
+def wall_time(value: datetime, reference: datetime) -> datetime:
+    """Момент резервации (с поясом) в поясе reference; наивный reference — время цеха без пояса."""
+    if reference.tzinfo is None:
+        return value.astimezone(MOSCOW).replace(tzinfo=None)
+    return value.astimezone(reference.tzinfo)
 
 
 def local(value: datetime | None, reference: datetime) -> datetime | None:
@@ -315,19 +361,28 @@ def place(
     не мешает — её потом сдвигает reflow. Хвост — на следующие рабочие дни, отсутствия (отпуск, больничный)
     перепрыгиваются."""
     seconds = share_seconds(task, operation, quantity, (operator_id,), skills)
+    machine = calendar.machines_of(operation.id, (operator_id,))
+    held = {operator_id, *machine}
+    every = nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress) if now else None)
+    # Другие доли этой же операции на том же станке — тоже препятствие: станок один (ревью #1470).
     others = [
-        node for node in nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress) if now else None).values()
-        if operator_id in node.operator_ids and node.operation.id != operation.id
+        node for node in every.values()
+        if node.key != (operation.id, operator_id)
+        and calendar.held(node) & (held if node.operation.id != operation.id else machine)
     ]
+    foreign = calendar.foreign(machine, {node.operation.id for node in every.values()} | {operation.id}, requested_start)
     upstream = upstream_ids(task.operations, operation.id)
-    earlier = [node for node in others if node.task.id == task.id and node.operation.id in upstream]
+    earlier = [node for node in others if node.task.id == task.id and node.operation.id in upstream and operator_id in node.operator_ids]
     start = _whole_minute(max([requested_start, *(node.finish for node in earlier)]), calendar)
     for _ in range(500):
         finish = add_work_seconds(start, seconds, calendar.holidays, calendar.shift)
         hits = [
             node.finish for node in others
-            if node.start < finish and start < node.finish and (node.start < start or node.fixed or node in earlier)
-        ] + [until for since, until in calendar.absences.get(operator_id, ()) if since < finish and start < until]
+            if node.start < finish and start < node.finish
+            and (node.start < start or node.fixed or node in earlier or node.operation.id == operation.id)
+        ] + [until for since, until in calendar.absences.get(operator_id, ()) if since < finish and start < until] + [
+            until for since, until, _, _ in foreign if since < finish and start < until
+        ]
         if not hits:
             return start, finish
         start = _whole_minute(max(hits), calendar)
@@ -353,11 +408,22 @@ def free_slot(
     же, что у reflow (иначе окно встаёт за работой, а reflow её же двигает дальше — дыра и ложное «Сдвинуто»).
     С task мешают и прежние этапы этой сборки у тех же людей (как в place): их reflow за потребителя не сдвинет."""
     upstream = upstream_ids(task.operations, operation.id) if task is not None else frozenset()
+    # Следующие этапы этой сборки (не взятые) не мешают: reflow всё равно ставит их за этим окном.
+    downstream = {
+        item.id for item in task.operations if operation.id in upstream_ids(task.operations, item.id)
+    } if task is not None else set()
     floor = plan_floor(now, calendar)
+    machine = calendar.machines_of(operation.id, operator_ids)
+    held = {*operator_ids, *machine}
+    every = nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress))
     others = [
-        node for node in nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress)).values()
-        if node.operation.id != operation.id and set(node.operator_ids) & set(operator_ids)
+        node for node in every.values()
+        if not (node.operation.id == operation.id and set(node.operator_ids) & set(operator_ids))
+        and calendar.held(node) & (held if node.operation.id != operation.id else machine)
+        and not (task is not None and node.task.id == task.id and node.operation.id in downstream and not node.fixed)
     ]
+    # Станок занят тем, чего план не двигает (наладка, не живые задания), — как отсутствие.
+    foreign = calendar.foreign(machine, {node.operation.id for node in every.values()} | {operation.id}, now)
     start = _whole_minute(earliest, calendar)
     for _ in range(500):
         finish = add_work_seconds(start, seconds, calendar.holidays, calendar.shift)
@@ -369,7 +435,7 @@ def free_slot(
         ] + [
             until for operator_id in operator_ids for since, until in calendar.absences.get(operator_id, ())
             if since < finish and start < until
-        ]
+        ] + [until for since, until, _, _ in foreign if since < finish and start < until]
         if not hits:
             return start, finish
         start = _whole_minute(max(hits), calendar)
@@ -568,11 +634,14 @@ def reflow(
         else:
             old[key] = before
     new = {key: (node.start, node.finish) for key, node in nodes.items()}
-    by_operator: dict[UUID, list[NodeKey]] = {}
+    # Работа связана по ресурсам: по людям и по станкам операции (станок общий для разных людей).
+    by_operator: dict[object, list[NodeKey]] = {}
     by_operation: dict[UUID, list[NodeKey]] = {}
+    held = {key: calendar.held(node) for key, node in nodes.items()}
+    live = {node.operation.id for node in nodes.values()}
     for key, node in nodes.items():
-        for operator_id in node.operator_ids:
-            by_operator.setdefault(operator_id, []).append(key)
+        for resource in held[key]:
+            by_operator.setdefault(resource, []).append(key)
         by_operation.setdefault(node.operation.id, []).append(key)
     order = _network_order(
         nodes, by_operation, lambda key: (old[key][0], 0 if key in sources else 1, old[key][1], str(key)),
@@ -586,13 +655,13 @@ def reflow(
             continue
         start, _ = old[key]
         before = {
-            other for operator_id in node.operator_ids for other in by_operator[operator_id]
+            other for resource in held[key] for other in by_operator[resource]
             if other != key and index[other] < index[key] and old[other][1] <= start + SEQUENCE_TOLERANCE
         }
         # Изменённое или уже сдвинутое окно тех же людей, вставшее на эту работу не позже её начала (не раньше «сейчас»:
         # не начатая работа в прошлом всё равно начнётся не раньше), — эта работа идёт за ним, даже если стояла раньше.
         before |= {
-            other for operator_id in node.operator_ids for other in by_operator[operator_id]
+            other for resource in held[key] for other in by_operator[resource]
             if other != key and (other in sources or other in moves) and new[other] != old[other]
             and new[other][0] <= max(start, floor) and new[other][0] < old[key][1] and start < new[other][1]
         }
@@ -600,12 +669,21 @@ def reflow(
             (edge, [other for other in by_operation.get(edge.input_operation_id, ()) if other not in placed])
             for edge in node.operation.inputs
         ]
+        # Связь по схеме двигает этап, только если изменился его вход: давнее нарушение порядка (вход затянулся) — не
+        # повод двигать этап, который задели по другой причине (ревью #1470: команда трогает только своё).
         edges = [(edge, others) for edge, others in edges if others]
+        if not any(new[other] != old[other] for _, others in edges for other in others):
+            edges = []
         changed = [other for other in before if new[other] != old[other]]
-        if not changed and not any(new[other] != old[other] for _, others in edges for other in others):
+        if not changed and not edges:
             continue
         seconds = share_seconds(node.task, node.operation, node.quantity, node.operator_ids, skills)
-        lower = max((new[other][1] for other in before), default=None)
+        # Работу двигает только то, что теперь на неё залезает (ревью #1470: окно, перенесённое из прошлого в «сейчас»,
+        # не тащит за собой всю просроченную работу тех же людей — она остаётся с отметкой «план устарел»).
+        lower = max((
+            new[other][1] for other in before if new[other][0] < old[key][1] and start < new[other][1]
+        ), default=None)
+        lower_pull = max((new[other][1] for other in before), default=None)
         pullable = pull and any(
             new[other][1] < old[other][1]
             and work_seconds_between(old[other][1], start, holidays, shift) <= PULL_GAP_SECONDS
@@ -633,15 +711,15 @@ def reflow(
                     for edge, others in edges
                 ))
             lower = bound if lower is None else max(lower, bound)
+            lower_pull = bound if lower_pull is None else max(lower_pull, bound)
             pullable = pullable or (
                 pull and ready < was and work_seconds_between(was, start, holidays, shift) <= PULL_GAP_SECONDS
             )
-        assert lower is not None
-        if lower > start:
+        if lower is not None and lower > start:
             # Сдвинутое окно — не раньше «сейчас» по смене: цепочка от окна в прошлом не остаётся просроченной.
             target = max(lower, floor)
-        elif pullable:
-            target = max(lower, floor)
+        elif pullable and lower_pull is not None:
+            target = max(lower_pull, floor)
             if target >= start:
                 continue
         else:
@@ -658,24 +736,31 @@ def reflow(
         # Мимо уже решённой работы тех же людей — закреплённой (взятой — затянувшейся тоже, от «сейчас»), окон, с которых
         # начался сдвиг, и работы раньше по очереди: окно, перенесённое в «сейчас», не встаёт поверх неё.
         overlap = ""
+        foreign = calendar.foreign(calendar.machines_of(node.operation.id, node.operator_ids), live, now)
         for _ in range(200):
             hits = [
-                other for operator_id in node.operator_ids for other in by_operator[operator_id]
+                other for resource in held[key] for other in by_operator[resource]
                 if other != key and (other in sources or nodes[other].fixed or index[other] < index[key])
                 and new[other][0] < moved[1] and moved[0] < new[other][1]
             ]
-            if not hits:
+            busy = [until for since, until, _, _ in foreign if since < moved[1] and moved[0] < until]
+            if not hits and not busy:
                 break
-            moved = _clear_of_absences(max(new[other][1] for other in hits), seconds, node.operator_ids, calendar)
+            moved = _clear_of_absences(max([*(new[other][1] for other in hits), *busy]), seconds, node.operator_ids, calendar)
         else:
             overlap = ", ".join(sorted({
                 f"{nodes[other].task.number} · этап {nodes[other].operation.position}" for other in hits
-            }))
+            } | {f"станок {calendar.machines.label(machine)} {_moment_text(since)}–{_moment_text(until)}"
+                 for since, until, machine, _ in foreign if since < moved[1] and moved[0] < until}))
         if moved == old[key]:
             continue
         new[key] = moved
         moves[key] = Move(node.task, node.operation, node.operator_ids, *moved, overlap)
     return moves
+
+
+def _moment_text(value: datetime) -> str:
+    return f"{value:%d.%m %H:%M}"
 
 
 def apply_moves(task: ProductionTask, moves: Iterable[Move]) -> ProductionTask:

@@ -20,10 +20,12 @@ from .resource_claims import ResourceConflict
 from .dispatch import (
     DispatchCalendar,
     LoadClock,
+    MachineOccupancy,
     Move,
     NodeKey,
     Progress,
     apply_moves,
+    wall_time as dispatch_wall,
     free_slot,
     input_floor,
     inputs_ready,
@@ -69,7 +71,7 @@ from .domain import (
 )
 from .flow import FlowPlan, FlowStep, plan_flow
 from .plan import kit_stage_key
-from .scheduling import ScheduleVariant, schedule_task, schedule_variants, upstream_ids, waited_input
+from .scheduling import AllStagesDone, ScheduleVariant, schedule_task, schedule_variants, upstream_ids, waited_input
 from .marking_sources import expand_serial, serial_source
 from .archive_numbers import archive_block
 from .traceability import DefectStatus, SerialStatus, clean_designation, default_designation, factory_number, factory_number_key
@@ -534,6 +536,41 @@ def _busy(
     return {key: tuple(value) for key, value in result.items()}
 
 
+def _machine_busy(
+    tasks: Sequence[ProductionTask],
+    machines: frozenset[str],
+    clock: LoadClock,
+    operation_id: UUID,
+    reference: datetime,
+) -> tuple[BusyInterval, ...]:
+    """Занятость станков machines другой работой: окна долей операций на этих станках (затянувшиеся — от «сейчас») и
+    резервации, которых план не двигает (наладка и т. п.)."""
+    calendar = clock.calendar
+    result: list[BusyInterval] = []
+    live: set[UUID] = set()
+    for task in tasks:
+        if task.status is ProductionStatus.CANCELLED:
+            continue
+        here = localize(task, reference)
+        for operation in here.operations:
+            live.add(operation.id)
+            shared = calendar.machines_of(operation.id) & machines
+            if operation.id == operation_id or not shared:
+                continue
+            for share in operation.shares:
+                if share.planned_start is None or share.planned_finish is None:
+                    continue
+                start, finish = overrun_window(here, operation, share_group(operation, share), clock) or (
+                    share.planned_start, share.planned_finish)
+                result.append(BusyInterval(
+                    f"станок {calendar.machines.label(min(shared))}: {task.number} · этап {operation.position}",
+                    _same_timezone(start, reference), _same_timezone(finish, reference),
+                ))
+    for since, until, key, _ in calendar.foreign(machines, live | {operation_id}, reference):
+        result.append(BusyInterval(f"станок {calendar.machines.label(key)}: занят", since, until))
+    return tuple(result)
+
+
 def _load_clock(uow: UnitOfWork, now: datetime, tasks: Iterable[ProductionTask]) -> LoadClock:
     """«Сейчас» для загрузки монтажников (_busy): сданное читается только по заданиям со взятой и не сданной долей —
     только у них может быть затянувшаяся работа."""
@@ -609,7 +646,7 @@ def assign_production(command: AssignProductionCommand, uow: UnitOfWork) -> tupl
     with uow:
         result = assign_task(command, uow)
         if not command.dry:
-            uow.commit()
+            _commit_naming(uow, (result[0],), command.now)
         return result
 
 
@@ -622,12 +659,21 @@ def assign_task(command: AssignProductionCommand, uow: UnitOfWork) -> tuple[Prod
     names = _checked_names(uow, operation, command.operator_ids, command.actor)
     skills = _skills(uow)
     tasks = uow.production.list(limit=10_000)
+    clock = _load_clock(uow, command.now, tasks)
     busy = _with_absences(
-        _busy(tasks, task.id, operation.id, command.now, _load_clock(uow, command.now, tasks)),
+        _busy(tasks, task.id, operation.id, command.now, clock),
         uow.calendar.absences(),
         command.operator_ids,
         command.now.tzinfo,
     )
+    # Станок этапа занят другой работой — препятствие для каждого из назначаемых (ревью #1470).
+    machines = (
+        frozenset(item.machine_id for item in command.machine_bindings) if command.machine_bindings is not None
+        else clock.calendar.machines_of(operation.id)
+    )
+    if machines:
+        taken = _machine_busy(tasks, machines, clock, operation.id, command.now)
+        busy = {**busy, **{key: (*busy.get(key, ()), *taken) for key in command.operator_ids}}
     # Не раньше всего, что идёт в эту операцию по схеме входов (в цепочке — все прежние этапы).
     upstream = upstream_ids(task.operations, operation.id)
     previous_finishes = [
@@ -735,9 +781,13 @@ def _dispatch_calendar(uow: UnitOfWork, now: datetime) -> DispatchCalendar:
             datetime.combine(absence.from_date, time.min, now.tzinfo),
             datetime.combine(absence.to_date + timedelta(days=1), time.min, now.tzinfo),
         ))
+    # Станки — препятствие для окна наравне с людьми (ревью #1470): те же резервации, что проверяются при записи.
+    resources = getattr(uow, "resources", None)
+    machines = resources.machine_keys() if resources is not None else MachineOccupancy.empty()
     return DispatchCalendar(
         uow.calendar.holidays(), _shift(uow.calendar),
         {key: tuple(value) for key, value in absences.items()},
+        machines,
     )
 
 
@@ -851,7 +901,8 @@ def assign_share(command: AssignShareCommand, uow: UnitOfWork) -> tuple[Producti
                 plan = replace(plan, warnings=(*plan.warnings, *taken))
         elif command.machine_bindings is not None:
             raise ProductionValidationError("Назначение оборудования ещё не подключено")
-        uow.commit()
+        _commit_naming(uow, [tasks[key] for key in tasks if key == updated.id or any(
+            line.startswith(f"Сдвинуто: {tasks[key].number} ") for line in lines)], now)
         return updated, plan, lines
 
 
@@ -904,13 +955,17 @@ def place_share(
                         quantity=share.quantity, now=now, calendar=calendar, skills=skills, progress=progress,
                     )
                     earliest = max(floor, ready) if ready is not None else floor
+                # Уже пересчитанные доли этой операции видны следующей (общий станок — одна доля за другой).
+                staged = task.with_operations((operation.with_shares(tuple(others.values()), operation.assigned_by),))
                 begin, end = free_slot(
-                    tasks=tasks.values(), operation=operation, operator_ids=(share.operator_id,), seconds=seconds,
-                    earliest=earliest, now=now, calendar=calendar, skills=skills, progress=progress, task=task,
+                    tasks=[staged if item.id == task.id else item for item in tasks.values()], operation=operation,
+                    operator_ids=(share.operator_id,), seconds=seconds, earliest=earliest, now=now,
+                    calendar=calendar, skills=skills, progress=progress, task=staged,
                 )
                 share = replace(share, planned_start=begin, planned_finish=end)
-            else:
+            elif share.planned_finish >= floor:
                 share = replace(share, planned_finish=add_work_seconds(share.planned_start, seconds, calendar.holidays, calendar.shift))
+            # Взятая доля с истёкшим окном идёт от «сейчас» (overrun_window) — её прошлое окно не переписывается.
         others[share.operator_id] = share
     interim = replace(task, operations=tuple(
         item.with_shares(tuple(others.values()), item.assigned_by) if item.id == operation.id else item
@@ -991,26 +1046,54 @@ def _remove_share(
         raise ProductionValidationError(f"{name} уже закончил(а) свою часть — снимать нечего")
     # След работы — до записи: снятая доля могла быть «взята» (started_at уходит вместе с ней).
     unstarted = cancel and not _has_work(task, uow)
-    rest = tuple(share for share in operation.shares if share.operator_id != command.operator_id)
-    sources: dict[NodeKey, tuple[datetime, datetime] | None] = {}
-    crew = [share for share in rest if share.quantity is None and share.planned_start is not None and share.planned_finish is not None]
-    # Календарь, компетенции и сданное читаются один раз — для окна бригады и для сдвига после него.
+    remaining = tuple(share for share in operation.shares if share.operator_id != command.operator_id)
+    crew = [share for share in remaining if share.quantity is None and share.planned_start is not None and share.planned_finish is not None]
+    # Календарь (со станками), компетенции и сданное читаются один раз — для окна бригады и для сдвига после него.
     skills = _skills(uow)
     calendar = _dispatch_calendar(uow, now)
     progress = _progress(uow, tasks.keys())
-    if current.quantity is None and crew:
-        people = tuple(share.operator_id for share in crew)
-        before = (min(share.planned_start for share in crew), max(share.planned_finish for share in crew))
-        begin, finish = _crew_window(tasks, task, operation, people, before, now, calendar, skills, progress)
-        rest = tuple(replace(share, planned_start=begin, planned_finish=finish) if share.quantity is None else share for share in rest)
-        sources[(operation.id, None)] = before
-    updated = task.with_operations((operation.with_shares(rest, command.actor.name),))
-    tasks[task.id] = updated
-    moves = reflow(
-        tasks=tasks.values(), sources=sources, pull=False, now=now,
-        calendar=calendar, skills=skills, progress=progress,
-    ) if sources else {}
-    lines = _save_moves(uow, tasks, {task.id}, moves, command.actor, now, "share_removed")
+    tried: list[tuple[ProductionTask, ProductionOperation, datetime, datetime]] = []
+
+    def plan(keep: bool) -> list[str]:
+        """Снять долю; keep — окно оставшихся прежнее и ничего не двигать (запасной путь, если новое не встало)."""
+        rest = remaining
+        sources: dict[NodeKey, tuple[datetime, datetime] | None] = {}
+        if current.quantity is None and crew and not keep:
+            people = tuple(share.operator_id for share in crew)
+            before = (min(share.planned_start for share in crew), max(share.planned_finish for share in crew))
+            begin, finish = _crew_window(tasks, task, operation, people, before, now, calendar, skills, progress)
+            tried.append((task, operation, begin, finish))
+            rest = tuple(replace(share, planned_start=begin, planned_finish=finish) if share.quantity is None else share for share in rest)
+            sources[(operation.id, None)] = before
+        tasks[task.id] = task.with_operations((operation.with_shares(rest, command.actor.name),))
+        moves = reflow(
+            tasks=tasks.values(), sources=sources, pull=False, now=now,
+            calendar=calendar, skills=skills, progress=progress,
+        ) if sources else {}
+        tried.extend((move.task, move.operation, move.start, move.finish) for move in moves.values())
+        return _save_moves(uow, tasks, {task.id}, moves, command.actor, now, "share_removed")
+
+    # Снятие человека планом не отказывается (ревью #1470): новое окно оставшихся и сдвиг проверяются с резервациями
+    # станков и людей в точке сохранения; не встало — окно остальных остаётся прежним, мастеру называется помеха.
+    session = getattr(uow, "session", None)
+    resources = getattr(uow, "resources", None)
+    if session is not None and resources is not None:
+        snapshot = dict(tasks)
+        session.flush()
+        checkpoint = resources.checkpoint()
+        try:
+            with session.begin_nested():
+                lines = plan(False)
+                resources.sync_reflow()
+        except ResourceConflict as error:
+            resources.restore(checkpoint)
+            tasks.clear()
+            tasks.update(snapshot)
+            detail = _conflict_text(calendar, snapshot, tried, now) or str(error)
+            lines = plan(True)
+            lines.insert(0, f"Окно оставшихся на этапе {operation.position} оставлено прежним: {detail} — переставьте вручную")
+    else:
+        lines = plan(False)
     _audit(tasks[task.id], "production.share_removed", command.actor, now, {
         "operation_id": str(operation.id), "operator_id": str(command.operator_id),
     }, uow)
@@ -1023,6 +1106,70 @@ def _remove_share(
     if commit:
         uow.commit()
     return result, PlanResult(None, None, ()), tuple(lines)
+
+
+def _conflict_text(
+    calendar: DispatchCalendar,
+    tasks: Mapping[UUID, ProductionTask],
+    windows: Sequence[tuple[ProductionTask, ProductionOperation, datetime, datetime]],
+    reference: datetime,
+) -> str:
+    """Чем занято место для окон windows: станок, задание и этап (или «другая работа»), время. Пусто — не найдено."""
+    owners = {
+        operation.id: (task.number, operation.position) for task in tasks.values() for operation in task.operations
+    }
+    mine = {operation.id for _, operation, _, _ in windows}
+    found: list[str] = []
+    for _, operation, start, finish in windows:
+        machines = calendar.machines_of(operation.id)
+        for key, since, until, owner in calendar.machines.reservations:
+            if key not in machines or owner in mine:
+                continue
+            since, until = dispatch_wall(since, reference), dispatch_wall(until, reference)
+            if since < finish and start < until:
+                number, position = owners.get(owner, ("другая работа", None))
+                what = f"{number} · этап {position}" if position is not None else number
+                found.append(f"станок {calendar.machines.label(key)} занят: {what}, {_moment(since)}–{_moment(until)}")
+    return "; ".join(dict.fromkeys(found))
+
+
+def _commit_naming(uow, touched: Sequence[ProductionTask], now: datetime) -> None:
+    """Записать; отказ резерваций (станок занят) называет станок, задание и время (ревью #1470)."""
+    resources = getattr(uow, "resources", None)
+    if resources is None:
+        uow.commit()
+        return
+    calendar = _dispatch_calendar(uow, now)
+    every = {item.id: localize(item, now) for item in uow.production.list(limit=10_000)}
+    every.update({item.id: localize(item, now) for item in touched})
+    windows = [
+        (task, operation, share.planned_start, share.planned_finish)
+        for task in (every[item.id] for item in touched) for operation in task.operations for share in operation.shares
+        if share.planned_start is not None and share.planned_finish is not None
+    ]
+    shares = [
+        (task, operation, share.operator_id, share.planned_start, share.planned_finish)
+        for task in (every[item.id] for item in touched) for operation in task.operations for share in operation.shares
+        if share.planned_start is not None and share.planned_finish is not None
+    ]
+    try:
+        uow.commit()
+    except ResourceConflict as error:
+        detail = _conflict_text(calendar, every, windows, now)
+        if not detail:
+            # Окна самой команды на одном станке внахлёст (разные назначения).
+            found = []
+            for index, (task, operation, person, start, finish) in enumerate(shares):
+                mine = calendar.machines_of(operation.id, (person,))
+                for other_task, other, someone, since, until in shares[index + 1:]:
+                    common = mine & calendar.machines_of(other.id, (someone,))
+                    if common and since < finish and start < until and (other.id, someone) != (operation.id, person):
+                        found.append(
+                            f"станок {calendar.machines.label(min(common))}: {task.number} · этап {operation.position} "
+                            f"и {other_task.number} · этап {other.position}, {_moment(max(start, since))}–{_moment(min(finish, until))}"
+                        )
+            detail = "; ".join(dict.fromkeys(found))
+        raise ResourceConflict(f"{error}: {detail}" if detail else str(error)) from error
 
 
 def _crew_window(
@@ -1700,24 +1847,38 @@ def _auto_schedule(
         if operation.id not in done
         and any(share.started_at is not None or share.finished_at is not None for share in operation.shares)
     )
-    # Взятая и затянувшаяся работа этого же задания занимает людей от «сейчас» (overrun_window), а не своим истёкшим
-    # окном — авторасчёт не ставит её людям другой этап поверх идущей работы.
-    clock = _load_clock(uow, command.now, (task,))
-    extra: dict[UUID, list[BusyInterval]] = {}
+    # Взятая и затянувшаяся работа этого же задания идёт от «сейчас» на остаток (overrun_window), а не своим истёкшим
+    # окном: в расчёте (только в нём — задание не переписывается) её окно — это. Люди заняты ею от «сейчас», и партии
+    # следующего этапа считаются от её настоящего конца (ревью #1470).
+    clock = _load_clock(uow, command.now, (task, *other_tasks))
+    planning = task
     for operation in task.operations:
         if operation.id not in pinned:
             continue
+        shares = []
         for share in operation.shares:
             window = overrun_window(task, operation, share_group(operation, share), clock)
-            if window is not None:
-                extra.setdefault(share.operator_id, []).append(
-                    BusyInterval(f"{task.number} · этап {operation.position} · затянулось", *window))
-    busy = {key: (*busy.get(key, ()), *extra.get(key, ())) for key in busy.keys() | extra.keys()}
+            shares.append(replace(share, planned_start=window[0], planned_finish=window[1]) if window else share)
+        planning = replace(planning, operations=tuple(
+            item.with_shares(tuple(shares), item.assigned_by) if item.id == operation.id else item
+            for item in planning.operations
+        ))
+    # Станки этапов: выбранные в «Применить», иначе нынешние назначения; их занятость другими заданиями — препятствие.
+    chosen_machines = {key: frozenset(item.machine_id for item in value) for key, value in command.machine_bindings}
+    machines = {
+        operation.id: chosen_machines.get(operation.id, clock.calendar.machines_of(operation.id))
+        for operation in task.operations
+    }
+    machine_busy = {
+        key: _machine_busy(other_tasks, frozenset({key}), clock, UUID(int=0), command.now)
+        for key in {key for value in machines.values() for key in value}
+    }
     parameters = dict(
-        task=task, team=team, skills=skills, busy=busy, now=command.now,
+        task=planning, team=team, skills=skills, busy=busy, now=command.now,
         holidays=uow.calendar.holidays(), shift=_shift(uow.calendar),
         max_crew=command.max_crew, replan=command.replan,
         done=frozenset(done), remaining=remaining, pinned=pinned,
+        machines=machines, machine_busy=machine_busy,
     )
     # Партия, выбранная в плане задания, сильнее вариантов: последовательно — целиком, иначе — своя партия.
     chosen = task.quantity if task.flow_mode is FlowMode.SEQUENTIAL else task.transfer_batch
@@ -1728,7 +1889,7 @@ def _auto_schedule(
     else:
         variants = schedule_variants(**parameters)
     floor = next_working_moment(command.now, parameters["holidays"], parameters["shift"])
-    return task, tuple(_dated(variant, floor) for variant in variants)
+    return task, tuple(_dated(variant, floor, command.replan) for variant in variants)
 
 
 @dataclass(frozen=True)
@@ -1739,7 +1900,7 @@ class DatedVariant(ScheduleVariant):
     stale_since: datetime | None = None
 
 
-def _dated(variant: ScheduleVariant, floor: datetime) -> DatedVariant:
+def _dated(variant: ScheduleVariant, floor: datetime, replan: bool = False) -> DatedVariant:
     stale = sorted(
         (item for item in variant.operations if not item.automatic and _same_timezone(item.finish, floor) < floor),
         key=lambda item: item.finish,
@@ -1748,9 +1909,10 @@ def _dated(variant: ScheduleVariant, floor: datetime) -> DatedVariant:
     if not stale:
         return DatedVariant(**fields)
     first = stale[0]
+    # С «пересчитать» уже включённым совет отметить его не даётся.
+    advice = "" if replan else " — отметьте «пересчитать и уже назначенные этапы»"
     fields["warnings"] = (*variant.warnings, (
-        f"План устарел: этап {first.position} стоял до {first.finish:%d.%m %H:%M} и не сдан — "
-        "отметьте «пересчитать и уже назначенные этапы»"
+        f"План устарел: этап {first.position} стоял до {first.finish:%d.%m %H:%M} и не сдан{advice}"
     ))
     return DatedVariant(**fields, outdated=True, stale_since=first.finish)
 
@@ -1767,14 +1929,23 @@ def apply_auto_schedule(
     uow: UnitOfWork,
 ) -> tuple[ProductionTask, ScheduleVariant]:
     with uow:
-        task, variants = _auto_schedule(command, uow, transfer_batch)
+        try:
+            task, variants = _auto_schedule(command, uow, transfer_batch)
+        except AllStagesDone as finished:
+            # «Применить» при всех сданных этапах — ничего не меняет и не отказывает (ревью #1470).
+            loaded = localize(_task(command.task_id, command.expected_version, uow), command.now)
+            return loaded, DatedVariant(
+                transfer_batch=transfer_batch, operations=(), first_ready=command.now, start=command.now,
+                finish=command.now, idle_seconds=0, warnings=(str(finished),),
+            )
         variant = variants[0]
-        planned = {item.operation_id for item in variant.operations}
-        # Сданные этапы в вариант не входят — остаются как есть (apply_schedule не трогает совпавшие).
-        updated = task.apply_schedule((
-            *((item.operation_id, item.operator_ids, item.start, item.finish) for item in variant.operations),
-            *((item.id, item.operator_ids, item.planned_start, item.planned_finish)
-              for item in task.operations if item.id not in planned),
+        automatic = {item.operation_id: item for item in variant.operations if item.automatic}
+        # В задание пишутся только этапы, поставленные расчётом: сданные и оставленные (в том числе взятые — в расчёте
+        # их окно от «сейчас») остаются как есть — apply_schedule не трогает совпавшие.
+        updated = task.apply_schedule(tuple(
+            (item.id, automatic[item.id].operator_ids, automatic[item.id].start, automatic[item.id].finish)
+            if item.id in automatic else (item.id, item.operator_ids, item.planned_start, item.planned_finish)
+            for item in task.operations
         ), command.actor.name)
         uow.production.add(updated)
         resources = getattr(uow, "resources", None)
@@ -1794,7 +1965,7 @@ def apply_auto_schedule(
             "finish": variant.finish.isoformat(),
             "idle_seconds": variant.idle_seconds,
         }, uow)
-        uow.commit()
+        _commit_naming(uow, (updated,), command.now)
         return updated, variant
 
 

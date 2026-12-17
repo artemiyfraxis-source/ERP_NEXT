@@ -5,7 +5,7 @@
 (нужное минус сданное). Проверяется на снятии с бригады (PROD-02), назначении этапа (PROD-05), авторасчёте (PROD-09) и
 «Уже сделано» (PROD-17) — на границах смены, в перерыв, в пятницу вечером, в праздник и в отсутствие человека."""
 
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -20,7 +20,7 @@ from app.modules.production.application import (
     assign_production,
     preview_auto_schedule,
 )
-from app.modules.production.dispatch import DispatchCalendar, Progress, plan_floor, reflow
+from app.modules.production.dispatch import DispatchCalendar, Progress, local, plan_floor, reflow
 from app.modules.production.domain import DEFAULT_SHIFT, OperationShare, ProductionOperation, ProductionTask, link_inputs
 from app.modules.production.execution import ManualOutputCommand, record_manual_output
 from app.modules.production.scheduling import schedule_task
@@ -540,9 +540,10 @@ from app.modules.production.application import (  # noqa: E402
     launch_production,
 )
 from app.modules.production.dispatch import LoadClock, localize, nodes_of  # noqa: E402
+from app.modules.production.scheduling import upstream_ids  # noqa: E402
 from app.modules.production.domain import ProductionStatus, advance_clock, clock_between, clock_seconds  # noqa: E402
 
-GENERATED = 120
+GENERATED = 150
 TOLERANCE = timedelta(seconds=60)
 CODES = ("OP-1", "OP-2", "OP-3")
 MOMENTS = (
@@ -568,6 +569,29 @@ def _shape(rng: random.Random, number: int, quantity: int) -> tuple[ProductionOp
     if kind == "chain3":
         return link_inputs((op(1), op(2), op(3)), {2: ((1, Decimal(1)),), 3: ((2, Decimal(1)),)})
     return link_inputs((op(1), op(2), op(3)), {3: ((1, Decimal(1)), (2, Decimal(rng.choice((1, 2)))))})
+
+
+class _Resolver:
+    """Станки без каталога: проверка позиций ЭТК не нужна генератору, резервации — настоящие."""
+
+    def validate(self, task, allocation, *, allow_missing=False):
+        return ()
+
+    def assert_legacy_available(self, resource, window, *, excluding=()):
+        pass
+
+
+def _resources_on() -> None:
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.modules.production.resource_assignment_infrastructure import SqlAlchemyProductionResources
+    from app.modules.production.resource_infrastructure import ResourceGenerationRow
+
+    sessions = app.state.production_uow_factory().session_factory
+    with sessions() as session:
+        session.add(ResourceGenerationRow(id=1, version=0))
+        session.commit()
+    app.state.production_uow_factory = lambda: SqlAlchemyProductionUnitOfWork(
+        sessions, lambda session: SqlAlchemyProductionResources(session, _Resolver()))
 
 
 def _state(now: datetime):
@@ -628,7 +652,7 @@ def _precedence_faults(tasks, progress, calendar, keys) -> set:
 
 
 def _overlaps(tasks, progress, calendar, skills, now) -> set:
-    """Пары узлов плана одного человека, чьи окна (затянувшиеся — от «сейчас») пересекаются; сданное не считается."""
+    """Пары узлов плана одного человека или станка, чьи окна (затянувшиеся — от «сейчас») пересекаются; сданное не считается."""
     nodes = [
         node for node in nodes_of(tasks.values(), progress, LoadClock(now, calendar, skills, progress)).values()
         if not node.task.stage_done(node.operation.id, progress.by_operation.get(node.operation.id, Decimal(0)))
@@ -637,7 +661,10 @@ def _overlaps(tasks, progress, calendar, skills, now) -> set:
     found = set()
     for index, one in enumerate(nodes):
         for other in nodes[index + 1:]:
-            common = set(one.operator_ids) & set(other.operator_ids)
+            # Люди и станки; доли одной операции на её станке — одно назначение (бывшая бригада), не нахлёст.
+            common = calendar.held(one) & calendar.held(other)
+            if one.operation.id == other.operation.id:
+                common -= calendar.machines_of(one.operation.id)
             if common and one.start + TOLERANCE < other.finish and other.start + TOLERANCE < one.finish:
                 # Пара — по человеку и операциям: бригада, ставшая долями, — та же работа.
                 pair = sorted((str(one.operation.id), str(other.operation.id)))
@@ -661,9 +688,56 @@ def _dump(tasks, progress) -> str:
     )
 
 
+def _assert_closure(context, name, target, tasks0, tasks1, changed, calendar) -> None:
+    shares0, shares1 = _shares(tasks0), _shares(tasks1)
+    task_of = {operation.id: task for task in tasks1.values() for operation in task.operations}
+    owner = task_of[target]
+    if name == "авторасчёт":
+        seeds = {key for key in changed if key[0] == owner.id}
+    elif name == "уже сделано":
+        upstream = upstream_ids(owner.operations, target) | {target}
+        seeds = {key for key in changed if key[1] in upstream}
+    else:
+        seeds = {key for key in changed if key[1] == target}
+
+    def held(key) -> set:
+        return {key[2], *calendar.machines_of(key[1], (key[2],))}
+
+    def window(shares, key):
+        share = shares.get(key)
+        return (share.planned_start, share.planned_finish) if share is not None and share.planned_start else None
+
+    reached = set(seeds)
+    grew = True
+    while grew:
+        grew = False
+        for key in changed - reached:
+            old, new = window(shares0, key), window(shares1, key)
+            for other in reached:
+                moved = window(shares1, other)
+                before = window(shares0, other)
+                depends = key[0] == other[0] and other[1] in upstream_ids(tasks1[key[0]].operations, key[1])
+                shared = held(key) & held(other)
+                hit = moved is not None and any(
+                    span is not None and moved[0] < span[1] and span[0] < moved[1] for span in (old, new))
+                pulled = (before is not None and old is not None and timedelta(0) <= old[0] - before[1] <= timedelta(hours=3))
+                same = key[0] == other[0] and key[1] == other[1]  # бригада и доли одной операции
+                if same or depends or (shared and (hit or pulled)):
+                    reached.add(key)
+                    grew = True
+                    break
+    def text(key):
+        task = tasks1[key[0]]
+        return (f"{task.number} этап {task.operation(key[1]).position} {str(key[2])[-1]}: "
+                f"{window(shares0, key)} -> {window(shares1, key)} м{sorted(calendar.machines_of(key[1], (key[2],)))}")
+    assert changed <= reached, (
+        f"{context}: сдвинуто лишнее {len(changed - reached)} из {len(changed)}\nлишнее: "
+        + "; ".join(text(key) for key in changed - reached) + "\nв замыкании: " + "; ".join(text(key) for key in reached))
+
+
 def _check(name, target, before, after, now, response, manual_good=None):
     tasks0, progress0, calendar, skills = before
-    tasks1, progress1, _, _ = after
+    tasks1, progress1, calendar1, _ = after  # станки после команды — по назначениям после неё
     floor = plan_floor(now, calendar)
     shares0, shares1 = _shares(tasks0), _shares(tasks1)
     window = lambda share: (share.planned_start, share.planned_finish)  # noqa: E731
@@ -686,7 +760,7 @@ def _check(name, target, before, after, now, response, manual_good=None):
     new = _precedence_faults(tasks1, progress1, calendar, checked) - _precedence_faults(tasks0, progress0, calendar, checked)
     assert not new, f"{context}: этап раньше входа {new}\n{_dump(tasks0, progress0)}\n---\n{_dump(tasks1, progress1)}"
     # (3) нахлёст окон у человека — только если о нём сказали.
-    fresh = _overlaps(tasks1, progress1, calendar, skills, now) - _overlaps(tasks0, progress0, calendar, skills, now)
+    fresh = _overlaps(tasks1, progress1, calendar1, skills, now) - _overlaps(tasks0, progress0, calendar, skills, now)
     told = any("внахлёст" in text or "занят" in text for text in (response or {}).get("warnings", []))
     assert not fresh or told, f"{context}: новый нахлёст без предупреждения {fresh}\n{_dump(tasks0, progress0)}\n---\n{_dump(tasks1, progress1)}"
     # (4) взятая и сданная работа не двигается (кроме операции самой команды).
@@ -699,6 +773,10 @@ def _check(name, target, before, after, now, response, manual_good=None):
                 key[1], progress0.by_operation.get(key[1], Decimal(0)))
         if pinned:
             assert key in shares1 and window(shares1[key]) == window(share), f"{context}: сдвинута взятая/сданная {key}"
+    # (6) команда трогает только своё (ревью #1470): сдвинутое лежит в замыкании — операция команды (у авторасчёта —
+    # всё задание, у «Уже сделано» — и отбитые входы), работа тех же людей или станков, на которую залезло новое окно
+    # (или подтянутая вплотную), и то, что от неё зависит по схеме. Просроченное, которого никто не задел, стоит.
+    _assert_closure(context, name, target, tasks0, tasks1, changed, calendar)
     # (5) штуки: тираж не меняется; сданное — только у «Уже сделано», на своём этапе ровно на записанное.
     assert {key: task.quantity for key, task in tasks0.items()} == {key: task.quantity for key, task in tasks1.items()}
     if manual_good is None:
@@ -709,7 +787,13 @@ def _check(name, target, before, after, now, response, manual_good=None):
         assert all(progress1.by_operation.get(key, Decimal(0)) >= value for key, value in progress0.by_operation.items())
 
 
-def _command(rng, client, now, people):
+def _binding(rng, machines) -> dict:
+    if not machines or rng.random() < 0.4:
+        return {}
+    return {"machine_bindings": [{"etk_position": 1, "machine_id": rng.choice(machines)}]}
+
+
+def _command(rng, client, now, people, machines=()):
     """Одна случайная команда мастера. Возвращает (имя, операция, ответ, штук «Уже сделано») или None — нечего делать."""
     tasks, progress, _, _ = _state(now)
     live = [task for task in tasks.values() if task.status is ProductionStatus.RUNNING]
@@ -728,7 +812,8 @@ def _command(rng, client, now, people):
     if kind == "назначить":
         crew = rng.sample(people, rng.choice((1, 2)))
         return kind, operation.id, client.post(f"{url}/assign", json={
-            "version": task.version, "operator_ids": [str(value) for value in crew], "requested_start": None}), None
+            "version": task.version, "operator_ids": [str(value) for value in crew], "requested_start": None,
+            **_binding(rng, machines)}), None
     if kind == "доля":
         return kind, operation.id, client.post(f"{url}/share", json={
             "version": task.version, "operator_id": str(rng.choice(people)),
@@ -762,6 +847,10 @@ def test_generated_plans_keep_the_invariants_after_every_command(production_api,
     rng = random.Random(1217_000 + seed)
     people((SECOND, "second"), (THIRD, "third"))
     crew = (operator_id, SECOND, THIRD)
+    # Учёт оборудования включён (как на сервере): 2–3 общих станка, бригады на них, резервации других заданий.
+    machines = tuple(str(UUID(int=rng.getrandbits(128))) for _ in range(rng.choice((0, 2, 3))))
+    if machines:
+        _resources_on()
     start = at(21, 9) + timedelta(minutes=rng.randint(0, 90), seconds=rng.randint(0, 59))
     clock(start)
     for who in crew:
@@ -787,7 +876,8 @@ def test_generated_plans_keep_the_invariants_after_every_command(production_api,
             url = f"/api/production/tasks/{task.id}/operations/{item['id']}"
             if rng.random() < 0.5:
                 team = rng.sample(crew, rng.choice((1, 2)))
-                client.post(f"{url}/assign", json={"version": current["version"], "operator_ids": [str(v) for v in team], "requested_start": None})
+                client.post(f"{url}/assign", json={"version": current["version"], "operator_ids": [str(v) for v in team],
+                                                   "requested_start": None, **_binding(rng, machines)})
             else:
                 first, second = rng.sample(crew, 2)
                 part = rng.randint(1, quantity - 1)
@@ -813,11 +903,14 @@ def test_generated_plans_keep_the_invariants_after_every_command(production_api,
         if done >= 8:
             break
         before = _state(now)
-        command = _command(rng, client, now, crew)
+        command = _command(rng, client, now, crew, machines)
         if command is None:
             continue
         name, target, response, good = command
         after = _state(now)
+        # Снятие человека планом не отказывается никогда; другой отказ из-за станка называет его.
+        assert not (name == "снять" and response.status_code == 409), response.text
+        assert response.status_code != 409 or any(word in response.text for word in ("станок", "Ресурс", "завершите")), (name, response.text)
         if response.status_code != 200:
             # Отказ ничего не меняет.
             assert _shares(after[0]) == _shares(before[0]) and after[1].by_operation == before[1].by_operation, (name, response.text)
@@ -825,3 +918,233 @@ def test_generated_plans_keep_the_invariants_after_every_command(production_api,
         _check(name, target, before, after, now, response.json(), good)
         done += 1
     assert done >= 4, f"зерно {seed}: прошло только {done} команд — генератор ничего не проверил"
+
+
+# ── Второе ревью #1470: станки, взятый этап в авторасчёте, масштаб ────────────────────────────────────────────────
+
+from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
+
+from app.modules.production.application import (  # noqa: E402
+    AssignShareCommand,
+    ReplaceOperatorSkillsCommand,
+    apply_auto_schedule,
+    assign_share,
+    replace_operator_skills,
+)
+from app.modules.production.domain import OperatorSkill  # noqa: E402
+from app.modules.production.resource_assignments import MachineBinding  # noqa: E402
+from app.modules.production.resource_claims import ResourceConflict  # noqa: E402
+from app.shared.persistence import create_schema  # noqa: E402
+
+ANNA, BORIS, CYRIL = (UUID(f"20000000-0000-0000-0000-00000000000{index}") for index in (1, 2, 3))
+MACHINE = "5ad0f8a2-3c1e-4b7a-9d2e-1f0a6c3b8e41"
+
+
+@pytest.fixture
+def machine_shop():
+    """Учёт оборудования включён, как на сервере: резервации людей и станков проверяются при записи."""
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.modules.production.resource_assignment_infrastructure import SqlAlchemyProductionResources
+    from app.modules.production.resource_infrastructure import ResourceGenerationRow
+
+    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    create_schema(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    with sessions() as session:
+        for who, login in ((ANNA, "anna"), (BORIS, "boris"), (CYRIL, "cyril")):
+            session.add(IdentityUserRow(id=who, login=login, email=f"{login}@x.test", name=login.capitalize(),
+                                        department="Производство", role="staff", site="ЦАР", active=True, shop_worker=True))
+        session.add(ResourceGenerationRow(id=1, version=0))
+        session.commit()
+    yield lambda: SqlAlchemyProductionUnitOfWork(sessions, lambda session: SqlAlchemyProductionResources(session, _Resolver()))
+    engine.dispose()
+
+
+def _launch(factory, key, stages, now, units=(315,)):
+    operations = tuple(ProductionOperation.create(
+        position=position, code=f"OP-{position}", stage=f"Этап {position}", description="",
+        seconds_per_unit=Decimal(units[min(position - 1, len(units) - 1)]), setup_seconds=Decimal(0), quantity=10,
+    ) for position in range(1, stages + 1))
+    if stages > 1:
+        operations = link_inputs(operations, {position: ((position - 1, Decimal(1)),) for position in range(2, stages + 1)})
+    return launch_production(LaunchProductionCommand(
+        idempotency_key=key, project="614К.1", item=key, name="Жгут", quantity=10, fulfillment_request_id=None,
+        deadline=None, operations=operations, actor=MASTER, now=now,
+    ), factory())
+
+
+def _assign_on(factory, task, position, crew, start, now, machine=True):
+    operation = next(item for item in task.operations if item.position == position)
+    return assign_production(AssignProductionCommand(
+        task.id, task.version, operation.id, tuple(crew), start, MASTER, now,
+        machine_bindings=(MachineBinding(1, MACHINE),) if machine else (),
+    ), factory())[0]
+
+
+def _get(factory, task_id):
+    with factory() as uow:
+        return uow.production.get(task_id)
+
+
+def test_removal_from_a_crew_on_a_busy_machine_never_refuses(machine_shop):
+    """Ревью п. 1: А+В бригадой на станке М в понедельник, Б на М в четверг 11:00, сейчас четверг 10:30 — снятие
+    проходит: окно оставшихся встаёт мимо Б или Б сдвигается, ничего не пишется поверх станка."""
+    factory = machine_shop
+    first = _launch(factory, "КБ1", 2, at(21, 9))
+    first = _assign_on(factory, first, 1, (ANNA, CYRIL), at(21, 9), at(21, 9))
+    first = _assign_on(factory, first, 2, (ANNA,), None, at(21, 9), machine=False)
+    second = _launch(factory, "КБ2", 1, at(21, 9))
+    _assign_on(factory, second, 1, (BORIS,), at(24, 11), at(21, 9))
+
+    for who in (CYRIL, ANNA):
+        current = _get(factory, first.id)
+        assign_share(AssignShareCommand(current.id, current.version, current.operations[0].id, who, None, None,
+                                        MASTER, at(24, 10, 30), remove=True), factory())
+
+    current, other = _get(factory, first.id), _get(factory, second.id)
+    assert current.operations[0].shares == ()
+    machine_windows = [
+        (share.planned_start, share.planned_finish) for task in (current, other) for operation in task.operations
+        for share in operation.shares if operation.id == other.operations[0].id
+    ]
+    assert machine_windows and all(local(start, at(24, 10)) >= at(24, 10, 30) for start, _ in machine_windows)
+
+
+def test_removal_keeps_the_old_window_and_names_the_machine_when_nothing_fits(machine_shop, monkeypatch):
+    """Снятие не отказывает и тогда, когда новое окно не встало при записи: окно оставшихся прежнее, станок назван."""
+    from app.modules.production import application
+
+    factory = machine_shop
+    first = _launch(factory, "КБ1", 1, at(21, 9))
+    first = _assign_on(factory, first, 1, (ANNA, CYRIL), at(21, 9), at(21, 9))
+    second = _launch(factory, "КБ2", 1, at(21, 9))
+    second = _assign_on(factory, second, 1, (BORIS,), at(24, 11), at(21, 9))
+    with factory() as uow:  # Борис уже взял работу на станке — её окно не двигается
+        stored = uow.production.get(second.id)
+        operation = stored.operations[0]
+        uow.production.add(stored.with_operations((operation.with_shares(tuple(
+            replace(share, started_at=at(24, 10)) for share in operation.shares), operation.assigned_by),)))
+        uow.commit()
+    before = _get(factory, first.id).operations[0].shares
+    real = application._crew_window
+
+    def blocked(*args, **kwargs):
+        # Новое окно — ровно на занятый станок (как будто план не знал о резервации).
+        return at(24, 11), at(24, 12)
+    monkeypatch.setattr(application, "_crew_window", blocked)
+    current = _get(factory, first.id)
+    _, _, lines = assign_share(AssignShareCommand(current.id, current.version, current.operations[0].id, CYRIL, None,
+                                                  None, MASTER, at(24, 10, 30), remove=True), factory())
+    monkeypatch.setattr(application, "_crew_window", real)
+
+    after = _get(factory, first.id).operations[0].shares
+    assert [share.operator_id for share in after] == [ANNA]
+    assert (after[0].planned_start, after[0].planned_finish) == (before[0].planned_start, before[0].planned_finish)
+    assert "оставлено прежним" in lines[0] and "ПЗ-0002 · этап 1" in lines[0] and "станок" in lines[0], lines
+
+
+def test_autocalc_counts_batches_after_a_taken_overdue_stage_from_now(machine_shop):
+    """Ревью п. 2: этап 1 (1000 с/шт) взят в понедельник и не сдан, этап 2 — 30 с/шт; авторасчёт в четверг 11:20 с
+    «пересчитать», партия 1: этап 2 не раньше первых изделий этапа 1 от «сейчас», не в 11:20."""
+    factory = machine_shop
+    for who in (ANNA, BORIS):
+        replace_operator_skills(ReplaceOperatorSkillsCommand(who, tuple(
+            OperatorSkill(who, f"OP-{position}", True, 5, Decimal(1)) for position in (1, 2)), MASTER, at(21, 9)), factory())
+    task = _launch(factory, "КБ1", 2, at(21, 9), units=(1000, 30))
+    task = _assign_on(factory, task, 1, (ANNA,), at(21, 9), at(21, 9), machine=False)
+    with factory() as uow:
+        stored = uow.production.get(task.id)
+        operation = stored.operations[0]
+        uow.production.add(stored.with_operations((operation.with_shares(tuple(
+            replace(share, started_at=at(21, 9)) for share in operation.shares), operation.assigned_by),)))
+        uow.commit()
+    task = _get(factory, task.id)
+
+    updated, variant = apply_auto_schedule(AutoScheduleCommand(task.id, task.version, True, 1, MASTER, at(24, 11, 20)), 1, factory())
+
+    stage = next(item for item in variant.operations if item.position == 2)
+    # Этап 1 от 11:20 на 10 × 1000 с: первое изделие — не раньше ~11:40, конец этапа 2 — не раньше конца этапа 1.
+    assert stage.start >= at(24, 11, 38)
+    assert all("отметьте" not in text for text in variant.warnings)
+    # Взятый этап в задании остался на своём окне (факт не переписан).
+    assert _get(factory, task.id).operations[0].shares[0].started_at is not None
+
+
+def test_autocalc_apply_with_everything_handed_in_is_a_harmless_no_op(production_api):
+    """Ревью п. 6: «Применить», когда все этапы сданы, ничего не меняет и не отказывает; предпросмотр — 422."""
+    client, operator_id = production_api
+    clock(at(21, 9))
+    _skills(client, operator_id)
+    task = launch_from_card(client, "past-done-v1", "614К.1", "КБ9", 10, STAGES[:1]).json()["task"]
+    manual(client, task, 1, 10)
+    task = fresh(client, task["id"])
+
+    preview = client.post(f"/api/production/tasks/{task['id']}/schedule", json={"version": task["version"], "replan": True})
+    applied = client.post(f"/api/production/tasks/{task['id']}/schedule/apply", json={
+        "version": task["version"], "replan": True, "transfer_batch": 10})
+
+    assert preview.status_code == 422 and "сданы" in preview.json()["detail"]
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["variant"]["warnings"] == [preview.json()["detail"]]
+    assert fresh(client, task["id"])["version"] == task["version"]
+
+
+def test_free_slot_is_not_blocked_by_a_later_stage_of_its_own_task():
+    """Ревью п. 5: следующий этап той же сборки у того же человека не препятствие — его сдвигает reflow."""
+    from app.modules.production.dispatch import free_slot
+
+    task = _chain_task()
+    first, second, _ = task.operations
+    planned = task.with_operations((
+        second.with_shares((OperationShare(SECOND, None, at(24, 10), at(24, 11)),), "Мастер"),
+    ))
+    calendar = DispatchCalendar(frozenset(), DEFAULT_SHIFT, {})
+
+    window = free_slot(tasks=[planned], operation=first, operator_ids=(SECOND,), seconds=3600, earliest=at(24, 9, 30),
+                       now=at(24, 9, 30), calendar=calendar, skills={}, progress=Progress.empty(), task=planned)
+
+    assert window[0] == at(24, 9, 30)
+
+
+def test_removal_on_a_plan_in_the_past_moves_a_handful_not_everything(machine_shop):
+    """Ревью п. 4: план целиком в прошлом (20 заданий, 4 человека); снятие одного человека с бригады трогает своё
+    задание и то, на что залезло новое окно, — а не всю просроченную работу цеха."""
+    factory = machine_shop
+    rng = random.Random(5)
+    crew = (ANNA, BORIS, CYRIL)
+    tasks = []
+    for number in range(20):
+        task = _launch(factory, f"КБ{number}", 4, at(14, 9))
+        for position in range(1, 5):
+            try:
+                task = _assign_on(factory, task, position, tuple(rng.sample(crew, rng.choice((1, 2)))), None, at(14, 9),
+                                  machine=False)
+            except ResourceConflict:  # как в пробе ревью: редкий отказ ручного назначения (так и на main) — пропуск
+                task = _get(factory, task.id)
+        tasks.append(task)
+
+    def windows():
+        result = {}
+        for task in tasks:
+            for operation in _get(factory, task.id).operations:
+                for share in operation.shares:
+                    result[(task.id, operation.id, share.operator_id)] = (share.planned_start, share.planned_finish)
+        return result
+
+    target = next(task for task in tasks if len(task.operations[0].shares) == 2)
+    target = _get(factory, target.id)
+    before = windows()
+    _, _, lines = assign_share(AssignShareCommand(
+        target.id, target.version, target.operations[0].id, target.operations[0].shares[1].operator_id, None, None,
+        MASTER, at(29, 11, 20), remove=True), factory())  # весь план — в прошлом
+    after = windows()
+    assert max(value[1] for value in before.values()) < at(29, 9).replace(tzinfo=None)
+
+    moved = [key for key in after if before.get(key) != after[key]]
+    assert {key[0] for key in moved} <= {target.id, *(task.id for task in tasks if any(
+        line.startswith(f"Сдвинуто: {task.number} ") for line in lines))}
+    assert len(moved) <= 12, (len(moved), lines)
+    versions = {task.id: _get(factory, task.id).version for task in tasks}
+    assert sum(versions[task.id] != task.version for task in tasks) <= 1 + len({key[0] for key in moved})
