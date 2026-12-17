@@ -33,6 +33,8 @@ export interface ResourceProjectsProps {
   onSelect: (project: string, kb: KbRef) => void;
   onRun: (techcardId: string, text: string) => void;
   onAutoplan: (scope: AutoplanScope) => void;
+  /** Доска проекта не загрузилась — прочитать снова. */
+  onRetry?: (project: string) => void;
   onHandBack: (task: ProductionTask) => void;
   onOpenProject: (project: string) => void;
 }
@@ -147,7 +149,10 @@ export function ResourceProjects(props: ResourceProjectsProps) {
   function kbRows(project: string) {
     const board = boards[project];
     if (board === undefined) return <div className="rb-kbr na"><span>Загрузка…</span></div>;
-    if (board === null) return <div className="rb-kbr na"><span className="danger-text">Не удалось загрузить КБ проекта — закройте строку и откройте снова.</span></div>;
+    if (board === null) return <div className="rb-kbr na">
+      <span className="danger-text">Не удалось загрузить КБ проекта.</span>
+      {props.onRetry && <span className="rb-kb-acts"><button type="button" className="secondary small" onClick={() => props.onRetry?.(project)}>Повторить</button></span>}
+    </div>;
     const items: Array<{ task: BoardTask; future: boolean }> = [
       ...board.tasks.filter((task) => task.status !== "Отменено").map((task) => ({ task, future: false })),
       ...board.future.map((task) => ({ task, future: true })),
