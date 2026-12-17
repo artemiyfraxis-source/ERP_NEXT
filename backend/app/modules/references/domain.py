@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Iterable, Mapping
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from .lugs import TER_KIND_REASON, TER_KIND_VALUES
 from .shrink_temperature import COLUMNS as SHRINK_TEMPERATURE_COLUMNS
@@ -449,6 +449,14 @@ _KEY_NORMALIZERS = {
 def archived_operations(entries: Iterable[ReferenceEntry]) -> dict[str, str]:
     """Operation code (casefolded) → the reason it was archived ('' — none given)."""
     return {entry.normalized_key: entry.value for entry in entries if entry.kind == ReferenceKind.OPERATION_ARCHIVE}
+
+
+OPERATION_ARCHIVE_NS = UUID("6f0a1c52-3d1e-4c63-9a55-0b1f6f7d2a10")
+
+
+def archive_aggregate(code: str) -> UUID:
+    """The journal aggregate of one archived code: the facts query reads exactly these events, not the whole journal."""
+    return uuid5(OPERATION_ARCHIVE_NS, archive_key(code))
 
 
 def archive_key(code: str) -> str:

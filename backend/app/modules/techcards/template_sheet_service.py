@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent
@@ -429,7 +429,7 @@ def archived_code_problem(existing_code: str, new_code: str, archived: Mapping[s
 
 def save_template_draft(
     uow, draft_id: UUID, *, title: str, category: str, description: str, actor: Actor, now: datetime,
-    archived: Mapping[str, str] | None = None,
+    archived_of: Callable[[Any], Mapping[str, str]] | None = None,
 ) -> dict[str, Any]:
     """tcTemplateSaveFromDraft → saveSelectedRangeAsTemplateImpl_: блок черновика → каталог, черновик сносится.
     Существующий шаблон — тот, из которого открыт черновик (или, как в портале, с тем же названием). Шаблон
@@ -461,7 +461,7 @@ def save_template_draft(
         problem = draft_problem(existing, draft) if existing is not None else None
         if problem:
             raise TemplateDraftConflict(problem)
-        locked = archived_code_problem(existing.code if existing is not None else "", card.code, archived or {})
+        locked = archived_code_problem(existing.code if existing is not None else "", card.code, archived_of(uow) if archived_of else {})
         if locked:
             raise TechcardValidationError(locked)
         created = repo.save_sheet(card, description=normalize_text(description), saved_at=now, saved_by=actor.name)
@@ -519,7 +519,7 @@ def template_sheet_usage(uow, template_id: str) -> dict[str, Any]:
 
 
 def delete_template_sheet(
-    uow, template_id: str, *, actor: Actor, now: datetime, archived: Mapping[str, str] | None = None,
+    uow, template_id: str, *, actor: Actor, now: datetime, archived_of: Callable[[Any], Mapping[str, str]] | None = None,
 ) -> dict[str, Any]:
     """deleteTemplateImpl_: шаблон уходит из каталога целиком — только если ни одна ЭТК (выданная или черновик) его
     не использует: иначе автообновление ЭТК выпустило бы карточки без этой операции (REFB-01). Отказ — 409 со
@@ -533,7 +533,7 @@ def delete_template_sheet(
         if row is None:
             raise TemplateSheetNotFound(f"Шаблон «{template_id}» не найден.")
         title = row.title or template_id
-        if row.code.strip().casefold() in (archived or {}):
+        if row.code.strip().casefold() in (archived_of(uow) if archived_of else {}):
             raise TemplateDraftConflict(
                 f"Операция «{row.code}» в архиве: шаблон не удаляется. Верните её из архива или оставьте в архиве")
         cards = repo.cards_using(row.id, row.code)

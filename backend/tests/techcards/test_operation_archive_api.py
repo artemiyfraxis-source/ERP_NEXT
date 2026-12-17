@@ -310,3 +310,31 @@ def test_a_sheet_save_cannot_move_or_take_an_archived_code():
     assert "в архиве" in archived_code_problem("", "old_op", archived)
     assert archived_code_problem("OLD_OP", "OLD_OP", archived) == ""  # the same code: an ordinary save
     assert archived_code_problem("FREE", "OTHER", archived) == ""
+
+
+def test_the_batch_generator_reads_everything_and_names_the_archived_ones(operation_library_api):
+    """«Создать техкарты»: шаблоны и БД.ОП идут целиком (карточка, где операция уже есть, её сохраняет), архивные названы
+    отдельно — генератор не выбирает их для нового (tcGenBatch.ts)."""
+    from app.workflows.techcards_all import generator_refs
+    _seed(operation_library_api, [_template("cut-wire", "CUT_WIRE"), _template("other", "OTHER_OP")], [CUT_ROW])
+    _archive(operation_library_api, "CUT_WIRE")
+
+    refs = generator_refs(app.state.techcards_uow_factory, app.state.references_uow_factory)
+
+    assert sorted(item["id"] for item in refs["templates"]) == ["cut-wire", "other"]
+    assert [row["opNumber"] for row in refs["op"]] == ["CUT_WIRE"]
+    assert refs["archived"] == {"templateIds": ["cut-wire"], "codes": ["cut_wire"]}
+    assert generator_refs(app.state.techcards_uow_factory, None)["archived"] == {"templateIds": [], "codes": []}
+
+
+def test_the_template_guards_hold_without_the_references_factory(operation_library_api):
+    """The delete / save guards read the archive on the template unit of work's own session."""
+    _seed(operation_library_api, [_template("tpl-only", "TPL_ONLY")])
+    _archive(operation_library_api, "TPL_ONLY")
+    saved = app.state.references_uow_factory
+    del app.state.references_uow_factory
+    try:
+        refused = operation_library_api.delete("/api/techcards/template-sheets/tpl-only")
+    finally:
+        app.state.references_uow_factory = saved
+    assert refused.status_code == 409 and "в архиве" in refused.json()["detail"]

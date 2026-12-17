@@ -38,7 +38,7 @@ from app.modules.references.application import archived_operation_facts
 from app.workflows.etk_lots import IssuedKitLots
 from app.workflows.new_operation import NewOperationUnitOfWork, create_operation
 from app.workflows.operation_archive import (
-    ArchiveCommand, OperationArchiveConflict, archive_usage, set_archived,
+    ArchiveCommand, OperationArchiveConflict, archive_usage, archived_of_unit, set_archived,
 )
 from app.workflows.operation_card_save import SaveOperationCard, save_operation_card
 from app.workflows.techcard_build import coax_customer_problem, with_technology
@@ -621,15 +621,10 @@ def save_template_sheet_draft(
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
-    references_factory: Annotated[
-        Callable[[], ReferencesUnitOfWork] | None,
-        Depends(optional_references_uow_factory),
-    ],
 ) -> dict:
     return _sheet_run(lambda: save_template_draft(
         uow_factory(), draft_id, title=payload.title, category=payload.category,
-        description=payload.description, actor=principal.actor, now=now,
-        archived=_archived_operations(references_factory),
+        description=payload.description, actor=principal.actor, now=now, archived_of=archived_of_unit,
     ))
 
 
@@ -658,13 +653,9 @@ def delete_template_sheet_endpoint(
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
-    references_factory: Annotated[
-        Callable[[], ReferencesUnitOfWork] | None,
-        Depends(optional_references_uow_factory),
-    ],
 ) -> dict:
     return _sheet_run(lambda: delete_template_sheet(
-        uow_factory(), template_id, actor=principal.actor, now=now, archived=_archived_operations(references_factory)))
+        uow_factory(), template_id, actor=principal.actor, now=now, archived_of=archived_of_unit))
 
 
 @router.put("/techcards/templates/{source_id}")

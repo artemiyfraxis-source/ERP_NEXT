@@ -445,7 +445,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const assemblyInfo = useMemo<Record<string, string>>(() => ({
     "Индекс": kit?.index || "", "Наименование": kit?.name || "", "Кол-во": kit?.run || "",
   }), [kit]);
-  const kept = useMemo(() => keptOfDocument(card.document as { operations?: Array<{ code?: unknown; template_id?: unknown }> } | null | undefined), [card.document]);
+  const kept = useMemo(() => keptOfDocument(card.document as Parameters<typeof keptOfDocument>[0]), [card.document]);
   const available = useMemo(() => withoutArchived(refs || EMPTY_REFS, kept), [refs, kept]);
   const D: GenData = useMemo(() => ({
     ...available, components, assemblyInfo, projectNo: card.project, itemIndex: card.item_index, partQty: Number(kit?.part_qty) || 1, calcOps: kit?.calc_ops || [],
@@ -2564,6 +2564,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   });
   return <NumGuard.Provider value={numErrors}><NumNeed.Provider value={needField}><div className="tcgen" data-reports-dirty="" {...draft.bind}>
     {archivedKept.length > 0 && <div className="warning-inline" role="status">Операция в архиве: {archivedKept.join(", ")} — осталась в этой ЭТК со своим временем, в новые ЭТК не попадает.</div>}
+    {kept.undecided && refs.archived.codes.length > 0 && <div className="warning-inline" role="status">Не все операции этой ЭТК удалось сопоставить с архивом — архивные карточки оставлены, проверьте операции.</div>}
     <div className="seg-tabs gen-modes" role="tablist" aria-label="Вид сборки">{TABS.map(([tab, label]) =>
       <button key={tab} type="button" role="tab" aria-selected={S.tab === tab} className={S.tab === tab ? "on" : ""}
         onClick={() => switchMode(tab)}>{label}</button>)}</div>

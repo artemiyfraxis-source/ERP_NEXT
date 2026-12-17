@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from .equipment_catalogs import CATALOG_COLUMNS, CATALOG_TYPES, equipment_tab
-from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS, archive_key, archived_operations
+from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS, archive_aggregate, archive_key, archived_operations
 from .material_catalogs import DERIVED_COLUMN_TITLES, column_identity, prepare as prepare_material
 
 import hashlib
@@ -1068,12 +1068,12 @@ def archived_operation_facts(uow: UnitOfWork) -> dict[str, dict[str, str]]:
         return facts
     from sqlalchemy import select
     from app.shared.persistence import AuditEventRow
-    events = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "references.operation_archived")
-                             .order_by(AuditEventRow.occurred_at))
-    for event in events:
-        key = archive_key(str((event.details or {}).get("code") or ""))
-        if key in facts:
-            facts[key].update(by=event.actor_name, at=event.occurred_at.isoformat())
+    by_aggregate = {archive_aggregate(key): key for key in facts}
+    events = session.scalars(select(AuditEventRow).where(
+        AuditEventRow.event_type == "references.operation_archived", AuditEventRow.aggregate_id.in_(list(by_aggregate)),
+    ).order_by(AuditEventRow.occurred_at))
+    for event in events:  # only the events of the codes archived now (one aggregate per code), oldest first: the last wins
+        facts[by_aggregate[event.aggregate_id]].update(by=event.actor_name, at=event.occurred_at.isoformat())
     return facts
 
 

@@ -1,11 +1,27 @@
-/* «В архив»: что видит генератор. Читает он весь справочник (в том числе архивные операции), чтобы пересборка старой ЭТК не
-   теряла операцию и её время; выбирает же для нового — только действующие. Архивная операция остаётся доступной ровно тем
-   кодам и шаблонам, которые уже стоят в ЭТК. */
+/* «В архив»: что видит генератор. Читает он весь справочник (в том числе архивные операции), чтобы пересборка ЭТК не теряла
+   операцию и её время; выбирает же для нового — только действующие. Архивная операция остаётся тем кодам и шаблонам, которые
+   уже стоят в этой ЭТК, и только для строк, которые в ней есть: выбор «добавить новую» архивных не показывает никогда.
+   Сопоставление — как у сервера (`backend/app/modules/techcards/archive_keep.py`): id шаблона (и id бывшей стороны (A)/(B)) или
+   код без учёта регистра, без «КОД | », без пометки стороны. Операция без кода и id не сопоставляется: тогда ЭТК оставляют все
+   архивные операции и предупреждают, а не теряют операцию молча. */
 
 export type ArchivedSet = { templateIds: string[]; codes: string[] };
+export type Kept = { codes: string[]; ids: string[]; undecided: boolean };
 export const NO_ARCHIVED: ArchivedSet = { templateIds: [], codes: [] };
+export const NOTHING_KEPT: Kept = { codes: [], ids: [], undecided: false };
 
-const key = (code: string) => code.trim().toLowerCase();
+const SIDE_MARK = /\s*\([AaBbАаВв]\)\s*$/;
+const FORMER_SIDE_ID = /^(.+)-[abав]$/;
+
+/** Код как его пишут библиотека и ЭТК: без регистра, «КОД | название» и пометки стороны. */
+export const codeKey = (code: unknown) => String(code ?? "").split("|")[0].trim().replace(SIDE_MARK, "").trim().toLowerCase();
+
+function templateKeys(id: unknown): string[] {
+  const own = String(id ?? "").trim();
+  if (!own) return [];
+  const former = own.match(FORMER_SIDE_ID);
+  return former ? [own, former[1]] : [own];
+}
 
 /** Архивные шаблоны и коды из ответов `templates(true)` и `techOperations("op", …, true)`. */
 export function archivedSetOf(templates: Array<{ id: string; code?: string; archived?: boolean }>, ops: Array<{ archived?: boolean; fields: Record<string, string> }>): ArchivedSet {
@@ -13,37 +29,55 @@ export function archivedSetOf(templates: Array<{ id: string; code?: string; arch
   return {
     templateIds: found.map((item) => item.id),
     codes: [...new Set([...found.map((item) => item.code || ""), ...ops.filter((row) => row.archived).map((row) => row.fields.opNumber || row.fields["Номер"] || "")]
-      .map(key).filter(Boolean))],
+      .map(codeKey).filter(Boolean))],
   };
 }
 
-/** Операции ЭТК, которые она уже содержит: коды и id шаблонов — им архив не мешает. */
-export function keptOfDocument(document: { operations?: Array<{ code?: unknown; template_id?: unknown }> } | null | undefined): { codes: Set<string>; ids: Set<string> } {
-  const operations = Array.isArray(document?.operations) ? document!.operations! : [];
-  return {
-    codes: new Set(operations.map((op) => key(String(op?.code ?? ""))).filter(Boolean)),
-    ids: new Set(operations.map((op) => String(op?.template_id ?? "")).filter(Boolean)),
+type Document = { operations?: unknown; build_config?: unknown } | null | undefined;
+type OpLike = Record<string, unknown>;
+const listOf = (value: unknown): OpLike[] => (Array.isArray(value) ? value.filter((item): item is OpLike => !!item && typeof item === "object") : []);
+
+/** Операции, которые ЭТК уже содержит: её документ и сохранённая форма генератора (`inputs` / `build_config.ops`). */
+export function keptOfDocument(document: Document, inputs?: unknown): Kept {
+  const codes = new Set<string>();
+  const ids = new Set<string>();
+  let undecided = false;
+  const take = (code: unknown, templateId: unknown) => {
+    const key = codeKey(code);
+    const keys = templateKeys(templateId);
+    if (!key && !keys.length) { undecided = true; return; }
+    if (key) codes.add(key);
+    keys.forEach((id) => ids.add(id));
   };
+  listOf(document?.operations).forEach((op) => take(op.code, op.template_id));
+  const forms = [document?.build_config, inputs].map((form) => (form && typeof form === "object" ? (form as { ops?: unknown }).ops : undefined));
+  forms.forEach((ops) => listOf(ops).filter((op) => op.opNum || op.templateId || op.code).forEach((op) => take(op.opNum || op.code, op.templateId)));
+  return { codes: [...codes], ids: [...ids], undecided };
 }
 
-/** Справочники для выбора операции в генераторе: без архивных, кроме тех, что уже стоят в этой ЭТК. */
-export function withoutArchived<R extends { templates: Array<{ id: string; title: string }>; library: Array<{ id: string; code: string }>; ops: Array<{ opNumber: string }>; archived: ArchivedSet }>(
-  refs: R, kept: { codes: Set<string>; ids: Set<string> },
-): R {
+type Refs = { templates: Array<{ id: string; title: string }>; ops: Array<{ opNumber: string }>; library?: Array<{ id: string; code: string }>; archived: ArchivedSet };
+
+/** Справочники генератора для этой ЭТК: архивные операции остаются только тем, что в ней уже есть (или всем — если что-то в ней не
+ *  сопоставилось). Выбор «добавить новую» (`library`) архивных не содержит никогда. */
+export function withoutArchived<R extends Refs>(refs: R, kept: Kept = NOTHING_KEPT): R {
   const { templateIds, codes } = refs.archived;
   if (!templateIds.length && !codes.length) return refs;
   const hiddenIds = new Set(templateIds);
   const hiddenCodes = new Set(codes);
-  const hidden = (id: string, code: string) => (hiddenIds.has(id) || hiddenCodes.has(key(code))) && !kept.ids.has(id) && !kept.codes.has(key(code));
+  const isArchived = (id: string, code: string) => hiddenIds.has(id) || hiddenCodes.has(codeKey(code));
+  const keptIds = new Set(kept.ids);
+  const keptCodes = new Set(kept.codes);
+  const hidden = (id: string, code: string) => isArchived(id, code) && !kept.undecided && !keptIds.has(id) && !keptCodes.has(codeKey(code));
   return {
     ...refs,
-    templates: refs.templates.filter((item) => !hidden(item.id, item.title.split("|")[0])),
-    library: refs.library.filter((item) => !hidden(item.id, item.code)),
-    ops: refs.ops.filter((item) => !(hiddenCodes.has(key(item.opNumber)) && !kept.codes.has(key(item.opNumber)))),
+    templates: refs.templates.filter((item) => !hidden(item.id, item.title)),
+    ops: refs.ops.filter((item) => !(hiddenCodes.has(codeKey(item.opNumber)) && !kept.undecided && !keptCodes.has(codeKey(item.opNumber)))),
+    ...(refs.library ? { library: refs.library.filter((item) => !isArchived(item.id, item.code)) } : {}),
   };
 }
 
 /** Коды операций ЭТК, которые сейчас в архиве: строка «операция в архиве» на форме генератора. */
-export function keptArchivedCodes(archived: ArchivedSet, kept: { codes: Set<string> }, names: (code: string) => string): string[] {
-  return archived.codes.filter((code) => kept.codes.has(code)).map(names);
+export function keptArchivedCodes(archived: ArchivedSet, kept: Kept, names: (code: string) => string): string[] {
+  const set = new Set(kept.codes);
+  return archived.codes.filter((code) => set.has(code)).map(names);
 }

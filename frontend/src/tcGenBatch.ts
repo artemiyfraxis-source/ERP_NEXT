@@ -25,6 +25,7 @@ import {
   type Tmpl,
 } from "./tcGenLogic";
 import { lugRecordsOf } from "./tcGenLugs";
+import { NO_ARCHIVED, NOTHING_KEPT, withoutArchived, type ArchivedSet, type Kept } from "./archivedRefs";
 
 type Fields = Record<string, string>;
 
@@ -40,6 +41,8 @@ export type BatchRefs = {
   kab_coax: Fields[];
   /** БД.ПРОВ как её читает форма: список кабелей записи (`cable_kind`) и поля — монтажный/многожильный/LAN/коаксиал. */
   prov?: Array<{ cable_kind?: string; fields: Fields }>;
+  /** «В архив»: шаблоны и БД.ОП пришли целиком, эти — архивные; новой ЭТК их не выбирают (`withoutArchived`). */
+  archived?: ArchivedSet;
 };
 
 /** Состав сборки — ответ GET /api/techcards/kitsets/{project}/bom/{index}. */
@@ -53,11 +56,12 @@ export type BatchBom = {
   calc_ops: CalcOp[];
 };
 
-export type BatchInput = { refs: BatchRefs; items: Array<{ key: string; bom: BatchBom }> };
+/** `kept` — операции, которые у ЭТК уже есть (сервер: `archive_keep.kept_of_card`); нет ЭТК — null. */
+export type BatchInput = { refs: BatchRefs; items: Array<{ key: string; bom: BatchBom; kept?: Kept | null }> };
 /** `hold` — ЭТК собрать черновиком и не выдавать: причина для отчёта (обход 08.12 — пакет выдавал ЭТК без контактов). */
 export type BatchResult = { key: string; config: Record<string, unknown> | null; error: string; warnings: string[]; hold?: string };
 
-type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "cableRecords" | "lugRecords">;
+type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "cableRecords" | "lugRecords"> & { archived: ArchivedSet };
 
 /** loadRefs (TcGenerator.tsx) над уже прочитанными записями. */
 export function refsFromRecords(refs: BatchRefs): Refs {
@@ -70,6 +74,7 @@ export function refsFromRecords(refs: BatchRefs): Refs {
     coaxCableDia: coaxDiaFromRecords(refs.kab_coax),
     cableRecords: (refs.prov || []).map((record) => cableRecFromFields(record.fields || {}, record.cable_kind)).filter((record): record is CableRec => !!record),
     lugRecords: lugRecordsOf(refs.ter),
+    archived: refs.archived ?? NO_ARCHIVED,
   };
 }
 
@@ -121,9 +126,13 @@ export function autoConfig(D: GenData): { config: Record<string, unknown> | null
 export function runBatch(input: BatchInput): { items: BatchResult[] } {
   const refs = refsFromRecords(input.refs);
   return {
-    items: input.items.map(({ key, bom }) => {
+    items: input.items.map(({ key, bom, kept }) => {
       try {
-        return { key, ...autoConfig(generatorData(refs, bom)) };
+        // Новая ЭТК архивных операций не выбирает; у ЭТК, где операция уже есть, она остаётся (с её временем).
+        const result = autoConfig(generatorData(withoutArchived(refs, kept ?? NOTHING_KEPT), bom));
+        const warning = kept?.undecided && refs.archived.codes.length
+          ? ["Не все операции ЭТК удалось сопоставить с архивом — архивные карточки оставлены, проверьте операции"] : [];
+        return { key, ...result, warnings: [...result.warnings, ...warning] };
       } catch (reason) {
         return { key, config: null, error: `генератор не справился: ${reason instanceof Error ? reason.message : String(reason)}`, warnings: [] };
       }

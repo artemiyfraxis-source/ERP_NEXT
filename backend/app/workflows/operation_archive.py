@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.modules.references.application import operation_code
 from app.modules.references.domain import (
-    ReferenceEntry, ReferenceKind, ReferenceValidationError, TechOperationTab, archive_key, archived_operations,
+    ReferenceEntry, ReferenceKind, ReferenceValidationError, TechOperationTab, archive_aggregate, archive_key, archived_operations,
 )
 from app.modules.techcards.operation_cards import takes_template
 from app.modules.techcards.project_cards import TechcardStatus
@@ -30,7 +30,6 @@ from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.workflows.new_operation import NewOperationUnitOfWork
 
-REFERENCES_AGGREGATE = UUID("00000000-0000-0000-0000-000000000010")
 REASON_MAX = 500
 _NO_TEMPLATE = "\x00no-template"  # `takes_template` compares ids as given: a template-less code must match no operation's id
 
@@ -96,7 +95,7 @@ def set_archived(command: ArchiveCommand, uow: NewOperationUnitOfWork) -> dict[s
             reason = current[key]
             uow.references.discard(ReferenceKind.OPERATION_ARCHIVE, key)
         uow.audit.add(AuditEvent(
-            id=uuid4(), aggregate_id=REFERENCES_AGGREGATE,
+            id=uuid4(), aggregate_id=archive_aggregate(code),
             event_type="references.operation_archived" if command.archive else "references.operation_restored",
             actor=command.actor, occurred_at=command.now,
             details={"code": code, "name": _label(code, rows, sheets), "reason": reason,
@@ -132,3 +131,10 @@ def archive_usage(code: str, uow: NewOperationUnitOfWork, *, with_cards: bool = 
         "issued": issued, "drafts": len(cards) - issued,
         "cards": cards if with_cards else [], "restricted": not with_cards,
     }
+
+
+def archived_of_unit(uow: Any) -> dict[str, str]:
+    """Casefolded code → reason read on the session of an entered techcards unit of work: the guards of the template save and
+    delete use it, so they hold whether or not the references unit of work is wired."""
+    from app.modules.references.infrastructure import SqlAlchemyReferenceRepository
+    return archived_operations(SqlAlchemyReferenceRepository(uow.session).list())

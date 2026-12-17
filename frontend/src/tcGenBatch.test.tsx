@@ -78,3 +78,19 @@ it("reports what the form would refuse instead of building", () => {
   expect(items[1].config).toBeNull();
   expect(items[1].error).toMatch(/^генератор не справился: /);
 });
+
+it("batch: an archived operation is never chosen for a new card; a card that already has it keeps it", () => {
+  const archivedRefs: BatchRefs = { ...refs, archived: { templateIds: ["cut"], codes: ["cut_wire_auto"] } };
+  const plain = runBatch({ refs, items: [{ key: "1", bom: kit }] }).items[0];
+  const fresh = runBatch({ refs: archivedRefs, items: [{ key: "1", bom: kit, kept: null }] }).items[0];
+  const holder = runBatch({ refs: archivedRefs, items: [{ key: "1", bom: kit, kept: { codes: ["cut_wire_auto"], ids: [], undecided: false } }] }).items[0];
+
+  const ids = (item: typeof plain) => ((item.config?.ops as Array<{ templateId: string }> | undefined) ?? []).map((op) => op.templateId);
+  expect(ids(plain)).toContain("cut");
+  expect(ids(fresh)).not.toContain("cut");
+  expect(holder.config).toEqual(plain.config);
+  // an operation of the card that cannot be matched keeps the archived cards and warns
+  const unsure = runBatch({ refs: archivedRefs, items: [{ key: "1", bom: kit, kept: { codes: [], ids: [], undecided: true } }] }).items[0];
+  expect(ids(unsure)).toContain("cut");
+  expect(unsure.warnings.join(" ")).toContain("сопоставить с архивом");
+});
