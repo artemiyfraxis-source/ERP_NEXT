@@ -137,6 +137,33 @@ def test_projects_by_deadline_with_forecast_slack_in_working_days_and_the_holdin
     assert {name: row["ready"] for name, row in rows.items() if name in load} == load
 
 
+def test_long_overdue_project_without_etk_is_late_and_stands_above_the_less_late(production_api):  # noqa: F811
+    client, _operator = production_api
+    _seed()
+    with app.state.techcards_uow_factory() as uow:
+        uow.kitsets.save(Kitset(
+            project="804К.1", customer="Заказчик", calc_source="", updated_at=NOW, updated_by="Технолог", created_at=NOW,
+            assemblies=(KitAssembly("КБ1", "Жгут", run=Decimal(10)),),
+        ))
+        uow.commit()
+    with app.state.production_uow_factory() as uow:
+        uow.plan_projects.replace((
+            PlanProjectSnapshot("801К.1", customer="Заказчик", deadline=date(2026, 10, 2), imported_at=NOW),
+            PlanProjectSnapshot("802К.1", customer="Заказчик", deadline=date(2026, 10, 9), imported_at=NOW),
+            PlanProjectSnapshot("803К.1", customer="Заказчик", deadline=date(2026, 9, 21), imported_at=NOW),
+            PlanProjectSnapshot("804К.1", customer="Заказчик", deadline=date(2026, 9, 1), imported_at=NOW),
+        ))
+        uow.commit()
+
+    rows = client.get(PATH).json()["rows"]
+
+    names = [row["project"] for row in rows]
+    assert names.index("804К.1") < names.index("803К.1") < names.index("802К.1")  # −15 выше −1, оба выше «нет прогноза»
+    long_overdue = next(row for row in rows if row["project"] == "804К.1")
+    assert (long_overdue["state"], long_overdue["ready"], long_overdue["no_forecast"]) == ("не успевает", None, "ЭТК не выдана — часов работы нет")
+    assert long_overdue["slack_days"] < -1
+
+
 def test_row_action_follows_the_callers_rights(production_api):  # noqa: F811
     client, _operator = production_api
     _seed()

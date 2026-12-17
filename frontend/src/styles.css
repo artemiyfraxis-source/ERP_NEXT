@@ -224,7 +224,7 @@
   --rb-p2: #e6edfd; --rb-p2b: #a9c0f5; --rb-p2t: #1e3a8a;
   --rb-p3: #efe7fb; --rb-p3b: #c5aef0; --rb-p3t: #4c1d95;
   --rb-p4: #fdf1dc; --rb-p4b: #ebc988; --rb-p4t: #7a4a06;
-  --rb-p5: #fde7ef; --rb-p5b: #eea6c0; --rb-p5t: #86194a;
+  --rb-p5: #dde3ec; --rb-p5b: #8c9db8; --rb-p5t: #25344d;
   --rb-p6: #e3f3e0; --rb-p6b: #9fd196; --rb-p6t: #1f5a17;
   --rb-p7: #e0f1f8; --rb-p7b: #8ccbe3; --rb-p7t: #0c4a63;
   --rb-p8: #efeee2; --rb-p8b: #cfc98f; --rb-p8t: #57511a;
@@ -424,6 +424,15 @@
   --kb-part-bg: color-mix(in srgb, var(--kb-part) 32%, var(--card));
   --kb-ready-bg: color-mix(in srgb, var(--kb-ready) 30%, var(--card));
   --kb-issued-bg: color-mix(in srgb, var(--kb-issued) 28%, var(--card));
+  /* Цвета проектов на Ганте в тёмной теме: приглушённый фон, светлый текст; красных и розовых тонов нет — они только у «затянулось». */
+  --rb-p1: #123a35; --rb-p1b: #2f8f80; --rb-p1t: #a6e6da;
+  --rb-p2: #1b2c52; --rb-p2b: #4a6fc0; --rb-p2t: #b5c9fb;
+  --rb-p3: #2c2150; --rb-p3b: #7358c4; --rb-p3t: #d0c0f7;
+  --rb-p4: #3d2e0e; --rb-p4b: #a67d26; --rb-p4t: #f2d391;
+  --rb-p5: #2a323f; --rb-p5b: #6b7b94; --rb-p5t: #cbd5e4;
+  --rb-p6: #1b3a18; --rb-p6b: #4f8f45; --rb-p6t: #b4e3ab;
+  --rb-p7: #123646; --rb-p7b: #3b8aa8; --rb-p7t: #a9dcee;
+  --rb-p8: #36331a; --rb-p8b: #8c8541; --rb-p8t: #dcd694;
 }
 @media (pointer: coarse) { :root { --control-h: 40px; --control-h-cell: 40px; } }
 

@@ -133,7 +133,8 @@ def test_old_on_the_migrated_postgresql_schema():
         with engine.connect() as connection:
             outer = connection.begin()
             try:
-                assert connection.scalar(text("SELECT version_num FROM alembic_version")) == AFTER
+                # Схема от 0266 и новее: следующие миграции этот тест не ломают.
+                assert str(connection.scalar(text("SELECT version_num FROM alembic_version")))[:4] >= AFTER[:4]
                 connection.execute(text(
                     "INSERT INTO warehouse_grn_registry (id, number, is_legacy, source_kind, source_op_id) "
                     "VALUES (:id, 'OLD.26.0000050', true, 'legacy', 'warehouse_lots:pg-test')"), {"id": uuid4()})

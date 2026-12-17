@@ -129,7 +129,7 @@ export function ProjectDeadlines({ principal, openPlan }: ProjectDeadlinesProps)
       exportValue: (row) => row.ready ? `${row.ready_lower_bound ? "не раньше " : ""}${formatDay(row.ready)}` : row.no_forecast ? `нет прогноза: ${row.no_forecast}` : null,
       render: (row) => row.ready
         ? (row.ready_lower_bound ? <span title={row.no_forecast || undefined}>не раньше {day(row.ready, today)}</span> : day(row.ready, today))
-        : <span className="muted" title={row.no_forecast || undefined}>{row.no_forecast ? shortReason(row.no_forecast) : EMPTY}</span>,
+        : <span className="muted" title={row.no_forecast ? (row.state === "не успевает" ? `срок прошёл, прогноза нет: ${row.no_forecast}` : row.no_forecast) : undefined}>{row.no_forecast ? shortReason(row.no_forecast) : EMPTY}</span>,
       hint: "Когда будет готово по «Загрузке»: работа по выданным ЭТК, мощность участков и календарь цеха. Нет прогноза — причина в подсказке ячейки" },
     { key: "planned", title: "По плану", width: 92, value: (row) => row.planned_finish,
       render: (row) => !row.planned_finish ? <span className="muted">{EMPTY}</span>
