@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.main import app
 from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository
-from tests.production.test_api import _put_registry, production_api  # noqa: F401  (fixture)
+from tests.production.test_api import MASTER_ID, _as, _put_registry, production_api  # noqa: F401  (fixture)
 
 CONFLICT = "Запись уже изменили — обновите лист"
 
@@ -76,3 +76,55 @@ def test_a_persistent_conflict_answers_409_in_russian_without_the_database_text(
     assert response.status_code == 409
     assert response.json()["detail"] == CONFLICT
     assert "IntegrityError" not in response.text and "UNIQUE" not in response.text
+
+
+def test_repeat_check_compares_instants_not_wall_clocks_and_authors_by_id():
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from zoneinfo import ZoneInfo
+
+    from app.modules.production.plan import PLAN_KINDS, PlanEvent
+    from app.modules.production.plan_application import _is_repeat
+
+    moscow = datetime(2026, 12, 18, 12, 0, 0, tzinfo=ZoneInfo("Europe/Moscow"))
+    kind = PLAN_KINDS["note"]
+    stored = PlanEvent("708К.2", moscow.astimezone(timezone.utc), "Мастер", kind, text="Тот же")  # as PostgreSQL returns it
+    again = PlanEvent("708К.2", moscow + timedelta(seconds=2), "Мастер", kind, text="Тот же")
+    author = uuid4()
+
+    assert _is_repeat(stored, again, author, author)
+    assert not _is_repeat(stored, again, uuid4(), author)  # another user with the same display name
+    assert not _is_repeat(stored, PlanEvent("708К.2", moscow, "Мастер", kind, text="Другой"), author, author)
+    assert not _is_repeat(stored, PlanEvent("708К.2", moscow + timedelta(seconds=30), "Мастер", kind, text="Тот же"), author, author)
+
+
+def test_second_identical_status_change_returns_the_first_not_a_conflict(production_api):
+    client, _ = production_api
+    _register(client)
+    _as(MASTER_ID, "Руководитель проектов", {"pm"}, {"projects": "edit", "production": "edit"})
+    cancel = {"project": "708К.2", "kind": "status", "value": "Отменён", "text": "Заказчик отказался"}
+    first = client.post("/api/production/plan/events", json=cancel)
+    second = client.post("/api/production/plan/events", json=cancel)
+
+    assert (first.status_code, second.status_code) == (201, 201), second.text
+    assert first.json()["event"]["id"] == second.json()["event"]["id"]
+
+
+def test_a_different_comment_is_not_swallowed(production_api):
+    client, _ = production_api
+    _register(client)
+    one = client.post("/api/production/plan/events", json={"project": "708К.2", "kind": "note", "text": "Раз"})
+    two = client.post("/api/production/plan/events", json={"project": "708К.2", "kind": "note", "text": "Два"})
+    assert one.json()["event"]["id"] != two.json()["event"]["id"]
+
+
+def test_only_the_sequence_index_counts_as_a_lost_race():
+    from sqlalchemy.exc import IntegrityError
+
+    from app.modules.production.plan_api import _is_sequence_conflict
+
+    race = IntegrityError("x", {}, Exception("UNIQUE constraint failed: production_plan_events.project, production_plan_events.sequence"))
+    check = IntegrityError("x", {}, Exception("CHECK constraint failed: ck_production_plan_events_kind"))
+    fk = IntegrityError("x", {}, Exception("FOREIGN KEY constraint failed"))
+    assert _is_sequence_conflict(race)
+    assert not _is_sequence_conflict(check) and not _is_sequence_conflict(fk)

@@ -246,8 +246,8 @@ def sheet_cells(
     }
     if from_mark:
         for name in ("kit_present", "kit_arrival"):
-            if not cells[name].manual:
-                cells[name] = SheetCell(cells[name].value, cells[name].auto, True, "mark")
+            if not cells[name].manual:  # `manual` stays «у ячейки своя ручная отметка, её можно сбросить»
+                cells[name] = SheetCell(cells[name].value, cells[name].auto, False, "mark")
     return cells
 
 

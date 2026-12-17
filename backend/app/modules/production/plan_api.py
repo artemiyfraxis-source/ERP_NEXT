@@ -311,13 +311,30 @@ PLAN_CONFLICT_TEXT = "Запись уже изменили — обновите 
 PLAN_WRITE_ATTEMPTS = 3
 
 
+SEQUENCE_INDEX = "ux_production_plan_events_project_sequence"
+SQLITE_SEQUENCE_COLUMNS = "production_plan_events.project, production_plan_events.sequence"
+
+
+def _is_sequence_conflict(error: IntegrityError) -> bool:
+    """Only the unique (project, sequence) index is a lost race; checks and foreign keys are real errors.
+    PostgreSQL: unique violation (23505) naming the index; SQLite: «UNIQUE constraint failed: <columns>»."""
+    reason = error.orig
+    pgcode = getattr(reason, "pgcode", None)
+    if pgcode is not None and pgcode != "23505":
+        return False
+    return SEQUENCE_INDEX in str(reason) or SQLITE_SEQUENCE_COLUMNS in str(reason)
+
+
 def _retry_on_conflict(write: Callable[[], T]) -> T:
     """Две записи журнала одновременно берут один и тот же номер: проигравшая повторяется с новым номером. Если
-    и после повторов не вышло — 409 по-русски; текст ошибки БД пользователю не показываем."""
+    и после повторов не вышло — 409 по-русски; текст ошибки БД пользователю не показываем. Любая другая ошибка
+    целостности (CHECK, внешний ключ) уходит дальше как была."""
     for attempt in range(PLAN_WRITE_ATTEMPTS):
         try:
             return write()
         except IntegrityError as error:
+            if not _is_sequence_conflict(error):
+                raise
             if attempt == PLAN_WRITE_ATTEMPTS - 1:
                 raise HTTPException(status_code=409, detail=PLAN_CONFLICT_TEXT) from error
     raise AssertionError("unreachable")
@@ -344,9 +361,7 @@ def save_project_snapshot(
         ), uow_factory())
     except ProjectStatusConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    except IntegrityError as error:
-        raise HTTPException(status_code=409, detail=PLAN_CONFLICT_TEXT) from error
-    except ProductionValidationError as error:
+    except (ProductionValidationError, IntegrityError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return {"projects": len(projects)}
 
@@ -457,7 +472,7 @@ def save_plan_event(
             ), state, uow_factory))
         except StageChangeConflict as error:
             raise HTTPException(status_code=409, detail=stage_cascade.conflict_detail(error)) from error
-        except ProductionValidationError as error:
+        except (ProductionValidationError, IntegrityError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         return {
             "event": _event_result(change.events[-1]) if change.events else None,
@@ -474,6 +489,6 @@ def save_plan_event(
         event = _retry_on_conflict(lambda: add_plan_event(command, uow_factory()))
     except ProjectStatusConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    except ProductionValidationError as error:
+    except (ProductionValidationError, IntegrityError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return {"event": _event_result(event)}

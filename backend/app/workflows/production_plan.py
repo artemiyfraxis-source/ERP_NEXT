@@ -555,6 +555,7 @@ def build_production_plan(
             ),
             markers=markers,
             kit=kit,
+            # Карточка проекта есть и ссылка её откроет — и когда все её КБ в архиве (снятые с заказа): ключ — сам набор.
             has_card=project in kit_indexes,
         ))
     return tuple(sorted(rows, key=lambda row: (
