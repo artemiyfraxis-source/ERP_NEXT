@@ -326,7 +326,12 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   const startBlocked = Boolean(activeSession);
   const start = (className: string) => <button key="start" type="button" className={className} disabled={disabled || startBlocked}
     aria-describedby={startBlocked ? `cut-why-${group.id}` : undefined}
-    onClick={() => void act(() => productionApi.startCuttingGroup(group.id, group.version, work("start")))}>Начать</button>;
+    onClick={() => void act(async () => {
+      const result = await productionApi.startCuttingGroup(group.id, group.version, work("start"));
+      // «Начать» заканчивает свой открытый простой (`end_own_downtime`): общий список простоев читается сразу, не через минуту.
+      void refreshOpenDowntimes();
+      return result;
+    })}>Начать</button>;
   const stopDowntime = <button type="button" className="primary mo-now-go" disabled={disabled}
     onClick={() => void act(async () => {
       const result = await productionApi.cuttingDowntime(group.id, group.version, "stop", {}, work("downtime-stop"));

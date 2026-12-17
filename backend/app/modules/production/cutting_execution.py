@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 
 from app.modules.fulfillment.domain import FulfillmentStatus
+from app.shared.events import AuditEvent
 from .application import ConcurrentProductionUpdate, lock_reflow_projects, record_fact
 from .cutting import BATCH_RECIPE_VERSION, cutting_project_label, digest
 from .cutting_application import audit, check_access, describe_group, locked_group, row_behind
@@ -282,37 +283,70 @@ def _downtime(group, members, work, session, action, payload, actor, worker, now
          changed, event, task, operation)
 
 
+GROUP_DOWNTIME_ITEM = "Группа резки"
+
+
+def _downtime_event(uow, event_type, item, actor, now):
+    """Журнал задания видит простой группы так же, как простой операции (`downtime_api._audit`)."""
+    uow.audit.add(AuditEvent(
+        id=uuid4(), aggregate_id=item.task_id or item.id, event_type=event_type, actor=actor, occurred_at=now,
+        details={"downtime_id": str(item.id), "reason": item.reason.value, "comment": item.comment,
+                 "operator_id": str(item.operator_id) if item.operator_id else None, "task_number": item.task_number}))
+
+
+def _holder(item):
+    """Чей открытый простой мешает и кто его закончит — словами для оператора."""
+    if item.operator_id is None:
+        return f"мастер отметил простой всего задания ({item.reason_name}) — закончит мастер"
+    return f"открыт простой: {item.operator_name or 'другой сотрудник'} ({item.reason_name}) — закончит он сам или мастер"
+
+
 def _downtime_before_start(group, members, action, payload, actor, worker, now, uow):
     """Простой группы до «Начать» (walk 17.12, MYOPS-14): «нет материала» чаще всего бывает именно тогда. Сессии нет —
-    ничего не ставится на паузу; простой пишется на каждое невыполненное задание группы (как «Простой…» операции до
-    начала), с операцией этого КБ. «Закончить простой» закрывает простои этого исполнителя на операциях группы;
-    «Начать» группы заканчивает их сам (`end_own_downtime`)."""
+    ничего не ставится на паузу. Один простой на группу, как у начатой (`_downtime`): на задании и операции первой
+    несданной КБ, `item` = «Группа резки», номер — номер группы; строка на каждую КБ умножила бы часы и случаи
+    исполнителя в отчёте простоев. Задание, на котором уже открыт чужой простой (другого этапа или всего задания),
+    группу не держит — берётся следующая КБ; держит только когда открыто на всех. «Закончить простой» закрывает свой
+    простой группы (найдётся и когда его КБ тем временем сдана или вышла из группы); «Начать» — `end_own_downtime`."""
     repository = SqlAlchemyDowntimeRepository(uow.session)
     operations = {operation.id for _, _, operation in members}
+    own = [item for item in repository.open_all()
+           if item.equipment_id is None and item.operator_id == worker.id
+           and (item.operation_id in operations
+                or (item.item == GROUP_DOWNTIME_ITEM and item.task_number == group.number))]
     if action == "downtime/start":
+        if own:
+            raise ProductionValidationError("У группы уже открыт ваш простой — сначала закончите его")
         open_rows = [(member, task, operation) for member, task, operation in members
-                     if uow.outputs.total_for_operation(operation.id) < operation_quantity(task, operation)]
+                     if task.status is ProductionStatus.RUNNING
+                     and uow.outputs.total_for_operation(operation.id) < operation_quantity(task, operation)]
         if not open_rows:
             raise ProductionValidationError("Группа уже выполнена")
-        if any(repository.open_for_task(task.id) for _, task, _ in open_rows):
-            raise ProductionValidationError("У КБ уже открыт простой — сначала закончите его")
-        seen = set()
+        held = []
         for member, task, operation in open_rows:
-            if task.id in seen:
+            other = repository.open_for_task(task.id)
+            if other is not None:
+                held.append((task, other))
                 continue
-            seen.add(task.id)
-            repository.add(Downtime(id=uuid4(), task_id=task.id, operation_id=operation.id,
+            item = Downtime(id=uuid4(), task_id=task.id, operation_id=operation.id,
                 operator_id=worker.id, operator_name=worker.name, reason=DowntimeReason(payload["reason"]),
                 comment=payload.get("comment", ""), started_at=now, started_by_id=actor.id,
                 started_by_name=actor.name, project=cutting_project_label(task.project, member.row_snapshot.get("document")),
-                task_number=group.number, item=task.item, stage="Заготовки"))
-        return
-    items = [item for item in repository.open_all()
-             if item.operation_id in operations and item.operator_id == worker.id and item.equipment_id is None]
-    if not items:
+                task_number=group.number, item=GROUP_DOWNTIME_ITEM, stage="Заготовки")
+            repository.add(item)
+            _downtime_event(uow, "production.downtime_started", item, actor, now)
+            return
+        task, other = held[0]
+        if other.operator_id == worker.id:
+            raise ProductionValidationError(
+                f"{task.item}: у вас уже открыт простой «{other.reason_name}» по этому заданию — сначала закончите его")
+        raise ProductionValidationError(f"{task.item}: {_holder(other)}. Простой группы отметить некуда")
+    if not own:
         raise ProductionValidationError("У группы нет открытого простоя")
-    for item in items:
-        repository.close(item.close(now, actor.id, actor.name))
+    for item in own:
+        closed = item.close(now, actor.id, actor.name)
+        repository.close(closed)
+        _downtime_event(uow, "production.downtime_ended", closed, actor, now)
 
 
 def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, current_cards=None):

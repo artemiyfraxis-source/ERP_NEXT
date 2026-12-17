@@ -58,6 +58,8 @@ it("starts one group and renders a working timer with separate PF and blank quan
   fireEvent.click(screen.getByRole("button", { name: "Начать" }));
   await screen.findByText(/^Сейчас в работе · с \d\d:\d\d · 0:02$/);
   expect(screen.getByRole("button", { name: "Готово…" })).toHaveClass("primary");
+  // «Начать» ends the operator's own open downtime on the server: the shared list is read again at once.
+  expect(openDowntimes.refresh).toBe(1);
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(String(fetch.mock.calls[0][0])).toContain("/cutting-groups/group-1/start");
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ version: 1 });
