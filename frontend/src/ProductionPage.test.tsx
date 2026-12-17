@@ -369,6 +369,68 @@ it("keeps the calendar closed to edits until the saved calendar has loaded", asy
   await waitFor(() => expect(payload?.holidays).toEqual(["2026-11-03", "2026-11-04"]));
 });
 
+function calendarFetch(calendar: (n: number, init?: RequestInit) => Response, puts: unknown[]) {
+  let reads = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/production/tasks") return json({ tasks: [], next_cursor: null });
+    if (path === "/api/production/operators") return json({ operators: [] });
+    if (path === "/api/production/boxes") return json({ boxes: [] });
+    if (path === "/api/production/defects") return json({ defects: [] });
+    if (path === "/api/production/instruments") return json({ instruments: [] });
+    if (path === "/api/production/qc/rejections") return json({ rejections: [] });
+    if (path === "/api/production/calendar" && init?.method === "PUT") { puts.push(JSON.parse(String(init.body))); return conflict(); }
+    if (path === "/api/production/calendar") { reads += 1; return calendar(reads, init); }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+}
+const conflict = () => new Response(JSON.stringify({ detail: "Календарь изменён" }), { status: 409, headers: { "Content-Type": "application/json" } });
+const broken = () => new Response(JSON.stringify({ detail: "Сервер недоступен" }), { status: 500, headers: { "Content-Type": "application/json" } });
+
+it("offers no form and no save when the calendar fails to load, and shows the server's data after a retry", async () => {
+  const puts: unknown[] = [];
+  // read 1 = the page itself, read 2 = the window (fails), read 3 = retry
+  calendarFetch((n) => (n === 2 ? broken() : json({ holidays: ["2026-11-03"], absences: [] })), puts);
+  render(<ProductionPage principal={principal} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Календарь цеха" }));
+  expect(await screen.findByRole("button", { name: "Загрузить ещё раз" })).toBeTruthy();
+  expect(screen.queryByLabelText("Нерабочий день")).toBeNull();
+  expect((screen.getByRole("button", { name: "Сохранить календарь" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Загрузить ещё раз" }));
+  expect(await screen.findByLabelText("Нерабочий день")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Удалить нерабочий день/ })).toBeTruthy();
+  expect(puts).toEqual([]);
+});
+
+it("closes the window after a failed load without asking about unsaved changes", async () => {
+  calendarFetch((n) => (n === 2 ? broken() : json({ holidays: [], absences: [] })), []);
+  render(<ProductionPage principal={principal} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Календарь цеха" }));
+  await screen.findByRole("button", { name: "Загрузить ещё раз" });
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Загрузить ещё раз" })).toBeNull());
+  expect(screen.queryByText("Закрыть без сохранения?")).toBeNull();
+});
+
+it("does not open an empty form when «Загрузить заново» fails after a conflict", async () => {
+  const puts: unknown[] = [];
+  // 1 page, 2 window, 3 reload (fails), 4 retry
+  calendarFetch((n) => (n === 3 ? broken() : json({ holidays: ["2026-11-03"], absences: [] })), puts);
+  render(<ProductionPage principal={principal} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Календарь цеха" }));
+  fireEvent.change(await screen.findByLabelText("Нерабочий день"), { target: { value: "2026-11-04" } });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить праздник" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить календарь" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Загрузить заново, отменив свои правки" }));
+  expect(await screen.findByRole("button", { name: "Загрузить ещё раз" })).toBeTruthy();
+  expect(screen.queryByLabelText("Нерабочий день")).toBeNull();
+  expect((screen.getByRole("button", { name: "Сохранить календарь" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(puts).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Загрузить ещё раз" }));
+  expect(await screen.findByLabelText("Нерабочий день")).toBeTruthy();
+  expect(puts).toHaveLength(1);
+});
+
 it("lays the shop calendar out in two blocks and lists what is saved with a way to remove it", async () => {
   let payload: { holidays: string[]; absences: Array<{ operator_id: string; from_date: string; to_date: string; kind: string }>; shift: { weekdays: number[] } } | undefined;
   const absence = { id: "78000000-0000-0000-0000-000000000001", operator_id: "10000000-0000-0000-0000-000000000002", from_date: "2026-10-05", to_date: "2026-10-09", kind: "Отпуск" };
