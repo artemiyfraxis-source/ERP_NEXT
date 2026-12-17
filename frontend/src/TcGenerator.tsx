@@ -1356,8 +1356,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const names = ok ? nextDesignations_(ep.label || "", S.endpoints.map((e) => e.label || ""), n).filter(Boolean) : [];
     const go = () => { if (!ok) return; update((current) => copyEndpoint_(current, ep.id, n)); setCopyAsk(null); };
     return <div className="ep-copy" style={COPY_STRIP_STYLE} role="group" aria-label={`Копировать разъём ${name}`}>
-      <Field label="Количество копий" className="short"><NumInput unit="шт" integer min={1} max={200} aria-label={`Количество копий разъёма ${name}`} value={copyAsk?.n ?? ""}
-        onChange={(event) => setCopyAsk({ id: ep.id, n: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") go(); }} /></Field>
+      <Field label="Количество копий" className="short"><span className="gunit" data-unit="шт"><input type="text" inputMode="numeric" autoComplete="off"
+        aria-label={`Количество копий разъёма ${name}`} aria-invalid={!ok || undefined} value={copyAsk?.n ?? ""}
+        onChange={(event) => setCopyAsk({ id: ep.id, n: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") go(); }} /></span></Field>
       <span className="opt-note" style={{ flex: "1 1 260px" }}>{ok ? `станут ${keys}${names.length ? ` (${rangeText_(names)})` : ""} — как ${name}, провода и контакты задаются в распиновке` : "от 1 до 200 копий"}</span>
       <button type="button" className="primary small" disabled={!ok} onClick={go}>Копировать разъём</button>
       <button type="button" className="secondary small" onClick={() => setCopyAsk(null)}>Отмена</button>
