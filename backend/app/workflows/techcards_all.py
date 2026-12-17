@@ -267,7 +267,7 @@ def generate(
             key = f"{len(items)}"
             items.append({"key": key, "bom": generator_bom(kitset, assembly, calc.get(assembly.index, [])),
                           # what the card already holds keeps its archived operations on a rebuild (archive_keep.py)
-                          "kept": kept_of_card(card.document, card.inputs) if card is not None else None})
+                          "kept": kept_of_card(card.document) if card is not None else None})
             by_key[key] = (kitset, assembly, card)
     results = generator({"refs": generator_refs(techcards, getattr(state, "references_uow_factory", None)),
                          "items": items})["items"]

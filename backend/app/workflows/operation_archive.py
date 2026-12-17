@@ -77,6 +77,9 @@ def set_archived(command: ArchiveCommand, uow: NewOperationUnitOfWork) -> dict[s
         rows, sheets = _parts(code, uow)
         # «Вернуть» работает и без строки и шаблона: запись архива, оставшаяся без них (шаблон удалили, снимок заменили),
         # иначе навсегда держала бы код занятым.
+        if command.archive and archive_key(code) != code.strip().casefold():
+            # a code with «|» or a side mark cannot be matched safely: «X (А)» and «X» would be one key
+            raise ReferenceValidationError(f"Код «{code}» содержит «|» или пометку стороны — такую операцию в архив не переносят")
         if command.archive and not rows and not sheets:
             raise ReferenceValidationError(f"Операции «{code}» нет ни в БД.ОП, ни среди шаблонов техкарт")
         key = archive_key(code)

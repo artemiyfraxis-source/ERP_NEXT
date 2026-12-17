@@ -338,3 +338,13 @@ def test_the_template_guards_hold_without_the_references_factory(operation_libra
     finally:
         app.state.references_uow_factory = saved
     assert refused.status_code == 409 and "в архиве" in refused.json()["detail"]
+
+
+def test_a_code_with_a_name_tail_or_a_side_mark_is_not_archived(operation_library_api):
+    """«X (А)» and «X» share one key: such a code cannot be matched safely, so it is refused with the reason."""
+    _seed(operation_library_api, [_template("sided", "SDR_PIN (А)")], [{"opNumber": "ROW (B)", "opName": "x"}])
+
+    for code in ("SDR_PIN (А)", "ROW (B)", "CODE | name"):
+        response = _archive(operation_library_api, code)
+        assert response.status_code == 422 and "пометку стороны" in response.json()["detail"], code
+    assert _entries(operation_library_api) == []

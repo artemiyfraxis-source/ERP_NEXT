@@ -89,8 +89,8 @@ it("batch: an archived operation is never chosen for a new card; a card that alr
   expect(ids(plain)).toContain("cut");
   expect(ids(fresh)).not.toContain("cut");
   expect(holder.config).toEqual(plain.config);
-  // an operation of the card that cannot be matched keeps the archived cards and warns
+  // an operation without code and template id warns, but opens no archived operation to the card
   const unsure = runBatch({ refs: archivedRefs, items: [{ key: "1", bom: kit, kept: { codes: [], ids: [], undecided: true } }] }).items[0];
-  expect(ids(unsure)).toContain("cut");
-  expect(unsure.warnings.join(" ")).toContain("сопоставить с архивом");
+  expect(ids(unsure)).not.toContain("cut");
+  expect(unsure.warnings.join(" ")).toContain("с архивом она не сопоставляется");
 });

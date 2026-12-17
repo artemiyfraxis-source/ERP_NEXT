@@ -442,7 +442,7 @@ _KEY_NORMALIZERS = {
     ReferenceKind.CUSTOM_COLUMN: lambda key: " ".join(str(key).casefold().split()),
     ReferenceKind.COLUMN_VIEW: lambda key: " ".join(str(key).casefold().split()),
     ReferenceKind.REMOVED_COLUMN: lambda key: " ".join(str(key).casefold().split()),
-    ReferenceKind.OPERATION_ARCHIVE: lambda key: str(key).strip().casefold(),
+    ReferenceKind.OPERATION_ARCHIVE: lambda key: archive_key(key),
 }
 
 
@@ -459,8 +459,14 @@ def archive_aggregate(code: str) -> UUID:
     return uuid5(OPERATION_ARCHIVE_NS, archive_key(code))
 
 
-def archive_key(code: str) -> str:
-    return str(code or "").strip().casefold()
+_SIDE_MARK = re.compile(r"\s*\((?:[AaBbАаВв])\)\s*$")
+
+
+def archive_key(code: object) -> str:
+    """The one key of an operation code, for the archive and for «what the card already has» (techcards/archive_keep.py,
+    frontend archivedRefs.ts): without case, a «КОД | название» tail or a side mark."""
+    text = str(code or "").split("|")[0].strip()
+    return _SIDE_MARK.sub("", text).strip().casefold()
 
 
 @dataclass(frozen=True)

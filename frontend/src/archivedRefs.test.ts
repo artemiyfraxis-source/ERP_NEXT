@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import cases from "./archiveKeepCases.json";
 import { NO_ARCHIVED, NOTHING_KEPT, archivedSetOf, codeKey, keptArchivedCodes, keptOfDocument, withoutArchived } from "./archivedRefs";
 
 const refs = () => ({
@@ -29,26 +30,27 @@ it("a card that already has the operation keeps its template and time, but the �
   expect(keptArchivedCodes(refs().archived, kept, (code) => code)).toEqual(["old_op"]);
 });
 
-it("matches real-shaped documents: no template id, another case, a side mark, a former side id, the saved form", () => {
-  expect(keptOfDocument({ operations: [{ code: "old_op" }] }).codes).toEqual(["old_op"]);
-  expect(keptOfDocument({ operations: [{ code: " Old_Op " }] }).codes).toEqual(["old_op"]);
-  expect(codeKey("OLD_OP (А)")).toBe("old_op");
-  expect(codeKey("OLD_OP | Старая")).toBe("old_op");
-  expect(codeKey("CUT_COAX+2strip")).toBe("cut_coax+2strip");
-  expect(keptOfDocument({ operations: [{ code: "X", template_id: "t2-a" }] }).ids).toEqual(["t2-a", "t2"]);
-  const fromForm = keptOfDocument({ operations: [], build_config: { ops: [{ templateId: "t2", opNum: "OLD_OP" }] } });
-  expect(withoutArchived(refs(), fromForm).templates.map((item) => item.id)).toEqual(["t1", "t2"]);
-  // each of them keeps the archived template of a rebuild
-  for (const operation of [{ code: "old_op" }, { code: "OLD_OP (В)" }, { template_id: "t2-b" }, { code: "OLD_OP | Старая", template_id: "zzz" }]) {
-    expect(withoutArchived(refs(), keptOfDocument({ operations: [operation] })).templates.map((item) => item.id)).toContain("t2");
+it("gives the same keys and kept sets as the server on the shared cases", () => {
+  for (const [code, expected] of cases.keys) expect(codeKey(code)).toBe(expected);
+  for (const item of cases.cards) {
+    const got = keptOfDocument(item.document as Parameters<typeof keptOfDocument>[0]);
+    expect({ codes: [...got.codes].sort(), ids: [...got.ids].sort(), undecided: got.undecided }, item.name).toEqual(item.expect);
   }
 });
 
-it("an operation that cannot be matched keeps every archived card and says so", () => {
+it("each real-shaped card shape keeps the archived template of a rebuild", () => {
+  for (const operation of [{ code: "old_op" }, { code: "OLD_OP (В)" }, { template_id: "t2-b" }, { code: "OLD_OP | Старая", template_id: "zzz" }]) {
+    expect(withoutArchived(refs(), keptOfDocument({ operations: [operation] })).templates.map((item) => item.id)).toContain("t2");
+  }
+  const fromForm = keptOfDocument({ operations: [], build_config: { ops: [{ templateId: "t2", opNum: "OLD_OP" }] } });
+  expect(withoutArchived(refs(), fromForm).templates.map((item) => item.id)).toEqual(["t1", "t2"]);
+});
+
+it("an operation that cannot be matched opens no archived operation to the card (it was built without a card)", () => {
   const kept = keptOfDocument({ operations: [{ position: 2, title: "Без кода" }] });
   expect(kept.undecided).toBe(true);
-  expect(withoutArchived(refs(), kept).templates.map((item) => item.id)).toEqual(["t1", "t2"]);
-  expect(withoutArchived(refs(), kept).library.map((item) => item.code)).toEqual(["CUT_A"]); // the picker still hides it
+  expect(withoutArchived(refs(), kept).templates.map((item) => item.id)).toEqual(["t1"]);
+  expect(withoutArchived(refs(), kept).library.map((item) => item.code)).toEqual(["CUT_A"]);
 });
 
 it("nothing archived — the lists are the same object", () => {

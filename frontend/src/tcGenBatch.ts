@@ -131,7 +131,7 @@ export function runBatch(input: BatchInput): { items: BatchResult[] } {
         // Новая ЭТК архивных операций не выбирает; у ЭТК, где операция уже есть, она остаётся (с её временем).
         const result = autoConfig(generatorData(withoutArchived(refs, kept ?? NOTHING_KEPT), bom));
         const warning = kept?.undecided && refs.archived.codes.length
-          ? ["Не все операции ЭТК удалось сопоставить с архивом — архивные карточки оставлены, проверьте операции"] : [];
+          ? ["В ЭТК есть операция без кода и шаблона — с архивом она не сопоставляется, проверьте её"] : [];
         return { key, ...result, warnings: [...result.warnings, ...warning] };
       } catch (reason) {
         return { key, config: null, error: `генератор не справился: ${reason instanceof Error ? reason.message : String(reason)}`, warnings: [] };
