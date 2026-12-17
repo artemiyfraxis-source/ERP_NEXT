@@ -205,6 +205,27 @@ it("builds an own assembly with the two-step pickers: the norm line, picked with
   expect(await screen.findByRole("button", { name: "Измерить" })).toBeEnabled();
 });
 
+it("measures an own assembly the base has no norm for: the reason stays on the screen, the controller decides (17.12.2026)", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue(ADHOC_CHOICES);
+  vi.spyOn(vnaBenchApi, "adhocNorm").mockResolvedValue({ status: "undefined", reason: "затухание кабеля опубликовано до 1000 МГц", vswrMax: null,
+    bandMhz: [1, 3000], s21Db: null, lengthM: 10, cable: { name: "RG-316", lossDbM: null }, ends: [] });
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, band_mhz: [1, 3000], norm_vswr: null,
+    no_norm_reason: "Норма КСВН не определена — решает контролёр" });
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "выбрать без скана" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Своя сборка" }));
+  pick(await screen.findByRole("button", { name: /^Тип кабеля/ }), "RG-316");
+  pick(screen.getByRole("button", { name: /^Изготовитель кабеля/ }), /Изготовитель неизвестен — общий стандарт RG-316/);
+  pick(screen.getByRole("button", { name: /^Серия разъёма А/ }), "SMA");
+  fireEvent.click(screen.getByRole("button", { name: "как А" }));
+  fireEvent.change(screen.getByLabelText("Длина, мм"), { target: { value: "10000" } });
+  expect(await screen.findByText(/Норма не определена — затухание кабеля опубликовано до 1000 МГц\. Измерить можно/)).toBeInTheDocument();
+  await waitFor(() => expect(planned).toHaveBeenCalledWith("s1", { kind: "adhoc", connector_a: "SMA-C316P", connector_b: "SMA-C316P",
+    cable: "RG-316", length_mm: 10000 }));
+  expect(await screen.findByRole("button", { name: "Измерить" })).toBeEnabled();
+});
+
 it("on «на границе» asks to re-measure first; a second «на границе» is decided; then «Измерить следующее» and «Паспорт»", async () => {
   vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);

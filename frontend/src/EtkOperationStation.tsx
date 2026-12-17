@@ -6,6 +6,7 @@ import { etkCardSourceNote, type EtkCardSourceFields } from "./etkCardSource";
 import { EtkFold } from "./etkFold";
 import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
+import { etkGroupColumns, etkGroupEnds, etkGroupTitleTail, type GroupEndRow } from "./etkFigOps";
 import { etkCheckRows, etkHandoff, etkOpKind, etkOpLabel, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
 import {
   ETK_GAP, equipmentLine, etkContactArticle, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinkInfo, etkSolderLayoutNote, etkSolderParts, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
@@ -104,6 +105,23 @@ function PinsTable({ rows, link, title, contact = "", ambiguous = "", note = "" 
   </section>;
 }
 
+/** Операция «× N» (V1): обозначение → провод → контакт из таблицы сборщика (`fields.groupEnds`), столбцами — 78 строк читаются
+ *  на 1366 без прокрутки вбок; обозначение один раз на свои строки. Пустое значение — «нет в карте». */
+function GroupEndsTable({ rows }: { rows: GroupEndRow[] }) {
+  const ends = new Set(rows.map((row) => row.label)).size;
+  const cell = (value: string) => (value || <span className="etk-st-gap">{ETK_GAP}</span>);
+  return <section className="etk-st-box etk-st-group">
+    <h4>Концы операции × {ends}<span className="etk-st-count">{etkGroupTitleTail(rows.length)}</span></h4>
+    <div className="etk-st-group-cols">{etkGroupColumns(rows).map((column, at) => <table key={at} className="etk-st-table etk-st-group-table">
+      <thead><tr><th scope="col">Обозначение</th><th scope="col">Провод</th><th scope="col" className="num">Контакт</th></tr></thead>
+      <tbody>{column.map((block, b) => block.rows.map((row, i) => <tr key={`${b}:${i}`} className={i === 0 ? "etk-st-group-first" : undefined}>
+        {i === 0 && <th scope="rowgroup" rowSpan={block.rows.length} className="etk-st-group-label">{cell(block.label)}</th>}
+        <td>{cell(row.wire)}</td><td className="num"><b>{cell(row.pin)}</b></td>
+      </tr>))}</tbody>
+    </table>)}</div>
+  </section>;
+}
+
 function StepTolerance({ text }: { text: string }) {
   const split = etkStepTolerance(text);
   if (!split) return null;
@@ -175,6 +193,7 @@ export function EtkStationTop({ operation, allOps, document, pfArt, sketch }: {
   const figure = etkFigure(operation, etkFigBatch(document), etkFigContext(document, operation, etkFigBatch(document)));
   const numbers = etkStationNumbers(operation);
   const pins = etkStationPins(operation);
+  const groupEnds = etkGroupEnds(operation);
   const connector = etkConnectorName(document, operation);
   const pinTitle = `Присоединения${connector ? ` ${connector}` : ""}`;
   const picture = figure
@@ -193,6 +212,7 @@ export function EtkStationTop({ operation, allOps, document, pfArt, sketch }: {
         contact={etkOpKind(operation) === "insert" ? etkContactArticle(document, operation) : ""}
         ambiguous={pinInfo.ambiguous ? str(operation.connector_article).trim() : ""} note={etkSolderLayoutNote(operation)} />}
     </div>}
+    {groupEnds.length > 0 && <GroupEndsTable rows={groupEnds} />}
   </>;
 }
 

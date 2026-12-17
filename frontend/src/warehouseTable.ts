@@ -7,7 +7,8 @@ import type { WarehouseExportRow, WarehouseReferenceEdit } from "./api";
 type TableKey = keyof WarehouseExportRow;
 
 export const STOCK_TABLE_COLUMNS: Array<[TableKey, string]> = [
-  ["warehouse", "Склад"], ["grn", "ГРН"], ["package", "Пакет"], ["name", "Наименование"], ["item_type", "Тип"],
+  ["warehouse", "Склад"], ["grn", "ГРН"], ["package", "Пакет"], ["article", "Артикул номенклатуры"],
+  ["series", "Партия поставщика"], ["name", "Наименование"], ["item_type", "Тип"],
   ["unit", "Ед.изм"], ["storage_location", "Место хранения"], ["purpose", "Назначение"], ["unit_mass_g", "Масса 1 шт, г"],
   ["expiry_date", "Срок годности"], ["manufacturer", "Производитель"], ["description", "Описание"],
   ["storage_conditions", "Условия хранения"], ["balance", "Остаток (не загружается)"],

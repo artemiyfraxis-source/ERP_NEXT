@@ -7,6 +7,7 @@
 import type { ProjectTechcard, TechcardRevision } from "./api";
 import { coreBackground } from "./CableCoreColors";
 import { etkFigure } from "./etkDraw";
+import { etkGroupColumns, etkGroupEnds, etkGroupTitleTail } from "./etkFigOps";
 import { etkConnectorName } from "./etkEndpoint";
 import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
@@ -74,6 +75,17 @@ function pinsHtml(operation: Row, document: Row): string {
       `${anyNet ? `<td><b>${esc(pin.net ?? "")}</b></td>` : ""}<td>${esc(pin.wire)}</td><td class="n">${esc(pin.section)}</td>${anyLink ? `<td>${esc(links[index]).replace(/\n/g, "<br>")}</td>` : ""}</tr>`;
   }).join("");
   return `<section class="box"><h2>${title}</h2>${lead}<table class="t"><thead><tr><th class="n">Гнездо</th><th>Цвет</th>${anyNet ? "<th>Цепь</th>" : ""}<th>Провод</th><th class="n">Сеч., мм²</th>${anyLink ? "<th>Откуда → куда</th>" : ""}</tr></thead><tbody>${rows}</tbody></table>${same ? `<p class="same">${ETK_SAME_CORE_NOTE}</p>` : ""}</section>`;
+}
+
+/** Операция «× N»: обозначение → провод → контакт, столбцами (строки одного обозначения не разрываются). */
+function groupHtml(operation: Row): string {
+  const rows = etkGroupEnds(operation);
+  if (!rows.length) return "";
+  const ends = new Set(rows.map((row) => row.label)).size;
+  const cell = (value: string) => (value ? esc(value) : GAP);
+  const tables = etkGroupColumns(rows).map((column) => `<table class="t grp"><thead><tr><th>Обозн.</th><th>Провод</th><th class="n">Конт.</th></tr></thead><tbody>${
+    column.map((block) => block.rows.map((row, i) => `<tr>${i ? "" : `<td class="v" rowspan="${block.rows.length}">${cell(block.label)}</td>`}<td>${cell(row.wire)}</td><td class="n v">${cell(row.pin)}</td></tr>`).join("")).join("")}</tbody></table>`).join("");
+  return `<section class="box"><h2>Концы операции × ${ends} · ${etkGroupTitleTail(rows.length)}</h2><div class="grpcols">${tables}</div></section>`;
 }
 
 function stepsHtml(operation: Row, document: Row): string {
@@ -145,6 +157,9 @@ const CSS = `
   table.t thead th { background: #e4e4e4; font-weight: 700; }
   table.t tbody th { font-weight: 400; }
   table.t + table.t { margin-top: 2mm; }
+  .grpcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(55mm, 1fr)); gap: 0 4mm; align-items: start; }
+  .grpcols table.t + table.t { margin-top: 0; }
+  table.grp td.v, table.grp td.n { white-space: nowrap; }
   tr { break-inside: avoid; page-break-inside: avoid; }
   .n { text-align: right !important; font-variant-numeric: tabular-nums; }
   .v { font-weight: 700; }
@@ -196,6 +211,7 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
     `<p class="meta"><span>операция ${number} из ${operations.length}</span>${pf ? `<span>${esc(pf)}</span>` : ""}${time.missing ? `<span>время: ${GAP}</span>` : `<b>${esc(time.text)}</b>`}</p>` +
     (figure || own ? `<div class="fig">${figure}${own}</div>` : "") +
     (numbers || pins ? `<div class="pair${numbers && pins ? "" : " one"}">${numbers}${pins}</div>` : "") +
+    groupHtml(operation) +
     stepsHtml(operation, document) + checksHtml(operation, document) +
     (handoff ? `<p class="hand"><b>Сдать:</b> ${esc(handoff.text.replace(/^Сдать:\s*/, ""))}</p>` : "") +
     toolingHtml(operation);

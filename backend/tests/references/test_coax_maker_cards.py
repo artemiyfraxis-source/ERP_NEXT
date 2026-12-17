@@ -209,3 +209,20 @@ def test_migration_adds_maker_columns_and_refuses_half_a_maker(tmp_path, monkeyp
     command.downgrade(config, "0224_production_qc_reviews")
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT * FROM coax_cables").fetchall() == before
+
+
+def test_rg174_of_the_shop_has_a_norm_up_to_3_ghz():
+    """ВАЦ 17.12.2026: «Своя сборка» на RG-174 длиной 10 м осталась без нормы — у карточки типа затухание до 1 ГГц, а полоса
+    кабеля цеха 3 ГГц. Паспорт Baltic Signal BS5501 (ГСМ арт. 1640) даёт таблицу до 3000 МГц."""
+    from app.modules.references.coax_vswr import vswr_norm
+
+    cards = _committed()
+    card = next(card for card in cards if card.article == "BS5501")
+    assert type_card(card, cards).name == "RG-174" and card.max_operating_ghz == 3
+    assert {"Кабель RG-174 50 Ом", "1640"} <= {alias.alias for alias in card.aliases}
+    assert len(card.attenuation) == 14 and card.attenuation[-1].loss_db_m == Decimal("1.943")
+    rows = [{"Артикул": "X", "КСВ": "1,15", "Частота до, ГГц": "18"}, {"Артикул": "Y", "КСВ": "1,27", "Частота до, ГГц": "6"}]
+    norm = vswr_norm([("A", "X"), ("B", "Y")], rows, card, card.name, 10000)
+    assert norm["status"] == "ok" and norm["bandMhz"] == [1.0, 3000.0] and norm["vswrMax"] == 1.4
+    # a BOM that names only the type stays on the type card
+    assert assembly_cable_card(cards, {"cableArt": "RG174"}).name == "RG-174"
