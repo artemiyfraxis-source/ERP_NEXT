@@ -59,7 +59,7 @@ export function targetLine(target: VnaBenchTarget, plan: VnaBenchPlan | null): s
 }
 
 export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId, query, looking, scan, kitLabel, refresh,
-  onPick, onPorts, onOverview }: {
+  onPick, onPorts, onOverview, adhocNumber = "", onAdhocNumber }: {
   mode: ConfigMode | null; onMode: (mode: ConfigMode) => void; target: VnaBenchTarget | null; plan: VnaBenchPlan | null;
   /** Идёт замер выбранного: строку не меняют. */
   locked: boolean; sessionId: string | null; query: string; looking: boolean;
@@ -69,6 +69,8 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
   /** Переходы на портах — на весь сеанс (сервер, `/ports`); план показывает, какие стоят для этого объекта. */
   onPorts: (ports: { port1?: string | null; port2?: string | null }) => void;
   onOverview: (overview: VswrTaskOverview | null) => void;
+  /** Своя сборка: заводской № следующего замера (как набран; пусто — без номера). */
+  adhocNumber?: string; onAdhocNumber?: (text: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const key = target ? benchTargetKey(target) : "";
@@ -92,7 +94,8 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
           ? <OtkProfile target={target} plan={plan} locked={locked} refresh={refresh} onPick={onPick} onOverview={onOverview}
             onOther={() => setEditing(true)} />
           : <OtkPicker onPick={onPick} />)
-          : shown === "adhoc" ? <AdhocRow target={target?.kind === "adhoc" ? target : null} locked={locked} onPick={onPick} />
+          : shown === "adhoc" ? <AdhocRow target={target?.kind === "adhoc" ? target : null} locked={locked} onPick={onPick}
+            number={adhocNumber} onNumber={onAdhocNumber} />
             : siChosen && target?.kind === "instrument" ? <div className="vna-config-profile">
               <span className="vna-config-line">{targetLine(target, plan)}</span>
               {!locked && <button type="button" className="secondary small" onClick={() => setEditing(true)}>Другое СИ</button>}
@@ -239,8 +242,10 @@ const cableTypeOf = (choices: AdhocChoices, cable: string) => (choices.cable_typ
 
 /** «Своя сборка»: кабель (тип → изготовитель), разъёмы А и Б (серия → артикул), длина — и норма по комплектующим ниже.
  *  Сборка выбрана, как только норма посчитана: отдельной кнопки нет. */
-export function AdhocRow({ target, locked, onPick }: {
+export function AdhocRow({ target, locked, onPick, number = "", onNumber }: {
   target: Extract<VnaBenchTarget, { kind: "adhoc" }> | null; locked: boolean; onPick: (target: VnaBenchTarget | null) => void;
+  /** «Заводской №» по выбору человека (владелец 17.12.2026): необязательный, текст как набран; уходит с «Измерить». */
+  number?: string; onNumber?: (text: string) => void;
 }) {
   const [choices, setChoices] = useState<AdhocChoices | null>(null);
   const [error, setError] = useState("");
@@ -309,6 +314,10 @@ export function AdhocRow({ target, locked, onPick }: {
         <input name="vna-adhoc-length" inputMode="decimal" autoComplete="off" value={draft.length} disabled={locked}
           onChange={(event) => edit({ length: event.target.value })} />
       </label>
+      {onNumber && <label>Заводской №
+        <input name="vna-adhoc-number" autoComplete="off" spellCheck={false} maxLength={64} placeholder="не обязательно"
+          value={number} disabled={locked} onChange={(event) => onNumber(event.target.value)} />
+      </label>}
     </div>
     {missing ? <p className="machine-muted" id="vna-adhoc-missing">{missing}</p>
       : normError ? <div className="error-banner" role="alert">{normError}</div>
