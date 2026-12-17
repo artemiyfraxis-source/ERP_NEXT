@@ -184,3 +184,52 @@ def test_the_builder_names_an_uncorrected_adapter_and_never_the_kb_rows():
     assert "норма ≤ 1,40, U ВАЦ ±0,029" in sheet and "КСВН, не более 1,40" in sheet
     for absent in ("ЭТК", "Заказ", "Получатель", "ПРОСМОТР"):
         assert absent not in sheet, absent
+
+
+def loss_norm(monkeypatch, limit):
+    from app.workflows import vna_bench_api as bench_api
+
+    original = bench_api.assembly_loss_norm
+    monkeypatch.setattr(bench_api, "assembly_loss_norm", lambda norm, top: {
+        **original(norm, top), "status": "ok", "reason": "", "lossMaxDb": limit, "topMhz": top})
+
+
+def test_loss_above_its_norm_means_no_passport_and_the_window_says_why(otk, monkeypatch):
+    """Координатор 17.12.2026: итог — худшее из КСВН и затухания, как у КБ: «Затухание — Не годно» никогда не выданный паспорт."""
+    item = measured(otk)
+    loss_norm(monkeypatch, 0.001)
+    item = state(otk)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["loss_fail"].startswith("затухание ")
+    assert "выше нормы 0 дБ" in item["verdict"]["loss_fail"] or "выше нормы 0,0 дБ" in item["verdict"]["loss_fail"]
+    refused = otk["admin"].get(URL + session_path(state(otk), f"/items/{item['id']}/passport.pdf"))
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_passed"
+    assert "Паспорт не выдаётся: затухание" in refused.json()["detail"]["message"]
+    choose(otk)
+    assert print_(otk, item, expect=409)["detail"]["code"] == "not_passed" and issued_events(otk) == 0 and jobs(otk) == []
+
+
+def test_an_assembly_issued_before_the_loss_rule_stays_openable(otk, monkeypatch):
+    item = measured(otk)
+    post(otk, session_path(state(otk), f"/items/{item['id']}/passport"))   # issued before the rule
+    loss_norm(monkeypatch, 0.001)
+    sheet = pdf(otk, item)
+    assert "FRX.M.X.SMSF.1" in sheet and "ПРОСМОТР" not in sheet
+
+
+def test_without_a_loss_norm_the_loss_row_is_not_assessed(otk, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    original = bench_api.assembly_loss_norm
+    monkeypatch.setattr(bench_api, "assembly_loss_norm", lambda norm, top: {
+        **original(norm, top), "status": "undefined", "reason": "нет данных кабеля", "lossMaxDb": None})
+    item = measured(otk)
+    assert not item["verdict"].get("loss_fail")
+    assert "норма не определена — не оценивается" in " ".join(pdf(otk, item).split())
+
+
+def test_section_4_of_an_own_assembly_never_mentions_a_drawing_or_a_customer_specification(otk):
+    sheet = " ".join(pdf(otk, measured(otk)).split())
+    assert "из комплектующих по их справочным данным" in sheet
+    for absent in ("по чертежу", "чертежом", "техническими характеристиками заказчика", "пункт чертежа", "документации заказа",
+                   "допустимого по чертежу"):
+        assert absent not in sheet, absent

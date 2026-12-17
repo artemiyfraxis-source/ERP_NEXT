@@ -1213,7 +1213,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const passportReady = Boolean(verdict?.final) && target !== null && target.kind !== "instrument"
     && (target.kind === "assembly" || verdict?.code !== "border") && !verdict?.confirmation_needed
     // Своя сборка: паспорт только годной (замер или решение контролёра «годно»), владелец 17.12.2026.
-    && (target.kind !== "adhoc" || verdict?.code === "pass");
+    && (target.kind !== "adhoc" || (verdict?.code === "pass" && !verdict.loss_fail));
   async function decide(decision: "accept" | "reject") {
     if (!session || !item || busy) return;
     const word = decision === "accept" ? "Принять изделие как годное" : "Отметить изделие браком";
@@ -1373,6 +1373,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         {verdict.norm_vswr !== null ? ` · норма ≤ ${vswr(verdict.norm_vswr)}` : ""}
         {verdict.uncertainty !== null ? ` · U\u00a0${num(verdict.uncertainty, 3)}` : ""}</p>}
       {verdict?.reason && <span className="vna-verdict-reason">{verdict.reason}</span>}
+      {verdict?.loss_fail && <span className="vna-verdict-reason tone-danger" role="status">Паспорт не выдаётся: {verdict.loss_fail}</span>}
       {item.remeasure_reason && <span className="vna-verdict-reason">Измерено повторно: {item.remeasure_reason}</span>}
       {uncorrectedNote(item.plan) && <span className="vna-verdict-reason tone-warn">Измерено {uncorrectedNote(item.plan)}: его отражение вошло в результат</span>}
       {verdict?.confirmation_needed && verdict.confirmation_text
@@ -1671,7 +1672,7 @@ function ManualChain({ chain, locked, onChain }: { chain: VnaChain; locked: bool
                   key: option.instrument_id, number: option.number, text: option.text, note: optionNote(option),
                   on: option.instrument_id === adapter.instrument_id,
                   pick: () => change(port.port, ids.map((id, at) => at === index ? option.instrument_id : id)) }))} />
-                <button type="button" className="link-button" onClick={() => change(port.port, ids.filter((_, at) => at !== index))}>Исключить</button>
+                <button type="button" className="link-button" onClick={() => change(port.port, adapter.exclude ?? ids.filter((_, at) => at !== index))}>Исключить</button>
               </span>}
             </span>
           </span>)}
@@ -1702,7 +1703,7 @@ function StuckAdapter({ chain, id, onChain }: { chain: VnaChain; id: string; onC
     <ReplaceMenu label={`Сменить ${adapter.number}`} summary={`Сменить ${adapter.number}…`} items={adapter.options.map((option) => ({
       key: option.instrument_id, number: option.number, text: option.text, note: optionNote(option), on: option.instrument_id === id,
       pick: () => set(ids.map((one, at) => at === index ? option.instrument_id : one)) }))} />
-    <button type="button" className="secondary" onClick={() => set(ids.filter((_, at) => at !== index))}>Исключить {adapter.number}</button>
+    <button type="button" className="secondary" onClick={() => set(adapter.exclude ?? ids.filter((_, at) => at !== index))}>Исключить {adapter.number}</button>
     <button type="button" className="secondary" onClick={() => onChain(validLists(chain, lists))}>Мерить без поправки на {adapter.number}</button>
   </span>;
 }

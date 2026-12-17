@@ -196,7 +196,8 @@ export interface VnaChainPort {
   plane: string; item: string;
   /** Автоподбор остановился раньше: на порту не «напрямую», а «не подобрано». */
   unresolved?: boolean;
-  adapters: (VnaChainOption & { corrected: boolean; reversed: boolean; options: VnaChainOption[] })[];
+  /** `exclude` — цепочка порта без этого перехода, уже стыкующаяся (сервер убирает и то, что без него не встанет). */
+  adapters: (VnaChainOption & { corrected: boolean; reversed: boolean; options: VnaChainOption[]; exclude?: string[] })[];
   add_options: VnaChainOption[];
 }
 export interface VnaChain { manual: boolean; warnings: string[]; ports: VnaChainPort[] }
@@ -210,6 +211,8 @@ export interface VnaBenchConnection {
 }
 
 export interface VnaBenchVerdict {
+  /** Своя сборка: затухание выше нормы — «затухание 21,3 дБ выше нормы 19,8 дБ»; паспорта нет (итог — худшее из двух). */
+  loss_fail?: string | null;
   code: VnaBenchVerdictCode;
   worst_vswr: number | null;
   worst_mhz: number | null;

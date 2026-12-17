@@ -672,3 +672,14 @@ it("a quick action never leaves one adapter on both ports: another free one of t
   const none = { manual: false, warnings: [], ports: shape([option("a03", "ВО.003"), option("a04", "ВО.004", false)]) };
   expect(validLists(none, [["a03", "a50"], ["a03"]])).toEqual([["a03", "a50"], []]);   // без свободного — напрямую
 });
+
+it("an own assembly with loss above its norm says so next to the verdict and offers no «Паспорт»", async () => {
+  const base = passedItem(ownAssembly);
+  const item: VnaBenchItem = { ...base, verdict: { ...base.verdict!, loss_fail: "затухание 21,3 дБ выше нормы 19,8 дБ" } };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText("Паспорт не выдаётся: затухание 21,3 дБ выше нормы 19,8 дБ")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Паспорт" })).not.toBeInTheDocument();
+});

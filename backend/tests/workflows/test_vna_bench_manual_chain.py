@@ -238,3 +238,44 @@ def test_a_port_the_automatic_selection_did_not_reach_is_not_called_direct(bench
     assert found["refusal"] is not None
     port1, port2 = found["chain"]["ports"]
     assert port1["unresolved"] and port2["unresolved"] and port2["adapters"] == []
+
+
+def test_the_real_shape_exclude_and_measure_without_correction_give_a_valid_chain_through_the_full_plan(env, monkeypatch):
+    """Ревью #1480 на форме реального стенда: постоянные переходы портов (3,5 мм вилка наружу), 3,5 F–F ВО.003 / ВО.004,
+    простые SMA ВО.050 (с файлом) и ВО.047 (без файла); на порт 2 сеанса поставлен ВО.003. Автоподбор не ставит ВО.003
+    на оба порта; «Исключить ВО.047» даёт допустимую цепочку (порт 2 — напрямую к постоянному переходу, с
+    предупреждением об износе), «Мерить без поправки на ВО.047» — тоже допустима."""
+    from app.workflows import vna_bench_api as bench_api
+    from tests.workflows.test_vna_bench_api import port
+    from tests.workflows.test_vna_bench_api_more import _port_adapters, _stand_card
+
+    rows = ({**ADHOC_ROWS[0], "Тип/Серия": "SMA-male"}, {**ADHOC_ROWS[1], "Тип/Серия": "SMA-female"})
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    _port_adapters(env)
+    ff = RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
+    mf = RfDetails((face("SMA", True), face("SMA", False)), "adapter", True, "Паспорт", norm_id="mil-55339-55")
+    mm = RfDetails((face("SMA", True), face("SMA", True)), "adapter", True, "Паспорт", norm_id="mil-55339-55")
+    vo003 = _stand_card(env, "ВО.003", "3,5 мм F-F", ff, thru_file=True)
+    vo004 = _stand_card(env, "ВО.004", "3,5 мм F-F", ff, thru_file=True)
+    _stand_card(env, "ВО.050", "SMA m-f", mf, thru_file=True)
+    _stand_card(env, "ВО.047", "SMA m-m", mm)
+    view = calibrate(env)
+    with env["sessions"]() as session:   # ВО.003 стоит на кабеле порта 2 на весь сеанс («Переходы на портах»)
+        row = session.scalar(select(VnaSessionRow))
+        row.snapshot = {**row.snapshot, "ports": {"port2": str(vo003)}}
+        session.commit()
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    auto = post(env, session_path(state(env), "/plan"), {"target": target})
+    assert auto["refusal"]["message"].startswith("Сначала померьте переход ВО.047"), auto["refusal"]
+    port1, port2 = auto["chain"]["ports"]
+    assert [a["number"] for a in port1["adapters"]] == ["ВО.003", "ВО.050"]
+    assert [a["number"] for a in port2["adapters"]] == ["ВО.004", "ВО.047"]   # not ВО.003 twice
+    lists = [[a["instrument_id"] for a in port1["adapters"]], [a["instrument_id"] for a in port2["adapters"]]]
+    excluded = next(a for a in port2["adapters"] if a["number"] == "ВО.047")["exclude"]
+    assert excluded == []   # ВО.004 без ВО.047 к розетке сборки не встаёт — напрямую к постоянному переходу
+    for chain2 in (excluded, lists[1]):   # «Исключить ВО.047», «Мерить без поправки на ВО.047»
+        found = post(env, session_path(state(env), "/plan"), {"target": {**target, "chain1": lists[0], "chain2": chain2}})
+        assert found["refusal"] is None, (chain2, found["refusal"])
+    direct = post(env, session_path(state(env), "/plan"), {"target": {**target, "chain1": lists[0], "chain2": []}})
+    assert any(w.startswith("Обычный SMA на прецизионный СИ.007") for w in direct["chain"]["warnings"])
+    assert str(vo004) in lists[1]

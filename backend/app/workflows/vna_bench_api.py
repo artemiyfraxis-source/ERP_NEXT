@@ -26,6 +26,7 @@ from types import SimpleNamespace
 import hashlib
 import json
 import logging
+import math
 import re
 from time import monotonic
 from typing import Annotated, Callable, Literal
@@ -884,7 +885,11 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
         wanted = chosen.get(port_side)
         if staged and wanted is not None and all(c["instrument_id"] != str(wanted) for c in candidates):
             wanted = None
-        if wanted is None and any(c["instrument_id"] == str(mounted.get(port_side)) for c in candidates):
+        # The session's mounted adapter — unless it already stands on the other port (review #1480: ВО.003 mounted on
+        # port 2 while port 1 picked it too gave one adapter on both ports).
+        taken = {c["instrument_id"] for c in chain if c["side"] != port_side}
+        if (wanted is None and str(mounted.get(port_side)) not in taken
+                and any(c["instrument_id"] == str(mounted.get(port_side)) for c in candidates)):
             wanted = mounted.get(port_side)
         if wanted is not None:
             return next((c for c in candidates if c["instrument_id"] == str(wanted)), None), True
@@ -1081,6 +1086,7 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
         view = dict(port=port, side=port_side, end=side, manual=manual[index], plane=plane,
                     item=f"сторона {'А' if side == 'A' else 'Б'} · {article} {item[1]}", adapters=[])
         last_precise, last_name, corrected = precise, plane, True
+        start_face = face
         for order, instrument_id in enumerate(lists[index]):
             card = cards.get(instrument_id)
             if card is None or instrument_id in permanent_ids:
@@ -1141,6 +1147,27 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
                                      "reversed": reversed_, "options": options})
             face, last_precise, last_name = onward, onward_if.series == PRECISION, card.inventory_number
         view["add_options"] = mating(face, item)
+
+        def reaches(start, ids) -> bool:
+            """The listed adapters from the plane `start` mate one another and the item end."""
+            at = start
+            for one in ids:
+                details_ = details.get(UUID(one)) if one in cards else None
+                if details_ is None or len(details_.interfaces) != 2:
+                    return False
+                a, b = (_face(f) for f in details_.interfaces)
+                at = b if _mates(at, a) else a if _mates(at, b) else None
+                if at is None:
+                    return False
+            return _mates(at, item)
+        # «Исключить» (ревью #1480): без этого перехода цепочка должна стыковаться — переходы между ним и изделием,
+        # которые тогда не стыкуются, уходят тоже (вплоть до «напрямую»); не выходит — остаётся просто без него.
+        for at_index, adapter_view in enumerate(view["adapters"]):
+            ids = [one for k, one in enumerate(lists[index]) if k != at_index]
+            while ids and not reaches(start_face, ids):
+                ids.pop()
+            adapter_view["exclude"] = ids if reaches(start_face, ids) else [
+                one for k, one in enumerate(lists[index]) if k != at_index]
         # Автоподбор остановился: порт без переходов не «напрямую», а «не подобрано» (ревью #1480).
         view["unresolved"] = auto_refused and not manual[index] and not lists[index]
         if not _mates(face, item):
@@ -1444,6 +1471,9 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                     else select_band(_assembly_data(uow, _run_assembly(row, run).get("adapters"), data),
                                      _profile(row).stop_hz))
             trace = _trace(data)
+            if run["kind"] == "adhoc" and (over := _adhoc_loss_over(run["adhoc"], data)):
+                # Координатор 17.12.2026: итог — худшее из КСВН и затухания; паспорта нет, окно говорит почему.
+                verdict["loss_fail"] = over
         except JUDGE_ERRORS:
             trace = []
     recorded = [it.recorded_at for it in run_rows if it.recorded_at is not None]
@@ -4447,7 +4477,29 @@ def adhoc_passport_print_state(session_id: UUID, item_id: str, _principal: Perso
         return {"job": None}
 
 
-def _adhoc_traces(uow, row, run, worst) -> tuple[list[dict], int | None]:
+def _adhoc_loss(desc: dict, data: TwoPort) -> tuple[float | None, float | None]:
+    """(пик затухания S21/S12 сборки на полосе замера, дБ; норма затухания `assembly_loss_norm`, дБ — None: не
+    определена); без трасс — (None, норма)."""
+    top = float(data.frequencies[-1]) / 1e6 if data.frequencies else None
+    found = assembly_loss_norm(desc["norm"], top)
+    limit = float(found["lossMaxDb"]) if found.get("status") == STATUS_OK and found.get("lossMaxDb") is not None else None
+    losses = [-20 * math.log10(abs(g)) for g in (*data.s21, *data.s12) if abs(g) > 0]
+    return (max(losses) if losses else None), limit
+
+
+def _adhoc_loss_over(desc: dict, data: TwoPort) -> str:
+    """«затухание 21,3 дБ выше нормы 19,8 дБ» — когда затухание выше своей нормы; иначе (и без нормы) ""."""
+    worst, limit = _adhoc_loss(desc, data)
+    if worst is None or limit is None or worst <= limit + 1e-9:
+        return ""
+    return f"затухание {number_text(worst, 1)} дБ выше нормы {number_text(limit, 1)} дБ"
+
+
+class LossAboveNorm(Exception):
+    """Затухание своей сборки выше нормы: итог — худшее из КСВН и затухания, паспорта нет."""
+
+
+def _adhoc_traces(uow, row, run, worst, check_loss: bool = True) -> tuple[list[dict], int | None]:
     """The worst sweep as the passport draws it (`coax_passport_pdf`): КСВН S11 / S22 and |S21| / |S12| on the measured
     band, with the corrected adapters removed exactly as the verdict did; the file unreadable — no charts."""
     try:
@@ -4457,6 +4509,8 @@ def _adhoc_traces(uow, row, run, worst) -> tuple[list[dict], int | None]:
         data = _remove_adapters(uow, run["adhoc"].get("adapters") or [], select_band(data, top), top)
     except JUDGE_ERRORS:
         return [], None
+    if check_loss and (over := _adhoc_loss_over(run["adhoc"], data)):
+        raise LossAboveNorm(over)
     mhz = [f / 1e6 for f in data.frequencies]
 
     def trace(name, quantity, values):
@@ -4545,7 +4599,12 @@ def _adhoc_passport(uow, row, run, now, refs=None):
     # U ВАЦ, по которой решено (СТО 13.3: пик ≤ норма + U): паспорт пишет её рядом с пиком выше нормы (17.12.2026).
     allowance = worst.result.get("vswr_uncertainty", worst.result.get("uncertainty"))
     measurement["decision"] = {"uncertainty": allowance}
-    measurement["traces"], points = _adhoc_traces(uow, row, run, worst)
+    try:
+        measurement["traces"], points = _adhoc_traces(uow, row, run, worst)
+    except LossAboveNorm as over:
+        if _passport_issued(rows) is None:   # выданный до этого изменения — открывается как был
+            raise Refusal("not_passed", f"Паспорт не выдаётся: {over}") from over
+        measurement["traces"], points = _adhoc_traces(uow, row, run, worst, check_loss=False)
     if points:
         measurement["points"] = points
     band = measurement["band_mhz"]
