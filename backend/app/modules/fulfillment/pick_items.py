@@ -48,6 +48,7 @@ from .application import (
     _scan_bindings,
     apply_absent,
     kit_lot_refusal,
+    picked_differs,
     record_absent,
     refuse_duplicate_kits,
 )
@@ -103,6 +104,10 @@ class FoundItem:
     lots: tuple[FoundLot, ...]  # found/short — точные партии с `take`; similar — показанные первой ждущей строке
     line_ids: tuple[UUID, ...]  # ждущие строки, КБ по порядку
     picked_ids: tuple[UUID, ...] = ()  # взятые строки (партия, «есть, не заведено», выдано) — для «Снять резерв» по КБ и ГРН
+    # «Набрано» (владелец 17.12.2026): артикулы партий, которые держат строки позиции, — из базы, без повторов, КБ по
+    # порядку; `substitute` — хоть один не артикул КД («замена»). Ничего не взято — пусто.
+    picked_articles: tuple[str, ...] = ()
+    substitute: bool = False
 
 
 def _exact_lots(matches: _Matches, line: FulfillmentLine, issuable) -> list[StockLot]:
@@ -207,14 +212,30 @@ def _items(
             # Часть уже взята, точных партий больше нет: строка говорит, каким КБ и сколько не хватает (следующая партия
             # продолжит с них), а не «партия занята» — её держат КБ этого же заказа.
             note = short_note(item_kbs, first.unit)
+        articles = _picked_articles(uow, pairs, by_id)
         result.append(FoundItem(
             key=key, article=first.article, name=first.name, unit=first.unit, kbs=item_kbs,
             need=sum((kb.need for kb in item_kbs), ZERO), taken=taken,
             waiting=waiting, take=min(take, waiting), group=group, note=note, match=match, lots=tuple(shown),
             line_ids=tuple(line.id for _request, line in waiting_pairs),
             picked_ids=tuple(line.id for _request, line in pairs if not line.waiting),
+            picked_articles=articles,
+            substitute=any(picked_differs(first.article, article) for article in articles),
         ))
     return result
+
+
+def _picked_articles(uow, pairs, by_id: Mapping[UUID, StockLot]) -> tuple[str, ...]:
+    """Артикулы партий, взятых строками позиции, как их помнит склад (партия с нулевым остатком — тоже, по id)."""
+    seen: dict[str, None] = {}
+    for _request, line in pairs:
+        if line.lot is None:
+            continue
+        lot = by_id.get(line.lot.lot_id) or uow.warehouse.get(line.lot.lot_id)
+        article = str(lot.article if lot is not None else "").strip()
+        if article:
+            seen.setdefault(article, None)
+    return tuple(seen)
 
 
 def _bound_lots(pairs, by_id: Mapping[UUID, StockLot]) -> tuple[FoundLot, ...]:

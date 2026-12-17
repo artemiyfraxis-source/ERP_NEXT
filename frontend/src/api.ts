@@ -999,6 +999,8 @@ export interface FulfillmentFoundItem {
   lots: FulfillmentFoundLot[];
   /** Ждущие строки КБ по порядку и взятые строки (для «Снять резерв» по КБ и ГРН). */
   line_ids: string[]; picked_ids?: string[];
+  /** «Набрано» (владелец 17.12.2026): артикулы взятых партий из базы, без повторов; `substitute` — не артикул КД. */
+  picked_articles?: string[]; substitute?: boolean;
 }
 /** «Взять» позиции на весь заказ: `lot_id` — выбранная («Выбрать…», `only_lot`) или отсканированная партия — первой. */
 export interface FulfillmentTakeItem { article: string; name: string; unit: string; lot_id?: string; only_lot?: boolean }

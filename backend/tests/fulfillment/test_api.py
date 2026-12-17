@@ -197,7 +197,9 @@ def test_print_and_return_sheet_endpoints(fulfillment_api):
     assert printed.status_code == 200, printed.text
     sheet = printed.json()["sheet"]
     assert sheet["title"] == f"ЗАЯВКА НА ВЫДАЧУ {body['number']}"
-    assert sheet["rows"][0][3] == "— ждём поставки —"
+    assert sheet["columns"][:4] == ["№", "Артикул КД", "Набрано", "Наименование"]
+    assert sheet["rows"][0][2] == ""  # ничего не взято — «Набрано» пусто
+    assert sheet["rows"][0][4] == "— ждём поставки —"
     assert "Разъём" in sheet["note"]
 
     bound = client.post(
@@ -221,7 +223,9 @@ def test_print_and_return_sheet_endpoints(fulfillment_api):
     issued_body = issued.json()["request"]
 
     printed_after_issue = client.get(f"/api/issues/{body['id']}/print")
-    assert printed_after_issue.json()["sheet"]["rows"][0][6] == "6"  # «Набрать» = выдано после проводки
+    assert printed_after_issue.json()["sheet"]["rows"][0][7] == "6"  # «Набрать» = выдано после проводки
+    # «Набрано» — артикул партии из базы (у партии без своего артикула это её наименование), не КД-1 — замена.
+    assert printed_after_issue.json()["sheet"]["rows"][0][2] == "Разъём (замена)"
     assert printed_after_issue.json()["sheet"]["note"] == ""
 
     return_sheet = client.get(f"/api/issues/{body['id']}/return-sheet")
