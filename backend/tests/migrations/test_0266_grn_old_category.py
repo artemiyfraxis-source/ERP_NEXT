@@ -71,7 +71,9 @@ def test_old_takes_seven_digits_and_the_other_categories_keep_six(database):
     with sqlite3.connect(database) as connection:
         _registry(connection, "OLD.26.0000123", "OLD", 123, "a1")
         _registry(connection, "PPM.26.000123", "PPM", 123, "a2")
-        connection.execute("INSERT INTO warehouse_grn_counters (category, full_year, last_serial) VALUES ('OLD', 2026, 0)")
+        # OLD never uses the per-category counters: they keep refusing it.
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            connection.execute("INSERT INTO warehouse_grn_counters (category, full_year, last_serial) VALUES ('OLD', 2026, 0)")
         for number, category, serial, op in (("OLD.26.000124", "OLD", 124, "b1"), ("PPM.26.0000124", "PPM", 124, "b2"),
                                              ("PPM.26.1000000", "PPM", 1000000, "b3"), ("XYZ.26.000001", "XYZ", 1, "b4")):
             with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
@@ -101,3 +103,67 @@ def test_downgrade_refuses_once_old_was_issued(database):
         _registry(connection, "OLD.26.0000123", "OLD", 123, "d1")
     with pytest.raises(RuntimeError, match="OLD"):
         command.downgrade(_config(database), BEFORE)
+
+
+def test_old_on_the_migrated_postgresql_schema():
+    """CI (migrations-pg, after «Empty database up to head»): on the schema the migrations built, an OLD number is
+    allocated past a non-canonical one, the wrong digit counts and an OLD counter are refused — all in one transaction
+    that is rolled back, so the database stays as migrated. Skipped without ERP_TEST_MIGRATED_URL."""
+    import os
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import NullPool
+
+    from app.modules.warehouse.grn import GrnCategory, GrnContext, GrnRequest, fingerprint_body
+    from app.modules.warehouse.grn_registry import SqlAlchemyGrnAllocator
+
+    raw = os.environ.get("ERP_TEST_MIGRATED_URL")
+    if raw is None:
+        pytest.skip("ERP_TEST_MIGRATED_URL is not set (the migrated PostgreSQL schema is checked in CI)")
+    url = make_url(raw)
+    if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "erp_fresh":
+        pytest.fail("The migrated-schema test runs only on the loopback CI database erp_fresh")
+    engine = create_engine(url.set(drivername="postgresql+psycopg"), poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            outer = connection.begin()
+            try:
+                assert connection.scalar(text("SELECT version_num FROM alembic_version")) == AFTER
+                connection.execute(text(
+                    "INSERT INTO warehouse_grn_registry (id, number, is_legacy, source_kind, source_op_id) "
+                    "VALUES (:id, 'OLD.26.0000050', true, 'legacy', 'warehouse_lots:pg-test')"), {"id": uuid4()})
+                connection.execute(text(
+                    "INSERT INTO warehouse_lots (id, version, warehouse, grn, package, article, series, name, item_type, "
+                    "purpose, unit, storage_location, inbound, written_off, reserved, source_receiving_ids, manufacturer, "
+                    "description, storage_conditions, datasheet, certificate, upd_name, invoice_name, maker_article, "
+                    "supplier_article, grn_category) VALUES (:id, 1, 'ЦАР', 'OLD.26.0000077/1', '', 'A', '', 'Остаток', "
+                    "'Комплектующие', 'Склад', 'шт', '1A1', 1, 0, 0, '[]', '', '', '', '', '', '', '', '', '', 'OLD')"),
+                    {"id": uuid4()})
+                session = Session(bind=connection)  # joins the outer transaction (rolled back below)
+                session.begin()
+                request = GrnRequest(category=GrnCategory.OLD, source_kind="warehouse_receipt", source_op_id=str(uuid4()),
+                                     context=GrnContext(), body_fingerprint=fingerprint_body({"article": "A"}))
+                identity = SqlAlchemyGrnAllocator(session).allocate(
+                    request, registered_at=datetime(2026, 12, 17, 9, tzinfo=UTC))
+                assert identity.number == "OLD.26.0000078"
+                for sql in ("INSERT INTO warehouse_grn_registry (id, number, category, full_year, serial, is_legacy, "
+                            "source_kind, source_op_id, request_fingerprint, registered_at) VALUES (:id, 'OLD.26.000079', "
+                            "'OLD', 2026, 79, false, 'warehouse_receipt', :op, :fp, now())",
+                            "INSERT INTO warehouse_grn_registry (id, number, category, full_year, serial, is_legacy, "
+                            "source_kind, source_op_id, request_fingerprint, registered_at) VALUES (:id, 'PPM.26.0000079', "
+                            "'PPM', 2026, 79, false, 'warehouse_receipt', :op, :fp, now())",
+                            "INSERT INTO warehouse_grn_counters (category, full_year, last_serial) VALUES ('OLD', 2026, 0)"):
+                    savepoint = connection.begin_nested()
+                    with pytest.raises(IntegrityError):
+                        connection.execute(text(sql), {"id": uuid4(), "op": str(uuid4()), "fp": "a" * 64})
+                    savepoint.rollback()
+                session.close()
+            finally:
+                outer.rollback()
+    finally:
+        engine.dispose()

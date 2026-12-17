@@ -14,6 +14,7 @@ import threading
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from io import BytesIO
 from pathlib import PurePath
 from uuid import UUID, uuid4
@@ -66,6 +67,12 @@ ExpectedLookup = Callable[[WarehouseReceipt, str], object | None]
 NO_UPD = frozenset({"—", "–", "-"})
 
 
+def purchase_document(upd_number: str, invoice_number: str) -> str:
+    """«УПД № 123» / «счёт № СЧ-45» — the paper that makes a delivery a purchase; '' — none (a «—» УПД is none)."""
+    upd, invoice = str(upd_number or "").strip(), str(invoice_number or "").strip()
+    return f"УПД № {upd}" if upd and upd not in NO_UPD else f"счёт № {invoice}" if invoice else ""
+
+
 def check_line(uow: UnitOfWork, receipt: WarehouseReceipt, item: ManualStockItem) -> ManualStockItem:
     """What a line needs before it becomes a lot (owner's intake checks, 03.12.2026): a bought production material
     (PPM) needs the delivery's № УПД (or «—») and, with a number, the scan or ЭДО file — the other routes carry their
@@ -75,8 +82,7 @@ def check_line(uow: UnitOfWork, receipt: WarehouseReceipt, item: ManualStockItem
     the line with the type spelled as the list spells it."""
     if str(item.grn_category or "") == GrnCategory.OLD.value:
         # OLD — an old balance WITHOUT documents (0266): a delivery with a УПД or an invoice is a purchase.
-        document = (f"УПД № {receipt.upd_number.strip()}" if receipt.upd_number.strip() not in ("", *NO_UPD)
-                    else f"счёт № {receipt.invoice_number.strip()}" if receipt.invoice_number.strip() else "")
+        document = purchase_document(receipt.upd_number, receipt.invoice_number)
         if document:
             raise WarehouseValidationError(f"У поставки есть {document}: это покупка, а не старый остаток — выберите "
                                            "категорию покупки (PPM, PAM, GOS)")
@@ -189,6 +195,12 @@ def update_receipt(
         if current.is_closed:
             raise ReceiptConflict(closed_text(current))
         count = uow.receipts.lots_count([receipt_id]).get(receipt_id, 0)
+        document = purchase_document(header.upd_number, header.invoice_number)
+        if count and document and any(lot.grn_category == GrnCategory.OLD.value for lot in uow.receipts.lots(receipt_id)):
+            # 0266: an old balance went on stock without ВК because it had no documents — a УПД or an invoice added
+            # afterwards would record a purchase as an old balance.
+            raise WarehouseValidationError(f"В поставке уже приняты старые остатки (OLD) без документов: {document} "
+                                           "ей не добавить — оформите покупку отдельной поставкой")
         updated = current.edited(header, now=now, has_lots=count > 0)
         uow.receipts.save(updated)
         _audit(uow, updated, "warehouse.receipt_edited", actor, now)
@@ -385,9 +397,19 @@ def _queue_labels(uow, lot: StockLot, copies: int, actor: Actor, now: datetime) 
         return None, f"Партия принята, этикетка не поставлена в очередь: {error}"
 
 
+def awaited_text(lines) -> str:
+    """The 409 of an old balance whose article is also awaited in «Приёмка» (starts as `expected_text`: the screen offers
+    the confirmation on it)."""
+    named = "; ".join(f"заказ {line.order_number or '—'}{f' ({line.supplier})' if line.supplier else ''}, "
+                      f"{format(Decimal(line.quantity).normalize(), 'f')} {line.unit}".strip() for line in lines[:5])
+    more = f" и ещё {len(lines) - 5}" if len(lines) > 5 else ""
+    return (f"Позиция ожидается в Приёмке: {named}{more}. Это старый остаток, а не эта поставка? Подтвердите — "
+            "поставка из Приёмки останется ждать")
+
+
 def accept_receipt_line(
     command: AcceptLineCommand, uow: UnitOfWork, expected: ExpectedLookup | None = None,
-    *, context_validator=None,
+    *, context_validator=None, awaited: Callable[[str], list] | None = None,
 ) -> AcceptedLine:
     """«Принять»: the line → one lot of the delivery (НАЗНАЧЕНИЕ: the line's, else the delivery's, else «Склад») and its
     labels into the print queue, one transaction. Row errors are WarehouseValidationError (422); the line awaited in
@@ -441,6 +463,12 @@ def accept_receipt_line(
                                                "закупку не принять как старый остаток (OLD)")
             if found is not None:
                 raise ExpectedInReceiving(expected_text(found))
+        if old and not command.confirm_expected and awaited is not None:
+            # An old balance names no supplier or invoice: the article alone finds what is on order. Legitimate (old
+            # stock of an article also ordered), but only confirmed, naming the order — never a silent double count.
+            lines = awaited(draft.article)
+            if lines:
+                raise ExpectedInReceiving(awaited_text(lines))
         [placed] = place_manual_lots(uow, [(0, draft)], command.actor, command.now, receipt,
             operation_ids={0: str(command.acceptance_id)}, context_validator=context_validator,
             request_details={"labels": command.labels, "confirm_expected": command.confirm_expected,

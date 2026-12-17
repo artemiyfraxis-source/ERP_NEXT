@@ -301,6 +301,30 @@ def test_old_never_repeats_a_number_when_the_queue_is_missing_or_behind(sessions
         assert _queue(session) == 79
 
 
+def _stock_lot(session, grn: str) -> None:
+    session.add(StockLotRow(id=uuid4(), version=1, warehouse="ЦАР", grn=grn, package="", article="A", series="",
+                            name="Перенесённый остаток", item_type="Комплектующие", purpose="Склад", unit="шт",
+                            storage_location="1A1", inbound=1, written_off=0, reserved=0, source_receiving_ids=[]))
+
+
+def test_old_floor_counts_non_canonical_numbers_by_their_leading_digits(sessions):
+    with sessions.begin() as session:
+        _stock_lot(session, "OLD.26.0000120")
+        _stock_lot(session, "OLD.26.0000900/2")  # non-canonical, higher: must not be skipped
+        _stock_lot(session, "OLD.26.abc")  # no number at all: ignored, no crash
+        _stock_lot(session, "OLD.25.0005000")  # another year
+    with sessions.begin() as session:
+        assert grn_allocator(session).allocate(request(GrnCategory.OLD), registered_at=NOW).number == "OLD.26.0000901"
+
+
+def test_old_floor_over_seven_digits_is_a_hard_stop(sessions):
+    with sessions.begin() as session:
+        _stock_lot(session, "OLD.26.12345678")
+    with sessions.begin() as session:
+        with pytest.raises(GrnCapacityExceeded, match="9999999"):
+            grn_allocator(session).allocate(request(GrnCategory.OLD), registered_at=NOW)
+
+
 def test_old_parallel_entries_get_distinct_consecutive_numbers(sessions):
     with sessions.begin() as session:
         _legacy_old(session, "OLD.26.0000300")

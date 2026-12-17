@@ -1096,7 +1096,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           <button type="button" className="rg-link danger-link" disabled={busy || checking} onClick={() => askDrop(line)}>Снять строку — я проверил склад</button>
         </>}
         {line.expected_conflict && <button type="button" className="rg-link" disabled={busy}
-          onClick={() => patchLine(row, (current) => ({ ...current, error: "", expected_conflict: false, confirm_expected: true }))}>Принять здесь</button>}
+          onClick={() => patchLine(row, (current) => ({ ...current, error: "", expected_conflict: false, confirm_expected: true }))}>
+          {/* OLD (0266): the article is also on order — the storekeeper confirms it is an old balance, not that delivery */}
+          {state.problem.text.includes("старый остаток") ? "Это старый остаток — принять" : "Принять здесь"}</button>}
       </>;
     } else if (line.unknown) {
       head = <span className="wr-status-warn">Ответ не дошёл — строка могла быть принята. «Принять» повторит её с теми же данными, второй партии не будет</span>;

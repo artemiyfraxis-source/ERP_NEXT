@@ -4,15 +4,15 @@
 очереди `manual:{год}` (`warehouse_sequences`), из которой уже идут перенесённые при запуске остатки. Меняются только
 CHECK-ограничения:
 
-- `ck_grn_counter_category` (`warehouse_grn_counters`), `ck_grn_category` (`warehouse_grn_registry`),
-  `ck_warehouse_lots_grn_category` (`warehouse_lots`), `ck_label_jobs_grn_category` (`warehouse_label_jobs`):
-  в списке категорий появляется 'OLD';
+- `ck_grn_category` (`warehouse_grn_registry`), `ck_warehouse_lots_grn_category` (`warehouse_lots`),
+  `ck_label_jobs_grn_category` (`warehouse_label_jobs`): в списке категорий появляется 'OLD'. Счётчики категорий
+  (`warehouse_grn_counters`) и шаблоны этикеток не меняются: OLD нумеруется своей очередью и шаблонов не имеет;
 - `ck_grn_serial` и `ck_grn_canonical_number` (`warehouse_grn_registry`): номер нового ГРН — КАТ.ГГ.NNNNNN (6 цифр), и
   только OLD — OLD.ГГ.NNNNNNN (7 цифр, до 9999999), как у перенесённых остатков.
 
 Существующие строки не меняются (перенесённые OLD остаются историческими: `is_legacy`, без категории). На SQLite
 таблица пересоздаётся (batch) — её триггеры неизменяемости (`grn_registry_immutable_*`, `grn_print_immutable`)
-переносятся как были. Печатает сверку: строк в четырёх таблицах до / после (равны), OLD-номера по годам (наибольший
+переносятся как были. Печатает сверку: строк в трёх таблицах до / после (равны), OLD-номера по годам (наибольший
 и очередь `manual:{год}`). Откат возвращает прежние CHECK и отказывается, если OLD уже выдавался по новому договору.
 DESTRUCTIVE = False.
 """
@@ -45,12 +45,11 @@ SERIAL_BEFORE = "serial IS NULL OR serial BETWEEN 1 AND 999999"
 SERIAL_AFTER = "serial IS NULL OR serial BETWEEN 1 AND 999999 OR (category = 'OLD' AND serial BETWEEN 1 AND 9999999)"
 OLD_NUMBER = re.compile(r"^OLD\.(\d{2})\.(\d{7})$")
 
-TABLES = ("warehouse_grn_counters", "warehouse_grn_registry", "warehouse_lots", "warehouse_label_jobs")
+TABLES = ("warehouse_grn_registry", "warehouse_lots", "warehouse_label_jobs")
 
 
 def _checks(prefixes: str, number: str, serial: str) -> dict[str, list[tuple[str, str]]]:
     return {
-        "warehouse_grn_counters": [("ck_grn_counter_category", f"category IN ({prefixes})")],
         "warehouse_grn_registry": [("ck_grn_category", f"category IS NULL OR category IN ({prefixes})"),
                                    ("ck_grn_serial", serial), ("ck_grn_canonical_number", number)],
         "warehouse_lots": [("ck_warehouse_lots_grn_category", f"grn_category IS NULL OR grn_category IN ({prefixes})")],
@@ -111,8 +110,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     bind = op.get_bind()
     used = {table: int(bind.execute(sa.text(f"SELECT count(*) FROM {table} WHERE {column} = 'OLD'")).scalar() or 0)
-            for table, column in (("warehouse_grn_registry", "category"), ("warehouse_grn_counters", "category"),
-                                  ("warehouse_lots", "grn_category"), ("warehouse_label_jobs", "grn_category"))}
+            for table, column in (("warehouse_grn_registry", "category"), ("warehouse_lots", "grn_category"),
+                                  ("warehouse_label_jobs", "grn_category"))}
     if any(used.values()):
         raise RuntimeError(f"0266 downgrade refused: категория OLD уже выдана по новому договору ГРН: {used}")
     _replace(_checks(AFTER, NUMBER_AFTER, SERIAL_AFTER), _checks(BEFORE, NUMBER_BEFORE, SERIAL_BEFORE))

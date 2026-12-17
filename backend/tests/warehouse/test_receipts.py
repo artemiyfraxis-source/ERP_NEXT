@@ -1016,3 +1016,40 @@ def test_a_line_awaited_in_receiving_is_never_an_old_balance_even_confirmed(stan
         response = _accept(client, bare["id"], grn_category="OLD", confirm_expected=confirm)
         assert response.status_code == 422, response.text
         assert response.json()["detail"] == "Позиция ожидается в Приёмке по заказу СЧ-45: закупку не принять как старый остаток (OLD)"
+
+
+def test_an_old_balance_of_an_article_on_order_asks_naming_the_order_and_leaves_the_order_waiting(stand):
+    """Empty header (no supplier, no invoice): the article alone finds the awaited line. Refused until confirmed; the
+    confirmation is «это старый остаток, а не эта поставка» — the «Приёмка» line stays as it was."""
+    client, sessions = stand
+    _receiving_line(sessions, article="con 001")
+    with sessions() as session:
+        before = session.execute(select(ReceivingLineRow.status, ReceivingLineRow.version)).one()
+    bare = _receipt(client, upd_number="", upd_date=None, supplier="", invoice_number="", invoice_date=None, scan_file="")
+    asked = _accept(client, bare["id"], grn_category="OLD")
+    assert asked.status_code == 409
+    assert asked.json()["detail"] == ("Позиция ожидается в Приёмке: заказ СЧ-45 (Другой), 10 шт. Это старый остаток, а не "
+                                      "эта поставка? Подтвердите — поставка из Приёмки останется ждать")
+    with sessions() as session:
+        assert session.scalars(select(StockLotRow)).all() == []
+    confirmed = _accept(client, bare["id"], grn_category="OLD", confirm_expected=True)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["lot"]["grn"].startswith("OLD.26.")
+    with sessions() as session:
+        assert session.execute(select(ReceivingLineRow.status, ReceivingLineRow.version)).one() == before
+
+
+def test_a_delivery_with_old_lots_takes_no_upd_or_invoice_afterwards(stand):
+    client, _ = stand
+    bare = _receipt(client, upd_number="", upd_date=None, supplier="", invoice_number="", invoice_date=None, scan_file="")
+    assert _accept(client, bare["id"], grn_category="OLD").status_code == 200
+    header = {**HEADER, "upd_number": "", "upd_date": None, "supplier": "", "invoice_number": "", "invoice_date": None,
+              "scan_file": ""}
+    for change, word in (({"upd_number": "777"}, "УПД № 777"), ({"invoice_number": "СЧ-9"}, "счёт № СЧ-9")):
+        refused = client.put(f"/api/stock/receipts/{bare['id']}", json={**header, **change, "version": bare["version"]})
+        assert refused.status_code == 422
+        assert refused.json()["detail"] == (f"В поставке уже приняты старые остатки (OLD) без документов: {word} ей не "
+                                            "добавить — оформите покупку отдельной поставкой")
+    # The rest of the header stays editable; «—» is no document.
+    edited = client.put(f"/api/stock/receipts/{bare['id']}", json={**header, "upd_number": "—", "version": bare["version"]})
+    assert edited.status_code == 200, edited.text

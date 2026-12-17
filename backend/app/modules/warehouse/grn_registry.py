@@ -22,8 +22,10 @@ from .grn import (
 )
 
 
+# Categories numbered by the per-category counters (and the label-template categories): OLD never uses them.
+COUNTED_PREFIX_SQL = "'PPM', 'PAM', 'GOS', 'SUB', 'CSM', 'FRX', 'R&D'"
 # 0266: OLD — old balances without documents (seven-digit numbers from the `manual:{year}` queue).
-PREFIX_SQL = "'PPM', 'PAM', 'GOS', 'SUB', 'CSM', 'FRX', 'R&D', 'OLD'"
+PREFIX_SQL = f"{COUNTED_PREFIX_SQL}, 'OLD'"
 CONTEXT_CHECKS = {
     "pam": "category <> 'PAM' OR purpose IS NOT NULL OR equipment IS NOT NULL",
     "gos": "category <> 'GOS' OR purpose IS NOT NULL",
@@ -41,9 +43,9 @@ NUMBER_CHECK = (
     "ELSE substr('000000', 1, 6 - length(CAST(serial AS VARCHAR))) || CAST(serial AS VARCHAR) END)"
 )
 SERIAL_CHECK = "serial IS NULL OR serial BETWEEN 1 AND 999999 OR (category = 'OLD' AND serial BETWEEN 1 AND 9999999)"
-# The numbers OLD may never repeat: every OLD.YY.NNNNNNN already known — in the registry (legacy identities included)
-# and on stock (lots carried over after 0218 have no registry row).
-_OLD_KNOWN = re.compile(r"^OLD\.(\d{2})\.(\d{7})$")
+# The numbers OLD may never repeat: every OLD.YY.… already known — in the registry (legacy identities included) and on
+# stock (lots carried over after 0218 have no registry row); a non-canonical one counts by its leading digits.
+_OLD_LEADING = re.compile(r"\d+")
 
 
 class MaterialOwnerRow(Base):
@@ -62,7 +64,7 @@ class MaterialOwnerRow(Base):
 class GrnCounterRow(Base):
     __tablename__ = "warehouse_grn_counters"
     __table_args__ = (
-        CheckConstraint(f"category IN ({PREFIX_SQL})", name="ck_grn_counter_category"),
+        CheckConstraint(f"category IN ({COUNTED_PREFIX_SQL})", name="ck_grn_counter_category"),
         CheckConstraint("full_year BETWEEN 2000 AND 9999", name="ck_grn_counter_year"),
         CheckConstraint("last_serial BETWEEN 0 AND 999999", name="ck_grn_counter_serial"),
     )
@@ -204,15 +206,27 @@ class SqlAlchemyGrnAllocator:
         return existing
 
     def _old_floor(self, year: int) -> int:
-        """The highest OLD serial of the year anybody has: the registry and the stock lots (the queue may lag or be missing)."""
+        """The highest OLD serial of the year anybody has: the registry and the stock lots (the queue may lag or be missing).
+        Canonical numbers (OLD.YY.NNNNNNN) are reduced in SQL; the few non-canonical ones under the same «OLD.YY.» prefix
+        («OLD.26.12345678», «OLD.26.0000500/2») are read and their leading digits count too — a higher number there must
+        never be skipped. Over the seven-digit range it is a hard stop, not a silent wrap."""
         head = f"OLD.{year % 100:02d}."
+        postgres = self.session.get_bind().dialect.name == "postgresql"
         highest = 0
         for table, column in (("warehouse_grn_registry", "number"), ("warehouse_lots", "grn")):
-            for (value,) in self.session.execute(text(f"SELECT {column} FROM {table} WHERE {column} LIKE :head"),
-                                                 {"head": head + "%"}):
-                match = _OLD_KNOWN.fullmatch(str(value or "").strip())
-                if match:
-                    highest = max(highest, int(match.group(2)))
+            canonical = (f"{column} ~ '^OLD\\.[0-9]{{2}}\\.[0-9]{{7}}$'" if postgres else
+                         f"length({column}) = 14 AND substr({column}, 8) NOT GLOB '*[^0-9]*'")
+            value = self.session.scalar(text(
+                f"SELECT MAX(CAST(substr({column}, 8) AS INTEGER)) FROM {table} WHERE {column} LIKE :head AND {canonical}"),
+                {"head": head + "%"})
+            highest = max(highest, int(value or 0))
+            for (other,) in self.session.execute(text(
+                    f"SELECT {column} FROM {table} WHERE {column} LIKE :head AND NOT ({canonical})"), {"head": head + "%"}):
+                digits = _OLD_LEADING.match(str(other or "")[len(head):])
+                if digits:
+                    highest = max(highest, int(digits.group(0)))
+        if highest >= OLD_MAX_SERIAL:
+            raise GrnCapacityExceeded(f"{head}: уже есть номер {highest} — исчерпано 9999999 номеров OLD")
         return highest
 
     def _allocate_old(self, request: GrnRequest, year: int, registered_at: datetime) -> GrnIdentity:
