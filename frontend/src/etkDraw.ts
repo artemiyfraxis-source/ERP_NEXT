@@ -1351,7 +1351,7 @@ export function crimpText(value: unknown): string {
 export type EtkCrimpEnd = {
   ends: string[]; art: string; name?: string; wire?: string; section?: string;
   applicator?: string; crimpHeight?: string; pullForce?: string; strip?: string;
-  /** Норма вне таблицы производителя (владелец 10.12.2026): как рассчитана — «расчётная: … +10 % …», «по сечению, как у других контактов JST». */
+  /** Норма вне таблицы производителя (владелец 10.12.2026): как рассчитана — «расчётная: … +10 % / −10 % …», «по сечению, как у других контактов JST». */
   crimpHeightNote?: string; pullForceNote?: string;
 };
 

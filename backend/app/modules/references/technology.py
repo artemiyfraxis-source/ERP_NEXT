@@ -404,9 +404,12 @@ class TerminalSectionResolution:
     applicator: str
     range_only: bool
     found: bool
-    # A section thicker than the terminal's table (owner 10.12.2026): `crimp_height` is calculated from the table's
-    # thickest section (`height_from`, «22 AWG») +10 %; `found` stays False — the maker's table has no such norm.
+    # A section outside the terminal's table (owner 10.12.2026): `crimp_height` is calculated from the table's nearest
+    # edge section (`height_from`, «22 AWG») +10 % (thicker wire; thinner — see `height_thinner`); `found` stays False — the maker's table has no such norm.
     height_from: str = ""
+    # The section is THINNER than the table (coordinator 17.12.2026): the height is the thinnest section's −10 % (less
+    # copper — a lower crimp; +10 % would give a weak one), only for a wire of at least `THINNER_MIN_RATIO` of it.
+    height_thinner: bool = False
     # The pull-off force of such a section: the most frequent value other contacts carry for it — of the same maker
     # (`pull_maker`, «JST») or, without data for the maker, of all makers (`pull_maker` empty).
     pull_calculated: bool = False
@@ -418,7 +421,7 @@ class TerminalSectionResolution:
 
     @property
     def height_note(self) -> str:
-        return calculated_height_note(self.height_from) if self.height_from else ""
+        return calculated_height_note(self.height_from, self.height_thinner) if self.height_from else ""
 
     @property
     def pull_note(self) -> str:
@@ -436,12 +439,21 @@ class TerminalResolution:
 # A wire thicker than the maker's table: the thickest section's height +10 % (owner 10.12.2026: «берём от ближайшего
 # +10% где-то»), to be confirmed on trial samples. Never written back to БД.ТЕР.
 CALCULATED_HEIGHT_FACTOR = Decimal("1.10")
+# A wire THINNER than the maker's table (coordinator 17.12.2026, 389К.3: 1,0 мм² on a contact tabled for 16 AWG): the
+# thinnest section's height −10 %; a wire below this share of the thinnest section's copper has no norm.
+THINNER_HEIGHT_FACTOR = Decimal("0.90")
+THINNER_MIN_RATIO = Decimal("0.7")
 _HEIGHT_NUMBER = r"\d+(?:[.,]\d+)?"
 _HEIGHT_VALUE = re.compile(rf"^\s*({_HEIGHT_NUMBER})\s*(?:([-–—]|±)\s*({_HEIGHT_NUMBER}))?\s*(?:мм)?\s*$", re.IGNORECASE)
 
 
-def calculated_height_note(height_from: str) -> str:
-    return f"расчётная: вне диапазона производителя, от {height_from} +10 % — подтвердить на пробных образцах"
+def height_rule_text(thinner: bool = False) -> str:
+    """The sign of the rule in words: «+10 %» for a wire thicker than the maker's table, «−10 %» for a thinner one."""
+    return "−10 %" if thinner else "+10 %"
+
+
+def calculated_height_note(height_from: str, thinner: bool = False) -> str:
+    return f"расчётная: вне диапазона производителя, от {height_from} {height_rule_text(thinner)} — подтвердить на пробных образцах"
 
 
 def calculated_pull_note(maker: str) -> str:
@@ -469,16 +481,19 @@ def scaled_crimp_height(value: str, factor: Decimal = CALCULATED_HEIGHT_FACTOR) 
     return f"{scaled(low)}–{scaled(other)}"
 
 
-def _thickest_table_height(candidates: Sequence[TerminalRecord], awg: int) -> tuple[int, str] | None:
-    """(AWG, height) of the thickest section of the terminal's own table when `awg` is THICKER than every section in
-    it; a section inside the table's span or thinner than it — None (no rule from the owner: «не задано» as before).
+def _nearest_table_height(candidates: Sequence[TerminalRecord], section: WireSection) -> tuple[int, str, bool] | None:
+    """(AWG, height, thinner) of the table's edge section nearest to a wire OUTSIDE the terminal's own table: the
+    thickest section when the wire is thicker than every one (thinner False; +10 %), the thinnest one when the wire is
+    thinner than every one and carries at least `THINNER_MIN_RATIO` of its copper (thinner True; −10 %). A section inside
+    the table's span, a wire too thin or of unknown section — None (no rule: «не задано» as before).
     The table: the per-AWG profiles of the crimp height («28 AWG: …; 22 AWG: …»). A terminal whose rows give one plain
     height (no AWG profiles) keeps the old fallback — the first row's plain height (`resolve_terminal`, review #1382:
     `test_auto_build_uses_workshop_gost_awg_map_from_references`) — and is never calculated."""
+    awg = section.awg
     if any(record.crimp_height.strip() and not parse_crimp_profiles(record.crimp_height) for record in candidates):
         return None
-    entries = [(item.awg_low, item.height.strip()) for record in candidates for item in parse_crimp_profiles(record.crimp_height)]
-    if not awg or not entries:
+    profiles = [item for record in candidates for item in parse_crimp_profiles(record.crimp_height)]
+    if not awg or not profiles:
         return None
     # A row whose AWG range covers the section lists it (review #1382): an empty height there is the maker's «no
     # value», not a section outside the table — «не задано» as before, never a value from the neighbouring section.
@@ -486,11 +501,21 @@ def _thickest_table_height(candidates: Sequence[TerminalRecord], awg: int) -> tu
         awg_from, awg_to = _decimal(record.awg_from), _decimal(record.awg_to)
         if awg_from and awg_to and min(awg_from, awg_to) <= awg <= max(awg_from, awg_to):
             return None
-    thickest = min(item[0] for item in entries)
-    if awg >= thickest:
+    thickest = min(item.awg_low for item in profiles)
+    thinnest = max(item.awg_high for item in profiles)
+    if awg < thickest:
+        edge, thinner = thickest, False
+        heights = [item.height.strip() for item in profiles if item.awg_low == edge]
+    elif awg > thinnest:
+        edge, thinner = thinnest, True
+        base, wire = WIRE_AWG_MM2.get(edge), section.mm2 or WIRE_AWG_MM2.get(awg)
+        if not base or not wire or wire / base < THINNER_MIN_RATIO:
+            return None
+        heights = [item.height.strip() for item in profiles if item.awg_high == edge]
+    else:
         return None
-    heights = list(dict.fromkeys(height for section, height in entries if section == thickest and height not in {"", "—"}))
-    return (thickest, heights[0]) if len(heights) == 1 else None
+    heights = list(dict.fromkeys(height for height in heights if height not in {"", "—"}))
+    return (edge, heights[0], thinner) if len(heights) == 1 else None
 
 
 def _single_section_pull(record: TerminalRecord, awg: int) -> Decimal | None:
@@ -538,15 +563,15 @@ def _calculated(
     item: TerminalSectionResolution, records: Sequence[TerminalRecord], candidates: Sequence[TerminalRecord],
     section: WireSection,
 ) -> TerminalSectionResolution:
-    """A section the maker's table has no norm for: thicker than the table — the calculated height and, when the
+    """A section the maker's table has no norm for: thicker than the table (or thinner by at most 30 % of copper) — the calculated height and, when the
     table states none either, the section's pull-off force of other contacts. Otherwise `item` unchanged."""
-    thickest = _thickest_table_height(candidates, section.awg)
-    height = scaled_crimp_height(thickest[1]) if thickest else ""
+    nearest = _nearest_table_height(candidates, section)
+    height = scaled_crimp_height(nearest[1], THINNER_HEIGHT_FACTOR if nearest[2] else CALCULATED_HEIGHT_FACTOR) if nearest else ""
     if not height:
         return item
     pull = None if item.pull_force else section_pull_force(records, candidates, section.awg)
     return replace(
-        item, crimp_height=height, height_from=f"{thickest[0]} AWG",
+        item, crimp_height=height, height_from=f"{nearest[0]} AWG", height_thinner=nearest[2],
         pull_force=pull[0] if pull else item.pull_force, pull_calculated=bool(pull), pull_maker=pull[1] if pull else "",
     )
 
