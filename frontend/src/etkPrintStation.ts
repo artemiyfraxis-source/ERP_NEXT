@@ -7,13 +7,14 @@
 import type { ProjectTechcard, TechcardRevision } from "./api";
 import { coreBackground } from "./CableCoreColors";
 import { etkFigure } from "./etkDraw";
+import { etkConnectorName } from "./etkEndpoint";
 import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { withCoreColors } from "./etkCoreColors";
 import { etkDocumentDesignation, operationKeyOf, printKit } from "./etkPrint";
 import { etkCheckRows, etkHandoff, etkOpLabel, etkShortSteps } from "./etkSheetModel";
 import {
-  ETK_GAP, equipmentLine, etkCheckNorm, etkOperationPf, etkPinLinks, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, etkSolderParts, etkStationNumbers, etkStationTime, etkStepTolerance,
+  ETK_GAP, equipmentLine, etkCheckNorm, etkOperationPf, etkPinLinkInfo, etkSolderLayoutNote, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, etkSolderParts, etkStationNumbers, etkStationTime, etkStepTolerance,
   list, obj, str, takeLine, type NumberRow, type Row, type ValueKind,
 } from "./etkStationData";
 import { formatDateTime, formatDay } from "./format";
@@ -55,11 +56,14 @@ function numbersHtml(operation: Row): string {
 function pinsHtml(operation: Row, document: Row): string {
   const pins = etkStationPins(operation);
   if (!pins.length) return "";
-  const link = etkPinLinks(document, operation);
-  const links = pins.map(link);
+  const info = etkPinLinkInfo(document, operation);
+  const links = pins.map(info.link);
   const anyLink = links.some(Boolean);
-  const connector = str(operation.connector).trim();
-  const title = `Присоединения${connector && !/^\d+$/.test(connector) ? ` ${esc(connector)}` : ""}`;
+  const connector = etkConnectorName(document, operation);
+  const title = `Присоединения${connector ? ` ${esc(connector)}` : ""}`;
+  const note = etkSolderLayoutNote(operation);
+  const lead = (note ? `<p class="same">${esc(note)}</p>` : "")
+    + (info.ambiguous && anyLink ? `<p class="same"><b>Разъём операции не определён: показаны концы всех разъёмов ${esc(str(operation.connector_article).trim())} — сверить с чертежом</b></p>` : "");
   const anyNet = etkPinsHaveNets(pins), same = etkPinsSameCore(pins);
   const columns = 3 + (anyLink ? 1 : 0) + (anyNet ? 1 : 0);
   const rows = pins.map((pin, index) => {
@@ -68,7 +72,7 @@ function pinsHtml(operation: Row, document: Row): string {
     return `<tr><td class="n"><b>${esc(pin.pin)}</b></td><td>${background ? `<span class="sw" style="background:${esc(background)}"></span>` : ""}${esc(pin.color)}</td>` +
       `${anyNet ? `<td><b>${esc(pin.net ?? "")}</b></td>` : ""}<td>${esc(pin.wire)}</td><td class="n">${esc(pin.section)}</td>${anyLink ? `<td>${esc(links[index]).replace(/\n/g, "<br>")}</td>` : ""}</tr>`;
   }).join("");
-  return `<section class="box"><h2>${title}</h2><table class="t"><thead><tr><th class="n">Гнездо</th><th>Цвет</th>${anyNet ? "<th>Цепь</th>" : ""}<th>Провод</th><th class="n">Сеч., мм²</th>${anyLink ? "<th>Откуда → куда</th>" : ""}</tr></thead><tbody>${rows}</tbody></table>${same ? `<p class="same">${ETK_SAME_CORE_NOTE}</p>` : ""}</section>`;
+  return `<section class="box"><h2>${title}</h2>${lead}<table class="t"><thead><tr><th class="n">Гнездо</th><th>Цвет</th>${anyNet ? "<th>Цепь</th>" : ""}<th>Провод</th><th class="n">Сеч., мм²</th>${anyLink ? "<th>Откуда → куда</th>" : ""}</tr></thead><tbody>${rows}</tbody></table>${same ? `<p class="same">${ETK_SAME_CORE_NOTE}</p>` : ""}</section>`;
 }
 
 function stepsHtml(operation: Row, document: Row): string {

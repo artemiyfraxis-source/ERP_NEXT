@@ -11,6 +11,8 @@ import { pinCoreColor, pinCoreName, pinCoreNet, pinCoreStripe } from "./etkCoreC
 import { wireEndArt } from "./etkDefectArt";
 import { solderMode } from "./etkOperation";
 import { etkBuiltFigure, type FigContext } from "./etkFigures";
+import { etkConnectorText, etkEndName } from "./etkEndpoint";
+import { etkSolderListOnly } from "./etkFigSolder";
 export { coaxEndNames, coaxEndTitle, coaxKindTitle };
 
 type Row = Record<string, unknown>;
@@ -1051,13 +1053,14 @@ export function etkDrawPinout(operation: Row): string {
   return svg(W, ly + legend.h + 6, body + legend.body);
 }
 
-/** Другой конец провода из генератора (fields.links, etk_builder._links): контакт → «→ В1 конт. 3» / «← А1 конт. 1». */
+/** Другой конец провода из генератора (fields.links, etk_builder._links): контакт → «→ X5:3» / «← X1:1» (обозначение
+ *  по КД, без него — артикул и ключ разъёма, etkEndName). */
 function pinPeers(fields: Row): Record<number, string[]> {
   const out: Record<number, string[]> = {};
   list(fields.links).forEach((link) => {
     const peer = obj(link.peer), pin = num(link.pin);
-    if (!pin || !peer.end) return;
-    (out[pin] ||= []).push(`${link.dir === "from" ? "←" : "→"} ${str(peer.end)} конт. ${str(peer.pin)}`);
+    if (!pin || !(peer.end || peer.label || peer.conn)) return;
+    (out[pin] ||= []).push(`${link.dir === "from" ? "←" : "→"} ${etkEndName(peer)}`);
   });
   return out;
 }
@@ -1236,7 +1239,12 @@ export function etkDrawTwist(operation: Row): string {
 }
 
 /** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_. */
-export function etkFigure(operation: Row, batch = 0, ctx: FigContext = {}): string {
+export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string {
+  // Разъём на рисунке — обозначением по КД, иначе именем из операции; служебный перечень концов сборщика не подпись.
+  const connector = str(source.connector_article).trim() ? ctx.designation || etkConnectorText(source) : str(source.connector);
+  const operation = connector === str(source.connector) ? source : { ...source, connector };
+  // Пайка многих контактов без раскладки: рисунка нет (не один выдуманный контакт и не ряд квадратов) — куда какой провод несёт таблица.
+  if (etkSolderListOnly(operation)) return "";
   return etkBuiltFigure(operation, batch, ctx) || etkDrawLabelPrint(operation) || etkDrawWires(operation) || etkDrawTubeCut(operation) || etkDrawCoax(operation) || etkDrawCoaxOp(operation) || (operation.type !== "prsTerm" ? etkDrawPinout(operation) : "") ||
     etkDrawCrimp(operation) || etkDrawTwist(operation);
 }

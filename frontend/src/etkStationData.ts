@@ -5,6 +5,8 @@ import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkC
 import { minutesText, secondsText } from "./durationText";
 import { etkRouteLevels, etkRouteOf } from "./etkRoute";
 import { countLabel, formatQty } from "./format";
+import { etkConnectorText, etkEndName, etkOperationEndpoint } from "./etkEndpoint";
+import { etkSolderListOnly } from "./etkFigSolder";
 
 /* Данные операции «У станка» без разметки: числа этого изделия, присоединения, время, оборудование, «Взять». Их читают
    экран (EtkOperationStation.tsx) и печать листа операции (etkPrintStation.ts) — правила в одном месте. */
@@ -220,7 +222,7 @@ export function etkStationPins(operation: Row): StationPinRow[] {
   if (!(etkOpKind(operation) === "insert" || /^solder/i.test(str(operation.type)))) return [];
   const rows: StationPinRow[] = etkPfPinRows([operation as EtkDocOperation]);
   if (!rows.length) return rows;
-  const connector = [str(operation.connector).trim(), str(operation.side).trim()].filter(Boolean).join(" · ");
+  const connector = [etkConnectorText(operation) || str(operation.connector_article).trim(), str(operation.side).trim()].filter(Boolean).join(" · ");
   const empty: StationPinRow[] = [];
   const free = etkEmptyCavities(operation.housing, rows.map((row) => row.pin));
   for (let at = 0; at < free.length;) {
@@ -232,6 +234,11 @@ export function etkStationPins(operation: Row): StationPinRow[] {
     at = end + 1;
   }
   return [...rows, ...empty].sort((left, right) => left.pin - right.pin);
+}
+
+/** Пайка многих контактов без рисунка (etkSolderListOnly): над таблицей присоединений — «расположение контактов — по чертежу». */
+export function etkSolderLayoutNote(operation: Row): string {
+  return etkSolderListOnly(operation) ? "расположение контактов — по чертежу" : "";
 }
 
 /** У разъёма названа цепь хотя бы у одного гнезда — в «Присоединениях» есть колонка «Цепь» (без цепей её нет, как раньше). */
@@ -249,52 +256,92 @@ export function etkPinsSameCore(rows: StationPinRow[]): boolean {
 
 export const ETK_SAME_CORE_NOTE = "жилы одного цвета — соответствие гнёздам по чертежу";
 
+export type EtkPinLinkInfo = {
+  /** Дальние концы гнезда строки, по одному в строке («\n»); при `ambiguous` — «X1:1 → X5:1» для каждого разъёма-кандидата. */
+  link: (row: EtkPinRow) => string;
+  /** Разъём операции не определён: несколько разъёмов с этим артикулом, а операция не говорит, какой её. */
+  ambiguous: boolean;
+};
+
 /** Откуда → куда по таблице соединений документа для гнезда разъёма этой операции: показывается ДАЛЬНИЙ конец провода («X2:1» —
- *  разъём и гнездо, «С1» — сросток, «свободный конец»); ближний конец не повторяется — строка и есть это гнездо. Связь ищется по
- *  разъёму (артикул колодки, сторона), номеру гнезда и проводу. Два провода в одном гнезде (двойной обжим) — у каждой строки свой
- *  дальний конец; если по гнезду нельзя отличить провода, показаны все дальние концы, каждый на своей строке («\n»). Без артикула
- *  колодки (ручные операции) и без связи — пусто, догадок нет. */
-export function etkPinLinks(document: Row | null | undefined, operation: Row, options: { topology?: boolean } = {}): (row: EtkPinRow) => string {
-  const article = str(operation.connector_article).trim(), side = str(operation.side).trim();
-  const links = list(obj(document).connections);
-  // Карты, собранные генератором, таблицы соединений с гнёздами не несут: только рёбра схемы «узел → узел» с названиями проводов.
-  const toward = options.topology ? etkTopologyTarget(document, operation) : () => "";
-  const far = (end: Row) => {
-    if (end.case === true) return "корпус";
-    if (str(end.kind) === "free") return "свободный конец";
-    if (str(end.kind) === "splice") return str(end.end).trim() || str(end.label).trim();
-    const name = str(end.label).trim() || str(end.conn).trim() || str(end.end).trim();
-    return `${name}${str(end.pin) ? `:${str(end.pin)}` : ""}`;
-  };
-  // Конец связи — ключ конца генератора («А4», «В2»), не сторона: сторону сверяют, только если там она сама («A» / «B»).
-  const here = (end: Row, pin: number) => str(end.pin) === String(pin) && str(end.conn).trim() === article
-    && (!side || !/^[AB]$/.test(str(end.end)) || str(end.end) === side);
+ *  обозначение и гнездо, «С1» — сросток, «свободный конец»); ближний конец не повторяется — строка и есть это гнездо. Разъём
+ *  операции — физический (etkOperationEndpoint: `epId`, ключ генератора «А1», иначе единственный разъём с этим артикулом), а не
+ *  любой с тем же артикулом: восемь одинаковых колодок не сливаются. Связи нет в таблице, но операция несёт свои (`fields.links`,
+ *  сборщик пишет их по этому же разъёму) — берутся они. Разъём не определить — концы каждого кандидата со своим именем и
+ *  `ambiguous`, без догадок. Два провода в одном гнезде (двойной обжим) — у каждой строки свой дальний конец; если по гнезду нельзя
+ *  отличить провода, показаны все, каждый на своей строке. Без артикула колодки (ручные операции) и без связи — пусто. */
+export function etkPinLinkInfo(document: Row | null | undefined, operation: Row, options: { topology?: boolean } = {}): EtkPinLinkInfo {
+  const article = str(operation.connector_article).trim();
+  const connections = list(obj(document).connections);
+  const endpoint = etkOperationEndpoint(document, operation);
+  const own = list(obj(operation.fields).links);
   const norm = (text: unknown) => str(text).trim().toLocaleLowerCase("ru-RU").replace(/\s+/g, " ");
-  return (row) => {
-    if (!article) return "";
-    if (!links.length) {
+  // Провод связи назван — он должен быть проводом строки; не назван — связь годится как есть.
+  const byWire = <T extends Row>(items: T[], wire: string) => {
+    const name = norm(wire), named = items.filter((item) => norm(item.wire));
+    return named.length ? named.filter((item) => name && (norm(item.wire) === name || name.includes(norm(item.wire)) || norm(item.wire).includes(name))) : items;
+  };
+  const join = (ends: string[]) => [...new Set(ends.filter(Boolean))].join("\n");
+  if (connections.length && endpoint.how !== "none") {
+    const at = (end: Row, pin: number) => str(end.pin) === String(pin) && endpoint.own(end);
+    return {
+      ambiguous: false,
+      link: (row) => join(byWire(connections.filter((item) => at(obj(item.from), row.pin) || at(obj(item.to), row.pin)), row.wire)
+        .map((item) => etkEndName(at(obj(item.from), row.pin) ? obj(item.to) : obj(item.from)))),
+    };
+  }
+  if (own.length) {
+    return { ambiguous: false, link: (row) => join(byWire(own.filter((item) => str(item.pin) === String(row.pin)), row.wire).map((item) => etkEndName(obj(item.peer)))) };
+  }
+  if (connections.length && article) {
+    const at = (end: Row, pin: number) => str(end.pin) === String(pin) && endpoint.own(end);
+    return {
+      ambiguous: endpoint.ambiguous,
+      link: (row) => join(byWire(connections.filter((item) => at(obj(item.from), row.pin) || at(obj(item.to), row.pin)), row.wire).map((item) => {
+        const mine = at(obj(item.from), row.pin) ? obj(item.from) : obj(item.to), far = etkEndName(mine === obj(item.from) ? obj(item.to) : obj(item.from));
+        return endpoint.ambiguous ? `${endpoint.nameOf(mine)}:${row.pin} → ${far}` : far;
+      })),
+    };
+  }
+  // Карты, собранные генератором, таблицы соединений с гнёздами не несут: только рёбра схемы «узел → узел» с названиями проводов.
+  const toward = options.topology && article ? etkTopologyTarget(document, operation) : () => "";
+  return {
+    ambiguous: Boolean(options.topology && article && etkTopologyAmbiguous(document, operation)),
+    link: (row) => {
       const target = toward(row.wire);
       return target ? `${article}:${row.pin} → ${target}` : "";
-    }
-    const atPin = links.filter((item) => here(obj(item.from), row.pin) || here(obj(item.to), row.pin));
-    const wire = norm(row.wire);
-    // Провод связи назван — он должен быть проводом строки; не назван — связь годится как есть.
-    const named = atPin.filter((item) => norm(item.wire));
-    const matches = named.length ? named.filter((item) => wire && (norm(item.wire) === wire || wire.includes(norm(item.wire)) || norm(item.wire).includes(wire))) : atPin;
-    const ends = matches.map((item) => (here(obj(item.from), row.pin) ? far(obj(item.to)) : far(obj(item.from)))).filter(Boolean);
-    return [...new Set(ends)].join("\n");
+    },
   };
+}
+
+/** Строка «Откуда → куда» гнезда (etkPinLinkInfo без признака неоднозначности) — для прежних вызовов. */
+export function etkPinLinks(document: Row | null | undefined, operation: Row, options: { topology?: boolean } = {}): (row: EtkPinRow) => string {
+  return etkPinLinkInfo(document, operation, options).link;
+}
+
+const ETK_TOPOLOGY_NORM = (text: unknown) => str(text).trim().toLocaleLowerCase("ru-RU").replace(/\s+/g, " ");
+
+/** Узлы схемы документа, которые могут быть разъёмом этой операции: тот же артикул и сторона (узел без стороны годится). */
+function topologyCandidates(document: Row | null | undefined, operation: Row): Row[] {
+  const article = str(operation.connector_article).trim(), side = str(operation.side).trim();
+  if (!article) return [];
+  return list(obj(obj(document).topology).nodes).filter((node) => str(node.conn).trim() === article && (!side || !str(node.side).trim() || str(node.side).trim() === side));
+}
+
+/** У разъёма операции в схеме несколько узлов-кандидатов (одинаковые колодки): какой из них её — неизвестно. */
+export function etkTopologyAmbiguous(document: Row | null | undefined, operation: Row): boolean {
+  return topologyCandidates(document, operation).length > 1;
 }
 
 /** Куда идёт провод от разъёма этой операции по схеме документа (`topology`): другой узел ребра, в котором назван этот провод.
  *  Рёбра несут только названия проводов, без гнёзд: показывается лишь узел («Сростки», «XT30U-F.G.Y»), и только если провод с
- *  таким названием уходит от этого разъёма в одно ребро — иначе неясно, какой из одноимённых проводов куда. */
+ *  таким названием уходит от этого разъёма в одно ребро — иначе неясно, какой из одноимённых проводов куда. Узлов с артикулом
+ *  и стороной операции несколько (одинаковые колодки) — пусто: какой из них её, схема не говорит, догадок нет. */
 export function etkTopologyTarget(document: Row | null | undefined, operation: Row): (wire: string) => string {
-  const article = str(operation.connector_article).trim(), side = str(operation.side).trim();
-  const topology = obj(obj(document).topology), nodes = list(topology.nodes), edges = list(topology.edges);
-  const mine = nodes.find((node) => str(node.conn).trim() === article && (!side || !str(node.side).trim() || str(node.side).trim() === side));
-  if (!article || !mine) return () => "";
-  const id = str(mine.id), norm = (text: unknown) => str(text).trim().toLocaleLowerCase("ru-RU").replace(/\s+/g, " ");
+  const candidates = topologyCandidates(document, operation);
+  if (candidates.length !== 1) return () => "";
+  const edges = list(obj(obj(document).topology).edges);
+  const id = str(candidates[0].id), norm = ETK_TOPOLOGY_NORM;
   const touching = edges.filter((edge) => str(edge.from) === id || str(edge.to) === id);
   return (wire) => {
     const name = norm(wire);
