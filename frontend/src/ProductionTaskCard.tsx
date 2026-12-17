@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ProductionMachinePicker, type MachineSelection } from "./ProductionMachinePicker";
-import { productionApi, type ProductionAssignPlan, type ProductionOperation, type ProductionOperator, type ProductionScheduleVariant, type ProductionSkill, type ProductionTask } from "./api";
+import { productionApi, type ProductionOperation, type ProductionOperator, type ProductionSkill, type ProductionTask } from "./api";
 import { Gantt, type GanttBar, type GanttRow } from "./Gantt";
 import { formatDay, formatMoment } from "./format";
-import { parseServerTime, toLocalInput, toServerWall } from "./serverTime";
+import { parseServerTime, toServerWall } from "./serverTime";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { DowntimeControl } from "./DowntimeControl";
 import { JobPanel } from "./JobPlan";
@@ -12,6 +12,8 @@ import { deadlineChips, feedsText, isNetwork, requiredNote, requiredOf, taskItem
 import { hours } from "./productionShared";
 import { ReworkList, ShortCloseWindow } from "./TaskShortfall";
 import { taskShortfall, type ShortTask } from "./productionShortApi";
+import { assignChecked, cancelConsequences, noticeKind, staleWarning, startProblems, type CheckedPlan, type DatedVariant, type StartNotice } from "./taskCardApi";
+import { ConfirmWindow } from "./TaskCardWindows";
 
 // Мастер площадки ставит только своих (назначенных раньше оставляем, чтобы были видны); без площадки — всех.
 export function ownSite(operators: ProductionOperator[], site: string, task: ProductionTask | null) {
@@ -56,6 +58,8 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
   // Финальный этап сдал часть тиража (брак выше по этапам): мастер закрывает с недостачей, подтвердив число в окне.
   const shortfall = taskShortfall(task as ShortTask);
   const [closingShort, setClosingShort] = useState(false);
+  // Отмена, возврат из «Отменено» и возврат из «Выполнено» — окно ERP с последствиями, не окно браузера (PROD-14).
+  const [confirming, setConfirming] = useState<"cancel" | "restore" | "reopen" | null>(null);
   const refresh = (result?: unknown) => mutate(`short:${task.id}`, async () => result);
   const nameOf = (id: string) => operators.find((operator) => operator.id === id)?.name ?? id;
   const operation = task.operations.find((item) => item.id === operationId) ?? null;
@@ -70,10 +74,11 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
       text: item.operator_ids.map((id) => nameOf(id).split(" ")[0]).join(", "),
     }],
   }));
-  function toggleCancel() {
-    const question = cancelled ? `Вернуть задание ${task.number} в работу?` : `Отменить задание ${task.number}? Операции и назначения останутся в истории.`;
-    if (!window.confirm(question)) return;
-    void mutate(task.id, () => productionApi.cancel(task.id, task.version, !cancelled));
+  function confirmed() {
+    const action = confirming;
+    setConfirming(null);
+    if (action === "reopen") void mutate(`done:${task.id}`, () => productionApi.setDone(task.id, task.version, false));
+    else if (action) void mutate(task.id, () => productionApi.cancel(task.id, task.version, action === "restore"));
   }
   return <div className="panel production-card">
     <button className="secondary small" onClick={back}>← Экран мастера</button>
@@ -87,14 +92,18 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
       {edit && !task.handed_to && <SchedulePlanner task={task} operators={operators} busy={Boolean(busy)} mutate={mutate} />}
       {edit && !task.handed_to && finalDone && <button className="primary small" disabled={Boolean(busy)} onClick={() => void mutate(`done:${task.id}`, () => productionApi.setDone(task.id, task.version, true))}>Отметить «Выполнено»</button>}
       {edit && !task.handed_to && !finalDone && shortfall.good > 0 && <button className="secondary small" disabled={Boolean(busy)} onClick={() => setClosingShort(true)}>Выполнено с недостачей {shortfall.short} шт…</button>}
-      {done && <button className="secondary small" disabled={Boolean(busy)} onClick={() => {
-        if (!window.confirm(`Вернуть задание ${task.number} в работу?`)) return;
-        void mutate(`done:${task.id}`, () => productionApi.setDone(task.id, task.version, false));
-      }}>Вернуть в работу</button>}
-      {!done && <button className="secondary small" disabled={Boolean(busy)} onClick={toggleCancel}>{cancelled ? "Вернуть в работу" : "Отменить задание"}</button>}
+      {done && <button className="secondary small" disabled={Boolean(busy)} onClick={() => setConfirming("reopen")}>Вернуть в работу</button>}
+      {!done && <button className="secondary small" disabled={Boolean(busy)} onClick={() => setConfirming(cancelled ? "restore" : "cancel")}>{cancelled ? "Вернуть в работу" : "Отменить задание"}</button>}
     </div>}
     {!cancelled && !task.handed_to && <ReworkList task={task as ShortTask} canAct={edit} refresh={refresh}
       names={Object.fromEntries(operators.map((operator) => [operator.id, operator.name]))} />}
+    {confirming && <ConfirmWindow
+      title={confirming === "cancel" ? "Отменить задание?" : "Вернуть задание в работу?"}
+      subject={<><b>{task.number} · {taskItemLabel(task)}</b> × {task.quantity}</>}
+      lines={confirming === "cancel" ? cancelConsequences(task, nameOf)
+        : ["Задание снова станет «Запущено», операции и назначения на месте.", ...(confirming === "reopen" ? ["Отметка «Выполнено» снимется."] : [])]}
+      confirmLabel={confirming === "cancel" ? "Отменить задание" : "Вернуть в работу"} cancelLabel={confirming === "cancel" ? "Не отменять" : "Отмена"}
+      danger={confirming === "cancel"} busy={Boolean(busy)} onConfirm={confirmed} close={() => setConfirming(null)} />}
     {closingShort && <ShortCloseWindow task={task as ShortTask} close={() => setClosingShort(false)} refresh={refresh} />}
     {!cancelled && <JobPanel task={task} operators={operators} canEdit={canEdit} busy={Boolean(busy)} mutate={mutate} />}
     <Gantt rows={rows} labelHead="Операция" week={week} onWeekChange={setWeek} holidays={holidays} />
@@ -131,8 +140,11 @@ function AssignCard({ task, operation, tasks, operators, skills, holidays, week,
   close: () => void;
 }) {
   const [selected, setSelected] = useState<string[]>(operation.operator_ids);
-  const [start, setStart] = useState(toLocalInput(operation.planned_start));
-  const [preview, setPreview] = useState<ProductionAssignPlan | null>(null);
+  // Пустой старт — первое свободное время (сервер считает от «сейчас»): сохранённый старт этапа в поле не подставляем.
+  const [start, setStart] = useState("");
+  const [preview, setPreview] = useState<CheckedPlan | null>(null);
+  // Предупреждения о старте, которые сервер вернул вместо записи: ждём «Назначить всё равно» или «Изменить».
+  const [asking, setAsking] = useState<StartNotice[] | null>(null);
   const [planError, setPlanError] = useState("");
   const [machines, setMachines] = useState<MachineSelection | null>(null);
   const machineKey = JSON.stringify([task.id, task.version, operation.id, [...selected].sort()]);
@@ -144,12 +156,25 @@ function AssignCard({ task, operation, tasks, operators, skills, holidays, week,
     setPlanError("");
     if (!selected.length || !machinesReady) { setPreview(null); return; }
     const timer = window.setTimeout(() => {
-      productionApi.assign(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null, true, machines?.bindings)
+      assignChecked(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null, { dry: true, machineBindings: machines?.bindings })
         .then((result) => { if (current === sequence.current) setPreview(result.plan); })
         .catch((reason) => { if (current === sequence.current) { setPreview(null); setPlanError(reason instanceof Error ? reason.message : "План не рассчитан"); } });
     }, 350);
     return () => window.clearTimeout(timer);
   }, [machineKey, machinesReady, JSON.stringify(machines?.bindings), start]);
+
+  const previewLines = preview ? [...new Set([...preview.warnings, ...(preview.notices ?? []).map((item) => item.text)])] : [];
+  // Сначала без записи (`confirm=false`): есть предупреждения о старте — окно подтверждения, иначе назначено сразу.
+  function save(confirm: boolean) {
+    return mutate(operation.id, async () => {
+      if (!machinesReady) return undefined;
+      const result = await assignChecked(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null,
+        { confirm, machineBindings: selected.length ? machines?.bindings : undefined });
+      if (result.plan.saved === false) { setAsking(startProblems(result.plan)); return undefined; }
+      close();
+      return result;
+    });
+  }
 
   const live = tasks.filter((item) => item.status !== "Отменено");
   const rows: GanttRow[] = [];
@@ -178,21 +203,22 @@ function AssignCard({ task, operation, tasks, operators, skills, holidays, week,
 
   return <div className="panel assign-card">
     <div className="manual-stock-head"><div><h2>{task.number} · этап {operation.position} · {operation.stage}</h2><small>{taskItemLabel(task)} × {task.quantity}{requiredNote(task, operation)}{feedsText(task, operation) ? ` · ${feedsText(task, operation)}` : ""} · норма {hours(operation.norm_seconds)} на одного{operation.description ? ` · ${operation.description}` : ""}</small></div><button className="link-button" onClick={close}>Отмена</button></div>
-    <div className="pa-ctl"><label>Плановый старт<input aria-label={`Старт этапа ${operation.position}`} type="datetime-local" value={start} onChange={(event) => setStart(event.target.value)} /></label><small>пусто — первое свободное время выбранных операторов</small></div>
+    <div className="pa-ctl"><label>Плановый старт<input aria-label={`Старт этапа ${operation.position}`} type="datetime-local" value={start} onChange={(event) => setStart(event.target.value)} /></label><small className="tc-hint" role="status">{start
+      ? "время задано вами"
+      : preview?.start ? `первое свободное время: ${formatMoment(preview.start)}` : "пусто — первое свободное время выбранных операторов"}
+      {!start && operation.planned_start ? ` · сейчас стоит ${windowText(operation.planned_start, operation.planned_finish)}` : ""}</small></div>
     <Gantt rows={rows} labelHead="Оператор" week={week} onWeekChange={setWeek} holidays={holidays} />
     {selected.length > 0 && <ProductionMachinePicker selectionKey={machineKey} taskId={task.id} operationId={operation.id}
       version={task.version} operatorIds={selected} onChange={setMachines} />}
     <div className={`pa-plan${planError ? " err" : ""}`} role="status">
       {planError || (!selected.length
         ? `Операторы не выбраны${operation.operator_ids.length ? " — «Назначить» снимет назначение." : "."}`
-        : preview ? <><b>План:</b> {formatMoment(preview.start)} → {formatMoment(preview.finish)}{preview.warnings.length > 0 && <ul>{preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}</> : "Считаю план…")}
+        : preview ? <><b>План:</b> {formatMoment(preview.start)} → {formatMoment(preview.finish)}{previewLines.length > 0 && <ul className="tc-lines warn">{previewLines.map((warning) => <li key={warning}>{warning}</li>)}</ul>}</> : "Считаю план…")}
     </div>
-    <div className="form-actions"><button className="primary" disabled={busy || !machinesReady} onClick={() => void mutate(operation.id, async () => {
-      if (!machinesReady) return;
-      const result = await productionApi.assign(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null, false, selected.length ? machines?.bindings : undefined);
-      close();
-      return result;
-    })}>Назначить</button></div>
+    <div className="form-actions"><button className="primary" disabled={busy || !machinesReady} onClick={() => void save(false)}>Назначить</button></div>
+    {asking && <ConfirmWindow title="Назначить с предупреждениями?" subject={<b>{task.number} · этап {operation.position} · {operation.stage}</b>}
+      lines={asking.map((item) => <><span className="tc-kind">{noticeKind(item.kind)}</span>{item.text}</>)} warn
+      confirmLabel="Назначить всё равно" cancelLabel="Изменить" busy={busy} onConfirm={() => { setAsking(null); void save(true); }} close={() => setAsking(null)} />}
   </div>;
 }
 
@@ -206,7 +232,7 @@ function SchedulePlanner({ task, operators, busy, mutate }: {
   const [show, setShow] = useState(false);
   const [replan, setReplan] = useState(false);
   const [maxCrew, setMaxCrew] = useState(1);
-  const [variants, setVariants] = useState<ProductionScheduleVariant[]>([]);
+  const [variants, setVariants] = useState<DatedVariant[]>([]);
   const [machines, setMachines] = useState<Record<string, MachineSelection>>({});
   const [pick, setPick] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -259,7 +285,8 @@ function SchedulePlanner({ task, operators, busy, mutate }: {
           <td>{formatMoment(operation.start)}</td><td>{formatMoment(operation.finish)}</td>
         </tr>)}
       </tbody></table>}
-      {variant?.warnings.length ? <ul>{variant.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : null}
+      {variant?.outdated && <div className="tc-stale" role="status"><b>План устарел</b>{variant.stale_since ? ` (этап стоял до ${formatMoment(variant.stale_since)})` : ""}{replan ? "." : " — отметьте «пересчитать и уже назначенные этапы»."}</div>}
+      {variant && staleWarning(variant.warnings).rest.length > 0 ? <div className="warning-inline"><ul className="tc-lines warn">{staleWarning(variant.warnings).rest.map((warning) => <li key={warning}>{warning}</li>)}</ul></div> : null}
       {variant?.operations.map((operation) => <div key={operation.operation_id}><h3>{operation.position}. {stages.get(operation.position)}</h3><ProductionMachinePicker selectionKey={machineKey(operation)}
         taskId={task.id} operationId={operation.operation_id} version={task.version} operatorIds={operation.operator_ids}
         onChange={(value) => setMachines((old) => ({ ...old, [operation.operation_id]: value }))} /></div>)}

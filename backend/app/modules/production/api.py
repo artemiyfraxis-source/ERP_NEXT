@@ -191,6 +191,9 @@ class AssignPayload(BaseModel):
     requested_start: datetime | None = None
     dry: bool = False
     machine_bindings: list[MachineBindingPayload] | None = Field(default=None, max_length=100)
+    # None — старый клиент (сохраняется как раньше); False — при предупреждениях о старте не писать, а вернуть их;
+    # True — мастер подтвердил (PB-PAST, PROD-05).
+    confirm: bool | None = None
 
 
 class SharePayload(BaseModel):
@@ -759,6 +762,8 @@ def _variant_result(variant: ScheduleVariant) -> dict:
         "finish": variant.finish.isoformat(),
         "idle_seconds": variant.idle_seconds,
         "warnings": list(variant.warnings),
+        "outdated": bool(getattr(variant, "outdated", False)),
+        "stale_since": stale.isoformat() if (stale := getattr(variant, "stale_since", None)) else None,
         "operations": [{
             "operation_id": str(item.operation_id), "position": item.position,
             "operator_ids": [str(value) for value in item.operator_ids],
@@ -1820,10 +1825,11 @@ def manual_output(
     performer = _performer(uow_factory, principal, payload.operator_id)
     if payload.operator_id is not None and performer is None:
         performer = principal.actor
+    moved: list[str] = []
     box, output, filled, closed = _execution(lambda: record_manual_output(ManualOutputCommand(
         task_id=task_id, operation_id=operation_id, good_quantity=Decimal(payload.good_quantity),
         actor=principal.actor, now=now, performer=performer, fill_inputs=payload.fill_inputs,
-    ), uow_factory()))
+    ), uow_factory(), moved))
     warnings = [f"Записано {_number(box.quantity)} шт на этап {box.operation_position}, коробка {box.code or box.number}."]
     if filled:
         warnings.append("Отбиты готовыми: " + ", ".join(
@@ -1831,6 +1837,7 @@ def manual_output(
         ) + ".")
     if closed:
         warnings.append("Снята открытая работа: " + ", ".join(closed) + ".")
+    warnings.extend(line for line in moved if line not in warnings)
     return {"box": _box_result(box), "output_id": str(output.id), "filled": [_box_result(item) for item in filled], "warnings": warnings}
 
 
@@ -2453,12 +2460,15 @@ def assign(
             actor=principal.actor, now=now, dry=payload.dry,
             machine_bindings=tuple(MachineBinding(item.etk_position, item.machine_id) for item in payload.machine_bindings) if payload.machine_bindings is not None else None,
             allow_missing_machine=True,  # the master's screen shows `warnings` («назначено без станка»)
+            confirm=payload.confirm,
         ), uow_factory())
         result["warnings"] = list(plan.warnings)
         result["plan"] = {
             "start": plan.start.isoformat() if plan.start else None,
             "finish": plan.finish.isoformat() if plan.finish else None,
             "warnings": list(plan.warnings),
+            "notices": [{"kind": item.kind, "text": item.text} for item in getattr(plan, "notices", ())],
+            "saved": bool(getattr(plan, "saved", True)),
         }
         return task
     response = _run(execute)
