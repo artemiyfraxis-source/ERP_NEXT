@@ -224,6 +224,25 @@ def duplex_of(duplex: bool | None, pages: int, source: str) -> bool:
     return pages >= 2 if duplex is None else bool(duplex)
 
 
+def with_blank_for_copies(pdf: bytes, pages: int, copies: int, duplex: bool) -> tuple[bytes, int]:
+    """Двусторонние копии нечётного документа: после последней страницы — пустая того же размера (как у паспортов ОТК),
+    иначе первая страница копии 2 легла бы на оборот последней страницы копии 1. Возвращает (PDF, страниц в нём):
+    `pages` задания и контрольная сумма относятся к дополненному файлу — агент сверяет их с тем, что видит Windows."""
+    if not duplex or copies < 2 or pages % 2 == 0:
+        return pdf, pages
+    from pypdf import PdfReader, PdfWriter
+
+    reader = PdfReader(BytesIO(pdf))
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    box = reader.pages[-1].mediabox
+    writer.add_blank_page(width=float(box.width), height=float(box.height))
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue(), pages + 1
+
+
 def _printer(session, machine_id: str, printer: str, now: datetime):
     from .devices import PrinterRow
 
@@ -247,6 +266,12 @@ def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, sourc
         raise WarehouseValidationError(f"В документе {pages} стр. — печатаем до {PAGES_MAX}")
     if pages * copies > SHEETS_MAX:
         raise WarehouseValidationError(f"{pages} стр. × {copies} копий — больше {SHEETS_MAX} листов за раз")
+    two_sided = duplex_of(duplex, pages, source)
+    pdf, printed = with_blank_for_copies(pdf, pages, copies, two_sided)
+    if printed != pages and printed * copies > SHEETS_MAX:
+        raise WarehouseValidationError(
+            f"{pages} стр. × {copies} копий с двух сторон (с пустой страницей — {printed}) — больше {SHEETS_MAX} листов за раз")
+    pages = printed
     title = " ".join(str(title or "").split())[:255] or "Документ.pdf"
     with uow:
         session = _session(uow)
@@ -257,7 +282,7 @@ def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, sourc
                                   pages=pages, copies=copies, target_machine_id=machine_id, target_printer=printer,
                                   status="pending", error="", idempotency_key=key or None,
                                   fingerprint=request if key else None, color=bool(color) or source == "passport",
-                                  duplex=duplex_of(duplex, pages, source))
+                                  duplex=two_sided)
         session.add(row)
         session.flush()
         view = _view(row)
@@ -284,6 +309,10 @@ def enqueue_all(uow, *, machine_id: str, printer: str, parts: list[tuple[bytes, 
             raise WarehouseValidationError(f"В одном задании не больше {PAGES_MAX} страниц")
         if pages * copies > SHEETS_MAX:
             raise WarehouseValidationError(f"{pages} стр. × {copies} копий — больше {SHEETS_MAX} листов за раз")
+        pdf, printed = with_blank_for_copies(pdf, pages, copies, duplex_of(duplex, pages, source))
+        if printed * copies > SHEETS_MAX:
+            raise WarehouseValidationError(f"{pages} стр. × {copies} копий — больше {SHEETS_MAX} листов за раз")
+        pages = printed
         checked.append((pdf, " ".join(str(title or "").split())[:255] or "Документ.pdf", key, request, pages))
     with uow:
         session = _session(uow)
