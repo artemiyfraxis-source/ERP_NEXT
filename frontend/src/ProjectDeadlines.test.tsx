@@ -17,7 +17,7 @@ const planner: Principal = {
 } as unknown as Principal;
 
 function row(overrides: Partial<DeadlineRow>): DeadlineRow {
-  return { project: "801К.1", customer: "Заказчик", deadline: "2026-12-23", work_days_left: 9, ready: "2026-12-12", planned_finish: null, state: "в срок",
+  return { project: "801К.1", customer: "Заказчик", deadline: "2026-12-23", work_days_left: 9, ready: "2026-12-12", planned_finish: null, ready_lower_bound: false, slack_basis: "прогноз", state: "в срок",
     no_forecast: "", slack_days: 7, hours: 12, stage: "В работе", unassigned: 0, step: "Изготовить 40 шт", owner: "цех", place: "plan",
     burning: false, can: true, ...overrides };
 }
@@ -74,6 +74,21 @@ it("reads once on open and again only by «Обновить»", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
   await screen.findByRole("button", { name: "Обновить" });
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("shows a lower bound, an overdue plan and the button inside the step cell", async () => {
+  const more = [
+    row({ project: "713К.10", state: "не успевает", deadline: "2026-12-01", ready: "2026-12-10", ready_lower_bound: true, slack_days: -7,
+      no_forecast: "ещё не распределено 44 ПФ", planned_finish: "2026-12-08", step: "Распределить 44 ПФ", owner: "мастер", work_days_left: -7, burning: true }),
+  ];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ today: "2026-12-10", rows: more }));
+  render(<ProjectDeadlines principal={planner} openPlan={vi.fn()} />);
+  const table = await screen.findByRole("region", { name: "Сроки проектов" });
+  const late = within(table).getByText("713К.10").closest("tr")!;
+  expect(within(late).getByText("не раньше 10.12")).toHaveAttribute("title", "ещё не распределено 44 ПФ");
+  expect(within(late).getByText("08.12")).toHaveClass("tone-danger");
+  expect(within(late).getByText("08.12")).toHaveAttribute("title", "План просрочен, переставьте");
+  expect(within(late).getByText("Распределить 44 ПФ").parentElement).toContainElement(within(late).getByRole("button", { name: "Распределить…" }));
 });
 
 it("says how many ПФ are not distributed instead of a forecast", () => {

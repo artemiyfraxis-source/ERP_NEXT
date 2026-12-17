@@ -5,7 +5,6 @@ import { EMPTY, formatDay, formatDayMonth } from "./format";
 import { openPlace, visibleNav } from "./navigation";
 import { projectDeadlinesApi, type DeadlineRow, type ProjectDeadlinesData } from "./projectDeadlinesApi";
 import "./shopNow.css";
-import "./projectDeadlines.css";
 
 /* «Сроки проектов» (RD6, макет production 05): планировщик открывает вкладку и сразу видит, какие проекты не успевают,
    на сколько рабочих дней, что их держит, чей это шаг — и, если шаг его, делает его кнопкой в ячейке шага. Две вещи, у
@@ -127,25 +126,26 @@ export function ProjectDeadlines({ principal, openPlan }: ProjectDeadlinesProps)
       hint: "Рабочих дней по календарю цеха от сегодня до срока; красным — горит: не больше 5 или срок прошёл (как в «Проектах»)" },
     // Причина «нет прогноза» — в подсказке (она уже сказана в «Состоянии»), в ячейке — коротко.
     { key: "ready", title: "Прогноз", width: 130, value: (row) => row.ready ?? (row.no_forecast ? `нет прогноза: ${row.no_forecast}` : null),
-      render: (row) => row.ready ? day(row.ready, today)
+      exportValue: (row) => row.ready ? `${row.ready_lower_bound ? "не раньше " : ""}${formatDay(row.ready)}` : row.no_forecast ? `нет прогноза: ${row.no_forecast}` : null,
+      render: (row) => row.ready
+        ? (row.ready_lower_bound ? <span title={row.no_forecast || undefined}>не раньше {day(row.ready, today)}</span> : day(row.ready, today))
         : <span className="muted" title={row.no_forecast || undefined}>{row.no_forecast ? shortReason(row.no_forecast) : EMPTY}</span>,
       hint: "Когда будет готово по «Загрузке»: работа по выданным ЭТК, мощность участков и календарь цеха. Нет прогноза — причина в подсказке ячейки" },
     { key: "planned", title: "По плану", width: 92, value: (row) => row.planned_finish,
-      render: (row) => row.planned_finish ? day(row.planned_finish, today) : <span className="muted">{EMPTY}</span>,
-      hint: "Конец плана: самое позднее окно операций, которые назначил мастер («Применить» в автораспределении). Прогноз «Загрузки» считает по мощности и может отличаться" },
+      render: (row) => !row.planned_finish ? <span className="muted">{EMPTY}</span>
+        : row.planned_finish < today ? <span className="tone-danger" title="План просрочен, переставьте">{day(row.planned_finish, today)}</span>
+        : day(row.planned_finish, today),
+      hint: "Конец плана: самое позднее окно ещё не сделанных операций, которые назначил мастер («Применить» в автораспределении). Прогноз «Загрузки» считает по мощности и может отличаться; красным — план просрочен" },
     { key: "slack", title: "Запас, раб. дн.", numeric: true, width: 96, value: (row) => row.slack_days,
       render: (row) => row.slack_days === null ? <span className="muted">{EMPTY}</span>
-        : <span className={`tone-${STATE_TONE[row.state] ?? "neutral"}`}>{signedDays(row.slack_days)}</span>,
-      hint: "Срок минус прогноз в рабочих днях по календарю цеха: плюс — запас, минус — опоздание. Состояние — из него: меньше 0 — не успевает, 0–2 — риск, от 3 — в срок" },
+        : <span className={`tone-${STATE_TONE[row.state] ?? "neutral"}`} title={row.slack_basis === "план" ? "Считано от конца плана: он позже прогноза" : row.ready_lower_bound ? "Считано от «не раньше»: не всё распределено" : undefined}>{signedDays(row.slack_days)}</span>,
+      hint: "Срок минус конец — позднее из прогноза и конца плана — в рабочих днях по календарю цеха: плюс — запас, минус — опоздание. Состояние — из него: меньше 0 — не успевает, 0–2 — риск, от 3 — в срок" },
     { key: "state", title: "Состояние", width: 118, value: (row) => row.state,
       render: (row) => <span className={`shop-state tone-${STATE_TONE[row.state] ?? "neutral"}`}>{row.state}</span> },
     { key: "owner", title: "Чей шаг", width: 96, wrap: true, value: (row) => row.owner || null },
     // Действие — в ячейке шага, к которому оно относится (PRINCIPLES §3, правка владельца 10.12).
-    { key: "step", title: "Что держит", value: (row) => row.step || null, wrap: true, minWidth: 240, maxWidth: 280, grow: true,
-      render: (row) => <span className="deadline-step">{row.step || EMPTY}</span> },
-    // Кнопка шага — в своей колонке, прижатой к правому краю: на 16″ она всегда на виду.
-    { key: "action", title: "Действие", export: false, value: (row) => (row.can ? stepLabel(row) : row.owner ? `делает ${row.owner}` : null),
-      render: (row) => action(row) ?? <span className="muted">{EMPTY}</span> },
+    { key: "step", title: "Что держит", value: (row) => row.step || null, wrap: true, minWidth: 240, maxWidth: wide ? undefined : 280, grow: true,
+      render: (row) => <span className="deadline-step"><span>{row.step || EMPTY}</span>{action(row)}</span> },
   ];
   const presets: DataPreset<DeadlineRow>[] = [
     { label: "Горят", test: (row) => row.burning },

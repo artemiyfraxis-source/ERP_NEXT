@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from app.modules.production.domain import ProductionStatus
-from app.workflows.project_deadlines_api import NO_FORECAST, forecast_of, planned_finish, unassigned_pf
+from app.workflows.project_deadlines_api import NO_FORECAST, finish_of, planned_finish, unassigned_pf
 
 
 def _op(finish: datetime | None = None, people: int = 0):
@@ -41,7 +41,34 @@ def test_unassigned_counts_pf_and_not_operations():
     assert unassigned_pf(tasks, {}, set()) == {"708К.2": 2}
 
 
+WEEK = frozenset({0, 1, 2, 3, 4})
+TODAY = date(2026, 12, 17)  # четверг
+
+
+def _finish(ready, plan_end, due, unassigned=0, state="в срок"):
+    return finish_of(state, ready, "", plan_end, due, unassigned, TODAY, frozenset(), WEEK)
+
+
 def test_unassigned_work_never_forecasts_today():
-    row = {"status": "в срок", "ready": "2026-12-17", "unknown_operations": 0}
-    assert forecast_of(row, no_etk=False, stage="В работе", unassigned=2) == (NO_FORECAST, None, "не распределено 2 ПФ")
-    assert forecast_of(row, no_etk=False, stage="В работе") == ("в срок", "2026-12-17", "")
+    state, ready, why, slack, bound, _basis = _finish("2026-12-17", None, date(2027, 1, 11), unassigned=2)
+    assert (state, ready, why, slack, bound) == (NO_FORECAST, None, "не распределено 2 ПФ", None, False)
+
+
+def test_overdue_project_with_unassigned_pf_stays_late_with_a_lower_bound():
+    state, ready, why, slack, bound, _basis = _finish("2026-12-17", None, date(2026, 12, 10), unassigned=44)
+    assert (state, ready, slack, bound) == ("не успевает", "2026-12-17", -5, True)
+    assert why == "ещё не распределено 44 ПФ"
+
+
+def test_plan_ending_after_the_deadline_is_not_in_time():
+    state, ready, _why, slack, bound, basis = _finish("2026-12-24", date(2026, 12, 30), date(2026, 12, 28))
+    assert (state, ready, slack, bound, basis) == ("не успевает", "2026-12-24", -2, False, "план")
+    assert _finish("2026-12-24", date(2026, 12, 25), date(2027, 1, 20))[0] == "в срок"
+    assert _finish("2026-12-24", None, date(2027, 1, 20))[5] == "прогноз"
+
+
+def test_planned_finish_ignores_finished_operations():
+    done, open_ = _op(datetime(2026, 12, 30, 9, 0), 1), _op(datetime(2026, 12, 22, 9, 0), 1)
+    tasks = [_task("999К.2", done, open_)]
+    assert planned_finish(tasks, {done.id: Decimal(10)}) == {"999К.2": date(2026, 12, 22)}
+    assert planned_finish(tasks, {done.id: Decimal(10), open_.id: Decimal(10)}) == {}
