@@ -13,7 +13,7 @@ const list = (value: unknown): Row[] => (Array.isArray(value) ? value.filter((it
 const str = (value: unknown) => (value == null ? "" : String(value));
 const comma = (value: string) => value.replace(/(\d)\.(?=\d)/g, "$1,");
 
-export type OpsFigKind = "lace" | "pot" | "sdr2rm" | "housing2rm" | "sealTube";
+export type OpsFigKind = "lace" | "pot" | "sdr2rm" | "housing2rm" | "sealTube" | "tubeLong";
 
 /** Вид рисунка по коду карты (`code`) или виду операции сборщика (`lace`, `pot`); чужая операция — null. */
 export function etkFigOpsKind(operation: Row): OpsFigKind | null {
@@ -23,6 +23,7 @@ export function etkFigOpsKind(operation: Row): OpsFigKind | null {
   if (/^SDR_2RM/i.test(code)) return "sdr2rm";
   if (/^INS_housing_2RM/i.test(code)) return "housing2rm";
   if (/^INS_SEAL_TUBE/i.test(code)) return "sealTube";
+  if (/^INS_TUT_long\b/i.test(code)) return "tubeLong";
   return null;
 }
 
@@ -379,6 +380,34 @@ export function etkFigSealTube(operation: Row): string {
   return figSvg(292, s, "sealTube");
 }
 
+// ---------- Монтаж длинной трубки ----------
+/** Длинная трубка (ПВХ или ТУТ до усадки) на жгуте: контактные концы защищены и торчат слева, трубка надета со свободного
+ *  конца и стоит на расстоянии от разъёма или метки по чертежу. Длина — из операции (`fields.tubeLen` слоя, `fields.wrapLen`
+ *  рукава), трубка — из комплектующих или материала операции; чего нет — плашка «нет в карте», расстояние — «по чертежу». */
+export function etkFigTubeLong(operation: Row): string {
+  const fields = obj(operation.fields);
+  const length = comma(str(fields.tubeLen || fields.wrapLen).trim());
+  const material = obj(list(fields.shrinkMaterials)[0]);
+  const rows = list(operation.components).filter((row) => rowName(row));
+  const tubeName = (rows[0] ? rowName(rows[0]) : "") || str(material.art || material.name || fields.wrapArt || fields.wrapName || fields.tutArt || fields.tutName).trim();
+  const head = connectorHead(operation);
+  const y = 150, tx1 = 250, tx2 = 760;
+  let s = DEFS + fitText(16, 24, `${head ? `${head} · ` : ""}трубка надевается на жгут со свободного конца`, 800, "m");
+  s += bundle(20, FIG_W - 20, y);
+  // Контактные концы: защищены, чтобы не цеплялись за трубку и не царапали её.
+  s += `<rect data-part="contacts" x="20" y="${y - 24}" width="150" height="48" rx="8" fill="rgba(0,176,155,.14)" stroke="#00807a" stroke-width="1.6" stroke-dasharray="5 3"/>`;
+  s += text(95, y - 34, "концы защищены", "b", "middle");
+  s += `<rect data-part="tube" x="${tx1}" y="${y - 30}" width="${tx2 - tx1}" height="60" rx="12" fill="rgba(29,79,145,.22)" stroke="#333" stroke-width="1.8"/>`;
+  s += moveArrow(tx1 - 150, tx1 - 10, y - 52) + text(tx1 - 80, y - 60, "надеть", "m", "middle");
+  s += `<rect data-part="reference" x="${FIG_W - 150}" y="${y - 52}" width="130" height="104" rx="10" fill="#eceff1" stroke="#333" stroke-width="2"/>` +
+    text(FIG_W - 85, y + 4, "разъём / метка", "b", "middle");
+  s += dimLine(tx2, FIG_W - 150, y + 66, { e1: 36, e2: 54, label: "по чертежу" });
+  s += length ? dimLine(tx1, tx2, y + 110, { e1: 90, e2: 90, label: `L ${length} мм` })
+    : chip((tx1 + tx2) / 2 - chipWidth(gapText("длина")) / 2, y + 110, gapText("длина"));
+  s += tubeName ? fitText((tx1 + tx2) / 2, y - 40, tubeName, 480, "l", "middle") : chip((tx1 + tx2) / 2 - chipWidth(gapText("трубка")) / 2, y - 42, gapText("трубка"));
+  return figSvg(y + 140, s, "tubeLong");
+}
+
 /** Рисунок операции 389К.3 по виду; null — операция не из этих видов (рисунок выбирает etkBuiltFigure). */
 export function etkFigOps(operation: Row, config?: Row): string | null {
   switch (etkFigOpsKind(operation)) {
@@ -387,6 +416,7 @@ export function etkFigOps(operation: Row, config?: Row): string | null {
     case "sdr2rm": return etkFigSdr2rm(operation, config);
     case "housing2rm": return etkFigHousing2rm(operation);
     case "sealTube": return etkFigSealTube(operation);
+    case "tubeLong": return etkFigTubeLong(operation);
     default: return null;
   }
 }

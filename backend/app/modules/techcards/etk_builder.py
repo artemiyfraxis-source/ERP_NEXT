@@ -38,7 +38,7 @@ ETK_REBUILD_VERSION = 2
 EQUIPMENT_ID = "equipment_model_id"
 EQUIPMENT_TOOLS = "equipmentTools"
 NO_COMPONENTS = {
-    "SDR_tin", "INS_TUT", "PRS_SLEEVE_coax", "TWIST", "HEAT_TYT_short",
+    "SDR_tin", "INS_TUT", "INS_TUT_long", "PRS_SLEEVE_coax", "TWIST", "HEAT_TYT_short",
     "HEAT_TYT_long", "HEAT_TTK_short", "HEAT_TTK_long", "PRS_MHF",
     "PRS_MHF_LK", "PRS_IDC", "PRS_CAP", "PRS_COPPER", "INS_NEYLON",
     "INS_ПМЛ", "INS_MARK", "INS_CAP", "INS_lock", "INS_гофра_разрез",
@@ -2387,6 +2387,19 @@ def linear_seconds(timing: object, length_m: Decimal) -> Decimal | None:
     return max(machine, hands)
 
 
+def _long_tube_seconds(op: Mapping[str, Any]) -> Decimal | None:
+    """Секунды на одну штуку длинной трубки (рукав трубки ПВХ или слой ТУТ на ветви / стволе — надеть и усадить) по узлам «Погонной» строки
+    БД.ОП (`linearTiming`) и её длине: `wrapLen` рукава или `tubeLen` слоя, мм. None — не такая операция, узлов или длины нет."""
+    operation_type = str(op.get("type") or "")
+    if operation_type == "insWrap" and _sleeve_kind(op) == "tube":
+        length = _decimal(op.get("wrapLen"))
+    elif operation_type in {"insTut", "heatTut"} and op.get("tubeLen"):
+        length = _decimal(op.get("tubeLen"))
+    else:
+        return None
+    return linear_seconds(op.get("linearTiming"), length / 1000) if length > 0 else None
+
+
 def has_time_norm(op: Mapping[str, Any]) -> bool:
     """Whether the operation's source norm (`tOp`, seconds per piece) is given; an explicit 0 is a given norm."""
     raw = op.get("tOp")
@@ -2418,6 +2431,10 @@ def _time(op: Mapping[str, Any], config: Mapping[str, Any], result_name: str) ->
         minutes = linear / 60 if linear is not None else operation_minutes
         units = sum((_decimal(mark.get("qty")) for mark in _mark_items(op)), Decimal(0)) if operation_type == "insMark" else Decimal(1)
         return [{"name": result_name, "norm": _norm(None if minutes is None else minutes * units * quantity)}]
+    if (long_tube := _long_tube_seconds(op)) is not None:
+        # Монтаж длинной трубки (INS_TUT_long, «Погонный»): время от длины трубки — 5 с на место и секунды на метр по узлам
+        # строки БД.ОП, не фиксированная норма короткого рукава. Без узлов или длины — как раньше (`tOp`).
+        return [{"name": result_name, "norm": _norm(long_tube / 60 * _number(op.get("tutCount"), Decimal(1)) * quantity)}]
     if (operation_type in {"cutWire", "cutWireStrip", "cutWireCrimp"} or kind) and wires:
         units = lambda wire: _number(wire.get("qty"), Decimal(1)) * (_number(wire.get("cores"), Decimal(1)) if kind else 1)
         if kind in {"ins", "sdr"} or (kind == "prs" and op.get("side") == "B"):

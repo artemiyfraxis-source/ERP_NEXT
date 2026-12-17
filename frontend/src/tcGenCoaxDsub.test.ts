@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import { autoFillPinout } from "./pinoutCheck";
-import { GEN_RULES_, initState, makeGen, updateEndpoint, type GenData, type GenState } from "./tcGenLogic";
+import { GEN_RULES_GROUPS_, initState, makeGen, updateEndpoint, type GenData, type GenState } from "./tcGenLogic";
 
 // G4 (17.12): коаксиальный кабель без записи БД.ПРОВ («РК 50-2-11») пайкой в D-sub с двух сторон, оплётки — на контакты.
 // Синтетические данные: 6 кабелей, вилки DHS-26M.
@@ -49,7 +49,7 @@ it("before rules 3 the coax is cut as a plain wire — saved cards keep their op
 });
 
 it("rules 3: coax is a screened jacketed cable — rotor programme jacket / braid / dielectric, no defaults invented", () => {
-  expect(GEN_RULES_).toBe(3);
+  expect(GEN_RULES_GROUPS_).toBe(3); // G4 — правила 3; последняя версия (4) — длинная трубка
   const S = state(3);
   const gen = makeGen(D, S);
   expect(gen.isJacketedCable_(S.wires[0])).toBe(true);
