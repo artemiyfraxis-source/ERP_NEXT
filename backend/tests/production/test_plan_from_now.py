@@ -1226,3 +1226,30 @@ def test_share_with_the_machine_chosen_in_the_same_command_waits_for_the_machine
                                     factory())
 
     assert local(plan.start, at(24, 10)) >= at(24, 11)
+
+
+def test_stage_without_input_and_a_past_start_gets_only_the_past_notice(production_api):
+    """#1492: этап без входа со стартом в прошлом — одно предупреждение «в прошлом», без «раньше предыдущего этапа»."""
+    client, operator_id = production_api
+    task = launch_from_card(client, "past-alone-v1", "614К.1", "КБ11", 10, STAGES[:1]).json()["task"]
+
+    _, plan = _assign(UUID(task["id"]), task["version"], UUID(task["operations"][0]["id"]), (operator_id,),
+                      at(21, 9), at(24, 11), confirm=False)
+
+    assert [item.kind for item in plan.notices] == ["past"]
+    assert not [text for text in plan.warnings if "предыдущего этапа" in text]
+
+
+def test_stage_with_an_unready_input_gets_one_before_previous_notice(production_api):
+    """Этап с входом, который ещё не готов: ровно одно «before_previous»."""
+    client, operator_id = production_api
+    clock(at(21, 9))
+    people((SECOND, "second"))
+    task = launch_from_card(client, "past-input-v2", "614К.1", "КБ12", 10, STAGES[:2]).json()["task"]
+    task = assign(client, task, 1, (SECOND,), "2026-09-24T14:00:00+03:00")["task"]
+
+    _, plan = _assign(UUID(task["id"]), task["version"], UUID(operation(task, 2)["id"]), (operator_id,),
+                      at(24, 12), at(24, 11), confirm=False)
+
+    assert [item.kind for item in plan.notices] == ["before_previous"]
+    assert sum("предыдущего этапа" in text for text in plan.warnings) == 1

@@ -706,6 +706,12 @@ def assign_task(command: AssignProductionCommand, uow: UnitOfWork) -> tuple[Prod
         if not clashes:
             break
         earliest = max(clashes)
+    # «Старт раньше окончания предыдущего этапа» (plan_operation сравнивает с earliest, где есть и «сейчас») — только
+    # если предыдущий этап есть и старт раньше его конца; старт в прошлом у этапа без входа — это «в прошлом», один раз.
+    previous_finish = max(previous_finishes, default=None)
+    if plan.start is not None and (previous_finish is None or _same_timezone(plan.start, previous_finish) >= previous_finish):
+        plan = replace(plan, warnings=tuple(
+            text for text in plan.warnings if text != "Старт раньше окончания предыдущего этапа"))
     # Сроки других операций пришли из базы: SQLite отдаёт их без пояса, PostgreSQL — с поясом. Новый план
     # пишется в той же форме, иначе сроки задания не сравнить между собой.
     stored = next((
