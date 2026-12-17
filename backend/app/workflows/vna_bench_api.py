@@ -101,7 +101,8 @@ from app.modules.warehouse import document_print
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.domain import WarehouseValidationError
 from app.shared.clock import MOSCOW, as_utc
-from app.shared.http_auth import Principal, require_section
+from app.shared.http_auth import Principal
+from app.workflows.otk_passport_print import passport_queue_principal
 from app.shared.stored_files import file_response
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
@@ -4394,9 +4395,8 @@ def _issue_passport(uow, row, run, body: dict, last, principal, now) -> None:
 # у «Печать паспорта» ОТК. Просмотр до выдачи помечен «ПРОСМОТР — паспорт не выдан». Выдача и печать — разные
 # транзакции: сбой печати выдачу не отменяет. Электронного паспорта (QR) нет — у своей сборки нет записи изделия.
 
-adhoc_print_principal = require_section(("quality", "production"), "edit",
-                                        detail="Печатают паспорта на принтер ОТК разделы «ОТК» и «Производство» с правом правки.")
-AdhocPrinter = Annotated[Principal, Depends(adhoc_print_principal)]
+# Тот же затвор, что у «Печать паспорта» КБ (контракт уровней доступа: `passports_print`).
+AdhocPrinter = Annotated[Principal, Depends(passport_queue_principal)]
 Warehouse = Annotated[Callable, Depends(warehouse_uow_factory)]
 
 
@@ -4437,27 +4437,17 @@ def _passport_file(body: dict) -> tuple[bytes, str]:
 
 
 @router.get(PREFIX + "/sessions/{session_id}/items/{item_id}/passport.pdf")
-def adhoc_passport_pdf(session_id: UUID, item_id: str, principal: Person, now: Now, factory: ReadFactory,
-                       writer: Factory, refs_factory: Refs, download: bool = False):
+def adhoc_passport_pdf(session_id: UUID, item_id: str, _principal: Person, now: Now, factory: ReadFactory,
+                       refs_factory: Refs, download: bool = False):
     """«Открыть PDF» / «Посмотреть»: паспорт своей сборки в виде паспорта КБ; не выдан — лист «ПРОСМОТР»; выдан — из
-    тела, сохранённого при выдаче. Выданный раньше без тела: открывший, кто вправе выдавать, сохраняет его лист."""
+    тела, сохранённого при выдаче. GET ничего не пишет: тело паспорта, выданного до его хранения, сохраняет первая печать
+    (`POST …/passport/print`) или `POST …/passport`; до того лист считается заново."""
     refs = _refs_or_none(refs_factory)
     with _refusals(), factory() as uow:
         row = uow.session.get(VnaSessionRow, session_id)
         run = _adhoc_run(row, item_id)
         body, _last, rows = _adhoc_passport(uow, row, run, now, refs)
-        issued = _passport_issued(rows)
-        body["adhoc"]["preview"] = issued is None
-        keep = issued is not None and not issued.get("body") and _may_issue(uow, session_id, principal)
-    if keep:
-        with _refusals(), writer() as uow:
-            row = uow.session.get(VnaSessionRow, session_id)
-            VnaSessionRepository(uow.session).lock(row)
-            run = _adhoc_run(row, item_id)
-            body, _last, rows = _adhoc_passport(uow, row, run, now, refs)
-            _keep_body(uow, rows, body)
-            uow.commit()
-            body["adhoc"]["preview"] = False
+        body["adhoc"]["preview"] = _passport_issued(rows) is None
     content, name = _passport_file(body)
     return file_response(content, name, download=download)
 
@@ -4507,19 +4497,20 @@ def print_adhoc_passport(session_id: UUID, item_id: str, payload: AdhocPrintInpu
 
 @router.get(PREFIX + "/sessions/{session_id}/items/{item_id}/passport/print")
 def adhoc_passport_print_state(session_id: UUID, item_id: str, _principal: Person, now: Now, factory: ReadFactory,
-                               warehouse: Warehouse) -> dict:
+                               request: Request) -> dict:
     """Последнее задание печати паспорта своей сборки: принтер и состояние; не печатался — `{"job": null}`."""
     with _refusals(), factory() as uow:
         row = uow.session.get(VnaSessionRow, session_id)
         run = _adhoc_run(row, item_id)
         issued = _passport_issued(VnaSessionRepository(uow.session).items(row.id, run["run_id"])) or {}
     printed = issued.get("printed")
-    if not printed:
-        return {"job": None}
+    warehouse = getattr(request.app.state, "warehouse_uow_factory", None)
+    if not printed or not callable(warehouse):   # склад не настроен — заданий печати не видно, это не ошибка
+        return {"job": None, "printer": (printed or {}).get("printer")}
     try:
-        return {"job": document_print.job(warehouse(), UUID(printed["job_id"]), now)}
+        return {"job": document_print.job(warehouse(), UUID(printed["job_id"]), now), "printer": printed.get("printer")}
     except KeyError:
-        return {"job": None}
+        return {"job": None, "printer": printed.get("printer")}
 
 
 def _adhoc_loss(desc: dict, data: TwoPort, top_mhz: float) -> tuple[float | None, float | None]:

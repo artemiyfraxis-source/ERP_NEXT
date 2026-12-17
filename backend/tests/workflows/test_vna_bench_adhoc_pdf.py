@@ -286,7 +286,7 @@ def test_the_calibration_day_is_the_measurements_not_the_sessions_later_one(otk)
     assert f"{day:%d.%m.%Y}" in sheet and f"{day + timedelta(days=5):%d.%m.%Y}" not in sheet
 
 
-def test_a_passport_issued_before_the_body_is_stored_by_a_person_who_may_issue_not_by_a_viewer(otk, monkeypatch):
+def test_a_passport_issued_before_the_body_is_stored_on_the_first_print_never_by_a_get(otk, monkeypatch):
     item = measured(otk)
     post(otk, session_path(state(otk), f"/items/{item['id']}/passport"))
     with otk["sessions"]() as session:   # выдан прежней версией: тела нет
@@ -299,7 +299,10 @@ def test_a_passport_issued_before_the_body_is_stored_by_a_person_who_may_issue_n
         response = otk["admin"].get(URL + f"/sessions/{state(otk)['session']['id']}/items/{item['id']}/passport.pdf")
         assert response.status_code == 200, response.text
     assert "body" not in stored(otk)   # просмотр не сохраняет
-    pdf(otk, item)   # открыл тот, кто вправе выдавать — тело сохранено
+    pdf(otk, item)
+    assert "body" not in stored(otk)   # GET ничего не пишет — даже у того, кто вправе выдавать (контракт чтения)
+    choose(otk)
+    print_(otk, item, issue=False)   # первая печать сохраняет тело
     assert stored(otk)["body"]["product"]["factory_number"] == "FRX.M.X.SMSF.1"
 
 
