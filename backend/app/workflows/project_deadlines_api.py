@@ -87,7 +87,7 @@ def blocking_step(*, blocker: str, blocker_text: str, next_step: str, unknown_op
     if next_step == "Набрать комплект":
         return Step(next_step, WAREHOUSE, PLACE_KITTING)
     if unassigned:
-        return Step(f"Распределить {unassigned} оп.", MASTER, PLACE_PLAN)
+        return Step(f"Распределить {unassigned} ПФ", MASTER, PLACE_PLAN)
     if next_step == "Запустить в цех":
         return Step(next_step, MASTER, PLACE_PLAN)
     if next_step.startswith("Изготовить") or next_step == "Сдать в ОТК":
@@ -163,19 +163,61 @@ def forecast_of(row: dict | None, *, no_etk: bool, stage: str, zero: int = 0) ->
     return status, row["ready"], ""
 
 
-def unassigned_operations(tasks, made: dict, grouped: set) -> dict[str, int]:
-    """Операций запущенных заданий без исполнителя по проектам — без сделанных (сдано не меньше нужного) и без операций
-    групп резки (их назначают группой)."""
+def finish_of(state: str, ready: str | None, why: str, plan_end: date | None, due: date | None, unassigned: int,
+              today: date, holidays, weekdays) -> tuple[str, str | None, str, int | None, bool, str]:
+    """(состояние, дата «прогноза», почему нет прогноза, запас раб. дн., «не раньше», основа запаса: «прогноз»/«план»).
+
+    Конец — позднее из прогноза «Загрузки» и конца плана (PROD-10): план, заканчивающийся после срока, не «в срок».
+    Есть нераспределённые ПФ — «Загрузка» ставит их на любую свободную мощность (на сегодня), и её дата — лишь нижняя
+    граница: уже позже срока — остаётся «не успевает» («не раньше»), иначе даты нет — «не распределено N ПФ»."""
+    forecast = date.fromisoformat(ready) if ready else None
+    if unassigned:
+        # Неготовая работа не кончится раньше сегодня: нижняя граница — позднее из сегодня, прогноза и конца плана.
+        floor = max(item for item in (today, forecast) if item)
+        bound = max(floor, plan_end) if plan_end else floor
+        slack = work_days_left(due, bound, holidays, weekdays) if due else None
+        if slack is not None and slack < 0:
+            return LATE, bound.isoformat(), f"ещё не распределено {unassigned} ПФ", slack, True, \
+                "план" if plan_end and plan_end > floor else "прогноз"
+        return NO_FORECAST, None, f"не распределено {unassigned} ПФ", None, False, ""
+    end = max((item for item in (forecast, plan_end) if item), default=None) if forecast else None
+    slack = work_days_left(due, end, holidays, weekdays) if due and end else None
+    basis = "план" if plan_end and forecast and plan_end > forecast else "прогноз"
+    if due is None:
+        return (state if state == NO_FORECAST else "без срока"), ready, why, None, False, basis
+    if slack is not None:
+        return slack_state(slack), ready, why, slack, False, basis
+    return state, ready, why, None, False, basis
+
+
+def unassigned_pf(tasks, made: dict, grouped: set) -> dict[str, int]:
+    """ПФ (задания) запущенных заданий проекта, где есть операция без исполнителя, — как считает доска: по ПФ, не по
+    операциям. Без сделанных операций (сдано не меньше нужного) и без операций групп резки (их назначают группой)."""
     found: dict[str, int] = {}
     for task in tasks:
         if task.status is not ProductionStatus.RUNNING or task.handed_to:
             continue
-        free = sum(1 for operation in task.operations
-                   if not operation.operator_ids and operation.id not in grouped
-                   and made.get(operation.id, ZERO) < task.required_units(operation.id))
-        if free:
+        if any(not operation.operator_ids and operation.id not in grouped
+               and made.get(operation.id, ZERO) < task.required_units(operation.id) for operation in task.operations):
             project = normalize_project_number(task.project)
-            found[project] = found.get(project, 0) + free
+            found[project] = found.get(project, 0) + 1
+    return found
+
+
+def planned_finish(tasks, made: dict | None = None) -> dict[str, date]:
+    """Конец плана проекта: самое позднее плановое окно ещё не сделанных операций запущенных заданий (то, что назначил
+    мастер); сделанная операция (сдано не меньше нужного) в план не входит."""
+    made = made or {}
+    found: dict[str, date] = {}
+    for task in tasks:
+        if task.status is not ProductionStatus.RUNNING:
+            continue
+        for operation in task.operations:
+            if operation.planned_finish is None or made.get(operation.id, ZERO) >= task.required_units(operation.id):
+                continue
+            project, end = normalize_project_number(task.project), operation.planned_finish.date()
+            if project not in found or end > found[project]:
+                found[project] = end
     return found
 
 
@@ -231,7 +273,8 @@ def deadlines(
     cards_of: dict[str, list] = {}
     for card in facts.cards:
         cards_of.setdefault(normalize_project_number(card.project), []).append(card)
-    unassigned = unassigned_operations(tasks, done_by_operation, grouped)
+    unassigned = unassigned_pf(tasks, done_by_operation, grouped)
+    plan_end = planned_finish(tasks, done_by_operation)
     # Нормы без времени — только у проектов без строки «Загрузки» (там их считает сама «Загрузка»).
     missing = {project for project in [*in_plan, *outside] if project not in by_project and project not in no_etk}
     zero = zero_norms([card for card in facts.cards if normalize_project_number(card.project) in missing],
@@ -259,13 +302,11 @@ def deadlines(
         ) if stage is not None else ""
         state, ready, why = forecast_of(work, no_etk=project in no_etk, stage=stage_name, zero=zero.get(project, 0))
         due = project_deadline(entry, snapshot, cards_of.get(project, []))
-        left, hot, slack = timing(due, date.fromisoformat(ready) if ready else None, today, days_off, weekdays)
+        left, hot, _slack = timing(due, None, today, days_off, weekdays)
+        state, ready, why, slack, lower_bound, basis = finish_of(
+            state, ready, why, plan_end.get(project), due, unassigned.get(project, 0), today, days_off, weekdays)
         if made_facts := (extra.get(kitset.project) if kitset else None):
             hot = made_facts.burning  # та же строка, что в «Проектах»
-        if due is None and state != NO_FORECAST:
-            state = "без срока"
-        elif slack is not None:
-            state = slack_state(slack)  # из запаса в рабочих днях, не из календарных дней «Загрузки»
         step = blocking_step(
             blocker=blocker, blocker_text=entry.blocker.text if entry and entry.blocker else "",
             next_step=next_text,
@@ -276,7 +317,7 @@ def deadlines(
             "project": name,
             "customer": (work or {}).get("customer") or (snapshot.customer if snapshot else "") or (kitset.customer if kitset else ""),
             "deadline": due.isoformat() if due else None, "work_days_left": left, "burning": hot,
-            "ready": ready, "state": state, "no_forecast": why,
+            "ready": ready, "ready_lower_bound": lower_bound, "slack_basis": basis, "planned_finish": plan_end[project].isoformat() if project in plan_end else None, "state": state, "no_forecast": why,
             "slack_days": slack, "hours": (work or {}).get("hours"),
             "stage": stage_name, "unassigned": unassigned.get(project, 0),
             "step": step.text if step else "", "owner": step.owner if step else "", "place": step.place if step else "",
