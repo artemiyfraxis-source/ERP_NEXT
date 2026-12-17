@@ -172,11 +172,13 @@ def finish_of(state: str, ready: str | None, why: str, plan_end: date | None, du
     граница: уже позже срока — остаётся «не успевает» («не раньше»), иначе даты нет — «не распределено N ПФ»."""
     forecast = date.fromisoformat(ready) if ready else None
     if unassigned:
-        bound = max((item for item in (forecast, plan_end) if item), default=None)
-        slack = work_days_left(due, bound, holidays, weekdays) if due and bound else None
+        # Неготовая работа не кончится раньше сегодня: нижняя граница — позднее из сегодня, прогноза и конца плана.
+        floor = max(item for item in (today, forecast) if item)
+        bound = max(floor, plan_end) if plan_end else floor
+        slack = work_days_left(due, bound, holidays, weekdays) if due else None
         if slack is not None and slack < 0:
             return LATE, bound.isoformat(), f"ещё не распределено {unassigned} ПФ", slack, True, \
-                "план" if plan_end and (forecast is None or plan_end > forecast) else "прогноз"
+                "план" if plan_end and plan_end > floor else "прогноз"
         return NO_FORECAST, None, f"не распределено {unassigned} ПФ", None, False, ""
     end = max((item for item in (forecast, plan_end) if item), default=None) if forecast else None
     slack = work_days_left(due, end, holidays, weekdays) if due and end else None

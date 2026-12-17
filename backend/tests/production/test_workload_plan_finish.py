@@ -60,6 +60,22 @@ def test_overdue_project_with_unassigned_pf_stays_late_with_a_lower_bound():
     assert why == "ещё не распределено 44 ПФ"
 
 
+def test_unassigned_bound_is_never_earlier_than_today():
+    # Срок прошёл, дат нет вовсе (нет строки «Загрузки», плана нет): не раньше сегодня — «не успевает».
+    state, ready, _why, slack, bound, basis = _finish(None, None, date(2026, 12, 10), unassigned=3)
+    assert (state, ready, slack, bound, basis) == ("не успевает", "2026-12-17", -5, True, "прогноз")
+    # Единственная дата — уже прошедший конец плана: граница всё равно сегодня.
+    state, ready, _why, slack, bound, basis = _finish(None, date(2026, 12, 9), date(2026, 12, 10), unassigned=3)
+    assert (state, ready, slack, bound, basis) == ("не успевает", "2026-12-17", -5, True, "прогноз")
+    # План позже сегодня и прогноза — он и основа.
+    assert _finish("2026-12-18", date(2026, 12, 24), date(2026, 12, 21), unassigned=1)[5] == "план"
+
+
+def test_unassigned_with_the_deadline_ahead_and_no_dates_stays_without_forecast():
+    state, ready, why, slack, bound, _basis = _finish(None, None, date(2027, 1, 11), unassigned=3)
+    assert (state, ready, why, slack, bound) == (NO_FORECAST, None, "не распределено 3 ПФ", None, False)
+
+
 def test_plan_ending_after_the_deadline_is_not_in_time():
     state, ready, _why, slack, bound, basis = _finish("2026-12-24", date(2026, 12, 30), date(2026, 12, 28))
     assert (state, ready, slack, bound, basis) == ("не успевает", "2026-12-24", -2, False, "план")
