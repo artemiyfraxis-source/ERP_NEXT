@@ -275,10 +275,11 @@ export function AdhocRow({ target, locked, onPick }: {
     }, 300);
     return () => window.clearTimeout(timer);
   }, [missing, a, b, draft.cable, length]);
-  // Норма посчитана — сборка выбрана (без кнопки); поля стали неполными — выбор снимается.
+  // Норма посчитана — сборка выбрана (без кнопки); поля стали неполными — выбор снимается. Нормы по базе нет — мерить всё
+  // равно можно: сервер снимает КСВН без оценки, а годность решает контролёр (`NO_NORM_REASON` в vna_bench_api.py).
   useEffect(() => {
     if (locked || !dirty.current) return;
-    const next: VnaBenchTarget | null = !missing && a && b && length !== null && norm?.status === "ok"
+    const next: VnaBenchTarget | null = !missing && a && b && length !== null && norm
       ? { kind: "adhoc", connector_a: a.article, connector_b: b.article, cable: draft.cable.trim(), length_mm: length } : null;
     const nextKey = next ? benchTargetKey(next) : "";
     if (nextKey === picked.current || (!next && norm === null && !missing)) return;
@@ -314,6 +315,6 @@ export function AdhocRow({ target, locked, onPick }: {
         : !norm ? <p className="machine-muted" role="status">Считаю норму…</p>
           : norm.status === "ok" ? <p className="vna-config-norm">Норма по комплектующим: <b className="num">{normLine(norm)}</b>
             {norm.s21Db !== null ? <span className="num"> · затухание S21 ≈ {formatNumber(norm.s21Db, { digits: 2 })} дБ (справочно)</span> : null}</p>
-            : <p className="warning-inline" role="status">Норма не определена — {norm.reason || "нет данных разъёмов"}. Без нормы замер не оценивается.</p>}
+            : <p className="warning-inline" role="status">Норма не определена — {norm.reason || "нет данных разъёмов"}. Измерить можно: ERP снимет КСВН без оценки, а годность решит контролёр.</p>}
   </>;
 }

@@ -6196,6 +6196,215 @@
    "verified": true
   },
   {
+   "name": "RG-174 Baltic Signal BS5501",
+   "maker": "Baltic Signal",
+   "article": "BS5501",
+   "type": "RG-174",
+   "family": "Baltic Signal «Кабель RG-174 50 Ом»: многопроволочная медная жила, сшитый полиэтилен, оболочка ПВХ",
+   "construction": {
+    "core": {
+     "material": "медь витая",
+     "d_mm": 0.48
+    },
+    "dielectric": {
+     "material": "сшитый полиэтилен",
+     "d_mm": 1.52
+    },
+    "shield": {
+     "type": "оплётка омеднённый алюминий лужёный",
+     "d_mm": 1.9
+    },
+    "jacket": {
+     "material": "оболочка ПВХ",
+     "d_mm": 2.8
+    }
+   },
+   "rated_span": {
+    "from_mhz": 0,
+    "to_ghz": 3
+   },
+   "max_operating_note": "паспорт Baltic Signal: «Рабочая частота, МГц 0–3000»; таблица затухания опубликована до 3000 МГц",
+   "vna_span": {
+    "to_ghz": 3,
+    "note": "верх — рабочая частота по паспорту изготовителя"
+   },
+   "attenuation_temp_c": null,
+   "attenuation": [
+    {
+     "freq_mhz": 150,
+     "value": 34.3,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 280,
+     "value": 48.6,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 350,
+     "value": 53.5,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 400,
+     "value": 58.0,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 800,
+     "value": 92.3,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 900,
+     "value": 101.7,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 1200,
+     "value": 119.8,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 1500,
+     "value": 134.0,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 1800,
+     "value": 146.7,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 1900,
+     "value": 150.6,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 2000,
+     "value": 158.3,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 2500,
+     "value": 173.7,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 2700,
+     "value": 185.4,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    },
+    {
+     "freq_mhz": 3000,
+     "value": 194.3,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "basis": "паспорт Baltic Signal, таблица «Затухание (на 100 м)»; условия паспорта: +15…+30 °C, влажность 40–80 %"
+    }
+   ],
+   "params": {
+    "impedance_ohm": 50,
+    "capacitance_pf_m": 101,
+    "velocity_pct": 66,
+    "return_loss_db": 20,
+    "shielding_db": 40,
+    "bend_static_mm": 15,
+    "bend_dynamic_mm": 50,
+    "temp_min_c": -60,
+    "temp_max_c": 70,
+    "weight_g_m": 15
+   },
+   "param_notes": {
+    "construction": "жила медь 0,48 (7 × 0,16); диэлектрик сшитый полиэтилен 1,52; экран — проволочная оплётка из лужёного омеднённого алюминия 64 × 0,10, 1,9; оболочка ПВХ 2,8, чёрная",
+    "return_loss_db": "≥ 20 дБ",
+    "shielding_db": "≥ 40 дБ",
+    "bend": "однократный 15 мм, многократный 50 мм (страница спецификации)",
+    "temperature": "рабочая −60…+70 °C, монтаж −20…+50 °C, хранение −60…+70 °C",
+    "dc_resistance": "жила 130 Ом/км, внешний проводник 55 Ом/км; сопротивление изоляции 500 МОм/км",
+    "voltage": "испытательное напряжение изоляции 1000 В; пробой оболочки 1000 В (рабочее не указано)",
+    "mechanical": "усилие на разрыв 50 Н; стойкость к сдавливанию 10 Н; бухта 100 м; 1,5 кг/100 м"
+   },
+   "notes_ru": "Тот же паспорт выдаёт ГСМ Репитеры к своему арт. 1640 «Кабель RG-174 50 Ом».",
+   "sources": [
+    "https://baltic-signal.ru/catalog/accessories/kabel/kabel-rg-174-50-om/",
+    "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf"
+   ],
+   "documents": [
+    {
+     "title": "Паспорт Baltic Signal RG-174",
+     "url": "https://baltic-signal.ru/upload/shop_3/1/5/5/item_1550/shop_property_file_1550_2559.pdf",
+     "kind": "passport"
+    },
+    {
+     "title": "Страница изготовителя, арт. BS5501",
+     "url": "https://baltic-signal.ru/catalog/accessories/kabel/kabel-rg-174-50-om/",
+     "kind": "page"
+    },
+    {
+     "title": "Спецификация у ГСМ Репитеры (тот же паспорт Baltic Signal)",
+     "url": "https://gsm-repiteri.ru/files/2024/07/cable-rg-174-specifikacii.pdf",
+     "kind": "datasheet"
+    }
+   ],
+   "confidence": "высокая",
+   "verified": true
+  },
+  {
    "name": "RG-405 CF-086-50-FEP Baltic Signal BS8046",
    "maker": "Baltic Signal",
    "article": "BS8046",

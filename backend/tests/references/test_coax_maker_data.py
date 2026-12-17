@@ -99,7 +99,8 @@ def test_the_committed_cards_carry_mil_maxima_and_the_new_type_cards():
     # a return loss only where a maker's document gives it (MIL SRL stays a note — owner's decision)
     with_rl = {name for name, card in cards.items() if card.params.get("return_loss_db") is not None}
     assert with_rl == {"RG-58 C/U", "RG-58 A/U Baltic Signal BS1872", "5D-FB CCA PVC Baltic Signal BS1896",
-                       "8D-FB CCA PVC Baltic Signal BS1919", "RG-316 Baltic Signal BS3036"}
+                       "8D-FB CCA PVC Baltic Signal BS1919", "RG-316 Baltic Signal BS3036",
+                       "RG-174 Baltic Signal BS5501"}
     assert "structural_return_loss" in cards["RG-316"].param_notes
 
 
