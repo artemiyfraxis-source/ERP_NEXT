@@ -116,21 +116,21 @@ export function SupplyTab({ project, canOrder, canSeeStock, deadline }: {
       render: (line: SupplyLine) => isShort(line)
         ? <label className="sel-hit"><input type="checkbox" aria-label={`Заказать ${choiceLabel(line)}`} checked={picked.has(lineKey(line))} onChange={(event) => toggle(lineKey(line), event.target.checked)} /></label>
         : null }] : []),
-    { key: "art", title: "Артикул КД", width: 170, wrap: true, value: (line) => line.art, render: (line) => <strong>{choiceLabel(line)}</strong> },
+    { key: "art", title: "Артикул КД", width: 130, wrap: true, value: (line) => line.art, render: (line) => <strong>{choiceLabel(line)}</strong> },
     // Источник имени — подсказкой (справочник / склад / спецификация / сайт); без имени — «—» и почему.
-    { key: "name", title: "Наименование", width: 260, value: (line) => line.name, wrap: true,
+    { key: "name", title: "Наименование", width: 210, value: (line) => line.name, wrap: true,
       render: (line) => line.name
         ? <span title={line.name_hint || undefined}>{line.name}</span>
         : <span className="supply-unknown" title={line.name_hint || undefined}>— <small>артикул неизвестен</small></span> },
     // «Стадия» одним словом сразу за именем (владелец 12.10.2026): цифры за ней — в подсказке.
-    { key: "stage", title: "Стадия", width: 165, wrap: true, filter: true, value: (line) => stageText(line),
+    { key: "stage", title: "Стадия", width: 110, wrap: true, filter: true, value: (line) => stageText(line),
       render: (line) => <span className={`tone-${line.state_tone || "neutral"}`} title={stateHint(line) || undefined}>{stageText(line)}</span> },
-    { key: "need", title: "Нужно", width: 96, value: (line) => line.need, numeric: true, render: (line) => qty(line.need, line) },
-    { key: "free", title: "Свободно", width: 90, value: (line) => zeroDash(line.free), numeric: true, render: (line) => qty(line.free, line), hint: "Свободно на складе, с резервами самого проекта" },
+    { key: "need", title: "Нужно", width: 84, value: (line) => line.need, numeric: true, render: (line) => qty(line.need, line) },
+    { key: "free", title: "Свободно", width: 84, value: (line) => zeroDash(line.free), numeric: true, render: (line) => qty(line.free, line), hint: "Свободно на складе, с резервами самого проекта" },
     // Ключевые — до «Возможно есть» (влезают в 16"), разбивка «Без ГРН / В закупке / В комплектации» — за ней.
-    { key: "short", title: "Не хватает", width: 110, value: (line) => zeroDash(line.short), numeric: true,
+    { key: "short", title: "Не хватает", width: 100, value: (line) => zeroDash(line.short), numeric: true,
       render: (line) => isShort(line) ? <strong className="tone-danger">{qty(line.short, line)}</strong> : <span className="muted">—</span> },
-    ...(canSeeStock ? [{ key: "maybe", title: "Возможно есть", width: 200, wrap: true,
+    ...(canSeeStock ? [{ key: "maybe", title: "Возможно есть", width: 190, wrap: true,
       hint: "Партии склада, которые могут быть этой позицией: тот же артикул или похожий",
       value: (line: SupplyLine) => offered(line)?.items[0]?.grn ?? "",
       render: (line: SupplyLine) => {
@@ -148,8 +148,8 @@ export function SupplyTab({ project, canOrder, canSeeStock, deadline }: {
     { key: "off_book", title: "Без ГРН", width: 90, hidden: narrow, value: (line) => zeroDash(line.off_book || "0"), numeric: true, render: (line) => qty(line.off_book || "0", line), hint: "Закупка отметила «Есть на складе, без ГРН»: лежит на полке, но не заведено в партию и не в резерве" },
     { key: "ordered", title: "В закупке", width: 96, hidden: narrow, value: (line) => zeroDash(line.ordered), numeric: true, render: (line) => qty(line.ordered, line), hint: "Заявки и строки закупки проекта, ещё не принятые" },
     { key: "kitted", title: "В комплектации", width: 140, hidden: narrow, value: (line) => zeroDash(line.kitted), numeric: true, render: (line) => qty(line.kitted, line), hint: "В резерве или выдано по комплектации проекта" },
-    { key: "unit", title: "Ед.", width: 48, hidden: true, value: (line) => line.unit },
-    { key: "kbs", title: "КБ", width: 130, value: (line) => line.kbs.join(" · "),
+    { key: "unit", title: "Ед.", width: 48, hidden: true, export: true, value: (line) => line.unit },
+    { key: "kbs", title: "КБ", width: 110, value: (line) => line.kbs.join(" · "),
       render: (line) => <span title={line.kbs.length > 3 ? line.kbs.join(", ") : undefined}>{kbsText(line.kbs)}</span> },
     { key: "rows", title: "Строк", width: 64, hidden: true, value: (line) => line.rows.length || "—", numeric: true },
   ];

@@ -63,6 +63,22 @@ describe("«Снабжение» проекта", () => {
     vi.unstubAllGlobals();
   });
 
+  it("Excel: «Ед.» скрыта на экране, но выгружается", async () => {
+    let blob: Blob | null = null;
+    vi.spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:x"; });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    render(<SupplyTab project="713К.4" canOrder canSeeStock={false} deadline={shift(30)} />);
+    await screen.findByText("Колодка XHP-4");
+    expect(screen.queryByRole("columnheader", { name: /^Ед\.$/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+    const [head, first] = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer()).split("\r\n");
+    expect(head.split("\t")).toContain("Ед.");
+    const cells = first.split("\t");
+    expect(cells[head.split("\t").indexOf("Ед.")]).toBe("ШТ.");
+    expect(cells[head.split("\t").indexOf("Нужно")]).toBe("40");
+  });
+
   it("kbsText: до трёх — списком, больше — «+N»", () => {
     expect(kbsText(["КБ1", "КБ2", "КБ3"])).toBe("КБ1, КБ2, КБ3");
     expect(kbsText(kbs)).toBe("КБ1, КБ2 +38");
