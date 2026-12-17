@@ -1,0 +1,7 @@
+/* Stock table at 16" (1536 px, the sidebar open): «Тип» and the article give their width to the name, «Склад» stays
+   in the first screen. Own file: styles.css is not this screen's; `.stock-page` outranks the plain rules there. */
+@media (max-width: 1600px) {
+  .stock-page .stock-col-type { width: 124px; }
+  .stock-page .stock-col-article { width: 12%; }
+  .stock-page .stock-col-warehouse { width: 72px; }
+}

@@ -26,11 +26,13 @@ function byUnit(rows: UnitAmounts[]) {
 const amounts = (list: Array<{ unit: string; value: number }>) =>
   list.map(({ unit, value }) => (unit === "без ед." ? `${formatQty(value)} без ед.` : formatQty(value, unit))).join(", ");
 
-/** «в резерве 80 шт · свободно 5 200 м, 480 шт» — пусто, если ничего не зарезервировано (как раньше). */
+/** «в резерве 80 шт · свободно 5 200 м, 480 шт»; без резерва — только «свободно 5 200 м, 480 шт» (обход 17.12: строка
+ *  «свободно» пропадала у склада, где ничего не зарезервировано). Пусто — только когда строк нет. */
 export function stockUnitTotalsText(rows: UnitAmounts[]): string {
   const units = byUnit(rows);
+  if (!units.length) return "";
+  const free = `свободно ${amounts(units.map((item) => ({ unit: item.unit, value: item.available })))}`;
   const reserved = units.filter((item) => item.reserved > 0);
-  if (!reserved.length) return "";
-  return `в резерве ${amounts(reserved.map((item) => ({ unit: item.unit, value: item.reserved })))}`
-    + ` · свободно ${amounts(units.map((item) => ({ unit: item.unit, value: item.available })))}`;
+  if (!reserved.length) return free;
+  return `в резерве ${amounts(reserved.map((item) => ({ unit: item.unit, value: item.reserved })))} · ${free}`;
 }

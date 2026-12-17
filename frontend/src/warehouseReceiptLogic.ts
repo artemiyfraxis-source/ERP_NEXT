@@ -115,7 +115,7 @@ export const GRID_COLUMNS: Array<{ key: LineKey; label: string; required: boolea
   { key: "name", label: "Наименование", required: true },
   { key: "purpose", label: "Назначение", required: false },
   { key: "expiry_date", label: "Срок годности", required: false },
-  { key: "datasheet", label: "Datasheet", required: false },
+  { key: "datasheet", label: "Техническое описание", required: false },
   { key: "certificate", label: "Паспорт", required: false },
   { key: "place", label: "Место", required: true },
 ];
@@ -139,7 +139,7 @@ export const RECEIPT_FIELDS: Array<PasteField<PasteKey>> = [
   { key: "name", label: "Наименование", aliases: [] },
   { key: "purpose", label: "Назначение", aliases: [] },
   { key: "expiry_date", label: "Срок годности", aliases: [] },
-  { key: "datasheet", label: "Datasheet", aliases: [] },
+  { key: "datasheet", label: "Техническое описание", aliases: ["Datasheet"] },
   { key: "certificate", label: "Паспорт", aliases: ["Сертификат"] },
   { key: "place", label: "Место", aliases: ["Место хранения", "Ячейка"] },
   { key: "supplier", label: "Поставщик", aliases: ["Контрагент"] },

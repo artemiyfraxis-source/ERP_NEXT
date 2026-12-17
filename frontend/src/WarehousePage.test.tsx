@@ -616,9 +616,15 @@ it("moves the lot opened from its card: ГРН preset, no package field, other w
   expect(within(dialog).queryByLabelText("ГРН партии")).toBeNull();
   expect(within(dialog).queryByLabelText("Пакет")).toBeNull();
   fireEvent.click(within(dialog).getByRole("button", { name: "Переместить" }));
-  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Укажи новое место или склад.");
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Укажите новое место или склад.");
   fireEvent.change(within(dialog).getByLabelText("Другой склад"), { target: { value: "ЖУК" } });
-  expect(within(dialog).getByText(/уедет на ЖУК целиком.*место останется прежним/)).toBeInTheDocument();
+  // F16: another warehouse needs a place there, or the explicit «Без места» — the old shelf code is never carried over.
+  expect(within(dialog).getByText(/уедет на ЖУК целиком/).textContent).not.toMatch(/останется прежним/);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Переместить" }));
+  expect(await within(dialog).findByText("Укажите место на складе ЖУК или отметьте «Без места».")).toBeInTheDocument();
+  expect(payload).toBeUndefined();
+  fireEvent.click(within(dialog).getByLabelText("Без места"));
+  expect(within(dialog).getByText(/уедет на ЖУК целиком.*без места/)).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button", { name: "Переместить" }));
 
   await waitFor(() => expect(payload).toEqual({ version: 4, storage_location: "", warehouse: "ЖУК" }));
@@ -650,6 +656,7 @@ it("asks for the package only when one typed ГРН has several", async () => {
   fireEvent.change(within(dialog).getByLabelText("Пакет"), { target: { value: second.id } });
   expect(within(dialog).getByRole("status")).toHaveTextContent("Разъём · 10 шт · ЦАР, место 1F5");
   fireEvent.change(within(dialog).getByLabelText("Другой склад"), { target: { value: "ЖУК" } });
+  fireEvent.click(within(dialog).getByLabelText("Без места"));
   fireEvent.click(within(dialog).getByRole("button", { name: "Переместить" }));
 
   await waitFor(() => expect(path_).toBe(`/api/stock/batches/${second.id}/move`));
@@ -1107,7 +1114,7 @@ it("the first column stays in view when the table is scrolled sideways: Тип, 
   // The viewer's order decides: the pin follows the first column on screen.
   const chooser = openChooser();
   fireEvent.click(chooser.getByRole("button", { name: "Выше: Свободно" }));
-  expect(pinned()).toEqual(["Свободно", "10 шт", "40 шт"]);
+  expect(pinned()).toEqual(["Свободно", "10\u00a0шт", "40\u00a0шт"]);
   expect(chooser.getByLabelText("Свободно")).toBeChecked();
   expect(chooser.getByLabelText("Свободно")).toBeDisabled();
   fireEvent.click(chooser.getByRole("button", { name: "Ниже: Свободно" }));
@@ -1193,7 +1200,7 @@ it("«Резерв» stands after «Остаток» in both tables: the reserve
   expect(lotsOf).toHaveLength(2);
   const held = lotsOf.find((row) => within(row).queryByText("FRX.26.0000003"))!;
   expect(cell(held)).toHaveTextContent("50 шт");
-  expect(cell(held)).toHaveAttribute("title", "REQ.26.0000013 · 720К.1 — 50 шт");
+  expect(cell(held)).toHaveAttribute("title", "REQ.26.0000013 · 720К.1 — 50\u00a0шт");
   const free = rows().find((row) => within(row).queryByText("AAA-01"))!;
   expect(cell(free)).toHaveTextContent("—");
   expect(cell(free)).toHaveClass("stock-dim");
@@ -1202,16 +1209,16 @@ it("«Резерв» stands after «Остаток» in both tables: the reserve
   expect(screen.getByText(/свободно 10 шт \(остаток 160, резерв 150\)/)).toBeInTheDocument();
   // The free stock leads: «Свободно» is the first quantity, the raw balance is in its tooltip.
   expect(cell(held).previousElementSibling).toHaveTextContent("10 шт");
-  expect(cell(held).previousElementSibling).toHaveAttribute("title", "остаток 60 шт · резерв 50 шт");
+  expect(cell(held).previousElementSibling).toHaveAttribute("title", "остаток 60\u00a0шт · резерв 50\u00a0шт");
 
   // Lot table: the reserve of one lot, right after «Остаток».
   fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
   const table = within(screen.getByRole("table", { name: "Таблица склада" }));
   expect(headerNames(table).slice(2, 4)).toEqual(["Свободно", "Резерв"]);
-  expect(screen.getByRole("columnheader", { name: "Свободно" })).toHaveAttribute("title", "остаток минус резерв");
+  expect(within(screen.getByRole("columnheader", { name: /^Свободно/ })).getByRole("button")).toHaveAttribute("title", "остаток минус резерв");
   const lotRow = table.getByText("FRX.26.0000003").closest("tr")!;
-  expect(within(lotRow).getByText("50 шт")).toHaveAttribute("title", "REQ.26.0000013 · 720К.1 — 50 шт");
-  expect(within(lotRow).getByText("10 шт").closest("td")!).toHaveAttribute("title", "остаток 60 шт · резерв 50 шт");
+  expect(within(lotRow).getByText("50 шт")).toHaveAttribute("title", "REQ.26.0000013 · 720К.1 — 50\u00a0шт");
+  expect(within(lotRow).getByText("10 шт").closest("td")!).toHaveAttribute("title", "остаток 60\u00a0шт · резерв 50\u00a0шт");
 });
 
 it("a lot window leads with the free quantity; the balance and the reserve stand beside it, each labelled", async () => {
@@ -1660,4 +1667,80 @@ it("a person's saved column set gets «Принято» once, after «Место
   expect(layout.order.indexOf("received_on")).toBe(layout.order.indexOf("place") + 1);
   expect(layout.hidden).not.toContain("received_on");
   expect(layout.hidden).toContain("warehouse");
+});
+
+const lotB: WarehouseLot = { ...lot, id: "40000000-0000-0000-0000-000000000002", grn: "FRX.26.0000002", article: "AAA-1", name: "Кабель", series: "LOT-1", balance: "111.5", available: "111.5", unit: "м" };
+
+it("«Таблица склада» is sorted by the server (ГРН at first) and the headers sort it", async () => {
+  const urls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.split("?")[0] === "/api/stock") { urls.push(path); return json({ lots: [lot, lotB], total: 2, truncated: 0, next_cursor: null }); }
+    if (path.startsWith("/api/stock/totals")) return json({ group: "series", groups: [], articles: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<WarehousePage />);
+  await screen.findAllByRole("button", { name: /^Открыть партию/ });
+  fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
+  const table = await screen.findByRole("table", { name: "Таблица склада" });
+  await waitFor(() => expect(urls.some((url) => /sort=grn/.test(url) && !/group=\w/.test(url))).toBe(true));
+  const grn = within(table).getByRole("button", { name: /^ГРН/ });
+  expect(grn.closest("th")).toHaveAttribute("aria-sort", "ascending");
+  fireEvent.click(within(table).getByRole("button", { name: /^Тип/ }));
+  await waitFor(() => expect(urls.at(-1)).toMatch(/sort=type/));
+  expect(within(table).getByRole("button", { name: /^Тип/ }).closest("th")).toHaveAttribute("aria-sort", "ascending");
+  fireEvent.click(within(table).getByRole("button", { name: /^Тип/ }));
+  await waitFor(() => expect(urls.at(-1)).toMatch(/desc=true/));
+});
+
+it("an empty search says what was not found and resets in one click; the «нулевые» advice only without a query", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.split("?")[0] === "/api/stock") return json({ lots: /q=/.test(path) ? [] : [lot], total: /q=/.test(path) ? 0 : 1, truncated: 0, next_cursor: null });
+    if (path.startsWith("/api/stock/totals")) return json({ group: "series", groups: [], articles: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<WarehousePage />);
+  await screen.findAllByRole("button", { name: /^Открыть партию/ });
+  fireEvent.change(screen.getByLabelText("Поиск по складу"), { target: { value: "несуществующее" } });
+  expect(await screen.findByText(/По «несуществующее» ничего не найдено/)).toBeInTheDocument();
+  expect(screen.queryByText(/показывать нулевые», чтобы/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Сбросить поиск" }));
+  expect(screen.getByLabelText("Поиск по складу")).toHaveValue("");
+  expect((await screen.findAllByRole("button", { name: /^Открыть партию/ })).length).toBe(1);
+});
+
+it("quantities of the table and the group header are in the Russian format, tooltips too", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.split("?")[0] === "/api/stock") return json({ lots: [{ ...lotB, balance: "33000", available: "33000", unit: "шт" }], total: 1, truncated: 0, next_cursor: null });
+    if (path.startsWith("/api/stock/totals")) return json({ group: "series", groups: [{ group: "LOT-1", articles: 1, balance: "33000", reserved: "0", available: "33000", lots: 1, units: ["шт"] }], articles: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<WarehousePage />);
+  const row = (await screen.findByRole("button", { name: /^Открыть партию/ })).closest("tr")!;
+  expect(row.textContent).toContain("33\u202f000\u00a0шт");
+  expect(screen.getByText(/остаток 33 000 шт/)).toBeInTheDocument();
+});
+
+it("focus returns to the row button after an action window on the lot window and Escape", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.split("?")[0] === "/api/stock" && !init?.method) return json({ lots: [lot], total: 1, truncated: 0, next_cursor: null });
+    if (path.startsWith("/api/stock/totals")) return json({ group: "series", groups: [], articles: [] });
+    if (path.endsWith("/writeoff") && init?.method === "POST") return json({ lot: { ...lot, version: 5, written_off: "2", balance: "8", available: "8" } });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<WarehousePage />);
+  const opener = await screen.findByRole("button", { name: /^Открыть партию/ });
+  opener.focus();
+  fireEvent.click(opener);
+  fireEvent.click(await screen.findByRole("button", { name: "Списать…" }));
+  fireEvent.change(await screen.findByLabelText("Количество"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Назначение списания"), { target: { value: "Иванов" } });
+  fireEvent.click(screen.getByRole("button", { name: "Списать" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Списать" })).not.toBeInTheDocument());
+  fireEvent.keyDown(await screen.findByRole("dialog", { name: /^Партия / }), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Партия / })).not.toBeInTheDocument());
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Открыть партию/ }));
 });
