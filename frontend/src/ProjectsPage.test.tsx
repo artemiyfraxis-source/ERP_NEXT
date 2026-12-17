@@ -936,7 +936,7 @@ describe("ProjectsPage", () => {
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit", techcards: "edit", tcgen: "edit" } }} />);
     await openCard();
     fireEvent.click(await screen.findByRole("button", { name: "готова · 1 эт." }));
-    expect(await screen.findByRole("tab", { name: "ТК КБ1", selected: true })).toBeTruthy();
+    expect(await screen.findByRole("tab", { name: "ТК", selected: true })).toBeTruthy();
     expect(await screen.findByText("Отрезать")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Пересобрать/ }));
     expect(await screen.findByRole("tab", { name: "Генератор", selected: true })).toBeTruthy();
@@ -1393,13 +1393,14 @@ describe("ProjectsPage", () => {
     const confirm = vi.spyOn(window, "confirm");
     render(<ProjectsPage principal={editor} />);
     await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: /^КД КБ1: / }));
     expect((await screen.findByRole("link", { name: "Чертёж.pdf" })).getAttribute("href"))
       .toBe("/api/techcards/kitsets/708%D0%9A.4/documents/d1");
     expect(screen.getByRole("link", { name: "Старый.pdf" }).getAttribute("href")).toBe("https://drive.google.com/file/d/f-old/view");
-    expect(screen.getByText("на Диске (архив)")).toBeTruthy();
-    fireEvent.click(screen.getAllByTitle("Отвязать")[0]);
-    const detach = await screen.findByRole("dialog", { name: "Отвязать КД от КБ1" });
-    expect(detach).toHaveTextContent("Файл и строка вложения удалятся из ERP.");
+    expect(screen.getByText("На Диске (архив)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Отвязать КД Чертёж.pdf" }));
+    const detach = await screen.findByRole("dialog", { name: "Отвязать «Чертёж.pdf» от КБ1" });
+    expect(detach).toHaveTextContent("Файл «Чертёж.pdf» и строка вложения удалятся из ERP.");
     fireEvent.click(within(detach).getByRole("button", { name: "Отвязать КД" }));
     expect(confirm).not.toHaveBeenCalled();
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/techcards/kitsets/708%D0%9A.4/documents/d1", expect.objectContaining({ method: "DELETE" })));
@@ -1416,28 +1417,31 @@ describe("ProjectsPage", () => {
     });
     const view = render(<ProjectsPage principal={{ ...editor, permissions: { ...editor.permissions, tcgen: "view" as const } }} />);
     await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Добавить КД КБ1" }));
     expect(await screen.findByRole("button", { name: "Создать в редакторе" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "＋ файл" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Чертёж жгута" })).toBeNull();
-    expect(screen.queryByRole("tab", { name: "Чертёж КБ1" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Чертёж" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Создать в редакторе" }));
     // Редактор открывается вкладкой карточки, а не уходит на отдельный экран.
     expect(await screen.findByRole("region", { name: "Редактор 708К.4 КБ1" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Чертёж КБ1", selected: true })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Чертёж", selected: true })).toBeTruthy();
     expect(window.location.search).not.toContain("harness=");
     fireEvent.click(screen.getByRole("button", { name: "← Назад" }));
-    expect(await screen.findByRole("button", { name: "Создать в редакторе" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Добавить КД КБ1" })).toBeTruthy();
     view.unmount();
 
     window.history.replaceState({}, "", "/?section=projects");
     current = { ...card, assemblies: [{ ...card.assemblies[0], kd: [drawing] }] };
     render(<ProjectsPage principal={{ ...editor, permissions: { ...editor.permissions, tcgen: "view" as const } }} />);
     await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: /^КД КБ1: / }));
     const open = await screen.findByRole("button", { name: "Чертёж жгута" });
-    expect(screen.getByRole("tab", { name: "Чертёж КБ1" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Чертёж" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Создать в редакторе" })).toBeNull();
     expect(screen.queryByRole("link", { name: /harness/ })).toBeNull(); // не файл для скачивания
     expect(screen.getByRole("button", { name: "＋ файл" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
     fireEvent.click(screen.getByRole("tab", { name: "Генератор" }));
     fireEvent.click(await screen.findByRole("tab", { name: "КБ1" }));
     expect((await screen.findAllByRole("button", { name: "Чертёж жгута" })).length).toBeGreaterThan(0);
@@ -1458,13 +1462,14 @@ describe("ProjectsPage", () => {
     });
     render(<ProjectsPage principal={editor} />);
     await openCard();
-    fireEvent.click(await screen.findByRole("button", { name: "Отвязать" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^КД КБ1: / }));
+    fireEvent.click(await screen.findByRole("button", { name: "Отвязать…" }));
     const unlink = await screen.findByRole("dialog", { name: "Отвязать чертёж жгута от КБ1" });
     expect(unlink).toHaveTextContent("вернуть его можно кнопкой «Вернуть»");
     fireEvent.click(within(unlink).getByRole("button", { name: "Отвязать" }));
-    expect(await screen.findByText("Отвязанный чертёж жгута · сохранён 06.10.2026 14:30")).toBeTruthy();
+    expect(await screen.findByText("Отвязанный чертёж жгута")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Чертёж жгута" })).toBeNull();
-    expect(screen.queryByTitle("Отвязать")).toBeNull(); // не файл КД с «✕»: удалить его нельзя
+    expect(screen.queryByRole("button", { name: /Отвязать КД/ })).toBeNull(); // не файл КД: удалить его нельзя
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Вернуть" }));
@@ -1486,8 +1491,9 @@ describe("ProjectsPage", () => {
     });
     render(<ProjectsPage principal={editor} />);
     await openCard();
-    const remove = await screen.findByRole("button", { name: "Удалить" });
-    expect(screen.getAllByRole("button", { name: "Удалить" })).toHaveLength(1); // только у отвязанного
+    fireEvent.click(await screen.findByRole("button", { name: /^КД КБ1: / }));
+    const remove = await screen.findByRole("button", { name: "Удалить…" });
+    expect(screen.getAllByRole("button", { name: "Удалить…" })).toHaveLength(1); // только у отвязанного
     fireEvent.click(remove);
     const ask = await screen.findByRole("dialog", { name: "Удалить отвязанный чертёж КБ1" });
     expect(ask).toHaveTextContent("сохранён 06.10.2026");
@@ -1495,8 +1501,8 @@ describe("ProjectsPage", () => {
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false); // отказались
     fireEvent.click(remove);
     fireEvent.click(within(await screen.findByRole("dialog", { name: "Удалить отвязанный чертёж КБ1" })).getByRole("button", { name: "Удалить чертёж" }));
-    await waitFor(() => expect(screen.queryByText(/Отвязанный чертёж жгута · сохранён/)).toBeNull());
-    expect(screen.queryByRole("button", { name: "Удалить" })).toBeNull();
+    await waitFor(() => expect(screen.queryByText("Отвязанный чертёж жгута")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Удалить…" })).toBeNull();
     expect(screen.getByRole("button", { name: "Чертёж жгута" })).toBeTruthy();
   });
 
@@ -1511,11 +1517,12 @@ describe("ProjectsPage", () => {
     });
     render(<ProjectsPage principal={viewer} />);
     await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: /^КД КБ1: / }));
     expect(await screen.findByRole("button", { name: "Чертёж жгута" })).toBeTruthy();
-    expect(screen.getByText("Отвязанный чертёж жгута · сохранён 06.10.2026 14:30")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Отвязать" })).toBeNull();
+    expect(screen.getByText("Отвязанный чертёж жгута")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Отвязать/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Вернуть" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Удалить" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Удалить/ })).toBeNull();
   });
 
   it("opens the section events only on the «История» tab, under the project journal", async () => {
