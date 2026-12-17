@@ -2,7 +2,7 @@
  *  планированию принадлежит содержимое блока — кто/когда назначен, пунктир автоплана, «На Ганте», перетаскивание на человека. */
 import { useMemo, type DragEvent } from "react";
 import { kbLabel } from "./format";
-import { momentText, pfKey, pfKits, pfPrecedence, pfSchemeInput, pfSources, type PfCalendar, type PfPlanOperation } from "./pfGraph";
+import { momentText, pfKey, pfKits, pfPrecedence, pfSchemeInput, pfSources, type PfCalendar, type PfOrderNote, type PfPlanOperation } from "./pfGraph";
 import { PfScheme, type PfBlockContext } from "./PfScheme";
 import type { GhostSlot, KbRef, PfCandidate, PfKey, PfNode } from "./resourceBoardTypes";
 import { DRAG_PF } from "./resourceBoardTypes";
@@ -87,7 +87,7 @@ function PfSchemeBody(props: BodyProps) {
   const setups = useMemo(() => new Map((kb?.task.operations ?? []).map((operation) => [pfKey(kb!.task, operation.position, operation.id), Number(operation.setup_seconds) || 0] as const)), [kb]);
   const input = useMemo(() => pfSchemeInput(nodes, quantity, kits, setups), [nodes, quantity, kits, setups]);
   const shift = props.calendar?.shift, holidays = props.calendar?.holidays;
-  const early = useMemo(() => (kb ? pfPrecedence(nodes, kb.task, shift && holidays ? { shift, holidays } : undefined) : new Map()), [nodes, kb, shift, holidays]);
+  const early = useMemo(() => (kb ? pfPrecedence(nodes, kb.task, shift && holidays ? { shift, holidays } : undefined) : new Map<PfKey, PfOrderNote[]>()), [nodes, kb, shift, holidays]);
   const earlyText = (key: PfKey) => (early.get(key) ?? []).map((note) => note.text).join("; ");
   const earlyMark = (key: PfKey) => {
     const notes = early.get(key) ?? [];

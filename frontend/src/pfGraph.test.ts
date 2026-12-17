@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BoardTask, ProductionOperator, ProductionShift } from "./api";
 import { fastestFor, pfKey, pfKits, pfNodes, pfPrecedence, pfSchemeInput, pfSources, pfUpstream } from "./pfGraph";
 import type { PfNode, PlanContext } from "./resourceBoardTypes";
-import plans from "./pfPlanFixture.json";
+import fixture from "./pfPlanFixture.json";
 import { serverMoment } from "./masterBoardModel";
 
 const SHIFT: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30", breaks: [["13:00", "13:30"]], effective_hours: "8" };
@@ -248,7 +248,13 @@ describe("порядок ПФ (PROD-04) и норма на штуку (PROD-06)"
 // Фикстура `pfPlanFixture.json` — вывод самого сервера (авторасчёт задания из двух ПФ, `/api/production/tasks`): без партии
 // (стрелка «целиком», окно через обед), с партией 25 (внахлёст, окно через обед) и с партией 500 на 6000 шт (окно через выходные 26–27.09).
 describe("порядок ПФ по плану, посчитанному сервером (PROD-04)", () => {
-  type Case = (typeof plans)["whole"];
+  interface Case {
+    quantity: number;
+    shift: unknown;
+    holidays: string[];
+    operations: Array<{ id: string; position: number; inputs: Array<{ id: string; batch: string | null }>; shares: Array<{ start: string; finish: string; quantity: number | null }> }>;
+  }
+  const plans = fixture as unknown as Record<"whole" | "batch" | "weekend", Case>;
   const build = (plan: Case, earlierMinutes = 0, calendar = true) => {
     const ops = plan.operations;
     const nodes: PfNode[] = ops.map((operation, index) => {
