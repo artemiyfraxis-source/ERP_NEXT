@@ -3,7 +3,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProductionPage } from "./ProductionPage";
-import { handInCheck, handInLimits, inputNeeds } from "./ProductionWorkForms";
+import { boxesText, continueAfter, goodPrefill, handInCheck, handInLimits, inputNeeds } from "./ProductionWorkForms";
 import type { Principal, ProductionOperation, ProductionTask } from "./api";
 import type { CuttingGroup } from "./cuttingGroups";
 
@@ -83,6 +83,9 @@ async function openHandIn() {
   fireEvent.click(await startWork());
   return screen.findByRole("dialog", { name: "Сдать работу" });
 }
+
+/** Числа окна идут через `formatQty` (неразрывный пробел перед «шт»): сравниваем текст с обычными пробелами. */
+const flat = (text: string) => text.replace(/\s/g, " ");
 
 const posted = (calls: Call[], tail: string) => calls.filter((call) => call.path.endsWith(tail));
 
@@ -229,8 +232,8 @@ it("сверх задания — отказ; больше остатка эта
   const share = handInCheck("12", "0", { run: 40, share: 10 });
   expect(share.block).toBe("");
   expect(share.warn).toBe("Больше вашей доли: вам осталось 10 шт");
-  expect(handInCheck("40", "0", { run: 40, limit: 37 }).confirm).toMatch(/^Во взятых коробках 37 шт, а вы сдаёте 40/);
-  expect(handInCheck("40", "0", { run: 40, limit: 37, assembly: true }).block).toBe("Во взятых коробках хватает на 37 шт, а вы сдаёте 40 (годные + брак)");
+  expect(flat(handInCheck("40", "0", { run: 40, limit: 37 }).confirm)).toMatch(/^Во взятых коробках 37 шт, а вы сдаёте 40/);
+  expect(flat(handInCheck("40", "0", { run: 40, limit: 37, assembly: true }).block)).toBe("Во взятых коробках хватает на 37 шт, а вы сдаёте 40 (годные + брак)");
   expect(handInCheck("1 000", "0", {}).block).toBe("");
   expect(handInCheck("", "0", {}).block).toBe("Введите годные");
   expect(handInCheck("1 000 000", "0", {}).block).toBe("");
@@ -706,7 +709,7 @@ describe("обход 17.12: «Задания» оператора", () => {
       { number: 1, key: null, name: "Резка", state: "in_work" as const, done: "37", required: "40", people: ["Смирнова Е."] }] } };
     const limits = handInLimits({ input_limit: "37" }, open);
     expect(limits.openSource).toBe("этап 1 сдал 37 из 40: ещё 3 шт не сданы");
-    expect(handInCheck("40", "0", limits).confirm).toBe(
+    expect(flat(handInCheck("40", "0", limits).confirm)).toBe(
       "Во взятых коробках 37 шт, а вы сдаёте 40 (годные + брак): 3 шт запишутся без входной коробки · этап 1 сдал 37 из 40: ещё 3 шт не сданы");
     const closed = { ...open, neighbours: { consumers: [], sources: [{ ...open.neighbours.sources[0], state: "done" as const }] } };
     expect(handInLimits({ input_limit: "37" }, closed).openSource).toBe("");
@@ -853,5 +856,54 @@ describe("обход 17.12: «Задания» оператора", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на 33 шт" }));
     await waitFor(() => expect(requests).toHaveLength(2));
     expect(requests.map((call) => call.body?.over_inputs)).toEqual([undefined, true]);
+  });
+  it("2–3 входных на одну: окно говорит во входных штуках коробки, вводят целые штуки выхода", () => {
+    // per_unit 2, в коробке 7: хватает на 3, на 4-ю не хватает 1 входной.
+    const two = handInLimits({ input_limit: "3.5" }, { ...operation, inputs: [{ operation_id: "a", position: 1, per_unit: "2", transfer_batch: null }] });
+    expect(flat(boxesText(two.limit as number, two.perUnit))).toBe("7 шт — хватает на 3 шт");
+    expect(flat(handInCheck("4", "0", two).confirm)).toBe(
+      "Во взятых коробках 7 шт — хватает на 3 шт, а вы сдаёте 4 (годные + брак): на 1 шт не хватает 1 входной — запишутся без входной коробки");
+    expect(handInCheck("3", "0", two).confirm).toBe("");
+    // per_unit 3, в коробке 10: сервер шлёт 3,3333333333333335 — в окне его нет.
+    const three = handInLimits({ input_limit: "3.3333333333333335" }, { ...operation, inputs: [{ operation_id: "a", position: 1, per_unit: "3", transfer_batch: null }] });
+    expect(flat(boxesText(three.limit as number, three.perUnit))).toBe("10 шт — хватает на 3 шт");
+    const over = flat(handInCheck("4", "0", three).confirm);
+    expect(over).toBe("Во взятых коробках 10 шт — хватает на 3 шт, а вы сдаёте 4 (годные + брак): на 1 шт не хватает 2 входных — запишутся без входной коробки");
+    expect(over).not.toMatch(/3,33/);
+    expect(flat(handInCheck("5", "0", three).confirm)).toContain("на 2 шт не хватает 5 входных");
+    expect(goodPrefill("40", "3.3333333333333335")).toBe("3");
+    expect(continueAfter("2", "0", three)).toBe(1);
+    expect(continueAfter("3", "0", three)).toBeNull();
+  });
+
+  it("2–3 входных на одну в окне сдачи: «в коробках 10 шт — хватает на 3 шт», «Вписать 3 шт», без дробей", async () => {
+    const three: ProductionOperation = { ...operation, inputs: [{ operation_id: "a", position: 1, per_unit: "3", transfer_batch: null }] };
+    shop({ mine: { ...task, operations: [three] }, limit: "3.3333333333333335" });
+    render(<ProductionPage principal={fitter} mine />);
+    const dialog = await openHandIn();
+    expect(dialog).toHaveTextContent("Во взятых коробках 10 шт — хватает на 3 шт");
+    expect(within(dialog).getByRole("button", { name: "Вписать 3 шт" })).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "4" } });
+    expect(dialog).toHaveTextContent("на 1 шт не хватает 2 входных");
+    expect(dialog.textContent).not.toMatch(/3,33|3\.33/);
+  });
+
+  it("простой группы узнаётся и по самой группе, когда КБ со строкой простоя уже вышла из группы", async () => {
+    const group = labelGroup();
+    const sibling: ProductionTask = { ...task, id: "t-gone", number: "ПЗ-0010", operations: [{ ...operation, id: "o-gone", stage: "Монтаж ветви" }] };
+    const down = { id: "d-g", task_id: "t-gone", operation_id: "o-gone", operator_id: fitter.user.id, operator_name: "Оператор", whole_task: false,
+      reason: "material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:00:00+03:00", started_by_name: "Оператор",
+      ended_at: null, ended_by_name: "", open: true, seconds: 60, project: "614К.1", task_number: group.number, item: "Группа резки", stage: "Заготовки" };
+    shop();
+    const inner = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === "/api/production/my") return json({ tasks: [task, sibling], cutting_groups: [group] });
+      if (path === "/api/production/downtime/open") return json({ downtimes: [down] });
+      return inner(input, init);
+    });
+    const view = render(<ProductionPage principal={fitter} mine />);
+    await waitFor(() => expect(view.container.querySelector(".mo-now-group")).not.toBeNull());
+    expect(view.container.querySelector("section.mo-now")).toBeNull();
   });
 });

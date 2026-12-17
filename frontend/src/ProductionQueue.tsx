@@ -10,7 +10,7 @@ import { formatDay, formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
 import { useNarrow } from "./EtkSheetShell";
 import { DowntimeControl, StopDowntimeButton } from "./DowntimeControl";
-import { useOpenDowntimes } from "./downtimeApi";
+import { useOpenDowntimes, type Downtime } from "./downtimeApi";
 import { isFirst, requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
 import { hours, stepKey } from "./productionShared";
 import { parseServerTime, serverDay } from "./serverTime";
@@ -343,8 +343,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   // «Сейчас» уходило к чужому ПФ того же задания (OP-GROUP, #1468). Затем — простой своей работы по заданию, как прежде.
   const myDowntimes = (downtimes ?? []).filter((down) => down.operator_id === performerId);
   const nowEntry = activeEntries.find((item) => item.title === NOW_RUNNING)
-    ?? activeEntries.find((item) => item.group && myDowntimes.some((down) => down.operation_id
-      && cuttingRows(item.group as CuttingGroup).some((row) => row.operation_id === down.operation_id)))
+    ?? activeEntries.find((item) => item.group && myDowntimes.some((down) => isGroupDowntime(down, item.group as CuttingGroup)))
     ?? activeEntries.find((item) => item.task && myDowntimes.some((down) => down.task_id === item.task?.id))
     ?? activeEntries.find(startable) ?? activeEntries[0];
   const nextEntries = activeEntries.filter((item) => item !== nowEntry);
@@ -503,6 +502,13 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       </div>
     </PageWindow>}
   </div>;
+}
+
+/** Простой этой группы резки: записан на одну из её строк (операцию КБ) или — если КБ с этой строкой уже вышла из группы —
+ *  узнаётся по самой группе: сервер пишет простой группы с `item` «Группа резки» и номером группы в `task_number`. */
+export function isGroupDowntime(down: Pick<Downtime, "operation_id" | "item" | "task_number">, group: CuttingGroup): boolean {
+  if (down.item === "Группа резки" && down.task_number === group.number) return true;
+  return Boolean(down.operation_id && cuttingRows(group).some((row) => row.operation_id === down.operation_id));
 }
 
 /** «09:06» — время плана в строке; день — в заголовке дня таблицы. */

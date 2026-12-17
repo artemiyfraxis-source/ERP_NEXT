@@ -3,7 +3,7 @@ import { ApiError, overInputsRefusal, productionApi, type OverInputsRefusal, typ
 import { EtkSheet } from "./ProjectEtk";
 import { useNarrow } from "./EtkSheetShell";
 import type { MarkSerialRange } from "./markSerial";
-import { formatMoment } from "./format";
+import { formatMoment, formatNumber, formatQty, plural } from "./format";
 import { AutoTextarea } from "./AutoTextarea";
 import { StatusChip } from "./StatusChip";
 import { BoxLabelPanel, BoxName, boxTitle } from "./BoxLabel";
@@ -132,8 +132,15 @@ export function goodPrefill(remaining: string | undefined, inputLimit: string | 
   if (inputLimit == null || inputLimit === "") return remaining;
   const left = Number(remaining), limit = Number(inputLimit);
   if (!Number.isFinite(left) || !Number.isFinite(limit)) return remaining;
-  return limit < left ? String(limit) : remaining;
+  // Во взятых коробках хватает на дробь штук (на одну — 2 или 3 входных): вписывается целое, что из них выйдет.
+  const whole = Math.floor(limit + 1e-9);
+  return whole < left ? String(Math.max(0, whole)) : remaining;
 }
+
+/** Входных штук в коробках по пределу в штуках выхода (сервер: в коробках ÷ per_unit), без хвоста деления. */
+export const inputPieces = (limit: number, perUnit: number) => Math.round(limit * perUnit * 1000) / 1000;
+/** Сколько целых штук выхода дают коробки. */
+const wholeOf = (limit: number) => Math.floor(limit + 1e-9);
 
 const pcs = (value: number) => String(value).replace(".", ",");
 /** Больше миллиона штук за одну сдачу не бывает (как у ручной выработки на сервере) — и число не уйдёт как «1e+21». */
@@ -144,14 +151,22 @@ export type HandInLimits = { limit?: number | null; left?: number | null; share?
   /** Сборка (входов несколько): нехватка одного из входов — отказ целиком, как на сервере (`take_inputs`). */
   assembly?: boolean;
   /** Этап-вход ещё не сдал всё нужное: «этап 1 сдал 37 из 40: ещё 3 шт не сданы» — к предупреждению о сдаче сверх коробок. */
-  openSource?: string };
+  openSource?: string;
+  /** Входных штук на одну штуку выхода у единственного входа (1 — цепочка). Не 1 — окно говорит о коробках во входных
+   *  штуках, как их видят в коробке («в коробках 10 шт — хватает на 3 шт»), вводят по-прежнему целые штуки выхода. */
+  perUnit?: number };
+
+/** «в коробках 10 шт — хватает на 3 шт» (на одну — 3 входных); при 1 на одну — просто «37 шт». */
+export function boxesText(limit: number, perUnit = 1): string {
+  return perUnit === 1 ? formatQty(limit, "шт") : `${formatQty(inputPieces(limit, perUnit), "шт")} — хватает на ${formatQty(wholeOf(limit), "шт")}`;
+}
 
 /** Проверка сдачи до запроса (сервер проверяет то же сам): `block` — «Сдать» серая с причиной; `confirm` — сдать можно
  *  после галочки «Подтверждаю»; `warn` — сдать можно. `run` — сколько ещё можно сдать по заданию (нужно − сдано: выше
  *  сервер отказывает), `limit` — сколько во взятых коробках, `left` — остаток этапа (число сервера, без своей доли),
  *  `share` — остаток своей доли (тоже число сервера). Владелец (пока цех пробует): больше, чем в коробках, — предупреждение
  *  с подтверждением, не отказ; отказ — только сверх задания. */
-export function handInCheck(good: string, defect: string, { limit = null, left = null, share = null, run = null, assembly = false, openSource = "" }: HandInLimits): { block: string; warn: string; confirm: string } {
+export function handInCheck(good: string, defect: string, { limit = null, left = null, share = null, run = null, assembly = false, openSource = "", perUnit = 1 }: HandInLimits): { block: string; warn: string; confirm: string } {
   const none = { block: "", warn: "", confirm: "" };
   if (!good.trim()) return { ...none, block: "Введите годные" };
   const goodValue = wholePieces(good, null);
@@ -164,15 +179,24 @@ export function handInCheck(good: string, defect: string, { limit = null, left =
   if (run !== null && sum > run) return { ...none, block: `Больше, чем в задании: по этапу можно сдать ещё ${pcs(run)} шт` };
   // Во взятых коробках ничего нет — сервер откажет и с подтверждением: сразу так и сказать.
   if (limit !== null && limit <= 0) return { ...none, block: "Во взятых коробках ничего не осталось — сдать не из чего: отмените начало и возьмите другую коробку" };
-  if (assembly && limit !== null && sum > limit) return { ...none, block: `Во взятых коробках хватает на ${pcs(limit)} шт, а вы сдаёте ${pcs(sum)} (годные + брак)` };
-  const over = limit !== null && sum > limit
-    ? `Во взятых коробках ${pcs(limit)} шт, а вы сдаёте ${pcs(sum)} (годные + брак): ${pcs(sum - limit)} шт запишутся без входной коробки${openSource ? ` · ${openSource}` : ""}`
-    : "";
+  if (assembly && limit !== null && sum > limit) return { ...none, block: `Во взятых коробках хватает на ${formatQty(wholeOf(limit), "шт")}, а вы сдаёте ${formatNumber(sum)} (годные + брак)` };
+  const over = limit !== null && sum > limit ? `${overText(limit, sum, perUnit)}${openSource ? ` · ${openSource}` : ""}` : "";
   // Остаток этапа и своя доля — ориентир, а не запрет (владелец 29.10: пока цех пробует, лишнее предупреждает).
   // Сверх коробок уже сказано с подтверждением — второе предупреждение о том же не нужно.
   const warn = over ? "" : left !== null && sum > left ? `Больше, чем осталось по этапу: ${pcs(left)} шт`
     : share !== null && sum > share ? `Больше вашей доли: вам осталось ${pcs(share)} шт` : "";
   return { block: "", warn, confirm: over };
+}
+
+/** Сдача сверх коробок словами: при 1 на одну — «Во взятых коробках 37 шт, а вы сдаёте 40 (годные + брак): 3 шт запишутся
+ *  без входной коробки»; при 2–3 на одну — во входных штуках: «Во взятых коробках 10 шт — хватает на 3 шт, а вы сдаёте 4
+ *  (годные + брак): на 1 шт не хватает 2 входных — запишутся без входной коробки». */
+function overText(limit: number, sum: number, perUnit: number): string {
+  const head = `Во взятых коробках ${boxesText(limit, perUnit)}, а вы сдаёте ${formatNumber(sum)} (годные + брак)`;
+  if (perUnit === 1) return `${head}: ${formatQty(sum - limit, "шт")} запишутся без входной коробки`;
+  const missing = inputPieces(sum, perUnit) - inputPieces(limit, perUnit);
+  const pieces = Math.ceil(sum - limit - 1e-9);
+  return `${head}: на ${formatQty(pieces, "шт")} не хватает ${formatNumber(missing)} ${plural(missing, ["входной", "входных", "входных"])} — запишутся без входной коробки`;
 }
 
 /** Сколько штук останется для «Продолжаю эту работу» после этой сдачи: во взятых коробках (нет коробок — по этапу);
@@ -181,7 +205,8 @@ export function continueAfter(good: string, defect: string, { limit = null, left
   const goodValue = wholePieces(good, null), defectValue = wholePieces(defect, 0);
   if (goodValue === null || defectValue === null || goodValue + defectValue <= 0) return null;
   const sum = goodValue + defectValue;
-  const base = limit ?? left ?? share;
+  // Из коробок выходят только целые штуки: «на одну 3», в коробке 10 — продолжать можно на 3, не на 3,33.
+  const base = limit !== null ? wholeOf(limit) : left ?? share;
   if (base === null || base - sum <= 0) return null;
   if (left !== null && left - sum <= 0) return null;
   if (share !== null && share - sum <= 0) return null;
@@ -204,11 +229,18 @@ export function handInLimits(session: Pick<ProductionWorkSession, "input_limit">
   const run = required !== null && processed !== null ? Math.max(0, required - processed) : null;
   const remaining = finite(operation?.remaining) ?? run;
   return { limit, left: hasShare ? null : remaining, share: hasShare ? remaining : null, run, assembly: (operation?.inputs?.length ?? 0) > 1,
-    openSource: openSourceText(operation) };
+    openSource: openSourceText(operation), perUnit: singlePerUnit(operation) };
 }
 
 /** «этап 1 сдал 37 из 40: ещё 3 шт не сданы» — единственный вход ещё не сдал всё нужное (обход 17.12): сдача сверх
  *  коробок тогда опережает этот этап, и это надо назвать. Сосед из ответа «Моих заданий» (`neighbours.sources`). */
+/** Входных штук на одну у единственного входа; нет входа, сборка или не число — 1. */
+function singlePerUnit(operation: ProductionOperation | undefined): number {
+  const inputs = operation?.inputs ?? [];
+  const value = inputs.length === 1 ? Number(inputs[0].per_unit) : 1;
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
 export function openSourceText(operation: ProductionOperation | undefined): string {
   const sources = operation?.neighbours?.sources ?? [];
   if (sources.length !== 1) return "";
@@ -329,7 +361,10 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
   const boxes = session.input_boxes ?? [];
   const where = boxes.length ? ` в ${boxes.length > 1 ? "коробках" : "коробке"} ${boxes.join(", ")}` : "";
   const facts = <>
-    {limits.limit !== null
+    {limits.limit !== null && limits.perUnit !== 1
+      // 2–3 входных на одну: в коробке — входные штуки, сдают — целые штуки выхода (обход 17.12, ревью #1466).
+      ? <span>{total !== null && total > 0 ? <>Сдаёте <b>{formatQty(total, "шт")}</b> · в коробках </> : "Во взятых коробках "}<b>{boxesText(limits.limit, limits.perUnit)}</b>{where}</span>
+      : limits.limit !== null
       ? <span>{total !== null && total > 0 ? <>Сдаёте <b>{pcs(total)}</b> из </> : "Во взятых коробках "}<b>{pcs(limits.limit)} шт</b>{where}</span>
       : total !== null && total > 0 ? <span>Сдаёте <b>{pcs(total)} шт</b></span> : null}
     {limits.left !== null && <span>по этапу осталось <b>{pcs(limits.left)} шт</b></span>}
@@ -387,7 +422,8 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
       : <div className={onCancel ? "win-foot mw-foot" : "mw-actions mw-foot"}>
         {/* Галочка — в закреплённой строке над кнопками: на планшете 1024×768 видна вместе с «Сдать N шт». */}
         {after !== null && <label className="mw-keep"><input type="checkbox" checked={continuing} onChange={(event) => setKeep(event.target.checked)} />
-          <span>Продолжаю эту работу — {limits.limit !== null ? "в коробке" : "по этапу"} останется {pcs(after)} шт</span></label>}
+          <span>Продолжаю эту работу — {limits.limit !== null && limits.perUnit !== 1 ? `коробок хватит ещё на ${pcs(after)} шт`
+            : `${limits.limit !== null ? "в коробке" : "по этапу"} останется ${pcs(after)} шт`}</span></label>}
         <button type="button" className="link-button danger-link mw-cancel-start" disabled={busy} onClick={() => { setError(""); setConfirmCancel(true); }}>Отменить начало…</button>
         {why && !(check.block && good.trim()) && <small className="mw-why win-why">{why}</small>}
         {onCancel && <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Отмена</button>}

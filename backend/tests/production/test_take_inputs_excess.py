@@ -257,3 +257,16 @@ def test_api_returns_the_refusal_parsed_with_its_code_and_the_message_for_plain_
     with pytest.raises(HTTPException) as other:
         _execution(lambda: take_inputs((stage,), (), Decimal(1), over_inputs=True))
     assert isinstance(other.value.detail, str)
+
+
+def test_correction_up_with_empty_input_boxes_is_refused_even_with_confirmation_like_the_hand_in():
+    shop = network_shop(chain())
+    cut = _made(shop, 1, "4")
+    mounted, output = _hand(shop, _start(shop, 2, cut), "4")
+    assert shop.box(cut).available == Decimal(0)
+
+    with pytest.raises(ProductionValidationError, match=r"^Во входных коробках этапа 1 «Резка» ничего не осталось") as refused:
+        _fix(shop, mounted, output, "5", over=True)
+    assert not isinstance(refused.value, OverInputsRefused)  # подтверждение тут не поможет — окно галочку не покажет
+    assert (shop.box(mounted).quantity, _net(shop, cut, mounted)) == (Decimal(4), Decimal(4))
+    shop.engine.dispose()

@@ -745,6 +745,11 @@ def correction_moves(
             sources = [boxes[item.box_id] for item in own if item.box_id in boxes]
             have = sum((box.available for box in sources if box.status in TAKEABLE_BOX), Decimal(0))
             if len(stages) == 1 and have < amount:
+                # Как при сдаче: во входных коробках ничего — отказ и с подтверждением (ревью #1466).
+                if have <= 0:
+                    raise ProductionValidationError(
+                        f"Во входных коробках этапа {stage.label} ничего не осталось — исправить на большее число нельзя.",
+                    )
                 if not over_inputs:
                     raise _over_inputs(stage, have, amount, Decimal(delta), "добавляете")
                 amount = have
