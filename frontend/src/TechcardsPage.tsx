@@ -7,6 +7,7 @@ import { usePendingGeneratorDraft } from "./useGeneratorDraft";
 import { formatServerMoment } from "./serverTime";
 import { OperationCard } from "./OperationCard";
 import { NewOperationDialog, type NewOperationResult } from "./NewOperationDialog";
+import { OperationArchiveDialog } from "./OperationArchiveDialog";
 import { StatusChip } from "./StatusChip";
 import { pfPending } from "./pfPropose";
 import { categoryOrder, recordCategory } from "./etkOperation";
@@ -46,6 +47,10 @@ export function operationCardCount(templates: Array<{ code: string }>, opRows: A
 }
 
 type OperationEntry = { key: string; code: string; name: string; template?: OperationCardSummary; op?: Record<string, string>; record?: TechOperationRecord };
+
+/** Операция в архиве («В архив»): отмечена на шаблоне и на строке БД.ОП; видна только с «Показать архив». */
+const entryArchived = (entry: OperationEntry) => Boolean(entry.template?.archived || entry.record?.archived);
+const entryArchiveReason = (entry: OperationEntry) => entry.template?.archive_reason || entry.record?.archive_reason || "";
 
 /** Свои столбцы БД.ОП («+ Столбец», владелец 14.10): видны в таблице операций сразу за кодом и правятся в ячейках у строк
     с записью БД.ОП (у шаблона без строки БД.ОП ячейка не правится). */
@@ -112,7 +117,7 @@ function equipmentChoices(equipment: TechOperationRecord[], column: string) {
 
 /** Операции таблицей (аудит БД-2: 139 карточек — это 6 500 px прокрутки, справочник читается строками): шаблоны ТК +
     операции БД.ОП без шаблона; категории — чипы с числом, строка целиком открывает карточку операции. */
-function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = false }: { entries: OperationEntry[]; onOpen: (entry: OperationEntry) => void; toolbar?: ReactNode; own?: OwnColumns; editing?: OpEditing; loading?: boolean }) {
+function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = false, showArchive = false, onArchive }: { entries: OperationEntry[]; onOpen: (entry: OperationEntry) => void; toolbar?: ReactNode; own?: OwnColumns; editing?: OpEditing; loading?: boolean; showArchive?: boolean; onArchive?: (entry: OperationEntry) => void }) {
   // Время — из строки БД.ОП (её правят в ячейке), у шаблона без строки — из его норм.
   const seconds = (entry: OperationEntry) => entry.op?.tOp || entry.template?.norms?.operation_seconds || "";
   const can = Boolean(editing?.canEdit);
@@ -127,6 +132,10 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
   const columns: DataColumn<OperationEntry>[] = [
     { key: "name", title: "Операция", value: (entry) => entry.name || entryCategory(entry) },
     { key: "code", title: "Код", value: (entry) => entry.code, render: (entry) => <span className="tr-code">{entry.code}</span> },
+    ...(showArchive ? [{ key: "archive", title: "Архив", filter: true, value: (entry: OperationEntry) => entryArchived(entry) ? "в архиве" : "",
+      render: (entry: OperationEntry) => entryArchived(entry)
+        ? <span title={entryArchiveReason(entry) ? `Причина: ${entryArchiveReason(entry)}` : undefined}><StatusChip status="в архиве" tone="neutral" /></span>
+        : <span className="cell-empty">—</span> } satisfies DataColumn<OperationEntry>] : []),
     { key: "category", title: "Категория", value: (entry) => entryCategory(entry), filter: true },
     ...(own?.names ?? []).map((name): DataColumn<OperationEntry> => ({
       key: `own:${name}`, title: name, value: (entry) => entry.op?.[name] ?? "", wrap: true, maxWidth: 160,
@@ -185,6 +194,14 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
     exportName="Операции"
     presets={presets}
     presetCountsFollowSearch
+    // Одна операция выбрана — одно окно «В архив» / «Вернуть из архива» со списком ЭТК, где она используется.
+    bulkActions={onArchive ? [
+      { label: "В архив", run: (rows) => onArchive(rows[0]), hidden: (rows) => rows.some(entryArchived),
+        disabled: (rows) => rows.length !== 1, hint: (rows) => (rows.length !== 1 ? "Выберите одну операцию" : undefined) },
+      { label: "Вернуть из архива", run: (rows) => onArchive(rows[0]), hidden: (rows) => rows.some((entry) => !entryArchived(entry)),
+        disabled: (rows) => rows.length !== 1, hint: (rows) => (rows.length !== 1 ? "Выберите одну операцию" : undefined) },
+    ] : undefined}
+    rowClassName={(entry) => (entryArchived(entry) ? "is-archived" : "")}
     onRowClick={onOpen}
     rowTitle={(entry) => `Открыть: ${entry.name || entry.code}`}
     rowLabel={(entry) => entry.code}
@@ -390,6 +407,12 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
   const [templateDetail, setTemplateDetail] = useState<VersionedOperationCard | null>(null);
   const [sheetsOpen, setSheetsOpen] = useState(false);
   const [newOpOpen, setNewOpOpen] = useState(false);
+  // «Показать архив»: списки операций и шаблонов читаются с `include_archived`; без него архивных операций нет нигде в выборе.
+  const [showArchive, setShowArchive] = useState(false);
+  const archiveRef = useRef(false);
+  archiveRef.current = showArchive;
+  const [archiveFor, setArchiveFor] = useState<{ code: string; name: string; archived: boolean } | null>(null);
+  const readLibrary = () => techcardsApi.templates(archiveRef.current);
   // Код только что созданной операции: её карточка открывается сразу в «Править».
   const [freshCode, setFreshCode] = useState("");
   // ?project= — opened as «Карточка проекта» from the production plan: only that project's cards.
@@ -454,7 +477,7 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
   // Щелчок по строке у технолога открывает шаблон сразу в правке (владелец 17.10: «по нажатию — правка техкарты сразу»).
   const [editOnOpen, setEditOnOpen] = useState(false);
   async function loadOps() {
-    const result = await referencesApi.techOperations("op", "", 5000);
+    const result = await referencesApi.techOperations("op", "", 5000, false, archiveRef.current);
     setOpRows(result.records);
     setOpOwn(result.custom_columns ?? []);
   }
@@ -465,13 +488,31 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
   async function opCreated(result: NewOperationResult) {
     setNewOpOpen(false);
     setOpRows((rows) => [...rows.filter((row) => row.id !== result.record.id), result.record]);
-    const library = await techcardsApi.templates().then((value) => value.items, () => templates);
+    const library = await readLibrary().then((value) => value.items, () => templates);
     setTemplates(library);
     const made = result.templates[0];
     setFreshCode(result.code);
     setNotice(`Операция ${result.code} создана`);
     setUrlParam("op", result.code);
     if (made) { setSelectedOpCode(""); setSelectedTemplateId(made.id); } else setSelectedOpCode(result.code);
+  }
+  /** «Показать архив» включён/выключен: оба списка читаются заново (с архивом или без него). */
+  function toggleArchive(on: boolean) {
+    archiveRef.current = on;
+    setShowArchive(on);
+    void loadLibrary();
+    if (canEditOps) void loadOps().catch(() => undefined);
+  }
+  const canArchive = canEditOps && canEditTemplates;
+  /** «В архив» / «Вернуть» сделано: списки заново; архивная операция без «Показать архив» из списка уходит — её окно закрывается. */
+  async function archiveDone(result: { code: string; archived: boolean }) {
+    const name = archiveFor?.name || result.code;
+    setArchiveFor(null);
+    setError("");
+    setNotice(result.archived ? `Операция ${result.code} — «${name}» — в архиве` : `Операция ${result.code} возвращена из архива`);
+    await Promise.all([loadLibrary(), canEditOps ? loadOps().catch(() => undefined) : undefined]);
+    if (result.archived && !archiveRef.current) { closeOperation(); return; }
+    if (selectedTemplateId) void operationCardApi.card(selectedTemplateId).then(setTemplateDetail).catch(() => undefined);
   }
   const replaceOp = (record: TechOperationRecord) => setOpRows((rows) => rows.map((row) => (row.id === record.id ? record : row)));
   /** Карточка операции — окно поверх таблицы; `?op=<код>` помнит её для перезагрузки и ссылки. */
@@ -505,7 +546,7 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
 
   async function loadLibrary() {
     try {
-      setTemplates((await techcardsApi.templates()).items);
+      setTemplates((await readLibrary()).items);
     } catch (reason) {
       setError(failureText(reason, "Не удалось загрузить шаблоны техкарт"));
     } finally {
@@ -553,7 +594,7 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
     const { op_records: records, ...saved } = await operationCardApi.save(templateDetail.id, draft, templateDetail.version, op);
     setTemplateDetail(saved);
     (records ?? []).forEach(replaceOp);
-    const library = await techcardsApi.templates();
+    const library = await readLibrary();
     setTemplates(library.items);
   }
   const cardSaved = (code: string) => { setError(""); setNotice(`Карточка ${code} сохранена`); };
@@ -606,20 +647,27 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
     {showLibrary && <>
     {!embedded && <header className="page-head library-head"><h2>Библиотека операций</h2><span className="page-count">{records.length}</span></header>}
     {sheetsOpen ? <TcTemplateSheets canEdit={canEditTemplates} onBack={() => { setSheetsOpen(false); setNotice(""); }} onChanged={() => {
-      void techcardsApi.templates().then((library) => setTemplates(library.items)).catch(() => undefined);
+      void readLibrary().then((library) => setTemplates(library.items)).catch(() => undefined);
     }} /> : <>
-    <OperationsTable entries={operationEntries} loading={!libraryReady || !opsReady}
+    <OperationsTable entries={operationEntries} loading={!libraryReady || !opsReady} showArchive={showArchive}
+      onArchive={canArchive ? (entry) => setArchiveFor({ code: entry.code, name: entry.name, archived: entryArchived(entry) }) : undefined}
       own={{ names: opOwn, canEdit: canEditOps, onEdited: () => loadOps().catch(() => undefined), removeOf: opRemoval.removeOf }}
       editing={{ canEdit: canEditOps, equipment }}
       toolbar={<>{canCreateOp && <button type="button" className="primary small" onClick={() => setNewOpOpen(true)}>Новая операция</button>}<button type="button" className="secondary small" title="Каталог листов БД.ТК, из которого собирает генератор" onClick={() => { setNotice(""); setError(""); setSheetsOpen(true); }}>Шаблоны-листы</button>
+        {canEditOps && <label className="oa-switch"><input type="checkbox" checked={showArchive} onChange={(event) => toggleArchive(event.target.checked)} />Показать архив</label>}
         {canEditOps && opRows.length > 0 && <AddColumnButton tab="op" onAdded={async (name) => { await loadOps().catch(() => undefined); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}</>} onOpen={(entry) => openOperation(entry, canEditTemplates)} />
     {selectedOp ? <OperationWindow code={opCode(selectedOp.fields)} close={closeOperation}><OperationCard code={opCode(selectedOp.fields)} name={selectedOp.fields.opName || selectedOp.fields["Название"] || ""} op={selectedOp}
       canEditTemplate={false} canEditOp={canEditOps} initialEdit={freshCode === selectedOpCode} onBack={closeOperation} onSaveTemplate={async () => undefined} onOpSaved={replaceOp}
       onSaved={cardSaved} equipment={equipment}
+      archive={{ archived: Boolean(selectedOp.archived), reason: selectedOp.archive_reason ?? "", canEdit: canArchive,
+        onOpen: () => setArchiveFor({ code: opCode(selectedOp.fields), name: selectedOp.fields.opName || selectedOp.fields["Название"] || "", archived: Boolean(selectedOp.archived) }) }}
     /></OperationWindow> : templateDetail && selectedTemplateId ? <OperationWindow code={templateDetail.code} close={closeOperation}><OperationCard code={templateDetail.code} name={templateDetail.name} template={templateDetail} op={opByCode.get(templateDetail.code)}
       canEditTemplate={canEditTemplates} canEditOp={canEditOps} initialEdit={editOnOpen || freshCode === templateDetail.code} onBack={closeOperation} onSaveTemplate={saveTemplate} onOpSaved={replaceOp}
       onSaved={cardSaved} equipment={equipment}
+      archive={{ archived: Boolean(templateDetail.archived), reason: templateDetail.archive_reason ?? "", canEdit: canArchive,
+        onOpen: () => setArchiveFor({ code: templateDetail.code, name: templateDetail.name, archived: Boolean(templateDetail.archived) }) }}
     /></OperationWindow> : null}
+    {archiveFor && <OperationArchiveDialog {...archiveFor} onClose={() => setArchiveFor(null)} onDone={(result) => void archiveDone(result)} />}
     </>}
     {opRemoval.dialog}
     {newOpOpen && <NewOperationDialog operations={operationEntries.map((entry) => ({ code: entry.code, name: entry.name }))} onClose={() => setNewOpOpen(false)} onCreated={(result) => void opCreated(result)} />}
