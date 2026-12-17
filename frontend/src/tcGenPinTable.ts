@@ -276,7 +276,9 @@ export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRo
   const solder = S.endpoints.find((e) => e.id === epId)?.method === "solder";
   const crowded = [...at.entries()].find(([, nums]) => nums.length > 2);
   if (crowded) return fail(`Контакт ${crowded[0]} разъёма ${name}: ${crowded[1].length} провода (№ ${crowded[1].join(", ")}) — больше двух в один контакт нельзя. Ничего не расставлено.`);
-  const pairs = [...at.entries()].filter(([, nums]) => nums.length === 2);
+  // Спрашивается только о парах, где хотя бы один провод — из этой строки: пара, что уже стояла (и была согласована), — не вопрос.
+  const pasted = new Set(plan.map((p) => p.row.num));
+  const pairs = [...at.entries()].filter(([, nums]) => nums.length === 2 && nums.some((n) => pasted.has(n)));
   if (pairs.length && !solder && !opts.doubles) {
     const [pin, nums] = pairs[0];
     return fail(`Контакт ${pin} дважды: № ${nums.join(" и № ")} — если это двойной обжим, подтвердите. Ничего не расставлено.`, "Да, двойной обжим");

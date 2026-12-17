@@ -397,4 +397,18 @@ describe("ревью 1462", () => {
     delete old.genRules;
     expect(count(old)).toBe(4);
   });
+
+  it("уже стоящая согласованная пара — не вопрос: «4→7» рядом с двумя проводами в чашке 5 проходит сразу", () => {
+    const { D, S } = complex24();
+    let t = table(D, S);
+    const agreed = quickPins(D, S, t.conns, t.rows, "a1", "1\t5\n2\t5").state;
+    t = table(D, agreed);
+    expect(quickPins(D, agreed, t.conns, t.rows, "a1", "4\t7")).toMatchObject({ error: false, note: "Расставлено 1: № 1.4 → контакты 7" });
+    // То же у обжимной колодки с подтверждённым двойным обжимом.
+    const b = S.endpoints.find((e) => e.side === "B")!.id;
+    t = table(D, S);
+    const doubled = quickPins(D, S, t.conns, t.rows, b, "1\t2\n2\t2", { doubles: true }).state;
+    t = table(D, doubled);
+    expect(quickPins(D, doubled, t.conns, t.rows, b, "4\t4")).toMatchObject({ error: false });
+  });
 });

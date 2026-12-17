@@ -307,6 +307,9 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
     let stored = read<T>(key);
     if (stored && stored.built !== buildMark(live.current.document)) { remove(key); stored = null; }
     setKept(null);
+    // Отложенная копия другой сборки карты (ЭТК с тех пор пересобрали) — как обычный черновик выше: не предлагается, убирается.
+    const mark = buildMark(live.current.document);
+    (["local", "server"] as const).forEach((from) => { const copy = read<T>(keptKey(key, from)); if (copy && copy.built !== mark) remove(keptKey(key, from)); });
     const kept0 = keptCopy(key);
     if (kept0) setKept({ key, savedAt: kept0.savedAt });
     const verdict = stored ? usable(mergeSeed(seed, stored.value)) : true;
@@ -517,12 +520,16 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
     if (!state.key || kept?.main) return;
     dropKept(state.key);
     setKept(null);
+    // Копий больше нет — ждать выбора нечего: форма сохраняется (1462: иначе состояние «не сохраняется» оставалось без выхода).
+    if (state.held) { state.held = false; setStatus({ kind: "idle" }); }
   }
-  return { open, clear, discard, bind, status, restored, touched, kept, reopenKept, startOver, dropKeptCopies };
+  /** Ждёт ли форма выбора по отложенному черновику (пока ждёт — ничего не сохраняется). */
+  const holding = () => known.current.held;
+  return { open, clear, discard, bind, status, restored, touched, kept, reopenKept, startOver, dropKeptCopies, holding };
 }
 
 /** Строка у кнопки «Создать»: восстановленный черновик с «Отбросить» и состояние автосохранения. */
-export function GeneratorDraftNote({ draft, label }: { draft: Pick<ReturnType<typeof useGeneratorDraft>, "status" | "restored" | "discard"> & Partial<Pick<ReturnType<typeof useGeneratorDraft>, "kept" | "reopenKept" | "startOver" | "dropKeptCopies">>;
+export function GeneratorDraftNote({ draft, label }: { draft: Pick<ReturnType<typeof useGeneratorDraft>, "status" | "restored" | "discard"> & Partial<Pick<ReturnType<typeof useGeneratorDraft>, "kept" | "reopenKept" | "startOver" | "dropKeptCopies" | "holding">>;
   /** «Черновик пересборки» (выданная ЭТК) / «Черновик формы»: восстановленное называется так, с датой и «не выпущен». */
   label?: string }) {
   const { status, restored } = draft;
@@ -530,6 +537,7 @@ export function GeneratorDraftNote({ draft, label }: { draft: Pick<ReturnType<ty
     : status.kind === "saved" ? `Черновик сохранён ${clockText(status.at)}`
       : status.kind === "local" || status.kind === "note" || status.kind === "error" ? status.text : "";
   const kept = draft.kept && draft.reopenKept ? draft.kept : null;
+  const saving = !!draft.holding && !draft.holding();
   if (!restored && !text && !kept) return null;
   const tone = status.kind === "error" ? "tone-danger" : status.kind === "local" ? "tone-warn" : undefined;
   return <div className="gen-draft" role="status">
@@ -537,7 +545,8 @@ export function GeneratorDraftNote({ draft, label }: { draft: Pick<ReturnType<ty
     {text && <span className={tone}>{text}</span>}
     {kept?.opened && draft.dropKeptCopies && <span>Сохранённая копия черновика от {stampText(kept.savedAt)} · <button type="button" className="link-button" onClick={draft.dropKeptCopies}>Удалить сохранённую копию</button></span>}
     {kept && !kept.opened && <span>{kept.main ? `Черновик от ${stampText(kept.savedAt)} не открылся, отдельную копию записать не удалось — он оставлен на месте` : `Черновик от ${stampText(kept.savedAt)} сохранён отдельно`} · <button type="button" className="link-button" onClick={draft.reopenKept}>Открыть черновик снова</button>
-      {draft.dropKeptCopies && !kept.main && <> · <button type="button" className="link-button" onClick={draft.dropKeptCopies}>Удалить сохранённую копию</button></>}
+      {/* Пока форма ждёт выбора — «Удалить сохранённую копию» не показывается (выход — «Начать заново»); показывается, когда форма снова сохраняется. */}
+      {saving && !kept.main && draft.dropKeptCopies && <> · <button type="button" className="link-button" onClick={draft.dropKeptCopies}>Удалить сохранённую копию</button></>}
       {draft.startOver && <> · <button type="button" className="link-button" onClick={draft.startOver}>Начать заново, старый удалить</button></>}</span>}
   </div>;
 }

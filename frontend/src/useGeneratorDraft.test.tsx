@@ -472,3 +472,31 @@ it("«Начать заново, старый удалить» removes the kept 
   expect(stored(keptKey(KEY, "server"))).toBeNull();
   expect(server.text()).toBeUndefined();
 });
+
+it("both drafts crash: no «Удалить сохранённую копию» while the choice is open; after «Открыть черновик снова» edits are saved", async () => {
+  server.put("сбой", 3, "2026-12-17T08:00:00Z");
+  window.localStorage.setItem(KEY, JSON.stringify({ v: 1, rev: 5, savedAt: "2026-12-17T09:00:00Z", built: buildMark(null), value: { text: "сбой" }, server: 3, synced: true }));
+  render(<Form seed="засев" validate={(value) => (value.text.startsWith("сбой") ? "error" : true)} />);
+  await settle(50);
+  expect(screen.queryByRole("button", { name: "Удалить сохранённую копию" })).toBeNull();
+  type("засев + правка");
+  await settle(5000);
+  expect(stored()).toBeNull();
+  expect(server.text()).toBe("сбой");
+  fireEvent.click(screen.getByRole("button", { name: "Открыть черновик снова" }));
+  type("сбой, исправлено");
+  await settle(5000);
+  expect(stored()).toMatchObject({ value: { text: "сбой, исправлено" } });
+  expect(server.text()).toBe("сбой, исправлено");
+  // Теперь форма сохраняется — копию можно удалить.
+  fireEvent.click(screen.getByRole("button", { name: "Удалить сохранённую копию" }));
+  expect(stored(keptKey(KEY))).toBeNull();
+});
+
+it("a set-aside copy made for an earlier build of the card is not offered after a rebuild", async () => {
+  window.localStorage.setItem(keptKey(KEY), JSON.stringify({ v: 1, rev: 1, savedAt: "2026-12-16T09:00:00Z", built: buildMark({ build_config: { old: 1 } }), value: { text: "сбой" } }));
+  render(<Form seed="засев" document={{ build_config: { now: 1 } }} />);
+  await settle(50);
+  expect(screen.queryByRole("button", { name: "Открыть черновик снова" })).toBeNull();
+  expect(stored(keptKey(KEY))).toBeNull();
+});
