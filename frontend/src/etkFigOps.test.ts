@@ -119,11 +119,26 @@ describe("монтаж патрубка 2РМ / 2РМТ", () => {
     expect(svg).not.toContain("нет в карте");
   });
 
-  it("деталей нет в комплектующих: патрубок и зажим контуром, «нет в карте»; уплотнение не рисуется", () => {
+  it("деталей нет в комплектующих: патрубок и зажим — «из комплекта разъёма» обычным видом (не красным «нет в карте»); уплотнение не рисуется", () => {
     const svg = etkFigure(opsHousingGap());
     expect(count(svg, "seal")).toBe(0);
-    expect(svg.split("нет в карте").length - 1).toBe(2);
-    expect(svg).toContain('stroke-dasharray="6 4"');
+    expect(svg).not.toContain("нет в карте");
+    expect(svg.split("из комплекта разъёма").length - 1).toBe(2);
+    expect(svg).not.toContain('stroke-dasharray="6 4"');
+  });
+
+  it("пайка 2РМ: ТУТ на чашки и длина — своя трубка разъёма из сборки (`cupTube` операции пайки), не отрезок ветви", async () => {
+    const { etkFigOps } = await import("./etkFigOps");
+    const config = { ops: [
+      { type: "cutTut", opKey: "cutTubes", tutParts: [{ art: "ТУТ 2/1мм, черная", count: 8, len: "300" }, { art: "ТУТ 2/1мм, черная", count: 48, len: "10" }] },
+      { type: "solderConn", opKey: "solderConnA1", cupTube: { art: "ТУТ 2/1мм, черная", name: "ТУТ 2/1мм, черная", len: "10" } },
+    ] };
+    const op = { position: 1, type: "solderConn", opKey: "solderConnA1", code: "SDR_2RM", card: { name: "Пайка", steps: [] }, components: [], fields: { wires: [] } };
+    const svg = etkFigOps(op, config)!;
+    expect(svg).toContain("ТУТ 2/1мм, черная, 10 мм");
+    expect(svg).not.toContain("300 мм");
+    expect(svg).not.toContain("трубка на контакт — нет в карте");
+    expect(etkFigOps({ ...op, opKey: "solderConnB1" }, config)!).toContain("трубка на контакт — нет в карте");
   });
 
   it("незнакомая деталь — списком, без места на жгуте", () => {

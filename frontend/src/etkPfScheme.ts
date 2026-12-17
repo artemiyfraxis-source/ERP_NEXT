@@ -109,9 +109,14 @@ export function topConnector(housing: EtkHousing | null | undefined, byPin: Reco
 
 // ── Модель жгута из снимка генератора ──
 
-const SLEEVE_PART = { braid: "braid", tube: "pvc-tube", corrugated: "corrugated" } as const;
-const SLEEVE_FILL = { braid: "url(#pfBraid)", tube: "#cfd8dc", corrugated: "url(#pfRib)" } as const;
-const SLEEVE_WORD = { braid: "оплётка", tube: "трубка ПВХ", corrugated: "гофра" } as const;
+// «shrink» — термоусадка слоем «на ветви» / «на ствол» (G2): трубка, не оплётка.
+const SLEEVE_PART = { braid: "braid", tube: "pvc-tube", corrugated: "corrugated", shrink: "heat-shrink" } as const;
+const SLEEVE_FILL = { braid: "url(#pfBraid)", tube: "#cfd8dc", corrugated: "url(#pfRib)", shrink: TUBE } as const;
+const SLEEVE_WORD = { braid: "оплётка", tube: "трубка ПВХ", corrugated: "гофра", shrink: "ТУТ" } as const;
+/** Вид слоя схемы: рукав по материалу или термоусадка. */
+export type LayerKind = SleeveKind | "shrink";
+/** Материал в подписи слоя: у термоусадки — без повтора «ТУТ» («ТУТ 16/8мм, черное»), у рукава — как раньше. */
+const layerArt = (kind: LayerKind, name: string) => (kind === "shrink" ? name.replace(/^\s*(?:тут|ттк)\s*/i, "") : sleeveArt_(kind, name));
 
 type Target = { kind: "conn"; label: string } | { kind: "splice"; id: string } | { kind: "tail" };
 export type HarnessModel = {
@@ -126,9 +131,9 @@ export type HarnessModel = {
     pinList?: Record<number, number[]> }>;
   splices: Array<{ id: string; name: string; ends: Array<{ idx: number; side: "A" | "B" }> }>;
   /** Что в слое «оплётка» формы: оплётка, трубка ПВХ или гофра (по материалу слоя). */
-  braidKind: SleeveKind; braid: string; spliceTube: string; spliceTubeLen: string; harnessTube: string; harnessTubeLen: string;
+  braidKind: LayerKind; braid: string; spliceTube: string; spliceTubeLen: string; harnessTube: string; harnessTubeLen: string;
   /** Рукав на ствол (слой «Где: на ствол», G1 17.12): материал, вид и длина; нет такого слоя — поля нет. */
-  trunk?: { kind: SleeveKind; name: string; len: string };
+  trunk?: { kind: LayerKind; name: string; len: string };
 };
 
 /** Есть ли на обзоре жгута что соединить: провод, у которого известны оба конца (разъём или сросток с каждой стороны). */
@@ -181,7 +186,7 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
         byPin[number] = wire?.cores[k] || wire?.name || "";
       });
     });
-    return { label, side: (str(ep.side) === "A" ? "A" : "B") as "A" | "B", wires: list, braidLen: branchLayer ? str(ep.braidLen).trim() : "",
+    return { label, side: (str(ep.side) === "A" ? "A" : "B") as "A" | "B", wires: list, braidLen: branchLayer && (sideKey === "A" || num(S.genRules) >= GEN_RULES_) ? str(ep.braidLen).trim() : "",
       tube: shrink ? tubeShort(shrink) : "", tubeLen: shrink ? str(ep.shrinkLen).trim() : "", pins, byPin, pinList, housing: housingOf(label) };
   });
   const splices = rows(S.splices).map((splice, index) => {
@@ -197,10 +202,18 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
   const braid = braidSlot ? nameOf(braidSlot.mat) : "";
   const trunkSlot = obj(S.wrap).enabled !== false ? rows(obj(S.wrap).slots).find((slot) => str(slot.kind) === "braid" && str(slot.mat) && onTrunk(slot)) : undefined;
   const trunkName = trunkSlot ? nameOf(trunkSlot.mat) : "";
+  // Термоусадка слоем (G2, правила 17.12): тип строки «ТУТ» / «ТТК» или слово в названии, но не трубка ПВХ по названию.
+  const kitType = (id: unknown) => (rows(gen.kit).find((item) => str(item.id) === str(id))?.key as string | undefined)?.split("|")[0] ?? "";
+  const layerKind = (slot: Row | undefined, name: string): LayerKind => {
+    const pvc = /кембрик|(?<![а-яёa-z])тв[\s-]*\d{2}(?!\d)/i.test(name) || (/пвх/i.test(name) && !/термоусад|(?<![а-яёa-z])(?:тут|ттк)(?![а-яёa-z])/i.test(name));
+    const shrink = !!slot && str(S.tab) === "complex" && num(S.genRules) >= GEN_RULES_ && !pvc
+      && (/^\s*(?:тут|ттк)/i.test(kitType(slot.mat)) || /термоусад|(?<![а-яёa-z])(?:тут|ттк)(?![а-яёa-z])/i.test(name));
+    return shrink ? "shrink" : sleeveKindOf_({ name, art: name } as Comp);
+  };
   return {
-    ...(trunkName ? { trunk: { kind: sleeveKindOf_({ name: trunkName, art: trunkName } as Comp), name: trunkName, len: str(trunkSlot!.len).trim() } } : {}),
+    ...(trunkName ? { trunk: { kind: layerKind(trunkSlot, trunkName), name: trunkName, len: str(trunkSlot!.len).trim() } } : {}),
     wires, endA, endB, conns, splices,
-    braidKind: braid ? sleeveKindOf_({ name: braid, art: braid } as Comp) : "braid",
+    braidKind: braid ? layerKind(braidSlot, braid) : "braid",
     braid: /^[a-z0-9-]+$/i.test(braid) ? braid.toUpperCase() : braid,
     spliceTube: spl.enabled !== false && nameOf(spl.tutMat) ? tubeShort(nameOf(spl.tutMat), 0) : "",
     spliceTubeLen: str(spl.tut).trim(),
@@ -360,7 +373,9 @@ export function harnessOverview(model: HarnessModel): Drawing {
     const y = spread(right.length, index), tc = topConnector(conn.housing, conn.byPin, "B", W - 24, y, 34, 26);
     const exit = tc ? tc.wireX : W - 24 - 32;
     body += (tc ? tc.svg : connectorBox(W - 24 - 32, y - 11, 32, 22, "")) + designator("B", W - 1, y, conn.label);
-    at[`c:${conn.label}`] = { x: exit - 2, y, conn: tc, pins: conn.pinList ?? {} };
+    // Ветви на стороне В (G2): отрезок рукава у разъёма, как у стороны А.
+    if (conn.braidLen) body += `<rect data-part="${SLEEVE_PART[model.braidKind]}" x="${f(exit - 17)}" y="${f(y - 6)}" width="16" height="12" rx="4" fill="${SLEEVE_FILL[model.braidKind]}" stroke="${INK}" stroke-width=".9"/>`;
+    at[`c:${conn.label}`] = { x: exit - (conn.braidLen ? 18 : 2), y, conn: tc, pins: conn.pinList ?? {} };
   });
   model.splices.forEach((splice, index) => { at[`s:${splice.id}`] = { x: 118, y: spread(model.splices.length, index) }; });
   // Провода: по паре (откуда, куда) — пучок своих цветов, у разъёма — на высоте его контактов; хвост — отросток от сростка.
@@ -408,15 +423,15 @@ export function harnessOverview(model: HarnessModel): Drawing {
   const mm = (len: string) => (len ? ` · ${len} мм` : "");
   const branchTubes = [...new Set(left.filter((conn) => conn.tube).map((conn) => conn.tube))];
   const branchLen = left.find((conn) => conn.tube)?.tubeLen ?? "";
-  const braids = left.filter((conn) => conn.braidLen);
+  const braids = [...left, ...right].filter((conn) => conn.braidLen);
   let legend = "", ly = y0;
   const item = (swatch: string, label: string) => { legend += swatch.replace("{y}", String(ly - 9)) + text(26, ly, cut(label, 48), 10, 400, MUTED, "start"); ly += 13; };
   const braidSwatch = `<rect x="2" y="{y}" width="18" height="10" rx="3" fill="${SLEEVE_FILL[model.braidKind]}" stroke="${INK}" stroke-width=".8"/>`;
   const tubeSwatch = `<rect x="2" y="{y}" width="18" height="10" rx="5" fill="${TUBE}" stroke="${INK}" stroke-width=".8"/>`;
-  if (braids.length) item(braidSwatch, `${SLEEVE_WORD[model.braidKind]} ${sleeveArt_(model.braidKind, model.braid)} · ${braids[0].braidLen} мм на ветвях`.replace(/\s+/g, " "));
+  if (braids.length) item(braidSwatch, `${SLEEVE_WORD[model.braidKind]} ${layerArt(model.braidKind, model.braid)} · ${braids[0].braidLen} мм на ветвях`.replace(/\s+/g, " "));
   if (branchTubes.length) item(tubeSwatch, `${branchTubes.join(", ")}${mm(branchLen)} на ветвях`);
   if (model.spliceTube) item(tubeSwatch, `${model.spliceTube}${mm(model.spliceTubeLen)} на сростках`);
   if (model.trunk) item(`<rect x="2" y="{y}" width="18" height="10" rx="3" fill="${SLEEVE_FILL[model.trunk.kind]}" stroke="${INK}" stroke-width=".8" stroke-dasharray="3 2"/>`,
-    `${SLEEVE_WORD[model.trunk.kind]} ${sleeveArt_(model.trunk.kind, model.trunk.name)}${mm(model.trunk.len)} на стволе`.replace(/\s+/g, " "));
+    `${SLEEVE_WORD[model.trunk.kind]} ${layerArt(model.trunk.kind, model.trunk.name)}${mm(model.trunk.len)} на стволе`.replace(/\s+/g, " "));
   return { width: W, height: Math.round(ly - 4), body: back + wiresBody + body + legend };
 }

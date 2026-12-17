@@ -5495,6 +5495,9 @@ def _scheme_step(op: Mapping[str, Any], config: Mapping[str, Any]) -> str:
         return _coax_result_name(op, config, [op])
     if _mark_print(op):
         return _printed_marks_noun(op)
+    if operation_type == "insHousing" and str(op.get("opNum") or "").strip().upper() == "INS_SEAL_TUBE":
+        # Уплотнение входа скрученной трубкой (389К.3, G2) — generator `insHousing` for the kit tube; not a housing.
+        return "Вход уплотнён"
     kind = _kind(op)
     if kind == "ins":
         return "Контакты установлены в разъём"

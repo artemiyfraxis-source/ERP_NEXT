@@ -1245,7 +1245,7 @@ export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string 
   const connector = str(source.connector_article).trim() ? ctx.designation || etkConnectorText(source) : str(source.connector);
   const operation = connector === str(source.connector) ? source : { ...source, connector };
   // Операции 389К.3 (бандаж, заливка, пайка и патрубок 2РМ, уплотнение входа) — свои рисунки, и у пайки 2РМ на много контактов тоже.
-  const ops = etkFigOps(operation);
+  const ops = etkFigOps(operation, ctx.config);
   if (ops !== null) return ops;
   // «× N» с таблицей концов: рисунок по проводам без контактов был бы неправдой — концы несёт таблица (etkGroupEnds).
   if (etkIsGroupOp(operation)) return "";
