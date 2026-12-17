@@ -69,4 +69,43 @@ describe("KitsetCardView", () => {
     fireEvent.keyDown(items[items.length - 1], { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
   });
+
+  const forty = (patch: (n: number) => Partial<KitsetAssembly> = () => ({})): KitsetCard => ({ ...card,
+    stages: ["Новый", "ТК готова", "КБ набрана", "В работе"],
+    assemblies: Array.from({ length: 40 }, (_, i) => ({ ...assembly, index: `КБ${i + 1}`, name: `Жгут ${i + 1}`,
+      techcard: { card_id: `c${i + 1}`, stages: 3, issued: true, revision: 1 }, ...patch(i + 1) })) as unknown as KitsetCard["assemblies"] });
+
+  it("40 КБ with techcards give one «ТК» tab; the picker switches the КБ and the address follows (PRJ-18)", async () => {
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(forty());
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    const tc = await screen.findByRole("tab", { name: "ТК" });
+    expect(Array.from(document.querySelectorAll(".kit-card > .seg-tabs > button")).map((tab) => tab.textContent)).toEqual(["Где сейчас", "Состав", "Спецификация", "Снабжение", "Генератор", "ТК", "История"]);
+    fireEvent.click(tc);
+    const picker = await screen.findByRole("combobox", { name: "КБ для вкладки «ТК»" });
+    expect(picker).toHaveValue("КБ1");
+    expect(picker.querySelectorAll("option")).toHaveLength(40);
+    fireEvent.change(picker, { target: { value: "КБ7" } });
+    expect(screen.getByRole("combobox", { name: "КБ для вкладки «ТК»" })).toHaveValue("КБ7");
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("tc:7".replace("7", "КБ7"));
+    expect(screen.getByRole("tab", { name: "ТК" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("an old link tab=tc:КБ5 opens КБ5 in the single «ТК» tab (PRJ-18)", async () => {
+    window.history.replaceState({}, "", "/?section=projects&project=713К.4&tab=" + encodeURIComponent("tc:КБ5"));
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(forty());
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    expect(await screen.findByRole("combobox", { name: "КБ для вкладки «ТК»" })).toHaveValue("КБ5");
+    expect(screen.getByRole("tab", { name: "ТК" })).toHaveAttribute("aria-selected", "true");
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("all КБ already «КБ набрана»: «Отправить на комплектацию» is not the main button, only in «Ещё ▾»", async () => {
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(forty(() => ({ stage: { status: "КБ набрана", manual: false, review: { value: "не проверена", text: "" } } } as never)));
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    await screen.findByRole("tab", { name: "ТК" });
+    await waitFor(() => expect(kitsetsApi.issueState).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "Отправить на комплектацию" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 713К.4" }));
+    expect(await screen.findByRole("menuitem", { name: "Отправить на комплектацию…" })).toBeInTheDocument();
+  });
 });

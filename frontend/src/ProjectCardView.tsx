@@ -165,6 +165,22 @@ type Tab = "now" | "sostav" | "supply" | "spec" | "gen" | "history" | `tc:${stri
 
 const TABS = /^(now|sostav|supply|spec|gen|history|(tc|hn|rt):.+)$/;
 
+/** Одна вкладка на все КБ (PRJ-18): «ТК», «Чертёж», «Маршрут»; какая КБ открыта — в адресе (`tab=tc:5`) и в выборе КБ над содержимым. */
+const KB_TABS = [["tc", "ТК"], ["hn", "Чертёж"], ["rt", "Маршрут"]] as const;
+
+/** Выбор КБ над вкладкой «ТК» / «Чертёж» / «Маршрут»: при одной КБ молчит (выбирать нечего), при многих — список «КБ5 · название». */
+function KbPicker({ assemblies, value, pick, what }: { assemblies: KitsetAssembly[]; value: string; pick: (index: string) => void; what: string }) {
+  if (assemblies.length < 2) return null;
+  const at = assemblies.findIndex((item) => item.index === value);
+  return <div className="kb-picker">
+    <label>КБ <select aria-label={`КБ для вкладки «${what}»`} value={value} onChange={(event) => pick(event.target.value)}>
+      {at < 0 && <option value={value}>{value}</option>}
+      {assemblies.map((item) => <option key={item.index} value={item.index}>{item.index} · {item.name}</option>)}
+    </select></label>
+    <span className="muted">{at >= 0 ? `${at + 1} из ${assemblies.length}` : `${assemblies.length} КБ`}</span>
+  </div>;
+}
+
 export function KitsetCardView({ project, principal, canEdit, canRequest, back = backToProjects }: {
   project: string; principal: Principal; canEdit: boolean; canRequest: boolean; back?: (result?: Flash) => void;
 }) {
@@ -179,7 +195,9 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     const wanted = ["journal", "track"].includes(projectsPlace().tab) ? "history" : projectsPlace().tab;
     return (TABS.test(wanted) ? wanted : "now") as Tab;
   });
-  const showTab = (next: Tab) => { setTabState(next); setCardTabInUrl(project, next === "now" ? "" : next); };
+  // Какая КБ открыта на вкладках «ТК», «Чертёж», «Маршрут»: при возврате на вкладку — та же КБ.
+  const lastKb = useRef<Record<string, string>>({});
+  const showTab = (next: Tab) => { const [kind, index] = next.split(/:(.*)/); if (index) lastKb.current[kind] = index; setTabState(next); setCardTabInUrl(project, next === "now" ? "" : next); };
   // «Снабжение» сразу после правки «Спецификации» читается после её очереди сохранений (ревью #1463).
   const setTab = (next: Tab) => {
     if (next === "supply") void specSaves.idle(card?.project ?? project).then(() => showTab(next)); else showTab(next);
@@ -309,14 +327,15 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const liveAssemblies = card.assemblies.filter((assembly) => !assembly.excluded);
   const offIndex = (index: string) => Boolean(card.assemblies.find((assembly) => assembly.index === index)?.excluded);
   const tcTabs = liveAssemblies.filter((assembly) => assembly.techcard && assembly.techcard.stages > 0);
+  const hnAssemblies = liveAssemblies.filter((assembly) => assembly.kd.some((document) => document.kind === "harness"));
   const tabs: Array<[Tab, string]> = [
     ["now", "Где сейчас"], ["sostav", "Состав"], ["spec", "Спецификация"], ["supply", "Снабжение"],
     ...(canGen ? [["gen", "Генератор"] as [Tab, string]] : []),
-    ...tcTabs.map((assembly) => [`tc:${assembly.index}` as Tab, `ТК ${assembly.index}`] as [Tab, string]),
+    ...(tcTabs.length || tab.startsWith("tc:") ? [[`tc:${tab.startsWith("tc:") ? tab.slice(3) : lastKb.current.tc || tcTabs[0]?.index || ""}` as Tab, "ТК"] as [Tab, string]] : []),
     // «Чертёж КБn» — редактор жгута в карточке: вкладка есть у позиции с привязанным чертежом и пока она открыта.
     // «Маршрут КБn» — рядом с чертежом: карточки полуфабрикатов, построенные по нему.
-    ...liveAssemblies.filter((assembly) => assembly.kd.some((document) => document.kind === "harness") || tab === `hn:${assembly.index}` || tab === `rt:${assembly.index}`)
-      .flatMap((assembly) => [[`hn:${assembly.index}` as Tab, `Чертёж ${assembly.index}`], [`rt:${assembly.index}` as Tab, `Маршрут ${assembly.index}`]] as Array<[Tab, string]>),
+    ...(hnAssemblies.length || tab.startsWith("hn:") || tab.startsWith("rt:")
+      ? [[`hn:${tab.startsWith("hn:") ? tab.slice(3) : lastKb.current.hn || hnAssemblies[0]?.index || ""}` as Tab, "Чертёж"], [`rt:${tab.startsWith("rt:") ? tab.slice(3) : lastKb.current.rt || hnAssemblies[0]?.index || ""}` as Tab, "Маршрут"]] as Array<[Tab, string]> : []),
     // «Журнал» и «Трек» — одна «История» (UX 09.12.2026): записи проекта и события разделов.
     ["history", `История${card.journal?.length ? ` · ${card.journal.length}` : ""}`],
   ];
@@ -327,9 +346,13 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const printable = canSee(principal, "print", "edit") && liveAssemblies.some((assembly) => assembly.kd.some((document) => document.kind !== "harness" && document.kind !== "harness_unlinked"));
   /* Одна главная кнопка следующего шага (макет manager 02): готовое лежит на складе ГП — «Заявка на отгрузку»; КБ ещё не
      ушли на комплектацию — «Отправить на комплектацию»; иначе главной кнопки нет — всё остальное в «Ещё ▾». */
+  // Все живые КБ уже «набрана» или дальше (по этапам из карточки): отправлять на комплектацию нечего — кнопка не главная, остаётся в «Ещё ▾».
+  const pickedRank = card.stages.indexOf("КБ набрана");
+  const allPicked = pickedRank >= 0 && liveAssemblies.length > 0
+    && liveAssemblies.every((assembly) => card.stages.indexOf(assembly.stage?.status ?? "") >= pickedRank);
   const primary = closed ? null
     : managesShipping && waitingPack > 0 ? { label: "Заявка на отгрузку", run: () => setRequesting(true) }
-    : canEdit && kitLeft !== null && kitLeft > 0 ? { label: "Отправить на комплектацию", run: () => setIssuing(true) }
+    : canEdit && !allPicked && kitLeft !== null && kitLeft > 0 ? { label: "Отправить на комплектацию", run: () => setIssuing(true) }
     : null;
   const more: MoreItem[] = [
     ...(printable ? [{ label: "Печать чертежей…", run: () => setPrinting(true) }] : []),
@@ -379,7 +402,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     {error && <div className="error-banner" role="alert">{error}</div>}
     {warning && <div className="warning-banner" role="alert">{warning}</div>}
     <div className="seg-tabs" role="tablist">
-      {tabs.map(([key, label]) => <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}
+      {tabs.map(([key, label]) => { const on = KB_TABS.some(([kind]) => key.startsWith(`${kind}:`) && tab.startsWith(`${kind}:`)) || tab === key;
+        return <button key={label} role="tab" aria-selected={on} className={on ? "on" : ""} onClick={() => setTab(key)}>{label}</button>; })}
     </div>
     {tab === "now" && (now ? <ProjectNowTab now={now} canManage={managesShipping} permitPacking={() => setPermitting(true)} refreshKey={refreshKey} />
       : <div className="empty">Загрузка…</div>)}
@@ -399,6 +423,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     </>}
     {/* Чертёж и маршрут снятой КБ (старая ссылка) не открываются: редактор завёл бы по ней работу. */}
     {(tab.startsWith("hn:") || tab.startsWith("rt:")) && offIndex(tab.slice(3)) && <div className="empty">{tab.slice(3)} снята с заказа — чертёж и маршрут здесь не открываются.</div>}
+    {tab.startsWith("hn:") && <KbPicker assemblies={hnAssemblies} value={tab.slice(3)} what="Чертёж" pick={(index) => setTab(`hn:${index}`)} />}
+    {tab.startsWith("rt:") && <KbPicker assemblies={hnAssemblies} value={tab.slice(3)} what="Маршрут" pick={(index) => setTab(`rt:${index}`)} />}
     {tab.startsWith("hn:") && !offIndex(tab.slice(3)) && <div className="kit-pane kit-pane-harness">
       <Suspense fallback={<div className="empty">Загрузка редактора…</div>}>
         <HarnessPage key={tab} project={card.project} index={tab.slice(3)} canEdit={canEdit}
@@ -412,9 +438,10 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     </div>}
     {tab.startsWith("tc:") && (() => {
       const assembly = card.assemblies.find((item) => `tc:${item.index}` === tab);
-      if (assembly?.excluded) return <div className="empty">{assembly.index} снята с заказа — её техкарта здесь не открывается.</div>;
-      if (!assembly?.techcard) return <div className="empty">Сборка не найдена.</div>;
-      return <div className="kit-pane"><TcTab key={assembly.techcard.card_id} assembly={assembly} principal={principal} rebuild={() => openGen(assembly.index)} changed={() => void load()} builtId={builtDrafts[assembly.index]} /></div>;
+      const picker = <KbPicker assemblies={tcTabs} value={tab.slice(3)} what="ТК" pick={(index) => setTab(`tc:${index}`)} />;
+      if (assembly?.excluded) return <>{picker}<div className="empty">{assembly.index} снята с заказа — её техкарта здесь не открывается.</div></>;
+      if (!assembly?.techcard) return <>{picker}<div className="empty">Сборка не найдена.</div></>;
+      return <>{picker}<div className="kit-pane"><TcTab key={assembly.techcard.card_id} assembly={assembly} principal={principal} rebuild={() => openGen(assembly.index)} changed={() => void load()} builtId={builtDrafts[assembly.index]} /></div></>;
     })()}
   </section>;
 }
