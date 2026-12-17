@@ -6,7 +6,7 @@
 // Всё — SVG-строки: одни и те же рисунки идут на экран и в печать (etkPrint.ts).
 
 export type ConnectorHousing = {
-  art?: string; family?: string; title?: string; pitch?: number | null; rows: number; cols: number; n?: number;
+  art?: string; family?: string; title?: string; pitch?: number | null; /** Шаг рядов, мм, если он не равен шагу контактов (D-Sub HD). */ row_pitch?: number | null; rows: number; cols: number; n?: number;
   kind?: string; color: string; latch?: string; cavity?: string; labels?: string[] | null; male?: boolean | null;
   grid: number[][]; round?: Array<{ pin: number; x: number; y: number }> | null; conf?: string; note?: string;
   body?: HousingBody | null; src?: string; model?: string; roof?: Roof | null; mate?: Mate | null;
@@ -217,15 +217,15 @@ function contactGlyph(kind: Mate["contacts"] | undefined, x: number, y: number, 
 /** Раскладка контактов в мм от левого верхнего угла торца: центр каждого контакта сетки. */
 function cavities(hs: ConnectorHousing, pitch: number, wall: number, dsub = false): Array<{ pin: number; x: number; y: number }> {
   const out: Array<{ pin: number; x: number; y: number }> = [];
-  const dx = dsub ? pitch / 2 : pitch;
+  const dx = dsub ? pitch / 2 : pitch, rowStep = (dsub && hs.row_pitch) || pitch;
   hs.grid.forEach((row, r) => row.forEach((pin, c) => {
-    if (pin) out.push({ pin, x: wall + (dsub ? pitch / 2 : 0) + c * dx + (dsub ? 0 : pitch / 2), y: wall + r * pitch + pitch / 2 });
+    if (pin) out.push({ pin, x: wall + (dsub ? pitch / 2 : 0) + c * dx + (dsub ? 0 : pitch / 2), y: wall + r * rowStep + rowStep / 2 });
   }));
   return out;
 }
 
 function faceSize(hs: ConnectorHousing, look: Look, pitch: number): [number, number] {
-  if (look.shape === "dsub") return [((hs.grid[0]?.length || 9) + 1) * pitch / 2 + look.wall * 2 + pitch * 0.4, 2 * pitch + look.wall * 2 + 0.6];
+  if (look.shape === "dsub") return [((hs.grid[0]?.length || 9) + 1) * pitch / 2 + look.wall * 2 + pitch * 0.4, hs.grid.length * (hs.row_pitch || pitch) + look.wall * 2 + 0.6];
   if (look.shape === "xt") return [pitch * 2 + look.wall * 2, pitch + look.wall * 2];
   return [hs.cols * pitch + look.wall * 2, hs.rows * pitch + look.wall * 2];
 }
