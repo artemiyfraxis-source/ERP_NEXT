@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   addEndpoint, complexByHand, configDiff_, GEN_RULES_, GEN_RULES_1217_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type Tmpl,
 } from "./tcGenLogic";
-import { assignPinJoined } from "./tcGenSplices";
+import { assignPinJoined, joinSplice } from "./tcGenSplices";
 import { copyEndpoint_, groupEndOps_, isCompound_, isSealant_, nextDesignations_, rangeText_ } from "./tcGenGroups";
 
 /*
@@ -173,6 +173,72 @@ describe("ревью 1495", () => {
     expect(heat).toBeGreaterThan(-1);
     expect(pot).toBeGreaterThan(heat);
     expect(ops.slice(0, heat).filter((o) => o.type === "solderConn")).toHaveLength(2);
+  });
+
+  /** ПФ операции по схеме сборки (номера — среди операций с картой). */
+  const pfOf = (cfg: Cfg, op: Op) => {
+    const carded = cfg.ops.filter((o) => o.templateId);
+    return cfg.route.blocks.find((b) => b.ops.includes(carded.indexOf(op) + 1))?.key;
+  };
+
+  it("все залитые концы в одном ПФ (изделие, как КБ4): заливка в нём после обеих паек — порядок прежний", () => {
+    const D = data(), cfg = build(D, form(D));
+    const pot = cfg.ops.find((o) => o.type === "pot")!;
+    const solders = cfg.ops.filter((o) => o.type === "solderConn");
+    expect(solders.map((o) => pfOf(cfg, o))).toEqual(["pf-final", "pf-final"]);
+    expect(pfOf(cfg, pot)).toBe("pf-final");
+    expect(cfg.ops.indexOf(pot)).toBe(cfg.ops.indexOf(solders[1]) + 1);
+  });
+
+  it("сросток в стволе вместо двух концов стороны В, заливка «сам»: концы в разных ПФ — одна заливка в изделии после всех паек", () => {
+    const D = data();
+    let S = form(D);
+    const b = S.endpoints.filter((e) => e.side === "B");
+    S = { ...S, endpoints: S.endpoints.filter((e) => e.id !== b[4].id && e.id !== b[5].id) };
+    S = joinSplice(D, S, { idx: 0, unit: 4, side: "B" }, "new");
+    S = joinSplice(D, S, { idx: 0, unit: 5, side: "B" }, S.splices!.at(-1)!.id);
+    const cfg = build(D, S);
+    const pot = cfg.ops.find((o) => o.type === "pot")!;
+    expect(pot.places).toBe(10);
+    const covered = cfg.ops.filter((o) => o.type === "solderConn");
+    const pfs = new Set(covered.map((o) => pfOf(cfg, o)));
+    // Со сростком концы расходятся по своим ПФ (pf-A1…, pf-B1…): заливка — одна, в изделии.
+    expect(pfs.size).toBeGreaterThan(1);
+    expect(pfOf(cfg, pot)).toBe("pf-final");
+    covered.forEach((o) => expect(cfg.ops.indexOf(o)).toBeLessThan(cfg.ops.indexOf(pot)));
+    const own = cfg.ops.filter((o) => pfOf(cfg, o) === pfOf(cfg, pot));
+    own.filter((o) => o.type === "heatTut" && !o.markTube).forEach((o) => expect(cfg.ops.indexOf(o)).toBeLessThan(cfg.ops.indexOf(pot)));
+    own.filter((o) => o.type === "insMark").forEach((o) => expect(cfg.ops.indexOf(o)).toBeGreaterThan(cfg.ops.indexOf(pot)));
+  });
+
+  it("паяные ветви РШ-2 со ТУТ слоем на ветвь: заливка не в ветви, а в изделии — после надевания и усадки ТУТ всех ветвей", () => {
+    const kit = [C("k0", "Соед", "РШ-2", 3, "шт"), C("k1", "Провод", "МПО 0,5", 6, "м"), C("k2", "Др", "КЗ-2", 1, "шт", { title: "Компаунд" }),
+      C("k3", "Соед", "DB-9M", 1, "шт"), C("k4", "ТУТ", "ТУТ 16/8мм, черная", 0.9, "м")];
+    const tmpl = [...TEMPLATES, ...([["ins-tut", "INS_TUT | Монтаж", "Монтаж"], ["heat-tyt-short", "HEAT_TYT_short | Усадка", "Усадка"],
+      ["cut-tut-short", "CUT_TUT_short | Резка", "Резка"], ["sdr-gx16", "SDR_GX16 | Пайка", "Пайка"]] as const).map(([id, title, category]) => ({ id, title, category }))];
+    const D = data(kit, tmpl);
+    let S = complexByHand(initState(D));
+    S = { ...S, markRows: [], mark: false, hs: { ...S.hs, enabled: false }, seal: { enabled: false, mat: "", places: "" } };
+    S = addEndpoint(S, "A");
+    while (S.endpoints.filter((e) => e.side === "B").length < 3) S = addEndpoint(S, "B");
+    S = { ...S, wires: [{ idx: 0, compId: "k1", length: 1000, qty: 6 }], nextWireIdx: 1, advancedLength: true };
+    const a = S.endpoints.find((e) => e.side === "A")!.id, bs = S.endpoints.filter((e) => e.side === "B").map((e) => e.id);
+    S = updateEndpoint(D, S, a, { connId: "k3" });
+    S = updateEndpoint(D, S, a, { label: "X1", method: "solder" });
+    bs.forEach((ep, i) => { S = updateEndpoint(D, S, ep, { connId: "k0" }); S = updateEndpoint(D, S, ep, { label: `X${i + 2}`, method: "solder" }); });
+    for (let u = 0; u < 6; u++) S = assignPinJoined(D, S, a, 0, u, u + 1);
+    bs.forEach((ep, k) => { for (let p = 1; p <= 2; p++) S = assignPinJoined(D, S, ep, 0, k * 2 + p - 1, p); });
+    S = { ...S, wrap: { enabled: true, slots: S.wrap.slots.map((slot, i) => (i === 0 ? { mat: "k4", kind: "braid" as const, len: "900" } : { ...slot, mat: "" })) },
+      pot: { on: true, mat: "", conns: ["РШ-2"] }, genRules: GEN_RULES_ };
+    const cfg = build(D, S);
+    const pot = cfg.ops.find((o) => o.type === "pot")!;
+    expect(pot.places).toBe(3);
+    const branches = cfg.route.blocks.filter((b) => /^pf-B\d$/.test(b.key)).map((b) => b.key);
+    expect(branches).toHaveLength(3);
+    expect(pfOf(cfg, pot)).toBe("pf-final");
+    cfg.ops.filter((o) => /^layer(On|Heat)B/.test(String(o.opKey)) || o.type === "solderConn")
+      .forEach((o) => expect(cfg.ops.indexOf(o)).toBeLessThan(cfg.ops.indexOf(pot)));
+    expect((pot.groupEnds as Array<{ label: string }>).map((r) => r.label)).toEqual(["X2", "X2", "X3", "X3", "X4", "X4"]);
   });
 
   it("компаунд есть, паяных одноконтактных концов нет: заливка сама не включается; включённая без концов — ошибка сборки", () => {

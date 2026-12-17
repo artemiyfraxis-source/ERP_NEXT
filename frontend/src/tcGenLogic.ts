@@ -4621,18 +4621,21 @@ export function makeGen(D: GenData, S: GenState) {
     // Штекеры «банан»: корпус надвигает карта пайки (SDR_BANANA), компаунд льют во вход провода собранного корпуса.
     const where = ends.every((e) => /banana|банан/i.test(connArtOf_(e))) ? "во вход провода собранных корпусов штекеров" : "";
     const op = { ...potOp_(comp, ends.map(epName_), comp ? qtyNum(comp) : 0, where), potEnds: ends.map((e) => e.id) };
-    // Заливают собранный и принятый конец: после пайки, сборки корпуса и усадки ТУТ залитых концов (ТУТ не надвигают на
-    // незастывший компаунд). У банана корпус надвигает сама карта пайки — компаунд льют во вход провода собранного корпуса.
+    // Заливают собранный и принятый конец (ТУТ не надвигают на незастывший компаунд). ПФ заливки: все залитые концы в одном
+    // ПФ — в нём; в разных (ветви, сростки в стволе) — в изделии, куда сходятся все ПФ (ревью 1495). Место — после пайки и
+    // сборки корпуса залитых концов этого ПФ и после всех его усадок (ТУТ на чашках, слой на ветвь), до монтажа маркировки.
     const covered = (o: OpSpec) => (o.type === "solderConn" || o.type === "insHousing") && [o.epId, ...(o.epIds || [])].some((id) => !!id && ids.has(id));
-    const first = ops.findIndex(covered);
+    const pfs = new Set(ops.filter(covered).map((o) => o.pf || finalKey));
+    const pf = pfs.size === 1 ? [...pfs][0] : finalKey;
+    const mark = (o: OpSpec) => o.type === "insMark" || !!o.markTube;
     let at = -1;
-    ops.forEach((o, i) => { if (covered(o)) at = i; });
-    if (first >= 0) {
-      const pf0 = ops[at].pf;
-      ops.forEach((o, i) => { if (i > first && o.pf === pf0 && o.type === "heatTut" && (o.opKey === "heatTut" || (!!o.epId && ids.has(o.epId)))) at = Math.max(at, i); });
+    ops.forEach((o, i) => { if ((o.pf || finalKey) === pf && !mark(o) && (covered(o) || o.type === "heatTut")) at = i; });
+    if (at < 0) {
+      // В ПФ нет ни пайки залитых концов, ни усадок: перед маркировкой ПФ, иначе в его конце.
+      const own = ops.map((o, i) => ((o.pf || finalKey) === pf ? i : -1)).filter((i) => i >= 0);
+      const firstMark = own.find((i) => mark(ops[i]));
+      at = firstMark !== undefined ? firstMark - 1 : own.length ? own[own.length - 1] : ops.length - 1;
     }
-    if (at < 0) { ops.forEach((o, i) => { if (o.pf === finalKey && o.type !== "insMark" && !o.markTube) at = i; }); }
-    const pf = at >= 0 ? ops[at].pf || finalKey : finalKey;
     return [...ops.slice(0, at + 1), { ...op, pf }, ...ops.slice(at + 1)];
   }
   /** Заливка включена, а залить нечего — ошибка сборки (не принимается с причиной): компаунд списался бы без мест. */
