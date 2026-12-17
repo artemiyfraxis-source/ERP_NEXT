@@ -6,7 +6,7 @@ import { minutesText, secondsText } from "./durationText";
 import { etkRouteLevels, etkRouteOf } from "./etkRoute";
 import { countLabel, formatQty } from "./format";
 import { etkConnectorText, etkEndName, etkOperationEndpoint, etkTwinArticles } from "./etkEndpoint";
-import { etkSolderListOnly } from "./etkFigSolder";
+import { etkSolderLayoutKnown, etkSolderListOnly } from "./etkFigSolder";
 
 /* Данные операции «У станка» без разметки: числа этого изделия, присоединения, время, оборудование, «Взять». Их читают
    экран (EtkOperationStation.tsx) и печать листа операции (etkPrintStation.ts) — правила в одном месте. */
@@ -236,9 +236,10 @@ export function etkStationPins(operation: Row): StationPinRow[] {
   return [...rows, ...empty].sort((left, right) => left.pin - right.pin);
 }
 
-/** Пайка многих контактов без рисунка (etkSolderListOnly): над таблицей присоединений — «расположение контактов — по чертежу». */
+/** Пайка многих контактов без рисунка (etkSolderListOnly), а раскладки нет и в справочнике: над таблицей присоединений —
+ *  «расположение контактов — по чертежу». Раскладка в справочнике есть — пометки нет: она была бы неправдой. */
 export function etkSolderLayoutNote(operation: Row): string {
-  return etkSolderListOnly(operation) ? "расположение контактов — по чертежу" : "";
+  return etkSolderListOnly(operation) && !etkSolderLayoutKnown(operation) ? "расположение контактов — по чертежу" : "";
 }
 
 /** У разъёма названа цепь хотя бы у одного гнезда — в «Присоединениях» есть колонка «Цепь» (без цепей её нет, как раньше). */

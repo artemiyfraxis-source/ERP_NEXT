@@ -41,32 +41,62 @@ export function etkOperationEndKey(operation: Row): string {
   return match ? `${match[1] === "A" ? "А" : "В"}${match[2]}` : "";
 }
 
+/** Опознавательный знак разъёма у конца связи: ключ генератора «В1» или `epId` физической схемы; нет — "". */
+function endIdentity(end: Row): string {
+  return etkEndKey(end.end) || str(end.epId).trim();
+}
+
+/** Одинаковые колодки документа: артикул → (опознавательный знак разъёма → как его назвать без обозначения). */
+export type EtkTwins = ReadonlyMap<string, ReadonlyMap<string, string>>;
+
 /** Имя конца связи на листе: обозначение по КД с гнездом («X5:1»); без обозначения — артикул, а у артикула из `twins` (он стоит
- *  на нескольких разъёмах документа) ещё и сторона («SHR-04 (сторона В):1»), а при двух таких на одной стороне — ключ разъёма
- *  («DS1035-78M (В2):5»): одинаковые колодки не читаются одной. Корпус, свободный конец, сросток — словом. */
-export function etkEndName(end: Row, twins: ReadonlyMap<string, readonly string[]> = new Map()): string {
+ *  на нескольких разъёмах документа) ещё и место («SHR-04 (сторона В):1», при двух на одной стороне — «(В2)»): одинаковые
+ *  колодки не читаются одной. Корпус, свободный конец — словом; сросток — его именем строкой (у физической схемы `end` —
+ *  объект, тогда обозначение сростка). */
+export function etkEndName(end: Row, twins: EtkTwins = new Map()): string {
   if (end.case === true) return "корпус";
   const kind = str(end.kind);
   if (kind === "free") return "свободный конец";
-  if (kind === "splice") return str(end.end).trim() || str(end.label).trim();
+  if (kind === "splice") return (typeof end.end === "string" ? end.end.trim() : "") || str(end.label).trim() || (str(end.spliceId).trim() ? `сросток ${str(end.spliceId).trim()}` : "сросток");
   const pin = str(end.pin).trim();
   const label = str(end.label).trim();
   const key = etkEndKey(end.end);
   const conn = str(end.conn).trim();
-  const same = twins.get(conn) ?? [];
-  const where = !key || same.length < 2 ? "" : same.filter((id) => id[0] === key[0]).length === 1 ? `сторона ${key[0]}` : key;
+  const where = twins.get(conn)?.get(endIdentity(end)) ?? "";
   const name = label || (conn ? `${conn}${where ? ` (${where})` : ""}` : key || (typeof end.end === "string" ? end.end.trim() : ""));
   return `${name}${pin ? `:${pin}` : ""}`;
 }
 
-/** Артикулы, что стоят в связях документа на нескольких разъёмах с ключами генератора «А1», «В1», — с этими ключами. */
-export function etkTwinArticles(document: Row | null | undefined): Map<string, string[]> {
-  const seen = new Map<string, Set<string>>();
-  list(obj(document).connections).flatMap((item) => [obj(item.from), obj(item.to)]).forEach((end) => {
-    const conn = str(end.conn).trim(), id = etkEndKey(end.end);
-    if (conn && id) seen.set(conn, (seen.get(conn) ?? new Set()).add(id));
+/** Артикулы, что стоят в связях документа на нескольких разъёмах, и как назвать каждый такой разъём: сторона, если он на ней
+ *  один («сторона В»), иначе ключ генератора («В2»). Сторону и ключ разъёма физической схемы (`epId`) дают операции с тем же
+ *  `fields.epId` (их `opKey`, иначе `side`); не узнать — без пометки, догадок нет. */
+export function etkTwinArticles(document: Row | null | undefined): Map<string, Map<string, string>> {
+  const keyOfEp = new Map<string, string>();
+  list(obj(document).operations).forEach((operation) => {
+    const epId = str(obj(operation.fields).epId).trim();
+    if (!epId || keyOfEp.get(epId)) return;
+    const side = str(operation.side).trim();
+    keyOfEp.set(epId, etkOperationEndKey(operation) || (side === "A" ? "А" : side === "B" ? "В" : ""));
   });
-  return new Map([...seen].filter(([, ids]) => ids.size > 1).map(([conn, ids]) => [conn, [...ids]]));
+  const seen = new Map<string, Map<string, string>>();
+  list(obj(document).connections).flatMap((item) => [obj(item.from), obj(item.to)]).forEach((end) => {
+    const conn = str(end.conn).trim(), id = endIdentity(end);
+    if (!conn || !id) return;
+    const key = etkEndKey(end.end) || keyOfEp.get(str(end.epId).trim()) || "";
+    seen.set(conn, (seen.get(conn) ?? new Map()).set(id, key));
+  });
+  const out = new Map<string, Map<string, string>>();
+  seen.forEach((ids, conn) => {
+    if (ids.size < 2) return;
+    const names = new Map<string, string>();
+    ids.forEach((key, id) => {
+      if (!key) return;
+      const sameSide = [...ids.values()].filter((other) => other && other[0] === key[0]).length;
+      names.set(id, sameSide === 1 ? `сторона ${key[0]}` : /\d/.test(key) ? key : "");
+    });
+    out.set(conn, names);
+  });
+  return out;
 }
 
 export type EtkEndpoint = {
@@ -102,6 +132,10 @@ export function etkOperationEndpoint(document: Row | null | undefined, operation
     const mine = ends.filter(own);
     if (mine.length) return { article, label: labelOf(mine), how, own, ambiguous: false, nameOf };
   }
+  // Своего конца в таблице нет (сборщик не пишет туда провода с контактом на одном разъёме и операции, правленные вручную):
+  // конец с ДРУГИМ ключом или `epId` — чужой разъём, даже если артикул тот же; кандидаты — только концы без опознавательного
+  // знака (старые документы). Ложный адрес хуже пустого: нет кандидата — пусто, концы дадут `fields.links` операции.
+  const identified = Boolean(epId || key);
   // Старый документ: только артикул и сторона. Сторону сверяют по самому концу — «A» / «B» или первая буква ключа «А1».
   const letter = side === "A" ? "А" : side === "B" ? "В" : "";
   const sideOk = (end: Row) => {
@@ -110,7 +144,7 @@ export function etkOperationEndpoint(document: Row | null | undefined, operation
     const own = etkEndKey(raw);
     return !own || !letter || own[0] === letter;
   };
-  const own = (end: Row) => ofArticle(end) && sideOk(end);
+  const own = (end: Row) => ofArticle(end) && sideOk(end) && !(identified && endIdentity(end));
   const mine = ends.filter(own);
   const identity = (end: Row) => str(end.epId).trim() || etkEndKey(end.end) || str(end.label).trim();
   const ambiguous = new Set(mine.map(identity)).size > 1;

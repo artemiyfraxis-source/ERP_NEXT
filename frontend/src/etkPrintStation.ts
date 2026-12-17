@@ -56,7 +56,8 @@ function numbersHtml(operation: Row): string {
 function pinsHtml(operation: Row, document: Row): string {
   const pins = etkStationPins(operation);
   if (!pins.length) return "";
-  const info = etkPinLinkInfo(document, operation);
+  // Как на экране (EtkStationTop): без таблицы соединений — рёбра схемы; лист на бумаге не беднее экрана.
+  const info = etkPinLinkInfo(document, operation, { topology: true });
   const links = pins.map(info.link);
   const anyLink = links.some(Boolean);
   const connector = etkConnectorName(document, operation);

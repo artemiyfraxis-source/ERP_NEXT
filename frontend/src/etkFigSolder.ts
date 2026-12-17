@@ -38,13 +38,18 @@ export function etkSolderContacts(operation: Row): Array<{ name: string; pin: nu
   });
 }
 
-/** Контактов пайки больше, чем рисунок честно покажет столбиком: расположения в справочнике нет — рисунка нет, куда какой провод
- *  несёт таблица присоединений («расположение контактов — по чертежу»), а не один выдуманный квадрат. */
+/** Контактов пайки больше, чем рисунок покажет столбиком (больше шести): рисунка нет — ни одного выдуманного квадрата, ни ряда
+ *  клеток; куда какой провод несёт таблица присоединений. Пометку «расположение контактов — по чертежу» над ней даёт
+ *  etkSolderLayoutNote — только когда раскладки нет и в справочнике (`housing` без сетки и круга). */
 export function etkSolderListOnly(operation: Row): boolean {
   return etkSolderContacts(operation).length > MAX_WIRES;
 }
 
 /** Колодка из справочника с раскладкой контактов (сетка или круг). */
+export function etkSolderLayoutKnown(operation: Row): boolean {
+  return layoutKnown(obj(operation.housing));
+}
+
 function layoutKnown(housing: Row): boolean {
   return (Array.isArray(housing.grid) && housing.grid.length > 0) || (Array.isArray(housing.round) && housing.round.length > 0);
 }

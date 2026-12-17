@@ -155,6 +155,44 @@ describe("Откуда → куда: свой физический разъём,
   });
 });
 
+/** Колодка А1 «Р-8» (X1): контакты 1–4 → В1 «Р-4» (X2), 5–8 → В2 «Р-4» (X3). Строк через В1 в таблице нет (сборщик не пишет
+ *  провода через операцию, правленную вручную, и жилы с контактом на одном разъёме); свои концы В1 — в `fields.links`. */
+function droppedDoc(physical: boolean, withLinks: boolean, edited = false): { document: Row; b1: Row } {
+  const end = (side: "А" | "В", k: number, i: number) => (physical
+    ? { end: { idx: 0, unit: i, side: side === "А" ? "A" : "B" }, kind: "pin", epId: `${side === "А" ? "a" : "b"}${k}` }
+    : { end: `${side}${k}` });
+  const pair = (i: number) => {
+    const k = i < 4 ? 1 : 2, pin = (i % 4) + 1;
+    return { wire: "МГТФ 0,5", from: { ...end("А", 1, i), conn: "Р-8", label: "X1", pin: i + 1 }, to: { ...end("В", k, i), conn: "Р-4", label: `X${k + 1}`, pin } };
+  };
+  const all = [0, 1, 2, 3, 4, 5, 6, 7].map(pair);
+  const b1: Row = { position: 2, type: "insTerm", side: "B", connector: physical ? SERVICE(4, "В") : "Р-4", connector_article: "Р-4", opKey: "insTermB1",
+    ...(edited ? { edited: { at: "17.12.2026" } } : {}),
+    fields: { wires: wires([1, 2, 3, 4]), pinout: true, ...(physical ? { epId: "b1" } : {}),
+      ...(withLinks ? { links: all.slice(0, 4).map((item) => ({ pin: item.to.pin, wire: item.wire, dir: "from", peer: item.from })) } : {}) } };
+  return { document: { connections: all.slice(4), operations: [b1] }, b1 };
+}
+
+describe("своего конца нет в таблице соединений — соседняя колодка с тем же артикулом не подставляется", () => {
+  for (const physical of [true, false]) {
+    for (const edited of [false, true]) {
+      it(`${physical ? "физическая схема" : "ключи «В1»"}${edited ? ", операция правлена вручную" : ""}: концы из fields.links, иначе пусто`, () => {
+        const withLinks = droppedDoc(physical, true, edited);
+        expect(etkPinLinks(withLinks.document, withLinks.b1)(row(1))).toBe("X1:1");
+        expect(etkPinLinks(withLinks.document, withLinks.b1)(row(4))).toBe("X1:4");
+        const bare = droppedDoc(physical, false, edited);
+        const info = etkPinLinkInfo(bare.document, bare.b1, { topology: true });
+        expect([1, 2, 3, 4].map((pin) => info.link(row(pin)))).toEqual(["", "", "", ""]);
+        expect(info.ambiguous).toBe(false);
+        // Заголовок и подпись рисунка — без чужого обозначения X3.
+        expect(etkConnectorName(bare.document, bare.b1)).toBe("Р-4");
+        expect(etkFigContext(bare.document, bare.b1).designation).toBeUndefined();
+        expect(etkOperationEndpoint(bare.document, bare.b1)).toMatchObject({ label: "", how: "none" });
+      });
+    }
+  }
+});
+
 describe("имя разъёма вместо служебного текста сборщика", () => {
   it("обозначение и артикул; хвост «№ …» и перечень концов — не имя", () => {
     const document = physicalDoc();
@@ -173,7 +211,21 @@ describe("имя разъёма вместо служебного текста �
     expect(etkEndName({ end: "В1", conn: "Ф-6", label: "", pin: 3 }, twins)).toBe("Ф-6 (В1):3");
     expect(etkEndName({ end: "А1", conn: "Ф-6", label: "", pin: 3 }, twins)).toBe("Ф-6 (сторона А):3");
     expect(etkEndName({ end: "А2", conn: "Ф-2", label: "", pin: 1 }, twins)).toBe("Ф-2:1");
-    expect(etkTwinArticles(document).get("Ф-6")?.length).toBe(6);
+    expect(etkTwinArticles(document).get("Ф-6")?.size).toBe(6);
+  });
+
+  it("сросток физической схемы (конец — объект) — его обозначение, не «[object Object]»", () => {
+    expect(etkEndName({ end: { idx: 0, unit: 2, side: "B" }, kind: "splice", spliceId: "s1", label: "С3" })).toBe("С3");
+    expect(etkEndName({ end: { idx: 0, unit: 2, side: "B" }, kind: "splice", spliceId: "s1", label: "" })).toBe("сросток s1");
+    expect(etkEndName({ end: "С2", kind: "splice", label: "Сросток 2" })).toBe("С2");
+  });
+
+  it("одинаковые колодки физической схемы без обозначений — с местом по ключу операции", () => {
+    const document = physicalDoc();
+    (document.connections as Row[]).forEach((item) => { (item.to as Row).label = ""; });
+    expect(etkPinLinks(document, ops(document)[0])(row(6))).toBe("Ф-6 (В1):1");
+    expect(etkPinLinks(document, ops(document)[0])(row(12))).toBe("Ф-6 (В2):1");
+    expect(etkPinLinks(document, ops(document)[2])(row(1))).toBe("X10:12");
   });
 
   it("строки гнёзд несут артикул, а не перечень концов", () => {
@@ -200,6 +252,11 @@ describe("пайка разъёма без раскладки в справоч�
     expect(etkSolderContacts(solder).find((item) => item.pin === 6)).toMatchObject({ far: "X1:1" });
     expect(etkFigure(solder, 0, etkFigContext(document, solder))).toBe("");
     expect(etkSolderLayoutNote(solder)).toBe("расположение контактов — по чертежу");
+  });
+
+  it("раскладка есть в справочнике — пометки «по чертежу» нет", () => {
+    const solder = { ...ops(physicalDoc())[0], housing: { art: "РМ-18", kind: "round", n: 18, round: [{ pin: 1, x: 0, y: 0 }] } };
+    expect(etkSolderLayoutNote(solder)).toBe("");
   });
 
   it("мало контактов: свой контакт с обозначением, провод «от» дальнего конца, без выдуманного вида", () => {
@@ -233,6 +290,18 @@ describe("экран и печать листа", () => {
     render(<EtkStationTop operation={unknown} allOps={[...ops(document), unknown]} document={document} />);
     expect(screen.getByText(/Разъём операции не определён: показаны концы всех разъёмов Ф-6/)).toBeInTheDocument();
     expect(screen.getAllByText(/X1:1 → X4:6/).length).toBeGreaterThan(0);
+  });
+
+  it("печать и экран дают одно и то же «Откуда → куда», и по рёбрам схемы тоже", () => {
+    const topology = { nodes: [{ id: "n1", conn: "Ф-6", side: "A" }, { id: "s", conn: "Сростки", side: "" }], edges: [{ from: "n1", to: "s", wires: ["МГТФ 0,5"] }] };
+    const operation = { position: 1, type: "insTerm", side: "A", connector: "Ф-6", connector_article: "Ф-6", fields: { wires: wires([1, 2]), pinout: true } };
+    const document: Row = { topology, operations: [operation] };
+    const { container } = render(<EtkStationTop operation={operation} allOps={[operation]} document={document} />);
+    const screenCells = Array.from(container.querySelectorAll(".etk-st-link")).map((cell) => cell.textContent);
+    expect(screenCells).toEqual(["Ф-6:1 → s", "Ф-6:2 → s"]);
+    const html = etkStationDocumentHtml("Л", { id: "t", project: "999К.1", item_index: "КБ1", product_name: "Жгут", revision: 1, status: "Выдана", updated_at: "2026-12-10T10:00:00Z",
+      document: { kit: { part_quantity: "1" }, ...document } } as unknown as ProjectTechcard);
+    screenCells.forEach((cell) => expect(html).toContain(`<td>${cell}</td>`));
   });
 
   it("печать листа операции: тот же заголовок и концы, пометка «по чертежу» у пайки без рисунка", () => {
