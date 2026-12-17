@@ -110,10 +110,16 @@ export function etkFigLace(operation: Row): string {
 }
 
 // ---------- Заливка компаундом ----------
+/** Марки компаунда в карте нет (строка состава «Компаунд», сборщик даёт `pot.material` пустым): не «нет в карте» второй строкой,
+ *  а то, что видит монтажник: марка — по чертежу. */
+const POT_NO_GRADE = "марка — по чертежу, не задана";
 /** Разъём в разрезе: контакты закрыты заглушкой, место заливки со стороны проводов, компаунд из карты, уровень — по чертежу. */
 export function etkFigPot(operation: Row): string {
   const pot = obj(obj(operation.fields).pot);
   const n = places(pot.places), compound = str(pot.material).trim(), head = connectorHead(operation);
+  // Залитые концы — одноконтактные (банан, наконечник): один контакт в своём корпусе, не разъём на три контакта.
+  const ends = etkGroupEnds(operation);
+  if (ends.length && etkGroupSingle(ends)) return etkFigPotSingle(n, compound, ends);
   let s = DEFS + fitText(16, 24, `${head ? `${head} · ` : ""}разрез · заливка со стороны проводов`, 700, "m") + placesMark(n);
   s += `<rect data-part="cap" x="40" y="96" width="70" height="168" rx="8" fill="url(#figOpHatch)" stroke="#333" stroke-width="1.6"/>`;
   s += text(75, 290, "заглушка", "b", "middle") + text(75, 306, "контакты закрыты", "m", "middle");
@@ -129,9 +135,114 @@ export function etkFigPot(operation: Row): string {
   });
   s += `<line x1="390" y1="96" x2="520" y2="60" stroke="${MUTED}"/>` + chip(524, 60, "уровень — по чертежу", "calc");
   s += `<line x1="380" y1="136" x2="520" y2="104" stroke="${MUTED}"/>` + text(524, 104, "компаунд", "b");
-  s += compound ? fitText(524, 122, compound, FIG_W - 540, "m") : chip(524, 120, gapText("компаунд"));
+  s += compound ? fitText(524, 122, compound, FIG_W - 540, "m") : chip(524, 110, POT_NO_GRADE, "calc");
   s += text(285, 306, head ? `корпус ${head}` : "корпус разъёма", "l", "middle");
   return figSvg(320, s, "pot");
+}
+
+/** Заливка одноконтактных концов: один контакт в своём корпусе (банан — в изолирующем корпусе штекера), компаунд — во входе
+ *  провода собранного корпуса, рабочая часть контакта закрыта; «× N мест», концы — таблицей «Концы операции». */
+function etkFigPotSingle(n: number, compound: string, ends: GroupEndRow[]): string {
+  const wire = ends[0]?.wire || "";
+  let s = DEFS + fitText(16, 24, "один конец в разрезе · заливка со стороны провода · так на каждом месте", 700, "m") + placesMark(n);
+  const y = 170;
+  // Рабочая часть контакта (штырь) закрыта колпачком; корпус контакта (изолятор) — от штыря до входа провода.
+  s += `<rect data-part="contact-pin" x="40" y="${y - 9}" width="150" height="18" rx="9" fill="${METAL}" stroke="#333" stroke-width="1.6"/>`;
+  s += `<rect data-part="cap" x="30" y="${y - 30}" width="130" height="60" rx="10" fill="url(#figOpHatch)" stroke="#333" stroke-width="1.6" opacity=".9"/>`;
+  s += text(95, y + 58, "рабочая часть закрыта", "m", "middle");
+  s += `<path data-part="body" d="M190,${y - 46} H560 V${y - 22} H520 V${y + 22} H560 V${y + 46} H190 Z" fill="#eceff1" stroke="#333" stroke-width="1.8"/>`;
+  s += `<rect data-part="compound" x="300" y="${y - 22}" width="220" height="44" fill="url(#figOpCompound)" stroke="#9a6d0a" stroke-width="1.4"/>`;
+  s += `<rect data-part="contact" x="190" y="${y - 8}" width="150" height="16" rx="3" fill="${METAL}" stroke="#333"/>`;
+  s += `<path data-part="cup" d="M320,${y - 12} H360 V${y + 12} H320" fill="none" stroke="#333" stroke-width="1.6"/>`;
+  s += `<rect x="332" y="${y - 5}" width="40" height="10" fill="${COPPER}" stroke="#333"/>`;
+  s += wireLine(372, y, FIG_W - 26, y, NEUTRAL, 12) + `<ellipse data-part="joint" cx="346" cy="${y}" rx="12" ry="8" fill="#cfd4d8" stroke="#333"/>`;
+  s += `<line data-part="level" x1="520" y1="${y - 40}" x2="520" y2="${y + 40}" stroke="#9a6d0a" stroke-width="2" stroke-dasharray="6 4"/>`;
+  s += `<line x1="520" y1="${y - 42}" x2="610" y2="${y - 92}" stroke="${MUTED}"/>` + chip(614, y - 104, "уровень — по чертежу", "calc");
+  s += `<line x1="430" y1="${y - 16}" x2="610" y2="${y - 50}" stroke="${MUTED}"/>` + text(614, y - 46, "компаунд", "b");
+  s += compound ? fitText(614, y - 28, compound, FIG_W - 630, "m") : chip(614, y - 40, POT_NO_GRADE, "calc");
+  s += text(375, y + 70, "корпус контакта", "l", "middle");
+  if (wire) s += fitText(600, y + 30, wire, FIG_W - 620, "m");
+  s += text(16, y + 104, "места — в таблице «Концы операции» ниже", "m");
+  return figSvg(y + 118, s, "pot");
+}
+
+// ---------- «× N»: одна работа вместо N одинаковых ----------
+/** Все концы группы — одноконтактные (у каждого обозначения одна строка таблицы). */
+export function etkGroupSingle(rows: GroupEndRow[]): boolean {
+  const per = new Map<string, number>();
+  rows.forEach((row) => per.set(row.label, (per.get(row.label) ?? 0) + 1));
+  return per.size > 0 && [...per.values()].every((count) => count === 1);
+}
+const BANANA = /banana|банан/i;
+
+/** «× N концов» в правом верхнем углу готового рисунка. */
+export function etkTimesMark(svg: string, n: number): string {
+  if (!svg || n < 2) return svg;
+  return svg.replace(/<\/svg>\s*$/, `${text(FIG_W - 16, 28, `× ${n} ${plural(n, ["конец", "конца", "концов"])}`, "xl", "end", 'data-times="1"')}</svg>`);
+}
+
+/** Длина зачистки под пайку и ТУТ на чашки «× N» — из сборки генератора (поля операции по `opKey`). */
+function groupSolderConfig(config: Row | undefined, operation: Row): { strip: string; tube: { name: string; len: string } | null } {
+  const key = str(operation.opKey).trim();
+  const own = key ? list(obj(config).ops).find((op) => str(op.opKey) === key) : undefined;
+  return { strip: comma(str(own?.stripMm).trim()), tube: etkCupTube(config, operation) };
+}
+
+/** Пайка «× N» одноконтактных концов: работа на одном конце — контакт с чашкой, жила с длиной зачистки, провод, изолирующий
+ *  корпус штекера и ТУТ (если есть), которые ждут на проводе; «× N концов»; концы — таблицей под рисунком. */
+export function etkFigGroupSolder(operation: Row, config?: Row): string {
+  const rows = etkGroupEnds(operation);
+  const n = new Set(rows.map((row) => row.label)).size;
+  const article = str(operation.connector_article || operation.connector).trim();
+  const banana = BANANA.test(`${article} ${str(operation.code)}`);
+  const { strip, tube } = groupSolderConfig(config, operation);
+  const wire = rows[0]?.wire || "";
+  let s = DEFS + fitText(16, 24, `${article || "контакт"} · пайка одного конца — так на каждом`, 640, "m");
+  s += text(FIG_W - 16, 28, `× ${n} ${plural(n, ["конец", "конца", "концов"])}`, "xl", "end", 'data-times="1"');
+  const y = 92;
+  // Контакт: рабочая часть (штырь), тело, чашка с открытой стороны к проводу.
+  s += `<rect data-part="contact-pin" x="30" y="${y - 9}" width="150" height="18" rx="9" fill="${METAL}" stroke="#333" stroke-width="1.6"/>`;
+  s += `<rect data-part="contact" x="180" y="${y - 16}" width="120" height="32" rx="6" fill="${METAL}" stroke="#333" stroke-width="1.8"/>`;
+  s += `<path data-part="cup" d="M300,${y - 16} H372 M300,${y + 16} H372" stroke="#333" stroke-width="2.2"/>`;
+  s += `<rect data-part="cup-wall" x="300" y="${y - 16}" width="72" height="32" fill="none" stroke="#333" stroke-width="1" stroke-dasharray="3 3"/>`;
+  s += text(336, y - 26, "чашка", "b", "middle");
+  // Жила на полную глубину чашки, зачищенная длина — размером.
+  s += `<rect data-part="core" x="304" y="${y - 6}" width="120" height="12" fill="${COPPER}" stroke="#333"/>`;
+  s += wireLine(424, y, FIG_W - 26, y, wire ? etkWireColor(wire) : NEUTRAL, 16);
+  s += strip ? dimLine(304, 424, y + 58, { e1: 52, e2: 52, label: `зачистка ${strip} мм` }) : chip(304, y + 48, gapText("зачистка"));
+  if (wire) s += fitText(760, y - 22, wire, FIG_W - 780, "l");
+  let at = 470;
+  if (banana) {
+    s += `<rect data-part="sleeve-wait" x="${at}" y="${y - 26}" width="120" height="52" rx="10" fill="rgba(255,255,255,.35)" stroke="#555" stroke-width="1.6" stroke-dasharray="5 3"/>`;
+    s += text(at, y + 48, "корпус штекера", "b") + text(at, y + 66, "ждёт на проводе: надеть до пайки", "m");
+    at += 150;
+  }
+  if (tube) {
+    s += `<rect data-part="tube-wait" x="${at}" y="${y - 20}" width="80" height="40" rx="8" fill="rgba(255,255,255,.35)" stroke="#555" stroke-width="1.6" stroke-dasharray="5 3"/>`;
+    s += fitText(at, y + 48, `${tube.name}${tube.len ? `, ${tube.len} мм` : ""}`, FIG_W - at - 20, "b") + text(at, y + 66, "ждёт на проводе: надеть до пайки", "m");
+  }
+  s += text(16, y + 104, "куда какой провод — в таблице «Концы операции» ниже", "m");
+  return figSvg(y + 118, s, "group-solder");
+}
+
+/** Операция одного конца группы с несколькими контактами: провода первого обозначения таблицы с их контактами — рисунок
+ *  разъёма рисуется один раз, «× N» ставится поверх. */
+export function etkGroupFirstEnd(operation: Row): Row | null {
+  const rows = etkGroupEnds(operation);
+  if (!rows.length || etkGroupSingle(rows)) return null;
+  const first = rows.filter((row) => row.label === rows[0].label);
+  const byWire = new Map<string, number[]>();
+  first.forEach((row) => {
+    const pins = row.pin.split(/[,\s]+/).map(Number).filter((pin) => pin > 0);
+    byWire.set(row.wire, [...(byWire.get(row.wire) ?? []), ...pins]);
+  });
+  const fields = obj(operation.fields);
+  const wires = [...byWire.entries()].map(([wire, pins]) => {
+    const known = list(fields.wires).find((item) => rowName(item) === wire) ?? {};
+    return { ...known, art: wire, name: str(known.name || wire), qty: pins.length || 1, pins };
+  });
+  const { groupEnds: _ends, ...rest } = fields;
+  return { ...operation, connector: rows[0].label, fields: { ...rest, wires } };
 }
 
 // ---------- Пайка разъёма 2РМ / 2РМТ ----------
@@ -287,14 +398,15 @@ const GROUP_TYPES = new Set(["solderConn", "insTerm", "prsTerm", "insHousing"]);
 
 /** Концы операции «× N» (`fields.groupEnds` сборщика: обозначение, провод, контакт — строка на провод конца); не группа — []. */
 export function etkGroupEnds(operation: Row): GroupEndRow[] {
-  if (!GROUP_TYPES.has(str(operation.type))) return [];
+  // Заливка (G3) несёт залитые концы той же таблицей.
+  if (!GROUP_TYPES.has(str(operation.type)) && str(operation.type) !== "pot") return [];
   return list(obj(operation.fields).groupEnds).map((row) => ({ label: str(row.label).trim(), wire: str(row.wire).trim(), pin: str(row.pin).trim() }))
     .filter((row) => row.label || row.wire || row.pin);
 }
 
 /** Группа «× N» с таблицей концов: рисунок одного конца по проводам операции (у них нет контактов) был бы неправдой — его нет. */
 export function etkIsGroupOp(operation: Row): boolean {
-  return str(operation.type) !== "prsTerm" && etkGroupEnds(operation).length > 0;
+  return GROUP_TYPES.has(str(operation.type)) && str(operation.type) !== "prsTerm" && etkGroupEnds(operation).length > 0;
 }
 
 /** Таблица концов столбцами: строки одного обозначения подряд и не разрываются; до 14 строк — один столбец, до 40 — два,
