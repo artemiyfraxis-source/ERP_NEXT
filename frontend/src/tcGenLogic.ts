@@ -20,6 +20,7 @@ import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups"
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
 import { isTrunkSlot_, laceProblem_, laceTut_, laceTutPieces_, trunkOps_, trunkWarnings_, type LaceState, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
+import { compoundRows_, groupEndOps_, isCompound_, POT_CODE_, potEnds_, potMaterial_, potOp_, type PotState } from "./tcGenGroups";
 import { ambiguousHousingRows_, HOUSING_2RM_CODE_, housingPartRow_, housingPartsOf_, rmConn_, SDR_2RM_CODE_, SEAL_TUBE_CODE_, type HousingPart } from "./tcGenHousing";
 
 /** `art` — what the row actually uses (selects, gauge, terminals, ETK); `kd` — the КД article it replaced, display only. */
@@ -424,6 +425,9 @@ export type GenState = {
   /** Сторона ветвей «Сложной сборки», выбранная технологом (G2, 17.12). Нет поля — сам: у стороны с одним разъёмом
    *  ветвей нет — они на другой, если там разъёмов два и больше; иначе сторона А. Только по правилам генератора 17.12. */
   branchSide?: Side;
+  /** «Заливка компаундом» «Сложной сборки» (G3, tcGenGroups): нет поля — включена, если в составе есть компаунд. Только по
+   *  правилам генератора 3. */
+  pot?: PotState;
   /** «Термоусадка на место разделки» по сторонам — форма до переноса в строку «Кабели» (WireEntry.jacketShrink): читается
    *  запасным значением для кабеля без своего поля и больше не пишется (setCableJacketShrink). */
   jacketShrink?: Partial<Record<Side, JacketShrink>>;
@@ -741,6 +745,10 @@ export type OpSpec = {
   branch?: string;
   /** Опрессовка наконечников хвостов: провода (idx строки «Кабели») и число концов каждого с этим наконечником. */
   lugEnds?: Array<{ idx: number; units: number }>;
+  /** Операция «× N» (G3, tcGenGroups): концы группы по порядку (контракт сборщика: `epIds`, `units`, `groupEnds`). */
+  epIds?: string[];
+  /** Ключ операции первого конца группы: её выбранная карта и время переходят к операции «× N». */
+  tmplFrom?: string;
 };
 
 /** Схема полуфабрикатов, которую строит «Сложная сборка» (владелец 16.10): блоки — ПФ (`kit` — ПФ-комплект: партия резки,
@@ -1069,9 +1077,13 @@ export function parseDecimal_(s: unknown): number {
 }
 const num0 = (s: unknown) => parseDecimal_(s) || 0;
 const qtyNum = (c: Comp) => Number(String(c.qty).replace(",", ".")) || 0;
-/** Версия правил генератора (17.12, PR 1462): обозначение разъёма вместо «А1» и «X9 «X8»» в названиях, ТУТ на чашки по Ø
- *  провода, состав вне операций целиком. Сборка без версии (`GenState.genRules`) идёт по прежним правилам. */
-export const GEN_RULES_ = 2;
+/** Версия правил генератора. 2 — 17.12 (PR 1462 и далее G1, G2): обозначение разъёма вместо «А1» и «X9 «X8»» в названиях,
+ *  ТУТ на чашки по Ø провода, состав вне операций целиком, ствол и бандаж, ветви на стороне В, 2РМ и детали корпуса.
+ *  3 — 17.12, G3 (tcGenGroups): одинаковые концы одного ПФ — операцией «× N», компаунд — заливкой. Сборка без версии
+ *  (`GenState.genRules`) идёт по прежним правилам; по версии 2 — без «× N» и заливки (карты версии 2 уже собирались). */
+export const GEN_RULES_ = 3;
+/** Правила 17.12 (версия 2) — всё, что включено ими, остаётся и в версии 3. */
+export const GEN_RULES_1217_ = 2;
 /** Строка окна «Перевести на новые правила»: что (по-русски, с операцией и разъёмом), было, станет; `path` — место в build_config. */
 export type RulesChange = { what: string; before: string; after: string; path: string;
   /** Строки одной операции, где артикул и название меняются одинаково, — одной строкой: все места в build_config. */
@@ -1098,6 +1110,19 @@ export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string>
     if (JSON.stringify(x) === JSON.stringify(y)) return;
     const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
     if (isObj(x) && isObj(y)) { for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) walk(x[k], y[k], [...path, k], ctx); return; }
+    // Операций стало больше или меньше (G3: концы — одной операцией «× N»): операции — по ключу, ушедшие и новые — строкой
+    // с названием, а не весь список одной строкой.
+    const keyed = (v: unknown): v is Array<Record<string, unknown>> => Array.isArray(v) && v.every((o) => isObj(o) && "opKey" in o);
+    if (path.length === 1 && path[0] === "ops" && keyed(x) && keyed(y) && x.length !== y.length) {
+      const after = new Map(y.map((o) => [String(o.opKey), o])), before = new Set(x.map((o) => String(o.opKey)));
+      x.forEach((o) => {
+        const key = String(o.opKey), name = String(o.label || opNames.get(key) || key), other = after.get(key);
+        if (other) walk(o, other, [...path, `[${key}]`], { ...ctx, op: name });
+        else out.push({ what: "Операция уйдёт", before: name, after: "", path: `ops.[${key}]` });
+      });
+      y.filter((o) => !before.has(String(o.opKey))).forEach((o) => out.push({ what: "Новая операция", before: "", after: String(o.label || o.opKey), path: `ops.[${String(o.opKey)}]` }));
+      return;
+    }
     if (Array.isArray(x) && Array.isArray(y) && x.length === y.length) {
       x.forEach((item, i) => {
         const other = y[i] as Record<string, unknown> | undefined;
@@ -1352,7 +1377,7 @@ export function makeGen(D: GenData, S: GenState) {
   // Пустая топология (флаг без концов и трубок — остался от правки и отмены, 389К.3 КБ1: 26 ПФ в одну линию) по правилам
   // 17.12 не включает операционную схему ПФ; по прежним правилам — как было.
   const topologyOn_ = () => isComplex_() && !!S.topology
-    && ((S.genRules || 0) < GEN_RULES_ || !!S.topology.ends?.length || !!S.topology.tubes?.length);
+    && ((S.genRules || 0) < GEN_RULES_1217_ || !!S.topology.ends?.length || !!S.topology.tubes?.length);
   const physicalOverride_ = (end: WireEnd) => topologyOn_() ? S.topology?.ends?.find((x) => sameWireEnd(x.end, end))?.at : undefined;
   function topologyMaterial_(ref: TopologyMaterial): { art: string; name: string } {
     if (!("compId" in ref)) return { art: ref.art, name: ref.name };
@@ -1453,8 +1478,12 @@ export function makeGen(D: GenData, S: GenState) {
     return allIdx.filter((i) => set.has(i));
   }
   const endKey_ = (ep: Endpoint) => sideRu_(ep.side) + endpointOrdinal_(ep);
-  /** Правила генератора с 17.12 (GEN_RULES_) или прежние — снимок выданной карты без правок. */
-  const newRules_ = () => (S.genRules || 0) >= GEN_RULES_;
+  /** Правила генератора с 17.12 (версия 2 и выше) или прежние — снимок выданной карты без правок. */
+  const newRules_ = () => (S.genRules || 0) >= GEN_RULES_1217_;
+  /** Правила G3 (версия 3): одинаковые концы «× N», заливка компаундом. */
+  const groupRules_ = () => (S.genRules || 0) >= GEN_RULES_;
+  /** Карта собрана не по последним правилам (окно «Перевести на новые правила»). */
+  const rulesBehind_ = () => (S.genRules || 0) < GEN_RULES_;
   /** Обозначение разъёма по чертежу («X8»), если оно задано и у других разъёмов такого нет: два разъёма с одним обозначением
    *  не получают его в названиях (вопрос — designationWarnings_), идут по ключу / номеру по порядку. */
   function designationOf_(ep: Endpoint): string {
@@ -2218,6 +2247,8 @@ export function makeGen(D: GenData, S: GenState) {
     if (!isComplex_() || !S.seal.enabled) return null;
     const c = getCompById(S.seal.mat);
     if (!c) return null;
+    // Правила G3: компаунд не герметик — его льёт «Заливка компаундом» (pot), не SEAL.
+    if (groupRules_() && isCompound_(c)) return null;
     const places = Math.max(1, parseInt(S.seal.places, 10) || 1);
     return { type: "seal", opKey: "seal", tmplHint: "SEAL", cat: "Герметизация",
       label: `Герметизация — ${c.art || c.name}, мест: ${places}`,
@@ -4497,6 +4528,77 @@ export function makeGen(D: GenData, S: GenState) {
   }
   /** Бандаж формы: «Сложная сборка» по правилам 17.12, включён. */
   const lace_ = (): LaceState | null => (isComplex_() && newRules_() && S.lace?.on ? S.lace : null);
+  /** Заливка компаундом формы (G3): «Сложная сборка» по правилам 3; нет поля — включена, если в составе есть компаунд. */
+  const pot_ = (): PotState | null => {
+    if (!isComplex_() || !groupRules_()) return null;
+    if (S.pot) return S.pot.on ? S.pot : null;
+    return compoundRows_(comps()).length ? { on: true, mat: "", conns: null } : null;
+  };
+  /** Концы, которые заливаются сами (выбора нет): паяные одноконтактные — банан, наконечник. */
+  const potAuto_ = (ep: Endpoint) => ep.method === "solder" && !!ep.connId && !multiContact_(ep);
+  const connArtOf_ = (ep: Endpoint) => { const c = ep.connId ? getCompById(ep.connId) : null; return c ? c.art || c.name || "" : ""; };
+  /** Концы заливки по порядку разъёмов (сторона А, потом В). */
+  function potEndList_(): Endpoint[] {
+    const pot = pot_();
+    if (!pot) return [];
+    const order = [...endpointsOnSide_("A"), ...endpointsOnSide_("B")];
+    return potEnds_(order, pot, connArtOf_, potAuto_);
+  }
+  /** Операция заливки: после последней пайки (или сборки корпуса) залитых концов, в её ПФ. */
+  function withPot_(ops: OpSpec[], finalKey: string): OpSpec[] {
+    const pot = pot_();
+    if (!pot) return ops;
+    const ends = potEndList_(), ids = new Set(ends.map((e) => e.id));
+    const comp = potMaterial_(comps(), pot).comp;
+    const op = potOp_(comp, ends.map(epName_), comp ? qtyNum(comp) : 0);
+    let at = -1;
+    ops.forEach((o, i) => { if ((o.type === "solderConn" || o.type === "insHousing") && [o.epId, ...(o.epIds || [])].some((id) => !!id && ids.has(id))) at = i; });
+    if (at < 0) { ops.forEach((o, i) => { if (o.pf === finalKey && o.type !== "insMark" && !o.markTube) at = i; }); }
+    const pf = at >= 0 ? ops[at].pf || finalKey : finalKey;
+    return [...ops.slice(0, at + 1), { ...op, pf }, ...ops.slice(at + 1)];
+  }
+  /** Предупреждения заливки (G3): нет компаунда, количества, концов или карты. */
+  function potWarnings_(): string[] {
+    const pot = pot_();
+    if (!pot) return [];
+    const out: string[] = [];
+    const mat = potMaterial_(comps(), pot);
+    if (mat.gone) out.push(`Заливка компаундом: выбранного компаунда «${pot.mat}» нет в составе — выберите строку компаунда.`);
+    else if (!mat.comp) out.push("Заливка компаундом: в составе нет компаунда — добавьте строку в состав, иначе в комплект он не попадёт.");
+    else if (!(qtyNum(mat.comp) > 0)) out.push(`Заливка компаундом: у строки «${mat.comp.art || mat.comp.name}» не задано количество — компаунд берётся из состава.`);
+    if (!potEndList_().length) out.push("Заливка компаундом: не отмечены концы, которые заливаются, — отметьте разъёмы в «Заливке компаундом».");
+    if (!hasTemplateCode_(POT_CODE_)) out.push(`Нет карты ${POT_CODE_} «Заливка компаундом» в библиотеке шаблонов — заливка не попадёт в ЭТК.`);
+    return out;
+  }
+  /** Одинаковые концы одного ПФ — операцией «× N» (G3, tcGenGroups): подписи конца и операции. */
+  function groupEnds_(ops: OpSpec[]): OpSpec[] {
+    const at = (side: Side, ord: number) => endpointsOnSide_(side)[ord - 1] || null;
+    const ownerOf = (op: OpSpec) => op.epId || (op.side && op.ord && !op.crimpEpId && !op.crimpEpIds ? at(op.side, op.ord)?.id || null : null);
+    const endSig = (id: string): string | null => {
+      const ep = epById_(id);
+      if (!ep || !ep.connId) return null;
+      const { id: _id, label: _label, kdBranch: _branch, pinChecked: _checked, pins: _pins, wireIdxs: _w, side: _side, methodAuto: _auto, termAuto: _term, tutOffBySeed: _seed, ...rest } = ep;
+      const wires = activeWires_().filter((w) => routedWireIdxs_(ep).includes(w.idx)).map((w) => {
+        const comp = getCompById(w.compId);
+        // Контакты — по жиле кабеля (какая жила какой копии провода — не важно: копии одинаковые), не по номеру копии.
+        const cores = Math.max(1, wireCores_(w));
+        const pins = corePinsOf_(ep, w.idx).flatMap((p, k) => (p != null ? [`${k % cores}:${p}`] : [])).sort();
+        return [comp ? comp.art || comp.name || "" : w.compId, w.length, endUnits_(ep, w), pins.join(","), shieldPinsAt_(ep, w).join(",")];
+      }).filter((x) => Number(x[2]) > 0 || x[4]);
+      if (!wires.length) return null;
+      return JSON.stringify([rest, wires, housingPartsAt_(ep).map((p) => [p.art, p.role])]);
+    };
+    const opSig = (op: OpSpec) => {
+      const { opKey, label: _label, epId: _epId, ord: _ord, firstTerm: _first, pf: _pf, ...rest } = op;
+      return JSON.stringify([rest, templateIdFor(op), S.times[opKey] || null, S.manualTemplates.includes(opKey)]);
+    };
+    const nameOf = (id: string) => { const ep = epById_(id); return ep ? epName_(ep) : id; };
+    const sideWord = (op: OpSpec) => {
+      const ep = op.epId ? epById_(op.epId) : null;
+      return ep && epName_(ep) !== endKey_(ep) ? `сторона ${sideRu_(ep.side)}` : "";
+    };
+    return groupEndOps_(ops, { ownerOf, endSig, opSig, nameOf, sideWord });
+  }
   const sleeveWords_: SleeveWords = {
     on: (kind, art) => sleeveWord_(kind, "on", [art]), art: (kind, art) => sleeveArt_(kind, art), onCard: (kind) => SLEEVE_KINDS_[kind].on,
   };
@@ -5074,7 +5176,9 @@ export function makeGen(D: GenData, S: GenState) {
       label: `Усадка маркировки — ${markHeat} шт` });
 
     // Ветвь, которая никуда не ведёт, и любой ПФ без выхода — в изделие.
-    const ordered = [...sources, ...wmOps.map((o) => ({ ...o, pf: WM })), ...branchOps, ...groupOps, ...hsOps.map((o) => ({ ...o, pf: HS })), ...finalOps.map((o) => ({ ...o, pf: FINAL }))];
+    const ordered0 = [...sources, ...wmOps.map((o) => ({ ...o, pf: WM })), ...branchOps, ...groupOps, ...hsOps.map((o) => ({ ...o, pf: HS })), ...finalOps.map((o) => ({ ...o, pf: FINAL }))];
+    // Правила G3: одинаковые концы ПФ — «× N», заливка компаундом — после пайки залитых концов.
+    const ordered = groupRules_() ? withPot_(groupEnds_(ordered0), FINAL) : ordered0;
     const used = new Set(ordered.map((o) => o.pf!));
     if (used.has(HS)) names.set(HS, "ТУТ на месте Б");
     used.forEach((key) => { if (key !== FINAL && ![...edgeItems.keys()].some((id) => id.startsWith(`${key}>`))) link(key, FINAL, names.get(key) || ""); });
@@ -5178,15 +5282,17 @@ export function makeGen(D: GenData, S: GenState) {
     // Залипший (не ручной) шаблон с другим кодом, чем просит правило генератора, тоже пересчитывается, если карта с
     // нужным кодом есть: 713К.4 КБ1 (17.10) — резка маркировки ушла на PRINT_MARK_TUBE, а у ключа cutMark остался
     // CUT_TUT_short (резка трубок: не тот станок, не те дефекты).
-    const stuck = S.selectedTemplates[spec.opKey];
+    // Операция «× N» (G3): карта и время первого конца группы, пока у самой группы своих нет.
+    const key = !S.selectedTemplates[spec.opKey] && spec.tmplFrom && S.selectedTemplates[spec.tmplFrom] ? spec.tmplFrom : spec.opKey;
+    const stuck = S.selectedTemplates[key];
     // Залипшего id нет в библиотеке (шаблон стороны (A)/(B) слит в один, 0192) — подбор заново.
     if (stuck && !inLibrary_(stuck)) return pickTemplateForOp_(spec);
     const want = (spec.tmplWant || spec.tmplHint || "").trim();
     const stuckCode = stuck ? String((D.templates || []).find((t) => t.id === stuck)?.title || "").split("|")[0].trim() : "";
     const outdated = !!stuck && !!want && !!stuckCode && stuckCode.toLowerCase() !== want.toLowerCase() && hasTemplateCode_(want);
     const autoRepick = (/^cutWire\d*$/.test(spec.opKey) || spec.type === "insWrap" || S.tab === "coax" || outdated)
-      && !S.manualTemplates.includes(spec.opKey);
-    return (autoRepick ? pickTemplateForOp_(spec) : (S.selectedTemplates[spec.opKey] || pickTemplateForOp_(spec))) || "";
+      && !S.manualTemplates.includes(key);
+    return (autoRepick ? pickTemplateForOp_(spec) : (S.selectedTemplates[key] || pickTemplateForOp_(spec))) || "";
   }
   /** Операции монтажа меток, у которых выбрана карта печати (аудит 23.11, A4: Orange Pi оп. 22 — PRINT_MARK_TUBE на
    *  установке хлястика): предупреждение на каждую. Ручной выбор не переписывается молча; залипший заменяет правило
@@ -5226,7 +5332,7 @@ export function makeGen(D: GenData, S: GenState) {
     const title = tmpl ? tmpl.title + " " + (tmpl.category || "") : "";
     const matched = matchOpByTitle(title);
     const nt = (v: string) => (v ? String(v).replace(",", ".") : "");
-    const own = S.times[spec.opKey];
+    const own = S.times[spec.opKey] || (spec.tmplFrom ? S.times[spec.tmplFrom] : undefined);
     const times = own && own.tmpl === templateId ? own
       : { tmpl: templateId, tPrep: matched ? nt(matched.tPrep) : "", tOp: matched && !spec.noNorm ? nt(matched.tOp) : "", tMachine: matched ? nt(matched.tMachine) : "" };
     const info = matched ? `✓ БД.ОП: ${matched.opName}${matched.opNumber ? " | " + matched.opNumber : ""}`
@@ -5581,6 +5687,11 @@ export function makeGen(D: GenData, S: GenState) {
         if (spec.material) op.material = spec.material;
         if (spec.cover) op.cover = spec.cover;
       }
+      // Заливка компаундом (G3 → контракт сборщика ЭТК): места и компаунд — строка состава целиком.
+      if (spec.type === "pot") {
+        op.places = spec.places || 1;
+        if (spec.material) op.material = spec.material;
+      }
       if (spec.type === "seal") { op.sealArt = spec.sealArt; op.sealName = spec.sealName; op.sealQty = spec.sealQty; op.sealPlaces = spec.sealPlaces; }
       // Усадка трубки стороны (поверх разъёма, на месте разделки) — со своей стороной: ПФ на сервере и ключ операции ЭТК
       // (две усадки сторон А и В иначе совпадали и сборка ЭТК отказывала).
@@ -5607,6 +5718,33 @@ export function makeGen(D: GenData, S: GenState) {
         op.wires = det.wires; op.wireSources = det.sources;
         if (det.pins.some(Boolean)) op.pins = det.pins;
         if (links.length) op.epKey = endKey_(ep);
+      } else if (spec.epIds?.length) {
+        // «× N» (G3 → контракт сборщика ЭТК): разъём — первого конца, провода всех концов (одинаковые строки — суммой),
+        // таблица концов — строка на провод конца: обозначение по чертежу, провод, контакт. `epKey` нет: связи — у таблицы.
+        const eps = spec.epIds.map(epById_).filter((e): e is Endpoint => !!e);
+        op.side = spec.side; op.firstTerm = !!spec.firstTerm;
+        op.ep = { ...epSnap(eps[0] || null), label: eps.map((e) => (e.label || "").trim() || endKey_(e)).join(", ") };
+        op.epIds = spec.epIds; op.units = spec.epIds.length;
+        const merged = new Map<string, Record<string, unknown>>();
+        const rows: Array<{ epId: string; label: string; wire: string; pin: string }> = [];
+        eps.forEach((e) => {
+          const det = routedDetail_(e);
+          const label = (e.label || "").trim() || endKey_(e);
+          det.wires.forEach((w0, i) => {
+            const w = w0 as Record<string, unknown>;
+            const { qty, ...same } = w;
+            const key = JSON.stringify(same);
+            const was = merged.get(key);
+            merged.set(key, was ? { ...was, qty: (Number(was.qty) || 0) + (Number(qty) || 0) } : { ...w });
+            const wire = String(w.art || w.name || "");
+            const pins = String(det.pins[i] || "").split(/,\s*/).filter(Boolean);
+            const n = Math.max(1, Math.round(Number(qty) || 1));
+            if (pins.length === n && n > 1) pins.forEach((pin) => rows.push({ epId: e.id, label, wire, pin }));
+            else rows.push({ epId: e.id, label, wire, pin: pins.join(", ") });
+          });
+        });
+        op.wires = [...merged.values()];
+        op.groupEnds = rows;
       }
       return op;
     });
@@ -5828,12 +5966,13 @@ export function makeGen(D: GenData, S: GenState) {
    *  карта), новые и ушедшие предупреждения, состав вне операций. Форма на новых правилах или не «Межплатная»/«Сложная» — пусто.
    *  `path` — где отличие в build_config (проверка полноты: каждое отличие сборки — строка здесь). */
   function rulesDiff_(): RulesChange[] {
-    if (newRules_() || (S.tab !== "inter" && S.tab !== "complex")) return [];
+    if (!rulesBehind_() || (S.tab !== "inter" && S.tab !== "complex")) return [];
     const next = makeGen(D, { ...S, genRules: GEN_RULES_ });
     let before: Record<string, unknown>, after: Record<string, unknown>, warnBefore: string[] = [], warnAfter: string[] = [], unused: string[] = [];
     let opsBefore: OpSpec[] = [], opsAfter: OpSpec[] = [];
     try {
-      before = buildConfig();
+      const { genRules: _was, ...own } = buildConfig();
+      before = own;
       const { genRules: _rules, ...rest } = next.buildConfig();
       after = rest;
       opsBefore = getActiveOps(); opsAfter = next.getActiveOps();
@@ -5901,7 +6040,7 @@ export function makeGen(D: GenData, S: GenState) {
     if (laceStop) return { cfg, error: laceStop, warnings: [] };
     const finalCfg = { ...cfg, ops };
     return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), unusedOther: unusedOtherRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
-      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_(), trunkWarnings(), housingWarnings_()) };
+      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_(), trunkWarnings(), housingWarnings_(), potWarnings_()) };
   }
 
   return {
@@ -5930,7 +6069,10 @@ export function makeGen(D: GenData, S: GenState) {
       const n = terms / sides;
       return terms > 0 && Number.isInteger(n) ? n : 0;
     },
-    detectSolderConn_, rjCableCat_, sealComps: () => comps().filter((c) => SEAL_RE_.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`)),
+    detectSolderConn_, rjCableCat_,
+    // Правила G3: компаунд — не герметик (он у «Заливки компаундом»), и узнаётся также по названию из справочника.
+    sealComps: () => comps().filter((c) => SEAL_RE_.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`) && !(groupRules_() && isCompound_(c))),
+    compoundComps: () => compoundRows_(comps()), pot_, potEndList_, potWarnings_, potAuto_, groupRules_, rulesBehind_,
     /** Трубки заделки и сростка: вся термоусадка состава — ТУТ и ТТК (владелец 16.10: «ТТК 3/1мм» в списке), по Ø. */
     capTubes: () => byTubeDia_(shrinkCandidates_()),
     /** Трубка заделки, которую засев ставит сам: только ТУТ (как до 16.10 — засев старых карт не меняется). */

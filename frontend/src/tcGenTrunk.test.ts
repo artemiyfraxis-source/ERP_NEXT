@@ -93,7 +93,8 @@ describe("рукав на ствол", () => {
     const final = build(D, S).route.blocks.find((b) => b.final)!;
     const finalKeys = final.ops.map((n) => list[n - 1]);
     expect(finalKeys.slice(0, 2)).toEqual(["trunk", "lace"]);
-    expect(finalKeys.slice(2).every((k) => /B\d$/.test(k))).toBe(true);
+    // Правила 3 (G3): одинаковые разъёмы стороны В — одной операцией «× N» (ключ первого конца + «G»).
+    expect(finalKeys.slice(2).every((k) => /B\d+G?$/.test(k))).toBe(true);
     expect(list.indexOf("trunk")).toBeGreaterThan(Math.max(...list.map((k, i) => (/^braidA/.test(k) ? i : -1))));
   });
 

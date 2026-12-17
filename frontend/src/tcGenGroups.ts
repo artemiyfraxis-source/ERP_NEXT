@@ -1,0 +1,165 @@
+/*
+ * Заливка компаундом и одинаковые концы «× N» (389К.3, G3, 17.12.2026). Только по правилам генератора 3 (`genRules`).
+ *
+ * Компаунд и герметик различаются по строке состава целиком — тип, наименование, артикул и название из справочника
+ * («ЭЗК-6» с названием «Компаунд»): компаунд — заливка (карта POT_COMPOUND, операция `pot` контракта сборщика ЭТК: места и
+ * компаунд — строка состава целиком, нормы расхода нет); герметик — «Герметизация» (SEAL), как было. Места заливки — концы
+ * с выбранными разъёмами (по умолчанию паяные одноконтактные: бананы, наконечники).
+ *
+ * Одинаковые концы одного ПФ (тот же разъём, монтаж, карта, терминал или провод, зачистка, контакты, те же операции) —
+ * одна операция «× N» на каждый шаг конца (`epIds`, `units`, `groupEnds` — таблица «обозначение, провод, контакт»).
+ * Концы, что отличаются хоть чем-то, остаются отдельными операциями. Метки и маркировка — по концам, как были.
+ * Копия разъёма в форме (d3): «Копировать разъём…» с числом копий — независимые концы с тем же разъёмом и настройками.
+ */
+import { normalizeArt_, type Comp, type Endpoint, type GenState, type OpSpec } from "./tcGenLogic";
+
+export const POT_CODE_ = "POT_COMPOUND";
+/** Типы операций, которые сборщик ЭТК умеет «× N» (контракт T2: `epIds`). */
+export const GROUP_TYPES_ = new Set(["solderConn", "insTerm", "prsTerm", "insHousing"]);
+
+const COMPOUND_RE_ = /компаунд|compound|(?<![а-яёa-z])эзк[\s-]?\d|заливочн|potting/i;
+const SEALANT_RE_ = /герметик|силагерм|sealant/i;
+const text_ = (c: Comp) => `${c.type || ""} ${c.name || ""} ${c.art || ""} ${c.title || ""}`;
+const artOf_ = (c: Comp) => c.art || c.name || "";
+
+/** Строка состава — компаунд для заливки (по любому из полей, включая название из справочника). */
+export const isCompound_ = (c: Comp) => COMPOUND_RE_.test(text_(c)) && !/провод|кабель|wire|cable/i.test(c.type || "");
+/** Герметик (клей-герметик, «Герметизация»): не компаунд. */
+export const isSealant_ = (c: Comp) => SEALANT_RE_.test(text_(c)) && !isCompound_(c);
+export const compoundRows_ = (comps: Comp[]) => comps.filter(isCompound_);
+
+/** «Заливка компаундом» формы. `mat` — артикул строки состава (пусто — первая строка компаунда); `conns` — артикулы
+ *  разъёмов, концы которых заливаются (null — сам: паяные одноконтактные). Нет поля — заливка включена, если в составе
+ *  есть компаунд. */
+export type PotState = { on: boolean; mat: string; conns: string[] | null };
+
+export function potMaterial_(comps: Comp[], pot: PotState): { comp: Comp | null; gone: boolean } {
+  const rows = compoundRows_(comps);
+  if (pot.mat.trim()) {
+    const key = normalizeArt_(pot.mat);
+    const comp = comps.find((c) => normalizeArt_(artOf_(c)) === key) || null;
+    return { comp, gone: !comp };
+  }
+  return { comp: rows[0] || null, gone: false };
+}
+
+/** Концы, что заливаются: по выбранным артикулам разъёмов; не выбраны — `auto` (паяные одноконтактные). */
+export function potEnds_(eps: Endpoint[], pot: PotState, connArt: (ep: Endpoint) => string, auto: (ep: Endpoint) => boolean): Endpoint[] {
+  if (pot.conns === null) return eps.filter(auto);
+  const keys = new Set(pot.conns.map(normalizeArt_));
+  return eps.filter((ep) => !!ep.connId && keys.has(normalizeArt_(connArt(ep))));
+}
+
+const PLACES_ = (n: number) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? "место" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "места" : "мест"}`;
+
+/** Операция заливки (`pot`): места — концы, компаунд — строка состава целиком на изделие. */
+export function potOp_(comp: Comp | null, ends: string[], qty: number): OpSpec {
+  const art = comp ? artOf_(comp) : "";
+  return {
+    type: "pot", opKey: "pot", tmplHint: POT_CODE_, cat: "Герметизация", places: Math.max(1, ends.length),
+    ...(comp ? { material: { art, name: comp.name || art, qty, unit: comp.unit || "" } } : {}),
+    label: `Заливка компаундом${art ? ` ${art}` : ""} — ${PLACES_(ends.length)}${ends.length ? `: ${rangeText_(ends)}` : ""}`,
+  };
+}
+
+/** «X1…X10» для подряд идущих номеров с одной приставкой, иначе через запятую; «X1…X10, X12». */
+export function rangeText_(names: string[]): string {
+  const out: string[] = [];
+  let run: Array<{ pre: string; n: number; text: string }> = [];
+  const flush = () => {
+    if (run.length >= 3) out.push(`${run[0].text}…${run[run.length - 1].text}`);
+    else out.push(...run.map((x) => x.text));
+    run = [];
+  };
+  names.forEach((text) => {
+    const m = /^(.*?)(\d+)$/.exec(text);
+    const item = m ? { pre: m[1], n: Number(m[2]), text } : null;
+    const last = run[run.length - 1];
+    if (item && last && last.pre === item.pre && item.n === last.n + 1) { run.push(item); return; }
+    flush();
+    if (item) run.push(item); else out.push(text);
+  });
+  flush();
+  return out.join(", ");
+}
+
+/** Группировка концов: чья операция (id конца или null — не конца), подпись конца (null — конец в группу не входит),
+ *  подпись операции (карта, время, детали — всё, кроме ключа, названия и самого конца), имя конца для названия. */
+export type GroupCtx = {
+  ownerOf: (op: OpSpec) => string | null;
+  endSig: (epId: string) => string | null;
+  opSig: (op: OpSpec) => string;
+  nameOf: (epId: string) => string;
+  sideWord: (op: OpSpec) => string;
+};
+
+/** Одинаковые концы одного ПФ — операцией «× N» на каждый шаг; первая операция группы стоит на месте первой из своих. */
+export function groupEndOps_(ops: OpSpec[], ctx: GroupCtx): OpSpec[] {
+  const owned = new Map<string, number[]>();
+  ops.forEach((op, i) => {
+    const id = ctx.ownerOf(op);
+    if (id) owned.set(id, [...(owned.get(id) || []), i]);
+  });
+  const buckets = new Map<string, string[]>();
+  owned.forEach((idxs, id) => {
+    const list = idxs.map((i) => ops[i]);
+    if (!list.every((op) => GROUP_TYPES_.has(op.type)) || new Set(list.map((op) => op.pf || "")).size !== 1) return;
+    const sig = ctx.endSig(id);
+    if (sig === null) return;
+    const key = JSON.stringify([list[0].pf || "", list[0].side || "", sig, list.map(ctx.opSig)]);
+    buckets.set(key, [...(buckets.get(key) || []), id]);
+  });
+  const replace = new Map<number, OpSpec>(), drop = new Set<number>();
+  buckets.forEach((ids) => {
+    if (ids.length < 2) return;
+    const steps = owned.get(ids[0])!.length;
+    for (let k = 0; k < steps; k++) {
+      const at = ids.map((id) => owned.get(id)![k]);
+      const first = ops[at[0]];
+      const names = ids.map(ctx.nameOf);
+      const tag = rangeText_(names);
+      const own = ctx.nameOf(ids[0]);
+      const pos = first.label.indexOf(own);
+      const side = ctx.sideWord(first);
+      const head = `${tag} × ${ids.length}${side ? `, ${side}` : ""}`;
+      const label = pos >= 0 ? `${first.label.slice(0, pos)}${head}${first.label.slice(pos + own.length)}` : `${first.label} — ${head}`;
+      const { epId: _epId, ...rest } = first;
+      replace.set(Math.min(...at), { ...rest, opKey: `${first.opKey}G`, tmplFrom: first.opKey, epIds: ids, units: ids.length, label,
+        ...(at.some((i) => ops[i].firstTerm) ? { firstTerm: true } : {}) });
+      at.forEach((i) => { if (i !== Math.min(...at)) drop.add(i); });
+    }
+  });
+  if (!replace.size) return ops;
+  return ops.flatMap((op, i) => (drop.has(i) ? [] : [replace.get(i) || op]));
+}
+
+/** Следующие свободные обозначения по образцу «X1» (приставка и номер), пропуская занятые; без номера — пусто. */
+export function nextDesignations_(label: string, taken: string[], count: number): string[] {
+  const m = /^(.*?)(\d+)$/.exec(label.trim());
+  if (!m) return Array.from({ length: count }, () => "");
+  const busy = new Set(taken.map((t) => t.trim().toLowerCase()));
+  const out: string[] = [];
+  let n = Number(m[2]);
+  while (out.length < count) {
+    n++;
+    const name = `${m[1]}${n}`;
+    if (busy.has(name.toLowerCase())) continue;
+    busy.add(name.toLowerCase());
+    out.push(name);
+  }
+  return out;
+}
+
+/** Копии разъёма (d3): тот же разъём, монтаж, карта, терминал, зачистка, ТУТ и детали корпуса — независимые концы в конце
+ *  своей стороны (порядковые номера остальных не сдвигаются). Провода, контакты и обозначение не копируются: обозначение —
+ *  следующее свободное по образцу («X1» → X2, X3…), контакты задаются в распиновке. */
+export function copyEndpoint_(S: GenState, id: string, count: number): GenState {
+  const src = S.endpoints.find((e) => e.id === id);
+  const n = Math.max(0, Math.min(200, Math.floor(count)));
+  if (!src || !n) return S;
+  const { pins: _pins, pinChecked: _checked, doublePins: _double, kdBranch: _branch, label: _label, ...keep } = src;
+  const names = nextDesignations_(src.label || "", S.endpoints.map((e) => e.label || ""), n);
+  const copies: Endpoint[] = names.map((label, i) => ({ ...keep, id: `e${S.nextEndpointId + i}`, wireIdxs: [], label,
+    ...(src.housingParts ? { housingParts: src.housingParts.map((p) => ({ ...p })) } : {}) }));
+  return { ...S, endpoints: [...S.endpoints, ...copies], nextEndpointId: S.nextEndpointId + n };
+}

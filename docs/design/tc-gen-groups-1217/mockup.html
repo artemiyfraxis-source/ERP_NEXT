@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Генератор: заливка компаундом, одинаковые концы «× N», копия разъёма (выдуманные данные)</title>
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/genControls.css">
+<style>
+  body { margin: 0; padding: 16px; background: var(--background); }
+  .tcgen .v:not(.on) { display: none; }
+  .tcgen .gsec { max-width: 1040px; }
+  .ep-copy { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--primary) 4%, var(--card)); }
+  .ep-copy .gfield { width: 120px; }
+  .ep-copy .opt-note { flex: 1 1 260px; }
+  .ops { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .ops td, .ops th { padding: 5px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  .ops th { color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
+  .ops td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .ops small { display: block; color: var(--muted-foreground); font-size: 11.5px; }
+</style></head>
+<body><div class="tcgen">
+<section class="gsec v" id="pot" aria-label="Обработка">
+  <div class="gsec-head"><h3>Обработка</h3></div>
+  <div class="gopt on"><label class="gsw"><input type="checkbox" role="switch" checked><span class="gsw-text"><span>Заливка компаундом</span><small>места пайки концов заливаются после приёмки пайки</small></span></label>
+    <div class="gopt-body"><div class="opt-grid">
+      <label class="gfield span2"><span class="gfield-label">Компаунд из состава</span><select><option>ЭЗК-6 — Компаунд, 1 шт</option></select></label>
+      <div class="gfield span-all"><span class="gfield-label">Какие концы залить<small>по разъёму</small></span>
+        <div class="chip-row"><label class="gchip on"><input type="checkbox" checked>Штекер Ш-4 «Банан»<small>20 — X1…X10 на А и В</small></label>
+          <label class="gchip"><input type="checkbox">Вилка DB-9M<small>X11</small></label></div></div>
+      <p class="opt-note span-all">Мест на изделие: 20 · компаунд — строкой состава целиком (1 шт на изделие)</p>
+    </div></div></div>
+  <div class="gopt"><label class="gsw"><input type="checkbox" role="switch"><span class="gsw-text"><span>Герметизация</span><small>клей-герметик на пайку и хвостовики разъёмов</small></span></label></div>
+</section>
+<section class="gsec v" id="copy" aria-label="Разъёмы">
+  <div class="gsec-head"><h3>Сторона А</h3></div>
+  <div class="ep-card">
+    <div class="ep-head"><b class="ep-badge">А1</b><span class="ep-title">Штекер Ш-4 «Банан»</span><span class="ep-kind">пайка · авто</span>
+      <button type="button" class="btn-link" style="margin-left:auto">Копировать разъём…</button><button type="button" class="btn-remove" style="margin-left:0">×</button></div>
+    <div class="ep-copy" role="group" aria-label="Копировать разъём А1">
+      <label class="gfield"><span class="gfield-label">Количество копий</span><span class="gunit" data-unit="шт"><input value="9"></span></label>
+      <span class="opt-note">станут А2…А10 (X2…X10) — как А1, провода и контакты задаются в распиновке</span>
+      <button type="button" class="primary small">Копировать разъём</button><button type="button" class="secondary small">Отмена</button>
+    </div>
+    <div class="ep-grid">
+      <label class="gfield lead"><span class="gfield-label">Разъём / корпус</span><select><option>Штекер Ш-4 «Банан»</option></select></label>
+      <div class="gfield"><span class="gfield-label">Монтаж</span><div class="gseg"><button type="button">Обжим</button><button type="button" class="on">Пайка</button></div></div>
+      <label class="gfield lead"><span class="gfield-label">Наименование по чертежу</span><input placeholder="напр. GIMBAL, NODE, PWR…"></label>
+    </div>
+  </div>
+</section>
+<section class="gsec v" id="ops" aria-label="Операции">
+  <div class="gsec-head"><h3>Операции</h3></div>
+  <table class="ops"><thead><tr><th>№</th><th>Операция</th><th>ПФ</th><th class="num">Время, с</th></tr></thead><tbody>
+    <tr><td>5</td><td>Пайка разъёма X1…X10 × 10, сторона А — Штекер Ш-4 «Банан»<small>SDR_BANANA</small></td><td>Изделие</td><td class="num">200</td></tr>
+    <tr><td>6</td><td>Пайка разъёма X1…X10 × 10, сторона В — Штекер Ш-4 «Банан»<small>SDR_BANANA</small></td><td>Изделие</td><td class="num">200</td></tr>
+    <tr><td>7</td><td>Заливка компаундом ЭЗК-6 — 20 мест: X1…X10 (А), X1…X10 (В)<small>POT_COMPOUND</small></td><td>Изделие</td><td class="num">800</td></tr>
+    <tr><td>8</td><td>Пайка разъёма X11 — Вилка DB-9M<small>SDR_DB</small></td><td>Изделие</td><td class="num">90</td></tr>
+  </tbody></table>
+</section>
+</div>
+<script>const v = new URLSearchParams(location.search).get("v"); document.getElementById(v).classList.add("on");</script>
+</body></html>
