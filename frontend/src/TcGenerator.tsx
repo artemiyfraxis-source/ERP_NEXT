@@ -1511,12 +1511,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         </div>
       </>}
       {braidsHere > 0 && <div className="ep-ter" aria-label={`Оплётки экранов ${name}`}>
-        <Field label="Оплётки на контакты" className="lead" hint={bundle ? `${braidsHere} шт · ${shieldShare_(braidsHere, bundle.contacts.length)} на контакт` : "пусто — скрутить и изолировать"}>
-          <input aria-label={`Оплётки на контакты ${name}`} autoComplete="off" spellCheck={false} value={ep.shieldContacts ?? ""} placeholder="1, 20, 21…" onChange={(event) => set({ shieldContacts: event.target.value })} /></Field>
-        {bundle && <Field label="Способ" className="lead" hint={bundle.method ? undefined : <span className="tone-danger">не задан — ЭТК не выпускается</span>}>
+        {/* Обёртки: поля ряда узкие (.ep-ter > .gfield), списку контактов и способу нужна ширина. */}
+        <div style={{ flex: "1 1 340px", minWidth: 260 }}><Field label="Оплётки на контакты" hint={bundle ? `${braidsHere} шт · ${shieldShare_(braidsHere, bundle.contacts.length)} на контакт` : "пусто — скрутить и изолировать"}>
+          <input aria-label={`Оплётки на контакты ${name}`} autoComplete="off" spellCheck={false} value={ep.shieldContacts ?? ""} placeholder="1, 20, 21…" onChange={(event) => set({ shieldContacts: event.target.value })} /></Field></div>
+        {bundle && <div style={{ flex: "1 1 380px", minWidth: 300 }}><Field label="Способ" hint={bundle.method ? undefined : <span className="tone-danger">не задан — ЭТК не выпускается</span>}>
           <select aria-label={`Способ присоединения оплёток ${name}`} aria-invalid={!bundle.method || undefined} value={ep.shieldMethod ?? ""} onChange={(event) => set({ shieldMethod: event.target.value as ShieldMethod })}>
             {SHIELD_METHOD_OPTIONS_.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select></Field>}
+          </select></Field></div>}
       </div>}
       {conn && <div className="ep-ter" aria-label={`Термоусадка поверх разъёма ${name}`}>
         <Chip checked={!!ep.shrinkOn} onChange={(on) => set({ shrinkOn: on })}>Термоусадка поверх разъёма<small>на корпус и выход проводов</small></Chip>
