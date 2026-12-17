@@ -1818,6 +1818,10 @@ def _lace_cover(op: Mapping[str, Any]) -> dict[str, str] | None:
     return {"name": name, "lengthMm": _format(length) if length > 0 else ""}
 
 
+# A document warning no acceptance covers (coordinator, 17.12, G4): the ETK is not issued until it is fixed.
+NOT_ACCEPTABLE = "принятием не снимается"
+
+
 def _shield_bundle(op: Mapping[str, Any]) -> dict[str, str] | None:
     """Screen braids gathered to solder cups (`shieldBundle` of a `solderConn`): contacts as text, the drawing's method
     ("" — not chosen)."""
@@ -1910,7 +1914,7 @@ def _shape_warnings(op: Mapping[str, Any], config: Mapping[str, Any], position: 
     if (bundle := _shield_bundle(op)) is not None:
         if not bundle["method"]:
             warnings.append(f"{head}: способ присоединения оплёток экранов к контактам {bundle['contacts'] or NOT_SET} не задан — "
-                            "выберите его по чертежу; ЭТК не выпускается, пока способ не задан")
+                            f"выберите его по чертежу; ЭТК не выпускается, пока способ не задан ({NOT_ACCEPTABLE})")
         if _shield_reworded(card):
             warnings.append(f"{head}: карта ограничивает число проводов в чашке своими словами — у контактов "
                             f"{bundle['contacts'] or NOT_SET} (оплётки экранов) действует способ по чертежу; исправьте шаг карты")

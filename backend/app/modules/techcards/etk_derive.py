@@ -29,7 +29,7 @@ from typing import Any
 
 from . import etk_builder, etk_heat_shrink, etk_live, etk_marking, operation_cards, project_cards
 from .domain import pf_split, route as route_domain
-from .etk_builder import _route_ops, build_etk
+from .etk_builder import NOT_ACCEPTABLE, _route_ops, build_etk
 from .etk_live import VIEW_KEYS, stamp_templates
 from .operation_cards import OperationCardTemplate
 from .project_cards import (
@@ -653,10 +653,13 @@ def issued_document_changes(old: Mapping[str, Any] | None, new: Mapping[str, Any
 
 
 def open_warnings(document: Mapping[str, Any] | None) -> list[str]:
-    """Server-side warnings of the document (`warnings`) that no accepted warning covers (by `normalized_key`)."""
+    """Server-side warnings of the document (`warnings`) that no accepted warning covers (by `normalized_key`). A warning
+    marked «принятием не снимается» (`etk_builder.NOT_ACCEPTABLE`: braids to contacts without a method, G4) stays open
+    whatever reason was given."""
     covered = {normalized_key(item["key"]) for item in accepted_warnings(document)}
     raw = document.get("warnings") if isinstance(document, Mapping) else None
-    return [text for item in raw or [] if (text := str(item or "").strip()) and normalized_key(text) not in covered]
+    return [text for item in raw or [] if (text := str(item or "").strip())
+            and (NOT_ACCEPTABLE in text or normalized_key(text) not in covered)]
 
 
 def newly_accepted(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> list[dict[str, str]]:
