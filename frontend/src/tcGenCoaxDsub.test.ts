@@ -120,3 +120,30 @@ it("rules 3 in «Межплатная»: the hood row of the kit goes to the D-s
   // Карта версии 2 — как раньше: кожуха в операциях нет.
   expect(housing(at(2))).toEqual(["", ""]);
 });
+
+it("rules 3: a D-Sub HD by its series (DS1035-78M) solders by SDR_DB with the D-Sub hood card; labels go to the sheet", () => {
+  const hd = { ...D, components: [{ ...D.components[0] }, { id: "conn", type: "Соед", name: "DS1035-78M", art: "DS1035-78M", qty: 2 },
+    { id: "hood", type: "Корпус", name: "DS1045-50PA1", art: "DS1045-50PA1", qty: 2 }] };
+  const at = (rules: number | undefined) => {
+    let S: GenState = { ...initState(hd), rotor: true, wires: [{ idx: 0, compId: "cab", length: 500, qty: 6 }], nextWireIdx: 1 };
+    if (rules) S = { ...S, genRules: rules };
+    for (const id of S.endpoints.map((e) => e.id)) {
+      S = updateEndpoint(hd, S, id, { connId: "conn" });
+      S = updateEndpoint(hd, S, id, { method: "solder", methodAuto: false, solderStrip: "3", label: id === S.endpoints[0].id ? "X1" : "X2" });
+    }
+    return makeGen(hd, autoFillPinout(hd, S, Object.fromEntries(S.endpoints.map((e) => [e.id, 6]))).state);
+  };
+  const v3 = at(3), v2 = at(2);
+  const solder = (g: ReturnType<typeof makeGen>) => g.getActiveOps().filter((op) => op.type === "solderConn").map((op) => op.tmplHint);
+  expect(solder(v3)).toEqual(["SDR_DB", "SDR_DB"]);
+  expect(solder(v2)).toEqual([undefined, undefined]);
+  const housing = v3.getActiveOps().filter((op) => op.type === "insHousing");
+  expect(housing.map((op) => [op.tmplHint, op.label])).toEqual([
+    ["INS_housing_DB/DH/СНП", "Сборка корпуса после пайки X1 — DS1035-78M, DS1045-50PA1"],
+    ["INS_housing_DB/DH/СНП", "Сборка корпуса после пайки X2 — DS1035-78M, DS1045-50PA1"]]);
+  expect(v3.getActiveOps().find((op) => op.opKey === "insSleeves")!.label).toBe("Надеть детали корпуса (стороны А и В): DS1045-50PA1 на X1; DS1045-50PA1 на X2");
+  // Лист ЭТК берёт названия генератора только у карт правил 3 «Межплатной»; версия 2 — без них, как раньше.
+  const labels = (g: ReturnType<typeof makeGen>) => (g.buildConfig() as { ops: Array<{ label?: string }> }).ops.map((op) => op.label);
+  expect(labels(v3).every(Boolean)).toBe(true);
+  expect(labels(v2).some(Boolean)).toBe(false);
+});

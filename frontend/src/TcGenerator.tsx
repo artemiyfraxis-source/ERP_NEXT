@@ -1419,6 +1419,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const coaxHere = rules3 && gen.activeWires_().some((w) => routedSet.has(w.idx) && gen.isCoaxWire_(w));
     const braidsHere = rules3 ? gen.activeWires_().filter((w) => routedSet.has(w.idx)).reduce((sum, w) => sum + gen.shieldCount_(w), 0) : 0;
     const bundle = braidsHere > 0 ? gen.shieldBundle_(ep) : null;
+    // Карта пайки: выбранная у конца; по правилам 3 — и узнанная по артикулу или серии (D-Sub HD DS1035-78M — SDR_DB).
+    const sdrCard = ep.sdrTmpl || (gen.groupRules_() ? gen.solderCard_(ep) : "");
     // Концы кабелей в оболочке у этого разъёма: сколько жил здесь, куда остальные, экран и незадействованные жилы.
     const cableLines = gen.cableEnds_(ep.side).filter((x) => x.eps.includes(ep)).map((x) => {
       const total = gen.unitCount_(x.w);
@@ -1490,8 +1492,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         </> : <Chip checked={ep.double} onChange={(on) => set({ double: on })}>Двойной обжим<small>2 провода в терминал</small></Chip>}
       </div> : <>
         {/* 2РМ / 2РМТ (G2): карточку ставит генератор — строка о ней ниже, у деталей корпуса. */}
-        {!ep.sdrTmpl && trunkOnForm && gen.rm2Card_(ep) ? null : <div className={ep.sdrTmpl ? "ep-sdr" : "ep-sdr tone-warn"}>{ep.sdrTmpl
-          ? <>Паяльный разъём · карточка <span className="code">{ep.sdrTmpl}</span></>
+        {!ep.sdrTmpl && trunkOnForm && gen.rm2Card_(ep) ? null : <div className={sdrCard ? "ep-sdr" : "ep-sdr tone-warn"}>{sdrCard
+          ? <>Паяльный разъём · карточка <span className="code">{sdrCard}</span></>
           : "Тип не распознан — карточку пайки выберите в операциях"}</div>}
         <div className="ep-ter">
           {gen.activeWires_().some((w) => gen.isJacketedCable_(w) && gen.routedWireIdxs_(ep).includes(w.idx)) &&

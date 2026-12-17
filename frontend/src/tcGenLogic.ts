@@ -1252,6 +1252,9 @@ export function connDesignation_(label: string | null | undefined): string {
 export function normalizeArt_(art: string) {
   return String(art || "").toLowerCase().replace(/[\s./()_-]/g, "");
 }
+/** D-Sub высокой плотности под пайку по серии (G4, правила 3): CONNFLY DS1033–DS1042, DHS-/DHR-/HDB-NN. Записи таких
+ *  разъёмов в базе разъёмов нет — серия по артикулу; кожух DS1045 сюда не попадает. */
+export const DSUB_HD_RE_ = /\bDS10(?:3[3-9]|4[0-2])\b|\bDH[SR]-?\d{2}|\bHDB?-?\d{2}\b/i;
 export function detectSolderConn_(art: string, title?: string): string | null {
   const find = (text: string) => { for (const [re, code] of SOLDER_CONN_MAP) if (re.test(text)) return code; return null; };
   // Артикул (наименование) в приоритете; название из справочника («USB-A вилка под пайку» при артикуле DS1107-W) — запасной ход.
@@ -2031,8 +2034,16 @@ export function makeGen(D: GenData, S: GenState) {
   /** Сколько разъёмов берут деталь (поровну на них — строка состава на изделие). */
   const housingHolders_ = (art: string) => S.endpoints.filter((e) => e.method === "solder" && housingPartsAt_(e).some((p) => normalizeArt_(p.art) === normalizeArt_(art))).length;
   /** Карта сборки корпуса: по корпусу из состава или по разъёму (USB, GX/LP, D-Sub/DH/СНП); не подобрана — "". */
+  /** Карта пайки разъёма: выбранная у конца, по артикулу (SOLDER_CONN_MAP); по правилам 3 — ещё D-Sub HD по серии. */
+  function solderCard_(e: Endpoint): string {
+    const conn = e.connId ? getCompById(e.connId) : null;
+    if (!conn) return e.sdrTmpl || "";
+    return e.sdrTmpl || detectSolderConn_(conn.art, conn.title) || (groupRules_() && DSUB_HD_RE_.test(`${conn.art || ""} ${conn.name || ""} ${conn.title || ""}`) ? "SDR_DB" : "");
+  }
   function housingTmpl_(e: Endpoint) {
     if (rm2Card_(e) && hasTemplateCode_(HOUSING_2RM_CODE_)) return HOUSING_2RM_CODE_;
+    // Правила 3: D-Sub HD по серии (DS1035-78M) — кожух D-Sub.
+    if (groupRules_() && e.method === "solder" && solderCard_(e) === "SDR_DB") return "INS_housing_DB/DH/СНП";
     const conn = e.connId ? getCompById(e.connId) : null, h = housingComp_();
     const s = `${h ? `${h.art || ""} ${h.name || ""}` : ""} ${conn ? `${conn.art || ""} ${conn.name || ""}` : ""}`;
     return /usb/i.test(s) ? "INS_housing_USB" : /gx|\blp[\s-]*\d/i.test(s) ? "INS_housing_GX"
@@ -3638,7 +3649,11 @@ export function makeGen(D: GenData, S: GenState) {
     byComp(it.conn).forEach((g) => parts.push(`${tube(g[0].comp)} поверх разъёма ${g.map((x) => x.tag).join(", ")} — ${g.length} шт`));
     it.harness.forEach((s) => parts.push(`${s.comp.art || s.comp.name} ${allRjEndpoints_() ? "на кабель под хвостовики RJ" : "на жгут"} — ${s.cnt} шт`));
     const tubes = parts.length;
-    it.housings.forEach((ep) => { const c = getCompById(ep.connId); parts.push(`детали корпуса ${epName_(ep)}${c ? ` (${c.art || c.name})` : ""}`); });
+    // Правила 3 (G4): детали корпуса — своими артикулами из состава («кожух DS1045-50PA1 на X1»), не артикулом разъёма.
+    it.housings.forEach((ep) => {
+      const c = getCompById(ep.connId), own = groupRules_() ? housingPartsAt_(ep).filter((x) => !!x.comp).map((x) => x.art) : [];
+      parts.push(own.length ? `${own.join(", ")} на ${epName_(ep)}` : `детали корпуса ${epName_(ep)}${c ? ` (${c.art || c.name})` : ""}`);
+    });
     if (!parts.length) return null;
     const sides = (["A", "B"] as Side[]).filter((side) => endpointsOnSide_(side).length).map(sideRu_);
     const where = sides.length === 2 ? " (стороны А и В)" : sides.length ? ` (сторона ${sides[0]})` : "";
@@ -4070,7 +4085,7 @@ export function makeGen(D: GenData, S: GenState) {
         own.forEach((o) => { if (/^strip(Cable|Cores)/.test(o.opKey)) solderStrips.add(o.opKey); });
         ops.push(...own);
         ops.push({ type: "solderConn", opKey: endpointOpKey_(side, ord, "solder"), side, ord, epId: ep.id,
-          label: `Пайка ${isLugConn_(conn) ? "наконечника" : "разъёма"} ${tag} — ${conn.art || conn.name}`, tmplHint: ep.sdrTmpl || (rm2Card_(ep) ? SDR_2RM_CODE_ : "") || detectSolderConn_(conn.art, conn.title) || undefined });
+          label: `Пайка ${isLugConn_(conn) ? "наконечника" : "разъёма"} ${tag} — ${conn.art || conn.name}`, tmplHint: ep.sdrTmpl || (rm2Card_(ep) ? SDR_2RM_CODE_ : "") || solderCard_(ep) || undefined });
       } else {
         ops.push(...cableOps("под обжим"));
         // Терминалы, которые обжал станок при резке (своей партией), второй раз вручную не обжимаются.
@@ -4120,7 +4135,7 @@ export function makeGen(D: GenData, S: GenState) {
       const word = tmpl === HOUSING_2RM_CODE_ ? "Монтаж патрубка" : "Сборка корпуса после пайки";
       const op: OpSpec = { type: "insHousing", opKey: "housing" + side + ord, side, ord, epId: ep.id, units: 1,
         ...(tmpl ? { tmplHint: tmpl, cat: "Монтаж корпуса" } : {}), ...(own.length ? { housingParts: own } : {}),
-        label: `${word} ${epName_(ep)}${conn ? ` — ${conn.art || conn.name}` : ""}${own.length ? `, ${own.map((p) => p.art).join(", ")}` : ""}${tmpl ? "" : " (норма — уточнить)"}` };
+        label: `${word} ${epName_(ep)}${conn ? ` — ${conn.art || conn.name}` : ""}${own.length ? `, ${own.map((p) => p.art).join(", ")}` : ""}${tmpl || (groupRules_() && S.selectedTemplates["housing" + side + ord]) ? "" : " (норма — уточнить)"}` };
       const seal: OpSpec | null = seals.length ? { type: "insHousing", opKey: "sealTube" + side + ord, side, ord, epId: ep.id, units: 1,
         tmplHint: SEAL_TUBE_CODE_, cat: "Монтаж", housingParts: seals,
         label: `Уплотнение входа ${epName_(ep)} скрученной трубкой — ${seals.map((p) => p.art).join(", ")}` } : null;
@@ -5807,7 +5822,8 @@ export function makeGen(D: GenData, S: GenState) {
         ...(spec.shrinkMaterials ? { shrinkMaterials: spec.shrinkMaterials } : {}),
         tPrep: canonNumber_(row.times.tPrep), tOp: canonNumber_(row.times.tOp), tMachine: canonNumber_(row.times.tMachine),
         // Сложная сборка: своё название операции («Надеть ТТК X2 «I3» — ТТК 8/2») — в блоке схемы ПФ ЭТК вместо имени карты.
-        ...(route && spec.label ? { label: spec.label } : {}),
+        // «Межплатная» по правилам 3 (G4): то же — лист ЭТК называет операции по делу («Надеть ТУТ на провод»), не «Монтаж».
+        ...((route || (S.tab === "inter" && groupRules_())) && spec.label ? { label: spec.label } : {}),
         ...(topologyOn_() ? { dependsOn: spec.dependsOn || [], ...(spec.physicalEnds ? { physicalEnds: spec.physicalEnds } : {}),
           ...(spec.tubePlacement ? { tubePlacement: spec.tubePlacement } : {}), ...(spec.spliceIds ? { spliceIds: spec.spliceIds } : {}) } : {}),
       };
@@ -6309,7 +6325,7 @@ export function makeGen(D: GenData, S: GenState) {
     /** Трубка заделки, которую засев ставит сам: только ТУТ (как до 16.10 — засев старых карт не меняется). */
     capSeedTubes_: () => byTubeDia_(comps().filter((c) => /тут|термоусад/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`))),
     splMethod_, spliceSleeveComps_, spliceSlots_, spliceRows_, spliceSizes_, spliceSleeveOf_, spliceSleeves_, tailEnds_, bomWarnings_,
-    braidEp_, braidLenDefault_, trunkSlots_, trunkWarnings, comps, laceCoverUsed_, branchSide_, autoBranchSide_, connRowIds_, housingPartsAt_, housingRules_, housingWarnings_, rm2Card_, solderConnRows_, shrinkLayers_,
+    braidEp_, braidLenDefault_, trunkSlots_, trunkWarnings, comps, laceCoverUsed_, branchSide_, autoBranchSide_, connRowIds_, housingPartsAt_, housingRules_, solderCard_, housingWarnings_, rm2Card_, solderConnRows_, shrinkLayers_,
     /** Схема ПФ «Сложной сборки» по текущему списку операций (до номеров ЭТК); другие вкладки — null. */
     pfGraph: (): PfGraph | null => { if (!isComplex_()) return null; getActiveOps(); return graph_; },
     wrapCandidates: () => {
