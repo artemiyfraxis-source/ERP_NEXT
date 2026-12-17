@@ -31,7 +31,7 @@ export function Shell({ label, title, sub, meta, close, width, children }: { lab
   return <PageWindow label={label} close={close} width={width}>
     <div className="panel fb-portion">
       <header className="page-head"><h2>{title}</h2>{meta}{sub && <span className="fb-portion-sub">{sub}</span>}
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+        <button type="button" className="fb-window-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
       {children}
     </div>
   </PageWindow>;

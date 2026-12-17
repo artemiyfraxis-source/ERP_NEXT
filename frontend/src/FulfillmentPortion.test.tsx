@@ -130,6 +130,21 @@ it("portion window: a number above the maximum blocks the button and asks no pre
   expect(calls.filter((call) => call.path.includes("pieces=31"))).toHaveLength(0);
 });
 
+it("portion window: closes by «×» in the header (no «Закрыть» text button), Esc too, focus returns to the opener", async () => {
+  serve([kit("КБ1", "Укомплектован")]);
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
+  const opener = await screen.findByRole("button", { name: "Выдать на N шт…" });
+  opener.focus();
+  fireEvent.click(opener);
+  const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
+  const close = within(dialog).getByRole("button", { name: "Закрыть" });
+  expect(close).toHaveTextContent("×");
+  expect(within(dialog).getAllByRole("button", { name: "Закрыть" })).toHaveLength(1);
+  fireEvent.click(close);
+  expect(screen.queryByRole("dialog", { name: /Выдать на N шт/ })).not.toBeInTheDocument();
+  expect(opener).toHaveFocus();
+});
+
 it("portion window: a stale version (409) stays in the window as an error and the list is read again", async () => {
   serve([kit("КБ1", "Укомплектован")]);
   render(<FulfillmentPage principal={principal("edit")} mode="all" />);

@@ -923,7 +923,7 @@ function IssuePickedWindow({ request, place, busy, close, onIssue }: {
   return <PageWindow label={`Выдать набранное · ${request.number}`} close={close} width={900}>
     <div className="panel issue-picked">
       <header className="page-head"><h2>Выдать набранное · {request.number}</h2>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+        <button type="button" className="fb-window-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p className="muted">Набранное уйдёт на выдачу (место: {place}), сразу будет выдано и спишется со склада, заявка станет «Закрыто». Остальное уйдёт в новую довыдачу этой КБ и будет ждать ГРН.</p>
       <h3>Выдаётся сейчас: {given.length} поз.{writtenOff < given.length ? ` · без списания («есть, не заведено»): ${given.length - writtenOff}` : ""}</h3>
       <div className="table-wrap"><table className="grid wide" aria-label="Выдаётся сейчас"><thead><tr><th>Артикул</th><th>Наименование</th><th className="num">Количество</th><th>Ед.</th><th>Партия (ГРН)</th></tr></thead><tbody>
