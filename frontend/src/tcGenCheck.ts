@@ -44,7 +44,14 @@ export interface CheckItem {
   fixLabel?: string;
   /** Где это правится, когда в форме поля нет (справочник). */
   where?: string;
+  /** Предупреждение, которое причиной не снимается (сервер: «принятием не снимается», G4 — способ оплёток): выпуск закрыт,
+   *  пока его не исправят; черновик сохраняется. */
+  noAccept?: boolean;
 }
+
+/** Метка сборщика ЭТК (etk_builder.NOT_ACCEPTABLE): такое предупреждение сервер не снимает принятием. */
+export const NOT_ACCEPTABLE = "принятием не снимается";
+export const isNotAcceptable = (text: string) => text.includes(NOT_ACCEPTABLE);
 
 /** Принятое как есть: ключ строки → причина (пишется в снимок формы сборки). */
 export type Accepted = Record<string, string>;
@@ -97,6 +104,11 @@ function serverWarning(text: string, labels: string[]): CheckItem {
   if (raw && /^[A-Za-z0-9_+.,\-]+$/.test(raw[2]) && labels[Number(raw[1]) - 1]) shown = `Операция ${raw[1]} (${labels[Number(raw[1]) - 1]}): ${raw[3]}`;
   const op = /^Операция\s+(\d+)\s+\((.+?)\):\s*(.+)$/.exec(shown);
   const label = op ? labels.find((item) => item === op[2] || op[2].includes(item) || item.includes(op[2])) : undefined;
+  if (isNotAcceptable(text)) {
+    // Способ присоединения оплёток (G4): выбирают у разъёма, принять как есть нельзя — сервер такую ЭТК не выпускает.
+    return { id: checkId(text), level: "warn", noAccept: true, title: "Способ присоединения оплёток не задан",
+      text: `${shown.replace(/\s*\(принятием не снимается\)\s*$/, "")}. Принять как есть нельзя.`, target: { kind: "form" }, fixLabel: "К разъёму" };
+  }
   if (op && /не задана норма времени/.test(op[3])) {
     return { id: checkId(text), level: "warn", title: "Нет нормы времени", text: `Операция ${op[1]} «${op[2]}» — в ЭТК время будет «не задано».`,
       ...(label ? { target: { kind: "time", label } as CheckTarget, fixLabel: "Задать время…" } : { where: "норма — в «Шаблонах техкарт» → «Операции»" }) };
@@ -211,7 +223,7 @@ export const blockingCount = (items: CheckItem[]) => items.filter((item) => item
 
 /** «Осталось N»: блокирующие и непринятые предупреждения. */
 export const openCount = (items: CheckItem[], accepted: Accepted) =>
-  items.filter((item) => item.level === "block" || !accepted[item.id]).length;
+  items.filter((item) => item.level === "block" || item.noAccept || !accepted[item.id]).length;
 
 /** Принятое как есть, как его хранит ЭТК (`document.accepted_warnings`): кто и когда — ставит сервер. */
 export type AcceptedEntry = { key: string; text: string; reason: string };
@@ -245,7 +257,7 @@ export function acceptedEntries(accepted: Accepted, items: CheckItem[] = [], ser
   for (const [key, reason] of Object.entries(accepted)) {
     if (!reason.trim()) continue;
     const item = byId.get(key);
-    if (!item && !server.has(key)) continue;
+    if ((!item && !server.has(key)) || item?.noAccept || isNotAcceptable(key)) continue;
     out.set(key, { key, text: item ? `${item.title}. ${item.text}` : key, reason: reason.trim() });
   }
   const kit = items.filter((item) => item.level === "warn" && item.id.startsWith("Состав вне операций:"));
@@ -256,7 +268,7 @@ export function acceptedEntries(accepted: Accepted, items: CheckItem[] = [], ser
     if (/^Состав КБ не вошёл/.test(key)) {
       if (kit.length && kit.every((item) => accepted[item.id])) reason = [...new Set(kit.map((item) => accepted[item.id].trim()))].join("; ");
     } else {
-      const twin = items.find((item) => item.level === "warn" && accepted[item.id] && clean(item.id) === clean(key));
+      const twin = isNotAcceptable(key) ? undefined : items.find((item) => item.level === "warn" && !item.noAccept && accepted[item.id] && clean(item.id) === clean(key));
       if (twin) reason = accepted[twin.id].trim();
     }
     if (reason) out.set(key, { key, text: key, reason });
@@ -279,10 +291,12 @@ export function openDocumentWarnings(document: unknown): CheckItem[] {
   for (const raw of Array.isArray(doc.warnings) ? doc.warnings : []) {
     const text = String(raw ?? "").trim();
     const key = checkId(text);
-    if (!key || accepted[key] || seen.has(key)) continue;
+    if (!key || seen.has(key)) continue;
     seen.add(key);
     const item = serverWarning(text, labels);
-    items.push({ id: key, level: "warn", title: item.title, text: item.text });
+    // Неснимаемое принятием — открыто, даже если в ЭТК записано «принято» (сервер его так же не снимает).
+    if (accepted[key] && !item.noAccept) continue;
+    items.push({ id: key, level: "warn", title: item.title, text: item.text, ...(item.noAccept ? { noAccept: true } : {}) });
   }
   return items;
 }

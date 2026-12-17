@@ -1308,7 +1308,10 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
   const openWarnings = openDocumentWarnings(card.document);
   const bannerShown = issued && !task && readsJournal && openWarnings.length > 0;
   const buildWarnings = etkBuildWarnings(card.document, bannerShown);
+  // Неснимаемое принятием (способ оплёток, G4): выпуск закрыт с причиной, окно принятия не открывается.
+  const issueStop = openWarnings.some((item) => item.noAccept) ? "Выпуск закрыт: не задан способ присоединения оплёток к контактам — выберите его в генераторе" : "";
   function issueClick() {
+    if (issueStop) return;
     if (openWarnings.length) { setIssueAsk(true); return; }
     void issue();
   }
@@ -1360,8 +1363,9 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
         : <button className="secondary small etk-print-btn" onClick={printFullSet}>Печать / PDF</button>)}
       {canPrint && taskId && labelsPage && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setMarkingOpen(true)}>Печать надписей</button>}
       {canGenerate && onRebuild && <button className="secondary small" onClick={onRebuild}>Пересобрать</button>}
-      {canEdit && !issued && card.document && <button className="primary small" disabled={busy || goneProject}
-        title={goneProject ? `Проекта ${card.project} больше нет — ЭТК не выпустить` : undefined} onClick={issueClick}>Выпустить ЭТК</button>}
+      {canEdit && !issued && card.document && issueStop && <span className="tone-warn" role="status">{issueStop}</span>}
+      {canEdit && !issued && card.document && <button className="primary small" disabled={busy || goneProject || !!issueStop}
+        title={goneProject ? `Проекта ${card.project} больше нет — ЭТК не выпустить` : issueStop || undefined} onClick={issueClick}>Выпустить ЭТК</button>}
   </>;
   const harness = !bench ? <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
       raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} /> : null;
@@ -1391,8 +1395,9 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
       <button type="button" className="secondary" onClick={() => printSheets()}>Листы всех операций</button>
       <button type="button" className="primary" onClick={printFullSet}>Печать комплекта</button>
     </>}
-    {canEdit && !issued && card.document && <button type="button" className="primary" disabled={busy || goneProject}
-      title={goneProject ? `Проекта ${card.project} больше нет — ЭТК не выпустить` : undefined} onClick={issueClick}>Выпустить ЭТК</button>}
+    {canEdit && !issued && card.document && issueStop && <span className="tone-warn" role="status">{issueStop}</span>}
+    {canEdit && !issued && card.document && <button type="button" className="primary" disabled={busy || goneProject || !!issueStop}
+      title={goneProject ? `Проекта ${card.project} больше нет — ЭТК не выпустить` : issueStop || undefined} onClick={issueClick}>Выпустить ЭТК</button>}
   </EtkSheetFooter> : null;
   const tabs: EtkTabSpec[] = [
     { id: "ops", label: "Операции", count: list.length },

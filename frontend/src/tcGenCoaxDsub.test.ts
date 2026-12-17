@@ -145,5 +145,9 @@ it("rules 3: a D-Sub HD by its series (DS1035-78M) solders by SDR_DB with the D-
   // Лист ЭТК берёт названия генератора только у карт правил 3 «Межплатной»; версия 2 — без них, как раньше.
   const labels = (g: ReturnType<typeof makeGen>) => (g.buildConfig() as { ops: Array<{ label?: string }> }).ops.map((op) => op.label);
   expect(labels(v3).every(Boolean)).toBe(true);
+  // Рисунок «Надеть детали корпуса» берёт из сборки, что и на какой конец надето (только правила 3).
+  const sleeves = (g: ReturnType<typeof makeGen>) => (g.buildConfig() as { ops: Array<{ opKey: string; housingOn?: unknown }> }).ops.find((op) => op.opKey === "insSleeves")?.housingOn;
+  expect(sleeves(v3)).toEqual([{ art: "DS1045-50PA1", end: "X1", side: "A" }, { art: "DS1045-50PA1", end: "X2", side: "B" }]);
+  expect(sleeves(v2)).toBeUndefined();
   expect(labels(v2).some(Boolean)).toBe(false);
 });

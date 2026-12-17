@@ -689,6 +689,8 @@ export type OpSpec = {
   tmplHint?: string; cat?: string; termArt?: string; firstTerm?: boolean; wireIdxs?: number[];
   /** Карта, которую операция хочет по правилу, когда tmplHint — замена за её отсутствием (CUT_WIRE+2crimp → +1crimp). */
   tmplWant?: string;
+  /** «Надеть детали корпуса» (G4, правила 3): детали корпуса из состава и конец, на который их надевают до пайки. */
+  housingOn?: Array<{ art: string; end: string; side: Side }>;
   /** Скрутка экрана: куда экран — «скрутить и изолировать», «скрутить в вывод, на корпус», «на контакт А1·5 — 1, …». */
   shieldNote?: string;
   /** «Надеть» коакса: стороны с прижимным экраном — на них гайка, шайба и уплотнитель вместо втулки экрана. */
@@ -3649,16 +3651,19 @@ export function makeGen(D: GenData, S: GenState) {
     byComp(it.conn).forEach((g) => parts.push(`${tube(g[0].comp)} поверх разъёма ${g.map((x) => x.tag).join(", ")} — ${g.length} шт`));
     it.harness.forEach((s) => parts.push(`${s.comp.art || s.comp.name} ${allRjEndpoints_() ? "на кабель под хвостовики RJ" : "на жгут"} — ${s.cnt} шт`));
     const tubes = parts.length;
-    // Правила 3 (G4): детали корпуса — своими артикулами из состава («кожух DS1045-50PA1 на X1»), не артикулом разъёма.
+    // Правила 3 (G4): детали корпуса — своими артикулами из состава («кожух DS1045-50PA1 на X1»), не артикулом разъёма;
+    // в сборку — что и на какой конец надето (рисунок листа: детали на кабеле, концы ещё не распаяны).
+    const housingOn: Array<{ art: string; end: string; side: Side }> = [];
     it.housings.forEach((ep) => {
       const c = getCompById(ep.connId), own = groupRules_() ? housingPartsAt_(ep).filter((x) => !!x.comp).map((x) => x.art) : [];
+      own.forEach((art) => housingOn.push({ art, end: epName_(ep), side: ep.side }));
       parts.push(own.length ? `${own.join(", ")} на ${epName_(ep)}` : `детали корпуса ${epName_(ep)}${c ? ` (${c.art || c.name})` : ""}`);
     });
     if (!parts.length) return null;
     const sides = (["A", "B"] as Side[]).filter((side) => endpointsOnSide_(side).length).map(sideRu_);
     const where = sides.length === 2 ? " (стороны А и В)" : sides.length ? ` (сторона ${sides[0]})` : "";
     const pieces = it.jacket.reduce((s, x) => s + x.count, 0) + it.conn.length + it.harness.reduce((s, x) => s + x.cnt, 0);
-    return { type: "insTut", opKey: "insSleeves", tmplHint: "INS_TUT", cat: "Монтаж", harness: true, tutCount: pieces,
+    return { type: "insTut", opKey: "insSleeves", tmplHint: "INS_TUT", cat: "Монтаж", harness: true, tutCount: pieces, ...(housingOn.length ? { housingOn } : {}),
       shrinkMaterials: tubeMaterials_([...it.jacket, ...it.conn, ...it.harness].map((item) => item.comp)),
       label: `${tubes ? "Надеть трубки" : "Надеть детали корпуса"}${where}: ${parts.join("; ")}` };
   }
@@ -5820,6 +5825,7 @@ export function makeGen(D: GenData, S: GenState) {
       const op: Record<string, unknown> = {
         type: spec.type, opKey: spec.opKey, templateId: row.templateId, opNum: row.matched ? (row.matched.opNumber || "") : "",
         ...(spec.shrinkMaterials ? { shrinkMaterials: spec.shrinkMaterials } : {}),
+        ...(spec.housingOn ? { housingOn: spec.housingOn } : {}),
         tPrep: canonNumber_(row.times.tPrep), tOp: canonNumber_(row.times.tOp), tMachine: canonNumber_(row.times.tMachine),
         // Сложная сборка: своё название операции («Надеть ТТК X2 «I3» — ТТК 8/2») — в блоке схемы ПФ ЭТК вместо имени карты.
         // «Межплатная» по правилам 3 (G4): то же — лист ЭТК называет операции по делу («Надеть ТУТ на провод»), не «Монтаж».

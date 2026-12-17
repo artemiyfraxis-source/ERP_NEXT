@@ -61,3 +61,36 @@ it("soldering with braids to contacts draws the cup with the core and the braid 
   expect(open).toContain('data-method="open"');
   expect(etkFigure(solder("свить в вывод и паять в чашку"))).toContain("свить в вывод и паять в чашку");
 });
+
+/** Подписи «L1–L3» на размерах и выносные линии: прямоугольник подписи не пересекает ни одну выносную. */
+function overlaps(svg: string): string[] {
+  const labels = [...svg.matchAll(/<text x="([\d.-]+)" y="([\d.-]+)" text-anchor="middle" font-size="12.5" font-weight="600"[^>]*>(L\d)<\/text>/g)]
+    .map((m) => ({ x: Number(m[1]), y: Number(m[2]), text: m[3] }));
+  const lines = [...svg.matchAll(/<line x1="([\d.-]+)" y1="([\d.-]+)" x2="([\d.-]+)" y2="([\d.-]+)" stroke="#55666b" stroke-width=".7" data-role="extension"\/>/g)]
+    .map((m) => ({ x: Number(m[1]), y1: Math.min(Number(m[2]), Number(m[4])), y2: Math.max(Number(m[2]), Number(m[4])) }));
+  expect(labels.length).toBeGreaterThan(0);
+  return labels.flatMap((label) => lines.filter((line) => Math.abs(line.x - label.x) < 10 && line.y1 < label.y + 2 && line.y2 > label.y - 12)
+    .map((line) => `${label.text}@${label.x} × выносная x=${line.x}`));
+}
+
+it("cut figure: step labels never cross an extension line, short or long sizes", () => {
+  for (const sizes of [COAX, { ...COAX, lenA: "1", braidA: "1", coreA: "1", lenB: "1", braidB: "1", coreB: "1" },
+    { ...COAX, lenA: "125,5", braidA: "118–120", coreA: "12,5–13", lenB: "200", braidB: "", coreB: "0,5" }]) {
+    const svg = etkFigure(cut(sizes));
+    expect(overlaps(svg)).toEqual([]);
+  }
+  const long = etkFigure(cut({ ...COAX, braidA: "118–120", coreA: "12,5–13" }));
+  expect(long).toContain("А: L2 оплётка — 118–120 мм");
+  expect(long).toContain("А: L1 диэлектрик — 12,5–13 мм");
+});
+
+it("hood parts put on: the parts on the cable, ends not yet soldered; without `housingOn` no figure here", async () => {
+  const { etkDrawHousingOn } = await import("./etkDraw");
+  const op = { type: "insTut", opKey: "insSleeves", position: 2 };
+  const config = { ops: [{ opKey: "insSleeves", housingOn: [{ art: "DS1045-26PA1", end: "X1", side: "A" }, { art: "DS1045-26PA1", end: "X2", side: "B" }] }] };
+  const svg = etkDrawHousingOn(op, { config });
+  expect(svg.match(/data-hood=/g)).toHaveLength(2);
+  expect(svg).toContain("на X1");
+  expect(svg).toContain("концы X1, X2 ещё не распаяны");
+  expect(etkDrawHousingOn(op, { config: { ops: [{ opKey: "insSleeves" }] } })).toBe("");
+});
