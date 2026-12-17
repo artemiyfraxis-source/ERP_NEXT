@@ -536,6 +536,15 @@ def _launched_kbs(projects: list[str], sessions: sessionmaker[Session]) -> dict[
 CREATED, CREATED_PARTLY, NOT_CREATED = "created", "created_partly", "not_created"
 
 
+_STRAIGHT_QUOTES = re.compile(r'"([^"]*)"')
+
+
+def guillemets(text: str) -> str:
+    """The ERP writes names in «ёлочках»: a pair of straight double quotes from the partner becomes «…» (an unpaired
+    one stays as written). New records only: stored names are never rewritten here (PRJ-26)."""
+    return _STRAIGHT_QUOTES.sub(r"«\1»", text)
+
+
 def _create(project: PartnerProject, now: datetime, sessions: sessionmaker[Session]) -> tuple[str, list[str]]:
     """A partner-only project through the calc path: `load_kitset` registers it, queues shipping and the names.
 
@@ -547,7 +556,7 @@ def _create(project: PartnerProject, now: datetime, sessions: sessionmaker[Sessi
     from app.workflows.project_kitset import KitsetAlreadyExists, LoadKitsetCommand, load_kitset, project_deadline
 
     kitset = write_from_partner(project, None, who=PARTNER_WHO, now=now).kitset
-    data = CalcKitset(project=kitset.project, customer=kitset.customer, calc_source=kitset.calc_source,
+    data = CalcKitset(project=kitset.project, customer=guillemets(kitset.customer), calc_source=kitset.calc_source,
                       assemblies=kitset.assemblies)
     production = lambda: SqlAlchemyProductionUnitOfWork(sessions)  # noqa: E731
     deadline = project.deadline

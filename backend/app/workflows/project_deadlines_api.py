@@ -187,6 +187,12 @@ def finish_of(state: str, ready: str | None, why: str, plan_end: date | None, du
         return (state if state == NO_FORECAST else "без срока"), ready, why, None, False, basis
     if slack is not None:
         return slack_state(slack), ready, why, slack, False, basis
+    if forecast is None:
+        # Даты нет по другой причине (ЭТК не выдана, нормы…), но срок прошёл, а проект не закончен: неготовая работа не
+        # кончится раньше сегодня — «не успевает», запас от сегодня; причина остаётся в ячейке прогноза.
+        overdue = work_days_left(due, today, holidays, weekdays)
+        if overdue < 0:
+            return LATE, ready, why, overdue, False, "прогноз"
     return state, ready, why, None, False, basis
 
 
@@ -325,6 +331,8 @@ def deadlines(
         })
     rows.sort(key=lambda row: (
         STATE_ORDER.index(row["state"]) if row["state"] in STATE_ORDER else 99,
+        # Просроченные — по запасу: −72 выше −3, какова бы ни была причина.
+        row["slack_days"] if row["state"] == LATE and row["slack_days"] is not None else 0,
         row["deadline"] is None, row["deadline"] or "", row["project"],
     ))
     return {"today": today.isoformat(), "rows": rows}

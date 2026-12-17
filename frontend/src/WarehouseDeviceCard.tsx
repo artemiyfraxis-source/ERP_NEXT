@@ -7,6 +7,7 @@ import { failureText } from "./api";
 import { EMPTY, formatMoment } from "./format";
 import { usePolled, type MachineRow, type Tone } from "./machinesApi";
 import { PageWindow } from "./PageWindow";
+import { filePageCount } from "./printPages";
 import { RepeatConfirm, repeatAsk, type RepeatAsk } from "./LabelRepeat";
 import {
   warehouseDevicesApi, type DocumentPrint, type LabelJob, type LabelPrinterView, type MfpView, type PlainScan, type ScanColor,
@@ -310,6 +311,7 @@ function ScanBlock({ view, reload, machineId, printColor }: { view: MfpView; rel
   const [scanner, setScanner] = useState("");
   const [note, setNote] = useState<Note>(null);
   const [copies, setCopies] = useState(1);
+  const [duplexChoice, setDuplexChoice] = useState<boolean | null>(null);
   const { busy, run } = useAction(reload);
   const retry = useRetryKey();
   const live = view.scanners.filter((item) => item.present);
@@ -346,9 +348,10 @@ function ScanBlock({ view, reload, machineId, printColor }: { view: MfpView; rel
       {printer && <span className="device-inline">
         <label className="device-copies">Копий<input type="number" inputMode="numeric" min={1} max={COPIES_MAX} value={copies} name="scan-copies"
           onChange={(event) => setCopies(Math.min(COPIES_MAX, Math.max(1, Number(event.target.value) || 1)))} /></label>
+        <DuplexToggle pages={last.pages ?? 1} choice={duplexChoice} setChoice={setDuplexChoice} name="scan-duplex" />
         <button type="button" className="secondary small" disabled={!!busy}
           onClick={() => void run("copy", async () => {
-            await warehouseDevicesApi.printScan(last.id, printer, copies, retry.key(JSON.stringify(["copy", last.id, printer, copies, printColor])), printColor);
+            await warehouseDevicesApi.printScan(last.id, printer, copies, retry.key(JSON.stringify(["copy", last.id, printer, copies, printColor, duplexChoice])), printColor, duplexChoice ?? undefined);
             retry.done();
           }, "Копия скана отправлена на МФУ", setNote)}>
           Напечатать копию</button>
@@ -357,11 +360,23 @@ function ScanBlock({ view, reload, machineId, printColor }: { view: MfpView; rel
   </section>;
 }
 
+/** «С двух сторон» (0267): включена от 2 страниц, у одной страницы флажка нет. Не трогали — сервер решает по числу страниц сам. */
+function DuplexToggle({ pages, choice, setChoice, name }: {
+  pages: number | null; choice: boolean | null; setChoice: (value: boolean | null) => void; name: string;
+}) {
+  if (pages === 1) return null;
+  return <label className="device-copies device-duplex">
+    <input type="checkbox" name={name} checked={choice ?? true} onChange={(event) => setChoice(event.target.checked)} />
+    С двух сторон</label>;
+}
+
 function PrintBlock({ view, reload, machineId, color, setColor }: {
   view: MfpView; reload: () => void; machineId: string; color: boolean; setColor: (color: boolean) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [copies, setCopies] = useState(1);
+  const [pages, setPages] = useState<number | null>(null);
+  const [duplexChoice, setDuplexChoice] = useState<boolean | null>(null);
   const [printer, setPrinter] = useState("");
   const [note, setNote] = useState<Note>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -371,13 +386,19 @@ function PrintBlock({ view, reload, machineId, color, setColor }: {
   const live = view.printers.filter((item) => item.present && !item.alias);
   const chosen = live.find((item) => item.name === printer)?.name ?? live[0]?.name ?? "";
   const why = !view.online ? "нет связи с ПК" : !chosen ? "принтер МФУ не найден" : "";
+  const choose = (next: File | null) => {
+    setFile(next);
+    setDuplexChoice(null);
+    setPages(null);
+    if (next) void filePageCount(next).then((count) => setPages(count));
+  };
   const send = () => {
     if (!file) return;
     void run("print", async () => {
-      const request = JSON.stringify(["print", chosen, copies, file.name, file.size, file.lastModified, color]);
-      await warehouseDevicesApi.print(machineId, chosen, copies, file, retry.key(request), color);
+      const request = JSON.stringify(["print", chosen, copies, file.name, file.size, file.lastModified, color, duplexChoice]);
+      await warehouseDevicesApi.print(machineId, chosen, copies, file, retry.key(request), color, duplexChoice ?? undefined);
       retry.done();
-      setFile(null);
+      choose(null);
       if (picker.current) picker.current.value = "";
     }, `«${file.name}» отправлен на МФУ`, setNote);
   };
@@ -391,7 +412,7 @@ function PrintBlock({ view, reload, machineId, color, setColor }: {
           <span className={file ? "device-file-name" : "device-file-name machine-muted"} title={file?.name}>{file ? file.name : "Файл не выбран"}</span>
         </span>
         <input ref={picker} type="file" hidden name="mfp-file" aria-label="Файл для печати"
-          accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+          accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={(event) => choose(event.target.files?.[0] ?? null)} />
       </div>
       <div className="seg-tabs sub" role="radiogroup" aria-label="Цвет печати">
         {PRINT_MODES.map(([id, label]) => <button key={label} type="button" role="radio" aria-checked={color === id} className={color === id ? "on" : ""}
@@ -400,6 +421,7 @@ function PrintBlock({ view, reload, machineId, color, setColor }: {
       <label className="device-copies">Копий
         <input type="number" inputMode="numeric" min={1} max={COPIES_MAX} value={copies} name="mfp-copies"
           onChange={(event) => setCopies(Math.min(COPIES_MAX, Math.max(1, Number(event.target.value) || 1)))} /></label>
+      {file && <DuplexToggle pages={pages} choice={duplexChoice} setChoice={setDuplexChoice} name="mfp-duplex" />}
       {live.length > 1 && <label className="device-field">Принтер
         <select value={chosen} onChange={(event) => setPrinter(event.target.value)} name="mfp-printer">
           {live.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
@@ -485,7 +507,8 @@ function PrintList({ prints, reload }: { prints: DocumentPrint[]; reload: () => 
             <td className="machine-mono nowrap">{moment(job.at)}</td>
             <td className="device-name" title={job.title}>{job.title}{job.source === "scan" && <span className="machine-muted"> · копия скана</span>}
               {job.source === "passport" && <span className="machine-muted"> · паспорт ОТК, двусторонний</span>}
-              {job.color === false && <span className="machine-muted"> · ч/б</span>}</td>
+              {job.color === false && <span className="machine-muted"> · ч/б</span>}
+              {job.duplex && job.source !== "passport" && <span className="machine-muted"> · двусторонняя</span>}</td>
             <td className="num nowrap">{job.pages} × {job.copies}</td>
             <td>{job.by || EMPTY}</td>
             <td className={toneText(tone)}>{text}

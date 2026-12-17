@@ -344,6 +344,8 @@ button.machine-stop { min-width: 160px; min-height: 48px; font-size: 18px; font-
 .device-link:hover { text-decoration: underline; }
 .device-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
 .device-copies input { width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
+.device-duplex { grid-auto-flow: column; align-items: center; justify-content: start; gap: 8px; min-height: 36px; color: var(--foreground); font-size: 14px; }
+.device-duplex input { width: 18px; height: 18px; }
 .device-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .device-actions .device-main, .device-actions > .machine-cmd > button { min-height: 44px; }
 .device-actions a.device-link { display: inline-flex; align-items: center; text-decoration: none; }

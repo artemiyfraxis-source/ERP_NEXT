@@ -941,6 +941,100 @@ it("OLD · старые остатки (без документов): offered fo
   expect(calls.find((call) => call.path.endsWith("/accept"))!.body).toMatchObject({ article: "OLD-1", grn_category: "OLD" });
 });
 
+it("OLD for all rows: № УПД has no star, the document fields wait with a hint; mixed rows and switching back keep what was typed", async () => {
+  mockApi();
+  await openSupply();
+  const upd = () => screen.getByLabelText(/^№ УПД/) as HTMLInputElement;
+  const all = screen.getByLabelText("Категория ГРН для всех строк") as HTMLSelectElement;
+  expect(upd().closest("label")!.textContent).toContain("*");
+  fireEvent.change(upd(), { target: { value: "УПД-77" } });
+
+  fireEvent.change(all, { target: { value: "OLD" } });
+  expect(upd().closest("label")!.textContent).not.toContain("*");
+  expect(upd()).toBeDisabled();
+  expect(screen.getByLabelText("Дата УПД")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Файл…" })).toBeDisabled();
+  expect(screen.getByText("у старых остатков документов нет")).toBeInTheDocument();
+
+  fireEvent.change(all, { target: { value: "PPM" } });
+  expect(upd()).toBeEnabled();
+  expect(upd().value).toBe("УПД-77");  // введённое не потеряно
+  expect(upd().closest("label")!.textContent).toContain("*");
+
+  // одна строка со своей категорией (не OLD) — поля документов как раньше
+  fireEvent.change(all, { target: { value: "OLD" } });
+  type("Артикул", "X-1");
+  type("Кол-во", "1");
+  showMoreColumns();
+  fireEvent.change(screen.getByLabelText("Категория ГРН, строка 1"), { target: { value: "PPM" } });
+  expect(upd()).toBeEnabled();
+});
+
+it("OLD for all rows: the delivery is saved WITHOUT УПД, invoice and scan; the form keeps them for a switch back", async () => {
+  const calls = mockApi({ "POST /api/stock/receipts/scan": () => json(job("s1", answer("s.pdf"))) });
+  await openSupply();
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "a.pdf", { type: "application/pdf" })] } });
+  expect(await screen.findByText(/Скан: /)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText(/^№ УПД/), { target: { value: "УПД-77" } });
+  fireEvent.change(screen.getByLabelText("№ счёта"), { target: { value: "СЧ-1" } });
+
+  const all = screen.getByLabelText("Категория ГРН для всех строк") as HTMLSelectElement;
+  fireEvent.change(all, { target: { value: "OLD" } });
+  expect(screen.getByLabelText("№ счёта")).toBeDisabled();
+  expect(screen.getByLabelText("№ ПРД")).toBeDisabled();
+  expect(screen.getByText(/старые остатки, без документов/)).toBeInTheDocument();
+  type("Артикул", "OLD-1");
+  type("Кол-во", "3");
+  chooseCategories();
+  acceptAll();
+  await waitFor(() => expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(true));
+  const created = calls.find((call) => call.path === "/api/stock/receipts" && call.method === "POST")!.body!;
+  expect(created).toMatchObject({ upd_number: "", upd_date: null, invoice_number: "", invoice_date: null, prd_number: "", prd_date: null });
+  expect(created).not.toHaveProperty("scan_file");
+  expect(calls.some((call) => call.method === "PUT")).toBe(false);
+
+  fireEvent.change(all, { target: { value: "PPM" } });
+  expect(screen.getByLabelText(/^№ УПД/)).toHaveValue("УПД-77");
+  expect(screen.getByLabelText("№ счёта")).toHaveValue("СЧ-1");
+  expect(screen.getByText(/Скан: /)).toBeInTheDocument();
+});
+
+it("OLD on an existing delivery without documents: the header update carries no typed document fields", async () => {
+  const saved = { ...receipt, supplier: "ООО Ромашка", upd_number: "—", lots_count: 0 };
+  const calls = mockApi({
+    "GET /api/stock/receipts": () => json({ receipts: [saved] }),
+    "GET /api/stock/receipts/r1": () => json({ receipt: saved, lots: [] }),
+  });
+  await openSupply();
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить: / }));
+  await waitFor(() => expect(screen.getByLabelText("Поставщик")).toHaveValue("ООО Ромашка"));
+  fireEvent.change(screen.getByLabelText("№ счёта"), { target: { value: "СЧ-9" } });
+  fireEvent.change(screen.getByLabelText("Категория ГРН для всех строк"), { target: { value: "OLD" } });
+  type("Артикул", "OLD-2");
+  type("Кол-во", "2");
+  chooseCategories();
+  acceptAll();
+  await waitFor(() => expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(true));
+  const puts = calls.filter((call) => call.method === "PUT");
+  puts.forEach((put) => expect(put.body).toMatchObject({ upd_number: "—", invoice_number: "" }));
+  expect(screen.getByLabelText("№ счёта")).toHaveValue("СЧ-9");
+});
+
+it("OLD in a delivery that already holds a УПД stays refused: the hint says to make a separate delivery", async () => {
+  mockApi({
+    "GET /api/stock/receipts": () => json({ receipts: [{ ...receipt, supplier: "ООО Ромашка", upd_number: "5", lots_count: 1 }] }),
+    "GET /api/stock/receipts/r1": () => json({ receipt: { ...receipt, supplier: "ООО Ромашка", upd_number: "5", lots_count: 1 }, lots: [lot] }),
+  });
+  await openSupply();
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить: / }));
+  await screen.findByText("FRX.26.0000009", { selector: ".wr-grn" });
+  fireEvent.change(screen.getByLabelText("Категория ГРН для всех строк"), { target: { value: "OLD" } });
+  expect(screen.getByText("в этой поставке есть УПД № 5 — старые остатки внесите отдельной поставкой")).toBeInTheDocument();
+  expect(screen.getByLabelText("№ УПД *")).toHaveValue("5");
+});
+
 /** What a row needs besides the article and quantity: «Тип», «Наименование», «Ед.», «Место» and the delivery's
  *  № УПД («—» when a test has no УПД). Only empty fields are filled; the ГРН category is the delivery's (PPM). */
 function chooseCategories() {
@@ -951,8 +1045,8 @@ function chooseCategories() {
       if (article.value && !(cell as HTMLInputElement).value) fireEvent.change(cell, { target: { value } });
     });
   }
-  const upd = screen.getByLabelText("№ УПД *") as HTMLInputElement;
-  if (!upd.value) fireEvent.change(upd, { target: { value: "—" } });
+  const upd = screen.getByLabelText(/^№ УПД/) as HTMLInputElement;
+  if (!upd.value && !upd.disabled) fireEvent.change(upd, { target: { value: "—" } });
 }
 
 it("says what a row lacks while it is typed; the delivery's № УПД is asked once, under its field", async () => {

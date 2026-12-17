@@ -1093,6 +1093,7 @@ def _item(item: FoundItem) -> dict:
         "picked_ids": [str(line_id) for line_id in item.picked_ids],
         "picked_articles": list(item.picked_articles),
         "substitute": item.substitute,
+        "picked_relation": item.picked_relation,
     }
 
 

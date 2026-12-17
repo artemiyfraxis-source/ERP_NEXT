@@ -21,7 +21,7 @@ from app.modules.warehouse.domain import (
     WriteOffEntry,
     issue_writeoff_reason,
 )
-from app.shared.article_match import binding_kind, compact
+from app.shared.article_match import binding_kind
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.notifications import (
@@ -2554,9 +2554,11 @@ def _display_number(value: Decimal) -> str:
 # Issue.gs: buildIssueDoc_ (295-308) и buildIssueReturnDoc (572-587). Чтение, без транзакции.
 
 def picked_differs(kd_article: str, lot_article: str) -> bool:
-    """«Замена» (владелец 17.12.2026): артикул взятой партии — не артикул КД. Регистр, пробелы, дефисы и кириллические
-    двойники не в счёт; у позиции без артикула КД сравнивать не с чем."""
-    return bool(compact(kd_article)) and bool(compact(lot_article)) and compact(kd_article) != compact(lot_article)
+    """«Замена» (владелец 17.12.2026): взята партия другой детали — другой размер, сечение, число контактов или цвет,
+    названные с обеих сторон, или другой код (`pick_relation`). То же написание иначе, уточнение артикула и «не
+    сравнить» заменой не считаются; у позиции без артикула КД сравнивать не с чем."""
+    from .pick_relation import REPLACED, relation
+    return relation(kd_article, lot_article) == REPLACED
 
 
 def picked_text(kd_article: str, lot_article: str) -> str:

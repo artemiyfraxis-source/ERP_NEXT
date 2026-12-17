@@ -88,3 +88,16 @@ def test_planned_finish_ignores_finished_operations():
     tasks = [_task("999К.2", done, open_)]
     assert planned_finish(tasks, {done.id: Decimal(10)}) == {"999К.2": date(2026, 12, 22)}
     assert planned_finish(tasks, {done.id: Decimal(10), open_.id: Decimal(10)}) == {}
+
+
+def test_overdue_unfinished_project_without_any_date_is_late_from_today_and_keeps_its_reason():
+    state, ready, why, slack, bound, basis = finish_of(
+        "нет прогноза", None, "ЭТК не выдана — часов работы нет", None, date(2026, 12, 10), 0, TODAY, frozenset(), WEEK)
+    assert (state, ready, why, slack, bound, basis) == ("не успевает", None, "ЭТК не выдана — часов работы нет", -5, False, "прогноз")
+
+
+def test_deadline_ahead_and_no_date_stays_without_forecast():
+    state, ready, why, slack, _bound, _basis = finish_of(
+        "нет прогноза", None, "ЭТК не выдана — часов работы нет", None, date(2027, 1, 11), 0, TODAY, frozenset(), WEEK)
+    assert (state, ready, slack, why) == ("нет прогноза", None, None, "ЭТК не выдана — часов работы нет")
+    assert finish_of("нет прогноза", None, "x", None, None, 0, TODAY, frozenset(), WEEK)[0] == "нет прогноза"

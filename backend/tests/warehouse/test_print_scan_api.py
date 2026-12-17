@@ -562,6 +562,112 @@ def test_a_print_is_colour_unless_ч_б_is_chosen_and_the_agent_gets_it(stand):
     assert again.status_code == 409
 
 
+def _duplex_of(admin, agent, pages: int, **params) -> tuple[bool, bool]:
+    """(what the card shows, what the agent is told) for one uploaded document."""
+    made = admin.post(f"{CARD}/print", headers=_csrf(admin), params={"printer": MFP, **params},
+                      files={"file": ("Акт.pdf", _pdf(pages), "application/pdf")})
+    assert made.status_code == 200, made.text
+    return made.json()["duplex"], _claim_doc(agent)["duplex"]
+
+
+def test_a_document_is_duplex_from_two_pages_unless_the_person_chooses_otherwise(stand):
+    admin, agent, _clock, _sessions, _read = stand
+    assert _duplex_of(admin, agent, 1) == (False, False)
+    assert _duplex_of(admin, agent, 3) == (True, True), "два листа и больше — с двух сторон, пока не отказались"
+    assert _duplex_of(admin, agent, 3, duplex="false") == (False, False)
+    assert _duplex_of(admin, agent, 1, duplex="true") == (True, True)
+    assert _duplex_of(admin, agent, 2, duplex="true", copies=2) == (True, True)
+
+
+def test_the_same_key_with_another_duplex_is_another_request(stand):
+    admin, _agent, _clock, _sessions, _read = stand
+
+    def upload(**extra):
+        return admin.post(f"{CARD}/print", headers=_csrf(admin), params={"printer": MFP, "idempotency_key": "k-dup", **extra},
+                          files={"file": ("Акт.pdf", _pdf(3), "application/pdf")})
+
+    first = upload(duplex="true")
+    assert upload(duplex="true").json()["id"] == first.json()["id"]
+    assert upload(duplex="false").status_code == 409
+    assert upload().status_code == 409, "«не сказали» — тоже другой запрос, как и цвет"
+
+
+def test_a_copy_of_a_scan_follows_its_pages_and_the_choice_and_a_test_page_is_one_sided(stand):
+    admin, agent, _clock, _sessions, _read = stand
+    scan = _scan(admin)
+    _claim_scan(agent)
+    _send_scan(agent, scan["id"], _pdf(2))
+    url = f"/api/stock/devices/scans/{scan['id']}/print"
+    assert admin.post(url, headers=_csrf(admin), json={"printer": MFP}).json()["duplex"] is True
+    assert admin.post(url, headers=_csrf(admin), json={"printer": MFP, "duplex": False}).json()["duplex"] is False
+    assert admin.post(f"{CARD}/print-test", headers=_csrf(admin), json={"printer": MFP}).json()["duplex"] is False
+
+
+def test_a_passport_is_always_duplex_and_the_table_refuses_a_one_sided_one(stand):
+    from sqlalchemy.exc import IntegrityError
+
+    from app.modules.warehouse.document_print import duplex_of
+
+    _admin, _agent, clock, sessions, _read = stand
+    assert duplex_of(False, 1, "passport") is True and duplex_of(None, 1, "passport") is True
+    assert duplex_of(None, 1, "upload") is False and duplex_of(None, 2, "scan") is True
+    with sessions() as session:
+        session.add(DocumentPrintJobRow(id=uuid4(), created_at=clock.now, created_by="x", title="П", source="passport", pdf=b"%PDF",
+                                        sha256="a" * 64, pages=1, copies=1, target_machine_id=PC, target_printer=MFP,
+                                        status="pending", error="", color=True, duplex=False))
+        with pytest.raises(IntegrityError):
+            session.flush()
+
+
+def _claimed_after(admin, agent, pages: int, **params):
+    made = admin.post(f"{CARD}/print", headers=_csrf(admin), params={"printer": MFP, **params},
+                      files={"file": ("Акт.pdf", _pdf(pages), "application/pdf")})
+    assert made.status_code == 200, made.text
+    job = _claim_doc(agent)
+    return made.json(), job, PdfReader(io.BytesIO(base64.b64decode(job["pdf_b64"])))
+
+
+def test_odd_duplex_copies_get_a_blank_page_so_copy_two_starts_on_a_fresh_sheet(stand):
+    admin, agent, _clock, _sessions, _read = stand
+    made, job, reader = _claimed_after(admin, agent, 3, copies=2)
+    assert (made["pages"], job["pages"], len(reader.pages)) == (4, 4, 4)
+    assert not reader.pages[3].get_contents() or not reader.pages[3].get_contents().get_data().strip()
+    assert [float(page.mediabox.width) for page in reader.pages] == [595.0] * 4
+    stored = base64.b64decode(job["pdf_b64"])
+    assert job["sha256"] == hashlib.sha256(stored).hexdigest() != hashlib.sha256(_pdf(3)).hexdigest()
+    assert job["duplex"] is True and job["copies"] == 2
+
+
+def test_other_jobs_keep_their_file(stand):
+    admin, agent, _clock, _sessions, _read = stand
+    for pages, params in ((3, {"copies": 1}), (2, {"copies": 2}), (3, {"copies": 2, "duplex": "false"})):
+        made, job, reader = _claimed_after(admin, agent, pages, **params)
+        assert (made["pages"], job["pages"], len(reader.pages)) == (pages, pages, pages), params
+        assert base64.b64decode(job["pdf_b64"]) == _pdf(pages), params
+
+
+def test_the_padded_job_is_still_one_request_for_its_retry_key(stand):
+    admin, _agent, _clock, sessions, _read = stand
+
+    def upload(**extra):
+        return admin.post(f"{CARD}/print", headers=_csrf(admin), params={"printer": MFP, "copies": 2, "idempotency_key": "k-pad", **extra},
+                          files={"file": ("Акт.pdf", _pdf(3), "application/pdf")})
+
+    first = upload()
+    assert first.status_code == 200 and first.json()["pages"] == 4
+    assert upload().json()["id"] == first.json()["id"]
+    assert upload(duplex="false").status_code == 409
+    with sessions() as session:
+        assert len(session.scalars(select(DocumentPrintJobRow)).all()) == 1
+
+
+def test_the_padded_sheet_count_is_checked_too(stand):
+    admin, _agent, _clock, _sessions, _read = stand
+    refused = admin.post(f"{CARD}/print", headers=_csrf(admin), params={"printer": MFP, "copies": 3},
+                         files={"file": ("Акт.pdf", _pdf(33), "application/pdf")})
+    assert refused.status_code == 422, refused.text
+
+
 # --- one МФУ, one tile (owner 02-03.12.2026) --------------------------------------------------------------------
 
 

@@ -197,6 +197,8 @@ export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
     section("Механические характеристики", certificate?.mechanical ?? []) +
     section("Климатические характеристики", certificate?.climatic ?? []) +
     electricalTable(passport) +
+    // Своя сборка, ручная цепочка (17.12.2026): переход без поправки — его отражение вошло в измеренный КСВН.
+    (passport.adhoc?.note ? `<p class="note">Измерено ${escapeHtml(passport.adhoc.note)}: его отражение входит в результат.</p>` : "") +
     `<h2>Условия транспортирования и хранения</h2><p>${escapeHtml(TRANSPORT)}</p>` +
     `<h2>Гарантии изготовителя</h2>${warranty}` +
     `<h2>Применение в аппаратуре заказчика и рекламации</h2>${USAGE.map((text) => `<p>${escapeHtml(text)}</p>`).join("")}` +
