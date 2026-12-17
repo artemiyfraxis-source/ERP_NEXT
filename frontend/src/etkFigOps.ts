@@ -75,13 +75,13 @@ function moveArrow(x1: number, x2: number, y: number): string {
 const TUBE_WORD = /трубк|оплётк|оплетк|гофр|рукав/i;
 const BOTH_ENDS = /(?<![\p{L}])(?:оба|обоих)(?![\p{L}])|двух\s+конц|с\s+двух\s+сторон/iu;
 
-/** Жгут, трубка (если «где» её называет), бандаж у названного конца на расстоянии из карты, число мест; ТУТ из входа операции —
- *  пунктиром поверх бандажа (карта: отрезок ТУТ, что ложится поверх бандажа, надет до операции). */
+/** Жгут, трубка (если «где» её называет), бандаж у названного конца на расстоянии из карты, число мест; ТУТ поверх бандажа —
+ *  пунктиром, только по полю операции `fields.lace.cover` (G1, 17.12): нет поля — трубки нет ни на рисунке, ни словами. */
 export function etkFigLace(operation: Row): string {
   const lace = obj(obj(operation.fields).lace);
   const n = places(lace.places), where = str(lace.end).trim(), distance = comma(str(lace.distanceMm).trim()), thread = str(lace.material).trim();
-  const shrink = inputs(operation).find((row) => SHRINK_RE.test(`${rowName(row)} ${str(row.name)}`));
-  const shrinkName = shrink ? rowName(shrink) : "";
+  const cover = obj(lace.cover);
+  const shrinkName = str(cover.name).trim(), coverLength = comma(str(cover.lengthMm).trim());
   const tube = TUBE_WORD.test(where), both = tube && n === 2 && BOTH_ENDS.test(where);
   let s = DEFS + fitText(16, 24, `Бандаж на жгуте · где: ${where || "по чертежу"}`, 700, "m") + placesMark(n);
   const y = 150;
@@ -102,7 +102,10 @@ export function etkFigLace(operation: Row): string {
   if (!distance) s += chip(tube ? tx1 : 400, y + 76, "расстояние — по чертежу", "calc");
   else if (!tube) s += text(483, y + 76, `${distance} мм от места «где»`, "dim", "middle");
   if (n > spots.length) { s += text(16, bottom, `на рисунке — одно место; всего ${n} ${plural(n, ["место", "места", "мест"])}: ${where || "по чертежу"}`, "m"); bottom += 18; }
-  if (shrinkName) { s += fitText(16, bottom, `пунктир — ${shrinkName}: надета на жгут, ляжет поверх бандажа`, FIG_W - 32, "m"); bottom += 18; }
+  if (shrinkName) {
+    s += fitText(16, bottom, `пунктир — ${shrinkName}${coverLength ? ` L ${coverLength} мм` : ""}: надеть до бандажа, надвинуть на каждый бандаж и усадить`, FIG_W - 32, "m");
+    bottom += 18;
+  }
   return figSvg(bottom, s, "lace");
 }
 

@@ -150,3 +150,30 @@ def test_api_enters_fitters_pieces_and_reports_filled_stages(production_api):  #
     assert body["box"]["operator_id"] == str(operator_id) and body["box"]["quantity"] == "3"
     assert body["warnings"][1] == "Отбиты готовыми: этап 1 — 6 шт, этап 2 — 3 шт."
     assert over.status_code == 422 and "осталось 2" in over.json()["detail"]
+
+
+def test_api_assign_returns_start_notices_and_saves_only_with_confirm(production_api):  # noqa: F811
+    """PB-TASK-A: `confirm=false` ничего не пишет и отдаёт разобранные предупреждения, `confirm=true` сохраняет."""
+    client, operator_id = production_api
+    factory = app.state.production_uow_factory
+    task = launch_production(LaunchProductionCommand(
+        idempotency_key="591K.3:КБ1:подтверждение", project="591K.3", item="591K.3.КБ1", name="Жгут",
+        quantity=5, fulfillment_request_id=None, deadline=None,
+        operations=merge_operations(), actor=MASTER, now=NOW,
+    ), factory())
+    stage = task.operations[0]
+    url = f"/api/production/tasks/{task.id}/operations/{stage.id}/assign"
+    body = {"version": task.version, "operator_ids": [str(operator_id)], "requested_start": "2020-01-01T09:00:00"}
+
+    asked = client.post(url, json={**body, "confirm": False})
+    assert asked.status_code == 200, asked.text
+    plan = asked.json()["plan"]
+    assert plan["saved"] is False and [item["kind"] for item in plan["notices"]] == ["past"]
+    # Те же факты полями: экран строит строку в поясе смотрящего, text остаётся для старых клиентов.
+    notice = plan["notices"][0]
+    assert notice["start"] == "2020-01-01T09:00:00" and notice["now"].startswith("2026-") and "в прошлом" in notice["text"]
+    assert asked.json()["task"]["version"] == task.version
+
+    saved = client.post(url, json={**body, "confirm": True})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["plan"]["saved"] is True and saved.json()["task"]["version"] > task.version

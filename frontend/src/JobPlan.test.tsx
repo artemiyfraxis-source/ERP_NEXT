@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { JobPanel } from "./JobPlan";
 import type { ProductionFlow, ProductionTask } from "./api";
@@ -110,4 +110,40 @@ it("zhuk hands over the whole remainder by default and can deliver part of it", 
   await waitFor(() => expect(calls[1]).toEqual({ version: 3, quantity: 5 }));
   fireEvent.change(screen.getByLabelText("Сдано, шт"), { target: { value: "13" } });
   expect(screen.getByRole("button", { name: "Сдано" })).toBeDisabled();
+});
+
+it("calls an outdated plan outdated and shows a handed-in stage as done, not as a window", async () => {
+  const stale = "План устарел: этап 2 стоял до 14.12 11:30 и не сдан";
+  const base = flow();
+  const data = flow({ plan: { ...base.plan, anchor: "2026-12-14T09:00:00+03:00", warnings: [stale], steps: [
+    ...base.plan.steps,
+    { ...base.plan.steps[0], operation_id: "o2", position: 2, stage: "Монтаж" },
+  ] } });
+  const operation = (id: string, position: number, state: "выполнена" | "в работе") => ({ id, position, state, stage: "Этап", code: "", operator_ids: [] }) as never;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(data));
+
+  render(<JobPanel task={{ ...task, operations: [operation("o1", 1, "выполнена"), operation("o2", 2, "в работе")] }} operators={operators} canEdit busy={false} mutate={vi.fn()} />);
+
+  await screen.findByRole("heading", { name: "План задания" });
+  expect(screen.getAllByRole("status").find((item) => item.textContent?.startsWith("План устарел"))).toHaveTextContent("План устарел (расчёт от 14.12) — пересчитайте");
+  expect(screen.queryByText(stale)).toBeNull();
+  expect(screen.getByText("сдан — в плане не считается")).toBeInTheDocument();
+});
+
+it("cancels a delivery through an ERP window that says what the total becomes", async () => {
+  const browser = vi.spyOn(window, "confirm");
+  const handed = { ...task, handed_to: "ЖУК" };
+  const data = flow({ delivered: 8, deliveries: [{ id: "d1", site: "ЖУК", quantity: 5, delivered_at: "2026-12-17T10:00:00+03:00", delivered_by: "Мастер", cancelled_at: null, cancelled_by: null }] }, { handed_to: "ЖУК" });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(data));
+  const mutate = vi.fn(async (_key: string, operation: () => Promise<unknown>) => { await operation(); });
+
+  render(<JobPanel task={handed} operators={operators} canEdit busy={false} mutate={mutate} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Отменить сдачу" }));
+
+  const dialog = await screen.findByRole("dialog", { name: "Отменить сдачу?" });
+  expect(dialog).toHaveTextContent("Сдано по заданию станет 3 из 20 шт.");
+  expect(mutate).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить сдачу" }));
+  await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+  expect(browser).not.toHaveBeenCalled();
 });

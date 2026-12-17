@@ -12,6 +12,7 @@ import { useNarrow } from "./EtkSheetShell";
 import { DowntimeControl, StopDowntimeButton } from "./DowntimeControl";
 import { useOpenDowntimes, type Downtime } from "./downtimeApi";
 import { isFirst, requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
+import { lastHandedAt } from "./taskCardApi";
 import { hours, stepKey } from "./productionShared";
 import { parseServerTime, serverDay } from "./serverTime";
 import { SubmitWorkForm, StartWorkForm, OperationEtk } from "./ProductionWorkForms";
@@ -351,7 +352,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const finishedEntries: Entry[] = orderQueue<Entry>([
     ...finished.map((task) => ({ key: keyOf(task), task, order: task.number, position: task.operations[0]?.position,
       ...entry(planOf(task), false, true, 0), day: 0, part: 0,
-      start: parseServerTime(task.operations[0]?.my_share?.finished_at ?? null)?.getTime() ?? parseServerTime(planOf(task))?.getTime() ?? Infinity, render: () => null })),
+      start: parseServerTime(task.operations[0]?.my_share?.finished_at ?? lastHandedAt(task.operations[0]) ?? null)?.getTime() ?? parseServerTime(planOf(task))?.getTime() ?? Infinity, render: () => null })),
     ...finishedGroups.map((group) => ({ key: `group:${group.id}`, group, order: group.number, ...entry(group.planned_start, false, true, 0), day: 0, part: 0, render: () => null })),
   ]);
 
@@ -397,7 +398,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       const defect = Number(job.operation.fact?.defect ?? 0) || 0;
       // Время — факт «закончил» доли, с датой (обход 17.12, MYOPS-17: показывалось начало плана 08.12 без даты).
       return <tr key={item.key} className="mo-row done" onClick={open}>
-        <td className="mo-col-time">{momentOf(job.share?.finished_at)}</td>{title}<td className="mo-col-kb">{taskItemLabel(job.task)}</td>
+        <td className="mo-col-time">{momentOf(job.share?.finished_at ?? lastHandedAt(job.operation))}</td>{title}<td className="mo-col-kb">{taskItemLabel(job.task)}</td>
         <td className="mo-col-qty">{Number(job.operation.fact?.good ?? 0) || 0}</td><td className="mo-col-qty">{defect || "—"}</td>
       </tr>;
     }

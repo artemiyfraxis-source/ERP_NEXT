@@ -6,6 +6,7 @@ import { buildMark, draftKey } from "./useGeneratorDraft";
 import { emptyManual } from "./manualLogic";
 import { COMPONENTS_663, COMPONENTS_708K5, COMPONENTS_KB14, harness663Wrap, harness708k5, harnessKb14 } from "./tcGenComplex663.fixture";
 import { wrapFixText, wrapSegsTotal } from "./tcGenLogic";
+import { WrapTable } from "./WrapTable";
 import type { Comp, GenState } from "./tcGenLogic";
 import type { KitsetBom, ProjectTechcard } from "./api";
 
@@ -65,7 +66,8 @@ it("КБ14: three layers in one table, each with place and length; spot fixing l
   expect(table.getByLabelText("Материал 3")).toHaveValue("kit-6");
   expect(table.getByLabelText("Материал 4")).toHaveValue("");
   expect(table.getAllByText("весь ствол")).toHaveLength(2);
-  expect(table.getByText("ветви: 1")).toBeInTheDocument();
+  // Правила 17.12 (G1): «Где» рукава — выбор «на ветви / на ствол».
+  expect(table.getByLabelText("Где слой 3")).toHaveDisplayValue("на ветви: 1");
   fireEvent.change(table.getByLabelText("Закрепление слоя 2"), { target: { value: "spots" } });
   fireEvent.change(table.getByLabelText("Точек фиксации слоя 2"), { target: { value: "8" } });
   fireEvent.change(table.getByLabelText("Шаг точек слоя 2"), { target: { value: "50" } });
@@ -107,4 +109,35 @@ it("the technologist's note stays in the form", async () => {
   const note = await screen.findByRole("textbox", { name: /Примечание технолога/ });
   fireEvent.change(note, { target: { value: "провод 89 не вошёл — нет в составе" } });
   expect(note).toHaveValue("провод 89 не вошёл — нет в составе");
+});
+
+it("G1: layer «на ствол» — one piece by its own length, put on in the product; the bandage row opens with its defaults", async () => {
+  mount("663К.1", "КБ2", COMPONENTS_663, harness663Wrap());
+  const table = await layers();
+  fireEvent.change(table.getByLabelText("Где слой 1"), { target: { value: "trunk" } });
+  expect(table.queryByLabelText("Оплётка ветви А1, отрезок")).toBeNull();
+  expect(table.getByLabelText("Длина на изделие")).toBeInTheDocument();
+  expect(table.getByText(/на ствол одним отрезком, в изделии после ветвей, до разъёмов стороны В/)).toBeInTheDocument();
+  expect(await screen.findByText(/на ствол — /)).toBeInTheDocument();
+  // Норма карты — на короткий отрезок: время трубки на ствол ставит технолог.
+  expect(screen.getByText("норма не задана — поставьте")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("switch", { name: /Нитяной бандаж/ }));
+  expect(screen.getByLabelText("Где бандаж")).toHaveDisplayValue("Оба конца трубки ствола");
+  expect(screen.getByLabelText("Мест бандажа")).toHaveAttribute("placeholder", "2");
+  expect(screen.getByLabelText("ТУТ поверх бандажа")).toHaveDisplayValue("— без трубки —");
+  expect(screen.getByLabelText("Длина ТУТ поверх бандажа")).toBeDisabled();
+  // Числа бандажа — полями генератора: «5О» с буквой подсвечивается под полем (сборку не пустит NumGuard).
+  const places = screen.getByLabelText("Мест бандажа");
+  fireEvent.change(places, { target: { value: "5О" } });
+  fireEvent.blur(places);
+  expect(places).toHaveAttribute("aria-invalid", "true");
+});
+
+it("G1: without onWhere (form under the old rules) «Где» stays the plain text", () => {
+  render(<WrapTable slots={[{ mat: "a", kind: "braid", len: "", where: "trunk" }, { mat: "b", kind: "tape", len: "" }]} visible={2}
+    materials={[{ id: "a", label: "XP-3" }, { id: "b", label: "Лента" }]} branches={[]} allOwn={false} summary="" plan={[]}
+    onMat={vi.fn()} onKind={vi.fn()} onLen={vi.fn()} onFix={vi.fn()} onBranchLen={vi.fn()} />);
+  expect(screen.getByText("ветви")).toBeInTheDocument();
+  expect(screen.getByText("весь ствол")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Где слой 1")).toBeNull();
 });
