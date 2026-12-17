@@ -114,7 +114,9 @@ export type VnaBenchTarget =
   }
   /** «Собрать сборку из базы»: разъёмы сторон А и Б, кабель и длина; без задания (владелец 01.12.2026). */
   | { kind: "adhoc"; connector_a: string; connector_b: string; cable: string; length_mm: number; name?: string;
-    port1?: string | null; port2?: string | null };
+    port1?: string | null; port2?: string | null;
+    /** Заводской № по выбору человека (владелец 17.12.2026): текст как набран; null — без номера. */
+    factory_number?: string | null };
 
 export type VnaBenchInstrumentTarget = Extract<VnaBenchTarget, { kind: "instrument" }> & {
   interfaces_text: string;
@@ -258,6 +260,16 @@ export interface VnaBenchItem {
   label_status?: "queued" | "offline" | "failed" | "record_failed" | null;
   /** Текст сервера к label_status: «Этикетка напечатана», «Принтер склада не на связи — этикетка не напечатана». */
   label_message?: string | null;
+  /** Своя сборка: паспорт выдан — заводской № больше не меняется. */
+  passport_issued?: { at: string; by: string } | null;
+  /** Своя сборка: тот же заводской № у других замеров — предупреждение (не отказ). */
+  same_number?: VnaSameNumber[];
+}
+
+/** Другой замер с тем же заводским №: своя сборка (когда, кто) или изделие КБ (задание, позиция). */
+export interface VnaSameNumber {
+  kind: "adhoc" | "assembly"; measured_at: string | null; name: string; operator: string;
+  task_number?: string; position?: number;
 }
 
 export interface VnaBenchCheckPhase {
@@ -545,8 +557,11 @@ export const arinstBenchApi = {
 export interface VnaHistoryRow {
   id: string; measured_at: string; factory_number: string | null; serial_number: string; product: string; item: string;
   project: string; task_number: string; position: number; attempt: number;
-  /** «held» — «Годно» через переход без подтверждённых данных ждёт подтверждения контролёра. */
-  verdict: "pass" | "fail" | "border" | "held";
+  /** «held» — «Годно» через переход без подтверждённых данных ждёт подтверждения контролёра; «not_assessed» — своя
+   *  сборка без нормы ждёт решения контролёра. */
+  verdict: "pass" | "fail" | "border" | "held" | "not_assessed";
+  /** Своя сборка (без задания): номер — её заводской № (может не быть), задания и проекта нет. */
+  kind?: "adhoc"; run_id?: string;
   max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null; operator: string;
   /** Причина повторного измерения (12.4.1, 0258); null — первая попытка. */
   remeasure_reason?: string | null;
@@ -604,9 +619,12 @@ export const vnaBenchApi = {
   /** «Подтвердить годность»: «Годно» через переход без подтверждённых данных — подтверждение контролёра с причиной. */
   confirmPass: (sessionId: string, itemId: string, version: number, reason: string) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/confirm`, { version, reason }),
-  /** «Паспорт качества» сборки из базы (без задания): номер «дата-короткий номер», без заводского № и заказа. */
+  /** «Паспорт качества» своей сборки — выдача: первое открытие закрепляет заводской №, повторное печатает тот же паспорт. */
   adhocPassport: (sessionId: string, itemId: string) =>
-    api<CableAssemblyPassport>(`${BASE}/sessions/${id(sessionId)}/items/${id(itemId)}/passport`),
+    post<CableAssemblyPassport>(`/sessions/${id(sessionId)}/items/${id(itemId)}/passport`),
+  /** «Заводской №» своей сборки после замера: указать, исправить или убрать (null) — до выдачи паспорта. */
+  setFactoryNumber: (sessionId: string, itemId: string, version: number, factoryNumber: string | null) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/factory-number`, { version, factory_number: factoryNumber }),
   /** «Собрать сборку из базы»: разъёмы БД.КОАКС и коаксиальные кабели справочников. */
   adhocChoices: () => api<AdhocChoices>(`${BASE}/adhoc/choices`),
   /** Норма КСВН сборки по комплектующим — то же правило, что у генератора ЭТК (Γ1 + Γ2 через затухание кабеля). */

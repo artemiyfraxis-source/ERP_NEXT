@@ -161,11 +161,13 @@ const WARRANTY: [string, string][] = [
 
 export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
   const { product, etk, certificate } = passport;
-  const factory = passport.adhoc?.number || product.factory_number?.trim() || "";
+  // Своя сборка (ВАЦ, 17.12.2026): заводской № — тот, что дал человек; без него паспорт называет номер «дата-код».
+  const factory = product.factory_number?.trim() || passport.adhoc?.number || "";
   // Владелец 01.12: «вместо ПЗ — понятные номера» — изделие называет только заводской №, номера задания «ПЗ-…» в паспорте нет.
   const title = `Паспорт качества ${factory}`.trim();
   const blank = (value: string | null | undefined, suffix = "") => value ? `${escapeHtml(value)}${suffix}` : `<span class="blank">${BLANK}</span>`;
-  const factoryCell = passport.adhoc ? DASH : factory ? escapeHtml(factory)
+  const factoryCell = passport.adhoc ? (product.factory_number?.trim() ? escapeHtml(product.factory_number.trim()) : DASH)
+    : factory ? escapeHtml(factory)
     : `<span class="blank">заводской номер не выдан</span>`;
   const head: [string, string][] = [
     ["Наименование изделия", escapeHtml(product.name || etk.product_name || DASH)],

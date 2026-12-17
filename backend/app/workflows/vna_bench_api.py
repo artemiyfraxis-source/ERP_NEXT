@@ -4010,8 +4010,8 @@ def set_factory_number(session_id: UUID, item_id: str, payload: FactoryNumberInp
         uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_adhoc_factory_number_set",
                                  actor=Actor(id=principal.actor.id, name=principal.actor.name,
                                              department=principal.actor.department), occurred_at=now,
-                                 details={"run_id": item_id, "item_id": str(rows[-1].id), "name": run["adhoc"]["name"],
-                                          "old": old, "new": new}))
+                                 details={"run_id": item_id, "item_id": str(rows[-1].id), "assembly": run["adhoc"]["name"],
+                                          "before": old, "after": new}))
         uow.session.flush()
     return _act(factory, session_id, principal, now, action, admin_ok=True)
 
@@ -4049,7 +4049,7 @@ def issue_adhoc_passport(session_id: UUID, item_id: str, principal: Person, now:
             uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_adhoc_passport_issued",
                                      actor=Actor(id=principal.actor.id, name=principal.actor.name,
                                                  department=principal.actor.department), occurred_at=now,
-                                     details={"run_id": item_id, "item_id": str(last.id), "name": run["adhoc"]["name"],
+                                     details={"run_id": item_id, "item_id": str(last.id), "assembly": run["adhoc"]["name"],
                                               "number": body["adhoc"]["number"],
                                               "factory_number": body["product"]["factory_number"]}))
             uow.commit()

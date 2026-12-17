@@ -96,9 +96,9 @@ def test_number_entered_and_corrected_after_the_measurement_is_journaled_until_t
     assert item["target"]["factory_number"] == "ФРХ.Сб.1" and item["verdict"] == verdict
     item = _set(bench, item, "FRX.M.x.SMSF.2")["session"]["items"][-1]
     _set(bench, item, "FRX.M.x.SMSF.2")   # the same value — nothing to journal
-    assert [details["old"] for _, details in _journal(bench)] == [None, "ФРХ.Сб.1"]
-    assert [details["new"] for _, details in _journal(bench)] == ["ФРХ.Сб.1", "FRX.M.x.SMSF.2"]
-    assert all(details["name"] == NAME and details["run_id"] == item["id"] for _, details in _journal(bench))
+    assert [details["before"] for _, details in _journal(bench)] == [None, "ФРХ.Сб.1"]
+    assert [details["after"] for _, details in _journal(bench)] == ["ФРХ.Сб.1", "FRX.M.x.SMSF.2"]
+    assert all(details["assembly"] == NAME and details["run_id"] == item["id"] for _, details in _journal(bench))
     passport = _issue(bench, item)
     assert passport["product"]["factory_number"] == "FRX.M.x.SMSF.2" and passport["adhoc"]["issued"]["by"]
     item = state(bench)["session"]["items"][-1]
@@ -117,7 +117,7 @@ def test_a_number_can_be_removed_before_the_passport(bench):
     item = _measured(bench, "FRX.1")
     item = _set(bench, item, "   ")["session"]["items"][-1]
     assert item["target"]["factory_number"] is None
-    assert _journal(bench)[-1][1]["old"] == "FRX.1" and _journal(bench)[-1][1]["new"] is None
+    assert _journal(bench)[-1][1]["before"] == "FRX.1" and _journal(bench)[-1][1]["after"] is None
 
 
 def test_the_same_number_twice_warns_with_the_other_measurement_and_is_not_refused(bench):

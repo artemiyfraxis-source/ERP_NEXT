@@ -169,3 +169,17 @@ it("an item outside the sample states the stand limit of the sampled units", () 
     { position: 1, serial_number: "ПЗ-1-01", factory_number: "FRX.1", verdict: "pass", verdict_name: "Годно", max_vswr: 1.31, stand_note: note }] } }));
   expect(html).toContain(`изделие в выборку не входило; образцы — ${note}`);
 });
+
+// Своя сборка (ВАЦ, 17.12.2026): заводской № по выбору человека — в заголовке и строке «Заводской №»; без него — как было.
+it("an own assembly prints its chosen factory number; without one — the passport number and a dash", () => {
+  const own = (factory: string | null) => passport([check], {
+    product: { ...passport().product, task_number: "", project: "", item: "", factory_number: factory, serial_number: null },
+    adhoc: { number: "17.12.2026-A1B2C3", issued: null } });
+  const named = buildCoaxPassportHtml(own("FRX.M.x.SMSF.1"));
+  expect(named).toContain("Паспорт качества FRX.M.x.SMSF.1");
+  expect(named).toMatch(/Заводской №<\/t[dh]>\s*<td[^>]*>FRX\.M\.x\.SMSF\.1</);
+  expect(named).not.toContain("Номер заказа");
+  const bare = buildCoaxPassportHtml(own(null));
+  expect(bare).toContain("Паспорт качества 17.12.2026-A1B2C3");
+  expect(bare).not.toContain("FRX.M.x.SMSF.1");
+});

@@ -47,6 +47,7 @@ import {
   type VnaBenchStepKey,
   type VnaBenchTarget,
   type VnaBenchVerdict,
+  type VnaSameNumber,
 } from "./vnaBenchApi";
 
 /* «ОТК → ВАЦ — рабочее место» (план «ВАЦ только через ERP», S5; СТО ФРАК-002-2026 разд. 10–14). ВАЦ Planar S50180
@@ -951,6 +952,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   // «выбрать без скана» (владелец 04.12.2026): тот же выбор «Из ОТК / Своя сборка / СИ», свёрнутый до нажатия.
   const [choosing, setChoosing] = useState(false);
   const [passportError, setPassportError] = useState("");
+  // «Заводской №» своей сборки для следующего замера (владелец 17.12.2026): как набран; после перезагрузки — номер последней.
+  const [adhocNumber, setAdhocNumber] = useState(() => {
+    const last = session?.items.at(-1)?.target;
+    return last?.kind === "adhoc" ? last.factory_number ?? "" : "";
+  });
   // Причина подтверждения «Годно» через переход без подтверждённых данных (СТО ФРАК-002) — пишется в замер и журнал.
   const [confirmReason, setConfirmReason] = useState("");
   // «Измерить заново» (СТО ФРАК-002 п. 12.4.1, 0258): причина контролёра — до развёртки; форма открыта ссылкой «Перемерить».
@@ -1093,6 +1099,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   }
 
   const item = benchItem(session, target);
+  /** Своя сборка уходит на замер с заводским № из строки «Что меряем» (пусто — без номера). */
+  const numbered = (next: VnaBenchTarget): VnaBenchTarget => next.kind === "adhoc"
+    ? { ...next, factory_number: adhocNumber.trim() || null } : next;
   // Замер объекта идёт (не окончательный и не отказ) — выбор, цепочку и частоту не меняют.
   const inProgress = item !== null && !itemDone(item);
   const wrongCalibration = plan?.refusal?.code === "other_calibration" && planSession === sessionId;
@@ -1131,7 +1140,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     }
     if (action.kind === "step" && action.step) await act(`step:${action.step}`, () => vnaBenchApi.runStep(session.id, session.version, action.step!));
     else if (action.kind === "measure" && target) await act("measure", async () => {
-      try { return await vnaBenchApi.measure(session.id, session.version, target); }
+      try { return await vnaBenchApi.measure(session.id, session.version, numbered(target)); }
       catch (reason) { if (isRemeasureRefusal(reason)) setRemeasureAsked(true); throw reason; }
     });
     else if (action.kind === "connection" && item) await act("connection", () => vnaBenchApi.nextConnection(session.id, item.id, item.version));
@@ -1283,7 +1292,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     const reason = remeasureReason.trim();
     // A refusal keeps the form and the reason (act shows the error); only an accepted re-measure clears them.
     await act("measure", async () => {
-      const next = await vnaBenchApi.measure(session.id, session.version, target, reason);
+      const next = await vnaBenchApi.measure(session.id, session.version, numbered(target), reason);
       setRemeasureAsked(false); setRemeasureReason("");
       return next;
     });
@@ -1337,6 +1346,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         && <span className="vna-verdict-reason tone-warn">Годен по замеру, но {verdict.confirmation_text}</span>}
       {verdict?.confirmed_by && <span className="vna-verdict-reason">{verdict.confirmed_by.reason} — {verdict.confirmed_by.name}</span>}
       {hint && <span className="vna-verdict-hint">{hint}</span>}
+      {item.target.kind === "adhoc" && <AdhocNumber item={item} editable={canEdit && Boolean(session) && !running && !busy}
+        save={async (value) => {
+          if (!session) return;
+          await act("factory-number", () => vnaBenchApi.setFactoryNumber(session.id, item.id, session.version, value));
+          setAdhocNumber(value ?? "");
+        }} />}
       <ItemResult item={item} busy={busy || blockedStart} retryLabel={session && canEdit
         ? () => act("label", () => vnaBenchApi.printLabel(session.id, item.id, item.version)) : undefined} />
       {nextActions()}
@@ -1372,7 +1387,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       locked={inProgress || busy && running} sessionId={sessionId} query={query} looking={looking}
       kitLabel={kitMode ? `Набор мер ${kitView?.kit.number ?? kitTarget?.number ?? ""} SMA-MF06 — характеристика мер` : undefined}
       refresh={`${item?.id ?? ""}:${verdict?.code ?? ""}:${item?.connections.length ?? 0}:${verdict?.final ?? ""}`}
-      onPick={(picked) => void pick(picked)} onPorts={(ports) => void setPorts(ports)} onOverview={setOverview} scan={null} />}
+      onPick={(picked) => void pick(picked)} onPorts={(ports) => void setPorts(ports)} onOverview={setOverview} scan={null}
+      adhocNumber={adhocNumber} onAdhocNumber={setAdhocNumber} />}
     {candidates && candidates.length === 0 && (missing
       ? <p className="warning-inline" role="alert">Изделие с заводским номером «{missing}» не найдено — проверьте номер в карточке ОТК или выберите изделие без скана.</p>
       : <p className="muted-text">Ничего не найдено — проверьте номер СИ, заводской номер или задание и позицию.</p>)}
@@ -1659,6 +1675,45 @@ function PairHalves({ item }: { item: VnaBenchItem }) {
 }
 
 /** Под кнопками замера: отказ, подключения серии, запись в карточку СИ и этикетка; вердикт и график — в VerdictBoard. */
+/** «Заводской №» своей сборки в поле итога (владелец 17.12.2026): указать или исправить в окне — до выдачи паспорта;
+ *  тот же номер у другого замера — предупреждение с тем замером (перемер той же сборки — обычное дело). */
+function AdhocNumber({ item, editable, save }: { item: VnaBenchItem; editable: boolean; save: (value: string | null) => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const number = item.target.kind === "adhoc" ? item.target.factory_number ?? null : null;
+  const issued = item.passport_issued ?? null;
+  const measured = item.connections.some((connection) => connection.status === "passed" || connection.status === "failed");
+  const others = item.same_number ?? [];
+  function open() { setText(number ?? ""); setEditing(true); }
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    await save(text.trim() || null);
+    setEditing(false);
+  }
+  const other = (entry: VnaSameNumber) => entry.kind === "assembly"
+    ? `изделие КБ ${entry.name}${entry.task_number ? `, задание ${entry.task_number}` : ""}${entry.position ? `, позиция ${entry.position}` : ""}`
+    : `замер ${entry.measured_at ? formatMoment(entry.measured_at) : ""} — ${entry.name}${entry.operator ? ` (${entry.operator})` : ""}`;
+  return <div className="vna-adhoc-number">
+    <p className="vna-adhoc-number-line">Заводской № {number ? <b>{number}</b> : <span className="machine-muted">не указан</span>}
+      {!issued && measured && editable && <button type="button" className="link-button" onClick={open}>{number ? "изменить" : "указать"}</button>}</p>
+    {issued && <span className="machine-muted">паспорт выдан {formatMoment(issued.at)} — номер не меняется</span>}
+    {number && others.length > 0 && <p className="warning-inline" role="status">Этот номер уже есть: {others.map(other).join("; ")}</p>}
+    {editing && <PageWindow label="Заводской № сборки" close={() => setEditing(false)} size="s">
+      <form className="panel machine-card vna-adhoc-number-form" onSubmit={(event) => void submit(event)}>
+        <header className="machine-card-head"><h2>Заводской № сборки</h2>
+          <button type="button" className="secondary small" onClick={() => setEditing(false)}>Закрыть</button></header>
+        <p className="machine-muted">{item.target.kind === "adhoc" ? item.target.name : ""}</p>
+        <label>Заводской №
+          <input name="vna-adhoc-number-edit" autoComplete="off" spellCheck={false} maxLength={64} autoFocus value={text}
+            placeholder="пусто — без номера" onChange={(event) => setText(event.target.value)} />
+        </label>
+        <p className="machine-muted">После выдачи паспорта номер не меняется.</p>
+        <div className="vna-adhoc-number-actions"><button type="submit" className="primary">Сохранить</button></div>
+      </form>
+    </PageWindow>}
+  </div>;
+}
+
 function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: boolean; retryLabel?: () => Promise<void> }) {
   const [printing, setPrinting] = useState(false);
   const [printed, setPrinted] = useState("");
