@@ -1617,7 +1617,8 @@ def test_an_adhoc_pass_through_an_unconfirmed_adapter_gets_no_passport_until_the
     passport = _adhoc_passport(env, item)
     assert passport.status_code == 200, passport.text
     assert passport.json()["verdict"] == "pass"
-    assert passport.json()["checks"][0]["measurement"]["verdict_reason"].startswith("Подтверждение контролёра: Переход СИ.031")
+    # Координатор 17.12.2026: текст подтверждения — внутренняя запись ОТК, на лист паспорта не идёт (как у КБ).
+    assert passport.json()["checks"][0]["measurement"]["verdict_reason"] == ""
     assert _confirm(env, item, "ещё раз", expect=409)["detail"]["code"] == "stale"
 
 
