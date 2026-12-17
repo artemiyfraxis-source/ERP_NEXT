@@ -37,6 +37,19 @@ def no_unit_on_the_site(monkeypatch):
                 raise ResourceConflict(REFUSED)
             self.pending.append(WARNING)
 
+        def checkpoint(self):  # снятие с бригады проверяет окно в точке сохранения
+            return None
+
+        def restore(self, checkpoint):
+            pass
+
+        def sync_reflow(self):
+            pass
+
+        def machine_keys(self, operation_ids=None):  # планирование: станков в двойнике нет
+            from app.modules.production.dispatch import MachineOccupancy
+            return MachineOccupancy.empty()
+
         def take_warnings(self):
             taken, self.pending = tuple(self.pending), []
             return taken
