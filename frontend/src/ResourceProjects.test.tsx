@@ -56,11 +56,40 @@ describe("панель «Проекты»", () => {
     expect(stop.compareDocumentPosition(screen.getByLabelText("Проект BBB")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   });
 
-  it("не назначено считает ПФ без исполнителя и часы по норме; к ним же — КБ к запуску без задания", () => {
+  it("не назначено считает ПФ без исполнителя и часы по норме; КБ к запуску без доски — отдельным числом, не операциями ЭТК", () => {
+    // /launchable.operations — шаги ЭТК (4), а не ПФ: в «не назначено … ПФ» их не складываем (PROD-07).
     const ready = [{ techcard_id: "t1", project: "BBB", index: "КБ2", item: "BBBКБ2", name: "", customer: "", run: "5", deadline: null, launched: 0, operations: 4 }];
     const rows = projectRows({ ...props({ ready }) });
-    expect(rows.find((row) => row.project === "BBB")).toMatchObject({ free: 5, hours: 1, deadline: "2026-12-18", late: false });
-    expect(rows.find((row) => row.project === "AAA")).toMatchObject({ free: 1, late: true });
+    expect(rows.find((row) => row.project === "BBB")).toMatchObject({ free: 1, newKb: 1, hours: 1, deadline: "2026-12-18", late: false });
+    expect(rows.find((row) => row.project === "AAA")).toMatchObject({ free: 1, newKb: 0, late: true });
+    render(<ResourceProjects {...props({ ready })} />);
+    expect(screen.getByText("не назначено 1 ПФ · 1 ч · КБ к запуску: 1")).toBeInTheDocument();
+  });
+
+  it("раскрытый проект считает по доске: итог проекта — сумма строк КБ, часы будущих КБ по норме ПФ; шапка — сумма проектов", () => {
+    const ready = [{ techcard_id: "tc9", project: "BBB", index: "КБ2", item: "BBBКБ2", name: "", customer: "", run: "8", deadline: null, launched: 0, operations: 17 }];
+    const future = asBoard({ ...task("f1", "BBB", [operation("f-1", 1), operation("f-2", 2), operation("f-3", 3)], { pending: true, techcard_id: "tc9", techcard_version: 4, quantity: 8, item: "BBBКБ2" }) });
+    const board: BoardData = { project: "BBB", tasks: [asBoard(tasks[0])], future: [future], skipped: [] };
+    const rows = projectRows({ ...props({ ready, boards: { BBB: board } }) });
+    // Задание: 1 свободный ПФ из 2; будущая КБ: 3 ПФ (не 17 операций ЭТК) → 4 ПФ, 4 ч.
+    expect(rows.find((row) => row.project === "BBB")).toMatchObject({ free: 4, newKb: 0, hours: 4 });
+    render(<ResourceProjects {...props({ ready, open: ["BBB"], boards: { BBB: board } })} />);
+    expect(screen.getByText("не назначено 1")).toBeInTheDocument();
+    expect(screen.getByText("не назначено 3")).toBeInTheDocument();
+    expect(screen.getByText("не назначено 4 ПФ · 4 ч")).toBeInTheDocument();
+    // Шапка: BBB 4 + AAA 1 + CCC 1 (СТОП не считается).
+    expect(screen.getByText("не назначено 6 ПФ")).toBeInTheDocument();
+  });
+
+  it("неверный тираж будущей КБ: «Автораспределить» проекта недоступно, причина видна строкой", () => {
+    const future = asBoard({ ...task("f1", "BBB", [operation("f-1", 1)], { pending: true, techcard_id: "tc9", quantity: 8, item: "BBBКБ2" }) });
+    const board: BoardData = { project: "BBB", tasks: [], future: [future], skipped: [] };
+    const { rerender } = render(<ResourceProjects {...props({ open: ["BBB"], boards: { BBB: board }, runs: { tc9: "0" } })} />);
+    expect(screen.getByRole("button", { name: "Автораспределить проект BBB" })).toBeDisabled();
+    expect(screen.getByText("Тираж BBB · КБ2 — от 1 до 8 шт: исправьте, чтобы автораспределить")).toBeInTheDocument();
+    rerender(<ResourceProjects {...props({ open: ["BBB"], boards: { BBB: board }, runs: { tc9: "5" } })} />);
+    expect(screen.getByRole("button", { name: "Автораспределить проект BBB" })).toBeEnabled();
+    expect(screen.queryByText(/исправьте, чтобы автораспределить/)).toBeNull();
   });
 
   it("«стоит и почему» из «Сегодня» — подсказкой в строке проекта", () => {
@@ -106,8 +135,8 @@ describe("панель «Проекты»", () => {
     expect(onRun).toHaveBeenCalledWith("tc9", "3");
     fireEvent.click(screen.getByTitle(/Показать схему ПФ BBB · КБ2/));
     expect(onSelect).toHaveBeenCalledWith("BBB", { task: expect.objectContaining({ id: "f1", quantity: 8 }), isFuture: true });
-    fireEvent.click(screen.getByRole("button", { name: /Автораспределить BBB · КБ2/ }));
-    expect(onAutoplan).toHaveBeenCalledWith({ project: "BBB", kb: { taskId: null, techcardId: "tc9" } });
+    // У строк КБ своей кнопки нет: проект — в его строке, одна КБ — «Автораспределить КБ» на схеме (PROD-26).
+    expect(screen.queryByRole("button", { name: /Автораспределить BBB · КБ/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Автораспределить проект BBB" }));
     expect(onAutoplan).toHaveBeenCalledWith({ project: "BBB" });
   });
