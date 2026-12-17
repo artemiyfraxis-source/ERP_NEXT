@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Группа резки в «Моих заданиях» — макет</title>
+<link rel="stylesheet" href="../../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../../frontend/src/productionQueue.css">
+<link rel="stylesheet" href="../../../../frontend/src/boxLabel.css">
+<style>
+  body { margin: 0; background: var(--background); }
+  .shot { padding: 16px; display: grid; gap: 12px; }
+  .cap { font: 600 12px/1.3 sans-serif; color: #8a5a00; background: #fff4d6; padding: 4px 8px; border-radius: 6px; justify-self: start; }
+  h1.page { margin: 0; font-size: 22px; }
+  /* new rules → cuttingGroups.css */
+  .cutting-strip .mo-now-sub b { color: var(--foreground); }
+  .cutting-strip-wide { grid-column: 1 / -1; }
+  .cutting-strip .mo-now-pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .cutting-strip .mo-now-actions button { white-space: normal; }
+  .mock-window .win-foot { position: static; margin: 16px -18px -18px; }
+  .mock-window { position: static; transform: none; margin: 0 auto; background: var(--card); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.25); padding: 18px; max-width: 720px; }
+  .mock-window .manual-stock-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+  .mock-window h2 { margin: 0; font-size: 16px; }
+  .gs-rows { display: grid; gap: 12px; margin-top: 12px; }
+  .gs-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 16px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+  .gs-row-head { grid-column: 1 / -1; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .gs-row-head small { color: var(--muted-foreground); }
+  .gs-row .mw-num[aria-invalid] { border-color: var(--tone-danger); }
+  .gs-row .gs-bad { grid-column: 1 / -1; color: var(--tone-danger); font-size: 13px; font-weight: 600; }
+  .mock-box { position: static; transform: none; margin: 0 auto; }
+  @media (max-width: 700px) { .gs-row { grid-template-columns: 1fr; } }
+</style></head>
+<body><div class="shot">
+<h1 class="page">Мои задания</h1>
+
+<span class="cap">1 · Резка кабеля — следующая работа, не начата</span>
+<section class="mo-now cutting-strip" aria-label="Резка кабеля · 716К.1 · 1 КБ">
+  <div class="mo-now-main">
+    <div class="mo-now-kicker">Следующая работа</div>
+    <h2 class="mo-now-title"><button class="link-button mo-instruction-title">Резка кабеля · 716К.1 · 1 КБ</button></h2>
+    <div class="mo-now-sub"><b>РЗ-0001</b> · ЦАР · КБ1 · план 17.12 14:01</div>
+    <dl class="mo-now-facts"><div><dt>Осталось сделать</dt><dd class="mo-now-big">12 шт</dd></div></dl>
+  </div>
+  <div class="mo-now-actions">
+    <button class="primary mo-now-go">Начать</button>
+    <div class="mo-now-pair"><button class="secondary">Инструкция</button></div>
+    <button class="secondary">Простой…</button>
+  </div>
+</section>
+
+<span class="cap">2 · Резка кабеля — в работе (главная «Готово…»)</span>
+<section class="mo-now run cutting-strip">
+  <div class="mo-now-main">
+    <div class="mo-now-kicker">Сейчас в работе · с 12:16 · 0:05</div>
+    <h2 class="mo-now-title"><button class="link-button mo-instruction-title">Резка кабеля · 716К.1 · 3 КБ</button></h2>
+    <div class="mo-now-sub"><b>РЗ-0004</b> · ЦАР · КБ1, КБ2, КБ3 · план 17.12 14:01</div>
+    <dl class="mo-now-facts"><div><dt>Осталось сделать</dt><dd class="mo-now-big">36 шт</dd></div><div><dt>Сдано КБ</dt><dd class="mo-now-mid">1 из 3</dd></div></dl>
+  </div>
+  <div class="mo-now-actions">
+    <button class="primary mo-now-go">Готово…</button>
+    <div class="mo-now-pair"><button class="secondary">Брак…</button><button class="secondary">Инструкция</button></div>
+    <button class="secondary">Простой…</button>
+  </div>
+</section>
+
+<span class="cap">3 · Резка трубок — в работе (главная «Сдать…»), трубки за «Материалы»</span>
+<section class="mo-now run cutting-strip">
+  <div class="mo-now-main">
+    <div class="mo-now-kicker">Сейчас в работе · с 12:40 · 0:12</div>
+    <h2 class="mo-now-title"><button class="link-button mo-instruction-title">Резка трубок · 716К.1 · 1 КБ</button></h2>
+    <div class="mo-now-sub"><b>РЗ-0003</b> · ЦАР · КБ1 · план 17.12 14:01</div>
+    <dl class="mo-now-facts"><div><dt>Осталось сделать</dt><dd class="mo-now-big">12 шт</dd></div></dl>
+  </div>
+  <div class="mo-now-actions">
+    <button class="primary mo-now-go">Сдать…</button>
+    <div class="mo-now-pair"><button class="secondary">Материалы</button><button class="secondary">Подробно</button></div>
+    <button class="secondary">Простой…</button>
+  </div>
+</section>
+
+<span class="cap">4 · Печать этикеток — не начата; печать второстепенная</span>
+<section class="mo-now cutting-strip">
+  <div class="mo-now-main">
+    <div class="mo-now-kicker">Следующая работа</div>
+    <h2 class="mo-now-title"><button class="link-button mo-instruction-title">Печать этикеток · 716К.1 · 1 КБ</button></h2>
+    <div class="mo-now-sub"><b>РЗ-0002</b> · ЦАР · КБ1 · план 17.12 14:01</div>
+    <dl class="mo-now-facts"><div><dt>Осталось этикеток</dt><dd class="mo-now-big">36 шт</dd></div><div><dt>Напечатано</dt><dd class="mo-now-mid">0 из 36</dd></div></dl>
+  </div>
+  <div class="mo-now-actions">
+    <button class="primary mo-now-go">Начать</button>
+    <div class="mo-now-pair"><button class="secondary">Печатать оставшиеся</button><button class="secondary">Этикетки группы</button></div>
+    <div class="mo-now-pair"><button class="secondary">Подробно</button><button class="secondary">Простой…</button></div>
+  </div>
+</section>
+
+<span class="cap">5 · Простой до начала — «Нет материала»</span>
+<section class="mo-now stopped cutting-strip">
+  <div class="mo-now-main">
+    <div class="mo-now-kicker">Простой · Нет материала · с 12:20</div>
+    <h2 class="mo-now-title"><button class="link-button mo-instruction-title">Резка кабеля · 716К.1 · 1 КБ</button></h2>
+    <div class="mo-now-sub"><b>РЗ-0001</b> · ЦАР · КБ1 · план 17.12 14:01</div>
+    <dl class="mo-now-facts"><div><dt>Осталось сделать</dt><dd class="mo-now-big">12 шт</dd></div></dl>
+  </div>
+  <div class="mo-now-actions">
+    <button class="primary mo-now-go">Закончить простой</button>
+    <div class="mo-now-pair"><button class="secondary">Начать</button><button class="secondary">Инструкция</button></div>
+  </div>
+</section>
+
+<span class="cap">6 · «Сдать группу» — «11,5» не принимается, причина под кнопкой</span>
+<div class="mock-window panel">
+  <div class="manual-stock-head"><div><h2>Сдать группу</h2><small>Резка трубок · 716К.1 · РЗ-0003</small></div><button class="win-x" aria-label="Закрыть">×</button></div>
+  <div class="gs-rows">
+    <div class="gs-row">
+      <div class="gs-row-head"><b>КБ1</b><small>Кабель FAKRA камеры · осталось 12 шт</small></div>
+      <div class="mw-count"><span class="mw-count-label">Годные, шт</span><div class="mw-count-row"><button class="secondary mw-step">−</button><input class="mw-num" value="11,5" aria-invalid="true"><button class="secondary mw-step">+</button></div></div>
+      <div class="mw-count"><span class="mw-count-label">Брак, шт</span><div class="mw-count-row"><button class="secondary mw-step" disabled>−</button><input class="mw-num" value="0"><button class="secondary mw-step">+</button></div></div>
+      <span class="gs-bad">Годные — целое число штук</span>
+    </div>
+  </div>
+  <div class="win-foot"><small class="win-why">КБ1: годные — целое число штук</small><button class="primary" disabled>Сдать группу</button></div>
+</div>
+
+<span class="cap">7 · После сдачи — «Подпишите коробку» (по одной на каждую новую коробку)</span>
+<div class="panel kit-modal box-dialog box-label mock-box" role="dialog">
+  <h3>Подпишите коробку</h3>
+  <output class="box-label-code">716К.1·КБ1·17.12·Б07·2</output>
+  <div class="box-label-facts"><span>В коробке <b>12 шт</b></span><span>КБ1 · Резка трубок</span><span class="box-label-no">№ учёта К-000142</span></div>
+  <p class="box-label-hint">Коробка сдана. Без подписи её не возьмут дальше.</p>
+  <div class="box-label-actions"><button class="secondary">Копировать код</button><button class="secondary">Печать этикетки</button><button class="primary">Готово</button></div>
+</div>
+</div></body></html>

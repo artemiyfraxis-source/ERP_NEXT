@@ -81,8 +81,12 @@ export function sizeOfWidth(width: number | string | undefined): PageWindowSize 
  *  окно, внутри которого его открыли, спрятано (не размонтировано — выбор, набранное и прокрутка целы); закрылось — нижнее
  *  окно снова на месте, фокус на кнопке, которая открыла действие. `hidden` — то же снаружи: окно спрятано, пока на его
  *  месте окно, открытое соседом (страница держит оба). Подтверждение `replace` не ставит — оно над окном. */
-export function PageWindow({ label, close, size, width, dismissable = false, replace = false, hidden = false, children }: {
-  label: string; close: () => void; size?: PageWindowSize; /** @deprecated */ width?: number | string; dismissable?: boolean; replace?: boolean; hidden?: boolean; children: ReactNode;
+export function PageWindow({ label, close, size, width, dismissable = false, replace = false, hidden = false, initialFocus, children }: {
+  label: string; close: () => void; size?: PageWindowSize; /** @deprecated */ width?: number | string; dismissable?: boolean; replace?: boolean; hidden?: boolean;
+  /** Селектор поля, на которое встаёт фокус при открытии — только с мышью и клавиатурой (`pointer: fine`): на планшете
+   *  фокус в поле открыл бы экранную клавиатуру поверх окна. Нет такого поля — фокус на самом окне, как без селектора. */
+  initialFocus?: string;
+  children: ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
@@ -132,7 +136,9 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const release = replace && enclosing ? enclosing.hold() : undefined;
-    box.current?.focus();
+    const fine = typeof window.matchMedia === "function" && window.matchMedia("(pointer: fine)").matches;
+    const field = initialFocus && fine ? box.current?.querySelector<HTMLElement>(initialFocus) : null;
+    (field ?? box.current)?.focus();
     return () => { release?.(); if (opener?.isConnected) opener.focus(); };
   }, []);
   /* Tab не уводит из модального окна: с последнего элемента — на первый, с первого назад (Shift+Tab) — на последний;

@@ -126,6 +126,18 @@ def test_a_move_and_a_transfer_go_back_where_they_came_from(undo_api):
     ]
 
 
+def test_a_transfer_without_a_place_leaves_the_place_empty_is_journaled_and_undone(undo_api):
+    client, lot, at = undo_api
+    sent = _ok(client.post(f"/api/stock/batches/{lot.id}/move", json={"version": lot.version, "warehouse": "ЖУК"}))["lot"]
+    assert (sent["warehouse"], sent["storage_location"]) == ("ЖУК", "")
+    _, events = _journal(lot.id)
+    assert events[-1][0] == "warehouse.transferred"
+    assert (events[-1][1]["from"], events[-1][1]["to"]) == ("1F4", "")
+    at(1)
+    body = _ok(_undo(client, lot.id, sent["version"]))
+    assert (body["lot"]["warehouse"], body["lot"]["storage_location"]) == ("ЦАР", "1F4")
+
+
 def test_older_than_ten_minutes_is_refused(undo_api):
     client, lot, at = undo_api
     written = _writeoff(client, lot.id, lot.version)

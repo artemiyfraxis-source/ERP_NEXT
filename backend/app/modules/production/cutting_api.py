@@ -25,7 +25,7 @@ from .domain import ProductionValidationError
 from .resource_assignments import MachineBinding
 from .resource_claims import ResourceConflict
 from .cutting_execution import execute_group
-from .downtime import DowntimeReason, COMMENT_LIMIT
+from .downtime import DowntimeConflict, DowntimeReason, COMMENT_LIMIT
 from .autoplan_api import references_uow_factory
 from .equipment_catalog import EMPTY, load_catalog
 from .machine_queue_api import router as machine_queue_router
@@ -42,6 +42,8 @@ def _handle(action):
         raise HTTPException(404, str(error)) from error
     except ProductionValidationError as error:
         raise HTTPException(422, str(error)) from error
+    except DowntimeConflict as error:  # простой группы закончили другим нажатием (мастер) в тот же миг
+        raise HTTPException(409, str(error)) from error
     except ResourceConflict as error:  # the real reason: another model's machine, busy unit, ETK to rebuild…
         raise HTTPException(409, str(error) or "Ресурсы изменились — обновите данные") from error
     except (ConcurrentProductionUpdate, IntegrityError, StaleDataError) as error:

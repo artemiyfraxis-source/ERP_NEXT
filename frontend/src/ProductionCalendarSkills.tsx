@@ -62,6 +62,8 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
+  // Календарь не пришёл: формы и записи нет (пустая форма стёрла бы всё сохранённое одним нажатием).
+  const [loadFailed, setLoadFailed] = useState(false);
   const [shift, setShift] = useState<ProductionShift>(DEFAULT_SHIFT);
   // «Чистое время» набирается текстом: «7,5» — семь с половиной часов в любом браузере (type=number терял запятую).
   const [hoursText, setHoursText] = useState(formatNumber(DEFAULT_SHIFT.effective_hours, { digits: 2 }));
@@ -72,11 +74,11 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
   const [loaded, setLoaded] = useState("");
   const [expected, setExpected] = useState<CalendarExpected | null>(null);
   const [asking, setAsking] = useState(false);
-  const dirty = loaded !== "" && (calendarSnapshot(holidays, absences, shift) !== loaded || Boolean(hoursProblem));
+  const dirty = loaded !== "" && !loadFailed && (calendarSnapshot(holidays, absences, shift) !== loaded || Boolean(hoursProblem));
   const requestClose = () => { if (busy) return; if (dirty) setAsking(true); else close(); };
 
   function load() {
-    setBusy(true); setError(""); setStale(false);
+    setBusy(true); setError(""); setStale(false); setLoadFailed(false);
     productionApi.calendar()
       .then((result) => {
         const shiftNow = result.shift ?? DEFAULT_SHIFT;
@@ -85,7 +87,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
         setLoaded(calendarSnapshot(result.holidays, result.absences, shiftNow));
         setExpected(calendarExpected(result.holidays, result.absences, result.shift));
       })
-      .catch((reason) => { setLoaded(calendarSnapshot([], [], DEFAULT_SHIFT)); setExpected(null); setError(failureText(reason, "Календарь не загружен")); })
+      .catch((reason) => { setLoadFailed(true); setError(failureText(reason, "Календарь не загружен")); })
       .finally(() => setBusy(false));
   }
   useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -97,12 +99,11 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
   }
 
   async function save() {
-    if (hoursProblem) return;
+    if (hoursProblem || loadFailed || !expected) return;
     setBusy(true); setError(""); setStale(false);
     try {
       // Сервер сверяет календарь с тем, что окно видело при открытии: правки другого компьютера не затираются (409).
-      if (expected) await saveCalendarChecked(holidays, absences, shift, expected);
-      else await productionApi.saveCalendar(holidays, absences, shift);
+      await saveCalendarChecked(holidays, absences, shift, expected);
       close();
     } catch (reason) {
       setStale(reason instanceof ApiError && reason.status === 409);
@@ -133,7 +134,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
 
   return <PageWindow label="Календарь цеха" size="table" close={requestClose}><div className="psk-window production-calendar">
     <header className="psk-head"><div><h2>Календарь цеха</h2></div><button type="button" className="psk-x" aria-label="Закрыть" onClick={requestClose}>×</button></header>
-    <div className="pcal-body">
+    {loaded === "" || loadFailed ? <div className="pcal-body">{loadFailed ? <button type="button" className="secondary" disabled={busy} onClick={load}>Загрузить ещё раз</button> : <small className="cal-empty" role="status">Загрузка календаря…</small>}</div> : <div className="pcal-body">
       <section className="calendar-block" aria-label="Смена">
         <h3>Смена</h3>
         <div className="form-grid">
@@ -178,18 +179,18 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
           </tbody></table></div>
           : !busy && <small className="cal-empty">Отсутствий нет — отпуска и больничные добавляются выше.</small>}
       </section>
-    </div>
+    </div>}
     <footer className="psk-foot">
       {error ? <span className="psk-status error" role="alert">{error}</span> : hoursProblem ? <span className="psk-status error">Не сохранено: исправьте «Чистое время»</span> : null}
       {stale && <button type="button" className="secondary" disabled={busy} onClick={load}>Загрузить заново, отменив свои правки</button>}
       <button type="button" className="secondary" onClick={requestClose}>Отмена</button>
-      <button type="button" className="primary" disabled={busy || stale || Boolean(hoursProblem)} onClick={() => void save()}>Сохранить календарь</button>
+      <button type="button" className="primary" disabled={busy || stale || loadFailed || !expected || Boolean(hoursProblem)} onClick={() => void save()}>Сохранить календарь</button>
     </footer>
     {asking && <PageWindow label="Несохранённые изменения календаря" size="confirm" close={() => setAsking(false)}><div className="panel">
       <h2>Закрыть без сохранения?</h2><p>Изменения календаря цеха (смена, нерабочие дни, отсутствия) будут потеряны.</p>
       <div className="form-actions"><button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
         <button type="button" className="secondary" onClick={() => setAsking(false)}>Вернуться к календарю</button>
-        <button type="button" className="primary" disabled={busy || Boolean(hoursProblem)} onClick={() => { setAsking(false); void save(); }}>Сохранить календарь</button></div>
+        <button type="button" className="primary" disabled={busy || loadFailed || !expected || Boolean(hoursProblem)} onClick={() => { setAsking(false); void save(); }}>Сохранить календарь</button></div>
     </div></PageWindow>}
   </div></PageWindow>;
 }

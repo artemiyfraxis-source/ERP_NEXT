@@ -5,6 +5,7 @@ import { etkConfigOp, pfBranch, type PfBranch } from "./etkPfArt";
 import { withCoreColors } from "./etkCoreColors";
 import { etkFigFacts } from "./etkFigFacts";
 import type { FigContext } from "./etkFigSplice";
+import { etkOperationEndpoint } from "./etkEndpoint";
 
 type Row = Record<string, unknown>;
 const obj = (value: unknown): Row => (value && typeof value === "object" && !Array.isArray(value) ? value as Row : {});
@@ -26,7 +27,9 @@ export function etkFigBranch(document: Row | null | undefined, operation: Row, b
 }
 
 export function etkFigContext(document: Row | null | undefined, operation: Row, batch = 0): FigContext {
-  return { config: obj(document?.build_config), generator: etkConfigOp(document)(operation), branch: etkFigBranch(document, operation, batch), facts: etkFigFacts(document, operation, batch) };
+  const designation = str(operation.connector_article).trim() ? etkOperationEndpoint(document, operation).label : "";
+  return { config: obj(document?.build_config), generator: etkConfigOp(document)(operation), branch: etkFigBranch(document, operation, batch), facts: etkFigFacts(document, operation, batch),
+    ...(designation ? { designation } : {}) };
 }
 
 /** Тираж для рисунков: как у сборщика карты (`_document_batch`) — `partQty` конфигурации, иначе `kit.part_quantity`; нет обоих — 0. */

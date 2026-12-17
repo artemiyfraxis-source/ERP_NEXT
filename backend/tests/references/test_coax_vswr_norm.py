@@ -416,7 +416,7 @@ def test_only_cards_whose_maker_publishes_a_return_loss_carry_one():
     cards = [card_from_seed(item, index) for index, item in enumerate(SEED_CABLES)]
     with_rl = {card.article or card.name: cable_reflection(card)[0] for card in cards if cable_reflection(card)[0] is not None}
     # only the maker of the shop's cable (review #1124): RG-223's Prysmian return loss stays a note of the type card
-    assert with_rl == dict.fromkeys(("BS1889", "BS1872", "BS1896", "BS1919", "BS3036"), 20.0)
+    assert with_rl == dict.fromkeys(("BS1889", "BS1872", "BS1896", "BS1919", "BS3036", "BS5501"), 20.0)
 
 
 def test_every_assembly_without_rl_keeps_the_old_norm():

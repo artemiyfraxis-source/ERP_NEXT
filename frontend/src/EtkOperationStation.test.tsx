@@ -6,6 +6,7 @@ import { EtkSheet } from "./ProjectEtk";
 import { etkSheetModeKey } from "./etkSheetMode";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import fixture from "./fixtures/ds1071OpenEndKb2.json";
+import { opsGroup78, opsGroupGap, opsSdrUnknown } from "./etkFigOpsFixtures";
 
 type Row = Record<string, unknown>;
 
@@ -507,5 +508,37 @@ describe("у станка: остаток требования проверки 
     expect(screen.getByText("Трубка без надрывов и проколов; изоляция проводов не повреждена")).toHaveClass("etk-st-rest");
     expect(screen.getByText("во всех гнёздах", { exact: false })).toHaveTextContent("контакт T-100 во всех гнёздах");
     expect(screen.getAllByText(/999-A:\d → Сростки/)).toHaveLength(2);
+  });
+});
+
+describe("«У станка»: операции 389К.3", () => {
+  afterEach(cleanup);
+  const stationOf = (operation: Row) => render(<EtkOperationStation operation={operation} allOps={[operation]} document={{ operations: [operation] }} number={1} total={1} />);
+
+  it("«× N»: таблица концов — 78 строк столбцами, обозначение один раз на свои провода; рисунка одного конца нет", () => {
+    const { container } = stationOf(opsGroup78());
+    const box = container.querySelector(".etk-st-group")!;
+    expect(box.querySelector("h4")).toHaveTextContent(/Концы операции × 26\s*78 проводов/);
+    expect(box.querySelectorAll("table")).toHaveLength(3);
+    expect(box.querySelectorAll("tbody tr")).toHaveLength(78);
+    expect(box.querySelectorAll("th.etk-st-group-label")).toHaveLength(26);
+    expect(container.querySelector(".etk-fig")).toBeNull();
+  });
+
+  it("«× N»: пустой провод или контакт — «нет в карте»", () => {
+    const { container } = stationOf(opsGroupGap());
+    expect(container.querySelectorAll(".etk-st-group .etk-st-gap")).toHaveLength(2);
+  });
+
+  it("пайка 2РМ без раскладки: рисунок есть и при 10 проводах", () => {
+    const { container } = stationOf(opsSdrUnknown());
+    expect(container.querySelector('[data-fig="sdr2rm"]')).not.toBeNull();
+  });
+
+  it("допуск со ссылкой в скобках: на листе нет «( , )»", () => {
+    const operation = { ...opsSdrUnknown(), card: { steps: [{ number: "1", kind: "Контроль", text: "Проверить чашку.", tolerance: "чашка ≥ 75 % (ГОСТ Р МЭК 61191-4-2019, п. 5.4.11.2)" }] } };
+    const { container } = stationOf(operation);
+    expect(container.textContent).toContain("чашка ≥ 75 %");
+    expect(container.textContent).not.toMatch(/\(\s*[,;]?\s*\)/);
   });
 });
