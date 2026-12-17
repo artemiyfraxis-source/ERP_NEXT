@@ -43,16 +43,17 @@ export function ProjectFactsStrip({ now, customer, delivery, principal, openGene
   // «Горит» — правило сервера (`burning`, общее со списком и главной); жёлтым — до 12 рабочих дней.
   const leftTone = left === null || left === undefined ? "" : now?.burning ? "danger" : left <= 12 ? "warn" : "";
   const of = (part: string | undefined, whole: string | undefined) => (toNumber(whole ?? "") ?? 0) > 0 ? `${formatNumber(part ?? "0")} из ${formatNumber(whole ?? "0")}` : "";
-  const value = (field: keyof DeliveryValues) => {
-    const shared = sharedDelivery(delivery, field);
-    return shared === null ? <span className="muted">разные по КБ</span> : shared || dash;
-  };
   const pickup = sharedDelivery(delivery, "terms") === "САМОВЫВОЗ" || isPickup(sharedDelivery(delivery, "carrier") ?? "");
-  const deliveryCell = (label: string, field: keyof DeliveryValues, wide = false) => <Fact label={label} wide={wide}>
-    {editDelivery ? <button type="button" className="link-button pf-edit" title="Изменить доставку" onClick={editDelivery}>{value(field)}</button> : value(field)}
-  </Fact>;
+  // Доставка — одна ячейка (одна строка фактов и на 16″, ревью 17.12): коротко «СДЭК · Москва, …», всё остальное — в подсказке и в окне по нажатию.
+  const deliveryParts = (["carrier", "shipping_point", "contact", "phone"] as const).map((field) => ({ field, text: sharedDelivery(delivery, field) }));
+  const differs = deliveryParts.some((part) => part.text === null);
+  const [carrier, address] = deliveryParts;
+  const shortText = pickup ? "Самовывоз" : differs ? "разная по КБ" : [carrier.text, address.text].filter(Boolean).join(" · ") || "только получатель";  // есть лишь имя или телефон — ячейка не пустая
+  const fullText = pickup ? "Самовывоз" : [["Перевозчик", carrier.text], ["Адрес", address.text], ["Получатель", deliveryParts[2].text], ["Телефон", deliveryParts[3].text]]
+    .map(([label, text]) => `${label}: ${text === null ? "разные по КБ" : text || "—"}`).join("\n");
+  const deliveryEmpty = !pickup && !differs && !deliveryParts.some((part) => part.text);
   return <div className="pf-strip" aria-label="Факты проекта">
-    <Fact label="Заказчик" wide>{customer || dash}</Fact>
+    <Fact label="Заказчик" wide>{customer ? <span title={customer}>{customer}</span> : dash}</Fact>
     <Fact label="Дедлайн">
       {editDeadline
         ? <button type="button" className="link-button pf-edit" title="Изменить дедлайн" onClick={editDeadline}>{now?.deadline ? formatDay(now.deadline) : "задать"}</button>
@@ -67,12 +68,10 @@ export function ProjectFactsStrip({ now, customer, delivery, principal, openGene
       ? <NextStep project={now.project} step={now.next_step} place={now.next_place} principal={principal} className="pf-edit"
         here={openGenerator ? { tc: openGenerator } : undefined} />
       : dash}</Fact>
-    {delivery !== null && <>
-      {pickup ? <Fact label="Доставка">{editDelivery ? <button type="button" className="link-button pf-edit" onClick={editDelivery}>Самовывоз</button> : "Самовывоз"}</Fact>
-        : deliveryCell("Перевозчик", "carrier")}
-      {!pickup && deliveryCell("Адрес", "shipping_point", true)}
-      {deliveryCell("Получатель", "contact")}
-      {deliveryCell("Телефон", "phone")}
-    </>}
+    {delivery !== null && <Fact label="Доставка" wide>
+      {editDelivery
+        ? <button type="button" className="link-button pf-edit" title={deliveryEmpty ? "Задать доставку" : fullText} onClick={editDelivery}>{deliveryEmpty ? "не задана" : shortText}</button>
+        : <span title={deliveryEmpty ? undefined : fullText}>{deliveryEmpty ? <span className="muted">не задана</span> : shortText}</span>}
+    </Fact>}
   </div>;
 }

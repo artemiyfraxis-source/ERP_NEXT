@@ -196,6 +196,8 @@ export { wireSectionOf };
  *  в оболочке собраны в кабель чертежа; жила на двух разъёмах одной стороны — два провода (ветвь). */
 export function planFromGenerator(D: GenData, S: GenState): GeneratorDrawingPlan {
   const gen = makeGen(D, S);
+  /** Слой «Где: на ствол» — только «Сложная сборка» по правилам 17.12 (как в генераторе); иначе слой — на ветви. */
+  const trunkSlotOf = (slot: GenState["wrap"]["slots"][number]) => gen.isComplex_() && gen.newRules_() && slot.kind === "braid" && slot.where === "trunk";
   const warnings: string[] = [];
   const ordered = (["A", "B"] as Side[]).flatMap((side) => gen.endpointsOnSide_(side));
   const compText = (id: string) => { const c = gen.getCompById(id); return c ? c.art || c.name || "" : ""; };
@@ -207,7 +209,8 @@ export function planFromGenerator(D: GenData, S: GenState): GeneratorDrawingPlan
     const tut = ep.method === "solder" && !ep.tutOff ? { tutLengthMm: positive(ep.tutLen) } : {};
     const designation = label || `XS${index + 1}`;
     const sh = ep.side === "A" ? gen.shrinkOf_(ep) : null;
-    const slot = ep.side === "A" && gen.braidEp_(ep) ? S.wrap.slots.find((sl) => sl.kind === "braid" && sl.mat && gen.getCompById(sl.mat)) : undefined;
+    // Слой «на ствол» (G1) — не оплётка ветви: на ветвь идёт первый слой «на ветви».
+    const slot = ep.side === "A" && gen.braidEp_(ep) ? S.wrap.slots.find((sl) => sl.kind === "braid" && sl.mat && gen.getCompById(sl.mat) && !trunkSlotOf(sl)) : undefined;
     const braidComp = slot ? gen.getCompById(slot.mat) : null;
     const braidLen = slot ? positive(ep.braidLen) ?? positive(gen.braidLenDefault_(slot.len)) : null;
     const marks = (S.mark ? markSpecs(S.markRows || [], D.components) : []).filter((m) => m.placeKind === "conn" && m.target.split(/[\s()]+/).includes(designation))
@@ -348,7 +351,8 @@ export function planFromGenerator(D: GenData, S: GenState): GeneratorDrawingPlan
   if (S.wrap.enabled) {
     S.wrap.slots.forEach((slot) => {
       const comp = slot.mat ? gen.getCompById(slot.mat) : null;
-      if (!comp || (braidOnBranches && slot.kind === "braid")) return;
+      // Рукав на ствол (G1) рисуется всегда — поверх ствола, даже когда на ветвях своя оплётка.
+      if (!comp || (braidOnBranches && slot.kind === "braid" && !trunkSlotOf(slot))) return;
       coverings.push({ kind: "wrap", name: comp.art || comp.name, lengthMm: positive(slot.len), coveringKind: slot.kind === "braid" ? "braid" : "tape" });
     });
   }

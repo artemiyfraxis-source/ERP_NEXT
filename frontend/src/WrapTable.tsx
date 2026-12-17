@@ -14,7 +14,7 @@ const KINDS: Array<[WrapKind, string]> = [
 ];
 const FIXES: Array<[WrapFix | "", string]> = [["", "Сплошная намотка"], ["spots", "Точками с шагом"], ["spiral", "Спиралью по участкам"]];
 
-export function WrapTable({ slots, visible, materials, branches, allOwn, summary, plan, onMat, onKind, onLen, onFix, onBranchLen }: {
+export function WrapTable({ slots, visible, materials, branches, allOwn, summary, plan, onMat, onKind, onLen, onFix, onBranchLen, onWhere }: {
   slots: WrapSlot[];
   /** Сколько слоёв показано: выбранные плюс один пустой (до четырёх). */
   visible: number;
@@ -32,9 +32,12 @@ export function WrapTable({ slots, visible, materials, branches, allOwn, summary
   onLen: (i: number, len: string) => void;
   onFix: (i: number, patch: Partial<Pick<WrapSlot, "fix" | "points" | "step" | "segs">>) => void;
   onBranchLen: (epId: string, len: string) => void;
+  /** «Где» рукава — на ветви или на ствол (G1, правила генератора 17.12). Нет — «Где» текстом, как раньше. */
+  onWhere?: (i: number, where: "trunk" | undefined) => void;
 }) {
-  const hasBraid = slots.some((slot) => slot.mat && slot.kind === "braid");
-  const firstBraid = slots.findIndex((slot) => slot.mat && slot.kind === "braid");
+  const trunk = (slot: WrapSlot) => !!onWhere && slot.kind === "braid" && slot.where === "trunk";
+  const hasBraid = slots.some((slot) => slot.mat && slot.kind === "braid" && !trunk(slot));
+  const firstBraid = slots.findIndex((slot) => slot.mat && slot.kind === "braid" && !trunk(slot));
   const branchLens = (): ReactNode => <div className="wt-branches" role="group" aria-label="Отрезки оплётки по ветвям">
     <span className="wt-where">Ветви</span>
     {branches.map((b) => <label className="wt-branch" key={b.id}>
@@ -47,6 +50,7 @@ export function WrapTable({ slots, visible, materials, branches, allOwn, summary
     <div className="wt-head" aria-hidden="true"><span>№</span><span>Материал из состава</span><span>Как надеть</span><span>Где</span><span>Длина</span></div>
     {slots.slice(0, visible).map((slot, i) => {
       const braid = slot.kind === "braid";
+      const onTrunk = trunk(slot);
       const filled = !!slot.mat;
       return <div className="wt-layer" key={i}>
         <div className="wt-row">
@@ -57,8 +61,12 @@ export function WrapTable({ slots, visible, materials, branches, allOwn, summary
           </select>
           {filled ? <select aria-label="Как надеть" title="Лента поверх — последней операцией; под оплётку — первым слоем; оплётка и рукав — до обжима контактов" value={slot.kind} onChange={(event) => onKind(i, event.target.value as WrapKind)}>
             {KINDS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select> : <span />}
-          {filled ? <span className="wt-where">{braid ? (branches.length ? `ветви: ${branches.length}` : "ветви") : "весь ствол"}</span> : <span />}
-          {filled ? (braid && branches.length && allOwn
+          {filled ? (braid && onWhere
+            ? <select aria-label={`Где слой ${i + 1}`} title="На ветви — отрезком на каждую ветвь стороны А; на ствол — один отрезок длины по чертежу, в изделии"
+              value={onTrunk ? "trunk" : ""} onChange={(event) => onWhere(i, event.target.value === "trunk" ? "trunk" : undefined)}>
+              <option value="">{branches.length ? `на ветви: ${branches.length}` : "на ветви"}</option><option value="trunk">на ствол</option></select>
+            : <span className="wt-where">{braid ? (branches.length ? `ветви: ${branches.length}` : "ветви") : "весь ствол"}</span>) : <span />}
+          {filled ? (braid && !onTrunk && branches.length && allOwn
             ? <span className="wt-by" title="Длина — по отрезкам ветвей">по ветвям</span>
             : <UnitInput unit="мм" autoComplete="off" aria-label="Длина на изделие" value={slot.len} placeholder="по КД" onChange={(event) => onLen(i, event.target.value)} />) : <span />}
         </div>
