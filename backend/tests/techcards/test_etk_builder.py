@@ -746,6 +746,16 @@ def test_jacketed_cable_strip_carries_the_core_strip_for_the_cut_and_the_connect
     assert ops[2]["fields"]["strip"] == {"a": True, "b": True, "lenA": "5", "lenB": "5"}
 
 
+def test_coax_strip_carries_the_braid_length_of_each_end():
+    # Генератор G4 (17.12): коаксиал под пайку на роторе — оболочка, оплётка и диэлектрик; пустое — не задано.
+    wire = {"name": "РК 50-2-11", "art": "РК 50-2-11", "qty": 6, "length": 500}
+    strip = {"a": True, "lenA": "15", "b": True, "lenB": "", "braidA": "8", "coreA": "3", "braidB": "", "coreB": "3"}
+    config = {"assemblyName": "Кабель", "partQty": 2, "wires": [wire], "ops": [
+        {"type": "cutWireStrip", "opNum": "CUT_COAX+2strip", "wires": [wire], "strip": strip}]}
+    ops = build_etk(config, CARDS, operation_library_commit="x")["operations"]
+    assert ops[0]["fields"]["strip"] == strip
+
+
 def test_usb_core_strip_of_776k_kb2_reaches_the_etk_per_end():
     # 776К. КБ2 (владелец 26.10): зачистка жил USB-кабеля под пайку 3–4 мм — своя операция у каждого конца, длина в её поле strip.
     wire = {"name": "CCCU-4G", "art": "CCCU-4G", "qty": 1, "length": 100}

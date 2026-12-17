@@ -119,3 +119,18 @@ describe("шаг «Проверка» генератора (RD9)", () => {
     expect(named[0].text).toMatch(/^Операция 2 «Опрессовка терминалов \(А\)»/);
   });
 });
+
+describe("G4: a warning acceptance does not remove", () => {
+  const BRAIDS = "Операция 7 (SDR_DB): способ присоединения оплёток экранов к контактам 1, 20 не задан — выберите его по чертежу; ЭТК не выпускается, пока способ не задан (принятием не снимается)";
+  it("is shown without «Принять как есть», stays open when accepted and is never sent accepted", async () => {
+    const { acceptedEntries, collectChecks, openCount, openDocumentWarnings } = await import("./tcGenCheck");
+    const items = collectChecks({ preview: { warnings: [BRAIDS], operations: [], hasRoute: true } });
+    const item = items.find((one) => one.noAccept)!;
+    expect(item.title).toBe("Способ присоединения оплёток не задан");
+    expect(item.text).not.toContain("принятием не снимается");
+    expect(openCount(items, { [item.id]: "так надо" })).toBe(1);
+    expect(acceptedEntries({ [item.id]: "так надо" }, items, [BRAIDS])).toEqual([]);
+    const document = { warnings: [BRAIDS], accepted_warnings: [{ key: BRAIDS, text: BRAIDS, reason: "так надо" }] };
+    expect(openDocumentWarnings(document).map((one) => one.noAccept)).toEqual([true]);
+  });
+});

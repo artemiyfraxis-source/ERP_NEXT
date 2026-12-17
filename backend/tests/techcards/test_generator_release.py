@@ -514,3 +514,35 @@ def test_a_save_over_an_older_draft_is_refused_with_its_time(drafts_api):  # noq
     detail = second.json()["detail"]
     assert "изменилась после того, как вы открыли форму: сейчас черновик от " in detail
     assert "Ваши правки не сохранены" in detail
+
+
+# ── a warning no reason covers: braids to contacts without a method (G4, coordinator 17.12) ──
+
+BRAIDS = ("Операция 7 (SDR_DB): способ присоединения оплёток экранов к контактам 1, 20, 21 не задан — выберите его по "
+          "чертежу; ЭТК не выпускается, пока способ не задан (принятием не снимается)")
+
+
+def test_open_warnings_keep_a_not_acceptable_warning_whatever_the_reason():
+    document = {"warnings": [BRAIDS, "W"], "accepted_warnings": [
+        {"key": BRAIDS, "text": BRAIDS, "reason": "так надо", "by": "Анна", "at": "2026-12-17T10:00"},
+        {"key": "W", "text": "W", "reason": "так надо", "by": "Анна", "at": "2026-12-17T10:00"}]}
+    assert open_warnings(document) == [BRAIDS]
+
+
+def test_issue_with_braids_without_a_method_is_refused_even_accepted(drafts_api, monkeypatch):  # noqa: F811
+    from app.modules.techcards import application
+
+    real = application.build_etk
+    monkeypatch.setattr(application, "build_etk", lambda *args, **kwargs: (
+        lambda built: {**built, "warnings": [*built.get("warnings", []), BRAIDS]})(real(*args, **kwargs)))
+    _sessions, _clock, admin = drafts_api
+    card = _card(admin)
+    accepted = _accept_all(admin, card, GENERATOR)
+    assert BRAIDS in [item["key"] for item in accepted]
+    built = _build(admin, card, GENERATOR, accepted)
+
+    refused = admin.post(f"/api/techcards/projects/{card['id']}/issue", headers=_csrf(admin), json={"version": built["version"]})
+
+    assert refused.status_code == 422
+    assert "способ присоединения оплёток" in refused.json()["detail"]
+    assert admin.get(f"/api/techcards/projects/{card['id']}").json()["status"] != "Выдана"
