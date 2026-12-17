@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent
@@ -417,8 +417,19 @@ def _parsed_time(text: str) -> datetime:
         raise TechcardValidationError("Не удалось прочитать время черновика — откройте черновик заново.") from error
 
 
+def archived_code_problem(existing_code: str, new_code: str, archived: Mapping[str, str]) -> str:
+    """The sheet save may not move an archived operation to another code, nor take the code of one («В архив»)."""
+    old, new = existing_code.strip().casefold(), new_code.strip().casefold()
+    if old and old != new and old in archived:
+        return f"Операция «{existing_code}» в архиве: её номер не меняется. Верните её из архива, затем правьте"
+    if new != old and new in archived:
+        return f"Операция «{new_code}» уже есть, но она в архиве. Верните её из архива, заново заводить её не нужно"
+    return ""
+
+
 def save_template_draft(
     uow, draft_id: UUID, *, title: str, category: str, description: str, actor: Actor, now: datetime,
+    archived: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """tcTemplateSaveFromDraft → saveSelectedRangeAsTemplateImpl_: блок черновика → каталог, черновик сносится.
     Существующий шаблон — тот, из которого открыт черновик (или, как в портале, с тем же названием). Шаблон
@@ -450,6 +461,9 @@ def save_template_draft(
         problem = draft_problem(existing, draft) if existing is not None else None
         if problem:
             raise TemplateDraftConflict(problem)
+        locked = archived_code_problem(existing.code if existing is not None else "", card.code, archived or {})
+        if locked:
+            raise TechcardValidationError(locked)
         created = repo.save_sheet(card, description=normalize_text(description), saved_at=now, saved_by=actor.name)
         repo.delete_draft(draft.id)
         uow.audit.add(AuditEvent(
@@ -504,7 +518,9 @@ def template_sheet_usage(uow, template_id: str) -> dict[str, Any]:
                           for project, item, status, card in cards]}
 
 
-def delete_template_sheet(uow, template_id: str, *, actor: Actor, now: datetime) -> dict[str, Any]:
+def delete_template_sheet(
+    uow, template_id: str, *, actor: Actor, now: datetime, archived: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     """deleteTemplateImpl_: шаблон уходит из каталога целиком — только если ни одна ЭТК (выданная или черновик) его
     не использует: иначе автообновление ЭТК выпустило бы карточки без этой операции (REFB-01). Отказ — 409 со
     списком карточек, ничего не меняется."""
@@ -517,6 +533,9 @@ def delete_template_sheet(uow, template_id: str, *, actor: Actor, now: datetime)
         if row is None:
             raise TemplateSheetNotFound(f"Шаблон «{template_id}» не найден.")
         title = row.title or template_id
+        if row.code.strip().casefold() in (archived or {}):
+            raise TemplateDraftConflict(
+                f"Операция «{row.code}» в архиве: шаблон не удаляется. Верните её из архива или оставьте в архиве")
         cards = repo.cards_using(row.id, row.code)
         if cards:
             raise TemplateDraftConflict(usage_text(title, cards))

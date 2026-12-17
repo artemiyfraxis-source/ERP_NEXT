@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, failureText, techcardsApi, type OperationArchiveUsage } from "./api";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
+import { WindowHead } from "./WindowHead";
 import "./operationUsage.css";
 import "./OperationArchive.css";
 
@@ -55,10 +56,9 @@ export function OperationArchiveDialog({ code, name, archived, onClose, onDone }
 
   const title = archived ? "Вернуть из архива" : "В архив";
   const label = name && name !== code ? `${name} · ${code}` : code;
-  return <PageWindow label={`${title}: ${code}`} size="m" close={onClose} initialFocus="textarea">
+  return <PageWindow label={`${title}: ${code}`} size="m" close={onClose} initialFocus={archived ? undefined : "textarea"}>
     <form className="panel oa-window" onSubmit={submit} aria-label={`${title}: ${code}`}>
-      <div className="oa-head"><h2>{title}: {label}</h2>
-        <button type="button" className="oa-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={onClose}>×</button></div>
+      <WindowHead title={`${title}: ${label}`} close={onClose} />
       {loadError && <div className="error-banner" role="alert">{loadError}</div>}
       {!usage && !loadError && <p className="empty">Загрузка…</p>}
       {usage && <>

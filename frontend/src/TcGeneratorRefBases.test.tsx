@@ -25,7 +25,7 @@ beforeEach(() => {
   asked = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.startsWith("/api/references/tech-operations?")) {
       asked.push(path);
       const params = new URLSearchParams(path.split("?")[1]);

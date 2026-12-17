@@ -37,7 +37,7 @@ function json(body: unknown, status = 200) {
 function mockApi() {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [
       { id: "cut", code: "CUT_WIRE_auto", side: "", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Резка", steps: 1, tooling: 1 },
       { id: "vswr", code: "CTRL_VSWR_coax", side: "", title: "CTRL_VSWR_coax | Контроль КСВН", name: "Контроль КСВН", category: "Контроль", steps: 1, tooling: 1 },
     ] });
@@ -103,7 +103,7 @@ const manualKit: KitsetBom = { ...kit, index: "КБ2", name: "Жгут 300мм",
 function mockManualApi() {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.startsWith("/api/references/")) return json({ metadata: null, columns: [], records: [] });
     if (path.startsWith("/api/techcards/connector-families")) return json({ items: [], match: null });
     if (path === "/api/techcards/harness-components") return json([]);

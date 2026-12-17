@@ -43,7 +43,7 @@ afterEach(() => vi.restoreAllMocks());
 it("gives the same config as opening the generator and pressing «Создать»", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: refs.templates });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: refs.templates });
     if (path.startsWith("/api/references/tech-operations?")) {
       const tab = new URLSearchParams(path.split("?")[1]).get("tab") as keyof BatchRefs;
       const rows = tab === "ter" ? refs.ter : ((refs[tab] || []) as Array<Record<string, string>>).map((fields, i) => ({ id: `${tab}${i}`, fields }));

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import { DataTable, type DataCellEdit, type DataCellOption, type DataColumn } from "./DataTable";
-import { formatDayMonth } from "./format";
+import { formatDay, formatDayMonth } from "./format";
 import { EtkSheet, GeneratorPane, useCardSetupUnits } from "./ProjectEtk";
 import { EtkWindowHead } from "./EtkSheetShell";
 import { usePendingGeneratorDraft } from "./useGeneratorDraft";
@@ -8,6 +8,7 @@ import { formatServerMoment } from "./serverTime";
 import { OperationCard } from "./OperationCard";
 import { NewOperationDialog, type NewOperationResult } from "./NewOperationDialog";
 import { OperationArchiveDialog } from "./OperationArchiveDialog";
+import { WindowHead } from "./WindowHead";
 import { StatusChip } from "./StatusChip";
 import { pfPending } from "./pfPropose";
 import { categoryOrder, recordCategory } from "./etkOperation";
@@ -51,6 +52,12 @@ type OperationEntry = { key: string; code: string; name: string; template?: Oper
 /** Операция в архиве («В архив»): отмечена на шаблоне и на строке БД.ОП; видна только с «Показать архив». */
 const entryArchived = (entry: OperationEntry) => Boolean(entry.template?.archived || entry.record?.archived);
 const entryArchiveReason = (entry: OperationEntry) => entry.template?.archive_reason || entry.record?.archive_reason || "";
+/** «Имя · 18.12.2026»: кто и когда перенёс в архив (из журнала). */
+const entryArchiveWho = (entry: OperationEntry) => {
+  const by = entry.template?.archive_by || entry.record?.archive_by || "";
+  const at = entry.template?.archive_at || entry.record?.archive_at || "";
+  return [by, at ? formatDay(at) : ""].filter(Boolean).join(" · ");
+};
 
 /** Свои столбцы БД.ОП («+ Столбец», владелец 14.10): видны в таблице операций сразу за кодом и правятся в ячейках у строк
     с записью БД.ОП (у шаблона без строки БД.ОП ячейка не правится). */
@@ -134,8 +141,10 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
     { key: "code", title: "Код", value: (entry) => entry.code, render: (entry) => <span className="tr-code">{entry.code}</span> },
     ...(showArchive ? [{ key: "archive", title: "Архив", filter: true, value: (entry: OperationEntry) => entryArchived(entry) ? "в архиве" : "",
       render: (entry: OperationEntry) => entryArchived(entry)
-        ? <span title={entryArchiveReason(entry) ? `Причина: ${entryArchiveReason(entry)}` : undefined}><StatusChip status="в архиве" tone="neutral" /></span>
-        : <span className="cell-empty">—</span> } satisfies DataColumn<OperationEntry>] : []),
+        ? <StatusChip status="в архиве" tone="neutral" />
+        : <span className="cell-empty">—</span> } satisfies DataColumn<OperationEntry>,
+      { key: "archive-reason", title: "Причина архива", wrap: true, maxWidth: 220, value: (entry: OperationEntry) => entryArchiveReason(entry) },
+      { key: "archive-who", title: "В архив перенёс", value: (entry: OperationEntry) => entryArchiveWho(entry) }] : []),
     { key: "category", title: "Категория", value: (entry) => entryCategory(entry), filter: true },
     ...(own?.names ?? []).map((name): DataColumn<OperationEntry> => ({
       key: `own:${name}`, title: name, value: (entry) => entry.op?.[name] ?? "", wrap: true, maxWidth: 160,
@@ -282,14 +291,6 @@ function useWindowGuard(box: RefObject<HTMLElement | null>, dirty: () => boolean
   return { guard, dialog, fieldProps, saved: () => { touched.current = false; } };
 }
 
-/** Шапка окна: название, факты справа и ×; остаётся видна при прокрутке ЭТК. */
-function WindowHead({ title, sub, children, close }: { title: ReactNode; sub?: ReactNode; children?: ReactNode; close: () => void }) {
-  return <header className="manual-stock-head tc-window-head">
-    <div className="tc-window-title"><h2>{title}</h2>{sub && <span className="muted">{sub}</span>}</div>
-    <div className="tc-window-acts">{children}<button type="button" className="tc-win-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></div>
-  </header>;
-}
-
 type Opened = { id: string; card: ProjectTechcard | null; error: string };
 
 /** ЭТК изделия окном поверх списка (владелец: записи открываются окнами; аудит 09.12 «одно окно ЭТК по клику на
@@ -390,7 +391,7 @@ function OperationWindow({ code, close, children }: { code: string; close: () =>
 
 /** NAV-1: «Техкарты проектов» and «Шаблоны техкарт» are separate sections, as in SUPPLYMAP; without `view` both show.
     `embedded`: the templates view as a tab of «База данных» — the tab bar is the heading. */
-export function TechcardsPage({ principal, view, embedded = false }: { principal: Principal; view?: "projects" | "templates"; embedded?: boolean }) {
+export function TechcardsPage({ principal, view, embedded = false, onCount }: { principal: Principal; view?: "projects" | "templates"; embedded?: boolean; /** Сколько операций показано в таблице (с архивом или без) — счётчик вкладки «Операции». */ onCount?: (count: number) => void }) {
   const showProjects = view !== "templates";
   const showLibrary = view !== "projects";
   // null — список ещё не пришёл (или не пришёл с ошибкой): пустой текст «Техкарт пока нет» только после ответа.
@@ -464,6 +465,7 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
     });
     return entries;
   }, [records, opByCode]);
+  useEffect(() => { if (onCount && libraryReady && opsReady) onCount(operationEntries.length); }, [onCount, libraryReady, opsReady, operationEntries.length]);
   const selectedOp = selectedOpCode ? opByCode.get(selectedOpCode) : undefined;
   const canEditOps = principal.permissions.erpref === "edit";
   const canCreateOp = canEditTemplates && canEditOps;
@@ -659,12 +661,12 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
     {selectedOp ? <OperationWindow code={opCode(selectedOp.fields)} close={closeOperation}><OperationCard code={opCode(selectedOp.fields)} name={selectedOp.fields.opName || selectedOp.fields["Название"] || ""} op={selectedOp}
       canEditTemplate={false} canEditOp={canEditOps} initialEdit={freshCode === selectedOpCode} onBack={closeOperation} onSaveTemplate={async () => undefined} onOpSaved={replaceOp}
       onSaved={cardSaved} equipment={equipment}
-      archive={{ archived: Boolean(selectedOp.archived), reason: selectedOp.archive_reason ?? "", canEdit: canArchive,
+      archive={{ archived: Boolean(selectedOp.archived), reason: selectedOp.archive_reason ?? "", by: selectedOp.archive_by, at: selectedOp.archive_at, canEdit: canArchive,
         onOpen: () => setArchiveFor({ code: opCode(selectedOp.fields), name: selectedOp.fields.opName || selectedOp.fields["Название"] || "", archived: Boolean(selectedOp.archived) }) }}
     /></OperationWindow> : templateDetail && selectedTemplateId ? <OperationWindow code={templateDetail.code} close={closeOperation}><OperationCard code={templateDetail.code} name={templateDetail.name} template={templateDetail} op={opByCode.get(templateDetail.code)}
       canEditTemplate={canEditTemplates} canEditOp={canEditOps} initialEdit={editOnOpen || freshCode === templateDetail.code} onBack={closeOperation} onSaveTemplate={saveTemplate} onOpSaved={replaceOp}
       onSaved={cardSaved} equipment={equipment}
-      archive={{ archived: Boolean(templateDetail.archived), reason: templateDetail.archive_reason ?? "", canEdit: canArchive,
+      archive={{ archived: Boolean(templateDetail.archived), reason: templateDetail.archive_reason ?? "", by: templateDetail.archive_by, at: templateDetail.archive_at, canEdit: canArchive,
         onOpen: () => setArchiveFor({ code: templateDetail.code, name: templateDetail.name, archived: Boolean(templateDetail.archived) }) }}
     /></OperationWindow> : null}
     {archiveFor && <OperationArchiveDialog {...archiveFor} onClose={() => setArchiveFor(null)} onDone={(result) => void archiveDone(result)} />}

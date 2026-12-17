@@ -216,3 +216,97 @@ def test_the_archive_state_is_one_entry_per_code_in_the_database(operation_libra
         assert duplicate.normalized_key == "cut_wire"
         with pytest.raises(IntegrityError):
             uow.references.add(duplicate)
+
+
+def _entries(client):
+    with app.state.references_uow_factory() as uow:
+        return sorted(entry.normalized_key for entry in uow.references.list() if entry.kind == ReferenceKind.OPERATION_ARCHIVE)
+
+
+def test_saves_of_other_reference_kinds_keep_the_archive_entries(operation_library_api):
+    """`replace` rewrites the kinds it is given, never the archive of operations (maps, column views, «+ Столбец»)."""
+    _seed(operation_library_api, [_template("cut-wire", "CUT_WIRE")], [CUT_ROW])
+    assert _archive(operation_library_api, "CUT_WIRE", "лишняя").status_code == 200
+
+    maps = operation_library_api.put("/api/references/maps", json={
+        "suppliers": [{"key": "example.test", "value": "Пример"}], "countries": [], "gost_awg": []})
+    views = operation_library_api.put("/api/references/column-views/mat", json={"columns": [{"key": "Наименование", "visible": True}]})
+    column = operation_library_api.post("/api/references/tech-operations/columns", json={"tab": "op", "name": "Свой столбец"})
+    assert (maps.status_code, views.status_code, column.status_code) == (200, 200, 201), (maps.text, views.text, column.text)
+    assert _entries(operation_library_api) == ["cut_wire"]
+    assert _rows(operation_library_api) == []
+
+    # a list read before the archive was made and written after it neither erases nor resurrects the entry
+    with app.state.references_uow_factory() as uow:
+        stale = tuple(entry for entry in uow.references.list() if entry.kind != ReferenceKind.OPERATION_ARCHIVE)
+        uow.references.replace(stale)
+        uow.commit()
+    assert _entries(operation_library_api) == ["cut_wire"]
+    assert _archive(operation_library_api, path=RESTORE).status_code == 200
+    with app.state.references_uow_factory() as uow:
+        resurrect = ReferenceEntry(UUID(int=5), ReferenceKind.OPERATION_ARCHIVE, "CUT_WIRE", "cut_wire", "", 0)
+        uow.references.replace((resurrect,))
+        uow.commit()
+    assert _entries(operation_library_api) == []
+
+
+def test_a_snapshot_import_keeps_the_archived_code_hidden(operation_library_api):
+    _seed(operation_library_api, [_template("cut-wire", "CUT_WIRE")], [CUT_ROW])
+    _archive(operation_library_api, "CUT_WIRE")
+
+    _seed(operation_library_api, [], [CUT_ROW, {"opNumber": "NEW_ONE", "opName": "Новая"}])
+
+    assert _entries(operation_library_api) == ["cut_wire"]
+    assert [row["fields"]["opNumber"] for row in _rows(operation_library_api)] == ["NEW_ONE"]
+
+
+def test_an_entry_left_without_row_and_template_can_still_be_restored(operation_library_api):
+    _seed(operation_library_api, [_template("tpl-only", "TPL_ONLY")])
+    _archive(operation_library_api, "TPL_ONLY")
+
+    refused = operation_library_api.delete("/api/techcards/template-sheets/tpl-only")
+    assert refused.status_code == 409 and "в архиве" in refused.json()["detail"]
+    assert _templates(operation_library_api, True)[0]["code"] == "TPL_ONLY"
+
+    # the template is gone by another way (a library reload): the entry would hold the code for ever
+    from app.modules.techcards.infrastructure import OperationCardTemplateRow
+    with app.state.techcards_uow_factory() as uow:
+        uow.session.query(OperationCardTemplateRow).delete()
+        uow.commit()
+    assert _archive(operation_library_api, "TPL_ONLY", path=RESTORE).status_code == 200
+    assert _entries(operation_library_api) == []
+    assert _archive(operation_library_api, "TPL_ONLY").status_code == 422  # archiving still needs a row or a template
+
+
+def test_two_simultaneous_archives_answer_409_not_500(operation_library_api, monkeypatch):
+    _seed(operation_library_api, [_template("cut-wire", "CUT_WIRE")], [CUT_ROW])
+    from app.modules.references.infrastructure import SqlAlchemyReferenceRepository
+
+    def clash(self, entry):
+        raise IntegrityError("insert", {}, Exception("unique"))
+    monkeypatch.setattr(SqlAlchemyReferenceRepository, "add", clash)
+
+    response = _archive(operation_library_api, "CUT_WIRE")
+
+    assert response.status_code == 409 and "уже в архиве" in response.json()["detail"]
+
+
+def test_the_list_shows_who_and_when_next_to_the_reason(operation_library_api):
+    _seed(operation_library_api, [_template("cut-wire", "CUT_WIRE")], [CUT_ROW])
+    _archive(operation_library_api, "CUT_WIRE", "лишняя")
+
+    [row] = _rows(operation_library_api, True)
+    [card] = _templates(operation_library_api, True)
+
+    for item in (row, card):
+        assert (item["archive_reason"], item["archive_by"]) == ("лишняя", "Администратор") and item["archive_at"].startswith("2026-")
+
+
+def test_a_sheet_save_cannot_move_or_take_an_archived_code():
+    from app.modules.techcards.template_sheet_service import archived_code_problem
+    archived = {"old_op": ""}
+    assert "в архиве" in archived_code_problem("OLD_OP", "OTHER", archived)
+    assert "в архиве" in archived_code_problem("FREE", "OLD_OP", archived)
+    assert "в архиве" in archived_code_problem("", "old_op", archived)
+    assert archived_code_problem("OLD_OP", "OLD_OP", archived) == ""  # the same code: an ordinary save
+    assert archived_code_problem("FREE", "OTHER", archived) == ""

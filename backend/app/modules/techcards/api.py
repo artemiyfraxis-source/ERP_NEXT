@@ -32,8 +32,9 @@ from app.shared.http_auth import (
 from app.modules.references.application import UnitOfWork as ReferencesUnitOfWork
 from app.modules.references.application import FieldEdit
 from app.modules.references.domain import (
-    TERMINAL_TABS, ReferenceValidationError, StaleRecordError, TechOperationTab, archive_key, archived_operations,
+    TERMINAL_TABS, ReferenceValidationError, StaleRecordError, TechOperationTab, archive_key,
 )
+from app.modules.references.application import archived_operation_facts
 from app.workflows.etk_lots import IssuedKitLots
 from app.workflows.new_operation import NewOperationUnitOfWork, create_operation
 from app.workflows.operation_archive import (
@@ -425,12 +426,12 @@ def _operation_norms(references_factory: Callable[[], ReferencesUnitOfWork] | No
     return norms
 
 
-def _archived_operations(references_factory: Callable[[], ReferencesUnitOfWork] | None) -> dict[str, str]:
-    """Casefolded code → reason of the archived operations («В архив»); {} — no references wired."""
+def _archived_operations(references_factory: Callable[[], ReferencesUnitOfWork] | None) -> dict[str, dict[str, str]]:
+    """Casefolded code → {reason, by, at} of the archived operations («В архив»); {} — no references wired."""
     if references_factory is None:
         return {}
     with references_factory() as references_uow:
-        return archived_operations(references_uow.references.list())
+        return archived_operation_facts(references_uow)
 
 
 def operation_grade_reference(
@@ -449,7 +450,7 @@ def operation_grade_reference(
 
 def _operation_card_result(
     card: OperationCardTemplate, *, detail: bool = False, norms: dict[str, dict[str, str]] | None = None,
-    archived: dict[str, str] | None = None,
+    archived: dict[str, dict[str, str]] | None = None,
 ) -> dict:
     controls = sum(1 for step in card.steps if step.kind == "Контроль")
     result = {
@@ -469,7 +470,8 @@ def _operation_card_result(
         "changed_by": card.changed_by,
         "version": card_version(card),
         "archived": archive_key(card.code) in (archived or {}),
-        "archive_reason": (archived or {}).get(archive_key(card.code), ""),
+        **{key: (archived or {}).get(archive_key(card.code), {}).get(source, "")
+           for key, source in (("archive_reason", "reason"), ("archive_by", "by"), ("archive_at", "at"))},
     }
     if detail:
         result["document"] = card.document()
@@ -619,10 +621,15 @@ def save_template_sheet_draft(
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+    references_factory: Annotated[
+        Callable[[], ReferencesUnitOfWork] | None,
+        Depends(optional_references_uow_factory),
+    ],
 ) -> dict:
     return _sheet_run(lambda: save_template_draft(
         uow_factory(), draft_id, title=payload.title, category=payload.category,
         description=payload.description, actor=principal.actor, now=now,
+        archived=_archived_operations(references_factory),
     ))
 
 
@@ -651,8 +658,13 @@ def delete_template_sheet_endpoint(
     principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+    references_factory: Annotated[
+        Callable[[], ReferencesUnitOfWork] | None,
+        Depends(optional_references_uow_factory),
+    ],
 ) -> dict:
-    return _sheet_run(lambda: delete_template_sheet(uow_factory(), template_id, actor=principal.actor, now=now))
+    return _sheet_run(lambda: delete_template_sheet(
+        uow_factory(), template_id, actor=principal.actor, now=now, archived=_archived_operations(references_factory)))
 
 
 @router.put("/techcards/templates/{source_id}")

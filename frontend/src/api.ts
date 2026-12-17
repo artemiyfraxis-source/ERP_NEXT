@@ -2700,6 +2700,8 @@ export interface TechOperationRecord {
   /** БД.ОП: операция в архиве («В архив»); строки архива приходят только с «Показать архив». */
   archived?: boolean;
   archive_reason?: string;
+  archive_by?: string;
+  archive_at?: string;
   /** БД.ОБ / БД.ОП — связи по id (миграция 0171): модель единицы, её вид, «Инструмент» и «Обслуживает»; ячейки БД.ОП → модели. */
   equipment_model_id?: string;
   instrument_id?: string | null;
@@ -2854,6 +2856,9 @@ export interface OperationCardSummary {
   /** «В архив»: карточка архивной операции приходит только с «Показать архив» (`include_archived`). */
   archived?: boolean;
   archive_reason?: string;
+  /** Кто и когда перенёс в архив (последнее «В архив» из журнала). */
+  archive_by?: string;
+  archive_at?: string;
 }
 
 /** «В архив» / «Вернуть»: что показывает окно до подтверждения — где операция используется. */

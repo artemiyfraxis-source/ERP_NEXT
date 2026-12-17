@@ -33,10 +33,12 @@ export function referenceBaseReads(access: ReferenceAccess): Array<() => Promise
       () => referencesApi.equipmentSetupBy(),
       () => techcardsApi.connectorSeries(),
       ...TECH_LISTS.map((tab) => () => referencesApi.techOperations(tab, "", 5000)),
+      () => referencesApi.techOperations("op", "", 5000, false, true),
     );
   }
   if (access.refs || access.measuring) reads.push(() => referencesApi.instruments());
-  if (access.templates) reads.push(() => techcardsApi.templates(), () => techcardsApi.connectorFamilies(), () => techcardsApi.connectorSeries());
+  // The list the tab shows (no archive) and the whole library the generator and the route view read (with the archive).
+  if (access.templates) reads.push(() => techcardsApi.templates(), () => techcardsApi.templates(true), () => techcardsApi.connectorFamilies(), () => techcardsApi.connectorSeries());
   return reads;
 }
 

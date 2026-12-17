@@ -18,6 +18,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from sqlalchemy.exc import IntegrityError
+
 from app.modules.references.application import operation_code
 from app.modules.references.domain import (
     ReferenceEntry, ReferenceKind, ReferenceValidationError, TechOperationTab, archive_key, archived_operations,
@@ -74,7 +76,9 @@ def set_archived(command: ArchiveCommand, uow: NewOperationUnitOfWork) -> dict[s
     with uow:
         uow.serialise()
         rows, sheets = _parts(code, uow)
-        if not rows and not sheets:
+        # «Вернуть» работает и без строки и шаблона: запись архива, оставшаяся без них (шаблон удалили, снимок заменили),
+        # иначе навсегда держала бы код занятым.
+        if command.archive and not rows and not sheets:
             raise ReferenceValidationError(f"Операции «{code}» нет ни в БД.ОП, ни среди шаблонов техкарт")
         key = archive_key(code)
         current = archived_operations(uow.references.list())
@@ -84,7 +88,10 @@ def set_archived(command: ArchiveCommand, uow: NewOperationUnitOfWork) -> dict[s
             raise OperationArchiveConflict(f"Операции «{code}» уже нет в архиве — список устарел, обновите его")
         if command.archive:
             position = len(current)
-            uow.references.add(ReferenceEntry(uuid4(), ReferenceKind.OPERATION_ARCHIVE, code, key, reason, position))
+            try:
+                uow.references.add(ReferenceEntry(uuid4(), ReferenceKind.OPERATION_ARCHIVE, code, key, reason, position))
+            except IntegrityError as error:  # a second «В архив» of the same code, in the same moment
+                raise OperationArchiveConflict(f"Операция «{code}» уже в архиве — список устарел, обновите его") from error
         else:
             reason = current[key]
             uow.references.discard(ReferenceKind.OPERATION_ARCHIVE, key)

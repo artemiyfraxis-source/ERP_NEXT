@@ -28,7 +28,7 @@ from .application import (
     SaveColumnViewCommand, ViewColumn, column_views, save_column_view, material_columns, removed_columns,
     replace_maps, replace_snapshot, add_column, custom_columns, remove_column, set_coax_diameters, set_covering_group, coverings_catalog,
 )
-from .application import MoveRecordCommand, NewDiameters, NewHookup, archived_operation_codes, family_member, move_record, operation_code
+from .application import MoveRecordCommand, NewDiameters, NewHookup, archived_operation_facts, family_member, move_record, operation_code
 from .domain import archive_key
 from .lugs import lug_columns, ter_kind_of
 from .crimps import change_target, change_terminal, crimp_codes, crimp_overview, crimp_targets
@@ -234,6 +234,10 @@ def _sheet_columns(tab: TechOperationTab | None, records: Sequence[TechOperation
     return sheet or list(richest.fields)
 
 
+def _archive_json(fact: dict[str, str]) -> dict[str, str]:
+    return {"archive_reason": fact["reason"], "archive_by": fact["by"], "archive_at": fact["at"]}
+
+
 @router.get("/tech-operations")
 def tech_operations(
     _principal: Annotated[Principal, Depends(references_view_principal)],
@@ -256,7 +260,7 @@ def tech_operations(
         tab = ter_tab(ter_kind)
     with uow_factory() as uow:
         records = uow.tech_operations.list(tab=tab_family(tab) if family and tab is not None else tab, query=q, limit=limit)
-        archived = archived_operation_codes(uow) if tab == TechOperationTab.OPERATION else {}
+        archived = archived_operation_facts(uow) if tab == TechOperationTab.OPERATION else {}
         if archived and not include_archived:
             records = [item for item in records if archive_key(operation_code(item.fields)) not in archived]
         metadata = uow.tech_operations.metadata()
@@ -306,7 +310,7 @@ def tech_operations(
             # «Терминалы»: the contact card by protocol v5.2, read from the record as the generator reads it.
             **({"card": terminal_card(item.fields)} if item.tab in TERMINAL_TABS else {}),
             **({"equipment_model_id": str(item.equipment_model_id)} if item.equipment_model_id else {}),
-            **({"archived": True, "archive_reason": archived[archive_key(operation_code(item.fields))]}
+            **({"archived": True, **_archive_json(archived[archive_key(operation_code(item.fields))])}
                if archived and archive_key(operation_code(item.fields)) in archived else {}),
             **extras.get(item.id, {}),
         } for item in records],

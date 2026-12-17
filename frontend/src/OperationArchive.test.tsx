@@ -118,3 +118,22 @@ it("offers the archive switch and the action only with both rights", async () =>
   expect(screen.queryByRole("checkbox", { name: "Выбрать: OLD_OP" })).toBeNull();
   expect(screen.queryByRole("button", { name: "В архив" })).toBeNull();
 });
+
+it("tells the header counter how many rows the table shows in both switch positions", async () => {
+  const calls: string[] = [];
+  stubPage(calls);
+  const counts: number[] = [];
+  render(<TechcardsPage principal={principal} view="templates" embedded onCount={(n) => counts.push(n)} />);
+  await screen.findByText("KEEP");
+  fireEvent.click(screen.getByRole("checkbox", { name: "Выбрать: OLD_OP" }));
+  fireEvent.click(await screen.findByRole("button", { name: "В архив" }));
+  const dialog = await screen.findByRole("dialog", { name: "В архив: OLD_OP" });
+  await within(dialog).findByText("P-1");
+  fireEvent.click(within(dialog).getByRole("button", { name: "В архив" }));
+  await waitFor(() => expect(screen.queryByText("OLD_OP")).toBeNull());
+  expect(counts.at(-1)).toBe(1);
+  fireEvent.click(screen.getByLabelText("Показать архив"));
+  await screen.findByText("OLD_OP");
+  await waitFor(() => expect(counts.at(-1)).toBe(2));
+  expect(screen.getByText("Причина архива")).toBeInTheDocument();
+});

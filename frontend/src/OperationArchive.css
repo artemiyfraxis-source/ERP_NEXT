@@ -1,9 +1,5 @@
 /* «В архив» / «Вернуть из архива» операции: окно с тем, где операция используется. */
 .oa-window { display: grid; gap: 12px; }
-.oa-head { display: flex; align-items: center; gap: 10px; }
-.oa-head h2 { margin: 0; font-size: 16px; font-weight: 600; flex: 1; }
-.oa-x { min-width: 32px; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted-foreground); font-size: 20px; cursor: pointer; }
-.oa-x:hover, .oa-x:focus-visible { background: var(--accent); color: var(--foreground); }
 .oa-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 16px; margin: 0; }
 .oa-facts div { display: grid; gap: 2px; }
 .oa-facts dt { color: var(--muted-foreground); font-size: 12px; }
@@ -13,8 +9,9 @@
 .oa-reason { display: grid; gap: 4px; }
 .oa-reason textarea { min-height: 56px; resize: vertical; }
 .oa-actions { display: flex; justify-content: flex-end; gap: 8px; }
-@media (pointer: coarse) { .oa-actions button { min-height: 44px; } .oa-x { min-width: 44px; min-height: 44px; } }
-.oa-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; cursor: pointer; }
+@media (pointer: coarse) { .oa-actions button { min-height: 44px; } }
+.oa-switch { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; cursor: pointer; }
+.oa-switch input { width: auto; min-width: 0; height: auto; margin: 0; padding: 0; }
 @media (pointer: coarse) { .oa-switch { min-height: 40px; } }
 /* Строка архивной операции в таблице: тише остальных, но читается. */
 tr.is-archived td { color: var(--muted-foreground); }

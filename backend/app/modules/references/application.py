@@ -1058,6 +1058,25 @@ def archived_operation_codes(uow: UnitOfWork) -> dict[str, str]:
     return archived_operations(references.list()) if references is not None else {}
 
 
+def archived_operation_facts(uow: UnitOfWork) -> dict[str, dict[str, str]]:
+    """Casefolded code → {reason, by, at} of every archived operation: the reason is the entry's, who and when come from
+    the journal event of the last «В архив» of that code (empty where the journal is not reachable)."""
+    reasons = archived_operation_codes(uow)
+    facts = {key: {"reason": reason, "by": "", "at": ""} for key, reason in reasons.items()}
+    session = getattr(uow, "session", None)
+    if not facts or session is None:
+        return facts
+    from sqlalchemy import select
+    from app.shared.persistence import AuditEventRow
+    events = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "references.operation_archived")
+                             .order_by(AuditEventRow.occurred_at))
+    for event in events:
+        key = archive_key(str((event.details or {}).get("code") or ""))
+        if key in facts:
+            facts[key].update(by=event.actor_name, at=event.occurred_at.isoformat())
+    return facts
+
+
 def archived_code_message(code: str, reason: str = "") -> str:
     """The refusal of a new row / card under the code of an archived operation: where the old one is and what to do."""
     why = f" (причина: {reason})" if reason else ""

@@ -180,7 +180,7 @@ it("shows the operation library and opens a structured template", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [] });
-    if (path === "/api/techcards/templates") return json({
+    if (path.split("?")[0] === "/api/techcards/templates") return json({
       items: [{ id: "cut", code: "CUT_WIRE_auto", side: "", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Резка", steps: 1, tooling: 1 }],
     });
     if (path === "/api/techcards/templates/cut") return json({
@@ -209,7 +209,7 @@ it("shows connector housing pin layout on an installation operation", async () =
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [withHousing] });
     if (path === `/api/techcards/projects/${withHousing.id}`) return json(withHousing);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.endsWith("/revisions")) return json({ items: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -231,7 +231,7 @@ it("NAV-1: «Шаблоны техкарт» shows only the operation library", 
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     paths.push(path);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [
       { id: "cut", code: "CUT_WIRE_auto", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Резка", steps: 1, tooling: 1 },
     ] });
     throw new Error(`Unexpected request: ${path}`);
@@ -464,7 +464,7 @@ const libraryItems = [
 it("groups the library by category chips with counts, catalog meta and step-text search (openTcRecords)", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     throw new Error(`Unexpected request: ${path}`);
   });
 
@@ -499,7 +499,7 @@ it("shows a template as a techcard sheet and saves an edit with who/when (portal
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path === "/api/techcards/templates/cut" && init?.method === "PUT") {
       sent = JSON.parse(String(init.body));
       return json({ ...detail, version: "v2", changed_at: "2026-09-29T10:00:00+03:00", changed_by: "Инженер",
@@ -547,7 +547,7 @@ it("edits a template sheet through a draft and saves it (portalTcTplDraft → po
     const path = String(input);
     const method = init?.method ?? "GET";
     calls.push({ path, method, body: init?.body ? JSON.parse(String(init.body)) : null });
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path === "/api/techcards/template-sheets") return json({ list: [sheet], drafts: [] });
     if (path === "/api/techcards/template-sheets/drafts" && method === "POST") return json(draft, 201);
     if (path === "/api/techcards/template-sheets/drafts/d1" && method === "PUT") return json(draft);
@@ -584,7 +584,7 @@ it("creates a new template draft, drops a draft and deletes a template sheet", a
     const path = String(input);
     const method = init?.method ?? "GET";
     calls.push(`${method} ${path}`);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path === "/api/techcards/template-sheets") return json({ list: sheets, drafts });
     if (path === "/api/techcards/template-sheets/drafts/d2" && method === "DELETE") { drafts = []; return json({ dropped: true }); }
     if (path === "/api/techcards/template-sheets/strip" && method === "DELETE") { sheets = []; return json({ deleted: true, id: "strip", title: sheet.title }); }
@@ -628,7 +628,7 @@ it("TCT-1: a stale draft says so at open, is read-only and «Открыть ли
     const path = String(input);
     const method = init?.method ?? "GET";
     calls.push(`${method} ${path}`);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path === "/api/techcards/template-sheets") return json({ list: [sheet], drafts: [] });
     if (path === "/api/techcards/template-sheets/drafts" && method === "POST") return json(opened++ === 0 ? stale : fresh, 201);
     if (path === "/api/techcards/template-sheets/drafts/d-old" && method === "DELETE") return json({ dropped: true });
@@ -668,7 +668,7 @@ it("TCT-1: ✏️ on a sheet with an open draft shows «Открыт ваш че
     description: "", createdAt: "2026-12-08T14:05:00", createdBy: "Орлова", updatedAt: "2026-12-08T14:20:00", rows: [["SDR_tin | Лужение"], ["Инструмент", "1", "ЧЕРНОВАЯ ПРАВКА"]], reopened: true, stale: false };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path === "/api/techcards/template-sheets") return json({ list: [sheet], drafts: [kept] });
     if (path === "/api/techcards/template-sheets/drafts" && init?.method === "POST") return json(kept, 201);
     throw new Error(`Unexpected request: ${path}`);
@@ -691,7 +691,7 @@ it("REFB-01: a template sheet used by ETKs shows the cards and offers no delete"
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     calls.push(`${init?.method ?? "GET"} ${path}`);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path === "/api/techcards/template-sheets") return json({ list: [sheet], drafts: [] });
     if (path === "/api/techcards/template-sheets/ins-tut/usage") return json({ id: "ins-tut", title: sheet.title, cards: [
       { id: "c1", project: "708К.2", item: "КБ1", status: "Выдана" }, { id: "c2", project: "621К.2", item: "КБ1", status: "Черновик" },
@@ -723,7 +723,7 @@ it("merges БД.ОП into the operation cards: op-only codes get a card and ever
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     paths.push(path);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: ops });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -752,7 +752,7 @@ it("ЭТК-3/ЭТК-6: an issued techcard shows a status chip and keeps the gene
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [issued] });
     if (path === `/api/techcards/projects/${issued.id}`) return json(issued);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.endsWith("/revisions")) return json({ items: [] });
     if (path.includes("/kitsets/")) return json({ detail: "нет набора" }, 404);
     throw new Error(`Unexpected request: ${path}`);
@@ -789,7 +789,7 @@ it("edits БД.ОП right in the operations table: the time cell and the machine
   ];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path.startsWith("/api/references/tech-operations?tab=ob")) return json({ metadata: null, records: ob });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: opRows });
     const id = path.match(/tech-operations\/(o\d)$/)?.[1];
@@ -824,7 +824,7 @@ it("«Операции»: профессия и разряд комплекта 
   const rows = [opRows[0], { ...opRows[1], fields: { ...opRows[1].fields, opProfession: "Оператор лазерной установки" } }];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path.startsWith("/api/references/tech-operations?tab=ob")) return json({ metadata: null, records: [] });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: rows });
     const id = path.match(/tech-operations\/(o\d)$/)?.[1];
@@ -856,7 +856,7 @@ it("«Операции»: the cyclogram is open in the table — «Подгот�
     "Скорость проката, сек/м": "", "Скорость работы инструмента": "3,0", "Кол-во операций инструмента": "1" } };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path.startsWith("/api/references/tech-operations?tab=ob")) return json({ metadata: null, records: [] });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: [...opRows, crimp] });
     if (path.endsWith("/tech-operations/o3") && init?.method === "PATCH") {
@@ -892,7 +892,7 @@ it("an operation without a template opens, edits its parameters and sends only t
   const patches: Array<{ edits: Array<Record<string, string>> }> = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: opRows });
     if (path === "/api/references/tech-operations/o2" && init?.method === "PATCH") {
       const body = JSON.parse(String(init.body));
@@ -930,7 +930,7 @@ it("one «Править» edits the template and the parameters; an unchanged t
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     calls.push(`${init?.method ?? "GET"} ${path}`);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: opRows });
     if (path === "/api/techcards/templates/cut") return json(detail);
     if (path === "/api/references/tech-operations/o1" && init?.method === "PATCH") {
@@ -962,7 +962,7 @@ it("a «Погонная» operation shows its machine nodes and the piece time 
   } };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: [crimp] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -983,7 +983,7 @@ it("«Операции»: «+ Столбец» of БД.ОП — the own column s
   const own = opRows.map((row) => ({ ...row, fields: { ...row.fields, Полка: row.id === "o2" ? "Б-1" : "" } }));
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: ["Номер", "Полка"], custom_columns: ["Полка"], records: own });
     if (path.startsWith("/api/references/tech-operations/") && init?.method === "PATCH") {
       patches.push({ path, body: JSON.parse(String(init.body)) });
@@ -1013,7 +1013,7 @@ it("«Операции»: «+ Столбец» of БД.ОП — the own column s
 it("«Операции»: no own-column tools without the reference edit right", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, custom_columns: ["Полка"], records: opRows });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -1084,7 +1084,7 @@ it("TC-PAGE: ?op=<код> opens that operation card over the table", async () =>
   window.history.replaceState({}, "", "/?section=tctemplates&op=LASER_MARK");
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: opRows });
     throw new Error(`Unexpected request: ${path}`);
   });
