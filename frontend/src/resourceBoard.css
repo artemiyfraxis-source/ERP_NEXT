@@ -148,11 +148,14 @@
 .rb-dl.late { color: var(--tone-danger); }
 .rb-dl.soon { color: var(--tone-warn); }
 .rb-dl.ok { color: var(--muted-foreground); }
-.rb-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-left: 18px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.rb-auto { margin-left: auto; }
-.rb-open { padding: 0; font-size: 12px; white-space: nowrap; margin-left: auto; }
-.rb-meta .rb-open { padding: 0; min-height: 0; line-height: 18px; }
-.rb-meta .rb-auto + .rb-open { margin-left: 0; }
+/* Строка проекта: счёт слева (переносится сам), «Автораспределить» и «Открыть проект» — в своих колонках у правого края,
+   на одном месте у всех проектов (PROD-26). */
+.rb-meta { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 8px; padding-left: 18px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.rb-meta .rb-free { grid-column: 1; }
+.rb-meta .rb-auto { grid-column: 2; }
+.rb-open { padding: 0; font-size: 12px; white-space: nowrap; }
+.rb-meta .rb-open { grid-column: 3; padding: 0; min-height: 0; line-height: 18px; }
+.rb-meta .rb-auto-why { grid-column: 1 / -1; font-size: 12px; }
 .rb-stuck { padding-left: 18px; font-size: 12px; color: var(--tone-warn); }
 .rb-pr.stop { flex-direction: row; align-items: center; justify-content: space-between; padding: 6px 12px; background: #fbf8f7; cursor: default; }
 .rb-pr.stop .rb-pr-n { color: #8a9396; font-size: 13px; }

@@ -42,9 +42,11 @@ export type ProjectRow = {
   customer: string;
   deadline: string;
   late: boolean;
-  /** Не назначено ПФ и их норма, часы. */
+  /** Не назначено ПФ и их норма, часы: из доски проекта (задания и будущие задания), пока она не загружена — из заданий. */
   free: number;
   hours: number;
+  /** КБ к запуску без задания, чьи ПФ ещё не посчитаны (доска проекта не загружена): /launchable считает операции ЭТК, не ПФ. */
+  newKb: number;
   /** Что стоит и почему (из «Сегодня»). */
   stuck: string[];
   /** Блокер проекта (СТОП, ОЖИД КОМПЛ…) или «ХОЛД» — строка серая, без раскрытия. */
@@ -53,7 +55,25 @@ export type ProjectRow = {
 
 const HOLD = "ХОЛД";
 
-export function projectRows(props: Pick<ResourceProjectsProps, "tasks" | "ready" | "tiles" | "projectDeadlines" | "stuck" | "today">): ProjectRow[] {
+/** Введённый тираж будущей КБ проекта вне 1…N: автораспределение с ним не считают (подсказка — текстом). */
+export function runProblem(board: BoardData | null | undefined, runs: Record<string, string>): string {
+  for (const task of board?.future ?? []) {
+    const run = typedRun(task.quantity, runs[task.techcard_id ?? ""]);
+    if (!run.valid) return `Тираж ${taskItemLabel(task)} — от 1 до ${run.full} шт: исправьте, чтобы автораспределить`;
+  }
+  return "";
+}
+
+/** Не назначенные ПФ доски проекта и их норма: свободные операции заданий + все ПФ будущих заданий (как строки КБ). */
+function boardFree(board: BoardData) {
+  const ops = [
+    ...board.tasks.flatMap((task) => freeOperations(task)),
+    ...board.future.flatMap((task) => task.operations),
+  ];
+  return { free: ops.length, seconds: ops.reduce((sum, op) => sum + op.norm_seconds, 0) };
+}
+
+export function projectRows(props: Pick<ResourceProjectsProps, "tasks" | "ready" | "tiles" | "projectDeadlines" | "stuck" | "today"> & { boards?: ResourceProjectsProps["boards"] }): ProjectRow[] {
   const live = props.tasks.filter((task) => task.status !== "Отменено");
   const waiting = waitingLaunchable(props.ready, live);
   const now = new Date(`${props.today}T12:00:00`).getTime();
@@ -73,8 +93,13 @@ export function projectRows(props: Pick<ResourceProjectsProps, "tasks" | "ready"
   const rows = projects.map((project): ProjectRow => {
     const tile = tileOf(project);
     const own = live.filter((task) => task.project === project);
-    const free = own.reduce((sum, task) => sum + freeOperations(task).length, 0) + waiting.filter((item) => item.project === project).reduce((sum, item) => sum + (item.operations || 0), 0);
-    const seconds = own.reduce((sum, task) => sum + freeOperations(task).reduce((acc, op) => acc + op.norm_seconds, 0), 0);
+    // Доска проекта загружена — счёт по ней (ровно сумма строк КБ); нет — свободные ПФ заданий и число КБ к запуску.
+    const board = props.boards?.[project];
+    const counted = board ? boardFree(board) : {
+      free: own.reduce((sum, task) => sum + freeOperations(task).length, 0),
+      seconds: own.reduce((sum, task) => sum + freeOperations(task).reduce((acc, op) => acc + op.norm_seconds, 0), 0),
+    };
+    const newKb = board ? 0 : waiting.filter((item) => item.project === project).length;
     const plan = props.projectDeadlines[project.toLowerCase()];
     const deadline = plan?.deadline || own.filter((task) => task.status !== "Выполнено").map((task) => task.deadline).filter(Boolean).sort()[0]
       || waiting.filter((item) => item.project === project).map((item) => item.deadline).filter(Boolean).sort()[0] || "";
@@ -83,13 +108,23 @@ export function projectRows(props: Pick<ResourceProjectsProps, "tasks" | "ready"
     return {
       project, customer: tile?.customer || waiting.find((item) => item.project === project && item.customer)?.customer || "",
       deadline: deadline ? deadline.slice(0, 10) : "", late: Boolean(deadline) && deadline.slice(0, 10) < props.today,
-      free, hours: seconds / 3600, stuck: Array.from(new Set(stuck)), stopped: tile?.blocker || holdStatus,
+      free: counted.free, hours: counted.seconds / 3600, newKb, stuck: Array.from(new Set(stuck)), stopped: tile?.blocker || holdStatus,
     };
   });
   return rows.sort((a, b) => (a.deadline || "9999").localeCompare(b.deadline || "9999") || a.project.localeCompare(b.project, "ru"));
 }
 
 const hoursText = (value: number) => `${value.toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ч`;
+const hasWork = (row: ProjectRow) => row.free > 0 || row.newKb > 0;
+
+/** «не назначено 3 ПФ · 2 ч · КБ к запуску: 1» — ПФ, часы и ещё не раскрытые КБ к запуску. */
+function freeText(free: number, hours: number, newKb: number) {
+  const parts = [
+    ...(free ? [`не назначено ${free} ПФ${hours > 0 ? ` · ${hoursText(hours)}` : ""}`] : []),
+    ...(newKb ? [`КБ к запуску: ${newKb}`] : []),
+  ];
+  return parts.join(" · ");
+}
 
 function deadlineClass(row: ProjectRow, today: string) {
   if (!row.deadline) return "ok";
@@ -104,9 +139,10 @@ export function ResourceProjects(props: ResourceProjectsProps) {
   const [query, setQuery] = useState("");
   const all = projectRows(props);
   const matches = (row: ProjectRow) => !query.trim() || row.project.toLowerCase().includes(query.trim().toLowerCase());
-  const active = all.filter((row) => !row.stopped && matches(row) && (!onlyFree || row.free > 0));
+  const active = all.filter((row) => !row.stopped && matches(row) && (!onlyFree || hasWork(row)));
   const stopped = all.filter((row) => row.stopped && matches(row));
-  const totalFree = all.filter((row) => !row.stopped).reduce((sum, row) => sum + row.free, 0);
+  const working = all.filter((row) => !row.stopped);
+  const totalText = freeText(working.reduce((sum, row) => sum + row.free, 0), 0, working.reduce((sum, row) => sum + row.newKb, 0));
 
   function kbRows(project: string) {
     const board = boards[project];
@@ -144,8 +180,6 @@ export function ResourceProjects(props: ResourceProjectsProps) {
           {future && task.warnings?.length ? <small className="rb-kb-warn">{task.warnings.join("; ")}</small> : null}
           {lock && <small className="rb-kb-lock">в {task.handed_to}: назначает площадка</small>}
           <span className="rb-kb-acts">
-            {canEdit && !finished && !lock && freeCount > 0 && <button type="button" className="secondary small" disabled={autoplanBusy || busy}
-              aria-label={`Автораспределить ${label}`} onClick={() => props.onAutoplan({ project, kb: { taskId: future ? null : task.id, techcardId: task.techcard_id ?? null } })}>Автораспределить</button>}
             {canEdit && task.handed_to && !task.delivered && <button type="button" className="secondary small" disabled={busy}
               onClick={() => props.onHandBack(task)}>Вернуть на распределение</button>}
           </span>
@@ -162,7 +196,7 @@ export function ResourceProjects(props: ResourceProjectsProps) {
   return <aside className="panel rb-projects" aria-label="Проекты">
     <div className="rb-p-head">
       <h2>Проекты</h2>
-      <span className="rb-count">{totalFree ? `не назначено ${totalFree} ПФ` : "всё распределено"}</span>
+      <span className="rb-count">{totalText || "всё распределено"}</span>
     </div>
     <div className="rb-p-tools">
       <input className="rb-search" type="search" placeholder="№ проекта" aria-label="Поиск проекта" value={query} onChange={(event) => setQuery(event.target.value)} />
@@ -172,6 +206,7 @@ export function ResourceProjects(props: ResourceProjectsProps) {
       {!all.length && <div className="empty">Проектов с выданной техкартой пока нет.</div>}
       {active.map((row) => {
         const opened = open.includes(row.project);
+        const problem = runProblem(boards[row.project], runs);
         return <div key={row.project} className="rb-pr-block">
           <div className={`rb-pr${opened ? " open" : ""}`}>
             <button type="button" className="rb-pr-main" aria-expanded={opened} aria-label={`Проект ${row.project}`} onClick={() => props.onToggle(row.project)}>
@@ -183,12 +218,13 @@ export function ResourceProjects(props: ResourceProjectsProps) {
               {row.customer && <span className="rb-cu">{row.customer}</span>}
             </button>
             <div className="rb-meta">
-              {row.free
-                ? <span className="rb-muted">не назначено {row.free} ПФ{row.hours > 0 ? ` · ${hoursText(row.hours)}` : ""}</span>
-                : <span className="rb-ok">всё распределено</span>}
-              {canEdit && row.free > 0 && <button type="button" className="secondary small rb-auto" disabled={autoplanBusy || busy}
-                aria-label={`Автораспределить проект ${row.project}`} onClick={() => props.onAutoplan({ project: row.project })}>Автораспределить</button>}
+              {hasWork(row)
+                ? <span className="rb-muted rb-free">{freeText(row.free, row.hours, row.newKb)}</span>
+                : <span className="rb-ok rb-free">всё распределено</span>}
+              {canEdit && hasWork(row) && <button type="button" className="secondary small rb-auto" disabled={autoplanBusy || busy || Boolean(problem)}
+                title={problem || undefined} aria-label={`Автораспределить проект ${row.project}`} onClick={() => props.onAutoplan({ project: row.project })}>Автораспределить</button>}
               {props.canOpenProject && <button type="button" className="link-button rb-open" onClick={() => props.onOpenProject(row.project)}>Открыть проект</button>}
+              {canEdit && problem && <span className="danger-text rb-auto-why">{problem}</span>}
             </div>
             {row.stuck.length > 0 && <div className="rb-stuck" title={row.stuck.join("\n")}>стоит: {row.stuck[0]}{row.stuck.length > 1 ? ` и ещё ${row.stuck.length - 1}` : ""}</div>}
           </div>

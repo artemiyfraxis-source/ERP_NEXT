@@ -20,6 +20,7 @@ from .api import (MachineBindingPayload, _box_result, _number, _result, closed_k
 from .resource_assignments import MachineBinding
 from .application import UnitOfWork, open_work
 from .autoplan_api import _handle, _techcards, references_uow_factory
+from .cutting import kind_name, recipe_kind
 from .board import (
     BoardAssignCommand,
     BoardItem,
@@ -233,7 +234,9 @@ def handover_check(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     """Перед «Отдать в ЖУК» (окно подтверждения): open_work — начатые и не сданные работы (пока они есть, сервер
-    передачу отклонит 409), kit_issued — комплект задания уже выдан в цех (при передаче его переносят руками)."""
+    передачу отклонит 409), kit_issued — комплект задания уже выдан в цех (при передаче его переносят руками),
+    cutting_groups — группы резки, где строки задания ещё стоят (их площадка; передача на другую площадку откажет, пока
+    строку не отделили от группы — walk 17.12, PROD-18)."""
     with uow_factory() as uow:
         task = uow.production.get(task_id)
         if task is None:
@@ -241,7 +244,27 @@ def handover_check(
         started = open_work((task,), uow).get(task.id, [])
         materials = getattr(uow, "materials", None)
         issued = bool(task.fulfillment_request_id) and materials is not None             and task.fulfillment_request_id in materials.issued_requests((task.fulfillment_request_id,))
-    return {"open_work": started, "kit_issued": issued}
+        groups = _cutting_groups(uow, task.id)
+    return {"open_work": started, "kit_issued": issued, "cutting_groups": groups}
+
+
+def _cutting_groups(uow: UnitOfWork, task_id: UUID) -> list[dict]:
+    """Не отменённые группы резки с активной строкой задания: номер, вид резки словами, площадка и состояние группы."""
+    cutting = getattr(uow, "cutting", None)
+    if cutting is None:
+        return []
+    result = []
+    for group in cutting.list(task_ids=[task_id]):
+        if group.state == "cancelled":
+            continue
+        kind = recipe_kind(group.recipe)
+        try:
+            name = kind_name(kind, group.recipe_version)
+        except KeyError:
+            name = ""
+        result.append({"id": str(group.id), "number": group.number, "kind": kind, "kind_name": name,
+                       "site": group.site, "state": group.state})
+    return result
 
 
 @router.post("/assign")

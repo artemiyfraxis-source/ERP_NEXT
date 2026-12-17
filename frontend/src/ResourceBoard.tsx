@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   ApiError, failureText, kitsetsApi, productionApi,
-  type BoardAssignItem, type BoardData, type BoardTask, type KitsetTile, type ProductionAbsence, type ProductionLaunchable, type ProductionMachineBinding,
+  type BoardAssignItem, type BoardAssignResult, type BoardData, type BoardTask, type KitsetTile, type ProductionAbsence, type ProductionLaunchable, type ProductionMachineBinding,
   type ProductionOperation, type ProductionOperator, type ProductionResources, type ProductionShift, type ProductionSkill, type ProductionTask,
 } from "./api";
 import { boardMoveApi, rebaseSteps, versionsBefore, type BoardMoveResult } from "./boardMoveApi";
 import { formatDayMonth } from "./format";
 import {
-  DEFAULT_SHIFT, firstFreeStart, installers, isoDay, mondayOf, periodLabel, rangeDays, removalChanges, requestedAt, SCALE_LABEL, scaleStep,
+  DEFAULT_SHIFT, firstFreeStart, inRange, installers, isoDay, loadWindow, mondayOf, periodLabel, rangeDays, removalChanges, requestedAt, SCALE_LABEL, scaleStep,
   typedRun, withRun, addDays, sharesOf, shopDay, type GanttScale, type ProjectDeadlines,
 } from "./masterBoardModel";
 import { PageWindow } from "./PageWindow";
@@ -18,7 +18,7 @@ import { productionTodayApi, type ShopToday } from "./productionTodayApi";
 import { taskItemLabel, windowText } from "./productionGraph";
 import { urlParam } from "./navigation";
 import { ResourceGantt } from "./ResourceGantt";
-import { ResourceProjects } from "./ResourceProjects";
+import { ResourceProjects, runProblem } from "./ResourceProjects";
 import { ResourceScheme } from "./ResourceScheme";
 import { DRAG_PF, type AutoplanScope, type KbRef, type PfCandidate, type PfKey, type PlanContext, type UndoStep } from "./resourceBoardTypes";
 import { useBoardAutoplan } from "./useBoardAutoplan";
@@ -53,10 +53,55 @@ type MachineRequest = {
   id: number; items: BoardAssignItem[]; resources: Array<ProductionResources | null>; operator: string; start: string;
   save: (bindings: Array<ProductionMachineBinding[] | undefined>) => Promise<unknown>;
 };
-type Toast = { text: string; stale?: boolean };
+/** Тост действия: «Отменить» в нём отменяет ровно `step` — шаг этого действия (нет шага — отменить нельзя, текст говорит почему). */
+type Toast = { text: string; step?: UndoStep; stale?: boolean };
 
 const REFRESH_MS = 60_000;
 const STALE = "Доска изменилась — обновите";
+const JUST_LAUNCHED = "КБ только что запущена — обновляю доску";
+const NO_UNDO = "отменить нельзя";
+
+/** Подпись заданий проекта (id:версия): доска проекта перечитывается, только когда она меняется (PROD-25). */
+function projectSignatures(tasks: ProductionTask[]) {
+  const result = new Map<string, string[]>();
+  for (const task of tasks) result.set(task.project, [...(result.get(task.project) ?? []), `${task.id}:${task.version}:${task.status}`]);
+  return new Map(Array.from(result, ([project, items]) => [project, items.sort().join(",")]));
+}
+
+/** Задания ответа назначения — в доску проекта сразу, до перечитывания: созданное задание КБ заменяет её будущее задание,
+ *  и следующий бросок идёт уже по id операции (PROD-08). Группа оборудования операций — от прежней строки доски. */
+export function mergeAssigned(boards: Record<string, BoardData | null | undefined>, tasks: ProductionTask[]) {
+  let next = boards;
+  for (const task of tasks) {
+    const board = next[task.project];
+    if (!board) continue;
+    const existing = board.tasks.find((item) => item.id === task.id);
+    const template = existing ?? board.future.find((item) => item.techcard_id && item.techcard_id === task.techcard_id);
+    const merged: BoardTask = {
+      ...task, pending: false,
+      operations: task.operations.map((op) => ({
+        ...op,
+        equipment: (template?.operations.find((item) => item.id === op.id) ?? template?.operations.find((item) => item.position === op.position))?.equipment
+          ?? { key: "", label: "", limited: false },
+      })),
+    };
+    next = {
+      ...next,
+      [task.project]: {
+        ...board,
+        tasks: existing ? board.tasks.map((item) => (item.id === task.id ? merged : item)) : [...board.tasks, merged],
+        future: existing ? board.future : board.future.filter((item) => item.techcard_id !== task.techcard_id),
+      },
+    };
+  }
+  return next;
+}
+
+/** «techcard:position» ключа ПФ будущего задания. */
+function cardPosition(key: PfKey): { techcardId: string; position: number } | null {
+  const match = /^(.+):(\d+)$/.exec(key);
+  return match ? { techcardId: match[1], position: Number(match[2]) } : null;
+}
 
 function hhmm(moment: number) {
   return formatServerClock(moment);
@@ -75,7 +120,6 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const [open, setOpen] = useState<string[]>(urlProject ? [urlProject] : []);
   const [selectedKb, setSelectedKb] = useState<{ project: string; taskId: string; techcardId?: string | null } | null>(null);
   const [boards, setBoards] = useState<Record<string, BoardData | null | undefined>>({});
-  const [boardTick, setBoardTick] = useState(0);
   const [runs, setRuns] = useState<Record<string, string>>({});
   const [selectedPf, setSelectedPf] = useState<PfKey | null>(null);
   const [focusPf, setFocusPf] = useState<PfKey | null>(null);
@@ -123,25 +167,49 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   }, [loadToday, viewerSite, siteChoice, planVersion]);
 
   useEffect(() => { kitsetsApi.list("upd").then(setTiles).catch(() => setTiles({ items: [], statuses: [] })); }, []);
+  // КБ к запуску меняются, только когда задание появилось или ушло (не на каждую версию задания).
+  const launchKey = live.map((task) => task.id).sort().join(",");
   useEffect(() => {
     if (!canEdit) return;
     let alive = true;
     productionApi.launchable().then((result) => { if (alive) setReady(result.items); }).catch(() => { if (alive) setReady([]); });
     return () => { alive = false; };
-  }, [canEdit, tasks, boardTick]);
+  }, [canEdit, launchKey]);
 
-  // Доски открытых проектов и проекта выбранной КБ: операции с выданной техкартой и будущие задания.
+  // Доски открытых проектов и проекта выбранной КБ: операции с выданной техкартой и будущие задания. Проект читается при
+  // раскрытии и потом — только когда изменились его задания (действие → одно перечитывание одного проекта, PROD-25).
   const wanted = Array.from(new Set([...open, selectedKb?.project ?? ""].filter(Boolean)));
   const wantedKey = wanted.join("|");
-  useEffect(() => {
-    let alive = true;
-    for (const project of wantedKey ? wantedKey.split("|") : []) {
-      productionApi.board(project)
-        .then((result) => { if (alive) setBoards((old) => ({ ...old, [project]: { project, tasks: result.tasks ?? [], future: result.future ?? [], skipped: result.skipped ?? [] } })); })
-        .catch(() => { if (alive) setBoards((old) => ({ ...old, [project]: null })); });
+  const signatures = useMemo(() => projectSignatures(tasks), [tasks]);
+  const signaturesRef = useRef(signatures);
+  signaturesRef.current = signatures;
+  const loadedAt = useRef<Map<string, string>>(new Map());
+  const boardTicket = useRef<Map<string, number>>(new Map());
+  const shownProjects = useRef<Set<string>>(new Set());
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const loadBoard = useCallback(async (project: string): Promise<BoardData | null> => {
+    const ticket = (boardTicket.current.get(project) ?? 0) + 1;
+    boardTicket.current.set(project, ticket);
+    loadedAt.current.set(project, signaturesRef.current.get(project) ?? "");
+    try {
+      const result = await productionApi.board(project);
+      const board: BoardData = { project, tasks: result.tasks ?? [], future: result.future ?? [], skipped: result.skipped ?? [] };
+      if (mounted.current && boardTicket.current.get(project) === ticket) setBoards((old) => ({ ...old, [project]: board }));
+      return board;
+    } catch {
+      if (mounted.current && boardTicket.current.get(project) === ticket) setBoards((old) => ({ ...old, [project]: null }));
+      return null;
     }
-    return () => { alive = false; };
-  }, [wantedKey, planVersion, boardTick]);
+  }, []);
+  useEffect(() => {
+    const list = wantedKey ? wantedKey.split("|") : [];
+    for (const project of list) {
+      const fresh = !shownProjects.current.has(project);
+      if (fresh || loadedAt.current.get(project) !== (signatures.get(project) ?? "")) void loadBoard(project);
+    }
+    shownProjects.current = new Set(list);
+  }, [wantedKey, signatures, loadBoard]);
 
   // Выбранная КБ: задание или будущее задание доски (тираж — как ввёл мастер).
   const futureTasks: BoardTask[] = useMemo(() => Object.values(boards).flatMap((board) => board?.future ?? [])
@@ -168,20 +236,62 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     [people, live, workShift, holidays, absences, skills, now]);
   const nodes = useMemo(() => (kb ? pfNodes(kb.task, plan) : []), [kb, plan]);
   const candidates: PfCandidate[] = useMemo(() => (kb && selectedPf ? fastestFor(selectedPf, nodes, kb.task, plan) : []), [kb, selectedPf, nodes, plan]);
+  const boardTasks: BoardTask[] = useMemo(() => Object.values(boards).flatMap((board) => board?.tasks ?? []), [boards]);
+
+  // Ключ ПФ меняется, когда будущее задание КБ стало заданием (и обратно после «Отменить»). Выбор ПФ и бросок держатся за
+  // техкарту и этап: перечитывание доски посреди выбора или переноса их не теряет.
+  const identities = useRef<Map<PfKey, { techcardId: string; position: number }>>(new Map());
+  for (const item of [...boardTasks, ...futureTasks]) {
+    if (!item.techcard_id) continue;
+    for (const op of item.operations) identities.current.set(pfKey(item, op.position, op.id), { techcardId: item.techcard_id, position: op.position });
+  }
+  const identityOf = (key: PfKey) => identities.current.get(key) ?? cardPosition(key);
+  useEffect(() => {
+    if (!selectedPf || !nodes.length || nodes.some((node) => node.key === selectedPf)) return;
+    const same = identityOf(selectedPf);
+    const moved = same && nodes.find((node) => node.techcardId === same.techcardId && node.position === same.position);
+    if (moved) setSelectedPf(moved.key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodes, selectedPf]);
 
   const colors = useMemo(() => Object.fromEntries(Array.from(new Set(live.map((task) => task.project))).sort((a, b) => a.localeCompare(b, "ru"))
     .map((project, index) => [project, (index % 8) + 1])), [live]);
+  // Легенда — только проекты, у которых есть полоса в показанном периоде у показанных людей; цвета от всех заданий (не прыгают).
+  const legend = useMemo(() => {
+    const shown = new Set<string>();
+    for (const task of live) {
+      if (task.handed_to || shown.has(task.project)) continue;
+      const visible = task.operations.some((op) => people.some((person) => sharesOf(op, person.id).some((share) => {
+        const window = loadWindow(task, op, share, workShift);
+        return Boolean(window && inRange(window.start, window.finish, days));
+      })));
+      if (visible) shown.add(task.project);
+    }
+    return Object.entries(colors).filter(([project]) => shown.has(project));
+  }, [live, people, workShift, days, colors]);
   const states = useMemo(() => Object.fromEntries((today?.people ?? []).map((person) => [person.id, person.state as string])), [today]);
 
-  const pushUndo = useCallback((step: UndoStep | null, text: string) => {
-    setToast({ text });
-    if (step && step.before.length) setUndoStack((old) => [...old.slice(-19), step]);
+  /** Тост действия. Шаг с окнами — в стопку отмены, и «Отменить» тоста отменяет ровно его. Действие без шага отменить нельзя:
+   *  тост говорит это словами, стопка сбрасывается — Ctrl+Z не отменит более раннее действие поверх этого (PROD-03). */
+  const pushUndo = useCallback((step: UndoStep | null, text: string, reason = NO_UNDO) => {
+    if (step && step.before.length) {
+      setUndoStack((old) => [...old.slice(-19), step]);
+      setToast({ text, step });
+      return;
+    }
+    setUndoStack([]);
+    setToast({ text: `${text} · ${reason}` });
   }, []);
 
   const deadlineOf = useCallback((project: string) => projectDeadlines[project.toLowerCase()]?.deadline ?? null, [projectDeadlines]);
   const autoplan = useBoardAutoplan({
     site: effectiveSite, deadlineOf,
-    onApplied: (undo, message) => { pushUndo(undo && { ...undo, from: versionsBefore(undo.before, applyFrom.current) }, message); setBoardTick((value) => value + 1); void mutate("autoplan", async () => ({})); },
+    runsOf: (project) => Object.fromEntries((boards[project]?.future ?? []).flatMap((item) => {
+      const text = item.techcard_id ? runs[item.techcard_id] : undefined;
+      const run = typedRun(item.quantity, text);
+      return item.techcard_id && text !== undefined && run.valid ? [[item.techcard_id, run.value]] : [];
+    })),
+    onApplied: (undo, message) => { pushUndo(undo && { ...undo, from: versionsBefore(undo.before, applyFrom.current) }, message); void mutate("autoplan", async () => ({})); },
   });
 
   function applyDraft(bindings?: Parameters<typeof autoplan.apply>[0]) {
@@ -263,32 +373,102 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     setNote(null);
     return mutate("board-assign", async () => {
       const known = new Map(versionsRef.current);
+      const send = (list: BoardAssignItem[]) => productionApi.boardAssign({ operator_id: operatorId, requested_start: start, items: list });
+      let result: BoardAssignResult;
       try {
-        const result = await productionApi.boardAssign({ operator_id: operatorId, requested_start: start, items });
-        setNote({ refused: result.refused.map(refusedText), warnings: result.warnings });
-        const before = (result as Partial<BoardMoveResult>).before ?? [];
-        if (result.placed.length) pushUndo({ label, before, from: versionsBefore(before, known) }, label);
-        return {};
+        try {
+          result = await send(items);
+        } catch (reason) {
+          if (!(reason instanceof ApiError && reason.status === 409)) throw reason;
+          // КБ только что запустили (первым назначением с этой доски или в другой вкладке): тот же ПФ — по заданию, один раз.
+          const relaunched = await afterLaunch(items);
+          if (!relaunched) throw reason;
+          setNote({ refused: [], warnings: [JUST_LAUNCHED] });
+          result = await send(relaunched);
+        }
       } catch (reason) {
-        if (reason instanceof ApiError && reason.status === 409) { setNote({ refused: [STALE], warnings: [] }); return {}; }
+        if (reason instanceof ApiError && reason.status === 409) {
+          setNote({ refused: [STALE], warnings: [] });
+          for (const project of projectsOf(items)) void loadBoard(project);
+          return {};
+        }
         throw reason;
-      } finally {
-        setBoardTick((value) => value + 1);
       }
+      setBoards((old) => mergeAssigned(old, result.tasks ?? []));
+      setNote({ refused: result.refused.map(refusedText), warnings: result.warnings });
+      const before = (result as Partial<BoardMoveResult>).before ?? [];
+      if (result.placed.length) pushUndo(before.length ? { label, before, from: versionsBefore(before, known) } : null, label);
+      return {};
     });
   }
 
+  function projectOfCard(techcardId: string) {
+    for (const board of Object.values(boards)) {
+      if (board && [...board.tasks, ...board.future].some((item) => item.techcard_id === techcardId)) return board.project;
+    }
+    return pool.find((item) => item.techcard_id === techcardId)?.project ?? "";
+  }
+
+  function projectsOf(items: BoardAssignItem[]) {
+    return Array.from(new Set(items.map((item) => ("task_id" in item
+      ? [...pool, ...boardTasks].find((task) => task.id === item.task_id)?.project ?? ""
+      : projectOfCard(item.techcard_id))).filter(Boolean)));
+  }
+
+  /** 409 на ПФ будущей КБ: доска проекта перечитывается; КБ стала заданием и будущего задания у неё больше нет — ПФ того же
+   *  этапа идут по id операции созданного задания (свободные). Иначе — null: доска устарела по другой причине. */
+  async function afterLaunch(items: BoardAssignItem[]): Promise<BoardAssignItem[] | null> {
+    if (!items.some((item) => "techcard_id" in item)) return null;
+    const fresh = new Map<string, BoardData | null>();
+    for (const project of projectsOf(items)) fresh.set(project, await loadBoard(project));
+    const mapped: BoardAssignItem[] = [];
+    for (const item of items) {
+      if (!("techcard_id" in item)) { mapped.push(item); continue; }
+      const board = fresh.get(projectOfCard(item.techcard_id));
+      if (!board || board.future.some((future) => future.techcard_id === item.techcard_id)) return null;
+      const task = [...board.tasks].reverse().find((candidate) => candidate.techcard_id === item.techcard_id && candidate.status !== "Отменено"
+        && !candidate.handed_to && candidate.operations.some((op) => op.position === item.position && !op.operator_ids.length));
+      const op = task?.operations.find((candidate) => candidate.position === item.position);
+      if (!task || !op) return null;
+      mapped.push({ task_id: task.id, task_version: task.version, operation_id: op.id, ...(item.machine_bindings ? { machine_bindings: item.machine_bindings } : {}) });
+    }
+    return mapped;
+  }
+
   function findPf(key: PfKey): { task: ProductionTask; op: ProductionOperation } | null {
-    const search = kb ? [kb.task, ...pool] : pool;
+    const search: ProductionTask[] = kb ? [kb.task, ...pool, ...boardTasks] : [...pool, ...boardTasks];
     for (const task of search) {
       const op = task.operations.find((item) => pfKey(task as BoardTask, item.position, item.id) === key);
       if (op) return { task, op };
     }
+    // Ключ устарел (КБ запустили или запуск отменили, пока ПФ тащили): тот же этап той же КБ, ещё свободный.
+    const same = identityOf(key);
+    if (!same) return null;
+    for (const task of search) {
+      if (task.techcard_id !== same.techcardId || task.status === "Отменено" || task.handed_to) continue;
+      const op = task.operations.find((item) => item.position === same.position);
+      if (op && (task.pending || !op.operator_ids.length)) return { task, op };
+    }
     return null;
   }
 
+  // Бросок во время другого действия (оно ещё пишется или доска перечитывается) не теряется: он выполнится следом.
+  const queuedDrop = useRef<{ key: PfKey; personId: string; moment: number } | null>(null);
+  useEffect(() => {
+    const drop = queuedDrop.current;
+    if (busy || !drop) return;
+    queuedDrop.current = null;
+    placePf(drop.key, drop.personId, drop.moment);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy]);
+
   function placePf(key: PfKey, personId: string, moment: number) {
-    if (!canEdit || busy) return;
+    if (!canEdit) return;
+    if (busy) {
+      queuedDrop.current = { key, personId, moment };
+      setNote({ refused: [], warnings: ["Назначение выполнится, как только закончится текущее действие"] });
+      return;
+    }
     const found = findPf(key);
     const person = people.find((item) => item.id === personId);
     setSelectedPf(null);
@@ -323,10 +503,8 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
           pushUndo({ label, before: result.before, from: versionsBefore(result.before, known) }, label);
           return {};
         } catch (reason) {
-          if (reason instanceof ApiError && reason.status === 409) { setNote({ refused: [STALE], warnings: [] }); return {}; }
+          if (reason instanceof ApiError && reason.status === 409) { setNote({ refused: [STALE], warnings: [] }); void loadBoardIfShown(task.project); return {}; }
           throw reason;
-        } finally {
-          setBoardTick((value) => value + 1);
         }
       });
     };
@@ -345,22 +523,28 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
       const known = new Map(versionsRef.current);
       try {
         const result = await boardMoveApi.unassign({ task_id: task.id, task_version: task.version, operation_id: op.id, operator_id: personId });
+        // Предупреждения — одной строкой каждое в заметке над Гантом; странице результат не отдаём, иначе тот же текст
+        // встал бы ещё и зелёным «успехом» сверху (PROD-15).
         setNote({ refused: [], warnings: result.warnings });
-        // Снятие последнего исполнителя отменило задание: before пуст — отменять нечем.
-        pushUndo({ label, before: result.before, from: versionsBefore(result.before, known) }, label);
-        return result;
+        // Снятие последнего исполнителя отменило задание: before пуст — отменять нечем, тост говорит это словами.
+        const cancelled = result.task?.status === "Отменено";
+        pushUndo({ label, before: result.before, from: versionsBefore(result.before, known) }, label, cancelled ? `задание отменено — ${NO_UNDO}` : NO_UNDO);
+        return {};
       } catch (reason) {
-        if (reason instanceof ApiError && reason.status === 409) { setNote({ refused: [STALE], warnings: [] }); return {}; }
+        if (reason instanceof ApiError && reason.status === 409) { setNote({ refused: [STALE], warnings: [] }); void loadBoardIfShown(task.project); return {}; }
         throw reason;
-      } finally {
-        setBoardTick((value) => value + 1);
       }
     });
   }
 
-  async function undo() {
+  function loadBoardIfShown(project: string) {
+    return shownProjects.current.has(project) ? loadBoard(project) : Promise.resolve(null);
+  }
+
+  /** Отменить верхний шаг стопки; `wanted` — шаг тоста: если он уже не верхний, ничего не делаем. */
+  async function undo(wanted?: UndoStep) {
     const step = undoStack[undoStack.length - 1];
-    if (!step || busy) return;
+    if (!step || busy || (wanted && wanted !== step)) return;
     await mutate("undo", async () => {
       try {
         const result = await boardMoveApi.restore(step.before);
@@ -371,8 +555,6 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
       } catch (reason) {
         if (reason instanceof ApiError && reason.status === 409) { setToast({ text: "Доска изменилась, отменить нельзя — обновите", stale: true }); setUndoStack([]); return {}; }
         throw reason;
-      } finally {
-        setBoardTick((value) => value + 1);
       }
       return {};
     });
@@ -439,6 +621,9 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   }
 
   function previewScope(scope: AutoplanScope) {
+    // Неверный тираж: автораспределение посчитало бы весь тираж КБ — не считаем, причина видна у строки проекта (PROD-01).
+    const problem = runProblem(boards[scope.project], runs);
+    if (problem) { setNote({ refused: [], warnings: [problem] }); return; }
     setSelectedPf(null);
     void autoplan.preview(scope);
   }
@@ -492,7 +677,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const removingTask = removing ? live.find((entry) => entry.id === removing.taskId) : undefined;
   const removingOp = removingTask?.operations.find((entry) => entry.id === removing?.operationId);
   const removingName = removing ? operators.find((entry) => entry.id === removing.personId)?.name ?? "Монтажник" : "";
-  const toastUndo = undoStack.length > 0;
+  const toastUndo = Boolean(toast?.step && toast.step === undoStack[undoStack.length - 1]);
 
   return <div className="rb" ref={rootRef}>
     {loadError && <div className="warning-inline" role="status">{loadError}</div>}
@@ -554,7 +739,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
           onHandOver={handOver} checkHandOver={(task) => productionApi.handOverCheck(task.id)}
         />
         <div className="rb-legend">
-          {Object.entries(colors).map(([project, index]) => <span key={project}><i className={`p${index}`} />{project}</span>)}
+          {legend.map(([project, index]) => <span key={project}><i className={`p${index}`} />{project}</span>)}
           <span><i className="late" />затянулось</span>
           {kb && <span><i className="kb" />КБ на схеме ниже</span>}
           {draft && <span><i className="ghost" />предложено</span>}
@@ -564,7 +749,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         <ResourceScheme kb={kb} nodes={nodes} ghosts={ghostsForScheme} selected={selectedPf} onSelect={setSelectedPf} onDragStart={startDragPf}
           candidates={candidates} onPickCandidate={(key, candidate) => placePf(key, candidate.operatorId, candidate.start)} onShowOnGantt={showOnGantt}
           onAutoplan={() => previewScope({ project: kb.task.project, kb: { taskId: kb.isFuture ? null : kb.task.id, techcardId: kb.task.techcard_id ?? null } })}
-          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to} onClose={closeScheme} />
+          autoplanBusy={autoplan.busy || Boolean(runProblem(boards[kb.task.project], runs))} canEdit={canEdit && !kb.task.handed_to} onClose={closeScheme} />
       </div>}
       </div>
       <ResourceProjects
@@ -581,7 +766,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
 
     {toast && <div className="rb-toast" role="status">
       <span>{toast.text}</span>
-      {toastUndo && !toast.stale && <button type="button" onClick={() => void undo()} disabled={Boolean(busy)}>Отменить</button>}
+      {toastUndo && !toast.stale && <button type="button" onClick={() => void undo(toast.step)} disabled={Boolean(busy)}>Отменить</button>}
       <button type="button" className="rb-toast-x" aria-label="Скрыть" onClick={() => setToast(null)}>×</button>
     </div>}
 
