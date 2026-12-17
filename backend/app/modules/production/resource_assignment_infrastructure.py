@@ -72,6 +72,10 @@ def _bindings(allocation):
     return [{"etk_position": item.etk_position, "machine_id": item.machine_id} for item in allocation.machines]
 
 
+def _utc(value: datetime):
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 def _moment(value: datetime):
     # Production's legacy naive wall times are shop times, not fabricated UTC timestamps.
     return value.replace(tzinfo=MOSCOW) if value.tzinfo is None else value
@@ -194,6 +198,39 @@ class SqlAlchemyProductionResources:
         if current is not None and (machines := self._machines(current)):
             return tuple(MachineBinding(item["etk_position"], item["machine_id"]) for item in machines)
         return None
+
+    def machine_keys(self, operation_ids=None):
+        """Read-only planning view of machines (PB-PAST): the machines each current allocation member holds, by
+        (operation, person) (`operation_ids` — only these operations; None — all), and every machine reservation — the very rows
+        `SqlAlchemyResourceClaims.replace_plans` checks at commit — with the operation of its production owner (None —
+        not a production allocation, e.g. a setup). Planning treats them as obstacles so a window it moves can't fail at
+        commit. Two reads for the command; nothing is written."""
+        from .dispatch import MachineOccupancy
+        query = (select(ResourceAllocationMemberRow.operation_id, ResourceAllocationMemberRow.operator_id,
+                        ResourceAllocationMachineRow.machine_id)
+                 .join(ResourceAllocationMachineRow,
+                       ResourceAllocationMachineRow.allocation_id == ResourceAllocationMemberRow.allocation_id)
+                 .where(ResourceAllocationMemberRow.current.is_(True)))
+        if operation_ids is not None:
+            query = query.where(ResourceAllocationMemberRow.operation_id.in_(tuple(operation_ids)))
+        by_operation = {}
+        for operation_id, operator_id, machine_id in self.session.execute(query):
+            by_operation.setdefault((operation_id, operator_id), set()).add(str(machine_id))
+        rows = self.session.execute(
+            select(ResourceReservationRow.resource_key, ResourceReservationRow.start, ResourceReservationRow.finish,
+                   ResourceReservationRow.owner_kind, ResourceAllocationRow.operation_id)
+            .outerjoin(ResourceAllocationRow, ResourceAllocationRow.id == ResourceReservationRow.owner_id)
+            .where(ResourceReservationRow.resource_kind == ResourceKind.MACHINE.value))
+        reservations = tuple(
+            (key, _utc(start), _utc(finish), operation_id if kind == "production" else None)
+            for key, start, finish, kind, operation_id in rows
+        )
+        try:
+            names = {str(unit.id): " ".join(part for part in (unit.inventory_number, unit.name) if part)
+                     for unit in self.resolver.catalog()}
+        except Exception:  # noqa: BLE001 — names only label messages; planning does not depend on them
+            names = {}
+        return MachineOccupancy({key: frozenset(value) for key, value in by_operation.items()}, reservations, names)
 
     def _machines(self, allocation_id):
         """[{etk_position, machine_id: canonical unit UUID}] of an allocation, by ETK position."""
