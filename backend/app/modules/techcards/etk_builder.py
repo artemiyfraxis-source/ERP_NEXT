@@ -1702,6 +1702,11 @@ def _group_rows(op: Mapping[str, Any]) -> list[dict[str, str]]:
             for item in _list(op.get("groupEnds")) if isinstance(item, Mapping)]
 
 
+def _pot_rows(op: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The potted ends of a `pot` (`groupEnds`, G3): end id, designation, wire, contact; none — []."""
+    return _group_rows(op) if op.get("type") == "pot" else []
+
+
 def _group_ends(op: Mapping[str, Any]) -> list[dict[str, str]]:
     """The table of a grouped operation on the sheet: designation, wire, contact."""
     return [{key: row[key] for key in ("label", "wire", "pin")} for row in _group_rows(op)]
@@ -1833,6 +1838,9 @@ def _shape_fields(op: Mapping[str, Any]) -> dict[str, Any]:
             fields["lace"]["cover"] = cover
     if op.get("type") == "pot":
         fields["pot"] = {"places": int(_places(op)), "material": name}
+        # Залитые концы (G3, 17.12): та же таблица концов, что у «× N» — обозначение, провод, контакт.
+        if _pot_rows(op):
+            fields["groupEnds"] = _group_ends(op)
     if (bundle := _shield_bundle(op)) is not None:
         fields["shieldBundle"] = bundle
     return fields
@@ -1883,6 +1891,12 @@ def _shape_warnings(op: Mapping[str, Any], config: Mapping[str, Any], position: 
             warnings.append(f"{head}: {MATERIAL_TYPES[str(op['type'])]} из состава не задан(а) — нет артикула или количества")
         if _places(op) < 1:
             warnings.append(f"{head}: число мест не задано")
+    if op.get("type") == "pot" and (rows := _pot_rows(op)):
+        ends = len(dict.fromkeys(row["epId"] or row["label"] for row in rows))
+        if _places(op) >= 1 and ends != int(_places(op)):
+            warnings.append(f"{head}: мест {_format(_places(op))}, а залитых концов в таблице {ends} — проверьте места заливки")
+        if any(not (row["label"] and row["wire"]) for row in rows):
+            warnings.append(f"{head}: в таблице залитых концов строка без обозначения или провода")
     if (bundle := _shield_bundle(op)) is not None:
         if not bundle["method"]:
             warnings.append(f"{head}: способ присоединения оплёток экранов к контактам {bundle['contacts'] or NOT_SET} не задан — "

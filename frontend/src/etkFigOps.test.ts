@@ -177,10 +177,59 @@ describe("операция «× N»: таблица концов", () => {
     expect(etkGroupColumns(etkGroupEnds(opsGroup78()).slice(0, 30))).toHaveLength(2);
   });
 
-  it("у пайки «× N» нет рисунка одного конца (провода без контактов); у обжима — есть", () => {
+  it("пайка «× N» разъёмов на несколько контактов: рисунок разъёма один раз — по контактам первого конца, «× 26 концов»", () => {
     expect(etkIsGroupOp(opsGroup78())).toBe(true);
-    expect(etkFigure(opsGroup78())).toBe("");
+    const svg = etkFigure(opsGroup78());
+    expect(svg).toContain('data-fig="solder"');
+    expect(count(svg, "contact")).toBe(3);
+    expect(svg).toContain("× 26 концов");
+    expect(svg).toContain("X11");
+    expect(svg).not.toMatch(FORBIDDEN);
     expect(etkIsGroupOp({ ...opsGroup78(), type: "prsTerm" })).toBe(false);
     expect(etkGroupEnds({ type: "lace", fields: { groupEnds: [{ label: "X1" }] } })).toEqual([]);
+  });
+});
+
+/** «× 78» одноконтактных концов (выдуманный жгут): штекер на каждом проводе. */
+const banana78 = (extra: Record<string, unknown> = {}) => ({
+  position: 13, type: "solderConn", code: "SDR_BANANA", opKey: "solderConnB1G", connector: "X1…X78", connector_article: "Штекер Ш-4 banana",
+  card: { steps: [] }, components: [{ art: "Штекер Ш-4 banana", name: "", norm: "156", unit: "Шт." }],
+  fields: { wires: [{ art: "МГТФ 0,2", name: "МГТФ 0,2", qty: 78, length: 2000 }],
+    groupEnds: Array.from({ length: 78 }, (_x, i) => ({ label: `X${i + 1}`, wire: "МГТФ 0,2", pin: "1" })) }, ...extra,
+});
+const groupConfig = { ops: [{ opKey: "solderConnB1G", type: "solderConn", stripMm: "5", cupTube: { art: "ТУТ 2/1", name: "ТУТ 2/1", len: "10" } }] };
+
+describe("«× N» одноконтактных концов (G3): работа на одном конце, не жгут", () => {
+  it("один контакт с чашкой, жила с длиной зачистки, корпус штекера и ТУТ ждут на проводе, «× 78 концов»", () => {
+    const svg = etkFigure(banana78(), 2, { config: groupConfig });
+    expect(svg).toContain('data-fig="group-solder"');
+    expect(count(svg, "contact")).toBe(1);
+    expect(count(svg, "cup")).toBe(1);
+    expect(svg).toContain("× 78 концов");
+    expect(svg).toContain("зачистка 5 мм");
+    expect(count(svg, "sleeve-wait")).toBe(1);
+    expect(svg).toContain("ТУТ 2/1, 10 мм");
+    expect(svg).not.toMatch(/X7\d/);
+    expect(svg).not.toMatch(FORBIDDEN);
+  });
+
+  it("без длины зачистки — «нет в карте»; без трубки — трубки нет; не банан — без корпуса штекера", () => {
+    const svg = etkFigure({ ...banana78(), code: "SDR_НК", connector_article: "Наконечник НК-2" }, 2, {});
+    expect(svg).toContain("зачистка — нет в карте");
+    expect(count(svg, "tube-wait")).toBe(0);
+    expect(count(svg, "sleeve-wait")).toBe(0);
+  });
+
+  it("заливка одноконтактных концов: один контакт в своём корпусе, концы — таблицей операции", () => {
+    const op = { ...opsPot(), fields: { pot: { places: 78, material: "Компаунд К-1" }, groupEnds: banana78().fields.groupEnds } };
+    expect(etkGroupEnds(op)).toHaveLength(78);
+    const svg = etkFigure(op);
+    expect(svg).toContain('data-fig="pot"');
+    expect(count(svg, "contact")).toBe(1);
+    expect(svg).toContain("× 78 мест");
+    expect(svg).toContain("Компаунд К-1");
+    expect(svg).not.toContain("заглушка");
+    // Без таблицы концов — прежний разрез разъёма.
+    expect(count(etkFigure(opsPot()), "contact")).toBe(3);
   });
 });

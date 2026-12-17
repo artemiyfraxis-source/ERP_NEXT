@@ -266,6 +266,18 @@ def test_a_pot_issues_its_compound_and_counts_its_places():
     assert operation["fields"]["pot"] == {"places": 4, "material": "Компаунд К-1"}
 
 
+def test_a_pot_lists_its_potted_ends_and_says_when_they_do_not_match_the_places():
+    ends = [{"epId": f"A{index}", "label": f"X{index}", "wire": WIRE, "pin": "1"} for index in range(1, 5)]
+    built = build(pot(groupEnds=ends))
+    assert built["operations"][0]["fields"]["groupEnds"] == [{"label": f"X{index}", "wire": WIRE, "pin": "1"} for index in range(1, 5)]
+    assert not [text for text in built["warnings"] if "залитых концов" in text]
+    assert any("мест 3, а залитых концов в таблице 4" in text for text in build(pot(places=3, groupEnds=ends))["warnings"])
+    # Без таблицы — как прежде: ни строки, ни предупреждения.
+    plain = build(pot())
+    assert "groupEnds" not in plain["operations"][0]["fields"]
+    assert not [text for text in plain["warnings"] if "залитых" in text]
+
+
 @pytest.mark.parametrize("make", [lace, pot])
 def test_a_lace_or_pot_without_material_or_places_is_said(make):
     warnings = build(make(material={}))["warnings"]

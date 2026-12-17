@@ -11,7 +11,7 @@ import { pinCoreColor, pinCoreName, pinCoreNet, pinCoreStripe } from "./etkCoreC
 import { wireEndArt } from "./etkDefectArt";
 import { solderMode } from "./etkOperation";
 import { etkBuiltFigure, type FigContext } from "./etkFigures";
-import { etkFigOps, etkIsGroupOp } from "./etkFigOps";
+import { etkFigGroupSolder, etkFigOps, etkGroupEnds, etkGroupFirstEnd, etkGroupSingle, etkIsGroupOp, etkTimesMark } from "./etkFigOps";
 import { etkConnectorText, etkEndName } from "./etkEndpoint";
 import { etkSolderListOnly } from "./etkFigSolder";
 export { coaxEndNames, coaxEndTitle, coaxKindTitle };
@@ -1247,8 +1247,14 @@ export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string 
   // Операции 389К.3 (бандаж, заливка, пайка и патрубок 2РМ, уплотнение входа) — свои рисунки, и у пайки 2РМ на много контактов тоже.
   const ops = etkFigOps(operation, ctx.config);
   if (ops !== null) return ops;
-  // «× N» с таблицей концов: рисунок по проводам без контактов был бы неправдой — концы несёт таблица (etkGroupEnds).
-  if (etkIsGroupOp(operation)) return "";
+  // «× N» с таблицей концов (G3): рисунок работы на одном конце, не жгута — одноконтактные концы пайки: контакт, чашка,
+  // зачистка, что ждёт на проводе; разъёмы на несколько контактов — свой рисунок разъёма один раз с «× N». Прочее — без рисунка.
+  if (etkIsGroupOp(operation)) {
+    const ends = etkGroupEnds(operation), n = new Set(ends.map((row) => row.label)).size;
+    if (etkGroupSingle(ends)) return str(operation.type) === "solderConn" ? etkFigGroupSolder(operation, ctx.config) : "";
+    const one = etkGroupFirstEnd(operation);
+    return one ? etkTimesMark(etkFigure(one, batch, ctx), n) : "";
+  }
   // Пайка многих контактов без раскладки: рисунка нет (не один выдуманный контакт и не ряд квадратов) — куда какой провод несёт таблица.
   if (etkSolderListOnly(operation)) return "";
   return etkBuiltFigure(operation, batch, ctx) || etkDrawLabelPrint(operation) || etkDrawWires(operation) || etkDrawTubeCut(operation) || etkDrawCoax(operation) || etkDrawCoaxOp(operation) || (operation.type !== "prsTerm" ? etkDrawPinout(operation) : "") ||

@@ -749,6 +749,8 @@ export type OpSpec = {
   epIds?: string[];
   /** Ключ операции первого конца группы: её выбранная карта и время переходят к операции «× N». */
   tmplFrom?: string;
+  /** Заливка (G3): залитые концы — таблицей концов в сборку (`groupEnds` операции `pot`). */
+  potEnds?: string[];
 };
 
 /** Схема полуфабрикатов, которую строит «Сложная сборка» (владелец 16.10): блоки — ПФ (`kit` — ПФ-комплект: партия резки,
@@ -4584,7 +4586,7 @@ export function makeGen(D: GenData, S: GenState) {
     if (!pot) return ops;
     const ends = potEndList_(), ids = new Set(ends.map((e) => e.id));
     const comp = potMaterial_(comps(), pot).comp;
-    const op = potOp_(comp, ends.map(epName_), comp ? qtyNum(comp) : 0);
+    const op = { ...potOp_(comp, ends.map(epName_), comp ? qtyNum(comp) : 0), potEnds: ends.map((e) => e.id) };
     let at = -1;
     ops.forEach((o, i) => { if ((o.type === "solderConn" || o.type === "insHousing") && [o.epId, ...(o.epIds || [])].some((id) => !!id && ids.has(id))) at = i; });
     if (at < 0) { ops.forEach((o, i) => { if (o.pf === finalKey && o.type !== "insMark" && !o.markTube) at = i; }); }
@@ -5630,6 +5632,28 @@ export function makeGen(D: GenData, S: GenState) {
     const route = isComplex_() ? complexRoute_(specs.filter((spec) => templateIdFor(spec))) : null;
     // Несколько партий резки с обжимом — у каждой в ЭТК свой терминал в названии (etk_builder: «обжим SYM-001T-P0.6»).
     const crimpBatches = specs.filter((spec) => spec.type === "cutWireCrimp").length > 1;
+    /** Концы «× N» и заливки: провода всех концов (одинаковые строки — суммой) и таблица — строка на провод конца. */
+    const endRows_ = (eps: Endpoint[]) => {
+      const merged = new Map<string, Record<string, unknown>>();
+      const rows: Array<{ epId: string; label: string; wire: string; pin: string }> = [];
+      eps.forEach((e) => {
+        const det = routedDetail_(e);
+        const label = (e.label || "").trim() || endKey_(e);
+        det.wires.forEach((w0, i) => {
+          const w = w0 as Record<string, unknown>;
+          const { qty, ...same } = w;
+          const key = JSON.stringify(same);
+          const was = merged.get(key);
+          merged.set(key, was ? { ...was, qty: (Number(was.qty) || 0) + (Number(qty) || 0) } : { ...w });
+          const wire = String(w.art || w.name || "");
+          const pins = String(det.pins[i] || "").split(/,\s*/).filter(Boolean);
+          const n = Math.max(1, Math.round(Number(qty) || 1));
+          if (pins.length === n && n > 1) pins.forEach((pin) => rows.push({ epId: e.id, label, wire, pin }));
+          else rows.push({ epId: e.id, label, wire, pin: pins.join(", ") });
+        });
+      });
+      return { wires: [...merged.values()], rows };
+    };
     const ops = specs.map((spec) => {
       const row = opRow(spec);
       const op: Record<string, unknown> = {
@@ -5781,26 +5805,23 @@ export function makeGen(D: GenData, S: GenState) {
         op.side = spec.side; op.firstTerm = !!spec.firstTerm;
         op.ep = { ...epSnap(eps[0] || null), label: eps.map((e) => (e.label || "").trim() || endKey_(e)).join(", ") };
         op.epIds = spec.epIds; op.units = spec.epIds.length;
-        const merged = new Map<string, Record<string, unknown>>();
-        const rows: Array<{ epId: string; label: string; wire: string; pin: string }> = [];
-        eps.forEach((e) => {
-          const det = routedDetail_(e);
-          const label = (e.label || "").trim() || endKey_(e);
-          det.wires.forEach((w0, i) => {
-            const w = w0 as Record<string, unknown>;
-            const { qty, ...same } = w;
-            const key = JSON.stringify(same);
-            const was = merged.get(key);
-            merged.set(key, was ? { ...was, qty: (Number(was.qty) || 0) + (Number(qty) || 0) } : { ...w });
-            const wire = String(w.art || w.name || "");
-            const pins = String(det.pins[i] || "").split(/,\s*/).filter(Boolean);
-            const n = Math.max(1, Math.round(Number(qty) || 1));
-            if (pins.length === n && n > 1) pins.forEach((pin) => rows.push({ epId: e.id, label, wire, pin }));
-            else rows.push({ epId: e.id, label, wire, pin: pins.join(", ") });
-          });
-        });
-        op.wires = [...merged.values()];
+        const { wires: merged, rows } = endRows_(eps);
+        op.wires = merged;
         op.groupEnds = rows;
+        // Рисунок «× N» (одна чашка, провод, зачистка, трубка): длина зачистки под пайку и ТУТ на чашки — первого конца
+        // (у концов группы они одинаковы).
+        const first = eps[0];
+        if (spec.type === "solderConn" && first) {
+          op.stripMm = (first.solderStrip || "").trim() || DEFAULT_LEN_MM_;
+          if (!first.tutOff) {
+            const tube = solderTutOf_(first), own = (first.tutLen || "").trim(), lens = tube ? cupLens_.get(tube.id) || [] : [];
+            if (tube) op.cupTube = { art: tube.art || tube.name || "", name: tube.name || tube.art || "", len: own || (lens.length === 1 ? lens[0] : "") };
+          }
+        }
+      }
+      // Заливка (G3): залитые концы — та же таблица концов, что у «× N» (обозначение, провод, контакт).
+      if (spec.type === "pot" && spec.potEnds?.length) {
+        op.groupEnds = endRows_(spec.potEnds.map(epById_).filter((e): e is Endpoint => !!e)).rows;
       }
       return op;
     });
