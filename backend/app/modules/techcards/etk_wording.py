@@ -86,8 +86,9 @@ _FROM_INPUT = re.compile(r"\s*из входа\s*[«\"]\s*Полуфабрика�
 KIT_TUBES = "из комплекта операции"
 _WIRES_ENUM = re.compile(r"(?<![\w-])провода \(кабель, жгут\)")
 _BRAID_ENUM = re.compile(r"(?<![\w-])оплётки \(ленты\)")
-# The dead tolerance clause: one «; »-part beginning with «2РМ».
-_TWO_RM = re.compile(r"\s*;?\s*(?<![\w-])2РМ(?![\w-])[^;\n]*")
+# The dead tolerance clause «2РМ — ГОСТ 23590-79, п. …»: that «; »-part only. Any other part naming a 2РМ / 2РМТ connector
+# (the 389К.3 cards for these connectors, 17.12.2026) is real text and stays.
+_TWO_RM = re.compile(r"\s*;?\s*(?<![\w-])2РМ\s*[—–-]\s*ГОСТ\s+23590-79(?![\w-])[^;\n]*")
 
 
 def maker_docs(text: str) -> str:
@@ -110,9 +111,9 @@ def step_text(text: str, *, noun: str = "провода", tubes: str = "") -> st
 
 
 def tolerance_text(text: str) -> str:
-    """A step's tolerance: «ДИ» spelled out, the dead 2РМ clause dropped (any other reference of the part stays)."""
+    """A step's tolerance: «ДИ» spelled out, the dead clause «2РМ — ГОСТ 23590-79…» dropped (any other part stays)."""
     text = maker_docs(str(text or ""))
-    if "2РМ" in text:
+    if _TWO_RM.search(text):
         text = _TWO_RM.sub("", text)
         text = re.sub(r"^\s*;\s*", "", text).strip()
     return text
