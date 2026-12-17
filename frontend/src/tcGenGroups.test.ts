@@ -118,6 +118,10 @@ describe("одинаковые концы «× N»", () => {
     expect(a.label).toBe("Пайка разъёма А1…А6 × 6 — Штекер Ш-4 banana");
     expect(b.label).toBe("Пайка разъёма В1…В6 × 6 — Штекер Ш-4 banana");
     expect((b.groupEnds as Array<{ label: string }>).map((r) => r.label)).toEqual(["X1", "X2", "X3", "X4", "X5", "X6"]);
+    // Заливка обеих сторон: в таблице залитых концов одно обозначение — со стороной.
+    const potRows = cfg.ops.find((o) => o.type === "pot")?.groupEnds as Array<{ label: string }>;
+    expect(potRows.map((r) => r.label).slice(0, 2)).toEqual(["X1 (А)", "X2 (А)"]);
+    expect(potRows.at(-1)?.label).toBe("X6 (В)");
     expect(cfg.ops.find((o) => o.type === "pot")?.label).toBe("Заливка компаундом КЗ-2 во вход провода собранных корпусов штекеров — 12 мест: А1…А6, В1…В6");
   });
 

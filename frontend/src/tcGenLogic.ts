@@ -1169,6 +1169,11 @@ export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string>
         return;
       }
     }
+    // Номера операций блока ПФ — одной строкой «12, 13, 14 → 14, 15, 16», а не по номеру в списке.
+    if (path[0] === "route" && path[path.length - 1] === "ops" && Array.isArray(x) && Array.isArray(y)) {
+      out.push({ what: `ПФ «${pfNames.get(path[2]?.slice(1, -1) || "") || ""}»: номера операций`, before: x.map(String).join(", "), after: y.map(String).join(", "), path: path.join(".") });
+      return;
+    }
     if (Array.isArray(x) && Array.isArray(y) && x.length === y.length) {
       x.forEach((item, i) => {
         const other = y[i] as Record<string, unknown> | undefined;
@@ -5677,9 +5682,13 @@ export function makeGen(D: GenData, S: GenState) {
     const endRows_ = (eps: Endpoint[]) => {
       const merged = new Map<string, Record<string, unknown>>();
       const rows: Array<{ epId: string; label: string; wire: string; pin: string }> = [];
+      // Одно обозначение у концов разных сторон (КД «Xn → Xn», заливка обеих сторон) — со стороной: «X1 (А)», иначе в таблице
+      // два «X1» читались бы одним концом на два провода.
+      const own = (e: Endpoint) => (e.label || "").trim() || endKey_(e);
+      const twice = new Set(eps.map(own).filter((name, i, all) => all.indexOf(name) !== i));
       eps.forEach((e) => {
         const det = routedDetail_(e);
-        const label = (e.label || "").trim() || endKey_(e);
+        const label = twice.has(own(e)) ? `${own(e)} (${sideRu_(e.side)})` : own(e);
         det.wires.forEach((w0, i) => {
           const w = w0 as Record<string, unknown>;
           const { qty, ...same } = w;

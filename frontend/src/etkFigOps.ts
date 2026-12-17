@@ -196,7 +196,7 @@ export function etkFigGroupSolder(operation: Row, config?: Row): string {
   const wire = rows[0]?.wire || "";
   let s = DEFS + fitText(16, 24, `${article || "контакт"} · пайка одного конца — так на каждом`, 640, "m");
   s += text(FIG_W - 16, 28, `× ${n} ${plural(n, ["конец", "конца", "концов"])}`, "xl", "end", 'data-times="1"');
-  const y = 150;
+  const y = 92;
   // Контакт: рабочая часть (штырь), тело, чашка с открытой стороны к проводу.
   s += `<rect data-part="contact-pin" x="30" y="${y - 9}" width="150" height="18" rx="9" fill="${METAL}" stroke="#333" stroke-width="1.6"/>`;
   s += `<rect data-part="contact" x="180" y="${y - 16}" width="120" height="32" rx="6" fill="${METAL}" stroke="#333" stroke-width="1.8"/>`;
