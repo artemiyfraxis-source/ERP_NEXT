@@ -25,9 +25,9 @@ from app.modules.fulfillment.application import (
     active_kit_reserves,
     hold_kit_reserve,
     kit_requested_kbs,
-    kit_requests_by_kb,
+    kit_requests_of,
 )
-from app.modules.fulfillment.domain import KitReserve, item_index_key
+from app.modules.fulfillment.domain import RESIZE_FROM, KitReserve, item_index_key
 from app.modules.techcards.kitsets import (
     Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printer_label_tape,
 )
@@ -176,7 +176,11 @@ def save_rows(
     reserve or the save fails, the rows' reserves go back to what the stored kitset says, and the failure is raised.
     The card saved by someone else in between: the same row edits go again over the fresh card (`SAVE_ATTEMPTS` in
     all) — an edit names whole cells of its rows, so this is the order the two saves would have had one after the
-    other. → (saved card, rows updated, the card the edits were applied to)."""
+    other. A cell the edit's `base` says was different is refused on every attempt (`KitsetCellConflict`).
+    The lot version the picker showed is checked on the first attempt only: a retry comes after that attempt held the
+    reserve (and its restore gave it back), which raised the lot's version itself; the retry still takes the same lot
+    by id and holds no more than its ДОСТУПНО (`hold_kit_reserve`). → (saved card, rows updated, the card the edits
+    were applied to)."""
     for attempt in range(1, SAVE_ATTEMPTS + 1):
         with techcards_uow() as uow:
             current = uow.kitsets.get(project)
@@ -184,6 +188,8 @@ def save_rows(
             raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
         updated, count = current.with_edits(edits, who=actor.name, now=now)
         keys, versions = _picked_versions(current, edits)
+        if attempt > 1:
+            versions = {}
         try:
             _store(current, updated, keys, versions, actor, now, techcards_uow, fulfillment_uow,
                    reference_units=reference_units)
@@ -201,7 +207,9 @@ def stale_kit_requests(
 ) -> list[dict[str, str]]:
     """КБ whose live kit request keeps the old quantities after a spec edit (prod 17.12: 312 м in the request, 1248 м
     needed): an edited row's «на партию» changed and its КБ already has a kit request (any status but «Отменена»). A
-    spec edit never resizes the request; the same run again (`PUT /run`) does. → [{index, no, status}]."""
+    spec edit never resizes the request; the same run again (`PUT /run`) does — but only from the statuses the request
+    itself resizes from (`RESIZE_FROM`): `resizable` False — issued, partly issued or on the shelf, the shortage goes
+    out as «Довыдача». Reads only the project's requests. → [{index, no, status, resizable}]."""
     if fulfillment_uow is None:
         return []
     old, new = row_wants(before, reference_units), row_wants(after, reference_units)
@@ -214,9 +222,10 @@ def stale_kit_requests(
     if not changed:
         return []
     with fulfillment_uow() as uow:
-        live = kit_requests_by_kb(uow, after.project)
+        live = kit_requests_of(uow.fulfillment.for_project(after.project), after.project)
     return [
-        {"index": index, "no": live[kb].number, "status": live[kb].status.value}
+        {"index": index, "no": live[kb].number, "status": live[kb].status.value,
+         "resizable": live[kb].status in RESIZE_FROM}
         for kb, index in changed.items() if kb in live
     ]
 

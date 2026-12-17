@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type KitsetAssembly, type KitsetCard, type KitsetComponent } from "./api";
+import { ApiError, kitsetsApi, type KitsetAssembly, type KitsetCard, type KitsetComponent } from "./api";
 import { projectSpecApi, type SpecLinesSaved } from "./projectSpecApi";
 import { SpecTab } from "./ProjectSpecTab";
 
@@ -98,7 +98,7 @@ describe("SpecTab — сохранение строк по очереди", () =
   });
 
   it("открытая заявка КБ осталась со старым количеством: экран говорит об этом и пересчитывает её тем же тиражом", async () => {
-    vi.spyOn(projectSpecApi, "saveLines").mockResolvedValue(ok({ kits: [{ index: "КБ1", no: "REQ.26.0000001", status: "К выдаче" }] }));
+    vi.spyOn(projectSpecApi, "saveLines").mockResolvedValue(ok({ kits: [{ index: "КБ1", no: "REQ.26.0000001", status: "К выдаче", resizable: true }] }));
     const recount = vi.spyOn(projectSpecApi, "recountKit")
       .mockRejectedValueOnce(new ApiError("Тираж уже тот", 409, { message: "Тираж уже тот", already: true, run: "20", version: 9 }))
       .mockResolvedValue({ res: {
@@ -120,7 +120,7 @@ describe("SpecTab — сохранение строк по очереди", () =
   it("«Пересчитать» во время сохранения строки не выключается и ждёт её ответа", async () => {
     const answer = deferred<ReturnType<typeof ok>>();
     const saveLines = vi.spyOn(projectSpecApi, "saveLines")
-      .mockResolvedValueOnce(ok({ kits: [{ index: "КБ1", no: "REQ.26.0000001", status: "Новая" }] }))
+      .mockResolvedValueOnce(ok({ kits: [{ index: "КБ1", no: "REQ.26.0000001", status: "Новая", resizable: true }] }))
       .mockImplementationOnce(() => answer.promise);
     const recount = vi.spyOn(projectSpecApi, "recountKit").mockResolvedValue({ res: {
       project: "713К.4", index: "КБ1", run: "20", run_from: "20", version: 10, ship_error: "",
@@ -138,5 +138,80 @@ describe("SpecTab — сохранение строк по очереди", () =
     expect(recount).not.toHaveBeenCalled();
     await act(async () => { answer.resolve(ok({ version: 9 })); });
     await waitFor(() => expect(recount).toHaveBeenCalledWith("713К.4", "КБ1", "20", 9));
+  });
+
+  it("уходят только изменённые ячейки с тем, что экран в них видел; уход фокуса без правки ничего не шлёт", async () => {
+    const saveLines = vi.spyOn(projectSpecApi, "saveLines").mockResolvedValue(ok());
+    show();
+
+    fireEvent.blur(screen.getByLabelText("На 1 шт XHP-4"));
+    type("% брака SXH-001T-P0.6", "3");
+    await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(1));
+    expect(saveLines.mock.calls[0][1]).toEqual([{ index: "КБ1", art: "SXH-001T-P0.6", scrap: "3", base: { scrap: "0" } }]);
+
+    type("% брака SXH-001T-P0.6", "4");  // следующая правка той же ячейки — от сохранённого 3
+    await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(2));
+    expect(saveLines.mock.calls[1][1]).toEqual([{ index: "КБ1", art: "SXH-001T-P0.6", scrap: "4", base: { scrap: "3" } }]);
+  });
+
+  it("ячейку изменили с другого экрана: строка отмечена, «Записать моё» — поверх их значения, «Оставить» — их", async () => {
+    const conflict = (current: string) => new ApiError("«На 1 шт» у XHP-4 уже изменили (Иванов): сейчас «3». Ваше значение не записано.", 409, {
+      message: "«На 1 шт» у XHP-4 уже изменили (Иванов): сейчас «3». Ваше значение не записано.", conflict: "per", current,
+    });
+    const saveLines = vi.spyOn(projectSpecApi, "saveLines")
+      .mockRejectedValueOnce(conflict("3")).mockResolvedValueOnce(ok())
+      .mockRejectedValueOnce(conflict("7"));
+    show();
+
+    type("На 1 шт XHP-4", "4");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Не сохранено «XHP-4»: «На 1 шт» у XHP-4 уже изменили (Иванов)");
+    expect(screen.getByLabelText("На 1 шт XHP-4")).toHaveValue("4");  // своё значение не пропало
+    fireEvent.click(screen.getByRole("button", { name: "Записать моё" }));
+    await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(2));
+    expect(saveLines.mock.calls[1][1][0]).toEqual({ index: "КБ1", art: "XHP-4", per: "4", base: { per: "3" } });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+
+    type("На 1 шт XHP-4", "5");
+    await screen.findByRole("button", { name: "Оставить «7»" });
+    fireEvent.click(screen.getByRole("button", { name: "Оставить «7»" }));
+    expect(screen.getByLabelText("На 1 шт XHP-4")).toHaveValue("7");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(saveLines).toHaveBeenCalledTimes(3);
+  });
+
+  it("отказ выбора ГРН не уносит правку числа той же строки: она уходит своей отправкой", async () => {
+    vi.spyOn(kitsetsApi, "lots").mockResolvedValue({ lots: [{
+      lot_id: "L1", version: 1, warehouse: "ЦАР", grn: "ГРН-1", package: "", article: "XHP-4", name: "Корпус", unit: "шт",
+      storage_location: "A1", available: "100", reserved: "",
+    }] });
+    const first = deferred<ReturnType<typeof ok>>();
+    const saveLines = vi.spyOn(projectSpecApi, "saveLines")
+      .mockImplementationOnce(() => first.promise)  // правка соседней строки в пути
+      .mockResolvedValueOnce(ok())  // число XHP-4
+      .mockRejectedValueOnce(new ApiError("Партия на складе изменилась", 409, "Партия на складе изменилась"));  // ГРН
+    show();
+
+    type("На 1 шт SXH-001T-P0.6", "2");
+    type("На 1 шт XHP-4", "4");  // ждёт в очереди
+    fireEvent.click(screen.getAllByRole("button", { name: "выбрать со склада" })[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Выбрать" }));
+    await act(async () => { first.resolve(ok()); });
+
+    await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(3));
+    const sent = saveLines.mock.calls.map(([, edits]) => edits[0]);
+    expect(sent[1]).toEqual({ index: "КБ1", art: "XHP-4", per: "4", base: { per: "1" } });
+    expect(sent[2]).toMatchObject({ index: "КБ1", art: "XHP-4", lot: { grn: "ГРН-1" }, base: { lot: null } });
+    expect(sent[2]).not.toHaveProperty("per");
+    await waitFor(() => expect(document.body.textContent).toContain("Партия изменилась — обновите список ГРН"));
+    expect(screen.getByLabelText("На 1 шт XHP-4")).toHaveValue("4");
+    expect(screen.queryByText(/Не сохранено «XHP-4»/)).toBeNull();  // число сохранено, строка не отмечена
+  });
+
+  it("заявку, которую уже выдают, не пересчитывают: «Довыдача», без кнопки", async () => {
+    vi.spyOn(projectSpecApi, "saveLines").mockResolvedValue(ok({ kits: [{ index: "КБ1", no: "REQ.26.0000001", status: "Выдана", resizable: false }] }));
+    show();
+    type("На 1 шт XHP-4", "4");
+    expect(await screen.findByText(/недостающее оформите «Довыдачей»/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Пересчитать заявку/ })).toBeNull();
   });
 });

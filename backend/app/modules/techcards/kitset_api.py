@@ -56,6 +56,7 @@ from .kitsets import (
     Kitset,
     KitsetNotFound,
     clean_folder_url,
+    KitsetCellConflict,
     KitsetFieldError,
     KitsetValidationError,
     component_unit,
@@ -458,6 +459,9 @@ class LinePayload(BaseModel):
     name: str | None = Field(default=None, max_length=1024)
     link: str | None = Field(default=None, max_length=2000)
     lot: dict[str, Any] | None = None
+    # Что экран видел в ячейках перед правкой ({ячейка: значение}): ячейку, которую с тех пор изменили, сервер не
+    # перезаписывает — 409 `{message, conflict, current}` (ревью #1463). Экран шлёт только изменённые ячейки.
+    base: dict[str, Any] | None = None
 
 
 class LinesPayload(BaseModel):
@@ -493,6 +497,10 @@ def save_lines(
             )
         except KitsetFieldError as error:  # под ячейкой, не баннером
             raise HTTPException(status_code=422, detail={"message": str(error), "field": error.field}) from error
+        except KitsetCellConflict as error:  # ячейку изменили с другого экрана: кто/что — в тексте, строка остаётся
+            raise HTTPException(status_code=409, detail={
+                "message": str(error), "conflict": error.field, "current": error.current,
+            }) from error
         try:  # the rows are saved: a failed read of the kit requests never turns that into an error
             kits = reserve_flow.stale_kit_requests(before, updated, edits, fulfillment, reference_units=units)
         except Exception:  # noqa: BLE001

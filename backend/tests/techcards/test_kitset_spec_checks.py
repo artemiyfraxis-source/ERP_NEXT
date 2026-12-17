@@ -2,6 +2,7 @@
 «unchanged», a save that met another save of the card is applied again, an edit under an open kit request says so,
 a ГРН picked in the spec counts for its position in «Снабжение», and a past purchase deadline is refused."""
 
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
@@ -42,7 +43,7 @@ def test_a_wrong_number_is_refused_at_its_cell_and_nothing_is_stored(kitset_api,
     detail = refused.json()["detail"]
     assert detail["field"] == field
     assert detail["message"] == (
-        "Количество на 1 шт — число от 0 до 10000." if field == "per" else "% брака — число от 0 до 100."
+        "Количество на 1 шт — число от 0 до 100 000." if field == "per" else "% брака — число от 0 до 100."
     )
     assert _wire(client) == before
     assert client.get("/api/techcards/kitsets/708К.4").json()["version"] == version
@@ -114,7 +115,7 @@ def test_an_edit_under_an_open_kit_request_names_it_and_the_same_run_recounts_it
     renamed = _edit(client, name="Провод красный").json()["res"]
     assert renamed["kits"] == []  # the quantity did not change
     edited = _edit(client, per="6").json()["res"]
-    assert edited["kits"] == [{"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая"}]
+    assert edited["kits"] == [{"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая", "resizable": True}]
     other_kb = client.put(LINES, json={"edits": [{"index": "КБ2", "art": "43030-0007", "per": "9"}]}).json()["res"]
     assert other_kb["kits"] == []  # КБ2 was not sent
 
@@ -130,6 +131,32 @@ def test_an_edit_under_an_open_kit_request_names_it_and_the_same_run_recounts_it
     with app.state.fulfillment_uow_factory() as uow:
         kb1 = next(request for request in uow.fulfillment.list(limit=10) if "КБ1" in request.purpose)
     assert sum(line.requirement for line in kb1.lines if line.article == WIRE) == Decimal("60")
+    # The same run writes nothing to the card: no «вручную», no new version (ревью #1463, BLOCKER).
+    after = client.get("/api/techcards/kitsets/708К.4").json()
+    assert (after["version"], after["assemblies"][0]["run_manual"]) == (card["version"], False)
+    assert again.json()["res"]["version"] == card["version"]
+
+
+@pytest.mark.parametrize("status", ["PARTLY_ISSUED", "READY", "ISSUED", "RETURNED", "DONE"])
+def test_a_kit_request_that_is_never_resized_is_named_without_a_recount(kitset_api, status):
+    """`resized()` refuses these statuses — the answer says so (`resizable` False): the shortage goes as «Довыдача»."""
+    from dataclasses import replace
+
+    from app.modules.fulfillment.domain import FulfillmentStatus
+
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1"]}).status_code == 200
+    with app.state.fulfillment_uow_factory() as uow:
+        request = uow.fulfillment.list(limit=10)[0]
+        partly = {"pieces_issued": 1} if status == "PARTLY_ISSUED" else {}  # 1 of 10 handed out
+        uow.fulfillment.add(replace(request, status=FulfillmentStatus[status], **partly))
+        uow.commit()
+
+    edited = _edit(client, per="6").json()["res"]
+    assert edited["kits"] == [{
+        "index": "КБ1", "no": "REQ.26.0000001", "status": FulfillmentStatus[status].value, "resizable": False,
+    }]
 
 
 def _wire_lot():
@@ -202,3 +229,121 @@ def test_a_past_project_deadline_is_not_used_as_the_purchase_deadline(kitset_api
     answer = client.post("/api/techcards/kitsets/708К.4/order-missing", json={"articles": [WIRE]})
     assert answer.status_code == 422
     assert "Дедлайн проекта уже прошёл" in answer.json()["detail"]
+
+
+# ── ревью #1463: одна ячейка с двух экранов, выбор ГРН при повторе, общий и чужой резерв партии ──
+
+
+def test_a_cell_changed_from_another_screen_is_not_overwritten_and_other_cells_merge(kitset_api):
+    client, _lot = kitset_api
+    _load(client)
+    assert _edit(client, per="2", base={"per": "1,5"}).status_code == 200  # the other tab
+
+    stale = _edit(client, per="3", base={"per": "1,5"})  # this tab still read 1,5
+    assert stale.status_code == 409
+    detail = stale.json()["detail"]
+    assert (detail["conflict"], detail["current"]) == ("per", "2")
+    assert detail["message"] == "«На 1 шт» у UL1007 22AWG уже изменили (Технолог): сейчас «2». Ваше значение не записано."
+    assert _wire(client)["per"] == "2"
+
+    merged = _edit(client, name="Провод красный", base={"name": _wire(client)["name"]})  # another cell of the row
+    assert merged.status_code == 200
+    assert (_wire(client)["per"], _wire(client)["name"]) == ("2", "Провод красный")
+    assert _edit(client, per="3", base={"per": "2"}).status_code == 200  # read again — written
+    assert _wire(client)["per"] == "3"
+
+
+def test_a_lot_bound_from_another_screen_is_not_moved_back(kitset_api):
+    client, _lot = kitset_api
+    _load(client)
+    lot = _wire_lot()
+    binding = {"lot_id": str(lot.id), "warehouse": "ЦАР", "grn": lot.grn, "package": ""}
+    assert _edit(client, lot=binding, base={"lot": None}).status_code == 200
+
+    stale = _edit(client, lot={}, base={"lot": None})  # a tab that never saw the pick clears it
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["conflict"] == "lot"
+    assert stale.json()["detail"]["current"]["grn"] == "PPM.26.000003"
+    assert _wire(client)["lot"]["grn"] == "PPM.26.000003"
+    assert _held(lot) == [Decimal("15")]
+
+
+def _held(lot):
+    with app.state.fulfillment_uow_factory() as uow:
+        return [reserve.quantity for reserve in uow.kit_reserves.for_project("708К.4") if reserve.active and reserve.lot_id == lot.id]
+
+
+def test_a_lot_pick_that_met_another_save_is_held_on_the_retry(kitset_api, monkeypatch):
+    """The first attempt held the reserve (the lot's version rose) and gave it back after the card conflict: the retry
+    does not compare the picker's version again, takes the same lot and holds exactly once."""
+    client, _lot = kitset_api
+    _load(client)
+    lot = _wire_lot()
+    original = kitset_reserve._store
+    calls = []
+
+    def first_meets_a_neighbour(current, updated, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            with app.state.techcards_uow_factory() as uow:
+                fresh = uow.kitsets.get("708К.4")
+                neighbour, _ = fresh.with_edits([{"index": "КБ1", "art": "43025-0400", "per": "3"}], who="Т", now=fresh.updated_at)
+                uow.kitsets.save(neighbour)
+                uow.commit()
+        return original(current, updated, *args, **kwargs)
+
+    monkeypatch.setattr(kitset_reserve, "_store", first_meets_a_neighbour)
+    picked = _edit(client, lot={"lot_id": str(lot.id), "warehouse": "ЦАР", "grn": lot.grn, "package": "",
+                                "version": lot.version})
+
+    assert picked.status_code == 200, picked.text
+    assert len(calls) == 2
+    assert _wire(client)["lot"]["grn"] == "PPM.26.000003"
+    assert _held(lot) == [Decimal("15")]  # one reserve, not one per attempt
+    with app.state.fulfillment_uow_factory() as uow:
+        stock = uow.warehouse.get(lot.id)
+    assert (stock.reserved, stock.available) == (Decimal("15"), Decimal("133"))
+
+
+def test_a_stale_picker_version_is_still_refused_on_the_first_attempt(kitset_api):
+    client, _lot = kitset_api
+    _load(client)
+    lot = _wire_lot()
+    refused = _edit(client, lot={"lot_id": str(lot.id), "warehouse": "ЦАР", "grn": lot.grn, "package": "",
+                                 "version": lot.version - 1})
+    assert refused.status_code == 409
+    assert _held(lot) == [] and _wire(client)["lot"] is None
+
+
+def test_a_lot_bound_by_two_rows_counts_once_for_the_first(kitset_api):
+    client, lot = kitset_api  # 15 шт of 43025-0400
+    _load(client)
+    binding = {"lot_id": str(lot.id), "warehouse": "ЦАР", "grn": lot.grn, "package": ""}
+    assert client.put(LINES, json={"edits": [{"index": "КБ1", "art": "43025-0400", "lot": binding}]}).status_code == 200
+    assert client.put(LINES, json={"edits": [{"index": "КБ2", "art": "43030-0007", "lot": binding}]}).status_code == 200
+    supply = {line["art"]: line for line in client.get("/api/techcards/kitsets/708К.4/supply").json()["lines"]}
+    assert (supply["43025-0400"]["free"], supply["43025-0400"]["short"]) == ("15", "5")
+    assert (supply["43030-0007"]["free"], supply["43030-0007"]["short"]) == ("0", "32")
+
+
+def test_a_lot_partly_held_by_another_project_counts_only_what_is_left(kitset_api):
+    from app.modules.fulfillment.application import HoldKitReserveCommand, hold_kit_reserve
+    from tests.factories import Actor
+
+    client, _lot = kitset_api
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit", "newrequest": "edit"})
+    _load(client, deadline="2026-10-20")
+    lot = _wire_lot()
+    with app.state.fulfillment_uow_factory() as uow:
+        hold_kit_reserve(HoldKitReserveCommand(
+            project="999К.1", item_index="КБ1", article="X", lot_id=lot.id, quantity=Decimal("140"), unit="м",
+            actor=Actor(name="Кладовщик", department="Склад"), now=datetime(2026, 9, 29, 9, 0),
+        ), uow)
+        uow.commit()
+    assert _edit(client, lot={"lot_id": str(lot.id), "warehouse": "ЦАР", "grn": lot.grn, "package": ""}).status_code == 200
+    assert _held(lot) == [Decimal("8")]  # what the other project left
+
+    supply = {line["art"]: line for line in client.get("/api/techcards/kitsets/708К.4/supply").json()["lines"]}
+    assert (supply[WIRE]["free"], supply[WIRE]["short"]) == ("8", "7")
+    ordered = client.post("/api/techcards/kitsets/708К.4/order-missing", json={"articles": [WIRE], "deadline": "2026-10-15"}).json()
+    assert [(item["art"], item["quantity"]) for item in ordered["created"]] == [(WIRE, "7")]

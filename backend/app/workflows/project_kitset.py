@@ -680,7 +680,8 @@ def change_kitset_run(
     saved under its version together with its journal record «Тираж КБ1: 20 → 25 · причина: …» (one transaction; the
     reason is mandatory for a change); then finished goods «Заказано» and the КБ's live kit request follow the new run.
     Those steps never undo the saved run — each failure comes back as text (`ship_error`, `kit_error`). The same run
-    again re-sends only the follow-ups (a retry after `*_error`), with no journal record and no reason needed.
+    again re-sends only the follow-ups (a retry after `*_error`, «Пересчитать заявку» of the spec), with no journal
+    record and no reason needed — and writes nothing to the card: no version, no «вручную» mark (ревью #1463).
 
     Hard limit (owner: the КБ run is the hard limit, stage quantities only warn): never below what finished goods
     accepted or shipped — checked before and again inside the write transaction under the finished-goods row lock the
@@ -720,25 +721,27 @@ def change_kitset_run(
         unconfirmed = [code for code, _text in warnings if code not in command.confirmed]
         if unconfirmed and not command.dry_run:
             raise RunChangeNeedsConfirm(tuple(warnings))
+    events = []
     with techcards_uow() as uow:
         fresh = uow.kitsets.get(command.project)
         if fresh is None:
             raise KitsetNotFound(f"Карточка набора «{command.project}» не найдена")
         if fresh.version != current.version:
             raise ConcurrentKitsetUpdate("Карточка проекта изменена — обновите и введите тираж снова")
-        if changed and facts.good_id is not None:
-            # Граница — ещё раз, в транзакции записи, под той же блокировкой строки ГП, что берёт приёмка
-            # (`accept_into_stock` → `goods.lock`): принятое в эту секунду не оставит тираж ниже принятого.
-            goods = SqlAlchemyFinishedGoodsRepository(uow.session)
-            goods.lock(facts.good_id)
-            _refuse_below_floor(assembly.index, assembly.run, *_run_floor(goods.get(facts.good_id)))
-        uow.kitsets.save(kitset)
-        events = record_run_changes(uow, current, kitset, reason=reason or "…", who=command.actor.name, now=command.now)
-        _audit(uow, kitset.project, "techcards.kitset_run_changed", command.actor, command.now, {
-            "index": assembly.index, "from": kit_number_payload(before.run), "to": kit_number_payload(assembly.run),
-            **({"reason": reason} if reason else {}),
-        })
-        uow.commit()
+        if changed:  # the same run writes nothing to the card: only the follow-ups below run again
+            if facts.good_id is not None:
+                # Граница — ещё раз, в транзакции записи, под той же блокировкой строки ГП, что берёт приёмка
+                # (`accept_into_stock` → `goods.lock`): принятое в эту секунду не оставит тираж ниже принятого.
+                goods = SqlAlchemyFinishedGoodsRepository(uow.session)
+                goods.lock(facts.good_id)
+                _refuse_below_floor(assembly.index, assembly.run, *_run_floor(goods.get(facts.good_id)))
+            uow.kitsets.save(kitset)
+            events = record_run_changes(uow, current, kitset, reason=reason or "…", who=command.actor.name, now=command.now)
+            _audit(uow, kitset.project, "techcards.kitset_run_changed", command.actor, command.now, {
+                "index": assembly.index, "from": kit_number_payload(before.run), "to": kit_number_payload(assembly.run),
+                **({"reason": reason} if reason else {}),
+            })
+            uow.commit()
     result = ChangeRunResult(kitset=kitset, run_from=before.run, warnings=tuple(warnings), tasks=facts.tasks,
                              journal=events[0].text if events else "")
     if shipping_uow is not None:
