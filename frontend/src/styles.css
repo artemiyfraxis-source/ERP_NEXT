@@ -4759,6 +4759,8 @@ a.today-row:hover, .today-group:hover, .today-group.open { background: color-mix
 .rfq-letter-qty table { width: auto; margin: 6px 0; font-size: 13px; }
 .rfq-letter-extra { display: grid; gap: 2px; max-width: 360px; margin-top: 6px; font-size: 12.5px; }
 .rfq-letter-ask { width: 90px; text-align: right; }
+.rfq-letter-history { font-size: 12.5px; padding: 6px 8px; border: 1px dashed var(--border); border-radius: 6px; background: var(--panel-soft); }
+.rfq-letter-history ul { margin: 4px 0 0; padding-left: 1.2em; }
 .rfq-letters .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12.5px; }
 /* «Назначения заявок» row: stacked, full width (the generic 3-column setting row squeezed the hint into a word column). */
 .purchasing-setting.purchasing-setting-list { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 8px; padding: 14px 20px; }

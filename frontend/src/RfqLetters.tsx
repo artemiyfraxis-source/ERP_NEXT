@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { failureText, identityApi } from "./api";
+import { api, failureText, identityApi } from "./api";
 import { formatDay, formatNumber, unitLabel } from "./format";
 import { rfqApi, type RfqLine, type RfqMatrix, type RfqSupplier } from "./purchasingRfqApi";
+import { nextBusinessDay } from "./rfqWorkdays";
 
 /** «Письма поставщикам» (Roller_Buyer RfqLetters): the request as a letter the buyer copies into the mail — the ERP
  *  sends no mail itself. Each supplier gets the lines asked of him only (suppliers asked for the same lines share one
@@ -60,10 +61,16 @@ export const DEFAULT_LETTER_TEMPLATE = [
     "",
     "Если какую-то позицию поставить не можете — отметьте это в ответе. Аналоги предлагайте, только если оригинала нет, с указанием производителя.",
     "",
+    "С доставкой до адреса: г. Москва, ул. 6-я Радиальная, д.17",
+    "Контактное лицо для доставки: Гусев Алексей, Моб.: +79259647705.",
+    "Карточка организации — во вложении.",
+    "",
     "{{срок_ответа}}",
     "",
     "Заранее спасибо!",
-  ].join("\n");
+  ].join("\n"); // delivery lines also hard-ensured in letterBody for personal templates
+
+export const COMPANY_CARD_URL = "/api/purchasing/settings/company-card.pdf";
 
 function templateError(text: string): string {
   if (text.length > TEMPLATE_LIMIT) return `Шаблон — не больше ${TEMPLATE_LIMIT} символов`;
@@ -71,6 +78,13 @@ function templateError(text: string): string {
   const rest = text.replace(/\{\{(позиции|срок_ответа|ступени_цены)\}\}/g, "");
   return rest.includes("{{") || rest.includes("}}") ? "Неизвестная подстановка. Используйте {{позиции}}, {{срок_ответа}} или {{ступени_цены}}" : "";
 }
+
+/** Delivery + contact + org-card note (Victor): always in the outgoing RFQ letter. */
+export const DELIVERY_LINES = [
+  "С доставкой до адреса: г. Москва, ул. 6-я Радиальная, д.17",
+  "Контактное лицо для доставки: Гусев Алексей, Моб.: +79259647705.",
+  "Карточка организации — во вложении.",
+].join("\n");
 
 export function letterBody(lines: RfqLine[], answerBy: string | null, ask: AskQty = {}, extra: number[] = [], template = DEFAULT_LETTER_TEMPLATE): string {
   const values: Record<string, string> = {
@@ -81,7 +95,8 @@ export function letterBody(lines: RfqLine[], answerBy: string | null, ask: AskQt
   // One pass: braces in a product name are plain text, never another template expression.
   const body = template.replace(/\{\{(позиции|срок_ответа|ступени_цены)\}\}/g, (_match, name: string) => values[name]);
   const appended = ["ступени_цены", "срок_ответа"].filter((name) => !template.includes(`{{${name}}}`)).map((name) => values[name]).filter(Boolean);
-  return [body, ...appended].join("\n\n").replace(/\n{3,}/g, "\n\n");
+  const withDelivery = body.includes("С доставкой до адреса:") ? body : [body, DELIVERY_LINES].join("\n\n");
+  return [withDelivery, ...appended].join("\n\n").replace(/\n{3,}/g, "\n\n");
 }
 
 /** For a supplier bought from on a website: what to put in the cart. */
@@ -125,11 +140,32 @@ export function letterGroups(matrix: RfqMatrix): LetterGroup[] {
   return [...groups.values()];
 }
 
-/** Answer by: the day the first of them was sent the request (else today) + «Ждать ответа на запрос». */
-export function answerBy(suppliers: RfqSupplier[], waitDays: number | undefined, today = localToday()): string | null {
+/** Reply deadline: from the day the letter is generated/sent (not RFQ created_at / old sent_at),
+ *  plus «Ждать ответа на запрос», then snap forward onto a business day (ТК РФ art. 112; never shorten). */
+export function answerBy(waitDays: number | undefined, today = localToday()): string | null {
   if (waitDays === undefined) return null;
-  const sent = suppliers.map((supplier) => supplier.sent_at?.slice(0, 10)).filter((day): day is string => Boolean(day)).sort()[0];
-  return addDays(sent ?? today, waitDays);
+  return nextBusinessDay(addDays(today, waitDays));
+}
+
+/** Previous КП of the letter's suppliers — stand-in for correspondence history in ERP_NEXT (no mail module). */
+export function previousQuotes(matrix: RfqMatrix, suppliers: RfqSupplier[]) {
+  const ids = new Set(suppliers.map((supplier) => supplier.supplier_id));
+  return matrix.quotes
+    .filter((quote) => ids.has(quote.supplier_id))
+    .slice()
+    .sort((a, b) => b.received_on.localeCompare(a.received_on));
+}
+
+export async function downloadCompanyCard(): Promise<void> {
+  const blob = await api<Blob>(COMPANY_CARD_URL, { blob: true });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "Kartochka-organizacii.pdf";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 export function mailtoHref(email: string, subject: string, body: string): string {
@@ -185,6 +221,8 @@ export function RfqLetters({ matrix, editable, onClose, onSent }: {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [hideOld, setHideOld] = useState(true);
+  const [cardBusy, setCardBusy] = useState(false);
   const savePending = useRef(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -254,13 +292,15 @@ export function RfqLetters({ matrix, editable, onClose, onSent }: {
     }
   }
 
+  const hasOldQuotes = groups.some((group) => previousQuotes(matrix, group.suppliers).length > 0);
+
   return (
     <section className="panel rfq-letters" aria-label="Письма поставщикам">
       <div className="rfq-letters-head">
         <h3 title="ERP сама почту не отправляет: скопируйте текст в письмо. Подпись добавит ваша почта. Плановую цену из расчёта в письмо не ставим — поставщик не должен знать, на что мы согласны.">
           Письма поставщикам
         </h3>
-        <span className="muted">Почту ERP не отправляет: скопируйте текст или откройте в почте. Плановой цены в письме нет.</span>
+        <span className="muted">Почту ERP не отправляет: скопируйте текст или откройте в почте. Плановой цены в письме нет. Карточку организации приложите к письму вручную.</span>
         <button type="button" className="secondary small rfq-letters-close" disabled={saving} onClick={() => {
           if (!editing || draft === template || window.confirm("Изменения шаблона не сохранены. Свернуть?")) onClose();
         }}>Свернуть</button>
@@ -273,52 +313,27 @@ export function RfqLetters({ matrix, editable, onClose, onSent }: {
             <button type="button" className="secondary small" onClick={() => { setTemplateReady(true); setTemplateErrorText(""); }}>Использовать стандартный шаблон</button>
           </div>
         : <p className="muted" role="status">Загрузка шаблона…</p>)}
-      {templateReady && <div className="rfq-letter-qty">
-        {!editing ? <button type="button" className="secondary small" onClick={() => { setDraft(template); setEditing(true); setSaved(false); setTemplateErrorText(""); }}>Изменить шаблон</button>
-          : <>
-            <label>Текст шаблона
-              <textarea ref={editor} name="rfq-letter-template" autoComplete="off" rows={12} maxLength={TEMPLATE_LIMIT} value={draft} disabled={saving}
-                style={{ width: "100%", boxSizing: "border-box" }} onChange={(event) => { setDraft(event.target.value); setTemplateErrorText(""); }} />
-            </label>
-            <p className="muted">Обязательно: {"{{позиции}}"}. Можно добавить: {"{{срок_ответа}}"}, {"{{ступени_цены}}"} — иначе они добавятся в конце. Шаблон личный, сохраняется для следующих запросов КП.</p>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              <button type="button" className="primary small" disabled={saving} onClick={() => void saveTemplate()}>{saving ? "Сохраняю…" : "Сохранить шаблон"}</button>
-              <button type="button" className="secondary small" disabled={saving} onClick={() => setDraft(DEFAULT_LETTER_TEMPLATE)}>Стандартный текст</button>
-              <button type="button" className="secondary small" disabled={saving} onClick={() => { setEditing(false); setDraft(template); setTemplateErrorText(""); }}>Отмена</button>
-            </div>
-          </>}
-        {saved && <span className="muted" role="status"> Шаблон сохранён</span>}
-      </div>}
-      <details className="rfq-letter-qty">
-        <summary>Количества в письме — запросить больше или цену на крупную партию</summary>
-        <label className="rfq-letter-extra">Также запросить цену при заказе от (через запятую)
-          <input placeholder="500, 1000" value={extraText} onChange={(event) => setExtraText(event.target.value)} />
-        </label>
-        <table className="grid">
-          <thead><tr><th className="grow">Позиция</th><th className="num">По заявке</th><th className="num">В письме</th></tr></thead>
-          <tbody>
-            {lines.map((line) => (
-              <tr key={line.id}>
-                <td className="text">{line.name}</td>
-                <td className="num">{qty(line.quantity)} {unitLabel(line.unit)}</td>
-                <td className="num">
-                  <input
-                    className="rfq-letter-ask" aria-label={`В письме ${line.name}`} placeholder={qty(line.quantity)}
-                    value={askText[line.id] ?? ""} onChange={(event) => setAskText((current) => ({ ...current, [line.id]: event.target.value }))}
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className="muted">Это меняет только текст письма. Потребность проекта остаётся из заявки: излишек при покупке уйдёт в свободный остаток.</p>
-      </details>
+      {templateReady && (
+        <div className="rfq-letter-actions">
+          <button type="button" className="secondary small" disabled={cardBusy} onClick={() => {
+            setCardBusy(true);
+            void downloadCompanyCard().catch((reason) => setError(failureText(reason, "Карточка организации не скачалась")))
+              .finally(() => setCardBusy(false));
+          }}>{cardBusy ? "Скачиваю…" : "Скачать карточку организации (PDF)"}</button>
+          {hasOldQuotes && (
+            <button type="button" className="secondary small" aria-pressed={hideOld} onClick={() => setHideOld((value) => !value)}>
+              {hideOld ? "Показать старые переписки" : "Скрыть старые переписки"}
+            </button>
+          )}
+        </div>
+      )}
       {groups.length === 0 && <p className="muted">Писать некому: в запросе нет поставщиков (или все отказались).</p>}
       {templateReady && groups.map((group) => {
         const subject = letterSubject(matrix, group.lines);
-        const body = letterBody(group.lines, answerBy(group.suppliers, matrix.settings.quote_wait_days), ask, extra, template);
+        const body = letterBody(group.lines, answerBy(matrix.settings.quote_wait_days), ask, extra, template);
         const key = (what: string) => `${group.key}-${what}`;
         const single = group.suppliers.length === 1 ? group.suppliers : [];
+        const history = previousQuotes(matrix, group.suppliers);
         return (
           <section key={group.key} className="rfq-letter" aria-label={`Письмо: ${group.suppliers.map((supplier) => supplier.name).join(", ")}`}>
             {groups.length > 1 && (
@@ -327,7 +342,7 @@ export function RfqLetters({ matrix, editable, onClose, onSent }: {
                 <span className="muted"> · {group.lines.length} {positions(group.lines.length)} из {lines.length}</span>
               </div>
             )}
-            {editing && <p className="muted">Ниже — письмо по сохранённому шаблону.</p>}
+            {editing && <p className="muted">Письмо по сохранённому шаблону (редактор — в блоке «Шаблон и количества»).</p>}
             <div className="rfq-letter-subject"><span className="muted">Тема:</span> {subject}</div>
             <pre className="rfq-letter-body">{body}</pre>
             <div className="rfq-letter-actions">
@@ -339,6 +354,23 @@ export function RfqLetters({ matrix, editable, onClose, onSent }: {
                 {label(key("cart"), "Список для корзины на сайте")}
               </button>
             </div>
+            {!hideOld && history.length > 0 && (
+              <div className="rfq-letter-history" aria-label="Старые переписки">
+                <strong>Старые переписки · {history.length}</strong>
+                <ul>
+                  {history.map((quote) => {
+                    const name = group.suppliers.find((supplier) => supplier.supplier_id === quote.supplier_id)?.name ?? "Поставщик";
+                    return (
+                      <li key={quote.id}>
+                        {name}: КП{quote.number ? ` № ${quote.number}` : ""} от {formatDay(quote.received_on)}
+                        {quote.note ? ` — ${quote.note}` : ""}
+                        {quote.has_file ? " · файл" : ""}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
             <table className="grid rfq-letter-to">
               <thead><tr><th>Кому</th><th className="grow">Почта</th><th>Отправлено</th><th aria-label="Действия" /></tr></thead>
               <tbody>
@@ -371,6 +403,46 @@ export function RfqLetters({ matrix, editable, onClose, onSent }: {
           </section>
         );
       })}
+      {templateReady && <details className="rfq-letter-qty">
+        <summary>Шаблон и количества в письме</summary>
+        <div className="rfq-letter-qty">
+          {!editing ? <button type="button" className="secondary small" onClick={() => { setDraft(template); setEditing(true); setSaved(false); setTemplateErrorText(""); }}>Изменить шаблон</button>
+            : <>
+              <label>Текст шаблона
+                <textarea ref={editor} name="rfq-letter-template" autoComplete="off" rows={12} maxLength={TEMPLATE_LIMIT} value={draft} disabled={saving}
+                  style={{ width: "100%", boxSizing: "border-box" }} onChange={(event) => { setDraft(event.target.value); setTemplateErrorText(""); }} />
+              </label>
+              <p className="muted">Обязательно: {"{{позиции}}"}. Можно добавить: {"{{срок_ответа}}"}, {"{{ступени_цены}}"} — иначе они добавятся в конце. Шаблон личный, сохраняется для следующих запросов КП.</p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                <button type="button" className="primary small" disabled={saving} onClick={() => void saveTemplate()}>{saving ? "Сохраняю…" : "Сохранить шаблон"}</button>
+                <button type="button" className="secondary small" disabled={saving} onClick={() => setDraft(DEFAULT_LETTER_TEMPLATE)}>Стандартный текст</button>
+                <button type="button" className="secondary small" disabled={saving} onClick={() => { setEditing(false); setDraft(template); setTemplateErrorText(""); }}>Отмена</button>
+              </div>
+            </>}
+          {saved && <span className="muted" role="status"> Шаблон сохранён</span>}
+        </div>
+        <label className="rfq-letter-extra">Также запросить цену при заказе от (через запятую)
+          <input placeholder="500, 1000" value={extraText} onChange={(event) => setExtraText(event.target.value)} />
+        </label>
+        <table className="grid">
+          <thead><tr><th className="grow">Позиция</th><th className="num">По заявке</th><th className="num">В письме</th></tr></thead>
+          <tbody>
+            {lines.map((line) => (
+              <tr key={line.id}>
+                <td className="text">{line.name}</td>
+                <td className="num">{qty(line.quantity)} {unitLabel(line.unit)}</td>
+                <td className="num">
+                  <input
+                    className="rfq-letter-ask" aria-label={`В письме ${line.name}`} placeholder={qty(line.quantity)}
+                    value={askText[line.id] ?? ""} onChange={(event) => setAskText((current) => ({ ...current, [line.id]: event.target.value }))}
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="muted">Это меняет только текст письма. Потребность проекта остаётся из заявки: излишек при покупке уйдёт в свободный остаток.</p>
+      </details>}
     </section>
   );
 }

@@ -8,12 +8,14 @@ from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, procurement_view_principal
 from app.workflows.purchasing_internal_projects import purposes_in_use
 
+from . import company_card
 from . import settings
 from .deps import admin_principal, purchasing_uow_factory
 
@@ -41,6 +43,22 @@ def _rows(values: dict[str, Any]) -> list[dict[str, Any]]:
         }
         for s in settings.SETTINGS
     ]
+
+
+@router.get("/company-card.pdf")
+def company_card_pdf(
+    _principal: Annotated[Principal, Depends(procurement_view_principal)],
+    factory: Annotated[Any, Depends(purchasing_uow_factory)],
+) -> Response:
+    """Legal requisites PDF attached to every supplier RFQ letter (download; ERP sends no mail)."""
+    with factory() as uow:
+        requisites = str(settings.load(uow.session)["letter_requisites"])
+    content = company_card.render_company_card(requisites)
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="Kartochka-organizacii.pdf"'},
+    )
 
 
 @router.get("")

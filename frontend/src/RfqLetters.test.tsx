@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { identityApi } from "./api";
-import { addDays, answerBy, cartList, letterBody, letterGroups, letterSubject, qtyList, RfqLetters } from "./RfqLetters";
+import { addDays, answerBy, cartList, letterBody, letterGroups, letterSubject, previousQuotes, qtyList, RfqLetters } from "./RfqLetters";
 import type { RfqLine, RfqMatrix, RfqSupplier } from "./purchasingRfqApi";
 
 const line = (id: string, name: string, over: Partial<RfqLine> = {}): RfqLine => ({
@@ -42,16 +42,22 @@ it("the letter lists the positions with the part number, the maker and the date,
   expect(body).toContain("2. Кабель RG-316 — 100 м"); // the article is in the name already; the letter asks for more
   expect(body).toContain("Также просим указать цену при заказе от 500 и от 1 000 (в тех же единицах) по каждой позиции.");
   expect(body).toContain("Ответ просим направить до 04.10.2026.");
+  expect(body).toContain("С доставкой до адреса: г. Москва, ул. 6-я Радиальная, д.17");
+  expect(body).toContain("Контактное лицо для доставки: Гусев Алексей, Моб.: +79259647705.");
+  expect(body).toContain("Карточка организации — во вложении.");
   expect(body).not.toContain("110");
   expect(letterSubject(matrix([], lines), lines)).toBe("Запрос КП № КП-2610-001 от 01.10.2026 — 2 позиции");
   expect(cartList(lines)).toBe("SHR-02V\t1 500 шт\nRG-316\t87,5 м");
   expect(qtyList("500; 1 000, 2000 мусор")).toEqual([500, 1, 2000]);
 });
 
-it("answer by: the first sending + the wait from the settings, else today", () => {
+it("answer by: letter day + wait, then forward-snap; ignores old sent_at / RFQ created day", () => {
   expect(addDays("2026-10-30", 3)).toBe("2026-11-02");
-  expect(answerBy([supplier("s1", "А", { sent_at: "2026-10-05T09:00:00" }), supplier("s2", "Б", { sent_at: "2026-10-02T09:00:00" })], 3)).toBe("2026-10-05");
-  expect(answerBy([supplier("s1", "А")], 2, "2026-10-10")).toBe("2026-10-12");
+  // Letter generated 10.10, wait 2 → 12.10 (Monday) — not from an earlier sent_at
+  expect(answerBy(2, "2026-10-10")).toBe("2026-10-12");
+  // Nominal Sunday 13.12 → Monday 14.12 (never snap back to Friday)
+  expect(answerBy(1, "2026-12-12")).toBe("2026-12-14");
+  expect(answerBy(undefined, "2026-10-10")).toBeNull();
 });
 
 it("each supplier gets only its lines; the same lines share a letter; one who refused gets none", () => {
@@ -209,4 +215,29 @@ it("template expansion is single-pass and optional markers never suppress chosen
   expect(body).toContain("Кабель {{срок_ответа}} — 9 шт");
   expect(body).toContain("при заказе от 500");
   expect(body).toContain("Ответ просим направить до 12.11.2026");
+  // Personal templates without delivery lines still get Victor's address/contact + org-card note.
+  expect(body).toContain("С доставкой до адреса: г. Москва, ул. 6-я Радиальная, д.17");
+  expect(body).toContain("Карточка организации — во вложении.");
+});
+
+it("hides previous quotes by default and shows them on «Показать старые переписки»", async () => {
+  const m = matrix([supplier("s1", "Альфа")], [line("a", "Разъём")]);
+  m.quotes = [{
+    id: "q1", supplier_id: "s1", supplier_is_key: false, received_on: "2026-09-01", valid_until: null,
+    delivery_cost: null, min_order_sum: null, source: "manual", used: true, number: "12", note: "старое КП", has_file: true,
+  }];
+  expect(previousQuotes(m, m.suppliers)).toHaveLength(1);
+  render(<RfqLetters matrix={m} editable onClose={() => undefined} onSent={() => undefined} />);
+  await screen.findByText(/Добрый день!/);
+  expect(screen.queryByLabelText("Старые переписки")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Показать старые переписки" }));
+  expect(screen.getByLabelText("Старые переписки")).toHaveTextContent("КП № 12");
+  expect(screen.getByLabelText("Старые переписки")).toHaveTextContent("старое КП");
+  fireEvent.click(screen.getByRole("button", { name: "Скрыть старые переписки" }));
+  expect(screen.queryByLabelText("Старые переписки")).not.toBeInTheDocument();
+});
+
+it("offers the company-card PDF download next to the letters", async () => {
+  render(<RfqLetters matrix={matrix([supplier("s", "Поставщик")], [line("a", "Разъём")])} editable onClose={() => undefined} onSent={() => undefined} />);
+  expect(await screen.findByRole("button", { name: "Скачать карточку организации (PDF)" })).toBeInTheDocument();
 });
