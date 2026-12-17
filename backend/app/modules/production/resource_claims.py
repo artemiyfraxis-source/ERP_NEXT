@@ -7,7 +7,14 @@ from uuid import UUID
 
 
 class ResourceConflict(ValueError):
-    pass
+    """Отказ ресурса. resource и owner (если известны) — чем занято: производственный слой называет по ним станок,
+    задание, этап и кто работает."""
+
+    def __init__(self, message: str = "", *, resource=None, owner=None, active: bool = False):
+        super().__init__(message)
+        self.resource = resource
+        self.owner = owner
+        self.active = active
 
 
 class ResourcesBusy(RuntimeError):

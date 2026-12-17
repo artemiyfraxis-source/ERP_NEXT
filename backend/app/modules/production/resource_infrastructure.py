@@ -4,7 +4,7 @@ Not activated until all production writers use this store. SQLite callers must b
 IMMEDIATE transaction before reading; PostgreSQL uses transaction advisory locks.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Uuid, delete, select, text
@@ -42,6 +42,11 @@ class ResourceReservationRow(Base):
     finish: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     machine_id: Mapped[UUID | None] = mapped_column(
         Uuid, ForeignKey(UNIT_TABLE, ondelete="RESTRICT", name="fk_resource_reservation_unit"), nullable=True, index=True)
+
+
+def _aware(value):
+    """SQLite отдаёт момент без пояса — это UTC (так пишет replace_plans)."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 class ActiveResourceRow(Base):
@@ -156,22 +161,35 @@ class SqlAlchemyResourceClaims:
             raise ValueError("Владелец повторяется в пакете назначений")
         self.generation()
         planned = {}
+        batch = {(owner, resource): window for owner, resources, window in plans for resource in resources}
         for owner, resources, window in plans:
             for resource in resources:
                 active = self.session.get(ActiveResourceRow, (resource.kind.value, resource.key))
                 if active is not None and (active.owner_kind, active.owner_id) != (owner.kind, owner.id):
-                    raise ResourceConflict("Ресурс занят незавершённой работой")
+                    # Незавершённая работа держит ресурс до конца своего окна (в этом пакете или записанного), а не
+                    # навсегда: окно после неё разрешено, окно поверх неё — отказ (PB-PAST, ревью #1470).
+                    holder = ResourceOwner(active.owner_kind, active.owner_id)
+                    until = batch.get((holder, resource))
+                    if until is None:
+                        held = self.session.get(ResourceReservationRow, (active.owner_kind, active.owner_id,
+                                                                          resource.kind.value, resource.key))
+                        until = ResourceWindow(_aware(held.start), _aware(held.finish)) if held is not None else None
+                    if until is None or window.start < until.finish:
+                        raise ResourceConflict("Ресурс занят незавершённой работой", resource=resource, owner=holder, active=True)
                 others = self.session.scalars(select(ResourceReservationRow).where(
                     ResourceReservationRow.resource_kind == resource.kind.value,
                     ResourceReservationRow.resource_key == resource.key,
                     ResourceReservationRow.start < window.finish,
                     ResourceReservationRow.finish > window.start,
                 ))
-                if any(ResourceOwner(row.owner_kind, row.owner_id) not in owners for row in others):
-                    raise ResourceConflict("Окно ресурса уже занято")
-                if any(window.overlaps(other) for other in planned.get(resource, ())):
-                    raise ResourceConflict("Окна ресурса пересекаются внутри пакета")
-                planned.setdefault(resource, []).append(window)
+                busy = next((row for row in others if ResourceOwner(row.owner_kind, row.owner_id) not in owners), None)
+                if busy is not None:
+                    raise ResourceConflict("Окно ресурса уже занято", resource=resource,
+                                           owner=ResourceOwner(busy.owner_kind, busy.owner_id))
+                clash = next((other for other, item in planned.get(resource, ()) if window.overlaps(item)), None)
+                if clash is not None:
+                    raise ResourceConflict("Окна ресурса пересекаются внутри пакета", resource=resource, owner=clash)
+                planned.setdefault(resource, []).append((owner, window))
         # Validate the whole batch before touching any reservation.
         for owner in owners:
             self.session.execute(delete(ResourceReservationRow).where(*_owned(ResourceReservationRow, owner)))
