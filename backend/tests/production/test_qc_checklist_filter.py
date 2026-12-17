@@ -77,3 +77,63 @@ def test_marking_criterion_names_the_inscription():
     rows, _ = _rows(marks=({"operation": "5.", "text": "I3"},))
     assert rows["marking"].criterion == "надпись «I3» по ЭТК, читается"
     assert rows["marking"].tools == "—"
+
+
+def test_a_dimension_step_found_in_the_visual_plan_is_not_lost():
+    step = _item("ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ: измерить диаметр опрессовки")
+    rows, _ = _rows(checks=[{"kind": "visual", "tools": ["Лупа 10×"], "items": [step, _item(CRIMP)]}])
+    assert rows["dimensions"].criterion == step["text"]
+    assert rows["visual"].criterion == CRIMP
+
+
+def test_a_dimensions_plan_whose_steps_all_moved_to_visual_makes_no_row_without_a_norm():
+    rows, _ = _rows(checks=[{"kind": "dimensions", "tools": ["Линейка"], "items": [_item(WELD)]}])
+    assert "dimensions" not in rows
+    assert rows["visual"].criterion == WELD
+
+
+def test_otk_own_electrical_and_acceptance_checks_are_never_executor_control():
+    checks = [
+        {"kind": "continuity", "tools": [], "items": [_item("Прозвонка выборочно 1 из 10 силами ОТК"),
+                                                      _item("Измерить сопротивление изоляции периодически, по СТО"),
+                                                      _item("Прозвонка в процессе изготовления партии")]},
+        {"kind": "visual", "tools": [], "items": [_item("ВИЗУАЛЬНЫЙ КОНТРОЛЬ: выборочный контроль ОТК на приёмке в партии")]},
+    ]
+    rows, points = _rows(checks=checks)
+    assert points.executor == []
+    assert "силами ОТК" in rows["continuity"].criterion and "периодически" in rows["insulation"].criterion
+    assert "на приёмке" in rows["visual"].criterion
+
+
+def test_pull_test_goes_to_the_executor_only_for_samples_or_setup():
+    on_item = "КОНТРОЛЬ МЕХАНИЧЕСКОЙ ПРОЧНОСТИ: Pull-test готового изделия на разрыв."
+    setup = "КОНТРОЛЬ МЕХАНИЧЕСКОЙ ПРОЧНОСТИ: при наладке выполнить Pull-test."
+    rows, points = _rows(checks=[{"kind": "visual", "tools": [], "items": [_item(on_item), _item(setup), _item(PULL)]}])
+    assert rows["visual"].criterion == on_item
+    assert points.executor == [setup, PULL]
+
+
+def test_a_long_text_before_the_colon_is_not_a_control_label():
+    text = "Измерить штангенциркулем и осмотреть визуально: высота 1,2 мм"
+    rows, _ = _rows(checks=[{"kind": "dimensions", "tools": ["Штангенциркуль"], "items": [_item(text, "1,2 мм")]}])
+    assert rows["dimensions"].criterion == text
+    assert "visual" not in rows
+
+
+def test_open_attempt_does_not_repeat_stored_points_in_executor_control():
+    facts = ChecklistFacts(checks=[{"kind": "visual", "tools": [], "items": [_item(PULL)]}])
+    assert checklist_points(facts).executor == [PULL]
+    assert checklist_points(facts, stored=[f"{CRIMP}; {PULL}"]).executor == []
+
+
+def test_instruments_in_every_row_are_cleaned_and_magnifiers_recognised():
+    assert instruments(["Лупа 10х", "Лупа 4×", "Лупа 10× (ЛИ-3)", "Визуально"]) == ["Лупа 10х"]
+    assert instruments(["Лупа", "Визуально"]) == ["Лупа"]
+    rows, _ = _rows(checks=[{"kind": "dimensions", "tools": ["Визуально", "Линейка", "Линейка"],
+                             "items": [_item(HEIGHT, "1,14 - 1,24 мм")]}])
+    assert rows["dimensions"].tools == "Линейка"
+
+
+def test_a_dimensions_plan_with_no_steps_at_all_still_says_no_norm():
+    rows, _ = _rows(checks=[{"kind": "dimensions", "tools": ["Линейка"], "items": []}])
+    assert rows["dimensions"].criterion == "норма не установлена"
