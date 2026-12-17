@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import { productionApi, type ProductionFlow, type ProductionFlowMode, type ProductionOperator, type ProductionTask } from "./api";
-import { formatDay, formatMoment } from "./format";
+import { productionApi, type ProductionDelivery, type ProductionFlow, type ProductionFlowMode, type ProductionOperator, type ProductionTask } from "./api";
+import { formatDay, formatDayMonth, formatMoment } from "./format";
+import { staleWarning } from "./taskCardApi";
+import { ConfirmWindow } from "./TaskCardWindows";
 
 type Mutate = (key: string, operation: () => Promise<unknown>) => Promise<void>;
 
@@ -74,6 +76,9 @@ function JobPlan({ task, flow, operators, canEdit, busy, mutate }: {
   const plan = flow.plan;
   const late = task.deadline && plan.finish.slice(0, 10) > task.deadline;
   const norms = flow.norms;
+  const { stale, rest: otherWarnings } = staleWarning(plan.warnings);
+  // Сданный этап в плане не считается: «сдан», а не окно из расчёта (PROD-09).
+  const finished = new Set(task.operations.filter((item) => item.state === "выполнена").map((item) => item.id));
 
   function save() {
     void mutate(`flow:${task.id}`, () => productionApi.updateFlow(task.id, task.version, {
@@ -86,6 +91,9 @@ function JobPlan({ task, flow, operators, canEdit, busy, mutate }: {
       <h2>План задания</h2>
       <small>расчёт от {formatMoment(plan.anchor)} по нормам, без учёта уже сданного · ЭТК{norms.revision ? `, ревизия ${norms.revision}` : ""}</small>
     </div>
+    {stale && <div className="tc-stale" role="status">
+      <b>План устарел</b> (расчёт от {formatDayMonth(plan.anchor)}) — пересчитайте: «Авторасчёт плана», с отметкой «пересчитать и уже назначенные этапы».
+    </div>}
     {norms.outdated && <div className="warning-inline jp-norms" role="status">
       <span>В ЭТК ревизия {norms.current_revision} — нормы задания {norms.revision ? `от ревизии ${norms.revision}` : "взяты до учёта ревизий"}.</span>
       {editable && <button className="secondary small" disabled={busy} onClick={() => void mutate(`norms:${task.id}`, () => productionApi.refreshNorms(task.id, task.version))}>Обновить нормы из ЭТК</button>}
@@ -120,10 +128,14 @@ function JobPlan({ task, flow, operators, canEdit, busy, mutate }: {
       <div><span>Передаточная партия</span><b>{plan.transfer_batch >= task.quantity ? `вся, ${task.quantity} шт` : `${plan.transfer_batch} шт`}</b></div>
       <div><span>Длительность</span><b>{hours(plan.work_seconds)}</b><small>чистых часов смены</small></div>
     </div>
-    {plan.warnings.length > 0 && <ul className={`jp-warnings${plan.level === "limit" ? " limit" : ""}`}>{plan.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
+    {otherWarnings.length > 0 && <ul className={`jp-warnings${plan.level === "limit" ? " limit" : ""}`}>{otherWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
     <table className="ap-t jp-steps">
       <thead><tr><th>Этап</th><th>Людей</th><th>Начало</th><th>Первая партия</th><th>Конец</th><th>Ждёт входа</th></tr></thead>
-      <tbody>{plan.steps.map((step) => <tr key={step.operation_id}>
+      <tbody>{plan.steps.map((step) => finished.has(step.operation_id) ? <tr key={step.operation_id} className="tc-done-row">
+        <td><b>{step.position}</b> {step.stage}{step.code && <small className="jp-code">{step.code}</small>}</td>
+        <td>{step.people.replace(".", ",")}</td>
+        <td colSpan={4}>сдан — в плане не считается</td>
+      </tr> : <tr key={step.operation_id}>
         <td><b>{step.position}</b> {step.stage}{step.code && <small className="jp-code">{step.code}</small>}</td>
         <td>{step.people.replace(".", ",")}{step.operator_ids.length ? "" : <small> не назначено</small>}</td>
         <td>{formatMoment(step.start)}</td>
@@ -149,6 +161,7 @@ function SiteDeliveries({ task, flow, canEdit, busy, mutate }: {
   const invalid = value === null || Number.isNaN(value) || value < 1 || value > left;
   const editable = canEdit && task.status === "Запущено";
   const site = task.handed_to ?? "";
+  const [undoing, setUndoing] = useState<ProductionDelivery | null>(null);
   return <section className="job-plan" aria-label={`Сдача ${site}`}>
     <div className="jp-head">
       <h2>Сдача {site}</h2>
@@ -171,11 +184,13 @@ function SiteDeliveries({ task, flow, canEdit, busy, mutate }: {
         <td>{item.delivered_by}</td>
         <td>{item.cancelled_at
           ? <small>отменено {formatMoment(item.cancelled_at)}, {item.cancelled_by}</small>
-          : canEdit && task.status !== "Отменено" && <button className="link-button" disabled={busy} onClick={() => {
-            if (!window.confirm(`Отменить сдачу ${item.quantity} шт от ${formatMoment(item.delivered_at)}?`)) return;
-            void mutate(`undeliver:${item.id}`, () => productionApi.cancelDelivery(task.id, item.id, task.version));
-          }}>Отменить сдачу</button>}</td>
+          : canEdit && task.status !== "Отменено" && <button className="link-button" disabled={busy} onClick={() => setUndoing(item)}>Отменить сдачу</button>}</td>
       </tr>)}</tbody>
     </table> : <small className="jp-empty">{site} ещё ничего не сдал.</small>}
+    {undoing && <ConfirmWindow title="Отменить сдачу?" subject={<b>{task.number} · {site}: {undoing.quantity} шт от {formatMoment(undoing.delivered_at)}</b>}
+      lines={[`Сдано по заданию станет ${Math.max(flow.delivered - undoing.quantity, 0)} из ${task.quantity} шт.`, "Запись останется в списке с пометкой «отменено»."]}
+      confirmLabel="Отменить сдачу" cancelLabel="Не отменять" danger busy={busy}
+      onConfirm={() => { const item = undoing; setUndoing(null); void mutate(`undeliver:${item.id}`, () => productionApi.cancelDelivery(task.id, item.id, task.version)); }}
+      close={() => setUndoing(null)} />}
   </section>;
 }

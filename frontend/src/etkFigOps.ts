@@ -142,15 +142,13 @@ function layoutKnown(housing: Row): boolean {
 /** Круглый разъём со стороны пайки с ключом: раскладка из справочника — контакты с номерами, занятые цветом своего провода;
  *  раскладки нет — ни одного выдуманного контакта, надпись «расположение контактов — по чертежу». Справа — чашка, жила,
  *  провод и трубка на контакт (артикул из комплектующих, иначе «нет в карте»). */
-/** ТУТ на чашки из сборки генератора (`build_config`): трубка операции «Надеть ТУТ на провод» и длина её отрезка в резке
- *  трубок. ТУТ отрезается и надевается отдельными операциями — в комплектующих пайки её нет. */
-export function etkCupTube(config: Row | undefined): { name: string; len: string } | null {
-  const ops = list(obj(config).ops);
-  const on = ops.find((op) => str(op.type) === "insTut" && str(op.opKey) === "insTut" && !op.harness);
-  const name = on ? str(list(on.shrinkMaterials)[0]?.art || on.tutArt).trim() : "";
-  if (!name) return null;
-  const part = ops.flatMap((op) => (str(op.type) === "cutTut" ? list(op.tutParts) : [])).find((p) => str(p.art).trim() === name);
-  return { name, len: comma(str(part?.len).trim()) };
+/** ТУТ на чашки этого разъёма из сборки генератора: поле `cupTube` операции пайки (своя трубка разъёма и длина её отрезка,
+ *  G2). Нет поля — трубки на рисунке нет («нет в карте»), чужая трубка той же марки не подставляется. */
+export function etkCupTube(config: Row | undefined, operation?: Row): { name: string; len: string } | null {
+  const key = str(operation?.opKey).trim();
+  const own = key ? list(obj(config).ops).find((op) => str(op.opKey) === key) : undefined;
+  const cup = obj(own?.cupTube), name = str(cup.art || cup.name).trim();
+  return name ? { name, len: comma(str(cup.len).trim()) } : null;
 }
 
 export function etkFigSdr2rm(operation: Row, config?: Row): string {
@@ -180,7 +178,7 @@ export function etkFigSdr2rm(operation: Row, config?: Row): string {
   const color = names.length === 1 ? etkWireColor(names[0]) : NEUTRAL;
   const tubes = list(operation.components).filter((row) => SHRINK_RE.test(`${rowName(row)} ${str(row.name)}`));
   // ТУТ на чашки: из комплектующих пайки, иначе — из сборки (её режет «Резка трубок», надевает «Надеть ТУТ на провод»).
-  const cup = tubes.length ? null : etkCupTube(config);
+  const cup = tubes.length ? null : etkCupTube(config, operation);
   const tubeName = tubes.length ? rowName(tubes[0]) : cup ? `${cup.name}${cup.len ? `, ${cup.len} мм` : ""}` : "";
   const strip = obj(fields.strip), stripLen = comma(str(strip.lenA || strip.lenB).trim());
   s += `<line x1="350" y1="44" x2="350" y2="330" stroke="#e2e4ea"/>` + text(372, 56, "Чашка контакта · жила на полную глубину", "m");

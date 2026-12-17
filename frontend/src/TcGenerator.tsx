@@ -1981,7 +1981,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const parts = gen.housingPartsAt_(ep), list = gen.comps();
     const art = (c: { art?: string; name?: string }) => c.art || c.name || "";
     const taken = new Set(parts.map((p) => p.art));
-    const choices = list.filter((c) => !taken.has(art(c)) && (housingRows_(list).includes(c) || /^др/i.test(c.type || "") || /трубк/i.test(`${c.name} ${c.art}`)));
+    // Строка-разъём (стоит у какого-нибудь конца или в списке разъёмов состава) деталью корпуса не предлагается.
+    const connIds = gen.connRowIds_(), rows = housingRows_(list, connIds);
+    const choices = list.filter((c) => !taken.has(art(c)) && !connIds.has(c.id) && (rows.includes(c) || /^др/i.test(c.type || "") || /трубк/i.test(`${c.name} ${c.art}`)));
     const setParts = (next: HousingPart[]) => set({ housingParts: next });
     const own = (): HousingPart[] => parts.map((p) => ({ art: p.art, role: p.role }));
     return <div style={{ flexBasis: "100%", display: "grid", gap: 6 }} role="group" aria-label={`Детали корпуса ${name}`}>
@@ -1992,12 +1994,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           <span className="hp-art">{p.art}{p.comp ? "" : " — нет в составе"}</span>
           <select aria-label={`Деталь корпуса ${name}: ${p.art}, что это`} value={p.role} onChange={(event) => setParts(own().map((x, j) => (j === i ? { ...x, role: event.target.value as HousingRole } : x)))}>
             {HOUSING_ROLES_.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
-          <small className="hp-src">{p.auto ? "по составу: столько же на изделие" : "выбрано"}</small>
+          <small className="hp-src" title={p.why}>{p.auto ? `сам: ${p.why}` : "выбрано"}</small>
           <button type="button" className="btn-remove" title="Убрать деталь" aria-label={`Убрать деталь ${p.art} у ${name}`} onClick={() => setParts(own().filter((_, j) => j !== i))}>×</button>
         </Fragment>)}
         {choices.length > 0 && <select className="hp-add" aria-label={`Добавить деталь корпуса ${name}`} value="" onChange={(event) => {
           const c = list.find((x) => x.id === event.target.value);
-          if (c) setParts([...own(), { art: art(c), role: housingRows_(list).includes(c) ? "housing" : "seal" }]);
+          if (c) setParts([...own(), { art: art(c), role: rows.includes(c) ? "housing" : "seal" }]);
         }}>
           <option value="">+ деталь корпуса из состава</option>
           {choices.map((c) => <option key={c.id} value={c.id}>{art(c)}</option>)}
@@ -2034,7 +2036,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     </div>;
   }
   const sideConns = (side: "A" | "B") => gen.endpointsOnSide_(side).filter((ep) => !!ep.connId);
-  const autoSide = sideConns("A").length === 1 && sideConns("B").length >= 2 ? "B" : "A";
+  // Та же сторона, что берёт генератор (разъёмы с корпусом или с двумя и больше контактами), — подпись не спорит со сборкой.
+  const autoSide = gen.autoBranchSide_();
   const harness = [
     trunkOnForm && sideConns("A").length > 0 && sideConns("B").length > 0 && <div key="branchSide" className="opt-grid">
       <Field label="Ветви — на стороне" className="span2"><select aria-label="Ветви — на стороне" value={S.branchSide || ""}
