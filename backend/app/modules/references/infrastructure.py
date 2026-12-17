@@ -603,6 +603,18 @@ class SqlAlchemyReferenceRepository:
     def list(self) -> list[ReferenceEntry]:
         rows = self.session.scalars(select(ReferenceEntryRow).order_by(ReferenceEntryRow.kind, ReferenceEntryRow.position, ReferenceEntryRow.id))
         return [ReferenceEntry(row.id, ReferenceKind(row.kind), row.key, row.normalized_key, row.value, row.position) for row in rows]
+    def add(self, entry: ReferenceEntry) -> None:
+        """One entry, the others untouched (the unique index refuses a second one of the same kind and key)."""
+        self.session.add(ReferenceEntryRow(
+            id=entry.id, kind=entry.kind.value, key=entry.key, normalized_key=entry.normalized_key,
+            value=entry.value, position=entry.position))
+        self.session.flush()
+
+    def discard(self, kind: ReferenceKind, normalized_key: str) -> bool:
+        removed = self.session.execute(delete(ReferenceEntryRow).where(
+            ReferenceEntryRow.kind == kind.value, ReferenceEntryRow.normalized_key == normalized_key)).rowcount
+        return bool(removed)
+
     def replace(self, entries: tuple[ReferenceEntry, ...]) -> None:
         self.session.execute(delete(ReferenceEntryRow))
         self.session.add_all(ReferenceEntryRow(

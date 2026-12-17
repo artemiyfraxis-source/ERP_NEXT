@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from .equipment_catalogs import CATALOG_COLUMNS, CATALOG_TYPES, equipment_tab
-from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
+from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS, archive_key, archived_operations
 from .material_catalogs import DERIVED_COLUMN_TITLES, column_identity, prepare as prepare_material
 
 import hashlib
@@ -49,6 +49,8 @@ from .technology import (
 class ReferenceRepository(Protocol):
     def list(self) -> Sequence[ReferenceEntry]: ...
     def replace(self, entries: tuple[ReferenceEntry, ...]) -> None: ...
+    def add(self, entry: ReferenceEntry) -> None: ...
+    def discard(self, kind: ReferenceKind, normalized_key: str) -> bool: ...
 
 
 class TechOperationRepository(Protocol):
@@ -1031,6 +1033,12 @@ def _check_operation_code(before: TechOperationRecord | None, fields: Mapping[st
     old = operation_code(before.fields) if before is not None else ""
     if new == old:
         return
+    archived = archived_operation_codes(uow)
+    if new and archive_key(new) in archived:
+        raise ReferenceValidationError(archived_code_message(new, archived[archive_key(new)]))
+    if old and archive_key(old) in archived:
+        raise ReferenceValidationError(
+            f"Операция «{old}» в архиве: номер не меняется. Верните её из архива, затем правьте")
     _lock_identity(uow, TechOperationTab.OPERATION, new.casefold())  # a double «Сохранить» waits, then is refused
     others = [item for item in _operation_rows(uow) if before is None or item.id != before.id]
     if new and any(operation_code(item.fields).casefold() == new.casefold() for item in others):
@@ -1042,6 +1050,19 @@ def _check_operation_code(before: TechOperationRecord | None, fields: Mapping[st
             f"Номер «{old}» не меняется: по нему к строке привязана карточка операции, она осталась бы без строки. "
             "Нужна другая операция — добавьте новую"
         )
+
+
+def archived_operation_codes(uow: UnitOfWork) -> dict[str, str]:
+    """Casefolded code → reason of every archived operation (`ReferenceKind.OPERATION_ARCHIVE`)."""
+    references = getattr(uow, "references", None)
+    return archived_operations(references.list()) if references is not None else {}
+
+
+def archived_code_message(code: str, reason: str = "") -> str:
+    """The refusal of a new row / card under the code of an archived operation: where the old one is and what to do."""
+    why = f" (причина: {reason})" if reason else ""
+    return (f"Операция «{code}» уже есть, но она в архиве{why}. Включите «Показать архив» в БД.ОП или в шаблонах техкарт "
+            "и верните её из архива — заново заводить её не нужно")
 
 
 def create_operation_row_in(code: str, name: str, copy_of: str, uow: UnitOfWork) -> TechOperationRecord:

@@ -28,7 +28,8 @@ from .application import (
     SaveColumnViewCommand, ViewColumn, column_views, save_column_view, material_columns, removed_columns,
     replace_maps, replace_snapshot, add_column, custom_columns, remove_column, set_coax_diameters, set_covering_group, coverings_catalog,
 )
-from .application import MoveRecordCommand, NewDiameters, NewHookup, family_member, move_record
+from .application import MoveRecordCommand, NewDiameters, NewHookup, archived_operation_codes, family_member, move_record, operation_code
+from .domain import archive_key
 from .lugs import lug_columns, ter_kind_of
 from .crimps import change_target, change_terminal, crimp_codes, crimp_overview, crimp_targets
 from .equipment import EXTRA_KEYS, next_instance_inventory, next_model_inventory, next_row_number
@@ -242,17 +243,22 @@ def tech_operations(
     limit: Annotated[int, Query(ge=1, le=5000)] = 200,
     ter_kind: Literal["contact", "lug"] | None = None,
     family: bool = False,
+    include_archived: bool = False,
 ) -> dict:
     """The rows of one base with its columns. `family` — the rows of every base of the tab's sheet (БД.ТЕР: «Терминалы»
     and «Наконечники»; БД.ПРОВ: the four cable bases) for the readers that look a crimped end or a cable up by its
     article / mark; the columns stay the tab's. `ter_kind` — the list API before migration 0165 («lug» with tab «ter»
-    is the base «lug»)."""
+    is the base «lug»). БД.ОП: a row of an archived operation («В архив») is left out — the list is what the pickers read —
+    unless `include_archived`: then it is in, marked `archived` with its reason."""
     if ter_kind is not None:
         if tab not in TERMINAL_TABS:
             raise HTTPException(status_code=422, detail="Список «Терминалы / Наконечники» бывает только у БД.ТЕР")
         tab = ter_tab(ter_kind)
     with uow_factory() as uow:
         records = uow.tech_operations.list(tab=tab_family(tab) if family and tab is not None else tab, query=q, limit=limit)
+        archived = archived_operation_codes(uow) if tab == TechOperationTab.OPERATION else {}
+        if archived and not include_archived:
+            records = [item for item in records if archive_key(operation_code(item.fields)) not in archived]
         metadata = uow.tech_operations.metadata()
         own = custom_columns(tab, uow) if tab is not None else []
         catalog_columns = material_columns(tab, uow) if tab in MATERIAL_CATALOG_TABS else None
@@ -300,6 +306,8 @@ def tech_operations(
             # «Терминалы»: the contact card by protocol v5.2, read from the record as the generator reads it.
             **({"card": terminal_card(item.fields)} if item.tab in TERMINAL_TABS else {}),
             **({"equipment_model_id": str(item.equipment_model_id)} if item.equipment_model_id else {}),
+            **({"archived": True, "archive_reason": archived[archive_key(operation_code(item.fields))]}
+               if archived and archive_key(operation_code(item.fields)) in archived else {}),
             **extras.get(item.id, {}),
         } for item in records],
     }
