@@ -1050,7 +1050,17 @@ const qtyNum = (c: Comp) => Number(String(c.qty).replace(",", ".")) || 0;
  *  провода, состав вне операций целиком. Сборка без версии (`GenState.genRules`) идёт по прежним правилам. */
 export const GEN_RULES_ = 2;
 /** Строка окна «Перевести на новые правила»: что (по-русски, с операцией и разъёмом), было, станет; `path` — место в build_config. */
-export type RulesChange = { what: string; before: string; after: string; path: string };
+export type RulesChange = { what: string; before: string; after: string; path: string;
+  /** Строки одной операции, где артикул и название меняются одинаково, — одной строкой: все места в build_config. */
+  paths?: string[] };
+/** Строки окна перевода с тем же местом и тем же «было → станет», отличающиеся только «артикул / название», — одной строкой. */
+export function mergeRulesRows_(rows: RulesChange[]): RulesChange[] {
+  const base = (what: string) => what.replace(/ · (?:артикул|название)$/, "").replace(/, название$/, "");
+  const groups = new Map<string, RulesChange[]>();
+  rows.forEach((row) => { const key = `${base(row.what)}\u0001${row.before}\u0001${row.after}`; groups.set(key, [...(groups.get(key) || []), row]); });
+  return [...groups.values()].map((list) => (list.length === 1 ? list[0]
+    : { what: base(list[0].what), before: list[0].before, after: list[0].after, path: list[0].path, paths: list.map((r) => r.path).filter(Boolean) }));
+}
 const RULES_FIELD_RU_: Record<string, string> = { label: "название", branch: "ветвь", tutArt: "трубка", tutName: "трубка, название", tutParts: "отрезки трубок",
   tutSegs: "отрезки трубки", tutCount: "трубок, шт", shrinkMaterials: "материал усадки", name: "название", item: "что передаётся", marks: "метки",
   art: "артикул", len: "длина, мм", count: "шт" };
@@ -1678,6 +1688,17 @@ export function makeGen(D: GenData, S: GenState) {
     const plain = all.filter((c) => !/ттк/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
     return plain.length ? plain : all;
   }
+  /** Провода по чашкам паяльного разъёма: контакт → провода (строки «Кабели»), без концов, чья чашка закрыта трубкой «по месту». */
+  function cupWires_(ep: Endpoint, replaced: Set<string> = new Set()): Map<number, WireEntry[]> {
+    const routed = new Set(routedWireIdxs_(ep));
+    const out = new Map<number, WireEntry[]>();
+    activeWires_().filter((w) => routed.has(w.idx)).forEach((w) => {
+      const pins = topologyOn_() ? physicalPinsAt_(ep, w).filter((p) => !replaced.has(wireEndKey(p.end))).map((p) => p.pin)
+        : corePinsOf_(ep, w.idx).filter((p): p is number => p != null);
+      pins.forEach((pin) => out.set(pin, [...(out.get(pin) || []), w]));
+    });
+    return out;
+  }
   /** Ø изоляции проводов, что приходят на разъём (в чашки), мм: самый толстый, самый тонкий и провода, чей Ø не известен.
    *  Кабель в оболочке — в чашки идут его жилы, а Ø жил в базах нет: он не известен (не наружный Ø оболочки — 1462, U/UTP
    *  Cat5e Ø 5,6 давал ТУТ 8/4 на жилы 0,6 мм). */
@@ -1690,7 +1711,10 @@ export function makeGen(D: GenData, S: GenState) {
       const dia = !c ? 0 : isJacketedCable_(w) || wireCores_(w) > 1 ? 0 : compWireDia_(c).dia || cableRecOf_(c)?.od || 0;
       if (dia > 0) known.push(dia); else if (!unknown.includes(name)) unknown.push(isJacketedCable_(w) || wireCores_(w) > 1 ? `жил ${name}` : name);
     });
-    return { max: Math.max(0, ...known), min: known.length ? Math.min(...known) : 0, unknown };
+    // Два провода в одной чашке (1462): трубка одна на чашку — она должна налезть на пучок из обоих (Ø — сумма Ø проводов).
+    const diaOf = (w: WireEntry) => { const c = getCompById(w.compId); return !c || isJacketedCable_(w) || wireCores_(w) > 1 ? 0 : compWireDia_(c).dia || cableRecOf_(c)?.od || 0; };
+    const bundles = [...cupWires_(ep).values()].filter((list) => list.length > 1).map((list) => list.reduce((sum, w) => sum + diaOf(w), 0));
+    return { max: Math.max(0, ...known, ...bundles), min: known.length ? Math.min(...known) : 0, unknown };
   }
   /** ТУТ на чашки разъёма (b6, 17.12; на 389К.3 бралась первая ТУТ состава — 16/8 вместо 2/1). Правила до 17.12 (сборка без
    *  отметки `genRules`, не тронутая технологом) — первая ТУТ состава, как было (пересборка без правок — та же карта).
@@ -3489,7 +3513,10 @@ export function makeGen(D: GenData, S: GenState) {
         const at = physicalAt_(t.target.end);
         return at.kind === "pin" && at.epId === e.id;
       }).map((t) => wireEndKey((t.target as { end: WireEnd }).end)) : [];
-      const n = activeWires.filter((w) => routed.includes(w.idx)).reduce((s, w) => s + endUnits_(e, w) + shieldPinsAt_(e, w).length, 0) - new Set(replaced).size;
+      const n0 = activeWires.filter((w) => routed.includes(w.idx)).reduce((s, w) => s + endUnits_(e, w) + shieldPinsAt_(e, w).length, 0) - new Set(replaced).size;
+      // Правила 17.12 (1462): ТУТ — одна на чашку, поверх чашки и обоих проводов, а не на каждый провод: второй провод в той
+      // же чашке своей трубки не получает. Прежние правила — по проводу, как было.
+      const n = newRules_() ? n0 - [...cupWires_(e, new Set(replaced)).values()].reduce((sum, list) => sum + Math.max(0, list.length - 1), 0) : n0;
       if (!n) return;
       solderEnds += n;
       const comp = solderTutOf_(e);
@@ -5629,7 +5656,7 @@ export function makeGen(D: GenData, S: GenState) {
       .map((o) => ({ what: "Название операции", before: names.get(o.opKey) || "", after: o.label, path: "" }));
     try { const v = validate(); warnBefore = v.error ? [] : v.warnings; } catch { /* предупреждения не посчитались */ }
     try { const v = next.validate(); warnAfter = v.error ? [] : v.warnings; unused = v.unusedOther || []; } catch { /* то же */ }
-    return [...cfgRows, ...renamed, ...warnAfter.filter((w) => !warnBefore.includes(w)).map((w) => ({ what: "Новое предупреждение", before: "", after: w, path: "" })),
+    return [...mergeRulesRows_(cfgRows), ...renamed, ...warnAfter.filter((w) => !warnBefore.includes(w)).map((w) => ({ what: "Новое предупреждение", before: "", after: w, path: "" })),
       ...warnBefore.filter((w) => !warnAfter.includes(w)).map((w) => ({ what: "Предупреждение уйдёт", before: w, after: "", path: "" })),
       ...unused.map((line) => ({ what: "Состав вне операций (в сборку, принять с причиной)", before: "", after: line, path: "kitNotInOperations" }))];
   }

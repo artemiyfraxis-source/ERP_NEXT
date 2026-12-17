@@ -414,11 +414,32 @@ it("keeps a draft the generator failed on: copies under their own keys, the serv
   expect(server.text()).toBe("сбой");
   fireEvent.click(screen.getByRole("button", { name: "Открыть черновик снова" }));
   expect(screen.getByLabelText("Поле")).toHaveValue("сбой");
-  // Копии остаются до сборки карты (или «Начать заново»).
+  // Копии сборка не трогает — только человек.
   expect(stored(keptKey(KEY))).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Создано" }));
+  expect(stored(keptKey(KEY))).not.toBeNull();
+  expect(stored(keptKey(KEY, "server"))).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Удалить сохранённую копию" }));
   expect(stored(keptKey(KEY))).toBeNull();
   expect(stored(keptKey(KEY, "server"))).toBeNull();
+});
+
+it("a local draft that crashes and an older server draft that works: the server one opens and edits are saved again", async () => {
+  server.put("хороший", 3, "2026-12-17T08:00:00Z");
+  window.localStorage.setItem(KEY, JSON.stringify({ v: 1, rev: 5, savedAt: "2026-12-17T09:00:00Z", built: buildMark(null), value: { text: "сбой" }, server: 3, synced: false }));
+  render(<Form seed="засев" validate={(value) => (value.text === "сбой" ? "error" : true)} />);
+  await settle(50);
+  expect(screen.getByLabelText("Поле")).toHaveValue("хороший");
+  expect(screen.getByText(/открыт черновик с сервера — правки сохраняются/)).toBeInTheDocument();
+  expect(stored(keptKey(KEY))).toMatchObject({ value: { text: "сбой" } });
+  type("хороший + правка");
+  await settle(5000);
+  expect(stored()).toMatchObject({ value: { text: "хороший + правка" } });
+  expect(server.text()).toBe("хороший + правка");
+  // «Собрать» отложенную копию не трогает.
+  fireEvent.click(screen.getByRole("button", { name: "Создано" }));
+  await settle(100);
+  expect(stored(keptKey(KEY))).toMatchObject({ value: { text: "сбой" } });
 });
 
 it("does not remove the original when the copy could not be written", async () => {
@@ -426,13 +447,18 @@ it("does not remove the original when the copy could not be written", async () =
   window.localStorage.setItem(KEY, JSON.stringify({ v: 1, rev: 2, savedAt: "2026-12-17T10:00:00Z", built: buildMark(null), value: { text: "сбой" } }));
   const setItem = window.localStorage.setItem.bind(window.localStorage);
   const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation((k: string, v: string) => { if (k.includes("не-открылся")) throw new Error("quota"); setItem(k, v); });
-  render(<Form seed="засев" validate={boom} api={null} />);
+  render(<Form seed="засев" validate={(value) => (value.text === "сбой" ? boom() : true)} api={null} />);
   await settle();
   spy.mockRestore();
   expect(stored()).toMatchObject({ value: { text: "сбой" } });
+  expect(screen.getByText(/отдельную копию записать не удалось — он оставлен на месте/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Удалить сохранённую копию" })).toBeNull();
   type("новое");
   await settle(3000);
   expect(stored()).toMatchObject({ value: { text: "сбой" } });
+  // «Открыть черновик снова» открывает оставленный на месте оригинал.
+  fireEvent.click(screen.getByRole("button", { name: "Открыть черновик снова" }));
+  expect(screen.getByLabelText("Поле")).toHaveValue("сбой");
 });
 
 it("«Начать заново, старый удалить» removes the kept copies and the server draft", async () => {

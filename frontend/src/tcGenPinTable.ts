@@ -215,11 +215,12 @@ export function pinSummary(rows: PinRow[], S: Pick<GenState, "splices" | "tails"
  *  строки через перевод строки, колонки — табуляцией, «;» или пробелом) ставит каждую жилу на свой контакт. Порядок
  *  «провод → контакт» и дальше правится в строках. Ошибка (контакт вне корпуса, дважды, занят другой жилой) — ничего не меняется. */
 export type QuickPinsResult = { state: GenState; note: string; error: boolean;
-  /** Один контакт у двух проводов: нужен ответ человека — двойной обжим это или ошибка (повтор с `doubles`). */
-  confirm?: boolean };
+  /** Один контакт у двух проводов: нужен ответ человека — двойной обжим (паяльная чашка — второй провод) или ошибка
+   *  (повтор с `doubles`); `confirm` — подпись кнопки согласия. */
+  confirm?: string };
 export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRow[], epId: string, text: string, opts: { doubles?: boolean } = {}): QuickPinsResult {
   const conn = conns.find((c) => c.id === epId);
-  const fail = (note: string, confirm = false): QuickPinsResult => ({ state: S, note, error: true, ...(confirm ? { confirm } : {}) });
+  const fail = (note: string, confirm = ""): QuickPinsResult => ({ state: S, note, error: true, ...(confirm ? { confirm } : {}) });
   if (!conn) return fail("Разъём не найден");
   const name = connName(conn);
   const side = conn.side;
@@ -278,7 +279,14 @@ export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRo
   const pairs = [...at.entries()].filter(([, nums]) => nums.length === 2);
   if (pairs.length && !solder && !opts.doubles) {
     const [pin, nums] = pairs[0];
-    return fail(`Контакт ${pin} дважды: № ${nums.join(" и № ")} — если это двойной обжим, подтвердите. Ничего не расставлено.`, true);
+    return fail(`Контакт ${pin} дважды: № ${nums.join(" и № ")} — если это двойной обжим, подтвердите. Ничего не расставлено.`, "Да, двойной обжим");
+  }
+  // Паяльная чашка, где уже стоит провод не из этой строки: второй провод туда — только с согласия (1462), иначе прежний отказ.
+  const stayingNums = new Set(staying.map((row) => row.num));
+  const onTaken = solder ? pairs.filter(([, nums]) => nums.some((n) => stayingNums.has(n))) : [];
+  if (onTaken.length && !opts.doubles) {
+    const text = onTaken.map(([pin, nums]) => `${pin} (№ ${nums.find((n) => stayingNums.has(n))})`).join(", ");
+    return fail(`${onTaken.length > 1 ? "Чашки" : "Чашка"} ${text} разъёма ${name} ${onTaken.length > 1 ? "заняты проводами" : "занята проводом"} — второй провод в чашку? Подтвердите. Ничего не расставлено.`, "Да, два провода в чашке");
   }
   let state = S;
   const step = (row: PinRow, value: EndValue) => {

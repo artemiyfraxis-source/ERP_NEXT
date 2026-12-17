@@ -1553,7 +1553,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       <p>{rulesRows.length ? `Изменится ${rulesRows.length} ${plural(rulesRows.length, "пункт", "пункта", "пунктов")} — всё, что в собранной карте будет иначе. До сохранения перевод можно вернуть.`
         : "Сборка по новым правилам не отличается от нынешней."}</p>
       {rulesRows.length > 0 && <DataTable label="Что изменится" rows={rulesRows} rowKey={(row) => String(row.n)} renderAll columns={RULES_COLUMNS} />}
-      <div className="form-actions">
+      {/* Подвал окна липкий: «Перевести» видна при длинном списке (на 1366 — 28 строк). */}
+      <div className="form-actions" style={{ position: "sticky", bottom: 0, zIndex: 2, background: "var(--card)", padding: "10px 0", borderTop: "1px solid var(--border)" }}>
         <button type="button" className="secondary" onClick={() => setRulesAsk(false)}>Отмена</button>
         <button type="button" className="primary" onClick={() => { update((current) => ({ ...current, genRules: GEN_RULES_ })); setRulesAsk(false); }}>Перевести</button>
       </div>

@@ -68,8 +68,8 @@ describe("число контактов разъёма не из базы (e1)",
 });
 
 /** «Сложная сборка»: 24 жилы МГТФ, А — паяльная розетка не из базы, В — четыре колодки по 6. */
-function complex24(): { D: GenData; S: GenState } {
-  const D = data(BASE);
+function complex24(components: Comp[] = BASE): { D: GenData; S: GenState } {
+  const D = data(components);
   let S = complexByHand(initState(D));
   S = addEndpoint(addEndpoint(addEndpoint(S, "B"), "B"), "B");
   S.endpoints.forEach((ep, i) => {
@@ -136,7 +136,7 @@ describe("«Контакты по порядку» у разъёма (d2)", () =
     expect(quickPins(D, S, t.conns, t.rows, "a1", "1-20")).toMatchObject({ state: S, error: true, note: "Контакт 20 вне разъёма X5: контактов 19" });
     // Обжимная колодка: два провода в контакт — только подтверждённый двойной обжим.
     const b = S.endpoints.find((e) => e.side === "B")!.id;
-    expect(quickPins(D, S, t.conns, t.rows, b, "1, 2, 1")).toMatchObject({ state: S, error: true, confirm: true, note: "Контакт 1 дважды: № 1.1 и № 1.3 — если это двойной обжим, подтвердите. Ничего не расставлено." });
+    expect(quickPins(D, S, t.conns, t.rows, b, "1, 2, 1")).toMatchObject({ state: S, error: true, confirm: "Да, двойной обжим", note: "Контакт 1 дважды: № 1.1 и № 1.3 — если это двойной обжим, подтвердите. Ничего не расставлено." });
     expect(quickPins(D, S, t.conns, t.rows, "a1", "абв").error).toBe(true);
     const b1 = S.endpoints.find((e) => e.side === "B")!.id;
     const own = updateEndpoint(D, S, b1, { pinCount: "40" });
@@ -145,8 +145,13 @@ describe("«Контакты по порядку» у разъёма (d2)", () =
     const placed = quickPins(D, S, t.conns, t.rows, "a1", "1\t4").state;
     const t3 = table(D, placed);
     // Паяльная чашка: второй провод в контакт можно, третий — нет.
-    const two = quickPins(D, placed, t3.conns, t3.rows, "a1", "2\t4");
+    // Чашка 4 уже занята № 1.1: без согласия — прежний отказ «занята проводом», с согласием — второй провод.
+    expect(quickPins(D, placed, t3.conns, t3.rows, "a1", "2\t4")).toMatchObject({ state: placed, error: true, confirm: "Да, два провода в чашке",
+      note: "Чашка 4 (№ 1.1) разъёма X5 занята проводом — второй провод в чашку? Подтвердите. Ничего не расставлено." });
+    const two = quickPins(D, placed, t3.conns, t3.rows, "a1", "2\t4", { doubles: true });
     expect(two).toMatchObject({ error: false, note: "Расставлено 1: № 1.2 → контакты 4; 2 провода в чашке: 4" });
+    // Два провода в одну чашку внутри одной вставки — без вопроса.
+    expect(quickPins(D, S, t.conns, t.rows, "a1", "1\t7\n2\t7")).toMatchObject({ error: false });
     const t4 = table(D, two.state);
     expect(t4.rows[0].problems.filter((p) => /занят/.test(p))).toEqual([]);
     expect(t4.rows[0].notes).toEqual(["2 провода в чашке X5·4"]);
@@ -287,13 +292,15 @@ describe("ревью 1462", () => {
     // Правка формы правил не меняет.
     expect(makeGen(D, updateEndpoint(D, S0, a.id, { solderStrip: "4" })).buildConfig()).not.toHaveProperty("genRules");
     const rows = gen.rulesDiff_();
+    // Артикул и название трубки меняются одинаково — одной строкой.
     expect(rows).toContainEqual(expect.objectContaining({ what: "Операция «Резка ТУТ — 6×83мм (на пайку)»: трубка", before: "ТУТ 12/6мм, черная", after: "ТУТ 2/1мм, черная" }));
+    expect(rows.filter((r) => r.what.startsWith("Операция «Резка ТУТ — 6×83мм (на пайку)»: трубка"))).toHaveLength(1);
     expect(rows.filter((r) => r.what === "Состав вне операций (в сборку, принять с причиной)").map((r) => r.after)).toEqual(["ТУТ 12/6мм, черная × 0,5 — тут", "ТУТ 40/20мм, черная × 0,1 — тут"]);
     // Полнота: каждое отличие сборки по новым правилам — строка окна.
     const next = makeGen(D, { ...S0, genRules: GEN_RULES_ });
     const { genRules, ...after } = next.buildConfig();
     expect(genRules).toBe(GEN_RULES_);
-    expect(rows.filter((r) => r.path && r.path !== "kitNotInOperations").map((r) => r.path).sort()).toEqual(configDiff_(gen.buildConfig(), after).map((r) => r.path).sort());
+    expect(rows.flatMap((r) => r.paths || (r.path ? [r.path] : [])).filter((p) => p !== "kitNotInOperations").sort()).toEqual(configDiff_(gen.buildConfig(), after).map((r) => r.path).sort());
     expect(rows).toContainEqual(expect.objectContaining({ what: "Название операции", before: "Пайка разъёма А1 — 2РМ24КПН19Г1В1", after: "Пайка разъёма X9 — 2РМ24КПН19Г1В1" }));
     expect(next.getActiveOps().find((o) => o.opKey === "cutTut")!.tutArt).toBe("ТУТ 2/1мм, черная");
     expect(next.rulesDiff_()).toEqual([]);
@@ -349,7 +356,7 @@ describe("ревью 1462", () => {
     // Обжимная колодка В1: два провода в контакт — подтверждение двойного обжима; три — отказ (было «3 расставлено», а № 3 без контакта).
     const b = S.endpoints.find((e) => e.side === "B")!.id;
     const dbl = quickPins(D, S, t.conns, t.rows, b, "1\t3\n2\t3");
-    expect(dbl).toMatchObject({ state: S, error: true, confirm: true });
+    expect(dbl).toMatchObject({ state: S, error: true, confirm: "Да, двойной обжим" });
     const yes = quickPins(D, S, t.conns, t.rows, b, "1\t3\n2\t3", { doubles: true });
     expect(yes.error).toBe(false);
     expect(table(D, yes.state).rows.slice(0, 2).map((r) => r.cells.B.text)).toEqual(["X1·3", "X1·3"]);
@@ -378,5 +385,16 @@ describe("ревью 1462", () => {
     expect(makeGen(D, dup).designationWarnings_()).toEqual(["Обозначение X2 у 2 разъёмов (А1, А2) — в названиях операций они идут по ключам; задайте разные."]);
     const dupNames = makeGen(D, dup).getActiveOps().map((o) => /разъём (\S+)/.exec(o.label)?.[1]).filter(Boolean);
     expect(new Set(dupNames).size).toBe(dupNames.length);
+  });
+
+  it("два провода в паяльной чашке: одна ТУТ на чашку (правила 17.12), прежние правила — по проводу", () => {
+    const { D, S } = complex24([...BASE, ...TUBES]);
+    const t = table(D, S);
+    const S2 = quickPins(D, S, t.conns, t.rows, "a1", "1\t1\n2\t1\n3\t2\n4\t3").state;
+    const count = (state: GenState) => { const ops = makeGen(D, state).getActiveOps(); const op = ops.find((o) => o.opKey === "heatTut" || o.opKey === "insTut"); if (!op) throw new Error(ops.map((o) => `${o.opKey}:${o.tutCount}`).join(" ")); return op.tutCount; };
+    expect(count(S2)).toBe(3);
+    const old = { ...S2 };
+    delete old.genRules;
+    expect(count(old)).toBe(4);
   });
 });
