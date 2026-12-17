@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { parseServerTime } from "./serverTime";
-import { textPx } from "./ResourceGantt";
+import { textPx } from "./textPx";
 import "./stageAssign.css";
 
 // Shared timeline (SUPPLYMAP PortalApp prodGantt_ / prodWeekNav_ / prodX_): a 21-day scale from the
