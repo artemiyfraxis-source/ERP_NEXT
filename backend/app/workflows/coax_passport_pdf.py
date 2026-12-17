@@ -925,17 +925,46 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
 # размеров, ЭТК, заказа и получателя нет — их строк нет; начальник ОТК — пустая строка для подписи.
 
 ADHOC_ACCEPTANCE_TEXT = (
-    "{company} изготовило кабельную сборку {name}{length}{identity}. При выпуске измерены КСВН и затухание на "
-    "векторном анализаторе цепей, нормы — по комплектующим (СТО ФРАК-002-2026 п. 13.2), решение — по пику КСВН не выше нормы с учётом неопределённости ВАЦ (п. 13.3). {result} Пригодность "
-    "сборки для работы в конкретной аппаратуре при условиях эксплуатации, неизвестных изготовителю, настоящим паспортом "
-    "не подтверждается."
+    "{company} изготовило кабельную сборку {name}{length}{identity}. {measured} {decided} {result}Пригодность сборки для "
+    "работы в конкретной аппаратуре при условиях эксплуатации, неизвестных изготовителю, настоящим паспортом не "
+    "подтверждается."
 )
 ADHOC_ACCEPTED = "По результатам измерения сборка соответствует нормам."
+ADHOC_BY_NORM = ("Нормы — по комплектующим (СТО ФРАК-002-2026 п. 13.2), решение — по пику КСВН не выше нормы с учётом "
+                 "неопределённости ВАЦ (п. 13.3).")
+ADHOC_NO_NORM = "Норма КСВН не определена, принято решением контролёра ОТК."
+ADHOC_BY_CONTROLLER = ("Нормы — по комплектующим (СТО ФРАК-002-2026 п. 13.2); КСВН на границе допуска, принято решением "
+                       "контролёра ОТК после повторного измерения (п. 12.4).")
+
+
+def _adhoc_decided(passport: Mapping[str, Any]) -> tuple[str, str, str]:
+    """(что измерено, как решено, итог) — ровно так, как решали (ревью #1485): по норме с U; без нормы КСВН — решением
+    контролёра; старый «на границе» — контролёром; «соответствует нормам» — только когда норма была; без результата
+    затухания — «измерен КСВН»."""
+    norm = passport.get("norm") or {}
+    check = vswr_check(passport) or {}
+    measurement = check.get("measurement") or {}
+    loss = loss_outcome(check, norm) if check else None
+    measured = ("При выпуске измерены КСВН и затухание на векторном анализаторе цепей." if loss is not None
+                else "При выпуске измерен КСВН на векторном анализаторе цепей.")
+    accepted = _accepted(passport)
+    if norm.get("status") != "ok":
+        return measured, ADHOC_NO_NORM, "" if accepted else ADHOC_REJECTED + " "
+    if measurement.get("verdict_manual"):
+        return measured, ADHOC_BY_CONTROLLER, "" if accepted else ADHOC_REJECTED + " "
+    return measured, ADHOC_BY_NORM, (ADHOC_ACCEPTED if accepted else ADHOC_REJECTED) + " "
+
+
+def own_designation(number: str) -> str:
+    """Обозначение своей сборки — только у номера FRX.… (без «.N» в конце); свободный номер («A.1») обозначения не
+    даёт и не обрезается (ревью #1485)."""
+    number = number.strip()
+    return product_designation(number) if number.upper().startswith("FRX.") else ""
 # Раздел 4 своей сборки (координатор 17.12.2026): чертежа и ТХ заказчика нет — их и не упоминаем; сборка собрана из
 # комплектующих по их справочным данным.
 ADHOC_RESOURCES = (
     ("4.1 Гарантии изготовителя.",
-     "{company} изготавливает кабельную сборку {designation} из комплектующих по их справочным данным и отвечает за "
+     "{company} изготавливает кабельную сборку{designation}из комплектующих по их справочным данным и отвечает за "
      "качество её изготовления."),
     RESOURCES[1],
     ("4.3 Ресурс и сроки.",
@@ -977,8 +1006,9 @@ def _adhoc_section_1(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) 
     own = str(product.get("factory_number") or "").strip()
     pdf.section("1 Основные сведения об изделии")
     rows = [[("Наименование", product.get("name") or DASH)]]
-    rows.append([("Обозначение", product_designation(own) or DASH), ("Заводской номер", own)] if own
-                else [("Номер паспорта", factory)])
+    designation = own_designation(own)
+    rows.append([("Обозначение", designation), ("Заводской номер", own)] if designation
+                else [("Заводской номер", own)] if own else [("Номер паспорта", factory)])
     rows.append([("Изготовитель", COMPANY)])
     rows.append([("Комплект поставки", f"кабельная сборка — 1 шт.; паспорт {document_designation(factory)} — 1 экз.")])
     pdf.fields(rows)
@@ -989,12 +1019,14 @@ def _adhoc_section_3(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) 
     own = str(product.get("factory_number") or "").strip()
     pdf.section("3 Свидетельство о приёмке", keep=40)
     length = _length_mm(product.get("length_m")) if product.get("length_m") is not None else ""
-    identity = (f", обозначение {product_designation(own) or DASH}, заводской номер {own}" if own
-                else f", паспорт № {factory}")
+    designation = own_designation(own)
+    identity = (f", обозначение {designation}, заводской номер {own}" if designation
+                else f", заводской номер {own}" if own else f", паспорт № {factory}")
+    measured, decided, result = _adhoc_decided(passport)
     pdf.paragraph(ADHOC_ACCEPTANCE_TEXT.format(
         company=COMPANY, name=_OWN_NAME.sub("", " ".join(str(product.get("name") or "").split())).strip() or DASH,
-        length=f" длиной {length}{NBSP}мм" if length else "", identity=identity,
-        result=ADHOC_ACCEPTED if _accepted(passport) else ADHOC_REJECTED))
+        length=f" длиной {length}{NBSP}мм" if length else "", identity=identity, measured=measured, decided=decided,
+        result=result))
     results, plain = _acceptance_rows(passport)
     note = str((passport.get("adhoc") or {}).get("note") or "")
     if note:
@@ -1050,8 +1082,12 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     _section_2(pdf, passport)
     (_adhoc_section_3 if adhoc else _section_5)(pdf, passport, factory)
     limit = pdf.h - pdf.b_margin
-    legal = (legal_blocks(pdf, product_designation(factory), ADHOC_RESOURCES) if adhoc
-             else _legal_blocks(pdf, product_designation(factory)))
+    if adhoc:
+        # 4.1 своей сборки: обозначение FRX.…, иначе её заводской №, иначе — без номера (номер паспорта — не обозначение).
+        own = str((passport.get("product") or {}).get("factory_number") or "").strip()
+        legal = legal_blocks(pdf, f" {own_designation(own) or own} " if own else " ", ADHOC_RESOURCES)
+    else:
+        legal = _legal_blocks(pdf, product_designation(factory))
     panels = chart_panels(passport)
     axis = chart_axis(passport, panels) if panels else None
     if panels and axis is not None:

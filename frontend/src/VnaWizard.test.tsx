@@ -683,3 +683,24 @@ it("an own assembly with loss above its norm says so next to the verdict and off
   expect(await screen.findByText("Паспорт не выдаётся: затухание 21,3 дБ выше нормы 19,8 дБ")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Паспорт" })).not.toBeInTheDocument();
 });
+
+it("«Измерить» with a manual chain waits for its plan and says «считаю цепочку…» (review #1485)", async () => {
+  const own = { kind: "adhoc" as const, connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-174", length_mm: 10000, name: "Сборка" };
+  const item: VnaBenchItem = { id: "i1", version: 7, target: own, plan, connections_total: 1, connections: [], trace: [], verdict: null,
+    refusal: { code: "adapter_uncharacterized", message: "без файла перехода" }, recorded_at: null, recorded_to: null };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  let release: (value: VnaBenchPlan) => void = () => undefined;
+  vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_session, target) => {
+    const chain2 = (target as { chain2?: string[] | null }).chain2;
+    if (chain2 === undefined) return chainPlan(false, ["a04", "a47"]);
+    return new Promise<VnaBenchPlan>((resolve) => { release = resolve; });
+  });
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Мерить без поправки на ВО.047" }));
+  const button = await screen.findByRole("button", { name: "Измерить" });
+  expect(button).toBeDisabled();
+  expect(screen.getByText("считаю цепочку…")).toBeInTheDocument();
+  release(chainPlan(true, ["a04", "a47"], ["Поправка на ВО.047 не учтена"]));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+});

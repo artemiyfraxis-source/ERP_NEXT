@@ -1137,10 +1137,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const action = !kitMode ? benchMainAction(state, target, plan) : kitSession ? kitMainAction(state, kitSelected, fixturesInUse, kitReversed)
     : { kind: "open" as const, label: "Открыть сеанс «Характеристика мер»" };
   const calibrationAction = action.kind === "step" && action.step === "calibration";
+  const chainPending = target?.kind === "adhoc" && (target.chain1 != null || target.chain2 != null) && !plan?.chain?.manual;
   const actionReason = blockedStart ? state.device.refusal ? refusalText(state.device.refusal)
     : state.device.agent_online && state.device.vna_online !== false && state.device.warmup_min !== null && state.device.warmup_min < 40
     ? `Дождитесь прогрева: ещё ${formatNumber(40 - state.device.warmup_min)} мин` : "Проверьте связь с ВАЦ и готовность прибора" : busy ? "Дождитесь завершения текущего действия"
-    : calibrationAction && !cleaned ? "Подтвердите очистку разъёмов" : action.reason;
+    : calibrationAction && !cleaned ? "Подтвердите очистку разъёмов"
+    // Ручная цепочка без её плана: «Измерить» ждёт — иначе нажатие молча ничего не делает (ревью #1485).
+    : action.kind === "measure" && chainPending ? "считаю цепочку…" : action.reason;
   /** Новый сеанс под объект: на частой сетке (шаг прил. А.2 выбранной КБ) или на полосе ЭТК КБ / сетке «ОТК — переход». */
   const reopenInput = (): VnaBenchSessionInput | undefined => plan?.grid_step_mhz ? { step_mhz: plan.grid_step_mhz } : sessionInput(target);
   async function execute() {

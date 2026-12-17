@@ -1471,7 +1471,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                     else select_band(_assembly_data(uow, _run_assembly(row, run).get("adapters"), data),
                                      _profile(row).stop_hz))
             trace = _trace(data)
-            if run["kind"] == "adhoc" and (over := _adhoc_loss_over(run["adhoc"], data)):
+            if run["kind"] == "adhoc" and (over := _adhoc_loss_over(run["adhoc"], data, run["plan"]["band_mhz"][1])):
                 # Координатор 17.12.2026: итог — худшее из КСВН и затухания; паспорта нет, окно говорит почему.
                 verdict["loss_fail"] = over
         except JUDGE_ERRORS:
@@ -4353,14 +4353,32 @@ def issue_adhoc_passport(session_id: UUID, item_id: str, principal: Person, now:
         if _passport_issued(rows) is None:
             _issue_passport(uow, row, run, body, last, principal, now)
             uow.commit()
+        else:
+            _keep_body(uow, rows, body)
+            uow.commit()
         return body
 
 
+def _keep_body(uow, rows, body: dict) -> None:
+    """Паспорт, выданный до хранения тела: первое открытие или печать тем, кто вправе выдавать, сохраняет его лист."""
+    holder = next((it for it in rows if (it.result or {}).get("passport")), None)
+    if holder is not None and not holder.result["passport"].get("body"):
+        holder.result = {**holder.result, "passport": {**holder.result["passport"], "body": _stored_body(body)}}
+
+
+def _stored_body(body: dict) -> dict:
+    """Тело листа для хранения в замере: всё, по чему строится паспорт, без пометок выдачи и просмотра."""
+    kept = json.loads(json.dumps(body))
+    kept["adhoc"] = {k: v for k, v in kept["adhoc"].items() if k not in ("issued", "preview")}
+    return kept
+
+
 def _issue_passport(uow, row, run, body: dict, last, principal, now) -> None:
-    """Выдача паспорта своей сборки: кто, когда, номер паспорта и заводской № — в строку замера и в журнал."""
+    """Выдача паспорта своей сборки: кто, когда, номер паспорта и заводской № — в строку замера и в журнал; там же —
+    полное тело листа (кривые, средство измерений, калибровка, кабель, норма затухания, итог): перепечатка — из него."""
     last.result = {**last.result, "passport": dict(
         at=as_utc(now).isoformat(), by=principal.actor.name, number=body["adhoc"]["number"],
-        factory_number=body["product"]["factory_number"])}
+        factory_number=body["product"]["factory_number"], body=_stored_body(body))}
     uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_adhoc_passport_issued",
                              actor=Actor(id=principal.actor.id, name=principal.actor.name,
                                          department=principal.actor.department), occurred_at=now,
@@ -4403,6 +4421,15 @@ def _adhoc_run(row, item_id: str) -> dict:
     return run
 
 
+def _may_issue(uow, session_id, principal) -> bool:
+    """Вправе выдавать паспорт сборки этого сеанса: тот, кто его вёл, или администратор (как `POST …/passport`)."""
+    try:
+        _owned(uow, session_id, principal, admin_ok=True)
+    except KeyError:
+        return False
+    return True
+
+
 def _passport_file(body: dict) -> tuple[bytes, str]:
     from app.workflows.coax_passport_pdf import adhoc_factory, coax_passport_pdf, document_designation
 
@@ -4410,15 +4437,27 @@ def _passport_file(body: dict) -> tuple[bytes, str]:
 
 
 @router.get(PREFIX + "/sessions/{session_id}/items/{item_id}/passport.pdf")
-def adhoc_passport_pdf(session_id: UUID, item_id: str, _principal: Person, now: Now, factory: ReadFactory,
-                       refs_factory: Refs, download: bool = False):
-    """«Открыть PDF» / «Посмотреть»: паспорт своей сборки в виде паспорта КБ; не выдан — лист «ПРОСМОТР»."""
+def adhoc_passport_pdf(session_id: UUID, item_id: str, principal: Person, now: Now, factory: ReadFactory,
+                       writer: Factory, refs_factory: Refs, download: bool = False):
+    """«Открыть PDF» / «Посмотреть»: паспорт своей сборки в виде паспорта КБ; не выдан — лист «ПРОСМОТР»; выдан — из
+    тела, сохранённого при выдаче. Выданный раньше без тела: открывший, кто вправе выдавать, сохраняет его лист."""
     refs = _refs_or_none(refs_factory)
     with _refusals(), factory() as uow:
         row = uow.session.get(VnaSessionRow, session_id)
         run = _adhoc_run(row, item_id)
         body, _last, rows = _adhoc_passport(uow, row, run, now, refs)
-        body["adhoc"]["preview"] = _passport_issued(rows) is None
+        issued = _passport_issued(rows)
+        body["adhoc"]["preview"] = issued is None
+        keep = issued is not None and not issued.get("body") and _may_issue(uow, session_id, principal)
+    if keep:
+        with _refusals(), writer() as uow:
+            row = uow.session.get(VnaSessionRow, session_id)
+            VnaSessionRepository(uow.session).lock(row)
+            run = _adhoc_run(row, item_id)
+            body, _last, rows = _adhoc_passport(uow, row, run, now, refs)
+            _keep_body(uow, rows, body)
+            uow.commit()
+            body["adhoc"]["preview"] = False
     content, name = _passport_file(body)
     return file_response(content, name, download=download)
 
@@ -4432,16 +4471,22 @@ def print_adhoc_passport(session_id: UUID, item_id: str, payload: AdhocPrintInpu
     refs = _refs_or_none(refs_factory)
     with _refusals(), factory() as uow:
         row = uow.session.get(VnaSessionRow, session_id)
+        if row is None:
+            raise KeyError("Сеанс рабочего места ВАЦ не найден")
+        # Замок сеанса — до чтения строк (ревью #1485): две вкладки не выдадут дважды и не перепишут друг друга.
+        VnaSessionRepository(uow.session).lock(row)
         run = _adhoc_run(row, item_id)
         body, last, rows = _adhoc_passport(uow, row, run, now, refs)
-        if _passport_issued(rows) is None:
+        issued = _passport_issued(rows)
+        if issued is None:
             if not payload.issue:
                 raise Refusal("not_issued", "Паспорт ещё не выдан — «Выдать и напечатать»")
-            row = _owned(uow, session_id, principal, admin_ok=True)
-            VnaSessionRepository(uow.session).lock(row)
+            _owned(uow, session_id, principal, admin_ok=True)
             _issue_passport(uow, row, run, body, last, principal, now)
-            uow.commit()
-        last_id = last.id
+        elif not issued.get("body") and _may_issue(uow, session_id, principal):
+            _keep_body(uow, rows, body)
+        uow.commit()
+        last_id = next(it for it in rows if (it.result or {}).get("passport")).id
     content, name = _passport_file(body)
     try:
         job = document_print.enqueue_passport(warehouse, pdf=content, title=name, actor=principal.actor, now=now,
@@ -4477,19 +4522,18 @@ def adhoc_passport_print_state(session_id: UUID, item_id: str, _principal: Perso
         return {"job": None}
 
 
-def _adhoc_loss(desc: dict, data: TwoPort) -> tuple[float | None, float | None]:
-    """(пик затухания S21/S12 сборки на полосе замера, дБ; норма затухания `assembly_loss_norm`, дБ — None: не
-    определена); без трасс — (None, норма)."""
-    top = float(data.frequencies[-1]) / 1e6 if data.frequencies else None
-    found = assembly_loss_norm(desc["norm"], top)
+def _adhoc_loss(desc: dict, data: TwoPort, top_mhz: float) -> tuple[float | None, float | None]:
+    """(пик затухания S21/S12 сборки на полосе замера, дБ; норма затухания `assembly_loss_norm` на верхней частоте полосы
+    плана — та же точка, что у листа паспорта, дБ — None: не определена); без трасс — (None, норма)."""
+    found = assembly_loss_norm(desc["norm"], top_mhz)
     limit = float(found["lossMaxDb"]) if found.get("status") == STATUS_OK and found.get("lossMaxDb") is not None else None
     losses = [-20 * math.log10(abs(g)) for g in (*data.s21, *data.s12) if abs(g) > 0]
     return (max(losses) if losses else None), limit
 
 
-def _adhoc_loss_over(desc: dict, data: TwoPort) -> str:
+def _adhoc_loss_over(desc: dict, data: TwoPort, top_mhz: float) -> str:
     """«затухание 21,3 дБ выше нормы 19,8 дБ» — когда затухание выше своей нормы; иначе (и без нормы) ""."""
-    worst, limit = _adhoc_loss(desc, data)
+    worst, limit = _adhoc_loss(desc, data, top_mhz)
     if worst is None or limit is None or worst <= limit + 1e-9:
         return ""
     return f"затухание {number_text(worst, 1)} дБ выше нормы {number_text(limit, 1)} дБ"
@@ -4501,15 +4545,19 @@ class LossAboveNorm(Exception):
 
 def _adhoc_traces(uow, row, run, worst, check_loss: bool = True) -> tuple[list[dict], int | None]:
     """The worst sweep as the passport draws it (`coax_passport_pdf`): КСВН S11 / S22 and |S21| / |S12| on the measured
-    band, with the corrected adapters removed exactly as the verdict did; the file unreadable — no charts."""
+    band, with the corrected adapters removed exactly as the verdict did. `check_loss` (an assembly not issued yet):
+    the file or an adapter file unreadable is a refusal (ревью #1485: иначе правило затухания молча пропускалось), loss
+    above its norm — `LossAboveNorm`; an issued one without a stored body — no charts."""
     try:
         artifact = VnaSessionRepository(uow.session).artifact(worst.command_id)
         data = read_touchstone(bytes(artifact.content), artifact.file_name)
         top = run["plan"]["band_mhz"][1] * 1e6
         data = _remove_adapters(uow, run["adhoc"].get("adapters") or [], select_band(data, top), top)
-    except JUDGE_ERRORS:
+    except JUDGE_ERRORS as error:
+        if check_loss:
+            raise Refusal("unreadable", f"Паспорт не выдаётся: замер не прочитать — {error}") from error
         return [], None
-    if check_loss and (over := _adhoc_loss_over(run["adhoc"], data)):
+    if check_loss and (over := _adhoc_loss_over(run["adhoc"], data, run["plan"]["band_mhz"][1])):
         raise LossAboveNorm(over)
     mhz = [f / 1e6 for f in data.frequencies]
 
@@ -4522,8 +4570,9 @@ def _adhoc_traces(uow, row, run, worst, check_loss: bool = True) -> tuple[list[d
             trace("S12", "magnitude", [abs(g) for g in data.s12])], len(mhz)
 
 
-def _adhoc_calibration(uow, row) -> dict | None:
-    """The session's ACM calibration for «Средство измерений»: kit, its serial and the calibration day."""
+def _adhoc_calibration(uow, row, measured=None) -> dict | None:
+    """The ACM calibration of the measurement for «Средство измерений»: kit, its serial and the day of the calibration
+    the measurement was judged under (`result.calibration.calibrated_at`), never the session's later one."""
     acm = row.snapshot.get("acm") or {}
     card = None
     try:
@@ -4534,7 +4583,13 @@ def _adhoc_calibration(uow, row) -> dict | None:
         return None
     return dict(kit=(card.name if card is not None else "") or "АКМ",
                 serial_number=acm.get("serial") or (card.serial_number if card is not None else None),
-                date=as_utc(row.calibrated_at).astimezone(MOSCOW).date().isoformat() if row.calibrated_at else None)
+                date=_calibration_day(row, measured))
+
+
+def _calibration_day(row, measured) -> str | None:
+    stamp = ((measured.result or {}).get("calibration") or {}).get("calibrated_at") if measured is not None else None
+    when = datetime.fromisoformat(stamp) if stamp else row.calibrated_at
+    return as_utc(when).astimezone(MOSCOW).date().isoformat() if when else None
 
 
 def _adhoc_certificate_rows(desc: dict, length_m: float, refs) -> dict:
@@ -4567,6 +4622,12 @@ def _adhoc_passport(uow, row, run, now, refs=None):
     if not group:
         raise Refusal("not_final", "Сборку ещё не измеряли")
     last = group[-1]
+    issued = _passport_issued(rows)
+    if issued and issued.get("body"):
+        # Выданный паспорт не «плывёт» (ревью #1485): лист — из тела, сохранённого при выдаче, без пересчёта.
+        body = json.loads(json.dumps(issued["body"]))
+        body["adhoc"].update(issued=dict(at=issued["at"], by=issued["by"]), preview=False)
+        return body, next(it for it in rows if (it.result or {}).get("passport")), rows
     decision = _adhoc_decision(last)
     verdict = decision.verdict if decision else last.verdict
     if verdict not in ADHOC_VERDICT_NAMES:
@@ -4599,20 +4660,19 @@ def _adhoc_passport(uow, row, run, now, refs=None):
     # U ВАЦ, по которой решено (СТО 13.3: пик ≤ норма + U): паспорт пишет её рядом с пиком выше нормы (17.12.2026).
     allowance = worst.result.get("vswr_uncertainty", worst.result.get("uncertainty"))
     measurement["decision"] = {"uncertainty": allowance}
-    try:
-        measurement["traces"], points = _adhoc_traces(uow, row, run, worst)
-    except LossAboveNorm as over:
-        if _passport_issued(rows) is None:   # выданный до этого изменения — открывается как был
+    if issued is None:
+        try:
+            measurement["traces"], points = _adhoc_traces(uow, row, run, worst)
+        except LossAboveNorm as over:
             raise Refusal("not_passed", f"Паспорт не выдаётся: {over}") from over
+    else:   # выданный до сохранения тела — открывается как был, без отказов
         measurement["traces"], points = _adhoc_traces(uow, row, run, worst, check_loss=False)
     if points:
         measurement["points"] = points
-    band = measurement["band_mhz"]
-    found_loss = assembly_loss_norm(desc["norm"], float(band[1]))
+    found_loss = assembly_loss_norm(desc["norm"], float(run["plan"]["band_mhz"][1]))
     loss_norm = dict(status=found_loss["status"], reason=found_loss["reason"], loss_max_db=found_loss["lossMaxDb"],
                      top_mhz=found_loss.get("topMhz"))
     norm["loss"] = loss_norm
-    issued = _passport_issued(rows)
     number = issued.get("factory_number") if issued else _run_number(run, rows)
     return dict(
         product=dict(task_number="", project="", item="", name=desc["name"], serial_number=None, position=0,
@@ -4623,7 +4683,7 @@ def _adhoc_passport(uow, row, run, now, refs=None):
         checks=[dict(kind="vswr", title="КСВН по ВАЦ", verdict=verdict, verdict_name=ADHOC_VERDICT_NAMES[verdict],
                      vswr_verdict=verdict, measurement=measurement,
                      instrument=_instrument_result(uow.instruments.get(row.instrument_id)),
-                     calibration=_adhoc_calibration(uow, row), power_dbm=_profile(row).power_dbm,
+                     calibration=_adhoc_calibration(uow, row, worst), power_dbm=_profile(row).power_dbm,
                      attempts=len(group), inspector=inspector, inspected_at=measured_at.isoformat())],
         verdict=verdict, inspector=inspector, inspected_at=measured_at.isoformat(),
         # Дата паспорта — дата замера (как у КБ): перепечатка выданного даёт тот же лист.

@@ -233,3 +233,158 @@ def test_section_4_of_an_own_assembly_never_mentions_a_drawing_or_a_customer_spe
     for absent in ("по чертежу", "чертежом", "техническими характеристиками заказчика", "пункт чертежа", "документации заказа",
                    "допустимого по чертежу"):
         assert absent not in sheet, absent
+
+
+# ---- ревью #1485: выданный не «плывёт», нечитаемый замер — отказ, замок до чтения, текст как решали, обозначение ------
+
+from datetime import timedelta  # noqa: E402
+
+from app.modules.production.infrastructure import ProductionInstrumentRow  # noqa: E402
+from app.modules.production.vna_session_infrastructure import (VnaArtifactRow, VnaBenchItemRow,  # noqa: E402
+                                                               VnaSessionRepository, VnaSessionRow)
+
+
+def stored(env):
+    with env["sessions"]() as session:
+        return next((r.result["passport"] for r in session.scalars(select(VnaBenchItemRow)) if r.result.get("passport")), None)
+
+
+def viewer(monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+        actor=Actor(id=uuid4(), name="Контролёр", department="ОТК"), email="qc@example.test", roles=frozenset({"qc"}),
+        permissions={"quality": "edit"}))   # видит и печатает, но сеанс не его и он не администратор
+
+
+def test_an_issued_passport_does_not_drift_with_todays_cards_calibration_or_files(otk):
+    choose(otk)
+    item = measured(otk)
+    print_(otk, item)
+    keep = stored(otk)
+    assert keep["body"]["checks"][0]["measurement"]["traces"] and keep["body"]["norm"]["loss"]
+    before = pdf(otk, item)
+    with otk["sessions"]() as session:   # сегодняшние карточки и сеанс меняются, файл замера пропал
+        row = session.scalar(select(VnaSessionRow))
+        row.calibrated_at = row.calibrated_at + timedelta(days=3)
+        for card in session.scalars(select(ProductionInstrumentRow)):
+            card.name = card.name + " (переименован)"
+        for artifact in session.scalars(select(VnaArtifactRow)):
+            artifact.content = b"garbage"
+        session.commit()
+    assert pdf(otk, item) == before and "переименован" not in before
+    assert print_(otk, item, key="key-00000077", issue=False)["job"]["printer"] == PRINTER
+    assert stored(otk)["body"] == keep["body"]
+
+
+def test_the_calibration_day_is_the_measurements_not_the_sessions_later_one(otk):
+    item = measured(otk)
+    with otk["sessions"]() as session:
+        day = session.scalar(select(VnaSessionRow)).calibrated_at
+        row = session.scalar(select(VnaSessionRow))
+        row.calibrated_at = day + timedelta(days=5)
+        session.commit()
+    sheet = pdf(otk, item)
+    assert f"{day:%d.%m.%Y}" in sheet and f"{day + timedelta(days=5):%d.%m.%Y}" not in sheet
+
+
+def test_a_passport_issued_before_the_body_is_stored_by_a_person_who_may_issue_not_by_a_viewer(otk, monkeypatch):
+    item = measured(otk)
+    post(otk, session_path(state(otk), f"/items/{item['id']}/passport"))
+    with otk["sessions"]() as session:   # выдан прежней версией: тела нет
+        for r in session.scalars(select(VnaBenchItemRow)):
+            if r.result.get("passport"):
+                r.result = {**r.result, "passport": {k: v for k, v in r.result["passport"].items() if k != "body"}}
+        session.commit()
+    with monkeypatch.context() as patch:
+        viewer(patch)
+        response = otk["admin"].get(URL + f"/sessions/{state(otk)['session']['id']}/items/{item['id']}/passport.pdf")
+        assert response.status_code == 200, response.text
+    assert "body" not in stored(otk)   # просмотр не сохраняет
+    pdf(otk, item)   # открыл тот, кто вправе выдавать — тело сохранено
+    assert stored(otk)["body"]["product"]["factory_number"] == "FRX.M.X.SMSF.1"
+
+
+def test_an_unreadable_measurement_is_a_refusal_before_issue(otk):
+    choose(otk)
+    item = measured(otk)
+    with otk["sessions"]() as session:
+        for artifact in session.scalars(select(VnaArtifactRow)):
+            artifact.content = b"garbage"
+        session.commit()
+    refused = otk["admin"].get(URL + session_path(state(otk), f"/items/{item['id']}/passport.pdf"))
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "unreadable"
+    assert print_(otk, item, expect=409)["detail"]["code"] == "unreadable" and issued_events(otk) == 0 and jobs(otk) == []
+
+
+def test_the_print_takes_the_session_lock_before_reading_and_two_tabs_issue_once(otk, monkeypatch):
+    choose(otk)
+    item = measured(otk)
+    order = []
+    lock, items = VnaSessionRepository.lock, VnaSessionRepository.items
+    monkeypatch.setattr(VnaSessionRepository, "lock", lambda self, row: order.append("lock") or lock(self, row))
+    monkeypatch.setattr(VnaSessionRepository, "items", lambda self, *a, **k: order.append("items") or items(self, *a, **k))
+    path = URL + session_path(state(otk), f"/items/{item['id']}/passport/print")
+    order.clear()
+    response = otk["admin"].post(path, json={"idempotency_key": "tab-one-0001", "issue": True}, headers=_csrf(otk["admin"]))
+    assert response.status_code == 200, response.text
+    assert order[0] == "lock", order
+    first = stored(otk)
+    print_(otk, item, key="tab-two-0002")   # вторая вкладка, тоже «Выдать и напечатать»
+    assert issued_events(otk) == 1 and stored(otk)["at"] == first["at"] and stored(otk)["body"] == first["body"]
+    assert len(jobs(otk)) == 2
+
+
+def test_window_and_sheet_take_the_loss_norm_at_the_same_point(otk, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    tops = []
+    original = bench_api.assembly_loss_norm
+    monkeypatch.setattr(bench_api, "assembly_loss_norm", lambda norm, top: tops.append(top) or original(norm, top))
+    item = measured(otk)
+    tops.clear()
+    state(otk)
+    pdf(otk, item)
+    assert tops and len(set(tops)) == 1 and tops[0] == item["plan"]["band_mhz"][1]
+
+
+def _sheet(**changes):
+    passport = {
+        "product": {"name": "Сборка SMA-C174P – SMA-C316F, RG-174, 10 000 мм", "factory_number": "FRX.M.X.SMSF.1", "length_m": 10.0,
+                    "ends": [{"side": "A", "article": "SMA-C174P"}, {"side": "B", "article": "SMA-C316F"}]},
+        "etk": {}, "norm": {"status": "ok", "vswr_max": 1.4, "band_mhz": [1, 3000], "loss": {"status": "ok", "loss_max_db": 19.8}},
+        "checks": [{"kind": "vswr", "verdict": "pass", "verdict_name": "Годно", "vswr_verdict": "pass",
+                    "measurement": {"max_vswr": 1.31, "max_vswr_mhz": 2900, "band_mhz": [1, 3000],
+                                    "traces": [{"name": "S21", "quantity": "magnitude",
+                                                "trace": [{"mhz": 1, "value": 0.99}, {"mhz": 3000, "value": 0.2}]}]}}],
+        "inspector": {"name": "Иванов И."}, "inspected_at": "2026-12-17T10:14:00+03:00",
+        "certificate": {"issued_on": "2026-12-17", "parameters": []},
+        "adhoc": {"number": "17.12.2026-A1B2C3", "preview": False},
+    }
+    for path, value in changes.items():
+        target = passport
+        *keys, last = path.split("__")
+        for key in keys:
+            target = target[key] if not isinstance(target, list) else target[int(key)]
+        target[last] = value
+    return " ".join(text(coax_passport_pdf(passport)).split())
+
+
+def test_the_acceptance_text_follows_how_it_was_decided():
+    by_norm = _sheet()
+    assert "решение — по пику КСВН не выше нормы с учётом неопределённости ВАЦ" in by_norm
+    assert "соответствует нормам" in by_norm and "измерены КСВН и затухание" in by_norm
+    no_norm = _sheet(norm={"status": "undefined", "reason": "нет КСВ разъёма", "band_mhz": [1, 3000]})
+    assert "Норма КСВН не определена, принято решением контролёра ОТК." in no_norm and "соответствует нормам" not in no_norm
+    border = _sheet(checks__0__measurement__verdict_manual=True)
+    assert "принято решением контролёра ОТК после повторного измерения" in border and "соответствует нормам" not in border
+    vswr_only = _sheet(checks__0__measurement__traces=[], norm={"status": "ok", "vswr_max": 1.4, "band_mhz": [1, 3000]})
+    assert "измерен КСВН на векторном" in vswr_only and "КСВН и затухание" not in vswr_only
+
+
+def test_a_free_number_is_never_cut_and_gives_no_designation():
+    free = _sheet(product__factory_number="A.1")
+    assert "Обозначение" not in free and "заводской номер A.1" in free and "кабельную сборку A.1 из" in free
+    none = _sheet(product__factory_number=None)
+    assert "Обозначение" not in none and "кабельную сборку из комплектующих" in none
+    assert "кабельную сборку 17.12.2026" not in none
+    frx = _sheet()
+    assert "Обозначение FRX.M.X.SMSF " in frx and "кабельную сборку FRX.M.X.SMSF из" in frx
