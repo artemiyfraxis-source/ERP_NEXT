@@ -920,9 +920,73 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
         pdf.fields(batch, bold=False)
 
 
+# --- своя сборка стенда ВАЦ (без задания и ЭТК), владелец 17.12.2026: «один вид» с паспортом КБ -------------------------
+# Пишется только сделанное: сборка измерена на ВАЦ (КСВН и затухание против норм по комплектующим). Внешнего осмотра,
+# размеров, ЭТК, заказа и получателя нет — их строк нет; начальник ОТК — пустая строка для подписи.
+
+ADHOC_ACCEPTANCE_TEXT = (
+    "{company} изготовило кабельную сборку {name}{length}{identity}. При выпуске измерены КСВН и затухание на "
+    "векторном анализаторе цепей, нормы — по комплектующим (СТО ФРАК-002-2026 п. 13.2), решение — по пику КСВН не выше нормы с учётом неопределённости ВАЦ (п. 13.3). {result} Пригодность "
+    "сборки для работы в конкретной аппаратуре при условиях эксплуатации, неизвестных изготовителю, настоящим паспортом "
+    "не подтверждается."
+)
+ADHOC_ACCEPTED = "По результатам измерения сборка соответствует нормам."
+_OWN_NAME = re.compile(r"^\s*(?:кабельная\s+)?сборка\s+|,\s*[\d\s]+(?:[.,]\d+)?\s*мм\s*$", re.IGNORECASE)
+ADHOC_REJECTED = "По результатам измерения сборка нормам не соответствует."
+ADHOC_PREVIEW = "ПРОСМОТР — паспорт не выдан"
+
+
+def is_adhoc(passport: Mapping[str, Any]) -> bool:
+    return isinstance(passport.get("adhoc"), Mapping)
+
+
+def adhoc_factory(passport: Mapping[str, Any]) -> str:
+    """Номер, которым паспорт своей сборки называет её: заводской № человека, без него — номер паспорта «дата-код»."""
+    product = passport.get("product") or {}
+    return str(product.get("factory_number") or "").strip() or str((passport.get("adhoc") or {}).get("number") or "")
+
+
+def _adhoc_section_1(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
+    product = passport.get("product") or {}
+    own = str(product.get("factory_number") or "").strip()
+    pdf.section("1 Основные сведения об изделии")
+    rows = [[("Наименование", product.get("name") or DASH)]]
+    rows.append([("Обозначение", product_designation(own) or DASH), ("Заводской номер", own)] if own
+                else [("Номер паспорта", factory)])
+    rows.append([("Изготовитель", COMPANY)])
+    rows.append([("Комплект поставки", f"кабельная сборка — 1 шт.; паспорт {document_designation(factory)} — 1 экз.")])
+    pdf.fields(rows)
+
+
+def _adhoc_section_3(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
+    product = passport.get("product") or {}
+    own = str(product.get("factory_number") or "").strip()
+    pdf.section("3 Свидетельство о приёмке", keep=40)
+    length = _length_mm(product.get("length_m")) if product.get("length_m") is not None else ""
+    identity = (f", обозначение {product_designation(own) or DASH}, заводской номер {own}" if own
+                else f", паспорт № {factory}")
+    pdf.paragraph(ADHOC_ACCEPTANCE_TEXT.format(
+        company=COMPANY, name=_OWN_NAME.sub("", " ".join(str(product.get("name") or "").split())).strip() or DASH,
+        length=f" длиной {length}{NBSP}мм" if length else "", identity=identity,
+        result=ADHOC_ACCEPTED if _accepted(passport) else ADHOC_REJECTED))
+    results, plain = _acceptance_rows(passport)
+    note = str((passport.get("adhoc") or {}).get("note") or "")
+    if note:
+        # Ручная цепочка (17.12.2026): переход без поправки — его отражение вошло в измеренные КСВН и затухание.
+        plain.insert(0, [("Переходы стенда", f"измерено {note} — его отражение входит в результат")])
+    if results:
+        pdf.verdicts(results)
+    if plain:
+        pdf.fields(plain, bold=False)
+
+
 def _signs(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     """Подписи приёмки по форме ГОСТ Р 2.610-2019 (7.14, рис. 4): контролёр ОТК, проводивший замер, и начальник ОТК;
     штамп ОТК «Принято», когда изделие принято и известен начальник ОТК, иначе пустое «М.П.» (`passport_sheet.signs`)."""
+    if is_adhoc(passport):
+        # Своя сборка: контролёр, снявший замер, и дата замера; начальник ОТК — пустая строка для подписи, без штампа.
+        signs(pdf, {**passport, "approval": None}, _accepted(passport), decision_date(passport))
+        return
     if not otk_decided(passport):
         # Решения ОТК нет — строки подписей для руки: без фамилии, без штампа «Принято» (QUALITY-22).
         signs(pdf, {**passport, "inspector": None, "approval": None}, False, "")
@@ -945,17 +1009,20 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     pdf.set_title(f"Паспорт {designation}")
     pdf.set_subject(f"КСВН {norm_line(passport.get('norm') or {})}")
     qr_size = 22.0 if public_url else 0.0
-    draft = draft_reason(passport) or (None if otk_decided(passport) else undecided_reason(passport))
+    adhoc = is_adhoc(passport)
+    draft = None if adhoc else draft_reason(passport) or (None if otk_decided(passport) else undecided_reason(passport))
     meta = (f"ЧЕРНОВИК: {draft[0]}",) if draft is not None else ()
+    if adhoc and (passport.get("adhoc") or {}).get("preview"):
+        meta = (ADHOC_PREVIEW,)
     top = pdf.top("Паспорт", "Passport", designation, meta, aside_width=qr_size)
     if public_url:
         _qr(pdf, public_url, top, qr_size)
     # Владелец 01.12.2026: первая страница — сведения, технические данные, приёмка и сколько поместится графиков на всю
     # ширину; вторая — остальные графики, разделы 4 и 5, штамп ОТК и подписи. Графики одной высоты — по месту: паспорт
     # ровно на два листа.
-    _section_1(pdf, passport, factory)
+    (_adhoc_section_1 if adhoc else _section_1)(pdf, passport, factory)
     _section_2(pdf, passport)
-    _section_5(pdf, passport, factory)
+    (_adhoc_section_3 if adhoc else _section_5)(pdf, passport, factory)
     limit = pdf.h - pdf.b_margin
     legal = _legal_blocks(pdf, product_designation(factory))
     panels = chart_panels(passport)
@@ -996,7 +1063,7 @@ def coax_passport_pdf(passport: Mapping[str, Any], *, public_url: str = "") -> b
     """PDF «Паспорта качества» по JSON `serial_passport`; `public_url` — адрес электронного паспорта для QR (пусто —
     публичный адрес ERP или ключ не заданы: QR нет, лист тот же)."""
     product = passport.get("product") or {}
-    factory = str(product.get("factory_number") or "").strip()
+    factory = adhoc_factory(passport) if is_adhoc(passport) else str(product.get("factory_number") or "").strip()
     created = None
     stamp = passport.get("inspected_at") or (passport.get("certificate") or {}).get("issued_on")
     if stamp:

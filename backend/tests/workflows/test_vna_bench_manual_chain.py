@@ -54,7 +54,8 @@ def bench(env, monkeypatch):
                 ("Z", "ВО.051", (face("SMA", True), face("SMA", False)), "Действует", 1),
                 ("V", "ВО.052", (face("SMA", True), face("SMA", False)), "Действует", 1),
                 ("W", "ВО.060", (face("SMA", True), face("SMA", True)), "Не используется", 1),
-                ("B", "ВО.070", (face("SMA", True, 3), face("SMA", True, 3)), "Действует", 1)):
+                ("B", "ВО.070", (face("SMA", True, 3), face("SMA", True, 3)), "Действует", 1),
+                ("F", "ВО.080", (face("SMA", False), face("SMA", False)), "Действует", 1)):
             ids[key] = uuid4()
             session.add(ProductionInstrumentRow(id=ids[key], version=1, inventory_number=number, name=f"Переход {number}",
                         instrument_type="Оснастка", kind="Принадлежность", status=status, serial_number=f"S{number[-2:]}",
@@ -92,6 +93,7 @@ def test_automatic_selection_is_unchanged_and_the_editor_sees_its_chain(bench):
     assert [a["number"] for a in port1["adapters"]] == ["ВО.050"] and port2["adapters"] == []
     options = {o["number"]: o for o in port1["adapters"][0]["options"]}
     assert {"ВО.047", "ВО.050", "ВО.051", "ВО.052", "ВО.070"} <= set(options) and "ВО.060" not in options   # written off
+    assert "ВО.080" not in options   # SMA F–F is never offered
     assert options["ВО.047"]["characterized"] is False and options["ВО.050"]["usable"] is True
     assert options["ВО.050"]["serial_number"] == "S50"
 
@@ -102,6 +104,7 @@ def test_automatic_selection_is_unchanged_and_the_editor_sees_its_chain(bench):
     (["X", "X"], None, "дважды"),
     (["W"], None, "не используется"),
     (["B"], None, "до 3 ГГц"),
+    (["F"], None, "SMA розетка – розетка"),       # 03.12.2026: на стенде такие не используются
 ])
 def test_only_the_impossible_is_refused(bench, chain1, chain2, words):
     found, target = plan(bench, chain1, chain2)
@@ -124,6 +127,12 @@ def test_an_adapter_without_a_file_is_measured_after_confirmation_and_named_ever
     bench["stub"].drive()
     item = state(bench)["session"]["items"][-1]
     assert item["verdict"]["code"] == "pass" and item["plan"]["chain"]["manual"] is True
+    # Координатор 17.12.2026: переход без поправки может и занизить КСВН — «Годно» ждёт подтверждения контролёра.
+    assert item["verdict"]["confirmation_needed"] and "ВО.047 без поправки" in item["verdict"]["confirmation_text"]
+    assert bench["admin"].get(URL + session_path(state(bench), f"/items/{item['id']}/passport")).status_code == 409
+    view = state(bench)
+    post(bench, session_path(view, f"/items/{item['id']}/confirm"),
+         {"version": view["session"]["version"], "reason": "отражение ВО.047 оценено по паспорту"})
     with bench["sessions"]() as session:
         row = session.scalars(select(VnaBenchItemRow)).one()
         assert [(a["number"], a["correction"]) for a in row.adhoc["adapters"]] == [("ВО.047", False)]
@@ -205,3 +214,27 @@ def test_deembedding_direct_one_reversed_and_uncorrected(monkeypatch):
     # the port 2 cable), so T_meas = T_item·T_adapter.
     right = cascade([DUT, A1])
     assert close(remove(monkeypatch, right, [entry("a1", 0, side="right")], files), DUT)
+
+
+def test_a_plain_plan_reads_each_adapter_file_once(bench, monkeypatch):
+    """Ревью #1480: редактор цепочки не читает файлы всех переходов — каждый файл план читает не больше одного раза."""
+    from app.workflows import vna_bench_api as bench_api
+
+    calls = []
+    original = bench_api._adapter_file_problem
+    monkeypatch.setattr(bench_api, "_adapter_file_problem",
+                        lambda uow, card, *rest: calls.append(card.inventory_number) or original(uow, card, *rest))
+    found, _ = plan(bench)
+    assert found["refusal"] is None and calls and len(calls) == len(set(calls))
+    assert "ВО.047" not in calls or calls.count("ВО.047") == 1
+
+
+def test_a_port_the_automatic_selection_did_not_reach_is_not_called_direct(bench, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "Тип/Серия": "N-female"}, {**ADHOC_ROWS[1], "Тип/Серия": "SMA-male"})
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    found, _ = plan(bench)
+    assert found["refusal"] is not None
+    port1, port2 = found["chain"]["ports"]
+    assert port1["unresolved"] and port2["unresolved"] and port2["adapters"] == []

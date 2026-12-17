@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { productionApi, type VswrTaskListItem, type VswrTaskOverview } from "./api";
+import { qualityApi } from "./qualityApi";
 import { VnaBench } from "./VnaBench";
 import { otkProfileLine } from "./VnaConfigurator";
 import { VerdictBoard, nextSerial } from "./VnaWizard";
@@ -559,29 +560,43 @@ it("an own assembly of an old item (no number key) shows «не указан» a
   expect(screen.getByRole("button", { name: "Паспорт" })).toBeInTheDocument();
 });
 
-it("«Паспорт» of an own assembly opens a window: «Посмотреть» only previews, «Выдать и напечатать» issues and refreshes", async () => {
+it("«Паспорт» of an own assembly: «Посмотреть» opens the PDF, «Выдать и напечатать» queues one job and refreshes", async () => {
   const item: VnaBenchItem = { ...passedItem({ ...ownAssembly, factory_number: "FRX.M.x.SMSF.1" }), same_number: [] };
   const states = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
   vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
-  const sheet = { adhoc: { number: "17.12.2026-A1B2C3", preview: true } } as unknown as Awaited<ReturnType<typeof vnaBenchApi.adhocPassport>>;
-  const preview = vi.spyOn(vnaBenchApi, "adhocPassportPreview").mockResolvedValue(sheet);
-  const issue = vi.spyOn(vnaBenchApi, "adhocPassport").mockResolvedValue({ ...sheet, adhoc: { number: "17.12.2026-A1B2C3", preview: false } });
-  const print = await import("./coaxPassportPrint");
-  const printed = vi.spyOn(print, "printCoaxPassport").mockImplementation(() => undefined);
+  vi.spyOn(qualityApi, "passportQueue").mockResolvedValue({ waiting: 0, printer: "Принтер ОТК", pc: "ОТК-ПК", online: true });
+  const printed = vi.spyOn(vnaBenchApi, "printAdhocPassport").mockResolvedValue({ job: { id: "j1", title: "Паспорт", printer: "Принтер ОТК", status: "pending", error: "" } });
   render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByRole("button", { name: "Паспорт" }));
   const window_ = await screen.findByRole("dialog", { name: "Паспорт сборки" });
   expect(within(window_).getByText("Паспорт № FRX.M.x.SMSF.1")).toBeInTheDocument();
   expect(within(window_).getByText("После выдачи номер не изменить.")).toBeInTheDocument();
-  fireEvent.click(within(window_).getByRole("button", { name: "Посмотреть" }));
-  await waitFor(() => expect(preview).toHaveBeenCalledWith("s1", "i1"));
-  expect(issue).not.toHaveBeenCalled();
+  expect(within(window_).getByRole("link", { name: "Посмотреть" })).toHaveAttribute("href", "/api/production/vna-bench/sessions/s1/items/i1/passport.pdf");
+  expect(await within(window_).findByText(/Печать на «Принтер ОТК»/)).toBeInTheDocument();
   const before = states.mock.calls.length;
   fireEvent.click(within(window_).getByRole("button", { name: "Выдать и напечатать" }));
-  await waitFor(() => expect(issue).toHaveBeenCalledWith("s1", "i1"));
+  await waitFor(() => expect(printed).toHaveBeenCalledWith("s1", "i1", expect.any(String), true));
+  expect(await within(window_).findByText("в очереди")).toBeInTheDocument();
   await waitFor(() => expect(states.mock.calls.length).toBeGreaterThan(before));
-  expect(printed).toHaveBeenCalledTimes(2);
+});
+
+it("an issued own assembly offers «Напечатать» at once, a printed one «Напечатать ещё раз»; no printer — the setting link", async () => {
+  const issued = { at: "2026-12-17T07:20:00Z", by: "Иванов И." };
+  const item: VnaBenchItem = { ...passedItem({ ...ownAssembly, factory_number: "FRX.M.x.SMSF.1" }), same_number: [], passport_issued: issued };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(qualityApi, "passportQueue").mockResolvedValue({ waiting: 0, printer: null, pc: null, online: false });
+  const printed = vi.spyOn(vnaBenchApi, "printAdhocPassport").mockRejectedValue(new Error("Принтер паспортов ОТК не выбран — выберите его в «Оборудование» → МФУ ПК ОТК"));
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Паспорт" }));
+  const window_ = await screen.findByRole("dialog", { name: "Паспорт сборки" });
+  expect(within(window_).getByRole("link", { name: "Открыть PDF" })).toBeInTheDocument();
+  expect(await within(window_).findByRole("link", { name: /выбрать в «Оборудование»/ })).toHaveAttribute("href", "?section=machines");
+  fireEvent.click(within(window_).getByRole("button", { name: "Напечатать" }));
+  await waitFor(() => expect(printed).toHaveBeenCalledWith("s1", "i1", expect.any(String), false));
+  expect(await within(window_).findByRole("alert")).toHaveTextContent("Принтер паспортов ОТК не выбран");
 });
 
 it("a failed own assembly has no «Паспорт»", async () => {
@@ -645,4 +660,15 @@ it("changes, excludes and restores the adapters of an own assembly right from th
   await waitFor(() => expect(measured).toHaveBeenCalledWith("s1", 7, expect.objectContaining({ chain2: [], chain_confirmed: true })));
   fireEvent.click(screen.getByRole("button", { name: "Вернуть автоподбор" }));
   await waitFor(() => expect(planned.mock.calls.at(-1)?.[1]).not.toHaveProperty("chain1"));
+});
+
+it("a quick action never leaves one adapter on both ports: another free one of that place, else direct (review #1480)", async () => {
+  const { validLists } = await import("./VnaBench");
+  const shape = (options: ReturnType<typeof option>[]) => chainPlan(false, ["a03", "a47"]).chain!.ports.map((port) => port.port === 2
+    ? { ...port, adapters: [{ ...option("a03", "ВО.003"), corrected: true, reversed: false, options }, port.adapters[1]] } : port);
+  const real = { manual: false, warnings: [], ports: shape([option("a03", "ВО.003"), option("a04", "ВО.004")]) };
+  // Автоподбор поставил ВО.003 на оба порта; «Исключить ВО.047» — на порту 2 встаёт свободный ВО.004.
+  expect(validLists(real, [["a03", "a50"], ["a03"]])).toEqual([["a03", "a50"], ["a04"]]);
+  const none = { manual: false, warnings: [], ports: shape([option("a03", "ВО.003"), option("a04", "ВО.004", false)]) };
+  expect(validLists(none, [["a03", "a50"], ["a03"]])).toEqual([["a03", "a50"], []]);   // без свободного — напрямую
 });

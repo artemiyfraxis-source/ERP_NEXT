@@ -96,7 +96,12 @@ from app.modules.warehouse.agent_release import version_tuple
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
 from app.modules.warehouse.scan_jobs import ScanJobClosed
+from app.modules.warehouse import document_print
+from app.modules.warehouse.api import warehouse_uow_factory
+from app.modules.warehouse.domain import WarehouseValidationError
 from app.shared.clock import MOSCOW, as_utc
+from app.shared.http_auth import Principal, require_section
+from app.shared.stored_files import file_response
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from .coax_vswr_api import CoaxRefs, _instrument_result, _norm_result, _task_etk, task_norm
@@ -813,7 +818,8 @@ def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None
 
 def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | None = None,
                    top_hz: float | None = None, chosen: dict | None = None,
-                   choices: dict | None = None, mounted: dict | None = None) -> tuple[list[dict], str | None, dict | None]:
+                   choices: dict | None = None, mounted: dict | None = None,
+                   files: dict | None = None) -> tuple[list[dict], str | None, dict | None]:
     """Per side of the item (А → кабель порта 1, Б → кабель порта 2): the registry adapter between the cable end and the
     item connector, with its characterization file — the operator's (`chosen` by side) when given, else the first with
     a valid file. `choices` (when passed) receives the fitting adapters per side for the port pickers; `mounted` — the
@@ -851,10 +857,16 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
                 reversed_ = True
             else:
                 continue
-            file = _latest_file(uow, instrument_id)
-            problem = ("" if file is None or today is None
-                       else _adapter_file_problem(uow, card, details[instrument_id], file, today, top_hz,
-                                                  row.snapshot.get("vna_model") or bench.VNA_MODEL))
+            cached = files.get(str(instrument_id)) if files is not None and today is not None else None
+            if cached is None:
+                file = _latest_file(uow, instrument_id)
+                problem = ("" if file is None or today is None
+                           else _adapter_file_problem(uow, card, details[instrument_id], file, today, top_hz,
+                                                      row.snapshot.get("vna_model") or bench.VNA_MODEL))
+                if files is not None and today is not None:
+                    files[str(instrument_id)] = (file, problem)
+            else:
+                file, problem = cached
             found.append(dict(problem=problem, side="left" if index == 0 else "right", end=ends[index][0],
                               instrument_id=str(instrument_id), number=card.inventory_number, name=card.name,
                               # СТО ФРАК-002 (#1151): maker data not confirmed — the «Годно» is held for the controller.
@@ -994,7 +1006,8 @@ def _chain_option(card, rf, file_ok: bool, has_file: bool) -> dict:
 
 
 def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_hz: float,
-                  lists: list[list[str]], manual: list[bool]) -> dict:
+                  lists: list[list[str]], manual: list[bool], files: dict | None = None,
+                  auto_refused: bool = False) -> dict:
     """Walk each port: the plane (the permanent adapter's outer end or the cable end) → the listed adapters in order →
     the item end. → {chain (entries like `_adapter_chain`, with `correction`), problem (hard refusal) or None, warnings
     (to confirm), ports (the view for the editor: plane, adapters with «Сменить…» options, add options)}."""
@@ -1004,7 +1017,7 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
     model = row.snapshot.get("vna_model") or bench.VNA_MODEL
     cards = {str(card.id): card for card in uow.session.scalars(select(ProductionInstrumentRow).where(
         ProductionInstrumentRow.id.in_([i for i, d in details.items() if d.role == "adapter"])))}
-    files: dict[str, tuple] = {}
+    files = files if files is not None else {}
 
     def file_of(instrument_id: str):
         if instrument_id not in files:
@@ -1015,12 +1028,19 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
             files[instrument_id] = (file, problem)
         return files[instrument_id]
 
+    # SMA розетка – розетка на стенде не используются (03.12.2026): ни в списках, ни в ручной цепочке.
     pool = [(i, c) for i, c in sorted(cards.items(), key=lambda pair: pair[1].inventory_number)
-            if i not in permanent_ids and _active_adapter(c) and len(details[UUID(i)].interfaces) == 2]
+            if i not in permanent_ids and _active_adapter(c) and len(details[UUID(i)].interfaces) == 2
+            and not _is_sma_ff(details[UUID(i)])]
+    # «Сменить…» без чтения файлов (ревью #1480: план читал файлы всех переходов): есть ли файл — одним запросом;
+    # годен ли он — скажет план, когда переход поставят.
+    measured = {str(i) for i, _file in rf_repo.latest_characterization_file_ids([UUID(i) for i, _card in pool])}
 
     def option(i, card, fits=True):
-        file, problem = file_of(i)
-        return {**_chain_option(card, details[UUID(i)], bool(file) and not problem, bool(file)), "fits": fits}
+        known = files.get(i)
+        has = i in measured
+        usable = (bool(known[0]) and not known[1]) if known is not None else has
+        return {**_chain_option(card, details[UUID(i)], usable, has), "fits": fits}
 
     def mating(face_in, face_next=None):
         """Adapters whose one end takes `face_in`; `fits` — the other end also takes `face_next` (None: anything)."""
@@ -1078,6 +1098,9 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
             seen[instrument_id] = port
             if not _active_adapter(card):
                 problem = problem or f"Переход {card.inventory_number} не используется (списан или нет в наличии)"
+            if _is_sma_ff(rf):
+                problem = problem or (f"Переход {card.inventory_number} — SMA розетка – розетка: на стенде такие не "
+                                      "используются")
             if len(rf.interfaces) != 2:
                 problem = problem or f"У перехода {card.inventory_number} в реестре не описаны два разъёма"
                 continue
@@ -1118,6 +1141,8 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
                                      "reversed": reversed_, "options": options})
             face, last_precise, last_name = onward, onward_if.series == PRECISION, card.inventory_number
         view["add_options"] = mating(face, item)
+        # Автоподбор остановился: порт без переходов не «напрямую», а «не подобрано» (ревью #1480).
+        view["unresolved"] = auto_refused and not manual[index] and not lists[index]
         if not _mates(face, item):
             problem = problem or (f"Сторона {'А' if side == 'A' else 'Б'} ({article}, {item[1]}) не стыкуется с "
                                   f"{last_name} ({_face_text(face)}) — смените или добавьте переход")
@@ -1147,6 +1172,16 @@ def _recheck_adapters(uow, row, desc: dict, now) -> None:
 def _chain_view(chain: list[dict]) -> list[dict]:
     return [dict(end=c["end"], instrument_id=c["instrument_id"], number=c["number"], name=c["name"], text=c["text"],
                  characterized=bool(c["file_id"]), corrected=c.get("correction", True)) for c in chain]
+
+
+def _uncorrected_hold(chain) -> str:
+    """Решение координатора 17.12.2026: переход без поправки может и занизить КСВН — «Годно» через него ждёт
+    подтверждения контролёра, как переход без подтверждённых данных; "" — все переходы с поправкой."""
+    numbers = _uncorrected(chain or [])
+    if not numbers:
+        return ""
+    return (f"замер через {'переход' if len(numbers) == 1 else 'переходы'} {', '.join(numbers)} без поправки — их "
+            "отражение могло как завысить, так и занизить КСВН")
 
 
 def _uncorrected_note(chain) -> str | None:
@@ -1423,7 +1458,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
     if run["kind"] == "adhoc":
         issued = _passport_issued(run_rows)
         # Заводской № своей сборки (17.12.2026): паспорт выдан — номер закреплён; тот же номер у других замеров — предупреждение.
-        extra = dict(passport_issued=dict(at=issued["at"], by=issued["by"]) if issued else None,
+        extra = dict(passport_issued=dict(at=issued["at"], by=issued["by"], printed=issued.get("printed")) if issued else None,
                      same_number=(run_rows[-1].result or {}).get("same_number") or [] if run_rows else [])
     return dict(**extra, id=run["run_id"], version=row.version, target=target, plan=run.get("plan"), connections_total=total,
                 connections=connections, trace=trace, verdict=verdict, refusal=refusal,
@@ -3177,15 +3212,17 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             choices: dict = {}
             ends = [("A", desc["connector_a"]), ("B", desc["connector_b"])]
             today = as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date()
+            files: dict = {}
             chain, problem, first = _adapter_chain(uow, row, ends, refs()[0], today, top,
                                                    chosen={"left": target.port1, "right": target.port2}, choices=choices,
-                                                   mounted=_mounted(row))
+                                                   mounted=_mounted(row), files=files)
             port_choices = _port_choices_view(choices)
             manual = [target.chain1 is not None, target.chain2 is not None]
             # Ручная цепочка (17.12.2026): порт без своего списка берёт то, что подобрал автоподбор; редактор видит обе.
             lists = [[str(i) for i in target.chain1] if manual[0] else [c["instrument_id"] for c in chain if c["side"] == "left"],
                      [str(i) for i in target.chain2] if manual[1] else [c["instrument_id"] for c in chain if c["side"] == "right"]]
-            walked = _manual_chain(uow, row, ends, refs()[0], today, top, lists, manual)
+            walked = _manual_chain(uow, row, ends, refs()[0], today, top, lists, manual, files,
+                                   auto_refused=bool(problem) and not any(manual))
             if any(manual):
                 chain, problem, first = walked["chain"], walked["problem"], None
                 desc["chain_warnings"] = walked["warnings"]
@@ -4284,21 +4321,190 @@ def issue_adhoc_passport(session_id: UUID, item_id: str, principal: Person, now:
             raise KeyError("Сборка сеанса не найдена")
         body, last, rows = _adhoc_passport(uow, row, run, now)
         if _passport_issued(rows) is None:
-            last.result = {**last.result, "passport": dict(
-                at=as_utc(now).isoformat(), by=principal.actor.name, number=body["adhoc"]["number"],
-                factory_number=body["product"]["factory_number"])}
-            uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_adhoc_passport_issued",
-                                     actor=Actor(id=principal.actor.id, name=principal.actor.name,
-                                                 department=principal.actor.department), occurred_at=now,
-                                     details={"run_id": item_id, "item_id": str(last.id), "assembly": run["adhoc"]["name"],
-                                              "number": body["adhoc"]["number"],
-                                              "factory_number": body["product"]["factory_number"]}))
+            _issue_passport(uow, row, run, body, last, principal, now)
             uow.commit()
-            body["adhoc"]["issued"] = dict(at=as_utc(now).isoformat(), by=principal.actor.name)
         return body
 
 
-def _adhoc_passport(uow, row, run, now):
+def _issue_passport(uow, row, run, body: dict, last, principal, now) -> None:
+    """Выдача паспорта своей сборки: кто, когда, номер паспорта и заводской № — в строку замера и в журнал."""
+    last.result = {**last.result, "passport": dict(
+        at=as_utc(now).isoformat(), by=principal.actor.name, number=body["adhoc"]["number"],
+        factory_number=body["product"]["factory_number"])}
+    uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_adhoc_passport_issued",
+                             actor=Actor(id=principal.actor.id, name=principal.actor.name,
+                                         department=principal.actor.department), occurred_at=now,
+                             details={"run_id": run["run_id"], "item_id": str(last.id), "assembly": run["adhoc"]["name"],
+                                      "number": body["adhoc"]["number"],
+                                      "factory_number": body["product"]["factory_number"]}))
+    body["adhoc"]["issued"] = dict(at=as_utc(now).isoformat(), by=principal.actor.name)
+    body["adhoc"]["preview"] = False
+
+
+# ---- PDF своей сборки и печать на принтер паспортов ОТК (владелец 17.12.2026: «один вид» с паспортом КБ, «напечатай») --
+# Тот же построитель, что у КБ (`coax_passport_pdf`), и та же очередь документов (`document_print.enqueue_passport`), что
+# у «Печать паспорта» ОТК. Просмотр до выдачи помечен «ПРОСМОТР — паспорт не выдан». Выдача и печать — разные
+# транзакции: сбой печати выдачу не отменяет. Электронного паспорта (QR) нет — у своей сборки нет записи изделия.
+
+adhoc_print_principal = require_section(("quality", "production"), "edit",
+                                        detail="Печатают паспорта на принтер ОТК разделы «ОТК» и «Производство» с правом правки.")
+AdhocPrinter = Annotated[Principal, Depends(adhoc_print_principal)]
+Warehouse = Annotated[Callable, Depends(warehouse_uow_factory)]
+
+
+class AdhocPrintInput(StrictModel):
+    idempotency_key: str = Field(min_length=8, max_length=100)
+    # «Выдать и напечатать»: не выданный паспорт сначала выдаётся (своей транзакцией), затем печатается.
+    issue: bool = False
+
+
+def _refs_or_none(refs_factory):
+    try:
+        return load_coax_refs(refs_factory) if refs_factory is not None else None
+    except Exception:   # noqa: BLE001 — справочники недоступны: раздел 2 — четырьмя строками, паспорт всё равно печатается
+        LOG.exception("coax references for the own-assembly passport")
+        return None
+
+
+def _adhoc_run(row, item_id: str) -> dict:
+    run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] == "adhoc"), None) if row else None
+    if run is None:
+        raise KeyError("Сборка сеанса не найдена")
+    return run
+
+
+def _passport_file(body: dict) -> tuple[bytes, str]:
+    from app.workflows.coax_passport_pdf import adhoc_factory, coax_passport_pdf, document_designation
+
+    return coax_passport_pdf(body), f"Паспорт {document_designation(adhoc_factory(body))}.pdf"
+
+
+@router.get(PREFIX + "/sessions/{session_id}/items/{item_id}/passport.pdf")
+def adhoc_passport_pdf(session_id: UUID, item_id: str, _principal: Person, now: Now, factory: ReadFactory,
+                       refs_factory: Refs, download: bool = False):
+    """«Открыть PDF» / «Посмотреть»: паспорт своей сборки в виде паспорта КБ; не выдан — лист «ПРОСМОТР»."""
+    refs = _refs_or_none(refs_factory)
+    with _refusals(), factory() as uow:
+        row = uow.session.get(VnaSessionRow, session_id)
+        run = _adhoc_run(row, item_id)
+        body, _last, rows = _adhoc_passport(uow, row, run, now, refs)
+        body["adhoc"]["preview"] = _passport_issued(rows) is None
+    content, name = _passport_file(body)
+    return file_response(content, name, download=download)
+
+
+@router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/passport/print")
+def print_adhoc_passport(session_id: UUID, item_id: str, payload: AdhocPrintInput, principal: AdhocPrinter, now: Now,
+                         factory: Factory, refs_factory: Refs, warehouse: Warehouse) -> dict:
+    """«Выдать и напечатать» / «Напечатать» / «Напечатать ещё раз»: выданный паспорт — одним заданием на принтер
+    паспортов ОТК (ключ повтора — одно задание на нажатие). Не выдан и `issue` — выдаётся (как `POST …/passport`,
+    тем же правом сеанса), не выдан без `issue` — 409. Принтер не выбран — 422 очереди документов; выдача остаётся."""
+    refs = _refs_or_none(refs_factory)
+    with _refusals(), factory() as uow:
+        row = uow.session.get(VnaSessionRow, session_id)
+        run = _adhoc_run(row, item_id)
+        body, last, rows = _adhoc_passport(uow, row, run, now, refs)
+        if _passport_issued(rows) is None:
+            if not payload.issue:
+                raise Refusal("not_issued", "Паспорт ещё не выдан — «Выдать и напечатать»")
+            row = _owned(uow, session_id, principal, admin_ok=True)
+            VnaSessionRepository(uow.session).lock(row)
+            _issue_passport(uow, row, run, body, last, principal, now)
+            uow.commit()
+        last_id = last.id
+    content, name = _passport_file(body)
+    try:
+        job = document_print.enqueue_passport(warehouse, pdf=content, title=name, actor=principal.actor, now=now,
+                                              key=f"adhoc-passport:{payload.idempotency_key}")
+    except WarehouseValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except document_print.PrintJobClosed as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    with factory() as uow:   # последнее задание печати — у выдачи: окно покажет принтер и состояние, «ещё раз»
+        item = uow.session.get(VnaBenchItemRow, last_id)
+        passport = dict(item.result.get("passport") or {})
+        passport["printed"] = dict(at=as_utc(now).isoformat(), by=principal.actor.name, job_id=job["id"],
+                                   printer=job["printer"])
+        item.result = {**item.result, "passport": passport}
+        uow.commit()
+    return {"job": job}
+
+
+@router.get(PREFIX + "/sessions/{session_id}/items/{item_id}/passport/print")
+def adhoc_passport_print_state(session_id: UUID, item_id: str, _principal: Person, now: Now, factory: ReadFactory,
+                               warehouse: Warehouse) -> dict:
+    """Последнее задание печати паспорта своей сборки: принтер и состояние; не печатался — `{"job": null}`."""
+    with _refusals(), factory() as uow:
+        row = uow.session.get(VnaSessionRow, session_id)
+        run = _adhoc_run(row, item_id)
+        issued = _passport_issued(VnaSessionRepository(uow.session).items(row.id, run["run_id"])) or {}
+    printed = issued.get("printed")
+    if not printed:
+        return {"job": None}
+    try:
+        return {"job": document_print.job(warehouse(), UUID(printed["job_id"]), now)}
+    except KeyError:
+        return {"job": None}
+
+
+def _adhoc_traces(uow, row, run, worst) -> tuple[list[dict], int | None]:
+    """The worst sweep as the passport draws it (`coax_passport_pdf`): КСВН S11 / S22 and |S21| / |S12| on the measured
+    band, with the corrected adapters removed exactly as the verdict did; the file unreadable — no charts."""
+    try:
+        artifact = VnaSessionRepository(uow.session).artifact(worst.command_id)
+        data = read_touchstone(bytes(artifact.content), artifact.file_name)
+        top = run["plan"]["band_mhz"][1] * 1e6
+        data = _remove_adapters(uow, run["adhoc"].get("adapters") or [], select_band(data, top), top)
+    except JUDGE_ERRORS:
+        return [], None
+    mhz = [f / 1e6 for f in data.frequencies]
+
+    def trace(name, quantity, values):
+        return dict(name=name, quantity=quantity, points=len(mhz),
+                    trace=[dict(mhz=m, value=v) for m, v in zip(mhz, values)])
+    return [trace("S11", "vswr", [min(vswr(g), 1000.0) for g in data.s11]),
+            trace("S22", "vswr", [min(vswr(g), 1000.0) for g in data.s22]),
+            trace("S21", "magnitude", [abs(g) for g in data.s21]),
+            trace("S12", "magnitude", [abs(g) for g in data.s12])], len(mhz)
+
+
+def _adhoc_calibration(uow, row) -> dict | None:
+    """The session's ACM calibration for «Средство измерений»: kit, its serial and the calibration day."""
+    acm = row.snapshot.get("acm") or {}
+    card = None
+    try:
+        card = uow.instruments.get(UUID(str(acm.get("id")))) if acm.get("id") else None
+    except ValueError:
+        card = None
+    if card is None and not acm.get("serial"):
+        return None
+    return dict(kit=(card.name if card is not None else "") or "АКМ",
+                serial_number=acm.get("serial") or (card.serial_number if card is not None else None),
+                date=as_utc(row.calibrated_at).astimezone(MOSCOW).date().isoformat() if row.calibrated_at else None)
+
+
+def _adhoc_certificate_rows(desc: dict, length_m: float, refs) -> dict:
+    """Section 2 from the cable card, as a КБ passport has it (`coax_passport_form`): connectors, length, cable with its
+    construction and maker data; no references — the four plain rows."""
+    from app.workflows.coax_passport_form import (climatic_rows, cable_row, electrical_rows, mechanical_rows,
+                                                  parameter_rows)
+    from app.modules.references.coax_vswr import cable_standard
+
+    ends = [dict(side="A", article=desc["connector_a"]), dict(side="B", article=desc["connector_b"])]
+    if refs is None:
+        return dict(parameters=parameter_rows(None, ends, length_m, desc["cable"], "", None, {}), mechanical=[],
+                    climatic=[], electrical=[])
+    _rows, cards, wires = refs
+    card = cable_card(cards, desc["cable"])
+    wire = cable_row(wires, card, desc["cable"])
+    standard = cable_standard(wires, desc["cable"])
+    band_to = (desc.get("band_mhz") or [None, None])[1]
+    return dict(parameters=parameter_rows(None, ends, length_m, desc["cable"], standard, card, wire),
+                mechanical=mechanical_rows(card), climatic=climatic_rows(card, wire),
+                electrical=electrical_rows(card, wire, band_to))
+
+
+def _adhoc_passport(uow, row, run, now, refs=None):
     """«Паспорт качества» сборки из базы — в форме паспорта КБ (`CableAssemblyPassport`, coaxPassportPrint.ts): номер
     «<дата>-<короткий id>», заводской № — тот, что дал человек (нет — прочерк), номера заказа нет (задания нет); только
     после окончательного решения. Возвращает и решающую строку замера, и все строки сборки (для выдачи)."""
@@ -4325,7 +4531,8 @@ def _adhoc_passport(uow, row, run, now):
     ends = [dict(side=end["side"], article=end["article"], vswr_text=end["vswrText"], vswr=end["vswr"],
                  max_ghz=end["maxGhz"]) for end in desc["norm"]["ends"]]
     inspector = dict(id=row.snapshot["operator"]["id"], name=row.snapshot["operator"]["name"])
-    reason = decision.verdict_reason if decision else (confirmation or {}).get("reason", "")
+    # Подтверждение контролёра — внутренняя запись ОТК, на лист не идёт (как у КБ); решение контролёра — идёт.
+    reason = decision.verdict_reason if decision else ""
     measurement = dict(id=str(worst.id), serial_number="", attempt=len(group), band_mhz=desc.get("band_mhz") or run["plan"]["band_mhz"],
                        max_vswr=worst.result["worst_vswr"], max_vswr_mhz=worst.result["worst_mhz"], norm=desc["norm"],
                        norm_vswr_max=desc["norm"]["vswrMax"], verdict=verdict, verdict_name=ADHOC_VERDICT_NAMES[verdict],
@@ -4334,9 +4541,18 @@ def _adhoc_passport(uow, row, run, now):
                        vswr_spread=vswr_spread(it.result["worst_vswr"] for it in group))
     cable = desc["norm"].get("cable") or {}
     length_m = round(desc["length_mm"] / 1000, 4)
-    parameters = [dict(label="Разъём (сторона 1)", value=desc["connector_a"]),
-                  dict(label="Разъём (сторона 2)", value=desc["connector_b"]),
-                  dict(label="Длина, м", value=number_text(length_m, 3)), dict(label="Марка кабеля", value=desc["cable"])]
+    rows_ = _adhoc_certificate_rows(desc, length_m, refs)
+    # U ВАЦ, по которой решено (СТО 13.3: пик ≤ норма + U): паспорт пишет её рядом с пиком выше нормы (17.12.2026).
+    allowance = worst.result.get("vswr_uncertainty", worst.result.get("uncertainty"))
+    measurement["decision"] = {"uncertainty": allowance}
+    measurement["traces"], points = _adhoc_traces(uow, row, run, worst)
+    if points:
+        measurement["points"] = points
+    band = measurement["band_mhz"]
+    found_loss = assembly_loss_norm(desc["norm"], float(band[1]))
+    loss_norm = dict(status=found_loss["status"], reason=found_loss["reason"], loss_max_db=found_loss["lossMaxDb"],
+                     top_mhz=found_loss.get("topMhz"))
+    norm["loss"] = loss_norm
     issued = _passport_issued(rows)
     number = issued.get("factory_number") if issued else _run_number(run, rows)
     return dict(
@@ -4346,11 +4562,14 @@ def _adhoc_passport(uow, row, run, now):
         etk=dict(techcard_id=None, item_index="", product_name=desc["name"], revision=None),
         norm=norm,
         checks=[dict(kind="vswr", title="КСВН по ВАЦ", verdict=verdict, verdict_name=ADHOC_VERDICT_NAMES[verdict],
-                     measurement=measurement, instrument=_instrument_result(uow.instruments.get(row.instrument_id)),
+                     vswr_verdict=verdict, measurement=measurement,
+                     instrument=_instrument_result(uow.instruments.get(row.instrument_id)),
+                     calibration=_adhoc_calibration(uow, row), power_dbm=_profile(row).power_dbm,
                      attempts=len(group), inspector=inspector, inspected_at=measured_at.isoformat())],
         verdict=verdict, inspector=inspector, inspected_at=measured_at.isoformat(),
-        certificate=dict(issued_on=now.date().isoformat(), made_on=None, made_on_source=None, customer=None,
-                         order_number="", quantity=1, parameters=parameters, mechanical=[], climatic=[], electrical=[]),
+        # Дата паспорта — дата замера (как у КБ): перепечатка выданного даёт тот же лист.
+        certificate=dict(issued_on=measured_at.date().isoformat(), made_on=None, made_on_source=None, customer=None,
+                         order_number="", quantity=1, **rows_),
         # Сборка без задания: номер паспорта — дата замера и короткий номер записи; заводской № — данный человеком.
         adhoc=dict(number=f"{measured_at:%d.%m.%Y}-{last.id.hex[:6].upper()}",
                    # Ручная цепочка: переходы без поправки (их отражение вошло в результат) и кто задал цепочку.
@@ -5181,7 +5400,7 @@ def _adhoc(uow, repository, row, command, artifact, item, data, now):
     else:
         verdict = "pass" if worst <= limit else "fail"
     # СТО ФРАК-002 (#1151): «Годно» через переход без подтверждённых данных — совещательное, паспорт после подтверждения.
-    held = _confirmation_required(desc.get("adapters")) if verdict == "pass" else ""
+    held = (_confirmation_required(desc.get("adapters")) or _uncorrected_hold(desc.get("adapters"))) if verdict == "pass" else ""
     _add(repository, row, command, artifact.id, item, verdict, dict(
         worst_vswr=worst, worst_mhz=mhz, norm_vswr=limit, uncertainty=u, reason=reason, band_mhz=plan_card["band_mhz"],
         temperatures=command.result["temperatures"], **({"confirmation_required": held} if held else {})), now)
