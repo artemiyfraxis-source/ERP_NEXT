@@ -115,6 +115,10 @@ export type VnaBenchTarget =
   /** «Собрать сборку из базы»: разъёмы сторон А и Б, кабель и длина; без задания (владелец 01.12.2026). */
   | { kind: "adhoc"; connector_a: string; connector_b: string; cable: string; length_mm: number; name?: string;
     port1?: string | null; port2?: string | null;
+    /** Ручная цепочка переходов порта 1 / 2 от порта к изделию; [] — напрямую; нет — автоподбор. */
+    chain1?: string[] | null; chain2?: string[] | null;
+    /** Человек подтвердил предупреждения цепочки (износ прецизионного перехода, переход без поправки). */
+    chain_confirmed?: boolean;
     /** Заводской № по выбору человека (владелец 17.12.2026): текст как набран; null — без номера. */
     factory_number?: string | null };
 
@@ -151,6 +155,8 @@ export interface VnaBenchPlan {
   adapters?: VnaBenchAdapter[];
   /** КБ: почему поправка на переходы не вносится (или какой переход нужен). */
   adapter_note?: string | null;
+  /** Своя сборка: цепочка переходов по портам для ручной смены и исключения; `warnings` — подтвердить перед замером. */
+  chain?: VnaChain;
   /** «Сначала померьте переход СИ.0xx»: какой переход мерить первым. */
   adapter_to_measure?: VnaBenchAdapter | null;
   /** Какие переходы можно поставить на порт 1 / порт 2 (того же вида, что выбор плана). */
@@ -173,7 +179,25 @@ export interface VnaBenchFixtureSuggestion {
 }
 
 export interface VnaBenchAdapterChoice { instrument_id: string; number: string; name: string; text: string }
-export interface VnaBenchAdapter { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean }
+export interface VnaBenchAdapter { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean;
+  /** Ручная цепочка: поправка на переход вносится (false — его отражение входит в результат). */
+  corrected?: boolean }
+
+/** Переход, который можно поставить в это место ручной цепочки («Сменить…», «Добавить переход»). */
+export interface VnaChainOption {
+  instrument_id: string; number: string; name: string; text: string; serial_number: string | null;
+  /** Есть файл замера / файл годен для поправки; `fits` — стыкуется и со следующим звеном. */
+  characterized: boolean; usable: boolean; fits?: boolean;
+}
+/** Ручная цепочка своей сборки (владелец 17.12.2026): переходы порта от порта к изделию. */
+export interface VnaChainPort {
+  port: 1 | 2; side: "left" | "right"; end: string; manual: boolean;
+  /** Плоскость калибровки: постоянный переход порта или кабель стенда. */
+  plane: string; item: string;
+  adapters: (VnaChainOption & { corrected: boolean; reversed: boolean; options: VnaChainOption[] })[];
+  add_options: VnaChainOption[];
+}
+export interface VnaChain { manual: boolean; warnings: string[]; ports: VnaChainPort[] }
 
 export interface VnaBenchConnection {
   no: number;
@@ -562,6 +586,8 @@ export interface VnaHistoryRow {
   verdict: "pass" | "fail" | "border" | "held" | "not_assessed";
   /** Своя сборка (без задания): номер — её заводской № (может не быть), задания и проекта нет. */
   kind?: "adhoc"; run_id?: string;
+  /** Своя сборка: «без поправки на переход ВО.047» — его отражение вошло в результат. */
+  adapter_note?: string | null;
   max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null; operator: string;
   /** Причина повторного измерения (12.4.1, 0258); null — первая попытка. */
   remeasure_reason?: string | null;

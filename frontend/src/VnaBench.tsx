@@ -47,6 +47,8 @@ import {
   type VnaBenchStepKey,
   type VnaBenchTarget,
   type VnaBenchVerdict,
+  type VnaChain,
+  type VnaChainOption,
   type VnaSameNumber,
 } from "./vnaBenchApi";
 
@@ -1102,6 +1104,22 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   /** Своя сборка уходит на замер с заводским № из строки «Что меряем» (пусто — без номера). */
   const numbered = (next: VnaBenchTarget): VnaBenchTarget => next.kind === "adhoc"
     ? { ...next, factory_number: adhocNumber.trim() || null } : next;
+  /** Ручная цепочка (владелец 17.12.2026): предупреждения — износ прецизионного перехода, переход без поправки —
+   *  человек подтверждает перед замером; отказ — null. */
+  function confirmed(next: VnaBenchTarget): VnaBenchTarget | null {
+    const warnings = next.kind === "adhoc" && plan?.chain?.manual ? plan.chain.warnings : [];
+    if (!warnings.length) return next;
+    return window.confirm(`${warnings.join(". ")}. Подключить всё равно?`) ? { ...next, chain_confirmed: true } as VnaBenchTarget : null;
+  }
+  /** «Сменить» / «Исключить» / «Добавить переход» / «Вернуть автоподбор»: новая цепочка — новый план сразу. */
+  function setChain(lists: [string[], string[]] | null) {
+    if (target?.kind !== "adhoc") return;
+    const next = { ...target };
+    delete next.chain_confirmed;
+    if (lists) { next.chain1 = lists[0]; next.chain2 = lists[1]; } else { delete next.chain1; delete next.chain2; }
+    setTarget(next);
+    void loadPlan(next);
+  }
   // Замер объекта идёт (не окончательный и не отказ) — выбор, цепочку и частоту не меняют.
   const inProgress = item !== null && !itemDone(item);
   const wrongCalibration = plan?.refusal?.code === "other_calibration" && planSession === sessionId;
@@ -1139,10 +1157,14 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       return;
     }
     if (action.kind === "step" && action.step) await act(`step:${action.step}`, () => vnaBenchApi.runStep(session.id, session.version, action.step!));
-    else if (action.kind === "measure" && target) await act("measure", async () => {
-      try { return await vnaBenchApi.measure(session.id, session.version, numbered(target)); }
+    else if (action.kind === "measure" && target) {
+      const sent = confirmed(numbered(target));
+      if (!sent) return;
+      await act("measure", async () => {
+      try { return await vnaBenchApi.measure(session.id, session.version, sent); }
       catch (reason) { if (isRemeasureRefusal(reason)) setRemeasureAsked(true); throw reason; }
-    });
+      });
+    }
     else if (action.kind === "connection" && item) await act("connection", () => vnaBenchApi.nextConnection(session.id, item.id, item.version));
     else if (action.kind === "record" && item) await act("record", () => vnaBenchApi.record(session.id, item.id, item.version));
   }
@@ -1294,9 +1316,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   async function remeasureWithReason() {
     if (!session || !target || !remeasureReason.trim()) return;
     const reason = remeasureReason.trim();
+    const sent = confirmed(numbered(target));
+    if (!sent) return;
     // A refusal keeps the form and the reason (act shows the error); only an accepted re-measure clears them.
     await act("measure", async () => {
-      const next = await vnaBenchApi.measure(session.id, session.version, numbered(target), reason);
+      const next = await vnaBenchApi.measure(session.id, session.version, sent, reason);
       setRemeasureAsked(false); setRemeasureReason("");
       return next;
     });
@@ -1346,6 +1370,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         {verdict.uncertainty !== null ? ` · U\u00a0${num(verdict.uncertainty, 3)}` : ""}</p>}
       {verdict?.reason && <span className="vna-verdict-reason">{verdict.reason}</span>}
       {item.remeasure_reason && <span className="vna-verdict-reason">Измерено повторно: {item.remeasure_reason}</span>}
+      {uncorrectedNote(item.plan) && <span className="vna-verdict-reason tone-warn">Измерено {uncorrectedNote(item.plan)}: его отражение вошло в результат</span>}
       {verdict?.confirmation_needed && verdict.confirmation_text
         && <span className="vna-verdict-reason tone-warn">Годен по замеру, но {verdict.confirmation_text}</span>}
       {verdict?.confirmed_by && <span className="vna-verdict-reason">{verdict.confirmed_by.reason} — {verdict.confirmed_by.name}</span>}
@@ -1407,7 +1432,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       <AdapterChips target={target} plan={plan} fixtures={fixtures} names={suggested?.choices} measureFirst={(adapter) => {
         void pick({ kind: "instrument", instrument_id: adapter.instrument_id, number: adapter.number, name: adapter.name,
           serial_number: null });
-      }} />
+      }} onChain={canEdit && !busy && !inProgress ? setChain : undefined} />
+      {target.kind === "adhoc" && plan.chain && <ManualChain chain={plan.chain} locked={!canEdit || Boolean(busy) || inProgress} onChain={setChain} />}
     </>}
     {!finalShown && <section className="vna-act" aria-label="Действие">
       {primary()}
@@ -1517,7 +1543,7 @@ function BenchChain({ session, target, plan, fixtures, suggested, locked, onSide
     }
     return (plan.adapters ?? []).filter((adapter) => adapter.end === (side === "left" ? "A" : "B")).map((adapter, index) => ({
       id: adapter.instrument_id, number: adapter.number, text: adapter.text || adapter.name, side, index,
-      auto: !chosenPorts[side === "left" ? "port1" : "port2"] }));
+      auto: !chosenPorts[side === "left" ? "port1" : "port2"] && !plan.chain?.manual }));
   };
   const left = boxes("left"), right = boxes("right");
   const planned = (end: "A" | "B") => (plan.adapters ?? []).find((adapter) => adapter.end === end)?.instrument_id ?? "";
@@ -1580,6 +1606,83 @@ function BenchChain({ session, target, plan, fixtures, suggested, locked, onSide
   return <div className="vna-chain" role="group" aria-label="Цепочка подключения">{parts}</div>;
 }
 
+/** Переходы без поправки по плану замера: «без поправки на переход ВО.047»; прямое подключение и полная поправка — "". */
+function uncorrectedNote(plan: VnaBenchPlan | null | undefined): string {
+  const numbers = (plan?.adapters ?? []).filter((adapter) => adapter.corrected === false).map((adapter) => adapter.number);
+  return numbers.length ? `без поправки на ${numbers.length === 1 ? "переход" : "переходы"} ${numbers.join(", ")}` : "";
+}
+
+const chainLists = (chain: VnaChain): [string[], string[]] => [
+  chain.ports.find((port) => port.port === 1)?.adapters.map((adapter) => adapter.instrument_id) ?? [],
+  chain.ports.find((port) => port.port === 2)?.adapters.map((adapter) => adapter.instrument_id) ?? [],
+];
+const optionNote = (option: VnaChainOption) => `${option.serial_number ? `зав. № ${option.serial_number} · ` : ""}${option.usable
+  ? "измерен" : option.characterized ? "файл не годен" : "без файла"}${option.fits === false ? " · дальше не стыкуется" : ""}`;
+
+/** Цепочка переходов своей сборки по портам (владелец 17.12.2026, «нужна функция ручной смены и исключения»): у каждого
+ *  перехода «Сменить…» и «Исключить», «Добавить переход» к изделию, «Вернуть автоподбор». Пустой порт — «напрямую к …». */
+function ManualChain({ chain, locked, onChain }: { chain: VnaChain; locked: boolean; onChain: (lists: [string[], string[]] | null) => void }) {
+  const lists = chainLists(chain);
+  const change = (port: 1 | 2, ids: string[]) => onChain(port === 1 ? [ids, lists[1]] : [lists[0], ids]);
+  return <section className="vna-manual-chain" aria-label="Переходы по портам">
+    <div className="vna-manual-chain-head"><b>Переходы</b>
+      <span className="machine-muted">от порта к изделию · {chain.manual ? "ручная цепочка" : "автоподбор"}</span>
+      {chain.manual && <button type="button" className="link-button" disabled={locked} onClick={() => onChain(null)}>Вернуть автоподбор</button>}</div>
+    {chain.ports.map((port) => {
+      const ids = lists[port.port - 1];
+      return <div className="vna-manual-port" key={port.port} role="group" aria-label={`Порт ${port.port}`}>
+        <b>Порт {port.port}</b>
+        <div className="vna-manual-row">
+          <span className="vna-manual-plane">{port.plane}</span>
+          {port.adapters.length === 0 && <><span aria-hidden="true">→</span><span className="machine-muted">напрямую к {port.plane}</span></>}
+          {port.adapters.map((adapter, index) => <span className="vna-manual-step" key={`${adapter.instrument_id}-${index}`}>
+            <span aria-hidden="true">→</span>
+            <span className="vna-manual-adapter" data-tone={adapter.corrected ? undefined : "warn"}>
+              <b>{adapter.number}</b>
+              <span className="vna-manual-text">{adapter.text}{adapter.serial_number ? ` · зав. № ${adapter.serial_number}` : ""}</span>
+              <span className="vna-chip" data-tone={adapter.corrected ? "ok" : "warn"}>{adapter.corrected ? "поправка учтена"
+                : adapter.usable ? "без поправки — ближе к порту переход без поправки" : adapter.characterized ? "файл не годен — без поправки" : "без файла — без поправки"}</span>
+              {!locked && <span className="vna-manual-actions">
+                <ReplaceMenu label={`Сменить ${adapter.number}`} summary="Сменить…" items={adapter.options.map((option) => ({
+                  key: option.instrument_id, number: option.number, text: option.text, note: optionNote(option),
+                  on: option.instrument_id === adapter.instrument_id,
+                  pick: () => change(port.port, ids.map((id, at) => at === index ? option.instrument_id : id)) }))} />
+                <button type="button" className="link-button" onClick={() => change(port.port, ids.filter((_, at) => at !== index))}>Исключить</button>
+              </span>}
+            </span>
+          </span>)}
+          <span aria-hidden="true">→</span><span className="vna-manual-item">{port.item}</span>
+        </div>
+        {!locked && port.add_options.length > 0 ? <ReplaceMenu label={`Добавить переход на порт ${port.port}`} summary="Добавить переход"
+          items={port.add_options.map((option) => ({ key: option.instrument_id, number: option.number, text: option.text,
+            note: optionNote(option), on: false, pick: () => change(port.port, [...ids, option.instrument_id]) }))} /> : <span />}
+      </div>;
+    })}
+    {chain.warnings.length > 0 && <ul className="warning-inline vna-manual-warnings" aria-label="Предупреждения цепочки">
+      {chain.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+      {chain.manual && <li>Перед замером спросим подтверждение.</li>}
+    </ul>}
+  </section>;
+}
+
+/** У отказа «Сначала померьте переход ВО.047»: сменить его, исключить или мерить без поправки на него. */
+function StuckAdapter({ chain, id, onChain }: { chain: VnaChain; id: string; onChain: (lists: [string[], string[]] | null) => void }) {
+  const lists = chainLists(chain);
+  const port = chain.ports.find((entry) => entry.adapters.some((adapter) => adapter.instrument_id === id));
+  if (!port) return null;
+  const index = port.adapters.findIndex((adapter) => adapter.instrument_id === id);
+  const adapter = port.adapters[index];
+  const set = (ids: string[]) => onChain(port.port === 1 ? [ids, lists[1]] : [lists[0], ids]);
+  const ids = lists[port.port - 1];
+  return <span className="vna-stuck-actions">
+    <ReplaceMenu label={`Сменить ${adapter.number}`} summary={`Сменить ${adapter.number}…`} items={adapter.options.map((option) => ({
+      key: option.instrument_id, number: option.number, text: option.text, note: optionNote(option), on: option.instrument_id === id,
+      pick: () => set(ids.map((one, at) => at === index ? option.instrument_id : one)) }))} />
+    <button type="button" className="secondary" onClick={() => set(ids.filter((_, at) => at !== index))}>Исключить {adapter.number}</button>
+    <button type="button" className="secondary" onClick={() => onChain(lists)}>Мерить без поправки на {adapter.number}</button>
+  </span>;
+}
+
 /** «заменить ▾»: короткий список под кнопкой, выбранный отмечен; клик выбирает и закрывает. */
 function ReplaceMenu({ label, summary, items }: {
   label: string; summary: string; items: { key: string; number: string; text: string; note: string; on: boolean; pick: () => void }[];
@@ -1596,9 +1699,11 @@ function ReplaceMenu({ label, summary, items }: {
 }
 
 /** Под цепочкой: учтена ли поправка на переходы, какой переход померить первым, почему поправки нет. */
-function AdapterChips({ target, plan, fixtures, names, measureFirst }: {
+function AdapterChips({ target, plan, fixtures, names, measureFirst, onChain }: {
   target: VnaBenchTarget; plan: VnaBenchPlan; fixtures: ProductionInstrument[] | null;
   names?: Record<"left" | "right", VnaBenchFixtureChoice[]>; measureFirst: (adapter: VnaBenchAdapter) => void;
+  /** Своя сборка: у отказа «Сначала померьте переход …» — сменить, исключить или мерить без поправки (17.12.2026). */
+  onChain?: (lists: [string[], string[]] | null) => void;
 }) {
   if (target.kind === "instrument") {
     const ids = [...fixtureChain(target.left), ...fixtureChain(target.right)].map((fixture) => fixture.instrument_id);
@@ -1617,6 +1722,7 @@ function AdapterChips({ target, plan, fixtures, names, measureFirst }: {
   return <div className="vna-adapters">
     {first ? <button type="button" className="secondary" onClick={() => measureFirst(first)}>Померить переход {first.number}</button>
       : all ? <span className="vna-chip" data-tone="ok">✓ Поправка на переходы {adapters.map((adapter) => adapter.number).join(", ")} учтена</span> : null}
+    {first && target.kind === "adhoc" && plan.chain && onChain && <StuckAdapter chain={plan.chain} id={first.instrument_id} onChain={onChain} />}
     {plan.adapter_note && <span className="machine-muted">{plan.adapter_note}</span>}
   </div>;
 }

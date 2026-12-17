@@ -189,3 +189,9 @@ it("a preview of an own assembly's passport is marked «ПРОСМОТР»; the 
   expect(own(true)).toContain("ПРОСМОТР — паспорт не выдан");
   expect(own(false)).not.toContain("ПРОСМОТР");
 });
+
+it("an own assembly measured through an uncorrected adapter says so on the passport; a direct one does not", () => {
+  const own = (note: string | null) => buildCoaxPassportHtml(passport([check], { adhoc: { number: "17.12.2026-A1B2C3", note } }));
+  expect(own("без поправки на переход ВО.047")).toContain("Измерено без поправки на переход ВО.047: его отражение входит в результат.");
+  expect(own(null)).not.toContain("без поправки");
+});

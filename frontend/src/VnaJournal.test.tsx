@@ -70,3 +70,11 @@ it("lists own assemblies with their chosen factory number or «без номер
   expect(cells(1)[1]).toHaveTextContent("без номера");
   expect(cells(1)[3]).toHaveTextContent("норма не определена — решает контролёр");
 });
+
+it("names an adapter without correction next to an own assembly", async () => {
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ truncated: false, rows: [
+    row({ id: "o1", kind: "adhoc", run_id: "r1", factory_number: null, serial_number: "", item: "", project: "", task_number: "",
+      position: 0, product: "Сборка", adapter_note: "без поправки на переход ВО.047" })] });
+  render(<VnaJournal />);
+  expect(await screen.findByText(/без поправки на переход ВО\.047/)).toBeInTheDocument();
+});
