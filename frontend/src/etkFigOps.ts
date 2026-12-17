@@ -110,6 +110,9 @@ export function etkFigLace(operation: Row): string {
 }
 
 // ---------- Заливка компаундом ----------
+/** Марки компаунда в карте нет (строка состава «Компаунд», сборщик даёт `pot.material` пустым): не «нет в карте» второй строкой,
+ *  а то, что видит монтажник: марка — по чертежу. */
+const POT_NO_GRADE = "марка — по чертежу, не задана";
 /** Разъём в разрезе: контакты закрыты заглушкой, место заливки со стороны проводов, компаунд из карты, уровень — по чертежу. */
 export function etkFigPot(operation: Row): string {
   const pot = obj(obj(operation.fields).pot);
@@ -132,7 +135,7 @@ export function etkFigPot(operation: Row): string {
   });
   s += `<line x1="390" y1="96" x2="520" y2="60" stroke="${MUTED}"/>` + chip(524, 60, "уровень — по чертежу", "calc");
   s += `<line x1="380" y1="136" x2="520" y2="104" stroke="${MUTED}"/>` + text(524, 104, "компаунд", "b");
-  s += compound ? fitText(524, 122, compound, FIG_W - 540, "m") : chip(524, 120, gapText("компаунд"));
+  s += compound ? fitText(524, 122, compound, FIG_W - 540, "m") : chip(524, 110, POT_NO_GRADE, "calc");
   s += text(285, 306, head ? `корпус ${head}` : "корпус разъёма", "l", "middle");
   return figSvg(320, s, "pot");
 }
@@ -156,7 +159,7 @@ function etkFigPotSingle(n: number, compound: string, ends: GroupEndRow[]): stri
   s += `<line data-part="level" x1="520" y1="${y - 40}" x2="520" y2="${y + 40}" stroke="#9a6d0a" stroke-width="2" stroke-dasharray="6 4"/>`;
   s += `<line x1="520" y1="${y - 42}" x2="610" y2="${y - 92}" stroke="${MUTED}"/>` + chip(614, y - 104, "уровень — по чертежу", "calc");
   s += `<line x1="430" y1="${y - 16}" x2="610" y2="${y - 50}" stroke="${MUTED}"/>` + text(614, y - 46, "компаунд", "b");
-  s += compound ? fitText(614, y - 28, compound, FIG_W - 630, "m") : chip(614, y - 30, gapText("компаунд"));
+  s += compound ? fitText(614, y - 28, compound, FIG_W - 630, "m") : chip(614, y - 40, POT_NO_GRADE, "calc");
   s += text(375, y + 70, "корпус контакта", "l", "middle");
   if (wire) s += fitText(600, y + 30, wire, FIG_W - 620, "m");
   s += text(16, y + 104, "места — в таблице «Концы операции» ниже", "m");
