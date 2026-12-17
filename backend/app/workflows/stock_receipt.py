@@ -4,6 +4,7 @@ storekeeper types a delivery. Read-only — no module's state changes here.
 * `expected_in_receiving` — the double-count guard: the article is already on its way through «Приёмка» (a line
   «В пути» / «Ожидание» of the same supplier or of the order / invoice number the delivery names), so accepting it
   by hand too would count it twice;
+* `awaited_by_article` — the same by the article alone, for an old balance (OLD) that names no supplier or invoice;
 * `purchasing_item` — the purchasing nomenclature card of the article (name, manufacturer, type, unit);
 * `procurement_line` — the procurement line of this supplier's invoice with this article;
 * `upd_document` — a closing document (УПД) purchasing already holds under the number the scan carries;
@@ -82,6 +83,31 @@ def expected_in_receiving(
         if (number and number in numbers) or _agree(line_seller, seller):
             return ExpectedArrival(order_number=row.order_number or row.legacy_id, supplier=row.supplier or "")
     return None
+
+
+@dataclass(frozen=True)
+class AwaitedLine:
+    """An open «Приёмка» line of the article: whose order, from whom, how much."""
+    order_number: str
+    supplier: str
+    quantity: Decimal
+    unit: str
+
+
+def awaited_by_article(receiving_factory: Callable | None, article: str) -> list[AwaitedLine]:
+    """Every open receiving line («В пути» / «Ожидание») of the article, whatever the supplier or invoice: an old balance
+    (OLD, 0266) has neither, and its article may also be on order (owner's coordinator 17.12: confirm, never double)."""
+    key = code_key(article)
+    if receiving_factory is None or not key:
+        return []
+    with receiving_factory() as uow:
+        rows = uow.session.execute(
+            select(RC.order_number, RC.legacy_id, RC.supplier, RC.ordered_quantity, RC.unit, RC.article)
+            .where(RC.status.in_(OPEN_RECEIVING), RC.article != "")
+            .order_by(RC.created_at, RC.id)
+        ).all()
+    return [AwaitedLine(order_number=row.order_number or row.legacy_id, supplier=row.supplier or "",
+                        quantity=row.ordered_quantity, unit=row.unit or "") for row in rows if code_key(row.article) == key]
 
 
 def purchasing_item(purchasing_factory: Callable | None, article: str) -> dict | None:

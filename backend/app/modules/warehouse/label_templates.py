@@ -21,7 +21,7 @@ from app.shared.identity import Actor
 from app.shared.persistence import Base
 
 from .labels.template import KIND_LABELS, LabelTemplate, TemplateError, check_template
-from .grn_registry import PREFIX_SQL
+from .grn_registry import COUNTED_PREFIX_SQL
 
 
 class FormMetadata(BaseModel):
@@ -52,7 +52,7 @@ class LabelTemplateRow(Base):
         CheckConstraint("format IN ('58x30', '58x40', '100x50')", name="ck_warehouse_label_templates_format"),
         CheckConstraint("version >= 1", name="ck_warehouse_label_templates_version"),
         UniqueConstraint("kind", "category", "format", name="uq_label_templates_kind_category_format"),
-        CheckConstraint(f"category = '' OR category IN ({PREFIX_SQL})", name="ck_label_templates_category"),
+        CheckConstraint(f"category = '' OR category IN ({COUNTED_PREFIX_SQL})", name="ck_label_templates_category"),
         CheckConstraint("kind <> 'instrument' OR category = ''", name="ck_label_templates_instrument_category"),
         CheckConstraint("(form_id IS NULL AND form_revision IS NULL AND form_effective_date IS NULL) OR "
                         "(form_id IS NOT NULL AND trim(form_id) <> '' AND form_revision IS NOT NULL "
