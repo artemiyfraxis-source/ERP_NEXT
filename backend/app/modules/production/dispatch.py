@@ -89,6 +89,8 @@ class Move:
     operator_ids: tuple[UUID, ...]
     start: datetime
     finish: datetime
+    # Не нашлось окна мимо идущей работы тех же людей — окно встало внахлёст, мастеру это сообщается.
+    overlap: str = ""
 
 
 def shop_time(value: datetime | None) -> datetime | None:
@@ -343,10 +345,15 @@ def free_slot(
     calendar: DispatchCalendar,
     skills: dict[str, dict[UUID, OperatorSkill]],
     progress: Progress,
+    task: ProductionTask | None = None,
 ) -> tuple[datetime, datetime]:
-    """Первое окно бригады не раньше earliest, где она не залезает на уже идущую у кого-то из людей работу (начатую
-    раньше этого момента или по факту — затянувшуюся тоже, от «сейчас») и на отсутствия — как place для одной доли.
-    Работа, что стоит позже, не мешает: её сдвигает reflow."""
+    """Первое окно бригады не раньше earliest, где она не залезает на закреплённую работу кого-то из людей (взятую —
+    затянувшуюся тоже, от «сейчас», — сданную), на не начатую работу, что по плану начинается раньше (в прошлом — с
+    «сейчас»), и на отсутствия. Остальная не начатая работа людей не мешает: её сдвигает reflow за это окно — правило то
+    же, что у reflow (иначе окно встаёт за работой, а reflow её же двигает дальше — дыра и ложное «Сдвинуто»).
+    С task мешают и прежние этапы этой сборки у тех же людей (как в place): их reflow за потребителя не сдвинет."""
+    upstream = upstream_ids(task.operations, operation.id) if task is not None else frozenset()
+    floor = plan_floor(now, calendar)
     others = [
         node for node in nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress)).values()
         if node.operation.id != operation.id and set(node.operator_ids) & set(operator_ids)
@@ -356,7 +363,9 @@ def free_slot(
         finish = add_work_seconds(start, seconds, calendar.holidays, calendar.shift)
         hits = [
             node.finish for node in others
-            if node.start < finish and start < node.finish and (node.start < start or node.fixed)
+            if (node.fixed or max(node.start, floor) < start
+                or (task is not None and node.task.id == task.id and node.operation.id in upstream))
+            and node.start < finish and start < node.finish
         ] + [
             until for operator_id in operator_ids for since, until in calendar.absences.get(operator_id, ())
             if since < finish and start < until
@@ -411,6 +420,59 @@ def ready_by_input(
     return max(first, rewind_clock(last, tail, holidays, shift))
 
 
+def _hard_bound(
+    consumer: Node,
+    consumer_clock: int,
+    edge: OperationInput,
+    windows: list[tuple[Node, tuple[datetime, datetime]]],
+    calendar: DispatchCalendar,
+) -> datetime:
+    """Самый ранний старт потребителя при любом нахлёсте: после первого изделия входа (у раздробленного — у доли, что
+    даст его раньше всех) и так, чтобы потребитель не кончился раньше входа (старт ≥ конец входа − его длительность на
+    часах). Нахлёст мастера или авторасчёта с малой партией этим не отменяется."""
+    holidays, shift = calendar.holidays, calendar.shift
+    batch = 1
+    first = min(
+        finish if batch >= (node.quantity or node.task.quantity) else advance_clock(
+            start, ceil(Decimal(batch) * clock_between(start, finish, holidays, shift) / (node.quantity or node.task.quantity)),
+            holidays, shift,
+        )
+        for node, (start, finish) in windows
+    )
+    last = max(finish for _, (_, finish) in windows)
+    return max(first, rewind_clock(last, consumer_clock, holidays, shift))
+
+
+def input_floor(
+    *,
+    tasks: Iterable[ProductionTask],
+    task: ProductionTask,
+    operation: ProductionOperation,
+    operator_ids: tuple[UUID, ...],
+    quantity: int | None,
+    seconds: int,
+    now: datetime,
+    calendar: DispatchCalendar,
+    skills: dict[str, dict[UUID, OperatorSkill]],
+    progress: Progress,
+) -> datetime | None:
+    """Самый ранний старт окна операции по входам при любом нахлёсте (_hard_bound по каждой стрелке); None — у входов
+    нет плана. Окно, что не двигается, а только меняет длину (остаток после «Уже сделано»), не кончается раньше входа."""
+    nodes = nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress))
+    span = clock_seconds(seconds, calendar.shift)
+    consumer = Node((operation.id, None), task, operation, operator_ids, quantity, now, now, False)
+    bounds = []
+    for edge in operation.inputs:
+        windows = [
+            (node, (node.start, node.finish)) for node in nodes.values()
+            if node.task.id == task.id and node.operation.id == edge.input_operation_id
+            and not task.stage_done(edge.input_operation_id, progress.by_operation.get(edge.input_operation_id, Decimal(0)))
+        ]
+        if windows:
+            bounds.append(_hard_bound(consumer, span, edge, windows, calendar))
+    return max(bounds, default=None)
+
+
 def inputs_ready(
     *,
     tasks: Iterable[ProductionTask],
@@ -422,11 +484,16 @@ def inputs_ready(
     calendar: DispatchCalendar,
     skills: dict[str, dict[UUID, OperatorSkill]],
     progress: Progress,
+    seconds: int | None = None,
 ) -> datetime | None:
     """Самый ранний старт операции по её входам с их нынешними окнами (ready_by_input по каждой стрелке); None — у
-    входов нет плана. Окно, перенесённое из прошлого в «сейчас», не встаёт раньше полуфабриката, который ещё делают."""
+    входов нет плана. Окно, перенесённое из прошлого в «сейчас», не встаёт раньше полуфабриката, который ещё делают.
+    quantity — изделий в окне (None — весь тираж), seconds — его норма (None — норма доли на quantity): у начатого
+    этапа окно на остаток, и готовность входов считается на него же."""
     nodes = nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress))
-    span = clock_seconds(share_seconds(task, operation, quantity, operator_ids, skills), calendar.shift)
+    if seconds is None:
+        seconds = share_seconds(task, operation, quantity, operator_ids, skills)
+    span = clock_seconds(seconds, calendar.shift)
     consumer = Node((operation.id, None), task, operation, operator_ids, quantity, now, now, False)
     readies = []
     for edge in operation.inputs:
@@ -522,6 +589,13 @@ def reflow(
             other for operator_id in node.operator_ids for other in by_operator[operator_id]
             if other != key and index[other] < index[key] and old[other][1] <= start + SEQUENCE_TOLERANCE
         }
+        # Изменённое или уже сдвинутое окно тех же людей, вставшее на эту работу не позже её начала (не раньше «сейчас»:
+        # не начатая работа в прошлом всё равно начнётся не раньше), — эта работа идёт за ним, даже если стояла раньше.
+        before |= {
+            other for operator_id in node.operator_ids for other in by_operator[operator_id]
+            if other != key and (other in sources or other in moves) and new[other] != old[other]
+            and new[other][0] <= max(start, floor) and new[other][0] < old[key][1] and start < new[other][1]
+        }
         edges = [
             (edge, [other for other in by_operation.get(edge.input_operation_id, ()) if other not in placed])
             for edge in node.operation.inputs
@@ -547,9 +621,17 @@ def reflow(
                 ready_by_input(node, span, edge, [(nodes[other], new[other]) for other in others], calendar)
                 for edge, others in edges
             )
-            # Запас нахлёста: на сколько рабочего времени этап по плану стоял раньше готовности своих входов.
-            ahead = clock_between(start, was, holidays, shift)
+            # Запас нахлёста: на сколько рабочего времени этап по плану стоял раньше готовности своих входов. Не начатая
+            # работа в прошлом всё равно начнётся не раньше «сейчас» — время до него запасом не считается (иначе вход,
+            # затянувшийся до «сейчас», давал «запас» в дни и этап вставал раньше своего входа).
+            ahead = clock_between(max(start, floor), was, holidays, shift)
             bound = rewind_clock(ready, ahead, holidays, shift) if ahead else ready
+            if ahead:
+                # Запас не уводит этап раньше первой партии входа и не даёт ему кончиться раньше входа.
+                bound = max(bound, *(
+                    _hard_bound(node, span, edge, [(nodes[other], new[other]) for other in others], calendar)
+                    for edge, others in edges
+                ))
             lower = bound if lower is None else max(lower, bound)
             pullable = pullable or (
                 pull and ready < was and work_seconds_between(was, start, holidays, shift) <= PULL_GAP_SECONDS
@@ -564,11 +646,35 @@ def reflow(
                 continue
         else:
             continue
+        # Сдвигаемое окно — не раньше первого изделия каждого входа и не с концом раньше входа, в том числе входа, чью
+        # долю только что поставили (связь по схеме она не двигает, но и обогнать её сдвигом нельзя).
+        hard = [
+            _hard_bound(node, clock_seconds(seconds, shift), edge, [(nodes[other], new[other]) for other in others], calendar)
+            for edge in node.operation.inputs
+            if (others := by_operation.get(edge.input_operation_id, ()))
+        ]
+        target = max([target, *hard])
         moved = _clear_of_absences(target, seconds, node.operator_ids, calendar)
+        # Мимо уже решённой работы тех же людей — закреплённой (взятой — затянувшейся тоже, от «сейчас»), окон, с которых
+        # начался сдвиг, и работы раньше по очереди: окно, перенесённое в «сейчас», не встаёт поверх неё.
+        overlap = ""
+        for _ in range(200):
+            hits = [
+                other for operator_id in node.operator_ids for other in by_operator[operator_id]
+                if other != key and (other in sources or nodes[other].fixed or index[other] < index[key])
+                and new[other][0] < moved[1] and moved[0] < new[other][1]
+            ]
+            if not hits:
+                break
+            moved = _clear_of_absences(max(new[other][1] for other in hits), seconds, node.operator_ids, calendar)
+        else:
+            overlap = ", ".join(sorted({
+                f"{nodes[other].task.number} · этап {nodes[other].operation.position}" for other in hits
+            }))
         if moved == old[key]:
             continue
         new[key] = moved
-        moves[key] = Move(node.task, node.operation, node.operator_ids, *moved)
+        moves[key] = Move(node.task, node.operation, node.operator_ids, *moved, overlap)
     return moves
 
 

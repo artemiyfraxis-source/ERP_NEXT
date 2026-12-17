@@ -25,6 +25,7 @@ from .dispatch import (
     Progress,
     apply_moves,
     free_slot,
+    input_floor,
     inputs_ready,
     local,
     localize,
@@ -689,7 +690,8 @@ def assign_task(command: AssignProductionCommand, uow: UnitOfWork) -> tuple[Prod
         "operator_ids": [str(value) for value in command.operator_ids],
         "planned_start": plan.start.isoformat() if plan.start else None,
         "planned_finish": plan.finish.isoformat() if plan.finish else None,
-        "warnings": list(plan.warnings),
+        # Аудит — как раньше: предупреждение «в прошлом» показывается мастеру, в журнал отдельно не пишется.
+        "warnings": [text for text in plan.warnings if text not in {item.text for item in notices if item.kind == "past"}],
     }, uow)
     if unstarted:
         updated, _ = cancel_if_unassigned(updated, command.actor, command.now, uow)
@@ -808,6 +810,7 @@ def _save_moves(
             lines.append(
                 f"Сдвинуто: {updated.number} · этап {item.operation.position} «{stage_name(item.operation.stage)}» "
                 f"({people}) — {_moment(item.start)}–{_moment(item.finish)}"
+                + (f" — внахлёст с идущей работой: {item.overlap}" if item.overlap else "")
             )
     for task_id in touched:
         uow.production.add(tasks[task_id])
@@ -886,11 +889,28 @@ def place_share(
     )
     # Сначала доли остальных (штуки могли уменьшиться — окно короче от прежнего начала), потом окно новой доли.
     others: dict[UUID, OperationShare] = {}
+    floor = plan_floor(now, calendar)
     for share in split.others:
         if share.operator_id in split.resized and share.planned_start is not None:
             seconds = share_seconds(task, operation, share.quantity, (share.operator_id,), skills)
             sources[(operation.id, share.operator_id)] = crew_window or (share.planned_start, share.planned_finish)
-            share = replace(share, planned_finish=add_work_seconds(share.planned_start, seconds, calendar.holidays, calendar.shift))
+            if share.started_at is None:
+                # Пересчитанная не взятая доля: стоявшая в прошлом — с «сейчас» (обход 17.12, PB-PAST), иначе со своего
+                # начала; длиннее прежней — не на закреплённую работу человека и не на его прежние этапы (free_slot).
+                earliest = share.planned_start
+                if earliest < floor:
+                    ready = inputs_ready(
+                        tasks=tasks.values(), task=task, operation=operation, operator_ids=(share.operator_id,),
+                        quantity=share.quantity, now=now, calendar=calendar, skills=skills, progress=progress,
+                    )
+                    earliest = max(floor, ready) if ready is not None else floor
+                begin, end = free_slot(
+                    tasks=tasks.values(), operation=operation, operator_ids=(share.operator_id,), seconds=seconds,
+                    earliest=earliest, now=now, calendar=calendar, skills=skills, progress=progress, task=task,
+                )
+                share = replace(share, planned_start=begin, planned_finish=end)
+            else:
+                share = replace(share, planned_finish=add_work_seconds(share.planned_start, seconds, calendar.holidays, calendar.shift))
         others[share.operator_id] = share
     interim = replace(task, operations=tuple(
         item.with_shares(tuple(others.values()), item.assigned_by) if item.id == operation.id else item
@@ -974,10 +994,11 @@ def _remove_share(
     rest = tuple(share for share in operation.shares if share.operator_id != command.operator_id)
     sources: dict[NodeKey, tuple[datetime, datetime] | None] = {}
     crew = [share for share in rest if share.quantity is None and share.planned_start is not None and share.planned_finish is not None]
+    # Календарь, компетенции и сданное читаются один раз — для окна бригады и для сдвига после него.
+    skills = _skills(uow)
+    calendar = _dispatch_calendar(uow, now)
+    progress = _progress(uow, tasks.keys())
     if current.quantity is None and crew:
-        skills = _skills(uow)
-        calendar = _dispatch_calendar(uow, now)
-        progress = _progress(uow, tasks.keys())
         people = tuple(share.operator_id for share in crew)
         before = (min(share.planned_start for share in crew), max(share.planned_finish for share in crew))
         begin, finish = _crew_window(tasks, task, operation, people, before, now, calendar, skills, progress)
@@ -987,7 +1008,7 @@ def _remove_share(
     tasks[task.id] = updated
     moves = reflow(
         tasks=tasks.values(), sources=sources, pull=False, now=now,
-        calendar=_dispatch_calendar(uow, now), skills=_skills(uow), progress=_progress(uow, tasks.keys()),
+        calendar=calendar, skills=skills, progress=progress,
     ) if sources else {}
     lines = _save_moves(uow, tasks, {task.id}, moves, command.actor, now, "share_removed")
     _audit(tasks[task.id], "production.share_removed", command.actor, now, {
@@ -1027,24 +1048,31 @@ def _crew_window(
     done = progress.by_operation.get(operation.id, Decimal(0))
     if task.stage_done(operation.id, done):
         return before
+    products: int | None = None
     if done > 0:
         units = max(Decimal(0), task.required_units(operation.id) - done)
         seconds = remaining_seconds(operation, units, people, skills)
+        products = max(1, ceil(units / task.unit_factors.get(operation.id, Decimal(1))))
     else:
         seconds = share_seconds(task, operation, None, people, skills)
-    if any(share.started_at is not None for share in operation.shares if share.operator_id in people):
+    if any(share.started_at is not None for share in operation.shares if share.operator_id in people) and before[1] >= floor:
         return begin, add_work_seconds(max(begin, floor), seconds, calendar.holidays, calendar.shift)
     if begin < floor:
+        # Готовность входов — на то же, что окно: остаток штук и его норма.
         ready = inputs_ready(
-            tasks=tasks.values(), task=task, operation=operation, operator_ids=people, quantity=None, now=now,
-            calendar=calendar, skills=skills, progress=progress,
+            tasks=tasks.values(), task=task, operation=operation, operator_ids=people, quantity=products, now=now,
+            calendar=calendar, skills=skills, progress=progress, seconds=seconds,
         )
         return free_slot(
             tasks=tasks.values(), operation=operation, operator_ids=people, seconds=seconds,
             earliest=max(floor, ready) if ready is not None else floor, now=now,
-            calendar=calendar, skills=skills, progress=progress,
+            calendar=calendar, skills=skills, progress=progress, task=task,
         )
-    return begin, add_work_seconds(begin, seconds, calendar.holidays, calendar.shift)
+    # Окно на своём месте, но длиннее на меньший состав: не залезает на закреплённую работу людей (free_slot).
+    return free_slot(
+        tasks=tasks.values(), operation=operation, operator_ids=people, seconds=seconds, earliest=begin, now=now,
+        calendar=calendar, skills=skills, progress=progress, task=task,
+    )
 
 
 def _has_work(task: ProductionTask, uow) -> bool:
@@ -1162,6 +1190,7 @@ def _record_fact(
         return []
     skills = _skills(uow)
     calendar = _dispatch_calendar(uow, now)
+    progress = _progress(uow, tasks.keys())  # сданное читается один раз: для окна остатка и для сдвига
     crew = share.quantity is None
     # mine и total — в изделиях задания (execution переводит штуки полуфабриката «N на изделие» в изделия).
     whole = not started and total >= task.quantity
@@ -1205,15 +1234,34 @@ def _record_fact(
                 # записали мимо терминала («Уже сделано», обход 17.12, PROD-17): окно остатка начинается с «сейчас», а не
                 # тянется полосой от старого начала через несколько дней (14.12 09:00 → 17.12 16:06).
                 begin = max(before[0], plan_floor(now, calendar))
-                if any(item.started_at is not None for item in members):
+                # Взятая работа, чей план ещё идёт, держит начало; истёкшая — как затянувшаяся (overrun_window):
+                # остаток от «сейчас», не полосой через прошедшие дни поверх другой работы.
+                if any(item.started_at is not None for item in members) and before[1] >= plan_floor(now, calendar):
                     window = (min(before[0], begin), add_work_seconds(begin, rest, calendar.holidays, calendar.shift))
                 elif before[0] < begin:
+                    # Не раньше готовности входов на остаток: полуфабрикат для него могут ещё делать.
+                    ready = inputs_ready(
+                        tasks=tasks.values(), task=task, operation=operation, operator_ids=people,
+                        quantity=max(1, ceil(Decimal(target) - done)), now=now, calendar=calendar, skills=skills,
+                        progress=progress, seconds=rest,
+                    )
                     window = free_slot(
                         tasks=tasks.values(), operation=operation, operator_ids=people, seconds=rest,
-                        earliest=begin, now=now, calendar=calendar, skills=skills, progress=_progress(uow, tasks.keys()),
+                        earliest=max(begin, ready) if ready is not None else begin, now=now,
+                        calendar=calendar, skills=skills, progress=progress, task=task,
                     )
                 else:
-                    window = (begin, add_work_seconds(begin, rest, calendar.holidays, calendar.shift))
+                    # Окно на месте, короче по остатку: не кончается раньше своего входа (по первому изделию и концу).
+                    bound = input_floor(
+                        tasks=tasks.values(), task=task, operation=operation, operator_ids=people,
+                        quantity=max(1, ceil(Decimal(target) - done)), seconds=rest, now=now, calendar=calendar,
+                        skills=skills, progress=progress,
+                    )
+                    window = free_slot(
+                        tasks=tasks.values(), operation=operation, operator_ids=people, seconds=rest,
+                        earliest=max(begin, bound) if bound is not None else begin, now=now,
+                        calendar=calendar, skills=skills, progress=progress, task=task,
+                    )
         for item in moving:
             changed[item.operator_id] = replace(
                 item, planned_start=window[0], planned_finish=window[1],
@@ -1232,7 +1280,7 @@ def _record_fact(
     tasks[task.id] = updated
     moves = reflow(
         tasks=tasks.values(), sources=sources, pull=True, now=now,
-        calendar=calendar, skills=skills, progress=_progress(uow, tasks.keys()),
+        calendar=calendar, skills=skills, progress=progress,
     ) if sources else {}
     return _save_moves(uow, tasks, {task.id}, moves, actor, now, "started" if started else "output")
 
@@ -1645,11 +1693,31 @@ def _auto_schedule(
             done.add(operation.id)
         elif made > 0:
             remaining[operation.id] = task.required_units(operation.id) - made
+    # Операция с фактом («взял» или «закончил» у кого-то) остаётся на своих долях и при «пересчитать и уже назначенные»:
+    # переназначение стёрло бы факт и долю закончившего.
+    pinned = frozenset(
+        operation.id for operation in task.operations
+        if operation.id not in done
+        and any(share.started_at is not None or share.finished_at is not None for share in operation.shares)
+    )
+    # Взятая и затянувшаяся работа этого же задания занимает людей от «сейчас» (overrun_window), а не своим истёкшим
+    # окном — авторасчёт не ставит её людям другой этап поверх идущей работы.
+    clock = _load_clock(uow, command.now, (task,))
+    extra: dict[UUID, list[BusyInterval]] = {}
+    for operation in task.operations:
+        if operation.id not in pinned:
+            continue
+        for share in operation.shares:
+            window = overrun_window(task, operation, share_group(operation, share), clock)
+            if window is not None:
+                extra.setdefault(share.operator_id, []).append(
+                    BusyInterval(f"{task.number} · этап {operation.position} · затянулось", *window))
+    busy = {key: (*busy.get(key, ()), *extra.get(key, ())) for key in busy.keys() | extra.keys()}
     parameters = dict(
         task=task, team=team, skills=skills, busy=busy, now=command.now,
         holidays=uow.calendar.holidays(), shift=_shift(uow.calendar),
         max_crew=command.max_crew, replan=command.replan,
-        done=frozenset(done), remaining=remaining,
+        done=frozenset(done), remaining=remaining, pinned=pinned,
     )
     # Партия, выбранная в плане задания, сильнее вариантов: последовательно — целиком, иначе — своя партия.
     chosen = task.quantity if task.flow_mode is FlowMode.SEQUENTIAL else task.transfer_batch

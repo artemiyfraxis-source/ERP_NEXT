@@ -202,19 +202,31 @@ def chain_start(
     *,
     previous_factor: Decimal = Decimal(1),
     current_factor: Decimal = Decimal(1),
+    previous_quantity: int | None = None,
+    current_quantity: int | None = None,
+    previous_setup: Decimal | None = None,
+    current_setup: Decimal | None = None,
 ) -> datetime:
     """Ранний старт операции по входу (ProdSchedule.gs): после первой передаточной партии входа, и так, чтобы её
     последняя партия не обогнала конец входа. quantity и партия — в изделиях задания; время на одно изделие — норма
-    на штуку × штук полуфабриката на изделие (previous_factor / current_factor) / коэффициент исполнителей."""
-    batch = max(1, min(transfer_batch, quantity))
-    batches = ceil(quantity / batch)
-    last = quantity - (batches - 1) * batch
+    на штуку × штук полуфабриката на изделие (previous_factor / current_factor) / коэффициент исполнителей.
+
+    previous_quantity / current_quantity — сколько изделий осталось сделать входу и потребителю у начатого этапа, а
+    previous_setup / current_setup — их подготовка (у начатого 0): окно начатого этапа — только на остаток (обход 17.12,
+    PROD-09), и партии считаются по нему же. Без них — весь тираж и подготовка операций, как раньше."""
+    inbound = previous_quantity if previous_quantity is not None else quantity
+    outbound = current_quantity if current_quantity is not None else quantity
+    before = previous.setup_seconds if previous_setup is None else previous_setup
+    setup = current.setup_seconds if current_setup is None else current_setup
+    batch = max(1, min(transfer_batch, outbound))
+    batches = ceil(outbound / batch)
+    last = outbound - (batches - 1) * batch
     previous_unit = previous.seconds_per_unit * previous_factor / _speed(previous_rate)
     current_unit = current.seconds_per_unit * current_factor / _speed(current_rate)
-    first_offset = previous.setup_seconds + batch * previous_unit - current.setup_seconds
+    first_offset = before + max(1, min(transfer_batch, inbound)) * previous_unit - setup
     tail_offset = Decimal(work_seconds_between(
         previous_plan.start, previous_plan.finish, holidays, shift,
-    )) - current.setup_seconds - (quantity - last) * current_unit
+    )) - setup - (outbound - last) * current_unit
     offset = ceil(max(Decimal(0), first_offset, tail_offset))
     return add_work_seconds(previous_plan.start, offset, holidays, shift) if offset else previous_plan.start
 
@@ -266,12 +278,14 @@ def schedule_task(
     replan: bool = False,
     done: frozenset[UUID] = frozenset(),
     remaining: Mapping[UUID, Decimal] | None = None,
+    pinned: frozenset[UUID] = frozenset(),
 ) -> ScheduleVariant:
     """Вариант плана задания при передаточной партии transfer_batch.
 
     done — сданные этапы (обход 17.12, PROD-09): не планируются и в вариант не входят, их полуфабрикат уже готов.
     remaining — штуки операции, которые осталось сделать у начатых этапов (нужное минус сданное): этап планируется
-    только на них и без подготовки (она позади). Без них — всё как раньше: каждый этап на весь тираж."""
+    только на них и без подготовки (она позади). pinned — этапы, которые кто-то взял в работу: остаются на своём окне
+    и при replan (идущую работу авторасчёт не двигает). Без них — всё как раньше: каждый этап на весь тираж."""
     if task.status.value == "Отменено":
         raise ProductionValidationError(f"Задание {task.number} отменено — планировать нельзя")
     if not task.operations:
@@ -281,7 +295,8 @@ def schedule_task(
     fixed_ids = {
         operation.id for operation in task.operations
         if operation.id not in done
-        and not replan and operation.operator_ids and operation.planned_start and operation.planned_finish
+        and (not replan or operation.id in pinned)
+        and operation.operator_ids and operation.planned_start and operation.planned_finish
     }
     if done and all(operation.id in done for operation in task.operations):
         raise ProductionValidationError(f"Все этапы задания {task.number} сданы — планировать нечего")
@@ -303,6 +318,8 @@ def schedule_task(
     factors = task.unit_factors
     warnings: list[str] = []
     crew_limit = max(1, min(5, max_crew))
+    # Остаток начатых этапов в изделиях задания — для партий между этапами (chain_start).
+    left = {key: ceil(value / factors[key]) for key, value in remaining.items()}
 
     def ready(operation: ProductionOperation, rate: Decimal) -> list[tuple[ProductionOperation, datetime]]:
         """Допустимый старт по каждому входу: после первой передаточной партии входа (chain_start ProdSchedule.gs)."""
@@ -311,6 +328,9 @@ def schedule_task(
                 by_id[edge.input_operation_id], plans[edge.input_operation_id], rates[edge.input_operation_id],
                 operation, rate, task.quantity, edge_batch(edge, transfer_batch), holidays, shift,
                 previous_factor=factors[edge.input_operation_id], current_factor=factors[operation.id],
+                previous_quantity=left.get(edge.input_operation_id), current_quantity=left.get(operation.id),
+                previous_setup=Decimal(0) if edge.input_operation_id in left else None,
+                current_setup=Decimal(0) if operation.id in left else None,
             ))
             for edge in operation.inputs if edge.input_operation_id in plans
         ]
@@ -382,9 +402,9 @@ def schedule_task(
         first_ready = max(item.finish for item in result)
     else:
         first_duration = ceil(
-            last_operation.setup_seconds
-            + task.operation_units(last_operation.id, min(transfer_batch, task.quantity)) * last_operation.seconds_per_unit
-            / _speed(rates[last_operation.id])
+            (Decimal(0) if last_operation.id in left else last_operation.setup_seconds)
+            + task.operation_units(last_operation.id, min(transfer_batch, left.get(last_operation.id, task.quantity)))
+            * last_operation.seconds_per_unit / _speed(rates[last_operation.id])
         )
         first_ready = min(
             last_plan.finish,

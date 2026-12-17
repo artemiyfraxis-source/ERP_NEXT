@@ -384,7 +384,7 @@ def test_schedule_task_defaults_are_unchanged():
                 holidays=frozenset(), max_crew=2, replan=replan,
             )
             plain = schedule_task(**base)
-            empty = schedule_task(**base, done=frozenset(), remaining={})
+            empty = schedule_task(**base, done=frozenset(), remaining={}, pinned=frozenset())
             assert [getattr(plain, item.name) for item in fields(plain)] == [getattr(empty, item.name) for item in fields(empty)]
             assert [item.position for item in plain.operations] == [1, 2, 3]
 
@@ -441,3 +441,387 @@ def test_floor_is_the_next_working_moment():
     assert plan_floor(at(24, 13, 10), calendar) == at(24, 13, 30)
     assert plan_floor(at(25, 18), calendar) == at(29, 9)
     assert plan_floor(at(26, 12), calendar) - at(26, 12) == timedelta(days=3, hours=-3)
+
+
+
+# ── Замечания ревью #1470 ────────────────────────────────────────────────────────────────────────────────────────
+
+def _two_stages(first_unit: int, second_unit: int) -> ProductionTask:
+    operations = link_inputs(tuple(
+        ProductionOperation.create(
+            position=position, code=f"OP-{position}", stage=f"Этап {position}", description="",
+            seconds_per_unit=Decimal(unit), setup_seconds=Decimal(0), quantity=10,
+        ) for position, unit in ((1, first_unit), (2, second_unit))
+    ), {2: ((1, Decimal(1)),)})
+    return ProductionTask.create(
+        number="ПЗ-0010", source_idempotency_key="rev", source_fingerprint="fingerprint", project="614К.1",
+        item="КБ1", name="Жгут", quantity=10, fulfillment_request_id=None, deadline=None,
+        launched_by="Мастер", operations=operations, created_at=at(21, 9),
+    )
+
+
+@pytest.mark.parametrize("batch", [1, 3, 10])
+def test_autocalc_batches_count_the_remainder_of_input_and_consumer(batch):
+    """Ревью п. 1: этап 1 — 1000 с/шт, осталось 3; этап 2 — 300 с/шт, осталось 5. Партии считаются по остаткам:
+    потребитель не кончается раньше входа и при «последовательно» начинается после него."""
+    task = _two_stages(1000, 300)
+    first, second = task.operations
+    variant = schedule_task(
+        task=task, transfer_batch=batch, team=(SECOND, THIRD), skills={}, busy={}, now=at(21, 11), holidays=frozenset(),
+        remaining={first.id: Decimal(3), second.id: Decimal(5)}, max_crew=1,
+    )
+    windows = {item.position: (item.start, item.finish) for item in variant.operations}
+    assert windows[1][0] == at(21, 11)
+    assert windows[2][1] >= windows[1][1]
+    if batch >= 3:
+        # Партия не меньше остатка входа (3 шт): вход отдаёт всё сразу — потребитель после его конца.
+        assert windows[2][0] == windows[1][1]
+    else:
+        assert windows[2][0] < windows[1][1]
+
+
+def test_removal_does_not_leave_a_hole_before_not_started_work(production_api):
+    """Ревью п. 2: не начатая работа человека в «сейчас» не отодвигает окно бригады — её сдвигает reflow."""
+    client, operator_id = production_api
+    task = crew_task(client, operator_id)
+    other = launch_from_card(client, "past-hole-v1", "614К.1", "КБ7", 10, STAGES[:1]).json()["task"]
+    assign(client, other, 1, (SECOND,), "2026-09-24T11:00:00+03:00")
+    clock(at(24, 11, 20))
+
+    removed = remove(client, fresh(client, task["id"]), 1, operator_id)
+
+    after = windows(fresh(client, task["id"]))
+    assert after[(1, str(SECOND))] == ("2026-09-24T11:20", "2026-09-24T12:20")
+    assert windows(fresh(client, other["id"]))[(1, str(SECOND))][0] >= "2026-09-24T12:20"
+    assert sum("ПЗ-0002" in line for line in removed["warnings"]) == 1
+
+
+def test_reflow_to_now_walks_around_running_work_of_the_same_person():
+    """Ревью п. 3: окно, перенесённое в «сейчас», не встаёт поверх взятой и затянувшейся работы того же человека."""
+    task = _chain_task()
+    first, second, _ = task.operations
+    planned = task.with_operations((
+        first.with_shares((OperationShare(SECOND, None, at(21, 9), at(21, 10)),), "Мастер"),
+        second.with_shares((OperationShare(SECOND, None, at(21, 10), at(21, 11)),), "Мастер"),
+    ))
+    running = _two_stages(315, 315)
+    taken = running.operations[0]
+    running = running.with_operations((taken.with_shares(
+        (OperationShare(SECOND, None, at(21, 14), at(21, 15), at(21, 14)),), "Мастер"),))
+    late = planned.with_operations((planned.operations[0].with_shares(
+        (OperationShare(SECOND, None, at(21, 9), at(21, 10, 30)),), "Мастер"),))
+    calendar = DispatchCalendar(frozenset(), DEFAULT_SHIFT, {})
+
+    moves = reflow(
+        tasks=[late, running], sources={(first.id, None): (at(21, 9), at(21, 10))}, pull=False, now=at(24, 11),
+        calendar=calendar, skills={}, progress=Progress.empty(),
+    )
+
+    # Взятая работа затянулась: занимает Второго от 11:00 на час (не меньше часа), этап 2 — после неё.
+    move = next(item for item in moves.values() if item.operation.id == second.id)
+    assert move.start >= at(24, 12) and not move.overlap
+
+
+# ── Инварианты на сгенерированных планах ─────────────────────────────────────────────────────────────────────────
+# Небольшие планы со случайным, но фиксированным зерном: цепочки, сборка с двумя входами, двое на одной операции,
+# частично сданные этапы, взятая работа, перерыв, выходной, праздник, отсутствие. После КАЖДОЙ команды (снять, назначить,
+# доля, перенос на доске, авторасчёт с партией 1 / n / весь тираж, «Уже сделано») проверяется: (1) не начатое новое или
+# сдвинутое окно — не раньше «сейчас» по смене; (2) потребитель не начинается раньше первой партии входа и не кончается
+# раньше входа (новых нарушений нет); (3) у человека нет нового нахлёста окон, о котором мастеру не сказали; (4) взятая и
+# сданная работа не двигается; (5) штуки задания и сданное не меняются (кроме самих «Уже сделано»). Время — с секундами.
+
+import random  # noqa: E402
+
+from app.modules.production.application import (  # noqa: E402
+    LaunchProductionCommand,
+    _dispatch_calendar,
+    _progress,
+    _skills as _skill_rows,
+    launch_production,
+)
+from app.modules.production.dispatch import LoadClock, localize, nodes_of  # noqa: E402
+from app.modules.production.domain import ProductionStatus, advance_clock, clock_between, clock_seconds  # noqa: E402
+
+GENERATED = 120
+TOLERANCE = timedelta(seconds=60)
+CODES = ("OP-1", "OP-2", "OP-3")
+MOMENTS = (
+    at(24, 10, 17) + timedelta(seconds=23),   # в смену, с секундами
+    at(24, 7, 41) + timedelta(seconds=5),     # до смены
+    at(24, 13, 12) + timedelta(seconds=5),    # в обед
+    at(24, 18, 3),                            # после смены
+    at(25, 17, 45) + timedelta(seconds=59),   # пятница вечер (после конца в 17:30)
+    at(26, 11, 0),                            # суббота
+)
+
+
+def _shape(rng: random.Random, number: int, quantity: int) -> tuple[ProductionOperation, ...]:
+    def op(position: int) -> ProductionOperation:
+        return ProductionOperation.create(
+            position=position, code=CODES[position - 1], stage=f"Этап {position}", description="",
+            seconds_per_unit=Decimal(rng.choice((120, 300, 450))), setup_seconds=Decimal(rng.choice((0, 0, 300))),
+            quantity=quantity,
+        )
+    kind = rng.choice(("chain2", "chain3", "branch"))
+    if kind == "chain2":
+        return link_inputs((op(1), op(2)), {2: ((1, Decimal(1)),)})
+    if kind == "chain3":
+        return link_inputs((op(1), op(2), op(3)), {2: ((1, Decimal(1)),), 3: ((2, Decimal(1)),)})
+    return link_inputs((op(1), op(2), op(3)), {3: ((1, Decimal(1)), (2, Decimal(rng.choice((1, 2)))))})
+
+
+def _state(now: datetime):
+    with app.state.production_uow_factory() as uow:
+        tasks = {item.id: localize(item, now) for item in uow.production.list(limit=10_000)}
+        progress = _progress(uow, tasks.keys())
+        calendar = _dispatch_calendar(uow, now)
+        skills = _skill_rows(uow)
+    return tasks, progress, calendar, skills
+
+
+def _shares(tasks) -> dict:
+    return {
+        (task.id, operation.id, share.operator_id): share
+        for task in tasks.values() for operation in task.operations for share in operation.shares
+    }
+
+
+def _first_batch(task: ProductionTask, shares, calendar) -> tuple[datetime, datetime]:
+    """Первая партия (одно изделие) входа — раньше всех его долей, и конец входа: по окнам на часах смены."""
+    first, last = None, None
+    for share in shares:
+        pieces = share.quantity or task.quantity
+        span = clock_between(share.planned_start, share.planned_finish, calendar.holidays, calendar.shift)
+        ready = advance_clock(share.planned_start, -(-span // pieces), calendar.holidays, calendar.shift)
+        first = ready if first is None else min(first, ready)
+        last = share.planned_finish if last is None else max(last, share.planned_finish)
+    return first, last
+
+
+def _precedence_faults(tasks, progress, calendar, keys) -> set:
+    """Доли keys, что стоят раньше первой партии входа или кончаются раньше входа (вход и доля не сданы и не взяты)."""
+    faults = set()
+    for key in keys:
+        task = tasks.get(key[0])
+        if task is None or task.status is not ProductionStatus.RUNNING:
+            continue
+        operation = task.operation(key[1])
+        share = operation.share_of(key[2])
+        if share is None or share.planned_start is None or _taken(operation, share) or share.finished_at:
+            continue
+        if task.stage_done(operation.id, progress.by_operation.get(operation.id, Decimal(0))):
+            continue
+        for edge in operation.inputs:
+            source = task.operation(edge.input_operation_id)
+            if task.stage_done(source.id, progress.by_operation.get(source.id, Decimal(0))):
+                continue
+            planned = [item for item in source.shares if item.planned_start is not None]
+            if not planned:
+                continue
+            first, last = _first_batch(task, planned, calendar)
+            # Подготовку потребитель делает, пока ждёт вход (chain_start): у начатого этапа её нет.
+            setup = 0 if progress.by_operation.get(operation.id, Decimal(0)) > 0 else clock_seconds(operation.setup_seconds, calendar.shift)
+            ready = advance_clock(share.planned_start, setup, calendar.holidays, calendar.shift)
+            if ready + TOLERANCE < first or share.planned_finish + TOLERANCE < last:
+                faults.add((key, source.position))
+    return faults
+
+
+def _overlaps(tasks, progress, calendar, skills, now) -> set:
+    """Пары узлов плана одного человека, чьи окна (затянувшиеся — от «сейчас») пересекаются; сданное не считается."""
+    nodes = [
+        node for node in nodes_of(tasks.values(), progress, LoadClock(now, calendar, skills, progress)).values()
+        if not node.task.stage_done(node.operation.id, progress.by_operation.get(node.operation.id, Decimal(0)))
+        and not all(share.finished_at for share in node.operation.shares if share.operator_id in node.operator_ids)
+    ]
+    found = set()
+    for index, one in enumerate(nodes):
+        for other in nodes[index + 1:]:
+            common = set(one.operator_ids) & set(other.operator_ids)
+            if common and one.start + TOLERANCE < other.finish and other.start + TOLERANCE < one.finish:
+                # Пара — по человеку и операциям: бригада, ставшая долями, — та же работа.
+                pair = sorted((str(one.operation.id), str(other.operation.id)))
+                found.update((str(person), *pair) for person in common)
+    return found
+
+
+def _taken(operation, share) -> bool:
+    """Доля взята: свой «взял» или, у бригады с общим окном, «взял» кого-то из бригады."""
+    if share.started_at is not None:
+        return True
+    return share.quantity is None and any(item.started_at is not None for item in operation.shares if item.quantity is None)
+
+
+def _dump(tasks, progress) -> str:
+    return "\n".join(
+        f"{task.number} этап {operation.position} ({str(operation.id)[:4]}) сдано {progress.by_operation.get(operation.id, 0)}: "
+        + "; ".join(f"{str(share.operator_id)[-1]} {share.quantity} {share.planned_start:%d.%m %H:%M:%S}–{share.planned_finish:%d.%m %H:%M:%S}"
+                    f"{' взял' if share.started_at else ''}" for share in operation.shares if share.planned_start)
+        for task in tasks.values() for operation in task.operations
+    )
+
+
+def _check(name, target, before, after, now, response, manual_good=None):
+    tasks0, progress0, calendar, skills = before
+    tasks1, progress1, _, _ = after
+    floor = plan_floor(now, calendar)
+    shares0, shares1 = _shares(tasks0), _shares(tasks1)
+    window = lambda share: (share.planned_start, share.planned_finish)  # noqa: E731
+    changed = {
+        key for key, share in shares1.items()
+        if share.planned_start is not None and (key not in shares0 or window(shares0[key]) != window(share))
+    }
+    context = f"{name}: {target}"
+    # (1) не раньше «сейчас»: новые и сдвинутые окна не начатой и не сданной работы.
+    for key in changed:
+        share, task = shares1[key], tasks1[key[0]]
+        if _taken(task.operation(key[1]), share) or share.finished_at:
+            continue
+        if task.stage_done(key[1], progress1.by_operation.get(key[1], Decimal(0))):
+            continue
+        assert share.planned_start >= floor, f"{context}: {key} встало {share.planned_start} раньше {floor}"
+    # (2) порядок по входам: новых нарушений нет. Ручная доля и перенос на доске ставят свою долю без входов чужих
+    # людей (place, полоса PB-SCHEME) — их собственная доля не проверяется, сдвинутые ими — проверяются.
+    checked = {key for key in changed if not (name in ("доля", "перенос") and key[1] == target)}
+    new = _precedence_faults(tasks1, progress1, calendar, checked) - _precedence_faults(tasks0, progress0, calendar, checked)
+    assert not new, f"{context}: этап раньше входа {new}\n{_dump(tasks0, progress0)}\n---\n{_dump(tasks1, progress1)}"
+    # (3) нахлёст окон у человека — только если о нём сказали.
+    fresh = _overlaps(tasks1, progress1, calendar, skills, now) - _overlaps(tasks0, progress0, calendar, skills, now)
+    told = any("внахлёст" in text or "занят" in text for text in (response or {}).get("warnings", []))
+    assert not fresh or told, f"{context}: новый нахлёст без предупреждения {fresh}\n{_dump(tasks0, progress0)}\n---\n{_dump(tasks1, progress1)}"
+    # (4) взятая и сданная работа не двигается (кроме операции самой команды).
+    for key, share in shares0.items():
+        if key[1] == target or share.planned_start is None:
+            continue
+        pinned = share.started_at is not None or share.finished_at is not None
+        if name != "авторасчёт":
+            pinned = pinned or progress0.by_operator.get((key[1], key[2]), Decimal(0)) > 0 or tasks0[key[0]].stage_done(
+                key[1], progress0.by_operation.get(key[1], Decimal(0)))
+        if pinned:
+            assert key in shares1 and window(shares1[key]) == window(share), f"{context}: сдвинута взятая/сданная {key}"
+    # (5) штуки: тираж не меняется; сданное — только у «Уже сделано», на своём этапе ровно на записанное.
+    assert {key: task.quantity for key, task in tasks0.items()} == {key: task.quantity for key, task in tasks1.items()}
+    if manual_good is None:
+        assert progress1.by_operation == progress0.by_operation, context
+    else:
+        grown = progress1.by_operation.get(target, Decimal(0)) - progress0.by_operation.get(target, Decimal(0))
+        assert grown == manual_good, context
+        assert all(progress1.by_operation.get(key, Decimal(0)) >= value for key, value in progress0.by_operation.items())
+
+
+def _command(rng, client, now, people):
+    """Одна случайная команда мастера. Возвращает (имя, операция, ответ, штук «Уже сделано») или None — нечего делать."""
+    tasks, progress, _, _ = _state(now)
+    live = [task for task in tasks.values() if task.status is ProductionStatus.RUNNING]
+    if not live:
+        return None
+    task = rng.choice(live)
+    operation = rng.choice(task.operations)
+    url = f"/api/production/tasks/{task.id}/operations/{operation.id}"
+    kind = rng.choice(("снять", "назначить", "доля", "перенос", "авторасчёт", "уже сделано"))
+    if kind == "снять":
+        if len(operation.shares) < 2:
+            return None
+        who = rng.choice(operation.shares).operator_id
+        return kind, operation.id, client.post(f"{url}/share", json={
+            "version": task.version, "operator_id": str(who), "remove": True}), None
+    if kind == "назначить":
+        crew = rng.sample(people, rng.choice((1, 2)))
+        return kind, operation.id, client.post(f"{url}/assign", json={
+            "version": task.version, "operator_ids": [str(value) for value in crew], "requested_start": None}), None
+    if kind == "доля":
+        return kind, operation.id, client.post(f"{url}/share", json={
+            "version": task.version, "operator_id": str(rng.choice(people)),
+            "quantity": rng.randint(1, task.quantity), "requested_start": None}), None
+    if kind == "перенос":
+        if not operation.shares:
+            return None
+        source = rng.choice(operation.shares).operator_id
+        target = rng.choice([value for value in people if value != source])
+        return kind, operation.id, client.post("/api/production/board/move", json={
+            "operation_id": str(operation.id), "task_id": str(task.id), "task_version": task.version,
+            "from_operator_id": str(source), "to_operator_id": str(target), "requested_start": None}), None
+    if kind == "авторасчёт":
+        batch = rng.choice((1, max(1, task.quantity // 3), task.quantity))
+        return kind, operation.id, client.post(f"/api/production/tasks/{task.id}/schedule/apply", json={
+            "version": task.version, "replan": rng.random() < 0.5, "max_crew": rng.choice((1, 2)),
+            "transfer_batch": batch}), None
+    made = progress.by_operation.get(operation.id, Decimal(0))
+    left = int(task.required_units(operation.id) - made)
+    if left <= 0 or not operation.shares:
+        return None
+    good = rng.randint(1, left)
+    who = rng.choice(operation.shares).operator_id
+    return kind, operation.id, client.post(f"{url}/manual-output", json={
+        "good_quantity": good, "operator_id": str(who), "fill_inputs": True}), Decimal(good)
+
+
+@pytest.mark.parametrize("seed", range(GENERATED))
+def test_generated_plans_keep_the_invariants_after_every_command(production_api, seed):
+    client, operator_id = production_api
+    rng = random.Random(1217_000 + seed)
+    people((SECOND, "second"), (THIRD, "third"))
+    crew = (operator_id, SECOND, THIRD)
+    start = at(21, 9) + timedelta(minutes=rng.randint(0, 90), seconds=rng.randint(0, 59))
+    clock(start)
+    for who in crew:
+        response = client.put(f"/api/production/skills/{who}", json={"skills": [
+            {"operation_code": code, "allowed": True, "stars": 5, "coefficient": rng.choice(("1", "1", "0.8", "1.5"))}
+            for code in CODES
+        ]})
+        assert response.status_code == 204, response.text
+    holidays = ["2026-09-28"] if rng.random() < 0.3 else []
+    absences = [(rng.choice(crew), "2026-09-24", "2026-09-25")] if rng.random() < 0.3 else []
+    put_calendar(client, holidays=holidays, absences=absences)
+    # Задания: план на понедельник, часть этапов сдана, одна работа взята.
+    for number in range(2):
+        quantity = rng.randint(4, 12)
+        task = launch_production(LaunchProductionCommand(
+            idempotency_key=f"gen-{seed}-{number}", project="614К.1", item=f"КБ{seed}-{number}", name="Жгут",
+            quantity=quantity, fulfillment_request_id=None, deadline=None,
+            operations=_shape(rng, number, quantity), actor=MASTER, now=start,
+        ), app.state.production_uow_factory())
+        current = fresh(client, str(task.id))
+        for item in sorted(current["operations"], key=lambda value: value["position"]):
+            current = fresh(client, str(task.id))
+            url = f"/api/production/tasks/{task.id}/operations/{item['id']}"
+            if rng.random() < 0.5:
+                team = rng.sample(crew, rng.choice((1, 2)))
+                client.post(f"{url}/assign", json={"version": current["version"], "operator_ids": [str(v) for v in team], "requested_start": None})
+            else:
+                first, second = rng.sample(crew, 2)
+                part = rng.randint(1, quantity - 1)
+                response = client.post(f"{url}/share", json={"version": current["version"], "operator_id": str(first), "quantity": part, "requested_start": None})
+                if response.status_code == 200:
+                    current = response.json()["task"]
+                    client.post(f"{url}/share", json={"version": current["version"], "operator_id": str(second), "quantity": quantity - part, "requested_start": None})
+    clock(start + timedelta(hours=2, seconds=17))
+    for task in [value for value in _state(start)[0].values()]:
+        for operation in task.operations:
+            if operation.shares and rng.random() < 0.35:
+                who = rng.choice(operation.shares).operator_id
+                client.post(f"/api/production/tasks/{task.id}/operations/{operation.id}/manual-output", json={
+                    "good_quantity": rng.randint(1, max(1, task.quantity // 2)), "operator_id": str(who), "fill_inputs": True})
+        first = min(task.operations, key=lambda value: value.position)
+        if first.shares and rng.random() < 0.5:
+            who = rng.choice(first.shares).operator_id
+            client.post(f"/api/production/tasks/{task.id}/operations/{first.id}/work/start?on_behalf_of={who}", json={})
+    now = rng.choice(MOMENTS)
+    clock(now)
+    done = 0
+    for _ in range(40):
+        if done >= 8:
+            break
+        before = _state(now)
+        command = _command(rng, client, now, crew)
+        if command is None:
+            continue
+        name, target, response, good = command
+        after = _state(now)
+        if response.status_code != 200:
+            # Отказ ничего не меняет.
+            assert _shares(after[0]) == _shares(before[0]) and after[1].by_operation == before[1].by_operation, (name, response.text)
+            continue
+        _check(name, target, before, after, now, response.json(), good)
+        done += 1
+    assert done >= 4, f"зерно {seed}: прошло только {done} команд — генератор ничего не проверил"
