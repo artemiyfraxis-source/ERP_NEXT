@@ -1938,7 +1938,7 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     upload(today - timedelta(days=1))
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["adapters"] == [dict(end="A", instrument_id=str(adapter), number="СИ.031",
-        name="Переходник SMA male–SMA male", text="SMA вилка – SMA вилка", characterized=True)]
+        name="Переходник SMA male–SMA male", text="SMA вилка – SMA вилка", characterized=True, corrected=True)]
     env["stub"].dut_vswr = 1.2
     measure(env, state(env), target)
     env["stub"].drive()
