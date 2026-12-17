@@ -160,7 +160,7 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
         if (cycle && Math.abs(cycle.operation - (Number(String(stored).replace(",", ".")) || 0)) > 0.005) {
           return <b className="danger-text" title={`По циклограмме ${cycleSeconds(cycle.operation)} с — поправьте ячейку циклограммы`}>{stored || "—"}</b>;
         }
-        if (entry.op && timeByLength(entry.op)) return <span className="muted" title="В ЭТК — по длине провода: большее из ручных работ и (длина / прокат + ход × ходов)">по длине</span>;
+        if (entry.op && timeByLength(entry.op)) return <span className="muted" title="В ЭТК — по длине: большее из ручных работ и (длина / прокат + ход × ходов)">по длине</span>;
         return stored ? stored
           : entry.template && entry.template.norms_known && !entry.template.norms ? <b className="danger-text">нет норм</b> : <span className="cell-empty">—</span>;
       },

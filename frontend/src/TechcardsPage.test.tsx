@@ -944,7 +944,7 @@ it("one «Править» edits the template and the parameters; an unchanged t
   // Сразу правка: шаблон и параметры строки БД.ОП одной формой.
   const type = await screen.findByLabelText("Тип операции");
   expect(type).toHaveValue("Погонный");
-  expect(screen.getByText("по длине провода")).toBeInTheDocument();
+  expect(screen.getByText("по длине")).toBeInTheDocument();
   fireEvent.change(type, { target: { value: "Статичный" } });
   expect(screen.getByText("фиксированное на штуку")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Сохранить шаблон" }));
