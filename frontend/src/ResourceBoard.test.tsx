@@ -18,8 +18,8 @@ vi.mock("./useBoardAutoplan", () => ({
   },
 }));
 vi.mock("./ResourceScheme", () => ({
-  ResourceScheme: (props: { kb: { task: { id: string }; isFuture: boolean } | null; selected?: string | null; autoplanBusy?: boolean; onSelect: (key: string | null) => void; onDragStart: (key: string, event: unknown) => void; onAutoplan: () => void; onShowOnGantt: (key: string) => void; onClose?: () => void }) =>
-    <div data-testid="scheme" data-kb={props.kb?.task.id} data-selected={props.selected ?? ""} data-autoplan-off={props.autoplanBusy ? "1" : ""}>
+  ResourceScheme: (props: { kb: { task: { id: string }; isFuture: boolean } | null; selected?: string | null; autoplanBusy?: boolean; canEdit?: boolean; onSelect: (key: string | null) => void; onDragStart: (key: string, event: unknown) => void; onAutoplan: () => void; onShowOnGantt: (key: string) => void; onClose?: () => void }) =>
+    <div data-testid="scheme" data-kb={props.kb?.task.id} data-selected={props.selected ?? ""} data-autoplan-off={props.autoplanBusy ? "1" : ""} data-can-edit={props.canEdit ? "1" : ""}>
       <button onClick={() => props.onSelect(props.kb?.isFuture ? "tc-9:2" : "o1")}>выбрать ПФ</button>
       <div role="img" aria-label="блок ПФ" draggable onDragStart={(event) => props.onDragStart(props.kb?.isFuture ? "tc-9:2" : "o1", event)} />
       <button onClick={props.onAutoplan}>Автораспределить КБ</button>
@@ -577,60 +577,39 @@ describe("доска «Ресурсное планирование»", () => {
     await waitFor(() => expect(screen.getByTestId("scheme")).toHaveAttribute("data-selected", "n2"));
   });
 
-  it("переносы во время другого действия ждут очередью: видны, отменяются по одному, выполняются по порядку", async () => {
-    const { rerender, props } = mount();
-    await openFuture();
-    rerender(<ResourceBoard {...props} busy="board-assign" />);
-    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
-    fireEvent.drop(row("Иванов Иван"), dt({ [DRAG_PF]: "tc-9:1" }));
-    const waitingRows = await screen.findByRole("status", { name: "Ждут назначения" });
-    expect(waitingRows).toHaveTextContent("Ждёт назначения: BBB · КБ2 · Обжим → Петров Пётр");
-    expect(waitingRows).toHaveTextContent("Ждёт назначения: BBB · КБ2 · Нарезка → Иванов Иван");
-    fireEvent.click(within(waitingRows).getByRole("button", { name: "Не назначать BBB · КБ2 · Обжим → Петров Пётр" }));
-    expect(posts("/api/production/board/assign")).toHaveLength(0);
-    rerender(<ResourceBoard {...props} busy="" />);
-    await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(1));
-    expect(posts("/api/production/board/assign")[0].body).toMatchObject({ operator_id: "p1", items: [{ techcard_id: "tc-9", position: 1 }] });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(posts("/api/production/board/assign")).toHaveLength(1);
-    expect(screen.queryByRole("status", { name: "Ждут назначения" })).toBeNull();
-  });
-
-  it("второй перенос во время проверки станков первого не отменяет его, а ждёт", async () => {
+  it("пока идёт назначение (проверка станков), блоки не тащатся, схема пишет «Назначаю …», второй бросок отклоняется и не запоминается", async () => {
     let release: (value: Response) => void = () => {};
     answers["POST /api/production/board/resources"] = () => new Promise<Response>((resolve) => { release = resolve; }) as unknown as Response;
     mount();
     await openFuture();
+    expect(screen.getByTestId("scheme")).toHaveAttribute("data-can-edit", "1");
     fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
     await waitFor(() => expect(posts("/api/production/board/resources")).toHaveLength(1));
+    expect(screen.getByText("Назначаю BBB · КБ2 · Обжим…")).toBeInTheDocument();
+    expect(screen.getByTestId("scheme")).toHaveAttribute("data-can-edit", "");
     fireEvent.drop(row("Иванов Иван"), dt({ [DRAG_PF]: "tc-9:1" }));
-    expect(await screen.findByRole("status", { name: "Ждут назначения" })).toHaveTextContent("Нарезка → Иванов Иван");
+    expect(await screen.findByText("Не назначено: Подождите: назначается BBB · КБ2 · Обжим")).toBeInTheDocument();
     delete answers["POST /api/production/board/resources"];
     release(json({ items: [{ index: 0, resources: null }] }));
-    await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(2));
-    expect(posts("/api/production/board/assign").map((call) => (call.body as { operator_id: string }).operator_id)).toEqual(["p2", "p1"]);
+    await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByText(/^Назначаю /)).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Отклонённый бросок нигде не ждал.
+    expect(posts("/api/production/board/assign")).toHaveLength(1);
+    expect(posts("/api/production/board/assign")[0].body).toMatchObject({ operator_id: "p2" });
+    expect(screen.getByTestId("scheme")).toHaveAttribute("data-can-edit", "1");
   });
 
-  it("ожидающий перенос сбрасывается при смене недели и говорит об этом", async () => {
-    const { rerender, props } = mount();
+  it("страница ещё перечитывает задания после записи — следующее назначение идёт сразу, задания перечитываются потом", async () => {
+    const keys: string[] = [];
+    const { rerender, props } = mount({ mutate: async (key, run) => { keys.push(key); await run(); } });
     await openFuture();
     rerender(<ResourceBoard {...props} busy="board-assign" />);
     fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
-    await screen.findByRole("status", { name: "Ждут назначения" });
-    fireEvent.click(screen.getByRole("button", { name: "Вперёд" }));
-    expect(await screen.findByText(/Ожидавшие переносы отменены \(сменились КБ, участок или период\): BBB · КБ2 · Обжим → Петров Пётр/)).toBeInTheDocument();
+    await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(1));
+    expect(keys).toEqual([]);
     rerender(<ResourceBoard {...props} busy="" />);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(posts("/api/production/board/assign")).toHaveLength(0);
-  });
-
-  it("не больше трёх ожидающих переносов: четвёртый отклоняется словами", async () => {
-    const { rerender, props } = mount();
-    await openFuture();
-    rerender(<ResourceBoard {...props} busy="board-assign" />);
-    for (let index = 0; index < 4; index += 1) fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
-    expect(await screen.findByText(/уже ждут 3 переноса — дождитесь их или отмените ненужный/)).toBeInTheDocument();
-    expect(within(screen.getByRole("status", { name: "Ждут назначения" })).getAllByRole("button")).toHaveLength(3);
+    await waitFor(() => expect(keys).toEqual(["board-reload"]));
   });
 
   it("перенос ПФ, которого уже нет на доске, называет причину", async () => {
@@ -791,5 +770,71 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.focus(window);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(reads()).toBe(2);
+  });
+
+  it("перенос, начатый на будущей КБ до ответа назначения и отпущенный после, идёт в созданное задание (тираж 10 из 30), второго запуска нет", async () => {
+    const future30 = asBoard({ ...future, quantity: 30 } as ProductionTask);
+    answers["GET /api/production/board"] = () => json({ project: "BBB", tasks: [], future: [future30], skipped: [] });
+    let release: (value: Response) => void = () => {};
+    let assigns = 0;
+    answers["POST /api/production/board/assign"] = () => {
+      assigns += 1;
+      if (assigns > 1) return assignedAnswer();
+      return new Promise<Response>((resolve) => { release = resolve; }) as unknown as Response;
+    };
+    mount();
+    await openFuture();
+    fireEvent.change(screen.getByRole("spinbutton", { name: /Тираж/ }), { target: { value: "10" } });
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:1" }));
+    await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(1));
+    expect(posts("/api/production/board/assign")[0].body).toMatchObject({ items: [{ techcard_id: "tc-9", position: 1, run: 10 }] });
+    // Перенос ПФ 2 начат до ответа…
+    fireEvent.dragStart(screen.getByRole("img", { name: "блок ПФ" }), dt({}));
+    release(json({ tasks: [{ ...launchedN(true), quantity: 10, created_at: "2026-12-07T10:00:00" }], created: [{ id: "n", number: "ПЗ-9" }],
+      placed: [{ task_id: "n", task_number: "ПЗ-9", operation_id: "n1", position: 1, quantity: null, start: "", finish: "" }], refused: [], warnings: [],
+      before: [{ task_id: "n", task_version: 1, operation_id: "n1", operator_id: null, remove_operator_id: "p2", start: null, finish: null, quantity: null }] }));
+    await screen.findByText(/Назначено BBB · КБ2 · Нарезка → Петров Пётр/);
+    // …и отпущен после: остаток 20 шт ещё будущая КБ с тем же ключом, но ПФ идёт в созданное задание.
+    expect(screen.getByText("из 20")).toBeInTheDocument();
+    fireEvent.drop(row("Иванов Иван"), dt({ [DRAG_PF]: "tc-9:2" }));
+    await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(2));
+    expect(posts("/api/production/board/assign")[1].body).toMatchObject({ items: [{ task_id: "n", operation_id: "n2" }] });
+    expect(posts("/api/production/board/assign").filter((call) => JSON.stringify(call.body).includes("techcard_id"))).toHaveLength(1);
+  });
+
+  it("мастер ушёл на другую КБ до ответа назначения — схема остаётся там, а не прыгает на созданное задание", async () => {
+    let release: (value: Response) => void = () => {};
+    answers["POST /api/production/board/assign"] = () => new Promise<Response>((resolve) => { release = resolve; }) as unknown as Response;
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Проект AAA" }));
+    await openFuture();
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:1" }));
+    await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(1));
+    fireEvent.click(await screen.findByTitle(/Показать схему ПФ AAA/));
+    await waitFor(() => expect(screen.getByTestId("scheme")).toHaveAttribute("data-kb", "1"));
+    release(assignedAnswer());
+    await screen.findByText(/Назначено BBB · КБ2/);
+    expect(screen.getByTestId("scheme")).toHaveAttribute("data-kb", "1");
+  });
+
+  it("ответ доски, запрошенный до назначения, не затирает влитое созданное задание", async () => {
+    let stale: (value: Response) => void = () => {};
+    let reads = 0;
+    answers["GET /api/production/board"] = () => {
+      reads += 1;
+      if (reads === 1) return json({ project: "BBB", tasks: [], future: [future], skipped: [] });
+      return new Promise<Response>((resolve) => { stale = resolve; }) as unknown as Response;
+    };
+    answers["POST /api/production/board/assign"] = assignedAnswer;
+    const { rerender, props } = mount();
+    await openFuture();
+    // Чужое изменение задания проекта BBB — доска перечитывается, ответ задерживается.
+    rerender(<ResourceBoard {...props} tasks={[...props.tasks, task("x", "BBB", [operation("x1", 1)], { status: "Выполнено" })]} />);
+    await waitFor(() => expect(reads).toBe(2));
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:1" }));
+    await waitFor(() => expect(screen.getByTestId("scheme")).toHaveAttribute("data-kb", "n"));
+    stale(json({ project: "BBB", tasks: [], future: [future], skipped: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.getByTestId("scheme")).toHaveAttribute("data-kb", "n");
   });
 });

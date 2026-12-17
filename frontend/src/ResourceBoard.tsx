@@ -61,12 +61,9 @@ const STALE = "Доска изменилась — обновите";
 const JUST_LAUNCHED = "КБ только что запущена — обновляю доску";
 const NO_UNDO = "отменить нельзя";
 const RUN_CHANGED = "Тираж изменён — посчитайте автораспределение заново";
-/** Сколько переносов ПФ может ждать, пока идёт другое действие. */
-const QUEUE_MAX = 3;
 /** Перечитать раскрытые проекты при возврате в окно — не чаще раза в 30 с. */
 const FOCUS_REFRESH_MS = 30_000;
 
-type QueuedDrop = { id: number; key: PfKey; personId: string; moment: number; label: string };
 
 /** Подпись заданий проекта (id:версия): доска проекта перечитывается, только когда она меняется (PROD-25). */
 function projectSignatures(tasks: ProductionTask[]) {
@@ -146,8 +143,18 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const machineSequence = useRef(0);
   // Идёт проверка станков для назначения (запрос /board/resources): новый перенос ждёт её, а не отменяет.
   const [checking, setChecking] = useState(false);
-  const [queue, setQueue] = useState<QueuedDrop[]>([]);
-  const queueSeq = useRef(0);
+  // Назначение ПФ идёт (проверка станков, окно станков, запись): подпись ПФ; блоки схемы на это время не тащатся.
+  const [assigning, setAssigning] = useState("");
+  // Идёт запись действия доски (а не только перечитывание страницы после неё).
+  const [writing, setWriting] = useState(false);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  // Задания, созданные назначениями на этой доске: техкарта → id задания и номер назначения (для переноса, начатого до ответа).
+  const createdLog = useRef<Array<{ techcardId: string; taskId: string; epoch: number }>>([]);
+  const assignEpoch = useRef(0);
+  const dragEpoch = useRef<{ key: PfKey; epoch: number } | null>(null);
+  const needReload = useRef(false);
+  const [reloadAsk, setReloadAsk] = useState(0);
   // Версии живых заданий «сейчас»: шаг отмены помнит, с какой версии начался (UndoStep.from).
   const versionsRef = useRef<Map<string, number>>(new Map());
   const applyFrom = useRef<Map<string, number>>(new Map());
@@ -318,11 +325,24 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const draftRunStale = (project: string) => Boolean(runProblem(boards[project], runs))
     || (draftRuns.current?.project === project && draftRuns.current.key !== runsKey(project));
 
+  /** mutate страницы, но с отметкой «идёт запись доски»: пока она идёт, схема не даёт тащить и нажимать блоки. */
+  const write: Mutate = (key, operation) => mutate(key, async () => {
+    setWriting(true);
+    try { return await operation(); } finally { setWriting(false); }
+  });
+  // Назначение, записанное, пока страница ещё перечитывала задания после прошлой записи, перечитывает их, когда она закончит.
+  useEffect(() => {
+    if (busy || !needReload.current) return;
+    needReload.current = false;
+    void mutate("board-reload", async () => ({}));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, reloadAsk]);
+
   const deadlineOf = useCallback((project: string) => projectDeadlines[project.toLowerCase()]?.deadline ?? null, [projectDeadlines]);
   const autoplan = useBoardAutoplan({
     site: effectiveSite, deadlineOf,
     runsOf: (project) => runsOfProject(project),
-    onApplied: (undo, message) => { pushUndo(undo && { ...undo, from: versionsBefore(undo.before, applyFrom.current) }, message); void mutate("autoplan", async () => ({})); },
+    onApplied: (undo, message) => { pushUndo(undo && { ...undo, from: versionsBefore(undo.before, applyFrom.current) }, message); void write("autoplan", async () => ({})); },
   });
 
   function applyDraft(bindings?: Parameters<typeof autoplan.apply>[0]) {
@@ -408,23 +428,28 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     setNote({ refused: [], warnings: ["Проверяем станки по выданной ЭТК…"] });
     try {
       const result = await productionApi.boardResources({ operator_id: operatorId, items });
-      if (sequence !== machineSequence.current) return;
+      if (sequence !== machineSequence.current) { setAssigning(""); return; }
       if (!Array.isArray(result.items) || result.items.length !== items.length || result.items.some((item, index) => item.index !== index || item.resources === undefined)) throw new Error("Не получены требования к станкам для всех операций");
       const resources = result.items.map((item) => item.resources);
       setNote(null);
       if (resources.every((item) => item === null || item.enabled === false)) { await save(items.map(() => undefined)); return; }
       setMachineRequest({ id: sequence, items, resources, operator: operatorId, start, save });
-    } catch (reason) { if (sequence === machineSequence.current) setNote({ refused: [reason instanceof Error ? reason.message : "Станки не загружены"], warnings: [] }); }
+    } catch (reason) {
+      setAssigning("");
+      if (sequence === machineSequence.current) setNote({ refused: [reason instanceof Error ? reason.message : "Станки не загружены"], warnings: [] });
+    }
     finally { if (sequence === machineSequence.current) setChecking(false); }
   }
 
-  function runAssign(operatorId: string, start: string, items: BoardAssignItem[], label: string, checked = false): Promise<unknown> {
+  /** `fromFuture` — id будущего задания КБ, с которого назначали: схема переходит на созданное задание, только если мастер
+   *  всё ещё на этой будущей КБ. */
+  function runAssign(operatorId: string, start: string, items: BoardAssignItem[], label: string, checked = false, fromFuture = ""): Promise<unknown> {
     if (!checked) return chooseMachines(operatorId, start, items, (bindings) => runAssign(operatorId, start,
-      items.map((item, index) => ({ ...item, ...(bindings[index] !== undefined ? { machine_bindings: bindings[index] } : {}) })), label, true));
+      items.map((item, index) => ({ ...item, ...(bindings[index] !== undefined ? { machine_bindings: bindings[index] } : {}) })), label, true, fromFuture));
     setNote(null);
     // Задания, что уже были на доске до броска: повтор после 409 идёт только в задание, которого тогда не было.
     const seen = new Set([...live, ...boardTasks].map((task) => task.id));
-    return mutate("board-assign", async () => {
+    const operation = async () => {
       const known = new Map(versionsRef.current);
       const send = (list: BoardAssignItem[]) => productionApi.boardAssign({ operator_id: operatorId, requested_start: start, items: list });
       let result: BoardAssignResult;
@@ -448,18 +473,36 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         }
         throw reason;
       }
+      // Ответ доски, запрошенный до назначения, не должен затереть влитое: билет проекта поднимается.
+      for (const project of new Set((result.tasks ?? []).map((task) => task.project))) {
+        boardTicket.current.set(project, (boardTicket.current.get(project) ?? 0) + 1);
+      }
       setBoards((old) => mergeAssigned(old, result.tasks ?? []));
-      // Первое назначение создало задание КБ: схема остаётся на нём (а не на более раннем запуске той же техкарты).
       const created = new Set((result.created ?? []).map((item) => item.id));
+      const epoch = ++assignEpoch.current;
+      for (const task of result.tasks ?? []) {
+        if (created.has(task.id) && task.techcard_id) createdLog.current.push({ techcardId: task.techcard_id, taskId: task.id, epoch });
+      }
+      // Первое назначение создало задание КБ: схема переходит на него, если мастер всё ещё на той будущей КБ.
       setSelectedKb((old) => {
-        const hit = old && (result.tasks ?? []).find((task) => created.has(task.id) && task.project === old.project && task.techcard_id && task.techcard_id === old.techcardId);
-        return hit && old ? { ...old, taskId: hit.id } : old;
+        if (!old || !fromFuture || old.taskId !== fromFuture) return old;
+        const hit = (result.tasks ?? []).find((task) => created.has(task.id) && task.project === old.project && task.techcard_id && task.techcard_id === old.techcardId);
+        return hit ? { ...old, taskId: hit.id } : old;
       });
       setNote({ refused: result.refused.map(refusedText), warnings: result.warnings });
       const before = (result as Partial<BoardMoveResult>).before ?? [];
       if (result.placed.length) pushUndo(before.length ? { label, before, from: versionsBefore(before, known) } : null, label);
       return {};
-    });
+    };
+    // Страница ещё перечитывает задания после прошлой записи (busy), а запись доски закончилась: следующее назначение
+    // идёт сразу, задания страница перечитает, когда освободится.
+    if (busyRef.current) {
+      setWriting(true);
+      return operation()
+        .catch((reason) => setNote({ refused: [failureText(reason, "Не назначено")], warnings: [] }))
+        .finally(() => { setWriting(false); setAssigning(""); needReload.current = true; setReloadAsk((value) => value + 1); });
+    }
+    return write("board-assign", operation).finally(() => setAssigning(""));
   }
 
   function projectOfCard(techcardId: string) {
@@ -502,6 +545,20 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     return { items: mapped };
   }
 
+  /** Перенос начали на будущей КБ (ключ техкарты) до того, как назначение создало её задание: он идёт в это задание, пока
+   *  ПФ там свободен, и никогда не запускает второе частичное задание. null — такого задания нет (обычный поиск). */
+  function createdTarget(key: PfKey, startedAt: number): { task: ProductionTask; op: ProductionOperation } | { refused: string } | null {
+    const card = cardPosition(key);
+    if (!card) return null;
+    const entry = [...createdLog.current].reverse().find((item) => item.techcardId === card.techcardId && item.epoch > startedAt);
+    if (!entry) return null;
+    const task = boardTasks.find((item) => item.id === entry.taskId) ?? live.find((item) => item.id === entry.taskId);
+    const op = task?.operations.find((item) => item.position === card.position);
+    if (!task || !op) return null;
+    if (op.operator_ids.length) return { refused: `${taskItemLabel(task)} · ${operationName(op)}: уже назначен в ${task.number} — ПФ остатка тиража выберите на схеме будущей КБ заново` };
+    return { task, op };
+  }
+
   function findPf(key: PfKey): { task: ProductionTask; op: ProductionOperation } | null {
     const search: ProductionTask[] = kb ? [kb.task, ...pool, ...boardTasks] : [...pool, ...boardTasks];
     for (const task of search) {
@@ -519,26 +576,9 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     return null;
   }
 
-  // Переносы во время другого действия (запись, проверка станков, окно станков) ждут в очереди по порядку: видны строкой,
-  // каждый можно отменить; смена КБ, участка или периода очередь сбрасывает (перенос делали по другому виду доски).
-  const waiting = Boolean(busy) || checking || Boolean(machineRequest);
-  useEffect(() => {
-    if (waiting || !queue.length) return;
-    const [next, ...rest] = queue;
-    setQueue(rest);
-    placePf(next.key, next.personId, next.moment, next.label);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waiting, queue]);
-  const viewKey = `${effectiveSite}|${scale}|${anchor}|${selectedKb ? `${selectedKb.project}|${selectedKb.techcardId || selectedKb.taskId}` : ""}`;
-  const shownView = useRef(viewKey);
-  useEffect(() => {
-    if (shownView.current === viewKey) return;
-    shownView.current = viewKey;
-    if (!queue.length) return;
-    setNote({ refused: [`Ожидавшие переносы отменены (сменились КБ, участок или период): ${queue.map((item) => item.label).join("; ")}`], warnings: [] });
-    setQueue([]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewKey]);
+  // Пока идёт назначение (проверка станков, окно станков, запись доски), блоки схемы не тащатся и не нажимаются; бросок,
+  // начатый раньше и отпущенный сейчас, отклоняется словами и нигде не запоминается.
+  const blocked = Boolean(assigning) || writing || checking || Boolean(machineRequest);
 
   function dropLabel(key: PfKey, personId: string) {
     const found = findPf(key);
@@ -546,34 +586,35 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     return `${found ? `${taskItemLabel(found.task)} · ${operationName(found.op)}` : "ПФ"} → ${name}`;
   }
 
-  /** Бросок ПФ на человека. `queued` — подпись ожидавшего переноса: его отказ называет, что именно не встало и почему. */
-  function placePf(key: PfKey, personId: string, moment: number, queued = "") {
+  /** Бросок ПФ на человека (или щелчок по строке при выбранном ПФ). `dragged` — бросок переноса: начатый до ответа
+   *  назначения перенос будущей КБ идёт в созданное этим назначением задание. */
+  function placePf(key: PfKey, personId: string, moment: number, dragged = false) {
     if (!canEdit) return;
-    if (!queued && (waiting || queue.length)) {
-      setSelectedPf(null);
-      if (queue.length >= QUEUE_MAX) {
-        setNote({ refused: [`${dropLabel(key, personId)}: уже ждут ${QUEUE_MAX} переноса — дождитесь их или отмените ненужный`], warnings: [] });
-        return;
-      }
-      setQueue((old) => [...old, { id: ++queueSeq.current, key, personId, moment, label: dropLabel(key, personId) }]);
+    const started = dragged && dragEpoch.current?.key === key ? dragEpoch.current.epoch : null;
+    dragEpoch.current = null;
+    if (blocked) {
+      setNote({ refused: [assigning ? `Подождите: назначается ${assigning}` : "Подождите: идёт другое действие доски"], warnings: [] });
       return;
     }
-    const found = findPf(key);
+    const early = started === null ? null : createdTarget(key, started);
+    if (early && "refused" in early) { setSelectedPf(null); setNote({ refused: [early.refused], warnings: [] }); return; }
+    const found = early ?? findPf(key);
     const person = people.find((item) => item.id === personId);
     setSelectedPf(null);
-    const what = queued || dropLabel(key, personId);
+    const what = dropLabel(key, personId);
     if (!person) {
       setNote({ refused: [`${what}: ${operators.find((item) => item.id === personId)?.name ?? "монтажник"} не на участке ${effectiveSite || "доски"}`], warnings: [] });
       return;
     }
     if (!found) { setNote({ refused: [`${what}: этого ПФ больше нет на доске — КБ изменилась, выберите ПФ на схеме заново`], warnings: [] }); return; }
     const label = `Назначено ${taskItemLabel(found.task)} · ${operationName(found.op)} → ${person.name}`;
-    void runAssign(personId, requestedAt(moment), [boardItem(found.task, found.op)], label);
+    setAssigning(`${taskItemLabel(found.task)} · ${operationName(found.op)}`);
+    void runAssign(personId, requestedAt(moment), [boardItem(found.task, found.op)], label, false, found.task.pending ? found.task.id : "");
   }
 
   function moveBar(bar: { taskId: string; operationId: string; fromOperatorId: string }, personId: string, moment: number) {
     if (!canEdit || busy) return;
-    if (checking) { setNote({ refused: ["Идёт проверка станков для назначения — перенесите полосу, когда она закончится"], warnings: [] }); return; }
+    if (blocked) { setNote({ refused: [assigning ? `Подождите: назначается ${assigning}` : "Подождите: идёт другое действие доски"], warnings: [] }); return; }
     const task = live.find((item) => item.id === bar.taskId);
     const op = task?.operations.find((item) => item.id === bar.operationId);
     const person = people.find((item) => item.id === personId);
@@ -587,7 +628,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     const start = requestedAt(moment);
     const run = (bindings?: ProductionMachineBinding[]) => {
       setNote(null);
-      return mutate(`move:${op.id}`, async () => {
+      return write(`move:${op.id}`, async () => {
         const known = new Map(versionsRef.current);
         try {
           const result = await boardMoveApi.move({
@@ -614,7 +655,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     const name = operators.find((item) => item.id === personId)?.name ?? "Монтажник";
     const label = `Снят ${name}: ${taskItemLabel(task)} · ${operationName(op)}`;
     setNote(null);
-    void mutate(op.id, async () => {
+    void write(op.id, async () => {
       const known = new Map(versionsRef.current);
       try {
         const result = await boardMoveApi.unassign({ task_id: task.id, task_version: task.version, operation_id: op.id, operator_id: personId });
@@ -643,7 +684,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   async function undo(wanted?: UndoStep) {
     const step = undoStack[undoStack.length - 1];
     if (!step || busy || (wanted && wanted !== step)) return;
-    await mutate("undo", async () => {
+    await write("undo", async () => {
       try {
         const result = await boardMoveApi.restore(step.before);
         // Шаг снимается только после успеха; версии заданий в более старых шагах — на новые (отмена тоже поднимает версию).
@@ -691,6 +732,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   }, [toast]);
 
   function startDragPf(key: PfKey, event: DragEvent) {
+    dragEpoch.current = { key, epoch: assignEpoch.current };
     event.dataTransfer.setData(DRAG_PF, key);
     event.dataTransfer.effectAllowed = "move";
     setSelectedPf(key);
@@ -728,31 +770,32 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   }
 
   function addShare(task: ProductionTask, op: ProductionOperation, personId: string, pieces: number) {
+    if (blocked) { setNote({ refused: [assigning ? `Подождите: назначается ${assigning}` : "Подождите: идёт другое действие доски"], warnings: [] }); return; }
     const slot = firstFreeStart(personId, todayIso, task, op, tasks, workShift, holidays, absences, new Date(), skills);
     const start = requestedAt(slot?.start ?? Date.now());
     void chooseMachines(personId, start, [boardItem(task, op)], (bindings) =>
-      mutate(op.id, () => productionApi.share(task.id, op.id, task.version, personId, pieces, start, false, bindings[0])));
+      write(op.id, () => productionApi.share(task.id, op.id, task.version, personId, pieces, start, false, bindings[0])));
   }
 
   function recordMade(task: ProductionTask, op: ProductionOperation, personId: string, pieces: number, fill: boolean) {
-    void mutate(`made:${op.id}`, () => productionApi.manualOutput(task.id, op.id, pieces, personId, fill));
+    void write(`made:${op.id}`, () => productionApi.manualOutput(task.id, op.id, pieces, personId, fill));
   }
 
   async function handOver(task: ProductionTask, target: string) {
     if (!target) {
       if (selectedKb?.taskId === task.id) setSelectedKb(null);
-      void mutate(`handover:${task.id}`, () => productionApi.handOver(task.id, task.version, target));
+      void write(`handover:${task.id}`, () => productionApi.handOver(task.id, task.version, target));
       return;
     }
     // «Отдать в ЖУК» — из окна подтверждения: отказ сервера показывает окно (у себя), доску только перечитываем.
     try {
       await productionApi.handOver(task.id, task.version, target);
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) void mutate(`handover:${task.id}`, async () => ({}));
+      if (reason instanceof ApiError && reason.status === 409) void write(`handover:${task.id}`, async () => ({}));
       throw reason;
     }
     if (selectedKb?.taskId === task.id) setSelectedKb(null);
-    void mutate(`handover:${task.id}`, async () => ({}));
+    void write(`handover:${task.id}`, async () => ({}));
   }
 
   // Выбранная КБ видна в списке проектов: при выборе и при переходе доски в раскладку «split» (список стал ниже) список —
@@ -774,7 +817,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const focusRefresh = useRef(() => {});
   focusRefresh.current = () => {
     if (Date.now() - lastRefresh.current < FOCUS_REFRESH_MS) return;
-    if (dragging.current || selectedPf || waiting || queue.length || autoplan.draft || autoplan.busy) return;
+    if (dragging.current || selectedPf || blocked || busy || autoplan.draft || autoplan.busy) return;
     lastRefresh.current = Date.now();
     for (const project of shownProjects.current) void loadBoard(project);
   };
@@ -799,7 +842,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const draft = autoplan.draft;
   const ghostsForGantt = draft?.ghosts ?? [];
   const ghostsForScheme = kb ? ghostsForGantt.filter((ghost) => (ghost.taskId && ghost.taskId === kb.task.id) || (ghost.techcardId && ghost.techcardId === kb.task.techcard_id)) : [];
-  const pickMode = Boolean(selectedPf) && canEdit;
+  const pickMode = Boolean(selectedPf) && canEdit && !blocked;
   const step = scaleStep(scale);
   const removingTask = removing ? live.find((entry) => entry.id === removing.taskId) : undefined;
   const removingOp = removingTask?.operations.find((entry) => entry.id === removing?.operationId);
@@ -811,13 +854,6 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     {note && (note.refused.length > 0 || note.warnings.length > 0) && <div className="warning-inline rb-note" role="status">
       {note.refused.map((line) => <div key={`r:${line}`}>Не назначено: {line}</div>)}
       {note.warnings.map((line) => <div key={`w:${line}`}>{line}</div>)}
-    </div>}
-    {queue.length > 0 && <div className="warning-inline rb-queue" role="status" aria-label="Ждут назначения">
-      {queue.map((item) => <div key={item.id}>
-        <span>Ждёт назначения: {item.label}</span>
-        <button type="button" className="link-button" aria-label={`Не назначать ${item.label}`}
-          onClick={() => setQueue((old) => old.filter((entry) => entry.id !== item.id))}>Не назначать</button>
-      </div>)}
     </div>}
     {(draft || autoplan.error) && <div className="rb-autobar" role="status">
       {draft
@@ -864,7 +900,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
           states={states} colors={colors} ghosts={ghostsForGantt} canEdit={canEdit} busy={Boolean(busy)} pickMode={pickMode}
           focusTaskId={kb?.task.id} focusPf={focusPf} focusSeq={focusSeq} compact={Boolean(kb)}
           onPlace={(personId, moment) => { if (selectedPf) placePf(selectedPf, personId, moment); }}
-          onDropPf={(personId, moment, key) => placePf(key, personId, moment)}
+          onDropPf={(personId, moment, key) => placePf(key, personId, moment, true)}
           onDropBar={moveBar}
           onRemove={(task, op, personId) => setRemoving({ taskId: task.id, operationId: op.id, personId })}
           onShowOnScheme={showOnScheme}
@@ -881,10 +917,11 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         </div>
       </section>
       {kb && <div className="rb-scheme-slot">
-        <ResourceScheme kb={kb} nodes={nodes} ghosts={ghostsForScheme} selected={selectedPf} onSelect={setSelectedPf} onDragStart={startDragPf}
+        {assigning && <div className="rb-assigning" role="status">Назначаю {assigning}…</div>}
+        <ResourceScheme kb={kb} nodes={nodes} ghosts={ghostsForScheme} selected={selectedPf} onSelect={(key) => { if (!blocked) setSelectedPf(key); }} onDragStart={startDragPf}
           candidates={candidates} onPickCandidate={(key, candidate) => placePf(key, candidate.operatorId, candidate.start)} onShowOnGantt={showOnGantt}
           onAutoplan={() => previewScope({ project: kb.task.project, kb: { taskId: kb.isFuture ? null : kb.task.id, techcardId: kb.task.techcard_id ?? null } })}
-          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to} onClose={closeScheme} />
+          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to && !blocked} onClose={closeScheme} />
       </div>}
       </div>
       <ResourceProjects
@@ -905,7 +942,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
       <button type="button" className="rb-toast-x" aria-label="Скрыть" onClick={() => setToast(null)}>×</button>
     </div>}
 
-    {machineRequest && <PageWindow label="Станки для назначения" size="m" close={() => { machineSequence.current++; setMachineRequest(null); }}>
+    {machineRequest && <PageWindow label="Станки для назначения" size="m" close={() => { machineSequence.current++; setMachineRequest(null); setAssigning(""); }}>
       <div className="panel"><h2>Станки для назначения</h2>
         <p>{operators.find((person) => person.id === machineRequest.operator)?.name ?? "Монтажник"} · {windowText(machineRequest.start, machineRequest.start)}</p>
         {machineStale && <div role="alert" className="error-banner">Задание или монтажник изменились. Закройте окно и повторите назначение.</div>}

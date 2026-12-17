@@ -227,3 +227,5 @@
 @media (min-width: 1101px) and (min-height: 1000px) {
   .rb-layout.split { grid-template-rows: clamp(220px, 40%, 560px) minmax(0, 1fr); }
 }
+/* Идёт назначение ПФ: одна спокойная строка над схемой, блоки на это время не тащатся. */
+.rb-assigning { padding: 6px 14px; font-size: 13px; color: var(--muted-foreground); }
