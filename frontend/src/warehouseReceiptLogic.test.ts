@@ -447,3 +447,11 @@ it("joining an open delivery keeps its header, names each differing field and fi
     "скан УПД: оставлен скан начатой поставки",
   ]);
 });
+
+it("the datasheet column is «Техническое описание»; a pasted «Datasheet» header still fills it", () => {
+  for (const title of ["Техническое описание", "Datasheet"]) {
+    const result = applyReceiptPaste([emptyLine()], 0, "article", `Артикул\tКол-во\t${title}\nA-1\t2\thttps://example.org/a.pdf`);
+    if ("error" in result) throw new Error(result.error);
+    expect(result.lines[0].datasheet).toBe("https://example.org/a.pdf");
+  }
+});

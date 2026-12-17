@@ -39,6 +39,7 @@ from .traceability import (
     missing_stages,
     stages_text,
     take_inputs,
+    unbacked_inputs,
     validate_box_number,
 )
 from .worklog import WorkEvent, WorkTimeEntry, earned_norm_seconds
@@ -215,6 +216,9 @@ class SubmitWorkCommand(SessionCommand):
     # «Продолжаю эту работу» (редизайн «Мои задания», 10.12.2026): сдача части не заканчивает работу — в той же
     # транзакции начинается новая с теми же входными коробками, в которых ещё есть штуки.
     continue_work: bool = False
+    # Сдача больше, чем во взятых коробках, подтверждена в окне (обход 17.12, MYOPS-05): без подтверждения — отказ с тем,
+    # что в коробках сейчас (напарник мог взять часть, пока окно было открыто; старый клиент подтверждения не шлёт).
+    over_inputs: bool = False
 
 
 @dataclass(frozen=True)
@@ -243,6 +247,8 @@ class CorrectBoxCommand(BoxCommand):
     defect_character: str = ""
     defect_description: str = ""
     performer: Actor | None = field(default=None, kw_only=True)
+    # Исправление вверх сверх того, что осталось во входных коробках, подтверждено — как сдача (`over_inputs` сдачи).
+    over_inputs: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -796,7 +802,9 @@ def record_work_output(command, uow, session, task, operation, *, materials=(), 
             if error:
                 raise ProductionValidationError(error)
             sources.append(box)
-        inputs = take_inputs(stages, sources, good + defect)
+        inputs = take_inputs(stages, sources, good + defect, over_inputs=bool(getattr(command, "over_inputs", False)))
+    # Штуки выхода без входной коробки (сдача сверх коробок с подтверждением) — в журнал, мастер увидит на карточке.
+    unbacked = unbacked_inputs(stages, inputs, {}, good + defect) if stages else Decimal(0)
     output_box = ProductionBox.submitted(
         task_id=task.id, operation_id=operation.id, item=task.item,
         operation_position=operation.position, operator_id=worker.id,
@@ -851,6 +859,8 @@ def record_work_output(command, uow, session, task, operation, *, materials=(), 
     _audit(output.id, "production.output_recorded", command.actor, command.now, {
         "task_id": str(task.id), "operation_id": str(operation.id),
         "good": str(good), "defect": str(defect), "box_id": str(output_box.id),
+        "inputs": {str(item.box_id): _count(item.quantity) for item in inputs},
+        "unbacked": _count(unbacked), "over_inputs": bool(getattr(command, "over_inputs", False)),
     }, uow, worker)
     # Сдача в журнал времени: факт сессии без пауз и норма на сданные штуки (подготовка — в первой сдаче).
     _log(
@@ -1117,13 +1127,14 @@ def correct_box(command: CorrectBoxCommand, uow: ExecutionUnitOfWork) -> tuple[P
         uow.outputs.add(output)
         delta = good + defect - replaced_total
         moves: tuple[WorkInput, ...] = ()
+        taken: tuple[WorkInput, ...] = ()
         # Сдача после доработки входов не брала — исправление их тоже не трогает.
         stages = input_stages(task, operation) if rework_of is None else ()
         if stages and delta != 0:
             # Разница в штуках выхода — с каждого входа × его штук на одну, из тех же коробок.
             taken = tuple(uow.consumption.net_into(box.id, lineage))
             known = {item.box_id: source for item in taken if (source := uow.boxes.get(item.box_id)) is not None}
-            moves = correction_moves(stages, taken, known, delta)
+            moves = correction_moves(stages, taken, known, delta, before=replaced_total, over_inputs=command.over_inputs)
             for item in moves:
                 source = uow.boxes.get(item.box_id)
                 if source is None:
@@ -1159,6 +1170,11 @@ def correct_box(command: CorrectBoxCommand, uow: ExecutionUnitOfWork) -> tuple[P
             "good": [str(replaced.good_quantity), str(good)],
             "defect": [str(replaced.defect_quantity), str(defect)],
             "inputs": {str(item.box_id): str(item.quantity if delta > 0 else -item.quantity) for item in moves},
+            # Штук выхода без входной коробки после исправления (сдача сверх коробок): мастер увидит на карточке.
+            # Входы не трогали (штуки те же или нет входов) — не считали: None.
+            "unbacked": _count(unbacked_inputs(stages, (*taken, *(WorkInput(item.box_id, item.quantity if delta > 0 else -item.quantity) for item in moves)),
+                                            {}, good + defect)) if stages and delta != 0 else None,
+            "over_inputs": command.over_inputs,
             "defect_number": defect_record.number if defect_record else None,
         }, uow, worker)
         uow.commit()

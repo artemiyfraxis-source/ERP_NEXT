@@ -248,9 +248,15 @@ it("«Весь заказ»: one row per position over all КБ — sums, a colo
   expect(rows.map((row) => row.getAttribute("data-kit-item"))).toEqual(["sma", "rg", "nsh", "mgtf"]);
   // «Розетка SMA» нужна в КБ1 и КБ2 — одна строка: по столбцу на КБ (сколько ей нужно), «Нужно» суммой, одна кнопка на 8 шт.
   const cells = within(rows[0]).getAllByRole("cell").map((cell) => cell.textContent);
-  expect(cells.slice(1, 7)).toEqual(["1·А·2 · ЦАР", "Розетка SMA", "SMA-1", "4", "4", "8 шт"]);
+  // «Набрано» — между «Место» и «Позиция»: ничего не взято — пусто.
+  expect(cells.slice(1, 8)).toEqual(["1·А·2 · ЦАР", "", "Розетка SMA", "SMA-1", "4", "4", "8 шт"]);
   expect(within(rows[0]).getByRole("button", { name: "Взять 8 шт: Розетка SMA (КБ1, КБ2)" })).toHaveTextContent("Взять 8");
   expect(within(rows[0]).getByRole("checkbox")).toBeChecked();
+  // «Берём» (владелец 17.12): взять со склада — основная кнопка, «есть, не заведено» — исключение, другим видом.
+  expect(within(rows[0]).getByRole("button", { name: /^Взять 8 шт/ })).toHaveClass("kit-take-one", "is-main");
+  const offBook = within(rows[3]).getByRole("button", { name: /^Есть, не заведено/ });
+  expect(offBook).toHaveClass("kit-take-one", "kit-offbook-one");
+  expect(offBook).not.toHaveClass("is-main");
   // Цвет КБ никогда не единственный сигнал: у каждой ячейки слова.
   const kbCells = (row: HTMLElement) => [...row.querySelectorAll("td.kit-kb")].map((cell) => [cell.getAttribute("data-kb"), cell.getAttribute("aria-label")]);
   expect(kbCells(rows[0])).toEqual([
@@ -493,12 +499,20 @@ it("«Весь заказ»: «Снять резерв: КБ · ГРН» in the 
     lot: { id: "lot-FRX.26.0000044", warehouse: "ЦАР", grn: "FRX.26.0000044", package: "3", storage_location: "2·Б·2" } } as FulfillmentLine;
   requests = [requests[0], { ...requests[1], lines: [line("2-1"), line("2-2"), bound] }];
   foundBody = { ...found, items: found.items!.map((item) => item.key === "rg"
-    ? { ...item, taken: "49", waiting: "0", take: "0", group: "picked" as const, line_ids: [], picked_ids: ["2-3"] } : item) };
+    ? { ...item, taken: "49", waiting: "0", take: "0", group: "picked" as const, line_ids: [], picked_ids: ["2-3"],
+      picked_articles: ["RG-316-Б", "RG316-ЧЁРН"], substitute: true } : item) };
   render(<FulfillmentPage principal={principal} mode="all" />);
   // КБ2 с резервом — в другой колонке доски: у проекта две карточки, окно проекта открывает любая.
   fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть 663К\.1( · |$)/ }))[0]);
   const dialog = await screen.findByRole("dialog", { name: "663К.1" });
   fireEvent.click(within(dialog).getByRole("tab", { name: /^Весь заказ/ }));
+  // «Набрано»: артикул взятой партии из базы и метка «замена» (не артикул КД); у взятой строки в «Берём» пусто, без прочерка.
+  const picked = (await within(dialog).findByRole("row", { name: /Кабель RG316/ })).querySelector("td.kit-picked")!;
+  // Две партии разных артикулов — первый и «+1», как в «ГРН»; полный список — в подсказке.
+  expect(picked).toHaveTextContent(/^заменаRG-316-Б \+1$/);
+  expect(picked).toHaveClass("is-sub");
+  expect(picked).toHaveAttribute("title", "Замена: в КД RG316, набрано RG-316-Б, RG316-ЧЁРН");
+  expect(within(dialog).getByRole("row", { name: /Кабель RG316/ }).querySelector("td.kit-take")).toHaveTextContent(/^$/);
   fireEvent.click(await within(dialog).findByRole("button", { name: "Ещё действия: Кабель RG316" }));
   fireEvent.click(within(dialog).getByRole("menuitem", { name: "Снять резерв: КБ2 · FRX.26.0000044 · 49 м" }));
   await waitFor(() => expect(deletes).toHaveLength(1));

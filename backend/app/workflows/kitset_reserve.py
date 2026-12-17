@@ -25,16 +25,21 @@ from app.modules.fulfillment.application import (
     active_kit_reserves,
     hold_kit_reserve,
     kit_requested_kbs,
+    same_unit,
+    kit_requests_of,
 )
-from app.modules.fulfillment.domain import KitReserve, item_index_key
+from app.modules.fulfillment.domain import RESIZE_FROM, KitReserve, item_index_key, item_line_key
 from app.modules.techcards.kitsets import (
-    Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printer_label_tape,
+    Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printer_label_tape, issue_tasks,
 )
 from app.shared.identity import Actor
 
 _log = logging.getLogger(__name__)
 
 RowKey = tuple[str, str]  # (item_index_key(КБ), артикул)
+# A row save that met another save of the card (another tab, this screen's previous autosave) is applied again over the
+# fresh card this many times in all before the conflict reaches the person (обход 17.12, PRJ-02).
+SAVE_ATTEMPTS = 3
 
 
 class ConcurrentKitsetUpdate(RuntimeError):
@@ -167,17 +172,92 @@ def save_rows(
     techcards_uow: Callable[[], Any],
     fulfillment_uow: Callable[[], Any] | None,
     *, reference_units: Mapping[str, str] | None = None,
-) -> tuple[Kitset, int]:
+) -> tuple[Kitset, int, Kitset]:
     """`portalKitsetSave` with the reserve: the edited rows' reserves first, then the kitset under its version. If the
-    reserve or the save fails, the rows' reserves go back to what the stored kitset says, and the failure is raised."""
-    with techcards_uow() as uow:
-        current = uow.kitsets.get(project)
-    if current is None:
-        raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
-    updated, count = current.with_edits(edits, who=actor.name, now=now)
-    keys, versions = _picked_versions(current, edits)
-    _store(current, updated, keys, versions, actor, now, techcards_uow, fulfillment_uow, reference_units=reference_units)
-    return updated, count
+    reserve or the save fails, the rows' reserves go back to what the stored kitset says, and the failure is raised.
+    The card saved by someone else in between: the same row edits go again over the fresh card (`SAVE_ATTEMPTS` in
+    all) — an edit names whole cells of its rows, so this is the order the two saves would have had one after the
+    other. A cell the edit's `base` says was different is refused on every attempt (`KitsetCellConflict`).
+    The lot version the picker showed is checked on the first attempt only: a retry comes after that attempt held the
+    reserve (and its restore gave it back), which raised the lot's version itself; the retry still takes the same lot
+    by id and holds no more than its ДОСТУПНО (`hold_kit_reserve`). → (saved card, rows updated, the card the edits
+    were applied to)."""
+    for attempt in range(1, SAVE_ATTEMPTS + 1):
+        with techcards_uow() as uow:
+            current = uow.kitsets.get(project)
+        if current is None:
+            raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
+        updated, count = current.with_edits(edits, who=actor.name, now=now)
+        keys, versions = _picked_versions(current, edits)
+        if attempt > 1:
+            versions = {}
+        try:
+            _store(current, updated, keys, versions, actor, now, techcards_uow, fulfillment_uow,
+                   reference_units=reference_units)
+        except ConcurrentKitsetUpdate:
+            if attempt == SAVE_ATTEMPTS:
+                raise
+            continue
+        return updated, count, current
+    raise AssertionError("unreachable")
+
+
+def stale_kit_requests(
+    before: Kitset, after: Kitset, edits: Iterable[dict[str, Any]], fulfillment_uow: Callable[[], Any] | None,
+    *, reference_units: Mapping[str, str] | None = None,
+) -> list[dict[str, str]]:
+    """КБ whose live kit request keeps the old quantities after a spec edit (prod 17.12: 312 м in the request, 1248 м
+    needed): an edited row's «на партию» changed and its КБ already has a kit request (any status but «Отменена»). A
+    spec edit never resizes the request; the same run again (`PUT /run`) does — but only from the statuses the request
+    itself resizes from (`RESIZE_FROM`): `resizable` False — issued, partly issued or on the shelf, the shortage goes
+    out as «Довыдача». Reads only the project's requests. → [{index, no, status, resizable}]."""
+    if fulfillment_uow is None:
+        return []
+    old, new = row_wants(before, reference_units), row_wants(after, reference_units)
+    changed: dict[str, str] = {}
+    for edit in edits:
+        key = row_key(edit.get("index") or "", edit.get("art") or "")
+        was, now_ = old.get(key), new.get(key)
+        if was is not None and now_ is not None and was.batch != now_.batch:
+            changed.setdefault(key[0], now_.item_index)
+    if not changed:
+        return []
+    with fulfillment_uow() as uow:
+        live = kit_requests_of(uow.fulfillment.for_project(after.project), after.project)
+    tasks = _tasks(after, reference_units)
+    return [
+        {"index": index, "no": live[kb].number, "status": live[kb].status.value,
+         "resizable": live[kb].status in RESIZE_FROM}
+        for kb, index in changed.items() if kb in live and _quantities_differ(live[kb], tasks.get(kb))
+    ]
+
+
+def _tasks(kitset: Kitset, reference_units: Mapping[str, str] | None) -> dict[str, Any]:
+    return {item_index_key(task.index): task for task in issue_tasks(kitset, set(), reference_units=reference_units)}
+
+
+def _quantities_differ(request: Any, task: Any) -> bool:
+    """The request asks for other QUANTITIES than the КБ's composition, position by position (article + name). A
+    position whose unit differs between the request and the composition (prod: ТВ-40 «шт» against «м») is not
+    compared — that is a unit question, not an old quantity."""
+    have: dict[tuple[str, str], Decimal] = {}
+    have_units: dict[tuple[str, str], set[str]] = {}
+    for line in request.lines:
+        key = item_line_key(line.article, line.name)
+        have[key] = have.get(key, Decimal("0")) + line.requirement
+        have_units.setdefault(key, set()).add(line.unit)
+    want: dict[tuple[str, str], Decimal] = {}
+    want_units: dict[tuple[str, str], str] = {}
+    for item in (task.items if task is not None else ()):
+        key = item_line_key(item.article, item.name)
+        want[key] = want.get(key, Decimal("0")) + item.need
+        want_units[key] = item.unit
+    for key in set(have) | set(want):
+        if key in have and key in want and not all(same_unit(unit, want_units[key]) for unit in have_units[key]):
+            continue
+        if have.get(key, Decimal("0")) != want.get(key, Decimal("0")):
+            return True
+    return False
 
 
 def add_row(
@@ -266,6 +346,28 @@ def _restore(
             _log.error("kit reserve restore %s: %s", project, "; ".join(errors))
     except Exception:  # noqa: BLE001 — the original failure is what the person sees
         _log.exception("kit reserve restore %s", project)
+
+
+def open_stale_kits(
+    kitset: Kitset, requests: Iterable[Any], *, reference_units: Mapping[str, str] | None = None,
+) -> list[dict[str, str]]:
+    """КБ whose open kit request (a status it is resized from, `RESIZE_FROM`) asks for other quantities than the spec
+    now (`_quantities_differ`). The card shows it until the request is recounted — here or anywhere else. A request that refuses to be resized is not reported here (the save's
+    answer says «Довыдача»). `requests` — the project's kit requests already read (the card's facts). →
+    [{index, no, status}]."""
+    live = kit_requests_of(requests, kitset.project)
+    live = {kb: request for kb, request in live.items() if request.status in RESIZE_FROM}
+    if not live:
+        return []
+    tasks = _tasks(kitset, reference_units)
+    stale = []
+    for assembly in kitset.live_assemblies:
+        kb = item_index_key(assembly.index)
+        request = live.get(kb)
+        if request is None or not _quantities_differ(request, tasks.get(kb)):
+            continue
+        stale.append({"index": assembly.index, "no": request.number, "status": request.status.value})
+    return stale
 
 
 def resync_project(

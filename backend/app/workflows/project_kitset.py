@@ -680,7 +680,8 @@ def change_kitset_run(
     saved under its version together with its journal record «Тираж КБ1: 20 → 25 · причина: …» (one transaction; the
     reason is mandatory for a change); then finished goods «Заказано» and the КБ's live kit request follow the new run.
     Those steps never undo the saved run — each failure comes back as text (`ship_error`, `kit_error`). The same run
-    again re-sends only the follow-ups (a retry after `*_error`), with no journal record and no reason needed.
+    again re-sends only the follow-ups (a retry after `*_error`, «Пересчитать заявку» of the spec), with no journal
+    record and no reason needed — and writes nothing to the card: no version, no «вручную» mark (ревью #1463).
 
     Hard limit (owner: the КБ run is the hard limit, stage quantities only warn): never below what finished goods
     accepted or shipped — checked before and again inside the write transaction under the finished-goods row lock the
@@ -720,25 +721,27 @@ def change_kitset_run(
         unconfirmed = [code for code, _text in warnings if code not in command.confirmed]
         if unconfirmed and not command.dry_run:
             raise RunChangeNeedsConfirm(tuple(warnings))
+    events = []
     with techcards_uow() as uow:
         fresh = uow.kitsets.get(command.project)
         if fresh is None:
             raise KitsetNotFound(f"Карточка набора «{command.project}» не найдена")
         if fresh.version != current.version:
             raise ConcurrentKitsetUpdate("Карточка проекта изменена — обновите и введите тираж снова")
-        if changed and facts.good_id is not None:
-            # Граница — ещё раз, в транзакции записи, под той же блокировкой строки ГП, что берёт приёмка
-            # (`accept_into_stock` → `goods.lock`): принятое в эту секунду не оставит тираж ниже принятого.
-            goods = SqlAlchemyFinishedGoodsRepository(uow.session)
-            goods.lock(facts.good_id)
-            _refuse_below_floor(assembly.index, assembly.run, *_run_floor(goods.get(facts.good_id)))
-        uow.kitsets.save(kitset)
-        events = record_run_changes(uow, current, kitset, reason=reason or "…", who=command.actor.name, now=command.now)
-        _audit(uow, kitset.project, "techcards.kitset_run_changed", command.actor, command.now, {
-            "index": assembly.index, "from": kit_number_payload(before.run), "to": kit_number_payload(assembly.run),
-            **({"reason": reason} if reason else {}),
-        })
-        uow.commit()
+        if changed:  # the same run writes nothing to the card: only the follow-ups below run again
+            if facts.good_id is not None:
+                # Граница — ещё раз, в транзакции записи, под той же блокировкой строки ГП, что берёт приёмка
+                # (`accept_into_stock` → `goods.lock`): принятое в эту секунду не оставит тираж ниже принятого.
+                goods = SqlAlchemyFinishedGoodsRepository(uow.session)
+                goods.lock(facts.good_id)
+                _refuse_below_floor(assembly.index, assembly.run, *_run_floor(goods.get(facts.good_id)))
+            uow.kitsets.save(kitset)
+            events = record_run_changes(uow, current, kitset, reason=reason or "…", who=command.actor.name, now=command.now)
+            _audit(uow, kitset.project, "techcards.kitset_run_changed", command.actor, command.now, {
+                "index": assembly.index, "from": kit_number_payload(before.run), "to": kit_number_payload(assembly.run),
+                **({"reason": reason} if reason else {}),
+            })
+            uow.commit()
     result = ChangeRunResult(kitset=kitset, run_from=before.run, warnings=tuple(warnings), tasks=facts.tasks,
                              journal=events[0].text if events else "")
     if shipping_uow is not None:
@@ -1583,6 +1586,37 @@ def _stock_lots(project: str, fulfillment_uow: Callable[[], FulfillmentUnitOfWor
     return lots, held
 
 
+def _bound_stock(
+    kitset: Kitset, lots: list, held: dict, reference_units: Mapping[str, str] | None = None,
+) -> tuple[list[SupplyStock], list]:
+    """Lots picked in the spec («ГРН склада», with the project's own reserve on them) count for THAT position, whatever
+    article or name the lot was accepted under (обход 17.12, PRJ-03: «НВ4 0,5» bound to «Провод НВ-4 0.5 мм² красный»
+    showed «Свободно 0» and «Заказать недостающее» bought 24 м again). A lot bound by several rows counts once, for
+    the first; a lot whose unit is not the row's stays in the common pool (`_free_stock` matches it as before).
+    → (the bound lots as stock of their positions, the other lots)."""
+    by_id = {lot.id: lot for lot in lots}
+    taken: set = set()
+    bound: list[SupplyStock] = []
+    for assembly in kitset.live_assemblies:
+        for component in assembly.components:
+            pick = component.lot
+            if pick is None or component.tolling or is_printer_label_tape(component) or not component.article.strip():
+                continue
+            lot = by_id.get(pick.lot_id) if pick.lot_id is not None else None
+            if lot is None and pick.grn:
+                lot = next((item for item in lots if item.grn == pick.grn
+                            and (item.package or "") == (pick.package or "")), None)
+            if lot is None or lot.id in taken:
+                continue
+            if normalize_unit(lot.unit) != normalize_unit(component_unit(component, reference_units)):
+                continue
+            taken.add(lot.id)
+            free = free_for_project(lot, held)
+            if free > 0:
+                bound.append(SupplyStock(article=component.article, name=component.name, quantity=free, unit=lot.unit))
+    return bound, [lot for lot in lots if lot.id not in taken]
+
+
 def _free_stock(lots: list, held: dict) -> list[SupplyStock]:
     stock = []
     for lot in lots:
@@ -1676,10 +1710,12 @@ def project_supply(
     rows = supply_rows(kitset.project, requests, procurement, lotless=[line_id for line_id, _item in off_book])
     lots, held = _stock_lots(kitset.project, fulfillment_uow)
     records = reference_records(references_uow)
+    units = material_units(records)
+    bound, unbound = _bound_stock(kitset, lots, held, units)
     lines = supply_lines(
-        kitset, rows, _free_stock(lots, held), supply_kitting(kitset.project, kits),
+        kitset, rows, [*bound, *_free_stock(unbound, held)], supply_kitting(kitset.project, kits),
         off_book=[item for _line_id, item in off_book], absent=supply_absent(kitset.project, kits),
-        reference_units=material_units(records),
+        reference_units=units,
     )
     references = ReferenceNames(records)
     stock_names = StockNames(lots)
@@ -1708,6 +1744,8 @@ class OrderMissingCommand:
     now: datetime
     deadline: date | None = None
     delivery_point: str = ""
+    # The shop's date: a purchase deadline before it is refused (обход 17.12, PRJ-06). None — not checked.
+    today: date | None = None
 
 
 @dataclass
@@ -1768,6 +1806,8 @@ def order_missing(
     Idempotent by construction: the requests it files count «В закупке» at once, so a repeat finds nothing short;
     the creation key (project + what is ordered + the chain it saw) also turns a double click into one batch.
     The project's earlier requests do not block it — they are subtracted."""
+    if command.deadline is not None and command.today is not None and command.deadline < command.today:
+        raise KitsetValidationError("Срок закупки уже прошёл — укажите сегодняшнюю или более позднюю дату.")
     with techcards_uow() as uow:
         kitset = uow.kitsets.get(command.project)
     if kitset is None:
@@ -1804,6 +1844,10 @@ def order_missing(
     deadline = command.deadline or project_deadline(kitset.project, production_uow)
     if deadline is None:
         raise KitsetValidationError("У проекта нет дедлайна — укажи срок закупки")
+    if command.today is not None and deadline < command.today:
+        raise KitsetValidationError(
+            "Дедлайн проекта уже прошёл — укажите срок закупки: сегодняшнюю или более позднюю дату."
+        )
     canon = normalize_project_number(kitset.project)
     point = command.delivery_point.strip() or next((
         request.delivery_point for request in sorted(requests, key=lambda item: item.created_at, reverse=True)

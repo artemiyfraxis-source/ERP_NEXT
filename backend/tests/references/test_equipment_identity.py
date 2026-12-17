@@ -340,7 +340,8 @@ def test_two_mirror_loads_in_a_row_keep_every_id_and_link():
         engine.dispose()
     ids, links, models, _tools = first
     assert len([key for key in ids if key[0] == "ob"]) == 184 and len(models) == 140
-    assert len(links) == 77  # every «Машина» of the mirror names exactly one model
+    # every «Машина» of the mirror names exactly one model; 78th — SDR_2RM on T21(R), soldering like SDR_GX16 (17.12.2026)
+    assert len(links) == 78
     assert second == first
 
 

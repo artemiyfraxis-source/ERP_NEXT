@@ -27,7 +27,7 @@ from app.modules.techcards.project_cards import ProjectTechcard, operation_key
 from tests.techcards.test_etk_crimp_batches import CONFIG, build, op_by_key
 
 ROOT = Path(__file__).resolve().parents[3]
-FORBIDDEN = re.compile(r"(?<![\w-])ДИ(?![\w-])|Полуфабрикат|(?<![\w-])2РМ(?![\w-])|\(кабель, жгут\)|\(ленты\)")
+FORBIDDEN = re.compile(r"(?<![\w-])ДИ(?![\w-])|Полуфабрикат|(?<![\w-])2РМ\s*(?:[—–:-]\s*)?(?:по\s+)?ГОСТ\s+23590|\(кабель, жгут\)|\(ленты\)")
 NOW = datetime(2026, 12, 12, tzinfo=timezone.utc)
 
 # old → new, step texts (real template sentences of the shop, classes 1, 3 and 5).
@@ -100,6 +100,15 @@ TOLERANCES = [
     ("по КД; ГОСТ 23592-96, п. 4.4.7; 2РМ — ГОСТ 23590-79, п. 22", "по КД; ГОСТ 23592-96, п. 4.4.7"),
     ("2РМ — ГОСТ 23590-79, п. 31, 32; ГОСТ 23586-96, п. 6.4", "ГОСТ 23586-96, п. 6.4"),
     ("2РМ — ГОСТ 23590-79, п. 31, 32", ""),
+    # Only the dead clause goes (389К.3, 17.12.2026): a part naming a real 2РМ / 2РМТ connector stays.
+    ("2РМ, 2РМТ — по документации изготовителя разъёма", "2РМ, 2РМТ — по документации изготовителя разъёма"),
+    ("по КД; 2РМТ42 — 50 контактов", "по КД; 2РМТ42 — 50 контактов"),
+    ("по КД; 2РМ — ГОСТ 23590–79, п. 31", "по КД"),
+    ("по КД; 2РМ — по ГОСТ 23590-79, п. 31", "по КД"),
+    ("2РМ: ГОСТ 23590-79, п. 22; ГОСТ 23586-96, п. 6.4", "ГОСТ 23586-96, п. 6.4"),
+    ("2РМ — ГОСТ 23592-96, п. 4.4.7", "2РМ — ГОСТ 23592-96, п. 4.4.7"),
+    ("ГОСТ 23592-96, п. 4.4.7; 2РМ — ГОСТ 23590-79, п. 22; 2РМ — паять со стороны монтажа",
+     "ГОСТ 23592-96, п. 4.4.7; 2РМ — паять со стороны монтажа"),
     ("ГОСТ Р 72182.2-2025, п. 5.5.1", "ГОСТ Р 72182.2-2025, п. 5.5.1"),
 ]
 
@@ -170,7 +179,7 @@ def test_apply_card_fixes_steps_defects_and_tooling_in_place():
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _REFERENCE = re.compile(r"(?:ГОСТ(?:\s+Р)?|ОСТ|СТО\s+[А-ЯA-Z]+|IPC[\w/-]*|IEC|MIL[\w-]*)\s*[-\d][\d.\-]*|пп?\.\s*\d+(?:\.\d+)*")
 # What a rule drops on purpose: the input slot «Полуфабрикат N» and the whole 2РМ clause.
-_DROPPED = re.compile(r"«Полуфабрикат\s*\d*»|(?<![\w-])2РМ(?![\w-])[^;\n]*")
+_DROPPED = re.compile(r"«Полуфабрикат\s*\d*»|(?<![\w-])2РМ\s*(?:[—–:-]\s*)?(?:по\s+)?ГОСТ\s+23590\s*[—–-]\s*79[^;\n]*")
 _FIELDS: dict[str, Callable[[str], str]] = {"text": step_text, "tolerance": tolerance_text, "defects": defects_text}
 
 

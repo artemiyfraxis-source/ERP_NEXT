@@ -139,12 +139,25 @@ def _term_count(op: Mapping[str, Any], config: Mapping[str, Any]) -> int:
     if config.get("topologyVersion") == 1 and isinstance(op.get("physicalEnds"), list):
         count = len({(end["idx"], end["unit"], end["side"]) for end in op["physicalEnds"]})
     endpoint = _endpoint(op)
+    if (ends := _group_end_counts(op, count)) is not None:
+        # «× N» (389К.3): the double-crimp correction belongs to each end — counted per end and summed.
+        return sum(_end_terminals(endpoint, wires, pins) for wires, pins in ends)
+    return _end_terminals(endpoint, count, None)
+
+
+def _doubled_pins(endpoint: Mapping[str, Any]) -> set[int]:
+    return {pin for pin in endpoint.get("doublePins") or [] if isinstance(pin, int) and not isinstance(pin, bool) and pin > 0}
+
+
+def _end_terminals(endpoint: Mapping[str, Any], count: int, pins: set[int] | None) -> int:
+    """Terminals of one end with `count` wires: `double` — `perTerm` wires per terminal; `doublePins` — two wires in one
+    cavity share a terminal (when the end's rows are known — only its cavities that really hold two wires)."""
     if endpoint.get("double"):
         per_terminal = max(2, int(_number(endpoint.get("perTerm"), Decimal(2))))
         return (count + per_terminal - 1) // per_terminal
     # Двойной обжим в отдельных контактах (генератор, `doublePins`): два провода в контакте — один терминал на двоих.
-    doubled = {pin for pin in endpoint.get("doublePins") or [] if isinstance(pin, int) and not isinstance(pin, bool) and pin > 0}
-    return max(0, count - len(doubled))
+    doubled = _doubled_pins(endpoint)
+    return max(0, count - len(doubled if pins is None else doubled & pins))
 
 
 def _wire_name(wire: Mapping[str, Any]) -> str:
@@ -930,7 +943,8 @@ def _harness_step(
         return base, _with_fact(facts, "splice", SPLICE_DONE[method] + (f" {parts}" if parts and method == "sleeve" else ""))
     labels = {
         "twist": ("twist", "провода скручены"), "tin": ("tin", "концы облужены"), "insMark": ("mark_print", "маркировка нанесена"),
-        "seal": ("seal", "место загерметизировано"),
+        "seal": ("seal", "место загерметизировано"), "lace": ("lace", "наложен нитяной бандаж"),
+        "pot": ("pot", "место залито компаундом"),
         "insWrap": ("wrap", SLEEVE_WORDS[_sleeve_kind(op)][3] if _sleeve_kind(op) else "намотана защитная лента"),
     }
     if has_previous and operation_type in labels:
@@ -1667,6 +1681,237 @@ def _coax_mark_rows(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[di
     } for mark in _mark_items(op)]
 
 
+# ── 389К.3 (T2, 17.12.2026): new operation shapes of the generator. Each one is gated on its own new field, so an operation
+# without it builds exactly as before (contract and consumers: docs/architecture/techcards.md). ──
+GROUP_TYPES = frozenset({"solderConn", "insTerm", "prsTerm", "insHousing"})
+MATERIAL_TYPES = {"lace": "нить", "pot": "компаунд"}
+_UNITS = {"м": "М.", "м.": "М.", "m": "М.", "шт": "Шт.", "шт.": "Шт.", "pcs": "Шт."}
+
+
+def _group_ids(op: Mapping[str, Any]) -> list[str]:
+    """The ends of an operation «× N» (`epIds`, ≥ 2 distinct ids); [] — an ordinary operation on one end."""
+    if op.get("type") not in GROUP_TYPES:
+        return []
+    ids = list(dict.fromkeys(text for item in _list(op.get("epIds")) if (text := str(item or "").strip())))
+    return ids if len(ids) >= 2 else []
+
+
+def _group_rows(op: Mapping[str, Any]) -> list[dict[str, str]]:
+    """`groupEnds` as sent: one row per wire end — end id, designation, wire, contact."""
+    return [{key: str(item.get(key) or "").strip() for key in ("epId", "label", "wire", "pin")}
+            for item in _list(op.get("groupEnds")) if isinstance(item, Mapping)]
+
+
+def _group_ends(op: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The table of a grouped operation on the sheet: designation, wire, contact."""
+    return [{key: row[key] for key in ("label", "wire", "pin")} for row in _group_rows(op)]
+
+
+def _group_problems(op: Mapping[str, Any]) -> list[str]:
+    """What makes the ends table of a group unusable: other end ids than `epIds`, rows without designation, wire or
+    contact."""
+    ids, rows = _group_ids(op), _group_rows(op)
+    if not ids or not rows:
+        return []
+    problems = []
+    listed = set(dict.fromkeys(row["epId"] for row in rows))
+    if listed != set(ids):
+        extra = sorted(listed - set(ids))
+        missing = [item for item in ids if item not in listed]
+        problems.append("концы таблицы не совпадают с концами операции"
+                        + (f": нет строк у {', '.join(missing)}" if missing else "")
+                        + (f"; лишние {', '.join(extra or ['без id'])}" if extra else ""))
+    empty = sum(1 for row in rows if not (row["label"] and row["wire"] and row["pin"]))
+    if empty:
+        problems.append(f"строк без обозначения, провода или контакта — {empty}")
+    return problems
+
+
+def _pin_numbers(text: str) -> set[int]:
+    return {int(item) for item in re.findall(r"\d+", text)}
+
+
+def _group_end_counts(op: Mapping[str, Any], wires: int) -> list[tuple[int, set[int] | None]] | None:
+    """(wires, cavities holding two or more of them) of every end of a group, for counting terminals per end: from its own
+    rows of `groupEnds`;
+    without a usable table — the wires split evenly when they split; else None (the operation as one end, with a
+    warning). Never an average."""
+    ids = _group_ids(op)
+    if not ids:
+        return None
+    rows = _group_rows(op)
+    if rows and not _group_problems(op):
+        own = {end: [row for row in rows if row["epId"] == end] for end in ids}
+        shared = {end: Counter(pin for row in own[end] for pin in _pin_numbers(row["pin"])) for end in ids}
+        return [(len(own[end]), {pin for pin, wires in shared[end].items() if wires >= 2}) for end in ids]
+    if wires % len(ids) == 0:
+        return [(wires // len(ids), None)] * len(ids)
+    return None
+
+
+def _unit(value: object) -> str:
+    """The kit row's unit as the ETK writes it: «м» → «М.», «шт» → «Шт.», another — as given, none — empty."""
+    text = str(value or "").strip()
+    return _UNITS.get(text.casefold(), text)
+
+
+def _housing_count(op: Mapping[str, Any]) -> Decimal:
+    """How many housings an `insHousing` puts together: the grouped ends, else `units`, else one."""
+    ids = _group_ids(op)
+    return Decimal(len(ids)) if ids else _number(op.get("units"), Decimal(1))
+
+
+def _housing_parts(op: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """(parts with article and quantity per housing, names of the parts that lack either)."""
+    good, bad = [], []
+    for item in _list(op.get("housingParts")) if op.get("type") == "insHousing" else []:
+        if not isinstance(item, Mapping):
+            continue
+        art = str(item.get("art") or "").strip()
+        quantity = _decimal(item.get("qty"))
+        if art and quantity > 0:
+            good.append({"art": art, "name": str(item.get("name") or "").strip(), "qty": quantity, "unit": _unit(item.get("unit"))})
+        else:
+            bad.append(art or str(item.get("name") or "").strip() or "—")
+    return good, bad
+
+
+def _op_material(op: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The kit row a `lace` / `pot` consumes (`material`: art, name, qty for this operation per product, unit)."""
+    material = op.get("material") if op.get("type") in MATERIAL_TYPES else None
+    if not isinstance(material, Mapping):
+        return None
+    art = str(material.get("art") or "").strip()
+    quantity = _decimal(material.get("qty"))
+    if not art or quantity <= 0:
+        return None
+    return {"art": art, "name": str(material.get("name") or "").strip(), "qty": quantity, "unit": _unit(material.get("unit"))}
+
+
+def _places(op: Mapping[str, Any]) -> Decimal:
+    return _decimal(op.get("places"))
+
+
+def _shield_bundle(op: Mapping[str, Any]) -> dict[str, str] | None:
+    """Screen braids gathered to solder cups (`shieldBundle` of a `solderConn`): contacts as text, the drawing's method
+    ("" — not chosen)."""
+    value = op.get("shieldBundle") if op.get("type") == "solderConn" else None
+    if not isinstance(value, Mapping):
+        return None
+    contacts = value.get("contacts")
+    listed = ", ".join(str(item).strip() for item in contacts if str(item).strip()) if isinstance(contacts, list) \
+        else str(contacts or "").strip()
+    method = " ".join(str(value.get("method") or "").split())
+    return {"contacts": listed, "method": "" if method.casefold() == NOT_SET else method}
+
+
+def _shape_fields(op: Mapping[str, Any]) -> dict[str, Any]:
+    """The sheet data of the new shapes (`fields`): the ends table, the bandage, the potting, the braids."""
+    fields: dict[str, Any] = {}
+    if _group_ids(op):
+        fields["groupEnds"] = _group_ends(op)
+    material = _op_material(op)
+    name = (material["name"] or material["art"]) if material else ""
+    if op.get("type") == "lace":
+        fields["lace"] = {"places": int(_places(op)), "end": str(op.get("end") or "").strip(),
+                          "distanceMm": _format(op.get("distanceMm")) if _decimal(op.get("distanceMm")) > 0 else "",
+                          "material": name}
+    if op.get("type") == "pot":
+        fields["pot"] = {"places": int(_places(op)), "material": name}
+    if (bundle := _shield_bundle(op)) is not None:
+        fields["shieldBundle"] = bundle
+    return fields
+
+
+# «в одной чашке — не более трёх проводов» of a solder-cup card: the exact wording (with its reference) gets the braids'
+# exception; any other wording of the same limit — a warning, the line is added before the checks.
+_THREE_WIRES = re.compile(r"в одной чашке\s*[—–-]\s*не более трёх проводов")
+_THREE_WIRES_ANY = re.compile(r"не\s+более\s+(?:тр[её]х|3)(?:-х)?\s+провод", re.IGNORECASE)
+_THREE_WIRES_DEFECT = re.compile(r"более\s+(?:тр[её]х|3)(?:-х)?\s+провод", re.IGNORECASE)
+
+
+def _shield_reworded(card: Mapping[str, Any] | None) -> bool:
+    """The card limits the wires per cup in words the builder does not know (re-worded template)."""
+    texts = [str(step.get("text") or "") for step in (card or {}).get("steps") or [] if isinstance(step, Mapping)]
+    return not any(_THREE_WIRES.search(text) for text in texts) and any(_THREE_WIRES_ANY.search(text) for text in texts)
+
+
+def _shape_warnings(op: Mapping[str, Any], config: Mapping[str, Any], position: int, code: str,
+                    card: Mapping[str, Any] | None = None) -> list[str]:
+    """What a new shape lacks. Document warnings: the ETK is not issued while they are neither fixed nor accepted."""
+    shown = code.strip() or str(op.get("type") or "")
+    head = f"Операция {position} ({shown})"
+    warnings: list[str] = []
+    if ids := _group_ids(op):
+        count = len(ids)
+        if not _group_rows(op):
+            warnings.append(f"{head}: «× {count}» без таблицы концов (обозначение, провод, контакт) — пересохраните вход генератора")
+        warnings.extend(f"{head}: «× {count}» — {problem}" for problem in _group_problems(op))
+        units = op.get("units")
+        if units not in (None, "") and _decimal(units) != count:
+            warnings.append(f"{head}: «× {count}» — концов {count}, а указано {_format(units)}; считается {count}")
+        wires = sum((_number(wire.get("qty"), Decimal(1)) for wire in _wires(op, config)), Decimal(0))
+        if _kind(op) and wires < count:
+            warnings.append(f"{head}: «× {count}» — проводов {_format(wires)} меньше концов {count}; проверьте провода группы")
+        if _kind(op) == "prs" and _group_end_counts(op, int(wires)) is None:
+            warnings.append(f"{head}: «× {count}» — провода не делятся по концам поровну, а таблицы концов нет; "
+                            "терминалы посчитаны на всю группу — задайте таблицу концов")
+    good, bad = _housing_parts(op)
+    if bad:
+        warnings.append(f"{head}: деталь корпуса без артикула или количества не выдаётся — {', '.join(bad)}")
+    material = _op_material(op)
+    no_unit = [part["art"] for part in good if not part["unit"]] + ([material["art"]] if material and not material["unit"] else [])
+    if no_unit:
+        warnings.append(f"{head}: у строки состава нет единицы — {', '.join(no_unit)}; укажите единицу в составе")
+    if op.get("type") in MATERIAL_TYPES:
+        if material is None:
+            warnings.append(f"{head}: {MATERIAL_TYPES[str(op['type'])]} из состава не задан(а) — нет артикула или количества")
+        if _places(op) < 1:
+            warnings.append(f"{head}: число мест не задано")
+    if (bundle := _shield_bundle(op)) is not None:
+        if not bundle["method"]:
+            warnings.append(f"{head}: способ присоединения оплёток экранов к контактам {bundle['contacts'] or NOT_SET} не задан — "
+                            "выберите его по чертежу; ЭТК не выпускается, пока способ не задан")
+        if _shield_reworded(card):
+            warnings.append(f"{head}: карта ограничивает число проводов в чашке своими словами — у контактов "
+                            f"{bundle['contacts'] or NOT_SET} (оплётки экранов) действует способ по чертежу; исправьте шаг карты")
+    return warnings
+
+
+def _numbered(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{**step, "number": str(index)} for index, step in enumerate(steps, start=1)]
+
+
+def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
+    """The card's steps say the data of the new shapes: the bandage places, the potting places, the braids' method."""
+    steps = list(card.get("steps") or [])
+    material = _op_material(op)
+    name = (material["name"] or material["art"]) if material else NOT_SET
+    if op.get("type") == "lace":
+        values = _shape_fields(op)["lace"]
+        text = (f"Места бандажа — {values['places'] or NOT_SET}: {values['end'] or 'по чертежу'}"
+                + (f"; от торца — {values['distanceMm']} мм" if values["distanceMm"] else "") + f". Нить — {name}.")
+        steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])
+    if op.get("type") == "pot":
+        text = f"Места заливки — {int(_places(op)) or NOT_SET}. Компаунд — {name}."
+        steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])
+    if (bundle := _shield_bundle(op)) is not None:
+        contacts, method = bundle["contacts"] or NOT_SET, bundle["method"] or NOT_SET
+        at = next((index for index, step in enumerate(steps) if _THREE_WIRES.search(str(step.get("text") or ""))), None)
+        if at is not None:
+            # The limit stays for every other cup; the braids' contacts follow the drawing.
+            exception = f", кроме контактов {contacts} (оплётки экранов: {method})"
+            steps[at] = {**steps[at], "text": _THREE_WIRES.sub(lambda match: match.group(0) + exception,
+                                                                str(steps[at]["text"]), count=1)}
+        else:
+            steps = _with_mark_step(steps, f"Оплётки экранов — на контакты {contacts}: {method}.")
+        defects = str(card.get("defects") or "")
+        if _THREE_WIRES_DEFECT.search(defects):
+            # СТО 4.4.2.12 «более трёх проводов» is not a defect at the braids' contacts: they follow the drawing.
+            card["defects"] = f"{defects.rstrip()}\nКонтакты {contacts} (оплётки экранов): число проводов в чашке — по чертежу, не дефект 4.4.2.12."
+    card["steps"] = steps
+
+
 def _components(
     op: Mapping[str, Any], config: Mapping[str, Any], code: str, *, manual: bool = False,
 ) -> list[dict[str, str]]:
@@ -1694,6 +1939,16 @@ def _components(
     # cards (INS_TUT, INS_гофра_неразрез) carry no kit rows. With a cut (complex) the cut issues them — none here.
     own_material = (manual or _sleeve_kind(op) in {"tube", "corrugated"}) and operation_type == "insWrap" \
         and not op.get("wrapCut") and bool(op.get("wrapArt") or op.get("wrapName"))
+    if operation_type == "insHousing" and _list(op.get("housingParts")):
+        # Детали корпуса (кожух, трубка входа кабеля) — на корпус × число корпусов × партия (389К.3, T2).
+        count = _housing_count(op)
+        return [{"art": part["art"], "name": part["name"], "norm": _format(part["qty"] * count * quantity), "unit": part["unit"]}
+                for part in _housing_parts(op)[0]]
+    if operation_type in MATERIAL_TYPES:
+        # Нить бандажа и компаунд — количество строки состава на изделие × партия: нормы расхода нет (389К.3, T2).
+        material = _op_material(op)
+        return [{"art": material["art"], "name": material["name"], "norm": _format(material["qty"] * quantity),
+                 "unit": material["unit"]}] if material else []
     if code in NO_COMPONENTS and operation_type != "coaxPinCrimp" and not own_material:
         return []
     if operation_type in {"cutWire", "cutWireStrip", "cutWireCrimp"}:
@@ -1760,7 +2015,10 @@ def _components(
     if kind == "prs":
         return [{"art": str(endpoint.get("termArt") or endpoint.get("termName") or ""), "name": str(endpoint.get("termName") or ""), "norm": _format(_term_count(op, config) * quantity), "unit": "Шт."}]
     if kind in {"ins", "sdr"}:
-        return [{"art": str(endpoint.get("connArt") or endpoint.get("connName") or ""), "name": str(endpoint.get("connName") or ""), "norm": _format(quantity), "unit": "Шт."}]
+        # «× N» (`epIds`): разъём на каждый из N концов.
+        ends = len(_group_ids(op))
+        return [{"art": str(endpoint.get("connArt") or endpoint.get("connName") or ""), "name": str(endpoint.get("connName") or ""),
+                 "norm": _format(quantity * ends if ends else quantity), "unit": "Шт."}]
     return []
 
 
@@ -1837,7 +2095,7 @@ def _coax_components(op: Mapping[str, Any], config: Mapping[str, Any], *, manual
 
 
 CUT_TYPES = {"cutWire", "cutWireStrip", "cutWireCrimp"}
-PIECE_TYPES = {"twist", "tin", "heatTut", "insWrap", "insMark", "seal"}
+PIECE_TYPES = {"twist", "tin", "heatTut", "insWrap", "insMark", "seal", "lace", "pot"}
 TUT_TYPES = {"cutTut", "insTut", "endCap", "foldCore", "stripCable"}
 
 
@@ -2108,7 +2366,8 @@ def _time(op: Mapping[str, Any], config: Mapping[str, Any], result_name: str) ->
         "heatTut": _number(op.get("tutCount"), Decimal(1)), "insWrap": _number(op.get("tutCount"), Decimal(1)),
         "insMark": sum((_number(item.get("qty"), Decimal(1)) for item in op.get("marks") or []), Decimal(0)) or 1,
         "seal": _number(op.get("sealPlaces"), Decimal(1)), "splice": _number(op.get("units"), Decimal(1)),
-        "insHousing": _number(op.get("units"), Decimal(1)),
+        "insHousing": _housing_count(op), "lace": _number(op.get("places"), Decimal(1)),
+        "pot": _number(op.get("places"), Decimal(1)),
     }
     count = counters.get(operation_type)
     if operation_minutes is None:
@@ -2869,6 +3128,7 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
     crimp_ends = _crimp_ends(op, fields, wires)
     if crimp_ends:
         fields["crimpEnds"] = crimp_ends
+    fields.update(_shape_fields(op))
     return fields
 
 
@@ -4035,6 +4295,7 @@ def _typed_operation(
         warnings.append(f"Операция {position}: лента из состава не расходуется — это расходник маркиратора ZCUT-RT660 (ОБ.102).")
     warnings.extend(_terminal_warnings(op, position, code))
     warnings.extend(_pinout_warnings(op, config, position, code))
+    warnings.extend(_shape_warnings(op, config, position, code, {"steps": [{"text": step.text} for step in card.steps]} if card else None))
     replacements = _placeholder_map(op, config, previous, result, wire_data, fields)
     if op.get("type") == "coaxVswr":
         # The connect step of CTRL_VSWR_coax: the torque of this assembly's connectors, not the generic line.
@@ -4145,6 +4406,8 @@ def _typed_operation(
         _tube_cut_tolerance(operation["card"]["steps"], op)
     # The sheet's words: no «ДИ», «Полуфабрикат N», 2РМ; «по КД» → the card's own value (etk_wording).
     apply_wording(operation["card"], op, _wording_values(op, fields, semis))
+    if operation["card"] is not None:
+        _shape_steps(operation["card"], op)
     return operation
 
 
@@ -5121,7 +5384,7 @@ _EDGE_TIMES = re.compile(r"^(.*?)\s*×\s*(\d+(?:[.,]\d+)?)$")
 SCHEME_DONE = {
     "tin": "Концы облужены", "insMark": "Маркировка нанесена", "seal": "Место загерметизировано",
     "stripCable": "Концы разделаны", "endCap": "Концы изолированы", "foldCore": "Жила сложена",
-    "insHousing": "Корпус собран",
+    "insHousing": "Корпус собран", "lace": "Бандаж наложен", "pot": "Место залито компаундом",
 }
 
 

@@ -819,14 +819,6 @@
      "family_only": false,
      "variant": true,
      "note": ""
-    },
-    {
-     "supplier": "ГСМ Репитеры",
-     "article": "1640",
-     "full_name": "Кабель RG-174 50 Ом",
-     "url": "https://gsm-repiteri.ru/prodazha/cable/kabel-rg-174-50-om",
-     "family_only": false,
-     "note": ""
     }
    ]
   },
@@ -1340,6 +1332,21 @@
      "url": "https://gsm-repiteri.ru/prodazha/cable/kabel-rg-316-50-om",
      "family_only": false,
      "note": "спецификация поставщика — паспорт Baltic Signal (BS3036)"
+    }
+   ]
+  },
+  {
+   "mark": "RG-174 Baltic Signal BS5501",
+   "card": "RG-174 Baltic Signal BS5501",
+   "aliases": [],
+   "offers": [
+    {
+     "supplier": "ГСМ Репитеры",
+     "article": "1640",
+     "full_name": "Кабель RG-174 50 Ом",
+     "url": "https://gsm-repiteri.ru/prodazha/cable/kabel-rg-174-50-om",
+     "family_only": false,
+     "note": "спецификация поставщика — паспорт Baltic Signal (BS5501)"
     }
    ]
   },

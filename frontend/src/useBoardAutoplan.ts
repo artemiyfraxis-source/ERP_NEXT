@@ -98,6 +98,8 @@ async function undoOf(pending: Pending, applied: Awaited<ReturnType<typeof produ
 export function useBoardAutoplan(options: {
   site: string;
   deadlineOf: (project: string) => string | null;
+  /** Тиражи новых заданий проекта, как их ввёл мастер (id техкарты КБ → штук); без них сервер берёт весь тираж КБ. */
+  runsOf?: (project: string) => Record<string, number>;
   onApplied: (undo: UndoStep | null, message: string) => void;
 }): BoardAutoplan {
   const [draft, setDraft] = useState<AutoplanDraft | null>(null);
@@ -115,9 +117,12 @@ export function useBoardAutoplan(options: {
     const mine = ++generation.current;
     setBusy(true); setError(""); setDraft(null); pending.current = null;
     try {
-      const { site, deadlineOf } = live.current;
+      const { site, deadlineOf, runsOf } = live.current;
       const siteField = site ? { site } : {};
-      const context = await productionApi.autoplanContext({ mode: "project", project: scope.project, ...siteField });
+      // Введённый тираж идёт в контекст, предпросмотр и «Применить» (тот же request) — задание создаётся на эти штуки.
+      const runs = runsOf?.(scope.project) ?? {};
+      const runsField = Object.keys(runs).length ? { runs } : {};
+      const context = await productionApi.autoplanContext({ mode: "project", project: scope.project, ...siteField, ...runsField });
       // Одна КБ: все остальные задания и КБ без задания проекта исключены — как «Автоплан КБ» в окне проекта.
       const exclude = scope.kb
         ? [
@@ -127,7 +132,7 @@ export function useBoardAutoplan(options: {
         : [];
       const request: AutoplanRequest = {
         mode: "project", project: scope.project, people: context.fitters.map((item) => item.id),
-        ...(exclude.length ? { exclude } : {}), ...siteField,
+        ...(exclude.length ? { exclude } : {}), ...siteField, ...runsField,
       };
       const result = await productionApi.autoplanPreview(request);
       if (mine !== generation.current) return;
