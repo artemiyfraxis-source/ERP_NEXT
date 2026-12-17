@@ -193,6 +193,10 @@ jobs:
           python -m alembic upgrade head
           python -m app.db_integrity snapshot --out "$SNAPSHOTS/fresh.json"
           python -m app.db_integrity compare "$SNAPSHOTS/fresh.json" "$SNAPSHOTS/fresh.json"
+      - name: 0266 OLD on the migrated schema (one transaction, rolled back)
+        run: |
+          ERP_TEST_MIGRATED_URL="$PG_ROOT/erp_fresh" python -m pytest tests/migrations/test_0266_grn_old_category.py \
+            -k migrated_postgresql -q --junitxml="$SNAPSHOTS/old-0266-pg.xml"
       - name: Last migration over rows seeded at head-1
         run: |
           export ERP_DATABASE_URL="$PG_ROOT/erp_seeded"

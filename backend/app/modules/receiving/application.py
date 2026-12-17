@@ -478,7 +478,8 @@ def _record_command(command, uow, kind, lines, delivery_id=None):
                  "delivery_id": str(delivery_id) if delivery_id else None}))
 
 
-NO_QC_CATEGORIES = frozenset({"GOS", "PAM", "FRX", "R&D"})  # mirrors warehouse.grn.NO_QC_CATEGORIES
+# warehouse.grn.NO_QC_CATEGORIES without OLD: «Приёмка» receives purchased lines, never an old balance (0266).
+NO_QC_CATEGORIES = frozenset({"GOS", "PAM", "FRX", "R&D"})
 
 
 def _quality(line, data, actor, now, previous_state=None):

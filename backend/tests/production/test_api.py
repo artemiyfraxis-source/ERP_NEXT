@@ -809,7 +809,8 @@ def test_assign_preview_warns_about_admission_and_applies_speed_coefficient(prod
     assert after["operations"][0]["operator_ids"] == []
     # 360 с/шт × 10 шт при коэффициенте 2 — 30 минут работы вместо часа, на часах 35 (7 ч чистых из 8).
     assert fast.json()["plan"] == {"start": "2026-09-22T09:00:00", "finish": "2026-09-22T09:35:00", "warnings": []}
-    assert codes == [{"code": "OP-1", "name": "Резка"}]
+    # Название — общее по коду; текста шага КБ («Резка») в строке нет, без названия экран показывает код.
+    assert codes == [{"code": "OP-1", "name": ""}]
 
 
 def test_task_list_reports_operation_fact_state_and_wip(production_api):
@@ -847,6 +848,8 @@ def test_task_list_reports_operation_fact_state_and_wip(production_api):
     assert listed[0]["state"] == "не начата"
     assert listed[0]["wip"] == {"ok": "6", "closed": "0"}
     assert listed[1]["fact"] == {"good": "3", "defect": "1", "processed": "4", "reworked": "0"}
+    # Время последней сдачи — у операции со сдачей; без сдач — пусто.
+    assert listed[1]["last_handed_at"] == "2026-09-22T09:00:00" and listed[0]["last_handed_at"] is None
     assert listed[1]["state"] == "в работе"
     assert listed[1]["wip"] == {"ok": "0", "closed": "3"}
     assert [item["operations"][0]["first"] for item in mine] == [True, False]

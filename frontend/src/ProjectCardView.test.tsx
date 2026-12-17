@@ -1,0 +1,72 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { kitsetsApi, techcardsApi, type KitsetAssembly, type KitsetCard, type Principal, type ProjectTechcard } from "./api";
+import { KitsetCardView } from "./ProjectCardView";
+import { projectNowApi } from "./projectsApi";
+
+// Тяжёлые куски заменены заглушками: проверяется проводка карточки, а не сами генератор и спецификация.
+vi.mock("./ProjectEtk", () => ({
+  EtkSheet: () => null,
+  useCardSetupUnits: () => [],
+  useTechcard: () => ({ card: null, setCard: () => undefined, error: "" }),
+  pendingTechcard: (project: string, index: string) => ({ id: `pending:${project}:${index}`, project, item_index: index }),
+  GeneratorPane: ({ card, ensureCard }: { card: { id: string }; ensureCard: () => Promise<{ id: string }> }) =>
+    <button type="button" onClick={() => void ensureCard()}>первое действие {card.id}</button>,
+}));
+vi.mock("./ProjectSpecTab", () => ({
+  SpecTab: () => null,
+  IssueKitWindow: ({ done }: { done: (text: string, reserveError: string) => void }) => <button type="button" onClick={() => done("Заявок создано: 1", "")}>Отправить: КБ1</button>,
+}));
+vi.mock("./ProjectTrack", () => ({ ProjectTrack: () => null }));
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+const principal = { user: { id: "u1", name: "Т" }, roles: [], access_level: "user", permissions: { tcgen: "edit", projects: "edit" } } as unknown as Principal;
+const assembly = { index: "КБ1", name: "Жгут", run: 5, components: [], kd: [], techcard: null, stage: null } as unknown as KitsetAssembly;
+const card = { project: "713К.4", customer: "", calc_source: "", updated_at: "", updated_by: "", version: 1, status: "Новый", blocker: "",
+  stages: ["Новый"], review_values: [], assemblies: [assembly] } as KitsetCard;
+const now = { project: "713К.4", terminal: "", kbs: [], shipments: [], deadline: null } as never;
+
+beforeEach(() => {
+  vi.spyOn(kitsetsApi, "get").mockResolvedValue(card);
+  vi.spyOn(kitsetsApi, "issueState").mockResolvedValue({ assemblies: [{ index: "КБ1", request: null, has_items: true, nothing_to_pick: false }] } as never);
+  vi.spyOn(projectNowApi, "now").mockResolvedValue(now);
+});
+
+describe("KitsetCardView", () => {
+  it("opening «Генератор» creates no techcard; the first real action does, once (PRJ-04)", async () => {
+    const open = vi.spyOn(kitsetsApi, "openTechcard").mockResolvedValue({ card_id: "c1" });
+    vi.spyOn(techcardsApi, "get").mockResolvedValue({ id: "c1" } as ProjectTechcard);
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Генератор" }));
+    const action = await screen.findByRole("button", { name: /первое действие pending:713К\.4:КБ1/ });
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(action);
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    expect(open).toHaveBeenCalledWith("713К.4", "КБ1");
+  });
+
+  it("after sending to kitting «Где сейчас» is read again without F5 (PRJ-05)", async () => {
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить на комплектацию" }));
+    await waitFor(() => expect(projectNowApi.now).toHaveBeenCalledTimes(1));
+    const before = vi.mocked(kitsetsApi.get).mock.calls.length;
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ1" }));
+    await waitFor(() => expect(projectNowApi.now).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(kitsetsApi.get).mock.calls.length).toBe(before + 1);
+  });
+
+  it("«Ещё ▾» focuses the first item on open and moves with the arrows (PRJ-25)", async () => {
+    render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 713К.4" }));
+    const items = screen.getAllByRole("menuitem");
+    expect(items.length).toBeGreaterThan(1);
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(items[0], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(items[1], { key: "End" });
+    expect(document.activeElement).toBe(items[items.length - 1]);
+    fireEvent.keyDown(items[items.length - 1], { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+});

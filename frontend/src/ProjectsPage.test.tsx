@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectsPage, deleteSummary, kitBatch } from "./ProjectsPage";
 import { productionPlanApi, type KbProgressState } from "./api";
 
@@ -76,7 +76,11 @@ const now = {
 };
 
 describe("ProjectsPage", () => {
+  // Часы цеха стоят на 29.09.2026: даты в тестах (дедлайн 20.10, закупка 06.10) остаются «будущими» в любой год.
+  afterEach(() => { vi.useRealTimers(); });
+
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-29T09:00:00Z") });
     vi.restoreAllMocks();
     localStorage.clear();
     window.history.replaceState({}, "", "/?section=projects");
@@ -161,7 +165,7 @@ describe("ProjectsPage", () => {
     expect(within(within(table).getByText("600К.1").closest("tr")!).getByText("не проверена 1")).toBeTruthy();
     expect(within(within(table).getByText("610К.1").closest("tr")!).getByText("с погрешностями 1").getAttribute("data-tone")).toBe("danger");
     expect(within(within(table).getByText("620К.1").closest("tr")!).getByText("проверена")).toBeTruthy();
-    expect(within(within(table).getByText("630К.1").closest("tr")!).getByText("нет")).toBeTruthy();
+    expect(within(within(table).getByText("630К.1").closest("tr")!).getByText("нет · вручную «готова»")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "ТК не проверены · 2" }));
     expect(within(table).queryByText("620К.1")).toBeNull();
     expect(within(table).queryByText("630К.1")).toBeNull(); // ТК нет вовсе — это «Без техкарты», не «не проверены»
@@ -1268,12 +1272,12 @@ describe("ProjectsPage", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Снабжение" }));
 
     expect(await screen.findByRole("columnheader", { name: /Без ГРН/ })).toBeTruthy();
-    expect(screen.getByText("12")).toBeTruthy();
+    expect(screen.getByText(/^12\s?шт/)).toBeTruthy();
     const stage = screen.getAllByText("Со склада").find((node) => node.className === "tone-info")!;
     // The chain and where to bind the ГРН stay in the tooltip.
     expect(stage.getAttribute("title")).toContain("Цепочка: Закупка · Готово · без ГРН");
     expect(stage.getAttribute("title")).toContain("ЗК-2 → «Привязать ГРН»");
-    expect(screen.getAllByText("Не хватает 2").some((node) => node.className === "tone-danger")).toBe(true);
+    expect(screen.getAllByText(/^Не хватает$/).some((node) => node.className === "tone-danger")).toBe(true);
     const fromStock = screen.getAllByText("Со склада").find((node) => node.tagName === "DT")!.parentElement!;
     expect(fromStock.querySelector("dd")!.textContent).toBe("1");
     expect(screen.queryByText("не заведено")).toBeNull();
@@ -1386,7 +1390,7 @@ describe("ProjectsPage", () => {
       if (url === "/api/techcards/kitsets/708К.4/documents/d1") return json({ res: { deleted: 1 } });
       return base(input, init);
     });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const confirm = vi.spyOn(window, "confirm");
     render(<ProjectsPage principal={editor} />);
     await openCard();
     expect((await screen.findByRole("link", { name: "Чертёж.pdf" })).getAttribute("href"))
@@ -1394,7 +1398,10 @@ describe("ProjectsPage", () => {
     expect(screen.getByRole("link", { name: "Старый.pdf" }).getAttribute("href")).toBe("https://drive.google.com/file/d/f-old/view");
     expect(screen.getByText("на Диске (архив)")).toBeTruthy();
     fireEvent.click(screen.getAllByTitle("Отвязать")[0]);
-    expect(confirm).toHaveBeenCalledWith("Отвязать КД? Файл и строка вложения удалятся из ERP.");
+    const detach = await screen.findByRole("dialog", { name: "Отвязать КД от КБ1" });
+    expect(detach).toHaveTextContent("Файл и строка вложения удалятся из ERP.");
+    fireEvent.click(within(detach).getByRole("button", { name: "Отвязать КД" }));
+    expect(confirm).not.toHaveBeenCalled();
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/techcards/kitsets/708%D0%9A.4/documents/d1", expect.objectContaining({ method: "DELETE" })));
   });
 
@@ -1449,11 +1456,12 @@ describe("ProjectsPage", () => {
       if (url.endsWith("/harness/КБ1/restore")) { kd = [drawing]; return json({ document: drawing, design: {}, version: "v1", warnings: [] }); }
       return base(input, init);
     });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<ProjectsPage principal={editor} />);
     await openCard();
     fireEvent.click(await screen.findByRole("button", { name: "Отвязать" }));
-    expect(confirm).toHaveBeenCalledWith("Отвязать чертёж жгута от КБ1? Он останется в КД отвязанным — вернуть можно кнопкой «Вернуть».");
+    const unlink = await screen.findByRole("dialog", { name: "Отвязать чертёж жгута от КБ1" });
+    expect(unlink).toHaveTextContent("вернуть его можно кнопкой «Вернуть»");
+    fireEvent.click(within(unlink).getByRole("button", { name: "Отвязать" }));
     expect(await screen.findByText("Отвязанный чертёж жгута · сохранён 06.10.2026 14:30")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Чертёж жгута" })).toBeNull();
     expect(screen.queryByTitle("Отвязать")).toBeNull(); // не файл КД с «✕»: удалить его нельзя
@@ -1476,15 +1484,17 @@ describe("ProjectsPage", () => {
       if (url.endsWith("/harness/КБ1/unlinked/h0") && method === "DELETE") { kd = [drawing]; return json({ res: { deleted: 1, revisions: 2 } }); }
       return base(input, init);
     });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
     render(<ProjectsPage principal={editor} />);
     await openCard();
     const remove = await screen.findByRole("button", { name: "Удалить" });
     expect(screen.getAllByRole("button", { name: "Удалить" })).toHaveLength(1); // только у отвязанного
     fireEvent.click(remove);
-    expect(confirm).toHaveBeenCalledWith("Удалить отвязанный чертёж жгута (сохранён 06.10.2026 14:30)? Вернуть его будет нельзя.");
+    const ask = await screen.findByRole("dialog", { name: "Удалить отвязанный чертёж КБ1" });
+    expect(ask).toHaveTextContent("сохранён 06.10.2026");
+    fireEvent.click(within(ask).getByRole("button", { name: "Отмена" }));
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false); // отказались
     fireEvent.click(remove);
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Удалить отвязанный чертёж КБ1" })).getByRole("button", { name: "Удалить чертёж" }));
     await waitFor(() => expect(screen.queryByText(/Отвязанный чертёж жгута · сохранён/)).toBeNull());
     expect(screen.queryByRole("button", { name: "Удалить" })).toBeNull();
     expect(screen.getByRole("button", { name: "Чертёж жгута" })).toBeTruthy();

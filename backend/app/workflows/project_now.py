@@ -44,6 +44,8 @@ def next_action(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool,
             return "Выпустить ТК", "tc"
         return ("Набрать комплект", "kit") if not kit_picked else ("Запустить в цех", "shop")
     if stage == "В работе":
+        if not tc_ready:
+            return "Выпустить ТК", "tc"
         rest = max(ordered - made, ZERO)
         return (f"Изготовить {_number(rest)} шт" if rest > 0 else "Изготовить"), "shop"
     return {

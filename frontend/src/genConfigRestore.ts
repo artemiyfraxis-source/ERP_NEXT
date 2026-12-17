@@ -531,6 +531,16 @@ export const FIT_STOPPED = "подбор формы остановлен по в
 /** Сборка, которую восстанавливает stateFromConfig (коакс и «Ручная сборка» — своими путями). */
 export const restorable = (config: unknown) => isRow(config) && config.mode !== "coax" && config.mode !== "manual" && rows(config.ops).length > 0;
 
+/** Правила генератора сборки (`build_config.genRules`) — в форму; нет поля — прежние правила (поле убирается). */
+export function rulesFromConfig<T extends { genRules?: number }>(S: T, config: unknown): T {
+  const v = isRow(config) && typeof config.genRules === "number" && config.genRules > 0 ? config.genRules : 0;
+  if (v) return { ...S, genRules: v };
+  if (S.genRules === undefined) return S;
+  const next = { ...S };
+  delete next.genRules;
+  return next;
+}
+
 export function stateFromConfig(D: GenData, config: unknown, limits: { builds?: number; ms?: number } = {}): ConfigRestore | null {
   if (!restorable(config) || !isRow(config)) return null;
   const target = comparableConfig(config);
@@ -538,7 +548,9 @@ export function stateFromConfig(D: GenData, config: unknown, limits: { builds?: 
     const S = withOtkFromConfig(reworkFromConfig(D, config), config);
     return { S, lost: restoreLosses(formConfig(D, S), target) };
   }
-  const { S: seeded, missing, gone: parts } = seedFromConfig(D, config);
+  const { S: seeded0, missing, gone: parts } = seedFromConfig(D, config);
+  // Версия правил генератора — из самой сборки (1462): карта без снимка формы (пакетная) открывается по своим правилам.
+  const seeded = rulesFromConfig(seeded0, config);
   const budget = newBudget(limits.builds ?? FIT_BUILDS, limits.ms ?? FIT_MS);
   const S = fit(D, seeded, target, budget);
   const lost = restoreLosses(formConfig(D, S), target);

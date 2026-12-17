@@ -19,7 +19,7 @@ from app.shared.clock import moscow_now, moscow_today
 from app.shared.http_auth import Principal, production_overview_principal
 from app.workflows.production_workload_api import _shipping, workload
 
-from app.modules.production.api import closed_kbs, production_uow_factory, techcards_uow_factory
+from app.modules.production.api import closed_kbs, production_read_uow_factory, techcards_uow_factory
 from app.modules.production.application import UnitOfWork, _shift, _skills
 from app.modules.production.dispatch import local, localize
 from app.modules.production.domain import ProductionStatus, ProductionTask, skill_of
@@ -133,7 +133,7 @@ def today_view(
     principal: Annotated[Principal, Depends(production_overview_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     today: Annotated[date, Depends(moscow_today)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     shipping_factory: Annotated[Callable[[], Any] | None, Depends(_shipping)],
     fulfillment_factory: Annotated[Callable[[], Any] | None, Depends(_fulfillment)],
@@ -185,7 +185,7 @@ def shop_today(
             if outputs is not None and running else ({}, {})
         downtimes = SqlAlchemyDowntimeRepository(uow.session).open_all()
         fitters = sorted(
-            (item for item in operators if item.active and item.shop_worker),
+            (item for item in operators if item.installer),
             key=lambda item: item.name.casefold(),
         )
         sessions = _current_sessions(uow.session, [item.id for item in fitters])

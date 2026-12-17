@@ -375,6 +375,19 @@ def _own_production_stamp(data: GrnLabelData) -> StampState | None:
     return None
 
 
+# An old balance (OLD, 0266) was never inspected: no «ГОДЕН» on its label, the stamp's box says so in words.
+OLD_STAMP = StampState(word="БЕЗ ВК")
+OLD_QUALITY = "БЕЗ ВК · старый остаток"
+
+
+def _old_stamp(data: GrnLabelData) -> StampState | None:
+    """OLD without a decision («ВК не требуется») prints «БЕЗ ВК» instead of a stamp; a later quarantine or reject keeps
+    its word."""
+    if data.category == "OLD" and data.quality_state in (None, "NOT_REQUIRED"):
+        return OLD_STAMP
+    return None
+
+
 def lot_stamp(quality_state: str | None) -> StampState:
     return _LOT_STAMPS.get(quality_state or "", NO_STAMP)
 
@@ -430,6 +443,9 @@ def _grn_values(data: GrnLabelData) -> dict[str, str]:
         "RELEASED": "ГОДЕН ✓", "IQH": "КАРАНТИН", "QTN": "КАРАНТИН", "PNC": "НЕ ГОДЕН", "REJECTED": "НЕ ГОДЕН",
         "NOT_REQUIRED": "ВК не требуется",
     }.get(data.quality_state, "ВК: неизвестно")
+    if data.category == "OLD" and data.quality_state in (None, "NOT_REQUIRED"):
+        quality = OLD_QUALITY
+
     labels = {
         "PAM": (("purpose", "Назначение"), ("equipment", "Оборудование")),
         "GOS": (("purpose", "Назначение"),),
@@ -490,7 +506,7 @@ def lot_content(data: GrnLabelData) -> LabelContent:
     # Owner 01.12: a lot's quantity is dynamic and is never printed, even by an old saved template that asks for it.
     values["quantity"] = ""
     return LabelContent("lot", data.grn, values, data.category, data.grn_id, data.grn_number,
-                        _source(data), _own_production_stamp(data) or lot_stamp(data.quality_state))
+                        _source(data), _own_production_stamp(data) or _old_stamp(data) or lot_stamp(data.quality_state))
 
 
 def intake_content(data: GrnLabelData, project: str, item_index: str) -> LabelContent:

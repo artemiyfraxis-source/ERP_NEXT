@@ -242,6 +242,15 @@ def test_a_difference_without_a_name_of_its_own_is_still_named():
     assert fields == ["Изменены параметры сборки: fancy", "Изменены параметры сборки: extra"]
 
 
+def test_generator_rules_version_is_named_and_absent_on_both_sides_is_no_change():
+    """PR 1462: `build_config.genRules` — версия правил генератора. У старой карты её нет ни до, ни после пересборки — изменений
+    нет; перевод карты на новые правила назван по-русски."""
+    old = {"operations": [], "build_config": {"partQty": 10}}
+    assert issued_document_changes(old, {"operations": [], "build_config": {"partQty": 10}}) == []
+    fields = [item["field"] for item in issued_document_changes(old, {"operations": [], "build_config": {"partQty": 10, "genRules": 2}})]
+    assert fields == ["Изменены параметры сборки: правила генератора"]
+
+
 # ── accepted warnings ──
 
 def test_accepted_warnings_are_stored_with_the_servers_who_and_when(drafts_api):  # noqa: F811

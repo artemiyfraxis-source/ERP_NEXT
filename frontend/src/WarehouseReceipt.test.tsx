@@ -924,6 +924,23 @@ it("several files are uploaded one by one and merged once", async () => {
   expect(merge[0].body).toEqual({ files: ["f1.pdf", "f2.pdf", "f3.pdf"] });
 });
 
+it("OLD · старые остатки (без документов): offered for all rows and per row, sent as OLD without a УПД", async () => {
+  const calls = mockApi();
+  await openSupply();
+  const all = screen.getByLabelText("Категория ГРН для всех строк") as HTMLSelectElement;
+  expect([...all.options].map((option) => option.textContent)).toContain("OLD · старые остатки (без документов)");
+  fireEvent.change(all, { target: { value: "OLD" } });
+  type("Артикул", "OLD-1");
+  type("Кол-во", "3");
+  chooseCategories();
+  showMoreColumns();
+  const row = screen.getByLabelText("Категория ГРН, строка 1") as HTMLSelectElement;
+  expect([...row.options].map((option) => option.value)).toContain("OLD");
+  acceptAll();
+  await waitFor(() => expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(true));
+  expect(calls.find((call) => call.path.endsWith("/accept"))!.body).toMatchObject({ article: "OLD-1", grn_category: "OLD" });
+});
+
 /** What a row needs besides the article and quantity: «Тип», «Наименование», «Ед.», «Место» and the delivery's
  *  № УПД («—» when a test has no УПД). Only empty fields are filled; the ГРН category is the delivery's (PPM). */
 function chooseCategories() {

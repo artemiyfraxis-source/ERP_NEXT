@@ -47,6 +47,7 @@
 .psk-status.ok { color: var(--tone-ok); }
 .psk-status.warn { color: var(--tone-warn); }
 .psk-empty { padding: 24px 0; color: var(--muted-foreground); }
+.psk-empty .secondary { margin-left: 12px; }
 
 /* Календарь цеха: то же окно (шапка с ×, закреплённая строка действий), поля смены и отсутствия. */
 .pcal-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px 16px; }

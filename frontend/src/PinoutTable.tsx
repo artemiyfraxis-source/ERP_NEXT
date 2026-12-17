@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { plural, type PinUnit } from "./pinoutCheck";
-import { connName, firstFreePin, occupiedPins, type EndValue, type PinConn, type PinRow, type SpliceLine } from "./tcGenPinTable";
+import { connName, firstFreePin, occupiedPins, pinSpan, type EndValue, type PinConn, type PinRow, type SpliceLine } from "./tcGenPinTable";
 import { lengthValue_, parseNumberInput_, sameWireEnd, type Side, type WireEnd, type TopologyMaterial, type TubePlacement } from "./tcGenLogic";
 import { NumInput } from "./GenControls";
 import "./pinTable.css";
@@ -22,7 +22,10 @@ export type SleeveControl = {
   onChange: (spliceId: string, compId: string) => void;
 };
 
-export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, sleeve, methodControl, endDetails, connectorActions, onJumper, onEnd, onLength, onLabel, onSplit, onRemoveSplice, onRenameSplice }: {
+/** Число контактов разъёма в строке «Разъёмы по чертежу»: своё, из базы, по названию (подсказка) или не известно. */
+const COUNT_FROM: Record<string, string> = { name: "по названию, проверьте", "": "число контактов не известно" };
+
+export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, sleeve, methodControl, endDetails, connectorActions, onJumper, onEnd, onLength, onLabel, onPinCount, onQuickPins, onSplit, onRemoveSplice, onRenameSplice }: {
   summary: string;
   rows: PinRow[];
   conns: PinConn[];
@@ -39,11 +42,21 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
   onLength: (idx: number, mm: number) => void;
   /** Обозначение разъёма по чертежу («XS1»). */
   onLabel: (epId: string, label: string) => void;
+  /** Контактов в корпусе, заданное технологом (разъём не из базы); пусто — из базы или по названию. */
+  onPinCount?: (epId: string, value: string) => void;
+  /** «Контакты по порядку» разъёма («1-48» или таблица из чертежа): итог для строки разъёма. */
+  onQuickPins?: (epId: string, text: string, doubles?: boolean) => { note: string; error: boolean; confirm?: string };
   onSplit: (end: WireEnd) => void;
   onRemoveSplice: (id: string) => void;
   /** Своё название сростка по чертежу («Spl1»); пустое — по порядку («С1»). */
   onRenameSplice: (id: string, name: string) => void;
 }) {
+  const [quick, setQuick] = useState<Record<string, { text: string; note: string; error: boolean; confirm?: string }>>({});
+  const runQuick = (epId: string, text: string, doubles = false) => {
+    if (!onQuickPins) return;
+    const result = onQuickPins(epId, text, doubles);
+    setQuick((current) => ({ ...current, [epId]: { text: result.error ? text : "", ...result } }));
+  };
   const select = (row: PinRow, side: Side) => {
     const cell = row.cells[side];
     const sideConns = onJumper ? conns : conns.filter((c) => c.side === side);
@@ -55,7 +68,7 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
         {sideConns.map((c) => {
           const busy = occupiedPins(c, units);
           const free = firstFreePin(c, units);
-          const count = c.count > 0 ? c.count : Math.max(0, ...busy.keys()) + 1;
+          const count = pinSpan(c, rows.length);
           const own = row.cells[side].value.startsWith(`pin:${c.id}:`) ? Number(row.cells[side].value.split(":")[2]) : 0;
           return <optgroup key={c.id} label={`${connName(c)}${c.conn ? ` · ${c.conn}` : ""}`}>
             {free != null && <option value={`pin:${c.id}:auto`}>{`${connName(c)} · первый свободный (${free})`}</option>}
@@ -81,12 +94,33 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
       <span className="pt-summary" role="status" aria-live="polite">{summary}</span>
     </div>
     <div className="pt-conns" role="group" aria-label="Разъёмы по чертежу">
-      {conns.map((c) => <div className="pt-conn" key={c.id} id={`pinout-table-${c.id}`}>
-        <b className="ep-badge">{c.key}</b>
-        <input aria-label={`Обозначение разъёма ${c.key}`} autoComplete="off" spellCheck={false} value={c.designation} placeholder="XS1, XP1…" onChange={(event) => onLabel(c.id, event.target.value)} />
-        <span className="pt-conn-art" title={c.conn}>{c.conn || "разъём не выбран"}</span>
-        {connectorActions?.(c.id)}
-      </div>)}
+      {conns.map((c) => {
+        const q = quick[c.id];
+        const name = connName(c);
+        return <div className="pt-conn" key={c.id} id={`pinout-table-${c.id}`} style={onQuickPins ? { flexBasis: "100%", flexWrap: "wrap" } : undefined}>
+          <b className="ep-badge">{c.key}</b>
+          <input aria-label={`Обозначение разъёма ${c.key}`} autoComplete="off" spellCheck={false} value={c.designation} placeholder="XS1, XP1…" onChange={(event) => onLabel(c.id, event.target.value)} />
+          <span className="pt-conn-art" title={c.conn}>{c.conn || "разъём не выбран"}</span>
+          {connectorActions?.(c.id)}
+          {onPinCount && <>
+            <NumInput integer min={1} style={{ width: 56 }} aria-label={`Контактов в разъёме ${name}`}
+              title={c.countFrom === "base" ? `Контактов в корпусе: ${c.count}, из базы разъёмов` : "Контактов в корпусе: разъём не из базы — задайте по чертежу"}
+              value={c.own || ""} placeholder={c.countFrom && c.countFrom !== "own" && c.count ? String(c.count) : "—"} onChange={(event) => onPinCount(c.id, event.target.value)} />
+            {(c.countFrom === "name" || c.countFrom === "") && <small className="tone-warn" style={{ fontWeight: 600 }}>{c.countFrom === "name" ? `${c.count} — ${COUNT_FROM.name}` : COUNT_FROM[""]}</small>}
+          </>}
+          {onQuickPins && <>
+            <input aria-label={`Контакты по порядку ${name}`} autoComplete="off" spellCheck={false} style={{ width: 96, fontWeight: 400 }}
+              title="«1-48», «2, 5, 3» — по порядку на жилы без контакта этой стороны; таблица из чертежа (№ провода и контакт) — вставкой"
+              placeholder={c.count ? `1-${c.count}` : "1-6, 8"} value={q?.text ?? ""}
+              onChange={(event) => setQuick((current) => ({ ...current, [c.id]: { text: event.target.value, note: "", error: false } }))}
+              onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); runQuick(c.id, event.currentTarget.value); } }}
+              onPaste={(event) => { const text = event.clipboardData.getData("text"); if (/[\n\t]/.test(text.trim())) { event.preventDefault(); runQuick(c.id, text); } }} />
+            <button type="button" className="secondary small" disabled={!(q?.text || "").trim()} onClick={() => runQuick(c.id, q?.text || "")}>Расставить</button>
+            {q?.note && <small className={q.error ? "tone-danger" : "tone-ok"} role={q.error ? "alert" : "status"}>{q.note}</small>}
+            {q?.confirm && <button type="button" className="secondary small" onClick={() => runQuick(c.id, q.text, true)}>{q.confirm}</button>}
+          </>}
+        </div>;
+      })}
     </div>
     <div className="pt-scroll">
       <table className="pt-table">
@@ -108,6 +142,7 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
               {endDetails?.(row, "A")}{endDetails?.(row, "B")}
             </td></tr>,
             row.problems.length > 0 && <tr key={`${row.key}!`} className="pt-note"><td /><td colSpan={4}>{row.problems.map((text) => <span className="tone-danger" key={text}>{text}</span>)}</td></tr>,
+            (row.notes?.length ?? 0) > 0 && <tr key={`${row.key}i`} className="pt-note"><td /><td colSpan={4}>{row.notes!.map((text) => <span className="tone-info" key={text}>{text}</span>)}</td></tr>,
           ])}
         </tbody>
       </table>

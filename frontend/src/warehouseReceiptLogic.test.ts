@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
-  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn,
+  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn, oldProblem,
 } from "./warehouseReceiptLogic";
 import type { WarehouseReceipt, WarehouseReceiptScan, WarehouseReceiptRule } from "./api";
 
@@ -365,6 +365,16 @@ it("a row's state: the delivery's category unless its own, the УПД wait, a se
   expect(rowState({ ...ok, error: "Места 9Z9 нет" }, [], header, "/scan", ppm)).toMatchObject({ kind: "problem", server: true, problem: { text: "Места 9Z9 нет", cells: [] } });
   expect(rowState(emptyLine(), [], header, "", ppm)).toEqual({ kind: "blank" });
   expect(rowState({ ...ok, accepted: { lotId: "l", grn: "G", place: "2B5", labels: 1, labelError: "" } }, [], header, "", ppm)).toEqual({ kind: "done" });
+});
+
+it("OLD — старый остаток без документов: no УПД wait; a delivery with a УПД or an invoice is a purchase", () => {
+  const old = { grn_category: "OLD" as const, grn_context: {}, expiry_required: false };
+  const ok = filled({ article: "A", quantity: "1", unit: "шт", item_type: "Соединитель", name: "Разъём", place: "2B5" });
+  expect(rowState(ok, [], emptyHeader(), "", old)).toEqual({ kind: "ready" });
+  expect(rowState(ok, [], { ...emptyHeader(), upd_number: "—" }, "", old)).toEqual({ kind: "ready" });
+  expect(oldProblem({ ...emptyHeader(), upd_number: "123" })).toMatch(/^У поставки есть УПД № 123: это покупка/);
+  expect(oldProblem({ ...emptyHeader(), invoice_number: "СЧ-45" })).toMatch(/^У поставки есть счёт № СЧ-45/);
+  expect(rowState(ok, [], { ...emptyHeader(), upd_number: "123" }, "/scan", old)).toMatchObject({ kind: "problem", header: true });
 });
 
 it("Enter in «Место» copies it to the following filled rows without a place, never to blank or accepted rows", () => {

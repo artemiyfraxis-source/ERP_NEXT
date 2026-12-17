@@ -119,6 +119,10 @@ export type Endpoint = {
    *  собирается после усадки ТУТ на чашках. Нет поля — по типу разъёма (housingDefault_: D-Sub, круглые, коаксиальные). */
   housingOn?: boolean;
   pins?: Record<number, string>;
+  /** Контактов в корпусе, заданное технологом («50»): разъём не из базы разъёмов (e1, 17.12). Пусто — из базы или по названию. */
+  pinCount?: string;
+  /** ТУТ на чашки этого паяльного разъёма — строка состава (b6, 17.12). Пусто — подбор по Ø провода (solderTutPick_). */
+  tutMat?: string;
   /** «Распиновка проверена»: подпись проверенной распиновки (pinoutCheck.ts); другая подпись — флаг снят. */
   pinChecked?: string;
   /** Терминал выбран генератором по разъёму (terminalPick.ts); false — выбран вручную, генератор его не трогает. */
@@ -338,6 +342,10 @@ export function endJoined(S: Pick<GenState, "splices" | "tails">, idx: number, u
 }
 
 export type GenState = {
+  /** Версия правил генератора, по которым собрана форма (GEN_RULES_). Нет поля — правила до 17.12: снимок выданной карты,
+   *  открытый и не тронутый, собирается байт в байт как раньше («Пересобрать» без правок ревизию не выпускает, #1364).
+   *  Новая форма и первая настоящая правка технолога ставят текущую версию. */
+  genRules?: number;
   /** «Взять марку из БД» (14.12.2026): артикул строки состава (`compMarkKey`; id строки позиционный — `kit-N` — и сдвигается
    *  вместе с составом) → марка БД.ПРОВ, которую технолог принял вместо написанного в
    *  составе наименования («ПВВС 4x0,35» → «ПВВС 4×0,35 PVC»). Состав в расчёте не меняется — меняется то, что уйдёт в карту. */
@@ -1038,6 +1046,65 @@ export function parseDecimal_(s: unknown): number {
 }
 const num0 = (s: unknown) => parseDecimal_(s) || 0;
 const qtyNum = (c: Comp) => Number(String(c.qty).replace(",", ".")) || 0;
+/** Версия правил генератора (17.12, PR 1462): обозначение разъёма вместо «А1» и «X9 «X8»» в названиях, ТУТ на чашки по Ø
+ *  провода, состав вне операций целиком. Сборка без версии (`GenState.genRules`) идёт по прежним правилам. */
+export const GEN_RULES_ = 2;
+/** Строка окна «Перевести на новые правила»: что (по-русски, с операцией и разъёмом), было, станет; `path` — место в build_config. */
+export type RulesChange = { what: string; before: string; after: string; path: string;
+  /** Строки одной операции, где артикул и название меняются одинаково, — одной строкой: все места в build_config. */
+  paths?: string[] };
+/** Строки окна перевода с тем же местом и тем же «было → станет», отличающиеся только «артикул / название», — одной строкой. */
+export function mergeRulesRows_(rows: RulesChange[]): RulesChange[] {
+  const base = (what: string) => what.replace(/ · (?:артикул|название)$/, "").replace(/, название$/, "");
+  const groups = new Map<string, RulesChange[]>();
+  rows.forEach((row) => { const key = `${base(row.what)}\u0001${row.before}\u0001${row.after}`; groups.set(key, [...(groups.get(key) || []), row]); });
+  return [...groups.values()].map((list) => (list.length === 1 ? list[0]
+    : { what: base(list[0].what), before: list[0].before, after: list[0].after, path: list[0].path, paths: list.map((r) => r.path).filter(Boolean) }));
+}
+const RULES_FIELD_RU_: Record<string, string> = { label: "название", branch: "ветвь", tutArt: "трубка", tutName: "трубка, название", tutParts: "отрезки трубок",
+  tutSegs: "отрезки трубки", tutCount: "трубок, шт", shrinkMaterials: "материал усадки", name: "название", item: "что передаётся", marks: "метки",
+  art: "артикул", len: "длина, мм", count: "шт" };
+const rulesText_ = (v: unknown) => (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v)).slice(0, 400);
+/** Отличия двух сборок по листьям: списки операций — по `opKey`, блоки ПФ — по `key`, прочие списки — по месту. */
+export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string> = new Map()): RulesChange[] {
+  const out: RulesChange[] = [];
+  type Ctx = { op?: string; pf?: Map<string, string>; edge?: string };
+  const blocks = (cfg: unknown) => new Map(((((cfg as { route?: { blocks?: Array<{ key: string; name?: string }> } })?.route?.blocks) || []).map((x) => [x.key, x.name || x.key])));
+  const pfNames = blocks(a);
+  const walk = (x: unknown, y: unknown, path: string[], ctx: Ctx) => {
+    if (JSON.stringify(x) === JSON.stringify(y)) return;
+    const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+    if (isObj(x) && isObj(y)) { for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) walk(x[k], y[k], [...path, k], ctx); return; }
+    if (Array.isArray(x) && Array.isArray(y) && x.length === y.length) {
+      x.forEach((item, i) => {
+        const other = y[i] as Record<string, unknown> | undefined;
+        const row = item as Record<string, unknown> | undefined;
+        if (row && typeof row === "object" && "opKey" in row) walk(item, other, [...path, `[${String(row.opKey)}]`], { ...ctx, op: String(row.label || opNames.get(String(row.opKey)) || row.opKey) });
+        else if (row && typeof row === "object" && "key" in row && path[path.length - 1] === "blocks") walk(item, other, [...path, `[${String(row.key)}]`], { ...ctx, op: undefined });
+        else if (row && typeof row === "object" && "from" in row && "to" in row && path[path.length - 1] === "edges") walk(item, other, [...path, `[${i}]`], { ...ctx, edge: `«${pfNames.get(String(row.from)) || row.from}» → «${pfNames.get(String(row.to)) || row.to}»` });
+        else walk(item, other, [...path, `[${i}]`], ctx);
+      });
+      return;
+    }
+    const last = path[path.length - 1] || "";
+    const field = RULES_FIELD_RU_[last] || last;
+    const inner = path.slice(path.findIndex((p) => p.startsWith("[")) + 1).filter((p) => !p.startsWith("[")).map((p) => RULES_FIELD_RU_[p] || p).join(" · ");
+    const what = path[0] === "ops" ? (last === "label" ? "Название операции" : `Операция «${ctx.op}»: ${inner || field}`)
+      : path[0] === "route" && path[1] === "blocks" ? (last === "name" ? "Название ПФ" : `ПФ «${pfNames.get(path[2]?.slice(1, -1) || "") || ""}»: ${field}`)
+        : path[0] === "route" && path[1] === "edges" ? `Стрелка ПФ ${ctx.edge}: ${field}`
+          : path[0] === "connections" ? `Таблица соединений: ${path.slice(1).filter((p) => !p.startsWith("[")).join(" · ")}`
+            : `Параметры сборки: ${path.join(" · ")}`;
+    out.push({ what, before: rulesText_(x), after: rulesText_(y), path: path.join(".") });
+  };
+  walk(a, b, [], {});
+  return out;
+}
+/** Позиционное обозначение разъёма по ЕСКД в подписи формы: «X8», «XS1», «XP12», «Х3» (кириллицей) — оно; название
+ *  («GIMBAL», «PWR») и надпись метки («I3», «5») — "" (b2/b3, 17.12). */
+export function connDesignation_(label: string | null | undefined): string {
+  const text = String(label || "").trim();
+  return /^[XХ][A-ZА-ЯЁ]{0,3}\s?\d+(?:[.\-/]\d+)?$/i.test(text) ? text : "";
+}
 export function normalizeArt_(art: string) {
   return String(art || "").toLowerCase().replace(/[\s./()_-]/g, "");
 }
@@ -1360,6 +1427,29 @@ export function makeGen(D: GenData, S: GenState) {
     return allIdx.filter((i) => set.has(i));
   }
   const endKey_ = (ep: Endpoint) => sideRu_(ep.side) + endpointOrdinal_(ep);
+  /** Правила генератора с 17.12 (GEN_RULES_) или прежние — снимок выданной карты без правок. */
+  const newRules_ = () => (S.genRules || 0) >= GEN_RULES_;
+  /** Обозначение разъёма по чертежу («X8»), если оно задано и у других разъёмов такого нет: два разъёма с одним обозначением
+   *  не получают его в названиях (вопрос — designationWarnings_), идут по ключу / номеру по порядку. */
+  function designationOf_(ep: Endpoint): string {
+    const own = connDesignation_(ep.label);
+    if (!own) return "";
+    const same = S.endpoints.filter((e) => connDesignation_(e.label).toLowerCase() === own.toLowerCase());
+    return same.length > 1 ? "" : own;
+  }
+  function designationWarnings_(): string[] {
+    if (!newRules_() || (S.tab !== "inter" && S.tab !== "complex")) return [];
+    const by = new Map<string, Endpoint[]>();
+    S.endpoints.forEach((e) => { const d = connDesignation_(e.label); if (d) by.set(d.toLowerCase(), [...(by.get(d.toLowerCase()) || []), e]); });
+    return [...by.values()].filter((list) => list.length > 1).map((list) =>
+      `Обозначение ${connDesignation_(list[0].label)} у ${list.length} разъёмов (${list.map(endKey_).join(", ")}) — в названиях операций они идут по ключам; задайте разные.`);
+  }
+  /** Разъём в названиях операций (b3, 17.12): обозначение по чертежу («X8», «XS1»), если задано, иначе ключ формы «А1».
+   *  Подпись-название («GIMBAL», надпись метки «I3») — не обозначение: названия остаются с ключом, как до 17.12. */
+  const epName_ = (ep: Endpoint) => (newRules_() && designationOf_(ep)) || endKey_(ep);
+  /** Подпись разъёма в таблице соединений: «Сложная сборка» — как задана; «Межплатная» — только обозначение по чертежу
+   *  (поле появилось 17.12; подпись, оставшаяся от другой вкладки, соединения не меняет). */
+  const connLabel_ = (ep: Endpoint) => (isComplex_() ? (ep.label || "").trim() : newRules_() ? designationOf_(ep) : "");
 
   /** Соединения жила за жилой: у k-й жилы провода — её контакт на первом разъёме (А раньше В) ↔ её контакт на каждом
    *  следующем разъёме. Жилы одного кабеля расходятся по разъёмам стороны (жилы 1–10 → В1, 11–19 → В2); жила с контактом
@@ -1377,7 +1467,7 @@ export function makeGen(D: GenData, S: GenState) {
     const ordered = (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side));
     const end = (ep: Endpoint, pin: number): ConnectionEnd => {
       const conn = getCompById(ep.connId);
-      return { end: endKey_(ep), conn: conn ? (conn.art || conn.name || "") : "", label: isComplex_() ? (ep.label || "").trim() : "", pin };
+      return { end: endKey_(ep), conn: conn ? (conn.art || conn.name || "") : "", label: connLabel_(ep), pin };
     };
     activeWires_().forEach((w) => {
       const ends = ordered.filter((ep) => routedWireIdxs_(ep).includes(w.idx))
@@ -1392,9 +1482,11 @@ export function makeGen(D: GenData, S: GenState) {
       // чертёж» строку не найдёт. У проводов и кабелей без цветов связь записывается как до 10.12 — конфигурация выданных
       // карт не меняется и «Пересобрать» без правок не выпускает ревизию (#1364).
       const located = colors.some(Boolean);
-      let paired = 0, shared = 0;
+      let paired = 0, shared = 0, lonely = 0;
       for (let k = 0; k < n; k++) {
         const at = ends.filter((x) => x.cores[k] != null);
+        // Жила только на одном разъёме — без пары (экран, заземлённый с одного конца, — не ошибка).
+        if (at.length === 1 && !isShieldPos_(w, k)) lonely++;
         if (at.length < 2) continue;
         shared++;
         // Экран на контактах двух разъёмов — тоже соединение; на одном (заземлён с одного конца) — не ошибка.
@@ -1412,7 +1504,9 @@ export function makeGen(D: GenData, S: GenState) {
       const [from, ...rest] = ends;
       const count = (x: typeof from) => x.cores.filter((p, k) => p != null && !isShieldPos_(w, k)).length;
       const onRest = rest.reduce((s, x) => s + count(x), 0);
-      if (paired !== count(from) || paired < Math.max(...ends.map(count))) {
+      // Жилы кабеля разведены по нескольким разъёмам стороны (А1 — жилы 1–6, А2 — 7–12 … ↔ В1…В4): первый разъём держит
+      // не все жилы, и сравнивать с ним нечего. Предупреждение — только когда у какой-то жилы действительно нет пары (b10, 17.12).
+      if (lonely > 0 && (paired !== count(from) || paired < Math.max(...ends.map(count)))) {
         warnings.push(`${wire || "Провод"}: на ${endKey_(from.ep)} ${count(from)} конт., на ${rest.map((x) => endKey_(x.ep)).join(" + ")} ${onRest} — ` +
           `соединения по порядку только для ${paired}.`);
       }
@@ -1567,7 +1661,7 @@ export function makeGen(D: GenData, S: GenState) {
       .flatMap((x) => {
         const ep = x.eps[0], comp = getCompById(x.w.compId), conn = ep.connId ? getCompById(ep.connId) : null;
         const wire = `${comp ? comp.art || comp.name || "Кабель" : "Кабель"} · экран`;
-        const to = { end: endKey_(ep), conn: conn ? conn.art || conn.name || "" : "", label: isComplex_() ? (ep.label || "").trim() : "" };
+        const to = { end: endKey_(ep), conn: conn ? conn.art || conn.name || "" : "", label: connLabel_(ep) };
         return Array.from({ length: x.shields }, (_, c) => ({ wire, wirePos: posOf.get(x.w.idx) ?? -1, unit: unitCount_(x.w) + c, to }));
       }));
   }
@@ -1584,6 +1678,85 @@ export function makeGen(D: GenData, S: GenState) {
     });
     const plain = all.filter((c) => !/ттк/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
     return plain[0] || all[0] || null;
+  }
+  /** Трубки состава для ТУТ на чашки паяльного разъёма: ТУТ (ТТК — только если ТУТ нет), как bomTut_. */
+  function solderTutCandidates_(): Comp[] {
+    const all = comps().filter((c) => {
+      const s = `${c.type || ""} ${c.name || ""} ${c.art || ""}`;
+      return /тут|ттк|термоусад|трубк|shrink/i.test(s) && !notShrink_(s);
+    });
+    const plain = all.filter((c) => !/ттк/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
+    return plain.length ? plain : all;
+  }
+  /** Провода по чашкам паяльного разъёма: контакт → провода (строки «Кабели»), без концов, чья чашка закрыта трубкой «по месту». */
+  function cupWires_(ep: Endpoint, replaced: Set<string> = new Set()): Map<number, WireEntry[]> {
+    const routed = new Set(routedWireIdxs_(ep));
+    const out = new Map<number, WireEntry[]>();
+    activeWires_().filter((w) => routed.has(w.idx)).forEach((w) => {
+      const pins = topologyOn_() ? physicalPinsAt_(ep, w).filter((p) => !replaced.has(wireEndKey(p.end))).map((p) => p.pin)
+        : corePinsOf_(ep, w.idx).filter((p): p is number => p != null);
+      pins.forEach((pin) => out.set(pin, [...(out.get(pin) || []), w]));
+    });
+    return out;
+  }
+  /** Ø изоляции проводов, что приходят на разъём (в чашки), мм: самый толстый, самый тонкий и провода, чей Ø не известен.
+   *  Кабель в оболочке — в чашки идут его жилы, а Ø жил в базах нет: он не известен (не наружный Ø оболочки — 1462, U/UTP
+   *  Cat5e Ø 5,6 давал ТУТ 8/4 на жилы 0,6 мм). */
+  function epWireDia_(ep: Endpoint): { max: number; min: number; unknown: string[] } {
+    const routed = new Set(routedWireIdxs_(ep));
+    const known: number[] = [], unknown: string[] = [];
+    activeWires_().filter((w) => routed.has(w.idx)).forEach((w) => {
+      const c = getCompById(w.compId);
+      const name = c ? c.art || c.name || "" : "провод";
+      const dia = !c ? 0 : isJacketedCable_(w) || wireCores_(w) > 1 ? 0 : compWireDia_(c).dia || cableRecOf_(c)?.od || 0;
+      if (dia > 0) known.push(dia); else if (!unknown.includes(name)) unknown.push(isJacketedCable_(w) || wireCores_(w) > 1 ? `жил ${name}` : name);
+    });
+    // Два провода в одной чашке (1462): трубка одна на чашку — она должна налезть на пучок из обоих (Ø — сумма Ø проводов).
+    const diaOf = (w: WireEntry) => { const c = getCompById(w.compId); return !c || isJacketedCable_(w) || wireCores_(w) > 1 ? 0 : compWireDia_(c).dia || cableRecOf_(c)?.od || 0; };
+    const bundles = [...cupWires_(ep).values()].filter((list) => list.length > 1).map((list) => list.reduce((sum, w) => sum + diaOf(w), 0));
+    return { max: Math.max(0, ...known, ...bundles), min: known.length ? Math.min(...known) : 0, unknown };
+  }
+  /** ТУТ на чашки разъёма (b6, 17.12; на 389К.3 бралась первая ТУТ состава — 16/8 вместо 2/1). Правила до 17.12 (сборка без
+   *  отметки `genRules`, не тронутая технологом) — первая ТУТ состава, как было (пересборка без правок — та же карта).
+   *  Новые правила: выбранная технологом у разъёма, если это ТУТ состава (иначе — вопрос); иначе единственная ТУТ состава;
+   *  иначе та, что налезает на самый толстый провод и садится на него (Ø до усадки ≥ Ø, после — ≤). Подходят несколько, не
+   *  подходит ни одна, Ø не известен или трубка не держит самый тонкий провод — `note`, вопрос технологу: молча не выбирается.
+   *  Размер чашки в базах не хранится — только Ø провода. */
+  function solderTutPick_(ep: Endpoint): { comp: Comp | null; note: string; options: Comp[] } {
+    const options = solderTutCandidates_();
+    if (!newRules_()) return { comp: bomTut_(), note: "", options };
+    const name = (c: Comp | null) => (c ? c.art || c.name || "" : "");
+    const mm = (v: number) => String(Math.round(v * 100) / 100).replace(".", ",");
+    let ownNote = "";
+    if (ep.tutMat) {
+      const own = getCompById(ep.tutMat);
+      if (own && options.includes(own)) return { comp: own, note: "", options };
+      ownNote = own ? `выбранная «${name(own)}» — не ТУТ состава; ` : "выбранной трубки нет в составе; ";
+    }
+    if (options.length <= 1) return { comp: options[0] || null, note: ownNote ? `${ownNote}взята ${name(options[0] || null) || "—"}` : "", options };
+    const first = bomTut_();
+    const dia = epWireDia_(ep);
+    if (dia.unknown.length || !(dia.max > 0)) {
+      return { comp: first, note: `${ownNote}Ø ${dia.unknown.length ? dia.unknown.join(", ") : "провода"} не известен — взята ${name(first)}, в составе ещё ${options.filter((c) => c !== first).map(name).join(", ")}`, options };
+    }
+    const sizeOf = (c: Comp) => markTubeSize(`${c.art || ""} ${c.name || ""}`) || markTubeSize(c.name || "");
+    const fit = options.filter((c) => { const size = sizeOf(c); return !!size && size.before >= dia.max - 1e-9 && size.after <= dia.max + 1e-9; });
+    const thin = (c: Comp | null) => { const size = c ? sizeOf(c) : null; return size && dia.min < dia.max && size.after > dia.min + 1e-9 ? `; на тонком проводе Ø ${mm(dia.min)} мм ${name(c)} не держит (после усадки ${mm(size.after)} мм)` : ""; };
+    if (fit.length === 1) { const note = `${ownNote}${thin(fit[0])}`.replace(/^; /, ""); return { comp: fit[0], note, options }; }
+    if (!fit.length) return { comp: first, note: `${ownNote}ни одна ТУТ состава не садится на провод Ø ${mm(dia.max)} мм — взята ${name(first)}`, options };
+    const picked = first && fit.includes(first) ? first : fit[0];
+    return { comp: picked, note: `${ownNote}на провод Ø ${mm(dia.max)} мм подходят ${fit.map(name).join(", ")} — взята ${name(picked)}${thin(picked)}`, options };
+  }
+  const solderTutOf_ = (ep: Endpoint) => solderTutPick_(ep).comp;
+  /** Трубки на чашках всех паяльных разъёмов с «ТУТ на каждый провод». */
+  const solderTuts_ = () => [...new Set(S.endpoints.filter((e) => e.method === "solder" && !e.tutOff).map(solderTutOf_).filter((c): c is Comp => !!c))];
+  /** Вопросы технологу по ТУТ на чашки: «ТУТ на чашки X9: … — выберите трубку у разъёма». */
+  function solderTutWarnings_(): string[] {
+    if (S.tab !== "inter" && S.tab !== "complex") return [];
+    return S.endpoints.filter((e) => e.method === "solder" && !e.tutOff && !!e.connId).flatMap((e) => {
+      const { note } = solderTutPick_(e);
+      return note ? [`ТУТ на чашки ${epName_(e)}: ${note}. Выберите трубку у разъёма.`] : [];
+    });
   }
   /** Строки листа, годные в термоусадку поверх разъёма: ТТК и ТУТ (без защитных трубок). */
   function shrinkCandidates_() {
@@ -1639,7 +1812,7 @@ export function makeGen(D: GenData, S: GenState) {
   function busyTubes_(): Set<Comp> {
     const busy = new Set<Comp>();
     S.endpoints.forEach((e) => { const sh = shrinkOf_(e); if (sh) busy.add(sh.comp); });
-    if (S.endpoints.some((e) => e.method === "solder" && !e.tutOff)) { const t = bomTut_(); if (t) busy.add(t); }
+    solderTuts_().forEach((t) => busy.add(t));
     const cap = capTube_(); if (cap) busy.add(cap);
     const spl = spliceEnds_() ? getCompById(S.spl.tutMat) : null; if (spl) busy.add(spl);
     if (S.hs.enabled) S.hs.rows.forEach((r) => { const c = getCompById(r.compId); if (c && (parseInt(r.cnt, 10) || 0) > 0) busy.add(c); });
@@ -1688,11 +1861,11 @@ export function makeGen(D: GenData, S: GenState) {
   }
   const markComps_ = () => comps().filter((c) => /маркир/i.test(`${c.type || ""} ${c.name || ""}`));
   function harnessSleeveComps_() {
-    const solderTut = S.endpoints.some((e) => e.method === "solder" && !e.tutOff) ? bomTut_() : null;
+    const solderTut = new Set(solderTuts_());
     const connSleeves = new Set([...S.endpoints.map((e) => shrinkOf_(e)?.comp), ...jacketShrinkItems_().map((x) => x.comp)].filter(Boolean));
     return comps().filter((c) => {
       const s = `${c.type || ""} ${c.name || ""} ${c.art || ""}`;
-      return c !== solderTut && !connSleeves.has(c) && /ттк|тут|термоусад|трубк|shrink/i.test(s) && !notShrink_(s);
+      return !solderTut.has(c) && !connSleeves.has(c) && /ттк|тут|термоусад|трубк|shrink/i.test(s) && !notShrink_(s);
     });
   }
   const rjEndsInBom_ = () => comps().filter((c) => /^соед/i.test(c.type || "") && isRjConn_(c))
@@ -3142,7 +3315,7 @@ export function makeGen(D: GenData, S: GenState) {
         materials = tubeMaterials_([op.opKey.startsWith("coaxHeatTtk") ? coaxBomTtk_()
           : op.endTut ? coaxEndTutComp_()
             : S.coax.markMaterial === "tape" || op.protective ? coaxMarkDefaults(comps()).protect : coaxBomTut_()]);
-      } else if (["insTut", "heatTut"].includes(op.opKey)) materials = tubeMaterials_([bomTut_()]);
+      } else if (["insTut", "heatTut"].includes(op.opKey)) materials = tubeMaterials_(solderTuts_().length ? solderTuts_() : [bomTut_()]);
       else if (/^(insSpl|heatSpl)\d*$/.test(op.opKey)) materials = tubeMaterials_([spliceTube_()?.comp]);
       else if (op.opKey.startsWith("heatShr")) materials = tubeMaterials_([sleeveItems_().conn
         .find((item) => item.ep.side === op.side && endpointOrdinal_(item.ep) === op.ord)?.comp]);
@@ -3208,7 +3381,7 @@ export function makeGen(D: GenData, S: GenState) {
     const conn: Array<{ ep: Endpoint; tag: string; comp: Comp; len: string }> = [];
     (["A", "B"] as Side[]).forEach((side) => endpointsOnSide_(side).forEach((ep) => {
       const sh = shrinkOf_(ep);
-      if (sh) conn.push({ ep, tag: endKey_(ep), ...sh });
+      if (sh) conn.push({ ep, tag: epName_(ep), ...sh });
     }));
     const jacket = jacketShrinkItems_();
     const harness = harnessSleeves_();
@@ -3254,7 +3427,7 @@ export function makeGen(D: GenData, S: GenState) {
     byComp(it.conn).forEach((g) => parts.push(`${tube(g[0].comp)} поверх разъёма ${g.map((x) => x.tag).join(", ")} — ${g.length} шт`));
     it.harness.forEach((s) => parts.push(`${s.comp.art || s.comp.name} ${allRjEndpoints_() ? "на кабель под хвостовики RJ" : "на жгут"} — ${s.cnt} шт`));
     const tubes = parts.length;
-    it.housings.forEach((ep) => { const c = getCompById(ep.connId); parts.push(`детали корпуса ${endKey_(ep)}${c ? ` (${c.art || c.name})` : ""}`); });
+    it.housings.forEach((ep) => { const c = getCompById(ep.connId); parts.push(`детали корпуса ${epName_(ep)}${c ? ` (${c.art || c.name})` : ""}`); });
     if (!parts.length) return null;
     const sides = (["A", "B"] as Side[]).filter((side) => endpointsOnSide_(side).length).map(sideRu_);
     const where = sides.length === 2 ? " (стороны А и В)" : sides.length ? ` (сторона ${sides[0]})` : "";
@@ -3327,7 +3500,9 @@ export function makeGen(D: GenData, S: GenState) {
     const ops: OpSpec[] = [];
     const activeWires = activeWires_();
     let solderEnds = 0;
-    const tutByLen: Record<string, number> = {};
+    // ТУТ на чашки — трубкой каждого разъёма (b6, 17.12): выбранной технологом у разъёма или подобранной по Ø провода. Разъёмы
+    // с одной трубкой — одной группой; одна группа на всё изделие (как до 17.12) даёт ту же резку, что и раньше.
+    const tutGroups: Array<{ comp: Comp | null; ends: number; byLen: Record<string, number> }> = [];
     S.endpoints.forEach((e) => {
       if (e.method !== "solder" || e.tutOff) return;
       const routed = routedWireIdxs_(e);
@@ -3338,14 +3513,21 @@ export function makeGen(D: GenData, S: GenState) {
         const at = physicalAt_(t.target.end);
         return at.kind === "pin" && at.epId === e.id;
       }).map((t) => wireEndKey((t.target as { end: WireEnd }).end)) : [];
-      const n = activeWires.filter((w) => routed.includes(w.idx)).reduce((s, w) => s + endUnits_(e, w) + shieldPinsAt_(e, w).length, 0) - new Set(replaced).size;
+      const n0 = activeWires.filter((w) => routed.includes(w.idx)).reduce((s, w) => s + endUnits_(e, w) + shieldPinsAt_(e, w).length, 0) - new Set(replaced).size;
+      // Правила 17.12 (1462): ТУТ — одна на чашку, поверх чашки и обоих проводов, а не на каждый провод: второй провод в той
+      // же чашке своей трубки не получает. Прежние правила — по проводу, как было.
+      const n = newRules_() ? n0 - [...cupWires_(e, new Set(replaced)).values()].reduce((sum, list) => sum + Math.max(0, list.length - 1), 0) : n0;
       if (!n) return;
       solderEnds += n;
+      const comp = solderTutOf_(e);
+      let group = tutGroups.find((x) => x.comp === comp);
+      if (!group) { group = { comp, ends: 0, byLen: {} }; tutGroups.push(group); }
+      group.ends += n;
       const len = (e.tutLen || "").trim();
-      tutByLen[len] = (tutByLen[len] || 0) + n;
+      group.byLen[len] = (group.byLen[len] || 0) + n;
     });
-    if (tutByLen[""] && solderEnds > 0) {
-      const t = bomTut_();
+    tutGroups.forEach(({ comp: t, ends, byLen: tutByLen }) => {
+      if (!tutByLen[""] || !(ends > 0)) return;
       // Тот же материал уходит и на рукава поверх разъёмов — на пайку остаётся то, что за вычетом их длины.
       const shrinkM = t ? S.endpoints.reduce((sum, e) => { const sh = shrinkOf_(e); return sh && sh.comp === t ? sum + (parseLengthVal_(sh.len) || 0) / 1000 : sum; }, 0)
         + jacketShrinkItems_().reduce((sum, js) => (js.comp === t ? sum + (parseLengthVal_(js.len) || 0) * js.count / 1000 : sum), 0) : 0;
@@ -3355,12 +3537,15 @@ export function makeGen(D: GenData, S: GenState) {
       }, 0) : 0;
       const m = t ? Math.max(0, qtyNum(t) - shrinkM - placedM) : 0;
       if (m > 0) {
-        const auto = String(Math.round(m * 1000 / solderEnds));
+        const auto = String(Math.round(m * 1000 / ends));
         tutByLen[auto] = (tutByLen[auto] || 0) + tutByLen[""];
         delete tutByLen[""];
       }
-    }
-    const tutSegs = Object.keys(tutByLen).map((len) => ({ len, count: tutByLen[len] }));
+    });
+    const tutSegs = tutGroups.flatMap((g) => Object.keys(g.byLen).map((len) => ({ len, count: g.byLen[len] })));
+    // Разные трубки на чашках разных разъёмов — отрезки по трубкам (`tutParts`); одна трубка — как до 17.12, без них.
+    const tutParts = tutGroups.length > 1 ? tutGroups.flatMap((g) => Object.keys(g.byLen).map((len) => ({
+      art: g.comp ? g.comp.art || g.comp.name || "" : "", name: g.comp ? g.comp.name || g.comp.art || "" : "", count: g.byLen[len], len }))) : null;
     const crimpSides = crimpCutActiveSides_();
     const tinAtCut = crimpTinWireIdxs_(crimpSides.length === 1 ? crimpSides[0] : null);
 
@@ -3548,11 +3733,11 @@ export function makeGen(D: GenData, S: GenState) {
             ...(g.rot && g.machine ? { machine: COAX_MACHINES[g.machine].model } : {}) });
         }
       });
-      if (solderEnds > 0 && (bomTut_() || tutSegs.some((s) => s.len))) {
-        const tut = bomTut_();
+      if (solderEnds > 0 && (tutGroups.some((g) => g.comp) || tutSegs.some((s) => s.len))) {
+        const tut = tutGroups[0]?.comp ?? null;
         const segLbl = tutSegs.map((s) => (s.len ? `${s.count}×${s.len}мм` : `${s.count} шт`)).join(" + ");
         ops.push({ type: "cutTut", opKey: "cutTut", label: `Резка ТУТ — ${segLbl} (на пайку)`, tmplHint: "CUT_TUT_short", cat: "Резка",
-          tutArt: tut ? (tut.art || tut.name || "") : "", tutName: tut ? (tut.name || tut.art || "") : "", tutCount: solderEnds, tutSegs });
+          tutArt: tut ? (tut.art || tut.name || "") : "", tutName: tut ? (tut.name || tut.art || "") : "", tutCount: solderEnds, tutSegs, ...(tutParts ? { tutParts } : {}) });
         ops.push({ type: "insTut", opKey: "insTut", label: `Надеть ТУТ на провод — ${solderEnds} шт`, tmplHint: "INS_TUT", cat: "Монтаж", tutCount: solderEnds });
       }
     }
@@ -3564,11 +3749,11 @@ export function makeGen(D: GenData, S: GenState) {
       const ord = endpointOrdinal_(ep);
       const conn = ep.connId ? getCompById(ep.connId) : null;
       const term = ep.termId ? getCompById(ep.termId) : null;
-      const tag = sideRu_(side) + ord;
+      const tag = epName_(ep);
       // Конец кабеля в оболочке: разделка, экран и незадействованные жилы — один раз на сторону, у первого разъёма,
       // куда идут его жилы (жилы 1–10 → В1, 11–19 → В2 — оболочку снимают один раз).
       const mine = sideEnds[side].filter((x) => x.eps[0] === ep);
-      const tags = [...new Set(mine.flatMap((x) => x.eps.map(endKey_)))].join(", ") || tag;
+      const tags = [...new Set(mine.flatMap((x) => x.eps.map(epName_)))].join(", ") || tag;
       const count = (list: typeof mine) => list.reduce((s, x) => s + Math.max(1, Math.round(Number(x.w.qty) || 1)), 0);
       const cableOps = (how: string) => {
         const out: OpSpec[] = [];
@@ -3695,7 +3880,7 @@ export function makeGen(D: GenData, S: GenState) {
       const side = ep.side, ord = endpointOrdinal_(ep), conn = getCompById(ep.connId), tmpl = housingTmpl_(ep);
       const op: OpSpec = { type: "insHousing", opKey: "housing" + side + ord, side, ord, epId: ep.id, units: 1,
         ...(tmpl ? { tmplHint: tmpl, cat: "Монтаж корпуса" } : {}),
-        label: `Сборка корпуса после пайки ${endKey_(ep)}${conn ? ` — ${conn.art || conn.name}` : ""}${tmpl ? "" : " (норма — уточнить)"}` };
+        label: `Сборка корпуса после пайки ${epName_(ep)}${conn ? ` — ${conn.art || conn.name}` : ""}${tmpl ? "" : " (норма — уточнить)"}` };
       if (housingAt >= 0) { housingAt += 1; ops.splice(housingAt, 0, op); return; }
       const solder = ops.findIndex((o) => o.type === "solderConn" && o.epId === ep.id);
       ops.splice(solder >= 0 ? solder + 1 : ops.length, 0, op);
@@ -4275,7 +4460,23 @@ export function makeGen(D: GenData, S: GenState) {
     // Разъёмы по КД — X1, X2… подряд: сначала сторона А, потом В (владелец 16.10, 713К.4: ветви X1–X4, «А и В — X4→X6»).
     const xOrder = [...endpointsOnSide_("A"), ...endpointsOnSide_("B")];
     const xKey = (ep: Endpoint) => `X${xOrder.findIndex((e) => e.id === ep.id) + 1}`;
-    const xList = (eps: Array<Endpoint | null | undefined>) => xOrder.filter((e) => eps.some((x) => x && x.id === e.id)).map(xKey).join(", ");
+    /** Обозначение разъёма по чертежу («X8»), если оно задано, иначе номер по порядку «X9» (b2, 17.12). */
+    // Новые правила (17.12): разъём с обозначением по чертежу — им; без обозначения — номер по порядку, но не занятый чужим
+    // обозначением (1462: «X2» у А1 и номер «X2» у неподписанного А2 — два разъёма с одним именем): следующий свободный.
+    const xNames = new Map<string, string>();
+    if (newRules_()) {
+      const taken = new Set(xOrder.map(designationOf_).filter(Boolean).map((d) => d.toLowerCase()));
+      xOrder.forEach((ep, i) => {
+        const own = designationOf_(ep);
+        if (own) { xNames.set(ep.id, own); return; }
+        let n = i + 1;
+        while (taken.has(`x${n}`)) n++;
+        taken.add(`x${n}`);
+        xNames.set(ep.id, `X${n}`);
+      });
+    }
+    const xDes = (ep: Endpoint) => xNames.get(ep.id) || xKey(ep);
+    const xList = (eps: Array<Endpoint | null | undefined>) => xOrder.filter((e) => eps.some((x) => x && x.id === e.id)).map(xDes).join(", ");
 
     // ── Сростки: группы по разъёмам стороны А, с которых приходят их провода ──
     const sizes = spliceSizes_();
@@ -4388,12 +4589,18 @@ export function makeGen(D: GenData, S: GenState) {
     const blockOfEp = (ep: Endpoint | null) => (branchOf(ep) ? epKey(ep!) : FINAL);
     const markBlock = (t: MarkTube) => blockOfEp(markEp(t));
     const markTitle = (t: MarkTube) => `«${t.spec.text || t.spec.target}»`;
-    /** «X2 «I3»»: разъём по КД и его надпись — текст его маркировки, иначе подпись разъёма, если она не то же «X2»
-     *  (713К.4 КБ1: подписи разъёмов «X1»…«X4» давали «Ветвь X1 «X1»», владелец 17.10). */
+    /** «X2 «I3»»: разъём по КД и его надпись — текст его маркировки, иначе подпись разъёма, если она не обозначение
+     *  (713К.4 КБ1: подписи разъёмов «X1»…«X4» давали «Ветвь X1 «X1»», владелец 17.10). Разъём по КД — обозначение по
+     *  чертежу, если оно задано, иначе номер по порядку (b2, 17.12: было «X9 «X8»» — два номера одного разъёма). */
     const xTag = (ep: Endpoint) => {
       const own = (ep.label || "").trim();
-      const label = markTubes.find((t) => markEp(t) === ep && t.spec.text)?.spec.text || (own !== xKey(ep) ? own : "");
-      return label ? `${xKey(ep)} «${label}»` : xKey(ep);
+      const des = xDes(ep);
+      if (!newRules_()) {
+        const old = markTubes.find((t) => markEp(t) === ep && t.spec.text)?.spec.text || (own !== xKey(ep) ? own : "");
+        return old ? `${xKey(ep)} «${old}»` : xKey(ep);
+      }
+      const label = markTubes.find((t) => markEp(t) === ep && t.spec.text)?.spec.text || (own && own !== des && !designationOf_(ep) ? own : "");
+      return label && label !== des ? `${des} «${label}»` : des;
     };
 
     // ── Операции генератора: что остаётся как есть и куда ──
@@ -4430,7 +4637,7 @@ export function makeGen(D: GenData, S: GenState) {
     // «Монтаж контактов в разъём X2 «I3» — SMR-02V-B»: разъём — по КД, как в названиях ПФ.
     const mounted = (o: OpSpec): OpSpec => {
       const ep = o.type === "insTerm" ? epOfOp(o) : null;
-      const m = ep ? /^Монтаж в разъём \S+ — (.*)$/.exec(o.label) : null;
+      const m = ep ? /^Монтаж в разъём .+? — (.*)$/.exec(o.label) : null;
       return m ? { ...o, label: `Монтаж контактов в разъём ${xTag(ep!)} — ${m[1]}` } : o;
     };
     const kept = generic.filter((o) => !/^cutWire/.test(o.type) && !rebuilt(o))
@@ -4504,8 +4711,11 @@ export function makeGen(D: GenData, S: GenState) {
     sleeves.harness.forEach((x) => tubes.push({ ...tubeOf(x.comp), len: x.len, count: x.cnt, to: hsPf ? HS : FINAL }));
     const splTube = spliceTube_();
     if (splTube) groups.forEach((g) => tubes.push({ ...tubeOf(splTube.comp), len: splTube.len, count: g.splices.filter((s) => !explicitSpliceTube_(s.id)).length + g.rest, to: g.key }));
-    generic.filter((o) => o.opKey === "cutCap" || o.opKey === "cutTut").forEach((o) => (o.tutSegs || []).forEach((seg) => tubes.push({
-      art: o.tutArt || "", name: o.tutName || o.tutArt || "", len: seg.len, count: seg.count, to: o.opKey === "cutCap" ? FINAL : blockOfEp(solderEp) })));
+    // ТУТ на чашки разных разъёмов разными трубками (b6, 17.12) — отрезки по трубкам (`tutParts`); одна трубка — как раньше.
+    generic.filter((o) => o.opKey === "cutCap" || o.opKey === "cutTut").forEach((o) => (o.opKey === "cutTut" && o.tutParts
+      ? o.tutParts.map((p) => ({ art: p.art, name: p.name || p.art, len: p.len, count: p.count }))
+      : (o.tutSegs || []).map((seg) => ({ art: o.tutArt || "", name: o.tutName || o.tutArt || "", len: seg.len, count: seg.count })))
+      .forEach((piece) => tubes.push({ ...piece, to: o.opKey === "cutCap" ? FINAL : blockOfEp(solderEp) })));
     const sources: OpSpec[] = cutOps.map((o) => ({ ...o, pf: `pf-${o.opKey}` }));
     const parts = (list: Piece[]) => {
       const out: Array<{ art: string; name: string; count: number; len: string }> = [];
@@ -4663,7 +4873,7 @@ export function makeGen(D: GenData, S: GenState) {
     // Простая сборка: трубки на жгут надеваются здесь же, до пайки концов (усадка — после, ниже).
     if (hsOn && !hsPf) sleeves.harness.filter((s) => s.cnt > 0).forEach((s) => { finalOn.push(`${artOf(s.comp)} на жгут — ${s.cnt} шт`); finalPieces += s.cnt; });
     const tubesOn = finalOn.length;
-    sleeves.housings.filter((ep) => !branchOf(ep)).forEach((ep) => { const c = getCompById(ep.connId); finalOn.push(`детали корпуса ${endKey_(ep)}${c ? ` (${artOf(c)})` : ""}`); });
+    sleeves.housings.filter((ep) => !branchOf(ep)).forEach((ep) => { const c = getCompById(ep.connId); finalOn.push(`детали корпуса ${epName_(ep)}${c ? ` (${artOf(c)})` : ""}`); });
     const finalOps: OpSpec[] = [...kept.filter((o) => blockOf(o) === FINAL && prepKeys(o))];
     // При ПФ «ТУТ на месте Б» трубки изделия — своим ключом и подписью «перед разъёмами»: ключ ЭТК «на жгут» уже занят.
     if (finalOn.length) finalOps.push({ type: "insTut", opKey: hsPf ? "insSleevesB" : "insSleeves", tmplHint: "INS_TUT", cat: "Монтаж", harness: true,
@@ -4985,7 +5195,10 @@ export function makeGen(D: GenData, S: GenState) {
   }
   /** Конфиг режима + «Контроль ОТК» КБ (общий для всех режимов генератора). */
   function buildConfig(): Record<string, unknown> {
-    const cfg = buildConfigMode_();
+    const cfg0 = buildConfigMode_();
+    // Версия правил генератора — в самой сборке (1462), рядом с остальными полями: и у карты без снимка формы (пакетная
+    // сборка). Нет поля — правила до 17.12; у выданных карт его нет, и пересборка без перевода его не добавляет.
+    const cfg = S.genRules ? { ...cfg0, genRules: S.genRules } : cfg0;
     const otk = otkControl_(S);
     return otk ? { ...cfg, otkControl: otk } : cfg;
   }
@@ -5397,7 +5610,57 @@ export function makeGen(D: GenData, S: GenState) {
       ...klemmas.map((c) => line(c, "клемма, нет в БД.ТЕР")),
       ...wireComps_().filter((c) => !termRows.includes(c) && !klemmas.includes(c) && unused(c, wires)).map((c) => line(c, "провод"))];
   }
-  function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; unusedKit?: string[] } {
+  /** Прочие строки состава (трубки, оплётка, корпуса, материалы — не контакты и не провода), которых нет ни в одной операции
+   *  (b9, 17.12; 389К.3: ТВ-40, ТУТ 2/1, лак, нитки, компаунд, корпус DS1045 выпадали молча). Строка «вошла», когда её
+   *  артикул или название стоит значением в какой-нибудь операции сборки (материал трубки, оплётки, метки, разъём, корпус…).
+   *  Список — до сборки на «Проверке», каждая строка принимается с причиной и остаётся в build_config (`kitNotInOperations`). */
+  function unusedOtherRows_(cfg: Record<string, unknown>): string[] {
+    // Правила до 17.12: снимок выданной карты без правок — список не меняется (он уходит в build_config).
+    if (!newRules_() || (S.tab !== "inter" && S.tab !== "complex")) return [];
+    const used = new Set<string>();
+    const walk = (value: unknown, depth: number) => {
+      if (depth > 6 || value == null) return;
+      if (typeof value === "string") { const key = normalizeArt_(value); if (key) used.add(key); return; }
+      if (Array.isArray(value)) { value.forEach((item) => walk(item, depth + 1)); return; }
+      if (typeof value === "object") Object.values(value as Record<string, unknown>).forEach((item) => walk(item, depth + 1));
+    };
+    walk(cfg.ops, 0);
+    // Разъёмы и корпуса — по выбору разъёма в форме: монтаж в разъём несёт корпус в ЭТК сам (etk_builder).
+    S.endpoints.forEach((ep) => { const c = ep.connId ? getCompById(ep.connId) : null; if (c) { used.add(normalizeArt_(c.art || "")); used.add(normalizeArt_(c.name || "")); } });
+    const terms = new Set(bomLists().terms.map((c) => c.id)), wires = new Set(wireComps_().map((c) => c.id));
+    const sleeves = new Set(spliceSleeveComps_().map((c) => c.id));
+    return comps().filter((c) => !terms.has(c.id) && !wires.has(c.id) && !sleeves.has(c.id) && !isKlemmaRow_(c) && !isZeroQty_(c.qty)
+      && !used.has(normalizeArt_(c.art || c.name || "")) && !used.has(normalizeArt_(c.name || "")))
+      .map((c) => `${c.art || c.name}${String(c.qty ?? "").trim() ? ` × ${String(c.qty).replace(".", ",")}` : ""} — ${(c.type || "").trim().toLowerCase() || "позиция состава"}`);
+  }
+  /** Перевод карты на правила 17.12 (1462): ПОЛНЫЙ список того, что изменится, — обе версии правил на текущей форме. Сборка
+   *  (все поля операций, ПФ, стрелки, соединения — каждое отличие строкой; трубки — с операцией и разъёмом, как их называет
+   *  карта), новые и ушедшие предупреждения, состав вне операций. Форма на новых правилах или не «Межплатная»/«Сложная» — пусто.
+   *  `path` — где отличие в build_config (проверка полноты: каждое отличие сборки — строка здесь). */
+  function rulesDiff_(): RulesChange[] {
+    if (newRules_() || (S.tab !== "inter" && S.tab !== "complex")) return [];
+    const next = makeGen(D, { ...S, genRules: GEN_RULES_ });
+    let before: Record<string, unknown>, after: Record<string, unknown>, warnBefore: string[] = [], warnAfter: string[] = [], unused: string[] = [];
+    let opsBefore: OpSpec[] = [], opsAfter: OpSpec[] = [];
+    try {
+      before = buildConfig();
+      const { genRules: _rules, ...rest } = next.buildConfig();
+      after = rest;
+      opsBefore = getActiveOps(); opsAfter = next.getActiveOps();
+    } catch { return []; }
+    const names = new Map(opsBefore.map((o) => [o.opKey, o.label]));
+    const cfgRows = configDiff_(before, after, names);
+    // Название операции, которого нет в сборке (операция без карточки — в ЭТК не идёт, в списке формы есть), — тоже строкой.
+    const told = new Set(cfgRows.filter((r) => r.path.startsWith("ops.") && r.path.endsWith(".label")).map((r) => r.path.split(".")[1]));
+    const renamed = opsAfter.filter((o) => !told.has(`[${o.opKey}]`) && names.has(o.opKey) && names.get(o.opKey) !== o.label)
+      .map((o) => ({ what: "Название операции", before: names.get(o.opKey) || "", after: o.label, path: "" }));
+    try { const v = validate(); warnBefore = v.error ? [] : v.warnings; } catch { /* предупреждения не посчитались */ }
+    try { const v = next.validate(); warnAfter = v.error ? [] : v.warnings; unused = v.unusedOther || []; } catch { /* то же */ }
+    return [...mergeRulesRows_(cfgRows), ...renamed, ...warnAfter.filter((w) => !warnBefore.includes(w)).map((w) => ({ what: "Новое предупреждение", before: "", after: w, path: "" })),
+      ...warnBefore.filter((w) => !warnAfter.includes(w)).map((w) => ({ what: "Предупреждение уйдёт", before: w, after: "", path: "" })),
+      ...unused.map((line) => ({ what: "Состав вне операций (в сборку, принять с причиной)", before: "", after: line, path: "kitNotInOperations" }))];
+  }
+  function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; unusedKit?: string[]; unusedOther?: string[] } {
     const problems = topologyProblems_();
     if (problems.length) return { cfg: {} as Record<string, unknown>, error: problems.join("\n"), warnings: [] as string[] };
     const numberProblem = numberFieldProblem_();
@@ -5445,8 +5708,8 @@ export function makeGen(D: GenData, S: GenState) {
         return { cfg, error: `Укажите длину кабеля ${noLength + 1} — поле «Длина по чертежу» в строке кабеля, блок «Кабели».`, field: `Длина кабеля ${noLength + 1}`, warnings: [] };
     }
     const finalCfg = { ...cfg, ops };
-    return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
-      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_()) };
+    return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), unusedOther: unusedOtherRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
+      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_()) };
   }
 
   return {
@@ -5458,7 +5721,7 @@ export function makeGen(D: GenData, S: GenState) {
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,
     coaxBomTut_, coaxCableDiaLookup_, matchCoaxRec_, coaxInfo, coaxMachineAuto_, coaxMachine_, coaxShieldOf_, coaxCableOuterMm_, getActiveOps, templateIdFor, stickTemplates, opRow, buildConfig, validate,
-    wireMarkList_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
+    wireMarkList_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, solderTutPick_, rulesDiff_, newRules_, designationWarnings_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
     defaultJacketShrinkComp_, cableJacketShrink_, jacketShrinkItems_, freeJacketShrinkComp_, housingOn_, housingDefault_, sleeveWarning_,
     /** Разъёмы сторон для меток: обозначение (подпись разъёма, иначе А1/В1) и артикул. */
     kdMarkTubeMm_, kdMarkDiaWarnings_, rotaryMachineWarnings_, markPrinter_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {

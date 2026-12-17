@@ -13,6 +13,8 @@ export function QualityChip({ passport, quietLegacy = false }: { passport: GrnPa
   const day = serverDay(new Date());
   if (passport.grn_contract_version === 1 && passport.expiry_date && passport.expiry_date < day) return <StatusChip tone="danger">Срок истёк — удержание</StatusChip>;
   if (passport.grn_contract_version === 1 && passport.expiry_required && !passport.expiry_date) return <StatusChip tone="warning">Срок не указан — удержание</StatusChip>;
+  // OLD (0266): an old balance was never inspected — said as the label says it, in the warning colour, not «не требуется».
+  if (passport.grn_category === 'OLD' && (!passport.quality_state || passport.quality_state === 'NOT_REQUIRED')) return <StatusChip tone="warning" title={passport.quality_basis ?? undefined}>БЕЗ ВК · старый остаток</StatusChip>;
   const states = { IQH: ['Ожидает ВК', 'warning'], QTN: ['КАРАНТИН', 'warning'], RELEASED: ['ГОДЕН ✓', 'success'], REJECTED: ['НЕ ГОДЕН', 'danger'], NOT_REQUIRED: ['ВК не требуется', 'neutral'] } as const;
   const state = passport.quality_state ? states[passport.quality_state] : null;
   return <StatusChip tone={state?.[1] ?? 'neutral'} title={passport.quality_basis ?? undefined}>{state?.[0] ?? 'ВК не указан'}</StatusChip>;

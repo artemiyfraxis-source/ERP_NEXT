@@ -9,6 +9,7 @@ import {
   cableRecFromFields,
   coaxDiaFromRecords,
   coaxFromFields,
+  GEN_RULES_,
   initState,
   KIT_NOT_IN_OPERATIONS_KEY_,
   makeGen,
@@ -20,6 +21,7 @@ import {
   type CalcOp,
   type Comp,
   type GenData,
+  type GenState,
   type Tmpl,
 } from "./tcGenLogic";
 import { lugRecordsOf } from "./tcGenLugs";
@@ -98,16 +100,20 @@ export function pinoutHold(warnings: string[]): string {
  *  сборки нет; позиции состава вне операций — сборка черновиком с `hold` (не выдавать), список — в build_config, как у
  *  «Создать без них» формы. */
 export function autoConfig(D: GenData): { config: Record<string, unknown> | null; error: string; warnings: string[]; hold?: string } {
-  let S = initState(D);
+  // Пакетная сборка — новые карты: правила генератора 17.12, как у новой формы (GEN_RULES_).
+  let S: GenState = { ...initState(D), genRules: GEN_RULES_ };
   for (let pass = 0; pass < 10; pass++) {
     const next = makeGen(D, S).stickTemplates();
     if (!next) break;
     S = { ...S, selectedTemplates: next };
   }
-  const { cfg, error, warnings, unusedKit } = makeGen(D, S).validate();
+  const check = makeGen(D, S).validate();
+  const { cfg, error, warnings } = check;
   if (error) return { config: null, error, warnings: [] };
+  // Состав вне операций — как у формы (1462): контакты и провода, затем прочие строки (трубки, корпуса, материалы).
+  const unusedKit = [...(check.unusedKit || []), ...(check.unusedOther || [])];
   const withoutPinout = pinoutHold(warnings);
-  if (!unusedKit?.length) return { config: cfg, error: "", warnings, ...(withoutPinout ? { hold: withoutPinout } : {}) };
+  if (!unusedKit.length) return { config: cfg, error: "", warnings, ...(withoutPinout ? { hold: withoutPinout } : {}) };
   return { config: { ...cfg, [KIT_NOT_IN_OPERATIONS_KEY_]: unusedKit }, error: "", warnings,
     hold: [`Состав КБ не вошёл в операции: ${unusedKit.join("; ")}`, withoutPinout].filter(Boolean).join(". ") };
 }

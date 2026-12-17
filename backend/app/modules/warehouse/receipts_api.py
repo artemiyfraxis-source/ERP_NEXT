@@ -36,7 +36,7 @@ from app.shared.stored_files import file_response
 from app.workflows.receipt_upd_registry import push_after_accept
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
 from .grn import GrnConflict, GrnCapacityExceeded
-from app.workflows.stock_receipt import expected_in_receiving
+from app.workflows.stock_receipt import awaited_by_article, expected_in_receiving
 
 from .api import StockItemInput, _arrival_days, _received, _result, receipt_brief, warehouse_uow_factory
 from .application import ManualStockItem, UnitOfWork
@@ -309,6 +309,7 @@ def accept_line(
         uow_factory(),
         expected,
         context_validator=validate_warehouse_grn_context,
+        awaited=lambda article: awaited_by_article(receiving, article),
     ))
     background.add_task(push_after_accept, uow_factory, _factory(request, "purchasing_uow_factory"), receipt_id,
                         principal.actor, now)
