@@ -133,7 +133,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
 
   return <PageWindow label="Календарь цеха" size="table" close={requestClose}><div className="psk-window production-calendar">
     <header className="psk-head"><div><h2>Календарь цеха</h2></div><button type="button" className="psk-x" aria-label="Закрыть" onClick={requestClose}>×</button></header>
-    <div className="pcal-body">
+    {loaded === "" ? <div className="pcal-body"><small className="cal-empty" role="status">Загрузка календаря…</small></div> : <div className="pcal-body">
       <section className="calendar-block" aria-label="Смена">
         <h3>Смена</h3>
         <div className="form-grid">
@@ -178,7 +178,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
           </tbody></table></div>
           : !busy && <small className="cal-empty">Отсутствий нет — отпуска и больничные добавляются выше.</small>}
       </section>
-    </div>
+    </div>}
     <footer className="psk-foot">
       {error ? <span className="psk-status error" role="alert">{error}</span> : hoursProblem ? <span className="psk-status error">Не сохранено: исправьте «Чистое время»</span> : null}
       {stale && <button type="button" className="secondary" disabled={busy} onClick={load}>Загрузить заново, отменив свои правки</button>}

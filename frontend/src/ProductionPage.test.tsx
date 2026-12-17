@@ -336,6 +336,39 @@ it("saves shop holidays through the production calendar", async () => {
   }));
 });
 
+it("keeps the calendar closed to edits until the saved calendar has loaded", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let payload: { holidays: string[] } | undefined;
+  let calendarReads = 0; // the page reads the calendar itself first; the window's own read is the one held back
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/production/tasks") return json({ tasks: [], next_cursor: null });
+    if (path === "/api/production/operators") return json({ operators: [] });
+    if (path === "/api/production/boxes") return json({ boxes: [] });
+    if (path === "/api/production/defects") return json({ defects: [] });
+    if (path === "/api/production/instruments") return json({ instruments: [] });
+    if (path === "/api/production/qc/rejections") return json({ rejections: [] });
+    if (path === "/api/production/calendar" && init?.method === "PUT") {
+      payload = JSON.parse(String(init.body));
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/api/production/calendar") { calendarReads += 1; if (calendarReads > 1) await gate; return json({ holidays: ["2026-11-03"], absences: [] }); }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<ProductionPage principal={principal} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Календарь цеха" }));
+  expect(await screen.findByText("Загрузка календаря…")).toBeTruthy();
+  expect(screen.queryByLabelText("Нерабочий день")).toBeNull();
+  release();
+  fireEvent.change(await screen.findByLabelText("Нерабочий день"), { target: { value: "2026-11-04" } });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить праздник" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить календарь" }));
+
+  await waitFor(() => expect(payload?.holidays).toEqual(["2026-11-03", "2026-11-04"]));
+});
+
 it("lays the shop calendar out in two blocks and lists what is saved with a way to remove it", async () => {
   let payload: { holidays: string[]; absences: Array<{ operator_id: string; from_date: string; to_date: string; kind: string }>; shift: { weekdays: number[] } } | undefined;
   const absence = { id: "78000000-0000-0000-0000-000000000001", operator_id: "10000000-0000-0000-0000-000000000002", from_date: "2026-10-05", to_date: "2026-10-09", kind: "Отпуск" };
