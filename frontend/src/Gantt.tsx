@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { parseServerTime } from "./serverTime";
 
 // Shared timeline (SUPPLYMAP PortalApp prodGantt_ / prodWeekNav_ / prodX_): a 21-day scale from the
@@ -15,6 +15,8 @@ export interface GanttBar {
   finish: string | null;
   tone?: GanttTone;
   text?: string;
+  /** Shown when `text` does not fit the bar: a whole label or none, never a clipped one (rule of ResourceGantt, #1483). */
+  short?: string;
   title?: string;
 }
 
@@ -47,10 +49,14 @@ export interface GanttProps {
   /** Injected clock for tests. */
   now?: Date;
   empty?: ReactNode;
+  /** Extra controls on the left of the week navigation (the stage window puts the start field there). */
+  lead?: ReactNode;
 }
 
 const DAY_NAMES = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 const dayMonth = (day: Date) => `${String(day.getDate()).padStart(2, "0")}.${String(day.getMonth() + 1).padStart(2, "0")}`;
+/** Width a whole label needs in a bar (px): the same estimate as `textPx` in ResourceGantt. */
+export const barTextPx = (text: string) => Math.ceil(text.length * 6.6) + 14;
 const DAY_START_MIN = 540;
 const DAY_LENGTH_MIN = 510;
 
@@ -111,7 +117,7 @@ export function mergeDayBars(bars: GanttBar[]): GanttBar[] {
   const days = new Map<string, GanttBar[]>();
   for (const bar of bars) {
     const from = parseMoment(bar.start), to = parseMoment(bar.finish);
-    if (!from || !to || bar.tone === "absent" || isoDay(from) !== isoDay(new Date(to.getTime() - 1))) { out.push(bar); continue; }
+    if (!from || !to || bar.tone === "absent" || bar.tone === "new" || isoDay(from) !== isoDay(new Date(to.getTime() - 1))) { out.push(bar); continue; }
     const key = isoDay(from);
     if (!days.has(key)) days.set(key, []);
     days.get(key)!.push(bar);
@@ -127,13 +133,14 @@ export function mergeDayBars(bars: GanttBar[]): GanttBar[] {
     out.push({
       start: key, finish: next, tone, title,
       text: group.length === 1 ? `${texts[0] ?? ""} · ${hours}` : `${group.length} оп. · ${hours} · ${texts.join(", ")}`,
+      short: group.length === 1 ? hours : `${group.length} оп. · ${hours}`,
     });
   }
   return out;
 }
 
 export function Gantt({
-  rows, labelHead, holidays = [], days = 21, dayWidth = 34, mergeDay = false, week, onWeekChange, now, empty,
+  rows, labelHead, holidays = [], days = 21, dayWidth = 34, mergeDay = false, week, onWeekChange, now, empty, lead,
 }: GanttProps) {
   const [ownWeek, setOwnWeek] = useState(0);
   const shown = week ?? ownWeek;
@@ -148,6 +155,20 @@ export function Gantt({
     return day;
   });
   const width = days * dayWidth;
+  // Ширина дорожки: подпись полосы — целиком или никакой.
+  const lane = useRef<HTMLDivElement>(null);
+  const [laneWidth, setLaneWidth] = useState(0);
+  const hasRows = rows.length > 0;
+  useEffect(() => {
+    const node = lane.current;
+    if (!node) return;
+    const measure = () => setLaneWidth(node.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasRows]);
   // Positions in % of the track: the track fills the free width, never narrower than days × dayWidth.
   const pct = (value: number) => `${(value / days) * 100}%`;
   const background = scale.map((day, index) => {
@@ -168,8 +189,12 @@ export function Gantt({
     const late = finishesLate(bar, deadline);
     const tone = late ? "late" : bar.tone && bar.tone !== "default" ? bar.tone : "";
     const title = `${bar.title ?? ""}${late ? " · позже дедлайна" : ""}`;
-    return <span key={index} className={`gantt-bar ${tone}`.trim()} title={title}
-      style={{ left: pct(a), width: `max(4px, ${pct(z - a)})` }}>{bar.text ?? ""}</span>;
+    const fraction = (z - a) / days;
+    const fits = (text: string) => (laneWidth > 0 ? fraction * laneWidth >= barTextPx(text) : fraction >= 0.045);
+    const text = bar.text ?? "";
+    const shown = !text || fits(text) ? text : bar.short && fits(bar.short) ? bar.short : "";
+    return <span key={index} className={`gantt-bar ${tone}`.trim()} title={title || (shown === text ? undefined : text)}
+      style={{ left: pct(a), width: `max(4px, ${pct(z - a)})` }}>{shown}</span>;
   }
 
   function drawDeadline(deadline: string | null | undefined) {
@@ -182,6 +207,7 @@ export function Gantt({
 
   return <div className="gantt">
     <div className="gantt-nav" role="group" aria-label="Неделя">
+      {lead}
       <span className="gantt-period">{dayMonth(scale[0])}–{dayMonth(scale[scale.length - 1])}</span>
       <button type="button" className="secondary small" onClick={() => setWeek(shown - 1)}>← неделя</button>
       <button type="button" className="secondary small" onClick={() => setWeek(0)} disabled={shown === 0}>Сегодня</button>
@@ -190,7 +216,7 @@ export function Gantt({
     {rows.length ? <div className="gantt-wrap"><div className="gantt-grid">
       <div className="gantt-row gantt-head">
         <div className="gantt-label">{labelHead}</div>
-        <div className="gantt-track" style={{ minWidth: width }}>{background}{scale.map((day, index) => (
+        <div ref={lane} className="gantt-track" style={{ minWidth: width }}>{background}{scale.map((day, index) => (
           <span key={index} className="gantt-day" style={{ left: pct(index), width: pct(1) }}>
             {DAY_NAMES[day.getDay()]}<br />{dayMonth(day)}
           </span>
