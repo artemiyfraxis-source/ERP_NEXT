@@ -1897,6 +1897,17 @@ def _numbered(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{**step, "number": str(index)} for index, step in enumerate(steps, start=1)]
 
 
+_PIECES_TAIL = re.compile(r"(\s+[—–-]\s+)\d+(?:[.,]\d+)?(\s*шт\.?)\s*$")
+
+
+def _with_pieces(item: str, pieces: Decimal) -> str:
+    """«ТУТ 18/6 — 3 шт» with another count of pieces («— 2 шт»); an item without a count gets one."""
+    text = item.strip()
+    if _PIECES_TAIL.search(text):
+        return _PIECES_TAIL.sub(lambda match: f"{match.group(1)}{_format(pieces)}{match.group(2)}", text)
+    return f"{text} — {_format(pieces)} шт"
+
+
 def _cover_match(op: Mapping[str, Any]) -> Callable[[str], bool]:
     """Whether a scheme edge item («ТУТ 18/6 — 2 шт» → «ТУТ 18/6», the generator's short name) names the bandage's cover
     tube: the tube's article or name starts with it."""
@@ -5572,15 +5583,33 @@ def _scheme_chain(
         source = by_key[edge.source]
         return source.kit and _braid_cut(operations[source.ops[-1] - 1])
 
-    def edge_rows(edge: Any, cover: Callable[[str], bool] | None = None, want: bool = False) -> list[dict[str, str]]:
-        """`cover` (the bandage's tube over it, G1): keep only the pieces of that tube (`want`) or all but them."""
+    def edge_rows(edge: Any, cover: Callable[[str], bool] | None = None, want: bool = False,
+                  cover_pieces: int = 0) -> list[dict[str, str]]:
+        """`cover` (the bandage's tube over it, G1): of an arrow from a kit ПФ keep only the bandage's pieces of that tube
+        (`want`, `cover_pieces` of them) or all but them — the same tube on the harness stays where it is used. Arrows
+        from other ПФ (branches, splice groups) are not the bandage's: they stay with the first op, none to the bandage."""
         source = by_key[edge.source]
         where = f"ПФ {labels[source.key]}"
         items = [item for item in edge.item.split("; ") if item.strip()] if source.kit else []
         if cover is not None:
-            items = [item for item in items if cover(item) == want]
-            if not items:
-                return []
+            if not source.kit:
+                if want:
+                    return []
+            else:
+                kept: list[str] = []
+                for item in items:
+                    if not cover(item):
+                        if not want:
+                            kept.append(item)
+                        continue
+                    _, pieces = _edge_pieces(item)
+                    take = min(pieces, Decimal(cover_pieces)) if cover_pieces > 0 else pieces
+                    share = take if want else pieces - take
+                    if share > 0:
+                        kept.append(_with_pieces(item, share))
+                items = kept
+                if not items:
+                    return []
         if config.get("topologyVersion") == 1 and source.kit and not items:
             cut = operations[source.ops[-1] - 1]
             # Printed marks are already the batch per inscription; × per_unit would count every row again.
@@ -5604,6 +5633,7 @@ def _scheme_chain(
         # puts them on — not of the first op of the block (the trunk tube).
         lace_at = next((item for item in block.ops if _lace_cover(operations[item - 1]) is not None), None)
         cover_of = _cover_match(operations[lace_at - 1]) if lace_at is not None and lace_at != block.ops[0] else None
+        cover_pieces = int(_places(operations[lace_at - 1])) if cover_of is not None else 0
         for index, position in enumerate(block.ops):
             op = operations[position - 1]
             last = index == len(block.ops) - 1
@@ -5617,12 +5647,12 @@ def _scheme_chain(
             elif codes is not None and codes[position - 1].startswith("CUT_"):
                 semis = []
             else:
-                semis = [row for edge in incoming for row in edge_rows(edge, cover_of) if not sleeve_edge(edge) or put_on in {None, position}]
+                semis = [row for edge in incoming for row in edge_rows(edge, cover_of, False, cover_pieces) if not sleeve_edge(edge) or put_on in {None, position}]
             if index and position == put_on:
                 # The cut sleeve piece is an input of the op that puts it on, not of the first op of the branch.
                 semis = [*semis, *(row for edge in incoming if sleeve_edge(edge) for row in edge_rows(edge))]
             if index and cover_of is not None and position == lace_at:
-                semis = [*semis, *(row for edge in incoming if not sleeve_edge(edge) for row in edge_rows(edge, cover_of, True))]
+                semis = [*semis, *(row for edge in incoming if not sleeve_edge(edge) for row in edge_rows(edge, cover_of, True, cover_pieces))]
             single = _single_name(config, result, is_last)
             rows =_kit_rows(op, config, result) if block.kit else [_row(single, count)]
             taken = previous if index and position not in {put_on, lace_at if cover_of is not None else None} else "; ".join(row["name"] for row in semis)

@@ -224,6 +224,34 @@ def test_the_cover_pieces_are_an_input_of_the_bandage_not_of_the_first_op_of_the
     assert [row["name"] for row in plain[1]["semis"]] == ["ТУТ 18/6 — 2 шт", "ТТК 8/2 — 1 шт"]
 
 
+def _branch_scheme(bandage: dict[str, Any], tubes_item: str) -> list[dict[str, Any]]:
+    """Kit «Резка трубок» + branch ПФ → product (trunk op, bandage): the inputs of each op."""
+    cut = {"type": "cutTut", "opKey": "cutTubes", "templateId": "housing", "opNum": "CUT_TUT_short", "tOp": "1",
+           "label": "Резка трубок", "tutParts": [{"art": "ТУТ 18/6 черная", "name": "ТУТ 18/6 черная", "count": 3, "len": "50"}]}
+    branch = solder(opKey="solderConnA1", label="Пайка X1")
+    first = solder(opKey="solderConnB1", side="B", label="Пайка X2")
+    cfg = config(cut, branch, first, bandage)
+    cfg["route"] = {"source": "generated",
+                    "blocks": [{"key": "pf-tubes", "name": "Резка трубок", "ops": [1], "kit": True, "final": False},
+                               {"key": "pf-A1", "name": "Ветвь X1, сторона А", "ops": [2], "final": False},
+                               {"key": "pf-final", "name": "Жгут тестовый", "ops": [3, 4], "final": True}],
+                    "edges": [{"from": "pf-tubes", "to": "pf-final", "per_unit": 1, "item": tubes_item},
+                              {"from": "pf-A1", "to": "pf-final", "per_unit": 1, "item": "Ветвь X1, сторона А"}]}
+    return build_etk(cfg, CARDS)["operations"]
+
+
+def test_a_cover_keeps_the_branch_input_of_the_first_op_and_splits_a_shared_tube():
+    cover = {"art": "ТУТ 18/6 черная", "name": "ТУТ 18/6 черная", "lengthMm": "50"}
+    operations = _branch_scheme(lace(cover=cover), "ТУТ 18/6 — 3 шт")
+    first, bandage = [[row["name"] for row in op["semis"]] for op in operations[2:4]]
+    # The assembled branch stays an input of the product's first op; of 3 pieces of the same tube 2 (places) go to the
+    # bandage, 1 stays where it is used.
+    assert "Ветвь X1, сторона А" in first and "ТУТ 18/6 — 1 шт" in first
+    assert "ТУТ 18/6 — 2 шт" in bandage and "Ветвь X1, сторона А" not in bandage
+    plain = _branch_scheme(lace(), "ТУТ 18/6 — 3 шт")
+    assert [row["name"] for row in plain[2]["semis"]] == ["ТУТ 18/6 — 3 шт", "Ветвь X1, сторона А"]
+
+
 def test_a_cover_without_length_says_by_the_drawing():
     operation = build(solder(), lace(cover={"name": "ТУТ 18/6"}))["operations"][1]
     assert operation["fields"]["lace"]["cover"] == {"name": "ТУТ 18/6", "lengthMm": ""}

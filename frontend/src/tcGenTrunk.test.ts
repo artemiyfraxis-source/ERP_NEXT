@@ -237,3 +237,21 @@ describe("ствол там, где нет свободного конца (ре
     expect(plan.connectors.filter((c) => c.braid).every((c) => c.braid!.name === "Трубка ТВ-40 6мм белая")).toBe(true);
   });
 });
+
+describe("слой «на ветви» → «на ствол»: длины ветвей в форме остались (ревью 1488, второй проход)", () => {
+  it("схема ПФ и чертёж жгута не рисуют отрезков на ветвях, ствол — рисуют", async () => {
+    const { harnessModel } = await import("./etkPfScheme");
+    const { genSnapshot } = await import("./genBuildState");
+    const { planFromGenerator } = await import("./generatorToHarness");
+    const D = data(), S0 = form(D, { lace: null });
+    // Слой 1 (Ø6 на ветви) переведён «на ствол», слой 2 убран; braidLen 1400 у разъёмов А остался.
+    const S = { ...S0, wrap: { ...S0.wrap, slots: S0.wrap.slots.map((slot, i) => (i === 0 ? { ...slot, where: "trunk" as const } : i === 1 ? { ...slot, mat: "" } : slot)) } };
+    expect(S.endpoints.filter((e) => e.side === "A").every((e) => e.braidLen === "1400")).toBe(true);
+    const model = harnessModel({ ...build(D, S), gen_state: genSnapshot(D.components, S, {}, {}) })!;
+    expect(model.conns.every((c) => !c.braidLen)).toBe(true);
+    expect(model.trunk?.len).toBe("5600");
+    const plan = planFromGenerator(D, S);
+    expect(plan.connectors.some((c) => c.braid)).toBe(false);
+    expect(plan.coverings.filter((c) => c.kind === "wrap").map((c) => c.name)).toEqual(["Трубка ТВ-40 6мм белая"]);
+  });
+});

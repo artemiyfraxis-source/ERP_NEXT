@@ -156,6 +156,12 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
   const endA: HarnessModel["endA"] = {}, endB: HarnessModel["endB"] = {};
   const put = (side: unknown, idx: unknown, target: Target) => { (str(side) === "A" ? endA : endB)[Math.round(num(idx))] = target; };
   const sideCount = { A: 0, B: 0 };
+  // Отрезки на ветвях — только у слоя «на ветви» (G1): слой, переведённый «на ствол», оставляет в форме длины ветвей,
+  // но на ветвях его нет.
+  const onTrunk = (slot: Row) => str(S.tab) === "complex" && num(S.genRules) >= GEN_RULES_ && str(slot.where) === "trunk";
+  // Без слоя «на ствол» — как было (длины ветвей рисуются как есть).
+  const slots = rows(obj(S.wrap).slots);
+  const branchLayer = !slots.some(onTrunk) || slots.some((slot) => str(slot.kind) === "braid" && str(slot.mat) && !onTrunk(slot));
   const conns = endpoints.map((ep) => {
     // Простая сборка (генератор без обозначений): «X1» по порядку стороны; провода — по распиновке, если списка нет.
     const sideKey = str(ep.side) === "A" ? "A" : "B";
@@ -175,7 +181,7 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
         byPin[number] = wire?.cores[k] || wire?.name || "";
       });
     });
-    return { label, side: (str(ep.side) === "A" ? "A" : "B") as "A" | "B", wires: list, braidLen: str(ep.braidLen).trim(),
+    return { label, side: (str(ep.side) === "A" ? "A" : "B") as "A" | "B", wires: list, braidLen: branchLayer ? str(ep.braidLen).trim() : "",
       tube: shrink ? tubeShort(shrink) : "", tubeLen: shrink ? str(ep.shrinkLen).trim() : "", pins, byPin, pinList, housing: housingOf(label) };
   });
   const splices = rows(S.splices).map((splice, index) => {
@@ -187,7 +193,6 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
   const spl = obj(S.spl), hs = obj(S.hs), hsRow = rows(hs.rows)[0];
   // Слой «на ствол» (G1) — не оплётка ветвей: он рисуется полосой по стволу, ветви — своим слоем.
   // Только «Сложная сборка» по правилам 17.12 — как у генератора (форма по прежним правилам режет такой слой на ветви).
-  const onTrunk = (slot: Row) => str(S.tab) === "complex" && num(S.genRules) >= GEN_RULES_ && str(slot.where) === "trunk";
   const braidSlot = rows(obj(S.wrap).slots).find((slot) => str(slot.kind) === "braid" && str(slot.mat) && !onTrunk(slot));
   const braid = braidSlot ? nameOf(braidSlot.mat) : "";
   const trunkSlot = obj(S.wrap).enabled !== false ? rows(obj(S.wrap).slots).find((slot) => str(slot.kind) === "braid" && str(slot.mat) && onTrunk(slot)) : undefined;
