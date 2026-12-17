@@ -1257,4 +1257,5 @@ def test_stage_with_an_unready_input_gets_one_before_previous_notice(production_
                       at(24, 12), at(24, 11), confirm=False)
 
     assert [item.kind for item in plan.notices] == ["before_previous"]
+    assert plan.notices[0].stage == 1 and "этапа 1" in plan.notices[0].text, plan.notices
     assert sum("предыдущего этапа" in text for text in plan.warnings) == 1
