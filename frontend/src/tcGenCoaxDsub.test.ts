@@ -205,13 +205,21 @@ it("review 2: one connector with coax and a screened multi-core cable — each b
   expect(rotor.filter((op) => /^cutWire/.test(op.opKey)).map((op) => op.strip?.coreA ?? null)).toContain("3");
 });
 
-it("review 3: braids listed to contacts and also wired in the pinout are not counted twice in soldering", () => {
-  const S = state(3, { shieldContacts: "1, 2" });
-  const wiredShields = { ...S, endpoints: S.endpoints.map((ep) => ({ ...ep, pins: { 0: "1-6, 1, 1, 1, 2, 2, 2" } })) };
-  const solderUnits = (X: GenState) => built(X).filter((op) => op.type === "solderConn")
-    .map((op) => ((op as { wires?: Array<{ qty: number }> }).wires || []).reduce((n, w) => n + Number(w.qty), 0));
-  expect(solderUnits(S)).toEqual([6, 6]);
-  expect(solderUnits(wiredShields)).toEqual([6, 6]);
+it("review 3: 78 braids listed to contacts and also wired in the pinout are not counted twice in soldering, cups or time", () => {
+  // 78 кабелей, два конца: оплётки — списком на 8 контактов; во втором случае экраны ещё и в распиновке (по 9–10 на контакт).
+  const contacts = [1, 20, 21, 39, 40, 59, 60, 78];
+  const d78 = { ...D, components: [D.components[0], { id: "conn", type: "Соед", name: "DHS-78M", art: "DHS-78M", qty: 2 }, D.components[2]] };
+  const ends = { A: { connId: "conn", method: "solder", solderStrip: "3", shieldContacts: contacts.join(", ") }, B: { connId: "conn", method: "solder", solderStrip: "3", shieldContacts: contacts.join(", ") } };
+  const S = form(d78, 3, [{ idx: 0, compId: "cab", length: 1500, qty: 78 }], ends);
+  const shieldPins = Array.from({ length: 78 }, (_, k) => contacts[k % contacts.length]).join(", ");
+  const listed = { ...S, endpoints: S.endpoints.map((ep) => ({ ...ep, pins: { 0: "1-78" } })) };
+  const wired = { ...S, endpoints: S.endpoints.map((ep) => ({ ...ep, pins: { 0: `1-78, ${shieldPins}` } })) };
+  const solderUnits = (X: GenState) => (makeGen(d78, X).buildConfig() as { ops: Array<{ type: string; wires?: Array<{ qty: number }> }> }).ops
+    .filter((op) => op.type === "solderConn").map((op) => (op.wires || []).reduce((n, w) => n + Number(w.qty), 0));
+  const cups = (X: GenState) => makeGen(d78, X).getActiveOps().filter((op) => /^heatTut/.test(op.opKey)).map((op) => op.tutCount);
+  expect(solderUnits(listed)).toEqual([78, 78]);
+  expect(solderUnits(wired)).toEqual([78, 78]);
+  expect(cups(wired)).toEqual(cups(listed));
 });
 
 it("hood construction: a D-Sub hood (two halves) is not put on before soldering; a trunk tube goes on before parts slid from the ends", () => {
@@ -248,7 +256,8 @@ it("high-density D-Sub is recognised before ordinary D-Sub; DB-9/15/25/37/50 sta
   for (const hd of ["DHS-78M", "DS1035-78M", "DHR-26F", "DH-44", "D-Sub HD 15", "HD-15 вилка", "D-Sub 26 вилка", "D-Sub повышенной плотности 62", "HDB-44"]) {
     expect([hd, isHdDsub_(hd)]).toEqual([hd, true]);
   }
-  for (const db of ["DB-9 вилка", "D-Sub 15 розетка", "DB-15M", "DB-25F", "D-Sub 37", "DB-50M", "DS1033-25M"]) {
+  for (const db of ["DB-9 вилка", "D-Sub 15 розетка", "DB-15M", "DB-25F", "D-Sub 37", "DB-50M", "DS1033-25M", "DS1036-37F", "DS1037-15F",
+    "Вилка D-Sub 25M под провод AWG26", "Вилка D-Sub 9, кожух 44 мм", "DH 100 мм", "D-Sub 9 с кабелем 26 м"]) {
     expect([db, isHdDsub_(db)]).toEqual([db, false]);
   }
   // Прежние правила не меняются: «D-Sub HD 26» по-прежнему SDR_DB, «DHS-78M» — карты нет.
@@ -271,4 +280,45 @@ it("a high-density D-Sub with SDR_DB picked by hand earlier gets a check line na
   const warnings = makeGen(hd, picked).housingWarnings_();
   expect(warnings.filter((w) => /SDR_DH — выберите её/.test(w))).toEqual(["Разъём X1 — D-Sub высокой плотности: у операции «Пайка разъёма X1 — DS1035-78M» выбрана карта SDR_DB, для него есть SDR_DH — выберите её."]);
   expect(makeGen(hd, S).housingWarnings_().some((w) => /SDR_DH — выберите её/.test(w))).toBe(false);
+});
+
+it("two-sided harness with hoods: under rules 3 each side heats its cups and closes its hood right after its own soldering", () => {
+  const db = { ...D, components: [{ id: "w", type: "Провод", name: "МГТФ 0,35", art: "МГТФ 0,35", qty: 1 }, { id: "conn", type: "Соед", name: "DB-9M", art: "DB-9M", qty: 2 },
+    { id: "tut", type: "ТУТ", name: "ТУТ 2/1мм, черная", art: "ТУТ 2/1мм, черная", qty: 0.2 }] };
+  const ends = { A: { connId: "conn", method: "solder", solderStrip: "3" }, B: { connId: "conn", method: "solder", solderStrip: "3" } };
+  const order = (rules: number) => makeGen(db, form(db, rules, [{ idx: 0, compId: "w", length: 500, qty: 9 }], ends)).getActiveOps()
+    .filter((op) => /^(solderConn|heatTut|housing)/.test(op.opKey)).map((op) => op.opKey);
+  expect(order(3)).toEqual(["solderConnA1", "heatTutA", "housingA1", "solderConnB1", "heatTutB", "housingB1"]);
+  expect(order(2)).toEqual(["solderConnA1", "solderConnB1", "heatTut", "housingA1", "housingB1"]);
+  const heats = makeGen(db, form(db, 3, [{ idx: 0, compId: "w", length: 500, qty: 9 }], ends)).getActiveOps().filter((op) => /^heatTut/.test(op.opKey));
+  expect(heats.map((op) => [op.side, op.tutCount, op.label])).toEqual([["A", 9, "Усадка ТУТ X1 — 9 шт"], ["B", 9, "Усадка ТУТ X2 — 9 шт"]]);
+});
+
+it("review: a card chosen by hand wins over SDR_DH; the check line names SDR_DH (no template pick involved)", () => {
+  const hd = { ...D, templates: [...D.templates, { id: "dh", title: "SDR_DH | Пайка", category: "Пайка" }],
+    components: [D.components[0], { id: "conn", type: "Соед", name: "DS1035-78M", art: "DS1035-78M", qty: 2 }] };
+  const ends = { A: { connId: "conn", method: "solder", solderStrip: "3", sdrTmpl: "SDR_DB" }, B: { connId: "conn", method: "solder", solderStrip: "3" } };
+  const gen = makeGen(hd, form(hd, 3, [{ idx: 0, compId: "cab", length: 500, qty: 6 }], ends));
+  expect(gen.getActiveOps().filter((op) => op.type === "solderConn").map((op) => [op.side, op.tmplHint])).toEqual([["A", "SDR_DB"], ["B", "SDR_DH"]]);
+  expect(gen.housingWarnings_().filter((w) => /SDR_DH — выберите её/.test(w))).toHaveLength(1);
+});
+
+it("review: a D-Sub hood set with a bushing — the bushing goes on before soldering, the halves after; the check line says halves", () => {
+  const kit = { ...D, components: [D.components[0], { id: "conn", type: "Соед", name: "DB-25M", art: "DB-25M", qty: 2 },
+    { id: "hood", type: "Корпус", name: "Кожух К-25", art: "К-25", qty: 2 }, { id: "bush", type: "Корпус", name: "Втулка разъёмная В-6", art: "В-6", qty: 2 }] };
+  const ends = { A: { connId: "conn", method: "solder", solderStrip: "3", housingParts: [{ art: "К-25", role: "housing" }, { art: "В-6", role: "housing" }] },
+    B: { connId: "conn", method: "solder", solderStrip: "3", housingParts: [{ art: "К-25", role: "housing" }, { art: "В-6", role: "housing" }] } };
+  const gen = makeGen(kit, form(kit, 3, [{ idx: 0, compId: "cab", length: 500, qty: 6 }], ends));
+  const on = gen.getActiveOps().find((op) => op.opKey === "insSleeves");
+  expect(on?.housingOn?.map((x) => x.art)).toEqual(["В-6", "В-6"]);
+  expect(gen.getActiveOps().filter((op) => op.type === "insHousing").every((op) => op.hoodSplit)).toBe(true);
+});
+
+it("review: coax soldered on A, crimped on B — the crimp end may still be crimped on the cutting machine", () => {
+  const d = { ...D, components: [...D.components, RF, { id: "term", type: "Терминал", name: "SMA-pin", art: "SMA-pin", qty: 6 }] };
+  const S = form(d, 3, [{ idx: 0, compId: "cab", length: 500, qty: 6 }], { A: { connId: "conn", method: "solder", solderStrip: "3" }, B: { connId: "sma", method: "crimp", termId: "term" } });
+  const gen = makeGen(d, S);
+  const b = S.endpoints.find((ep) => ep.side === "B")!;
+  expect(gen.crimpCutEpBlock_(b)).not.toBe("other");
+  expect(gen.cableEnds_("B")).toEqual([]);
 });

@@ -1256,13 +1256,18 @@ export function connDesignation_(label: string | null | undefined): string {
 export function normalizeArt_(art: string) {
   return String(art || "").toLowerCase().replace(/[\s./()_-]/g, "");
 }
-/** D-Sub высокой плотности под пайку (правила 3) — карта SDR_DH, не SDR_DB: серии DHS- / DHR- / DH- с числом контактов,
- *  CONNFLY DS1035-NN, явное «HD» / «повышенной плотности», HD-15 (обычный DB-15 — не HD). */
-export const DSUB_HD_RE_ = /\bDS1035(?!\d)|\bDH[SR]?[-\s]?\d{2,3}(?!\d)|\bHDB?[-\s]?(?:15|26|44|62|78|104)(?!\d)|\b(?:15|26|44|62|78|104)\s*HD\b|D[-\s]?SUB\s*HD\b|повышенной\s+плотности|high[-\s]?density/i;
-/** D-Sub с числом контактов, какое бывает только у высокой плотности (26, 44, 62, 78, 104) — когда в тексте сказано D-Sub. */
-const DSUB_HD_COUNT_RE_ = /(?:^|[^\d])(?:26|44|62|78|104)(?:[^\d]|$)/;
+/** D-Sub высокой плотности под пайку (правила 3) — карта SDR_DH, не SDR_DB. Число контактов берётся только там, где оно —
+ *  число контактов разъёма: сразу после «D-Sub» / «D-Sub HD», в DA/DB/DC/DD-NN, DH/DHS/DHR-NN, HD/HDB-NN, «NN HD»; серия
+ *  CONNFLY DS1035 (трёхрядный HD; DS1036 — IDC, DS1037 — угловой двухрядный — обычные), явное «повышенной плотности».
+ *  Обычные DB-9/15/25/37/50 и HD-15 против DB-15 — по числу контактов. */
+const HD_COUNT_ = "(?:15|26|44|62|78|104)";
+export const DSUB_HD_RE_ = new RegExp([
+  "\\bDS1035(?!\\d)", `\\bDH[SR]?[-\\s]?${HD_COUNT_}(?!\\d)`, `\\bHDB?[-\\s]?${HD_COUNT_}(?!\\d)`, `\\b${HD_COUNT_}\\s*HD\\b`,
+  `\\bD[A-D][-\\s]?(?:26|44|62|78|104)(?!\\d)`, `D[-\\s]?SUB\\s*HD\\b`, `D[-\\s]?SUB[-\\s]*(?:26|44|62|78|104)(?!\\d)`,
+  "повышенной\\s+плотности", "high[-\\s]?density",
+].join("|"), "i");
 export function isHdDsub_(text: string): boolean {
-  return DSUB_HD_RE_.test(text) || (/\bd[-\s]?sub\b/i.test(text) && DSUB_HD_COUNT_RE_.test(text.replace(/\bDB[-\s]?\d+\b/gi, "")));
+  return DSUB_HD_RE_.test(text);
 }
 export function detectSolderConn_(art: string, title?: string): string | null {
   const find = (text: string) => { for (const [re, code] of SOLDER_CONN_MAP) if (re.test(text)) return code; return null; };
@@ -1888,9 +1893,11 @@ export function makeGen(D: GenData, S: GenState) {
   function cupWires_(ep: Endpoint, replaced: Set<string> = new Set()): Map<number, WireEntry[]> {
     const routed = new Set(routedWireIdxs_(ep));
     const out = new Map<number, WireEntry[]>();
+    // Оплётки списком «на контакты» (shieldBundle_): экраны в распиновке этого разъёма в чашки не считаются (ревью #1499).
+    const bundled = !!shieldBundle_(ep);
     activeWires_().filter((w) => routed.has(w.idx)).forEach((w) => {
       const pins = topologyOn_() ? physicalPinsAt_(ep, w).filter((p) => !replaced.has(wireEndKey(p.end))).map((p) => p.pin)
-        : corePinsOf_(ep, w.idx).filter((p): p is number => p != null);
+        : corePinsOf_(ep, w.idx).filter((p, k): p is number => p != null && !(bundled && isShieldPos_(w, k)));
       pins.forEach((pin) => out.set(pin, [...(out.get(pin) || []), w]));
     });
     return out;
@@ -2054,22 +2061,37 @@ export function makeGen(D: GenData, S: GenState) {
    *  По конструкции: деталь корпуса названа половинами / разъёмной — да; патрубок, втулка, гайка, муфта — нет (надевают
    *  до пайки); иначе по виду разъёма: кожух D-Sub (DB / DH / HD) — две пластмассовые половины с винтами и зажимом кабеля
    *  (так у типового кожуха D-Sub по документу изготовителя: 2 кожуха ABS, винты, зажим). */
-  function splitHood_(e: Endpoint): boolean {
-    const parts = housingPartsAt_(e).map((x) => `${x.art} ${x.comp?.name || ""} ${x.comp?.title || ""}`).join(" ");
-    if (/половин|разъ[её]мн|split|clamshell/i.test(parts)) return true;
-    if (/патруб|втулк|гайк|муфт|backshell\s+nut/i.test(parts)) return false;
-    const conn = e.connId ? getCompById(e.connId) : null;
-    const card = solderCard_(e);
+  /** Разъём D-Sub (обычный или высокой плотности): его кожух по умолчанию — две половины (документ изготовителя серии DS1045). */
+  const dsubFamily_ = (e: Endpoint) => {
+    const conn = e.connId ? getCompById(e.connId) : null, card = solderCard_(e);
     return card === "SDR_DB" || card === "SDR_DH"
       || (!!conn && /\bd[-\s]?sub\b|\bdb[-\s]?\d|\bde[-\s]?9\b|\bdh[-\s]?\d|\bdhr\b/i.test(`${conn.art || ""} ${conn.name || ""}`));
+  };
+  /** Конструкция детали корпуса по названию: втулка, гайка, патрубок, муфта — надевают до пайки (главнее слова «разъёмный»);
+   *  половины / разъёмный — ставят после пайки; не сказано — у D-Sub считается двумя половинами. null — не сказано и не D-Sub. */
+  function partSplit_(e: Endpoint, part: { art: string; comp?: Comp | null }): boolean | null {
+    const text = `${part.art} ${part.comp?.name || ""} ${part.comp?.title || ""}`;
+    if (/патруб|втулк|гайк|муфт|backshell\s+nut/i.test(text)) return false;
+    if (/половин|разъ[её]мн|split|clamshell/i.test(text)) return true;
+    return dsubFamily_(e) ? true : null;
   }
+  /** Кожух разъёма собирают из половин после пайки: есть деталь-половина (по названию или D-Sub по умолчанию); деталей нет —
+   *  по виду разъёма (D-Sub). */
+  function splitHood_(e: Endpoint): boolean {
+    const parts = housingPartsAt_(e);
+    return parts.length ? parts.some((x) => partSplit_(e, x) === true) : dsubFamily_(e);
+  }
+  /** Детали корпуса, которые надевают на кабель до пайки (правила 3): разъёмные половины — нет, втулки и гайки — да. */
+  const slideOnParts_ = (e: Endpoint) => housingPartsAt_(e).filter((x) => !!x.comp && partSplit_(e, x) !== true);
   /** Карта сборки корпуса: по корпусу из состава или по разъёму (USB, GX/LP, D-Sub/DH/СНП); не подобрана — "". */
   /** Карта пайки разъёма: выбранная у конца, по артикулу (SOLDER_CONN_MAP); по правилам 3 — ещё D-Sub HD по серии. */
   function solderCard_(e: Endpoint): string {
     const conn = e.connId ? getCompById(e.connId) : null;
     if (!conn) return e.sdrTmpl || "";
     // Правила 3: D-Sub высокой плотности — SDR_DH (своя норма, тонкое жало), раньше SDR_DB по слову «D-Sub».
-    const hd = groupRules_() && (!e.sdrTmpl || e.sdrTmpl === "SDR_DB") && isHdDsub_(`${conn.art || ""} ${conn.name || ""} ${conn.title || ""}`);
+    // Карта, выбранная технологом (не та, что дал разбор артикула), главнее: строка проверки говорит про SDR_DH.
+    const auto = detectSolderConn_(conn.art, conn.title);
+    const hd = groupRules_() && (!e.sdrTmpl || e.sdrTmpl === auto) && isHdDsub_(`${conn.art || ""} ${conn.name || ""} ${conn.title || ""}`);
     return (hd ? "SDR_DH" : "") || e.sdrTmpl || (rm2Card_(e) ? SDR_2RM_CODE_ : "") || detectSolderConn_(conn.art, conn.title) || "";
   }
   function housingTmpl_(e: Endpoint) {
@@ -2513,7 +2535,7 @@ export function makeGen(D: GenData, S: GenState) {
     const t = getCompById(e.termId);
     if (!t || LUG_RE_.test(t.art || t.name || "")) return "other";
     const routed = new Set(routedWireIdxs_(e));
-    if (activeWires_().some((w) => routed.has(w.idx) && isJacketedCable_(w))) return "other";
+    if (activeWires_().some((w) => routed.has(w.idx) && jacketedAt_(e, w))) return "other";
     return terHasAutoApplicator_(t.art || t.name) ? "" : "applicator";
   }
   /** Можно ли обжать сторону на автомате резки: "" — да (партиями по терминалам, владелец 16.10: разные терминалы стороны
@@ -3568,7 +3590,7 @@ export function makeGen(D: GenData, S: GenState) {
         materials = tubeMaterials_([op.opKey.startsWith("coaxHeatTtk") ? coaxBomTtk_()
           : op.endTut ? coaxEndTutComp_()
             : S.coax.markMaterial === "tape" || op.protective ? coaxMarkDefaults(comps()).protect : coaxBomTut_()]);
-      } else if (["insTut", "heatTut"].includes(op.opKey)) materials = tubeMaterials_(solderTuts_().length ? solderTuts_() : [bomTut_()]);
+      } else if (["insTut", "heatTut", "heatTutA", "heatTutB"].includes(op.opKey)) materials = tubeMaterials_(solderTuts_().length ? solderTuts_() : [bomTut_()]);
       else if (/^(insSpl|heatSpl)\d*$/.test(op.opKey)) materials = tubeMaterials_([spliceTube_()?.comp]);
       else if (op.opKey.startsWith("heatShr")) materials = tubeMaterials_([sleeveItems_().conn
         .find((item) => item.ep.side === op.side && endpointOrdinal_(item.ep) === op.ord)?.comp]);
@@ -3641,7 +3663,8 @@ export function makeGen(D: GenData, S: GenState) {
     // Разъём 2РМ / 2РМТ (G2): детали патрубка надевает сама карта пайки SDR_2RM (её шаг до пайки) — своей операции нет.
     // Правила 3: разъёмный кожух (две половины, закрываются вокруг распаянного разъёма) до пайки не надевают — только
     // «Сборка корпуса после пайки» (splitHood_).
-    const housings = S.endpoints.filter(housingOn_).filter((ep) => !rm2Card_(ep) && !(groupRules_() && splitHood_(ep)));
+    const housings = S.endpoints.filter(housingOn_).filter((ep) => !rm2Card_(ep)
+      && !(groupRules_() && (housingPartsAt_(ep).length ? !slideOnParts_(ep).length : splitHood_(ep))));
     return { conn, jacket, harness, housings };
   }
   /** Резка трубок до обжима: рукава поверх разъёмов, трубки на место разделки, термоусадка на жгут. Отрезки одной трубки и
@@ -3687,7 +3710,7 @@ export function makeGen(D: GenData, S: GenState) {
     // в сборку — что и на какой конец надето (рисунок листа: детали на кабеле, концы ещё не распаяны).
     const housingOn: Array<{ art: string; end: string; side: Side }> = [];
     it.housings.forEach((ep) => {
-      const c = getCompById(ep.connId), own = groupRules_() ? housingPartsAt_(ep).filter((x) => !!x.comp).map((x) => x.art) : [];
+      const c = getCompById(ep.connId), own = groupRules_() ? slideOnParts_(ep).map((x) => x.art) : [];
       own.forEach((art) => housingOn.push({ art, end: epName_(ep), side: ep.side }));
       parts.push(own.length ? `${own.join(", ")} на ${epName_(ep)}` : `детали корпуса ${epName_(ep)}${c ? ` (${c.art || c.name})` : ""}`);
     });
@@ -3765,6 +3788,7 @@ export function makeGen(D: GenData, S: GenState) {
     const ops: OpSpec[] = [];
     const activeWires = activeWires_();
     let solderEnds = 0;
+    const solderEndsBySide: Record<Side, number> = { A: 0, B: 0 };
     // ТУТ на чашки — трубкой каждого разъёма (b6, 17.12): выбранной технологом у разъёма или подобранной по Ø провода. Разъёмы
     // с одной трубкой — одной группой; одна группа на всё изделие (как до 17.12) даёт ту же резку, что и раньше.
     const tutGroups: Array<{ comp: Comp | null; ends: number; byLen: Record<string, number> }> = [];
@@ -3784,6 +3808,7 @@ export function makeGen(D: GenData, S: GenState) {
       const n = newRules_() ? n0 - [...cupWires_(e, new Set(replaced)).values()].reduce((sum, list) => sum + Math.max(0, list.length - 1), 0) : n0;
       if (!n) return;
       solderEnds += n;
+      solderEndsBySide[e.side] += n;
       const comp = solderTutOf_(e);
       let group = tutGroups.find((x) => x.comp === comp);
       if (!group) { group = { comp, ends: 0, byLen: {} }; tutGroups.push(group); }
@@ -4170,12 +4195,26 @@ export function makeGen(D: GenData, S: GenState) {
       ops.splice(solderAt - 1, 0, insTut);
     }
 
-    if (ops.some((o) => o.opKey === "insTut")) {
+    // Правила 3: корпус стороны А собирают после пайки стороны В — тогда ПФ «Сторона А собрана» кончался бы после работ
+    // стороны В. Усадка ТУТ — у каждой стороны сразу после её пайки, корпус стороны — сразу за ней.
+    const sideHeat = groupRules_() && ops.some((o) => o.opKey === "insTut") && solderEndsBySide.A > 0 && solderEndsBySide.B > 0
+      && S.endpoints.some((ep) => ep.side === "A" && housingOn_(ep));
+    if (sideHeat) {
+      (["A", "B"] as Side[]).forEach((side) => {
+        const tags = endpointsOnSide_(side).filter((ep) => ep.method === "solder").map(epName_).join(", ");
+        const heat: OpSpec = { type: "heatTut", opKey: "heatTut" + side, side, label: `Усадка ТУТ ${tags} — ${solderEndsBySide[side]} шт`,
+          tmplHint: "HEAT_TYT_short", cat: "Усадка", tutCount: solderEndsBySide[side] };
+        let last = -1;
+        ops.forEach((o, i) => { if (o.type === "solderConn" && o.side === side) last = i; });
+        ops.splice(last >= 0 ? last + 1 : ops.length, 0, heat);
+      });
+    } else if (ops.some((o) => o.opKey === "insTut")) {
       ops.push({ type: "heatTut", opKey: "heatTut", label: `Усадка ТУТ — ${solderEnds} шт`, tmplHint: "HEAT_TYT_short", cat: "Усадка", tutCount: solderEnds });
     }
     // «Сборка корпуса после пайки» (владелец 15.10): пайка → усадка ТУТ на чашках → сборка корпуса (кожух, винты, зажим
     // кабеля) → усадка наружных трубок стороны. Детали корпуса надеваются на кабель до пайки — в «Надеть трубки».
     let housingAt = ops.findIndex((o) => o.opKey === "heatTut");
+    const sideHeatAt = (side: Side) => { let at = -1; ops.forEach((o, i) => { if (o.opKey === "heatTut" + side || (o.type === "insHousing" && o.side === side)) at = i; }); return at; };
     S.endpoints.filter(housingOn_).forEach((ep) => {
       const side = ep.side, ord = endpointOrdinal_(ep), conn = getCompById(ep.connId), tmpl = housingTmpl_(ep);
       // Детали корпуса из состава (G2): кожух — в «Монтаж корпуса»; уплотнение входа скрученной трубкой — своей операцией
@@ -4193,6 +4232,7 @@ export function makeGen(D: GenData, S: GenState) {
         tmplHint: SEAL_TUBE_CODE_, cat: "Монтаж", housingParts: seals,
         label: `Уплотнение входа ${epName_(ep)} скрученной трубкой — ${seals.map((p) => p.art).join(", ")}` } : null;
       const pair = seal ? [seal, op] : [op];
+      if (sideHeat && sideHeatAt(side) >= 0) { ops.splice(sideHeatAt(side) + 1, 0, ...pair); return; }
       if (housingAt >= 0) { ops.splice(housingAt + 1, 0, ...pair); housingAt += pair.length; return; }
       const solder = ops.findIndex((o) => o.type === "solderConn" && o.epId === ep.id);
       ops.splice(solder >= 0 ? solder + 1 : ops.length, 0, ...pair);
@@ -4869,9 +4909,10 @@ export function makeGen(D: GenData, S: GenState) {
         });
       }
       // D-Sub высокой плотности (правила 3): карта, выбранная вручную раньше (SDR_DB), сама не меняется — сказать про SDR_DH.
-      if (groupRules_() && solderCard_(e) === "SDR_DH" && hasTemplateCode_("SDR_DH")) {
+      const hdConn = !!e.connId && isHdDsub_(`${getCompById(e.connId)?.art || ""} ${getCompById(e.connId)?.name || ""} ${getCompById(e.connId)?.title || ""}`);
+      if (groupRules_() && hdConn && hasTemplateCode_("SDR_DH")) {
         getActiveOps().filter((o) => o.epId === e.id && o.type === "solderConn").forEach((o) => {
-          const code = templateCode_(templateIdFor(o));
+          const code = templateCode_(templateIdFor(o)) || o.tmplHint || "";
           if (code && code.toLowerCase() !== "sdr_dh") out.push(`Разъём ${epName_(e)} — D-Sub высокой плотности: у операции «${o.label}» выбрана карта ${code}, для него есть SDR_DH — выберите её.`);
         });
       }
@@ -4891,7 +4932,11 @@ export function makeGen(D: GenData, S: GenState) {
     S.endpoints.filter((e) => e.method === "solder" && e.connId).forEach((e) => {
       housingPartsOf_(e, comps(), solderConnRows_(), connRowIds_()).filter((p) => p.blocked)
         .forEach((p) => out.push(`У разъёма ${epName_(e)} деталью корпуса выбрана «${p.art}» — это разъём (строка разъёмов состава): деталью корпуса не считается, уберите её.`));
-      if (housingOn_(e)) housingPartsAt_(e).filter((p) => p.auto).forEach((p) => out.push(`Деталь корпуса «${p.art}» поставлена к разъёму ${epName_(e)} сама (${p.why}) — проверьте у разъёма.`));
+      // Правила 3: кожух D-Sub без слова о конструкции в названии считается двумя половинами — сказать это в той же строке.
+      const halves = (p: { art: string; comp?: Comp | null }) => groupRules_() && dsubFamily_(e) && partSplit_(e, p) === true
+        && !/половин|разъ[её]мн|split|clamshell/i.test(`${p.art} ${p.comp?.name || ""} ${p.comp?.title || ""}`);
+      if (housingOn_(e)) housingPartsAt_(e).filter((p) => p.auto).forEach((p) => out.push(`Деталь корпуса «${p.art}» поставлена к разъёму ${epName_(e)} сама (${p.why})`
+        + `${halves(p) ? "; считается разъёмным кожухом из двух половин — ставится после пайки" : ""} — проверьте у разъёма.`));
     });
     ambiguousHousingRows_(comps(), solderConnRows_(), chosen, connRowIds_()).forEach((c) => out.push(
       `Деталь корпуса «${c.art || c.name}» — к какому разъёму, по составу не ясно: выберите её у разъёма («Детали корпуса»), сама не ставится.`));
@@ -5995,7 +6040,7 @@ export function makeGen(D: GenData, S: GenState) {
       if (spec.type === "seal") { op.sealArt = spec.sealArt; op.sealName = spec.sealName; op.sealQty = spec.sealQty; op.sealPlaces = spec.sealPlaces; }
       // Усадка трубки стороны (поверх разъёма, на месте разделки) — со своей стороной: ПФ на сервере и ключ операции ЭТК
       // (две усадки сторон А и В иначе совпадали и сборка ЭТК отказывала).
-      if (spec.type === "heatTut" && spec.side && /^heat(Shr|Js)/.test(spec.opKey)) op.side = spec.side;
+      if (spec.type === "heatTut" && spec.side && /^heat(Shr|Js|Tut[AB]$)/.test(spec.opKey)) op.side = spec.side;
       // Партия на нескольких разъёмах стороны — в подписи все они («5, I3, A6: обжаты терминалы SYM-001T-P0.6»).
       const batchSnap = (id: string, ids?: string[]) => {
         const snap = epSnap(epById_(id));
@@ -6374,7 +6419,7 @@ export function makeGen(D: GenData, S: GenState) {
   return {
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
-    cableRecOf_, cableSimilarOf_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
+    cableRecOf_, cableSimilarOf_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
     endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
