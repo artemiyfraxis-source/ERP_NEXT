@@ -54,6 +54,23 @@ def normalize_maker(value: object) -> str:
     return _ALIASES.get(text, text)
 
 
+# Makers named as a standalone word in a row («Molex 39012060»): procurement's document matching and the kit's «Набрано».
+KNOWN_MAKERS = frozenset({
+    "MOLEX", "JST", "HIROSE", "JAE", "TE", "CONNFLY", "AMASS", "AMP",
+    "RUICHI", "SCONDAR", "WEIPU", "CNLINKO", "SAMTEC", "ROSENBERGER",
+})
+_WORDS = re.compile(r"[\s,;()\[\]«»\"']+")
+
+
+def standalone_maker(*texts: object) -> str:
+    """The one known maker named as a separate word in the texts (never a substring of a part number); AMP is TE;
+    «CONFLICT» when two makers are named, '' when none."""
+    makers = {"TE" if maker == "AMP" else maker
+              for text in texts for word in _WORDS.split(str(text or "")) if word
+              if (maker := normalize_maker(word)) in KNOWN_MAKERS}
+    return next(iter(makers)) if len(makers) == 1 else ("CONFLICT" if makers else "")
+
+
 def _pack(digits: str) -> int | None:
     number = re.sub(r"\s", "", digits)
     return int(number) if number.isdigit() and int(number) > 0 else None
