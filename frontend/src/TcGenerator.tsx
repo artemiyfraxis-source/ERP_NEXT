@@ -452,8 +452,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   setCustomColors(S.colorHex);
   const gen = useMemo(() => makeGen(D, S), [D, S]);
   // Карта по прежним правилам: предложение перевода — только когда перевод что-то меняет (ревью 1495: версия 2 без разницы — без окна).
-  const rulesChange = useMemo(() => ((S.tab === "inter" || S.tab === "complex") && !!card.document?.build_config && gen.rulesBehind_()
-    ? gen.rulesDiff_().length > 0 : false), [gen, S.tab, card.document]);
+  // Считается при открытии карты и смене версии правил, не на каждой правке формы: две полные сборки на каждый ввод тормозили форму.
+  const genRef = useRef(gen);
+  genRef.current = gen;
+  const rulesChange = useMemo(() => ((S.tab === "inter" || S.tab === "complex") && !!card.document?.build_config && genRef.current.rulesBehind_()
+    ? genRef.current.rulesDiff_().length > 0 : false), [S.tab, S.genRules, card.document, D]);
   const compiled = useMemo(() => {
     const problems = gen.topologyProblems_();
     try {

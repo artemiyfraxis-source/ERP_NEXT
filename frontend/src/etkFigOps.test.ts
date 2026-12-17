@@ -77,7 +77,7 @@ describe("заливка компаундом", () => {
 
   it("нет компаунда и мест — плашки «нет в карте», число не выдумано", () => {
     const svg = etkFigure(opsPotGap());
-    expect(svg).toContain("компаунд — нет в карте");
+    expect(svg).toContain("марка — по чертежу, не задана");
     expect(svg).toContain("число мест — нет в карте");
     expect(svg).not.toContain("× ");
   });
