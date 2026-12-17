@@ -112,8 +112,10 @@ def test_preconditions_are_steps_of_the_work_not_checks_read_after_it():
             if step["kind"] == "Контроль":
                 assert not re.search(r"надет[ыа]? .*до|Начинать|без отметки|срок годности", step["text"]), (item["code"], step["text"])
     texts = {item["code"]: [step["text"] for step in item["record"]["steps"]] for item in PAYLOAD}
-    for code in ("POT_COMPOUND", "INS_SEAL_TUBE"):
-        assert texts[code][0].startswith("Начинать только после отметки ОТК о приёмке пайки"), code
+    assert texts["POT_COMPOUND"][0] == (
+        "Начинать только после проверки качества пайки: соединения осмотрены до закрытия корпусом или трубкой, "
+        "отметка о приёмке есть в сопроводительном листе; без отметки не заливать.")
+    assert texts["INS_SEAL_TUBE"][0].startswith("Начинать только после отметки ОТК о приёмке пайки")
     # ТУТ поверх бандажа — не в карте: сборщик ЭТК добавляет её шаги по полю `cover` операции (G1, 17.12).
     assert texts["INS_LACE"][0].startswith("Поставить трубку")
     assert not any("ТУТ" in text for text in texts["INS_LACE"])
