@@ -2006,7 +2006,7 @@ export function makeGen(D: GenData, S: GenState) {
     const conn = e.connId ? getCompById(e.connId) : null;
     // Правила 17.12 (G2, a7): строка «корпус» в составе включает сборку корпуса только у своего разъёма (пара по составу или
     // выбор технолога), а не у каждого паяльного конца (78 бананов КБ3 получали кожух DS1045).
-    if (isComplex_() && newRules_()) return !!conn && (HOUSING_CONN_RE_.test(`${conn.art || ""} ${conn.name || ""}`) || housingPartsAt_(e).length > 0);
+    if (housingRules_()) return !!conn && (HOUSING_CONN_RE_.test(`${conn.art || ""} ${conn.name || ""}`) || housingPartsAt_(e).length > 0);
     return !!conn && (HOUSING_CONN_RE_.test(`${conn.art || ""} ${conn.name || ""}`) || !!housingComp_());
   }
   /** «Сборка корпуса после пайки» у этого конца: выбор технолога, иначе по типу разъёма. */
@@ -2018,8 +2018,11 @@ export function makeGen(D: GenData, S: GenState) {
   /** Строки состава паяльных разъёмов (по одной на строку) — к ним генератор подбирает детали корпуса по составу. */
   const solderConnRows_ = () => [...new Set(S.endpoints.filter((e) => e.method === "solder" && e.connId).map((e) => e.connId))]
     .map((id) => getCompById(id)).filter((c): c is Comp => !!c);
+  /** Детали корпуса разъёма (G2): «Сложная сборка» по правилам 17.12, «Межплатная» — по правилам 3 (G4: кожух DS1045 к
+   *  DHS-78M КБ7/КБ8 389К.3). По прежним правилам — нет. */
+  const housingRules_ = () => (isComplex_() && newRules_()) || (S.tab === "inter" && groupRules_());
   /** Детали корпуса разъёма (G2): свои или однозначная пара по составу; по прежним правилам — нет. */
-  const housingPartsAt_ = (e: Endpoint) => (isComplex_() && newRules_() ? housingPartsOf_(e, comps(), solderConnRows_(), connRowIds_()).filter((p) => !p.blocked) : []);
+  const housingPartsAt_ = (e: Endpoint) => (housingRules_() ? housingPartsOf_(e, comps(), solderConnRows_(), connRowIds_()).filter((p) => !p.blocked) : []);
   /** Строки состава — разъёмы: стоят разъёмом у какого-нибудь конца или в списке разъёмов состава; деталью корпуса не бывают.
    *  Строка типа «Корпус», которой нет ни у одного конца, — кожух / патрубок (DS1045 к DHS-78M): в список разъёмов её
    *  кладёт только тип, разъёмом она не стоит. */
@@ -4777,7 +4780,7 @@ export function makeGen(D: GenData, S: GenState) {
   /** Предупреждения 2РМ и деталей корпуса (G2): разъём узнан по артикулу; деталь «корпус» без однозначного разъёма;
    *  выбранной детали нет в составе. */
   function housingWarnings_(): string[] {
-    if (!isComplex_() || !newRules_()) return [];
+    if (!housingRules_()) return [];
     const out: string[] = [];
     S.endpoints.filter((e) => e.method === "solder" && e.connId).forEach((e) => {
       const conn = getCompById(e.connId), rm = rmConn_(conn);
@@ -6303,7 +6306,7 @@ export function makeGen(D: GenData, S: GenState) {
     /** Трубка заделки, которую засев ставит сам: только ТУТ (как до 16.10 — засев старых карт не меняется). */
     capSeedTubes_: () => byTubeDia_(comps().filter((c) => /тут|термоусад/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`))),
     splMethod_, spliceSleeveComps_, spliceSlots_, spliceRows_, spliceSizes_, spliceSleeveOf_, spliceSleeves_, tailEnds_, bomWarnings_,
-    braidEp_, braidLenDefault_, trunkSlots_, trunkWarnings, comps, laceCoverUsed_, branchSide_, autoBranchSide_, connRowIds_, housingPartsAt_, housingWarnings_, rm2Card_, solderConnRows_, shrinkLayers_,
+    braidEp_, braidLenDefault_, trunkSlots_, trunkWarnings, comps, laceCoverUsed_, branchSide_, autoBranchSide_, connRowIds_, housingPartsAt_, housingRules_, housingWarnings_, rm2Card_, solderConnRows_, shrinkLayers_,
     /** Схема ПФ «Сложной сборки» по текущему списку операций (до номеров ЭТК); другие вкладки — null. */
     pfGraph: (): PfGraph | null => { if (!isComplex_()) return null; getActiveOps(); return graph_; },
     wrapCandidates: () => {

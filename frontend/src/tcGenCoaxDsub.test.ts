@@ -100,3 +100,23 @@ it("rules 2 ignore the braid contacts saved on the form", () => {
   expect(built(S).some((op) => op.shieldBundle)).toBe(false);
   expect(makeGen(D, S).shieldMethodOpen_()).toEqual([]);
 });
+
+it("rules 3 in «Межплатная»: the hood row of the kit goes to the D-sub housing op (DS1045 to DHS-78M), not «вне операций»", () => {
+  const hood = { ...D, components: [...D.components, { id: "hood", type: "Корпус", name: "DS1045-26PA1", art: "DS1045-26PA1", qty: 2 }] };
+  const at = (rules: number | undefined) => {
+    let S: GenState = { ...initState(hood), rotor: true, wires: [{ idx: 0, compId: "cab", length: 500, qty: 6 }], nextWireIdx: 1 };
+    if (rules) S = { ...S, genRules: rules };
+    for (const id of S.endpoints.map((e) => e.id)) {
+      S = updateEndpoint(hood, S, id, { connId: "conn" });
+      S = updateEndpoint(hood, S, id, { method: "solder", methodAuto: false, solderStrip: "3" });
+    }
+    S = autoFillPinout(hood, S, Object.fromEntries(S.endpoints.map((e) => [e.id, 6]))).state;
+    return makeGen(hood, S);
+  };
+  const housing = (gen: ReturnType<typeof makeGen>) => (gen.buildConfig() as { ops: Array<{ type: string; housingParts?: Array<{ art: string }> }> }).ops
+    .filter((op) => op.type === "insHousing").map((op) => (op.housingParts || []).map((p) => p.art).join(","));
+  expect(housing(at(3))).toEqual(["DS1045-26PA1", "DS1045-26PA1"]);
+  expect(at(3).validate().unusedOther || []).toEqual([]);
+  // Карта версии 2 — как раньше: кожуха в операциях нет.
+  expect(housing(at(2))).toEqual(["", ""]);
+});

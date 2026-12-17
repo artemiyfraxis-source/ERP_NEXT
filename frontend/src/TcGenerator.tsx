@@ -1507,7 +1507,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           <Chip checked={!ep.tutOff} onChange={(on) => set({ tutOff: !on })}>ТУТ на каждый провод</Chip>
           {!ep.tutOff && tutPick.note && <div className="warning-inline" style={{ flexBasis: "100%" }}>ТУТ на чашки: {tutPick.note}. Выберите трубку.</div>}
           <Chip checked={gen.housingOn_(ep)} onChange={(on) => set({ housingOn: on })}>Сборка корпуса после пайки<small>детали корпуса — на кабель до пайки</small></Chip>
-          {trunkOnForm && housingBlock(ep, name, set)}
+          {gen.housingRules_() && housingBlock(ep, name, set)}
         </div>
       </>}
       {braidsHere > 0 && <div className="ep-ter" aria-label={`Оплётки экранов ${name}`}>
