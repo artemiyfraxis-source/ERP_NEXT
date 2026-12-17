@@ -682,18 +682,30 @@ def assign_task(command: AssignProductionCommand, uow: UnitOfWork) -> tuple[Prod
     ]
     earliest = max([command.now, *previous_finishes])
     floor = next_working_moment(command.now, uow.calendar.holidays(), _shift(uow.calendar))
-    plan = plan_operation(
-        operation=operation,
-        quantity=task.operation_units(operation.id),
-        operator_ids=command.operator_ids,
-        requested_start=_same_timezone(shop_time(command.requested_start), command.now) if command.requested_start else None,
-        earliest_start=earliest,
-        busy=busy,
-        holidays=uow.calendar.holidays(),
-        shift=_shift(uow.calendar),
-        skills=skills,
-        names=names,
-    )
+    # Пустой старт — первое свободное время: plan_operation перебирает не больше 50 помех, на плотном плане цеха их
+    # больше, и окно вставало поверх чужой работы (отказ записи). Ищем дальше, пока окно не свободно.
+    for _ in range(40):
+        plan = plan_operation(
+            operation=operation,
+            quantity=task.operation_units(operation.id),
+            operator_ids=command.operator_ids,
+            requested_start=_same_timezone(shop_time(command.requested_start), command.now) if command.requested_start else None,
+            earliest_start=earliest,
+            busy=busy,
+            holidays=uow.calendar.holidays(),
+            shift=_shift(uow.calendar),
+            skills=skills,
+            names=names,
+        )
+        if command.requested_start is not None or plan.start is None:
+            break
+        clashes = [
+            interval.finish for operator_id in command.operator_ids for interval in busy.get(operator_id, ())
+            if interval.start < plan.finish and plan.start < interval.finish
+        ]
+        if not clashes:
+            break
+        earliest = max(clashes)
     # Сроки других операций пришли из базы: SQLite отдаёт их без пояса, PostgreSQL — с поясом. Новый план
     # пишется в той же форме, иначе сроки задания не сравнить между собой.
     stored = next((
@@ -891,7 +903,7 @@ def assign_share(command: AssignShareCommand, uow: UnitOfWork) -> tuple[Producti
             return _remove_share(uow, tasks, task, operation, operation.share_of(command.operator_id), command)
         updated, plan, lines = place_share(
             uow, tasks, task, operation, command.operator_id, command.quantity, command.requested_start,
-            command.actor, now,
+            command.actor, now, command.machine_bindings,
         )
         resources = getattr(uow, "resources", None)
         if resources is not None:
@@ -916,6 +928,7 @@ def place_share(
     requested_start: datetime | None,
     actor: Actor,
     now: datetime,
+    machine_bindings: tuple[MachineBinding, ...] | None = None,
 ) -> tuple[ProductionTask, PlanResult, tuple[str, ...]]:
     """Ядро «доли монтажнику» внутри открытой единицы работы, без коммита: окно доли (dispatch.place), сдвиг работы
     после неё (dispatch.reflow), запись заданий и аудит. tasks — живые задания в поясе «сейчас» (с этим заданием);
@@ -976,6 +989,8 @@ def place_share(
         tasks=[interim if item.id == task.id else item for item in tasks.values()],
         task=interim, operation=interim.operation(operation.id), operator_id=operator_id,
         quantity=quantity, requested_start=requested, calendar=calendar, skills=skills, progress=progress, now=now,
+        # Станок, выбранный в этой же команде, — уже препятствие для окна (как в назначении этапа).
+        machines=frozenset(item.machine_id for item in machine_bindings) if machine_bindings else None,
     )
     target = OperationShare(operator_id, quantity, start, finish)
     ordered = [
@@ -1089,7 +1104,7 @@ def _remove_share(
             resources.restore(checkpoint)
             tasks.clear()
             tasks.update(snapshot)
-            detail = _conflict_text(calendar, snapshot, tried, now) or str(error)
+            detail = str(error) if "станок" in str(error) or " — " in str(error) else (_conflict_text(calendar, snapshot, tried, now) or str(error))
             lines = plan(True)
             lines.insert(0, f"Окно оставшихся на этапе {operation.position} оставлено прежним: {detail} — переставьте вручную")
     else:
@@ -1155,6 +1170,8 @@ def _commit_naming(uow, touched: Sequence[ProductionTask], now: datetime) -> Non
     try:
         uow.commit()
     except ResourceConflict as error:
+        if " — " in str(error):  # запись уже назвала станок, задание и этап
+            raise
         detail = _conflict_text(calendar, every, windows, now)
         if not detail:
             # Окна самой команды на одном станке внахлёст (разные назначения).

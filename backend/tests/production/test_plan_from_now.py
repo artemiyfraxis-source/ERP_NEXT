@@ -653,9 +653,13 @@ def _precedence_faults(tasks, progress, calendar, keys) -> set:
 
 def _overlaps(tasks, progress, calendar, skills, now) -> set:
     """Пары узлов плана одного человека или станка, чьи окна (затянувшиеся — от «сейчас») пересекаются; сданное не считается."""
+    # Окна, целиком прошедшие до «сейчас», — история, а не план: их нахлёст не считается. Иначе урезанная взятая доля
+    # (затянувшееся окно от «сейчас» пропало — штуки сданы) «давала» нахлёст двух старых окон в прошлом (зерно 1061).
+    floor = plan_floor(now, calendar)
     nodes = [
         node for node in nodes_of(tasks.values(), progress, LoadClock(now, calendar, skills, progress)).values()
-        if not node.task.stage_done(node.operation.id, progress.by_operation.get(node.operation.id, Decimal(0)))
+        if node.finish > floor
+        and not node.task.stage_done(node.operation.id, progress.by_operation.get(node.operation.id, Decimal(0)))
         and not all(share.finished_at for share in node.operation.shares if share.operator_id in node.operator_ids)
     ]
     found = set()
@@ -841,7 +845,8 @@ def _command(rng, client, now, people, machines=()):
         "good_quantity": good, "operator_id": str(who), "fill_inputs": True}), Decimal(good)
 
 
-@pytest.mark.parametrize("seed", range(GENERATED))
+# 939 и 1061 — зёрна, на которых ревью #1470 поймало совместное окно станка и проверку нахлёста с урезанной взятой долей.
+@pytest.mark.parametrize("seed", [*range(GENERATED), 939, 1061])
 def test_generated_plans_keep_the_invariants_after_every_command(production_api, seed):
     client, operator_id = production_api
     rng = random.Random(1217_000 + seed)
@@ -910,7 +915,8 @@ def test_generated_plans_keep_the_invariants_after_every_command(production_api,
         after = _state(now)
         # Снятие человека планом не отказывается никогда; другой отказ из-за станка называет его.
         assert not (name == "снять" and response.status_code == 409), response.text
-        assert response.status_code != 409 or any(word in response.text for word in ("станок", "Ресурс", "завершите")), (name, response.text)
+        # Отказ называет станок или работу (задание и этап), а не одно «Ресурс …» (ревью #1470, PB-MACHINE-HULL).
+        assert response.status_code != 409 or any(word in response.text for word in ("станок", "этап", "завершите")), (name, response.text)
         if response.status_code != 200:
             # Отказ ничего не меняет.
             assert _shares(after[0]) == _shares(before[0]) and after[1].by_operation == before[1].by_operation, (name, response.text)
@@ -1148,3 +1154,75 @@ def test_removal_on_a_plan_in_the_past_moves_a_handful_not_everything(machine_sh
     assert len(moved) <= 12, (len(moved), lines)
     versions = {task.id: _get(factory, task.id).version for task in tasks}
     assert sum(versions[task.id] != task.version for task in tasks) <= 1 + len({key[0] for key in moved})
+
+
+# ── Станок: совместное окно назначения, незавершённая работа, станок в той же команде (PB-MACHINE-HULL) ────────────
+
+def _start(factory, task, who, name, moment):
+    from app.modules.production.execution import StartWorkCommand, start_work
+
+    return start_work(StartWorkCommand(task_id=task.id, operation_id=task.operations[0].id,
+                                       actor=Actor(id=who, name=name, department="Производство"), now=moment,
+                                       box_numbers=()), factory())
+
+
+def _machine_windows(factory):
+    from app.modules.production.resource_infrastructure import ResourceReservationRow
+
+    with factory() as uow:
+        return sorted((row.start, row.finish) for row in uow.session.scalars(
+            __import__("sqlalchemy").select(ResourceReservationRow).where(ResourceReservationRow.resource_kind == "machine")))
+
+
+def test_share_of_a_taken_crew_on_a_machine_moves_the_machine_neighbour_behind_the_joint_window(machine_shop):
+    """А+В бригадой на М в понедельник, А взяла работу; С на М во вторник. В четверг В получает 5 шт: станок
+    назначения резервируется одним окном (понедельник…конец доли В) — план видит его же и ставит С за ним."""
+    factory = machine_shop
+    first = _launch(factory, "КБ1", 1, at(21, 9))
+    first = _assign_on(factory, first, 1, (ANNA, BORIS), at(21, 9), at(21, 9))
+    second = _launch(factory, "КБ2", 1, at(21, 9))
+    _assign_on(factory, second, 1, (CYRIL,), at(22, 10), at(21, 9))
+    _start(factory, first, ANNA, "Anna", at(21, 9, 5))
+    current = _get(factory, first.id)
+
+    _, _, lines = assign_share(AssignShareCommand(current.id, current.version, current.operations[0].id, BORIS, 5,
+                                                  None, MASTER, at(24, 10, 30)), factory())
+
+    windows = _machine_windows(factory)
+    assert all(left[1] <= right[0] for left, right in zip(windows, windows[1:])), windows
+    assert any("ПЗ-0002" in line for line in lines), lines
+
+
+def test_open_work_holds_the_machine_until_its_end_and_a_later_window_is_allowed(machine_shop):
+    """Б работает на М (окно до 10:00); назначение на М после его окна проходит, поверх — отказ с именами."""
+    factory = machine_shop
+    running = _launch(factory, "КБ2", 1, at(24, 8))
+    running = _assign_on(factory, running, 1, (BORIS,), at(24, 9), at(24, 8))
+    _start(factory, running, BORIS, "Boris", at(24, 9, 5))
+    later = _launch(factory, "КБ1", 1, at(24, 8))
+
+    placed = _assign_on(factory, later, 1, (ANNA,), at(24, 15), at(24, 9, 30))
+    assert local(placed.operations[0].planned_start, at(24, 9)) == at(24, 15)
+
+    other = _launch(factory, "КБ3", 1, at(24, 8))
+    with pytest.raises(ResourceConflict) as refused:
+        assign_production(AssignProductionCommand(
+            other.id, other.version, other.operations[0].id, (CYRIL,), at(24, 9, 30), MASTER, at(24, 9, 30),
+            machine_bindings=(MachineBinding(1, MACHINE),),
+        ), factory())
+    text = str(refused.value)
+    assert "станок" in text and "ПЗ-0001 · этап 1" in text and "работает: Boris" in text, text
+
+
+def test_share_with_the_machine_chosen_in_the_same_command_waits_for_the_machine(machine_shop):
+    """Доля новому человеку со станком в этой же команде: окно — после занятости станка, как у назначения."""
+    factory = machine_shop
+    busy = _launch(factory, "КБ2", 1, at(21, 9))
+    _assign_on(factory, busy, 1, (BORIS,), at(24, 10), at(21, 9))
+    task = _launch(factory, "КБ1", 1, at(21, 9))
+
+    updated, plan, _ = assign_share(AssignShareCommand(task.id, task.version, task.operations[0].id, CYRIL, 10, None,
+                                                       MASTER, at(24, 10, 30), machine_bindings=(MachineBinding(1, MACHINE),)),
+                                    factory())
+
+    assert local(plan.start, at(24, 10)) >= at(24, 11)

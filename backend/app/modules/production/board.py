@@ -493,6 +493,7 @@ def assign_board(
             )
             updated, plan, lines = place_share(
                 uow, tasks, task, operation, command.operator_id, entry.item.quantity, begin, command.actor, now,
+                entry.item.machine_bindings,
             )
             if resources is not None:
                 resources.ensure_assignment(updated, operation_id, (command.operator_id,), entry.item.machine_bindings,
@@ -823,6 +824,7 @@ def move_board(command: BoardMoveCommand, uow: UnitOfWork) -> BoardAssigned:
             operation = task.operation(operation.id)
         updated, plan, lines = place_share(
             uow, tasks, task, operation, command.to_operator_id, quantity, command.requested_start, command.actor, now,
+            command.machine_bindings,
         )
         if resources is not None:
             resources.ensure_assignment(updated, operation.id, (command.to_operator_id,), command.machine_bindings,
