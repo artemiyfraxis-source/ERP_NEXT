@@ -38,6 +38,10 @@ def resources(monkeypatch, *, reject=False):
             if reject:
                 raise ResourceConflict('Станок занят')
 
+        def machine_keys(self, operation_ids=None):  # планирование: станков в двойнике нет
+            from app.modules.production.dispatch import MachineOccupancy
+            return MachineOccupancy.empty()
+
         def take_warnings(self):
             return ()
 
