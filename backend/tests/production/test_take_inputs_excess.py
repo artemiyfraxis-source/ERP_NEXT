@@ -12,6 +12,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -28,9 +29,11 @@ from app.modules.production.execution import (
     start_work,
     submit_work,
 )
+from app.modules.production.api import _execution
 from app.modules.production.traceability import (
     BoxStatus,
     InputStage,
+    OverInputsRefused,
     ProductionBox,
     WorkInput,
     correction_moves,
@@ -91,9 +94,9 @@ def test_take_inputs_refuses_without_confirmation_with_what_is_in_the_boxes_now(
     first, second = _box(1, "20", 104233), _box(1, "17", 104234)
     stage = InputStage(operation_id=uuid4(), position=1, name="Резка")
 
-    with pytest.raises(ProductionValidationError, match=r"^Во входных коробках сейчас 37 шт, а вы сдаёте 40 \(годные \+ брак\)\. "
-                       r"Сдать больше, чем в коробках, можно только с подтверждением в окне\.$"):
+    with pytest.raises(OverInputsRefused) as refused:
         take_inputs((stage,), (first, second), Decimal(40))
+    assert (refused.value.code, refused.value.available, refused.value.requested) == ("over_inputs", Decimal(37), Decimal(40))
     assert take_inputs((stage,), (first, second), Decimal(40), over_inputs=True) == (
         WorkInput(first.id, Decimal(20)), WorkInput(second.id, Decimal(17)))
     assert take_inputs((stage,), (first, second), Decimal(30)) == (WorkInput(first.id, Decimal(20)), WorkInput(second.id, Decimal(10)))
@@ -116,8 +119,9 @@ def test_without_confirmation_nothing_is_written_and_with_it_stock_traceability_
     cut = _made(shop, 1, "4")
     work = _start(shop, 2, cut)
 
-    with pytest.raises(ProductionValidationError, match=r"Во входных коробках сейчас 4 шт, а вы сдаёте 5"):
+    with pytest.raises(OverInputsRefused) as refused:
         _hand(shop, work, "5")
+    assert (refused.value.available, refused.value.requested) == (Decimal(4), Decimal(5))
     with pytest.raises(ProductionValidationError, match=r"Больше, чем в задании: уже сдано 0 из 5, осталось 5\."):
         _hand(shop, work, "6", over=True)
     assert shop.box(cut).available == Decimal(4)
@@ -160,8 +164,9 @@ def test_two_operators_on_one_box_the_second_is_refused_with_the_current_quantit
 
     _hand(shop, first, "2")
     # Окно напарника всё ещё показывает 4 в коробке: он сдаёт 3 — отказ с тем, что в коробке сейчас (2), ничего не записано.
-    with pytest.raises(ProductionValidationError, match=r"Во входных коробках сейчас 2 шт, а вы сдаёте 3"):
+    with pytest.raises(OverInputsRefused) as refused:
         _hand(shop, second, "3", actor=SECOND)
+    assert (refused.value.available, refused.value.requested) == (Decimal(2), Decimal(3))
     assert shop.box(cut).available == Decimal(2)
 
     box, _output = _hand(shop, second, "3", over=True, actor=SECOND)
@@ -186,8 +191,9 @@ def test_correction_down_cancels_unbacked_pieces_first_and_up_follows_the_hand_i
     assert (shop.box(cut).available, _net(shop, cut, mounted)) == (Decimal(1), Decimal(3))
 
     # 3 → 5: в коробке 1, добавляют 2 — без подтверждения отказ с тем, что в коробке сейчас, ничего не тронуто.
-    with pytest.raises(ProductionValidationError, match=r"Во входных коробках сейчас 1 шт, а вы добавляете 2"):
+    with pytest.raises(OverInputsRefused) as refused:
         _fix(shop, mounted, output, "5")
+    assert (refused.value.available, refused.value.requested) == (Decimal(1), Decimal(2))
     assert shop.box(cut).available == Decimal(1)
     mounted, output, _ = _fix(shop, mounted, output, "5", over=True)
     assert (shop.box(cut).available, shop.box(cut).status, _net(shop, cut, mounted)) == (Decimal(0), BoxStatus.CONSUMED, Decimal(4))
@@ -211,8 +217,10 @@ def test_per_unit_above_one_counts_the_shortfall_in_output_pieces():
     cut = _made(shop, 1, "7")
     work = _start(shop, 2, cut)
 
-    with pytest.raises(ProductionValidationError, match=r"С этапа 1 «Резка» во входных коробках сейчас 7 шт, а на 4 шт нужно 8 \(2 на одну\)"):
+    with pytest.raises(OverInputsRefused) as refused:
         _hand(shop, work, "4")
+    # В штуках выхода: 7 шт входа по 2 на одну — 3,5 шт выхода.
+    assert (refused.value.available, refused.value.requested) == (Decimal("3.5"), Decimal(4))
     mounted, _output = _hand(shop, work, "4", over=True)
     assert (shop.box(cut).available, _net(shop, cut, mounted)) == (Decimal(0), Decimal(7))
     assert _audit(shop, "production.output_recorded")[-1]["unbacked"] == "0.5"
@@ -223,7 +231,7 @@ def test_a_replay_of_a_confirmed_hand_in_returns_the_same_output_and_takes_nothi
     shop = network_shop(chain())
     cut = _made(shop, 1, "4")
     work = _start(shop, 2, cut)
-    with pytest.raises(ProductionValidationError, match="сейчас 4 шт"):
+    with pytest.raises(OverInputsRefused):
         _hand(shop, work, "5", key="k-1")  # отказ ничего не записал: тот же ключ с подтверждением — новая сдача
 
     box, output = _hand(shop, work, "5", over=True, key="k-1")
@@ -235,3 +243,17 @@ def test_a_replay_of_a_confirmed_hand_in_returns_the_same_output_and_takes_nothi
     assert (shop.box(cut).consumed, _net(shop, cut, box)) == (Decimal(4), Decimal(4))
     assert len(_audit(shop, "production.output_recorded")) == 2  # этап 1 и одна сдача этапа 2
     shop.engine.dispose()
+
+
+def test_api_returns_the_refusal_parsed_with_its_code_and_the_message_for_plain_text_clients():
+    stage = InputStage(operation_id=uuid4(), position=1, name="Резка")
+    with pytest.raises(HTTPException) as answer:
+        _execution(lambda: take_inputs((stage,), (_box(1, "37", 104233),), Decimal(40)))
+    assert answer.value.status_code == 422
+    detail = answer.value.detail
+    assert {key: detail[key] for key in ("code", "available", "requested")} == {"code": "over_inputs", "available": "37", "requested": "40"}
+    assert detail["message"].startswith("Во входных коробках сейчас 37 шт")
+    # Прочие отказы — как раньше, строкой.
+    with pytest.raises(HTTPException) as other:
+        _execution(lambda: take_inputs((stage,), (), Decimal(1), over_inputs=True))
+    assert isinstance(other.value.detail, str)

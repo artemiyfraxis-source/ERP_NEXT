@@ -103,7 +103,7 @@ from .execution import (
 )
 from .marking_sources import serial_designation
 from .workload import in_shift
-from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentCategory, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, ProductionBox, ProductionOutput, WorkSession
+from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentCategory, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, OverInputsRefused, ProductionBox, ProductionOutput, WorkSession
 from .instrument_validity import shown_status, stored_due, validity_of
 from .instrument_serials import InstrumentSerialContext, in_house_serial_number
 from .norm_fact import COUNTED_SINCE, counted_window
@@ -801,6 +801,12 @@ def _output_result(output: ProductionOutput) -> dict:
 def _execution(operation):
     try:
         return operation()
+    except OverInputsRefused as error:
+        # Разобранный отказ (как `kitset_api` `already`): окна узнают его по коду; текст — в `message`.
+        raise HTTPException(status_code=422, detail={
+            "code": error.code, "message": str(error),
+            "available": _number(error.available), "requested": _number(error.requested),
+        }) from error
     except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except ConcurrentProductionUpdate as error:

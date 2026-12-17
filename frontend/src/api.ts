@@ -3276,6 +3276,16 @@ function errorMessage(detail: unknown, status: number): string {
   return `Сервер не принял запрос (код ${status})`;
 }
 
+/** Отказ сдачи или исправления вверх больше, чем во входных коробках, без подтверждения (422, `code: "over_inputs"`):
+ *  `available` — сколько штук выхода дают коробки сейчас, `requested` — сколько сдают (добавляют). Текст — `message`. */
+export interface OverInputsRefusal { code: "over_inputs"; message: string; available: string; requested: string }
+
+export function overInputsRefusal(error: unknown): OverInputsRefusal | null {
+  if (!(error instanceof ApiError) || error.status !== 422) return null;
+  const detail = error.detail as Partial<OverInputsRefusal> | undefined;
+  return detail?.code === "over_inputs" ? (detail as OverInputsRefusal) : null;
+}
+
 export function manualRatePrompt(error: unknown): ManualRatePrompt | null {
   if (!(error instanceof ApiError) || error.status !== 409) return null;
   const detail = error.detail as Partial<ManualRatePrompt> | undefined;

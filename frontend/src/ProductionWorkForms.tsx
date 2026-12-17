@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ApiError, productionApi, type Principal, type ProductionBox, type ProjectTechcard, type EtkSetupUnit, type TaskMachineActions, type ProductionMaterialSource, type EtkRevisionNotice, type ProductionOperation, type ProductionOutput, type ProductionTask, type ProductionWorkSession } from "./api";
+import { ApiError, overInputsRefusal, productionApi, type OverInputsRefusal, type Principal, type ProductionBox, type ProjectTechcard, type EtkSetupUnit, type TaskMachineActions, type ProductionMaterialSource, type EtkRevisionNotice, type ProductionOperation, type ProductionOutput, type ProductionTask, type ProductionWorkSession } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import { useNarrow } from "./EtkSheetShell";
 import type { MarkSerialRange } from "./markSerial";
@@ -136,8 +136,6 @@ export function goodPrefill(remaining: string | undefined, inputLimit: string | 
 }
 
 const pcs = (value: number) => String(value).replace(".", ",");
-/** Отказ сервера «во входных коробках сейчас N шт…» (`traceability._short_text`): можно повторить с подтверждением. */
-const OVER_INPUTS_REFUSAL = /во входных коробках сейчас/i;
 /** Больше миллиона штук за одну сдачу не бывает (как у ручной выработки на сервере) — и число не уйдёт как «1e+21». */
 const MAX_PIECES = 1_000_000;
 
@@ -224,18 +222,22 @@ export function openSourceText(operation: ProductionOperation | undefined): stri
  *  (данные поменялись) — и в окне, и на странице: страница перечитается; если сессии больше нет, окно закроется, а
  *  причина останется на странице. */
 function useFormError(mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>) {
-  const [error, setError] = useState("");
+  const [error, setText] = useState("");
+  // Разобранный отказ «больше, чем во входных коробках» (`code: "over_inputs"`): окно просит подтвердить по коду.
+  const [refusal, setRefusal] = useState<OverInputsRefusal | null>(null);
+  const setError = (text: string) => { setText(text); if (!text) setRefusal(null); };
   const run = (key: string, operation: () => Promise<unknown>) => mutate(key, async () => {
     setError("");
     try {
       return await operation();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не сохранилось — попробуйте ещё раз");
+      setRefusal(overInputsRefusal(reason));
+      setText(reason instanceof Error ? reason.message : "Не сохранилось — попробуйте ещё раз");
       if (reason instanceof ApiError && reason.status === 409) throw reason;
       return undefined;
     }
   });
-  return { error, setError, run };
+  return { error, setError, run, refusal };
 }
 
 // Сдача начатой работы (редизайн 10.12, макет «Сдать работу»): годные и брак — крупные поля с «−» / «+» (палец в перчатке,
@@ -265,8 +267,13 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
   // Сдача сверх взятых коробок подтверждена — на это число и этот остаток в коробках (поменяли число или напарник взял
   // часть из коробки и страница перечиталась — подтвердить снова).
   const [overOk, setOverOk] = useState("");
-  const { error, setError, run } = useFormError(mutate);
-  const limits = handInLimits(session, operation);
+  const { error, setError, run, refusal } = useFormError(mutate);
+  // Сервер отказал «больше, чем в коробках»: его `available` — то, что в коробках сейчас (напарник мог взять часть),
+  // пока страница не перечиталась; меньшее из двух.
+  const sessionLimits = handInLimits(session, operation);
+  const refusedLimit = refusal ? Number(refusal.available) : NaN;
+  const limits = Number.isFinite(refusedLimit) && (sessionLimits.limit === null || refusedLimit < sessionLimits.limit)
+    ? { ...sessionLimits, limit: refusedLimit } : sessionLimits;
   const fill = goodPrefill(operation?.remaining, session.input_limit);
   const check = handInCheck(good, defect, limits);
   const withDefect = (wholePieces(defect, 0) ?? 0) > 0;
@@ -518,7 +525,7 @@ function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, closeAsk = 
   const [defectCharacter, setDefectCharacter] = useState("");
   const [defectDescription, setDefectDescription] = useState("");
   const [loadError, setLoadError] = useState("");
-  const { error, setError, run } = useFormError(mutate);
+  const { error, setError, run, refusal } = useFormError(mutate);
   const shown = (value: string | undefined) => { const number = parseDecimal(value ?? ""); return number === null ? value ?? "" : pcs(number); };
   function pick(output: ProductionOutput | undefined) {
     setOutputId(output?.id ?? "");
@@ -545,7 +552,7 @@ function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, closeAsk = 
   // Исправление вверх сверх входных коробок — по правилу сдачи (обход 17.12): сервер отказал с тем, что в коробках
   // сейчас, — галочка «Подтверждаю», и повтор уходит с подтверждением на это число.
   const [overFor, setOverFor] = useState<number | null>(null);
-  const overAsked = OVER_INPUTS_REFUSAL.test(error) || (overFor !== null && overFor === total);
+  const overAsked = refusal?.code === "over_inputs" || (overFor !== null && overFor === total);
   const overConfirmed = overFor !== null && overFor === total;
   // Окно как «Сдать работу»: × в шапке, «−/+» у чисел, ошибка под полем, «Отмена» слева от главной «Исправить на N шт».
   const dirty = Boolean(selected) && (good !== shown(selected?.good_quantity) || defect !== shown(selected?.defect_quantity ?? "0") || Boolean(defectCharacter.trim() || defectDescription.trim()));

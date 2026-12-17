@@ -648,6 +648,19 @@ def missing_stages(stages: Sequence[InputStage], boxes: Sequence[ProductionBox])
 OVER_INPUTS_HINT = "Сдать больше, чем в коробках, можно только с подтверждением в окне."
 
 
+class OverInputsRefused(ProductionValidationError):
+    """Сдача (или исправление вверх) больше, чем во входных коробках, без подтверждения `over_inputs`. API отдаёт её
+    разобранной (`code: "over_inputs"`, `available`, `requested` — штуки выхода; `message`): окна сдачи и исправления
+    узнают отказ по коду, а не по тексту, и просят подтвердить с тем, что в коробках сейчас."""
+
+    code = "over_inputs"
+
+    def __init__(self, message: str, *, available: Decimal, requested: Decimal):
+        super().__init__(message)
+        self.available = available
+        self.requested = requested
+
+
 def take_inputs(stages: Sequence[InputStage], sources: Sequence[ProductionBox], quantity: Decimal, *,
                 over_inputs: bool = False) -> tuple[WorkInput, ...]:
     """prodPick_ по каждому входу операции: на `quantity` штук выхода с этапа-входа берётся quantity × per_unit
@@ -675,18 +688,22 @@ def take_inputs(stages: Sequence[InputStage], sources: Sequence[ProductionBox], 
                     f"Во входных коробках этапа {stage.label} ничего не осталось — начните работу с другой коробкой.",
                 )
             if not over_inputs:
-                raise ProductionValidationError(_short_text(stage, have, need, quantity, "сдаёте"))
+                raise _over_inputs(stage, have, need, quantity, "сдаёте")
             need = have
         taken.extend(pick_inputs(own, need))
     return tuple(taken)
 
 
-def _short_text(stage: InputStage, have: Decimal, need: Decimal, quantity: Decimal, verb: str) -> str:
-    """«Во входных коробках сейчас 7 шт, а вы сдаёте 37 (годные + брак). …» — с тем, что лежит в коробках сейчас."""
+def _over_inputs(stage: InputStage, have: Decimal, need: Decimal, quantity: Decimal, verb: str) -> OverInputsRefused:
+    """«Во входных коробках сейчас 7 шт, а вы сдаёте 37 (годные + брак). …» — с тем, что лежит в коробках сейчас;
+    `available` / `requested` — в штуках выхода (в коробках ÷ per_unit и сдаваемое)."""
+    per_unit = stage.per_unit if stage.per_unit > 0 else Decimal(1)
     if stage.per_unit == 1:
-        return f"Во входных коробках сейчас {_count(have)} шт, а вы {verb} {_count(quantity)} (годные + брак). {OVER_INPUTS_HINT}"
-    return (f"С этапа {stage.label} во входных коробках сейчас {_count(have)} шт, а на {_count(quantity)} шт нужно "
-            f"{_count(need)} ({_count(stage.per_unit)} на одну). {OVER_INPUTS_HINT}")
+        message = f"Во входных коробках сейчас {_count(have)} шт, а вы {verb} {_count(quantity)} (годные + брак). {OVER_INPUTS_HINT}"
+    else:
+        message = (f"С этапа {stage.label} во входных коробках сейчас {_count(have)} шт, а на {_count(quantity)} шт нужно "
+                   f"{_count(need)} ({_count(stage.per_unit)} на одну). {OVER_INPUTS_HINT}")
+    return OverInputsRefused(message, available=have / per_unit, requested=Decimal(quantity))
 
 
 def unbacked_inputs(stages: Sequence[InputStage], taken: Sequence[WorkInput], boxes: dict[UUID, ProductionBox],
@@ -729,7 +746,7 @@ def correction_moves(
             have = sum((box.available for box in sources if box.status in TAKEABLE_BOX), Decimal(0))
             if len(stages) == 1 and have < amount:
                 if not over_inputs:
-                    raise ProductionValidationError(_short_text(stage, have, amount, Decimal(delta), "добавляете"))
+                    raise _over_inputs(stage, have, amount, Decimal(delta), "добавляете")
                 amount = have
             if amount > 0:
                 moves.extend(pick_inputs(sources, amount))

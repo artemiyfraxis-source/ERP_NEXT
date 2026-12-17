@@ -365,6 +365,8 @@ it("исправление возвращённой коробки — в окн
   fireEvent.change(good, { target: { value: "31" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на 31 шт" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Во входных коробках 30 шт, а сдаёте 31");
+  // Отказ без кода `over_inputs` (обычный текст) — галочки подтверждения нет, даже если слова похожи.
+  expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
   expect(requests).toHaveLength(1);
   fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
   expect(screen.queryByRole("dialog", { name: "Исправить коробку" })).not.toBeInTheDocument();
@@ -678,14 +680,15 @@ describe("обход 17.12: «Задания» оператора", () => {
       if (!path.endsWith("/submit") || !refuse) return null;
       refuse = false;
       state.limit = "30";
-      return json({ detail: "Во входных коробках сейчас 30 шт, а вы сдаёте 40 (годные + брак). Сдать больше, чем в коробках, можно только с подтверждением в окне." }, 422);
+      // Разобранный отказ: окно узнаёт его по коду и берёт `available`, текст — только для показа.
+      return json({ detail: { code: "over_inputs", available: "30", requested: "40", message: "Напарник взял часть: в коробке 30 шт." } }, 422);
     } });
     render(<ProductionPage principal={fitter} mine />);
     const dialog = await openHandIn();
     fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "40" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Подтверждаю: сдаю 40 шт" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Сдать 40 шт" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Во входных коробках сейчас 30 шт");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Напарник взял часть: в коробке 30 шт.");
     // Страница перечиталась: в коробке 30 — прежнее подтверждение не действует.
     await waitFor(() => expect(dialog).toHaveTextContent("Во взятых коробках 30 шт, а вы сдаёте 40"));
     expect(within(dialog).getByRole("checkbox", { name: "Подтверждаю: сдаю 40 шт" })).not.toBeChecked();
@@ -834,7 +837,7 @@ describe("обход 17.12: «Задания» оператора", () => {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
         requests.push({ path, body });
         return body.over_inputs ? json({ box: { ...returned, quantity: "33", status: "Закрыта оператором" }, output: null, defect: null })
-          : json({ detail: "Во входных коробках сейчас 1 шт, а вы добавляете 3 (годные + брак). Сдать больше, чем в коробках, можно только с подтверждением в окне." }, 422);
+          : json({ detail: { code: "over_inputs", available: "1", requested: "3", message: "В коробке входа 1 шт." } }, 422);
       }
       throw new Error(`Unexpected request: ${path}`);
     });
@@ -845,7 +848,7 @@ describe("обход 17.12: «Задания» оператора", () => {
     await waitFor(() => expect(good).toHaveValue("30"));
     fireEvent.change(good, { target: { value: "33" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на 33 шт" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Во входных коробках сейчас 1 шт");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("В коробке входа 1 шт.");
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /Подтверждаю: исправить на 33 шт/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на 33 шт" }));
     await waitFor(() => expect(requests).toHaveLength(2));
