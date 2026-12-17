@@ -66,6 +66,39 @@ def kit_number(value: object) -> Decimal:
 
 # Верхняя граница ручного тиража: опечатка в лишний ноль не должна раздуть «Заказано» и заявку на комплектацию.
 RUN_MAX = 100000
+# Верхняя граница «На 1 шт» (обход 17.12, PRJ-01): 999999999 в ячейке давал «19 999 999 980 шт» на партию.
+PER_MAX = 10000
+_EDIT_NUMBER = re.compile(r"^(?:\d+(?:[.,]\d*)?|[.,]\d+)$")
+
+
+class KitsetFieldError(KitsetValidationError):
+    """A spec cell refused: the message names the column, `field` says which one («per», «scrap»)."""
+
+    def __init__(self, message: str, field: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+def edit_number(value: object, field: str) -> Decimal:
+    """A number a person typed into «На 1 шт» / «% брака»: digits with one «,» or «.» — no sign, no exponent, no junk
+    read as 0 (обход 17.12, PRJ-01: «abc» → 0, «-2» → −40 на партию, «1e3» → 1000). «На 1 шт» — от 0 до `PER_MAX`,
+    «% брака» — от 0 до 100; anything else is refused with the column's name."""
+    if isinstance(value, bool):
+        value = None
+    text = re.sub(r"\s", "", str(value)) if value is not None else ""
+    number = None
+    if _EDIT_NUMBER.match(text):
+        try:
+            number = Decimal(text.replace(",", "."))
+        except InvalidOperation:
+            number = None
+    if field == "scrap":
+        if number is None or not number.is_finite() or number > 100:
+            raise KitsetFieldError("% брака — число от 0 до 100.", "scrap")
+        return number
+    if number is None or not number.is_finite() or number > PER_MAX:
+        raise KitsetFieldError(f"Количество на 1 шт — число от 0 до {PER_MAX}.", "per")
+    return number
 
 
 def batch_quantity(per: object, run: object, scrap_pct: object, unit: str) -> Decimal:
@@ -342,7 +375,8 @@ class Kitset:
     def with_edits(self, edits: Iterable[dict[str, Any]], *, who: str, now: datetime) -> tuple[Kitset, int]:
         """`tcKitsetSaveEdits`: [{index, art, per, scrap, name?, link?, lot?}] — structure is not touched.
 
-        name/link/lot None = unchanged; lot {} or "" clears the binding (the person changed their mind).
+        per/scrap/name/link/lot missing or None = unchanged; lot {} or "" clears the binding (the person changed their
+        mind). per/scrap are checked (`edit_number`): a wrong number refuses the whole save, it is never stored as 0.
         """
         wanted: dict[tuple[str, str], dict[str, Any]] = {}
         for edit in edits:
@@ -357,11 +391,11 @@ class Kitset:
                 if edit is None:
                     components.append(component)
                     continue
-                changed = replace(
-                    component,
-                    per_unit=kit_number(edit.get("per")),
-                    scrap_pct=kit_number(edit.get("scrap")),
-                )
+                changed = component
+                if edit.get("per") is not None:
+                    changed = replace(changed, per_unit=edit_number(edit["per"], "per"))
+                if edit.get("scrap") is not None:
+                    changed = replace(changed, scrap_pct=edit_number(edit["scrap"], "scrap"))
                 if edit.get("name") is not None:
                     changed = replace(changed, name=str(edit["name"]))
                 if edit.get("link") is not None:

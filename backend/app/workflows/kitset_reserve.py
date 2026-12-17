@@ -25,6 +25,7 @@ from app.modules.fulfillment.application import (
     active_kit_reserves,
     hold_kit_reserve,
     kit_requested_kbs,
+    kit_requests_by_kb,
 )
 from app.modules.fulfillment.domain import KitReserve, item_index_key
 from app.modules.techcards.kitsets import (
@@ -35,6 +36,9 @@ from app.shared.identity import Actor
 _log = logging.getLogger(__name__)
 
 RowKey = tuple[str, str]  # (item_index_key(КБ), артикул)
+# A row save that met another save of the card (another tab, this screen's previous autosave) is applied again over the
+# fresh card this many times in all before the conflict reaches the person (обход 17.12, PRJ-02).
+SAVE_ATTEMPTS = 3
 
 
 class ConcurrentKitsetUpdate(RuntimeError):
@@ -167,17 +171,54 @@ def save_rows(
     techcards_uow: Callable[[], Any],
     fulfillment_uow: Callable[[], Any] | None,
     *, reference_units: Mapping[str, str] | None = None,
-) -> tuple[Kitset, int]:
+) -> tuple[Kitset, int, Kitset]:
     """`portalKitsetSave` with the reserve: the edited rows' reserves first, then the kitset under its version. If the
-    reserve or the save fails, the rows' reserves go back to what the stored kitset says, and the failure is raised."""
-    with techcards_uow() as uow:
-        current = uow.kitsets.get(project)
-    if current is None:
-        raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
-    updated, count = current.with_edits(edits, who=actor.name, now=now)
-    keys, versions = _picked_versions(current, edits)
-    _store(current, updated, keys, versions, actor, now, techcards_uow, fulfillment_uow, reference_units=reference_units)
-    return updated, count
+    reserve or the save fails, the rows' reserves go back to what the stored kitset says, and the failure is raised.
+    The card saved by someone else in between: the same row edits go again over the fresh card (`SAVE_ATTEMPTS` in
+    all) — an edit names whole cells of its rows, so this is the order the two saves would have had one after the
+    other. → (saved card, rows updated, the card the edits were applied to)."""
+    for attempt in range(1, SAVE_ATTEMPTS + 1):
+        with techcards_uow() as uow:
+            current = uow.kitsets.get(project)
+        if current is None:
+            raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
+        updated, count = current.with_edits(edits, who=actor.name, now=now)
+        keys, versions = _picked_versions(current, edits)
+        try:
+            _store(current, updated, keys, versions, actor, now, techcards_uow, fulfillment_uow,
+                   reference_units=reference_units)
+        except ConcurrentKitsetUpdate:
+            if attempt == SAVE_ATTEMPTS:
+                raise
+            continue
+        return updated, count, current
+    raise AssertionError("unreachable")
+
+
+def stale_kit_requests(
+    before: Kitset, after: Kitset, edits: Iterable[dict[str, Any]], fulfillment_uow: Callable[[], Any] | None,
+    *, reference_units: Mapping[str, str] | None = None,
+) -> list[dict[str, str]]:
+    """КБ whose live kit request keeps the old quantities after a spec edit (prod 17.12: 312 м in the request, 1248 м
+    needed): an edited row's «на партию» changed and its КБ already has a kit request (any status but «Отменена»). A
+    spec edit never resizes the request; the same run again (`PUT /run`) does. → [{index, no, status}]."""
+    if fulfillment_uow is None:
+        return []
+    old, new = row_wants(before, reference_units), row_wants(after, reference_units)
+    changed: dict[str, str] = {}
+    for edit in edits:
+        key = row_key(edit.get("index") or "", edit.get("art") or "")
+        was, now_ = old.get(key), new.get(key)
+        if was is not None and now_ is not None and was.batch != now_.batch:
+            changed.setdefault(key[0], now_.item_index)
+    if not changed:
+        return []
+    with fulfillment_uow() as uow:
+        live = kit_requests_by_kb(uow, after.project)
+    return [
+        {"index": index, "no": live[kb].number, "status": live[kb].status.value}
+        for kb, index in changed.items() if kb in live
+    ]
 
 
 def add_row(
