@@ -22,7 +22,7 @@ it("shows where the count comes from and offers every contact of a connector tha
   expect(onPinCount).toHaveBeenCalledWith("a1", "50");
   // Число не известно: список — по строке на жилу, а не «контакт 1» (было до 17.12).
   rerender(<PinoutTable {...props([conn({ count: 0, countFrom: "", conn: "Banana" })], { onPinCount, onQuickPins: vi.fn() })} />);
-  expect(screen.getByText("не известно")).toBeInTheDocument();
+  expect(screen.getByText("число контактов не известно")).toHaveClass("tone-warn");
   expect(screen.getAllByLabelText("Конец А провода № 1.1")[0].querySelectorAll("option[value^='pin:a1:']").length).toBe(25);
 });
 

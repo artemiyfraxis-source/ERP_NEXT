@@ -1429,11 +1429,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           <Field label="Зачистка" className="mid"><NumInput unit="мм" aria-label={`Зачистка ${name}`} value={ep.solderStrip} placeholder="5" onChange={(event) => set({ solderStrip: event.target.value })} /></Field>
           <Field label="Припуск на пайку" className="mid"><NumInput unit="мм" aria-label={`Припуск на пайку ${name}`} value={ep.solderAllow ?? ""} placeholder="0" onChange={(event) => set({ solderAllow: event.target.value })} /></Field>
           {!ep.tutOff && <Field label="Длина ТУТ" className="mid"><NumInput unit="мм" aria-label={`Длина ТУТ ${name}`} value={ep.tutLen} placeholder="20" onChange={(event) => set({ tutLen: event.target.value })} /></Field>}
-          {!ep.tutOff && tutPick.options.length > 1 && <Field label="ТУТ на чашки" className="lead">
+          {/* Обёртка: поля ряда узкие (.ep-ter > .gfield), названию трубки нужна ширина. */}
+          {!ep.tutOff && tutPick.options.length > 1 && <div style={{ flex: "0 1 300px", minWidth: 220 }}><Field label="ТУТ на чашки">
             <select aria-label={`ТУТ на чашки ${name}`} value={ep.tutMat && gen.getCompById(ep.tutMat) ? ep.tutMat : ""} onChange={(event) => set({ tutMat: event.target.value || undefined })}>
               <option value="">{tutPick.comp ? `по Ø провода — ${tutPick.comp.art || tutPick.comp.name}` : "по Ø провода"}</option>
               {tutPick.options.map((c) => <option key={c.id} value={c.id}>{c.art || c.name}</option>)}
-            </select></Field>}
+            </select></Field></div>}
           <Chip checked={!ep.tutOff} onChange={(on) => set({ tutOff: !on })}>ТУТ на каждый провод</Chip>
           {!ep.tutOff && tutPick.note && <div className="warning-inline" style={{ flexBasis: "100%" }}>ТУТ на чашки: {tutPick.note}. Выберите трубку.</div>}
           <Chip checked={gen.housingOn_(ep)} onChange={(on) => set({ housingOn: on })}>Сборка корпуса после пайки<small>детали корпуса — на кабель до пайки</small></Chip>

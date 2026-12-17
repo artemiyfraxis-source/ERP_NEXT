@@ -23,7 +23,7 @@ export type SleeveControl = {
 };
 
 /** Число контактов разъёма в строке «Разъёмы по чертежу»: своё, из базы, по названию (подсказка) или не известно. */
-const COUNT_FROM: Record<string, string> = { base: "из базы", name: "по названию, проверьте", "": "не известно" };
+const COUNT_FROM: Record<string, string> = { name: "по названию, проверьте", "": "число контактов не известно" };
 
 export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, sleeve, methodControl, endDetails, connectorActions, onJumper, onEnd, onLength, onLabel, onPinCount, onQuickPins, onSplit, onRemoveSplice, onRenameSplice }: {
   summary: string;
@@ -101,14 +101,15 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
           <b className="ep-badge">{c.key}</b>
           <input aria-label={`Обозначение разъёма ${c.key}`} autoComplete="off" spellCheck={false} value={c.designation} placeholder="XS1, XP1…" onChange={(event) => onLabel(c.id, event.target.value)} />
           <span className="pt-conn-art" title={c.conn}>{c.conn || "разъём не выбран"}</span>
+          {connectorActions?.(c.id)}
           {onPinCount && <>
-            <NumInput integer min={1} style={{ width: 64 }} aria-label={`Контактов в разъёме ${name}`} title="Контактов в корпусе: разъём не из базы — задайте по чертежу"
+            <NumInput integer min={1} style={{ width: 56 }} aria-label={`Контактов в разъёме ${name}`}
+              title={c.countFrom === "base" ? `Контактов в корпусе: ${c.count}, из базы разъёмов` : "Контактов в корпусе: разъём не из базы — задайте по чертежу"}
               value={c.own || ""} placeholder={c.countFrom && c.countFrom !== "own" && c.count ? String(c.count) : "—"} onChange={(event) => onPinCount(c.id, event.target.value)} />
-            {c.countFrom !== "own" && <small className={c.countFrom === "base" ? undefined : "tone-warn"}
-              style={c.countFrom === "base" ? { color: "var(--muted-foreground)" } : { fontWeight: 600 }}>{c.countFrom === "name" ? `${c.count} — ${COUNT_FROM.name}` : COUNT_FROM[c.countFrom ?? ""]}</small>}
+            {(c.countFrom === "name" || c.countFrom === "") && <small className="tone-warn" style={{ fontWeight: 600 }}>{c.countFrom === "name" ? `${c.count} — ${COUNT_FROM.name}` : COUNT_FROM[""]}</small>}
           </>}
           {onQuickPins && <>
-            <input aria-label={`Контакты по порядку ${name}`} autoComplete="off" spellCheck={false} style={{ width: 128, fontWeight: 400 }}
+            <input aria-label={`Контакты по порядку ${name}`} autoComplete="off" spellCheck={false} style={{ width: 96, fontWeight: 400 }}
               title="«1-48», «2, 5, 3» — по порядку на жилы без контакта этой стороны; таблица из чертежа (№ провода и контакт) — вставкой"
               placeholder={c.count ? `1-${c.count}` : "1-6, 8"} value={q?.text ?? ""}
               onChange={(event) => setQuick((current) => ({ ...current, [c.id]: { text: event.target.value, note: "", error: false } }))}
@@ -117,7 +118,6 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
             <button type="button" className="secondary small" disabled={!(q?.text || "").trim()} onClick={() => runQuick(c.id, q?.text || "")}>Расставить</button>
             {q?.note && <small className={q.error ? "tone-danger" : "tone-ok"} role={q.error ? "alert" : "status"}>{q.note}</small>}
           </>}
-          {connectorActions?.(c.id)}
         </div>;
       })}
     </div>
