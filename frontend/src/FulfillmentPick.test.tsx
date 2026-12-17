@@ -500,7 +500,7 @@ it("«Весь заказ»: «Снять резерв: КБ · ГРН» in the 
   requests = [requests[0], { ...requests[1], lines: [line("2-1"), line("2-2"), bound] }];
   foundBody = { ...found, items: found.items!.map((item) => item.key === "rg"
     ? { ...item, taken: "49", waiting: "0", take: "0", group: "picked" as const, line_ids: [], picked_ids: ["2-3"],
-      picked_articles: ["RG-316-Б"], substitute: true } : item) };
+      picked_articles: ["RG-316-Б", "RG316-ЧЁРН"], substitute: true } : item) };
   render(<FulfillmentPage principal={principal} mode="all" />);
   // КБ2 с резервом — в другой колонке доски: у проекта две карточки, окно проекта открывает любая.
   fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть 663К\.1( · |$)/ }))[0]);
@@ -508,9 +508,10 @@ it("«Весь заказ»: «Снять резерв: КБ · ГРН» in the 
   fireEvent.click(within(dialog).getByRole("tab", { name: /^Весь заказ/ }));
   // «Набрано»: артикул взятой партии из базы и метка «замена» (не артикул КД); у взятой строки в «Берём» пусто, без прочерка.
   const picked = (await within(dialog).findByRole("row", { name: /Кабель RG316/ })).querySelector("td.kit-picked")!;
-  expect(picked).toHaveTextContent("заменаRG-316-Б");
+  // Две партии разных артикулов — первый и «+1», как в «ГРН»; полный список — в подсказке.
+  expect(picked).toHaveTextContent(/^заменаRG-316-Б \+1$/);
   expect(picked).toHaveClass("is-sub");
-  expect(picked).toHaveAttribute("title", "Замена: в КД RG316, набрано RG-316-Б");
+  expect(picked).toHaveAttribute("title", "Замена: в КД RG316, набрано RG-316-Б, RG316-ЧЁРН");
   expect(within(dialog).getByRole("row", { name: /Кабель RG316/ }).querySelector("td.kit-take")).toHaveTextContent(/^$/);
   fireEvent.click(await within(dialog).findByRole("button", { name: "Ещё действия: Кабель RG316" }));
   fireEvent.click(within(dialog).getByRole("menuitem", { name: "Снять резерв: КБ2 · FRX.26.0000044 · 49 м" }));

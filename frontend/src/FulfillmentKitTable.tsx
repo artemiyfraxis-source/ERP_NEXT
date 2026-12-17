@@ -515,8 +515,8 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
 }
 
 /** «Набрано» (владелец 17.12.2026): артикул партии, которую взяли, — из базы, а не из КД; партий с разными артикулами
-    несколько — через запятую в одной строке (полностью — в подсказке); не артикул КД — метка «замена». Ничего не
-    взято — пусто. */
+    несколько — первый и «+N», как в «ГРН» (полностью — в подсказке); не артикул КД — метка «замена». Ничего не взято —
+    пусто. */
 export function pickedText(item: Pick<FulfillmentFoundItem, "article" | "picked_articles" | "substitute">) {
   const articles = item.picked_articles ?? [];
   if (!articles.length) return "";
@@ -528,7 +528,8 @@ function PickedCell({ item }: { item: FulfillmentFoundItem }) {
   const articles = item.picked_articles ?? [];
   const title = pickedText(item);
   return <td className={`mono kit-picked${item.substitute ? " is-sub" : ""}`} data-label="Набрано" title={title || undefined}>
-    {item.substitute && <span className="kit-sub">замена</span>}{articles.join(", ")}</td>;
+    {articles.length > 0 && <span className="kit-picked-in">{item.substitute && <span className="kit-sub">замена</span>}
+      <span className="kit-picked-art">{articles[0]}</span>{articles.length > 1 && <span className="kit-picked-more"> +{articles.length - 1}</span>}</span>}</td>;
 }
 
 function FragmentRow({ children }: { children: React.ReactNode }) {
