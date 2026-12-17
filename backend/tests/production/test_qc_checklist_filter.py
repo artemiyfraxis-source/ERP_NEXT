@@ -107,7 +107,7 @@ def test_otk_own_electrical_and_acceptance_checks_are_never_executor_control():
 
 def test_pull_test_goes_to_the_executor_only_for_samples_or_setup():
     on_item = "КОНТРОЛЬ МЕХАНИЧЕСКОЙ ПРОЧНОСТИ: Pull-test готового изделия на разрыв."
-    setup = "КОНТРОЛЬ МЕХАНИЧЕСКОЙ ПРОЧНОСТИ: при наладке выполнить Pull-test."
+    setup = "КОНТРОЛЬ МЕХАНИЧЕСКОЙ ПРОЧНОСТИ: при наладке выполнить Pull-test пробного соединения."
     rows, points = _rows(checks=[{"kind": "visual", "tools": [], "items": [_item(on_item), _item(setup), _item(PULL)]}])
     assert rows["visual"].criterion == on_item
     assert points.executor == [setup, PULL]
