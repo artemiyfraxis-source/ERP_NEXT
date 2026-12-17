@@ -31,3 +31,8 @@ it("empty delivery says «не задана»; pickup says «Самовывоз�
   render(<ProjectFactsStrip now={now} customer="" delivery={[item(full), item({ ...full, carrier: "ПЭК" })]} principal={principal} />);
   expect(screen.getByText("разная по КБ")).toBeInTheDocument();
 });
+
+it("only a recipient or a phone — the cell still says something", () => {
+  render(<ProjectFactsStrip now={now} customer="" delivery={[item({ contact: "Петров П." })]} principal={principal} editDelivery={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "только получатель" })).toHaveAttribute("title", expect.stringContaining("Петров П."));
+});

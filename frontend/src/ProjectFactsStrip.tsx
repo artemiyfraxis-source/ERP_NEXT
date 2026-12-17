@@ -48,7 +48,7 @@ export function ProjectFactsStrip({ now, customer, delivery, principal, openGene
   const deliveryParts = (["carrier", "shipping_point", "contact", "phone"] as const).map((field) => ({ field, text: sharedDelivery(delivery, field) }));
   const differs = deliveryParts.some((part) => part.text === null);
   const [carrier, address] = deliveryParts;
-  const shortText = pickup ? "Самовывоз" : differs ? "разная по КБ" : [carrier.text, address.text].filter(Boolean).join(" · ");
+  const shortText = pickup ? "Самовывоз" : differs ? "разная по КБ" : [carrier.text, address.text].filter(Boolean).join(" · ") || "только получатель";  // есть лишь имя или телефон — ячейка не пустая
   const fullText = pickup ? "Самовывоз" : [["Перевозчик", carrier.text], ["Адрес", address.text], ["Получатель", deliveryParts[2].text], ["Телефон", deliveryParts[3].text]]
     .map(([label, text]) => `${label}: ${text === null ? "разные по КБ" : text || "—"}`).join("\n");
   const deliveryEmpty = !pickup && !differs && !deliveryParts.some((part) => part.text);
