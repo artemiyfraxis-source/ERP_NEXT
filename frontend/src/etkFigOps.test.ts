@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { etkFigure } from "./etkDraw";
+import { textWidth } from "./etkFigKit";
 import { etkFigOps, etkFigOpsKind, etkGroupColumns, etkGroupEnds, etkHousing2rmParts, etkIsGroupOp } from "./etkFigOps";
 import {
-  OPS_CASES, opsGroup78, opsGroupGap, opsHousing, opsHousingGap, opsLace, opsLaceGap, opsPot, opsPotGap, opsSdrKnown, opsSdrUnknown, opsSeal, opsSealGap,
+  OPS_CASES, opsGroup78, opsGroupGap, opsHousing, opsHousingGap, opsLace, opsLaceGap, opsPot, opsPotGap, opsSdrKnown, opsSdrUnknown, opsSeal, opsSealGap, opsTubeLong, opsTubeLongGap,
 } from "./etkFigOpsFixtures";
 
 const count = (svg: string, part: string) => svg.split(`data-part="${part}"`).length - 1;
@@ -12,7 +13,7 @@ const FORBIDDEN = /\b(?:null|undefined|NaN)\b|\[object Object\]/;
 describe("рисунки операций 389К.3: вид по коду карты", () => {
   it.each([
     [{ type: "lace" }, "lace"], [{ code: "INS_LACE" }, "lace"], [{ type: "pot" }, "pot"], [{ code: "POT_COMPOUND" }, "pot"],
-    [{ type: "solderConn", code: "SDR_2RM" }, "sdr2rm"], [{ type: "insHousing", code: "INS_housing_2RM" }, "housing2rm"], [{ code: "INS_SEAL_TUBE" }, "sealTube"],
+    [{ type: "solderConn", code: "SDR_2RM" }, "sdr2rm"], [{ type: "insHousing", code: "INS_housing_2RM" }, "housing2rm"], [{ code: "INS_SEAL_TUBE" }, "sealTube"], [{ code: "INS_TUT_long" }, "tubeLong"], [{ type: "insTut", code: "INS_TUT" }, null],
     [{ type: "solderConn", code: "SDR_GX16" }, null], [{ type: "insHousing", code: "INS_housing_GX" }, null], [{ type: "solderConn", code: "SDR_BANANA" }, null],
   ])("%j → %s", (operation, kind) => {
     expect(etkFigOpsKind(operation)).toBe(kind);
@@ -157,6 +158,42 @@ describe("уплотнение входа скрученной трубкой", 
   });
   it("трубки нет — плашка", () => {
     expect(etkFigure(opsSealGap())).toContain("трубка — нет в карте");
+  });
+});
+
+describe("монтаж длинной трубки", () => {
+  it("концы защищены, трубка со свободного конца, расстояние от разъёма — по чертежу, длина и материал — из операции", () => {
+    const svg = etkFigure(opsTubeLong());
+    expect(svg).toContain('data-fig="tubeLong"');
+    expect(svg).toContain("концы защищены");
+    expect(svg).toContain("по чертежу");
+    expect(svg).toContain("L 1400 мм");
+    expect(svg).toContain("Трубка ПВХ ТВ-40 Ø12");
+    expect(svg).not.toContain("нет в карте");
+  });
+  it("подпись «по чертежу» стоит между выносными линиями, не на пунктире конца трубки; при любой длине и без неё", () => {
+    for (const op of [opsTubeLong(), { ...opsTubeLong(), fields: { wrapLen: "4000" } }, opsTubeLongGap()]) {
+      const svg = etkFigure(op);
+      const tubeEnd = xOf(svg, "tube") + Number(/data-part="tube"[^>]*?width="([\d.]+)"/.exec(svg)![1]);
+      const label = /data-role="gap-label"/.exec(svg) && /<text x="([\d.]+)"[^>]*data-role="gap-label"/.exec(svg)!;
+      const x = Number(label![1]), half = textWidth("по чертежу", 15) / 2;
+      expect(x - half).toBeGreaterThan(tubeEnd + 6);   // правее выносной линии конца трубки
+      expect(x + half).toBeLessThan(xOf(svg, "reference") - 6); // левее разъёма
+    }
+  });
+  it("лист ЭТК: длина и материал — из `fields.tubeLen` / `fields.tubeName` сборщика", () => {
+    const svg = etkFigure({ ...opsTubeLongGap(), fields: { tubeLen: "1400", tubeName: "Трубка ТВ-40 12мм" } });
+    expect(svg).toContain("L 1400 мм");
+    expect(svg).toContain("Трубка ТВ-40 12мм");
+  });
+  it("слой ТУТ: длина слоя (`tubeLen`) и материал слоя; не из карты — плашки «нет в карте»", () => {
+    const layer = { ...opsTubeLongGap(), fields: { tubeLen: "300", shrinkMaterials: [{ art: "ТУТ 16/8мм, черная", name: "ТУТ 16/8мм, черная" }] } };
+    const svg = etkFigure(layer);
+    expect(svg).toContain("L 300 мм");
+    expect(svg).toContain("ТУТ 16/8мм, черная");
+    const gap = etkFigure(opsTubeLongGap());
+    expect(gap).toContain("длина — нет в карте");
+    expect(gap).toContain("трубка — нет в карте");
   });
 });
 

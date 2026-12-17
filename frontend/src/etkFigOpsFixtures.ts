@@ -50,6 +50,30 @@ export const opsSeal = (): FigOp => ({
 });
 export const opsSealGap = (): FigOp => ({ position: 1, type: "insWrap", code: "INS_SEAL_TUBE", card: card("Уплотнение входа кабеля скрученной трубкой"), components: [] });
 
+/** Шаги карты INS_TUT_long — как в docs/data/operation-templates-tut-long-1217/payload.json (лист «У станка» берёт их из карты). */
+const TUT_LONG_CARD = {
+  name: "Монтаж длинной трубки",
+  tooling: [{ section: "Инструмент", name: "Рулетка измерительная металлическая ГОСТ 7502-98" }],
+  steps: [
+  { number: "1", kind: "Операция", text: "Проверить отрезок трубки: длина — по КД, торцы без заусенцев и острых кромок, срез ровный.", tolerance: "по КД" },
+  { number: "2", kind: "Операция", text: "Собрать провода в ровный жгут без перекрещивания; при нескольких трубках — взять их в порядке по КД.", tolerance: "по КД" },
+  { number: "3", kind: "Операция", text: "Защитить контактные концы жгута, чтобы они не цеплялись за трубку и не царапали её.", tolerance: "-" },
+  { number: "4", kind: "Операция", text: "Надеть трубку на жгут со свободного конца без перекрута и растяжения трубки; усадка термоусаживаемой трубки — отдельной операцией.", tolerance: "-" },
+  { number: "5", kind: "Операция", text: "Установить трубку на расстоянии от разъёма или от метки по чертежу, измерить рулеткой.", tolerance: "по КД" },
+  { number: "6", kind: "Контроль", text: "Контролировать: положение и длина трубки — по КД; трубка без надрывов, проколов, складок и перекрута; изоляция проводов не повреждена.", tolerance: "по КД" },
+  ],
+};
+export const opsTubeLong = (): FigOp => ({
+  position: 1, type: "insWrap", code: "INS_TUT_long", card: TUT_LONG_CARD, connector: "X1", components: [],
+  fields: { wrapKind: "tube", wrapLen: "1400", wrapArt: "Трубка ПВХ ТВ-40 Ø12", wrapName: "Трубка ПВХ ТВ-40 Ø12" },
+});
+/** Слой ТУТ на ветви (правила 4): длина слоя и материал — из операции. */
+export const opsTubeLongLayer = (): FigOp => ({
+  position: 1, type: "insTut", code: "INS_TUT_long", card: TUT_LONG_CARD, connector: "X2", components: [],
+  fields: { tubeLen: "300", shrinkMaterials: [{ art: "ТУТ 16/8мм, черная", name: "ТУТ 16/8мм, черная" }] },
+});
+export const opsTubeLongGap = (): FigOp => ({ position: 1, type: "insTut", code: "INS_TUT_long", card: TUT_LONG_CARD, components: [], fields: {} });
+
 /** «× 26»: 26 одинаковых трёхконтактных разъёмов X11…X36, по три провода — 78 строк таблицы концов. */
 export const opsGroup78 = (): FigOp => {
   const colors = ["красный", "чёрный", "белый"];
@@ -62,5 +86,5 @@ export const opsGroupGap = (): FigOp => ({ ...opsGroup78(), fields: { wires: [],
 export const OPS_CASES: Record<string, () => FigOp> = {
   "lace-normal": opsLace, "lace-gap": opsLaceGap, "pot-normal": opsPot, "pot-gap": opsPotGap,
   "sdr2rm-known": opsSdrKnown, "sdr2rm-unknown": opsSdrUnknown, "housing2rm-normal": opsHousing, "housing2rm-gap": opsHousingGap,
-  "sealtube-normal": opsSeal, "sealtube-gap": opsSealGap, "group-78": opsGroup78, "group-gap": opsGroupGap,
+  "sealtube-normal": opsSeal, "sealtube-gap": opsSealGap, "tubelong-normal": opsTubeLong, "tubelong-layer": opsTubeLongLayer, "tubelong-gap": opsTubeLongGap, "group-78": opsGroup78, "group-gap": opsGroupGap,
 };

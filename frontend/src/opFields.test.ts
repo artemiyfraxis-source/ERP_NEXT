@@ -42,7 +42,7 @@ it("units of the times follow the norm basis", () => {
 });
 
 it("the operation type carries its hint; the roll speed is shown honestly as м/с", () => {
-  expect(opTypeHint("Погонный")).toBe("по длине провода");
+  expect(opTypeHint("Погонный")).toBe("по длине");
   expect(opTypeHint("Переменный")).toBe("по количеству, время зависит от изделия");
   expect(opTypeHint("Статичный")).toBe("фиксированное на штуку");
   const roll = groupOpFields(row).find((group) => group.id === "nodes")!.fields[0];
