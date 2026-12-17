@@ -104,8 +104,8 @@ describe("одинаковые концы «× N»", () => {
     expect(ops).toHaveLength(2);
     const [a, b] = ops;
     expect(a).toMatchObject({ opKey: "solderConnA1G", side: "A", units: 6, epIds: expect.any(Array), templateId: "sdr-banana", tOp: "20" });
-    expect(a.label).toBe("Пайка разъёма X1…X6 × 6, сторона А — Штекер Ш-4 banana");
-    expect(b.label).toBe("Пайка разъёма X7…X12 × 6, сторона В — Штекер Ш-4 banana");
+    expect(a.label).toBe("Пайка разъёма X1…X6 × 6 (сторона А) — Штекер Ш-4 banana");
+    expect(b.label).toBe("Пайка разъёма X7…X12 × 6 (сторона В) — Штекер Ш-4 banana");
     expect(a.groupEnds).toEqual([1, 2, 3, 4, 5, 6].map((n, i) => ({ epId: (a.epIds as string[])[i], label: `X${n}`, wire: "МПО 0,5", pin: "1" })));
     expect(a.wires).toEqual([{ name: "МПО 0,5", art: "МПО 0,5", qty: 6, length: 2000 }]);
     expect(a).not.toHaveProperty("epKey");
@@ -151,7 +151,7 @@ describe("одинаковые концы «× N»", () => {
     const D = data();
     const diff = makeGen(D, form(D, GEN_RULES_1217_)).rulesDiff_();
     expect(diff.length).toBeGreaterThan(0);
-    expect(diff).toContainEqual({ what: "Новая операция", before: "", after: "Пайка разъёма X1…X6 × 6, сторона А — Штекер Ш-4 banana", path: "ops.[solderConnA1G]" });
+    expect(diff).toContainEqual({ what: "Новая операция", before: "", after: "Пайка разъёма X1…X6 × 6 (сторона А) — Штекер Ш-4 banana", path: "ops.[solderConnA1G]" });
     expect(diff).toContainEqual({ what: "Операция уйдёт", before: "Пайка разъёма X2 — Штекер Ш-4 banana", after: "", path: "ops.[solderConnA2]" });
     expect(diff.some((row) => /genRules/.test(row.what))).toBe(false);
     expect(diff.some((row) => /Заливка компаундом/.test(row.after))).toBe(true);

@@ -58,7 +58,7 @@ export function potOp_(comp: Comp | null, ends: string[], qty: number): OpSpec {
   return {
     type: "pot", opKey: "pot", tmplHint: POT_CODE_, cat: "Герметизация", places: Math.max(1, ends.length),
     ...(comp ? { material: { art, name: comp.name || art, qty, unit: comp.unit || "" } } : {}),
-    label: `Заливка компаундом${art ? ` ${art}` : ""} — ${PLACES_(ends.length)}${ends.length ? `: ${rangeText_(ends)}` : ""}`,
+    label: `Заливка компаундом${art && !/^\s*компаунд\s*$/i.test(art) ? ` ${art}` : ""} — ${PLACES_(ends.length)}${ends.length ? `: ${rangeText_(ends)}` : ""}`,
   };
 }
 
@@ -121,7 +121,7 @@ export function groupEndOps_(ops: OpSpec[], ctx: GroupCtx): OpSpec[] {
       const own = ctx.nameOf(ids[0]);
       const pos = first.label.indexOf(own);
       const side = ctx.sideWord(first);
-      const head = `${tag} × ${ids.length}${side ? `, ${side}` : ""}`;
+      const head = `${tag} × ${ids.length}${side ? ` (${side})` : ""}`;
       const label = pos >= 0 ? `${first.label.slice(0, pos)}${head}${first.label.slice(pos + own.length)}` : `${first.label} — ${head}`;
       const { epId: _epId, ...rest } = first;
       replace.set(Math.min(...at), { ...rest, opKey: `${first.opKey}G`, tmplFrom: first.opKey, epIds: ids, units: ids.length, label,
