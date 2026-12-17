@@ -20,6 +20,9 @@ import { setScanDeviceUser } from "./ScanAgent";
 import {
   accessLevelOf,
   canAct,
+  canWrite,
+  NAVIGATE_REQUEST,
+  type NavigateRequest,
   canSee,
   hasAccess,
   hasFullAccess,
@@ -47,7 +50,7 @@ import {
 } from "./navigation";
 import { LoginPage, SessionChangedDialog, SessionExpiredDialog } from "./LoginPage";
 import { UpdateFailure } from "./UpdateBanner";
-import { useLeaveAsk } from "./EditSection";
+import { hasUnsaved, useLeaveAsk } from "./EditSection";
 import { SectionErrorBoundary } from "./ErrorBoundary";
 import { HomeToday, myDeeds, sectionCounts, useToday } from "./HomeToday";
 import { FulfillmentPage } from "./FulfillmentPage";
@@ -189,11 +192,6 @@ export function App() {
     setVisit(count => count + 1);
   }, [principal, place.section]);
 
-  useEffect(() => {
-    const listener = () => { setPlace(placeFromUrl()); setVisit((count) => count + 1); setNavOpen(false); setDenied(""); };
-    window.addEventListener("popstate", listener);
-    return () => window.removeEventListener("popstate", listener);
-  }, []);
 
   useEffect(() => {
     const requireLogin = () => {
@@ -355,6 +353,30 @@ export function App() {
   // matrix, an «EditSection» block); `go` itself is for programmatic moves (session switch, redirects) and never asks.
   const [leave, leaveWindow] = useLeaveAsk();
   const goAsk = (next: Place) => leave(() => go(next));
+  // Every other way out (Ctrl+K, the bell, the home deeds, a link in a notification, the browser's «Назад») meets the same
+  // question: `openPlace` asks through `erp:navigate-request`; a real «Назад» is turned back at once and asked about.
+  const shownUrl = useRef(window.location.href);
+  useEffect(() => {
+    const listener = (event: Event) => {
+      const target = window.location.href;
+      // Only a person's Back/Forward is trusted: the shell's own moves (`go`, `openPlace`) dispatch a synthetic popstate.
+      if (event.isTrusted && target !== shownUrl.current && hasUnsaved()) {
+        window.history.pushState({}, "", shownUrl.current);
+        leave(() => { window.history.replaceState({}, "", target); window.dispatchEvent(new PopStateEvent("popstate")); });
+        return;
+      }
+      shownUrl.current = target;
+      setPlace(placeFromUrl()); setVisit((count) => count + 1); setNavOpen(false); setDenied("");
+    };
+    const request = (event: Event) => {
+      const detail = (event as CustomEvent<NavigateRequest>).detail;
+      detail.handled = true;
+      leave(detail.proceed);
+    };
+    window.addEventListener("popstate", listener);
+    window.addEventListener(NAVIGATE_REQUEST, request);
+    return () => { window.removeEventListener("popstate", listener); window.removeEventListener(NAVIGATE_REQUEST, request); };
+  }, [leave]);
   const navigate = (section: Section) => goAsk({ section, block: null });
   const openItem = (item: NavItem) => goAsk({ section: item.id, block: null, tab: item.tab ?? null });
   // «Карточка проекта» from the production plan (SUPPLYMAP planAct_ 'card' → openKitsetCard): the kitset card
@@ -616,14 +638,14 @@ export function App() {
         {activeSection === "newrequest" && <RequestsPage principal={principal} view="create" />}
         {activeSection === "myrequests" && <RequestsPage principal={principal} view="mine" />}
         {activeSection === "requests" && <RequestsPage principal={principal} />}
-        {activeSection === "procurement" && <ProcurementPage key={visit} readOnly={!canAct(principal, "procurement")} buyerName={principal.user.name}
-          canHandoff={canAct(principal, "procurement") || canAct(principal, "requests")} openRegister={visibleNav.some(({ id }) => id === "requests") ? () => navigate("requests") : undefined} />}
-        {activeSection === "purchasingrefs" && <PurchasingRefsPage key={visit} readOnly={!canAct(principal, "procurement")} />}
-        {activeSection === "primarydocs" && <PrimaryDocsPage key={visit} readOnly={!canAct(principal, "procurement")} />}
-        {activeSection === "receiving" && <ReceivingPage readOnly={!canAct(principal, "receiving")} />}
-        {activeSection === "stock" && <WarehousePage key={visit} admin={hasFullAccess(principal)} readOnly={!canAct(principal, "warehouse")}
+        {activeSection === "procurement" && <ProcurementPage key={visit} readOnly={!canWrite(principal, "procurement")} buyerName={principal.user.name}
+          canHandoff={canWrite(principal, "procurement") || canWrite(principal, "requests")} openRegister={visibleNav.some(({ id }) => id === "requests") ? () => navigate("requests") : undefined} />}
+        {activeSection === "purchasingrefs" && <PurchasingRefsPage key={visit} readOnly={!canWrite(principal, "procurement")} />}
+        {activeSection === "primarydocs" && <PrimaryDocsPage key={visit} readOnly={!canWrite(principal, "procurement")} />}
+        {activeSection === "receiving" && <ReceivingPage readOnly={!canWrite(principal, "receiving")} />}
+        {activeSection === "stock" && <WarehousePage key={visit} admin={hasFullAccess(principal)} readOnly={!canWrite(principal, "warehouse")}
           canEditReferences={hasAccess(principal.permissions, "erpref", "edit")} finishedGoods={canSee(principal, "shipping") || canSee(principal, "shipping_goods")}
-          equipment={canSee(principal, "warehouse")} canFinish={canAct(principal, "warehouse") && canAct(principal, "shipping_goods")} />}
+          equipment={canSee(principal, "warehouse")} canFinish={canWrite(principal, "warehouse") && canWrite(principal, "shipping_goods")} />}
         {activeSection === "intake" && <ProductionIntakePage key={visit} principal={principal} />}
         {activeSection === "kitting" && <FulfillmentPage principal={principal} mode="all" />}
         {activeSection === "prodplan" && <ProductionPlanPage principal={principal} openProjectCard={visibleNav.some(({ id }) => id === "projects") ? openProjectCard : undefined} />}
@@ -638,7 +660,7 @@ export function App() {
           </section>)}
         {activeSection === "machines" && <Suspense fallback={<p className="empty">Загрузка…</p>}><MachinesPage key={visit} setupViewer={setupAvailable}
           initialView={place.section === "equipmentsetup" ? "setup" : undefined}
-          canWrite={canAct(principal, "production") || canAct(principal, "myops")} canQuality={canAct(principal, "quality")} /></Suspense>}
+          canWrite={canWrite(principal, "production") || canWrite(principal, "myops")} canQuality={canWrite(principal, "quality")} /></Suspense>}
         {activeSection === "manualjobs" && <section className="page"><h1>Журнал работ</h1>
           {manualJobsDestination(principal) ? <p className="empty">Загрузка…</p>
             : <p className="error-banner" role="alert">Журнал работ вам не открыт.</p>}

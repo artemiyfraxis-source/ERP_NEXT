@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { Principal } from "./api";
-import { canAct } from "./navigation";
+import { canWrite } from "./navigation";
 
 /* Права «Сканирование документов» (scan) и «Печать документов» (print) нужны глубоко в экранах, куда принципал не
    доходит пропсами. App кладёт сюда вошедшего человека; пока никого не положили (тесты отдельных экранов) — кнопки
@@ -20,10 +20,10 @@ export function useCurrentUserId(): string | null {
   return useSyncExternalStore(subscribe, snapshot, snapshot)?.user.id ?? null;
 }
 
-/** Может ли вошедший действовать в разделе (по умолчанию «edit»): суперадмин/админ — всегда. */
+/** Может ли вошедший действовать в разделе («edit»): суперадмин/админ — всегда; в «Смотреть как сотрудник» — никто. */
 export function useCanAct(section: string): boolean {
   const principal = useSyncExternalStore(subscribe, snapshot, snapshot);
-  return principal ? canAct(principal, section) : true;
+  return principal ? canWrite(principal, section) : true;
 }
 
 export const useCanScan = () => useCanAct("scan");

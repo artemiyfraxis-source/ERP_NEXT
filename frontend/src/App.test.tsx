@@ -5,6 +5,7 @@ import { AUTH_REQUIRED_EVENT, type Principal } from "./api";
 import { forgetPersonalViews, loadPersonalViews, SAVE_DELAY, savePersonalView } from "./personalViews";
 import { forgetScanDevice, loadScanDevice } from "./ScanAgent";
 import { openPlace } from "./navigation";
+import { useUnsavedGuard } from "./EditSection";
 import { machineLink } from "./ProjectEtk";
 
 const principal: Principal = {
@@ -1294,5 +1295,53 @@ describe("the update-failure banner", () => {
     await screen.findByText("Добрый день, Сотрудник");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByText(/обновление не собралось/)).not.toBeInTheDocument();
+  });
+});
+
+function DirtyScreen() { useUnsavedGuard(true, "Тестовый блок"); return null; }
+
+describe("leaving a screen with unsaved edits", () => {
+  const serve = () => vi.spyOn(globalThis, "fetch").mockImplementation(async input =>
+    String(input) === "/api/auth/me" ? json(as("admin", {})) : json({}, 404));
+
+  it("asks before openPlace (Ctrl+K, bell, home) and moves only after «Уйти без сохранения»", async () => {
+    serve();
+    render(<><App /><DirtyScreen /></>);
+    await screen.findByText("Добрый день, Сотрудник");
+    const before = window.location.href;
+    act(() => openPlace("stock"));
+    await screen.findByText("Уйти без сохранения?");
+    expect(window.location.href).toBe(before);
+    fireEvent.click(screen.getByRole("button", { name: "Вернуться к правкам" }));
+    expect(window.location.href).toBe(before);
+    act(() => openPlace("stock"));
+    fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
+    expect(new URLSearchParams(window.location.search).get("section")).toBe("stock");
+  });
+
+  it("turns the browser's Back around and asks; «Уйти» then goes to the earlier screen", async () => {
+    serve();
+    window.history.replaceState({}, "", "/?section=access");
+    render(<App />);
+    await screen.findByRole("heading", { name: "Доступы" });
+    window.history.pushState({}, "", "/?section=stock");
+    fireEvent(window, new PopStateEvent("popstate"));
+    const dirty = render(<DirtyScreen />);
+    const stockUrl = window.location.href;
+    window.history.back();
+    await screen.findByText("Уйти без сохранения?");
+    expect(window.location.href).toBe(stockUrl);
+    fireEvent.click(screen.getByRole("button", { name: "Уйти без сохранения" }));
+    expect(new URLSearchParams(window.location.search).get("section")).toBe("access");
+    dirty.unmount();
+  });
+
+  it("changes nothing without unsaved edits", async () => {
+    serve();
+    render(<App />);
+    await screen.findByText("Добрый день, Сотрудник");
+    act(() => openPlace("stock"));
+    expect(new URLSearchParams(window.location.search).get("section")).toBe("stock");
+    expect(screen.queryByText("Уйти без сохранения?")).toBeNull();
   });
 });
