@@ -590,3 +590,13 @@ def test_repeated_receipt_with_an_old_address_is_quarantined_and_leaves_the_lot(
 
     found = client.get("/api/stock").json()["lots"][0]
     assert (found["inbound"], found["purpose"], found["storage_location"]) == ("10", "FRX.001", "1F4")
+
+
+def test_quick_entry_refuses_an_old_balance_only_the_delivery_checks_it(warehouse_api):
+    """OLD (0266) goes on stock only through «Поставка», where a purchase is told apart from an old balance."""
+    client, _ = warehouse_api
+    response = client.post("/api/stock/batches", json=quick_payload({"items": [{
+        "warehouse": "ЦАР", "article": "OLD-1", "quantity": "2", "storage_location": "2A1", "grn_category": "OLD"}]}))
+    assert response.status_code == 422
+    assert response.json()["detail"].startswith("Старый остаток (OLD) вносится только через «Поставку»")
+    assert client.get("/api/stock?q=OLD-1").json()["lots"] == []

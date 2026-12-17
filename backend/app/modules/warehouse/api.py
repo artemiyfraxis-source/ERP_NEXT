@@ -757,6 +757,9 @@ def add_batches(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
+    if any(item.grn_category == GrnCategory.OLD for item in payload.items):  # 0266: only «Поставка» checks the purchase
+        raise HTTPException(status_code=422, detail="Старый остаток (OLD) вносится только через «Поставку»: там "
+                                                    "проверяется, что это не закупка")
     try:
         result = add_manual_stock(
             AddManualStockCommand(

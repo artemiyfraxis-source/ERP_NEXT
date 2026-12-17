@@ -14,6 +14,7 @@ import { KitsetCardView } from "./ProjectCardView";
 import { ProjectsTable } from "./ProjectsTable";
 import { ProjectWindow } from "./ProjectWindow";
 import { purposeLabel } from "./purposeLabels";
+import { serverDay } from "./serverTime";
 import { projectsListApi, type ProjectList } from "./projectsApi";
 
 /* «Проекты» — SUPPLYMAP erptechmap (PortalApp.html openKitsetHub / openKitsetCard). Проект заводится из расчёта:
@@ -112,9 +113,18 @@ function CreateFromCalc({ canRequest, close, done }: {
     }).catch((reason) => setError(message(reason, "Справочники заявок не загружены")));
   }, [withRequests]);
 
+  const today = serverDay(new Date());
+  const pastDeadline = Boolean(form.deadline) && form.deadline < today;
+  // Прошедший срок проекта принимаем только вторым нажатием: проект сразу станет просроченным.
+  const [pastAsked, setPastAsked] = useState(false);
+
   async function submit() {
     if (busy) return;
     if (!url.trim()) { setError("Вставьте ссылку на расчёт"); return; }
+    if (withRequests && purchase.procurement_deadline && purchase.procurement_deadline < today) {
+      setError("Дедлайн закупки уже прошёл — укажите сегодняшнюю или более позднюю дату"); return;
+    }
+    if (pastDeadline && !pastAsked) { setPastAsked(true); return; }
     if (withRequests && !(purchase.purpose && purchase.delivery_point && purchase.procurement_deadline)) {
       setError("Для заявок нужны назначение, точка отгрузки и дедлайн закупки"); return;
     }
@@ -152,7 +162,7 @@ function CreateFromCalc({ canRequest, close, done }: {
       <div className="form-grid">
         <label className="wide">Ссылка на расчёт<input aria-label="Ссылка на расчёт" autoFocus value={url} placeholder="https://docs.google.com/spreadsheets/…" onChange={(event) => setUrl(event.target.value)} /></label>
         <label>№ проекта<input value={form.number} placeholder="пусто — из расчёта" onChange={(event) => setForm({ ...form, number: event.target.value })} /></label>
-        <label>Дедлайн<input type="date" value={form.deadline} onChange={(event) => setForm({ ...form, deadline: event.target.value })} /></label>
+        <label>Дедлайн<input type="date" min={today} value={form.deadline} onChange={(event) => { setForm({ ...form, deadline: event.target.value }); setPastAsked(false); }} /></label>
       </div>
     </fieldset>
     <fieldset className="pw-group"><legend>Доставка</legend>
@@ -167,11 +177,12 @@ function CreateFromCalc({ canRequest, close, done }: {
       <label>Назначение заявок<select aria-label="Назначение заявок" value={purchase.purpose} onChange={(event) => setPurchase({ ...purchase, purpose: event.target.value })}>
         {lists.purposes.map((item) => <option key={item} value={item}>{purposeLabel(item)}</option>)}
       </select></label>
-      <label>Дедлайн закупки<input type="date" aria-label="Дедлайн закупки" value={purchase.procurement_deadline} onChange={(event) => setPurchase({ ...purchase, procurement_deadline: event.target.value })} /></label>
+      <label>Дедлайн закупки<input type="date" aria-label="Дедлайн закупки" min={today} value={purchase.procurement_deadline} onChange={(event) => setPurchase({ ...purchase, procurement_deadline: event.target.value })} /></label>
       <label className="wide half">Точка отгрузки заявок<select aria-label="Точка отгрузки заявок" value={purchase.delivery_point} onChange={(event) => setPurchase({ ...purchase, delivery_point: event.target.value })}>
         {lists.points.map((item) => <option key={item} value={item}>{item}</option>)}
       </select></label>
     </div>}
+    {pastDeadline && <div className="error-banner" role="alert">Дата уже прошла — проект сразу станет просроченным.{pastAsked ? " Нажмите «Создать» ещё раз, чтобы создать всё равно." : ""}</div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
   </ProjectWindow>;
 }

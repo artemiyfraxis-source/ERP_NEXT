@@ -24,11 +24,23 @@ class GrnCategory(StrEnum):
     CSM = "CSM"
     FRX = "FRX"
     RD = "R&D"
+    # Старые остатки без документов (владелец 17.12.2026): номер OLD.ГГ.NNNNNNN из той же ручной очереди `manual:{год}`,
+    # что и перенесённые при запуске остатки; ВК не проводится — показывается честно, как «без ВК».
+    OLD = "OLD"
 
 
 MAX_SERIAL = 999999
-# ВК проводит кладовщик при приёмке (владелец 01.12); for GOS/PAM/FRX/R&D «ВК не требуется» is the route's decision.
-NO_QC_CATEGORIES = frozenset({"GOS", "PAM", "FRX", "R&D"})
+# OLD continues the seven-digit numbers of the stock carried over at the start (OLD.26.0000123).
+OLD_MAX_SERIAL = 9999999
+# ВК проводит кладовщик при приёмке (владелец 01.12); for GOS/PAM/FRX/R&D «ВК не требуется» is the route's decision;
+# OLD — an old balance without supplier documents: no incoming inspection was made, and the lot says so.
+NO_QC_CATEGORIES = frozenset({"GOS", "PAM", "FRX", "R&D", "OLD"})
+OLD_QUALITY_BASIS = "Без ВК: старый остаток, документов поставщика нет"
+
+
+def old_number(year: int, serial: int) -> str:
+    """OLD.ГГ.NNNNNNN — the form of the numbers the stock carried over at the start already has."""
+    return f"OLD.{year % 100:02d}.{serial:07d}"
 
 
 class GrnConflict(ValueError):
@@ -69,6 +81,7 @@ class GrnContext:
             GrnCategory.CSM: ("owner_id", "customer_order", "transfer_document"),
             GrnCategory.FRX: ("production_order", "acceptance_document"),
             GrnCategory.RD: ("project", "purpose"),
+            GrnCategory.OLD: (),
         }[category]
         missing = [name for name in required if getattr(self, name) is None]
         if category == GrnCategory.PAM and not (self.purpose or self.equipment):

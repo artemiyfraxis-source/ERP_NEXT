@@ -1,6 +1,6 @@
 import "./warehouseReceipt.css";
 import { GrnFields } from "./GrnFields";
-import { GRN_CATEGORIES, categoryName, type GrnCategory, type GrnInput } from "./grn";
+import { RECEIPT_CATEGORIES, categoryName, type GrnCategory, type GrnInput } from "./grn";
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { api, ApiError, failureText, receivingApi, warehouseApi, type WarehouseLot, type WarehouseRackLayout, type WarehouseReceiptAccept, type WarehouseReceipt as ReceiptDoc, type WarehouseReceiptScan, type WarehouseScanJob, type WarehouseReceiptRule } from "./api";
 import { knownUnit, plural, UNIT_CHOICES } from "./format";
@@ -1096,7 +1096,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           <button type="button" className="rg-link danger-link" disabled={busy || checking} onClick={() => askDrop(line)}>Снять строку — я проверил склад</button>
         </>}
         {line.expected_conflict && <button type="button" className="rg-link" disabled={busy}
-          onClick={() => patchLine(row, (current) => ({ ...current, error: "", expected_conflict: false, confirm_expected: true }))}>Принять здесь</button>}
+          onClick={() => patchLine(row, (current) => ({ ...current, error: "", expected_conflict: false, confirm_expected: true }))}>
+          {/* OLD (0266): the article is also on order — the storekeeper confirms it is an old balance, not that delivery */}
+          {state.problem.text.includes("старый остаток") ? "Это старый остаток — принять" : "Принять здесь"}</button>}
       </>;
     } else if (line.unknown) {
       head = <span className="wr-status-warn">Ответ не дошёл — строка могла быть принята. «Принять» повторит её с теми же данными, второй партии не будет</span>;
@@ -1228,7 +1230,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
               <label>Категория ГРН для всех строк
                 <select aria-label="Категория ГРН для всех строк" value={grn.grn_category ?? "PPM"}
                   onChange={(event) => { setGrn({ grn_category: event.target.value as GrnCategory, grn_context: {}, expiry_required: grn.expiry_required }); }}>
-                  {GRN_CATEGORIES.map(([code, name]) => <option key={code} value={code}>{code} · {name.toLocaleLowerCase("ru")}</option>)}
+                  {RECEIPT_CATEGORIES.map(([code, name]) => <option key={code} value={code}>{code} · {name.toLocaleLowerCase("ru")}</option>)}
                 </select>
               </label>
               {headNote()}
@@ -1305,7 +1307,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
                             : !isBlankLine(line) && <select aria-label={`Категория ГРН, строка ${row + 1}`} disabled={Boolean(line.unknown || line.stuck)} value={line.grn_category ?? ""}
                               onChange={(event) => patchLine(row, (current) => ({ ...current, grn_category: (event.target.value || null) as GrnCategory | null, grn_context: {}, error: "" }))}>
                               <option value="">как для всех · {grn.grn_category}</option>
-                              {GRN_CATEGORIES.map(([code, name]) => <option key={code} value={code}>{code} · {name.toLocaleLowerCase("ru")}</option>)}
+                              {RECEIPT_CATEGORIES.map(([code, name]) => <option key={code} value={code}>{code} · {name.toLocaleLowerCase("ru")}</option>)}
                             </select>}
                         </td>}
                         <td className="wr-col-labels">{!isBlankLine(line) && labelsCell(row, line, state)}</td>
