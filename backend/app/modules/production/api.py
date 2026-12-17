@@ -1,6 +1,6 @@
 """HTTP contract for production resource planning."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from typing import Annotated, Literal
@@ -65,7 +65,9 @@ from .domain import (
     FLOW_MODE_NAMES, FlowMode, OperationFlow, OperatorSkill, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift,
     delivered_total, has_numbered_marks, reachable_units,
 )
+from .cutting import kind_name, recipe_kind
 from .flow import EARLY_LIMIT, EARLY_NOTICE
+from .today import home_site
 from .launchable import (
     item_id, kb_runs, launch_operations, launch_route, launched_quantity, operation_code, operation_codes, ready_cards,
     norms_outdated, route_from_document, semifinished_steps, stage_name,
@@ -224,6 +226,33 @@ class ShiftPayload(BaseModel):
     finish: time
     breaks: list[tuple[time, time]] = Field(default_factory=list, max_length=20)
     effective_hours: Decimal = Field(gt=0, le=24, max_digits=5, decimal_places=2)
+
+
+def shift_net_seconds(start: time, finish: time, breaks: Iterable[tuple[time, time]]) -> int:
+    """Смена без перерывов, секунд: перерывы объединяются (пересекающиеся не вычитаются дважды) и обрезаются сменой."""
+    def second(value: time) -> int:
+        return value.hour * 3600 + value.minute * 60 + value.second
+
+    begin, end = second(start), second(finish)
+    merged: list[list[int]] = []
+    for left, right in sorted((max(begin, second(a)), min(end, second(b))) for a, b in breaks):
+        if right <= left:
+            continue
+        if merged and left <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], right)
+        else:
+            merged.append([left, right])
+    return max(0, end - begin - sum(right - left for left, right in merged))
+
+
+def check_effective_hours(shift: "ShiftPayload") -> None:
+    """Чистое время не больше смены без перерывов: иначе «Загрузка людей» считает часы, которых в смене нет
+    (проход 17.12, PROD-22)."""
+    net = shift_net_seconds(shift.start, shift.finish, shift.breaks)
+    if shift.effective_hours * 3600 > net:
+        hours = (Decimal(net) / Decimal(3600)).quantize(Decimal("0.01")).normalize()
+        text = format(hours, "f").replace(".", ",")
+        raise HTTPException(status_code=422, detail=f"Чистое время не может быть больше смены без перерывов ({text} ч)")
 
 
 class ExpectedShift(BaseModel):
@@ -493,6 +522,9 @@ def _facts(uow, tasks, boxes=None, outputs=None) -> dict:
         fact = facts.setdefault(output.operation_id, _empty_fact())
         fact["good"] += output.good_quantity
         fact["defect"] += output.defect_quantity
+        # Когда сдано в последний раз — «Выполнено» в «Моих заданиях» говорит, когда операция закрыта.
+        if fact.get("last_at") is None or output.finished_at > fact["last_at"]:
+            fact["last_at"] = output.finished_at
         again = output.good_quantity if output.rework_of_defect_id is not None else Decimal(0)
         if again:
             fact["reworked"] = fact.get("reworked", Decimal(0)) + again
@@ -602,6 +634,8 @@ def _fact_result(fact: dict | None, quantity: Decimal, reachable: Decimal | None
     return {
         "fact": {"good": _number(fact["good"]), "defect": _number(fact["defect"]), "processed": _number(processed),
                  "reworked": _number(fact.get("reworked", Decimal(0)))},
+        # Время последней сдачи операции (null — сдач не было): «Выполнено» в «Моих заданиях» говорит, когда закрыто.
+        "last_handed_at": fact["last_at"].isoformat() if fact.get("last_at") else None,
         "state": (_op_state(processed, quantity) if waiting > 0 else "выполнена") if starved else _op_state(processed, reach),
         "waiting_rework": _number(waiting if starved else Decimal(0)),
         "wip": {"ok": _number(fact["ok"]), "closed": _number(fact["closed"])},
@@ -998,7 +1032,8 @@ def _input_losses(task: ProductionTask, operation, rows: dict[str, dict]) -> str
     return f"{_number(lost)} шт ушли в брак на этапах {where} — решает мастер"
 
 
-def _readiness(task: ProductionTask, operation, boxes, state: str, progress: dict[str, dict] | None = None) -> dict:
+def _readiness(task: ProductionTask, operation, boxes, state: str, progress: dict[str, dict] | None = None,
+               group_names: dict[UUID, str] | None = None) -> dict:
     """Готовность входов операции для карточки монтажника: можно ли начинать и какие сданные коробки
     этого ПЗ можно взять. Коробки другого ПЗ сюда не попадают.
 
@@ -1006,7 +1041,10 @@ def _readiness(task: ProductionTask, operation, boxes, state: str, progress: dic
     этой операции дают коробки входов (у сборки — по самому бедному входу). Ждёт — с какого этапа и сколько тот сдал
     из нужного (владелец, 16.10: «ждёт: … не сдан» должно говорить, сколько не хватает). Нужное входа — его
     достижимое (`reachable_quantity`): закрытый с браком этап больше не сдаст; `losses` — «3 шт ушли в брак на этапе 1 —
-    решает мастер», только при потере (обход 08.12, myops-01)."""
+    решает мастер», только при потере (обход 08.12, myops-01).
+
+    group_names — название группы резки («Резка кабеля · РЗ-0001») по id операции-члена: вход, который делается в группе,
+    называется в ожидании группой, как в очереди монтажника, а не «этапом» (проход 17.12, MYOPS-15); ПФ — «ПФ N «…»»."""
     rows = progress or {}
     losses = _input_losses(task, operation, rows)
     extra = {"losses": losses} if losses else {}
@@ -1038,7 +1076,8 @@ def _readiness(task: ProductionTask, operation, boxes, state: str, progress: dic
                 "available": _number(min(pieces)), **extra}
     edge, source, position = missing[0]
     label = (stage_name(source.stage) if source else "") or f"этап {position}"
-    where = f"этап {position} «{label}»" if position else label
+    group = (group_names or {}).get(edge.input_operation_id)
+    where = f"группу «{group}»" if group else f"ПФ {position} «{label}»" if position else label
     # Сданные коробки входа берутся сразу (подтверждения мастера больше нет); ждать можно только коробку,
     # которую монтажник ещё исправляет. Состояние «waiting_master» — прежнее имя в API.
     at_master = any(
@@ -1124,8 +1163,11 @@ def my_operations(
         ))
         from .cutting_application import check_access, describe_group
         cutting_groups = []
+        group_names: dict[UUID, str] = {}
         for group in uow.cutting.list(task_ids=mine_ids):
             members = uow.cutting.members(group.id)
+            group_title = f"{kind_name(recipe_kind(group.recipe), group.recipe_version)} · {group.number}"
+            group_names.update({m.operation_id: group_title for m in members})
             authorized = {str(m.operation_id) for m in members if m.task_id in mine_ids and viewed in
                           uow.production.get(m.task_id).operation(m.operation_id).operator_ids}
             if not authorized:
@@ -1169,7 +1211,7 @@ def my_operations(
                     "mates": [names.get(item, str(item)) for item in operation.operator_ids if item != viewed],
                     "readiness": _readiness(
                         task, operation, boxes_by_task.get(task.id, ()), result["operations"][index]["state"],
-                        {row["id"]: row for row in result["operations"]},
+                        {row["id"]: row for row in result["operations"]}, group_names,
                     ),
                     "remaining": _remaining(task, operation, viewed, outputs, result["operations"][index]),
                     # От кого получить и кому сдать: ПФ-источники и ПФ-потребители этой операции в том же задании.
@@ -2307,7 +2349,9 @@ def operators(
         rows = uow.operators.list()
         viewer = uow.operators.get(principal.actor.id)
     return {"viewer_site": viewer.site if viewer is not None else "", "operators": [
-        {"id": str(item.id), "name": item.name, "site": item.site, "department": item.department}
+        # Площадка — как в «Цехе сейчас» (`home_site`): монтажник без площадки — ЦАР, иначе доска, фильтруя по площадке,
+        # не показывала его, а «Цех сейчас» показывал (проход 17.12, Н1). Отбор людей — `installer`, один на оба экрана.
+        {"id": str(item.id), "name": item.name, "site": home_site(item.site), "department": item.department}
         for item in rows if item.installer
     ]}
 
@@ -2571,6 +2615,7 @@ def replace_calendar(
             with uow_factory() as uow:
                 shift = uow.calendar.shift()
         else:
+            check_effective_hours(payload.shift)
             shift = WorkShift(
                 weekdays=tuple(payload.shift.weekdays),
                 start=payload.shift.start, finish=payload.shift.finish,
