@@ -21,7 +21,9 @@ export interface PfStripSource {
   number: number;
   name: string;
   kit: boolean;
-  /** Сколько штук источника нужно на всю работу: «штук на изделие» входа × сдать; нет «на изделие» — null. */
+  /** Сколько штук источника ещё нужно: «штук на изделие» входа × сколько монтажнику осталось сдать (`remaining`
+   *  «Моих заданий» — сервер уже вычел сданное, брак и потери выше по графу); без `remaining` — на всю работу.
+   *  Нет «на изделие» — null. */
   need: number | null;
   /** Сколько уже лежит в подтверждённых коробках, шт. */
   ready: number;
@@ -78,6 +80,9 @@ export function pfWorkerStrip(route: Pick<EtkRoute, "blocks" | "edges"> & { fina
   const byKey = new Map(graph.nodes.map((item) => [item.key, item]));
   const operation = ownOperation(task, key);
   const required = operation ? (toNumber(operation.required_quantity) || toNumber(task?.quantity)) : 0;
+  // Остаток монтажника — число сервера (`_remaining`: достижимое − сданное, своя доля), не пересчитываем его здесь.
+  const left = operation?.remaining !== undefined && operation.remaining !== null && String(operation.remaining) !== ""
+    ? Math.max(0, toNumber(operation.remaining)) : required;
   const readiness = operation?.readiness;
   const inputs = operation?.inputs ?? [];
   const sources = graph.links.filter((link) => link.to === key).flatMap((link) => {
@@ -87,11 +92,13 @@ export function pfWorkerStrip(route: Pick<EtkRoute, "blocks" | "edges"> & { fina
     const perUnit = input ? toNumber(input.per_unit) : 0;
     const boxes = (readiness?.boxes ?? []).filter((box) => box.operation_position === source.number);
     const ready = boxes.reduce((sum, box) => sum + toNumber(box.quantity), 0);
-    const need = perUnit > 0 && required > 0 ? perUnit * required : null;
+    const need = perUnit > 0 && required > 0 ? perUnit * left : null;
     const waiting = readiness?.state === "waiting_stage" && readiness.source_position === source.number
       ? { handed: toNumber(readiness.handed), need: toNumber(readiness.need) } : null;
-    // Ждёт: источник ещё делается (сдано X из Y). Готово — коробки есть; меньше нужного — частично.
+    // Ждёт: источник ещё делается (сдано X из Y). Готово — коробок хватает на остаток; меньше остатка — частично.
+    // Остатка нет (всё своё сдано) — брать нечего, и пустые коробки не тревога.
     const state: PfStripSource["state"] = waiting ? "waiting"
+      : need !== null && need <= 0.05 ? "ready"
       : ready > 0 ? (need !== null && ready < need - 0.05 ? "partial" : "ready") : "none";
     const who = whoOf(operation?.neighbours?.sources, source.key, source.number);
     return [{ key: source.key, number: source.number, name: source.name, kit: source.kit, need, ready, boxes: boxes.length, waiting, state, ...(who ? { who } : {}) }];
@@ -129,8 +136,11 @@ export function pfWhoText(who: PfStripWho, progress = true): string {
 
 const sourceText = (source: PfStripSource): string => {
   const need = source.need !== null ? ` из ${pfQty(source.need)}` : "";
-  // Ход соседа уже назван («в работе 18 / 40») — здесь только то, что лежит в коробках.
-  if (source.state === "waiting" && source.who) return "в коробках пока нет";
+  // Ход соседа уже назван («в работе 18 / 40») — здесь только то, что лежит в коробках, против остатка.
+  if (source.who) {
+    if (source.ready <= 0) return source.state === "ready" ? "" : "в коробках пока нет";
+    return source.state === "partial" ? `в коробках ${pfQty(source.ready)}${need} шт` : `в коробках ${pfQty(source.ready)} шт`;
+  }
   if (source.state === "waiting" && source.waiting) return `ждёт: сдано ${pfQty(source.waiting.handed)} из ${pfQty(source.waiting.need)} шт`;
   if (source.state === "partial") return `готово ${pfQty(source.ready)}${need} шт`;
   if (source.state === "ready") return `готово ${pfQty(source.ready)} шт`;
@@ -158,8 +168,8 @@ export function PfWorkerStrip({ route, blockKey, task, progress }: {
         {sources.map((source) => <li key={source.key} className="pfws-item">
           <span className="pfws-src"><b className="pfws-no">ПФ {source.number}</b> {source.name}</span>
           {source.who && <span className={`pfws-who${source.who.state === "unassigned" ? " tone-warn" : ""}`} title={pfWhoText(source.who)}>— {pfWhoText(source.who)}</span>}
-          <span className={`pfws-st tone-${tone(source.state)}`}>{sourceText(source)}</span>
-          {source.need !== null && source.state !== "partial" && source.state !== "waiting" && <small className="pfws-need">нужно {pfQty(source.need)} шт</small>}
+          {sourceText(source) && <span className={`pfws-st tone-${tone(source.state)}`}>{sourceText(source)}</span>}
+          {!source.who && source.need !== null && source.need > 0.05 && source.state !== "partial" && source.state !== "waiting" && <small className="pfws-need">нужно {pfQty(source.need)} шт</small>}
         </li>)}
       </ul>
     </div>}

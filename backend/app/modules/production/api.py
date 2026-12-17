@@ -1264,13 +1264,15 @@ def _pinned_kits(task: ProductionTask, card) -> dict[str, bool] | None:
     blocks = route.get("blocks") if isinstance(route, dict) else None
     if not isinstance(blocks, list):
         return None
-    return {str(block.get("key") or "").strip(): block.get("kit") is True for block in blocks if isinstance(block, dict)}
+    # Блок без ключа пропускаем: его флаг не должен лечь под «» и достаться операциям без stage_key (ревью #1456).
+    return {key: block.get("kit") is True for block in blocks
+            if isinstance(block, dict) and (key := str(block.get("key") or "").strip())}
 
 
 def _kit_field(operation, kits: dict[str, bool] | None) -> dict:
     """`{"kit": bool}`, когда блок операции найден в схеме закреплённой ревизии; иначе поля нет."""
     key = str(operation.stage_key or "").strip()
-    return {"kit": kits[key]} if kits is not None and key in kits else {}
+    return {"kit": kits[key]} if key and kits is not None and key in kits else {}
 
 
 def _short_name(name: str) -> str:
@@ -1299,16 +1301,19 @@ def _neighbours(task: ProductionTask, operation, rows: list[dict], names: dict, 
 
     def item(neighbour) -> dict:
         row = row_of[str(neighbour.id)]
-        people = list(dict.fromkeys([*neighbour.operator_ids, *(share.operator_id for share in neighbour.shares)]))
+        # Только действующие сотрудники (`names` — активные): назначенный, но выключенный — не «назначен» (ревью #1456).
+        assigned = list(dict.fromkeys([*neighbour.operator_ids, *(share.operator_id for share in neighbour.shares)]))
+        people = [_short_name(names[person]) for person in assigned if names.get(person)]
         processed = Decimal(row.get("fact", {}).get("processed") or 0)
         required = Decimal(row["required_quantity"])
         state = _neighbour_state(row.get("state") or "", processed, assigned=bool(people),
                                  started=any(share.started_at for share in neighbour.shares))
         return {
             "number": neighbour.position, "key": neighbour.stage_key, "name": stage_name(neighbour.stage),
-            "state": state, "done": _number(required if state == "done" else min(processed, required)),
+            # Сделано — сданное на деле, и у выполненной: она бывает выполнена по достижимому после списания брака выше.
+            "state": state, "done": _number(min(processed, required)),
             "required": _number(required),
-            "people": [_short_name(names[person]) for person in people if names.get(person)],
+            "people": people,
             **_kit_field(neighbour, kits),
         }
 

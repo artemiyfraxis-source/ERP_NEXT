@@ -24,6 +24,7 @@ from tests.production.test_launch_fanout import ROUTE_708K2, _document
 from tests.production.test_my_readiness import _as_operator, _box, _launch, _save
 from tests.production.test_network_execution import MASTER, NOW, merge_operations
 from tests.production.test_stage_after_defects import _work
+from tests.production.test_walk_execution_facts import _chain
 
 SMIRNOVA = UUID("10000000-0000-0000-0000-000000000011")
 VOLKOV = UUID("10000000-0000-0000-0000-000000000012")
@@ -165,6 +166,50 @@ def _assign_all(client, task, operator_id):
         assert response.status_code == 200, response.text
 
 
+def test_a_keyless_block_gives_no_kit_and_an_operation_without_a_block_gets_none():
+    from types import SimpleNamespace
+
+    from app.modules.production.api import _kit_field, _pinned_kits
+
+    card_id = uuid4()
+    card = SimpleNamespace(id=card_id, revision=1, document={"route": {"blocks": [
+        {"key": "", "kit": True}, {"name": "без ключа", "kit": True}, {"key": " cut ", "kit": True}, {"key": "x1"}]}})
+    task = SimpleNamespace(techcard_id=card_id, techcard_revision=1)
+    kits = _pinned_kits(task, card)
+    assert kits == {"cut": True, "x1": False}
+    assert _kit_field(SimpleNamespace(stage_key=None), kits) == {}
+    assert _kit_field(SimpleNamespace(stage_key="  "), kits) == {}
+    assert _kit_field(SimpleNamespace(stage_key="cut"), kits) == {"kit": True}
+    assert _pinned_kits(SimpleNamespace(techcard_id=card_id, techcard_revision=None), card) is None
+
+
+def test_a_source_done_by_its_reachable_quantity_shows_what_it_really_made(production_api):  # noqa: F811
+    """Этап 1 сдал 7 + 3 в брак; этап 2 выполнен по достижимому 7 из 10 — сосед этапа 3 «сделано 7 / 10», не 10 / 10."""
+    client, operator_id = production_api
+    task = _chain(client, operator_id, f"nb-lost-{uuid4()}", quantity=10, stages=("Резка", "Монтаж", "Опрессовка"))
+    first = _work(client, operator_id, task, 1, 7, 3)
+    _work(client, operator_id, task, 2, 7, boxes=[first["box"]["number"]])
+    _as_operator(operator_id)
+
+    source = _mine(client, 3)["neighbours"]["sources"][0]
+    assert (source["state"], source["done"], source["required"]) == ("done", "7", "10")
+
+
+def test_someone_assigned_but_switched_off_is_not_assigned(production_api):  # noqa: F811
+    client, operator_id = production_api
+    _people()
+    factory = app.state.production_uow_factory
+    task = _launch(factory, operator_id, f"nb-off-{uuid4()}", merge_operations())
+    _assign(task, 4, VOLKOV)
+    with factory() as uow:
+        uow.session.get(IdentityUserRow, VOLKOV).active = False
+        uow.commit()
+    _as_operator(operator_id)
+
+    consumer = _mine(client, 3)["neighbours"]["consumers"][0]
+    assert (consumer["state"], consumer["people"]) == ("unassigned", [])
+
+
 def test_kit_comes_from_the_pinned_card_revision(production_api):  # noqa: F811
     client, operator_id = production_api
     card = _issue("708К.2", "КБ1", ROUTE_708K2, 16)
@@ -233,3 +278,33 @@ def test_reading_my_tasks_and_the_task_list_does_not_grow_with_tasks(production_
     many = measure()
     assert many == few, (few, many)
     assert few[0] <= 30, few
+
+
+def test_my_tasks_over_issued_cards_read_one_card_per_item_and_nothing_else_per_task(production_api):  # noqa: F811
+    """Задания разных КБ по выданным картам: растёт только чтение карты — один запрос `issued_card_for_item` на
+    (проект, КБ), как на main; остальное (задания, коробки, выпуск, люди, шаблоны карточек) — постоянно."""
+    client, operator_id = production_api
+    master = app.dependency_overrides[authenticated_principal]
+    indexes = iter(f"КБ{number}" for number in range(1, 20))
+
+    def add(count):
+        app.dependency_overrides[authenticated_principal] = master
+        for _ in range(count):
+            card = _issue("708К.2", next(indexes), ROUTE_708K2, 16)
+            _assign_all(client, _launch_card(client, card), operator_id)
+
+    def measure():
+        _as_operator(operator_id)
+        with _counted() as statements:
+            response = client.get("/api/production/my")
+        assert response.status_code == 200
+        assert all("kit" in row["operations"][0] for row in response.json()["tasks"])  # признак есть у каждой
+        cards = [item for item in statements if "FROM techcard_projects" in item and "item_index" in item.split("WHERE", 1)[-1]]
+        return len(statements), len(cards)
+
+    add(2)
+    few_total, few_cards = measure()
+    add(4)
+    many_total, many_cards = measure()
+    assert (few_cards, many_cards) == (2, 6), (few_cards, many_cards)
+    assert many_total - few_total == many_cards - few_cards, (few_total, many_total)
