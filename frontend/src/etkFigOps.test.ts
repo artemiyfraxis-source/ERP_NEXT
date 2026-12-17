@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { etkFigure } from "./etkDraw";
+import { textWidth } from "./etkFigKit";
 import { etkFigOps, etkFigOpsKind, etkGroupColumns, etkGroupEnds, etkHousing2rmParts, etkIsGroupOp } from "./etkFigOps";
 import {
   OPS_CASES, opsGroup78, opsGroupGap, opsHousing, opsHousingGap, opsLace, opsLaceGap, opsPot, opsPotGap, opsSdrKnown, opsSdrUnknown, opsSeal, opsSealGap, opsTubeLong, opsTubeLongGap,
@@ -169,6 +170,21 @@ describe("монтаж длинной трубки", () => {
     expect(svg).toContain("L 1400 мм");
     expect(svg).toContain("Трубка ПВХ ТВ-40 Ø12");
     expect(svg).not.toContain("нет в карте");
+  });
+  it("подпись «по чертежу» стоит между выносными линиями, не на пунктире конца трубки; при любой длине и без неё", () => {
+    for (const op of [opsTubeLong(), { ...opsTubeLong(), fields: { wrapLen: "4000" } }, opsTubeLongGap()]) {
+      const svg = etkFigure(op);
+      const tubeEnd = xOf(svg, "tube") + Number(/data-part="tube"[^>]*?width="([\d.]+)"/.exec(svg)![1]);
+      const label = /data-role="gap-label"/.exec(svg) && /<text x="([\d.]+)"[^>]*data-role="gap-label"/.exec(svg)!;
+      const x = Number(label![1]), half = textWidth("по чертежу", 15) / 2;
+      expect(x - half).toBeGreaterThan(tubeEnd + 6);   // правее выносной линии конца трубки
+      expect(x + half).toBeLessThan(xOf(svg, "reference") - 6); // левее разъёма
+    }
+  });
+  it("лист ЭТК: длина и материал — из `fields.tubeLen` / `fields.tubeName` сборщика", () => {
+    const svg = etkFigure({ ...opsTubeLongGap(), fields: { tubeLen: "1400", tubeName: "Трубка ТВ-40 12мм" } });
+    expect(svg).toContain("L 1400 мм");
+    expect(svg).toContain("Трубка ТВ-40 12мм");
   });
   it("слой ТУТ: длина слоя (`tubeLen`) и материал слоя; не из карты — плашки «нет в карте»", () => {
     const layer = { ...opsTubeLongGap(), fields: { tubeLen: "300", shrinkMaterials: [{ art: "ТУТ 16/8мм, черная", name: "ТУТ 16/8мм, черная" }] } };

@@ -389,9 +389,9 @@ export function etkFigTubeLong(operation: Row): string {
   const length = comma(str(fields.tubeLen || fields.wrapLen).trim());
   const material = obj(list(fields.shrinkMaterials)[0]);
   const rows = list(operation.components).filter((row) => rowName(row));
-  const tubeName = (rows[0] ? rowName(rows[0]) : "") || str(material.art || material.name || fields.wrapArt || fields.wrapName || fields.tutArt || fields.tutName).trim();
+  const tubeName = (rows[0] ? rowName(rows[0]) : "") || str(fields.tubeName || material.art || material.name || fields.wrapArt || fields.wrapName || fields.tutArt || fields.tutName).trim();
   const head = connectorHead(operation);
-  const y = 150, tx1 = 250, tx2 = 760;
+  const y = 150, tx1 = 250, tx2 = 650;
   let s = DEFS + fitText(16, 24, `${head ? `${head} · ` : ""}трубка надевается на жгут со свободного конца`, 800, "m");
   s += bundle(20, FIG_W - 20, y);
   // Контактные концы: защищены, чтобы не цеплялись за трубку и не царапали её.
@@ -401,7 +401,8 @@ export function etkFigTubeLong(operation: Row): string {
   s += moveArrow(tx1 - 150, tx1 - 10, y - 52) + text(tx1 - 80, y - 60, "надеть", "m", "middle");
   s += `<rect data-part="reference" x="${FIG_W - 150}" y="${y - 52}" width="130" height="104" rx="10" fill="#eceff1" stroke="#333" stroke-width="2"/>` +
     text(FIG_W - 85, y + 4, "разъём / метка", "b", "middle");
-  s += dimLine(tx2, FIG_W - 150, y + 66, { e1: 36, e2: 54, label: "по чертежу" });
+  // Подпись расстояния — между выносными линиями (зазор 166 ед. шире надписи), не на пунктире конца трубки.
+  s += dimLine(tx2, FIG_W - 150, y + 66, { e1: 36, e2: 54 }) + text((tx2 + FIG_W - 150) / 2, y + 90, "по чертежу", "dim", "middle", 'data-role="gap-label"');
   s += length ? dimLine(tx1, tx2, y + 110, { e1: 90, e2: 90, label: `L ${length} мм` })
     : chip((tx1 + tx2) / 2 - chipWidth(gapText("длина")) / 2, y + 110, gapText("длина"));
   s += tubeName ? fitText((tx1 + tx2) / 2, y - 40, tubeName, 480, "l", "middle") : chip((tx1 + tx2) / 2 - chipWidth(gapText("трубка")) / 2, y - 42, gapText("трубка"));

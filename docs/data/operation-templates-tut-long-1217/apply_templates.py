@@ -41,7 +41,7 @@ AUTHOR = "Карта INS_TUT_long — 17.12.2026"
 ROLLBACK_AUTHOR = "Откат карты INS_TUT_long — 17.12.2026"
 REASON = "новая карта INS_TUT_long «Монтаж длинной трубки» (норма предварительная — проверить)"
 CODES = ("INS_TUT_long",)
-OUTCOMES = ("created", "unchanged", "rows_created", "rows_kept", "refused")
+OUTCOMES = ("created", "unchanged", "rows_created", "rows_kept", "refused", "rows_edited", "edits_kept", "texts_edited", "texts_kept")
 
 
 class Refused(ValueError):
@@ -93,6 +93,13 @@ def _edit_row(record, changes: dict[str, str], now: datetime, uow: NewOperationU
         _edit_in(record.id, tuple(edits), now, uow)
 
 
+def _card_record(card) -> dict:
+    """Карта как запись для `normalize_record_edit`: название, безопасность, дефекты, ревизия, шаги (вид, текст, допуск), оснастка."""
+    return {"name": card.name, "safety": card.safety, "defects": card.defects, "revision": card.revision,
+            "steps": [{"kind": s.kind, "text": s.text, "tolerance": s.tolerance} for s in card.steps],
+            "tooling": [dict(t.__dict__) for t in card.tooling]}
+
+
 def card_hash(card) -> str:
     """Хеш того, что пишет запись: название, безопасность, дефекты, ревизия, шаги, оснастка."""
     value = {"name": card.name, "safety": card.safety, "defects": card.defects, "revision": card.revision,
@@ -111,7 +118,8 @@ def _same_row(record, analog, norms: dict[str, str]) -> bool:
     return all(str(record.fields.get(key) or "") == str(analog.fields.get(key) or "") for key in shared)
 
 
-def apply_payload(payload: list[dict], uow: NewOperationUnitOfWork, *, who: Actor, now: datetime) -> dict:
+def apply_payload(payload: list[dict], uow: NewOperationUnitOfWork, *, who: Actor, now: datetime,
+                  edits: list[dict] | None = None, texts: list[dict] | None = None) -> dict:
     """Payload в открытую единицу работы (ничего не фиксирует). Исходы по кодам и данные для файла отката.
     Любое неожиданное «до» — `Refused` до первой записи."""
     if [item["code"] for item in payload] != list(CODES):
@@ -176,6 +184,54 @@ def apply_payload(payload: list[dict], uow: NewOperationUnitOfWork, *, who: Acto
                 "code": code, "name": edit.name, "steps": str(len(edit.steps)), "tooling": str(len(edit.tooling)),
                 "card": "создана" if card_state == "create" else "была", "row": made or "была", "reason": REASON,
             }))
+    # 3. Правки ячеек существующих строк (`edits`: код, ячейки «было» → «станет»): только если сейчас ровно «было» (или уже «станет»).
+    rollback["edits"] = {}
+    result["changes"] = []
+    current_rows = _rows(uow)
+    for edit in edits or []:
+        record = current_rows.get(edit["code"])
+        if record is None:
+            raise Refused(f"{edit['code']}: нет строки БД.ОП для правки")
+        now_values = _norms_of(record, edit["new"])
+        if now_values == edit["new"]:
+            result["edits_kept"].append(edit["code"])
+        elif now_values == edit["old"]:
+            _edit_row(record, edit["new"], now, uow)
+            result["rows_edited"].append(edit["code"])
+            rollback["edits"][edit["code"]] = {"id": str(record.id), "old": edit["old"], "new": edit["new"]}
+            uow.audit.add(_event("techcards.operation_row_edited", who, now, {
+                "code": edit["code"], "cells": "; ".join(f"{key}: «{edit['old'][key]}» → «{edit['new'][key]}»" for key in edit["new"]),
+                "reason": edit["note"]}))
+        else:
+            raise Refused(f"{edit['code']}: ячейки строки сейчас {now_values}, ждали {edit['old']} — правка отменена")
+        for key in edit["new"]:
+            result["changes"].append(f"{edit['code']} · {key}: «{now_values[key]}» → «{edit['new'][key]}»"
+                                     + (" (уже так)" if now_values == edit["new"] else ""))
+    # 4. Тексты прод-карт HEAT_*_long (`texts`): шаги заменяются, только если сейчас ровно прежние; остальное — как в карте.
+    rollback["texts"] = {}
+    library = {row.code.casefold(): row for row in uow.operation_cards.sheets()}
+    for item in texts or []:
+        code = item["code"]
+        row = library.get(code.casefold())
+        if row is None:
+            raise Refused(f"{code}: нет карты в библиотеке для правки текста")
+        was = _card_record(uow.operation_cards.get(row.id))
+        used = uow.operation_cards.card_documents_using(row.id, code)
+        for _id, project, index, _product, status, revision, *_rest in used:
+            result["changes"].append(f"{code} · ЭТК с картой: {project} {index} ({status}, ревизия {revision}) — после правки текста получит новую ревизию")
+        if was["steps"] == item["steps"]:
+            result["texts_kept"].append(code)
+            continue
+        if was["steps"] != item["old_steps"]:
+            raise Refused(f"{code}: шаги карты сейчас не прежние (правили после 03.12?) — правка текста отменена")
+        tooling = [*was["tooling"], *(tool for tool in item["add_tooling"] if tool["name"] not in {t["name"] for t in was["tooling"]})]
+        new = normalize_record_edit({**was, "steps": item["steps"], "tooling": tooling})
+        uow.operation_cards.edit(code, new, changed_at=now, changed_by=who.name)
+        result["texts_edited"].append(code)
+        result["changes"].append(f"{code} · шагов {len(was['steps'])} → {len(item['steps'])}, оснастки {len(was['tooling'])} → {len(tooling)}; название, безопасность, дефекты не тронуты")
+        rollback["texts"][code] = {"id": row.id, "old": was, "hash": card_hash(new)}
+        uow.audit.add(_event("techcards.operation_template_text_edited", who, now, {
+            "code": code, "steps": f"{len(was['steps'])} → {len(item['steps'])}", "reason": item["note"]}))
     uow.session.flush()
     rows = _rows(uow)
     for code in result["created"]:
@@ -215,18 +271,58 @@ def rollback(data: dict, uow: NewOperationUnitOfWork, *, who: Actor, now: dateti
         if str(record.id) != saved["id"] or dict(record.fields) != saved["fields"]:
             raise Refused(f"Строку БД.ОП {code} правили после записи — откат отменён")
         records.append((code, record))
+    texts = []
+    for code, saved in data.get("texts", {}).items():
+        row = session.get(OperationCardTemplateRow, saved["id"])
+        if row is None:
+            continue
+        if card_hash(uow.operation_cards.get(row.id)) != saved["hash"]:
+            raise Refused(f"Карту {code} правили после записи текста — откат отменён")
+        texts.append((code, saved))
+    for code, saved in texts:
+        uow.operation_cards.edit(code, normalize_record_edit(saved["old"]), changed_at=now, changed_by=who.name)
+    edited = []
+    for code, saved in data.get("edits", {}).items():
+        record = rows.get(code)
+        if record is None:
+            continue
+        values = _norms_of(record, saved["new"])
+        if str(record.id) != saved["id"] or values not in (saved["new"], saved["old"]):
+            raise Refused(f"Ячейки строки БД.ОП {code} правили после записи — откат отменён")
+        if values == saved["new"]:
+            edited.append((record, saved))
+    for record, saved in edited:
+        _edit_row(record, saved["old"], now, uow)
     for row in cards:
         session.delete(row)
     for _code, record in records:
         uow.tech_operations.delete(record.id)
     done = {"deleted": sorted(row.code for row in cards), "rows_deleted": sorted(code for code, _ in records)}
-    if cards or records:
+    if texts:
+        done["texts_restored"] = sorted(code for code, _ in texts)
+    if edited:
+        done["edits_restored"] = sorted(operation_code(record.fields) for record, _ in edited)
+    if cards or records or edited or texts:
         uow.audit.add(_event("techcards.operation_template_deleted", who, now, {
             "codes": "; ".join(done["deleted"]), "rows": "; ".join(done["rows_deleted"]),
             "templates": "; ".join(sorted(row.id for row in cards)), "reason": "откат карты INS_TUT_long 17.12.2026",
         }))
     session.flush()
     return done
+
+
+def _edits_for(argv: list[str], out: str | None) -> list[dict]:
+    """Правки строк БД.ОП `heat-rows.json` рядом с payload (усадка длинного слоя — «Погонная»)."""
+    payload = Path([arg for arg in argv if not arg.startswith("--") and arg != out][0])
+    edits = payload.with_name("heat-rows.json")
+    return json.loads(edits.read_text(encoding="utf-8")) if edits.exists() else []
+
+
+def _texts_for(argv: list[str], out: str | None) -> list[dict]:
+    """Тексты `heat-long-texts.json` рядом с payload (прод-карты усадки длинной трубки)."""
+    payload = Path([arg for arg in argv if not arg.startswith("--") and arg != out][0])
+    texts = payload.with_name("heat-long-texts.json")
+    return json.loads(texts.read_text(encoding="utf-8")) if texts.exists() else []
 
 
 def main(argv: list[str]) -> int:
@@ -253,15 +349,17 @@ def main(argv: list[str]) -> int:
             else:
                 payload = json.loads(Path([arg for arg in argv if not arg.startswith("--") and arg != out][0])
                                      .read_text(encoding="utf-8"))
-                result = apply_payload(payload, uow, who=actor(), now=now)
+                result = apply_payload(payload, uow, who=actor(), now=now, edits=_edits_for(argv, out), texts=_texts_for(argv, out))
                 saved = result.pop("rollback")
         except Refused as error:
             print(f"ОТКАЗ: {error}\nничего не записано — rolled back")
             return 2
+        for line in result.pop("changes", []):
+            print("  правка:", line)
         for outcome, codes in result.items():
             print(f"{outcome}: {len(codes)}" + (f" — {', '.join(codes)}" if codes else ""))
         if apply:
-            if saved is not None and (saved["templates"] or saved["rows"]):
+            if saved is not None and (saved["templates"] or saved["rows"] or saved["edits"] or saved["texts"]):
                 if not out:
                     print("нужен --rollback-out <файл> — ничего не записано, rolled back")
                     return 2

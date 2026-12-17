@@ -91,21 +91,39 @@ def test_only_standards_of_the_repo_base_and_no_invented_clauses():
         assert row is not None and row["defect"] == name.strip(), (code, name)
 
 
-def test_corrected_texts_of_the_heat_long_cards_are_ready_data_and_keep_name_safety_and_defects():
-    texts = json.loads((FOLDER / "heat-long-texts.json").read_text(encoding="utf-8"))
-    old = {item["code"]: item["record"] for item in json.loads(
-        (ROOT / "docs" / "data" / "operation-templates-2026-10-23" / "payload.json").read_text(encoding="utf-8"))}
-    assert [item["code"] for item in texts] == ["HEAT_TYT_long", "HEAT_TTK_long"]
-    for item in texts:
-        record, was = item["record"], old[item["code"]]
-        edit = normalize_record_edit(record)
-        assert (record["name"], record["safety"], record["defects"]) == (was["name"], was["safety"], was["defects"])
+HEAT_OLD = {item["code"]: item["record"] for item in json.loads(
+    (ROOT / "docs" / "data" / "operation-templates-2026-10-23" / "payload.json").read_text(encoding="utf-8"))}
+TEXTS = json.loads((FOLDER / "heat-long-texts.json").read_text(encoding="utf-8"))
+ROWS = json.loads((FOLDER / "heat-rows.json").read_text(encoding="utf-8"))
+HEAT = ["HEAT_TYT_long", "HEAT_TTK_long"]
+
+
+def test_corrected_texts_of_the_heat_long_cards_are_ready_data():
+    assert [item["code"] for item in TEXTS] == HEAT
+    for item in TEXTS:
+        was = HEAT_OLD[item["code"]]["steps"]
+        assert item["old_steps"] == [{k: s[k] for k in ("kind", "text", "tolerance")} for s in was]  # прод-текст 03.12
+        edit = normalize_record_edit({**HEAT_OLD[item["code"]], "steps": item["steps"]})
         assert [s.kind for s in edit.steps] == ["Операция"] * 4 + ["Контроль"] * 2
-        text = " ".join(step.text for step in edit.steps)
+        text = " ".join(s["text"] for s in item["steps"])
         for word in ("участок жгута", "последовательно по участкам", "остыть", "рулеткой", "от середины к торцам"):
             assert word in text, (item["code"], word)
-        assert not re.search(r"п\. \d", text + " ".join(s.tolerance for s in edit.steps))
-    assert "валик клея" in json.dumps(texts[1], ensure_ascii=False) and "валик" not in json.dumps(texts[0], ensure_ascii=False)
+        assert not re.search(r"п\. \d", text + " ".join(s["tolerance"] for s in item["steps"]))
+        assert [tool["name"] for tool in item["add_tooling"]] == ["Рулетка измерительная металлическая ГОСТ 7502-98"]
+    assert "валик клея" in json.dumps(TEXTS[1], ensure_ascii=False) and "валик" not in json.dumps(TEXTS[0]["steps"], ensure_ascii=False)
+
+
+def test_heat_rows_are_per_metre_and_the_mirror_carries_them():
+    header, ops = _bd_op()
+    cols = {name: header.index(name) for name in ("Тип операции", "Скорость проката, сек/м", "Скорость работы инструмента", "Время ручных работ")}
+    for edit, (fixed, per_metre) in zip(ROWS, ((10, 30), (20, 55))):
+        row = ops[edit["code"]]
+        assert {key: row[header.index(key)] for key in edit["new"]} == edit["new"]
+        from app.workflows.techcard_build import operation_linear_timing
+        timing = operation_linear_timing({name: value for name, value in zip(header, row) if name.strip()})
+        seconds = linear_seconds(timing, Decimal("1.4"))
+        assert abs(seconds - (fixed + Decimal("1.4") * per_metre)) < Decimal("0.1"), (edit["code"], seconds)
+        assert linear_seconds(timing, Decimal("0.05")) == Decimal(15 if edit["code"] == "HEAT_TYT_long" else 27)  # нижняя граница — ручные
 
 
 # ── зеркало БД.ОП и время от длины ──
@@ -157,10 +175,20 @@ def test_shrink_layer_on_a_branch_takes_its_time_from_the_layer_length():
 def test_shrink_of_a_layer_has_no_time_until_its_row_is_per_metre_then_it_comes_from_the_length():
     heat = {"type": "heatTut", "opNum": "HEAT_TYT_long", "tubeLen": "1400", "tutCount": 1, "tOp": ""}
     assert _time(heat, {"partQty": 60, "ops": [heat]}, "Результат")[0]["norm"] == ""  # строка статичная: linearTiming нет
-    row = {"opNumber": "HEAT_TYT_long", "Номер": "HEAT_TYT_long", "Тип операции": "Погонный", "Скорость проката, сек/м": "0,033",
+    row = {"opNumber": "HEAT_TYT_long", "Номер": "HEAT_TYT_long", "Тип операции": "Погонный", "Скорость проката, сек/м": "0,03333",
            "Скорость работы инструмента": "10", "Кол-во операций инструмента": "1"}
     config = enrich_linear_timing({"partQty": 60, "ops": [heat]}, [row])
-    assert _time(config["ops"][0], config, "Результат")[0]["norm"] == "52,42"  # 10 + 1,4 / 0,033 = 52,4 с × 60 / 60
+    assert _time(config["ops"][0], config, "Результат")[0]["norm"] == "52"  # 10 + 1,4 / 0,03333 = 52,0 с
+
+
+def test_the_sheet_gets_the_tube_length_and_name_for_its_figure():
+    from app.modules.techcards.etk_builder import _fields
+
+    trunk = {"type": "insWrap", "opNum": CODE, "wrapKind": "tube", "wrapLen": "1400", "wrapName": "Трубка ТВ-40 12мм"}
+    assert _fields(trunk, {}) == {"tubeLen": "1400", "tubeName": "Трубка ТВ-40 12мм"}
+    assert _fields({"type": "insTut", "opNum": CODE, "tubeLen": "300", "tutArt": "ТУТ 16/8мм"}, {}) == {"tubeLen": "300", "tubeName": "ТУТ 16/8мм"}
+    assert _fields({"type": "insTut", "opNum": CODE}, {}) == {}                       # длины и материала нет — пробел, не выдумка
+    assert "tubeLen" not in _fields({"type": "insWrap", "opNum": "INS_TUT", "wrapLen": "1400"}, {})  # чужие карты не трогаются
 
 
 def test_short_sleeve_and_old_cards_keep_their_fixed_norm():
@@ -208,9 +236,9 @@ def _codes(sessions) -> set[str]:
         return set(session.scalars(select(OperationCardTemplateRow.code)))
 
 
-def _run(sessions, payload=PAYLOAD, *, apply=True):
+def _run(sessions, payload=PAYLOAD, *, apply=True, edits=None, texts=None):
     with _uow(sessions) as uow:
-        result = SCRIPT.apply_payload(payload, uow, who=SCRIPT.actor(), now=NOW)
+        result = SCRIPT.apply_payload(payload, uow, who=SCRIPT.actor(), now=NOW, edits=edits, texts=texts)
         if apply:
             uow.commit()
     return result
@@ -317,3 +345,134 @@ def test_rollback_refuses_when_the_card_was_edited_after_the_write(sessions):
 def test_artifacts_have_lf_line_endings():
     for name in ("payload.json", "apply_templates.py", "check.py", "README.md"):
         assert b"\r\n" not in (FOLDER / name).read_bytes(), name
+
+
+# ── усадка длинной трубки: ячейки строк и тексты прод-карт ──
+
+PROD_DEFECTS = "ТИПОВЫЕ ДЕФЕКТЫ — текст прод-карты (ред. 4), его скрипт не трогает"
+
+
+def _heat_seed(sessions):
+    """Прод до записи: карты HEAT_*_long с прежними шагами (дефекты и безопасность — свои) и прежние ячейки строк (статичные)."""
+    header, ops = _bd_op()
+    with _uow(sessions) as uow:
+        for code in HEAT:
+            create_operation_templates_in(new_operation(code, "Усадка"), ACTOR, NOW, uow)
+            uow.operation_cards.edit(code, normalize_record_edit({**HEAT_OLD[code], "defects": PROD_DEFECTS}), changed_at=NOW, changed_by="СТО ФРАК-001 ред. 4")
+        uow.commit()
+    for code in HEAT:
+        fields = {name: value for name, value in zip(header, ops[code]) if name.strip()}
+        fields.update(next(edit for edit in ROWS if edit["code"] == code)["old"])
+        create_record(CreateRecordCommand(TechOperationTab.OPERATION, fields, ACTOR, NOW), SqlAlchemyReferencesUnitOfWork(sessions))
+
+
+def _steps(sessions, code):
+    with _uow(sessions) as uow:
+        row = next(r for r in uow.operation_cards.sheets() if r.code == code)
+        card = uow.operation_cards.get(row.id)
+        return [{"kind": s.kind, "text": s.text, "tolerance": s.tolerance} for s in card.steps], card
+
+
+def test_dry_run_shows_old_and_new_then_apply_writes_cells_and_texts_keeping_defects(sessions):
+    _production(sessions)
+    _heat_seed(sessions)
+    before = _op_rows(sessions)
+    dry = _run(sessions, apply=False, edits=ROWS, texts=TEXTS)
+    shown = "\n".join(dry["changes"])
+    assert "HEAT_TYT_long · Тип операции: «Статичный» → «Погонный»" in shown
+    assert "HEAT_TTK_long · Скорость проката, сек/м: «» → «0,01818»" in shown
+    assert "шагов 5 → 6" in shown
+    assert _op_rows(sessions) == before and _steps(sessions, "HEAT_TYT_long")[0] == TEXTS[0]["old_steps"]
+
+    result = _run(sessions, edits=ROWS, texts=TEXTS)
+    assert result["rows_edited"] == HEAT and result["texts_edited"] == HEAT
+    ops = _op_rows(sessions)
+    for edit in ROWS:
+        assert {key: ops[edit["code"]][key] for key in edit["new"]} == edit["new"]
+        assert ops[edit["code"]]["tOp"] == before[edit["code"]]["tOp"]  # «Время Операции» — запасное — то же
+    for item in TEXTS:
+        steps, card = _steps(sessions, item["code"])
+        assert steps == item["steps"] and card.defects == PROD_DEFECTS and card.name == "Усадка"
+        assert [tool.name for tool in card.tooling][-1] == "Рулетка измерительная металлическая ГОСТ 7502-98"
+    with sessions() as session:
+        events = [row.event_type for row in session.scalars(select(AuditEventRow).where(AuditEventRow.actor_name == SCRIPT.AUTHOR))]
+    assert events.count("techcards.operation_row_edited") == 2 and events.count("techcards.operation_template_text_edited") == 2
+
+    again = _run(sessions, edits=ROWS, texts=TEXTS)
+    assert (again["rows_edited"], again["texts_edited"]) == ([], []) and again["edits_kept"] == HEAT and again["texts_kept"] == HEAT
+
+
+def test_unexpected_text_or_cells_refuse_the_whole_write(sessions):
+    _production(sessions)
+    _heat_seed(sessions)
+    with _uow(sessions) as uow:  # карту правили после 03.12
+        uow.operation_cards.edit("HEAT_TTK_long", normalize_record_edit({**HEAT_OLD["HEAT_TTK_long"], "steps": HEAT_OLD["HEAT_TTK_long"]["steps"][:3]}),
+                                 changed_at=NOW, changed_by="Технолог")
+        uow.commit()
+    with pytest.raises(SCRIPT.Refused, match="HEAT_TTK_long: шаги карты сейчас не прежние"):
+        _run(sessions, edits=ROWS, texts=TEXTS)
+    assert CODE not in _codes(sessions) and _steps(sessions, "HEAT_TYT_long")[0] == TEXTS[0]["old_steps"]
+    assert _op_rows(sessions)["HEAT_TYT_long"]["Тип операции"] == "Статичный"
+
+    other = [{**ROWS[0], "old": {**ROWS[0]["old"], "Тип операции": "Переменный"}}, ROWS[1]]
+    with pytest.raises(SCRIPT.Refused, match="HEAT_TYT_long: ячейки строки сейчас"):
+        _run(sessions, edits=other)
+
+
+def test_rollback_restores_cells_and_texts_and_refuses_after_a_later_edit(sessions):
+    _production(sessions)
+    _heat_seed(sessions)
+    before = _op_rows(sessions)
+    data = json.loads(json.dumps(_run(sessions, edits=ROWS, texts=TEXTS)["rollback"], ensure_ascii=False))
+    done = _rollback(sessions, data)
+    assert done["edits_restored"] == sorted(HEAT) and done["texts_restored"] == sorted(HEAT)
+    ops = _op_rows(sessions)
+    assert ops["HEAT_TYT_long"]["Тип операции"] == "Статичный" and ops["HEAT_TYT_long"]["Скорость проката, сек/м"] == ""
+    assert _steps(sessions, "HEAT_TTK_long")[0] == TEXTS[1]["old_steps"]
+
+    data = _run(sessions, edits=ROWS, texts=TEXTS)["rollback"]
+    with _uow(sessions) as uow:
+        uow.operation_cards.edit("HEAT_TYT_long", normalize_record_edit({**HEAT_OLD["HEAT_TYT_long"], "name": "Усадка 2"}), changed_at=NOW, changed_by="Технолог")
+        uow.commit()
+    with pytest.raises(SCRIPT.Refused, match="HEAT_TYT_long"):
+        _rollback(sessions, data)
+
+
+def test_dry_run_lists_the_etks_that_use_the_heat_cards(sessions, monkeypatch):
+    from app.modules.techcards.infrastructure import SqlAlchemyOperationCardRepository
+    _production(sessions)
+    _heat_seed(sessions)
+    real = SqlAlchemyOperationCardRepository.card_documents_using
+
+    def using(self, template_id, code):
+        return real(self, template_id, code) + ([(UUID(int=9), "100К.1", "КБ1", "Жгут", "Выдана", 3, [], {}, True)] if code == "HEAT_TYT_long" else [])
+    monkeypatch.setattr(SqlAlchemyOperationCardRepository, "card_documents_using", using)
+    shown = "\n".join(_run(sessions, apply=False, edits=ROWS, texts=TEXTS)["changes"])
+    assert "HEAT_TYT_long · ЭТК с картой: 100К.1 КБ1 (Выдана, ревизия 3) — после правки текста получит новую ревизию" in shown
+
+
+def test_check_py_reports_states_and_the_unchanged_time_of_an_issued_etk(tmp_path):
+    import subprocess
+    import sys
+    from app.modules.techcards.infrastructure import ProjectTechcardRow
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'c.db'}")
+    create_schema(engine)
+    live = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    _production(live)
+    _heat_seed(live)
+    # Выданная ЭТК с усадкой на HEAT_TYT_long без длины слоя: 60 шт × 15 с запасного времени строки.
+    heat = {"type": "heatTut", "opKey": "heatHs", "opNum": "HEAT_TYT_long", "tOp": "15", "tPrep": "600", "tutCount": 60}
+    with live() as session:
+        session.add(ProjectTechcardRow(id=UUID(int=5), version=1, project="100К.1", item_index="КБ1", product_name="Жгут", source_calculation="",
+                                       status="Выдана", revision=7, document={"build_config": {"partQty": 1, "ops": [heat]}}, manual_operation_keys=[],
+                                       created_at=NOW, updated_at=NOW))
+        session.commit()
+    env = {**__import__("os").environ, "ERP_DATABASE_URL": f"sqlite+pysqlite:///{tmp_path / 'c.db'}", "PYTHONPATH": str(ROOT / "backend"), "PYTHONUTF8": "1"}
+    run = lambda: subprocess.run([sys.executable, str(FOLDER / "check.py")], env=env, capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    before = run()
+    assert "ячейки HEAT_TYT_long — прежние" in before and "текст HEAT_TTK_long — прежние" in before
+    assert "ЭТК 100К.1 КБ1 (Выдана): HEAT_TYT_long heatHs — время, мин на партию: 15 → 15" in before and "ИЗМЕНИТСЯ" not in before
+    _run(live, edits=ROWS, texts=TEXTS)
+    after = run()
+    assert "ячейки HEAT_TYT_long — новые" in after and "текст HEAT_TTK_long — новые" in after

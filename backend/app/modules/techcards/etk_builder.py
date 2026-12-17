@@ -3107,6 +3107,14 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
         cut_wires = _wires(op, config)
         fields["cutTolerance"] = _cut_tolerance(op, [length for length, _ in _cut_lengths(cut_wires)])
         fields["lengthKd"] = _length_kd(cut_wires)
+    if str(op.get("opNum") or "") == "INS_TUT_long":
+        # Монтаж длинной трубки (правила 4): рисунок листа берёт длину и материал трубки отсюда (рукав — wrap*, слой ТУТ — tubeLen / tut*).
+        length = _decimal(op.get("wrapLen") or op.get("tubeLen"))
+        name = str(op.get("wrapName") or op.get("wrapArt") or op.get("tutName") or op.get("tutArt") or "").strip()
+        if length > 0:
+            fields["tubeLen"] = _format(length)
+        if name:
+            fields["tubeName"] = name
     strip = config.get("strip") if operation_type == "cutWire" else op.get("strip") if operation_type in {"cutWireStrip", "cutWireCrimp", "stripCable"} else None
     if isinstance(strip, Mapping):
         fields["strip"] = {"a": bool(strip.get("a")), "b": bool(strip.get("b")), "lenA": strip.get("lenA") or "", "lenB": strip.get("lenB") or ""}

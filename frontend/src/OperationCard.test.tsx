@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { OperationCardDetail, TechOperationRecord } from "./api";
 import { OperationCard, paramsChanged } from "./OperationCard";
 
-/* Карточка операции (обход 08.12, полоса TCT-1): погонная длина с запятой, шапка «по длине провода», оборудование из
+/* Карточка операции (обход 08.12, полоса TCT-1): погонная длина с запятой, шапка «по длине», оборудование из
    БД.ОБ, «Отмена» с изменёнными параметрами, «Карточка … сохранена», правка поверх чужой и новое название в БД.ОП. */
 
 function json(body: unknown, status = 200) {
@@ -37,10 +37,10 @@ const template = {
 
 const props = { canEditTemplate: false, canEditOp: false, onBack: () => undefined, onSaveTemplate: async () => undefined, onOpSaved: () => undefined };
 
-it("tct-07/08: a «Погонная» card says «по длине провода», hides the stale times and reads L with a comma", () => {
+it("tct-07/08: a «Погонная» card says «по длине», hides the stale times and reads L with a comma", () => {
   const { container } = render(<OperationCard {...props} code="CUT_WIRE+2crimp" name="Автомат резка + опрессовка" op={crimp} />);
 
-  expect(within(container.querySelector(".tr-head") as HTMLElement).getByText("по длине провода")).toBeInTheDocument();
+  expect(within(container.querySelector(".tr-head") as HTMLElement).getByText("по длине")).toBeInTheDocument();
   expect(screen.queryByText("4,80")).toBeNull();
   expect(screen.queryByText("Время машины")).toBeNull();
 

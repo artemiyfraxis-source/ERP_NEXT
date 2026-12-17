@@ -46,8 +46,7 @@ with engine.connect() as db:
             steps = lambda value: [{key: step.get(key) for key in ("kind", "text", "tolerance")} for step in value or []]
             same = all(card.get(key) == want.get(key) for key in CARD_KEYS if key != "steps") \
                 and steps(card.get("steps")) == steps(want.get("steps"))  # номер шага карта ставит сама
-            print("  карта:", code, "| правил:", who, "| = payload:", "да" if same else "нет",
-                  ""
+            print("  карта:", code, "| правил:", who, "| = payload:", "да" if same else "нет")
     for code in (*NEW, *ANALOG):
         fields = by_code.get(code)
         print("  строка БД.ОП:", code, "—", "нет" if fields is None else " | ".join(f"{key} {fields.get(key)}" for key in NORMS))
@@ -58,3 +57,38 @@ with engine.connect() as db:
         needle=f'%"{code}"%') for code in NEW))
     print("события записи:", one("select count(*) from audit_events where actor_name = :author", author=AUTHOR))
     print("ожидают пересчёта ЭТК:", one("select count(*) from techcard_refresh_requests where processed_at is null"))
+
+    # Усадка длинной трубки: ячейки строк, тексты карт и время в выданных ЭТК «сейчас → после правки ячеек».
+    folder = Path(__file__).parent
+    edits = json.loads((folder / "heat-rows.json").read_text(encoding="utf-8"))
+    texts = json.loads((folder / "heat-long-texts.json").read_text(encoding="utf-8"))
+    for edit in edits:
+        fields = by_code.get(edit["code"])
+        cells = {key: str((fields or {}).get(key) or "") for key in edit["new"]}
+        state = "строки нет" if fields is None else "новые" if cells == edit["new"] else "прежние" if cells == edit["old"] else "ДРУГИЕ — скрипт откажет"
+        print("  ячейки", edit["code"], "—", state, cells)
+    edited = {code: _json(edited_json) for code, _raw, edited_json, _who in templates}
+
+    def step_list(code):
+        card = edited.get(code) or {}
+        return [{key: step.get(key) for key in ("kind", "text", "tolerance")} for step in card.get("steps") or []]
+    for item in texts:
+        now = step_list(item["code"])
+        state = "карты нет" if item["code"] not in edited else "новые" if now == item["steps"] else "прежние" if now == item["old_steps"] else "ДРУГИЕ — скрипт откажет"
+        print("  текст", item["code"], "—", state, f"({len(now)} шагов)")
+
+    from app.modules.techcards.etk_builder import _time
+    from app.workflows.techcard_build import enrich_linear_timing
+    new_rows = {edit["code"]: {**by_code.get(edit["code"], {}), **edit["new"], "opNumber": edit["code"]} for edit in edits}
+    for project, item_index, status, document in db.execute(text(
+            "select project, item_index, status, document from techcard_projects where document is not null")).fetchall():
+        config = _json(document).get("build_config") or {}
+        for op in config.get("ops") or []:
+            code = str(op.get("opNum") or "")
+            if code not in new_rows:
+                continue
+            before = _time(op, config, "x")[0]["norm"]
+            after_config = enrich_linear_timing({**config, "ops": [op]}, [new_rows[code]])
+            after = _time(after_config["ops"][0], after_config, "x")[0]["norm"]
+            print(f"  ЭТК {project} {item_index} ({status}): {code} {op.get('opKey')} — время, мин на партию: {before or 'не задано'} → {after or 'не задано'}",
+                  "" if before == after else "  ← ИЗМЕНИТСЯ")

@@ -75,15 +75,19 @@ describe("правила 4: длинная трубка — своя карта"
     expect(g.opRow(spec).noNorm).toBe(false);
   });
 
-  it("слой ТУТ на ветви: надеть — INS_TUT_long с длиной слоя, усадка — HEAT_TYT_long без нормы (пока не задана)", () => {
+  it("слой ТУТ на ветви: надеть — INS_TUT_long, усадка — HEAT_TYT_long, обе с длиной слоя и временем", () => {
     const D = data(), ops = build(D, form(D));
     const on = byKey(ops, "layerOnB1"), heat = byKey(ops, "layerHeatB1");
     expect(on).toMatchObject({ type: "insTut", templateId: "ins-tut-long", opNum: "INS_TUT_long", tubeLen: "300", tutArt: "ТУТ 16/8мм, черная" });
-    expect(heat).toMatchObject({ type: "heatTut", templateId: "heat-tyt-long", opNum: "HEAT_TYT_long", tOp: "" });
-    expect(heat.tubeLen).toBe("300"); // время усадки появится само, когда строка HEAT_TYT_long станет «Погонной»
-    // Время «надеть» слоя берёт ЭТК по tubeLen; генератор своей нормы на штуку не подставляет под короткую.
-    const g = makeGen(D, form(D)), spec = g.getActiveOps().find((o) => o.opKey === "layerHeatB1")!;
-    expect(g.opRow(spec).noNorm).toBe(true);
+    expect(heat).toMatchObject({ type: "heatTut", templateId: "heat-tyt-long", opNum: "HEAT_TYT_long", tOp: "15", tPrep: "600" });
+    expect(heat.tubeLen).toBe("300"); // «Погонная» строка HEAT_TYT_long считает время от неё; запасное — «Время Операции» строки
+    // Время слоя берёт ЭТК по tubeLen из «Погонной» строки; генератор не оставляет его «не задано».
+    const g = makeGen(D, form(D));
+    expect(g.opRow(g.getActiveOps().find((o) => o.opKey === "layerHeatB1")!).noNorm).toBe(false);
+    // Слой без длины — по-прежнему «не задано» (считать не от чего).
+    const S0 = form(D), noLen = { ...S0, wrap: { ...S0.wrap, slots: S0.wrap.slots.map((s, i) => (i === 0 ? { ...s, len: "", } : s)) } };
+    const h = makeGen(D, noLen).getActiveOps().find((o) => o.opKey === "layerHeatB1");
+    if (h) expect(makeGen(D, noLen).opRow(h).noNorm).toBe(true);
   });
 
   it("короткие рукава остаются на INS_TUT: детали корпуса и всё, что не слой и не рукав ПВХ", () => {
@@ -117,5 +121,35 @@ describe("правила 4: длинная трубка — своя карта"
     const D = data(), diff = makeGen(D, form(D, GEN_RULES_GROUPS_)).rulesDiff_();
     expect(diff.length).toBeGreaterThan(0);
     expect(makeGen(D, form(D)).rulesDiff_()).toEqual([]);
+  });
+
+  it("без пригодной длины (пусто, ноль, «1400-1500») время остаётся «не задано», а не плоские 25 с — для монтажа и усадки", () => {
+    for (const len of ["", "0", "1400-1500", "около 1400"]) {
+      const D = data(), S0 = form(D);
+      const S = { ...S0, wrap: { ...S0.wrap, slots: S0.wrap.slots.map((slot, i) => (i === 1 ? { ...slot, len } : slot)) } };
+      const g = makeGen(D, S), trunk = g.getActiveOps().find((o) => o.opKey === "trunk");
+      if (trunk) { expect(g.opRow(trunk).noNorm, `ствол «${len}»`).toBe(true); expect(byKey(build(D, S), "trunk").tOp).toBe(""); }
+    }
+    const D = data();
+    let S = form(D);
+    S.endpoints.filter((e) => e.side === "B").forEach((e) => { S = updateEndpoint(D, S, e.id, { braidLen: "900-1000" }); });
+    const g = makeGen(D, S), ops = g.getActiveOps();
+    const layers = ops.filter((o) => /^layer(On|Heat)/.test(o.opKey));
+    expect(layers.length).toBeGreaterThan(0);
+    layers.forEach((op) => { expect(g.opRow(op).noNorm, op.opKey).toBe(true); expect(op.tubeLen, op.opKey).toBeUndefined(); });
+    const D0 = data(), S0 = form(D0);
+    // Пригодная длина с запятой — число.
+    const S2 = { ...S0, wrap: { ...S0.wrap, slots: S0.wrap.slots.map((slot, i) => (i === 1 ? { ...slot, len: "1400,5" } : slot)) } };
+    expect(byKey(build(D0, S2), "trunk")).toMatchObject({ wrapLen: "1400.5", tOp: "25" });
+  });
+
+  it("метка версии: правила 4 пишутся, только если карта INS_TUT_long была в библиотеке; иначе 3 — позже окно «Перевести» предложит замену", () => {
+    const stamp = (D: GenData) => (makeGen(D, form(D)).buildConfig() as { genRules?: number }).genRules;
+    expect(stamp(data())).toBe(4);
+    expect(stamp(data({ long: false }))).toBe(3);
+    expect(stamp(data({ row: false }))).toBe(3);
+    const D = data({ long: false }), S = form(D);
+    expect(makeGen(D, S).rulesDiff_()).toEqual([]);              // в библиотеке карты нет — предлагать нечего
+    expect(makeGen(data(), { ...S, genRules: 3 }).rulesDiff_().length).toBeGreaterThan(0); // карту добавили — карта версии 3 получает предложение
   });
 });

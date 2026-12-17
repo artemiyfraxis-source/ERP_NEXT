@@ -21,6 +21,10 @@ export type LaceState = { on: boolean; places: string; end: LaceEnd; dist: strin
 export const LACE_CODE_ = "INS_LACE";
 /** Карта монтажа длинной трубки (правила 4): время от длины трубки по строке БД.ОП. */
 export const TUT_LONG_CODE_ = "INS_TUT_long";
+/** Длина трубки пригодна для времени от длины: одно число больше нуля («1400», «1,4»), не «1400-1500» и не пусто — сервер читает так же. */
+export const lengthUsable_ = (len: string) => /^\d+(?:[.,]\d+)?$/.test(len.trim()) && parseFloat(len.trim().replace(",", ".")) > 0;
+/** Длинная карта без пригодной длины — время «не задано» (считать не от чего), не плоские 25 с. */
+export const longNoNorm_ = (card: string, len: string): { noNorm?: true } => (card === TUT_LONG_CODE_ && !lengthUsable_(len) ? { noNorm: true } : {});
 export const LACE_ENDS_: Array<[LaceEnd, string]> = [["both", "Оба конца трубки ствола"], ["one", "Один конец трубки ствола"], ["kd", "По чертежу"]];
 /** Бандаж по умолчанию (владелец/заказчик не указал места): оба конца трубки ствола, без ТУТ поверх. */
 export const laceDefault_ = (): LaceState => ({ on: true, places: "", end: "both", dist: "", thread: "", tut: "", tutLen: "" });
@@ -93,7 +97,7 @@ export function trunkOps_(trunks: TrunkSleeve[], lace: LaceState | null, comps: 
   const out: OpSpec[] = trunks.map((t, i) => ({
     // Норма INS_TUT — на короткий отрезок на проводе, не на трубку по всему стволу: время не берётся, его ставит технолог.
     // INS_TUT_long (правила 4) считает время от длины трубки сама.
-    type: "insWrap", opKey: `trunk${i ? i + 1 : ""}`, tmplHint: words.onCard(t.kind), cat: "Монтаж", wrapKind: t.kind, wrapCut: true, ...(words.onCard(t.kind) === TUT_LONG_CODE_ ? {} : { noNorm: true }),
+    type: "insWrap", opKey: `trunk${i ? i + 1 : ""}`, tmplHint: words.onCard(t.kind), cat: "Монтаж", wrapKind: t.kind, wrapCut: true, ...(words.onCard(t.kind) === TUT_LONG_CODE_ ? longNoNorm_(TUT_LONG_CODE_, t.len) : { noNorm: true }),
     wrapArt: artOf_(t.comp), wrapName: t.comp.name || artOf_(t.comp), wrapLen: t.len, branch: "ствол",
     label: `Надеть ${words.on(t.kind, artOf_(t.comp))} на ствол — ${words.art(t.kind, artOf_(t.comp))}, ${mm_(t.len)}`,
   }));
