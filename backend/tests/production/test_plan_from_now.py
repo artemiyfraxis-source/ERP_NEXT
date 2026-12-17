@@ -226,6 +226,11 @@ def test_past_and_overlapping_start_is_warned_and_saved_only_when_confirmed(prod
     assert {item.kind for item in plan.notices} == {"past", "overlap", "before_previous"}
     assert fresh(client, task["id"])["version"] == task["version"]
     assert any("занят(а)" in item.text and "этап 2" in item.text for item in plan.notices)
+    # Те же факты полями: экран собирает строку в часовом поясе смотрящего.
+    by_kind = {item.kind: item for item in plan.notices}
+    assert by_kind["past"].start and by_kind["past"].now == now.isoformat()
+    assert by_kind["overlap"].who and by_kind["overlap"].label and by_kind["overlap"].start and by_kind["overlap"].until
+    assert by_kind["before_previous"].ready and by_kind["before_previous"].stage and by_kind["before_previous"].stage_name
 
     # Подтвердил — записано, как просили.
     saved, plan = _assign(UUID(task["id"]), task["version"], UUID(stage["id"]), (SECOND, operator_id), at(21, 9, 30), now, confirm=True)

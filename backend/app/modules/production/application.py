@@ -260,6 +260,16 @@ class StartNotice:
     его отсутствие), «before_previous» (раньше конца этапа, чей полуфабрикат идёт в этот)."""
     kind: str
     text: str
+    # Те же факты полями (ISO, время цеха), чтобы экран собрал строку в поясе смотрящего: start — старт этапа, now —
+    # «сейчас», until — конец чужой работы, ready — когда готов вход; who/label — кто занят и чем; stage/stage_name — этап-вход.
+    start: str | None = None
+    now: str | None = None
+    until: str | None = None
+    ready: str | None = None
+    who: str | None = None
+    label: str | None = None
+    stage: int | None = None
+    stage_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -676,10 +686,11 @@ def assign_task(command: AssignProductionCommand, uow: UnitOfWork) -> tuple[Prod
         busy = {**busy, **{key: (*busy.get(key, ()), *taken) for key in command.operator_ids}}
     # Не раньше всего, что идёт в эту операцию по схеме входов (в цепочке — все прежние этапы).
     upstream = upstream_ids(task.operations, operation.id)
-    previous_finishes = [
-        _same_timezone(item.planned_finish, command.now) for item in task.operations
+    previous_ends = [
+        (_same_timezone(item.planned_finish, command.now), item) for item in task.operations
         if item.id in upstream and item.planned_finish is not None
     ]
+    previous_finishes = [finish for finish, _ in previous_ends]
     earliest = max([command.now, *previous_finishes])
     floor = next_working_moment(command.now, uow.calendar.holidays(), _shift(uow.calendar))
     plan = plan_operation(
@@ -706,7 +717,7 @@ def assign_task(command: AssignProductionCommand, uow: UnitOfWork) -> tuple[Prod
             start=_same_timezone(plan.start, stored) if plan.start else None,
             finish=_same_timezone(plan.finish, stored) if plan.finish else None,
         )
-    notices = _start_notices(plan, command, floor, max(previous_finishes, default=None), busy, names) if command.requested_start else ()
+    notices = _start_notices(plan, command, floor, max(previous_ends, key=lambda pair: pair[0], default=None), busy, names) if command.requested_start else ()
     plan = CheckedPlan(
         plan.start, plan.finish,
         (*plan.warnings, *(item.text for item in notices if item.kind == "past")),
@@ -748,7 +759,7 @@ def _start_notices(
     plan: PlanResult,
     command: AssignProductionCommand,
     floor: datetime,
-    previous: datetime | None,
+    previous: tuple[datetime, ProductionOperation] | None,
     busy: dict[UUID, tuple[BusyInterval, ...]],
     names: dict[UUID, str],
 ) -> tuple[StartNotice, ...]:
@@ -758,10 +769,15 @@ def _start_notices(
     start, finish = plan.start, plan.finish
     notices: list[StartNotice] = []
     if _same_timezone(start, floor) < floor:
-        notices.append(StartNotice("past", f"Старт {start:%d.%m.%Y %H:%M} — в прошлом (сейчас {command.now:%d.%m.%Y %H:%M})"))
-    if previous is not None and _same_timezone(start, previous) < previous:
         notices.append(StartNotice(
-            "before_previous", f"Старт раньше окончания предыдущего этапа ({previous:%d.%m.%Y %H:%M})",
+            "past", f"Старт {start:%d.%m.%Y %H:%M} — в прошлом (сейчас {command.now:%d.%m.%Y %H:%M})",
+            start=start.isoformat(), now=command.now.isoformat(),
+        ))
+    if previous is not None and _same_timezone(start, previous[0]) < previous[0]:
+        ready, source = previous
+        notices.append(StartNotice(
+            "before_previous", f"Старт раньше окончания этапа {source.position} «{stage_name(source.stage)}» ({ready:%d.%m.%Y %H:%M})",
+            start=start.isoformat(), ready=ready.isoformat(), stage=source.position, stage_name=stage_name(source.stage),
         ))
     for operator_id in command.operator_ids:
         for interval in busy.get(operator_id, ()):
@@ -770,7 +786,8 @@ def _start_notices(
                 notices.append(StartNotice("overlap", (
                     f"{names.get(operator_id, 'Оператор')} занят(а): {interval.label}, "
                     f"{interval.start:%d.%m.%Y %H:%M}–{interval.finish:%d.%m.%Y %H:%M}"
-                )))
+                ), start=interval.start.isoformat(), until=interval.finish.isoformat(),
+                    who=names.get(operator_id, "Оператор"), label=interval.label))
     return tuple(notices)
 
 

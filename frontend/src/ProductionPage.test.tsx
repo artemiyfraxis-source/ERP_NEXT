@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ProductionPage, clock, etkRevisionNotice, goodPrefill, workedSeconds } from "./ProductionPage";
 import { removalChanges } from "./masterBoardModel";
@@ -225,10 +225,107 @@ it("shows tasks on a Gantt, operation fact, and assigns with a server preview an
     version: 2,
     operator_ids: ["10000000-0000-0000-0000-000000000002", "10000000-0000-0000-0000-000000000003"],
     // Наивное московское время цеха — байт в байт как до правки «время одной функцией» (не смещение смотрящего).
-    requested_start: "2026-09-22T09:00",
+    // Пустой старт — первое свободное время от «сейчас»: сохранённый старт этапа в поле не подставляется (PB-TASK-A).
+    requested_start: null,
     dry: false,
+    confirm: false,
   }));
   expect(bodies.some((body) => (body as { dry: boolean }).dry)).toBe(true);
+});
+
+it("asks before saving a past or overlapping start, one problem per line, and resends with confirm", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  masterFetch((path, init) => {
+    if (path.endsWith("/assign") && init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      bodies.push(body);
+      const notices = [
+        { kind: "past", text: "Старт 14.12.2026 09:46 — в прошлом (сейчас 17.12.2026 11:20)" },
+        { kind: "overlap", text: "Волков Дмитрий занят(а): ПЗ-0002 · этап 3, 14.12.2026 09:46–14.12.2026 11:42" },
+        { kind: "before_previous", text: "Старт раньше окончания предыдущего этапа (17.12.2026 14:20)" },
+      ];
+      return json({ task, warnings: [], dry: body.dry, plan: {
+        start: "2026-12-14T09:46:00+03:00", finish: "2026-12-14T11:42:00+03:00", warnings: [notices[0].text], notices,
+        saved: body.dry || body.confirm === true,
+      } });
+    }
+    return null;
+  }, [task]);
+  openTaskLink(task.id);
+  render(<ProductionPage principal={principal} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Разделка/ }));
+  expect(await screen.findByText(/первое свободное время: 14\.12 09:46/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Назначить" }));
+
+  const window_ = await screen.findByRole("dialog", { name: "Назначить с предупреждениями?" });
+  const lines = within(window_).getAllByRole("listitem").map((item) => item.textContent);
+  expect(lines).toEqual([
+    "Старт в прошломСтарт 14.12.2026 09:46 — в прошлом (сейчас 17.12.2026 11:20)",
+    "Люди заняты" + "Волков Дмитрий занят(а): ПЗ-0002 · этап 3, 14.12.2026 09:46–14.12.2026 11:42",
+    "Вход не готовСтарт раньше окончания предыдущего этапа (17.12.2026 14:20)",
+  ]);
+  expect(bodies.filter((body) => body.dry === false).map((body) => body.confirm)).toEqual([false]);
+  fireEvent.click(within(window_).getByRole("button", { name: "Назначить всё равно" }));
+  await waitFor(() => expect(bodies.filter((body) => body.dry === false).map((body) => body.confirm)).toEqual([false, true]));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Назначить с предупреждениями?" })).toBeNull());
+  // Предупреждения не превращаются в зелёный успех над страницей.
+  expect(document.querySelector(".success-banner")).toBeNull();
+});
+
+it("«Изменить» in the start confirmation saves nothing", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  masterFetch((path, init) => {
+    if (path.endsWith("/assign") && init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      bodies.push(body);
+      return json({ task, warnings: [], dry: body.dry, plan: { start: task.planned_start, finish: task.planned_finish, warnings: [],
+        notices: [{ kind: "past", text: "Старт в прошлом" }], saved: Boolean(body.dry) } });
+    }
+    return null;
+  }, [task]);
+  openTaskLink(task.id);
+  render(<ProductionPage principal={principal} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Разделка/ }));
+  await screen.findByText(/первое свободное время: /);
+  fireEvent.click(screen.getByRole("button", { name: "Назначить" }));
+  const dialog = await screen.findByRole("dialog", { name: "Назначить с предупреждениями?" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Изменить" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Назначить с предупреждениями?" })).toBeNull());
+  expect(bodies.filter((body) => body.dry === false).map((body) => body.confirm)).toEqual([false]);
+});
+
+it("cancels a task through an ERP window that lists what is affected, not a browser confirm", async () => {
+  const browser = vi.spyOn(window, "confirm");
+  const posts: unknown[] = [];
+  const busy: ProductionTask = { ...task, operations: [{ ...task.operations[0], state: "в работе", wip: { ok: "4", closed: "2" } }] };
+  masterFetch((path, init) => {
+    if (path.endsWith("/cancel") && init?.method === "POST") { posts.push(JSON.parse(String(init.body))); return json({ task: { ...busy, status: "Отменено" } }); }
+    return null;
+  }, [busy]);
+  openTaskLink(task.id);
+  render(<ProductionPage principal={principal} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Отменить задание" }));
+  const dialog = await screen.findByRole("dialog", { name: "Отменить задание?" });
+  expect(within(dialog).getByText(/Работа идёт: этап 1/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/Штуки в коробках: этап 1 — 4 \+ 2 ждут ОТК/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/Назначены люди: Оператор/)).toBeInTheDocument();
+  expect(posts).toEqual([]);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить задание" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(browser).not.toHaveBeenCalled();
+});
+
+it("keeps the open task in the address: closing writes history, Back reopens the card", async () => {
+  masterFetch(() => null, [task]);
+  openTaskLink(task.id);
+  render(<ProductionPage principal={principal} />);
+  fireEvent.click(await screen.findByRole("button", { name: "← Экран мастера" }));
+  expect(window.location.search).not.toContain("task=");
+  expect(screen.queryByRole("button", { name: "Отменить задание" })).toBeNull();
+
+  window.history.replaceState({}, "", `/?task=${task.id}`);
+  act(() => { window.dispatchEvent(new PopStateEvent("popstate")); });
+  expect(await screen.findByRole("button", { name: "Отменить задание" })).toBeInTheDocument();
 });
 
 it("does not assign a production operation until its physical machine is explicitly chosen", async () => {

@@ -10,6 +10,8 @@ import type { ProjectDeadlines } from "./masterBoardModel";
 import { CalendarForm, SkillsForm } from "./ProductionCalendarSkills";
 import { MyQueue, isDoneCard } from "./ProductionQueue";
 import { TaskDetail, ownSite } from "./ProductionTaskCard";
+import { NO_NOTICE, splitNotice, writeTaskParam, type PageNotice } from "./taskCardApi";
+import { PageNoticeView } from "./TaskCardWindows";
 import { OperatorExecution, ShownBox } from "./ProductionWorkForms";
 export { clock, workedSeconds } from "./productionTime";
 export { isDoneCard, ownPieces, spanText, cardNorm, handedText } from "./ProductionQueue";
@@ -27,7 +29,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<PageNotice>(NO_NOTICE);
   const [busy, setBusy] = useState("");
   const [showCalendar, setShowCalendar] = useState(false);
   const [showSkills, setShowSkills] = useState(false);
@@ -170,15 +172,39 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const onBehalfOf = acting ? viewAs : "";
   const canPick = mine && canOverview && viewable.length > 0;
 
+  // Открытое задание живёт в адресе (`&task=`): запись истории на открытие и закрытие, Назад закрывает карточку.
+  function openTask(taskId: string, operationId?: string) {
+    setSelectedTaskId(taskId); setSelectedOperationId(operationId ?? "");
+    writeTaskParam(taskId);
+  }
+  function closeTask() {
+    setSelectedTaskId(""); setSelectedOperationId("");
+    writeTaskParam("");
+  }
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+  useEffect(() => {
+    if (mine) return;
+    const onPop = () => {
+      const id = urlParam("task");
+      setSelectedTaskId(id); setSelectedOperationId("");
+      if (id && !tasksRef.current.some((item) => item.id === id)) void reload();
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [mine]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Ответ сервера (предупреждения, «Сдвинуто») относится к тому, что на экране: другая вкладка или окно — он снимается.
+  useEffect(() => { setNotice(NO_NOTICE); }, [view, selectedTaskId, showCalendar, showSkills]);
+
   async function mutate(key: string, operation: () => Promise<unknown>) {
     if (busy) return;
     setBusy(key);
     setError("");
-    setNotice("");
+    setNotice(NO_NOTICE);
     try {
       const result = await operation();
       if (result && typeof result === "object" && "warnings" in result && Array.isArray(result.warnings) && result.warnings.length) {
-        setNotice(result.warnings.join(" "));
+        setNotice(splitNotice(result.warnings as string[]));
       }
       await reload();
     } catch (reason) {
@@ -197,7 +223,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       {!mine && canOverview && <div className="seg-tabs resource-tabs" role="tablist" aria-label="Ресурсное планирование">
         {RESOURCE_TABS.map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={view === key && !selectedTask}
           className={view === key && !selectedTask ? "on" : ""}
-          onClick={() => { setView(key); if (selectedTask) { setSelectedTaskId(""); setSelectedOperationId(""); } }}>{label}</button>)}
+          onClick={() => { if (selectedTask) closeTask(); setView(key); }}>{label}</button>)}
       </div>}
       {/* «Мои задания»: счётчик — невыполненные (выполненные — в «Выполнено · N»), владелец 16.10. */}
       {mine
@@ -215,7 +241,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
     {/* Планшет: без «Повторить» после обрыва красная полоса висела бы на пустой странице до следующей минуты. */}
     {loadError && !viewedMissing && <div className="error-banner load-error" role="alert"><span>{loadError}</span><button type="button" className="secondary" onClick={() => void reload()}>Повторить</button></div>}
     {error && error !== loadError && <div className="error-banner" role="alert">{error}</div>}
-    {notice && <div className="success-banner">{notice}</div>}
+    <PageNoticeView notice={notice} close={() => setNotice(NO_NOTICE)} />
     {mine && canOverview && staffState === "failed" && <div className="error-banner load-error" role="alert"><span>Не удалось загрузить список сотрудников</span><button type="button" className="secondary" onClick={loadStaff}>Повторить</button></div>}
     {mine && viewAs && staffState !== "" && <div className={`view-strip${acting ? " acting" : ""}`} role="status">
       <span>{viewedMissing ? "Сотрудник не найден" : acting ? `Работаете за сотрудника${viewedWho}` : `Вид сотрудника${viewedWho} — только просмотр`}</span>
@@ -255,15 +281,10 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       canEdit={canEdit}
       busy={busy}
       mutate={mutate}
-      back={() => {
-        setSelectedTaskId(""); setSelectedOperationId("");
-        // Ссылка на задание (&task=) остаётся только пока карточка открыта: F5 после «← Экран мастера» — доска.
-        const url = new URL(window.location.href);
-        if (url.searchParams.has("task")) { url.searchParams.delete("task"); window.history.replaceState(window.history.state, "", url); }
-      }}
+      back={closeTask}
     />}
     {!mine && !selectedTask && canOverview && view === "now" && <ShopNow principal={principal}
-      openTask={(taskId, operationId) => { setSelectedTaskId(taskId); setSelectedOperationId(operationId ?? ""); }}
+      openTask={openTask}
       openPlan={() => setView("plan")} openSkills={canEdit ? () => setShowSkills(true) : undefined} />}
     {!mine && !selectedTask && canOverview && view === "deadlines" && <DeadlinesTab principal={principal}
       openPlan={(project) => { setUrlParam("project", project); setView("plan"); }} />}
@@ -272,7 +293,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       shift={shift} holidays={holidays} projectDeadlines={projectDeadlines}
       canEdit={canEdit} busy={busy} mutate={mutate}
       openProject={canSee(principal, "projects") ? (project) => openPlace("projects", { project }) : undefined}
-      openTask={(taskId, operationId) => { setSelectedTaskId(taskId); setSelectedOperationId(operationId ?? ""); }}
+      openTask={openTask}
     />}
     {mine && !viewedMissing && loadedFor === viewAs && !loadError && !tasks.length && !cuttingGroups.length && !(execution.session && !execution.session.cutting_group_id) && !returnedBoxes.length && <div className="empty">{viewAs ? "Операции сотруднику не назначены." : canPick ? "Вам операции не назначены. Выберите сотрудника, чтобы увидеть его задания." : "Операции вам пока не назначены — мастер назначает их в «Ресурсном планировании»."}</div>}
   </section>;
