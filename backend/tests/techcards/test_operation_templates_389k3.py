@@ -149,15 +149,17 @@ def test_a_number_in_a_step_comes_with_its_source():
     assert unsourced == []
     texts = {item["code"]: json.dumps(item["record"], ensure_ascii=False) for item in PAYLOAD}
     assert texts["POT_COMPOUND"].count("по паспорту компаунда — не задано") >= 2
-    assert "2–5 петель (ГОСТ 23586-96, п. 7.5)" in texts["INS_LACE"] and "не более 1 мм (ГОСТ 23586-96, п. 7.5)" in texts["INS_LACE"]
+    assert "2–5 петель; ГОСТ 23586-96, п. 7.5" in texts["INS_LACE"] and "не более 1 мм; ГОСТ 23586-96, п. 7.5" in texts["INS_LACE"]
     assert "ГОСТ 23590-79, п. 35" in texts["SDR_2RM"] and "ГОСТ 23590-79, п. 16" in texts["INS_housing_2RM"]
 
 
-def test_no_tolerance_part_starts_with_2rm_so_the_etk_keeps_it():
-    """etk_wording.tolerance_text снимает часть допуска, начинающуюся с «2РМ» (мёртвая ссылка старых карт)."""
+def test_tolerances_read_cleanly_in_the_etk_view():
+    """etk_wording.tolerance_text снимает часть допуска, начинающуюся с «2РМ» (мёртвая ссылка старых карт); вид «У станка»
+    выносит ссылку на ГОСТ из допуска и оставляет «( , )» от ссылки в скобках — ссылка идёт через «; »."""
     for item in PAYLOAD:
         for step in item["record"]["steps"]:
             assert not re.search(r"(?:^|;\s*)2РМ", step["tolerance"]), (item["code"], step["tolerance"])
+            assert "(ГОСТ" not in step["tolerance"], (item["code"], step["tolerance"])
 
 
 # ── зеркало БД.ОП ──
@@ -330,6 +332,21 @@ def test_rollback_refuses_when_a_card_was_edited_after_the_write(sessions):
     with pytest.raises(SCRIPT.Refused, match="SDR_2RM"):
         _rollback(sessions, data)
     assert set(CODES) <= _codes(sessions) and set(CODES) <= set(_op_rows(sessions))
+
+
+def test_rollback_refuses_when_an_etk_already_uses_a_new_card(sessions, monkeypatch):
+    from app.modules.techcards.infrastructure import SqlAlchemyOperationCardRepository
+    _production(sessions)
+    data = _run(sessions)["rollback"]
+    real = SqlAlchemyOperationCardRepository.card_documents_using
+
+    def using(self, template_id, code):
+        found = real(self, template_id, code)
+        return found + ([(UUID(int=7), "100К.1", "КБ1", "Жгут", "issued", 1, [], {}, True)] if code == "INS_LACE" else [])
+    monkeypatch.setattr(SqlAlchemyOperationCardRepository, "card_documents_using", using)
+    with pytest.raises(SCRIPT.Refused, match="INS_LACE уже стоит в ЭТК .1: 100К.1 КБ1"):
+        _rollback(sessions, data)
+    assert set(CODES) <= _codes(sessions)
 
 
 def test_artifacts_have_lf_line_endings():

@@ -20,7 +20,7 @@ INS_LACE (нитяной бандаж), POT_COMPOUND (заливка компа�
 
 --rollback-out: после записи — файл отката: id созданных карт и их хеш, id созданных строк БД.ОП и их ячейки.
 --rollback: удаляет ровно эти карты и строки, если после записи их никто не менял (хеш карты, подпись `edited_by` /
-`saved_by`, ячейки строки); иначе отказ целиком.
+`saved_by`, ячейки строки) и карта не стоит ни в одной ЭТК; иначе отказ целиком.
 """
 
 from __future__ import annotations
@@ -211,6 +211,10 @@ def rollback(data: dict, uow: NewOperationUnitOfWork, *, who: Actor, now: dateti
         current = uow.operation_cards.get(row.id)
         if row.code != code or row.edited_by != AUTHOR or row.saved_by != AUTHOR or card_hash(current) != saved["hash"]:
             raise Refused(f"Карту {code} правили после записи — откат отменён")
+        used = uow.operation_cards.card_documents_using(row.id, code)
+        if used:
+            names = ", ".join(f"{project} {item}" for _id, project, item, *_rest in used[:5])
+            raise Refused(f"Карта {code} уже стоит в ЭТК ({len(used)}: {names}) — откат отменён")
         cards.append(row)
     rows = _rows(uow)
     records = []
