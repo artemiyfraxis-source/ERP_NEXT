@@ -24,6 +24,8 @@ export interface ResourceSchemeProps {
   onAutoplan: () => void;
   autoplanBusy: boolean;
   canEdit: boolean;
+  /** Закрыть схему: Гант снова на всю доску. */
+  onClose?: () => void;
 }
 
 const OPS_SHOWN = 4;
@@ -58,27 +60,21 @@ export function ResourceScheme(props: ResourceSchemeProps) {
   const { kb, nodes, ghosts, selected, onAutoplan, autoplanBusy, canEdit } = props;
   const title = kb ? `Схема ПФ · ${kbLabel(kb.task.project, kb.task.item)} · ${kb.task.run ?? kb.task.quantity} шт` : "Схема ПФ";
   if (!kb) return <section className="rs panel" aria-label="Схема ПФ"><div className="rs-head"><h2>{title}</h2></div><p className="rs-empty">Выберите КБ справа</p></section>;
-  if (!nodes.length) return <section className="rs panel" aria-label="Схема ПФ"><div className="rs-head"><h2>{title}</h2></div><p className="rs-empty">Нет ЭТК — схему не построить</p></section>;
+  if (!nodes.length) return <section className="rs panel" aria-label="Схема ПФ"><div className="rs-head"><h2>{title}</h2><span className="rs-sp" />{props.onClose && <button type="button" className="rs-close" aria-label="Закрыть схему" title="Закрыть схему" onClick={props.onClose}>×</button>}</div><p className="rs-empty">Нет ЭТК — схему не построить</p></section>;
 
   const ghostOf = new Map(ghosts.map((item) => [item.key, item]));
   const free = nodes.filter((node) => node.state === "free" && !node.slots.length);
   const chosen = selected ? nodes.find((node) => node.key === selected) : undefined;
 
   return <section className="rs panel" aria-label="Схема ПФ">
-    <div className="rs-head">
-      <h2>{title}</h2>
-      <span className="rs-count">{nodes.length} ПФ · не назначено {free.length}</span>
-      <span className="rs-sp" />
-      {canEdit && <button type="button" className="secondary small" disabled={autoplanBusy || !free.length} onClick={onAutoplan}>{autoplanBusy ? "Считаю…" : "Автораспределить КБ"}</button>}
-    </div>
-    <PfSchemeBody {...props} ghostOf={ghostOf} free={free} chosen={chosen} />
+    <PfSchemeBody {...props} title={title} ghostOf={ghostOf} free={free} chosen={chosen} />
   </section>;
 }
 
-type BodyProps = ResourceSchemeProps & { ghostOf: Map<PfKey, GhostSlot>; free: PfNode[]; chosen: PfNode | undefined };
+type BodyProps = ResourceSchemeProps & { title: string; ghostOf: Map<PfKey, GhostSlot>; free: PfNode[]; chosen: PfNode | undefined };
 
 function PfSchemeBody(props: BodyProps) {
-  const { kb, nodes, ghostOf, selected, onSelect, onDragStart, candidates, onPickCandidate, onShowOnGantt, canEdit, free, chosen } = props;
+  const { kb, nodes, ghostOf, selected, onSelect, onDragStart, candidates, onPickCandidate, onShowOnGantt, canEdit, free, chosen, title, autoplanBusy, onAutoplan } = props;
   const quantity = Number(kb?.task.run ?? kb?.task.quantity) || 0;
   const shareKits = useMemo(() => (kb ? pfKits(kb.task) : new Set<PfKey>()), [kb]);
   const kits = useMemo(() => new Set([...shareKits, ...pfSources(nodes)]), [shareKits, nodes]);
@@ -95,17 +91,22 @@ function PfSchemeBody(props: BodyProps) {
     };
   };
 
+  // «Кому быстрее всего» — список под строкой инструментов поверх схемы (в правом верхнем углу, где блоков нет), а не в самой строке:
+  // иначе выбор блока (он случается на dragstart) менял бы высоту строки и размер окна схемы, схема перестраивалась, и браузер
+  // отменял начатое перетаскивание.
   const suggestion = chosen && canEdit
     ? <>
-      <span>ПФ {input.route.blocks.findIndex((block) => block.key === chosen.key) + 1} · {hours(chosen.seconds)}. Кому быстрее всего:</span>
-      {candidates.map((item) => item.blocked
-        ? <button key={item.operatorId} type="button" className="rs-cand off" disabled title={item.blocked}>{surname(item.operatorName)} · {item.blocked}</button>
-        : <button key={item.operatorId} type="button" className="rs-cand" onClick={() => onPickCandidate(chosen.key, item)}>
-          <b>{surname(item.operatorName)}</b> старт {momentText(item.start)} · готово {momentText(item.finish)}
-        </button>)}
-      <button type="button" className="secondary small" onClick={() => onSelect(null)}>Сбросить</button>
+      <span className="rs-pick">ПФ {input.route.blocks.findIndex((block) => block.key === chosen.key) + 1} · {hours(chosen.seconds)}</span>
+      <div className="rs-cands" role="group" aria-label="Кому быстрее всего">
+        <div className="rs-cands-h">Кому быстрее всего <button type="button" className="secondary small" onClick={() => onSelect(null)}>Сбросить</button></div>
+        {candidates.map((item) => item.blocked
+          ? <button key={item.operatorId} type="button" className="rs-cand off" disabled title={item.blocked}>{surname(item.operatorName)} · {item.blocked}</button>
+          : <button key={item.operatorId} type="button" className="rs-cand" onClick={() => onPickCandidate(chosen.key, item)}>
+            <b>{surname(item.operatorName)}</b> старт {momentText(item.start)} · готово {momentText(item.finish)}
+          </button>)}
+      </div>
     </>
-    : <span className={free.length ? "" : "rs-ok"}>{free.length ? (canEdit ? "Нажмите свободный ПФ — подскажем, кому быстрее всего, или перетащите блок на человека в Ганте." : "") : "Все ПФ этой КБ назначены"}</span>;
+    : <span className={free.length ? "rs-hint" : "rs-ok"}>{free.length ? (canEdit ? "Нажмите свободный ПФ — подскажем, кому быстрее всего, или перетащите блок на человека в Ганте." : "") : "Все ПФ этой КБ назначены"}</span>;
 
   const ops = ({ key }: PfBlockContext<PfPlanOperation>) => {
     const lines = (byKey.get(key)?.ops ?? "").split(" · ").filter(Boolean);
@@ -148,7 +149,14 @@ function PfSchemeBody(props: BodyProps) {
   return <div className="rs-body">
     <PfScheme<PfPlanOperation>
       route={input.route} list={input.list} batch={quantity} title={(operation) => operation.title} summary={false}
-      lead={<div className="rs-sug" aria-live="polite">{suggestion}</div>}
+      lead={<>
+        <span className="rs-id"><h2>{title}</h2><span className="rs-count"><span className="rs-n">{nodes.length} ПФ · </span>не назначено {free.length}</span></span>
+        <div className="rs-sug" aria-live="polite">{suggestion}</div>
+      </>}
+      actions={<>
+        {canEdit && <button type="button" className="secondary small" disabled={autoplanBusy || !free.length} onClick={onAutoplan}>{autoplanBusy ? "Считаю…" : "Автораспределить КБ"}</button>}
+        {props.onClose && <button type="button" className="rs-close" aria-label="Закрыть схему" title="Закрыть схему" onClick={props.onClose}>×</button>}
+      </>}
       zoomKey={`plan:${kb?.task.techcard_id ?? kb?.task.id ?? ""}`}
       selected={selected} onSelect={(key) => { if (key === null || freeKeys.has(key)) onSelect(key); }}
       renderOps={ops} blockFooter={footer} compactFooter={compactFooter} card={false} kitLegend={shareKits.size > 0 ? undefined : false} blockProps={({ key }) => dragProps(key)}

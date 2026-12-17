@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type ProductionOperation, type ProductionOperator, type ProductionTask } from "./api";
 import { rangeDays } from "./masterBoardModel";
@@ -57,6 +57,26 @@ describe("Гант по людям", () => {
     expect(bar).toHaveClass("rb-bar", "p1", "plan");
     expect(bar.style.left).toMatch(/%/);
     expect(bar.textContent).toContain("AAA");
+  });
+
+  it("сжатые строки: 30 px и «ч» без слова; тянут блок к нижнему краю окна — строки листаются, у верхнего — назад", () => {
+    render(<ResourceGantt {...props({ compact: true })} />);
+    expect(document.querySelector('[data-lane="0"]')).toHaveStyle({ height: "30px" });
+    expect(rowOf("Петров Пётр")).toHaveTextContent("35 ч");
+    expect(rowOf("Петров Пётр")).not.toHaveTextContent("свободно");
+    const box = screen.getByRole("region", { name: "Гант по людям" });
+    Object.defineProperty(box, "scrollHeight", { configurable: true, value: 600 });
+    Object.defineProperty(box, "clientHeight", { configurable: true, value: 200 });
+    box.getBoundingClientRect = () => ({ top: 100, bottom: 300, left: 0, right: 500, width: 500, height: 200, x: 0, y: 100, toJSON: () => ({}) });
+    const overAt = (clientY: number) => { const event = createEvent.dragOver(box); Object.defineProperty(event, "clientY", { value: clientY }); fireEvent(box, event); };
+    box.scrollTop = 50;
+    overAt(150);
+    expect(box.scrollTop).toBe(50);
+    overAt(299);
+    expect(box.scrollTop).toBeGreaterThan(50);
+    const down = box.scrollTop;
+    overAt(101);
+    expect(box.scrollTop).toBeLessThan(down);
   });
 
   it("масштаб: день, неделя и две недели дают 1, 7 и 14 колонок; выходные отмечены, сегодня выделено", () => {

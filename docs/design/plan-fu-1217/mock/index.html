@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Макет: план по людям — схема и люди на одном экране</title>
+<!-- Макет на токенах ERP (styles.css, resourceBoard.css). Параметры: ?state=none|kb|drag  &layout=A|B|C  (C — выбранная: схема на всю ширину под Гантом и проектами; A — схема в узкой колонке под Гантом, отвергнута: 54–68 %; B — как сейчас, схема под страницей) -->
+<link rel="stylesheet" href="../../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../../frontend/src/resourceBoard.css">
+<style>
+ body { margin: 0; }
+ .mk-title { display: flex; align-items: center; gap: 16px; height: 50px; margin: 0; }
+ .mk-title h1 { margin: 0; font-size: 22px; }
+ .mk-tabs { display: flex; gap: 4px; padding: 4px; background: #eef1f1; border-radius: 10px; font-size: 13px; }
+ .mk-tabs span { padding: 6px 14px; border-radius: 8px; } .mk-tabs .on { background: #fff; color: var(--primary); font-weight: 600; }
+ /* Раскладка А: пока выбрана КБ, доска занимает высоту окна; слева Гант (сжатый, листается внутри) и схема, справа проекты. */
+ .mk-board.split { height: calc(100dvh - 112px); }
+ .mk-board.split .rb-layout { height: 100%; align-items: stretch; }
+ .mk-left { display: flex; flex-direction: column; gap: 8px; min-height: 0; min-width: 0; }
+ .mk-board.split .rb-gantt-panel { flex: 0 1 auto; max-height: clamp(210px, 42%, 560px); display: flex; flex-direction: column; min-height: 0; }
+ .mk-board.split .rb-gantt { overflow-y: auto; min-height: 0; }
+ .mk-board.split .rb-head { position: sticky; top: 0; z-index: 5; }
+ .mk-board.split .rb-lane { height: 30px; }
+ .mk-board.split .rb-name { padding: 4px 8px 4px 16px; }
+ .mk-board.split .rb-name small { display: none; }
+ .mk-board.split .rb-name b { line-height: 22px; }
+ .mk-board.split .rb-head .rb-lane, .mk-board.split .rb-head .rb-name { height: 34px; }
+ .mk-board.split .rb-bar { height: 22px !important; line-height: 20px; padding: 0 6px; }
+ .mk-board.split .rb-toolbar { padding: 6px 12px; }
+ .mk-board.split .rb-legend { display: none; }
+ .mk-board.split .rb-projects { height: 100%; display: flex; flex-direction: column; }
+ .mk-board.split .rb-p-list { flex: 1; max-height: none; min-height: 0; }
+ .mk-board.split.C .rb-layout { grid-template-rows: clamp(220px, 36%, 560px) minmax(0, 1fr); gap: 8px 12px; }
+ .mk-board.split.C .mk-left { display: contents; }
+ .mk-board.split.C .rb-gantt-panel { grid-column: 1; grid-row: 1; max-height: none; }
+ .mk-board.split.C .rb-projects { grid-column: 2; grid-row: 1; }
+ .mk-board.split.C .mk-scheme { grid-column: 1 / -1; grid-row: 2; }
+ .mk-board.split .rb-name { display: flex; align-items: center; gap: 6px; } .mk-board.split .rb-name small { display: inline; font-size: 11px; line-height: 22px; white-space: nowrap; }
+ @media (min-height: 1000px) { .mk-board.split.C .rb-layout { grid-template-rows: clamp(220px, 40%, 560px) minmax(0, 1fr); } }
+ .mk-scheme { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+ .mk-shead { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: 14px; }
+ .mk-shead h2 { margin: 0; font-size: 14px; } .mk-shead small { color: var(--muted-foreground); font-size: 12px; }
+ .mk-stools { display: flex; align-items: center; gap: 10px; padding: 4px 10px; font-size: 12px; border-bottom: 1px solid var(--border); min-height: 36px; box-sizing: border-box; }
+ .mk-stools h2 { margin: 0; font-size: 14px; white-space: nowrap; } .mk-stools small { color: var(--muted-foreground); white-space: nowrap; } .mk-stools .seg-tabs, .mk-stools button { flex: none; white-space: nowrap; } .mk-stools .seg-tabs { display: inline-flex; flex-direction: row; }
+ @media (max-width: 1500px) { .mk-hint { display: none; } }
+ .mk-hint { color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+ .mk-canvas { position: relative; flex: 1; min-height: 0; overflow: hidden; background: radial-gradient(#d9dfe2 1px, transparent 1px) 0 0/16px 16px; }
+ .mk-pf { position: absolute; box-sizing: border-box; background: #fff; border: 1px dashed var(--chip-box, #9aa5a8); border-radius: 8px; padding: 4px 8px; overflow: hidden; transform-origin: 0 0; }
+ .mk-pf.final { border: 2px solid #333; border-style: solid; }
+ .mk-pf b { font-size: 13px; line-height: 16px; display: block; } .mk-pf b i { font-style: normal; color: var(--primary); font-size: 11px; margin-right: 4px; }
+ .mk-pf small { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted-foreground); margin-top: 3px; }
+ .mk-pf.assigned { border: 1px solid var(--primary); } .mk-pf.drag { background: var(--sheet-selected, #e3f5f1); border: 2px solid var(--primary); box-shadow: 0 6px 18px rgba(0,0,0,.2); }
+ .mk-pf a { color: var(--primary); text-decoration: underline dotted; }
+ .mk-lines { position: absolute; inset: 0; pointer-events: none; }
+ .rb-scheme-empty { margin-top: 12px; }
+ .mk-ghost { position: fixed; z-index: 60; pointer-events: none; }
+ .mk-note { position: fixed; right: 8px; bottom: 6px; font: 11px monospace; color: #999; }
+</style></head>
+<body>
+<div class="app-shell">
+ <aside class="sidebar"><b style="font-size:20px;letter-spacing:2px">FRAXIS</b> <span style="font-size:11px;color:#777">ERP</span><p style="color:#777;font-size:13px">меню …</p></aside>
+ <main class="workspace">
+  <div class="mk-title"><h1>Ресурсное планирование</h1><div class="mk-tabs"><span>Цех сейчас</span><span class="on">План по людям</span><span>Сроки проектов</span></div></div>
+  <div class="rb mk-board" id="board"></div>
+ </main>
+</div>
+<script>
+const q = new URLSearchParams(location.search); const state = q.get("state") || "none"; const layout = q.get("layout") || "C";
+const people = ["Волков Дмитрий","Громова Вера","Ермакова Юлия","Захаров Роман","Крылова Мария","Лебедев Никита","Мартынов Глеб","Орлов Антон","Смирнова Елена","Соколова Дарья","Тихонов Олег","Фёдорова Ирина"];
+const days = [["14.12","пн"],["15.12","вт"],["16.12","ср"],["17.12","чт · сегодня"],["18.12","пт"],["19.12","сб"],["20.12","вс"]];
+const bars = {0:[[.50,.62,"p1","614К.1 · ПФ 2"]],1:[[.09,.4,"p2","716К.1 · ПФ 3"]],3:[[.18,.36,"p1","614К.1 · ПФ 1"]],5:[[.3,.55,"p3","708К.2 · ПФ 4"]],8:[[.5,.64,"late","614К.1 · ПФ 3"]],9:[[.08,.3,"p2","716К.1 · ПФ 5"]],10:[[.55,.8,"p1","614К.1 · ПФ 5"]]};
+const projects = [["708К.2","23.12","16 ПФ"],["999К.4","31.12","16 ПФ · 443 ч"],["716К.1","28.12","7 ПФ"],["999К.2","27.12","3 ПФ"],["614К.1","02.01","всё распределено"],["621К.2","09.01","5 ПФ"],["730К.3","12.01","9 ПФ"],["745К.1","15.01","4 ПФ"],["802К.2","20.01","11 ПФ"],["811К.1","29.01","6 ПФ"]];
+const split = state !== "none" && (layout === "A" || layout === "C");
+const dropIdx = state === "drag" ? 2 : -1;
+function gantt() {
+  let h = `<section class="panel rb-gantt-panel"><div class="rb-toolbar"><h2>Монтажники</h2><div class="seg-tabs mini"><button class="on">ЦАР</button><button>ЖУК</button></div><span class="rb-count">12</span><span class="rb-sp"></span><span class="rb-period">Неделя 14.12–20.12</span><div class="seg-tabs mini"><button>День</button><button class="on">Неделя</button><button>2 недели</button></div><button class="secondary small">‹</button><button class="secondary small">Сегодня</button><button class="secondary small">›</button></div><div class="rb-gantt"><div class="rb-g">`;
+  h += `<div class="rb-row rb-head"><div class="rb-name">Монтажник</div><div class="rb-lane" style="grid-template-columns:repeat(7,1fr)">${days.map((d,i)=>`<div class="rb-day${i==3?" today":""}${i>4?" off":""}"><b>${d[0]}</b>${d[1]}</div>`).join("")}</div></div>`;
+  people.forEach((n,i)=>{
+    const over = i===dropIdx;
+    h += `<div class="rb-row${over?" dropok":""}"><div class="rb-name"><b>${n}</b><small>40 ч</small></div><div class="rb-lane"><div class="rb-cols" style="grid-template-columns:repeat(7,1fr)">${days.map((d,k)=>`<i class="${k>4?"off":""}"></i>`).join("")}</div>`;
+    (bars[i]||[]).forEach(([a,b,c,t])=>h+=`<div class="rb-bar ${c}" style="left:${a*100}%;width:${(b-a)*100}%;top:${split?4:6}px;height:${split?22:34}px">${t}</div>`);
+    if (over) h += `<div class="rb-bar ghost" style="left:42%;width:20%;top:4px;height:22px">ПФ 6</div>`;
+    h += `</div></div>`;
+  });
+  h += `</div></div><div class="rb-legend"><span><i class="p1"></i>614К.1</span><span><i class="p2"></i>716К.1</span><span><i class="late"></i>затянулось</span></div></section>`;
+  return h;
+}
+function projectsPanel() {
+  return `<aside class="panel rb-projects"><div class="rb-p-head"><h2>Проекты</h2><span class="rb-count">не назначено 59 ПФ</span></div><div class="rb-p-tools"><input class="rb-search" placeholder="№ проекта"><label class="rb-toggle"><input type="checkbox">Только с нераспределёнными</label></div><div class="rb-p-list">` +
+   projects.map(([n,dl,m])=>`<div class="rb-pr${state!=="none"&&n==="999К.4"?" open":""}"><div class="rb-pr-main"><span class="rb-tw">▸</span><span class="rb-pr-n">${n}</span><span class="rb-dl ok">ДЛ ${dl}</span></div><div class="rb-meta"><span>${m}</span><button class="secondary small rb-auto">Авторас&shy;пределить</button></div></div>${state!=="none"&&n==="999К.4"?`<div class="rb-kbr cur"><div class="rb-kb-main"><b>999К.4 · КБ1</b><small>× 500 шт · 16 ПФ</small></div><span class="rb-kb-r">не назначено 16</span></div>`:""}`).join("") + `</div></aside>`;
+}
+// Схема: 16 блоков, раскладка как у настоящей (комплекты в две подколонки), масштаб вписывается в высоту окна.
+const NAT = layout === "C" ? {w: 1270, h: 440} : {w: 1270, h: 440};
+const B = [["ПФ 1","Резка + обжим Б и Г — X7→X9","1,3 ч",0,0],["ПФ 2","Резка + обжим ABC, зачистка …","25 мин",1,0.9],["ПФ 3","Резка + обжим DEF, зачистка …","1,3 ч",0,1.8],["ПФ 4","Резка хвостов + лужение","10,4 ч",1,2.7],["ПФ 5","Резка + обжим T-QX5510, …","6,3 ч",0,3.6],["ПФ 6","Резка трубок","8,3 ч",1,4.5],["ПФ 7","Резка оплётки","13,9 ч",0,5.4],["ПФ 8","Маркировка","4,6 ч",1,6.3],
+ ["ПФ 9","Ветвь X5 «D», сторона А","98,6 ч",2,0.5],["ПФ 10","Ветвь X6 «K2», сторона А","32,1 ч",2,2.2],["ПФ 11","Ветвь X7 «P», сторона А","103,2 ч",2,3.9],["ПФ 12","Ветвь X8 «M4», сторона А","31,4 ч",2,5.6],
+ ["ПФ 13","Пайка C5, C6","28,5 ч",3,1.4],["ПФ 14","Пайка C7, C8","11,5 ч",3,4.2],["ПФ 15","ТУТ на месте В","69,4 ч",4,2.8],["ПФ 16","Кабельная сборка ЖД-16…","22,2 ч",5,2.8]];
+function scheme() {
+  return `<section class="panel mk-scheme"><div class="mk-stools"><h2>Схема ПФ · 999К.4 · КБ1 · 500 шт</h2><small>16 ПФ · не назначено 16</small><span class="mk-hint">Перетащите блок на человека в Ганте — или нажмите блок: подскажем, кому быстрее всего.</span><span class="rb-sp"></span><span class="seg-tabs mini"><button>−</button><button>78 %</button><button>+</button></span><button class="secondary small">Вписать</button><button class="secondary small">Авторас&shy;пределить КБ</button></div><div class="mk-canvas" id="canvas"></div></section>`;
+}
+const root = document.getElementById("board");
+if (state === "none") root.innerHTML = `<div class="rb-layout">${gantt()}${projectsPanel()}</div><div class="panel rb-scheme-empty">Выберите КБ в панели «Проекты» — здесь появится схема её ПФ: кто что делает и когда.</div>`;
+else if (layout === "A" || layout === "C") { root.classList.add("split", layout); root.innerHTML = `<div class="rb-layout"><div class="mk-left">${gantt()}${scheme()}</div>${projectsPanel()}</div>`; }
+else { root.innerHTML = `<div class="rb-layout">${gantt()}${projectsPanel()}</div>${scheme()}`; document.getElementById("canvas").style.height = "560px"; document.getElementById("canvas").style.flex = "none"; }
+const canvas = document.getElementById("canvas");
+if (canvas) requestAnimationFrame(() => {
+  const W = canvas.clientWidth, H = canvas.clientHeight; const s = Math.min(innerWidth>=1800?1.25:1, (W-24)/NAT.w, (H-16)/NAT.h); canvas.dataset.scale = s.toFixed(2);
+  const bw = 150, bh = 56, colx = [0,175,350,525,700,880]; const ox = Math.max(12,(W-NAT.w*s)/2);
+  const rect = {};
+  B.forEach(([n,t,hrs,col,row],i)=>{ const x = ox + colx[col]*s, y = 8 + (row*(bh+8)*0.86)*s*1.0, el = document.createElement("div");
+    el.className = "mk-pf" + (i===15?" final":"") + ""; el.style.cssText = `left:${x}px;top:${y}px;width:${bw*s}px;height:${bh*s}px;padding:${4*s}px ${8*s}px`;
+    el.innerHTML = `<b style="font-size:${13*s}px;line-height:${16*s}px"><i style="font-size:${11*s}px">${n}</i>${t}</b><small style="font-size:${11*s}px">не назначен<span>${hrs}</span></small>`;
+    
+    canvas.appendChild(el); rect[i]={x,y,w:bw*s,h:bh*s}; });
+  const edges=[[0,8],[1,8],[2,9],[3,9],[4,10],[5,10],[6,11],[7,11],[8,12],[9,13],[10,13],[11,13],[12,14],[13,14],[14,15]];
+  let svg=`<svg class="mk-lines" width="${W}" height="${H}">`; edges.forEach(([a,b])=>{const A=rect[a],Bq=rect[b];svg+=`<path d="M${A.x+A.w} ${A.y+A.h/2} H${(A.x+A.w+Bq.x)/2} V${Bq.y+Bq.h/2} H${Bq.x}" fill="none" stroke="#8a95a0" stroke-width="1.5"/>`});
+  canvas.insertAdjacentHTML("beforeend", svg+"</svg>");
+  document.querySelector(".mk-stools .seg-tabs button:nth-child(2)").textContent = Math.round(s*100*1.0)+" %";
+  document.body.insertAdjacentHTML("beforeend", `<div class="mk-note">макет · ${state} · раскладка ${layout} · ${innerWidth}×${innerHeight} · масштаб схемы ${Math.round(s*100)} %</div>`);
+});
+if (state === "drag") requestAnimationFrame(() => requestAnimationFrame(() => {
+  const row = document.querySelectorAll(".rb-row")[3].getBoundingClientRect(); // строка «Ермакова Юлия»
+  const src = document.querySelectorAll(".mk-pf")[5]; src.style.opacity = ".35";
+  const r = src.getBoundingClientRect(); const g = src.cloneNode(true); g.className = "mk-pf drag"; g.style.opacity = 1; g.style.position = "fixed"; g.style.zIndex = 70; g.style.pointerEvents = "none";
+  g.style.left = (row.left + row.width * 0.42) + "px"; g.style.top = (row.top - 4) + "px"; g.style.transform = "rotate(-2deg)"; g.style.width = r.width + "px"; g.style.height = r.height + "px"; document.body.appendChild(g);
+  document.body.insertAdjacentHTML("beforeend", `<div class="rb-toast" style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%)">Отпустите — назначить Ермакову Юлию на 17.12, 12:00</div>`);
+}));
+</script></body></html>

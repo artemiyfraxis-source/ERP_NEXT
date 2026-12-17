@@ -121,3 +121,13 @@ it("shows no block card for the selected block (the block itself carries everyth
   expect(container.querySelector(".pfs-pop")).toBeNull();
   expect(container.querySelector('[data-pf="c"]')?.getAttribute("draggable")).toBe("true");
 });
+
+it("«Закрыть схему» стоит в строке инструментов и зовёт onClose; без onClose кнопки нет", () => {
+  const onClose = vi.fn();
+  const { rerender } = render(<ResourceScheme {...props({ onClose })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть схему" }));
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Закрыть схему" })).toHaveAttribute("title", "Закрыть схему");
+  rerender(<ResourceScheme {...props()} />);
+  expect(screen.queryByRole("button", { name: "Закрыть схему" })).not.toBeInTheDocument();
+});
