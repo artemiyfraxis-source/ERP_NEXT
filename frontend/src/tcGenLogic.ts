@@ -6220,7 +6220,19 @@ export function makeGen(D: GenData, S: GenState) {
       opsBefore = getActiveOps(); opsAfter = next.getActiveOps();
     } catch { return []; }
     const names = new Map(opsBefore.map((o) => [o.opKey, o.label]));
-    const cfgRows = configDiff_(before, after, names);
+    // «Межплатная» по правилам 3 пишет названия операций в сборку (G4), прежние правила — нет: лист ЭТК называет
+    // операцию по нему, а не по карте; другое название — переименование с прежним названием формы.
+    const LABEL_ROW = "Названия операций в листе ЭТК — по форме, не по карте";
+    const labelled = configDiff_(before, after, names).map((row) => {
+      const key = /^ops\.\[(.+)\]\.label$/.exec(row.path)?.[1];
+      if (!key || row.before !== "" || !names.has(key)) return row;
+      return names.get(key) === row.after ? { ...row, what: LABEL_ROW } : { ...row, before: names.get(key) || "" };
+    });
+    // Те же названия, что на форме, — одной строкой на все операции (места — в `paths`).
+    const same = labelled.filter((row) => row.what === LABEL_ROW);
+    const cfgRows = [...labelled.filter((row) => row.what !== LABEL_ROW),
+      ...(same.length ? [{ what: LABEL_ROW, before: "", after: `${same.length} ${same.length === 1 ? "операция" : same.length < 5 ? "операции" : "операций"}`,
+        path: same[0].path, paths: same.map((row) => row.path) }] : [])];
     // Название операции, которого нет в сборке (операция без карточки — в ЭТК не идёт, в списке формы есть), — тоже строкой.
     const told = new Set(cfgRows.filter((r) => r.path.startsWith("ops.") && r.path.endsWith(".label")).map((r) => r.path.split(".")[1]));
     const renamed = opsAfter.filter((o) => !told.has(`[${o.opKey}]`) && names.has(o.opKey) && names.get(o.opKey) !== o.label)
@@ -6228,6 +6240,9 @@ export function makeGen(D: GenData, S: GenState) {
     let unusedBefore: string[] = [];
     try { const v = validate(); warnBefore = v.error ? [] : v.warnings; unusedBefore = v.unusedOther || []; } catch { /* предупреждения не посчитались */ }
     try { const v = next.validate(); warnAfter = v.error ? [] : v.warnings; unused = v.unusedOther || []; } catch { /* то же */ }
+    // Одни названия операций в листе (G4) — не повод предлагать перевод: сборка и ЭТК иначе те же.
+    if (cfgRows.every((row) => row.what === LABEL_ROW) && !renamed.length && warnAfter.every((w) => warnBefore.includes(w))
+      && warnBefore.every((w) => warnAfter.includes(w)) && unused.every((line) => unusedBefore.includes(line)) && unusedBefore.every((line) => unused.includes(line))) return [];
     return [...mergeRulesRows_(cfgRows), ...renamed, ...warnAfter.filter((w) => !warnBefore.includes(w)).map((w) => ({ what: "Новое предупреждение", before: "", after: w, path: "" })),
       ...warnBefore.filter((w) => !warnAfter.includes(w)).map((w) => ({ what: "Предупреждение уйдёт", before: w, after: "", path: "" })),
       // Состав вне операций — только разница: у карты версии 2 тот же список уже есть (и принят) — его не повторять.
