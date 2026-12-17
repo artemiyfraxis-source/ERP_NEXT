@@ -137,3 +137,21 @@ def test_instruments_in_every_row_are_cleaned_and_magnifiers_recognised():
 def test_a_dimensions_plan_with_no_steps_at_all_still_says_no_norm():
     rows, _ = _rows(checks=[{"kind": "dimensions", "tools": ["Линейка"], "items": []}])
     assert rows["dimensions"].criterion == "норма не установлена"
+
+
+def test_setup_alone_does_not_send_a_finished_item_measurement_to_the_executor():
+    step = "ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ: Измерить высоту обжима после наладки пресса."
+    sample = "После наладки пресса измерить высоту обжима пробного образца."
+    rows, points = _rows(checks=[{"kind": "dimensions", "tools": [],
+                                  "items": [_item(step, "1,14 - 1,24 мм"), _item(sample, "1,14 - 1,24 мм")]}])
+    assert rows["dimensions"].criterion == f"{step} 1,14 - 1,24 мм"
+    assert points.executor == [f"{sample} 1,14 - 1,24 мм"]
+
+
+def test_only_the_word_otk_counts_as_naming_otk():
+    own = "ВИЗУАЛЬНЫЙ КОНТРОЛЬ: выборочный контроль в партии, отклонение не допускается"
+    rows, points = _rows(checks=[{"kind": "visual", "tools": [], "items": [_item(own)]}])
+    assert points.executor == [own] and "visual" in rows
+    with_otk = "ВИЗУАЛЬНЫЙ КОНТРОЛЬ: выборочный контроль в партии силами ОТК"
+    rows, points = _rows(checks=[{"kind": "visual", "tools": [], "items": [_item(with_otk)]}])
+    assert points.executor == [] and rows["visual"].criterion == with_otk
