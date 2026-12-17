@@ -3,7 +3,7 @@
 // норму и «Сдать: … → ПФ k». Чистая логика без React: всё считается при показе из документа ЭТК, выданные ЭТК
 // перевыпускать не нужно. Чего в документе нет — того здесь нет: ни числа «по умолчанию», ни инструмента «обычно».
 import { etkConfigOp } from "./etkPfArt";
-import { crimpText, etkCrimpEnds, etkCutEnds, etkCutLengths, etkLengthKdText, etkTolerance, ETK_CHECK_HEIGHT, ETK_CHECK_PULL, ETK_NOT_SET, etkMeasuresText, etkTubePieces, type EtkCrimpEnd } from "./etkDraw";
+import { crimpText, etkBraidContacts, etkCrimpEnds, etkCutEnds, etkCutLengths, etkIsCoaxBraidCut, etkLengthKdText, etkTolerance, ETK_CHECK_HEIGHT, ETK_CHECK_PULL, ETK_NOT_SET, etkMeasuresText, etkTubePieces, type EtkCrimpEnd } from "./etkDraw";
 import { etkPfPinRows, etkTitle, type EtkDocOperation } from "./etkDocOps";
 import { etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
 import { etkPfNeed, etkRouteLevels, etkRouteOf, opNumber } from "./etkRoute";
@@ -338,7 +338,9 @@ function cutDrafts(operation: Row): Draft[] {
   const crimped = (["a", "b"] as const).filter((key) => ends[key].kind === "crimp").map((key) => key.toUpperCase());
   stripItems(entries, crimped, (end) => ends[end === "B" ? "b" : "a"].len)
     .forEach((item) => out.push({ text: stripLine(item, " под контакт"), numeric: true }));
-  (["a", "b"] as const).forEach((key) => {
+  // Коаксиал под пайку (G4): ступени разделки по слоям — оболочка L3, оплётка L2, диэлектрик L1 (центральная жила открыта).
+  if (etkIsCoaxBraidCut(operation)) out.push(...coaxStepDrafts(obj(fields.strip)));
+  else (["a", "b"] as const).forEach((key) => {
     const end = ends[key], upper = key.toUpperCase();
     if (end.kind === "none" || end.kind === "crimp") return;
     const value = stripValue(end.len), core = stripValue(end.core);
@@ -355,6 +357,22 @@ function cutDrafts(operation: Row): Draft[] {
   return out;
 }
 
+/** Ступени разделки коаксиала обоих концов: одинаковые у А и В — одной строкой «концов А и В»; размера нет — «нет в карте». */
+function coaxStepDrafts(strip: Row): Draft[] {
+  const layers: Array<[string, string, (up: string) => unknown]> = [
+    ["Снять оболочку", "L3", (up) => (up === "A" ? strip.lenA : strip.lenB)],
+    ["Снять оплётку", "L2", (up) => strip[`braid${up}`]],
+    ["Снять диэлектрик (открыть центральную жилу)", "L1", (up) => strip[`core${up}`]],
+  ];
+  const ends = (["A", "B"] as const).filter((up) => strip[up.toLowerCase()]);
+  return layers.flatMap(([verb, l, value]) => {
+    const values = ends.map((up) => known(value(up)));
+    const text = (v: string) => (v ? `${v} мм` : ETK_NOT_SET);
+    if (ends.length === 2 && values[0] === values[1]) return [{ text: `${verb} концов А и В: ${l} ${text(values[0])}`, numeric: !!values[0] }];
+    return ends.map((up, i) => ({ text: `${verb} конца ${RU_END[up]}: ${l} ${text(values[i])}`, numeric: !!values[i] }));
+  });
+}
+
 function stripDrafts(operation: Row): Draft[] {
   const strip = obj(obj(operation.fields).strip), out: Draft[] = [];
   (["a", "b"] as const).forEach((key) => {
@@ -369,7 +387,12 @@ function stripDrafts(operation: Row): Draft[] {
     }
   });
   const shield = str(obj(obj(operation.fields).shield).note).trim();
-  if (shield) out.push({ text: `Экран: ${shield}`, numeric: false });
+  // Оплётки на контакты (G4): скрутить в вывод и куда его, способ словами — «не задано» как есть.
+  const braids = etkBraidContacts(operation);
+  if (braids) {
+    out.push({ text: "Распустить оплётку и скрутить её в вывод", numeric: false });
+    out.push({ text: `Выводы — на контакты ${braids.contacts}${braids.share ? ` (${braids.share})` : ""}; способ: ${braids.method}`, numeric: true });
+  } else if (shield) out.push({ text: `Экран: ${shield}`, numeric: false });
   return out;
 }
 

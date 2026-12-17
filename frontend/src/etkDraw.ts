@@ -1239,12 +1239,145 @@ export function etkDrawTwist(operation: Row): string {
   return svg(W + 180, yd + 12, body);
 }
 
+/* ── Коаксиал под пайку с оплётками на контакты (G4, 17.12, КБ7/КБ8 389К.3) ───────────────────────────────────────────
+ * Только у операций с новыми полями генератора правил 3: резка с `strip.braidA/braidB`, скрутка с экраном «на контакты …»,
+ * пайка с `shieldBundle`. У прежних карт этих полей нет — их рисунки не меняются. */
+
+const COAX_GAP_FILL = "#d7322d";
+/** Границы ступеней на рисунке от торца: жила, диэлектрик, оплётка (условно). */
+const COAX_REACH = [44, 114, 184];
+/** Ступени конца коаксиала от торца: L1 — диэлектрик снят (жила открыта), L2 — оплётка снята, L3 — оболочка снята. */
+type CoaxStep = { key: "L1" | "L2" | "L3"; layer: string; value: string };
+function coaxSteps(strip: Row, key: "a" | "b"): CoaxStep[] {
+  const up = key === "a" ? "A" : "B";
+  return [
+    { key: "L1", layer: "диэлектрик", value: str(strip[`core${up}`]).trim() },
+    { key: "L2", layer: "оплётка", value: str(strip[`braid${up}`]).trim() },
+    { key: "L3", layer: "оболочка", value: str(key === "a" ? strip.lenA : strip.lenB).trim() },
+  ];
+}
+/** Резка коаксиала с разделкой под пайку: есть оплётка стороны в `strip` (генератор G4). */
+export function etkIsCoaxBraidCut(operation: Row): boolean {
+  const strip = obj(obj(operation.fields).strip);
+  return /^cutWire/.test(str(operation.type)) && ("braidA" in strip || "braidB" in strip);
+}
+const stepText = (step: CoaxStep) => `${step.key} ${step.layer} — ${step.value ? mm(step.value) : ETK_NOT_SET}`;
+
+/** Конец коаксиала: ступени от торца (жила, диэлектрик, оплётка, оболочка) — `tip` торец, `dir` 1 — вправо. */
+function coaxEndArt(tip: number, dir: 1 | -1, cy: number, steps: CoaxStep[] | null, jacketTo: number): string {
+  const seg = (from: number, until: number, h: number, fill: string, stroke: string, layer: string) => {
+    const x1 = tip + dir * from, x2 = tip + dir * until;
+    return `<rect data-band="${layer}" x="${Math.min(x1, x2)}" y="${cy - h / 2}" width="${Math.abs(x2 - x1)}" height="${h}" fill="${fill}" stroke="${stroke}" stroke-width=".8"/>`;
+  };
+  const end = Math.abs(jacketTo - tip);
+  if (!steps) return seg(0, end, 30, "#222", "#222", "jacket");
+  // Ступени нарисованы условно, не в масштабе (размеров у РК 50-0,6-23 в карте нет).
+  return seg(COAX_REACH[2], end, 30, "#222", "#222", "jacket") + seg(COAX_REACH[1], COAX_REACH[2], 24, "url(#etkBraid)", "#8d9297", "braid")
+    + seg(COAX_REACH[0], COAX_REACH[1], 16, "#fbfbf8", "#17272b", "dielectric") + seg(0, COAX_REACH[0], 5, "#e08a2c", "#a85f17", "conductor");
+}
+
+/** Рисунок резки с разделкой коаксиала: обе стороны ступенями, у каждой ступени L1–L3 с размером («нет в карте» красным),
+ *  длина реза с допуском. */
+export function etkDrawCoaxBraidCut(operation: Row): string {
+  if (!etkIsCoaxBraidCut(operation)) return "";
+  const f = obj(operation.fields), strip = obj(f.strip), W = 760, cy = 168, left = 40, right = W - 40;
+  const wire = list(f.wires)[0], name = str(wire?.art || wire?.name).trim();
+  let body = name ? `<text x="${left}" y="22" font-size="14" font-weight="600">${esc(name)}</text>` : "";
+  (["a", "b"] as const).forEach((key) => {
+    const tip = key === "a" ? left : right, dir = key === "a" ? 1 : -1;
+    const steps = strip[key] ? coaxSteps(strip, key) : null;
+    body += coaxEndArt(tip, dir, cy, steps, W / 2);
+    body += `<text x="${tip + (key === "a" ? -14 : 14)}" y="${cy + 5}" text-anchor="middle" font-size="14" font-weight="700">${key === "a" ? "А" : "В"}</text>`;
+    (steps || []).forEach((step, i) => {
+      // Размер — стрелка от торца до границы ступени, подпись над ней от торца (не на линии).
+      const reach = COAX_REACH[i], y = cy - 30 - i * 34, x = tip + dir * reach, gap = !step.value;
+      body += `<line x1="${x}" y1="${y - 4}" x2="${x}" y2="${cy - 8}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
+        `<line data-role="dimension" x1="${Math.min(tip, x)}" y1="${y}" x2="${Math.max(tip, x)}" y2="${y}" stroke="#17272b" stroke-width="1" marker-start="url(#etkA)" marker-end="url(#etkA)"/>` +
+        `<text data-step="${key.toUpperCase()}${step.key}" x="${tip + dir * 4}" y="${y - 6}" text-anchor="${dir > 0 ? "start" : "end"}" font-size="12.5"${gap ? ` fill="${COAX_GAP_FILL}" font-weight="600"` : ""}>${esc(stepText(step))}</text>`;
+    });
+    if (steps) body += [["жила", 22], ["диэлектрик", 79], ["оплётка", 149]].map(([word, at]) =>
+      `<text x="${tip + dir * Number(at)}" y="${cy + 30}" text-anchor="middle" font-size="11" fill="#55666b">${word}</text>`).join("");
+    body += `<line x1="${tip}" y1="${cy - 30 - ((steps?.length || 1) - 1) * 34 - 20}" x2="${tip}" y2="${cy + 22}" stroke="#55666b" stroke-width=".7" data-role="extension"/>`;
+  });
+  body += `<g data-part="break"><path d="M${W / 2 - 15},${cy - 22} l-8,44 h30 l8,-44 z" fill="#fff"/>` +
+    `<path d="M${W / 2 - 15},${cy - 22} l-8,44 M${W / 2 + 15},${cy - 22} l-8,44" fill="none" stroke="#17272b" stroke-width="1.4"/></g>`;
+  const lengths = etkCutLengths(f), length = lengths.length === 1 ? lengths[0].length : 0;
+  const tolerance = length ? cutToleranceFor(f, length) : "";
+  if (length) body += dim(left, right, cy + 64, `Длина реза ${String(length).replace(".", ",")} мм${tolerance ? ` ${tolerance}` : ""}`);
+  return svg(W, cy + 78, body);
+}
+
+/** Экран «на контакты …» скрутки (генератор G4, `fields.shield.note`): контакты, доля на контакт и способ. */
+export function etkBraidContacts(operation: Row): { contacts: string; share: string; method: string } | null {
+  const note = str(obj(obj(operation.fields).shield).note).trim();
+  const hit = /^на контакты\s+([\d,\s]+?)\s*\(([^)]*)\)\s*:\s*(.+)$/.exec(note);
+  return str(operation.type) === "stripCable" && hit ? { contacts: hit[1].trim(), share: hit[2].trim(), method: hit[3].trim() } : null;
+}
+const methodOpen = (method: string) => !method.trim() || method.trim().toLowerCase() === "не задано";
+function methodLine(x: number, y: number, method: string): string {
+  return methodOpen(method)
+    ? `<rect x="${x}" y="${y - 16}" width="360" height="24" rx="4" fill="#fdecea" stroke="${COAX_GAP_FILL}"/>` +
+      `<text data-method="open" x="${x + 10}" y="${y + 1}" font-size="13" font-weight="700" fill="${COAX_GAP_FILL}">Способ не задан — ЭТК не выпускается</text>`
+    : `<text data-method="set" x="${x}" y="${y}" font-size="13">Способ: <tspan font-weight="700">${esc(method)}</tspan></text>`;
+}
+
+/** Скрутка оплёток в вывод: один конец — оплётка снята с диэлектрика и скручена в вывод, «× N» концов, ниже — контакты,
+ *  на которые идут выводы, и способ («не задано» — красной плашкой). */
+export function etkDrawBraidTwist(operation: Row, ctx: FigContext = {}): string {
+  const braids = etkBraidContacts(operation);
+  if (!braids) return "";
+  const own = list(obj(ctx.config).ops).find((op) => str(op.opKey) === str(operation.opKey));
+  const n = Math.round(num(own?.tutCount));
+  const W = 760, cy = 92, tip = 560;
+  // Конец: оболочка слева, оплётка распущена и скручена в вывод вниз, диэлектрик и жила — вправо до торца.
+  let body = `<rect data-band="jacket" x="40" y="${cy - 15}" width="300" height="30" fill="#222"/>` +
+    `<rect data-band="dielectric" x="340" y="${cy - 8}" width="170" height="16" fill="#fbfbf8" stroke="#17272b" stroke-width=".8"/>` +
+    `<rect data-band="conductor" x="510" y="${cy - 2.5}" width="50" height="5" fill="#e08a2c" stroke="#a85f17" stroke-width=".8"/>` +
+    `<path data-band="braid-lead" d="M344,${cy + 10} C380,${cy + 40} 420,${cy + 52} 470,${cy + 58}" fill="none" stroke="#8d9297" stroke-width="9" stroke-linecap="round"/>` +
+    `<path d="M344,${cy + 10} C380,${cy + 40} 420,${cy + 52} 470,${cy + 58}" fill="none" stroke="#5b6266" stroke-width="1.2" stroke-dasharray="3 3"/>` +
+    `<text x="482" y="${cy + 62}" font-size="13">оплётка скручена в вывод</text>` +
+    `<text x="60" y="${cy - 26}" font-size="12.5" fill="#55666b">оболочка</text><text x="370" y="${cy - 16}" font-size="12.5" fill="#55666b">диэлектрик</text>` +
+    `<text x="${tip + 8}" y="${cy + 4}" font-size="12.5" fill="#55666b">жила</text>` +
+    (n > 1 ? `<text data-times x="${W - 40}" y="${cy - 26}" text-anchor="end" font-size="22" font-weight="700">× ${n}</text>` : "");
+  const y = cy + 104;
+  body += `<text x="40" y="${y}" font-size="13.5">Выводы — на контакты <tspan font-weight="700">${esc(braids.contacts)}</tspan>${braids.share ? ` (${esc(braids.share)})` : ""}</text>` +
+    methodLine(40, y + 30, braids.method);
+  return svg(W, y + 46, body);
+}
+
+/** Пайка с оплётками на контакты: чашка контакта D-Sub с жилой и вывод оплёток к своим контактам, способ. */
+export function etkDrawBraidSolder(operation: Row): string {
+  const bundle = obj(obj(operation.fields).shieldBundle);
+  if (str(operation.type) !== "solderConn" || !Object.keys(bundle).length) return "";
+  const contacts = str(bundle.contacts).trim(), method = str(bundle.method).trim();
+  const W = 760, cy = 86;
+  const cup = (x: number, label: string, tag: string) => `<g data-cup="${tag}"><rect x="${x}" y="${cy - 30}" width="46" height="60" rx="3" fill="#d9b25a" stroke="#7a5a17"/>` +
+    `<path d="M${x + 46},${cy - 12} h40 a12,12 0 0 1 0,24 h-40 z" fill="#e9c877" stroke="#7a5a17"/>` +
+    `<text x="${x + 23}" y="${cy + 50}" text-anchor="middle" font-size="12.5">${esc(label)}</text></g>`;
+  let body = cup(40, "контакт по таблице", "core") +
+    `<rect data-band="conductor" x="104" y="${cy - 2.5}" width="60" height="5" fill="#e08a2c" stroke="#a85f17" stroke-width=".8"/>` +
+    `<rect data-band="dielectric" x="164" y="${cy - 8}" width="90" height="16" fill="#fbfbf8" stroke="#17272b" stroke-width=".8"/>` +
+    `<rect data-band="braid" x="254" y="${cy - 11}" width="46" height="22" fill="url(#etkBraid)" stroke="#8d9297" stroke-width=".8"/>` +
+    `<rect data-band="jacket" x="300" y="${cy - 15}" width="190" height="30" fill="#222"/>` +
+    `<text x="110" y="${cy - 18}" font-size="12.5">жила — в чашку</text>` +
+    cup(560, `контакт ${contacts.split(/,\s*/)[0] || "…"}`, "braid") +
+    `<path data-band="braid-lead" d="M276,${cy + 10} C340,${cy + 60} 520,${cy + 44} 646,${cy + 2}" fill="none" stroke="#8d9297" stroke-width="8" stroke-linecap="round"/>` +
+    `<text x="420" y="${cy + 66}" font-size="12.5">вывод оплёток</text>`;
+  const y = cy + 104;
+  body += `<text x="40" y="${y}" font-size="13.5">Оплётки экранов — на контакты <tspan font-weight="700">${esc(contacts || ETK_NOT_SET)}</tspan></text>` +
+    methodLine(40, y + 30, method);
+  return svg(W, y + 46, body);
+}
+
 /** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_. */
 export function etkFigure(source: Row, batch = 0, ctx: FigContext = {}): string {
   // Разъём на рисунке — обозначением по КД, иначе именем из операции; служебный перечень концов сборщика не подпись.
   const connector = str(source.connector_article).trim() ? ctx.designation || etkConnectorText(source) : str(source.connector);
   const operation = connector === str(source.connector) ? source : { ...source, connector };
   // Операции 389К.3 (бандаж, заливка, пайка и патрубок 2РМ, уплотнение входа) — свои рисунки, и у пайки 2РМ на много контактов тоже.
+  // Коаксиал под пайку и оплётки на контакты (G4): свои рисунки одного конца, не жгута.
+  const coax = etkDrawCoaxBraidCut(operation) || etkDrawBraidTwist(operation, ctx) || etkDrawBraidSolder(operation);
+  if (coax) return coax;
   const ops = etkFigOps(operation, ctx.config);
   if (ops !== null) return ops;
   // «× N» с таблицей концов (G3): рисунок работы на одном конце, не жгута — одноконтактные концы пайки: контакт, чашка,
@@ -1427,7 +1560,12 @@ function sideItems(operation: Row, end: "A" | "B"): EtkParam[] {
   const entryStrip = entries.map((entry) => entry.strip?.trim()).find(Boolean) || "";
   const strip = obj(f.strip);
   const coreKey = key === "a" ? "coreA" : "coreB";
-  if (strip[key] && coreKey in strip) {
+  if (strip[key] && (key === "a" ? "braidA" : "braidB") in strip) {
+    // Коаксиал под пайку (G4): ступени слоями — оболочка L3, оплётка L2, диэлектрик L1; размера нет — «нет в карте».
+    const up = key === "a" ? "A" : "B";
+    out.push(["Оболочка (L3)", withUnit(str(key === "a" ? strip.lenA : strip.lenB), "мм")], ["Оплётка (L2)", withUnit(str(strip[`braid${up}`]), "мм")],
+      ["Диэлектрик (L1)", withUnit(str(strip[coreKey]), "мм")]);
+  } else if (strip[key] && coreKey in strip) {
     // Кабель в оболочке (владелец 15.10): разделка оболочки и зачистка жил под обжим или пайку — двумя строками.
     // Оболочку у операции не снимают (длины нет — зачистка жил отдельной операцией, USB) — только строка жил.
     const jacket = str(key === "a" ? strip.lenA : strip.lenB).trim();
