@@ -156,6 +156,7 @@ import { assignPinJoined, joinSplice, leaveJoin, renameSplice, setTail } from ".
 import { PinoutTable, TopologyMaterialSelect, TopologyTubes, type MaterialOption } from "./PinoutTable";
 import { WrapTable } from "./WrapTable";
 import { HOUSING_ROLES_, housingRows_, rmConn_, type HousingPart, type HousingRole } from "./tcGenHousing";
+import { copyEndpoint_, nextDesignations_, rangeText_, type PotState } from "./tcGenGroups";
 import { LACE_ENDS_, laceDefault_, lacePlaces_, laceThread_, laceTut_, laceTutLen_, laceTutRows_, threadRows_, type LaceEnd, type LaceState } from "./tcGenTrunk";
 import { CoaxCableCardField, CoaxLength, CoaxMarking, CoaxReseed } from "./GenCoaxSettings";
 import { coaxReseedPatch, coaxSerialPatch } from "./tcGenLogic";
@@ -190,6 +191,10 @@ const RULES_COLUMNS: DataColumn<RulesChange & { n: number }>[] = [
   { key: "after", title: "Станет", value: (row) => row.after || "—", wrap: true },
 ];
 const RULES_LINE_STYLE = { fontSize: 12.5, color: "var(--muted-foreground)" } as const;
+/** «Копировать разъём…» (G3): ссылка справа в шапке разъёма и полоса с числом копий (styles.css вне задачи — стиль здесь). */
+const COPY_OPEN_STYLE = { marginLeft: "auto", whiteSpace: "nowrap" } as const;
+const COPY_STRIP_STYLE = { display: "flex", flexWrap: "wrap", alignItems: "end", gap: "8px 10px", padding: "8px 10px", border: "1px solid var(--border)",
+  borderRadius: 8, background: "color-mix(in srgb, var(--primary) 4%, var(--card))" } as const;
 
 const kitOutside = (check: { unusedKit?: string[]; unusedOther?: string[] }) => [...(check.unusedKit || []), ...(check.unusedOther || [])];
 
@@ -443,6 +448,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // Свои цвета жил карты (S.colorHex) нужны всем рисовальщикам по названию: схема, чертёж, ЭТК.
   setCustomColors(S.colorHex);
   const gen = useMemo(() => makeGen(D, S), [D, S]);
+  // Карта по прежним правилам: предложение перевода — только когда перевод что-то меняет (ревью 1495: версия 2 без разницы — без окна).
+  // Считается при открытии карты и смене версии правил, не на каждой правке формы: две полные сборки на каждый ввод тормозили форму.
+  const genRef = useRef(gen);
+  genRef.current = gen;
+  const rulesChange = useMemo(() => ((S.tab === "inter" || S.tab === "complex") && !!card.document?.build_config && genRef.current.rulesBehind_()
+    ? genRef.current.rulesDiff_().length > 0 : false), [S.tab, S.genRules, card.document, D]);
   const compiled = useMemo(() => {
     const problems = gen.topologyProblems_();
     try {
@@ -1297,6 +1308,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
 
   const [discardAsk, setDiscardAsk] = useState(false);
   const [rulesAsk, setRulesAsk] = useState(false);
+  /** «Копировать разъём…» (d3): какой разъём копируется и сколько копий. */
+  const [copyAsk, setCopyAsk] = useState<{ id: string; n: string } | null>(null);
   async function deleteGenerated() {
     setDiscardAsk(false);
     if (!card.document) { setStatus({ text: "Техкарта ещё не собиралась.", error: true }); return; }
@@ -1337,6 +1350,25 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const z0 = parseDecimal_(value);
     const res = g && z0 > 0 ? twistPitchForZ0_(g.d, g.D, z0, g.eps) : null;
     update((current) => ({ ...current, twist: { ...current.twist, z0: value, pitch: res ? String(res.p).replace(".", ",") : current.twist.pitch } }));
+  }
+
+  /** «Копировать разъём…» (d3, G3): число копий — независимые разъёмы с тем же разъёмом и настройками в конце стороны;
+   *  обозначения — следующие свободные, провода и контакты — в распиновке. */
+  function copyStrip(ep: Endpoint, name: string) {
+    const n = Math.floor(parseDecimal_(copyAsk?.n ?? "")) || 0;
+    const ok = n >= 1 && n <= 200;
+    const first = S.endpoints.filter((e) => e.side === ep.side).length + 1;
+    const keys = ok ? rangeText_(Array.from({ length: n }, (_x, i) => `${sideRu_(ep.side)}${first + i}`)) : "";
+    const names = ok ? nextDesignations_(ep.label || "", S.endpoints.filter((e) => e.side === ep.side).map((e) => e.label || ""), n).filter(Boolean) : [];
+    const go = () => { if (!ok) return; update((current) => copyEndpoint_(current, ep.id, n)); setCopyAsk(null); };
+    return <div className="ep-copy" style={COPY_STRIP_STYLE} role="group" aria-label={`Копировать разъём ${name}`}>
+      <Field label="Количество копий" className="short"><span className="gunit" data-unit="шт"><input type="text" inputMode="numeric" autoComplete="off"
+        aria-label={`Количество копий разъёма ${name}`} aria-invalid={!ok || undefined} value={copyAsk?.n ?? ""}
+        onChange={(event) => setCopyAsk({ id: ep.id, n: event.target.value })} onKeyDown={(event) => { if (event.key === "Enter") go(); }} /></span></Field>
+      <span className="opt-note" style={{ flex: "1 1 180px" }}>{ok ? `станут ${keys}${names.length ? ` (${rangeText_(names)})` : ""} — как ${name}, провода и контакты задаются в распиновке` : "от 1 до 200 копий"}</span>
+      <button type="button" className="primary small" disabled={!ok} onClick={go}>Копировать разъём</button>
+      <button type="button" className="secondary small" onClick={() => setCopyAsk(null)}>Отмена</button>
+    </div>;
   }
 
   /** Разъём стороны: шапка «А1 · артикул · обжим», поля плотной сеткой, нормы терминала, подбор по сечению, параметры
@@ -1403,9 +1435,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <span className="ep-title">{conn ? conn.art || conn.name : "разъём не выбран"}</span>
         <span className="ep-kind">{crimp ? "обжим" : "пайка"}{ep.methodAuto ? " · авто" : ""}</span>
         {pinEnd && !pinEnd.checked && <PinoutChip ends={[pinEnd]} />}
-        <button type="button" className="btn-remove" title="Удалить разъём" aria-label={`Удалить разъём ${name}`}
+        {complex && <button type="button" className="btn-link ep-copy-open" style={COPY_OPEN_STYLE} aria-expanded={copyAsk?.id === ep.id}
+          onClick={() => setCopyAsk(copyAsk?.id === ep.id ? null : { id: ep.id, n: "1" })}>Копировать разъём…</button>}
+        <button type="button" className="btn-remove" style={complex ? { marginLeft: 0 } : undefined} title="Удалить разъём" aria-label={`Удалить разъём ${name}`}
           onClick={() => update((current) => ({ ...current, endpoints: current.endpoints.filter((e) => e.id !== ep.id) }))}>×</button>
       </div>
+      {complex && copyAsk?.id === ep.id && copyStrip(ep, name)}
       <div className="ep-grid">
         <Field label="Разъём / корпус" className="lead">{selectComps(bomConns, ep.connId, (id) => set({ connId: id }), `Разъём ${name}`)}</Field>
         <div className="gfield"><span className="gfield-label">Монтаж</span>
@@ -1700,11 +1735,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // новые…»: окно с полным списком изменений; перевод до сохранения — обратимый («Вернуть прежние»).
   const savedRules = Number((card.document?.build_config as { genRules?: unknown } | undefined)?.genRules) || 0;
   const rulesTab = !manualTab && (S.tab === "inter" || S.tab === "complex") && !!card.document?.build_config;
-  const oldRules = rulesTab && !gen.newRules_();
-  const switchedUnsaved = rulesTab && !oldRules && savedRules < GEN_RULES_;
+  const oldRules = rulesTab && rulesChange;
+  const switchedUnsaved = rulesTab && !gen.rulesBehind_() && savedRules < GEN_RULES_;
   const rulesLine = oldRules ? <div className="gen-rules-line" role="note" style={RULES_LINE_STYLE}>Карта собрана по прежним правилам генератора · <button type="button" className="link-button" onClick={() => setRulesAsk(true)}>Перевести на новые…</button></div>
     : switchedUnsaved ? <div className="gen-rules-line" role="note" style={RULES_LINE_STYLE}>Карта переведена на новые правила генератора — не сохранено · <button type="button" className="link-button"
-      onClick={() => update((current) => { const next = { ...current }; delete next.genRules; return next; })}>Вернуть прежние</button></div> : null;
+      onClick={() => update((current) => { const next = { ...current }; if (savedRules) next.genRules = savedRules; else delete next.genRules; return next; })}>Вернуть прежние</button></div> : null;
   const previewOps = (previewCard?.document?.operations as Array<Record<string, unknown>> | undefined) ?? [];
   // Предупреждения сервера в собранной из формы ЭТК: без принятия выпуск сервер не пропустит.
   const previewShown = !!previewCard && (manualTab ? step === "check" : !formCheck?.error);
@@ -1832,6 +1867,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   }
 
   // Обработка — по смыслу: концы провода, жгут целиком, автомат при резке. Пустая группа не показывается.
+  /** Артикул разъёма конца (заливка выбирает концы по разъёму). */
+  const artOfConn = (e: Endpoint) => { const c = gen.getCompById(e.connId); return c ? c.art || c.name || "" : ""; };
+  // Правила 3: компаунд, засеянный «Герметизацией», — у «Заливки компаундом», герметизация им не включена.
+  const sealOn = S.seal.enabled && (!gen.groupRules_() || !gen.compoundComps().some((c) => c.id === S.seal.mat));
   const ends = [
     // «Зачистка свободных концов» работает только без стороны В (как «Лужение»): при разъёмах В хвосты — в «Свободных концах».
     !hasB && <Toggle key="free" checked={S.freeStrip.enabled} title="Зачистка свободных концов" hint="без стороны В, без лужения"
@@ -1896,7 +1935,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           : <span className="opt-note tone-warn">Хвостов на схеме нет — отметьте свободные концы на схеме соединений</span>}
       </div>}
     </Toggle>,
-    complex && <Toggle key="seal" checked={S.seal.enabled} title="Герметизация" hint="клей-герметик на пайку и хвостовики разъёмов"
+    complex && gen.groupRules_() && potToggle(),
+    complex && <Toggle key="seal" checked={sealOn} title="Герметизация" hint="клей-герметик на пайку и хвостовики разъёмов"
       onChange={(on) => update((current) => ({ ...current, seal: { ...current.seal, enabled: on } }))}>
       <div className="opt-grid">
         <Field label="Герметик из состава" className="span2">{selectComps(gen.sealComps(), S.seal.mat, (id) => update((current) => ({ ...current, seal: { ...current.seal, mat: id } })), "Герметик")}</Field>
@@ -1904,6 +1944,43 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       </div>
     </Toggle>,
   ].filter(Boolean);
+  /** «Заливка компаундом» (G3, правила 3): компаунд из состава, концы — по разъёмам (сам — паяные одноконтактные), мест. */
+  function potToggle() {
+    const pot = gen.pot_();
+    const setPot = (patch: Partial<PotState>) => update((current) => {
+      const now = makeGen(D, current);
+      const base: PotState = current.pot ?? { on: !!now.pot_(), mat: "", conns: null };
+      const conns = base.conns ?? [...new Set(now.potEndList_().map((e) => artOfConn(e)))];
+      return { ...current, pot: { ...base, conns, ...patch } };
+    });
+    const compounds = gen.compoundComps();
+    const own = S.pot?.mat ? compounds.find((c) => (c.art || c.name) === S.pot!.mat) : compounds[0];
+    const chosen = new Set(gen.potEndList_().map((e) => e.id));
+    const byConn = new Map<string, Endpoint[]>();
+    (["A", "B"] as const).forEach((side) => gen.endpointsOnSide_(side).filter((e) => e.connId).forEach((e) => {
+      const art = artOfConn(e);
+      byConn.set(art, [...(byConn.get(art) || []), e]);
+    }));
+    const places = chosen.size;
+    return <Toggle key="pot" checked={!!pot} title="Заливка компаундом" hint="места пайки концов заливаются после приёмки пайки" onChange={(on) => setPot({ on })}>
+      <div className="opt-grid">
+        <Field label="Компаунд из состава" className="span2">{selectComps(compounds, own?.id || "", (id) => {
+          const c = compounds.find((x) => x.id === id);
+          setPot({ mat: c ? c.art || c.name || "" : "" });
+        }, "Компаунд", "— нет компаунда в составе —")}</Field>
+        <div className="gfield span-all"><span className="gfield-label">Какие концы залить<small>по разъёму</small></span>
+          <div className="chip-row">{[...byConn.entries()].map(([art, eps]) => {
+            const on = eps.some((e) => chosen.has(e.id));
+            const names = rangeText_(eps.map((e) => (e.label || "").trim() || `${sideRu_(e.side)}${gen.endpointOrdinal_(e)}`));
+            return <Chip key={art} checked={on} onChange={(value) => setPot({ conns: value
+              ? [...new Set([...[...chosen].map((id) => artOfConn(S.endpoints.find((e) => e.id === id)!)), art])]
+              : [...new Set([...chosen].map((id) => artOfConn(S.endpoints.find((e) => e.id === id)!)))].filter((x) => x !== art) })}>
+              {art}<small>{eps.length > 1 ? `${eps.length} — ${names}` : names}</small></Chip>;
+          })}</div></div>
+        <p className="opt-note span-all">Мест на изделие: {places}{own ? ` · компаунд — строкой состава целиком (${String(own.qty ?? "").replace(".", ",")} ${own.unit || ""} на изделие)` : ""}</p>
+      </div>
+    </Toggle>;
+  }
   /** Разъём 2РМ / 2РМТ и детали корпуса из состава у паяльного разъёма (G2, правила 17.12): чем паяется и собирается,
    *  какие строки состава взяты (свои или пара по составу — с пометкой), выбор детали и её роли. */
   function housingBlock(ep: Endpoint, name: string, set: (patch: Partial<Endpoint>) => void) {
