@@ -275,6 +275,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       tasks={tasks}
       operators={ownSite(operators, viewerSite, selectedTask)}
       skills={skills}
+      absences={absences}
       holidays={holidays}
       week={week}
       setWeek={setWeek}

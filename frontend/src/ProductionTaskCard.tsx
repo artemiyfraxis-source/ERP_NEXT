@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ProductionMachinePicker, type MachineSelection } from "./ProductionMachinePicker";
-import { productionApi, type ProductionOperation, type ProductionOperator, type ProductionSkill, type ProductionTask } from "./api";
-import { Gantt, type GanttBar, type GanttRow } from "./Gantt";
+import { StageAssignWindow } from "./StageAssignWindow";
+import "./stageAssign.css";
+import { productionApi, type ProductionAbsence, type ProductionOperation, type ProductionOperator, type ProductionSkill, type ProductionTask } from "./api";
+import { Gantt, type GanttRow } from "./Gantt";
 import { formatDay, formatMoment } from "./format";
 import { parseServerTime, toServerWall } from "./serverTime";
 import type { ProjectDeadlines } from "./masterBoardModel";
@@ -12,7 +14,7 @@ import { deadlineChips, feedsText, isNetwork, requiredNote, requiredOf, taskItem
 import { hours } from "./productionShared";
 import { ReworkList, ShortCloseWindow } from "./TaskShortfall";
 import { taskShortfall, type ShortTask } from "./productionShortApi";
-import { assignChecked, cancelConsequences, noticeKind, noticeLine, staleWarning, startProblems, type CheckedPlan, type DatedVariant, type StartNotice } from "./taskCardApi";
+import { cancelConsequences, staleWarning, type DatedVariant } from "./taskCardApi";
 import { ConfirmWindow } from "./TaskCardWindows";
 
 // Мастер площадки ставит только своих (назначенных раньше оставляем, чтобы были видны); без площадки — всех.
@@ -33,13 +35,14 @@ function factText(task: ProductionTask, operation: ProductionOperation) {
 }
 
 // Задание (prodRenderTask_): Гант операций с фактом, авторасчёт, отмена; клик по операции — карточка назначения.
-export function TaskDetail({ task, project, initialOperationId = "", tasks, operators, skills, holidays, week, setWeek, canEdit, busy, mutate, back }: {
+export function TaskDetail({ task, project, initialOperationId = "", tasks, operators, skills, absences, holidays, week, setWeek, canEdit, busy, mutate, back }: {
   task: ProductionTask;
   project?: ProjectDeadlines[string];
   initialOperationId?: string;
   tasks: ProductionTask[];
   operators: ProductionOperator[];
   skills: ProductionSkill[];
+  absences?: ProductionAbsence[];
   holidays: string[];
   week: number;
   setWeek: (value: number) => void;
@@ -58,22 +61,35 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
   // Финальный этап сдал часть тиража (брак выше по этапам): мастер закрывает с недостачей, подтвердив число в окне.
   const shortfall = taskShortfall(task as ShortTask);
   const [closingShort, setClosingShort] = useState(false);
+  const [planning, setPlanning] = useState(false);
   // Отмена, возврат из «Отменено» и возврат из «Выполнено» — окно ERP с последствиями, не окно браузера (PROD-14).
   const [confirming, setConfirming] = useState<"cancel" | "restore" | "reopen" | null>(null);
   const refresh = (result?: unknown) => mutate(`short:${task.id}`, async () => result);
   const nameOf = (id: string) => operators.find((operator) => operator.id === id)?.name ?? id;
   const operation = task.operations.find((item) => item.id === operationId) ?? null;
-  const rows: GanttRow[] = task.operations.map((item) => ({
-    key: item.id,
-    onClick: edit ? () => setOperationId(item.id) : undefined,
-    label: <><b>{item.position}</b> {item.stage}{item.code ? <small className="op-code">{item.code}</small> : null}</>,
-    sublabel: <>{item.operator_ids.length ? item.operator_ids.map(nameOf).join(", ") : "не назначено"} · норма {hours(item.norm_seconds)}{feedsText(task, item) && <div>{feedsText(task, item)}</div>}<div>{factText(task, item)}{item.state ? ` · ${item.state}` : ""}</div></>,
-    bars: [{
-      start: item.planned_start, finish: item.planned_finish,
-      title: `${windowText(item.planned_start, item.planned_finish)}${feedsText(task, item) ? ` · ${feedsText(task, item)}` : ""}`,
-      text: item.operator_ids.map((id) => nameOf(id).split(" ")[0]).join(", "),
-    }],
-  }));
+  const rows: GanttRow[] = task.operations.map((item) => {
+    const processed = Number(item.fact?.processed ?? 0) > 0 || Number(item.wip?.ok ?? 0) > 0 || Number(item.wip?.closed ?? 0) > 0;
+    const idle = !item.state || item.state === "не начата";
+    return {
+      key: item.id,
+      onClick: edit ? () => setOperationId(item.id) : undefined,
+      label: <>
+        <div className="tk-stage" title={item.code || undefined}><b>{item.position}</b>{" "}<span>{item.stage}</span></div>
+        <div className={`tk-stage-sub${item.operator_ids.length ? "" : " none"}`}>
+          {item.operator_ids.length ? item.operator_ids.map(nameOf).join(", ") : "не назначено"}
+          {item.norm_seconds >= 60 ? ` · норма ${hours(item.norm_seconds)}` : ""}
+          {processed ? <> · <span className="tk-fact">{factText(task, item)}</span></> : null}
+          {!idle ? ` · ${item.state}` : ""}
+          {feedsText(task, item) ? <> · <span className="tk-feeds">{feedsText(task, item)}</span></> : null}
+        </div>
+      </>,
+      bars: [{
+        start: item.planned_start, finish: item.planned_finish,
+        title: `${windowText(item.planned_start, item.planned_finish)}${feedsText(task, item) ? ` · ${feedsText(task, item)}` : ""}`,
+        text: item.operator_ids.map((id) => nameOf(id).split(" ")[0]).join(", "),
+      }],
+    };
+  });
   function confirmed() {
     const action = confirming;
     setConfirming(null);
@@ -81,20 +97,29 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
     else if (action) void mutate(task.id, () => productionApi.cancel(task.id, task.version, action === "restore"));
   }
   return <div className="panel production-card">
-    <button className="secondary small" onClick={back}>← Экран мастера</button>
-    <div className="procurement-title">
-      <div><strong>{task.number} · {taskItemLabel(task)}{task.name ? ` · ${task.name}` : ""}</strong><small>кол-во {task.quantity}{task.deadline ? ` · срок задания ${formatDay(task.deadline)}` : ""}{project?.deadline ? ` · дедлайн проекта ${formatDay(project.deadline)}` : ""} · запущено {formatMoment(task.created_at)}{task.handed_to ? ` · отдано в ${task.handed_to}` : ""}{done && (task as ShortTask).finished_short ? ` · закрыто с недостачей ${(task as ShortTask).finished_short} шт` : ""}{edit && !task.handed_to ? " · нажмите на операцию, чтобы назначить операторов" : ""}</small>
-        {!done && !cancelled && <div className="task-deadlines">{deadlineChips(project, task.deadline).map((chip) => <StatusChip key={chip.kind} tone={chip.tone} title={chip.title}>{chip.text}</StatusChip>)}</div>}</div>
+    <div className="tk-head">
+      <button className="secondary small" onClick={back}>← Экран мастера</button>
+      <h2>{task.number} · {taskItemLabel(task)}{task.name ? ` · ${task.name}` : ""}</h2>
       <StatusChip status={task.status} />
+      <div className="tk-actions">
+        {!done && !cancelled && <DowntimeControl taskId={task.id} performerId="" wholeTask master={canEdit} readOnly={!canEdit} />}
+        {canEdit && edit && !task.handed_to && <button className="secondary small" aria-expanded={planning} onClick={() => setPlanning((value) => !value)}>Авторасчёт плана</button>}
+        {canEdit && edit && !task.handed_to && finalDone && <button className="primary small" disabled={Boolean(busy)} onClick={() => void mutate(`done:${task.id}`, () => productionApi.setDone(task.id, task.version, true))}>Отметить «Выполнено»</button>}
+        {canEdit && edit && !task.handed_to && !finalDone && shortfall.good > 0 && <button className="secondary small" disabled={Boolean(busy)} onClick={() => setClosingShort(true)}>Выполнено с недостачей {shortfall.short} шт…</button>}
+        {canEdit && done && <button className="secondary small" disabled={Boolean(busy)} onClick={() => setConfirming("reopen")}>Вернуть в работу</button>}
+        {canEdit && !done && <button className="secondary small" disabled={Boolean(busy)} onClick={() => setConfirming(cancelled ? "restore" : "cancel")}>{cancelled ? "Вернуть в работу" : "Отменить задание"}</button>}
+      </div>
     </div>
-    {!done && !cancelled && <DowntimeControl taskId={task.id} performerId="" wholeTask master={canEdit} readOnly={!canEdit} />}
-    {canEdit && <div className="page-actions">
-      {edit && !task.handed_to && <SchedulePlanner task={task} operators={operators} busy={Boolean(busy)} mutate={mutate} />}
-      {edit && !task.handed_to && finalDone && <button className="primary small" disabled={Boolean(busy)} onClick={() => void mutate(`done:${task.id}`, () => productionApi.setDone(task.id, task.version, true))}>Отметить «Выполнено»</button>}
-      {edit && !task.handed_to && !finalDone && shortfall.good > 0 && <button className="secondary small" disabled={Boolean(busy)} onClick={() => setClosingShort(true)}>Выполнено с недостачей {shortfall.short} шт…</button>}
-      {done && <button className="secondary small" disabled={Boolean(busy)} onClick={() => setConfirming("reopen")}>Вернуть в работу</button>}
-      {!done && <button className="secondary small" disabled={Boolean(busy)} onClick={() => setConfirming(cancelled ? "restore" : "cancel")}>{cancelled ? "Вернуть в работу" : "Отменить задание"}</button>}
-    </div>}
+    <div className="tk-meta">
+      <span>кол-во {task.quantity}</span>
+      {task.deadline && <span>· срок задания {formatDay(task.deadline)}</span>}
+      {project?.deadline && <span>· дедлайн проекта {formatDay(project.deadline)}</span>}
+      <span>· запущено {formatMoment(task.created_at)}</span>
+      {task.handed_to && <span>· отдано в {task.handed_to}</span>}
+      {done && (task as ShortTask).finished_short ? <span>· закрыто с недостачей {(task as ShortTask).finished_short} шт</span> : null}
+      {!done && !cancelled && <span className="task-deadlines">{deadlineChips(project, task.deadline).map((chip) => <StatusChip key={chip.kind} tone={chip.tone} title={chip.title}>{chip.text}</StatusChip>)}</span>}
+    </div>
+    {canEdit && edit && !task.handed_to && planning && <SchedulePlanner task={task} operators={operators} busy={Boolean(busy)} mutate={mutate} />}
     {!cancelled && !task.handed_to && <ReworkList task={task as ShortTask} canAct={edit} refresh={refresh}
       names={Object.fromEntries(operators.map((operator) => [operator.id, operator.name]))} />}
     {confirming && <ConfirmWindow
@@ -105,120 +130,13 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
       confirmLabel={confirming === "cancel" ? "Отменить задание" : "Вернуть в работу"} cancelLabel={confirming === "cancel" ? "Не отменять" : "Отмена"}
       danger={confirming === "cancel"} busy={Boolean(busy)} onConfirm={confirmed} close={() => setConfirming(null)} />}
     {closingShort && <ShortCloseWindow task={task as ShortTask} close={() => setClosingShort(false)} refresh={refresh} />}
+    <div className="tk-stages"><Gantt rows={rows} labelHead="Этап" days={7} week={week} onWeekChange={setWeek} holidays={holidays} /></div>
     {!cancelled && <JobPanel task={task} operators={operators} canEdit={canEdit} busy={Boolean(busy)} mutate={mutate} />}
-    <Gantt rows={rows} labelHead="Операция" week={week} onWeekChange={setWeek} holidays={holidays} />
-    {operation && edit && <AssignCard
-      task={task} operation={operation} tasks={tasks} operators={operators} skills={skills}
-      holidays={holidays} week={week} setWeek={setWeek} busy={Boolean(busy)} mutate={mutate}
+    {operation && edit && <StageAssignWindow
+      task={task} operation={operation} tasks={tasks} operators={operators} skills={skills} absences={absences}
+      holidays={holidays} week={week} busy={Boolean(busy)} mutate={mutate}
       close={() => setOperationId("")}
     />}
-  </div>;
-}
-
-// Метка допуска у оператора (prodSkillTag_): кода нет в матрице — ничего; нет допуска — красным; иначе звёзды и коэффициент.
-function SkillTag({ skills, code, operatorId }: { skills: ProductionSkill[]; code: string; operatorId: string }) {
-  const byCode = skills.filter((item) => item.operation_code === code);
-  if (!byCode.length) return null;
-  const skill = byCode.find((item) => item.operator_id === operatorId);
-  if (!skill || !skill.allowed) return <small className="danger-text"> нет допуска</small>;
-  const coefficient = Number(skill.coefficient);
-  return <small> {"★".repeat(skill.stars)}{coefficient !== 1 ? ` ×${String(coefficient).replace(".", ",")}` : ""}</small>;
-}
-
-// Карточка операции (prodAssignCard_): строки Ганта — операторы с их загрузкой, превью плана считает сервер (dry).
-function AssignCard({ task, operation, tasks, operators, skills, holidays, week, setWeek, busy, mutate, close }: {
-  task: ProductionTask;
-  operation: ProductionOperation;
-  tasks: ProductionTask[];
-  operators: ProductionOperator[];
-  skills: ProductionSkill[];
-  holidays: string[];
-  week: number;
-  setWeek: (value: number) => void;
-  busy: boolean;
-  mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>;
-  close: () => void;
-}) {
-  const [selected, setSelected] = useState<string[]>(operation.operator_ids);
-  // Пустой старт — первое свободное время (сервер считает от «сейчас»): сохранённый старт этапа в поле не подставляем.
-  const [start, setStart] = useState("");
-  const [preview, setPreview] = useState<CheckedPlan | null>(null);
-  // Предупреждения о старте, которые сервер вернул вместо записи: ждём «Назначить всё равно» или «Изменить».
-  const [asking, setAsking] = useState<StartNotice[] | null>(null);
-  const [planError, setPlanError] = useState("");
-  const [machines, setMachines] = useState<MachineSelection | null>(null);
-  const machineKey = JSON.stringify([task.id, task.version, operation.id, [...selected].sort()]);
-  const machinesReady = !selected.length || (machines?.key === machineKey && machines.ready);
-  const sequence = useRef(0);
-
-  useEffect(() => {
-    const current = ++sequence.current;
-    setPlanError("");
-    if (!selected.length || !machinesReady) { setPreview(null); return; }
-    const timer = window.setTimeout(() => {
-      assignChecked(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null, { dry: true, machineBindings: machines?.bindings })
-        .then((result) => { if (current === sequence.current) setPreview(result.plan); })
-        .catch((reason) => { if (current === sequence.current) { setPreview(null); setPlanError(reason instanceof Error ? reason.message : "План не рассчитан"); } });
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [machineKey, machinesReady, JSON.stringify(machines?.bindings), start]);
-
-  const previewLines = preview ? [...new Set(startProblems(preview).map((item) => noticeLine(item)))] : [];
-  // Сначала без записи (`confirm=false`): есть предупреждения о старте — окно подтверждения, иначе назначено сразу.
-  function save(confirm: boolean) {
-    return mutate(operation.id, async () => {
-      if (!machinesReady) return undefined;
-      const result = await assignChecked(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null,
-        { confirm, machineBindings: selected.length ? machines?.bindings : undefined });
-      if (result.plan.saved === false) { setAsking(startProblems(result.plan)); return undefined; }
-      close();
-      return result;
-    });
-  }
-
-  const live = tasks.filter((item) => item.status !== "Отменено");
-  const rows: GanttRow[] = [];
-  let site: string | null = null;
-  for (const operator of operators) {
-    if (operator.site !== site) {
-      site = operator.site;
-      rows.push({ key: `site:${site}`, label: <b>{site || "Без площадки"}</b>, bars: [] });
-    }
-    const bars: GanttBar[] = live.flatMap((item) => item.operations
-      .filter((other) => !(item.id === task.id && other.id === operation.id) && other.operator_ids.includes(operator.id))
-      .map((other) => ({
-        start: other.planned_start, finish: other.planned_finish, tone: "busy",
-        text: `${item.number} · ${other.position}`,
-        title: `${item.number} · этап ${other.position} ${other.stage}: ${formatMoment(other.planned_start)} – ${formatMoment(other.planned_finish)}${feedsText(item, other) ? ` · ${feedsText(item, other)}` : ""}`,
-      })));
-    if (selected.includes(operator.id) && preview?.start) {
-      bars.push({ start: preview.start, finish: preview.finish, tone: "new", text: "этот этап", title: `${formatMoment(preview.start)} – ${formatMoment(preview.finish)}` });
-    }
-    rows.push({
-      key: operator.id,
-      label: <label className="pa-who"><input type="checkbox" aria-label={`Назначить ${operator.name}`} checked={selected.includes(operator.id)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, operator.id] : current.filter((id) => id !== operator.id))} />{operator.name}<SkillTag skills={skills} code={operation.code} operatorId={operator.id} /></label>,
-      bars,
-    });
-  }
-
-  return <div className="panel assign-card">
-    <div className="manual-stock-head"><div><h2>{task.number} · этап {operation.position} · {operation.stage}</h2><small>{taskItemLabel(task)} × {task.quantity}{requiredNote(task, operation)}{feedsText(task, operation) ? ` · ${feedsText(task, operation)}` : ""} · норма {hours(operation.norm_seconds)} на одного{operation.description ? ` · ${operation.description}` : ""}</small></div><button className="link-button" onClick={close}>Отмена</button></div>
-    <div className="pa-ctl"><label>Плановый старт<input aria-label={`Старт этапа ${operation.position}`} type="datetime-local" value={start} onChange={(event) => setStart(event.target.value)} /></label><small className="tc-hint" role="status">{start
-      ? "время задано вами"
-      : preview?.start ? `первое свободное время: ${formatMoment(preview.start)}` : "пусто — первое свободное время выбранных операторов"}
-      {!start && operation.planned_start ? ` · сейчас стоит ${windowText(operation.planned_start, operation.planned_finish)}` : ""}</small></div>
-    <Gantt rows={rows} labelHead="Оператор" week={week} onWeekChange={setWeek} holidays={holidays} />
-    {selected.length > 0 && <ProductionMachinePicker selectionKey={machineKey} taskId={task.id} operationId={operation.id}
-      version={task.version} operatorIds={selected} onChange={setMachines} />}
-    <div className={`pa-plan${planError ? " err" : ""}`} role="status">
-      {planError || (!selected.length
-        ? `Операторы не выбраны${operation.operator_ids.length ? " — «Назначить» снимет назначение." : "."}`
-        : preview ? <><b>План:</b> {formatMoment(preview.start)} → {formatMoment(preview.finish)}{previewLines.length > 0 && <ul className="tc-lines warn">{previewLines.map((warning) => <li key={warning}>{warning}</li>)}</ul>}</> : "Считаю план…")}
-    </div>
-    <div className="form-actions"><button className="primary" disabled={busy || !machinesReady} onClick={() => void save(false)}>Назначить</button></div>
-    {asking && <ConfirmWindow title="Назначить с предупреждениями?" subject={<b>{task.number} · этап {operation.position} · {operation.stage}</b>}
-      lines={asking.map((item) => <><span className="task-notice-kind">{noticeKind(item.kind)}</span>{noticeLine(item)}</>)} warn
-      confirmLabel="Назначить всё равно" cancelLabel="Изменить" busy={busy} onConfirm={() => { setAsking(null); void save(true); }} close={() => setAsking(null)} />}
   </div>;
 }
 
@@ -229,7 +147,6 @@ function SchedulePlanner({ task, operators, busy, mutate }: {
   busy: boolean;
   mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>;
 }) {
-  const [show, setShow] = useState(false);
   const [replan, setReplan] = useState(false);
   const [maxCrew, setMaxCrew] = useState(1);
   const [variants, setVariants] = useState<DatedVariant[]>([]);
@@ -242,7 +159,6 @@ function SchedulePlanner({ task, operators, busy, mutate }: {
   const feeds = new Map(task.operations.map((operation) => [operation.id, feedsText(task, operation)]));
 
   useEffect(() => {
-    if (!show) return;
     let active = true;
     setLoading(true); setError(""); setVariants([]);
     productionApi.schedule(task.id, task.version, replan, maxCrew)
@@ -255,14 +171,13 @@ function SchedulePlanner({ task, operators, busy, mutate }: {
       .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : "Автоплан не рассчитан"); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [show, replan, maxCrew, task.id, task.version]);
+  }, [replan, maxCrew, task.id, task.version]);
 
   const variant = variants[pick];
   const machineKey = (operation: NonNullable<typeof variant>["operations"][number]) => JSON.stringify([task.id, task.version, replan, maxCrew, variant?.transfer_batch, operation.operation_id, operation.operator_ids]);
   const machinesReady = Boolean(variant && variant.operations.every((operation) => machines[operation.operation_id]?.key === machineKey(operation) && machines[operation.operation_id].ready));
   return <div className="schedule-planner">
-    <button className="secondary small" onClick={() => setShow((value) => !value)}>Авторасчёт плана</button>
-    {show && <div className="schedule-panel">
+    <div className="schedule-panel">
       <small>{taskItemLabel(task)} × {task.quantity}{task.deadline ? ` · срок задания ${formatDay(task.deadline)}` : ""} · {isNetwork(task) ? "этапы идут по схеме: операция начинает, как только все её входы отдали передаточную партию" : "этапы идут цепочкой: следующий начинает, как только предыдущий отдал передаточную партию"}. Операторы — из «Компетенции», по допуску и коэффициенту.</small>
       <div className="schedule-controls">
         <label>Операторов на операцию, до<select aria-label={`Максимум операторов ${task.number}`} value={maxCrew} onChange={(event) => setMaxCrew(Number(event.target.value))}>{[1, 2, 3].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
@@ -296,6 +211,6 @@ function SchedulePlanner({ task, operators, busy, mutate }: {
           .map((operation) => [operation.operation_id, machines[operation.operation_id].bindings!]));
         void mutate(`schedule:${task.id}`, () => productionApi.applySchedule(task.id, task.version, replan, maxCrew, variant.transfer_batch, Object.keys(bindings).length ? bindings : undefined));
       }}>Применить</button>
-    </div>}
+    </div>
   </div>;
 }

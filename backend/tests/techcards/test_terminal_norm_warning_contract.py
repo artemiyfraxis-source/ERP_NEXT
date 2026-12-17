@@ -45,3 +45,14 @@ def test_both_warnings_of_one_terminal_in_order_and_each_recognised_by_its_own_s
     assert [bool(missing.search(tail)) for tail in tails] == [True, False]
     assert [bool(calculated.search(tail)) for tail in tails] == [False, True]
     assert art.search(warnings[1])[1] == "SYM-001T-P0.6"
+
+
+def test_thinner_wire_warning_says_minus_ten_percent():
+    op = {"type": "cutWireCrimp", "ep": {"termArt": "39000079"}, "terminalNorm": {"bySection": [
+        {"section": "1 мм² (18 AWG)", "found": False, "crimpHeight": "1,03–1,12", "pullForce": "68,5",
+         "crimpHeightFrom": "16 AWG", "crimpHeightThinner": True,
+         "crimpHeightNote": "расчётная: вне диапазона производителя, от 16 AWG −10 % — подтвердить на пробных образцах"}]}}
+    assert etk_builder._terminal_warnings(op, 1, "CUT_WIRE+1crimp") == [
+        "Операция 1 (CUT_WIRE+1crimp): норма терминала 39000079 для 1 мм² (18 AWG) расчётная, вне диапазона "
+        "производителя — высота обжима от 16 AWG −10 %, отрыв из таблицы производителя; "
+        "подтвердить на пробных образцах"]
