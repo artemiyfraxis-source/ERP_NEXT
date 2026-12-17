@@ -218,6 +218,10 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   // the delivery's № УПД / scan is asked for only when a bought material (PPM) row is there
   const wantsUpd = lines.some((line, row) => states[row].kind !== "blank" && !line.accepted && withGrn(line, grn).grn_category === "PPM");
   const delivery = wantsUpd ? deliveryProblem(header, scanFile) : null;
+  // every typed row is an old balance (OLD): such stock has no document — the УПД fields wait, typed values stay in the form
+  const oldOnly = grn.grn_category === "OLD" && lines.every((line, row) => states[row].kind === "blank" || line.accepted || withGrn(line, grn).grn_category === "OLD");
+  const docOff = headerLocked || oldOnly;
+  const NO_DOCS = "у старых остатков документов нет";
   const ownGrnRows = lines.filter((line) => !line.accepted && line.grn_category).length;
   const moreFilled = (["invoice_number", "invoice_date", "prd_number", "prd_date", "supplier_inn", "purpose"] as const).filter((key) => header[key].trim()).length;
 
@@ -1126,9 +1130,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const hint = usePlaceHint(header.warehouse, activeLine?.place ?? "", otherPlaces);
   const shownKeys = moreColumns ? [...MAIN_KEYS.slice(0, 5), ...MORE_KEYS, "place" as const] : MAIN_KEYS;
   const colSpan = shownKeys.length + (moreColumns ? 1 : 0) + 5;
-  const headerField = (key: HeaderKey, label: string, type = "text") => (
+  const headerField = (key: HeaderKey, label: string, type = "text", off = headerLocked) => (
     <label>{label}
-      <input type={type} value={header[key]} disabled={headerLocked} placeholder={key === "purpose" ? DEFAULT_PURPOSE : undefined} onChange={(event) => setHead(key, event.target.value)} />
+      <input type={type} value={header[key]} disabled={off} title={off && !headerLocked ? NO_DOCS : undefined} placeholder={key === "purpose" ? DEFAULT_PURPOSE : undefined} onChange={(event) => setHead(key, event.target.value)} />
     </label>
   );
   // only deliveries that can be continued: open and not finished (the server says), never the one shown now
@@ -1199,30 +1203,31 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
                 <SuggestInput aria-label="Поставщик" options={suppliers} value={header.supplier} disabled={headerLocked} onChange={(value) => setHead("supplier", value)} />
               </label>
               <div className="wr-field">
-                <label>№ УПД *
-                  <input value={header.upd_number} placeholder="или «—», если нет" disabled={headerLocked}
+                <label>№ УПД{oldOnly ? "" : " *"}
+                  <input value={header.upd_number} placeholder={oldOnly ? "" : "или «—», если нет"} disabled={docOff} title={oldOnly && !headerLocked ? NO_DOCS : undefined}
                     {...(delivery?.field === "upd_number" ? { "aria-invalid": true, "aria-describedby": "wr-upd-error", className: "rg-bad" } : {})}
                     onChange={(event) => setHead("upd_number", event.target.value)} />
                 </label>
                 {delivery?.field === "upd_number" && <small className="wr-field-error" id="wr-upd-error">{delivery.text}</small>}
+                {oldOnly && !headerLocked && <small className="muted">{NO_DOCS}</small>}
               </div>
-              {headerField("upd_date", "Дата УПД", "date")}
+              {headerField("upd_date", "Дата УПД", "date", docOff)}
               <div className="wr-field wr-scan-field" role="group" aria-label="Скан или файл УПД">
-                <span className="wr-field-label">Скан или файл УПД{wantsUpd && !["—", "–", "-"].includes(header.upd_number.trim()) ? " *" : ""}</span>
+                <span className="wr-field-label">Скан или файл УПД{wantsUpd && !oldOnly && !["—", "–", "-"].includes(header.upd_number.trim()) ? " *" : ""}</span>
                 <div className={`wr-scan${delivery?.field === "scan" ? " is-bad" : ""}`}>
                   {scanFile
                     ? <span className="wr-scan-file">✓ {scanEdo ? "Файл ЭДО" : "Скан"}: {scanPages.length > 0 ? `${scanPages.length} стр. · ` : ""}<a href={scanFile} target="_blank" rel="noreferrer">открыть</a></span>
                     : <span className="wr-scan-none">не приложен</span>}
                   {canScan && (scanPages.length > 0 ? (
                     <>
-                      <button type="button" className="rg-link" disabled={scanning || headerLocked} onClick={() => void scanFromScanner()}>+ Страница</button>
-                      <button type="button" className="rg-link" disabled={scanning || headerLocked} onClick={() => void scanFromScanner(true)}>Сканировать заново</button>
+                      <button type="button" className="rg-link" disabled={scanning || docOff} onClick={() => void scanFromScanner()}>+ Страница</button>
+                      <button type="button" className="rg-link" disabled={scanning || docOff} onClick={() => void scanFromScanner(true)}>Сканировать заново</button>
                     </>
                   ) : (
-                    <button type="button" className="rg-link" disabled={scanning || headerLocked} onClick={() => void scanFromScanner()}>Сканировать</button>
+                    <button type="button" className="rg-link" disabled={scanning || docOff} onClick={() => void scanFromScanner()}>Сканировать</button>
                   ))}
-                  <button type="button" className="rg-link" disabled={scanning || headerLocked} onClick={() => fileInput.current?.click()}>{scanning && !scanStatus ? "Разбираем УПД…" : "Файл…"}</button>
-                  <input ref={fileInput} type="file" hidden multiple aria-label="Файл УПД" accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip" {...(phone ? { capture: "environment" as const } : {})}
+                  <button type="button" className="rg-link" disabled={scanning || docOff} onClick={() => fileInput.current?.click()}>{scanning && !scanStatus ? "Разбираем УПД…" : "Файл…"}</button>
+                  <input ref={fileInput} type="file" hidden multiple disabled={docOff} aria-label="Файл УПД" accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip" {...(phone ? { capture: "environment" as const } : {})}
                     onChange={(event) => { const files = Array.from(event.target.files ?? []); if (files.length) void scan(files); }} />
                 </div>
                 {delivery?.field === "scan" && <small className="wr-field-error">{delivery.text}</small>}

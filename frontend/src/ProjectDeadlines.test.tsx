@@ -91,6 +91,19 @@ it("shows a lower bound, an overdue plan and the button inside the step cell", a
   expect(within(late).getByText("Распределить 44 ПФ").parentElement).toContainElement(within(late).getByRole("button", { name: "Распределить…" }));
 });
 
+it("keeps the reason of an overdue project without a forecast and explains it in the tooltip", async () => {
+  const late = row({ project: "663К.3", state: "не успевает", deadline: "2026-09-01", ready: null, slack_days: -72, work_days_left: -72,
+    no_forecast: "ЭТК не выдана — часов работы нет", step: "Выпустить ТК", owner: "технолог", place: "techcards", can: false, burning: true });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ today: "2026-12-10", rows: [late] }));
+  render(<ProjectDeadlines principal={planner} openPlan={vi.fn()} />);
+  const table = await screen.findByRole("region", { name: "Сроки проектов" });
+  const tr = within(table).getByText("663К.3").closest("tr")!;
+  expect(within(tr).getByText("не успевает")).toBeInTheDocument();
+  expect(within(tr).getByText("ЭТК не выдана")).toHaveAttribute("title", "срок прошёл, прогноза нет: ЭТК не выдана — часов работы нет");
+  fireEvent.click(within(table).getByRole("button", { name: /Не успевают/ }));
+  expect(within(table).getByText("663К.3")).toBeInTheDocument();
+});
+
 it("says how many ПФ are not distributed instead of a forecast", () => {
   expect(shortReason("не распределено 2 ПФ")).toBe("не распределено 2 ПФ");
   expect(shortReason("нормы времени не заданы: 3 оп.")).toBe("нормы не заданы");

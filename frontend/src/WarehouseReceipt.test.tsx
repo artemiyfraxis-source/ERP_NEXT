@@ -941,6 +941,35 @@ it("OLD · старые остатки (без документов): offered fo
   expect(calls.find((call) => call.path.endsWith("/accept"))!.body).toMatchObject({ article: "OLD-1", grn_category: "OLD" });
 });
 
+it("OLD for all rows: № УПД has no star, the document fields wait with a hint; mixed rows and switching back keep what was typed", async () => {
+  mockApi();
+  await openSupply();
+  const upd = () => screen.getByLabelText(/^№ УПД/) as HTMLInputElement;
+  const all = screen.getByLabelText("Категория ГРН для всех строк") as HTMLSelectElement;
+  expect(upd().closest("label")!.textContent).toContain("*");
+  fireEvent.change(upd(), { target: { value: "УПД-77" } });
+
+  fireEvent.change(all, { target: { value: "OLD" } });
+  expect(upd().closest("label")!.textContent).not.toContain("*");
+  expect(upd()).toBeDisabled();
+  expect(screen.getByLabelText("Дата УПД")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Файл…" })).toBeDisabled();
+  expect(screen.getByText("у старых остатков документов нет")).toBeInTheDocument();
+
+  fireEvent.change(all, { target: { value: "PPM" } });
+  expect(upd()).toBeEnabled();
+  expect(upd().value).toBe("УПД-77");  // введённое не потеряно
+  expect(upd().closest("label")!.textContent).toContain("*");
+
+  // одна строка со своей категорией (не OLD) — поля документов как раньше
+  fireEvent.change(all, { target: { value: "OLD" } });
+  type("Артикул", "X-1");
+  type("Кол-во", "1");
+  showMoreColumns();
+  fireEvent.change(screen.getByLabelText("Категория ГРН, строка 1"), { target: { value: "PPM" } });
+  expect(upd()).toBeEnabled();
+});
+
 /** What a row needs besides the article and quantity: «Тип», «Наименование», «Ед.», «Место» and the delivery's
  *  № УПД («—» when a test has no УПД). Only empty fields are filled; the ГРН category is the delivery's (PPM). */
 function chooseCategories() {
@@ -951,8 +980,8 @@ function chooseCategories() {
       if (article.value && !(cell as HTMLInputElement).value) fireEvent.change(cell, { target: { value } });
     });
   }
-  const upd = screen.getByLabelText("№ УПД *") as HTMLInputElement;
-  if (!upd.value) fireEvent.change(upd, { target: { value: "—" } });
+  const upd = screen.getByLabelText(/^№ УПД/) as HTMLInputElement;
+  if (!upd.value && !upd.disabled) fireEvent.change(upd, { target: { value: "—" } });
 }
 
 it("says what a row lacks while it is typed; the delivery's № УПД is asked once, under its field", async () => {
