@@ -104,15 +104,15 @@ export function GenCheckList({ items, accepted, stamps = {}, loading, onFix, onA
       </span></div>
     {!items.length && !loading && <p className="gen-check-empty">Генератор решил всё сам: блокирующих замечаний и предупреждений нет.</p>}
     {items.length > 0 && <ul className="gen-check-list">{items.map((item) => {
-      const reason = accepted[item.id];
-      const state = item.level === "block" ? "block" : reason ? "done" : "warn";
+      const reason = item.noAccept ? undefined : accepted[item.id];
+      const state = item.level === "block" ? "block" : reason && !item.noAccept ? "done" : "warn";
       return <li key={item.id} className={`gen-check-row is-${state}`}>
         <span className="gen-check-mark" aria-label={state === "block" ? "Блокирует выпуск" : state === "done" ? "Принято" : "Предупреждение"}>{state === "done" ? "✓" : "!"}</span>
         <div className="gen-check-what"><strong>{item.title}.</strong> {item.text}
           {item.where && <small className="muted"> Правится: {item.where}.</small>}</div>
         <div className="gen-check-acts">
           {item.target && !reason && <button type="button" className={item.level === "block" ? "primary small" : "secondary small"} onClick={() => onFix(item)}>{item.fixLabel || "Исправить…"}</button>}
-          {item.level === "warn" && <AcceptCell item={item} reason={reason} stamp={stamps[item.id]} onAccept={onAccept} onReturn={onReturn} />}
+          {item.level === "warn" && !item.noAccept && <AcceptCell item={item} reason={reason} stamp={stamps[item.id]} onAccept={onAccept} onReturn={onReturn} />}
         </div>
       </li>;
     })}</ul>}

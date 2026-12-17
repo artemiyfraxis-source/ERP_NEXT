@@ -40,6 +40,8 @@ CARDS = [
     card("lace", "INS_LACE", ("Операция", "Наложить бандаж нитью: 2–5 петель, узел затянуть."),
          ("Контроль", "Концы нити не длиннее 1 мм.")),
     card("pot", "POT_COMPOUND", ("Операция", "Залить места компаундом."), ("Контроль", "Компаунд без пузырей.")),
+    card("ins-tut", "INS_TUT", ("Операция", "Надеть нарезанные термоусаживаемые трубки из комплекта операции по КД."),
+         ("Контроль", "Контролировать трубки: количество, типоразмер и цвет — по КД."), defects="Трубка не та: другой типоразмер."),
 ]
 
 WIRE = "МГТФ 0,2"
@@ -427,3 +429,70 @@ def test_the_sealing_op_hands_on_an_entry_sealed_not_a_housing_assembled():
             "label": "Уплотнение входа X1", "units": 1, "housingParts": [{"art": "ТВ-40 30", "name": "ТВ-40 30", "qty": 0.25, "unit": "м"}]}
     assert _scheme_step(seal, config()) == "Вход уплотнён"
     assert _scheme_step({**seal, "opNum": "INS_housing_2RM"}, config()) == "Корпус собран"
+
+
+# ── «Надеть детали корпуса» (генератор, правила 3): текст о деталях, не о трубках ──
+
+def housing_on(**extra: Any) -> dict[str, Any]:
+    return {"type": "insTut", "opKey": "insSleeves", "templateId": "ins-tut", "opNum": "INS_TUT", "harness": True, "tutCount": 0,
+            "label": "Надеть детали корпуса", "housingOn": [{"art": "Патрубок П-16", "end": "X1", "side": "A"},
+                                                          {"art": "Патрубок П-16", "end": "X2", "side": "B"}], **extra}
+
+
+def test_housing_parts_put_on_speak_of_the_parts_not_of_tubes():
+    document = build(housing_on())
+    operation = document["operations"][0]
+    steps = texts(operation)
+    assert steps[0] == "Надеть на кабель до пайки детали корпуса из комплекта операции: Патрубок П-16 — 1 шт. на конец X1; Патрубок П-16 — 1 шт. на конец X2."
+    assert "ориентация по чертежу разъёма" in steps[1]
+    assert "за зону разделки и пайки" in steps[2]
+    assert operation["card"]["steps"][-1]["kind"] == "Контроль"
+    assert steps[-1] == "Детали корпуса надеты все (2 шт.), каждая на свой конец, обращена к разъёму, вне зоны пайки"
+    assert not any("трубк" in text.lower() for text in steps)
+    assert "shrinkRequirements" not in operation["fields"]
+    assert operation["card"]["defects"].startswith("Деталь корпуса не надета до пайки")
+
+
+def test_housing_parts_with_tubes_keep_the_tube_steps_and_add_the_parts():
+    steps = texts(build(housing_on(tutCount=2, tutArt="ТУТ 6/3"))["operations"][0])
+    assert any("трубки" in text for text in steps)
+    assert any(text.startswith("Надеть на кабель до пайки детали корпуса") for text in steps)
+
+
+def test_tube_put_on_without_parts_is_unchanged():
+    operation = build(housing_on(housingOn=None, tutCount=2, tutArt="ТУТ 6/3"))["operations"][0]
+    assert not any("детали корпуса" in text for text in texts(operation))
+
+
+# ── Разъёмный кожух и оплётки на контактах: строки карты сборки корпуса и пайки ──
+
+HOOD_CARD = card("housing-db", "INS_housing_DB/DH/СНП",
+                 ("Контроль", "Проверить, что детали кожуха (кожух, кабельный зажим, втулка) надеты на кабель до заделки контактов."),
+                 ("Операция", "Подключить экран кабеля к зажиму кожуха по чертежу."),
+                 ("Операция", "Собрать кожух: уложить провода без перекручивания и защемления."),
+                 ("Контроль", "Проверить собранный соединитель: экран подключён, кожух собран, винты затянуты."),
+                 defects="1. Критические — не допускаются:\n4.7.2 Детали кожуха не надеты до заделки; 4.7.12 Экран не подключён.")
+SOLDER_CARD = card("sdr-db-put", "SDR_DB", ("Операция", "Надеть на кабель до пайки отрезки ТУТ на провода и детали кожуха, надеваемые на кабель."))
+
+
+def hood(**extra: Any) -> dict[str, Any]:
+    return {"type": "insHousing", "opKey": "housingA1", "templateId": "housing-db", "opNum": "INS_housing_DB/DH/СНП", "side": "A",
+            "units": 1, "label": "Сборка корпуса после пайки X1", "wires": [{"name": WIRE, "art": WIRE, "qty": 1, "length": 500}], **extra}
+
+
+def test_a_split_hood_is_closed_around_the_soldered_connector_and_braids_stay_on_their_contacts():
+    operation = build_etk(config(hood(hoodSplit=True, braidContacts="1, 20")), [HOOD_CARD])["operations"][0]
+    steps = texts(operation)
+    assert steps[0].startswith("Кожух разъёмный (две половины): до пайки на кабель не надевается")
+    assert steps[1] == "Экран к зажиму кожуха не подключать: оплётки экранов — на контактах 1, 20 (операция пайки)."
+    assert steps[2].startswith("Сложить половины кожуха вокруг распаянного разъёма: ")
+    assert "оплётки экранов — на контактах 1, 20" in steps[3]
+    assert "4.7.2" not in operation["card"]["defects"] and "4.7.12" in operation["card"]["defects"]
+    solder_op = solder(templateId="sdr-db-put", opNum="SDR_DB", hoodSplit=True)
+    assert texts(build_etk(config(solder_op), [SOLDER_CARD])["operations"][0])[0] == \
+        "Надеть на кабель до пайки отрезки ТУТ на провода; кожух разъёмный — его половины ставят после пайки."
+
+
+def test_a_hood_without_the_new_fields_keeps_the_card_text():
+    operation = build_etk(config(hood()), [HOOD_CARD])["operations"][0]
+    assert texts(operation) == [step.text for step in HOOD_CARD.steps]

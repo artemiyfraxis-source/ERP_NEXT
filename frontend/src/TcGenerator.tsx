@@ -21,6 +21,9 @@ import {
   SHRINK_LEN_MM_,
   JACKET_SHRINK_LEN_MM_,
   JACKET_STRIP_MM_,
+  SHIELD_METHOD_OPTIONS_,
+  type ShieldMethod,
+  shieldShare_,
   WRAP_SLOTS_,
   addEndpoint,
   applyGrapherGroups,
@@ -1411,6 +1414,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const coresHere = gen.activeWires_().filter((w) => routedSet.has(w.idx)).reduce((s, w) => s + gen.endUnits_(ep, w) + gen.shieldPinsAt_(ep, w).length, 0);
     // Двойной обжим в отдельных контактах: два провода — один терминал.
     const termCount = ep.double ? Math.ceil(coresHere / gen.epPer_(ep)) : Math.max(0, coresHere - gen.epDoublePins_(ep).length);
+    // Коаксиал и оплётки на контакты (G4, правила 3): разделка оболочка / оплётка / диэлектрик и контакты оплёток.
+    const rules3 = gen.groupRules_() && !crimp;
+    const coaxHere = rules3 && gen.activeWires_().some((w) => routedSet.has(w.idx) && gen.isCoaxWire_(w));
+    const braidsHere = rules3 ? gen.activeWires_().filter((w) => routedSet.has(w.idx)).reduce((sum, w) => sum + gen.shieldCount_(w), 0) : 0;
+    const bundle = braidsHere > 0 ? gen.shieldBundle_(ep) : null;
+    // Карта пайки: выбранная у конца; по правилам 3 — и узнанная по артикулу или серии (D-Sub HD DS1035-78M — SDR_DB).
+    const sdrCard = gen.groupRules_() ? gen.solderCard_(ep) : ep.sdrTmpl;
     // Концы кабелей в оболочке у этого разъёма: сколько жил здесь, куда остальные, экран и незадействованные жилы.
     const cableLines = gen.cableEnds_(ep.side).filter((x) => x.eps.includes(ep)).map((x) => {
       const total = gen.unitCount_(x.w);
@@ -1426,7 +1436,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       });
       // Экран на контакте — у своего разъёма «на контакт N»; не заведён никуда — «скрутить и изолировать» у первого разъёма.
       const shieldHere = x.shieldPins.filter((p) => p.ep === ep).map((p) => p.pin);
-      const shieldIdle = first && x.screened ? Math.max(0, x.shields - x.shieldPins.length) : 0;
+      const shieldIdle = first && x.screened && !bundle ? Math.max(0, x.shields - x.shieldPins.length) : 0;
       return { key: x.w.idx, name: compLabel(x.w.compId), here: gen.endUnits_(ep, x.w), total, others, shieldHere, shieldIdle, idle };
     });
     return <div className="ep-card" key={ep.id}>
@@ -1482,13 +1492,15 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         </> : <Chip checked={ep.double} onChange={(on) => set({ double: on })}>Двойной обжим<small>2 провода в терминал</small></Chip>}
       </div> : <>
         {/* 2РМ / 2РМТ (G2): карточку ставит генератор — строка о ней ниже, у деталей корпуса. */}
-        {!ep.sdrTmpl && trunkOnForm && gen.rm2Card_(ep) ? null : <div className={ep.sdrTmpl ? "ep-sdr" : "ep-sdr tone-warn"}>{ep.sdrTmpl
-          ? <>Паяльный разъём · карточка <span className="code">{ep.sdrTmpl}</span></>
+        {!ep.sdrTmpl && trunkOnForm && gen.rm2Card_(ep) ? null : <div className={sdrCard ? "ep-sdr" : "ep-sdr tone-warn"}>{sdrCard
+          ? <>Паяльный разъём · карточка <span className="code">{sdrCard}</span></>
           : "Тип не распознан — карточку пайки выберите в операциях"}</div>}
         <div className="ep-ter">
           {gen.activeWires_().some((w) => gen.isJacketedCable_(w) && gen.routedWireIdxs_(ep).includes(w.idx)) &&
-            <Field label="Разделка оболочки" className="mid"><NumInput unit="мм" aria-label={`Разделка оболочки ${name}`} value={ep.jacket ?? ""} placeholder={JACKET_STRIP_MM_} onChange={(event) => set({ jacket: event.target.value })} /></Field>}
-          <Field label="Зачистка" className="mid"><NumInput unit="мм" aria-label={`Зачистка ${name}`} value={ep.solderStrip} placeholder="5" onChange={(event) => set({ solderStrip: event.target.value })} /></Field>
+            <Field label="Разделка оболочки" className="mid"><NumInput unit="мм" aria-label={`Разделка оболочки ${name}`} value={ep.jacket ?? ""} placeholder={coaxHere ? "—" : JACKET_STRIP_MM_} onChange={(event) => set({ jacket: event.target.value })} /></Field>}
+          {coaxHere && <Field label="Оплётка" className="mid"><NumInput unit="мм" aria-label={`Оплётка ${name}`} value={ep.shieldStrip ?? ""} placeholder="—" onChange={(event) => set({ shieldStrip: event.target.value })} /></Field>}
+          {coaxHere ? <Field label="Диэлектрик" className="mid"><NumInput unit="мм" aria-label={`Диэлектрик ${name}`} value={ep.solderStrip} placeholder="—" onChange={(event) => set({ solderStrip: event.target.value })} /></Field>
+            : <Field label="Зачистка" className="mid"><NumInput unit="мм" aria-label={`Зачистка ${name}`} value={ep.solderStrip} placeholder="5" onChange={(event) => set({ solderStrip: event.target.value })} /></Field>}
           <Field label="Припуск на пайку" className="mid"><NumInput unit="мм" aria-label={`Припуск на пайку ${name}`} value={ep.solderAllow ?? ""} placeholder="0" onChange={(event) => set({ solderAllow: event.target.value })} /></Field>
           {!ep.tutOff && <Field label="Длина ТУТ" className="mid"><NumInput unit="мм" aria-label={`Длина ТУТ ${name}`} value={ep.tutLen} placeholder="20" onChange={(event) => set({ tutLen: event.target.value })} /></Field>}
           {/* Обёртка: поля ряда узкие (.ep-ter > .gfield), названию трубки нужна ширина. */}
@@ -1500,9 +1512,18 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           <Chip checked={!ep.tutOff} onChange={(on) => set({ tutOff: !on })}>ТУТ на каждый провод</Chip>
           {!ep.tutOff && tutPick.note && <div className="warning-inline" style={{ flexBasis: "100%" }}>ТУТ на чашки: {tutPick.note}. Выберите трубку.</div>}
           <Chip checked={gen.housingOn_(ep)} onChange={(on) => set({ housingOn: on })}>Сборка корпуса после пайки<small>детали корпуса — на кабель до пайки</small></Chip>
-          {trunkOnForm && housingBlock(ep, name, set)}
+          {gen.housingRules_() && housingBlock(ep, name, set)}
         </div>
       </>}
+      {braidsHere > 0 && <div className="ep-ter" aria-label={`Оплётки экранов ${name}`}>
+        {/* Обёртки: поля ряда узкие (.ep-ter > .gfield), списку контактов и способу нужна ширина. */}
+        <div style={{ flex: "1 1 340px", minWidth: 260 }}><Field label="Оплётки на контакты" hint={bundle ? `${braidsHere} шт · ${shieldShare_(braidsHere, bundle.contacts.length)} на контакт` : "пусто — скрутить и изолировать"}>
+          <input aria-label={`Оплётки на контакты ${name}`} autoComplete="off" spellCheck={false} value={ep.shieldContacts ?? ""} placeholder="1, 20, 21…" onChange={(event) => set({ shieldContacts: event.target.value })} /></Field></div>
+        {bundle && <div style={{ flex: "1 1 380px", minWidth: 300 }}><Field label="Способ" hint={bundle.method ? undefined : <span className="tone-danger">не задан — ЭТК не выпускается</span>}>
+          <select aria-label={`Способ присоединения оплёток ${name}`} aria-invalid={!bundle.method || undefined} value={ep.shieldMethod ?? ""} onChange={(event) => set({ shieldMethod: event.target.value as ShieldMethod })}>
+            {SHIELD_METHOD_OPTIONS_.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></Field></div>}
+      </div>}
       {conn && <div className="ep-ter" aria-label={`Термоусадка поверх разъёма ${name}`}>
         <Chip checked={!!ep.shrinkOn} onChange={(on) => set({ shrinkOn: on })}>Термоусадка поверх разъёма<small>на корпус и выход проводов</small></Chip>
         {ep.shrinkOn && <>
@@ -1519,6 +1540,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       {cableLines.map((line) => <div className="ep-cable" key={line.key} aria-label={`Кабель ${line.name} на ${name}`}>
         <span>Кабель <b>{line.name}</b>: жил здесь <b>{line.here}</b> из {line.total}{line.others.length > 0 && ` · остальные — ${line.others.join(", ")}`}</span>
         {line.shieldHere.length > 0 && <span>экран — на контакт <b>{line.shieldHere.join(", ")}</b></span>}
+        {bundle && <span>оплётки — на контакты <b>{bundle.contacts.join(", ")}</b></span>}
         {line.shieldIdle > 0 && <span>экран{line.shieldIdle > 1 ? ` ×${line.shieldIdle}` : ""} — скрутить и изолировать</span>}
         {line.idle.length > 0 && <span className="tone-warn">не задействованы {line.idle.join(", ")} — обрезать и изолировать</span>}
       </div>)}
@@ -1774,7 +1796,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const issueLabel = issuedCard ? `Выпустить ревизию ${card.revision + 1}` : "Выпустить ЭТК";
   // Без права выпуска: у черновика есть «Сохранить черновик ЭТК»; у выданной ЭТК кнопок записи нет — форма
   // сохраняется сама (черновик формы), ревизию выпускает другой.
+  // Оплётки на контакты без способа (G4): способ решает заказчик — черновик сохраняется, выпуск закрыт и принятием не открывается.
+  const braidOpen = manualTab ? [] : gen.shieldMethodOpen_().map((ep) => (ep.label || "").trim() || `${sideRu_(ep.side)}${gen.endpointOrdinal_(ep)}`);
   const why = busy ? "" : blocking ? `Выпуск закрыт: исправьте ${blocking} ${plural(blocking, "блокирующую строку", "блокирующие строки", "блокирующих строк")}`
+    : braidOpen.length && canIssue ? `Выпуск закрыт: не задан способ присоединения оплёток к контактам (${braidOpen.join(", ")})`
     : !canIssue ? (issuedCard ? "Ревизию выпускает сотрудник с правом выпуска ЭТК" : "Выпускает технолог с правом «Техкарты проектов» — сохраните черновик")
       : previewBusy ? "Собираю ЭТК для проверки…" : noChange ? "Изменений нет — новая ревизия не нужна" : "";
   const checkSub = blocking ? `блокирует ${blocking} · осталось ${left}` : left ? `осталось ${left} из ${checks.length}` : checks.length ? `все ${checks.length} проверены` : "замечаний нет";
@@ -2649,7 +2674,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           {status.text && !status.error ? <div className="gen-status">{status.text}</div> : why && <span className="gen-foot-why" role="status">{why}</span>}
           {!issuedCard && <button type="button" className={canIssue ? "secondary" : "primary"} disabled={busy || blocking > 0}
             onClick={() => void release("draft")}>Сохранить черновик ЭТК</button>}
-          {canIssue && <button type="button" className="primary" disabled={busy || blocking > 0 || previewBusy || noChange}
+          {canIssue && <button type="button" className="primary" disabled={busy || blocking > 0 || braidOpen.length > 0 || previewBusy || noChange}
             onClick={issueClick}>{busy ? "Выпускаю…" : issueLabel}</button>}
         </div>}
       </aside>

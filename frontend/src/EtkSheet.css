@@ -67,6 +67,8 @@
 .page-window:has(.etk-sheet-shell) .tc-etk { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .page-window:has(.etk-sheet-shell) .tc-etk > .etk-part { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .page-window:has(.etk-sheet-shell) .tc-etk > .etk-part:has(> .etk-sheet-shell) { display: flex; flex-direction: column; overflow: hidden; }
+/* Генератор в окне листа: своя прокрутка (на 1366 «Проверка» длиннее окна — нижние строки уходили за край без прокрутки). */
+.page-window:has(.etk-sheet-shell) .tc-etk > .etk-part:has(> .gen-pane) { display: block; flex: 1 1 auto; min-height: 0; overflow: auto; }
 .page-window:has(.etk-sheet-shell) .tc-etk > .etk-part[hidden] { display: none; }
 .page-window .etk-sheet-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; gap: 12px; }
 .page-window .etk-sheet-shell > .etk-part { display: contents; }
