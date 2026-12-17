@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectsPage, deleteSummary, kitBatch } from "./ProjectsPage";
 import { productionPlanApi, type KbProgressState } from "./api";
 
@@ -76,7 +76,11 @@ const now = {
 };
 
 describe("ProjectsPage", () => {
+  // Часы цеха стоят на 29.09.2026: даты в тестах (дедлайн 20.10, закупка 06.10) остаются «будущими» в любой год.
+  afterEach(() => { vi.useRealTimers(); });
+
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-29T09:00:00Z") });
     vi.restoreAllMocks();
     localStorage.clear();
     window.history.replaceState({}, "", "/?section=projects");
@@ -1268,12 +1272,12 @@ describe("ProjectsPage", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Снабжение" }));
 
     expect(await screen.findByRole("columnheader", { name: /Без ГРН/ })).toBeTruthy();
-    expect(screen.getByText("12")).toBeTruthy();
+    expect(screen.getByText(/^12\s?шт/)).toBeTruthy();
     const stage = screen.getAllByText("Со склада").find((node) => node.className === "tone-info")!;
     // The chain and where to bind the ГРН stay in the tooltip.
     expect(stage.getAttribute("title")).toContain("Цепочка: Закупка · Готово · без ГРН");
     expect(stage.getAttribute("title")).toContain("ЗК-2 → «Привязать ГРН»");
-    expect(screen.getAllByText("Не хватает 2").some((node) => node.className === "tone-danger")).toBe(true);
+    expect(screen.getAllByText(/^Не хватает$/).some((node) => node.className === "tone-danger")).toBe(true);
     const fromStock = screen.getAllByText("Со склада").find((node) => node.tagName === "DT")!.parentElement!;
     expect(fromStock.querySelector("dd")!.textContent).toBe("1");
     expect(screen.queryByText("не заведено")).toBeNull();
