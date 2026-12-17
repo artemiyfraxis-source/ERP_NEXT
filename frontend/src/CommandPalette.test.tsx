@@ -124,7 +124,7 @@ it("commands are filtered by the sections the user can open", async () => {
   ]);
   const input = screen.getByRole("combobox");
   fireEvent.change(input, { target: { value: "поставщики" } });
-  expect(screen.getAllByRole("option").map((option) => option.querySelector(".palette-title")?.textContent)).toEqual(["Поставщики", "Закупка"]);
+  expect(screen.getAllByRole("option").map((option) => option.querySelector(".palette-title")?.textContent)).toEqual(["Поставщики", "Счета и поставки", "Закупка"]);
   fireEvent.keyDown(input, { key: "Enter" });
   // The purchasing reference books left «Снабжение» (Витя's edit 4): «Справочники → Закупка».
   expect(window.location.search).toBe("?section=purchasingrefs&tab=directory");
@@ -174,7 +174,7 @@ it("a result of a new group says where it lives and opens that place", async () 
   press({ key: "k", code: "KeyK", ctrlKey: true });
   fireEvent.change(await screen.findByRole("combobox"), { target: { value: "кольцевой" } });
   expect(await screen.findByText("База данных → Наконечники")).toBeInTheDocument();
-  fireEvent.click(screen.getByText("Наконечник кольцевой 6 мм"));
+  fireEvent.click(await screen.findByText("Наконечник кольцевой 6 мм"));
   const url = new URL(window.location.href);
   expect([url.searchParams.get("section"), url.searchParams.get("tab"), url.searchParams.get("q")]).toEqual(["references", "lug", "Наконечник кольцевой 6 мм"]);
 });
@@ -314,4 +314,54 @@ it("a query typed on the other layout finds the section and says what the rows a
   expect(titlesOf()[0]).toBe("Склад");
   fireEvent.keyDown(input, { key: "Enter" });
   expect(window.location.search).toBe("?section=stock");
+});
+
+async function typeQuery(principal: Principal, value: string, results: SearchResult[] = [], extra: { variants?: string[]; shown_for?: string | null } = {}) {
+  serve(results, extra);
+  await mount(principal);
+  press({ key: "k", code: "KeyK", ctrlKey: true });
+  const input = await screen.findByRole("combobox");
+  fireEvent.change(input, { target: { value } });
+  return input;
+}
+
+it("SH-05: what was typed leads the other-layout readings", async () => {
+  // «RG» read on the other layout is «кп»: the sections of that reading come after the RG rows, never first.
+  await typeQuery(person({}, "admin"), "RG", [
+    { group: "Склад", title: "RG-316 · лот", subtitle: "", section: "stock", params: { q: "RG-316" }, rank: 2 },
+  ], { variants: ["кп"], shown_for: null });
+  await screen.findByText("RG-316 · лот");
+  const titles = screen.getAllByRole("option").map((option) => option.querySelector(".palette-title")?.textContent);
+  // The «кп» reading (Запросы КП, Закупка) is not offered while «RG» itself found rows.
+  expect(titles[0]).toBe("База данных → Коаксиальные кабели");
+  expect(titles).not.toContain("Запросы КП");
+  expect(titles).not.toContain("Закупка");
+});
+
+it("SH-06: word forms and personal commands are found", async () => {
+  const user = person({ newrequest: "edit", myrequests: "edit", requests: "edit" });
+  for (const [typed, expected] of [["заявка", "Оформить заявку"], ["заявку", "Мои заявки"], ["пароль", "Моя карточка"], ["моя карточка", "Моя карточка"]] as const) {
+    cleanup();
+    await typeQuery(user, typed);
+    const titles = screen.getAllByRole("option").map((option) => option.querySelector(".palette-title")?.textContent);
+    expect(titles, typed).toContain(expected);
+  }
+});
+
+it("the arrow keeps the active row in view", async () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  const rows = Array.from({ length: 30 }, (_, i) => ({ group: "Склад", title: `Лот ${i}`, subtitle: "", section: "stock", params: {}, rank: 2 }));
+  const input = await typeQuery(person({ warehouse: "view" }), "лот", rows);
+  await screen.findByText("Лот 29");
+  scroll.mockClear();
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  await waitFor(() => expect(scroll).toHaveBeenCalledWith({ block: "nearest" }));
+  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+});
+
+it("two sections of one name say where each one is", async () => {
+  await typeQuery(person({ procurement: "view" }), "закупка");
+  const rows = screen.getAllByRole("option").filter((option) => option.querySelector(".palette-title")?.textContent === "Закупка");
+  expect(rows.map((row) => row.querySelector(".palette-sub")?.textContent).sort()).toEqual(["Перейти · Снабжение", "Перейти · Справочники"]);
 });

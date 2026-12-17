@@ -24,7 +24,7 @@ from tests.factories import Actor
 
 NOW = datetime(2026, 10, 6, 10, 0)
 URL = "/api/search"
-ALL = {"procurement": "view", "projects": "view", "warehouse": "view"}
+ALL = {"procurement": "view", "projects": "view", "warehouse": "view", "production": "view"}
 
 
 def fill(model, **fields):
@@ -134,8 +134,8 @@ def test_every_group_answers_and_tells_where_to_go(env):
     assert {"Поставщики", "Строки закупки"} <= groups(suppliers)
     assert titles(suppliers, "Поставщики") == ["Ромашка Электро"]
     commercial = client.get(URL, params={"q": "591"}).json()["results"]
-    assert {"group": "Проекты", "title": "591К.3", "subtitle": "Проект", "section": "projects",
-            "params": {"project": "591К.3"}, "rank": 1} in commercial
+    assert {"group": "Проекты", "title": "591К.3", "subtitle": "в плане, карточки проекта нет",
+            "section": "prodplan", "params": {"q": "591К.3"}, "rank": 1} in commercial
 
 
 def test_words_in_any_order_alias_and_inn(env):
@@ -286,3 +286,32 @@ def test_quantities_read_like_the_screens(env):
     subtitles = {item["title"]: item["subtitle"] for item in client.get(URL, params={"q": "провод"}).json()["results"]}
     assert subtitles["PPM.26.0000002"].endswith("400 м")
     assert subtitles["PPM.26.0000003"].endswith("1 234,5 м")
+
+
+def test_a_plan_only_project_opens_the_plan_not_a_missing_card(env):
+    """SH-07: «614К.1» is open in the plan but has no kitset — «Проекты» would say «в ERP нет»."""
+    client, seed = env
+    seed_all(seed)
+    hits = [item for item in client.get(URL, params={"q": "591К.3"}).json()["results"] if item["group"] == "Проекты"]
+    assert [(item["section"], item["params"], item["subtitle"]) for item in hits] == [
+        ("prodplan", {"q": "591К.3"}, "в плане, карточки проекта нет")]
+    from app.modules.techcards.kitset_infrastructure import KitsetRow
+    seed(fill(KitsetRow, project="591К.3", project_key="591к.3", customer="АО", assemblies=[], version=1))
+    hits = [item for item in client.get(URL, params={"q": "591К.3"}).json()["results"] if item["group"] == "Проекты"]
+    assert [(item["section"], item["params"]) for item in hits] == [("projects", {"project": "591К.3"})]
+
+
+@pytest.mark.parametrize("typed", ["%", "--", "'\"<", " . "])
+def test_a_query_without_letters_or_digits_finds_nothing(env, typed):
+    """SH-19: punctuation alone is not a search."""
+    client, seed = env
+    seed_all(seed)
+    body = client.get(URL, params={"q": typed}).json()
+    assert body["results"] == [] and body["shown_for"] is None
+
+
+def test_a_plan_only_project_is_not_offered_to_one_who_cannot_open_the_plan(env):
+    client, seed = env
+    seed_all(seed)
+    _as({"procurement": "view", "projects": "view", "warehouse": "view"})
+    assert titles(client.get(URL, params={"q": "591К.3"}), "Проекты") == []

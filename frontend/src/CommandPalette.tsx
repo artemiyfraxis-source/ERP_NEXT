@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, type Principal } from "./api";
-import { canSee, hasNavAccess, NAV, openPlace, type Section, type NavCapabilities } from "./navigation";
+import { BLOCKS, canSee, hasNavAccess, NAV, openPlace, type Section, type NavCapabilities } from "./navigation";
 import { REFERENCE_TAB_GROUPS, referenceTabKey } from "./referenceTabs";
 
 /** Глобальный поиск: Ctrl+K или «/» вне поля ввода. Результаты приходят из /api/search уже
@@ -28,6 +28,7 @@ const COMMANDS: Command[] = [
   { label: "УПД", section: "primarydocs", params: { tab: "upd" }, words: "первичная документация документы" },
   // No menu items since Витя's edits 2–3: the register and own requests are one search away.
   { label: "Мои заявки", section: "myrequests", words: "личная карточка" },
+  { label: "Моя карточка", section: "card", words: "профиль пароль пин отпуск документы личная карточка", search: true },
   { label: "Реестр заявок", section: "requests", words: "заявки передать в закупку" },
   { label: "Внутренние проекты", section: "projects", params: { tab: "internal" }, words: "ВП" },
   { label: "Счета (документация)", section: "primarydocs", params: { tab: "invoices" }, words: "счёт оплата платёжка kaiten", search: true },
@@ -94,6 +95,12 @@ function fold(text: string): string {
 
 const WORD_SPLIT = /[^0-9a-zа-я]+/;
 
+/** A long word without its last one or two letters («заявка» → «заявк»), so a word form still finds the section. */
+function stems(word: string): string[] {
+  if (word.length < 5) return [];
+  return [word.slice(0, -1), word.slice(0, -2)].filter((stem) => stem.length >= 4);
+}
+
 /** How well a section answers the typed words (lower is better), null — not at all. One scale with the data rows
  *  (`resultScore`): a section named so leads, one whose name starts so beats a row that merely contains the words;
  *  a section found by its extra words comes after rows named so, a bare substring after everything (SHELL-06). */
@@ -101,10 +108,10 @@ export function commandScore(label: string, words: string, query: string[]): num
   if (!query.length) return null;
   const name = fold(label);
   const haystack = `${name} ${fold(words)}`;
-  if (!query.every((word) => haystack.includes(word))) return null;
+  if (!query.every((word) => haystack.includes(word) || stems(word).some((stem) => haystack.includes(stem)))) return null;
   const typed = query.join(" ");
   if (name === typed || name.split(WORD_SPLIT).filter(Boolean).join(" ") === typed) return 0;
-  const starts = (text: string) => query.every((word) => text.split(WORD_SPLIT).some((part) => part.startsWith(word)));
+  const starts = (text: string) => query.every((word) => text.split(WORD_SPLIT).some((part) => part.startsWith(word) || stems(word).some((stem) => part.startsWith(stem))));
   if (name.startsWith(typed) || starts(name)) return 2;
   if (starts(haystack)) return 4;
   return 6;
@@ -120,7 +127,7 @@ function typing(target: EventTarget | null): boolean {
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
-type Entry = { key: string; group: string; title: string; subtitle: string; go: () => void; score: number };
+type Entry = { key: string; group: string; title: string; subtitle: string; go: () => void; score: number; section: string };
 
 export function CommandPalette({ principal, capabilities = {} }: { principal: Principal; capabilities?: NavCapabilities }) {
   const [open, setOpen] = useState(false);
@@ -206,31 +213,41 @@ export function CommandPalette({ principal, capabilities = {} }: { principal: Pr
     const text = query.trim();
     const list: Entry[] = results.map((result, index) => ({
       key: `r${index}`, group: result.group, title: result.title, subtitle: result.subtitle, go: finish(result.section, result.params),
-      score: resultScore(result),
+      score: resultScore(result), section: result.section,
     }));
     // A typed or scanned GRN opens the warehouse on that lot even before (or without) the server's answer.
     const sees = (section: Section) => NAV.some((item) => item.id === section && hasNavAccess(principal, item, capabilities));
     if (GRN_LIKE.test(text) && sees("stock") && !list.some((entry) => entry.group === "Склад")) {
-      list.push({ key: "grn", group: "Склад", title: text.toUpperCase(), subtitle: "Открыть склад с этой партией", go: finish("stock", { q: text }), score: -1 });
+      list.push({ key: "grn", group: "Склад", title: text.toUpperCase(), subtitle: "Открыть склад с этой партией", go: finish("stock", { q: text }), score: -1, section: "stock" });
     }
     // The text as typed and its other readings from the server («crkfl» → «склад»): a section matches by any of them.
-    const readings = [text, ...(settled === text ? variants : [])].map((reading) => fold(reading).split(/\s+/).filter(Boolean));
+    // The other readings count only when the typed text found no rows (SH-05: «RG» is not «кп»).
+    const useVariants = settled === text && (Boolean(answeredAs) || !results.length);
+    const readings = [text, ...(useVariants ? variants : [])].map((reading) => fold(reading).split(/\s+/).filter(Boolean));
     const typed = readings[0].length > 0;
     for (const command of allCommands()) {
       if (!sees(command.section) || (command.permission && !canSee(principal, command.permission)) || (command.search && !typed)) continue;
       const scores = readings.map((words) => commandScore(command.label, command.words ?? "", words)).filter((score): score is number => score !== null);
       if (typed && !scores.length) continue;
       list.push({
-        key: `c${command.label}`, group: COMMAND_GROUP, title: command.label, subtitle: "Перейти", go: finish(command.section, command.params),
+        key: `c${command.label}`, group: COMMAND_GROUP, title: command.label, subtitle: "Перейти", go: finish(command.section, command.params), section: command.section,
         score: typed ? Math.min(...scores) : 0,
       });
+    }
+    // Two sections of one name («Закупка» in «Снабжение» and in «Справочники») say where each one is.
+    const sameName = (title: string) => list.filter((entry) => entry.group === COMMAND_GROUP && entry.title === title).length > 1;
+    for (const entry of list) {
+      if (entry.group !== COMMAND_GROUP || !sameName(entry.title)) continue;
+      const item = NAV.find((nav) => nav.id === entry.section);
+      const block = BLOCKS.find((candidate) => candidate.id === item?.block);
+      if (block) entry.subtitle = `Перейти · ${block.title}`;
     }
     // Best first; the rows of one group stay together, the group placed by its best row — so the first row is the
     // best match and Enter opens it.
     const ranked = list.map((entry, order) => ({ entry, order })).sort((a, b) => a.entry.score - b.entry.score || a.order - b.order);
     const groupOrder = [...new Set(ranked.map(({ entry }) => entry.group))];
     return groupOrder.flatMap((group) => ranked.filter(({ entry }) => entry.group === group).map(({ entry }) => entry));
-  }, [results, variants, settled, query, principal, capabilities]);
+  }, [results, variants, answeredAs, settled, query, principal, capabilities]);
 
   // Выбор встаёт на первую строку при новом ответе или тексте — при рендере, а не эффектом: эффект после показа ответа
   // мог сбросить уже нажатую стрелку.
@@ -239,6 +256,13 @@ export function CommandPalette({ principal, capabilities = {} }: { principal: Pr
     setShownFor({ results, query });
     setActive(0);
   }
+
+  // The row picked with the arrows stays in the visible part of the list (SH-04).
+  const activeKey = entries[active]?.key;
+  useEffect(() => {
+    if (!open || !activeKey) return;
+    document.getElementById(`palette-${activeKey}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeKey]);
 
   if (!open) return null;
 
