@@ -116,10 +116,14 @@ export function etkFigPot(operation: Row): string {
   s += text(75, 290, "заглушка", "b", "middle") + text(75, 306, "контакты закрыты", "m", "middle");
   s += `<path data-part="body" d="M110,86 H460 V120 H140 V240 H460 V274 H110 Z" fill="#eceff1" stroke="#333" stroke-width="1.8"/>`;
   s += `<rect x="140" y="120" width="60" height="120" fill="#cfd6db" stroke="#333" stroke-width="1.4"/>`;
-  [144, 180, 216].forEach((cy) => { s += `<rect data-part="contact" x="96" y="${cy - 4}" width="150" height="8" rx="3" fill="${METAL}" stroke="#333"/>`; });
   s += `<rect data-part="compound" x="200" y="120" width="190" height="120" fill="url(#figOpCompound)" stroke="#9a6d0a" stroke-width="1.4"/>`;
+  [144, 180, 216].forEach((cy) => { s += `<rect data-part="contact" x="96" y="${cy - 4}" width="150" height="8" rx="3" fill="${METAL}" stroke="#333"/>`; });
+
   s += `<line data-part="level" x1="390" y1="100" x2="390" y2="260" stroke="#9a6d0a" stroke-width="2" stroke-dasharray="6 4"/>`;
-  [144, 180, 216].forEach((cy, i) => { s += wireLine(246, cy, FIG_W - 26, 150 + i * 30, NEUTRAL, 8); });
+  // Провод доходит до хвостовика контакта: пайка принята до заливки — короткое паяное соединение на конце.
+  [144, 180, 216].forEach((cy, i) => {
+    s += wireLine(238, cy, FIG_W - 26, 150 + i * 30, NEUTRAL, 8) + `<ellipse data-part="joint" cx="238" cy="${cy}" rx="10" ry="6" fill="#cfd4d8" stroke="#333"/>`;
+  });
   s += `<line x1="390" y1="96" x2="520" y2="60" stroke="${MUTED}"/>` + chip(524, 60, "уровень — по чертежу", "calc");
   s += `<line x1="380" y1="136" x2="520" y2="104" stroke="${MUTED}"/>` + text(524, 104, "компаунд", "b");
   s += compound ? fitText(524, 122, compound, FIG_W - 540, "m") : chip(524, 120, gapText("компаунд"));
@@ -147,13 +151,13 @@ export function etkFigSdr2rm(operation: Row): string {
     const g = etkHousingSvg(housing as unknown as EtkHousing, 0, 0, 22, byPin);
     const k = Math.min((2 * R) / Math.max(g.w, 1), (2 * R + 10) / Math.max(g.h, 1));
     s += `<g data-part="face" data-layout="known" transform="translate(${f(cx - (g.w * k) / 2)},${f(cy - R)}) scale(${Math.round(k * 1000) / 1000})">${g.body}</g>`;
-    s += text(cx + 22, cy - R - 6, "ключ", "b");
+    s += text(cx + 24, cy - R - 14, "ключ", "b");
     s += text(cx, cy + R + 34, "цвет — провод в контакте, золотистый — свободный контакт", "m", "middle");
   } else {
     s += `<g data-part="face" data-layout="unknown"><circle cx="${cx}" cy="${cy}" r="${R}" fill="#eceff1" stroke="#333" stroke-width="2"/>` +
       `<circle cx="${cx}" cy="${cy}" r="${R - 20}" fill="#3a4147" stroke="#333"/>` +
       `<rect data-part="key" x="${cx - 10}" y="${cy - R - 2}" width="20" height="18" fill="#fff" stroke="#333"/></g>`;
-    s += text(cx + 20, cy - R - 6, "ключ", "b");
+    s += text(cx + 24, cy - R - 14, "ключ", "b");
     s += `<text x="${cx}" y="${cy - 4}" font-size="15" font-weight="700" fill="#fff" text-anchor="middle" data-note="layout">расположение контактов</text>` +
       `<text x="${cx}" y="${cy + 16}" font-size="15" font-weight="700" fill="#fff" text-anchor="middle">— по чертежу</text>`;
   }
