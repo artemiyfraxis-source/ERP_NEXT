@@ -7,10 +7,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from math import ceil
+from typing import Mapping
 from uuid import UUID
 
 from .domain import (
@@ -263,16 +264,27 @@ def schedule_task(
     shift: WorkShift = DEFAULT_SHIFT,
     max_crew: int = 1,
     replan: bool = False,
+    done: frozenset[UUID] = frozenset(),
+    remaining: Mapping[UUID, Decimal] | None = None,
 ) -> ScheduleVariant:
+    """Вариант плана задания при передаточной партии transfer_batch.
+
+    done — сданные этапы (обход 17.12, PROD-09): не планируются и в вариант не входят, их полуфабрикат уже готов.
+    remaining — штуки операции, которые осталось сделать у начатых этапов (нужное минус сданное): этап планируется
+    только на них и без подготовки (она позади). Без них — всё как раньше: каждый этап на весь тираж."""
     if task.status.value == "Отменено":
         raise ProductionValidationError(f"Задание {task.number} отменено — планировать нельзя")
     if not task.operations:
         raise ProductionValidationError("В задании нет операций")
     occupied = {operator_id: list(intervals) for operator_id, intervals in busy.items()}
+    remaining = remaining or {}
     fixed_ids = {
         operation.id for operation in task.operations
-        if not replan and operation.operator_ids and operation.planned_start and operation.planned_finish
+        if operation.id not in done
+        and not replan and operation.operator_ids and operation.planned_start and operation.planned_finish
     }
+    if done and all(operation.id in done for operation in task.operations):
+        raise ProductionValidationError(f"Все этапы задания {task.number} сданы — планировать нечего")
     for operation in task.operations:
         if operation.id not in fixed_ids:
             continue
@@ -304,6 +316,8 @@ def schedule_task(
         ]
 
     for operation in network_order(task.operations):
+        if operation.id in done:
+            continue
         if operation.id in fixed_ids:
             placed = ScheduledOperation(
                 operation.id, operation.position, operation.operator_ids,
@@ -331,7 +345,8 @@ def schedule_task(
                 rate = _rate(skills, operation.skill_codes, crew)
                 earliest = max([now, *(needed for _, needed in ready(operation, rate))])
                 plan = plan_operation(
-                    operation=operation, quantity=task.operation_units(operation.id), operator_ids=crew,
+                    operation=replace(operation, setup_seconds=Decimal(0)) if operation.id in remaining else operation,
+                    quantity=remaining.get(operation.id, task.operation_units(operation.id)), operator_ids=crew,
                     requested_start=None, earliest_start=earliest,
                     busy={key: tuple(value) for key, value in occupied.items()},
                     holidays=holidays, shift=shift, operator_rate=rate,
@@ -359,19 +374,22 @@ def schedule_task(
         plans[operation.id] = placed
         rates[operation.id] = current_rate
 
-    result = [plans[operation.id] for operation in task.operations]
+    result = [plans[operation.id] for operation in task.operations if operation.id in plans]
     # Первые изделия выходят из финальной операции — той, чей полуфабрикат никто не берёт.
     last_operation = task.final_operation
-    last_plan = plans[last_operation.id]
-    first_duration = ceil(
-        last_operation.setup_seconds
-        + task.operation_units(last_operation.id, min(transfer_batch, task.quantity)) * last_operation.seconds_per_unit
-        / _speed(rates[last_operation.id])
-    )
-    first_ready = min(
-        last_plan.finish,
-        add_work_seconds(last_plan.start, first_duration, holidays, shift),
-    )
+    last_plan = plans.get(last_operation.id)
+    if last_plan is None:
+        first_ready = max(item.finish for item in result)
+    else:
+        first_duration = ceil(
+            last_operation.setup_seconds
+            + task.operation_units(last_operation.id, min(transfer_batch, task.quantity)) * last_operation.seconds_per_unit
+            / _speed(rates[last_operation.id])
+        )
+        first_ready = min(
+            last_plan.finish,
+            add_work_seconds(last_plan.start, first_duration, holidays, shift),
+        )
     start = min(item.start for item in result)
     finish = max(item.finish for item in result)
     if task.deadline and finish.date() > task.deadline:

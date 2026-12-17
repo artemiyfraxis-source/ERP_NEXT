@@ -144,6 +144,13 @@ def share_seconds(
     )
 
 
+def plan_floor(now: datetime, calendar: DispatchCalendar) -> datetime:
+    """Самое раннее, куда сервер ставит новое или сдвинутое окно (обход 17.12, PB-PAST): «сейчас», а вне смены
+    (до начала, в перерыве, после конца, в выходной или праздник) — ближайший рабочий момент. Прошлое не планируется:
+    снятие, назначение, авторасчёт и «Уже сделано» не ставят работу в прошедшие дни."""
+    return next_working_moment(now, calendar.holidays, calendar.shift)
+
+
 def _live(task: ProductionTask) -> bool:
     return task.status is ProductionStatus.RUNNING and not task.handed_to
 
@@ -325,6 +332,41 @@ def place(
     raise ProductionValidationError("Не нашлось окна для операции в пределах календаря")
 
 
+def free_slot(
+    *,
+    tasks: Iterable[ProductionTask],
+    operation: ProductionOperation,
+    operator_ids: tuple[UUID, ...],
+    seconds: int,
+    earliest: datetime,
+    now: datetime,
+    calendar: DispatchCalendar,
+    skills: dict[str, dict[UUID, OperatorSkill]],
+    progress: Progress,
+) -> tuple[datetime, datetime]:
+    """Первое окно бригады не раньше earliest, где она не залезает на уже идущую у кого-то из людей работу (начатую
+    раньше этого момента или по факту — затянувшуюся тоже, от «сейчас») и на отсутствия — как place для одной доли.
+    Работа, что стоит позже, не мешает: её сдвигает reflow."""
+    others = [
+        node for node in nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress)).values()
+        if node.operation.id != operation.id and set(node.operator_ids) & set(operator_ids)
+    ]
+    start = _whole_minute(earliest, calendar)
+    for _ in range(500):
+        finish = add_work_seconds(start, seconds, calendar.holidays, calendar.shift)
+        hits = [
+            node.finish for node in others
+            if node.start < finish and start < node.finish and (node.start < start or node.fixed)
+        ] + [
+            until for operator_id in operator_ids for since, until in calendar.absences.get(operator_id, ())
+            if since < finish and start < until
+        ]
+        if not hits:
+            return start, finish
+        start = _whole_minute(max(hits), calendar)
+    raise ProductionValidationError("Не нашлось окна для операции в пределах календаря")
+
+
 def _whole_minute(moment: datetime, calendar: DispatchCalendar) -> datetime:
     """Рабочий момент с точностью до минуты (вверх): план показывается в часах и минутах."""
     moment = next_working_moment(moment, calendar.holidays, calendar.shift)
@@ -367,6 +409,34 @@ def ready_by_input(
     pieces = consumer.quantity or consumer.task.quantity
     tail = consumer_clock - ceil(Decimal(min(batch, pieces)) * consumer_clock / pieces)
     return max(first, rewind_clock(last, tail, holidays, shift))
+
+
+def inputs_ready(
+    *,
+    tasks: Iterable[ProductionTask],
+    task: ProductionTask,
+    operation: ProductionOperation,
+    operator_ids: tuple[UUID, ...],
+    quantity: int | None,
+    now: datetime,
+    calendar: DispatchCalendar,
+    skills: dict[str, dict[UUID, OperatorSkill]],
+    progress: Progress,
+) -> datetime | None:
+    """Самый ранний старт операции по её входам с их нынешними окнами (ready_by_input по каждой стрелке); None — у
+    входов нет плана. Окно, перенесённое из прошлого в «сейчас», не встаёт раньше полуфабриката, который ещё делают."""
+    nodes = nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress))
+    span = clock_seconds(share_seconds(task, operation, quantity, operator_ids, skills), calendar.shift)
+    consumer = Node((operation.id, None), task, operation, operator_ids, quantity, now, now, False)
+    readies = []
+    for edge in operation.inputs:
+        windows = [
+            (node, (node.start, node.finish)) for node in nodes.values()
+            if node.task.id == task.id and node.operation.id == edge.input_operation_id
+        ]
+        if windows:
+            readies.append(ready_by_input(consumer, span, edge, windows, calendar))
+    return max(readies, default=None)
 
 
 def _network_order(
@@ -418,6 +488,7 @@ def reflow(
     опоздал вход на час — сборка уходит на час, а не остаётся на месте и не встаёт «после конца». Новая доля связь по
     схеме не двигает: следующий этап той же сборки мог нарочно идти внахлёст."""
     holidays, shift = calendar.holidays, calendar.shift
+    floor = plan_floor(now, calendar)
     nodes = nodes_of(tasks, progress, LoadClock(now, calendar, skills, progress))
     old = {key: (node.start, node.finish) for key, node in nodes.items()}
     placed: set[NodeKey] = set()
@@ -485,9 +556,10 @@ def reflow(
             )
         assert lower is not None
         if lower > start:
-            target = lower
+            # Сдвинутое окно — не раньше «сейчас» по смене: цепочка от окна в прошлом не остаётся просроченной.
+            target = max(lower, floor)
         elif pullable:
-            target = max(lower, now)
+            target = max(lower, floor)
             if target >= start:
                 continue
         else:

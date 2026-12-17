@@ -915,6 +915,7 @@ def _close_open_work(
 def _enter_output(
     task: ProductionTask, operation: ProductionOperation, worker: Actor, good: Decimal,
     command: ManualOutputCommand, uow: ExecutionUnitOfWork, filled: list[ProductionBox], closed: list[str],
+    moved: list[str] | None = None,
 ) -> tuple[ProductionBox, ProductionOutput]:
     if getattr(uow, "cutting", None) is not None:
         uow.cutting.assert_standalone(operation.id)
@@ -946,7 +947,7 @@ def _enter_output(
         fill = need - have
         if source.output_unit == PIECES:
             fill = fill.to_integral_value(rounding=ROUND_CEILING)
-        box, _ = _enter_output(task, source, command.actor, fill, command, uow, filled, closed)
+        box, _ = _enter_output(task, source, command.actor, fill, command, uow, filled, closed, moved)
         filled.append(box)
         sources.append(box)
     if short:
@@ -988,27 +989,34 @@ def _enter_output(
         _made(item) for item in uow.outputs.active_for_tasks((task.id,))
         if item.operation_id == operation.id and item.operator_id == worker.id
     ), Decimal(0))
-    record_fact(
+    lines = record_fact(
         uow, task_id=task.id, operation_id=operation.id, operator_id=worker.id,
         actor=command.actor, now=command.now, mine=mine / factor, total=(done + good) / factor,
     )
+    if moved is not None:
+        moved.extend(line for line in lines if line not in moved)
     # Штуки монтажника записаны — его открытая работа по этапу закрывается; этап сдан целиком — у всех на нём.
     _close_open_work(task, operation, operation.operator_ids if done + good >= required else (worker.id,), command, uow, closed)
     return output_box, output
 
 
-def record_manual_output(command: ManualOutputCommand, uow: ExecutionUnitOfWork) -> tuple[ProductionBox, ProductionOutput, tuple[ProductionBox, ...], tuple[str, ...]]:
+def record_manual_output(
+    command: ManualOutputCommand, uow: ExecutionUnitOfWork, moved: list[str] | None = None,
+) -> tuple[ProductionBox, ProductionOutput, tuple[ProductionBox, ...], tuple[str, ...]]:
     """Готовые штуки этапа без терминала: коробка сданных, входы — из коробок этапов-входов задания (старые первыми).
     Журнал времени не пишется: времени работы нет, «факт / норма» монтажника эти штуки не трогают. Ошибся —
     коробку возвращают и исправляют, как любую сдачу. Открытая работа, которую закрыли эти штуки, отменяется.
-    Возвращает коробку, запись, коробки отбитых входов и чья открытая работа снята."""
+    Возвращает коробку, запись, коробки отбитых входов и чья открытая работа снята; в moved (если передан) —
+    строки «Сдвинуто: …» о работе, которую переставил остаток доли (обход 17.12, PROD-17)."""
     with uow:
-        result = enter_manual_output(command, uow)
+        result = enter_manual_output(command, uow, moved)
         uow.commit()
         return result
 
 
-def enter_manual_output(command: ManualOutputCommand, uow: ExecutionUnitOfWork) -> tuple[ProductionBox, ProductionOutput, tuple[ProductionBox, ...], tuple[str, ...]]:
+def enter_manual_output(
+    command: ManualOutputCommand, uow: ExecutionUnitOfWork, moved: list[str] | None = None,
+) -> tuple[ProductionBox, ProductionOutput, tuple[ProductionBox, ...], tuple[str, ...]]:
     """Ввод готовых внутри открытой единицы работы, без коммита: тот же путь для «Уже сделано» по заданию и по КБ
     без задания на доске мастера (задание создаётся там же, одной транзакцией — board.record_board_output)."""
     lock_reflow_projects(uow, (command.task_id,), command.now)
@@ -1027,7 +1035,7 @@ def enter_manual_output(command: ManualOutputCommand, uow: ExecutionUnitOfWork) 
         raise ProductionValidationError("Готовых — целое число штук больше нуля")
     filled: list[ProductionBox] = []
     closed: list[str] = []
-    box, output = _enter_output(task, operation, _worker(command), good, command, uow, filled, closed)
+    box, output = _enter_output(task, operation, _worker(command), good, command, uow, filled, closed, moved)
     return box, output, tuple(filled), tuple(closed)
 
 
