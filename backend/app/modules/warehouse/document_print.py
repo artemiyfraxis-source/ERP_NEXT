@@ -28,7 +28,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, String, Text, Uuid,
-    delete, func, select, text, true, update,
+    delete, false, func, select, text, true, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
@@ -68,6 +68,8 @@ class DocumentPrintJobRow(Base):
         CheckConstraint("source IN ('upload', 'test', 'scan', 'passport')", name="ck_document_print_job_source"),
         # 0231: a passport is always printed in colour.
         CheckConstraint("source <> 'passport' OR color", name="ck_document_print_job_passport_color"),
+        # 0267: a passport is always a duplex sheet.
+        CheckConstraint("source <> 'passport' OR duplex", name="ck_document_print_job_passport_duplex"),
         CheckConstraint("trim(title) <> ''", name="ck_document_print_job_title"),
         CheckConstraint("length(pdf) BETWEEN 1 AND 20971520", name="ck_document_print_job_pdf"),
         CheckConstraint("length(sha256) = 64", name="ck_document_print_job_sha256"),
@@ -113,6 +115,9 @@ class DocumentPrintJobRow(Base):
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # 0231 (owner 02.12.2026): цветная (TRUE) или ч/б печать; агент — SumatraPDF color / monochrome или драйвер.
     color: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    # 0267 (owner 17.12.2026): двусторонняя печать (переворот по длинной стороне); прежние задания — как печатались
+    # (двусторонними были только паспорта).
+    duplex: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
 
 class PassportPrinterRow(Base):
@@ -212,6 +217,13 @@ def test_page(printer: str, pc: str, who: str, now: datetime) -> bytes:
     return bytes(pdf.output())
 
 
+def duplex_of(duplex: bool | None, pages: int, source: str) -> bool:
+    """Двусторонняя ли печать: паспорт — всегда; иначе как выбрано, а не выбрано — двусторонняя от 2 страниц."""
+    if source == "passport":
+        return True
+    return pages >= 2 if duplex is None else bool(duplex)
+
+
 def _printer(session, machine_id: str, printer: str, now: datetime):
     from .devices import PrinterRow
 
@@ -222,7 +234,7 @@ def _printer(session, machine_id: str, printer: str, now: datetime):
 
 def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, source: str, copies: int, actor,
             now: datetime, key: str | None = None, request: str | None = None, color: bool = True,
-            wait_for_printer: bool = False) -> dict:
+            duplex: bool | None = None, wait_for_printer: bool = False) -> dict:
     """One PDF to the МФУ's queue (`key` / `request` — the retry key and the request's fingerprint, see `queued`).
     WarehouseValidationError — the printer is not reported now (unless `wait_for_printer`: the job then waits in the
     queue and the agent takes it when the printer is reported again), too many sheets, not a printable PDF."""
@@ -244,7 +256,8 @@ def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, sourc
                                   title=title, source=source, pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(),
                                   pages=pages, copies=copies, target_machine_id=machine_id, target_printer=printer,
                                   status="pending", error="", idempotency_key=key or None,
-                                  fingerprint=request if key else None, color=bool(color) or source == "passport")
+                                  fingerprint=request if key else None, color=bool(color) or source == "passport",
+                                  duplex=duplex_of(duplex, pages, source))
         session.add(row)
         session.flush()
         view = _view(row)
@@ -253,7 +266,7 @@ def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, sourc
 
 
 def enqueue_all(uow, *, machine_id: str, printer: str, parts: list[tuple[bytes, str, str, str]], source: str, copies: int,
-                actor, now: datetime, color: bool) -> list[dict]:
+                actor, now: datetime, color: bool, duplex: bool = False) -> list[dict]:
     """Several PDFs `(pdf, title, retry key, request fingerprint)` to one МФУ queue in ONE transaction — all or none
     («Печать чертежей» проекта, 09.12.2026: part 2 refused must not leave part 1 printing). The i-th job is created at
     now + i µs, so the agent (`claim`, oldest first) takes them in order. Errors as `enqueue`; IntegrityError — a twin
@@ -280,7 +293,8 @@ def enqueue_all(uow, *, machine_id: str, printer: str, parts: list[tuple[bytes, 
                                     created_by=actor.name[:255] or "—", requester_id=actor.id, title=title, source=source,
                                     pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(), pages=pages, copies=copies,
                                     target_machine_id=machine_id, target_printer=printer, status="pending", error="",
-                                    idempotency_key=key, fingerprint=request, color=bool(color))
+                                    idempotency_key=key, fingerprint=request, color=bool(color),
+                                    duplex=duplex_of(duplex, pages, source))
                 for position, (pdf, title, key, request, pages) in enumerate(checked, start=1)]
         session.add_all(rows)
         session.flush()
@@ -362,7 +376,7 @@ def claim(uow, *, machine_id: str, token_id: UUID, printers: list[str], now: dat
                 # A passport is one duplex sheet in colour (agent 2.13.7); colour or ч/б as chosen (0231, agent 2.13.8).
                 result = {"id": str(row.id), "attempt": attempt, "printer": row.target_printer, "title": row.title,
                           "pages": row.pages, "copies": row.copies, "sha256": row.sha256,
-                          "duplex": row.source == "passport", "color": bool(row.color),
+                          "duplex": bool(row.duplex), "color": bool(row.color),
                           "pdf_b64": base64.b64encode(row.pdf).decode("ascii")}
                 break
         uow.commit()
@@ -433,7 +447,7 @@ def cancel(uow, job_id: UUID, now: datetime) -> dict:
 
 def _view(row: DocumentPrintJobRow) -> dict:
     return {"id": str(row.id), "title": row.title, "source": row.source, "pages": row.pages, "copies": row.copies,
-            "color": bool(row.color),
+            "color": bool(row.color), "duplex": bool(row.duplex),
             "printer": row.target_printer, "status": row.status, "error": row.error or "", "by": row.created_by,
             "at": row.created_at.isoformat(), "finished_at": row.finished_at.isoformat() if row.finished_at else None}
 
