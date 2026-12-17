@@ -3,7 +3,7 @@ import { pinoutEnds, pinUnits } from "./pinoutCheck";
 import { DSA, fullHarness } from "./tcGenRealHarness.fixture";
 import { pinConns, pinCountFromName, pinRows, pinSpan, quickPins } from "./tcGenPinTable";
 import {
-  addEndpoint, complexByHand, connDesignation_, GEN_RULES_, initState as initOld, makeGen, updateEndpoint, wireDiaFromRecords, type Comp, type GenData, type GenState,
+  addEndpoint, complexByHand, configDiff_, connDesignation_, GEN_RULES_, initState as initOld, makeGen, updateEndpoint, wireDiaFromRecords, type Comp, type GenData, type GenState,
 } from "./tcGenLogic";
 
 /* 17.12 (технолог на стенде, выдуманные данные той же формы): разъём не из базы в «Сложной сборке» — число контактов и
@@ -134,7 +134,9 @@ describe("«Контакты по порядку» у разъёма (d2)", () =
     const { D, S } = complex24();
     const t = table(D, S);
     expect(quickPins(D, S, t.conns, t.rows, "a1", "1-20")).toMatchObject({ state: S, error: true, note: "Контакт 20 вне разъёма X5: контактов 19" });
-    expect(quickPins(D, S, t.conns, t.rows, "a1", "1, 2, 1")).toMatchObject({ state: S, error: true, note: "Контакт 1 дважды: № 1.1 и № 1.3. Ничего не расставлено." });
+    // Обжимная колодка: два провода в контакт — только подтверждённый двойной обжим.
+    const b = S.endpoints.find((e) => e.side === "B")!.id;
+    expect(quickPins(D, S, t.conns, t.rows, b, "1, 2, 1")).toMatchObject({ state: S, error: true, confirm: true, note: "Контакт 1 дважды: № 1.1 и № 1.3 — если это двойной обжим, подтвердите. Ничего не расставлено." });
     expect(quickPins(D, S, t.conns, t.rows, "a1", "абв").error).toBe(true);
     const b1 = S.endpoints.find((e) => e.side === "B")!.id;
     const own = updateEndpoint(D, S, b1, { pinCount: "40" });
@@ -142,7 +144,13 @@ describe("«Контакты по порядку» у разъёма (d2)", () =
     expect(quickPins(D, own, t2.conns, t2.rows, b1, "1-30").note).toBe("Свободных жил на стороне В — 24, контактов в строке — 30");
     const placed = quickPins(D, S, t.conns, t.rows, "a1", "1\t4").state;
     const t3 = table(D, placed);
-    expect(quickPins(D, placed, t3.conns, t3.rows, "a1", "2\t4").note).toBe("Контакт 4 разъёма X5 занят проводом № 1.1");
+    // Паяльная чашка: второй провод в контакт можно, третий — нет.
+    const two = quickPins(D, placed, t3.conns, t3.rows, "a1", "2\t4");
+    expect(two).toMatchObject({ error: false, note: "Расставлено 1: № 1.2 → контакты 4; 2 провода в чашке: 4" });
+    const t4 = table(D, two.state);
+    expect(t4.rows[0].problems.filter((p) => /занят/.test(p))).toEqual([]);
+    expect(t4.rows[0].notes).toEqual(["2 провода в чашке X5·4"]);
+    expect(quickPins(D, two.state, t4.conns, t4.rows, "a1", "3\t4")).toMatchObject({ error: true, note: "Контакт 4 разъёма X5: 3 провода (№ 1.1, 1.2, 1.3) — больше двух в один контакт нельзя. Ничего не расставлено." });
   });
 });
 
@@ -265,23 +273,30 @@ describe("состав вне операций (b9)", () => {
 });
 
 describe("ревью 1462", () => {
-  it("пересборка без правок: снимок без версии правил собирается как раньше; правка переводит на новые, разница — подсказкой", () => {
+  it("карта без версии правил собирается как раньше и сама не переводится; окно перевода называет каждое отличие сборки", () => {
     const D = data([...BASE, ...TUBES]);
     const old = { ...initOld(D) };
     const a = old.endpoints.find((e) => e.side === "A")!;
     const S0 = updateEndpoint(D, old, a.id, { method: "solder", methodAuto: false, label: "X9" });
     const gen = makeGen(D, S0);
-    // Прежние правила: первая ТУТ состава, «Пайка разъёма А1», состав вне операций не считается.
+    // Прежние правила: первая ТУТ состава, «Пайка разъёма А1», состав вне операций не считается, версии в сборке нет.
     expect(gen.getActiveOps().find((o) => o.opKey === "cutTut")!.tutArt).toBe("ТУТ 12/6мм, черная");
     expect(gen.getActiveOps().map((o) => o.label)).toContain("Пайка разъёма А1 — 2РМ24КПН19Г1В1");
     expect(gen.solderTutPick_(S0.endpoints[0]).note).toBe("");
-    const hint = gen.rulesHint_();
-    expect(hint).toHaveLength(1);
-    expect(hint[0]).toContain("названия операций (4): «Надеть детали корпуса (стороны А и В): детали корпуса А1 (2РМ24КПН19Г1В1)» → «Надеть детали корпуса (стороны А и В): детали корпуса X9 (2РМ24КПН19Г1В1)»");
-    expect(hint[0]).toContain("ТУТ на чашки А1: ТУТ 12/6мм, черная → ТУТ 2/1мм, черная");
+    expect(gen.buildConfig()).not.toHaveProperty("genRules");
+    // Правка формы правил не меняет.
+    expect(makeGen(D, updateEndpoint(D, S0, a.id, { solderStrip: "4" })).buildConfig()).not.toHaveProperty("genRules");
+    const rows = gen.rulesDiff_();
+    expect(rows).toContainEqual(expect.objectContaining({ what: "Операция «Резка ТУТ — 6×83мм (на пайку)»: трубка", before: "ТУТ 12/6мм, черная", after: "ТУТ 2/1мм, черная" }));
+    expect(rows.filter((r) => r.what === "Состав вне операций (в сборку, принять с причиной)").map((r) => r.after)).toEqual(["ТУТ 12/6мм, черная × 0,5 — тут", "ТУТ 40/20мм, черная × 0,1 — тут"]);
+    // Полнота: каждое отличие сборки по новым правилам — строка окна.
     const next = makeGen(D, { ...S0, genRules: GEN_RULES_ });
+    const { genRules, ...after } = next.buildConfig();
+    expect(genRules).toBe(GEN_RULES_);
+    expect(rows.filter((r) => r.path && r.path !== "kitNotInOperations").map((r) => r.path).sort()).toEqual(configDiff_(gen.buildConfig(), after).map((r) => r.path).sort());
+    expect(rows).toContainEqual(expect.objectContaining({ what: "Название операции", before: "Пайка разъёма А1 — 2РМ24КПН19Г1В1", after: "Пайка разъёма X9 — 2РМ24КПН19Г1В1" }));
     expect(next.getActiveOps().find((o) => o.opKey === "cutTut")!.tutArt).toBe("ТУТ 2/1мм, черная");
-    expect(next.rulesHint_()).toEqual([]);
+    expect(next.rulesDiff_()).toEqual([]);
   });
 
   it("выбор трубки у разъёма — только ТУТ состава; ушедшая или чужая строка — вопрос, а не молча другая трубка", () => {
@@ -331,11 +346,15 @@ describe("ревью 1462", () => {
     expect(quickPins(D, S, t.conns, t.rows, "a1", "1\t5\nGND 6\n2\t7")).toMatchObject({ state: S, error: true, note: "Не прочитаны строки: «GND 6» — нужны две колонки: № провода и номер контакта. Ничего не расставлено." });
     // Смесь «1.2» (есть) и «30» (нет ни такого №, ни такой строки) — отказ, ничего не записано.
     expect(quickPins(D, S, t.conns, t.rows, "a1", "1.2\t5\n30\t6")).toMatchObject({ state: S, error: true });
-    const dbl = quickPins(D, S, t.conns, t.rows, "a1", "1\t5\n2\t5");
+    // Обжимная колодка В1: два провода в контакт — подтверждение двойного обжима; три — отказ (было «3 расставлено», а № 3 без контакта).
+    const b = S.endpoints.find((e) => e.side === "B")!.id;
+    const dbl = quickPins(D, S, t.conns, t.rows, b, "1\t3\n2\t3");
     expect(dbl).toMatchObject({ state: S, error: true, confirm: true });
-    const yes = quickPins(D, S, t.conns, t.rows, "a1", "1\t5\n2\t5", { doubles: true });
+    const yes = quickPins(D, S, t.conns, t.rows, b, "1\t3\n2\t3", { doubles: true });
     expect(yes.error).toBe(false);
-    expect(table(D, yes.state).rows.slice(0, 2).map((r) => r.cells.A.text)).toEqual(["X5·5", "X5·5"]);
+    expect(table(D, yes.state).rows.slice(0, 2).map((r) => r.cells.B.text)).toEqual(["X1·3", "X1·3"]);
+    expect(quickPins(D, S, t.conns, t.rows, b, "1\t3\n2\t3\n3\t3", { doubles: true })).toMatchObject({ state: S, error: true,
+      note: "Контакт 3 разъёма X1: 3 провода (№ 1.1, 1.2, 1.3) — больше двух в один контакт нельзя. Ничего не расставлено." });
   });
 
   it("два разъёма никогда не получают одно имя: «X2» у А1 и номер по порядку «X2» у неподписанного А2", () => {

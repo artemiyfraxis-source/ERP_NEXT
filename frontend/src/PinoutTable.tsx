@@ -142,6 +142,7 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
               {endDetails?.(row, "A")}{endDetails?.(row, "B")}
             </td></tr>,
             row.problems.length > 0 && <tr key={`${row.key}!`} className="pt-note"><td /><td colSpan={4}>{row.problems.map((text) => <span className="tone-danger" key={text}>{text}</span>)}</td></tr>,
+            (row.notes?.length ?? 0) > 0 && <tr key={`${row.key}i`} className="pt-note"><td /><td colSpan={4}>{row.notes!.map((text) => <span className="tone-info" key={text}>{text}</span>)}</td></tr>,
           ])}
         </tbody>
       </table>

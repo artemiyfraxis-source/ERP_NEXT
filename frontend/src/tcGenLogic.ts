@@ -1049,6 +1049,46 @@ const qtyNum = (c: Comp) => Number(String(c.qty).replace(",", ".")) || 0;
 /** Версия правил генератора (17.12, PR 1462): обозначение разъёма вместо «А1» и «X9 «X8»» в названиях, ТУТ на чашки по Ø
  *  провода, состав вне операций целиком. Сборка без версии (`GenState.genRules`) идёт по прежним правилам. */
 export const GEN_RULES_ = 2;
+/** Строка окна «Перевести на новые правила»: что (по-русски, с операцией и разъёмом), было, станет; `path` — место в build_config. */
+export type RulesChange = { what: string; before: string; after: string; path: string };
+const RULES_FIELD_RU_: Record<string, string> = { label: "название", branch: "ветвь", tutArt: "трубка", tutName: "трубка, название", tutParts: "отрезки трубок",
+  tutSegs: "отрезки трубки", tutCount: "трубок, шт", shrinkMaterials: "материал усадки", name: "название", item: "что передаётся", marks: "метки",
+  art: "артикул", len: "длина, мм", count: "шт" };
+const rulesText_ = (v: unknown) => (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v)).slice(0, 400);
+/** Отличия двух сборок по листьям: списки операций — по `opKey`, блоки ПФ — по `key`, прочие списки — по месту. */
+export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string> = new Map()): RulesChange[] {
+  const out: RulesChange[] = [];
+  type Ctx = { op?: string; pf?: Map<string, string>; edge?: string };
+  const blocks = (cfg: unknown) => new Map(((((cfg as { route?: { blocks?: Array<{ key: string; name?: string }> } })?.route?.blocks) || []).map((x) => [x.key, x.name || x.key])));
+  const pfNames = blocks(a);
+  const walk = (x: unknown, y: unknown, path: string[], ctx: Ctx) => {
+    if (JSON.stringify(x) === JSON.stringify(y)) return;
+    const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+    if (isObj(x) && isObj(y)) { for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) walk(x[k], y[k], [...path, k], ctx); return; }
+    if (Array.isArray(x) && Array.isArray(y) && x.length === y.length) {
+      x.forEach((item, i) => {
+        const other = y[i] as Record<string, unknown> | undefined;
+        const row = item as Record<string, unknown> | undefined;
+        if (row && typeof row === "object" && "opKey" in row) walk(item, other, [...path, `[${String(row.opKey)}]`], { ...ctx, op: String(row.label || opNames.get(String(row.opKey)) || row.opKey) });
+        else if (row && typeof row === "object" && "key" in row && path[path.length - 1] === "blocks") walk(item, other, [...path, `[${String(row.key)}]`], { ...ctx, op: undefined });
+        else if (row && typeof row === "object" && "from" in row && "to" in row && path[path.length - 1] === "edges") walk(item, other, [...path, `[${i}]`], { ...ctx, edge: `«${pfNames.get(String(row.from)) || row.from}» → «${pfNames.get(String(row.to)) || row.to}»` });
+        else walk(item, other, [...path, `[${i}]`], ctx);
+      });
+      return;
+    }
+    const last = path[path.length - 1] || "";
+    const field = RULES_FIELD_RU_[last] || last;
+    const inner = path.slice(path.findIndex((p) => p.startsWith("[")) + 1).filter((p) => !p.startsWith("[")).map((p) => RULES_FIELD_RU_[p] || p).join(" · ");
+    const what = path[0] === "ops" ? (last === "label" ? "Название операции" : `Операция «${ctx.op}»: ${inner || field}`)
+      : path[0] === "route" && path[1] === "blocks" ? (last === "name" ? "Название ПФ" : `ПФ «${pfNames.get(path[2]?.slice(1, -1) || "") || ""}»: ${field}`)
+        : path[0] === "route" && path[1] === "edges" ? `Стрелка ПФ ${ctx.edge}: ${field}`
+          : path[0] === "connections" ? `Таблица соединений: ${path.slice(1).filter((p) => !p.startsWith("[")).join(" · ")}`
+            : `Параметры сборки: ${path.join(" · ")}`;
+    out.push({ what, before: rulesText_(x), after: rulesText_(y), path: path.join(".") });
+  };
+  walk(a, b, [], {});
+  return out;
+}
 /** Позиционное обозначение разъёма по ЕСКД в подписи формы: «X8», «XS1», «XP12», «Х3» (кириллицей) — оно; название
  *  («GIMBAL», «PWR») и надпись метки («I3», «5») — "" (b2/b3, 17.12). */
 export function connDesignation_(label: string | null | undefined): string {
@@ -5128,7 +5168,10 @@ export function makeGen(D: GenData, S: GenState) {
   }
   /** Конфиг режима + «Контроль ОТК» КБ (общий для всех режимов генератора). */
   function buildConfig(): Record<string, unknown> {
-    const cfg = buildConfigMode_();
+    const cfg0 = buildConfigMode_();
+    // Версия правил генератора — в самой сборке (1462), рядом с остальными полями: и у карты без снимка формы (пакетная
+    // сборка). Нет поля — правила до 17.12; у выданных карт его нет, и пересборка без перевода его не добавляет.
+    const cfg = S.genRules ? { ...cfg0, genRules: S.genRules } : cfg0;
     const otk = otkControl_(S);
     return otk ? { ...cfg, otkControl: otk } : cfg;
   }
@@ -5563,23 +5606,32 @@ export function makeGen(D: GenData, S: GenState) {
       && !used.has(normalizeArt_(c.art || c.name || "")) && !used.has(normalizeArt_(c.name || "")))
       .map((c) => `${c.art || c.name}${String(c.qty ?? "").trim() ? ` × ${String(c.qty).replace(".", ",")}` : ""} — ${(c.type || "").trim().toLowerCase() || "позиция состава"}`);
   }
-  /** Что изменится по правилам 17.12 в форме, собранной по прежним (снимок выданной карты без правок): подсказка на «Проверке»,
-   *  сама сборка не меняется (1462). Новая форма — пусто. */
-  function rulesHint_(): string[] {
+  /** Перевод карты на правила 17.12 (1462): ПОЛНЫЙ список того, что изменится, — обе версии правил на текущей форме. Сборка
+   *  (все поля операций, ПФ, стрелки, соединения — каждое отличие строкой; трубки — с операцией и разъёмом, как их называет
+   *  карта), новые и ушедшие предупреждения, состав вне операций. Форма на новых правилах или не «Межплатная»/«Сложная» — пусто.
+   *  `path` — где отличие в build_config (проверка полноты: каждое отличие сборки — строка здесь). */
+  function rulesDiff_(): RulesChange[] {
     if (newRules_() || (S.tab !== "inter" && S.tab !== "complex")) return [];
-    let mine: OpSpec[], theirs: OpSpec[], unused: string[] = [];
     const next = makeGen(D, { ...S, genRules: GEN_RULES_ });
-    try { mine = getActiveOps(); theirs = next.getActiveOps(); unused = next.validate().unusedOther || []; } catch { return []; }
-    const before = new Map(mine.map((o) => [o.opKey, o.label]));
-    const renamed = theirs.filter((o) => before.has(o.opKey) && before.get(o.opKey) !== o.label);
-    const parts: string[] = [];
-    if (renamed.length) parts.push(`названия операций (${renamed.length}): ${renamed.slice(0, 2).map((o) => `«${before.get(o.opKey)}» → «${o.label}»`).join("; ")}${renamed.length > 2 ? "; …" : ""}`);
-    S.endpoints.filter((e) => e.method === "solder" && !e.tutOff && !!e.connId).forEach((e) => {
-      const was = bomTut_(), will = next.solderTutPick_(e).comp;
-      if (was && will && was !== will) parts.push(`ТУТ на чашки ${endKey_(e)}: ${was.art || was.name} → ${will.art || will.name}`);
-    });
-    if (unused.length) parts.push(`состав вне операций: ${unused.join("; ")}`);
-    return parts.length ? [`По правилам генератора с 17.12 при первой правке формы изменится: ${parts.join("; ")}.`] : [];
+    let before: Record<string, unknown>, after: Record<string, unknown>, warnBefore: string[] = [], warnAfter: string[] = [], unused: string[] = [];
+    let opsBefore: OpSpec[] = [], opsAfter: OpSpec[] = [];
+    try {
+      before = buildConfig();
+      const { genRules: _rules, ...rest } = next.buildConfig();
+      after = rest;
+      opsBefore = getActiveOps(); opsAfter = next.getActiveOps();
+    } catch { return []; }
+    const names = new Map(opsBefore.map((o) => [o.opKey, o.label]));
+    const cfgRows = configDiff_(before, after, names);
+    // Название операции, которого нет в сборке (операция без карточки — в ЭТК не идёт, в списке формы есть), — тоже строкой.
+    const told = new Set(cfgRows.filter((r) => r.path.startsWith("ops.") && r.path.endsWith(".label")).map((r) => r.path.split(".")[1]));
+    const renamed = opsAfter.filter((o) => !told.has(`[${o.opKey}]`) && names.has(o.opKey) && names.get(o.opKey) !== o.label)
+      .map((o) => ({ what: "Название операции", before: names.get(o.opKey) || "", after: o.label, path: "" }));
+    try { const v = validate(); warnBefore = v.error ? [] : v.warnings; } catch { /* предупреждения не посчитались */ }
+    try { const v = next.validate(); warnAfter = v.error ? [] : v.warnings; unused = v.unusedOther || []; } catch { /* то же */ }
+    return [...cfgRows, ...renamed, ...warnAfter.filter((w) => !warnBefore.includes(w)).map((w) => ({ what: "Новое предупреждение", before: "", after: w, path: "" })),
+      ...warnBefore.filter((w) => !warnAfter.includes(w)).map((w) => ({ what: "Предупреждение уйдёт", before: w, after: "", path: "" })),
+      ...unused.map((line) => ({ what: "Состав вне операций (в сборку, принять с причиной)", before: "", after: line, path: "kitNotInOperations" }))];
   }
   function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; unusedKit?: string[]; unusedOther?: string[] } {
     const problems = topologyProblems_();
@@ -5642,7 +5694,7 @@ export function makeGen(D: GenData, S: GenState) {
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,
     coaxBomTut_, coaxCableDiaLookup_, matchCoaxRec_, coaxInfo, coaxMachineAuto_, coaxMachine_, coaxShieldOf_, coaxCableOuterMm_, getActiveOps, templateIdFor, stickTemplates, opRow, buildConfig, validate,
-    wireMarkList_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, solderTutPick_, rulesHint_, designationWarnings_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
+    wireMarkList_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, solderTutPick_, rulesDiff_, newRules_, designationWarnings_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
     defaultJacketShrinkComp_, cableJacketShrink_, jacketShrinkItems_, freeJacketShrinkComp_, housingOn_, housingDefault_, sleeveWarning_,
     /** Разъёмы сторон для меток: обозначение (подпись разъёма, иначе А1/В1) и артикул. */
     kdMarkTubeMm_, kdMarkDiaWarnings_, rotaryMachineWarnings_, markPrinter_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {

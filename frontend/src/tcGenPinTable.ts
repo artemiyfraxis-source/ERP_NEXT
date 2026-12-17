@@ -28,6 +28,8 @@ export type PinRow = {
   cells: Record<Side, PinCell>;
   /** Что не так со строкой — по-русски, рядом со строкой. */
   problems: string[];
+  /** Пояснения без ошибки: «2 провода в чашке X5·3». */
+  notes?: string[];
 };
 
 /** Откуда число контактов разъёма: задано технологом, из базы разъёмов, по названию (подсказка — проверить), не известно. */
@@ -39,7 +41,9 @@ export type PinConn = { id: string; key: string; side: Side; designation: string
   /** Число контактов, набранное технологом (поле разъёма), как есть. */
   own?: string;
   /** Самый большой занятый контакт. */
-  used?: number };
+  used?: number;
+  /** Паяльный разъём: два провода в чашке — не ошибка (1462). */
+  solder?: boolean };
 
 /** Число контактов по названию разъёма (e1, 17.12) — только когда название говорит его однозначно: «50 конт.», «78 pin»,
  *  «DHS-78M», «MF-6F» (число перед M/F/P/S в конце артикула), «2РМТ42КПН50Г2В1В» (2РМ: число контактов перед Г/Ш).
@@ -80,7 +84,8 @@ export function pinConns(ends: PinoutEnd[], S: Pick<GenState, "endpoints">, coun
     const base = counts[end.id] || 0;
     const hint = own || base ? 0 : pinCountFromName(names[end.id] ?? end.conn) || 0;
     const [count, countFrom]: [number, PinCountFrom] = own > 0 ? [own, "own"] : base > 0 ? [base, "base"] : hint > 0 ? [hint, "name"] : [0, ""];
-    return { id: end.id, key: end.key, side: end.side, designation: (ep?.label || "").trim(), conn: end.conn, count, countFrom, own: ownText, used };
+    return { id: end.id, key: end.key, side: end.side, designation: (ep?.label || "").trim(), conn: end.conn, count, countFrom, own: ownText, used,
+      ...(ep?.method === "solder" ? { solder: true } : {}) };
   });
 }
 
@@ -98,6 +103,7 @@ export function pinRows(conns: PinConn[], units: PinUnit[], S: Pick<GenState, "s
     seen.add(u.idx);
     const cells = {} as Record<Side, PinCell>;
     const problems: string[] = [];
+    const notes: string[] = [];
     (["A", "B"] as const).forEach((side) => {
       const sideConns = conns.filter((c) => c.side === side);
       const pins = u.endPins ? u.endPins.filter((p) => p.end.side === side).flatMap((p) => {
@@ -111,7 +117,11 @@ export function pinRows(conns: PinConn[], units: PinUnit[], S: Pick<GenState, "s
       if (pins.length) {
         const [head, ...rest] = pins;
         cell = { side, value: `pin:${head.conn.id}:${head.pin}`, extra: rest.map((p) => `${connName(p.conn)}·${p.pin}`), text: `${connName(head.conn)}·${head.pin}` };
-        pins.forEach(({ conn, pin }) => { if ((dupBy.get(conn.id) || []).includes(pin)) problems.push(`Контакт ${pin} разъёма ${connName(conn)} занят и другим проводом`); });
+        pins.forEach(({ conn, pin }) => {
+          if (!(dupBy.get(conn.id) || []).includes(pin)) return;
+          if (conn.solder) notes.push(`2 провода в чашке ${connName(conn)}·${pin}`);
+          else problems.push(`Контакт ${pin} разъёма ${connName(conn)} занят и другим проводом`);
+        });
       } else if (spliceId) cell = { side, value: `sp:${spliceId}`, extra: [], text: spliceLabel(S, spliceId) };
       else if (joined === "tail" || S.topology?.ends?.some((e) => sameEnd(e.end, end) && e.at.kind === "free")) cell = { side, value: "tail", extra: [], text: "хвост" };
       else {
@@ -123,7 +133,8 @@ export function pinRows(conns: PinConn[], units: PinUnit[], S: Pick<GenState, "s
     });
     if (cells.A.value.startsWith("sp:") && cells.A.value === cells.B.value) problems.push("Оба конца провода в одном сростке");
     if (!cells.A.value && !cells.B.value && !problems.length) problems.push("Провод никуда не идёт");
-    return { key: u.key, idx: u.idx, unit: u.unit, num: u.num, name: u.name, colorName: u.colorName, color: u.color, stripe: u.stripe, length: u.length, first, cells, problems };
+    return { key: u.key, idx: u.idx, unit: u.unit, num: u.num, name: u.name, colorName: u.colorName, color: u.color, stripe: u.stripe, length: u.length, first, cells, problems,
+      ...(notes.length ? { notes } : {}) };
   });
 }
 
@@ -253,31 +264,42 @@ export function quickPins(D: GenData, S: GenState, conns: PinConn[], rows: PinRo
   if (!plan.length) return fail("Нечего расставлять");
   const out = plan.find((p) => conn.count > 0 && p.pin > conn.count);
   if (out) return fail(`Контакт ${out.pin} вне разъёма ${name}: контактов ${conn.count}`);
-  const seen = new Map<number, string>();
-  for (const p of plan) {
-    if (seen.has(p.pin) && !(table && opts.doubles)) {
-      return fail(`Контакт ${p.pin} дважды: № ${seen.get(p.pin)} и № ${p.row.num}${table ? " — если это двойной обжим, подтвердите" : ""}. Ничего не расставлено.`, table);
-    }
-    seen.set(p.pin, p.row.num);
-  }
+  // Провода по контактам: этой строкой и уже стоящие здесь жилы, что строка не трогает.
   const moving = new Set(plan.map((p) => p.row.key));
-  const taken = rows.find((row) => !moving.has(row.key) && !clear.includes(row) && mine(row) && seen.has(Number(row.cells[side].value.split(":")[2])));
-  if (taken) return fail(`Контакт ${taken.cells[side].value.split(":")[2]} разъёма ${name} занят проводом № ${taken.num}`);
+  const staying = rows.filter((row) => !moving.has(row.key) && !clear.includes(row) && mine(row));
+  const at = new Map<number, string[]>();
+  staying.forEach((row) => { const pin = Number(row.cells[side].value.split(":")[2]); at.set(pin, [...(at.get(pin) || []), row.num]); });
+  plan.forEach((p) => at.set(p.pin, [...(at.get(p.pin) || []), p.row.num]));
+  // 1462: больше двух проводов в одном контакте — нельзя; два — в паяльной чашке можно («2 провода в чашке», без отметки
+  // двойного обжима), в обжимном контакте — только двойной обжим, и его подтверждает человек.
+  const solder = S.endpoints.find((e) => e.id === epId)?.method === "solder";
+  const crowded = [...at.entries()].find(([, nums]) => nums.length > 2);
+  if (crowded) return fail(`Контакт ${crowded[0]} разъёма ${name}: ${crowded[1].length} провода (№ ${crowded[1].join(", ")}) — больше двух в один контакт нельзя. Ничего не расставлено.`);
+  const pairs = [...at.entries()].filter(([, nums]) => nums.length === 2);
+  if (pairs.length && !solder && !opts.doubles) {
+    const [pin, nums] = pairs[0];
+    return fail(`Контакт ${pin} дважды: № ${nums.join(" и № ")} — если это двойной обжим, подтвердите. Ничего не расставлено.`, true);
+  }
   let state = S;
   const step = (row: PinRow, value: EndValue) => {
     const g = makeGen(D, state);
     state = applyEnd(D, state, conns, pinUnits(g, state), row, side, value);
   };
   clear.forEach((row) => step(row, ""));
-  const placed = new Set<number>();
+  const placed = new Set<number>(staying.map((row) => Number(row.cells[side].value.split(":")[2])));
   plan.forEach((p) => {
     // Подтверждённый двойной обжим: второй провод в тот же контакт — отметкой двойного (без топологии; с ней — просто контакт).
-    if (placed.has(p.pin) && !state.topology) state = doublePin(D, state, epId, p.row.idx, p.row.unit, p.pin);
-    else step(p.row, `pin:${epId}:${p.pin}`);
+    // Паяльная чашка — просто второй провод в контакт.
+    if (placed.has(p.pin) && !state.topology) {
+      state = doublePin(D, state, epId, p.row.idx, p.row.unit, p.pin);
+      // Чашка — не двойной обжим: отметки двойного у паяльного контакта нет.
+      if (solder) state = { ...state, endpoints: state.endpoints.map((e) => (e.id === epId && e.doublePins ? { ...e, doublePins: e.doublePins.filter((x) => x !== p.pin) } : e)) };
+    } else step(p.row, `pin:${epId}:${p.pin}`);
     placed.add(p.pin);
   });
   const nums = plan.map((p) => p.row.num);
   const pinsText = plan.map((p) => p.pin);
   const range = (list: Array<string | number>) => (list.length > 2 ? `${list[0]}…${list[list.length - 1]}` : list.join(", "));
-  return { state, note: `Расставлено ${plan.length}: № ${range(nums)} → контакты ${range(pinsText)}${clear.length ? `, снято ${clear.length}` : ""}${header ? `; строка «${header}» пропущена — шапка` : ""}`, error: false };
+  const cups = solder && pairs.length ? `; 2 провода в чашке: ${pairs.map(([pin]) => pin).join(", ")}` : "";
+  return { state, note: `Расставлено ${plan.length}: № ${range(nums)} → контакты ${range(pinsText)}${clear.length ? `, снято ${clear.length}` : ""}${cups}${header ? `; строка «${header}» пропущена — шапка` : ""}`, error: false };
 }
