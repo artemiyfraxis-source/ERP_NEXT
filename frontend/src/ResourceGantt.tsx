@@ -417,7 +417,7 @@ export function ResourceGantt(props: ResourceGanttProps) {
       aria-label={sameKb ? `${kb} · ${works(bars.length)}` : `${works(bars.length)} в одно время`} aria-haspopup="dialog" aria-expanded={popup === id}
       onClick={(event) => { if (pickMode) return; event.stopPropagation(); setPopup(popup === id ? null : id); }}>
       {sameKb
-        ? <><b>{fits(kb) ? kb : bars.length}</b>{fits(kb) && <span className="rb-bar-s">{works(bars.length)}</span>}</>
+        ? <><b>{fits(kb) ? kb : bars.length}</b>{fits(kb) && fits(row.count > 1 ? `${kb} · ${works(bars.length)}` : works(bars.length)) && <span className="rb-bar-s">{works(bars.length)}</span>}</>
         : <b>{fits(works(bars.length)) ? works(bars.length) : bars.length}</b>}
     </button>;
   }
