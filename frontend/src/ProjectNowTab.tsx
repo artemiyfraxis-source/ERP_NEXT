@@ -42,7 +42,8 @@ export function projectShipments(cards: BoardCard[]): Array<{ shipment: Dispatch
 
 /** Список КБ отправки в одну короткую запись: до 4 — как есть, дальше «КБ3, КБ4 +36»; полный список — в подсказке. */
 const KB_SHOWN = 4;
-function kbsText(kbs: string[]) {
+function kbsText(list: string[]) {
+  const kbs = [...list].sort((left, right) => left.localeCompare(right, "ru", { numeric: true }));
   if (!kbs.length) return "—";
   if (kbs.length <= KB_SHOWN) return kbs.join(", ");
   return <span title={kbs.join(", ")}>{kbs.slice(0, 2).join(", ")} +{kbs.length - 2}</span>;

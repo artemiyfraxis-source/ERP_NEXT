@@ -131,14 +131,16 @@ function ofText(part: string | undefined, whole: string | undefined): string {
 export function ProjectsTable({ list, canEdit, open, changed, principal }: {
   list: ProjectList; canEdit: boolean; open: (project: string) => void; changed: () => void; principal: Principal;
 }) {
-  const layout = useProjectsLayout();
+  const wideLayout = useProjectsLayout();
+  // До 1600 px (16″) — раскладка «narrow»: тексты в узких колонках, «Дальше» без прокрутки вбок (PRJ-19).
+  const layout: ProjectsLayout = narrowScreen() ? "narrow" : wideLayout;
   const roomy = layout !== "narrow";
   const lists = { stages: list.stages, terminals: list.terminals, blockers: list.blockers };
   const columns: DataColumn<ProjectRow>[] = [
     // КБ, снятые с заказа, — коротко рядом с номером, без своей колонки: «снята КБ4».
     { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <span className="projects-number"><strong className="tabular">{row.project}</strong>{excludedText(row) && <span className="projects-excluded" title={`Сняты с заказа: ${row.excluded_kbs!.join(", ")}`}>{excludedText(row)}</span>}</span> },
     { key: "customer", title: "Заказчик", value: (row) => row.customer,
-      ...(roomy ? (layout === "huge" ? { wrap: true, maxWidth: 420, minWidth: 160 } : { wrap: true, grow: true, maxWidth: "none", minWidth: layout === "wide" ? 120 : 160 }) : { maxWidth: 125 }) },
+      ...(roomy ? (layout === "huge" ? { wrap: true, maxWidth: 420, minWidth: 160 } : { wrap: true, grow: true, maxWidth: "none", minWidth: layout === "wide" ? 120 : 160 }) : { wrap: true, maxWidth: 170 }) },
     {
       key: "status", title: "Этап", value: (row) => row.status, filter: true,
       // Меню этапа в строке: щелчок по нему не открывает карточку.
@@ -164,7 +166,7 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
     { key: "made", title: "Сделано, шт", value: (row) => ofText(row.made, row.ordered), align: "right", hint: "Изготовлено и принято на склад готовой продукции — по КБ набора, не больше их тиража" },
     { key: "shipped", title: "Отгружено, шт", value: (row) => ofText(row.shipped, row.ordered), align: "right", hidden: narrowScreen(), hint: "Уехало заказчику — по КБ набора, не больше их тиража" },
     {
-      key: "blocker", title: "Блокер", value: (row) => row.blocker, filter: true, wrap: true, ...(roomy ? { grow: true, maxWidth: "none", minWidth: layout === "wide" ? 140 : 320 } : { maxWidth: 230 }),
+      key: "blocker", title: "Блокер", value: (row) => row.blocker, filter: true, wrap: true, ...(roomy ? { grow: true, maxWidth: "none", minWidth: layout === "wide" ? 140 : 320 } : { maxWidth: 200 }),
       render: (row) => (row.blocker ? <span className="projects-blocker" title={row.blocker_text || undefined}><StatusChip status={row.blocker} />{row.blocker_text && <span className="muted">{row.blocker_text}</span>}</span> : <span className="muted">—</span>),
       hint: "Активный блокер; причина — рядом и в подсказке",
     },

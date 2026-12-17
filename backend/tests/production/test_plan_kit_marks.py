@@ -1,4 +1,4 @@
-"""PRJ-08 (17.12.2026): «КБ набрана» берётся из заявки на комплектацию или ручной отметки, а не из этапа «В работе»."""
+"""PRJ-08 (17.12.2026): «КБ набрана» берётся из заявки или ручной отметки; сам этап «В работе» её не ставит, этапы после него — ставят."""
 
 from __future__ import annotations
 
@@ -46,3 +46,24 @@ def test_a_project_without_kbs_is_not_picked_by_its_stage_either():
         PlanEvent(PROJECT, NOW, "Мастер", PLAN_KINDS["stage"], value="В работе"),
     )))
     assert (stage.status, stage.kit) == ("В работе", False)
+
+
+def test_a_stage_after_work_implies_the_kit_without_a_request_from_facts_and_by_hand():
+    """Сделанное, проверенное, отгруженное собрано из комплектующих — и у переносных проектов без заявки в ERP."""
+    key = kit_stage_key(PROJECT, "КБ1")
+    for fact, stage in (("made", "Готово"), ("qc", "ОТК"), ("shipped", "Отгружено")):
+        by_fact = _stage({fact: {key}})
+        assert (by_fact.status, by_fact.kit, by_fact.kits[0].kit) == (stage, True, True), fact
+    for stage in ("Готово", "ОТК", "Упаковано"):
+        by_hand = _stage({}, stage)
+        assert (by_hand.status, by_hand.kit) == (stage, True), stage
+    # «Новый» и ручное «В работе» комплект не подразумевают.
+    assert _stage({}, "Новый").kit is False and _stage({}, "В работе").kit is False
+
+
+def test_a_project_without_kbs_at_a_later_stage_is_picked_and_the_manual_mark_still_wins():
+    stage = project_stage(PROJECT, (), {}, marks=summarize_kit_marks((
+        PlanEvent(PROJECT, NOW, "Мастер", PLAN_KINDS["stage"], value="Готово"),
+    )))
+    assert (stage.status, stage.kit) == ("Готово", True)
+    assert project_markers(stage, {"kit_picked": "нет"}).kit_picked is False

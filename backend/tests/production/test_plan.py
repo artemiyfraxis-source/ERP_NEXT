@@ -135,7 +135,7 @@ def test_kit_stage_carries_techcard_and_kit_facts_under_a_manual_stage():
     ))
     stage = project_stage("708К.4", ("КБ1", "КБ2"), {"tc": {first}, "kit": {first}}, marks=marks)
 
-    # КБ2 «В работе» вручную: этап комплект не набирает (PRJ-08, правило «ЗАГРУЗ» снято) — «КБ набрана» нет, ТК — нет.
+    # КБ2 «В работе» вручную: этап комплект не набирает (PRJ-08, этап «В работе» комплект не набирает) — «КБ набрана» нет, ТК — нет.
     assert [(item.status, item.manual, item.tc, item.kit) for item in stage.kits] == [
         ("Новый", False, True, True),
         ("В работе", True, False, False),
