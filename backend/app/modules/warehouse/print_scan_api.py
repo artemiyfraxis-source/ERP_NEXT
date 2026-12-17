@@ -14,7 +14,7 @@ Label printer (warehouse view; printing goes through the existing `POST /api/sto
 - `POST /api/stock/devices/mfp/{machine_id}/scan` `{scanner, color: color|gray = color, dpi: 150|300|600 = 600, append_to?}`
   (02.12.2026: the card sends only the scanner — colour, the scanner's best resolution up to 600 dpi) → the
   plain scan (never read as a УПД); `GET|DELETE /api/stock/devices/scans/{id}`, `GET …/scans/{id}/file` — the PDF.
-- `POST /api/stock/devices/mfp/{machine_id}/print?printer=&copies=&idempotency_key=&color=` multipart `file` (PDF / JPG / PNG,
+- `POST /api/stock/devices/mfp/{machine_id}/print?printer=&copies=&idempotency_key=&color=&duplex=` multipart `file` (PDF / JPG / PNG,
   ≤ 20 МБ, a picture ≤ 40 Мп); `POST …/print-test` `{printer, idempotency_key}`; `POST /api/stock/devices/scans/{id}/print`
   `{printer, copies, idempotency_key}` (a copy of a scan); `GET|DELETE /api/stock/devices/prints/{id}`. The retry key:
   the same key with the same request answers the job it made, with another request — 409 (`document_print.queued`).
@@ -22,7 +22,8 @@ Label printer (warehouse view; printing goes through the existing `POST /api/sto
 The agent (`labels:print` token, PC-bound, agent 2.12.0+):
 - `POST /api/stock/documents/agent/claim` `{machine_id, printers: [queue…]}` → `{job: {id, attempt, printer, title,
   pages, copies, sha256, duplex, color, pdf_b64} | null}` (`duplex` — an ОТК passport, 0229; `color` — цветная / ч/б
-  печать задания, 0231; `color` в «Печать», «Пробная страница», «Напечатать копию», по умолчанию true);
+  печать задания, 0231; `color` в «Печать», «Пробная страница», «Напечатать копию», по умолчанию true; `duplex` — двусторонняя печать, 0267:
+  паспорт всегда, «Печать» и «Напечатать копию» — как выбрано, не выбрано — от 2 страниц; «Пробная страница» — нет);
 - `POST /api/stock/documents/agent/jobs/{id}/lease` `{machine_id, attempt}` → `{ok, lease_until}`: still printing, every
   30 s; 403 / 409 as below;
 - `POST /api/stock/documents/agent/jobs/{id}/result` `{machine_id, attempt, outcome: spooled|failed, message}` →
@@ -216,6 +217,7 @@ async def print_upload(
     copies: Annotated[int, Query(ge=1, le=document_print.COPIES_MAX)] = 1,
     idempotency_key: Annotated[str | None, Query(min_length=1, max_length=128, pattern=r"\S")] = None,
     color: Annotated[bool, Query()] = True,
+    duplex: Annotated[bool | None, Query()] = None,
 ) -> dict:
     body = await request.body()
     if len(body) > document_print.PDF_LIMIT + UPLOAD_SLACK:
@@ -236,10 +238,10 @@ async def print_upload(
             pdf = document_print.picture_on_a4(content)
         return document_print.enqueue(uow_factory(), machine_id=machine_id, printer=printer, pdf=pdf, title=shown,
                                       source="upload", copies=copies, actor=principal.actor, now=now,
-                                      key=idempotency_key, request=request, color=color)
+                                      key=idempotency_key, request=request, color=color, duplex=duplex)
 
     request = {"source": "upload", "machine_id": machine_id, "printer": printer, "copies": copies, "title": title,
-               "sha256": hashlib.sha256(content).hexdigest(), "color": color}
+               "sha256": hashlib.sha256(content).hexdigest(), "color": color, "duplex": duplex}
     return await run_in_threadpool(lambda: _answer(lambda: document_print.queued(
         uow_factory, actor=principal.actor, key=idempotency_key, request=request, build=build)))
 
@@ -274,6 +276,7 @@ class CopyInput(BaseModel):
     copies: int = Field(default=1, ge=1, le=document_print.COPIES_MAX)
     idempotency_key: RetryKey = None
     color: bool = True
+    duplex: bool | None = None
 
 
 @router.post("/devices/scans/{job_id}/print")
@@ -289,10 +292,11 @@ def print_scan(job_id: UUID, payload: CopyInput, principal: ScanPerson, now: Now
         # The copy goes to a document printer of the PC that scanned it (`enqueue` checks the queue is there now).
         return document_print.enqueue(uow_factory(), machine_id=machine or "", printer=payload.printer, pdf=pdf,
                                       title=title, source="scan", copies=payload.copies, actor=principal.actor, now=now,
-                                      key=payload.idempotency_key, request=request, color=payload.color)
+                                      key=payload.idempotency_key, request=request, color=payload.color,
+                                      duplex=payload.duplex)
 
     request = {"source": "scan", "scan": str(job_id), "printer": payload.printer, "copies": payload.copies,
-               "color": payload.color}
+               "color": payload.color, "duplex": payload.duplex}
     return _answer(lambda: document_print.queued(uow_factory, actor=principal.actor, key=payload.idempotency_key,
                                                  request=request, build=build))
 
