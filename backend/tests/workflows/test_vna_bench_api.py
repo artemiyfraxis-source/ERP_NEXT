@@ -1704,6 +1704,9 @@ def test_adhoc_assembly_is_decided_by_one_measurement(env, monkeypatch, dut_vswr
                                 json={"version": view["session"]["version"], "decision": "accept"}, headers=_csrf(env["admin"]))
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_final"
     response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    if code == "fail":   # владелец 17.12.2026: паспорта нет без годного замера
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "not_passed"
+        return
     assert response.status_code == 200, response.text
     assert response.json()["verdict"] == code
 
@@ -1770,11 +1773,19 @@ def test_a_legacy_adhoc_border_is_re_measured_decided_and_gets_a_passport(env, m
         peaks = [r.result["worst_vswr"] for r in rows]
     assert matings(env, env["ids"]["cable1"]) == 1 + 2   # the ACM calibration + two sweeps
     response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    # Брак контролёра: паспорта нет (владелец 17.12.2026 — только годной сборке).
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "not_passed"
+    with env["sessions"]() as session:   # the same series decided «годно» — the passport with both connections
+        last = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc").order_by(
+            VnaBenchItemRow.created_at.desc(), VnaBenchItemRow.connection_no.desc())).first()
+        last.result = {**last.result, "decision": {**last.result["decision"], "verdict": "pass"}}
+        session.commit()
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
     assert response.status_code == 200, response.text
     passport = response.json()
     assert re.fullmatch(r"\d\d\.\d\d\.\d{4}-[0-9A-F]{6}", passport["adhoc"]["number"])
     assert passport["product"]["factory_number"] is None and passport["certificate"]["order_number"] == ""
-    assert passport["verdict"] == "fail" and passport["checks"][0]["measurement"]["verdict_manual"]
+    assert passport["verdict"] == "pass" and passport["checks"][0]["measurement"]["verdict_manual"]
     assert [row["value"] for row in passport["certificate"]["parameters"]] == ["SMA-C174P", "SMA-C316F", "0,15", "RG-316"]
     # Two connections (first and the re-measure) — their spread goes into the passport (СТО-002 изм. 1 к ред. 3, 12.4.3).
     assert passport["checks"][0]["measurement"]["vswr_spread"] == pytest.approx(max(peaks) - min(peaks))
