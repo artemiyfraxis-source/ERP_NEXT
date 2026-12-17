@@ -387,3 +387,40 @@ def test_usb_families_cover_the_owner_screenshot_articles():
     assert typec["labels"][:2] == ["A1", "A2"] and typec["labels"][-1] == "B12" and len(typec["labels"]) == 24
     assert typec["conf"] == "low" and typec["src"]
     assert housing_of("USB-A")["family"] == "usb-a" and housing_of("USB-C 16P") is None
+
+
+def test_dsub_hd_78_rows_and_numbering_from_the_solder_side():
+    plug, socket = housing_of("DS1035-78M"), housing_of("DS1035-78F")
+    assert plug["family"] == socket["family"] == "dsub-hd" and plug["n"] == 78 and plug["rows"] == 4
+    assert plug["male"] is True and socket["male"] is False
+    assert (plug["pitch"], plug["row_pitch"]) == (2.41, 2.05) and plug["conf"] == "medium" and plug["note"]
+    for layout, reverse in ((plug, True), (socket, False)):
+        grid = layout["grid"]
+        rows = [[pin for pin in row if pin] for row in grid]
+        assert [len(row) for row in rows] == [20, 19, 20, 19]
+        assert sorted(pin for row in rows for pin in row) == list(range(1, 79))  # 78 unique contacts
+        # Row by row: 1-20, 21-39, 40-59, 60-78.
+        first_last = [(1, 20), (21, 39), (40, 59), (60, 78)]
+        assert [(min(row), max(row)) for row in rows] == first_last
+        # Socket wire side reads left to right, plug wire side (mirror) right to left: the plug's 1 is at the top right.
+        assert [(row[0], row[-1]) for row in rows] == [(last, first) if reverse else (first, last) for first, last in first_last]
+    assert plug["grid"] == [list(reversed(row)) for row in socket["grid"]]
+    # Plug, wire side, on the half-pitch grid (39 columns): 1 top right, 20 top left; the short rows sit one half-pitch in.
+    assert plug["grid"][0][-1] == 1 and plug["grid"][0][0] == 20 and plug["grid"][1][-2] == 21 and plug["grid"][1][0] == 0
+    assert plug["grid"][2][-1] == 40 and plug["grid"][3][-2] == 60 and plug["grid"][3][1] == 78
+    assert plug["mate"]["contacts"] == "pin" and socket["mate"]["contacts"] == "socket"
+
+
+def test_dsub_hd_78_found_by_both_names_and_stock_spellings():
+    base = housing_of("DS1035-78M")
+    for article in ("DHS-78M", "dhs78m", "DS1035-78-MBNSISS", "I-DS1035-78M", "DS1035-78MBNSISS"):
+        layout = housing_of(article)
+        assert layout and layout["family"] == "dsub-hd" and layout["grid"] == base["grid"], article
+    assert housing_of("DHS-78F")["male"] is False and housing_of("DS1035-78-FBNSISS")["male"] is False
+    assert housing_of("DHS-44M") is None and housing_of("DS1045-50PA1") is None  # other sizes and the hood are not connectors
+
+
+def test_dsub_hd_does_not_change_the_two_row_dsub():
+    # The dash before the gender letter (stock articles of the 15-contact plug) now resolves; 2-row grids are unchanged.
+    assert housing_of("DS1033-15-FBNSISS-CT")["n"] == 15 and housing_of("DS1033-15-FBNSISS-CT")["rows"] == 2
+    assert housing_of("DS1033-09M")["grid"][0] == [5, 0, 4, 0, 3, 0, 2, 0, 1]

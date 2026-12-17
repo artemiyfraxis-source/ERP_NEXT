@@ -315,7 +315,14 @@ FAMILIES: tuple[dict[str, Any], ...] = (
     {"id": "jae-fix", "title": "JAE FI-X", "pattern": r"^FI-X(\d+)H", "pitch": 1.0, "rows": 1, "order": "row", "start": "TL", "latch": "ramp", "color": "#b9c0c6", "erp_only": True, "conf": "low",
      "note": "на чертеже JAE SJ111287 (FI-X30HL-B) номеров контактов нет — сверить по детали"},
     # D-Sub: two staggered rows; the standard numbering is mirrored between the socket and the pin side.
-    {"id": "dsub", "title": "D-Sub", "pattern": r"^I?-?DS1033-0?(\d+)([FM])|^D-?SUB-?0?(\d+)([FM])|^D[BE]-?0?(9|15|25)([FMPS])", "kind": "dsub", "count_groups": (1, 3, 5), "gender_groups": (2, 4, 6), "pitch": 2.77, "color": "#c9ccd0", "erp_only": True, "conf": "high", "src": "DIN 41652 / IEC 60807-3", "note": "по стандарту D-Sub (номера отлиты на изоляторе): со стороны пайки у вилки контакт 1 справа в широком ряду, у розетки — слева; на чертеже Connfly C-DS1033 номеров нет"},
+    {"id": "dsub", "title": "D-Sub", "pattern": r"^I?-?DS1033-0?(\d+)-?([FM])|^D-?SUB-?0?(\d+)([FM])|^D[BE]-?0?(9|15|25)([FMPS])", "kind": "dsub", "count_groups": (1, 3, 5), "gender_groups": (2, 4, 6), "pitch": 2.77, "color": "#c9ccd0", "erp_only": True, "conf": "high", "src": "DIN 41652 / IEC 60807-3", "note": "по стандарту D-Sub (номера отлиты на изоляторе): со стороны пайки у вилки контакт 1 справа в широком ряду, у розетки — слева; на чертеже Connfly C-DS1033 номеров нет"},
+    # D-Sub HD 78 (Connfly DS1035-78, C-DS1035-78XXXXXX-D rev D, «D-SUB H.D SOLDER TYPE»; DHS-78M is the same part under the name
+    # the shop's specifications use, no maker document for it): four staggered rows of 20 / 19 / 20 / 19 contacts, pitch 2.41, offset
+    # 1.205, row step 2.05 (6.15 across 4 rows), 78 = the code on p. 2. The drawing shows the rows (45.79 = 19 x 2.41 for the short
+    # ones) but prints no numbers: they run row by row, 1-20, 21-39, 40-59, 60-78, wide row on top, as the shop's own assembly
+    # drawings of this plug show them; the HARTING D-Sub HD catalogue (p. 03.13, male 78) agrees on 1 / 78 at opposite ends.
+    # Wire side of the plug (M): 1 at the top RIGHT; of the socket (F): mirrored, 1 top left.
+    {"id": "dsub-hd", "title": "D-Sub HD (78 конт.)", "pattern": r"^I?-?DS1035-?0?(78)-?([FM])|^DHS-?0?(78)([FM])", "kind": "dsub", "count_groups": (1, 3), "gender_groups": (2, 4), "dsub_rows": (20, 19, 20, 19), "pitch": 2.41, "row_pitch": 2.05, "color": "#c9ccd0", "erp_only": True, "conf": "medium", "src": "Connfly C-DS1035-78XXXXXX-D (с. 2); нумерация — HARTING D-Sub HD, каталог с. 03.13", "note": "78 контактов в 4 ряда 20/19/20/19, нумерация по рядам 1-20, 21-39, 40-59, 60-78; со стороны пайки у вилки контакт 1 вверху справа, у розетки — вверху слева; на чертеже Connfly номеров нет, DHS-78M — то же изделие под другим названием"},
     {"id": "deutsch-dt", "title": "Deutsch DT", "pattern": r"^DT0([46])-(\d+)([PS])", "kind": "dt", "count_group": 2, "pitch": 4.0, "rows": 2, "order": "row", "start": "TL", "snake": True, "latch": "lever", "color": "#8d9297", "cavity": "round", "erp_only": True, "conf": "low", "note": "нумерация по кругу; сверить с цифрами на корпусе"},
     {"id": "te-superseal", "title": "TE Superseal 1.5", "pattern": r"^(28210[4-8]|28208[0789]|282090)-1$", "table": {"282104": 2, "282105": 3, "282106": 4, "282107": 5, "282108": 6, "282080": 2, "282087": 3, "282088": 4, "282089": 5, "282090": 6}, "pitch": 3.5, "rows": 1, "order": "row", "start": "TL", "latch": "lever", "color": BLACK, "cavity": "round", "erp_only": True, "conf": "low"},
     {"id": "aviation-gx", "title": "Авиационный GX", "pattern": r"^GX(12|16|20)M?-(\d+)", "kind": "round", "count_group": 2, "round_auto": True, "color": "#b9c0c6", "erp_only": True, "conf": "low",
@@ -624,6 +631,7 @@ MATING_BY_ARTICLE: tuple[tuple[str, str, dict[str, str]], ...] = (
 # Pairs whose two halves differ only by the part number's gender letter: contacts from it, by the family's standard.
 MATING_BY_MALE: dict[str, str] = {
     "dsub": "DIN 41652 / IEC 60807-3: вилка (M) — штыри, розетка (F) — гнёзда",
+    "dsub-hd": "Connfly C-DS1035-78XXXXXX-D, с. 2: M — Male (вилка, штыри), F — Female (розетка, гнёзда)",
 }
 
 
@@ -681,6 +689,7 @@ MATING_PAIRS: tuple[tuple[str, str, str], ...] = (
     ("Hirose DF1B (2 ряда)", "DF1B-10DES-2.5RC", "DF1B-10DEP-2.5RC"),
     ("Сервоконнектор JR", "JR-H-Female", "JR-H-Male"),
     ("D-Sub", "DS1033-09F", "DS1033-09M"),
+    ("D-Sub HD", "DS1035-78F", "DS1035-78M"),
     ("Deutsch DT", "DT04-4P", "DT06-4S"),
     ("TE Superseal 1.5", "282106-1", "282088-1"),
 )
@@ -762,10 +771,11 @@ def _housing_candidate(
             count = int(next((match[index] for index in family["count_groups"] if match[index]), "0"))
             gender = next((match[index] for index in family["gender_groups"] if match[index]), "F").upper()
             male = gender in {"M", "P"}
-            if count not in {9, 15, 25, 37}:
+            sizes = family.get("dsub_rows")
+            if count != (sum(sizes) if sizes else count) or (not sizes and count not in {9, 15, 25, 37}):
                 continue
-            grid = dsub_grid(count, male)
-            return _layout(article, family, alias, count, 2, len(grid[0]), grid, None, male)
+            grid = dsub_grid(count, male, sizes)
+            return _layout(article, family, alias, count, len(grid), len(grid[0]), grid, None, male)
         if family.get("kind") == "dt":
             count = int(match[int(family["count_group"])])
             if count not in DT_LAYOUTS:
@@ -842,7 +852,7 @@ def _layout(
 ) -> dict[str, Any]:
     return {
         "art": str(article or ""), "family": family["id"], "title": family["title"],
-        "pitch": family.get("pitch"), "rows": rows, "cols": columns, "n": count,
+        "pitch": family.get("pitch"), "row_pitch": family.get("row_pitch"), "rows": rows, "cols": columns, "n": count,
         "kind": family.get("kind", "grid"), "color": color or family.get("color", IVORY),
         "latch": family.get("latch", "none"), "cavity": family.get("cavity", "square"),
         "labels": list(family["labels"]) if family.get("labels") else None,
@@ -866,16 +876,18 @@ DT_LAYOUTS: dict[int, tuple[tuple[int, ...], ...]] = {
 }
 
 
-def dsub_grid(count: int, male: bool) -> list[list[int]]:
-    """D-Sub wire (solder-cup) side on a half-pitch grid: the wide row on top, the narrow row offset by half a pitch.
+def dsub_grid(count: int, male: bool, row_sizes: tuple[int, ...] | None = None) -> list[list[int]]:
+    """D-Sub wire (solder-cup) side on a half-pitch grid: the wide row on top, each next row offset by half a pitch.
+    Contacts are numbered row by row (rows of `row_sizes`, default two rows: the wide one, then the narrow one).
     On the mating face of the pin side 1 is top-left; the socket side and every wire side mirror that."""
-    top = (count + 1) // 2
-    columns = top * 2 - 1
-    grid = [[0] * columns for _ in range(2)]
-    for index in range(top):
-        grid[0][index * 2] = index + 1
-    for index in range(count - top):
-        grid[1][index * 2 + 1] = top + index + 1
+    sizes = row_sizes or ((count + 1) // 2, count - (count + 1) // 2)
+    columns = max(sizes) * 2 - 1
+    grid = [[0] * columns for _ in sizes]
+    pin = 0
+    for row, size in enumerate(sizes):
+        for index in range(size):
+            pin += 1
+            grid[row][index * 2 + row % 2] = pin
     # Wire side of the socket (F) reads 1→ from the left; of the pin side (M) — from the right.
     return [list(reversed(row)) for row in grid] if male else grid
 
@@ -893,7 +905,7 @@ CATALOG_SAMPLES: dict[str, str] = {
     "cnlinko-lp12": "LP-12-C04PE", "usb-a": "USB-A", "usb-micro-b": "microUSB 5BM", "usb-c": "USB3.1 TYPE-C 24PM-035", "jst-phd": "PHDR-14VS", "molex-microfit-plug": "43020-0400",
     "molex-microfit-plug-1r": "43640-0400", "molex-clikmate": "5025780600", "molex-picoclasp": "5011892010",
     "molex-picoclasp-1r": "501330-0600", "molex-milligrid": "51110-1051", "hirose-df13": "DF13-4S-1.25C",
-    "hirose-df14": "DF14-4S-1.25C", "hirose-df11": "DF11-8DS-2C", "jae-fix": "FI-X30HL", "dsub": "DS1033-09F",
+    "hirose-df14": "DF14-4S-1.25C", "hirose-df11": "DF11-8DS-2C", "jae-fix": "FI-X30HL", "dsub": "DS1033-09F", "dsub-hd": "DS1035-78M",
     "deutsch-dt": "DT06-4S", "te-superseal": "282106-1", "aviation-gx": "GX12M-4", "dc-barrel": "DC5.5x2.1",
     "lug": "НКИ 1.5-4", "banana": "BANANA 4",
     **CATALOG_FAMILY_SAMPLES,
