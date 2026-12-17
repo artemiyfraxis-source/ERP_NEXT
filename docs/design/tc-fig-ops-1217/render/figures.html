@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Рисунки новых операций листа «У станка» — рендер до кода</title>
+<style>
+  body { margin: 0; background: #f7fafa; font-family: "Open Sans", "Segoe UI", Arial, sans-serif; color: #001a18; }
+  .case { padding: 14px 18px; }
+  .case h2 { font-size: 14px; font-weight: 600; margin: 0 0 6px; color: #3d4a5c; }
+  /* Блок рисунка листа: на 1366 — 990 px, на 2560 — левая колонка листа (~1450 px). */
+  .fig { width: min(1450px, calc(100vw - 376px)); padding: 8px 12px 6px; border: 1px solid #e2e4ea; border-radius: 12px; background: #fff; box-sizing: border-box; }
+  .fig svg { display: block; width: 100%; height: auto; }
+  .box { width: min(1450px, calc(100vw - 376px)); padding: 12px 14px; border: 1px solid #e2e4ea; border-radius: 12px; background: #fff; box-sizing: border-box; }
+  .box h4 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+  .box p { margin: -4px 0 8px; font-size: 13px; color: #5f6b85; }
+  .chunks { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 0 18px; align-items: start; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 5px 10px; border-bottom: 1px solid #e6e9ee; text-align: left; vertical-align: top; }
+  thead th { background: #f1f4f6; color: #3d4a5c; font-size: 13px; font-weight: 600; }
+  td.num { text-align: right; font-weight: 700; }
+  td.lab { font-weight: 700; }
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+  <marker id="figA" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#5f6b85"/></marker>
+  <marker id="mv" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#00807a"/></marker>
+  <pattern id="thread" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(70)"><rect width="6" height="6" fill="#efe3c4"/><line x1="0" y1="0" x2="0" y2="6" stroke="#8a6d2f" stroke-width="2.2"/></pattern>
+  <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" fill="#dfe3e6"/><line x1="0" y1="0" x2="0" y2="7" stroke="#6b747c" stroke-width="1.4"/></pattern>
+  <pattern id="compound" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="#f3d48a"/><circle cx="3" cy="3" r="1" fill="#b98a1e"/><circle cx="8" cy="7" r="1" fill="#b98a1e"/></pattern>
+  <pattern id="wound" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(-60)"><rect width="9" height="9" fill="#3c4247"/><line x1="0" y1="0" x2="0" y2="9" stroke="#8b949b" stroke-width="2"/></pattern>
+</defs></svg>
+
+<!-- А. Нитяной бандаж: два места, расстояние 20 мм, ТУТ ляжет поверх -->
+<div class="case" id="lace"><h2>Нитяной бандаж — оба конца трубки, 20 мм, ТУТ поверх</h2><div class="fig">
+<svg viewBox="0 0 966 300" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="24" font-size="12" fill="#5f6b85">Бандаж на жгуте · где: оба конца трубки ТВ-40 Ø15</text>
+  <text x="950" y="28" font-size="17" font-weight="600" text-anchor="end">× 2 места</text>
+  <!-- жгут -->
+  <g>
+    <rect x="20" y="132" width="926" height="36" rx="16" fill="#9aa3aa" stroke="#333" stroke-width="1.6"/>
+    <line x1="20" y1="140" x2="946" y2="140" stroke="#c0392b" stroke-width="5"/><line x1="20" y1="147" x2="946" y2="147" stroke="#222" stroke-width="5"/>
+    <line x1="20" y1="154" x2="946" y2="154" stroke="#e0b100" stroke-width="5"/><line x1="20" y1="161" x2="946" y2="161" stroke="#2e7d32" stroke-width="5"/>
+  </g>
+  <!-- трубка жгута -->
+  <rect x="210" y="122" width="546" height="56" rx="10" fill="rgba(29,79,145,.22)" stroke="#333" stroke-width="1.8"/>
+  <text x="483" y="114" font-size="15" text-anchor="middle">трубка</text>
+  <!-- бандажи -->
+  <rect x="246" y="116" width="26" height="68" rx="4" fill="url(#thread)" stroke="#5c4716" stroke-width="1.6"/>
+  <rect x="694" y="116" width="26" height="68" rx="4" fill="url(#thread)" stroke="#5c4716" stroke-width="1.6"/>
+  <!-- ТУТ поверх (ждёт) -->
+  <rect x="226" y="108" width="72" height="84" rx="8" fill="none" stroke="#555" stroke-width="1.6" stroke-dasharray="5 3"/>
+  <rect x="668" y="108" width="72" height="84" rx="8" fill="none" stroke="#555" stroke-width="1.6" stroke-dasharray="5 3"/>
+  <!-- размер -->
+  <g><line x1="210" y1="190" x2="210" y2="232" stroke="#5f6b85" stroke-dasharray="3 3"/><line x1="259" y1="190" x2="259" y2="232" stroke="#5f6b85" stroke-dasharray="3 3"/>
+  <line x1="210" y1="226" x2="259" y2="226" stroke="#5f6b85" marker-start="url(#figA)" marker-end="url(#figA)"/>
+  <text x="234" y="250" font-size="15" font-weight="700" text-anchor="middle">20 мм</text></g>
+  <g><line x1="756" y1="190" x2="756" y2="232" stroke="#5f6b85" stroke-dasharray="3 3"/><line x1="707" y1="190" x2="707" y2="232" stroke="#5f6b85" stroke-dasharray="3 3"/>
+  <line x1="707" y1="226" x2="756" y2="226" stroke="#5f6b85" marker-start="url(#figA)" marker-end="url(#figA)"/>
+  <text x="731" y="250" font-size="15" font-weight="700" text-anchor="middle">20 мм</text></g>
+  <text x="300" y="70" font-size="15" font-weight="700">бандаж</text><line x1="290" y1="74" x2="266" y2="114" stroke="#5f6b85"/>
+  <text x="300" y="88" font-size="12" fill="#5f6b85">нитки: Нитки капроновые 93,5 текс</text>
+  <text x="16" y="284" font-size="12" fill="#5f6b85">пунктир — ТУТ 20/10 чёрная: надета на жгут, ляжет поверх бандажа</text>
+</svg></div></div>
+
+<!-- А2. Бандаж: одно место у разветвления, расстояния нет -->
+<div class="case" id="lace-gap"><h2>Нитяной бандаж — одно место, расстояния в карте нет, трубки нет</h2><div class="fig">
+<svg viewBox="0 0 966 240" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="24" font-size="12" fill="#5f6b85">Бандаж на жгуте · где: у разветвления на X3</text>
+  <text x="950" y="28" font-size="17" font-weight="600" text-anchor="end">× 1 место</text>
+  <rect x="20" y="112" width="926" height="36" rx="16" fill="#9aa3aa" stroke="#333" stroke-width="1.6"/>
+  <line x1="20" y1="122" x2="946" y2="122" stroke="#c0392b" stroke-width="5"/><line x1="20" y1="130" x2="946" y2="130" stroke="#222" stroke-width="5"/><line x1="20" y1="138" x2="946" y2="138" stroke="#e0b100" stroke-width="5"/>
+  <rect x="470" y="98" width="26" height="64" rx="4" fill="url(#thread)" stroke="#5c4716" stroke-width="1.6"/>
+  <text x="510" y="70" font-size="15" font-weight="700">бандаж</text><text x="510" y="88" font-size="12" fill="#5f6b85">нитки: Нитки капроновые 93,5 текс</text>
+  <g><rect x="410" y="185" width="190" height="22" rx="11" fill="#eef1f2" stroke="#8a94a0" stroke-width="1.2"/><text x="419" y="200" font-size="12" font-weight="700" fill="#4b5563">расстояние — по чертежу</text></g>
+</svg></div></div>
+
+<!-- Б. Заливка компаундом -->
+<div class="case" id="pot"><h2>Заливка компаундом — разъём в разрезе</h2><div class="fig">
+<svg viewBox="0 0 966 330" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="24" font-size="12" fill="#5f6b85">X2 · разрез · заливка со стороны проводов</text>
+  <text x="950" y="28" font-size="17" font-weight="600" text-anchor="end">× 1 место</text>
+  <!-- заглушка -->
+  <rect x="40" y="96" width="70" height="168" rx="8" fill="url(#hatch)" stroke="#333" stroke-width="1.6"/>
+  <text x="75" y="290" font-size="15" font-weight="700" text-anchor="middle">заглушка</text>
+  <text x="75" y="306" font-size="12" fill="#5f6b85" text-anchor="middle">контакты закрыты</text>
+  <!-- корпус -->
+  <path d="M110,86 H460 V120 H140 V240 H460 V274 H110 Z" fill="#eceff1" stroke="#333" stroke-width="1.8"/>
+  <rect x="140" y="120" width="60" height="120" fill="#cfd6db" stroke="#333" stroke-width="1.4"/>
+  <!-- контакты -->
+  <g fill="#c9a640" stroke="#333"><rect x="96" y="140" width="150" height="8" rx="3"/><rect x="96" y="176" width="150" height="8" rx="3"/><rect x="96" y="212" width="150" height="8" rx="3"/></g>
+  <!-- компаунд -->
+  <rect x="200" y="120" width="190" height="120" fill="url(#compound)" stroke="#9a6d0a" stroke-width="1.4"/>
+  <line x1="390" y1="100" x2="390" y2="260" stroke="#9a6d0a" stroke-width="2" stroke-dasharray="6 4"/>
+  <!-- провода -->
+  <path d="M246,144 C330,144 400,150 940,150" fill="none" stroke="#333" stroke-width="10"/><path d="M246,144 C330,144 400,150 940,150" fill="none" stroke="#c0392b" stroke-width="8"/>
+  <path d="M246,180 C330,180 400,180 940,180" fill="none" stroke="#333" stroke-width="10"/><path d="M246,180 C330,180 400,180 940,180" fill="none" stroke="#222" stroke-width="8"/>
+  <path d="M246,216 C330,216 400,210 940,210" fill="none" stroke="#333" stroke-width="10"/><path d="M246,216 C330,216 400,210 940,210" fill="none" stroke="#e0b100" stroke-width="8"/>
+  <text x="295" y="72" font-size="15" font-weight="700" text-anchor="middle">компаунд</text>
+  <text x="295" y="56" font-size="12" fill="#5f6b85" text-anchor="middle">Компаунд Виксинт ПК-68</text>
+  <line x1="390" y1="96" x2="520" y2="60" stroke="#5f6b85"/>
+  <g><rect x="524" y="49" width="176" height="22" rx="11" fill="#eef1f2" stroke="#8a94a0" stroke-width="1.2"/><text x="533" y="64" font-size="12" font-weight="700" fill="#4b5563">уровень — по чертежу</text></g>
+  <text x="285" y="306" font-size="15" text-anchor="middle">корпус разъёма</text>
+</svg></div></div>
+
+<!-- В. Пайка 2РМ: раскладка известна -->
+<div class="case" id="sdr-known"><h2>Пайка разъёма 2РМ — раскладка контактов в справочнике есть</h2><div class="fig">
+<svg viewBox="0 0 966 330" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="24" font-size="12" fill="#5f6b85">X1 2РМ14КПН4Г1В1 · вид со стороны пайки (чашки к вам)</text>
+  <circle cx="170" cy="175" r="120" fill="#eceff1" stroke="#333" stroke-width="2"/>
+  <circle cx="170" cy="175" r="100" fill="#2b2b2b" stroke="#333"/>
+  <rect x="160" y="52" width="20" height="18" fill="#fff" stroke="#333"/>
+  <text x="190" y="50" font-size="15" font-weight="700">ключ</text>
+  <g><circle cx="130" cy="135" r="20" fill="#c0392b" stroke="#e9eef0" stroke-width="2"/><text x="130" y="141" font-size="17" font-weight="600" fill="#fff" text-anchor="middle">1</text></g>
+  <g><circle cx="210" cy="135" r="20" fill="#222" stroke="#e9eef0" stroke-width="2"/><text x="210" y="141" font-size="17" font-weight="600" fill="#fff" text-anchor="middle">2</text></g>
+  <g><circle cx="210" cy="215" r="20" fill="#e0b100" stroke="#e9eef0" stroke-width="2"/><text x="210" y="221" font-size="17" font-weight="600" fill="#111" text-anchor="middle">3</text></g>
+  <g><circle cx="130" cy="215" r="20" fill="#5a6168" stroke="#e9eef0" stroke-width="2"/><text x="130" y="221" font-size="17" font-weight="600" fill="#fff" text-anchor="middle">4</text></g>
+  <text x="170" y="318" font-size="12" fill="#5f6b85" text-anchor="middle">цвет — провод в контакте, серый — свободен</text>
+  <!-- деталь чашки -->
+  <line x1="350" y1="44" x2="350" y2="310" stroke="#e2e4ea"/>
+  <text x="372" y="56" font-size="12" fill="#5f6b85">Чашка контакта · жила на полную глубину</text>
+  <path d="M390,140 H520 A20,20 0 0 1 520,180 H390 Z" fill="#c9a640" stroke="#333" stroke-width="1.8"/>
+  <rect x="380" y="150" width="140" height="20" fill="#d9a46a" stroke="#333"/>
+  <path d="M540,160 L940,160" stroke="#333" stroke-width="16"/><path d="M540,160 L940,160" stroke="#c0392b" stroke-width="14"/>
+  <rect x="560" y="140" width="90" height="40" rx="8" fill="rgba(255,255,255,.35)" stroke="#555" stroke-width="1.6" stroke-dasharray="5 3"/>
+  <text x="440" y="122" font-size="15" font-weight="700" text-anchor="middle">чашка</text>
+  <text x="605" y="210" font-size="15" font-weight="700" text-anchor="middle">ТУТ 4/2 белая</text>
+  <text x="605" y="228" font-size="12" fill="#5f6b85" text-anchor="middle">ждёт на проводе: надеть до пайки</text>
+  <text x="760" y="140" font-size="15">провод</text>
+</svg></div></div>
+
+<!-- В2. Пайка 2РМ: раскладки нет -->
+<div class="case" id="sdr-unknown"><h2>Пайка разъёма 2РМ — раскладки в справочнике нет</h2><div class="fig">
+<svg viewBox="0 0 966 330" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="24" font-size="12" fill="#5f6b85">X1 2РМТ22Б10Г1В1 · вид со стороны пайки</text>
+  <circle cx="170" cy="175" r="120" fill="#eceff1" stroke="#333" stroke-width="2"/>
+  <circle cx="170" cy="175" r="100" fill="#3a4147" stroke="#333"/>
+  <rect x="160" y="52" width="20" height="18" fill="#fff" stroke="#333"/>
+  <text x="190" y="50" font-size="15" font-weight="700">ключ</text>
+  <text x="170" y="170" font-size="15" font-weight="700" fill="#fff" text-anchor="middle">расположение контактов</text>
+  <text x="170" y="190" font-size="15" font-weight="700" fill="#fff" text-anchor="middle">— по чертежу</text>
+  <line x1="350" y1="44" x2="350" y2="310" stroke="#e2e4ea"/>
+  <text x="372" y="56" font-size="12" fill="#5f6b85">Чашка контакта · жила на полную глубину</text>
+  <path d="M390,140 H520 A20,20 0 0 1 520,180 H390 Z" fill="#c9a640" stroke="#333" stroke-width="1.8"/>
+  <rect x="380" y="150" width="140" height="20" fill="#d9a46a" stroke="#333"/>
+  <path d="M540,160 L940,160" stroke="#333" stroke-width="16"/><path d="M540,160 L940,160" stroke="#7a8691" stroke-width="14"/>
+  <rect x="560" y="140" width="90" height="40" rx="8" fill="rgba(255,255,255,.35)" stroke="#555" stroke-width="1.6" stroke-dasharray="5 3"/>
+  <text x="440" y="122" font-size="15" font-weight="700" text-anchor="middle">чашка</text>
+  <g><rect x="530" y="199" width="160" height="22" rx="11" fill="#fdecea" stroke="#b91c1c" stroke-width="1.2" stroke-dasharray="4 3"/><text x="539" y="214" font-size="12" font-weight="700" fill="#a8231a">трубка — нет в карте</text></g>
+  <text x="760" y="140" font-size="15">провод — по таблице</text>
+</svg></div></div>
+
+<!-- Г. Монтаж патрубка 2РМ -->
+<div class="case" id="housing"><h2>Монтаж патрубка 2РМ — порядок деталей на жгуте</h2><div class="fig">
+<svg viewBox="0 0 966 300" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="24" font-size="12" fill="#5f6b85">X1 2РМТ22Б10Г1В1 · детали на жгуте сдвигаются к разъёму</text>
+  <rect x="20" y="146" width="740" height="28" rx="12" fill="#9aa3aa" stroke="#333" stroke-width="1.6"/>
+  <!-- зажим -->
+  <rect x="130" y="126" width="60" height="68" rx="6" fill="#b0b7bb" stroke="#333" stroke-width="1.8"/><rect x="150" y="112" width="20" height="16" fill="#8a949b" stroke="#333"/>
+  <!-- уплотнение -->
+  <rect x="290" y="132" width="70" height="56" rx="6" fill="url(#wound)" stroke="#333" stroke-width="1.6"/>
+  <!-- патрубок -->
+  <path d="M460,120 H640 L660,104 H700 V216 H660 L640,200 H460 Z" fill="#c8ced3" stroke="#333" stroke-width="1.8"/>
+  <!-- разъём -->
+  <rect x="760" y="96" width="120" height="128" rx="10" fill="#eceff1" stroke="#333" stroke-width="2"/><rect x="880" y="110" width="40" height="100" rx="6" fill="#d7dcdf" stroke="#333" stroke-width="1.6"/>
+  <g stroke="#00807a" stroke-width="2.4" fill="none" marker-end="url(#mv)"><line x1="140" y1="88" x2="240" y2="88"/><line x1="300" y1="88" x2="400" y2="88"/><line x1="520" y1="80" x2="640" y2="80"/></g>
+  <text x="160" y="236" font-size="12" fill="#5f6b85" text-anchor="middle">3</text><text x="160" y="254" font-size="15" font-weight="700" text-anchor="middle">зажим</text><text x="160" y="272" font-size="12" fill="#5f6b85" text-anchor="middle">Зажим 2РМ22</text>
+  <text x="325" y="236" font-size="12" fill="#5f6b85" text-anchor="middle">2</text><text x="325" y="254" font-size="15" font-weight="700" text-anchor="middle">уплотнение</text><text x="325" y="272" font-size="12" fill="#5f6b85" text-anchor="middle">сделано на операции уплотнения</text>
+  <text x="580" y="236" font-size="12" fill="#5f6b85" text-anchor="middle">1</text><text x="580" y="254" font-size="15" font-weight="700" text-anchor="middle">патрубок</text><text x="580" y="272" font-size="12" fill="#5f6b85" text-anchor="middle">Патрубок 2РМ22 прямой</text>
+  <text x="840" y="254" font-size="15" font-weight="700" text-anchor="middle">разъём</text><text x="840" y="272" font-size="12" fill="#5f6b85" text-anchor="middle">пайка принята</text>
+</svg></div></div>
+
+<!-- Д. Уплотнение входа скрученной трубкой -->
+<div class="case" id="seal"><h2>Уплотнение входа кабеля скрученной трубкой — вход патрубка в разрезе</h2><div class="fig">
+<svg viewBox="0 0 966 300" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="24" font-size="12" fill="#5f6b85">X1 · вход жгута в патрубок, разрез</text>
+  <!-- стенки патрубка -->
+  <path d="M520,70 H900 V110 H600 L560,96 H520 Z" fill="url(#hatch)" stroke="#333" stroke-width="1.6"/>
+  <path d="M520,230 H900 V190 H600 L560,204 H520 Z" fill="url(#hatch)" stroke="#333" stroke-width="1.6"/>
+  <!-- жгут -->
+  <rect x="20" y="132" width="900" height="36" rx="14" fill="#9aa3aa" stroke="#333" stroke-width="1.6"/>
+  <line x1="20" y1="141" x2="920" y2="141" stroke="#c0392b" stroke-width="5"/><line x1="20" y1="150" x2="920" y2="150" stroke="#222" stroke-width="5"/><line x1="20" y1="159" x2="920" y2="159" stroke="#e0b100" stroke-width="5"/>
+  <!-- скрученная трубка -->
+  <rect x="500" y="104" width="150" height="28" fill="url(#wound)" stroke="#333" stroke-width="1.4"/>
+  <rect x="500" y="168" width="150" height="28" fill="url(#wound)" stroke="#333" stroke-width="1.4"/>
+  <text x="575" y="258" font-size="15" font-weight="700" text-anchor="middle">скрученная трубка</text>
+  <text x="575" y="276" font-size="12" fill="#5f6b85" text-anchor="middle">Трубка ТВ-40 Ø6</text>
+  <text x="760" y="56" font-size="15" font-weight="700" text-anchor="middle">патрубок</text>
+  <g><rect x="230" y="60" width="250" height="22" rx="11" fill="#eef1f2" stroke="#8a94a0" stroke-width="1.2"/><text x="239" y="75" font-size="12" font-weight="700" fill="#4b5563">положение от торца — по чертежу</text></g>
+  <text x="120" y="120" font-size="15">жгут</text>
+</svg></div></div>
+
+<!-- Е. «× N»: таблица концов -->
+<div class="case" id="group"><h2>Операция «× N»: таблица концов (78 строк)</h2><div class="box" id="gbox">
+<h4>Концы операции × 26</h4><p>обозначение → провод → контакт; 78 проводов</p><div class="chunks" id="chunks"></div></div></div>
+<script>
+  const wires = ["МГТФ 0,2 красный", "МГТФ 0,2 чёрный", "МГТФ 0,2 белый"];
+  const rows = [];
+  for (let i = 1; i <= 26; i += 1) wires.forEach((w, k) => rows.push({ label: `X${i + 10}`, wire: w, pin: String(k + 1) }));
+  const per = Math.ceil(26 / 3) * 3;
+  const chunks = [rows.slice(0, per), rows.slice(per, per * 2), rows.slice(per * 2)];
+  document.getElementById("chunks").innerHTML = chunks.map((part) => `<table><thead><tr><th>Обозначение</th><th>Провод</th><th style="text-align:right">Контакт</th></tr></thead><tbody>${
+    part.map((r, i) => `<tr>${i % 3 === 0 ? `<td class="lab" rowspan="3">${r.label}</td>` : ""}<td>${r.wire}</td><td class="num">${r.pin}</td></tr>`).join("")}</tbody></table>`).join("");
+  const only = new URLSearchParams(location.search).get("case");
+  if (only) document.querySelectorAll(".case").forEach((el) => { if (el.id !== only) el.remove(); });
+</script>
+</body></html>
