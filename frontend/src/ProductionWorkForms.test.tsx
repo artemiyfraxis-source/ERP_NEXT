@@ -811,8 +811,8 @@ describe("обход 17.12: «Задания» оператора", () => {
       });
       const view = render(<ProductionPage principal={fitter} mine />);
       if (expectGroup) {
-        await waitFor(() => expect(view.container.querySelector(".mo-now-group")).not.toBeNull());
-        expect(view.container.querySelector("section.mo-now")).toBeNull();
+        await waitFor(() => expect(view.container.querySelector("section.mo-now.cutting-group")).not.toBeNull());
+        expect(view.container.querySelector("section.mo-now:not(.cutting-group)")).toBeNull();
       } else {
         await waitFor(() => expect(view.container.querySelector("section.mo-now.stopped")).not.toBeNull());
         expect(view.container.querySelector("section.mo-now")).toHaveTextContent("Монтаж ветви");
@@ -903,7 +903,7 @@ describe("обход 17.12: «Задания» оператора", () => {
       return inner(input, init);
     });
     const view = render(<ProductionPage principal={fitter} mine />);
-    await waitFor(() => expect(view.container.querySelector(".mo-now-group")).not.toBeNull());
-    expect(view.container.querySelector("section.mo-now")).toBeNull();
+    await waitFor(() => expect(view.container.querySelector("section.mo-now.cutting-group")).not.toBeNull());
+    expect(view.container.querySelector("section.mo-now:not(.cutting-group)")).toBeNull();
   });
 });

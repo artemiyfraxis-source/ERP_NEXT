@@ -15,7 +15,7 @@ from app.modules.production.plan import PlanEvent, PlanProjectSnapshot
 from app.modules.techcards.kitsets import KitAssembly, Kitset
 from app.shared.http_auth import Principal, authenticated_principal
 from app.workflows import project_deadlines_api
-from app.workflows.project_deadlines_api import blocking_step, forecast_of, slack_state, timing, unassigned_operations
+from app.workflows.project_deadlines_api import blocking_step, forecast_of, slack_state, timing, unassigned_pf
 from tests.factories import Actor
 from tests.production.test_api import issue_card, production_api  # noqa: F401  (fixture)
 
@@ -36,7 +36,7 @@ def _step(**overrides):
     ({"unknown_operations": 3, "next_step": "Изготовить 10 шт"}, ("Задать нормы времени: 3 оп.", "технолог", "techcards")),
     ({"no_etk": True}, ("Выпустить ТК", "технолог", "techcards")),
     ({"next_step": "Набрать комплект", "unassigned": 2}, ("Набрать комплект", "склад", "kitting")),
-    ({"next_step": "Изготовить 40 шт", "unassigned": 2}, ("Распределить 2 оп.", "мастер", "plan")),
+    ({"next_step": "Изготовить 40 шт", "unassigned": 2}, ("Распределить 2 ПФ", "мастер", "plan")),
     ({"next_step": "Запустить в цех"}, ("Запустить в цех", "мастер", "plan")),
     ({"next_step": "Изготовить 40 шт"}, ("Изготовить 40 шт", "цех", "plan")),
     ({"next_step": "Проверить в ОТК"}, ("Проверить в ОТК", "ОТК", "quality")),
@@ -182,7 +182,7 @@ def test_zero_norms_name_the_true_reason_and_the_technologist(production_api):  
     assert (row["step"], row["owner"], row["place"]) == ("Задать нормы времени: 1 оп.", "технолог", "techcards")
 
 
-def test_unassigned_counts_neither_done_nor_cutting_group_operations(production_api):  # noqa: F811
+def test_unassigned_counts_pf_not_done_nor_cutting_group_operations(production_api):  # noqa: F811
     client, _operator = production_api
     card = issue_card("808К.1", "КБ1", OPS)
     assert client.post("/api/production/tasks", headers={"Idempotency-Key": "dl-808"},
@@ -191,9 +191,9 @@ def test_unassigned_counts_neither_done_nor_cutting_group_operations(production_
         tasks = list(uow.production.list())
     first, second = tasks[0].operations
 
-    assert unassigned_operations(tasks, {}, set()) == {"808К.1": 2}
-    assert unassigned_operations(tasks, {first.id: Decimal(10)}, set()) == {"808К.1": 1}  # сделана — не считается
-    assert unassigned_operations(tasks, {first.id: Decimal(10)}, {second.id}) == {}  # группа резки — назначают группой
+    assert unassigned_pf(tasks, {}, set()) == {"808К.1": 1}
+    assert unassigned_pf(tasks, {first.id: Decimal(10)}, set()) == {"808К.1": 1}  # одна сделана, вторая свободна — ПФ ещё не распределена
+    assert unassigned_pf(tasks, {first.id: Decimal(10)}, {second.id}) == {}  # группа резки — назначают группой
 
 
 def test_plan_projects_without_a_project_card_and_issued_work_outside_the_registry(production_api):  # noqa: F811
