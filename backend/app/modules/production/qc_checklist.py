@@ -21,7 +21,15 @@ _INSULATION = re.compile(r"изоляц", re.IGNORECASE)
 _OPERATION_NUMBER = re.compile(r"^\s*(\d+)\.")
 # Контроль самого исполнителя в операции (пробные образцы, «исполнителем — 100 %», «через каждые 50 шт.», первая сборка
 # партии): ОТК его не повторяет на готовом изделии — в чек-лист он не входит, окно показывает его справочно.
-_EXECUTOR = re.compile(r"исполнител|пробн(?!ик)|тестов\w*\s+рез|через\s+кажд|на\s+первой\s+сборке", re.IGNORECASE)
+# Сюда же — испытания тестовых образцов (Pull-test), «выборочный/периодический/межоперационный контроль в партии».
+_EXECUTOR = re.compile(
+    r"исполнител|пробн(?!ик)|тестов\w*\s+(?:рез|образц)|через\s+кажд|на\s+первой\s+сборке|межоперационн|выборочн"
+    r"|периодическ|в\s+процессе\s+(?:выполнения|изготовления)\s+парти|pull-?\s?test",
+    re.IGNORECASE)
+# Вид контроля — метка в начале шага ЭТК («ВИЗУАЛЬНЫЙ КОНТРОЛЬ (…): …»): она решает, под каким видом проверка, а не слово «мм».
+_LABEL_VISUAL = re.compile(r"визуальн", re.IGNORECASE)
+_LABEL_DIMENSIONS = re.compile(r"инструментальн|измерительн", re.IGNORECASE)
+_MAGNIFIER = re.compile(r"^лупа(?:\s+(?:изм\.\s*)?(\d+)\s*[×x])?$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -79,6 +87,39 @@ def _points(items: Sequence[Mapping[str, Any]]) -> list[str]:
 
 def is_executor_control(text: str) -> bool:
     return bool(_EXECUTOR.search(text))
+
+
+def _control_label(item: Mapping[str, Any]) -> str:
+    return str(item.get("text") or "").split(":", 1)[0] if ":" in str(item.get("text") or "") else ""
+
+
+def _regroup(visual: Sequence[Mapping[str, Any]], dimensions: Sequence[Mapping[str, Any]]):
+    """Шаги осмотра и размеров ЭТК → (осмотр, размеры) по метке вида контроля в тексте шага; без метки — как было."""
+    both = [("visual", item) for item in visual] + [("dimensions", item) for item in dimensions]
+    out: dict[str, list[Mapping[str, Any]]] = {"visual": [], "dimensions": []}
+    for kind, item in both:
+        label = _control_label(item)
+        if _LABEL_VISUAL.search(label):
+            kind = "visual"
+        elif _LABEL_DIMENSIONS.search(label):
+            kind = "dimensions"
+        out[kind].append(item)
+    return out["visual"], out["dimensions"]
+
+
+def instruments(tools: Sequence[str]) -> list[str]:
+    """Чем меряют: без «Визуально», без повторов; из луп остаётся самая сильная («Лупа 4×», «Лупа» → «Лупа 10×»)."""
+    found: list[str] = []
+    best: tuple[int, str] | None = None
+    for tool in dict.fromkeys(str(tool).strip() for tool in tools):
+        if not tool or tool.casefold() in ("визуально", "визуальный", "—"):
+            continue
+        magnifier = _MAGNIFIER.match(tool)
+        if magnifier is None:
+            found.append(tool)
+        elif best is None or int(magnifier[1] or 0) > best[0]:
+            best = (int(magnifier[1] or 0), tool)
+    return ([best[1]] if best else []) + found
 
 
 def _split(items: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], list[str]]:
@@ -153,17 +194,20 @@ def _rows(facts: ChecklistFacts) -> tuple[list[dict[str, Any]], list[str]]:
         executor.extend(own)
         return kept
 
-    visual = plans.get("visual")
+    visual, dimensions = plans.get("visual"), plans.get("dimensions")
+    visual_steps, dimension_steps = _regroup(list((visual or {}).get("items") or ()),
+                                             list((dimensions or {}).get("items") or ()))
+    if visual is None and visual_steps:
+        visual = {"items": visual_steps}
     if visual is not None:
-        items = otk_items(list(visual.get("items") or ()))
+        items = otk_items(visual_steps)
         points = _points(items) or ["без типовых дефектов операций по СТО"]
         rows.append(dict(kind="visual", title="Внешний осмотр", criterion="; ".join(points), points=points,
                          source=_source(_operations(items), str(visual.get("method") or "")),
-                         tools=", ".join(visual.get("tools") or ()) or "визуально", required=True))
+                         tools=", ".join(instruments(visual.get("tools") or ())) or "—", required=True))
 
-    dimensions = plans.get("dimensions")
     if dimensions is not None or facts.length_mm:
-        items = otk_items(list((dimensions or {}).get("items") or ()))
+        items = otk_items(dimension_steps)
         measured = [item for item in items if str(item.get("tolerance") or "").strip()]
         if measured:
             points = _points(measured)
@@ -179,11 +223,11 @@ def _rows(facts: ChecklistFacts) -> tuple[list[dict[str, Any]], list[str]]:
     if facts.marks or facts.factory_number:
         texts = [str(mark.get("text") or "").strip() for mark in facts.marks if str(mark.get("text") or "").strip()]
         parts = ([f"заводской номер {facts.factory_number} на этикетке, читается"] if facts.factory_number else [])
-        parts += [text for text in dict.fromkeys(texts) if "{№" not in text]
+        parts += [f"надпись «{text}» по ЭТК, читается" for text in dict.fromkeys(texts) if "{№" not in text]
         parts = parts or ["метки по ЭТК, читаются"]
         rows.append(dict(kind="marking", title="Маркировка", criterion="; ".join(parts), points=parts,
                          source=_operations(facts.marks) or "ЭТК",
-                         tools="скан QR этикетки" if facts.factory_number else "визуально", required=True))
+                         tools="скан QR этикетки" if facts.factory_number else "—", required=True))
 
     vswr = _vswr_row(facts, plans.get("vswr"))
     if vswr is not None:
