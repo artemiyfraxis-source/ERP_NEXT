@@ -2,6 +2,7 @@
    in the first screen. Own file: styles.css is not this screen's; `.stock-page` outranks the plain rules there. */
 @media (max-width: 1600px) {
   .stock-page .stock-col-type { width: 124px; }
+  .stock-page .stock-col-series { width: 148px; } /* the longest header: «Партия поставщика» in full */
   .stock-page .stock-col-article { width: 12%; }
   .stock-page .stock-col-warehouse { width: 72px; }
 }
