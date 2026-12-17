@@ -64,7 +64,9 @@ export function etkFigSolder(operation: Row): string {
   const tubeName = str(tubes[0]?.art || tubes[0]?.name).trim();
   const rowH = wires.length <= 3 ? 84 : 62, top = 70, h = wires.length * rowH + 36;
   const head = [connector, article].filter((part, at, all) => part && all.findIndex((other) => other.toLowerCase() === part.toLowerCase()) === at).join(" ") || "Разъём";
-  let s = fitText(24, 26, `${head} · ${layoutKnown(housing) ? "вид со стороны пайки" : "расположение контактов — по чертежу"}`, 560, "m");
+  // Один контакт — раскладки нет; у нескольких без раскладки в справочнике столбик не выдаёт себя за вид разъёма.
+  const view = wires.length < 2 ? "" : layoutKnown(housing) ? "вид со стороны пайки" : "расположение контактов — по чертежу";
+  let s = fitText(24, 26, view ? `${head} · ${view}` : head, 560, "m");
   s += `<rect data-part="connector" x="24" y="${top - 18}" width="168" height="${h}" rx="12" fill="#eceff1" stroke="#333" stroke-width="2"/>`;
   s += `<line x1="610" y1="40" x2="610" y2="${top - 18 + h}" stroke="#e2e4ea"/>` + text(630, 56, "Куда паять", "m");
   wires.forEach((wire, i) => {

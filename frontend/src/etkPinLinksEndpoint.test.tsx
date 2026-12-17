@@ -208,6 +208,8 @@ describe("пайка разъёма без раскладки в справоч�
     const svg = etkFigure(few, 0, etkFigContext(document, few));
     expect(svg).toContain('data-fig="solder"');
     expect(svg).toContain("X10 РМ-18 · расположение контактов — по чертежу");
+    const one = { ...few, fields: { ...(few.fields as Row), wires: wires([6]) } };
+    expect(etkFigure(one, 0, etkFigContext(document, one))).not.toContain("по чертежу");
     expect(svg).toContain("→ X10:6");
     expect(svg).toContain("от X1:1");
     expect(svg).not.toMatch(/провод 1, жила|всего концов/);
