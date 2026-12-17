@@ -48,10 +48,10 @@ const dt = (data: Record<string, string>) => ({ dataTransfer: { getData: (type: 
 describe("Гант по людям", () => {
   it("строка на человека: свободные часы за период и состояние, полоса «КБ · ПФ» цвета проекта", () => {
     render(<ResourceGantt {...props({ states: { p1: "работает", p2: "простой" } })} />);
-    // Неделя: 5 рабочих дней по 7 ч = 35 ч; у Иванова занято 3 ч по плану дня 08.12 (чистыми 2,6 ч).
-    expect(rowOf("Иванов Иван")).toHaveTextContent(/свободно 32,\d ч/);
+    // Понедельник 14:20: впереди остаток понедельника (≈2,8 ч) и 4 полных дня = 30,8 ч; у Иванова занято 3 ч по плану дня 08.12 (чистыми 2,6 ч).
+    expect(rowOf("Иванов Иван")).toHaveTextContent("свободно 28,1 ч");
     expect(within(rowOf("Иванов Иван")).getByText("работает")).toBeInTheDocument();
-    expect(rowOf("Петров Пётр")).toHaveTextContent("свободно 35 ч");
+    expect(rowOf("Петров Пётр")).toHaveTextContent("свободно 30,8 ч");
     expect(within(rowOf("Петров Пётр")).getByText("простой")).toBeInTheDocument();
     const bar = screen.getByRole("button", { name: /Опрессовка/ });
     expect(bar).toHaveClass("rb-bar", "p1", "plan");
@@ -62,7 +62,7 @@ describe("Гант по людям", () => {
   it("сжатые строки: 30 px и «ч» без слова; тянут блок к нижнему краю окна — строки листаются, у верхнего — назад", () => {
     render(<ResourceGantt {...props({ compact: true })} />);
     expect(document.querySelector('[data-lane="0"]')).toHaveStyle({ height: "30px" });
-    expect(rowOf("Петров Пётр")).toHaveTextContent("35 ч");
+    expect(rowOf("Петров Пётр")).toHaveTextContent("30,8 ч");
     expect(rowOf("Петров Пётр")).not.toHaveTextContent("свободно");
     const box = screen.getByRole("region", { name: "Гант по людям" });
     Object.defineProperty(box, "scrollHeight", { configurable: true, value: 600 });
@@ -399,16 +399,140 @@ describe("кучка «N работ» (walk 08.12, PB-A)", () => {
     const pile = Array.from({ length: 5 }, (_, index) => operation({ id: `d${index}`, position: index + 1, stage: `Этап ${index + 1}`, operator_ids: ["p1"], state: "выполнена",
       shares: [share("p1", "2026-12-08T17:19:00", "2026-12-08T17:19:00", { finished_at: "2026-12-08T17:19:00" })] }));
     render(<ResourceGantt {...props({ tasks: [task("7", "AAA", pile)] })} />);
-    const cluster = screen.getByRole("button", { name: "5 работ в одно время" });
-    expect(cluster).toHaveClass("rb-cluster", "done");
+    const cluster = screen.getByRole("button", { name: "AAA · КБ1 · 5 работ" });
+    expect(cluster).toHaveClass("rb-cluster", "group", "done");
     expect(screen.queryByRole("button", { name: /Этап 1/ })).toBeNull();
     fireEvent.click(cluster);
-    const list = screen.getByRole("dialog", { name: "5 работ в одно время" });
+    const list = screen.getByRole("dialog", { name: "AAA · КБ1 · 5 работ" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(5);
-    fireEvent.click(within(list).getByRole("button", { name: "AAA · КБ1 · Этап 3" }));
+    fireEvent.click(within(list).getByRole("button", { name: "Этап 3" }));
     expect(screen.getByRole("dialog", { name: /Этап 3/ })).toHaveTextContent("Сделано");
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(cluster);
+  });
+});
+
+const REAL_RECT = Element.prototype.getBoundingClientRect;
+/** Ширина полосы времени 1000 px (в jsdom её нет): короткие полосы можно отличить от длинных. */
+function withLaneWidth(width: number) {
+  Element.prototype.getBoundingClientRect = function rect(this: Element) {
+    const w = this.classList?.contains("rb-days") ? width : 0;
+    return { top: 0, left: 0, right: w, bottom: 0, width: w, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+  };
+  return () => { Element.prototype.getBoundingClientRect = REAL_RECT; };
+}
+const shortOp = (id: string, position: number, hour: number, minutes = 20) => {
+  const from = `2026-12-09T${String(hour).padStart(2, "0")}:00:00`;
+  const to = `2026-12-09T${String(hour).padStart(2, "0")}:${minutes}:00`;
+  return operation({ id, position, stage: `Пайка ${position}`, operator_ids: ["p1"], planned_start: from, planned_finish: to, shares: [share("p1", from, to)] });
+};
+
+describe("свободное время — только впереди (walk 17.12, Missed)", () => {
+  const free = (now: string, days: string[]) => {
+    render(<ResourceGantt {...props({ tasks: [], now: new Date(now).getTime(), days })} />);
+    return rowOf("Петров Пётр").querySelector("small")?.textContent ?? "";
+  };
+  it("четверг после полудня: неделя — остаток четверга и пятница, а не 35 ч", () => {
+    expect(free("2026-12-10T12:00:00", rangeDays("week", "2026-12-07"))).toContain("свободно 11,4 ч");
+  });
+  it("день после полудня — только оставшиеся часы дня; когда смена кончилась — 0", () => {
+    expect(free("2026-12-10T12:00:00", ["2026-12-10"])).toContain("свободно 4,4 ч");
+  });
+  it("после конца смены и в выходной ничего не свободно", () => {
+    expect(free("2026-12-10T18:00:00", ["2026-12-10"])).toContain("свободно 0 ч");
+  });
+  it("план впереди вычитается, план позади — нет", () => {
+    const behind = task("8", "AAA", [shortOp("b1", 1, 9, 59)]);
+    render(<ResourceGantt {...props({ tasks: [{ ...behind, operations: behind.operations.map((op) => ({ ...op, state: "выполнена" })) }], now: new Date("2026-12-09T12:00:00").getTime(), days: ["2026-12-09"] })} />);
+    expect(rowOf("Иванов Иван").querySelector("small")?.textContent).toContain("свободно 4,4 ч");
+  });
+});
+
+describe("не начато и затянулось — разные состояния (PROD-16)", () => {
+  const untouched = operation({ id: "u1", position: 4, stage: "ПФ 4", operator_ids: ["p1"], planned_start: "2026-12-07T09:00:00", planned_finish: "2026-12-07T12:00:00",
+    shares: [share("p1", "2026-12-07T09:00:00", "2026-12-07T12:00:00")] });
+  const taken = operation({ id: "u2", position: 5, stage: "ПФ 5", operator_ids: ["p1"], planned_start: "2026-12-07T09:00:00", planned_finish: "2026-12-07T10:00:00",
+    shares: [share("p1", "2026-12-07T09:00:00", "2026-12-07T10:00:00", { started_at: "2026-12-07T09:10:00" })] });
+  it("срок прошёл, работу не брали — «не начато», без слова «затянулось»", () => {
+    render(<ResourceGantt {...props({ tasks: [task("9", "AAA", [untouched])], days: ["2026-12-07"] })} />);
+    const bar = screen.getByRole("button", { name: /ПФ 4/ });
+    expect(bar).toHaveClass("missed");
+    expect(bar).not.toHaveClass("late");
+    expect(bar.title).toContain("не начато, срок прошёл");
+    fireEvent.click(bar);
+    const pop = screen.getByRole("dialog");
+    expect(pop).toHaveTextContent("Не начато, срок прошёл");
+    expect(pop).not.toHaveTextContent("Затянулось");
+  });
+  it("взято в работу и не уложилось — «затянулось»", () => {
+    render(<ResourceGantt {...props({ tasks: [task("9", "AAA", [taken])], days: ["2026-12-07"] })} />);
+    const bar = screen.getByRole("button", { name: /ПФ 5/ });
+    expect(bar).toHaveClass("late");
+    expect(bar).not.toHaveClass("missed");
+    fireEvent.click(bar);
+    expect(screen.getByRole("dialog")).toHaveTextContent("Затянулось");
+  });
+});
+
+describe("неделя коротких работ — одна подписанная полоса на КБ (PROD-20)", () => {
+  it("шесть коротких работ одной КБ подряд — «AAA · КБ1» и «6 работ»; щелчок — список работ", () => {
+    const restore = withLaneWidth(1000);
+    try {
+      const ops = [9, 10, 11, 12, 13, 14].map((hour, index) => shortOp(`s${index}`, index + 1, hour));
+      render(<ResourceGantt {...props({ tasks: [task("6", "AAA", ops)], now: new Date("2026-12-07T08:00:00").getTime() })} />);
+      const group = screen.getByRole("button", { name: "AAA · КБ1 · 6 работ" });
+      expect(group).toHaveClass("group", "p1");
+      expect(group).toHaveTextContent("AAA · КБ1");
+      expect(group).toHaveTextContent("6 работ");
+      expect(screen.queryAllByRole("button", { name: /Пайка/ })).toHaveLength(0);
+      fireEvent.click(group);
+      expect(within(screen.getByRole("dialog", { name: "AAA · КБ1 · 6 работ" })).getAllByRole("listitem")).toHaveLength(6);
+    } finally { restore(); }
+  });
+  it("работы разных КБ не сливаются; затянувшаяся короткая остаётся своей красной полосой", () => {
+    const restore = withLaneWidth(1000);
+    try {
+      const mine = [9, 10, 11].map((hour, index) => shortOp(`m${index}`, index + 1, hour));
+      const other = [15, 16].map((hour, index) => shortOp(`o${index}`, index + 1, hour));
+      render(<ResourceGantt {...props({ tasks: [task("6", "AAA", mine), task("7", "BBB", other)], now: new Date("2026-12-07T08:00:00").getTime() })} />);
+      expect(screen.getByRole("button", { name: "AAA · КБ1 · 3 работы" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "BBB · КБ1 · 2 работы" })).toBeInTheDocument();
+    } finally { restore(); }
+  });
+  it("короткие работы разных КБ вплотную — общая кучка «N работ» нейтрального цвета; подпись — целиком или никакой", () => {
+    const restore = withLaneWidth(1000);
+    try {
+      const mine = [9, 10].map((hour, index) => shortOp(`m${index}`, index + 1, hour, 59));
+      const other = [11, 12].map((hour, index) => shortOp(`o${index}`, index + 1, hour, 59));
+      render(<ResourceGantt {...props({ tasks: [task("6", "AAA", mine), task("7", "BBB", other)], now: new Date("2026-12-07T08:00:00").getTime() })} />);
+      const pile = screen.getByRole("button", { name: "4 работы в одно время" });
+      expect(pile).toHaveClass("rb-cluster", "mix");
+      // Одиночная короткая полоса: «AAA» целиком или пусто, но не «AA…».
+      for (const bar of document.querySelectorAll(".rb-bar b")) expect(["AAA", "BBB", "AAA · КБ1", "BBB · КБ1"].some((text) => bar.textContent === text) || /^\d+$|работ/.test(bar.textContent ?? "")).toBe(true);
+    } finally { restore(); }
+  });
+});
+
+describe("«Отдать в ЖУК» — группа резки держит передачу (PROD-18)", () => {
+  it("окно называет группу и ссылку на «Резка», кнопка выключена; без групп — включена", async () => {
+    const onHandOver = vi.fn();
+    const withGroup = vi.fn(async () => ({ kit_issued: false, open_work: [], cutting_groups: [{ id: "g1", number: "РЗ-0001", kind_name: "Резка проводов", site: "ЦАР", state: "open" }] }));
+    const { unmount } = render(<ResourceGantt {...props({ onHandOver, checkHandOver: withGroup })} />);
+    fireEvent.click(screen.getByRole("button", { name: /Опрессовка/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Отдать в ЖУК/ }));
+    const dialog = await screen.findByRole("dialog", { name: /Отдать ПЗ-1 в ЖУК/ });
+    expect(await within(dialog).findByText("РЗ-0001")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("отделите строку в «Резка»");
+    expect(within(dialog).getByRole("link", { name: "«Резка»" })).toHaveAttribute("href", "?section=myops");
+    expect(within(dialog).getByRole("button", { name: "Отдать в ЖУК" })).toBeDisabled();
+    unmount();
+    const clear = vi.fn(async () => ({ kit_issued: false, open_work: [], cutting_groups: [] }));
+    render(<ResourceGantt {...props({ onHandOver, checkHandOver: clear })} />);
+    fireEvent.click(screen.getByRole("button", { name: /Опрессовка/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Отдать в ЖУК/ }));
+    const second = await screen.findByRole("dialog", { name: /Отдать ПЗ-1 в ЖУК/ });
+    await within(second).findByRole("button", { name: "Отдать в ЖУК" });
+    expect(within(second).getByRole("button", { name: "Отдать в ЖУК" })).toBeEnabled();
   });
 });
