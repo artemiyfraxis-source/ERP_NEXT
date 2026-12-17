@@ -186,7 +186,7 @@
 .kit-sum { margin-right: auto; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .kit-sum b { color: var(--foreground); }
 @media (pointer: coarse) {
-  .kit-scan input, .kit-foot button, .kit-grid .board-menu-btn, .kit-grid .kit-act button, .fb-window-x { min-height: 44px; }
+  .kit-scan input, .kit-foot button, .kit-grid .board-menu-btn, .kit-grid .kit-act button, .fb-window-x { min-height: 44px; min-width: 44px; }
   .kit-grid .chk input { width: 22px; height: 22px; }
   .kit-grid td { padding: 6px 8px; }
 }
