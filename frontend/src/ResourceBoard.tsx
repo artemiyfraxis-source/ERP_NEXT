@@ -921,7 +921,8 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         <ResourceScheme kb={kb} nodes={nodes} ghosts={ghostsForScheme} selected={selectedPf} onSelect={(key) => { if (!blocked) setSelectedPf(key); }} onDragStart={startDragPf}
           candidates={candidates} onPickCandidate={(key, candidate) => placePf(key, candidate.operatorId, candidate.start)} onShowOnGantt={showOnGantt}
           onAutoplan={() => previewScope({ project: kb.task.project, kb: { taskId: kb.isFuture ? null : kb.task.id, techcardId: kb.task.techcard_id ?? null } })}
-          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to && !blocked} onClose={closeScheme} />
+          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to && !blocked} onClose={closeScheme}
+          calendar={{ shift: workShift, holidays }} />
       </div>}
       </div>
       <ResourceProjects

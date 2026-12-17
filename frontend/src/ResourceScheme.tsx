@@ -86,7 +86,8 @@ function PfSchemeBody(props: BodyProps) {
   const kits = useMemo(() => new Set([...shareKits, ...pfSources(nodes)]), [shareKits, nodes]);
   const setups = useMemo(() => new Map((kb?.task.operations ?? []).map((operation) => [pfKey(kb!.task, operation.position, operation.id), Number(operation.setup_seconds) || 0] as const)), [kb]);
   const input = useMemo(() => pfSchemeInput(nodes, quantity, kits, setups), [nodes, quantity, kits, setups]);
-  const early = useMemo(() => (kb ? pfPrecedence(nodes, kb.task, props.calendar) : new Map()), [nodes, kb, props.calendar]);
+  const shift = props.calendar?.shift, holidays = props.calendar?.holidays;
+  const early = useMemo(() => (kb ? pfPrecedence(nodes, kb.task, shift && holidays ? { shift, holidays } : undefined) : new Map()), [nodes, kb, shift, holidays]);
   const earlyText = (key: PfKey) => (early.get(key) ?? []).map((note) => note.text).join("; ");
   const earlyMark = (key: PfKey) => {
     const notes = early.get(key) ?? [];
