@@ -181,7 +181,7 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
         byPin[number] = wire?.cores[k] || wire?.name || "";
       });
     });
-    return { label, side: (str(ep.side) === "A" ? "A" : "B") as "A" | "B", wires: list, braidLen: branchLayer ? str(ep.braidLen).trim() : "",
+    return { label, side: (str(ep.side) === "A" ? "A" : "B") as "A" | "B", wires: list, braidLen: branchLayer && (sideKey === "A" || num(S.genRules) >= GEN_RULES_) ? str(ep.braidLen).trim() : "",
       tube: shrink ? tubeShort(shrink) : "", tubeLen: shrink ? str(ep.shrinkLen).trim() : "", pins, byPin, pinList, housing: housingOf(label) };
   });
   const splices = rows(S.splices).map((splice, index) => {
@@ -360,7 +360,9 @@ export function harnessOverview(model: HarnessModel): Drawing {
     const y = spread(right.length, index), tc = topConnector(conn.housing, conn.byPin, "B", W - 24, y, 34, 26);
     const exit = tc ? tc.wireX : W - 24 - 32;
     body += (tc ? tc.svg : connectorBox(W - 24 - 32, y - 11, 32, 22, "")) + designator("B", W - 1, y, conn.label);
-    at[`c:${conn.label}`] = { x: exit - 2, y, conn: tc, pins: conn.pinList ?? {} };
+    // Ветви на стороне В (G2): отрезок рукава у разъёма, как у стороны А.
+    if (conn.braidLen) body += `<rect data-part="${SLEEVE_PART[model.braidKind]}" x="${f(exit - 17)}" y="${f(y - 6)}" width="16" height="12" rx="4" fill="${SLEEVE_FILL[model.braidKind]}" stroke="${INK}" stroke-width=".9"/>`;
+    at[`c:${conn.label}`] = { x: exit - (conn.braidLen ? 18 : 2), y, conn: tc, pins: conn.pinList ?? {} };
   });
   model.splices.forEach((splice, index) => { at[`s:${splice.id}`] = { x: 118, y: spread(model.splices.length, index) }; });
   // Провода: по паре (откуда, куда) — пучок своих цветов, у разъёма — на высоте его контактов; хвост — отросток от сростка.
@@ -408,7 +410,7 @@ export function harnessOverview(model: HarnessModel): Drawing {
   const mm = (len: string) => (len ? ` · ${len} мм` : "");
   const branchTubes = [...new Set(left.filter((conn) => conn.tube).map((conn) => conn.tube))];
   const branchLen = left.find((conn) => conn.tube)?.tubeLen ?? "";
-  const braids = left.filter((conn) => conn.braidLen);
+  const braids = [...left, ...right].filter((conn) => conn.braidLen);
   let legend = "", ly = y0;
   const item = (swatch: string, label: string) => { legend += swatch.replace("{y}", String(ly - 9)) + text(26, ly, cut(label, 48), 10, 400, MUTED, "start"); ly += 13; };
   const braidSwatch = `<rect x="2" y="{y}" width="18" height="10" rx="3" fill="${SLEEVE_FILL[model.braidKind]}" stroke="${INK}" stroke-width=".8"/>`;

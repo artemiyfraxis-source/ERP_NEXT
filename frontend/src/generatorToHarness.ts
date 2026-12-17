@@ -210,7 +210,8 @@ export function planFromGenerator(D: GenData, S: GenState): GeneratorDrawingPlan
     const designation = label || `XS${index + 1}`;
     const sh = ep.side === "A" ? gen.shrinkOf_(ep) : null;
     // Слой «на ствол» (G1) — не оплётка ветви: на ветвь идёт первый слой «на ветви».
-    const slot = ep.side === "A" && gen.braidEp_(ep) ? S.wrap.slots.find((sl) => sl.kind === "braid" && sl.mat && gen.getCompById(sl.mat) && !trunkSlotOf(sl)) : undefined;
+    // Ветви — на своей стороне (G2: сторона В, когда у А один разъём); braidEp_ сам знает сторону ветвей.
+    const slot = gen.braidEp_(ep) ? S.wrap.slots.find((sl) => sl.kind === "braid" && sl.mat && gen.getCompById(sl.mat) && !trunkSlotOf(sl)) : undefined;
     const braidComp = slot ? gen.getCompById(slot.mat) : null;
     const braidLen = slot ? positive(ep.braidLen) ?? positive(gen.braidLenDefault_(slot.len)) : null;
     const marks = (S.mark ? markSpecs(S.markRows || [], D.components) : []).filter((m) => m.placeKind === "conn" && m.target.split(/[\s()]+/).includes(designation))

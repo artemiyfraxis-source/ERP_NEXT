@@ -149,3 +149,52 @@ describe("2РМ / 2РМТ и детали корпуса", () => {
     expect(old.endpoints.filter((e) => e.side === "B").map((e) => go.housingOn_(e))).toEqual([true, true, true]);
   });
 });
+
+describe("одноконтактные концы и единицы (ревью G2)", () => {
+  it("один многоконтактный разъём против многих бананов: бананы — не ветви, сторона ветвей остаётся А", () => {
+    const kit: Comp[] = [C("k0", "Соед", "РШ-6", 1, "шт"), C("k1", "Соед", "Банан 4 мм", 6, "шт"), C("k2", "Терминал", "КТ-16", 6, "шт"),
+      C("k3", "Провод", "МПО 0,5", 6, "м"), C("k4", "Др", "Трубка ТВ-40 12мм", 1.4, "м")];
+    const D = data(kit);
+    let S = complexByHand(initState(D));
+    S = { ...S, markRows: [], mark: false, hs: { ...S.hs, enabled: false } };
+    while (S.endpoints.filter((e) => e.side === "A").length < 1) S = addEndpoint(S, "A");
+    while (S.endpoints.filter((e) => e.side === "B").length < 6) S = addEndpoint(S, "B");
+    S = { ...S, wires: [{ idx: 0, compId: "k3", length: 1000, qty: 6 }], nextWireIdx: 1, advancedLength: true, genRules: GEN_RULES_ };
+    const [a] = S.endpoints.filter((e) => e.side === "A").map((e) => e.id), bs = S.endpoints.filter((e) => e.side === "B").map((e) => e.id);
+    S = updateEndpoint(D, S, a, { connId: "k0" }); S = updateEndpoint(D, S, a, { label: "X1" });
+    bs.forEach((ep, i) => { S = updateEndpoint(D, S, ep, { connId: "k1" }); S = updateEndpoint(D, S, ep, { label: `X${i + 2}`, method: "solder" }); });
+    for (let u = 0; u < 6; u++) S = assignPinJoined(D, S, a, 0, u, u + 1);
+    bs.forEach((ep, k) => { S = assignPinJoined(D, S, ep, 0, k, 1); });
+    S = { ...S, wrap: { enabled: true, slots: S.wrap.slots.map((slot, i) => (i === 0 ? { mat: "k4", kind: "braid" as const, len: "1400" } : { ...slot, mat: "" })) } };
+    const g = makeGen(D, S);
+    expect(g.branchSide_()).toBe("A");
+    const pfs = g.getActiveOps().map((o) => o.pf || "");
+    expect(pfs.some((pf) => /^pf-B/.test(pf))).toBe(false);
+    expect(S.endpoints.filter((e) => e.side === "B").some((e) => g.braidEp_(e))).toBe(false);
+  });
+
+  it("трубка в «шт» при длине в метрах — замечание с названием строки; генератор не пересчитывает", () => {
+    const D = data(KIT.map((c) => (c.id === "k6" ? c : c)));
+    const w = makeGen(D, form(D)).validate().warnings.join("\n");
+    expect(w).toMatch(/Строка состава «Трубка ТВ-40 30мм белая» — в «шт», а режется в длину \(0,25 на изделие — это метры\?\)/);
+    expect(w).not.toMatch(/Строка состава «ТУТ 16\/8мм, черная»/); // «м» — всё верно
+  });
+
+  it("схема ПФ рисует отрезки ветвей на стороне В", async () => {
+    const { harnessModel, harnessOverview } = await import("./etkPfScheme");
+    const { genSnapshot } = await import("./genBuildState");
+    const D = data(), S0 = form(D);
+    const S = { ...S0, endpoints: S0.endpoints.map((e) => (e.side === "B" ? { ...e, braidLen: "300" } : e)) };
+    const model = harnessModel({ ...makeGen(D, S).buildConfig(), gen_state: genSnapshot(D.components, S, {}, {}) })!;
+    expect(model.conns.filter((c) => c.side === "B").map((c) => c.braidLen)).toEqual(["300", "300", "300"]);
+    const body = harnessOverview(model).body;
+    expect(body.split('data-part="braid"').length - 1).toBe(3);
+    expect(body).toContain("300 мм на ветвях");
+    const { planFromGenerator } = await import("./generatorToHarness");
+    expect(planFromGenerator(D, S).connectors.filter((c) => c.braid).map((c) => [c.side, c.braid!.lengthMm])).toEqual([["B", 300], ["B", 300], ["B", 300]]);
+    // По прежним правилам длины у стороны В не рисуются — как было.
+    const { genRules: _r, ...old } = S;
+    const oldModel = harnessModel({ ...makeGen(D, old).buildConfig(), gen_state: genSnapshot(D.components, old, {}, {}) })!;
+    expect(oldModel.conns.filter((c) => c.side === "B").every((c) => !c.braidLen)).toBe(true);
+  });
+});

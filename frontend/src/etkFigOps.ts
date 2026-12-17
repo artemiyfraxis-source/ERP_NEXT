@@ -142,7 +142,18 @@ function layoutKnown(housing: Row): boolean {
 /** Круглый разъём со стороны пайки с ключом: раскладка из справочника — контакты с номерами, занятые цветом своего провода;
  *  раскладки нет — ни одного выдуманного контакта, надпись «расположение контактов — по чертежу». Справа — чашка, жила,
  *  провод и трубка на контакт (артикул из комплектующих, иначе «нет в карте»). */
-export function etkFigSdr2rm(operation: Row): string {
+/** ТУТ на чашки из сборки генератора (`build_config`): трубка операции «Надеть ТУТ на провод» и длина её отрезка в резке
+ *  трубок. ТУТ отрезается и надевается отдельными операциями — в комплектующих пайки её нет. */
+export function etkCupTube(config: Row | undefined): { name: string; len: string } | null {
+  const ops = list(obj(config).ops);
+  const on = ops.find((op) => str(op.type) === "insTut" && str(op.opKey) === "insTut" && !op.harness);
+  const name = on ? str(list(on.shrinkMaterials)[0]?.art || on.tutArt).trim() : "";
+  if (!name) return null;
+  const part = ops.flatMap((op) => (str(op.type) === "cutTut" ? list(op.tutParts) : [])).find((p) => str(p.art).trim() === name);
+  return { name, len: comma(str(part?.len).trim()) };
+}
+
+export function etkFigSdr2rm(operation: Row, config?: Row): string {
   const housing = obj(operation.housing), fields = obj(operation.fields), head = connectorHead(operation) || "Разъём 2РМ";
   const known = layoutKnown(housing);
   let s = DEFS + fitText(16, 24, `${head} · вид со стороны пайки${known ? " (чашки к вам)" : ""}`, 900, "m");
@@ -168,7 +179,9 @@ export function etkFigSdr2rm(operation: Row): string {
   const names = [...new Set(list(fields.wires).map(rowName).filter(Boolean))];
   const color = names.length === 1 ? etkWireColor(names[0]) : NEUTRAL;
   const tubes = list(operation.components).filter((row) => SHRINK_RE.test(`${rowName(row)} ${str(row.name)}`));
-  const tubeName = tubes.length ? rowName(tubes[0]) : "";
+  // ТУТ на чашки: из комплектующих пайки, иначе — из сборки (её режет «Резка трубок», надевает «Надеть ТУТ на провод»).
+  const cup = tubes.length ? null : etkCupTube(config);
+  const tubeName = tubes.length ? rowName(tubes[0]) : cup ? `${cup.name}${cup.len ? `, ${cup.len} мм` : ""}` : "";
   const strip = obj(fields.strip), stripLen = comma(str(strip.lenA || strip.lenB).trim());
   s += `<line x1="350" y1="44" x2="350" y2="330" stroke="#e2e4ea"/>` + text(372, 56, "Чашка контакта · жила на полную глубину", "m");
   const y = 170;
@@ -210,7 +223,7 @@ export function etkFigHousing2rm(operation: Row): string {
   let s = DEFS + fitText(16, 24, `${head ? `${head} · ` : ""}детали на жгуте сдвигаются к разъёму · цифры — порядок сборки`, 900, "m");
   const y = 160;
   s += bundle(20, 780, y, 28);
-  const dash = (known: boolean) => (known ? "" : ' stroke-dasharray="6 4" fill-opacity=".35"');
+  const dash = (_known: boolean) => "";
   const slots: Array<{ x: number; w: number; role: Part["role"]; title: string; order: number; shape: string }> = [];
   const clampX = seal ? 130 : 220, sealX = 290;
   slots.push({ x: clampX, w: 60, role: "clamp", title: "зажим", order: seal ? 3 : 2,
@@ -225,7 +238,8 @@ export function etkFigHousing2rm(operation: Row): string {
     s += slot.shape + moveArrow(slot.x + 10, slot.x + Math.max(slot.w, 100) - 0, y - 78);
     s += text(cxp, y + 76, String(slot.order), "m", "middle") + text(cxp, y + 94, slot.title, "b", "middle");
     s += names.length ? fitText(cxp, y + 112, names.join(", "), slot.role === "backshell" ? 230 : 150, "m", "middle")
-      : chip(cxp - chipWidth("нет в карте") / 2, y + 112, "нет в карте");
+      // Патрубок и зажим приходят с разъёмом (комплект разъёма), отдельной строкой состава их нет — это не пробел карты.
+      : fitText(cxp, y + 112, "из комплекта разъёма", slot.role === "backshell" ? 230 : 150, "m", "middle");
   });
   s += `<rect data-part="connector" x="780" y="${y - 64}" width="120" height="128" rx="10" fill="#eceff1" stroke="#333" stroke-width="2"/>` +
     `<rect x="900" y="${y - 50}" width="40" height="100" rx="6" fill="#d7dcdf" stroke="#333" stroke-width="1.6"/>`;
@@ -257,11 +271,11 @@ export function etkFigSealTube(operation: Row): string {
 }
 
 /** Рисунок операции 389К.3 по виду; null — операция не из этих видов (рисунок выбирает etkBuiltFigure). */
-export function etkFigOps(operation: Row): string | null {
+export function etkFigOps(operation: Row, config?: Row): string | null {
   switch (etkFigOpsKind(operation)) {
     case "lace": return etkFigLace(operation);
     case "pot": return etkFigPot(operation);
-    case "sdr2rm": return etkFigSdr2rm(operation);
+    case "sdr2rm": return etkFigSdr2rm(operation, config);
     case "housing2rm": return etkFigHousing2rm(operation);
     case "sealTube": return etkFigSealTube(operation);
     default: return null;

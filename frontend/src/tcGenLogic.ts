@@ -4521,6 +4521,11 @@ export function makeGen(D: GenData, S: GenState) {
       (e.housingParts || []).filter((p) => !housingPartsAt_(e).find((x) => x.art === p.art)?.comp)
         .forEach((p) => out.push(`У разъёма ${epName_(e)} выбранной детали корпуса «${p.art}» нет в составе — выберите деталь заново.`));
     });
+    // Трубки, оплётка, гофра режутся в длину — строка состава в «шт» при количестве в метрах (ТВ-40 «1,2 шт») даёт в ЭТК
+    // «0,75 Шт.». Генератор не пересчитывает: единицу правят в справочнике (c5, решение координатора 17.12).
+    comps().filter((c) => /^\s*шт/i.test(c.unit || "") && (isPvcText_(compText_(c)) || isCorrugatedText_(compText_(c), c) || isBraidComp_(c)
+      || (SHRINK_WORD_RE_.test(compText_(c)) && !/маркир/i.test(compText_(c)))))
+      .forEach((c) => out.push(`Строка состава «${c.art || c.name}» — в «${(c.unit || "").trim()}», а режется в длину (${String(c.qty ?? "").replace(".", ",")} на изделие — это метры?): в ЭТК количество будет в штуках. Единицу исправьте в справочнике состава.`));
     const chosen = new Set(S.endpoints.flatMap((e) => (e.housingParts || []).map((p) => normalizeArt_(p.art))));
     ambiguousHousingRows_(comps(), solderConnRows_(), chosen).forEach((c) => out.push(
       `Деталь корпуса «${c.art || c.name}» — к какому разъёму, по составу не ясно: выберите её у разъёма («Детали корпуса»), сама не ставится.`));
@@ -4533,12 +4538,20 @@ export function makeGen(D: GenData, S: GenState) {
   function branchSide_(): Side {
     if (!isComplex_() || !newRules_()) return "A";
     if (S.branchSide === "A" || S.branchSide === "B") return S.branchSide;
-    const conns = (side: Side) => endpointsOnSide_(side).filter((ep) => !!ep.connId).length;
+    const conns = (side: Side) => endpointsOnSide_(side).filter((ep) => !!ep.connId && multiContact_(ep)).length;
     return conns("A") === 1 && conns("B") >= 2 ? "B" : "A";
+  }
+  /** Разъём «с корпусом» (G2): сборка корпуса или два и больше контактов. Одноконтактный конец — банан, наконечник,
+   *  гильза — не ветвь и не считается при выборе стороны ветвей (78 бананов КБ3 — не 78 ветвей). Распиновки нет —
+   *  считается разъёмом, как было. */
+  function multiContact_(ep: Endpoint): boolean {
+    if (housingOn_(ep)) return true;
+    const units = activeWires_().filter((w) => routedWireIdxs_(ep).includes(w.idx)).reduce((n, w) => n + endUnits_(ep, w), 0);
+    return units >= 2;
   }
   /** Разъём стороны ветвей, на ветвь которого надевают оплётку: разъём с проводами, «Оплётка ветви» не «0». */
   const braidEp_ = (ep: Endpoint) => isComplex_() && ep.side === branchSide_() && !!ep.connId
-    && (braidSlots_().length > 0 || shrinkLayers_().some((layer) => !layer.trunk))
+    && (braidSlots_().length > 0 || shrinkLayers_().some((layer) => !layer.trunk)) && (!newRules_() || multiContact_(ep))
     && activeWires_().some((w) => routedWireIdxs_(ep).includes(w.idx)) && (ep.braidLen ?? "").trim() !== "0";
   /** Длина оплётки ветви по умолчанию: «Длина на изделие» оплётки поровну на ветви с оплёткой; не задана — "". */
   function braidLenDefault_(slotLen?: string): string {
@@ -4692,7 +4705,7 @@ export function makeGen(D: GenData, S: GenState) {
     const hsOn = sleeves.harness.some((x) => x.cnt > 0);
 
     // ── Ветви стороны А ──
-    const branchEps = endpointsOnSide_(branchSide_()).filter((ep) => !!ep.connId && (!!shrinkOf_(ep) || braidEp_(ep) || twistAt.has(`ep:${ep.id}`)
+    const branchEps = endpointsOnSide_(branchSide_()).filter((ep) => !!ep.connId && (!newRules_() || multiContact_(ep)) && (!!shrinkOf_(ep) || braidEp_(ep) || twistAt.has(`ep:${ep.id}`)
       || markTubes.some((t) => markEp(t) === ep)));
     // Разъёмы без ветвей (владелец 26.10, 708К.5 КБ1: «слишком много операций в куче»): у жгута со сростками и двумя и более разъёмами
     // каждый разъём — свой ПФ «Разъём X собран» (обжим, монтаж, своя усадка и метки), как ветвь; в изделии остаётся сборка: метки на
