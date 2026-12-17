@@ -166,15 +166,16 @@ class SqlAlchemyResourceClaims:
             for resource in resources:
                 active = self.session.get(ActiveResourceRow, (resource.kind.value, resource.key))
                 if active is not None and (active.owner_kind, active.owner_id) != (owner.kind, owner.id):
-                    # Незавершённая работа держит ресурс до конца своего окна (в этом пакете или записанного), а не
-                    # навсегда: окно после неё разрешено, окно поверх неё — отказ (PB-PAST, ревью #1470).
+                    # Незавершённая работа держит ресурс от своего начала до конца своего окна (в этом пакете или
+                    # записанного), а не навсегда: окно до или после неё разрешено, поверх — отказ (PB-PAST, ревью #1470).
                     holder = ResourceOwner(active.owner_kind, active.owner_id)
                     until = batch.get((holder, resource))
                     if until is None:
                         held = self.session.get(ResourceReservationRow, (active.owner_kind, active.owner_id,
                                                                           resource.kind.value, resource.key))
                         until = ResourceWindow(_aware(held.start), _aware(held.finish)) if held is not None else None
-                    if until is None or window.start < until.finish:
+                    # Занят с начала открытой работы до конца её окна: окно, кончившееся до её начала, ей не мешает.
+                    if until is None or (window.start < until.finish and window.finish > _aware(active.activated_at)):
                         raise ResourceConflict("Ресурс занят незавершённой работой", resource=resource, owner=holder, active=True)
                 others = self.session.scalars(select(ResourceReservationRow).where(
                     ResourceReservationRow.resource_kind == resource.kind.value,
@@ -211,7 +212,8 @@ class SqlAlchemyResourceClaims:
             row = self.session.get(ActiveResourceRow, (resource.kind.value, resource.key), populate_existing=True)
             if row is not None:
                 if (row.owner_kind, row.owner_id, row.execution_id) != (owner.kind, owner.id, execution_id):
-                    raise ResourceConflict("Ресурс уже занят другим исполнением")
+                    raise ResourceConflict("Ресурс уже занят другим исполнением", resource=resource,
+                                           owner=ResourceOwner(row.owner_kind, row.owner_id), active=True)
             else:
                 missing.append(resource)
             # Activation must correspond to an explicit assignment. No first-machine fallback.
@@ -223,8 +225,10 @@ class SqlAlchemyResourceClaims:
                 ResourceReservationRow.resource_key == resource.key,
                 ResourceReservationRow.start <= now, ResourceReservationRow.finish > now,
             ))
-            if any((item.owner_kind, item.owner_id) != (owner.kind, owner.id) for item in overlaps_now):
-                raise ResourceConflict("Текущее окно ресурса назначено другой работе")
+            other = next((item for item in overlaps_now if (item.owner_kind, item.owner_id) != (owner.kind, owner.id)), None)
+            if other is not None:
+                raise ResourceConflict("Текущее окно ресурса назначено другой работе", resource=resource,
+                                       owner=ResourceOwner(other.owner_kind, other.owner_id))
         if missing:
             for resource in missing:
                 self.session.add(ActiveResourceRow(resource_kind=resource.kind.value, resource_key=resource.key,

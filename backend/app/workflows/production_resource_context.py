@@ -370,17 +370,27 @@ class SqlAlchemyProductionResourceContext:
                         busy = ResourceWindow(begin, finish).overlaps(window)
                     if not busy:
                         continue
+                    # Чем занято — задание, этап, кто и когда (PB-PAST): прежнее назначение без точного станка.
+                    person = SqlAlchemyOperatorRepository(self.session).get(operator_id)
+                    when = ""
+                    if share is not None and share.planned_start is not None:
+                        when = f", {share.planned_start:%d.%m %H:%M}–{share.planned_finish:%d.%m %H:%M}"
+                    holder = (f"{task.number} · этап {operation.position} ({person.name if person else 'монтажник'}"
+                              f"{', работает' if key in active else ''}){when}")
                     if resource.kind is ResourceKind.PERSON:
                         if str(operator_id) == resource.key:
-                            raise ResourceConflict("Сотрудник занят прежним производственным назначением")
+                            raise ResourceConflict(f"Сотрудник занят прежним производственным назначением: {holder}")
                         continue
                     try:
                         models = set().union(*self.requirements(task, operation).values())
                     except ResourceConflict:
-                        raise ResourceConflict("Есть производственная работа с неуточнённым оборудованием; сначала уточните её")
+                        raise ResourceConflict(
+                            f"Есть производственная работа с неуточнённым оборудованием: {holder}; сначала уточните её")
                     unit = next((item for item in self.catalog() if str(item.id) == resource.key), None)
                     if unit is not None and unit.model_id in models:
-                        raise ResourceConflict("Тип станка занят прежним назначением без конкретного экземпляра")
+                        label = " ".join(part for part in (unit.inventory_number, unit.name) if part)
+                        raise ResourceConflict(
+                            f"Тип станка {label} занят прежним назначением без конкретного экземпляра: {holder}")
 
     def assert_legacy_setup_available(self, task):
         window = ResourceWindow(task.planned_start, task.planned_finish)

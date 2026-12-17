@@ -274,6 +274,11 @@ class SqlAlchemyProductionResources:
                     holder += f", работает: {', '.join(item.name for item in busy if item is not None)}"
         elif owner is not None:
             holder = "наладка"
+        if owner is not None:
+            held = self.session.get(ResourceReservationRow, (owner.kind, owner.id, resource.kind.value, resource.key))
+            if held is not None:
+                since, until = _moment(_utc(held.start)).astimezone(MOSCOW), _moment(_utc(held.finish)).astimezone(MOSCOW)
+                holder += f", {since:%d.%m %H:%M}–{until:%H:%M}" if since.date() == until.date() else f", {since:%d.%m %H:%M}–{until:%d.%m %H:%M}"
         text = f"{error}: {what}" + (f" — {holder}" if holder else "")
         return ResourceConflict(text, resource=resource, owner=owner, active=error.active)
 
@@ -363,6 +368,7 @@ class SqlAlchemyProductionResources:
             for row in rows:
                 operation = task.operation(row.operation_id)
                 windows = []
+                hull = []
                 for member in self._members(row.id):
                     share = operation.share_of(member.operator_id)
                     if not member.current or task.status.value != "Запущено" or share is None or share.finished_at is not None or share.planned_start is None:
@@ -372,8 +378,14 @@ class SqlAlchemyProductionResources:
                         continue
                     window = ResourceWindow(_moment(share.planned_start), _moment(share.planned_finish))
                     windows.append(window)
+                    hull.append((window, share.started_at is not None))
                     plans.append((_owner(member.id), (ResourceKey(ResourceKind.PERSON, str(member.operator_id)),), window))
                 machines = self._machine_keys(row.id)
+                # Совместное окно станка — по работе впереди: доли, которые уже взяли («взял»), его не растягивают,
+                # если у назначения есть ещё не взятые доли (взятая работа держит станок сама — открытой работой).
+                ahead = [window for window, taken in hull if not taken]
+                if ahead:
+                    windows = ahead
                 if windows and machines:
                     window = ResourceWindow(min(item.start for item in windows), max(item.finish for item in windows))
                     plans.append((_owner(row.id), machines, window))
@@ -422,7 +434,12 @@ class SqlAlchemyProductionResources:
                 self.claims.activate(_owner(allocation.id), run.id, machines, now)
             self.claims.activate(_owner(member.id), work.id, (ResourceKey(ResourceKind.PERSON, str(work.operator_id)),), now)
         except ResourceConflict as error:
-            raise self._named(error) from error
+            named = self._named(error)
+            # Текст читает монтажник у станка: кто держит станок и что делать.
+            who = str(named).split("работает: ", 1)[1].split(",")[0] if "работает: " in str(named) else "работающего"
+            advice = (f" — попросите {who} сдать или снять работу" if error.active
+                      else " — дождитесь своего окна или попросите мастера переставить работу")
+            raise ResourceConflict(f"{named}{advice}", resource=named.resource, owner=named.owner, active=named.active) from error
         self.session.add(ResourceSessionMemberRow(session_id=work.id, member_id=member.id, run_id=run.id, closed=False))
         self.session.flush()
 

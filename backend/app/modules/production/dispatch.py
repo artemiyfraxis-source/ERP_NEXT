@@ -350,10 +350,19 @@ def _clear_of_absences(
 def machine_hulls(nodes: Iterable[Node], windows: dict, calendar: DispatchCalendar) -> dict:
     """Окна станков так, как их резервирует запись: (назначение, станок) → [начало, конец, закреплено, узлы] — от начала
     первой доли людей назначения до конца последней (по плану и по затянувшемуся окну от «сейчас»)."""
+    nodes = list(nodes)
     result: dict = {}
+
+    def taken(node: Node) -> bool:
+        return any(share.started_at is not None for share in node.operation.shares if share.operator_id in node.operator_ids)
+
+    # Как запись (_plans): взятые доли не растягивают окно, если у назначения есть не взятые.
+    ahead = {
+        calendar.machines.group(node.operation.id, node.operator_ids) for node in nodes if not taken(node)
+    }
     for node in nodes:
         group = calendar.machines.group(node.operation.id, node.operator_ids)
-        if group is None:
+        if group is None or (group in ahead and taken(node)):
             continue
         start, finish = windows[node.key]
         stored = [
@@ -470,6 +479,12 @@ def free_slot(
     ]
     # Станок занят тем, чего план не двигает (наладка, не живые задания), — как отсутствие.
     foreign = calendar.foreign(machine, {node.operation.id for node in every.values()} | {operation.id}, now)
+    # Сначала — место, которое никого не сдвигает (ревью #1470, п. 3 и 5): окно в щели между работой тех же людей и
+    # станка. Если такое есть в пределах GAP_HORIZON рабочего времени от earliest — берём его: вставка в начало плотной
+    # очереди (после праздника, отпуска) двигала её всю — сотни долей. Нет — как раньше, работа после окна сдвигается.
+    quiet = _quiet_slot(others, hulls, machine, own, operator_ids, calendar, foreign, seconds, earliest)
+    if quiet is not None:
+        return quiet
     start = _whole_minute(earliest, calendar)
     for _ in range(500):
         finish = add_work_seconds(start, seconds, calendar.holidays, calendar.shift)
@@ -487,6 +502,32 @@ def free_slot(
             return start, finish
         start = _whole_minute(max(hits), calendar)
     raise ProductionValidationError("Не нашлось окна для операции в пределах календаря")
+
+
+# Насколько дальше «сейчас» (в рабочих секундах смены) окно может уйти, чтобы никого не сдвинуть.
+GAP_HORIZON_SECONDS = 3 * 8 * 3600
+
+
+def _quiet_slot(others, hulls, machine, own, operator_ids, calendar, foreign, seconds, earliest):
+    """Первое окно не раньше earliest, где ничто тех же людей и станка не стоит (любая работа — препятствие), если оно
+    начинается не дальше GAP_HORIZON_SECONDS рабочего времени от earliest; иначе None."""
+    start = _whole_minute(earliest, calendar)
+    limit = advance_clock(start, GAP_HORIZON_SECONDS, calendar.holidays, calendar.shift)
+    for _ in range(500):
+        if start > limit:
+            return None
+        finish = add_work_seconds(start, seconds, calendar.holidays, calendar.shift)
+        hits = [node.finish for node in others if node.start < finish and start < node.finish] + [
+            until for operator_id in operator_ids for since, until in calendar.absences.get(operator_id, ())
+            if since < finish and start < until
+        ] + [until for since, until, _, _ in foreign if since < finish and start < until] + [
+            until for (other, key), (since, until, _, _) in hulls.items()
+            if key in machine and other != own and since < finish and start < until
+        ]
+        if not hits:
+            return start, finish
+        start = _whole_minute(max(hits), calendar)
+    return None
 
 
 def _whole_minute(moment: datetime, calendar: DispatchCalendar) -> datetime:
