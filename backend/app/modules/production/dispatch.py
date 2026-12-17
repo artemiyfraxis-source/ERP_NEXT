@@ -350,19 +350,10 @@ def _clear_of_absences(
 def machine_hulls(nodes: Iterable[Node], windows: dict, calendar: DispatchCalendar) -> dict:
     """Окна станков так, как их резервирует запись: (назначение, станок) → [начало, конец, закреплено, узлы] — от начала
     первой доли людей назначения до конца последней (по плану и по затянувшемуся окну от «сейчас»)."""
-    nodes = list(nodes)
     result: dict = {}
-
-    def taken(node: Node) -> bool:
-        return any(share.started_at is not None for share in node.operation.shares if share.operator_id in node.operator_ids)
-
-    # Как запись (_plans): взятые доли не растягивают окно, если у назначения есть не взятые.
-    ahead = {
-        calendar.machines.group(node.operation.id, node.operator_ids) for node in nodes if not taken(node)
-    }
     for node in nodes:
         group = calendar.machines.group(node.operation.id, node.operator_ids)
-        if group is None or (group in ahead and taken(node)):
+        if group is None:
             continue
         start, finish = windows[node.key]
         stored = [

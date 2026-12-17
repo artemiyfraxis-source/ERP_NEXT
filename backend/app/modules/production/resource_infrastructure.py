@@ -166,16 +166,15 @@ class SqlAlchemyResourceClaims:
             for resource in resources:
                 active = self.session.get(ActiveResourceRow, (resource.kind.value, resource.key))
                 if active is not None and (active.owner_kind, active.owner_id) != (owner.kind, owner.id):
-                    # Незавершённая работа держит ресурс от своего начала до конца своего окна (в этом пакете или
-                    # записанного), а не навсегда: окно до или после неё разрешено, поверх — отказ (PB-PAST, ревью #1470).
+                    # Незавершённая работа держит ресурс до конца своего окна (в этом пакете или записанного), а не
+                    # навсегда: окно после неё разрешено, окно поверх неё — отказ (PB-PAST, ревью #1470).
                     holder = ResourceOwner(active.owner_kind, active.owner_id)
                     until = batch.get((holder, resource))
                     if until is None:
                         held = self.session.get(ResourceReservationRow, (active.owner_kind, active.owner_id,
                                                                           resource.kind.value, resource.key))
                         until = ResourceWindow(_aware(held.start), _aware(held.finish)) if held is not None else None
-                    # Занят с начала открытой работы до конца её окна: окно, кончившееся до её начала, ей не мешает.
-                    if until is None or (window.start < until.finish and window.finish > _aware(active.activated_at)):
+                    if until is None or window.start < until.finish:
                         raise ResourceConflict("Ресурс занят незавершённой работой", resource=resource, owner=holder, active=True)
                 others = self.session.scalars(select(ResourceReservationRow).where(
                     ResourceReservationRow.resource_kind == resource.kind.value,

@@ -374,7 +374,9 @@ class SqlAlchemyProductionResourceContext:
                     person = SqlAlchemyOperatorRepository(self.session).get(operator_id)
                     when = ""
                     if share is not None and share.planned_start is not None:
-                        when = f", {share.planned_start:%d.%m %H:%M}–{share.planned_finish:%d.%m %H:%M}"
+                        since, until = ((item.replace(tzinfo=MOSCOW) if item.tzinfo is None else item.astimezone(MOSCOW))
+                                        for item in (share.planned_start, share.planned_finish))
+                        when = f", {since:%d.%m %H:%M}–{until:%d.%m %H:%M}"
                     holder = (f"{task.number} · этап {operation.position} ({person.name if person else 'монтажник'}"
                               f"{', работает' if key in active else ''}){when}")
                     if resource.kind is ResourceKind.PERSON:
