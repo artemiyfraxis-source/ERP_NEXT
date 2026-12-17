@@ -1098,8 +1098,13 @@ export function mergeRulesRows_(rows: RulesChange[]): RulesChange[] {
 }
 const RULES_FIELD_RU_: Record<string, string> = { label: "название", branch: "ветвь", tutArt: "трубка", tutName: "трубка, название", tutParts: "отрезки трубок",
   tutSegs: "отрезки трубки", tutCount: "трубок, шт", shrinkMaterials: "материал усадки", name: "название", item: "что передаётся", marks: "метки",
-  art: "артикул", len: "длина, мм", count: "шт" };
-const rulesText_ = (v: unknown) => (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v)).slice(0, 400);
+  art: "артикул", len: "длина, мм", count: "шт", cupTube: "ТУТ на чашки" };
+/** Значение в окне перевода — словами: трубка «ТУТ 2/1мм, черная, 10 мм», а не JSON. */
+const rulesText_ = (v: unknown) => {
+  const tube = v && typeof v === "object" && !Array.isArray(v) ? v as { art?: unknown; name?: unknown; len?: unknown } : null;
+  if (tube && typeof tube.name === "string" && "len" in tube) return [tube.name || String(tube.art || ""), tube.len ? `${String(tube.len)} мм` : ""].filter(Boolean).join(", ").slice(0, 400);
+  return (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v)).slice(0, 400);
+};
 /** Отличия двух сборок по листьям: списки операций — по `opKey`, блоки ПФ — по `key`, прочие списки — по месту. */
 export function configDiff_(a: unknown, b: unknown, opNames: Map<string, string> = new Map()): RulesChange[] {
   const out: RulesChange[] = [];

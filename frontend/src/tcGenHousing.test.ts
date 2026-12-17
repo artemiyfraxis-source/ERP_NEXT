@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
-  addEndpoint, complexByHand, GEN_RULES_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type OpSpec, type TerRec, type Tmpl,
+  addEndpoint, complexByHand, configDiff_, GEN_RULES_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type OpSpec, type TerRec, type Tmpl,
 } from "./tcGenLogic";
 import { assignPinJoined } from "./tcGenSplices";
 import { autoHousingPairs_, rmConn_ } from "./tcGenHousing";
@@ -249,6 +249,12 @@ describe("ревью #1491", () => {
     // По прежним правилам поля нет — сборка как была.
     const { genRules: _r, ...old } = S;
     expect(build(D, old).ops.find((o) => o.opKey === "solderConnA1")!.cupTube).toBeUndefined();
+  });
+
+  it("окно «Перевести на новые правила»: ТУТ на чашки — словами, без имени поля и JSON", () => {
+    const op = { opKey: "solderConnA1", label: "Пайка разъёма A1" };
+    const rows = configDiff_({ ops: [op] }, { ops: [{ ...op, cupTube: { art: "ТУТ 2/1", name: "ТУТ 2/1мм, черная", len: "10" } }] });
+    expect(rows).toMatchObject([{ what: "Операция «Пайка разъёма A1»: ТУТ на чашки", before: "", after: "ТУТ 2/1мм, черная, 10 мм" }]);
   });
 
   it("сторона «сам» в форме — та же, что у генератора; разъём без распиновки — многоконтактный (XP4 + XS13 на А против двух на В → В)", () => {
