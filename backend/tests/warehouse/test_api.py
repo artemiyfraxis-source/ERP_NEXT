@@ -393,7 +393,7 @@ def test_receiver_transfers_a_whole_lot_between_warehouses(warehouse_api):
 
     assert moved.status_code == 200, moved.text
     assert {key: moved.json()["lot"][key] for key in ("id", "warehouse", "storage_location", "inbound", "written_off", "balance")} == {
-        "id": str(lot.id), "warehouse": "ЖУК", "storage_location": "1F4",
+        "id": str(lot.id), "warehouse": "ЖУК", "storage_location": "",
         "inbound": "10", "written_off": "4", "balance": "6",
     }
     assert [item["id"] for item in in_zhuk] == [str(lot.id)]

@@ -58,9 +58,11 @@ def test_transfer_carries_the_whole_lot_with_its_writeoff_history():
     assert moved.version == written.version + 1
 
 
-def test_transfer_without_a_place_keeps_the_current_one_even_an_old_address():
-    assert lot().transfer("ЖУК").storage_location == "1F4"
-    assert lot().correct_location("A-01").transfer("ЖУК").storage_location == "A-01"
+def test_transfer_without_a_place_arrives_without_one_whatever_the_old_address_was():
+    # walk 17.12, F16: a shelf code of ЦАР means nothing in ЖУК
+    assert lot().transfer("ЖУК").storage_location == ""
+    assert lot().correct_location("A-01").transfer("ЖУК").storage_location == ""
+    assert lot().transfer("ЖУК", "2A1").storage_location == "2A1"
 
 
 def test_transfer_of_an_empty_lot_has_nothing_to_move():

@@ -432,7 +432,8 @@ class StockLot:
     def transfer(self, warehouse: str, storage_location: str = "") -> StockLot:
         """Whole lot to the other warehouse (SUPPLYMAP Stock05.gs stock05Move_): same aggregate, same
         ПРИХОД/СПИСАНО, so the balance and the write-off history travel with it. No place given → the lot
-        keeps its current one, as `place || МЕСТО ХРАНЕНИЯ` in SUPPLYMAP. The caller checks the target key."""
+        arrives WITHOUT a place (a shelf code of the old warehouse means nothing in the new one; walk 17.12, F16).
+        The caller checks the target key."""
         target = str(warehouse or "").strip()
         if target not in WAREHOUSES:
             raise WarehouseValidationError(f"Неизвестный склад «{target}».")
@@ -445,7 +446,7 @@ class StockLot:
                 f"Партия {self.grn} в резерве ({format(self.reserved.normalize(), 'f')}): "
                 "сначала сними резерв, потом перемещай на другой склад."
             )
-        place = self.move(storage_location).storage_location if str(storage_location or "").strip() else self.storage_location
+        place = self.move(storage_location).storage_location if str(storage_location or "").strip() else ""
         return replace(self, warehouse=target, storage_location=place, version=self.version + 1)
 
     def restore_place(self, warehouse: str, storage_location: str) -> StockLot:
