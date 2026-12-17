@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   assemblyApi,
   failureText,
@@ -155,6 +155,7 @@ import { etkRouteOf } from "./etkRoute";
 import { assignPinJoined, joinSplice, leaveJoin, renameSplice, setTail } from "./tcGenSplices";
 import { PinoutTable, TopologyMaterialSelect, TopologyTubes, type MaterialOption } from "./PinoutTable";
 import { WrapTable } from "./WrapTable";
+import { HOUSING_ROLES_, housingRows_, rmConn_, type HousingPart, type HousingRole } from "./tcGenHousing";
 import { LACE_ENDS_, laceDefault_, lacePlaces_, laceThread_, laceTut_, laceTutLen_, laceTutRows_, threadRows_, type LaceEnd, type LaceState } from "./tcGenTrunk";
 import { CoaxCableCardField, CoaxLength, CoaxMarking, CoaxReseed } from "./GenCoaxSettings";
 import { coaxReseedPatch, coaxSerialPatch } from "./tcGenLogic";
@@ -958,6 +959,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     }
   }
   const complex = S.tab === "complex";
+  /** Новые поля «Сложной сборки» (G1/G2, правила генератора 17.12): ствол, бандаж, сторона ветвей, детали корпуса. */
+  const trunkOnForm = complex && gen.newRules_();
   const { terms: bomTerms, conns: bomConns } = gen.bomLists();
   const wireOptions = gen.wireComps_();
   const active = gen.activeWires_();
@@ -1443,9 +1446,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           <Chip checked={!!ep.fold} onChange={(on) => set({ fold: on })}>Складывание жилы<small>зачистка {FOLD_STRIP_MM_} мм, сложить вдвое</small></Chip>
         </> : <Chip checked={ep.double} onChange={(on) => set({ double: on })}>Двойной обжим<small>2 провода в терминал</small></Chip>}
       </div> : <>
-        <div className={ep.sdrTmpl ? "ep-sdr" : "ep-sdr tone-warn"}>{ep.sdrTmpl
+        {/* 2РМ / 2РМТ (G2): карточку ставит генератор — строка о ней ниже, у деталей корпуса. */}
+        {!ep.sdrTmpl && trunkOnForm && gen.rm2Card_(ep) ? null : <div className={ep.sdrTmpl ? "ep-sdr" : "ep-sdr tone-warn"}>{ep.sdrTmpl
           ? <>Паяльный разъём · карточка <span className="code">{ep.sdrTmpl}</span></>
-          : "Тип не распознан — карточку пайки выберите в операциях"}</div>
+          : "Тип не распознан — карточку пайки выберите в операциях"}</div>}
         <div className="ep-ter">
           {gen.activeWires_().some((w) => gen.isJacketedCable_(w) && gen.routedWireIdxs_(ep).includes(w.idx)) &&
             <Field label="Разделка оболочки" className="mid"><NumInput unit="мм" aria-label={`Разделка оболочки ${name}`} value={ep.jacket ?? ""} placeholder={JACKET_STRIP_MM_} onChange={(event) => set({ jacket: event.target.value })} /></Field>}
@@ -1461,6 +1465,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           <Chip checked={!ep.tutOff} onChange={(on) => set({ tutOff: !on })}>ТУТ на каждый провод</Chip>
           {!ep.tutOff && tutPick.note && <div className="warning-inline" style={{ flexBasis: "100%" }}>ТУТ на чашки: {tutPick.note}. Выберите трубку.</div>}
           <Chip checked={gen.housingOn_(ep)} onChange={(on) => set({ housingOn: on })}>Сборка корпуса после пайки<small>детали корпуса — на кабель до пайки</small></Chip>
+          {trunkOnForm && housingBlock(ep, name, set)}
         </div>
       </>}
       {conn && <div className="ep-ter" aria-label={`Термоусадка поверх разъёма ${name}`}>
@@ -1599,12 +1604,15 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const wrapUsed = S.wrap.enabled ? S.wrap.slots.slice(0, complex ? 4 : 1).filter((slot) => slot.mat && wrapName(slot)) : [];
   const hasBraid = wrapUsed.some((slot) => slot.kind === "braid");
   // Рукав «на ствол» и нитяной бандаж (G1) — «Сложная сборка» по правилам генератора 17.12.
-  const trunkOn = complex && gen.newRules_();
+  const trunkOn = trunkOnForm;
   const wrapPlan = [
     ...wrapUsed.filter((slot) => slot.kind === "under" && hasBraid).map((slot) => `${wrapName(slot)} — лента первым слоем, до оплётки`),
     ...wrapUsed.filter((slot) => slot.kind === "braid").map((slot) => {
       const kind = gen.sleeveKind_(gen.getCompById(slot.mat));
-      if (trunkOn && slot.where === "trunk") return `${wrapName(slot)} — на ствол одним отрезком, в изделии после ветвей, до разъёмов стороны В`;
+      const shrinkLayer = trunkOn && gen.shrinkLayers_().some((layer) => layer.comp.id === slot.mat);
+      if (shrinkLayer && slot.where === "trunk") return `${wrapName(slot)} — термоусадка на ствол одним отрезком: надеть и усадить в изделии до монтажа второго конца`;
+      if (shrinkLayer) return `${wrapName(slot)} — термоусадка на ветвь: надеть и усадить в ПФ ветви, после монтажа её разъёма`;
+      if (trunkOn && slot.where === "trunk") return `${wrapName(slot)} — на ствол одним отрезком, в изделии после ветвей, до разъёмов второй стороны`;
       return `${wrapName(slot)} — ${kind === "braid" ? "оплётка, до обжима контактов и термоусадки" : `${SLEEVE_KINDS_[kind].noun.toLowerCase()}, до монтажа второго конца; не усаживается`}`;
     }),
     ...wrapUsed.filter((slot) => slot.kind === "tape" || (slot.kind === "under" && !hasBraid)).map((slot) => `${wrapName(slot)} — лента последней операцией, после монтажа`),
@@ -1672,7 +1680,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const anyCores = S.wires.length > 0;
   /** Ветви с оплёткой «Сложной сборки»: позиционное обозначение разъёма и его собственный отрезок (пусто — поровну). */
   const braidCuts = complex ? S.endpoints.filter(gen.braidEp_).map((ep) => ({ name: ep.label || sideRu_(ep.side) + gen.endpointOrdinal_(ep), own: (ep.braidLen || "").trim().replace(",", ".") })) : [];
-  const braidBranches = complex && S.wrap.enabled ? S.endpoints.filter((ep) => gen.braidEp_(ep) || (ep.side === "A" && !!ep.connId && (ep.braidLen ?? "").trim() === "0")).map((ep) => ({ id: ep.id, key: sideRu_(ep.side) + gen.endpointOrdinal_(ep), name: ep.label || sideRu_(ep.side) + gen.endpointOrdinal_(ep), own: ep.braidLen ?? "", placeholder: gen.braidLenDefault_() })) : [];
+  const braidBranches = complex && S.wrap.enabled ? S.endpoints.filter((ep) => gen.braidEp_(ep) || (ep.side === gen.branchSide_() && !!ep.connId && (ep.braidLen ?? "").trim() === "0")).map((ep) => ({ id: ep.id, key: sideRu_(ep.side) + gen.endpointOrdinal_(ep), name: ep.label || sideRu_(ep.side) + gen.endpointOrdinal_(ep), own: ep.braidLen ?? "", placeholder: gen.braidLenDefault_() })) : [];
   const braidSummary = (() => {
     const first = S.wrap.slots.find((slot) => slot.kind === "braid" && slot.mat && !(trunkOn && slot.where === "trunk"));
     if (!braidCuts.length || !first) return "";
@@ -1896,6 +1904,37 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       </div>
     </Toggle>,
   ].filter(Boolean);
+  /** Разъём 2РМ / 2РМТ и детали корпуса из состава у паяльного разъёма (G2, правила 17.12): чем паяется и собирается,
+   *  какие строки состава взяты (свои или пара по составу — с пометкой), выбор детали и её роли. */
+  function housingBlock(ep: Endpoint, name: string, set: (patch: Partial<Endpoint>) => void) {
+    const conn = gen.getCompById(ep.connId), rm = rmConn_(conn), on = gen.housingOn_(ep);
+    const parts = gen.housingPartsAt_(ep), list = gen.comps();
+    const art = (c: { art?: string; name?: string }) => c.art || c.name || "";
+    const taken = new Set(parts.map((p) => p.art));
+    const choices = list.filter((c) => !taken.has(art(c)) && (housingRows_(list).includes(c) || /^др/i.test(c.type || "") || /трубк/i.test(`${c.name} ${c.art}`)));
+    const setParts = (next: HousingPart[]) => set({ housingParts: next });
+    const own = (): HousingPart[] => parts.map((p) => ({ art: p.art, role: p.role }));
+    return <div style={{ flexBasis: "100%", display: "grid", gap: 6 }} role="group" aria-label={`Детали корпуса ${name}`}>
+      {rm && gen.rm2Card_(ep) && <small className="opt-note">Разъём 2РМ / 2РМТ: пайка — «Пайка разъёма 2РМ / 2РМТ», патрубок — «Монтаж патрубка 2РМ / 2РМТ»{rm.byBase ? "" : " · распознан по артикулу — проверьте"}</small>}
+      {on && <div className="hp-grid">
+        {parts.length > 0 && <><span className="hp-head">Деталь из состава</span><span className="hp-head">Что это</span><span className="hp-head">Откуда</span><span /></>}
+        {parts.map((p, i) => <Fragment key={p.art}>
+          <span className="hp-art">{p.art}{p.comp ? "" : " — нет в составе"}</span>
+          <select aria-label={`Деталь корпуса ${name}: ${p.art}, что это`} value={p.role} onChange={(event) => setParts(own().map((x, j) => (j === i ? { ...x, role: event.target.value as HousingRole } : x)))}>
+            {HOUSING_ROLES_.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+          <small className="hp-src">{p.auto ? "по составу: столько же на изделие" : "выбрано"}</small>
+          <button type="button" className="btn-remove" title="Убрать деталь" aria-label={`Убрать деталь ${p.art} у ${name}`} onClick={() => setParts(own().filter((_, j) => j !== i))}>×</button>
+        </Fragment>)}
+        {choices.length > 0 && <select className="hp-add" aria-label={`Добавить деталь корпуса ${name}`} value="" onChange={(event) => {
+          const c = list.find((x) => x.id === event.target.value);
+          if (c) setParts([...own(), { art: art(c), role: housingRows_(list).includes(c) ? "housing" : "seal" }]);
+        }}>
+          <option value="">+ деталь корпуса из состава</option>
+          {choices.map((c) => <option key={c.id} value={c.id}>{art(c)}</option>)}
+        </select>}
+      </div>}
+    </div>;
+  }
   /** «Нитяной бандаж» (G1): где, мест, от торца, нить и ТУТ поверх — строками состава по артикулу. */
   function laceBody() {
     const lace: LaceState = S.lace || laceDefault_();
@@ -1924,7 +1963,16 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       <Field label="Длина ТУТ"><NumInput unit="мм" min={1} aria-label="Длина ТУТ поверх бандажа" disabled={!tut.comp} value={tut.comp ? lace.tutLen : ""} placeholder={tut.comp ? tutLen || "по КД" : "—"} onChange={(event) => set({ tutLen: event.target.value })} /></Field>
     </div>;
   }
+  const sideConns = (side: "A" | "B") => gen.endpointsOnSide_(side).filter((ep) => !!ep.connId);
+  const autoSide = sideConns("A").length === 1 && sideConns("B").length >= 2 ? "B" : "A";
   const harness = [
+    trunkOnForm && sideConns("A").length > 0 && sideConns("B").length > 0 && <div key="branchSide" className="opt-grid">
+      <Field label="Ветви — на стороне" className="span2"><select aria-label="Ветви — на стороне" value={S.branchSide || ""}
+        onChange={(event) => update((current) => { const next = { ...current }; if (event.target.value) next.branchSide = event.target.value as "A" | "B"; else delete next.branchSide; return next; })}>
+        <option value="">{`Сам: ${sideRu_(autoSide)}${autoSide === "B" ? " (у стороны А один разъём)" : ""}`}</option>
+        <option value="A">А</option><option value="B">В</option>
+      </select></Field>
+    </div>,
     twistToggle,
     complex && <Toggle key="spl" checked={S.spl.enabled} title="Сростки" hint="соединение проводов в стволе"
       onChange={(on) => update((current) => ({ ...current, spl: { ...current.spl, enabled: on } }))}>
@@ -2029,7 +2077,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           const { where: _old, ...rest } = s;
           return where ? { ...rest, where } : rest;
         }) } })) : undefined} />
-      <p className="opt-note">{complex && braidCuts.length ? "Оплётка режется отрезками на ветви разъёмов стороны А, лента идёт по всему стволу." : "Материал надевается на весь жгут; длина — на одно изделие."}</p>
+      <p className="opt-note">{complex && braidCuts.length ? `Оплётка режется отрезками на ветви разъёмов стороны ${sideRu_(gen.branchSide_())}, лента идёт по всему стволу.` : "Материал надевается на весь жгут; длина — на одно изделие."}</p>
     </Toggle>,
     trunkOn && <Toggle key="lace" checked={!!S.lace?.on} title="Нитяной бандаж" hint="места, нить из состава, ТУТ поверх"
       onChange={(on) => update((current) => ({ ...current, lace: { ...(current.lace || laceDefault_()), on } }))}>
