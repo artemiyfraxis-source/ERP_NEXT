@@ -34,8 +34,12 @@ export interface RegistryItem {
   /** Статус из базы; `status` — выведенный из склада ГП (`derived`). */
   stored_status: RegistryStatus;
   derived: boolean;
-  /** Отгружено без решения ОТК. */
+  /** Сдано на ГП или отгружено без решения ОТК. */
   no_qc: boolean;
+  /** Чем изделие принято: попыткой ОТК («Годен») или приёмкой коробкой; null — решения ОТК нет. */
+  accepted_by?: "review" | "box" | null;
+  /** Паспорт по одному правилу с окном изделия: «ready» — принято ОТК, документа ещё нет; «issued» — документ выпущен. */
+  passport_state?: "ready" | "issued" | null;
   /** Дата изделия: решение ОТК, без него — последний замер, без него — запуск задания (ISO-день). */
   date: string;
   /** Результаты строк последней попытки ОТК по видам проверок. */
@@ -77,8 +81,15 @@ export interface RegistryGroup {
   numbered: number;
   /** Изделий с замером КСВН или записанной проверкой ОТК. */
   measured: number;
-  /** Принято ОТК или сдано на ГП. */
+  /** Принято решением ОТК (попытка «Годен» или приёмка коробкой); то же, что `accepted_qc`. */
   passed: number;
+  accepted_qc?: number;
+  /** Сдано на ГП или отгружено без решения ОТК (штук); то же, что `no_qc`. */
+  handed_without_qc?: number;
+  /** Заказано минус всё учтённое по статусам; null — под отбором (статус, период, слова) не считается. */
+  unaccounted?: number | null;
+  /** «Склад принял N, годных M»: приёмка коробкой записала брак, склад принял коробку целиком. */
+  warehouse_conflict?: { accepted: number; good: number } | null;
   passports: number;
   /** Чем изделия КБ уже проверяли (виды проверок попыток ОТК и замер КСВН). */
   controls: CheckKind[];
@@ -143,6 +154,8 @@ export interface RegistryFilters {
 export interface RegistryPage {
   groups: RegistryGroup[];
   total: number;
+  /** Заказано, но нигде не учтено, по всем группам без отбора. */
+  unaccounted?: number;
   items: number;
   offset: number;
   limit: number;

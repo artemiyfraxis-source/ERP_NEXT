@@ -52,6 +52,7 @@ from app.modules.production.qc_items import (
     vswr_withheld,
 )
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
+from app.modules.production.passport_documents import SqlAlchemyPassportDocumentRepository
 from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import LossVerdict, VswrMeasurement, VswrVerdict, is_vna, verdict_name
 from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
@@ -224,9 +225,10 @@ def short_number(serial: SerialUnit, project: str) -> str:
 
 
 def item_state(serial: SerialUnit, review: QcReview | None) -> str:
-    """waiting | open | rework | rejected | accepted | scrapped — колонка доски и статус карточки."""
+    """waiting | open | rework | rejected | rejected_batch | accepted | scrapped — колонка доски и статус карточки.
+    `rejected_batch` — брак из приёмки коробкой: решения по изделию нет, но статус «Брак» записала сама коробка ОТК."""
     if review is None:
-        return "waiting"
+        return "rejected_batch" if serial.status is SerialStatus.DEFECT else "waiting"
     if review.state is ReviewState.OPEN:
         return "open"
     if review.final:
@@ -238,10 +240,10 @@ def item_state(serial: SerialUnit, review: QcReview | None) -> str:
     return "waiting"  # сдано после доработки — новая попытка
 
 
-STATE_TEXT = {"waiting": "Ждёт ОТК", "open": "Проверяется", "rework": "На доработке", "rejected": "Брак — решение",
+STATE_TEXT = {"waiting": "Ждёт ОТК", "open": "Проверяется", "rework": "На доработке", "rejected": "Брак — решение", "rejected_batch": "Брак — приёмка коробкой",
               "accepted": "Годен", "scrapped": "Списан", "idle": "Не сдано в ОТК"}
 COLUMN_OF = {"waiting": "waiting", "open": "waiting", "rework": "rework", "rejected": "rejected",
-             "accepted": "accepted", "scrapped": "accepted"}
+             "rejected_batch": "rejected", "accepted": "accepted", "scrapped": "accepted"}
 
 
 def defects_result(defects: Sequence[ReviewDefect]) -> list[dict[str, Any]]:
@@ -487,7 +489,7 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
     for serial in serials:
         review = queue.latest.get(serial.id)
         item = _item(serial, review, task.project)
-        if review is None and serial.id not in in_queue:
+        if review is None and serial.id not in in_queue and item["state"] != "rejected_batch":
             item.update(state="idle", state_name=STATE_TEXT["idle"])
         measured = latest_measurement.get(serial.id)
         if item["state"] in ("waiting", "open"):
@@ -598,6 +600,8 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         measurements = list(uow.vswr.list_for_serial(serial.id))
         registry = {item.id: item for item in uow.instruments.list()}
         sifted_defects = uow.qc_reviews.defects([review.id for review in reviews])
+        passport_doc = SqlAlchemyPassportDocumentRepository(uow.session).latest_by_serial([serial.id]).get(serial.id)
+        passport_issued_at = _iso(passport_doc.issued_at) if passport_doc is not None else None
     latest = latest_reviews(reviews).get(serial.id)
     item = _item(serial, latest, task.project, sifted_defects)
     open_review = latest if latest is not None and latest.state is ReviewState.OPEN else None
@@ -638,6 +642,8 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         "item": {**item, "task": _task_result(task), "etk": plan["etk"], "handed_at": _iso(handed),
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
                  "passport_available": passport_ready(serial, latest, missing),
+                 # «Выпущен» — только когда документ паспорта есть; иначе паспорт лишь «готов к печати» (одно правило с реестром).
+                 "passport_issued_at": passport_issued_at,
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,

@@ -498,3 +498,42 @@ it("opened from the registry, an item the registry calls shipped does not say «
   expect(within(dialog).queryByText("Ждёт ОТК")).not.toBeInTheDocument();
   expect(within(dialog).queryByText(/ещё не сдано в ОТК/)).not.toBeInTheDocument();
 });
+
+it("a viewer without the ОТК right sees the recorded instrument or a dash, a read-only line with the link, and no picker or warning", async () => {
+  open(card({ instruments: [{ id: "i1", inventory_number: "СИ-020", name: "Штангенциркуль", verification_due: "2027-09-01" } as QcItemCard["instruments"][number]],
+    checks: [check(1, "dimensions", "Размеры", { instrument_id: "i1", result: "ok" }), check(2, "continuity", "Прозвонка")] }, { can_check: false }), false);
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  expect(within(dialog).getByText(/только просмотр/)).toBeInTheDocument();
+  expect(within(dialog).getByRole("link", { name: "Открыть в ОТК" })).toHaveAttribute("href", "?section=quality&item=s3");
+  expect(within(dialog).queryByRole("combobox")).toBeNull();
+  expect(within(dialog).queryByText(/Показать все СИ/)).toBeNull();
+  expect(within(dialog).queryByText(/нужно действующее СИ/)).toBeNull();
+  expect(within(dialog).getByText("СИ-020 Штангенциркуль")).toBeInTheDocument();
+});
+
+it("an accepted item whose passport has no document yet says «готов к печати», and «выпущен» only with the document time", async () => {
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  const accepted = { state: "accepted" as const, state_name: "Годен", can_check: false, passport_available: true, decided_at: "2026-11-27T15:50:00+03:00", inspector: "Контролёр" };
+  open(card({ measurements: [vswr] }, accepted));
+  expect(await screen.findByText("готов к печати")).toBeInTheDocument();
+  expect(screen.queryByText(/выпущен/)).toBeNull();
+  setRightsPrincipal(null);
+});
+
+it("shows «выпущен» with the document time once the passport document exists", async () => {
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  open(card({ measurements: [vswr] }, { state: "accepted", state_name: "Годен", can_check: false, passport_available: true,
+    decided_at: "2026-11-27T15:50:00+03:00", passport_issued_at: "2026-11-27T16:10:00+03:00" } as Partial<QcItemCard["item"]>));
+  expect(await screen.findByText("выпущен 27.11 16:10")).toBeInTheDocument();
+  expect(screen.queryByText("готов к печати")).toBeNull();
+  setRightsPrincipal(null);
+});
+
+it("an item the warehouse took without an ОТК decision is marked «без ОТК», not as accepted", async () => {
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { can_check: false }));
+  render(<QcItemWindow serialId="s3" canQuality={false} instruments={[]} close={() => {}} onChanged={() => {}}
+    regRow={{ status: "Сдано на ГП", date: "2026-12-05", grn: "" }} />);
+  const tag = await screen.findByText(/Сдано на ГП · 05\.12\.2026 · без ОТК/);
+  expect(tag).toHaveClass("state-waiting");
+  expect(tag).not.toHaveClass("state-accepted");
+});
