@@ -1135,6 +1135,10 @@ export interface ProductionOperation {
   shares?: ProductionShare[];
   my_share?: ProductionShare | null;
   fact?: { good: string; defect: string; processed: string };
+  /** Сколько операция может сделать, если брак выше по графу не вернётся (не больше `required_quantity`); `lost` —
+   *  штуки, ушедшие в брак выше (решает мастер). Нет поля — старый ответ: достижимое = нужное. */
+  reachable_quantity?: string;
+  lost?: string;
   state?: "не начата" | "в работе" | "выполнена";
   wip?: { ok: string; closed: string };
   first?: boolean;
@@ -1196,6 +1200,8 @@ export interface ProductionReadiness {
   source_position?: number | null;
   handed?: string;
   need?: string;
+  /** «3 шт ушли в брак на этапе 1 — решает мастер»: только когда операция из-за брака выше сделает меньше нужного. */
+  losses?: string;
 }
 
 export interface ProductionOperationInput {

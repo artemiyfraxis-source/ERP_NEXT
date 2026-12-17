@@ -647,23 +647,32 @@ def missing_stages(stages: Sequence[InputStage], boxes: Sequence[ProductionBox])
 
 def take_inputs(stages: Sequence[InputStage], sources: Sequence[ProductionBox], quantity: Decimal) -> tuple[WorkInput, ...]:
     """prodPick_ по каждому входу операции: на `quantity` штук выхода с этапа-входа берётся quantity × per_unit
-    его штук из его коробок по порядку ввода. Не хватает одного входа — сдача отклоняется целиком."""
+    его штук из его коробок по порядку ввода.
+
+    Один вход и в его коробках меньше нужного (владелец, пока цех пробует; обход 17.12 MYOPS-05: в коробке 37, сдают
+    40) — не отказ: берётся всё, что лежит в коробках, а сверх них выход записывается без входной коробки. Учёт остаётся
+    честным: коробки входа пусты, рёбра расхода — 37 из 40 (недостача видна в прослеживаемости коробки выхода), выход —
+    40 шт и идёт дальше. Отказ остаётся, если во входных коробках не осталось ничего (их забрал напарник) и у сборки:
+    не хватает одного из входов — сдача отклоняется целиком. Предел задания проверяет `execution.record_work_output`."""
     taken: list[WorkInput] = []
     for stage in stages:
         own = [box for box in sources if box.operation_position == stage.position]
         need = Decimal(quantity) * stage.per_unit
         have = sum((box.available for box in own), Decimal("0"))
         if have < need:
-            if len(stages) == 1 and stage.per_unit == 1:
+            if len(stages) > 1:
                 raise ProductionValidationError(
-                    f"Во входных коробках {_count(have)} шт, а сдаёшь {_count(quantity)} (годные + брак).",
+                    f"С этапа {stage.label} во входных коробках {_count(have)} шт, а на {_count(quantity)} шт "
+                    f"нужно {_count(need)} ({_count(stage.per_unit)} на одну).",
                 )
-            raise ProductionValidationError(
-                f"С этапа {stage.label} во входных коробках {_count(have)} шт, а на {_count(quantity)} шт "
-                f"нужно {_count(need)} ({_count(stage.per_unit)} на одну).",
-            )
+            if have <= 0:
+                raise ProductionValidationError(
+                    f"Во входных коробках этапа {stage.label} ничего не осталось — начните работу с другой коробкой.",
+                )
+            need = have
         taken.extend(pick_inputs(own, need))
     return tuple(taken)
+
 
 
 def correction_moves(
