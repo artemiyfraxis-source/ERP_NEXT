@@ -29,6 +29,7 @@ import re
 from typing import Any, Callable, Collection, Iterable, Mapping
 
 from .kitsets import (
+    PER_MAX,
     KitAssembly,
     KitComponent,
     Kitset,
@@ -52,7 +53,7 @@ ASSEMBLY_NAME_MAX = 512
 ROW_TEXT_MAX = {"art": 255, "type": 255, "name": 1024, "drawing_name": 1024, "link": 2000, "supplier": 512,
                 "in_kp": 255}
 # «На 1 шт» above this is a typo, not a composition; a number written longer than `NUMBER_TEXT_MAX` is not a quantity.
-PER_MAX = Decimal("100000")
+# `PER_MAX` («На 1 шт») — общий с «Спецификацией», из `kitsets`.
 # A КБ run of the feed: the live feed orders up to 1 000 000 pieces of a marking КБ, and 0 for a КБ not ordered yet —
 # wider than `RUN_MAX`, the bound of a run typed by hand.
 FEED_RUN_MAX = Decimal("10000000")
