@@ -49,3 +49,12 @@
 .sa-foot .form-actions { margin-top: 10px; }
 @media (pointer: coarse) { .sa-who { min-height: 40px; } .sa-who input { width: 22px; height: 22px; } }
 @media (max-width: 900px) { .sa-body .gantt-label { flex-basis: 190px; width: 190px; } .sa-skill { display: none; } }
+
+/* «Сейчас»: линия по часам внутри дня, в шкале полос. */
+.gantt-now { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--primary); z-index: 2; pointer-events: none; }
+.gantt-day.now { color: var(--primary); font-weight: 700; }
+.sa-head-load { margin-left: auto; font-weight: 400; font-size: 12px; color: var(--muted-foreground); }
+.sa-x { margin-left: auto; align-self: flex-start; }
+.sa-top { display: flex; align-items: flex-start; gap: 12px; }
+.sa-top > div { min-width: 0; flex: 1; }
+.sa-leave { margin: 0 0 6px; }

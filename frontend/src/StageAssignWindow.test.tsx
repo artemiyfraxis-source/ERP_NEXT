@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProductionOperation, ProductionOperator, ProductionTask } from "./api";
@@ -94,4 +94,31 @@ it("counts only the shift hours of the shown week", () => {
   ];
   // Пн 9–10 = 1 ч; вс 9:00–17:30 = 8,5 ч; пн следующей недели в неделю не входит.
   expect(weekLoadSeconds(bars, new Date(2026, 11, 14))).toBe(9.5 * 3600);
+});
+
+it("closes with × at once when nothing is chosen, and asks first when there are unsaved choices", async () => {
+  assign.mockResolvedValue(plan());
+  const first = open();
+  const dialog = await screen.findByRole("dialog", { name: /Назначить этап 7/ });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  expect(first.close).toHaveBeenCalledTimes(1);
+  cleanup();
+  const second = open();
+  await screen.findByRole("dialog", { name: /Назначить этап 7/ });
+  fireEvent.click(screen.getByLabelText("Назначить Иванов Пётр"));
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+  const ask = await screen.findByRole("dialog", { name: "Закрыть без назначения?" });
+  expect(second.close).not.toHaveBeenCalled();
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуться" }));
+  expect(second.close).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть без назначения?" })).getByRole("button", { name: "Закрыть без назначения" }));
+  expect(second.close).toHaveBeenCalledTimes(1);
+});
+
+it("labels the load column of the people list", async () => {
+  assign.mockResolvedValue(plan());
+  open();
+  await screen.findByRole("dialog");
+  expect(screen.getByText("за неделю")).toBeInTheDocument();
 });

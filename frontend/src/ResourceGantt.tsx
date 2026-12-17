@@ -101,7 +101,7 @@ const GROUP_GAP_PX = 48;
 const GROUP_PX = 104;
 const TOUCH_PX = 12;
 /** Подпись — целиком или никакой: номер проекта (или КБ) не режется до «7…»; ширина текста 11 px жирным ≈ 6,6 px на знак + поля. */
-const textPx = (text: string) => Math.ceil(text.length * 6.6) + 14;
+export const textPx = (text: string) => Math.ceil(text.length * 6.6) + 14;
 const STATE_WORD: Record<BarModel["state"], string> = { done: "сделано", late: "затянулось", missed: "не начато, срок прошёл", run: "в работе", plan: "план", ghost: "предложено" };
 
 type BarModel = {

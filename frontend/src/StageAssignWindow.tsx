@@ -10,6 +10,7 @@ import { hours } from "./productionShared";
 import { assignChecked, noticeKind, noticeLine, startProblems, type CheckedPlan, type StartNotice } from "./taskCardApi";
 import { ConfirmWindow } from "./TaskCardWindows";
 import "./taskCard.css";
+import "./deliveryFields.css";
 import "./stageAssign.css";
 
 // Метка допуска у оператора (prodSkillTag_): кода нет в матрице — ничего; нет допуска — красным; иначе звёзды и коэффициент.
@@ -61,6 +62,7 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
   const [start, setStart] = useState("");
   const [preview, setPreview] = useState<CheckedPlan | null>(null);
   // Предупреждения о старте, которые сервер вернул вместо записи: ждём «Назначить всё равно» или «Изменить».
+  const [leaving, setLeaving] = useState(false);
   const [asking, setAsking] = useState<StartNotice[] | null>(null);
   const [planError, setPlanError] = useState("");
   const [machines, setMachines] = useState<MachineSelection | null>(null);
@@ -148,14 +150,20 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
     });
   }
 
-  return <PageWindow label={`Назначить этап ${operation.position} «${operation.stage}»`} size="l" dismissable close={close}>
+  // Выбор или время, ещё не записанные: закрытие (×, Esc, «Отмена») сначала спрашивает.
+  const dirty = start !== "" || [...selected].sort().join(",") !== [...operation.operator_ids].sort().join(",");
+  const leave = () => { if (busy) return; if (dirty) setLeaving(true); else close(); };
+  return <PageWindow label={`Назначить этап ${operation.position} «${operation.stage}»`} size="l" close={leave}>
     <div className="panel sa-win">
       <div className="sa-top">
+        <div>
         <h2>Назначить этап {operation.position} «{operation.stage}»</h2>
         <small title={operation.description || undefined}>{task.number} · {taskItemLabel(task)} × {task.quantity}{requiredNote(task, operation)}{feedsText(task, operation) ? ` · ${feedsText(task, operation)}` : ""} · норма {hours(operation.norm_seconds)} на одного</small>
+        </div>
+        <button type="button" className="win-x sa-x" aria-label="Закрыть" onClick={leave}>×</button>
       </div>
       <div className="sa-body">
-        <Gantt rows={rows} labelHead="Люди" week={shown} onWeekChange={setShown} holidays={holidays} days={7} mergeDay
+        <Gantt rows={rows} labelHead={<><span>Люди</span><span className="sa-head-load">за неделю</span></>} week={shown} onWeekChange={setShown} holidays={holidays} days={7} mergeDay
           lead={<>
             <label className="sa-start">Плановый старт<input aria-label={`Старт этапа ${operation.position}`} type="datetime-local" value={start} onChange={(event) => setStart(event.target.value)} /></label>
             <span className="sa-hint" role="status">{start
@@ -173,10 +181,13 @@ export function StageAssignWindow({ task, operation, tasks, operators, skills, a
             : preview ? <><b>План:</b> {formatMoment(preview.start)} → {formatMoment(preview.finish)}{previewLines.length > 0 && <ul className="tc-lines warn">{previewLines.map((warning) => <li key={warning}>{warning}</li>)}</ul>}</> : "Считаю план…")}
         </div>
         <div className="form-actions">
-          <button type="button" className="secondary" onClick={close}>Отмена</button>
+          <button type="button" className="secondary" onClick={leave}>Отмена</button>
           <button type="button" className="primary" disabled={busy || !machinesReady} onClick={() => void save(false)}>Назначить</button>
         </div>
       </div>
+      {leaving && <ConfirmWindow title="Закрыть без назначения?" subject={<b>{task.number} · этап {operation.position} · {operation.stage}</b>}
+        lines={["Выбранные люди и время не сохранятся."]} confirmLabel="Закрыть без назначения" cancelLabel="Вернуться" danger
+        onConfirm={() => { setLeaving(false); close(); }} close={() => setLeaving(false)} />}
       {asking && <ConfirmWindow title="Назначить с предупреждениями?" subject={<b>{task.number} · этап {operation.position} · {operation.stage}</b>}
         lines={asking.map((item) => <><span className="task-notice-kind">{noticeKind(item.kind)}</span>{noticeLine(item)}</>)} warn
         confirmLabel="Назначить всё равно" cancelLabel="Изменить" busy={busy} onConfirm={() => { setAsking(null); void save(true); }} close={() => setAsking(null)} />}
