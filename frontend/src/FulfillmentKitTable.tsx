@@ -273,7 +273,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const scanning = useRef(false);
   const queue = useRef<string[]>([]);
 
-  const shown = rows.filter((row) => matchesWords([row.place, row.site, row.item.name, row.item.article, row.state, row.note,
+  const shown = rows.filter((row) => matchesWords([row.place, row.site, row.item.name, row.item.article, ...(row.item.picked_articles ?? []), row.state, row.note,
     ...row.item.kbs.map((kb) => kb.kb), ...row.item.lots.map((lot) => lot.grn)], query));
   const takeable = rows.filter((row) => row.takeable);
   const marked = takeable.filter((row) => checked.has(row.item.key));
@@ -405,7 +405,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     return items;
   }
 
-  const cols = 13 + requests.length;
+  const cols = 14 + requests.length;
   const edge = (index: number) => `${index === 0 ? " is-first" : ""}${index === requests.length - 1 ? " is-last" : ""}`;
   return <div className="kit-table">
     <div className="kit-scan-row"><form className="kit-scan" onSubmit={(event) => void submit(event)}>
@@ -420,12 +420,12 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
       <thead><tr>
         <th className="chk">{canEdit && <label className="kit-hit"><input type="checkbox" aria-label="Отметить все найденные" checked={allOn} disabled={!takeable.length}
           onChange={(event) => setChecked(event.target.checked ? new Set(takeable.map((row) => row.item.key)) : new Set())} /></label>}</th>
-        <th className="kit-place">Место</th><th className="kit-name">Позиция</th><th className="kit-art">Артикул КД</th>
+        <th className="kit-place">Место</th><th className="kit-picked">Набрано</th><th className="kit-name">Позиция</th><th className="kit-art">Артикул КД</th>
         {requests.map((request, index) => <th key={request.id} className={`kit-kb${edge(index)}`} title={`${kbColumnLabel(request)}: ${KB_STATE_WORDS[grid.chips.get(request.id) ?? "none"]}`}>
           {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${kbColumnLabel(request)}`}>{kbColumnLabel(request)}</button>
             : kbColumnLabel(request)}</th>)}
         <th className="num">Нужно</th><th className="num">Взято</th><th className="num">Осталось</th><th className="kit-unit">Ед.</th>
-        <th>ГРН</th><th className="num">На месте</th><th className="kit-note">Примечание</th><th className="num kit-take">Берём</th><th className="kit-act" aria-label="Действия" />
+        <th>ГРН</th><th className="num">На месте</th><th className="kit-note">Примечание</th><th className="kit-take">Берём</th><th className="kit-act" aria-label="Действия" />
       </tr></thead>
       <tbody>
         {shown.map((row) => {
@@ -443,6 +443,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
               <td className="chk">{canEdit && row.takeable && <label className="kit-hit"><input type="checkbox" aria-label={`Взять: ${label}`}
                 checked={checked.has(key)} disabled={busy} onChange={() => toggle(key)} /></label>}</td>
               <td className="loc kit-place" data-label="Место" title={row.site ? `Площадка ${row.site}` : undefined}>{row.place ? `${row.place}${row.site ? ` · ${row.site}` : ""}` : "—"}</td>
+              <PickedCell item={row.item} />
               <td className="kit-name" title={row.item.name}>{row.item.name}</td>
               <td className="mono kit-art" data-label="Артикул КД">{row.item.article || "—"}</td>
               {requests.map((request, index) => {
@@ -464,11 +465,13 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                   {kbColumnLabel(request)} <b>{qty(cell.need)}</b></span> : null;
               })}</td>
               <td className="kit-note" data-label="Примечание" title={row.note || undefined}>{row.note}</td>
-              <td className={`num kit-take${(canEdit && (row.takeable || row.waiting.length > 0)) ? "" : " is-empty"}`}>{canEdit && row.takeable
-                ? <button type="button" className="secondary small kit-take-one" disabled={busy} aria-label={`Взять ${qty(row.item.take)} ${unit}: ${label}`}
+              {/* «Берём» (владелец 17.12: «исправь кнопки»): кнопка строки одной ширины, слева у «⋯»; взять со склада
+                  («Взять», «Выбрать…») — основная, «есть, не заведено» — исключение, пунктиром; без действия — пусто. */}
+              <td className={`kit-take${(canEdit && (row.takeable || row.waiting.length > 0)) ? "" : " is-empty"}`}>{canEdit && row.takeable
+                ? <button type="button" className="secondary small kit-take-one is-main" disabled={busy} aria-label={`Взять ${qty(row.item.take)} ${unit}: ${label}`}
                   onClick={(event) => { event.stopPropagation(); takeOne(row); }}>Взять {qty(row.item.take)}</button>
                 // Позиция, где нужен выбор, — «Выбрать…» в той же ячейке, где у найденной «Взять» (действие строки — в её ячейке).
-                : canEdit && row.item.group === "similar" && anchor ? <button type="button" className="secondary small kit-take-one" disabled={busy}
+                : canEdit && row.item.group === "similar" && anchor ? <button type="button" className="secondary small kit-take-one is-main" disabled={busy}
                   onClick={(event) => { event.stopPropagation(); setPicker(picker?.key === key ? null : { kind: "lot", key }); }} aria-expanded={picker?.key === key}
                   aria-label={`Выбрать партию: ${label}`}>Выбрать…</button>
                 // На складе позиции не нашлось, а она лежит в цеху: отметка «есть, не заведено» — в ячейке строки, а не только
@@ -476,7 +479,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                 : canEdit && row.waiting.length > 0 ? <button type="button" className="secondary small kit-take-one kit-offbook-one" disabled={busy}
                   onClick={(event) => { event.stopPropagation(); setOffBookAt(offBookAt?.key === key ? null : { key, anchor: event.currentTarget }); }}
                   aria-expanded={offBookAt?.key === key} aria-label={`Есть, не заведено: ${label}`}>Есть, не заведено…</button>
-                : "—"}</td>
+                : null}</td>
               <td className="kit-act">
                 <CardMenu items={items} label={row.item.name} />
                 {offBookAt?.key === key && offBookAt.anchor.isConnected && (() => {
@@ -509,6 +512,23 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     {fixing && <CorrectUnitWindow request={fixing.request} line={fixing.line} project={projectOf(fixing.request)} close={() => setFixing(null)}
       done={(message) => run(async () => ({ message }))} />}
   </div>;
+}
+
+/** «Набрано» (владелец 17.12.2026): артикул партии, которую взяли, — из базы, а не из КД; партий с разными артикулами
+    несколько — через запятую в одной строке (полностью — в подсказке); не артикул КД — метка «замена». Ничего не
+    взято — пусто. */
+export function pickedText(item: Pick<FulfillmentFoundItem, "article" | "picked_articles" | "substitute">) {
+  const articles = item.picked_articles ?? [];
+  if (!articles.length) return "";
+  const list = articles.join(", ");
+  return item.substitute ? `Замена: в КД ${item.article || "—"}, набрано ${list}` : `Набрано: ${list}`;
+}
+
+function PickedCell({ item }: { item: FulfillmentFoundItem }) {
+  const articles = item.picked_articles ?? [];
+  const title = pickedText(item);
+  return <td className={`mono kit-picked${item.substitute ? " is-sub" : ""}`} data-label="Набрано" title={title || undefined}>
+    {item.substitute && <span className="kit-sub">замена</span>}{articles.join(", ")}</td>;
 }
 
 function FragmentRow({ children }: { children: React.ReactNode }) {
