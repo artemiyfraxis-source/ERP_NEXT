@@ -40,6 +40,7 @@ export const PASSPORT_CSS = FORM_CSS + `
   .epassport { margin-top: 1.5mm; font-size: 8pt; color: #444; overflow-wrap: anywhere; }
   .acceptance { display: grid; grid-template-columns: 36mm 1fr 1fr; gap: 6mm; margin-top: 5mm; break-inside: avoid; page-break-inside: avoid; }
   .stamp { border: .6pt dashed #9a9a9a; min-height: 24mm; padding: 1.5mm; font-size: 7.5pt; color: #444; }
+  .preview-mark { border: 1.2pt solid #000; padding: 1.5mm 3mm; margin: 2mm 0; font-size: 14pt; font-weight: 700; letter-spacing: .1em; text-align: center; }
 `;
 
 function headTable(rows: [string, string][]): string {
@@ -161,11 +162,14 @@ const WARRANTY: [string, string][] = [
 
 export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
   const { product, etk, certificate } = passport;
-  const factory = passport.adhoc?.number || product.factory_number?.trim() || "";
+  // Своя сборка (ВАЦ, 17.12.2026): заводской № — тот, что дал человек; без него паспорт называет номер «дата-код».
+  const factory = product.factory_number?.trim() || passport.adhoc?.number || "";
   // Владелец 01.12: «вместо ПЗ — понятные номера» — изделие называет только заводской №, номера задания «ПЗ-…» в паспорте нет.
-  const title = `Паспорт качества ${factory}`.trim();
+  const preview = Boolean(passport.adhoc?.preview);
+  const title = `Паспорт качества ${factory}${preview ? " — ПРОСМОТР" : ""}`.trim();
   const blank = (value: string | null | undefined, suffix = "") => value ? `${escapeHtml(value)}${suffix}` : `<span class="blank">${BLANK}</span>`;
-  const factoryCell = passport.adhoc ? DASH : factory ? escapeHtml(factory)
+  const factoryCell = passport.adhoc ? (product.factory_number?.trim() ? escapeHtml(product.factory_number.trim()) : DASH)
+    : factory ? escapeHtml(factory)
     : `<span class="blank">заводской номер не выдан</span>`;
   const head: [string, string][] = [
     ["Наименование изделия", escapeHtml(product.name || etk.product_name || DASH)],
@@ -185,6 +189,7 @@ export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
   const link = passport.public_url ? `<p class="epassport">Электронный паспорт: ${escapeHtml(passport.public_url)}</p>` : "";
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${PASSPORT_CSS}</style></head><body>` +
     top("Паспорт качества", "Quality certificate", `№ ${factory || "_______"}`, issued ? `Дата выдачи <b>${escapeHtml(issued)}</b>` : "") +
+    (preview ? `<p class="preview-mark">ПРОСМОТР — паспорт не выдан</p>` : "") +
     `<h2>Изделие</h2>` +
     headTable(head) +
     `<h2>Назначение и основание изготовления</h2><p>${escapeHtml(purpose)}</p>` +
