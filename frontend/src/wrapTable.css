@@ -1,6 +1,6 @@
 /* «Лента, оплётка, рукава»: слои жгута одной плотной таблицей, закрепление и отрезки по ветвям под слоем. */
 .tcgen .wt { display: grid; gap: 4px; min-width: 0; }
-.tcgen .wt-head, .tcgen .wt-row { display: grid; grid-template-columns: 24px minmax(120px, 1.2fr) minmax(150px, 1.4fr) 84px 108px; gap: 4px 8px; align-items: center; }
+.tcgen .wt-head, .tcgen .wt-row { display: grid; grid-template-columns: 24px minmax(120px, 1.2fr) minmax(150px, 1.4fr) 112px 108px; gap: 4px 8px; align-items: center; }
 .tcgen .wt-head { font-size: 12px; color: var(--muted-foreground); padding: 0 0 2px; border-bottom: 1px solid var(--border); }
 .tcgen .wt-layer { display: grid; gap: 4px; padding: 4px 0; border-bottom: 1px solid var(--border); }
 .tcgen .wt-n { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
@@ -14,6 +14,17 @@
 .tcgen .wt-branch { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 600; }
 .tcgen .wt-hint { color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
 .tcgen .wt-summary { margin: 0; padding-left: 32px; }
+/* Узкая колонка формы (16", 1536 px): слой в две строки — материал и «как надеть», под ними «где» и длина (G1: длина
+   рукава на ствол иначе уходила за край). */
+.tcgen .wt { container-type: inline-size; }
+@container (max-width: 540px) {
+  .tcgen .wt-head { display: none; }
+  .tcgen .wt-row { grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr); }
+  .tcgen .wt-row > :nth-child(4) { grid-column: 2; }
+}
+/* «Нитяной бандаж» (G1): где (шире — его слова длинные), мест, от торца, нить, ТУТ поверх, её длина. */
+.tcgen .opt-grid.lace-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.tcgen .opt-grid.lace-grid > .lace-where { grid-column: span 2; }
 @media (pointer: coarse) {
   .tcgen .wt select, .tcgen .wt input { height: 40px; }
 }

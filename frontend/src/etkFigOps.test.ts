@@ -38,7 +38,7 @@ describe("нитяной бандаж", () => {
     expect(svg.split("20 мм").length - 1).toBe(2);
     expect(svg).toContain("× 2 места");
     expect(svg).toContain("нитки: Нитки капроновые 93,5 текс");
-    expect(svg).toContain("ТУТ 20/10 чёрная: надета на жгут, ляжет поверх бандажа");
+    expect(svg).toContain("ТУТ 20/10 чёрная L 40 мм: надеть до бандажа, надвинуть на каждый бандаж и усадить");
   });
 
   it("нет расстояния, ниток и трубки: одно место на рисунке и словами — сколько всего; пробелы плашками, ТУТ не рисуется", () => {
@@ -53,10 +53,13 @@ describe("нитяной бандаж", () => {
     expect(svg).not.toMatch(/\d+ мм/);
   });
 
-  it("ТУТ без ниток во входе — не «термо»-слово в имени ниток: бандаж без пунктира", () => {
+  it("ТУТ — только по полю `cover`: трубка во входе без поля не рисуется и не называется", () => {
     const op = opsLace();
-    op.components = [{ art: "Нитки капроновые 93,5 текс", unit: "М." }];
-    expect(count(etkFigure(op), "shrink-over")).toBe(0);
+    op.components = [{ art: "Нитки капроновые 93,5 текс", unit: "М." }, { art: "ТУТ 20/10 чёрная", unit: "Шт." }];
+    op.fields = { lace: { ...((op.fields as { lace: Record<string, unknown> }).lace), cover: undefined } };
+    const svg = etkFigure(op);
+    expect(count(svg, "shrink-over")).toBe(0);
+    expect(svg).not.toContain("ТУТ");
   });
 });
 

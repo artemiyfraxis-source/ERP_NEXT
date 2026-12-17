@@ -6,7 +6,7 @@
 import { connectorTopView } from "./connectorTopView";
 import { etkWireColor, type EtkHousing } from "./etkDraw";
 import { coreColor } from "./pinoutCheck";
-import { parseCorePins_, sleeveArt_, sleeveKindOf_, type Comp, type SleeveKind } from "./tcGenLogic";
+import { GEN_RULES_, parseCorePins_, sleeveArt_, sleeveKindOf_, type Comp, type SleeveKind } from "./tcGenLogic";
 import { setCustomColors } from "./wireColors";
 
 type Row = Record<string, unknown>;
@@ -127,6 +127,8 @@ export type HarnessModel = {
   splices: Array<{ id: string; name: string; ends: Array<{ idx: number; side: "A" | "B" }> }>;
   /** Что в слое «оплётка» формы: оплётка, трубка ПВХ или гофра (по материалу слоя). */
   braidKind: SleeveKind; braid: string; spliceTube: string; spliceTubeLen: string; harnessTube: string; harnessTubeLen: string;
+  /** Рукав на ствол (слой «Где: на ствол», G1 17.12): материал, вид и длина; нет такого слоя — поля нет. */
+  trunk?: { kind: SleeveKind; name: string; len: string };
 };
 
 /** Есть ли на обзоре жгута что соединить: провод, у которого известны оба конца (разъём или сросток с каждой стороны). */
@@ -154,6 +156,12 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
   const endA: HarnessModel["endA"] = {}, endB: HarnessModel["endB"] = {};
   const put = (side: unknown, idx: unknown, target: Target) => { (str(side) === "A" ? endA : endB)[Math.round(num(idx))] = target; };
   const sideCount = { A: 0, B: 0 };
+  // Отрезки на ветвях — только у слоя «на ветви» (G1): слой, переведённый «на ствол», оставляет в форме длины ветвей,
+  // но на ветвях его нет.
+  const onTrunk = (slot: Row) => str(S.tab) === "complex" && num(S.genRules) >= GEN_RULES_ && str(slot.where) === "trunk";
+  // Без слоя «на ствол» — как было (длины ветвей рисуются как есть).
+  const slots = rows(obj(S.wrap).slots);
+  const branchLayer = !slots.some(onTrunk) || slots.some((slot) => str(slot.kind) === "braid" && str(slot.mat) && !onTrunk(slot));
   const conns = endpoints.map((ep) => {
     // Простая сборка (генератор без обозначений): «X1» по порядку стороны; провода — по распиновке, если списка нет.
     const sideKey = str(ep.side) === "A" ? "A" : "B";
@@ -173,7 +181,7 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
         byPin[number] = wire?.cores[k] || wire?.name || "";
       });
     });
-    return { label, side: (str(ep.side) === "A" ? "A" : "B") as "A" | "B", wires: list, braidLen: str(ep.braidLen).trim(),
+    return { label, side: (str(ep.side) === "A" ? "A" : "B") as "A" | "B", wires: list, braidLen: branchLayer ? str(ep.braidLen).trim() : "",
       tube: shrink ? tubeShort(shrink) : "", tubeLen: shrink ? str(ep.shrinkLen).trim() : "", pins, byPin, pinList, housing: housingOf(label) };
   });
   const splices = rows(S.splices).map((splice, index) => {
@@ -183,9 +191,14 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
   });
   rows(S.tails).forEach((tail) => put(tail.side, tail.idx, { kind: "tail" }));
   const spl = obj(S.spl), hs = obj(S.hs), hsRow = rows(hs.rows)[0];
-  const braidSlot = rows(obj(S.wrap).slots).find((slot) => str(slot.kind) === "braid" && str(slot.mat));
+  // Слой «на ствол» (G1) — не оплётка ветвей: он рисуется полосой по стволу, ветви — своим слоем.
+  // Только «Сложная сборка» по правилам 17.12 — как у генератора (форма по прежним правилам режет такой слой на ветви).
+  const braidSlot = rows(obj(S.wrap).slots).find((slot) => str(slot.kind) === "braid" && str(slot.mat) && !onTrunk(slot));
   const braid = braidSlot ? nameOf(braidSlot.mat) : "";
+  const trunkSlot = obj(S.wrap).enabled !== false ? rows(obj(S.wrap).slots).find((slot) => str(slot.kind) === "braid" && str(slot.mat) && onTrunk(slot)) : undefined;
+  const trunkName = trunkSlot ? nameOf(trunkSlot.mat) : "";
   return {
+    ...(trunkName ? { trunk: { kind: sleeveKindOf_({ name: trunkName, art: trunkName } as Comp), name: trunkName, len: str(trunkSlot!.len).trim() } } : {}),
     wires, endA, endB, conns, splices,
     braidKind: braid ? sleeveKindOf_({ name: braid, art: braid } as Comp) : "braid",
     braid: /^[a-z0-9-]+$/i.test(braid) ? braid.toUpperCase() : braid,
@@ -371,6 +384,10 @@ export function harnessOverview(model: HarnessModel): Drawing {
     const out = edge.from.startsWith("s:") ? 28 : 0, into = edge.to.startsWith("s:") ? -2 : 0;
     wiresBody += strands(from.x + out, anchorY(from, edge.idxs), to.x + into, anchorY(to, edge.idxs), edge.colors.slice(0, 4), 2.4);
   });
+  // Рукав на ствол (G1): полоса по всему стволу между разъёмами сторон.
+  if (model.trunk) {
+    back += `<rect data-part="trunk-sleeve" x="66" y="${top - 4}" width="${W - 132}" height="${lines * rowH + 8}" rx="14" fill="${SLEEVE_FILL[model.trunk.kind]}" fill-opacity=".35" stroke="${INK}" stroke-width="1" stroke-dasharray="7 3"/>`;
+  }
   // Зона сростков под одной трубкой на жгуте.
   if (model.splices.length) {
     back += `<rect data-part="harness-tube" x="96" y="${top - 2}" width="94" height="${lines * rowH + 4}" rx="12" fill="${TUBE}" fill-opacity=".08" stroke="${TUBE}" stroke-width="1.4" stroke-dasharray="5 3"/>` +
@@ -399,5 +416,7 @@ export function harnessOverview(model: HarnessModel): Drawing {
   if (braids.length) item(braidSwatch, `${SLEEVE_WORD[model.braidKind]} ${sleeveArt_(model.braidKind, model.braid)} · ${braids[0].braidLen} мм на ветвях`.replace(/\s+/g, " "));
   if (branchTubes.length) item(tubeSwatch, `${branchTubes.join(", ")}${mm(branchLen)} на ветвях`);
   if (model.spliceTube) item(tubeSwatch, `${model.spliceTube}${mm(model.spliceTubeLen)} на сростках`);
+  if (model.trunk) item(`<rect x="2" y="{y}" width="18" height="10" rx="3" fill="${SLEEVE_FILL[model.trunk.kind]}" stroke="${INK}" stroke-width=".8" stroke-dasharray="3 2"/>`,
+    `${SLEEVE_WORD[model.trunk.kind]} ${sleeveArt_(model.trunk.kind, model.trunk.name)}${mm(model.trunk.len)} на стволе`.replace(/\s+/g, " "));
   return { width: W, height: Math.round(ly - 4), body: back + wiresBody + body + legend };
 }

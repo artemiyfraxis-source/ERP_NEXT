@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Генератор: рукав на ствол и нитяной бандаж (выдуманные данные)</title>
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/wrapTable.css">
+<style>
+  body { margin: 0; padding: 16px; background: var(--background); }
+  .tcgen .v:not(.on) { display: none; }
+  .tcgen .gsec { max-width: 980px; }
+  .tcgen .wt-head, .tcgen .wt-row { grid-template-columns: 24px minmax(120px, 1.2fr) minmax(150px, 1.4fr) 104px 108px; }
+  .tcgen .wt-where-sel { width: 100%; }
+  .tcgen .lace-grid { grid-template-columns: 190px 90px 110px minmax(150px, 1fr) minmax(150px, 1fr) 110px; }
+</style></head>
+<body><div class="tcgen">
+<section class="gsec v" id="kb5" aria-label="Жгут">
+  <div class="gsec-head"><h3>Жгут</h3></div>
+  <div class="gopt on"><label class="gsw"><input type="checkbox" role="switch" checked><span class="gsw-text"><span>Лента / оплётка на жгут</span><small>что надеть на жгут и в каком порядке</small></span></label>
+  <div class="gopt-body">
+    <div class="wt" role="group" aria-label="Слои ленты и оплётки">
+      <div class="wt-head"><span>№</span><span>Материал из состава</span><span>Как надеть</span><span>Где</span><span>Длина</span></div>
+      <div class="wt-layer"><div class="wt-row"><span class="wt-n">1</span>
+        <select><option>Трубка ТВ-40 6мм белая</option></select>
+        <select><option>Оплётка, рукав</option></select>
+        <select class="wt-where-sel" aria-label="Где слой 1"><option>на ветви</option><option>на ствол</option></select>
+        <span class="wt-by">по ветвям</span></div>
+        <div class="wt-branches"><span class="wt-where">Ветви</span>
+          <label class="wt-branch"><span>X1</span><span class="gunit" data-unit="мм"><input value="1400"></span></label>
+          <label class="wt-branch"><span>X2</span><span class="gunit" data-unit="мм"><input value="1400"></span></label>
+          <label class="wt-branch"><span>X3</span><span class="gunit" data-unit="мм"><input value="1400"></span></label>
+          <label class="wt-branch"><span>X4</span><span class="gunit" data-unit="мм"><input value="1400"></span></label>
+          <small class="wt-hint">«0» — ветвь без оплётки</small></div></div>
+      <div class="wt-layer"><div class="wt-row"><span class="wt-n">2</span>
+        <select><option>Трубка ТВ-40 15мм белая</option></select>
+        <select><option>Оплётка, рукав</option></select>
+        <select class="wt-where-sel" aria-label="Где слой 2"><option>на ствол</option></select>
+        <span class="gunit" data-unit="мм"><input value="1200"></span></div></div>
+      <div class="wt-layer"><div class="wt-row"><span class="wt-n">3</span><select><option>— ещё слой —</option></select><span></span><span></span><span></span></div></div>
+      <p class="opt-note wt-summary">Отрезки по ветвям: X1 1400 · X2 1400 · X3 1400 · X4 1400 мм, всего 5600 мм.</p>
+      <ol class="wrap-plan"><li>Трубка ТВ-40 6мм белая — трубка пвх, до монтажа второго конца; не усаживается</li><li>Трубка ТВ-40 15мм белая — на ствол одним отрезком, в изделии после ветвей, до разъёмов стороны В</li></ol>
+    </div>
+  </div></div>
+  <div class="gopt on"><label class="gsw"><input type="checkbox" role="switch" checked><span class="gsw-text"><span>Нитяной бандаж</span><small>места, нить из состава, ТУТ поверх</small></span></label>
+  <div class="gopt-body"><div class="opt-grid lace-grid">
+    <label class="gfield"><span class="gfield-label">Где</span><select><option>Оба конца трубки ствола</option></select></label>
+    <label class="gfield"><span class="gfield-label">Мест</span><input placeholder="2"></label>
+    <label class="gfield"><span class="gfield-label">От торца</span><span class="gunit" data-unit="мм"><input placeholder="по КД"></span></label>
+    <label class="gfield"><span class="gfield-label">Нить из состава</span><select><option>Нитки · 1 шт</option></select></label>
+    <label class="gfield"><span class="gfield-label">ТУТ поверх</span><select><option>— без трубки —</option></select></label>
+    <label class="gfield"><span class="gfield-label">Длина ТУТ</span><span class="gunit" data-unit="мм"><input disabled placeholder="—"></span></label>
+  </div></div></div>
+</section>
+<section class="gsec v" id="kb4" aria-label="Жгут">
+  <div class="gsec-head"><h3>Жгут</h3></div>
+  <div class="gopt on"><label class="gsw"><input type="checkbox" role="switch" checked><span class="gsw-text"><span>Нитяной бандаж</span><small>места, нить из состава, ТУТ поверх</small></span></label>
+  <div class="gopt-body"><div class="opt-grid lace-grid">
+    <label class="gfield"><span class="gfield-label">Где</span><select><option>Оба конца трубки ствола</option></select></label>
+    <label class="gfield"><span class="gfield-label">Мест</span><input placeholder="2"></label>
+    <label class="gfield"><span class="gfield-label">От торца</span><span class="gunit" data-unit="мм"><input value="10"></span></label>
+    <label class="gfield"><span class="gfield-label">Нить из состава</span><select><option>Нитки · 1 шт</option></select></label>
+    <label class="gfield"><span class="gfield-label">ТУТ поверх</span><select><option>ТУТ 18/6мм, черная</option></select></label>
+    <label class="gfield"><span class="gfield-label">Длина ТУТ</span><span class="gunit" data-unit="мм"><input placeholder="50"></span></label>
+  </div>
+  <div class="warning-inline">Нитяной бандаж на концах трубки ствола, а рукава «на ствол» нет — выберите у слоя «Где: на ствол» или «По чертежу».</div></div></div>
+</section>
+</div>
+<script>const v = new URLSearchParams(location.search).get("v"); document.getElementById(v).classList.add("on");</script>
+</body></html>

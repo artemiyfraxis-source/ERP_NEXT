@@ -7,8 +7,9 @@ const comp = (art: string, unit = "Шт.", norm = "40") => ({ art, name: art, no
 
 export const opsLace = (): FigOp => ({
   position: 1, type: "lace", code: "INS_LACE", card: card("Нитяной бандаж"),
-  components: [comp("Нитки капроновые 93,5 текс", "М.", "8"), comp("ТУТ 20/10 чёрная")],
-  fields: { lace: { places: 2, end: "оба конца трубки ТВ-40 Ø15", distanceMm: "20", material: "Нитки капроновые 93,5 текс" } },
+  components: [comp("Нитки капроновые 93,5 текс", "М.", "8")],
+  fields: { lace: { places: 2, end: "оба конца трубки ТВ-40 Ø15", distanceMm: "20", material: "Нитки капроновые 93,5 текс",
+    cover: { name: "ТУТ 20/10 чёрная", lengthMm: "40" } } },
 });
 export const opsLaceGap = (): FigOp => ({
   position: 1, type: "lace", code: "INS_LACE", card: card("Нитяной бандаж"), components: [],

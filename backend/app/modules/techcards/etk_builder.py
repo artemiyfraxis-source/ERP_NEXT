@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import re
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from dataclasses import replace as _replace
 
@@ -1792,6 +1792,19 @@ def _places(op: Mapping[str, Any]) -> Decimal:
     return _decimal(op.get("places"))
 
 
+def _lace_cover(op: Mapping[str, Any]) -> dict[str, str] | None:
+    """The shrink tube the drawing lays over each bandage (`cover` of a `lace`: art / name, `lengthMm` per place, G1 17.12);
+    None — no tube: the sheet says nothing about one."""
+    cover = op.get("cover") if op.get("type") == "lace" else None
+    if not isinstance(cover, Mapping):
+        return None
+    name = str(cover.get("name") or cover.get("art") or "").strip()
+    if not name:
+        return None
+    length = _decimal(cover.get("lengthMm"))
+    return {"name": name, "lengthMm": _format(length) if length > 0 else ""}
+
+
 def _shield_bundle(op: Mapping[str, Any]) -> dict[str, str] | None:
     """Screen braids gathered to solder cups (`shieldBundle` of a `solderConn`): contacts as text, the drawing's method
     ("" — not chosen)."""
@@ -1816,6 +1829,8 @@ def _shape_fields(op: Mapping[str, Any]) -> dict[str, Any]:
         fields["lace"] = {"places": int(_places(op)), "end": str(op.get("end") or "").strip(),
                           "distanceMm": _format(op.get("distanceMm")) if _decimal(op.get("distanceMm")) > 0 else "",
                           "material": name}
+        if (cover := _lace_cover(op)) is not None:
+            fields["lace"]["cover"] = cover
     if op.get("type") == "pot":
         fields["pot"] = {"places": int(_places(op)), "material": name}
     if (bundle := _shield_bundle(op)) is not None:
@@ -1882,6 +1897,69 @@ def _numbered(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{**step, "number": str(index)} for index, step in enumerate(steps, start=1)]
 
 
+_PIECES_TAIL = re.compile(r"(\s+[—–-]\s+)\d+(?:[.,]\d+)?(\s*шт\.?)\s*$")
+
+
+def _with_pieces(item: str, pieces: Decimal) -> str:
+    """«ТУТ 18/6 — 3 шт» with another count of pieces («— 2 шт»); an item without a count gets one."""
+    text = item.strip()
+    if _PIECES_TAIL.search(text):
+        return _PIECES_TAIL.sub(lambda match: f"{match.group(1)}{_format(pieces)}{match.group(2)}", text)
+    return f"{text} — {_format(pieces)} шт"
+
+
+def _cover_match(op: Mapping[str, Any]) -> Callable[[str], bool]:
+    """Whether a scheme edge item («ТУТ 18/6 — 2 шт» → «ТУТ 18/6», the generator's short name) names the bandage's cover
+    tube: the tube's article or name starts with it."""
+    cover = op.get("cover") if isinstance(op.get("cover"), Mapping) else {}
+    names = [str(cover.get(key) or "").strip().casefold() for key in ("art", "name")]
+    names = [name for name in names if name]
+
+    def match(text: str) -> bool:
+        short = re.split(r"\s+[—–-]\s+\d", text.strip())[0].strip().casefold()
+        return bool(short) and any(name.startswith(short) for name in names)
+    return match
+
+
+_SHRINK_NAMED = re.compile(r"\s*(?:тут|ттк|трубк)", re.IGNORECASE)
+
+
+def _lace_cover_steps(steps: list[dict[str, Any]], cover: Mapping[str, str], places: int) -> list[dict[str, Any]]:
+    """The cover tube of a bandage, by the operation's field (the INS_LACE card says nothing about one): put the pieces on
+    before the bandage, slide one over each bandage after tying it, shrink it here and check it. The shrinking is part of
+    this sheet: the shop's shrink cards (HEAT_TYT_short…) speak of a soldered joint and its overlap, not of a bandage."""
+    tube = cover["name"] if _SHRINK_NAMED.match(cover["name"]) else f"ТУТ {cover['name']}"
+    piece = tube + (f" L {cover['lengthMm']} мм" if cover["lengthMm"] else " (длина — по чертежу)")
+    count = f"{places} шт" if places else "по числу мест"
+    put_on = {"number": "", "kind": "Операция", "tolerance": "",
+              "text": f"Надеть на жгут отрезки {piece} — {count}, по одному на место бандажа, и отодвинуть их от мест бандажа."}
+    slide = {"number": "", "kind": "Операция", "tolerance": "",
+             "text": f"Надвинуть отрезок {tube} на каждый бандаж: бандаж — посередине отрезка."}
+    shrink = {"number": "", "kind": "Операция", "tolerance": "по документации изготовителя трубки",
+              "text": "Усадить отрезки термовоздушной станцией (феном) через рефлектор: температура и расход воздуха — по "
+                      "документации изготовителя трубки, от середины к торцам, без местного перегрева; нитки и трубку под "
+                      "ТУТ не прожигать."}
+    check = {"number": "", "kind": "Контроль", "tolerance": "по чертежу",
+             "text": f"Проверить на каждом бандаже отрезок {piece}: бандаж под ним посередине, трубка усажена, плотно облегает "
+                     "бандаж и жгут, без складок, пузырей и прожогов."}
+    at = next((index for index, step in enumerate(steps) if step.get("kind") == "Контроль"), len(steps))
+    return _numbered([*steps[:1], put_on, *steps[1:at], slide, shrink, *steps[at:], check])
+
+
+LACE_SHRINK_TOOL = "Станция паяльная термовоздушная (фен) — для усадки ТУТ поверх бандажа"
+
+
+def _lace_cover_tooling(card: dict[str, Any]) -> None:
+    """A bandage with a cover tube is shrunk on this sheet: the hot-air station joins the equipment (once)."""
+    tooling = list(card.get("tooling") or [])
+    if any(re.search(r"термовоздушн|фен\b", str(tool.get("name") or ""), re.IGNORECASE) for tool in tooling):
+        return
+    number = sum(1 for tool in tooling if tool.get("section") == "Оборудование") + 1
+    tooling.append({"section": "Оборудование", "number": str(number), "name": LACE_SHRINK_TOOL, "inventory_number": "",
+                    "program": "", "parameters": "", "norm": "", "unit": ""})
+    card["tooling"] = tooling
+
+
 def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
     """The card's steps say the data of the new shapes: the bandage places, the potting places, the braids' method."""
     steps = list(card.get("steps") or [])
@@ -1892,6 +1970,9 @@ def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
         text = (f"Места бандажа — {values['places'] or NOT_SET}: {values['end'] or 'по чертежу'}"
                 + (f"; от торца — {values['distanceMm']} мм" if values["distanceMm"] else "") + f". Нить — {name}.")
         steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])
+        if (cover := _lace_cover(op)) is not None:
+            steps = _lace_cover_steps(steps, cover, values["places"])
+            _lace_cover_tooling(card)
     if op.get("type") == "pot":
         text = f"Места заливки — {int(_places(op)) or NOT_SET}. Компаунд — {name}."
         steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])
@@ -5502,10 +5583,33 @@ def _scheme_chain(
         source = by_key[edge.source]
         return source.kit and _braid_cut(operations[source.ops[-1] - 1])
 
-    def edge_rows(edge: Any) -> list[dict[str, str]]:
+    def edge_rows(edge: Any, cover: Callable[[str], bool] | None = None, want: bool = False,
+                  cover_pieces: int = 0) -> list[dict[str, str]]:
+        """`cover` (the bandage's tube over it, G1): of an arrow from a kit ПФ keep only the bandage's pieces of that tube
+        (`want`, `cover_pieces` of them) or all but them — the same tube on the harness stays where it is used. Arrows
+        from other ПФ (branches, splice groups) are not the bandage's: they stay with the first op, none to the bandage."""
         source = by_key[edge.source]
         where = f"ПФ {labels[source.key]}"
         items = [item for item in edge.item.split("; ") if item.strip()] if source.kit else []
+        if cover is not None:
+            if not source.kit:
+                if want:
+                    return []
+            else:
+                kept: list[str] = []
+                for item in items:
+                    if not cover(item):
+                        if not want:
+                            kept.append(item)
+                        continue
+                    _, pieces = _edge_pieces(item)
+                    take = min(pieces, Decimal(cover_pieces)) if cover_pieces > 0 else pieces
+                    share = take if want else pieces - take
+                    if share > 0:
+                        kept.append(_with_pieces(item, share))
+                items = kept
+                if not items:
+                    return []
         if config.get("topologyVersion") == 1 and source.kit and not items:
             cut = operations[source.ops[-1] - 1]
             # Printed marks are already the batch per inscription; × per_unit would count every row again.
@@ -5525,6 +5629,11 @@ def _scheme_chain(
         # The op that puts the branch's cut sleeve piece on (the first one with its own cut): where that piece is an input.
         put_on = next((item for item in block.ops if operations[item - 1].get("type") == "insWrap"
                        and _sleeve_kind(operations[item - 1]) and operations[item - 1].get("wrapCut")), None)
+        # The bandage with a cover tube (G1): the cut pieces of that tube are an input of the bandage sheet, whose step
+        # puts them on — not of the first op of the block (the trunk tube).
+        lace_at = next((item for item in block.ops if _lace_cover(operations[item - 1]) is not None), None)
+        cover_of = _cover_match(operations[lace_at - 1]) if lace_at is not None and lace_at != block.ops[0] else None
+        cover_pieces = int(_places(operations[lace_at - 1])) if cover_of is not None else 0
         for index, position in enumerate(block.ops):
             op = operations[position - 1]
             last = index == len(block.ops) - 1
@@ -5538,13 +5647,15 @@ def _scheme_chain(
             elif codes is not None and codes[position - 1].startswith("CUT_"):
                 semis = []
             else:
-                semis = [row for edge in incoming for row in edge_rows(edge) if not sleeve_edge(edge) or put_on in {None, position}]
+                semis = [row for edge in incoming for row in edge_rows(edge, cover_of, False, cover_pieces) if not sleeve_edge(edge) or put_on in {None, position}]
             if index and position == put_on:
                 # The cut sleeve piece is an input of the op that puts it on, not of the first op of the branch.
                 semis = [*semis, *(row for edge in incoming if sleeve_edge(edge) for row in edge_rows(edge))]
+            if index and cover_of is not None and position == lace_at:
+                semis = [*semis, *(row for edge in incoming if not sleeve_edge(edge) for row in edge_rows(edge, cover_of, True, cover_pieces))]
             single = _single_name(config, result, is_last)
             rows =_kit_rows(op, config, result) if block.kit else [_row(single, count)]
-            taken = previous if index and position != put_on else "; ".join(row["name"] for row in semis)
+            taken = previous if index and position not in {put_on, lace_at if cover_of is not None else None} else "; ".join(row["name"] for row in semis)
             output = _chain_output(op, config, [operations[item - 1] for item in block.ops[:index + 1]]) if block.kit else None
             links[position] = _ChainLink(taken, result, single, is_last, semis, rows, output)
             previous = result

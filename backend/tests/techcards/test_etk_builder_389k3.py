@@ -175,6 +175,89 @@ def test_a_lace_issues_its_thread_counts_its_places_and_names_them_first():
     assert not build(solder(), lace())["warnings"]
 
 
+def test_a_lace_without_a_cover_tube_says_nothing_about_one():
+    operation = build(solder(), lace())["operations"][1]
+    assert "cover" not in operation["fields"]["lace"]
+    assert not any("ТУТ" in text or "Усадить" in text for text in texts(operation))
+    assert not any("термовоздушн" in tool["name"] for tool in operation["card"]["tooling"])
+
+
+def test_a_lace_cover_tube_is_put_on_slid_over_and_checked_by_the_field():
+    operation = build(solder(), lace(cover={"art": "ТУТ 18/6", "name": "ТУТ 18/6 черная", "lengthMm": "50"}))["operations"][1]
+    assert operation["fields"]["lace"]["cover"] == {"name": "ТУТ 18/6 черная", "lengthMm": "50"}
+    steps = operation["card"]["steps"]
+    said = [step["text"] for step in steps]
+    assert said[0].startswith("Места бандажа — 2")
+    assert said[1] == "Надеть на жгут отрезки ТУТ 18/6 черная L 50 мм — 2 шт, по одному на место бандажа, и отодвинуть их от мест бандажа."
+    slide = next(index for index, text in enumerate(said) if text.startswith("Надвинуть отрезок ТУТ 18/6 черная на каждый бандаж"))
+    first_check = next(index for index, step in enumerate(steps) if step["kind"] == "Контроль")
+    # Order: tube on, bandage, tube over the bandage, shrink — then the checks.
+    assert slide == first_check - 2 and said[slide + 1].startswith("Усадить отрезки термовоздушной станцией")
+    assert steps[-1]["kind"] == "Контроль" and steps[-1]["tolerance"] == "по чертежу"
+    assert steps[-1]["text"].startswith("Проверить на каждом бандаже отрезок ТУТ 18/6 черная L 50 мм: бандаж под ним посередине, трубка усажена")
+    assert [tool["name"] for tool in operation["card"]["tooling"] if tool["section"] == "Оборудование"] == [
+        "Станция паяльная термовоздушная (фен) — для усадки ТУТ поверх бандажа"]
+    assert [step["number"] for step in steps] == [str(n) for n in range(1, len(steps) + 1)]
+    # The thread stays the only kit row: the tube pieces come from the tube cut.
+    assert [row["art"] for row in operation["components"]] == ["Нитки 10"]
+
+
+def test_the_cover_pieces_are_an_input_of_the_bandage_not_of_the_first_op_of_the_block():
+    cut = {"type": "cutTut", "opKey": "cutTubes", "templateId": "housing", "opNum": "CUT_TUT_short", "tOp": "1",
+           "label": "Резка трубок", "tutParts": [{"art": "ТУТ 18/6 черная", "name": "ТУТ 18/6 черная", "count": 2, "len": "50"},
+                                                 {"art": "ТТК 8/2", "name": "ТТК 8/2", "count": 1, "len": "20"}]}
+    first = solder(opKey="solderConnA1")
+    bandage = lace(cover={"art": "ТУТ 18/6 черная", "name": "ТУТ 18/6 черная", "lengthMm": "50"})
+    cfg = config(cut, first, bandage)
+    cfg["route"] = {"source": "generated",
+                    "blocks": [{"key": "pf-tubes", "name": "Резка трубок", "ops": [1], "kit": True, "final": False},
+                               {"key": "pf-final", "name": "Жгут тестовый", "ops": [2, 3], "final": True}],
+                    "edges": [{"from": "pf-tubes", "to": "pf-final", "per_unit": 1, "item": "ТУТ 18/6 — 2 шт; ТТК 8/2 — 1 шт"}]}
+    operations = build_etk(cfg, CARDS)["operations"]
+    assert [row["name"] for row in operations[1]["semis"]] == ["ТТК 8/2 — 1 шт"]
+    taken = [row["name"] for row in operations[2]["semis"]]
+    assert "ТУТ 18/6 — 2 шт" in taken and "ТТК 8/2 — 1 шт" not in taken
+    # Without a cover the same scheme gives everything to the first op, as before.
+    bare = config(cut, first, lace())
+    bare["route"] = cfg["route"]
+    plain = build_etk(bare, CARDS)["operations"]
+    assert [row["name"] for row in plain[1]["semis"]] == ["ТУТ 18/6 — 2 шт", "ТТК 8/2 — 1 шт"]
+
+
+def _branch_scheme(bandage: dict[str, Any], tubes_item: str) -> list[dict[str, Any]]:
+    """Kit «Резка трубок» + branch ПФ → product (trunk op, bandage): the inputs of each op."""
+    cut = {"type": "cutTut", "opKey": "cutTubes", "templateId": "housing", "opNum": "CUT_TUT_short", "tOp": "1",
+           "label": "Резка трубок", "tutParts": [{"art": "ТУТ 18/6 черная", "name": "ТУТ 18/6 черная", "count": 3, "len": "50"}]}
+    branch = solder(opKey="solderConnA1", label="Пайка X1")
+    first = solder(opKey="solderConnB1", side="B", label="Пайка X2")
+    cfg = config(cut, branch, first, bandage)
+    cfg["route"] = {"source": "generated",
+                    "blocks": [{"key": "pf-tubes", "name": "Резка трубок", "ops": [1], "kit": True, "final": False},
+                               {"key": "pf-A1", "name": "Ветвь X1, сторона А", "ops": [2], "final": False},
+                               {"key": "pf-final", "name": "Жгут тестовый", "ops": [3, 4], "final": True}],
+                    "edges": [{"from": "pf-tubes", "to": "pf-final", "per_unit": 1, "item": tubes_item},
+                              {"from": "pf-A1", "to": "pf-final", "per_unit": 1, "item": "Ветвь X1, сторона А"}]}
+    return build_etk(cfg, CARDS)["operations"]
+
+
+def test_a_cover_keeps_the_branch_input_of_the_first_op_and_splits_a_shared_tube():
+    cover = {"art": "ТУТ 18/6 черная", "name": "ТУТ 18/6 черная", "lengthMm": "50"}
+    operations = _branch_scheme(lace(cover=cover), "ТУТ 18/6 — 3 шт")
+    first, bandage = [[row["name"] for row in op["semis"]] for op in operations[2:4]]
+    # The assembled branch stays an input of the product's first op; of 3 pieces of the same tube 2 (places) go to the
+    # bandage, 1 stays where it is used.
+    assert "Ветвь X1, сторона А" in first and "ТУТ 18/6 — 1 шт" in first
+    assert "ТУТ 18/6 — 2 шт" in bandage and "Ветвь X1, сторона А" not in bandage
+    plain = _branch_scheme(lace(), "ТУТ 18/6 — 3 шт")
+    assert [row["name"] for row in plain[2]["semis"]] == ["ТУТ 18/6 — 3 шт", "Ветвь X1, сторона А"]
+
+
+def test_a_cover_without_length_says_by_the_drawing():
+    operation = build(solder(), lace(cover={"name": "ТУТ 18/6"}))["operations"][1]
+    assert operation["fields"]["lace"]["cover"] == {"name": "ТУТ 18/6", "lengthMm": ""}
+    assert any("ТУТ 18/6 (длина — по чертежу) — 2 шт" in text for text in texts(operation))
+
+
 def test_a_pot_issues_its_compound_and_counts_its_places():
     operation = build(solder(), pot())["operations"][1]
     assert operation["components"] == [{"art": "Компаунд К-1", "name": "Компаунд К-1", "norm": "0,15", "unit": "кг"}]
