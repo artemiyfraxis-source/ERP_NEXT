@@ -55,6 +55,19 @@ class SheetCell:
     value: str
     auto: str = ""
     manual: bool = False
+    # Откуда значение, если не из фактов и не из собственной отметки колонки: "mark" — от ручной «Комплект набран».
+    source: str = ""
+
+
+@dataclass(frozen=True)
+class OverdueWork:
+    """Незавершённая операция, плановое окно которой закончилось раньше сегодняшнего дня: исходные даты и опоздание."""
+
+    task: str
+    stage: str
+    planned_start: datetime
+    planned_finish: datetime
+    days_late: int
 
 
 @dataclass(frozen=True)
@@ -62,6 +75,7 @@ class SheetCalendar:
     work: tuple[date, ...] = ()
     starts: tuple[tuple[date, int], ...] = ()
     notes: tuple[tuple[date, str], ...] = ()
+    overdue: tuple[OverdueWork, ...] = ()
 
 
 def shop_status_auto(stage: str, blocker: str = "") -> str:
@@ -209,6 +223,8 @@ def sheet_cells(
         kit = kit_supply(picked=project_markers(stage, marks).kit_picked, stage=stage, supply=supply, today=today)
     in_stock = kit.present
     arrival = kit.arrival
+    # Комплект набран ручной отметкой, а не фактами: ячейки «на складе» и «Приход» берут это из отметки — так и говорим.
+    from_mark = kit.state == KIT_PICKED and not markers.kit_auto
     auto = {
         "comment": "",
         "status": shop_status_auto(stage.status, blocker),
@@ -224,10 +240,15 @@ def sheet_cells(
         "test_sb": "нет",
         "kit_picked": _flag(markers.kit_auto),
     }
-    return {
+    cells = {
         name: SheetCell(marks[name], value, True) if name in marks and name != "status" else SheetCell(value, value, False)
         for name, value in auto.items()
     }
+    if from_mark:
+        for name in ("kit_present", "kit_arrival"):
+            if not cells[name].manual:
+                cells[name] = SheetCell(cells[name].value, cells[name].auto, True, "mark")
+    return cells
 
 
 def _operation_windows(task: ProductionTask) -> Iterable[tuple[datetime, datetime]]:
@@ -241,15 +262,42 @@ def _operation_windows(task: ProductionTask) -> Iterable[tuple[datetime, datetim
         yield from windows
 
 
+def _overdue_work(
+    task: ProductionTask, processed: Mapping[UUID, Decimal], today: date,
+) -> Iterable[OverdueWork]:
+    """Operations of a running task not yet delivered whose whole plan window ended before today."""
+    for operation in task.operations:
+        windows = [
+            (share.planned_start, share.planned_finish) for share in operation.shares
+            if share.planned_start and share.planned_finish
+        ]
+        if not windows and operation.planned_start and operation.planned_finish:
+            windows = [(operation.planned_start, operation.planned_finish)]
+        if not windows:
+            continue
+        start, finish = min(item[0] for item in windows), max(item[1] for item in windows)
+        last_day = (finish - timedelta(microseconds=1)).date()
+        if last_day >= today:
+            continue
+        if Decimal(processed.get(operation.id, 0)) >= task.required_units(operation.id):
+            continue
+        yield OverdueWork(task.number, operation.stage, start, finish, (today - last_day).days)
+
+
 def sheet_calendar(
     tasks: Iterable[ProductionTask], marks: Mapping[str, str], first: date, last: date,
+    *, processed: Mapping[UUID, Decimal] | None = None, today: date | None = None,
 ) -> SheetCalendar:
-    """Planned work days of the project's running tasks, task quantity on its first day, day notes."""
+    """Planned work days of the project's running tasks, task quantity on its first day, day notes; with `today`
+    — also the unfinished work whose window is already behind (it falls outside the calendar window and would vanish)."""
     work: set[date] = set()
     starts: dict[date, int] = {}
+    overdue: list[OverdueWork] = []
     for task in tasks:
         if task.status is not ProductionStatus.RUNNING:
             continue
+        if today is not None:
+            overdue.extend(_overdue_work(task, processed or {}, today))
         task_first: date | None = None
         for start, finish in _operation_windows(task):
             # A window ending exactly at midnight does not touch the next day.
@@ -271,7 +319,8 @@ def sheet_calendar(
             continue
         if first <= day <= last:
             notes.append((day, text))
-    return SheetCalendar(tuple(sorted(work)), tuple(sorted(starts.items())), tuple(sorted(notes)))
+    overdue.sort(key=lambda item: (item.planned_finish, item.task, item.stage))
+    return SheetCalendar(tuple(sorted(work)), tuple(sorted(starts.items())), tuple(sorted(notes)), tuple(overdue))
 
 
 def calendar_span(today: date) -> tuple[date, date]:

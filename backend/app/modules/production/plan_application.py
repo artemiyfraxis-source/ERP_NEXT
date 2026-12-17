@@ -145,6 +145,26 @@ def replace_plan_projects(
     return normalized
 
 
+DUPLICATE_WINDOW_SECONDS = 5
+
+
+def _recent_duplicate(journal: Sequence[PlanEvent], event: PlanEvent) -> PlanEvent | None:
+    """The journal's newest record when it equals to `event` (same author, kind, field and value) written moments ago.
+    A deadline's text carries «было → стало», so a repeat of the same deadline is matched on the date alone."""
+    for known in sorted(journal, key=lambda item: item.sequence, reverse=True)[:1]:
+        age = abs((event.occurred_at.replace(tzinfo=None) - known.occurred_at.replace(tzinfo=None)).total_seconds())
+        if age > DUPLICATE_WINDOW_SECONDS:
+            continue
+        same = (
+            known.who == event.who and known.kind == event.kind and known.blocker == event.blocker
+            and known.deadline == event.deadline and known.item_index == event.item_index
+            and known.value == event.value and known.field == event.field and known.reason == event.reason
+        )
+        if same and (event.deadline is not None or known.text == event.text):
+            return known
+    return None
+
+
 def add_plan_event(command: AddPlanEventCommand, uow: PlanUnitOfWork) -> PlanEvent:
     payload = {
         "project": command.project, "kind": command.kind,
@@ -197,6 +217,10 @@ def add_plan_event(command: AddPlanEventCommand, uow: PlanUnitOfWork) -> PlanEve
             item_index=str(command.item_index or "").strip().upper(),
             value=value, field=field_name, reason=text if cancelling else "",
         )
+        repeated = _recent_duplicate(uow.plan_events.list(project=project), event)
+        if repeated is not None:
+            # Двойной щелчок или повтор запроса: та же запись того же автора за секунды — не пишем вторую.
+            return repeated
         event = uow.plan_events.add(event)
         details = {"project": project, "kind": kind}
         if field_name:
