@@ -1626,4 +1626,4 @@ def test_an_adhoc_fail_through_an_unconfirmed_adapter_is_never_held(env, monkeyp
     item = _unconfirmed_adhoc(env, monkeypatch, dut_vswr=3.0)
     assert item["verdict"]["code"] == "fail" and item["verdict"]["final"] and not item["verdict"]["confirmation_needed"]
     assert _confirm(env, item, "годен", expect=409)["detail"]["code"] == "not_final"
-    assert _adhoc_passport(env, item).status_code == 200
+    assert _adhoc_passport(env, item).status_code == 409   # владелец 17.12.2026: паспорт только годной сборке

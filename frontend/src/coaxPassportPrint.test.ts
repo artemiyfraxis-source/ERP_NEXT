@@ -183,3 +183,9 @@ it("an own assembly prints its chosen factory number; without one — the passpo
   expect(bare).toContain("Паспорт качества 17.12.2026-A1B2C3");
   expect(bare).not.toContain("FRX.M.x.SMSF.1");
 });
+
+it("a preview of an own assembly's passport is marked «ПРОСМОТР»; the issued one is not", () => {
+  const own = (preview: boolean) => buildCoaxPassportHtml(passport([check], { adhoc: { number: "17.12.2026-A1B2C3", issued: null, preview } }));
+  expect(own(true)).toContain("ПРОСМОТР — паспорт не выдан");
+  expect(own(false)).not.toContain("ПРОСМОТР");
+});

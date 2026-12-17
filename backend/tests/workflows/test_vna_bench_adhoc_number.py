@@ -1,11 +1,15 @@
 """«ВАЦ · Своя сборка»: заводской № по выбору человека (владелец 17.12.2026) — при замере или после него, до выдачи паспорта;
 исправление — в журнал; тот же номер — предупреждение; норма и вердикт не меняются."""
 import re
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
 
-from app.modules.production.vna_session_infrastructure import VnaBenchItemRow
+from app.main import app
+from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
+from app.shared.http_auth import Principal, authenticated_principal
+from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401 — fixtures `env` depends on
 from tests.production.test_api import production_api  # noqa: F401
@@ -14,6 +18,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     ADHOC_ROWS,
     REMEASURE,
     URL,
+    _legacy_border_adhoc,
     calibrate,
     env,
     measure,
@@ -125,9 +130,7 @@ def test_the_same_number_twice_warns_with_the_other_measurement_and_is_not_refus
     second = _measured(bench, "frx.m.x.smsf.1 ")   # a re-measure of the same piece: accepted
     assert second["id"] != first["id"] and second["target"]["factory_number"] == "frx.m.x.smsf.1"
     assert [(o["kind"], o["name"]) for o in second["same_number"]] == [("adhoc", NAME)]
-    assert second["same_number"][0]["measured_at"] and second["same_number"][0]["operator"]
-    first = next(i for i in state(bench)["session"]["items"] if i["id"] == first["id"])
-    assert len(first["same_number"]) == 1   # both name each other
+    assert second["same_number"][0]["measured_at"]
     third = _set(bench, second, "FRX.M.x.SMSF.9")["session"]["items"][-1]
     assert third["same_number"] == []
 
@@ -164,3 +167,122 @@ def test_an_old_item_without_the_key_reads_as_no_number_and_can_get_one(bench):
     item = state(bench)["session"]["items"][-1]
     assert item["target"]["factory_number"] is None and item["passport_issued"] is None
     assert _set(bench, item, "FRX.7")["session"]["items"][-1]["target"]["factory_number"] == "FRX.7"
+
+
+def _issued_events(env):
+    with env["sessions"]() as session:
+        return len(session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "production.vna_adhoc_passport_issued")).all())
+
+
+def test_busy_stale_and_not_measured_are_refused_precisely(bench):
+    view = state(bench)
+    measure(bench, view, {**ASSEMBLY, "factory_number": "FRX.1"})   # the sweep is not done yet: no row
+    item = state(bench)["session"]["items"][-1]
+    assert _set(bench, item, "FRX.2", 409)["detail"]["code"] == "not_measured"
+    bench["stub"].drive()
+    _legacy_border_adhoc(bench)   # an old «на границе» series: the next connection is pending
+    view = state(bench)
+    item = view["session"]["items"][-1]
+    post(bench, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]})
+    assert _set(bench, item, "FRX.2", 409)["detail"]["code"] == "busy"
+    bench["stub"].drive()
+    view = state(bench)
+    stale = post(bench, session_path(view, f"/items/{item['id']}/factory-number"),
+                 {"version": view["session"]["version"] - 1, "factory_number": "FRX.2"}, 409)
+    assert stale["detail"]["code"] == "stale"
+
+
+def test_the_number_is_carried_into_the_next_connection(bench):
+    item = _measured(bench)
+    _legacy_border_adhoc(bench)
+    item = _set(bench, state(bench)["session"]["items"][-1], "FRX.5")["session"]["items"][-1]
+    view = state(bench)
+    post(bench, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]})
+    bench["stub"].drive()
+    with bench["sessions"]() as session:
+        rows = session.scalars(select(VnaBenchItemRow).order_by(VnaBenchItemRow.connection_no)).all()
+        assert len(rows) == 2 and [r.adhoc.get("factory_number") for r in rows] == ["FRX.5", "FRX.5"]
+
+
+def test_the_old_get_only_previews_and_issues_nothing(bench):
+    item = _measured(bench, "FRX.1")
+    response = bench["admin"].get(URL + session_path(state(bench), f"/items/{item['id']}/passport"))
+    assert response.status_code == 200 and response.json()["adhoc"]["preview"] is True
+    assert _issued_events(bench) == 0 and state(bench)["session"]["items"][-1]["passport_issued"] is None
+    _set(bench, item, "FRX.2")   # still open for a correction
+    issued = _issue(bench, item)
+    assert issued["adhoc"]["preview"] is False
+    response = bench["admin"].get(URL + session_path(state(bench), f"/items/{item['id']}/passport"))
+    assert response.json()["adhoc"]["preview"] is False and response.json()["product"]["factory_number"] == "FRX.2"
+
+
+def test_no_passport_for_a_failed_an_unjudged_or_an_unconfirmed_assembly(bench, monkeypatch):
+    bench["stub"].dut_vswr = 2.0
+    item = _measured(bench, "FRX.1")
+    assert item["verdict"]["code"] == "fail"
+    assert _issue(bench, item, 409)["detail"]["code"] == "not_passed"
+    bench["stub"].dut_vswr = 1.2
+    item = _measured(bench, "FRX.2")
+    with bench["sessions"]() as session:   # «Годно» via an adapter without confirmed data: waits for the controller
+        row = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.run_id == UUID(item["id"]))).one()
+        row.result = {**row.result, "confirmation_required": "переход без подтверждённых данных"}
+        session.commit()
+    assert _issue(bench, item, 409)["detail"]["code"] == "not_final"
+    with bench["sessions"]() as session:   # no norm, nobody decided yet
+        row = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.run_id == UUID(item["id"]))).one()
+        row.verdict, row.result = "not_judged", {k: v for k, v in row.result.items() if k != "confirmation_required"} | {"no_norm": True}
+        session.commit()
+    assert _issue(bench, item, 409)["detail"]["code"] == "not_final"
+    assert _issued_events(bench) == 0
+    own = [r for r in bench["admin"].get(URL + "/history").json()["rows"] if r.get("kind") == "adhoc"]
+    assert {r["verdict"] for r in own} <= {"pass", "fail", "border", "held"}   # an old screen knows every word
+
+
+def test_someone_elses_session_is_not_found(bench, monkeypatch):
+    item = _measured(bench, "FRX.1")
+    view = state(bench)
+    monkeypatch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+        actor=Actor(id=uuid4(), name="Контролёр", department="ОТК"), email="qc@example.test",
+        roles=frozenset({"qc"}), permissions={"quality": "edit"}))
+    for tail, body in ((f"/items/{item['id']}/factory-number", {"version": view["session"]["version"], "factory_number": "X"}),
+                       (f"/items/{item['id']}/passport", None)):
+        response = bench["admin"].post(URL + session_path(view, tail), json=body, headers=_csrf(bench["admin"]))
+        assert response.status_code == 404, response.text
+
+
+def test_the_same_composition_with_another_number_is_another_piece(bench):
+    first = _measured(bench, "FRX.1")
+    second = _measured(bench, "FRX.2", reason="")   # another piece: no re-measure reason asked
+    assert second["id"] != first["id"] and second["remeasure_reason"] is None
+    refused = measure(bench, state(bench), {**ASSEMBLY, "factory_number": "frx.2"}, expect=409, reason="")
+    assert refused["detail"]["code"] == "remeasure_reason"   # the same number — a re-measure, as before
+    with bench["sessions"]() as session:   # both empty — as before too
+        for row in session.scalars(select(VnaBenchItemRow)):
+            row.adhoc = {k: v for k, v in row.adhoc.items() if k != "factory_number"}
+        session.commit()
+    assert measure(bench, state(bench), ASSEMBLY, expect=409, reason="")["detail"]["code"] == "remeasure_reason"
+
+
+def test_invisible_marks_are_removed_from_the_number(bench):
+    item = _measured(bench, "\u200eFRX\u20281\u0085")
+    assert item["target"]["factory_number"] == "FRX1"
+
+
+def test_an_old_session_without_the_key_in_steps_and_rows_reads_as_no_number(bench):
+    item = _measured(bench, "FRX.1")
+    with bench["sessions"]() as session:   # stored by the previous version: no key anywhere
+        row = session.scalars(select(VnaSessionRow)).one()
+        steps = [dict(s) for s in row.steps]
+        for s in steps:
+            if (s.get("item") or {}).get("adhoc"):
+                s["item"] = {**s["item"], "adhoc": {k: v for k, v in s["item"]["adhoc"].items() if k != "factory_number"}}
+        row.steps = steps
+        for r in session.scalars(select(VnaBenchItemRow)):
+            r.adhoc = {k: v for k, v in r.adhoc.items() if k != "factory_number"}
+            r.result = {k: v for k, v in r.result.items() if k != "same_number"}
+        session.commit()
+    item = state(bench)["session"]["items"][-1]
+    assert item["target"]["factory_number"] is None and item["same_number"] == [] and item["passport_issued"] is None
+    assert post(bench, session_path(state(bench), "/plan"), {"target": item["target"]})["refusal"] is None
+    assert _issue(bench, item)["product"]["factory_number"] is None

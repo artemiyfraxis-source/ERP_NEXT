@@ -268,7 +268,7 @@ export interface VnaBenchItem {
 
 /** Другой замер с тем же заводским №: своя сборка (когда, кто) или изделие КБ (задание, позиция). */
 export interface VnaSameNumber {
-  kind: "adhoc" | "assembly"; measured_at: string | null; name: string; operator: string;
+  kind: "adhoc" | "assembly"; measured_at: string | null; name: string; operator?: string;
   task_number?: string; position?: number;
 }
 
@@ -619,7 +619,10 @@ export const vnaBenchApi = {
   /** «Подтвердить годность»: «Годно» через переход без подтверждённых данных — подтверждение контролёра с причиной. */
   confirmPass: (sessionId: string, itemId: string, version: number, reason: string) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/confirm`, { version, reason }),
-  /** «Паспорт качества» своей сборки — выдача: первое открытие закрепляет заводской №, повторное печатает тот же паспорт. */
+  /** «Паспорт качества» своей сборки — просмотр: лист «ПРОСМОТР», ничего не закрепляет. */
+  adhocPassportPreview: (sessionId: string, itemId: string) =>
+    api<CableAssemblyPassport>(`${BASE}/sessions/${id(sessionId)}/items/${id(itemId)}/passport`),
+  /** «Выдать и напечатать»: первая выдача закрепляет заводской №, повторная печатает тот же паспорт. */
   adhocPassport: (sessionId: string, itemId: string) =>
     post<CableAssemblyPassport>(`/sessions/${id(sessionId)}/items/${id(itemId)}/passport`),
   /** «Заводской №» своей сборки после замера: указать, исправить или убрать (null) — до выдачи паспорта. */

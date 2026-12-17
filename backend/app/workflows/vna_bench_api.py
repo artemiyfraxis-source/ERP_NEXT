@@ -1038,8 +1038,9 @@ def _adhoc_target(desc: dict, number: str | None = None) -> dict:
 
 def adhoc_number(value: str | None) -> str | None:
     """«Заводской №» своей сборки как набран: края обрезаны, пусто — без номера; формат не угадывается, латиница и
-    кириллица не меняются. Управляющие символы (перевод строки, табуляция) не принимаются."""
-    text = (value or "").strip()
+    кириллица не меняются. Невидимые знаки (C1, U+2028/2029, метки направления) убираются; перевод строки и табуляция не
+    принимаются."""
+    text = INVISIBLE.sub("", value or "").strip()
     if not text:
         return None
     if len(text) > ADHOC_NUMBER_MAX:
@@ -1047,6 +1048,9 @@ def adhoc_number(value: str | None) -> str | None:
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
         raise ValueError("Заводской № — одной строкой, без переводов строки и табуляции")
     return text
+
+
+INVISIBLE = re.compile("[\u0080-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]")
 
 
 def _number_key(value: str | None) -> str:
@@ -1071,31 +1075,38 @@ SAME_NUMBER_SHOWN = 3
 
 def _same_number(uow, number: str | None, run_id: str) -> list[dict]:
     """Тот же заводской № у других замеров (своих сборок и изделий КБ) — предупреждение, не отказ: перемер той же сборки —
-    обычное дело. Новые сверху, не больше SAME_NUMBER_SHOWN."""
-    key = _number_key(number)
-    if not key:
+    обычное дело. Сравнение в SQL без регистра (как умеет база) и с пределом; новые сверху, не больше SAME_NUMBER_SHOWN.
+    Считается при записи замера и при смене номера и хранится в строке замера — опрос состояния его не считает."""
+    if not number:
         return []
+    key = number.strip().lower()
     field = VnaBenchItemRow.adhoc["factory_number"].as_string()
     found: dict[str, dict] = {}
-    rows = uow.session.execute(
-        select(VnaBenchItemRow.run_id, VnaBenchItemRow.created_at, VnaBenchItemRow.adhoc, VnaSessionRow.snapshot)
-        .join(VnaSessionRow, VnaSessionRow.id == VnaBenchItemRow.session_id)
-        .where(VnaBenchItemRow.kind == "adhoc", field.is_not(None), VnaBenchItemRow.run_id != UUID(run_id))
-        .order_by(VnaBenchItemRow.created_at.desc())).all()
-    for r in rows:
-        if _number_key((r.adhoc or {}).get("factory_number")) == key and str(r.run_id) not in found:
-            operator = ((r.snapshot or {}).get("operator") or {}).get("name") or ""
-            found[str(r.run_id)] = dict(kind="adhoc", measured_at=as_utc(r.created_at), name=r.adhoc.get("name") or "",
-                                        operator=operator)
-    others = list(found.values())
-    serials = uow.session.execute(
-        select(ProductionSerialRow.factory_number, ProductionSerialRow.position, ProductionTaskRow.name, ProductionTaskRow.number)
-        .join(ProductionTaskRow, ProductionTaskRow.id == ProductionSerialRow.task_id)
-        .where(ProductionSerialRow.factory_number.is_not(None))
-        .where(func.lower(ProductionSerialRow.factory_number) == number.strip().lower())).all()
-    others += [dict(kind="assembly", measured_at=None, name=s.name or "", operator="", task_number=s.number,
-                    position=s.position) for s in serials]
-    return others[:SAME_NUMBER_SHOWN]
+    for r in uow.session.execute(
+            select(VnaBenchItemRow.run_id, VnaBenchItemRow.created_at, VnaBenchItemRow.adhoc)
+            .where(VnaBenchItemRow.kind == "adhoc", VnaBenchItemRow.run_id != UUID(run_id),
+                   func.lower(func.trim(field)) == key)
+            .order_by(VnaBenchItemRow.created_at.desc()).limit(SAME_NUMBER_SHOWN * 4)).all():
+        found.setdefault(str(r.run_id), dict(kind="adhoc", measured_at=as_utc(r.created_at).isoformat(),
+                                             name=(r.adhoc or {}).get("name") or ""))
+    others = list(found.values())[:SAME_NUMBER_SHOWN]
+    if len(others) < SAME_NUMBER_SHOWN:
+        serials = uow.session.execute(
+            select(ProductionSerialRow.position, ProductionTaskRow.name, ProductionTaskRow.number)
+            .join(ProductionTaskRow, ProductionTaskRow.id == ProductionSerialRow.task_id)
+            .where(func.lower(func.trim(ProductionSerialRow.factory_number)) == key)
+            .limit(SAME_NUMBER_SHOWN - len(others))).all()
+        others += [dict(kind="assembly", measured_at=None, name=r.name or "", task_number=r.number, position=r.position)
+                   for r in serials]
+    return others
+
+
+def _store_same_number(uow, rows, run_id: str) -> None:
+    """Предупреждение о повторе номера — в последнюю строку замера сборки (её читает экран)."""
+    if rows:
+        last = rows[-1]
+        last.result = {**last.result, "same_number": _same_number(uow, (last.adhoc or {}).get("factory_number"), run_id)}
+
 
 
 def _ports(target) -> dict:
@@ -1222,7 +1233,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
         issued = _passport_issued(run_rows)
         # Заводской № своей сборки (17.12.2026): паспорт выдан — номер закреплён; тот же номер у других замеров — предупреждение.
         extra = dict(passport_issued=dict(at=issued["at"], by=issued["by"]) if issued else None,
-                     same_number=_same_number(uow, target["factory_number"], run["run_id"]))
+                     same_number=(run_rows[-1].result or {}).get("same_number") or [] if run_rows else [])
     return dict(**extra, id=run["run_id"], version=row.version, target=target, plan=run.get("plan"), connections_total=total,
                 connections=connections, trace=trace, verdict=verdict, refusal=refusal,
                 # «Измерить заново» (12.4.1, 0258): причина контролёра, с которой этот объект измерен повторно.
@@ -1493,7 +1504,8 @@ def _adhoc_history(uow, vna_id, date_from, date_to) -> list[dict]:
         rows.append(dict(id=str(r.id), kind="adhoc", run_id=str(r.run_id), measured_at=as_utc(r.created_at),
                          factory_number=desc.get("factory_number"), serial_number="", product=desc.get("name") or "",
                          item="", project="", task_number="", position=0, attempt=r.connection_no,
-                         verdict="not_assessed" if verdict == "not_judged" else verdict,
+                         # «not_judged» (нет нормы, ждёт контролёра) — словом старых экранов «ждёт контролёра».
+                         verdict="held" if verdict == "not_judged" else verdict,
                          max_vswr=float(result["worst_vswr"]),
                          max_vswr_mhz=float(result.get("worst_mhz") or 0),
                          norm_vswr_max=(desc.get("norm") or {}).get("vswrMax"),
@@ -1846,10 +1858,19 @@ def _measured_before(uow, repository, row, meta: dict) -> bool:
     measured = {str(item.run_id) for item in repository.items(row.id)}
     key = "instrument_id" if meta["kind"] == "instrument" else "adhoc"
 
-    def same(value):   # своя сборка — та же по составу; заводской № (17.12.2026) правило перемера не меняет
+    def same(value):   # своя сборка — та же по составу
         return {k: v for k, v in value.items() if k != "factory_number"} if isinstance(value, dict) else value
+    number = _number_key((meta.get("adhoc") or {}).get("factory_number")) if meta["kind"] == "adhoc" else ""
+
+    def other_piece(run) -> bool:
+        """Тот же состав с ДРУГИМ непустым заводским № (17.12.2026) — другая сборка, не перемер. Тот же номер или оба
+        пустые — перемер, как раньше."""
+        if not number:
+            return False
+        theirs = _number_key(_run_number(run, repository.items(row.id, run["run_id"])))
+        return bool(theirs) and theirs != number
     return any(run["kind"] == meta["kind"] and same(run.get(key)) == same(meta.get(key)) and run["run_id"] in measured
-               for run in _runs(row))
+               and not other_piece(run) for run in _runs(row))
 
 
 def _journal_remeasure(uow, repository, row, item: dict, now) -> None:
@@ -4007,6 +4028,8 @@ def set_factory_number(session_id: UUID, item_id: str, payload: FactoryNumberInp
         for it in rows:
             it.adhoc = {**{k: v for k, v in (it.adhoc or {}).items() if k != "factory_number"},
                         **({"factory_number": new} if new else {})}
+        uow.session.flush()
+        _store_same_number(uow, rows, item_id)
         uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_adhoc_factory_number_set",
                                  actor=Actor(id=principal.actor.id, name=principal.actor.name,
                                              department=principal.actor.department), occurred_at=now,
@@ -4028,7 +4051,10 @@ def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now,
         run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] == "adhoc"), None) if row else None
         if run is None:
             raise KeyError("Сборка сеанса не найдена")
-        return _adhoc_passport(uow, row, run, now)[0]
+        body, _last, rows = _adhoc_passport(uow, row, run, now)
+        # Не выдан — просмотр: лист помечен «ПРОСМОТР», номер не закрепляется.
+        body["adhoc"]["preview"] = _passport_issued(rows) is None
+        return body
 
 
 @router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/passport")
@@ -4070,6 +4096,8 @@ def _adhoc_passport(uow, row, run, now):
     verdict = decision.verdict if decision else last.verdict
     if verdict not in ADHOC_VERDICT_NAMES:
         raise Refusal("not_final", "Паспорт — после окончательного решения по сборке")
+    if verdict != "pass":   # владелец: паспорта нет без годного замера или решения контролёра «годно»
+        raise Refusal("not_passed", "Паспорт выдаётся только годной сборке")
     confirmation = last.result.get("confirmation")
     if not decision and last.result.get("confirmation_required") and not confirmation:
         raise Refusal("not_final", "Паспорт — после подтверждения контролёра: "
@@ -4110,7 +4138,7 @@ def _adhoc_passport(uow, row, run, now):
                          order_number="", quantity=1, parameters=parameters, mechanical=[], climatic=[], electrical=[]),
         # Сборка без задания: номер паспорта — дата замера и короткий номер записи; заводской № — данный человеком.
         adhoc=dict(number=f"{measured_at:%d.%m.%Y}-{last.id.hex[:6].upper()}",
-                   issued=dict(at=issued["at"], by=issued["by"]) if issued else None),
+                   issued=dict(at=issued["at"], by=issued["by"]) if issued else None, preview=False),
     ), last, rows
 
 
@@ -4400,6 +4428,10 @@ def _judge(uow, repository, row, command, item, now) -> dict:
     judge = {"instrument": _instrument, "assembly": _assembly, "adhoc": _adhoc, "flex": _flex, "control_standard": _control,
              "kit_standards": _kit, "kit_characterization": _kit_capture}[kind]
     outcome = judge(uow, repository, row, command, artifact, item, data, now)
+    if kind == "adhoc":   # заводской № своей сборки: повтор у других замеров — один раз, при записи
+        rows = repository.items(row.id, item["run_id"])
+        if rows and rows[-1].command_id == command.id:
+            _store_same_number(uow, rows, item["run_id"])
     _journal_remeasure(uow, repository, row, item, now)   # 12.4.1: only once the result is stored
     return outcome
 

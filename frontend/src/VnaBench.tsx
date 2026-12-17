@@ -1185,7 +1185,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const finalShown = Boolean(verdict?.final) && !running && !decisionNeeded && !confirmationNeeded && target !== null && !kitMode
     && (action.kind === "measure" || action.kind === "record");
   const passportReady = Boolean(verdict?.final) && target !== null && target.kind !== "instrument"
-    && (target.kind === "assembly" || verdict?.code !== "border") && !verdict?.confirmation_needed;
+    && (target.kind === "assembly" || verdict?.code !== "border") && !verdict?.confirmation_needed
+    // Своя сборка: паспорт только годной (замер или решение контролёра «годно»), владелец 17.12.2026.
+    && (target.kind !== "adhoc" || verdict?.code === "pass");
   async function decide(decision: "accept" | "reject") {
     if (!session || !item || busy) return;
     const word = decision === "accept" ? "Принять изделие как годное" : "Отметить изделие браком";
@@ -1197,12 +1199,14 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (!session || !item || busy || !reason) return;
     await act("confirm-pass", () => vnaBenchApi.confirmPass(session.id, item.id, session.version, reason));
   }
+  const [passportOpen, setPassportOpen] = useState(false);
   async function passport() {
     if (!target || target.kind === "instrument") return;
     setPassportError("");
+    // Своя сборка: окно «Посмотреть» / «Выдать и напечатать» — выдача закрепляет заводской №, просмотр — нет.
+    if (target.kind === "adhoc") { setPassportOpen(true); return; }
     try {
-      printCoaxPassport(target.kind === "adhoc" && session && item ? await vnaBenchApi.adhocPassport(session.id, item.id)
-        : await productionApi.vswrPassport((target as Extract<VnaBenchTarget, { kind: "assembly" }>).task_id,
+      printCoaxPassport(await productionApi.vswrPassport((target as Extract<VnaBenchTarget, { kind: "assembly" }>).task_id,
           (target as Extract<VnaBenchTarget, { kind: "assembly" }>).position));
     }
     catch (reason) { setPassportError(failureText(reason, "Паспорт не открыт")); }
@@ -1424,6 +1428,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     {session && session.steps.length > 1 && !ready && <StepList session={session} calibrationValid={calibrationValid} calibrationReason={state.calibration.reason} />}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {passportError && <div className="error-banner" role="alert">{passportError}</div>}
+    {passportOpen && session && item && item.target.kind === "adhoc" && <AdhocPassportWindow sessionId={session.id} item={item}
+      close={() => setPassportOpen(false)} refresh={() => act("passport", () => vnaBenchApi.state())} />}
     {session && kitMode && <section className="vna-step" aria-label="Набор мер">
       {kitView && kitSession && <KitPanel view={kitView} session={session} canEdit={canEdit} busy={busy} act={act}
         selected={kitSelected} select={setKitSelected} fixtures={fixturesInUse} setFixtures={setKitFixtures}
@@ -1675,6 +1681,44 @@ function PairHalves({ item }: { item: VnaBenchItem }) {
 }
 
 /** Под кнопками замера: отказ, подключения серии, запись в карточку СИ и этикетка; вердикт и график — в VerdictBoard. */
+/** «Паспорт» своей сборки (владелец 17.12.2026): «Посмотреть» — лист «ПРОСМОТР», ничего не закрепляет; «Выдать и
+ *  напечатать» — выдача, после неё заводской № не изменить; выданный — «Напечатать ещё раз». */
+function AdhocPassportWindow({ sessionId, item, close, refresh }: {
+  sessionId: string; item: VnaBenchItem; close: () => void; refresh: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const number = item.target.kind === "adhoc" ? item.target.factory_number ?? null : null;
+  const name = item.target.kind === "adhoc" ? item.target.name ?? "" : "";
+  const issued = item.passport_issued ?? null;
+  async function run(issue: boolean) {
+    setBusy(true); setError("");
+    try {
+      printCoaxPassport(issue ? await vnaBenchApi.adhocPassport(sessionId, item.id) : await vnaBenchApi.adhocPassportPreview(sessionId, item.id));
+      if (issue) { await refresh(); close(); }
+    } catch (reason) { setError(failureText(reason, "Паспорт не открыт")); }
+    finally { setBusy(false); }
+  }
+  return <PageWindow label="Паспорт сборки" close={close} size="s">
+    <section className="panel machine-card vna-adhoc-number-form">
+      <header className="machine-card-head"><h2>Паспорт {number ? `№ ${number}` : "без заводского №"}</h2>
+        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+      <p className="machine-muted">{name}</p>
+      {error && <p className="error-banner" role="alert">{error}</p>}
+      {issued ? <>
+        <p>Выдан {formatMoment(issued.at)} — {issued.by}.</p>
+        <div className="vna-adhoc-number-actions"><button type="button" className="primary" disabled={busy} onClick={() => void run(true)}>Напечатать ещё раз</button></div>
+      </> : <>
+        <p className="machine-muted">После выдачи номер не изменить.</p>
+        <div className="vna-adhoc-number-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={() => void run(false)}>Посмотреть</button>
+          <button type="button" className="primary" disabled={busy} onClick={() => void run(true)}>Выдать и напечатать</button>
+        </div>
+      </>}
+    </section>
+  </PageWindow>;
+}
+
 /** «Заводской №» своей сборки в поле итога (владелец 17.12.2026): указать или исправить в окне — до выдачи паспорта;
  *  тот же номер у другого замера — предупреждение с тем замером (перемер той же сборки — обычное дело). */
 function AdhocNumber({ item, editable, save }: { item: VnaBenchItem; editable: boolean; save: (value: string | null) => Promise<void> }) {
@@ -1692,7 +1736,7 @@ function AdhocNumber({ item, editable, save }: { item: VnaBenchItem; editable: b
   }
   const other = (entry: VnaSameNumber) => entry.kind === "assembly"
     ? `изделие КБ ${entry.name}${entry.task_number ? `, задание ${entry.task_number}` : ""}${entry.position ? `, позиция ${entry.position}` : ""}`
-    : `замер ${entry.measured_at ? formatMoment(entry.measured_at) : ""} — ${entry.name}${entry.operator ? ` (${entry.operator})` : ""}`;
+    : `замер ${entry.measured_at ? formatMoment(entry.measured_at) : ""} — ${entry.name}`;
   return <div className="vna-adhoc-number">
     <p className="vna-adhoc-number-line">Заводской № {number ? <b>{number}</b> : <span className="machine-muted">не указан</span>}
       {!issued && measured && editable && <button type="button" className="link-button" onClick={open}>{number ? "изменить" : "указать"}</button>}</p>
