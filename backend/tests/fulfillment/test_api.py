@@ -224,8 +224,9 @@ def test_print_and_return_sheet_endpoints(fulfillment_api):
 
     printed_after_issue = client.get(f"/api/issues/{body['id']}/print")
     assert printed_after_issue.json()["sheet"]["rows"][0][7] == "6"  # «Набрать» = выдано после проводки
-    # «Набрано» — артикул партии из базы (у партии без своего артикула это её наименование), не КД-1 — замена.
-    assert printed_after_issue.json()["sheet"]["rows"][0][2] == "Разъём (замена)"
+    # «Набрано» — артикул партии из базы (у партии без своего артикула это её наименование); кода у неё нет — сравнить
+    # с КД-1 нельзя, и «замена» не ставится (17.12 после выпуска).
+    assert printed_after_issue.json()["sheet"]["rows"][0][2] == "Разъём"
     assert printed_after_issue.json()["sheet"]["note"] == ""
 
     return_sheet = client.get(f"/api/issues/{body['id']}/return-sheet")

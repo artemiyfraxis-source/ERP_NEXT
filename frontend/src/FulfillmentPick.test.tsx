@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FulfillmentPage } from "./FulfillmentPage";
 import type { FulfillmentFound, FulfillmentLine, FulfillmentRequest, Principal } from "./api";
 import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
-import { kbCell, kbChipState, kitRows } from "./FulfillmentKitTable";
+import { kbCell, kbChipState, kitRows, pickedText } from "./FulfillmentKitTable";
 
 /* Набор по найденному: «цех с», «на складе найдено», «Набрать найденное», «Скан ГРН» с «отменить» и разделы окна проекта.
    Сервер подменён по контракту /api/issues/found?project=…&project=… | /api/issues/projects/{проект}/found | scan-grn | scan-grn/undo |
@@ -622,4 +622,13 @@ it("a repeat request («Довыдача») of a КБ has the same name in its c
   expect(within(dialog).getAllByRole("columnheader").filter((head) => head.classList.contains("kit-kb")).map((head) => head.textContent))
     .toEqual(["КБ1", "КБ1 довыд.", "КБ2"]);
   expect(within(dialog).getByRole("tab", { name: /^КБ1 довыд\. · ждут 1 — / })).toBeInTheDocument();
+});
+
+it("«Набрано»: the tooltip says replacement, refinement or «сравнить не удалось» as the server decided; same — just the article", () => {
+  const item = { article: "DS1035-78M", picked_articles: ["DS1035-78-MBNS"] };
+  expect(pickedText({ ...item, substitute: false, picked_relation: "refined" })).toBe("Уточнение артикула: в КД DS1035-78M, набрано DS1035-78-MBNS");
+  expect(pickedText({ ...item, substitute: false, picked_relation: "unsure" })).toBe("Набрано: DS1035-78-MBNS · в КД DS1035-78M — сравнить не удалось");
+  expect(pickedText({ ...item, substitute: false, picked_relation: "same" })).toBe("Набрано: DS1035-78-MBNS");
+  expect(pickedText({ ...item, substitute: true, picked_relation: "replaced" })).toBe("Замена: в КД DS1035-78M, набрано DS1035-78-MBNS");
+  expect(pickedText({ ...item, picked_articles: [] })).toBe("");
 });

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from app.shared.article_key import article_key, is_molex_article
-from app.shared.article_maker import normalize_maker
+from app.shared.article_maker import standalone_maker
 
 from .document_items import DocumentItem, is_code
 from .kp import normalize_name
@@ -69,15 +69,7 @@ def _words(text: str | None) -> list[str]:
 
 def _manufacturer(*texts: str | None) -> str:
     """Use a standalone maker label in the row, never a substring of a part number."""
-    makers = {
-        "TE" if maker == "AMP" else maker
-        for text in texts for word in _words(text)
-        if (maker := normalize_maker(word)) in {
-            "MOLEX", "JST", "HIROSE", "JAE", "TE", "CONNFLY", "AMASS", "AMP",
-            "RUICHI", "SCONDAR", "WEIPU", "CNLINKO", "SAMTEC", "ROSENBERGER",
-        }
-    }
-    return next(iter(makers)) if len(makers) == 1 else ("CONFLICT" if makers else "")
+    return standalone_maker(*texts)
 
 
 def _codes(text: str | None, manufacturer: str = "", *, molex_only: bool = False) -> set[str]:

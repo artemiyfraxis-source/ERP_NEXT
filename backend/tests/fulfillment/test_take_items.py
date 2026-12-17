@@ -209,8 +209,11 @@ def test_picked_articles_come_from_the_lots_and_a_different_article_is_a_substit
     # Две партии артикула КД — один артикул, без «замены».
     assert (rows[NVI[1]]["picked_articles"], rows[NVI[1]]["substitute"]) == ([NVI[0]], False)
     assert (reserved_on(factory, exact.id), reserved_on(factory, second.id)) == (Decimal("300"), Decimal("400"))
-    # Взята партия другого артикула — её артикул и «замена».
-    assert (rows[WIRE[1]]["picked_articles"], rows[WIRE[1]]["substitute"]) == (["НВ4 0,2 крас"], True)
+    # Партия написана иначе («НВ4 0,2 крас» — тот же провод, что «НВ4 0,2 красный»): её артикул, без «замены»
+    # (17.12 после выпуска: значок только у настоящей замены, правила — test_pick_relation).
+    assert (rows[WIRE[1]]["picked_articles"], rows[WIRE[1]]["substitute"], rows[WIRE[1]]["picked_relation"]) == (
+        ["НВ4 0,2 крас"], False, "same")
+    assert rows[NVI[1]]["picked_relation"] == "same"
 
 
 def test_scanned_box_goes_first_then_the_other_exact_lots(env):
