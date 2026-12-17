@@ -370,6 +370,8 @@ def write_stage_change(command: ChangeStageCommand, uow: PlanUnitOfWork) -> tupl
     reopen_from = str(command.reopen_from or "").strip()
     notes = dict(command.notes)
     closed = {kit_label(item): list(labels) for item, labels in command.closed if labels}
+    # The journal lock comes before the first read of its version: what is checked is what is then written over.
+    uow.plan_events.lock_journal(project)
     if command.expected_sequence is not None and uow.plan_events.last_sequence(project) != command.expected_sequence:
         raise StageChangeConflict("Этапы проекта только что изменили — обновите и повторите.")
     events: list[PlanEvent] = []

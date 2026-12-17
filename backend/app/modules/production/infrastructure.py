@@ -1592,10 +1592,11 @@ class SqlAlchemyOperatorRepository:
         return [self._domain(row) for row in rows]
 
 
-def _xact_lock(session: Session, name: str) -> None:
-    """PostgreSQL: one writer of this table set at a time until commit; SQLite writers are already serialized."""
+def _xact_lock(session: Session, name: str, value: object = "all") -> None:
+    """PostgreSQL: one writer of this table set (or of one `value`, e.g. a project) at a time until commit; SQLite
+    writers are already serialized."""
     if session.get_bind().dialect.name == "postgresql":
-        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key(name, "all")})
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key(name, value)})
 
 
 class SqlAlchemyCalendarRepository:
@@ -1839,11 +1840,7 @@ class SqlAlchemyPlanEventRepository:
         """Serialize writers of one project's journal for the rest of this transaction (PostgreSQL advisory lock on a
         stable hash of the project): the sequence is read and written by one writer at a time. SQLite has one writer
         anyway. The unique (project, sequence) index stays as the backstop."""
-        bind = self.session.get_bind()
-        if bind.dialect.name == "postgresql":
-            self.session.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"production_plan_events:{project}"},
-            )
+        _xact_lock(self.session, "production-plan-journal", project)
 
     def latest_event(self, project: str) -> PlanEvent | None:
         """The project's newest journal record (None — empty)."""
