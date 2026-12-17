@@ -87,7 +87,9 @@ export function etkSplitTolerance(text: unknown): EtkToleranceSplit {
       REFERENCE_PARTS.forEach((pattern) => {
         rest = rest.replace(pattern, (match) => { found.push(match.trim()); return " "; });
       });
-      rest = rest.replace(/\(\s*\)/g, " ").replace(/\s{2,}/g, " ").replace(/^[\s,;:]+|[\s,;(–—-]+$/g, "").replace(/\s+(?:по|согласно)$/i, "").trim();
+      // Скобки, из которых вынута вся ссылка («(ГОСТ …, п. 5.4)» → «( , )»), — без остатка.
+      // Тире перед вынутой ссылкой оставляет запятую («Вылет жилы — по документации изготовителя, не более 1,5 мм» → «— ,»).
+      rest = rest.replace(/\(\s*(?:[,;.]\s*)*\)/g, " ").replace(/([—–])\s*,\s*/g, "$1 ").replace(/\s{2,}/g, " ").replace(/^[\s,;:]+|[\s,;(–—-]+$/g, "").replace(/\s+(?:по|согласно)$/i, "").trim();
       if (!QUANTITY.test(rest)) { reference.push(part); return; }
       // «нахлёст — по чертежу, при отсутствии — не менее 5 мм»: слова вокруг ссылки на чертёж — не допуск, остаётся величина.
       if (found.some((item) => /чертежу/.test(item))) rest = rest.split(/\s+[—–]\s+/).filter((piece) => QUANTITY.test(piece)).at(-1) ?? rest;
