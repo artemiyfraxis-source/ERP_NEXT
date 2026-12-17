@@ -104,8 +104,8 @@ it("empty states", () => {
 it("numbers blocks by order, shows minutes per product and hours per task", () => {
   const { container } = render(<ResourceScheme {...props()} />);
   expect(container.querySelector('[data-pf="d"]')?.textContent).toContain("ПФ 4");
-  // 7200 с на 12 шт = 10 мин на изделие; 2 ч на задание — в статусной строке.
-  expect(container.querySelector('[data-pf="c"] .pfs-btime')?.textContent).toBe("10 мин");
+  // 7200 с на 10 шт задания = 12 мин на изделие; 2 ч на задание — в статусной строке.
+  expect(container.querySelector('[data-pf="c"] .pfs-btime')?.textContent).toBe("12 мин");
   expect(container.querySelector('[data-pf="c"] .rs-status')?.textContent).toContain("2 ч");
 });
 
@@ -130,4 +130,44 @@ it("«Закрыть схему» стоит в строке инструмен�
   expect(screen.getByRole("button", { name: "Закрыть схему" })).toHaveAttribute("title", "Закрыть схему");
   rerender(<ResourceScheme {...props()} />);
   expect(screen.queryByRole("button", { name: "Закрыть схему" })).not.toBeInTheDocument();
+});
+
+it("PROD-06: у нового задания с набранным тиражом шапка — тираж, норма на штуку — без наладки", () => {
+  // 500 шт: наладка 600 с + 1,5 мин × 500 = 45600 с; набрано 100: 600 + 90 × 100 = 9600 с (норма уже пересчитана withRun).
+  const task = { id: "n1", project: "999К", item: "КБ1", quantity: 100, run: "500", techcard_id: "tc",
+    operations: [{ id: "o1", position: 1, setup_seconds: "600" }] } as unknown as BoardTask;
+  const one = [node("o1", 1, 0, [], { seconds: 9600, final: true })];
+  const { container } = render(<ResourceScheme {...props({ kb: { task, isFuture: true }, nodes: one })} />);
+  expect(screen.getByRole("heading").textContent).toContain("100 шт");
+  expect(screen.getByRole("heading").textContent).not.toContain("500");
+  expect(container.querySelector('[data-pf="o1"] .pfs-btime')?.textContent).toBe("1,5 мин");
+});
+
+it("PROD-04: блок раньше конца входа помечен «раньше входа ПФ N», вход без плана — тоже", () => {
+  const slot = (from: string, to: string) => ({ operatorId: "p", operatorName: "Смирнова А.", start: at(from), finish: at(to), quantity: null });
+  const early = [
+    node("a", 1, 0, [], { state: "assigned", slots: [slot("17:00", "18:30")] }),
+    node("b", 2, 1, ["a"], { slots: [slot("16:00", "16:30")], state: "assigned" }),
+    node("c", 3, 0, [], { final: true }),
+    node("d", 4, 1, ["c"], { slots: [slot("10:00", "11:00")], state: "assigned" }),
+  ];
+  const { container } = render(<ResourceScheme {...props({ nodes: early })} />);
+  const mark = container.querySelector('[data-pf="b"] .rs-early-mark');
+  expect(mark?.textContent).toContain("раньше входа ПФ 1");
+  expect(mark?.getAttribute("title")).toContain("ПФ 1 будет готов 08.12 18:30");
+  expect(container.querySelector('[data-pf="d"] .rs-early-mark')?.getAttribute("title")).toContain("Вход ПФ 3 ещё не назначен");
+  expect(container.querySelector('[data-pf="a"] .rs-early-mark')).toBeNull();
+  expect(container.querySelector(".rs-order")?.textContent).toContain("ПФ 1 будет готов");
+});
+
+it("PROD-27: свободный ПФ достаётся с клавиатуры — заголовок блока в порядке Tab (нативная кнопка), Enter/пробел = щелчок", () => {
+  const p = props();
+  const { container } = render(<ResourceScheme {...p} />);
+  const title = container.querySelector('[data-pf="c"] .pfs-btitle') as HTMLButtonElement;
+  expect(title.tagName).toBe("BUTTON");
+  expect(title.tabIndex).toBe(0);
+  title.focus();
+  expect(document.activeElement).toBe(title);
+  fireEvent.click(title); // Enter и пробел на кнопке браузер превращает в click
+  expect(p.onSelect).toHaveBeenCalledWith("c");
 });

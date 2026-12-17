@@ -105,6 +105,43 @@ function rateOf(skills: ProductionSkill[], code: string, operatorId: string): nu
   return skill?.allowed && Number(skill.coefficient) > 0 ? Number(skill.coefficient) : 1;
 }
 
+/** Все ПФ, чей полуфабрикат доходит до этого (входы, их входы, …) — то же множество, что `upstream_ids` на сервере. */
+export function pfUpstream(key: PfKey, nodes: PfNode[]): Set<PfKey> {
+  const byKey = new Map(nodes.map((node) => [node.key, node]));
+  const found = new Set<PfKey>();
+  const pending = [...(byKey.get(key)?.inputs ?? [])];
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (current === key || found.has(current)) continue;
+    found.add(current);
+    pending.push(...(byKey.get(current)?.inputs ?? []));
+  }
+  return found;
+}
+
+/** Порядок ПФ: блок с окном людей раньше конца входа («ПФ N будет готов …») или при входе без плана — текст для метки
+ *  «раньше входа ПФ N» на схеме и для заметки на доске. Те же слова, что в предупреждениях сервера (board.precedence_notes). */
+export function pfPrecedence(nodes: PfNode[]): Map<PfKey, string[]> {
+  const ordered = [...nodes].sort((left, right) => left.position - right.position);
+  const number = new Map(ordered.map((node, index) => [node.key, index + 1]));
+  const byKey = new Map(nodes.map((node) => [node.key, node]));
+  const result = new Map<PfKey, string[]>();
+  for (const node of nodes) {
+    if (!node.slots.length || node.state === "done") continue;
+    const start = Math.min(...node.slots.map((slot) => slot.start));
+    const notes: string[] = [];
+    for (const input of node.inputs) {
+      const source = byKey.get(input);
+      if (!source || source.state === "done") continue;
+      if (!source.slots.length) { notes.push(`Вход ПФ ${number.get(input)} ещё не назначен`); continue; }
+      const ready = Math.max(...source.slots.map((slot) => slot.finish));
+      if (ready > start) notes.push(`ПФ ${number.get(input)} будет готов ${momentText(ready)}`);
+    }
+    if (notes.length) result.set(node.key, notes);
+  }
+  return result;
+}
+
 /** Топ-3 человека, кто раньше всех закончит ПФ (допуск, отсутствие, вход готов не раньше конца входов); без допуска —
  *  серым в конце списка с причиной. */
 export function fastestFor(key: PfKey, nodes: PfNode[], task: BoardTask, plan: PlanContext): PfCandidate[] {
@@ -113,7 +150,8 @@ export function fastestFor(key: PfKey, nodes: PfNode[], task: BoardTask, plan: P
   if (!node || !operation) return [];
   const byKey = new Map(nodes.map((item) => [item.key, item]));
   // Начать можно, когда готовы все входы: конец последнего окна каждого входного ПФ.
-  const ready = Math.max(plan.now, ...node.inputs.map((input) => Math.max(0, ...(byKey.get(input)?.slots ?? []).map((slot) => slot.finish))));
+  // Как на сервере (scheduling.upstream_ids): все ПФ выше по схеме, не только прямые входы.
+  const ready = Math.max(plan.now, ...[...pfUpstream(key, nodes)].map((input) => Math.max(0, ...(byKey.get(input)?.slots ?? []).map((slot) => slot.finish))));
   const codes = [...new Set([operation.code, ...(operation.etk_ops ?? []).map((item) => item.code)].filter(Boolean))];
   const fits: PfCandidate[] = [];
   const blocked: PfCandidate[] = [];
@@ -142,12 +180,13 @@ export interface PfPlanOperation { title: string; position?: number }
 
 /** Маршрут и список для общей схемы `PfScheme`: блок на узел, номер «ПФ N» — индекс по порядку операций задания
  *  (тот же, что в ЭТК и в задании); стрелки — входы узла; минуты на изделие — норма узла на тираж / тираж. */
-export function pfSchemeInput(nodes: PfNode[], quantity: number, kits: ReadonlySet<PfKey> = new Set()): { route: EtkRoute; list: PfPlanOperation[] } {
+export function pfSchemeInput(nodes: PfNode[], quantity: number, kits: ReadonlySet<PfKey> = new Set(), setups: ReadonlyMap<PfKey, number> = new Map()): { route: EtkRoute; list: PfPlanOperation[] } {
   const ordered = [...nodes].sort((left, right) => left.position - right.position);
   const known = new Set(ordered.map((node) => node.key));
   const finalNode = ordered.find((node) => node.final) ?? ordered[ordered.length - 1];
   const blocks = ordered.map((node, index): EtkRoute["blocks"][number] => {
-    const minutes = quantity > 0 ? node.seconds / 60 / quantity : 0;
+    // Норма задания = наладка + штучное × тираж: на штуку — без наладки, иначе при меньшем тираже штука «дешевеет».
+    const minutes = quantity > 0 ? Math.max(0, node.seconds - (setups.get(node.key) ?? 0)) / 60 / quantity : 0;
     return {
       key: node.key, name: node.title, ops: [index + 1], final: node.key === finalNode?.key, ...(kits.has(node.key) ? { kit: true } : {}), components: [], outputs: 1, inputs: node.inputs.length,
       minutes, unit_minutes: minutes, rolled_minutes: minutes, rolled_ops: 1,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoardTask, ProductionOperator, ProductionShift } from "./api";
-import { fastestFor, pfKey, pfKits, pfNodes, pfSchemeInput, pfSources } from "./pfGraph";
+import { fastestFor, pfKey, pfKits, pfNodes, pfPrecedence, pfSchemeInput, pfSources, pfUpstream } from "./pfGraph";
 import type { PfNode, PlanContext } from "./resourceBoardTypes";
 
 const SHIFT: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30", breaks: [["13:00", "13:30"]], effective_hours: "8" };
@@ -174,4 +174,38 @@ it("pfSources: blocks without inputs that feed something", () => {
   const nodes = pfNodes(task(DIAMOND), plan());
   expect([...pfSources(nodes)]).toEqual(["a"]);
   expect(pfSources(pfNodes(task([{ id: "x", position: 1, code: "CUT", inputs: [] }]), plan())).size).toBe(0);
+});
+
+describe("порядок ПФ (PROD-04) и норма на штуку (PROD-06)", () => {
+  const slot = (start: number, finish: number) => ({ operatorId: "p1", operatorName: "П", start, finish, quantity: null });
+  const base = { taskId: "t", techcardId: null, title: "Э", ops: "", seconds: 600, final: false, level: 0, state: "free" as const, slots: [] };
+  const node = (key: string, position: number, inputs: string[], over: Partial<PfNode> = {}): PfNode => ({ ...base, key, position, inputs, ...over });
+
+  it("pfUpstream — все ПФ выше по схеме, как upstream_ids на сервере", () => {
+    const nodes = [node("a", 1, []), node("b", 2, ["a"]), node("c", 3, ["b"])];
+    expect([...pfUpstream("c", nodes)].sort()).toEqual(["a", "b"]);
+    expect(pfUpstream("a", nodes).size).toBe(0);
+  });
+
+  it("pfPrecedence: потребитель раньше конца входа и вход без плана — в статусе, выполненный вход не мешает", () => {
+    const hour = 3600_000;
+    const nodes = [
+      node("a", 1, [], { state: "assigned", slots: [slot(NOW + 8 * hour, NOW + 10 * hour)] }),
+      node("b", 2, ["a"], { state: "assigned", slots: [slot(NOW + 7 * hour, NOW + 8 * hour)] }),
+      node("c", 3, [], {}),
+      node("d", 4, ["c"], { state: "assigned", slots: [slot(NOW, NOW + hour)] }),
+      node("e", 5, [], { state: "done", slots: [slot(NOW + 20 * hour, NOW + 21 * hour)] }),
+      node("f", 6, ["e"], { state: "assigned", slots: [slot(NOW, NOW + hour)] }),
+    ];
+    const status = pfPrecedence(nodes);
+    expect(status.get("b")?.[0]).toMatch(/^ПФ 1 будет готов \d\d\.\d\d \d\d:\d\d$/);
+    expect(status.get("d")).toEqual(["Вход ПФ 3 ещё не назначен"]);
+    expect(status.has("a") || status.has("f")).toBe(false);
+  });
+
+  it("pfSchemeInput: наладка не делится на тираж — штучная норма стоит при любом тираже", () => {
+    const nodes = [node("a", 1, [], { seconds: 600 + 90 * 100, final: true })];
+    const [block] = pfSchemeInput(nodes, 100, new Set(), new Map([["a", 600]])).route.blocks;
+    expect(block.unit_minutes).toBeCloseTo(1.5);
+  });
 });

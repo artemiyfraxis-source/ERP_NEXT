@@ -503,6 +503,9 @@ def assign_board(
             warnings.extend(lines)
             # Следующая операция группы — не раньше конца этой: одному монтажнику подряд, без нахлёста.
             cursor = max(cursor, plan.finish)
+        for task_id in dict.fromkeys(item.task_id for item in placed):
+            mine = [tasks[task_id].operation(item.operation_id) for item in placed if item.task_id == task_id]
+            warnings.extend(precedence_notes(tasks[task_id], mine, now))
         touched = list(dict.fromkeys(item.task_id for item in placed))
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=command.operator_id, event_type="production.board_assigned",
@@ -520,6 +523,46 @@ def assign_board(
             placed=tuple(placed), refused=tuple(refused), warnings=tuple(dict.fromkeys(warnings)),
             before=_changed(windows, tasks),
         )
+
+
+def _pf_number(task: ProductionTask, operation: ProductionOperation) -> int:
+    """«ПФ N» схемы: номер по порядку операций задания (как в ЭТК и на схеме доски)."""
+    ordered = sorted(task.operations, key=lambda item: item.position)
+    return next(index for index, item in enumerate(ordered, 1) if item.id == operation.id)
+
+
+def precedence_notes(task: ProductionTask, placed: Sequence[ProductionOperation], now: datetime) -> list[str]:
+    """Порядок ПФ после назначения (обход 17.12, PROD-04; владелец: на время испытаний порядок и штуки — предупреждать,
+    не запрещать). Для каждой поставленной операции: вход без плана («Вход ПФ N ещё не назначен»), вход, который кончится
+    позже её старта («ПФ N будет готов …»), и потребитель, уже стоящий раньше её конца («ПФ M уже стоит раньше …»).
+    Выполненные входы готовы. Тот же вход «ждёт позже старта», что считает application.place_share (waited_input)."""
+    by_id = {operation.id: operation for operation in task.operations}
+    notes: list[str] = []
+    for item in placed:
+        operation = by_id.get(item.id)
+        if operation is None or operation.planned_start is None or operation.planned_finish is None:
+            continue
+        number = _pf_number(task, operation)
+        start, finish = local(operation.planned_start, now), local(operation.planned_finish, now)
+        for edge in operation.inputs:
+            source = by_id.get(edge.input_operation_id)
+            if source is None or (source.shares and all(share.finished_at for share in source.shares)):
+                continue
+            name = _pf_number(task, source)
+            ready = local(source.planned_finish, now)
+            if ready is None:
+                notes.append(f"Вход ПФ {name} ещё не назначен — ПФ {number} может встать раньше входа")
+            elif ready > start:
+                notes.append(f"ПФ {name} будет готов {ready:%d.%m.%Y %H:%M} — ПФ {number} стоит раньше входа")
+        for other in task.operations:
+            if other.id == operation.id or other.planned_start is None:
+                continue
+            if any(edge.input_operation_id == operation.id for edge in other.inputs) and local(other.planned_start, now) < finish:
+                notes.append(
+                    f"ПФ {_pf_number(task, other)} уже стоит раньше конца ПФ {number} "
+                    f"({finish:%d.%m.%Y %H:%M}) — раньше своего входа"
+                )
+    return notes
 
 
 def _open_card(
@@ -770,6 +813,7 @@ def move_board(command: BoardMoveCommand, uow: UnitOfWork) -> BoardAssigned:
         share = updated.operation(operation.id).share_of(command.to_operator_id)
         warnings.extend(plan.warnings)
         warnings.extend(lines)
+        warnings.extend(precedence_notes(tasks[task.id], [tasks[task.id].operation(operation.id)], now))
         _audit(updated, "production.board_moved", command.actor, now, {
             "operation_id": str(operation.id), "from_operator_id": str(command.from_operator_id),
             "to_operator_id": str(command.to_operator_id),
