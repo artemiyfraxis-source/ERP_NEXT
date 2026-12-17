@@ -3,8 +3,9 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProductionPage } from "./ProductionPage";
-import { handInCheck, inputNeeds } from "./ProductionWorkForms";
+import { boxesText, continueAfter, goodPrefill, handInCheck, handInLimits, inputNeeds } from "./ProductionWorkForms";
 import type { Principal, ProductionOperation, ProductionTask } from "./api";
+import type { CuttingGroup } from "./cuttingGroups";
 
 const fitter: Principal = {
   user: { id: "10000000-0000-0000-0000-000000000002", email: "operator@example.test", name: "Оператор", department: "Производство" },
@@ -40,7 +41,8 @@ function shop({ mine = task, limit = null as string | null, inShift = false, pos
   const calls: Call[] = [];
   let current: Record<string, unknown> | null = null;
   let started = 0;
-  const state = { end: () => { current = null; } };
+  // `limit` меняется по ходу теста: напарник взял часть из коробки, пока окно было открыто.
+  const state = { end: () => { current = null; }, limit };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (init?.method === "POST") {
@@ -64,7 +66,7 @@ function shop({ mine = task, limit = null as string | null, inShift = false, pos
       } });
     }
     if (path === "/api/production/my") return json({ tasks: [mine] });
-    if (path === "/api/production/my/execution") return json({ session: current ? { ...current, input_limit: limit, in_shift: inShift } : null, boxes: [] });
+    if (path === "/api/production/my/execution") return json({ session: current ? { ...current, input_limit: state.limit, in_shift: inShift } : null, boxes: [] });
     if (path.endsWith("/inputs")) return json({ boxes: [], materials: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -81,6 +83,9 @@ async function openHandIn() {
   fireEvent.click(await startWork());
   return screen.findByRole("dialog", { name: "Сдать работу" });
 }
+
+/** Числа окна идут через `formatQty` (неразрывный пробел перед «шт»): сравниваем текст с обычными пробелами. */
+const flat = (text: string) => text.replace(/\s/g, " ");
 
 const posted = (calls: Call[], tail: string) => calls.filter((call) => call.path.endsWith(tail));
 
@@ -202,8 +207,8 @@ it.each([
   ["5", "-1", "Брак — целое число штук"],
   ["5", "0,5", "Брак — целое число штук"],
   ["0", "0", "Годные и брак вместе должны быть больше 0"],
-  ["40", "0", "Во взятых коробках 37 шт, а сдаёте 40"],
-  ["35", "6", "Во взятых коробках 37 шт, а сдаёте 41"],
+  ["41", "0", "Больше, чем в задании: по этапу можно сдать ещё 40 шт"],
+  ["35", "6", "Больше, чем в задании: по этапу можно сдать ещё 40 шт"],
   ["1000001", "0", "Не больше 1 000 000 шт за одну сдачу"],
   ["5", "2 000 000", "Не больше 1 000 000 шт за одну сдачу"],
 ])("годные %s и брак %s отклоняются в окне до запроса", async (good, defect, text) => {
@@ -219,11 +224,16 @@ it.each([
   expect(posted(calls, "/submit")).toEqual([]);
 });
 
-it("больше остатка по этапу — отказ; больше своей доли, но в остатке этапа — только предупреждение", async () => {
-  expect(handInCheck("41", "0", { left: 40 }).block).toBe("Больше, чем осталось по этапу: 40 шт");
-  const share = handInCheck("12", "0", { left: 40, share: 10 });
+it("сверх задания — отказ; больше остатка этапа или своей доли — только предупреждение", async () => {
+  expect(handInCheck("41", "0", { run: 40 }).block).toBe("Больше, чем в задании: по этапу можно сдать ещё 40 шт");
+  const reach = handInCheck("39", "0", { run: 40, left: 37 });
+  expect(reach.block).toBe("");
+  expect(reach.warn).toBe("Больше, чем осталось по этапу: 37 шт");
+  const share = handInCheck("12", "0", { run: 40, share: 10 });
   expect(share.block).toBe("");
   expect(share.warn).toBe("Больше вашей доли: вам осталось 10 шт");
+  expect(flat(handInCheck("40", "0", { run: 40, limit: 37 }).confirm)).toMatch(/^Во взятых коробках 37 шт, а вы сдаёте 40/);
+  expect(flat(handInCheck("40", "0", { run: 40, limit: 37, assembly: true }).block)).toBe("Во взятых коробках хватает на 37 шт, а вы сдаёте 40 (годные + брак)");
   expect(handInCheck("1 000", "0", {}).block).toBe("");
   expect(handInCheck("", "0", {}).block).toBe("Введите годные");
   expect(handInCheck("1 000 000", "0", {}).block).toBe("");
@@ -358,6 +368,8 @@ it("исправление возвращённой коробки — в окн
   fireEvent.change(good, { target: { value: "31" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на 31 шт" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Во входных коробках 30 шт, а сдаёте 31");
+  // Отказ без кода `over_inputs` (обычный текст) — галочки подтверждения нет, даже если слова похожи.
+  expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
   expect(requests).toHaveLength(1);
   fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
   expect(screen.queryByRole("dialog", { name: "Исправить коробку" })).not.toBeInTheDocument();
@@ -540,8 +552,8 @@ it("ошибка числа — под полями, галочка — в ст�
   shop({ limit: "37", inShift: true });
   render(<ProductionPage principal={fitter} mine />);
   const dialog = await openHandIn();
-  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "40" } });
-  expect(dialog.querySelector(".mw-field-error")).toHaveTextContent("Во взятых коробках 37 шт");
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "41" } });
+  expect(dialog.querySelector(".mw-field-error")).toHaveTextContent("Больше, чем в задании");
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "10" } });
   const foot = dialog.querySelector(".win-foot") as HTMLElement;
   expect(within(foot).getByRole("checkbox", { name: /Продолжаю эту работу/ })).toBeChecked();
@@ -601,5 +613,297 @@ describe("inputNeeds: какие коробки отмечены заранее"
     ] as ProductionOperation["inputs"] }));
     expect(result.ticked).toEqual(["1", "3", "4"]);
     expect(result.needs.map((line) => line.need)).toEqual([15, 30]);
+  });
+});
+
+// Обход 17.12 (lane OP-QUEUE): один остаток везде, честное «сдано вами», сдача сверх коробки, «Выполнено» и «Дальше».
+describe("обход 17.12: «Задания» оператора", () => {
+  const loss = "3 шт ушли в брак на этапе 1 — решает мастер";
+  const share = (extra: Partial<NonNullable<ProductionOperation["my_share"]>> = {}) => ({
+    operator_id: fitter.user.id, quantity: null, planned_start: operation.planned_start, planned_finish: operation.planned_finish,
+    started_at: null, finished_at: null, ...extra,
+  });
+
+  const labelGroup = () => ({
+    id: "group-2", number: "РЗ-0002", version: 1, recipe_version: 1, recipe_key: "r", kind: "labels", project: "614К.1", site: "ЦАР",
+    state: "open", membership_frozen: false, planned_start: "2026-09-23T09:00:00+03:00", planned_finish: "2026-09-23T10:00:00+03:00", norm_seconds: 3600,
+    rows: [{ id: "m-1", task_id: "t-9", operation_id: "o-9", task_version: 1, task_number: "ПЗ-0009", project: "614К.1", item: "КБ9", name: "Кабель", position: 1,
+      assembly_quantity: 10, blank_quantity: "10", operation_quantity: "10", cables_per_assembly: 1, cut_length_mm: null, labels: [],
+      good: "0", defects: "0", membership_state: "active", state: "assigned", operator_ids: [fitter.user.id],
+      planned_start: "2026-09-23T09:00:00+03:00", planned_finish: "2026-09-23T10:00:00+03:00", norm_seconds: 3600, boxes: [], etk_url: "" }],
+  }) as unknown as CuttingGroup;
+
+  it("MYOPS-01: полоса и окно сдачи показывают один остаток сервера (37), «из 97» и строку о браке выше", async () => {
+    const lossy: ProductionOperation = { ...operation, required_quantity: "100", reachable_quantity: "97", lost: "3", remaining: "37",
+      fact: { good: "60", defect: "0", processed: "60" }, readiness: { ...operation.readiness!, losses: loss } };
+    shop({ mine: { ...task, quantity: 100, operations: [lossy] }, limit: "37" });
+    render(<ProductionPage principal={fitter} mine />);
+    expect(await screen.findByText(/^37\sшт$/, { selector: ".mo-now-big" })).toBeInTheDocument();
+    expect(screen.getByText("60 из 97")).toBeInTheDocument();
+    expect(screen.getByText(loss, { selector: ".mo-now-loss" })).toBeInTheDocument();
+    const dialog = await openHandIn();
+    expect(dialog).toHaveTextContent("по этапу осталось 37 шт");
+    expect(dialog).not.toHaveTextContent("осталось 40");
+    expect(within(dialog).getByText(loss)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Вписать 37 шт" })).toBeInTheDocument();
+  });
+
+  it("MYOPS-02: «Сдано вами» — число сервера по доле: ничего не сдавший видит «0 из 40»", async () => {
+    const shared: ProductionOperation = { ...operation, required_quantity: "100", remaining: "37",
+      fact: { good: "60", defect: "0", processed: "60" }, my_share: share({ quantity: 40, output: "0" }) };
+    shop({ mine: { ...task, quantity: 100, operations: [shared] } });
+    render(<ProductionPage principal={fitter} mine />);
+    expect(await screen.findByText("0 из 40")).toBeInTheDocument();
+    expect(screen.queryByText("3 из 40")).not.toBeInTheDocument();
+  });
+
+  it("MYOPS-05: больше, чем во взятых коробках, — предупреждение с подтверждением, не отказ; число поменяли — подтвердить снова", async () => {
+    const { calls } = shop({ limit: "37" });
+    render(<ProductionPage principal={fitter} mine />);
+    const dialog = await openHandIn();
+    fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "40" } });
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Во взятых коробках 37 шт, а вы сдаёте 40 (годные + брак): 3 шт запишутся без входной коробки");
+    expect(dialog).toHaveTextContent("Подтвердите сдачу сверх коробок");
+    expect(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Подтверждаю: сдаю 40 шт" }));
+    expect(within(dialog).getByRole("button", { name: "Сдать 40 шт" })).toBeEnabled();
+    fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "39" } });
+    expect(within(dialog).getByRole("checkbox", { name: "Подтверждаю: сдаю 39 шт" })).not.toBeChecked();
+    expect(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Подтверждаю: сдаю 39 шт" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Сдать 39 шт" }));
+    await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
+    expect(posted(calls, "/submit")[0].body).toMatchObject({ good_quantity: "39", defect_quantity: "0", over_inputs: true });
+  });
+
+  it("сдача сверх коробки: напарник взял часть — сервер отказал с тем, что в коробке сейчас, окно просит подтвердить снова", async () => {
+    let refuse = true;
+    const { calls, state } = shop({ limit: "37", post: (path) => {
+      if (!path.endsWith("/submit") || !refuse) return null;
+      refuse = false;
+      state.limit = "30";
+      // Разобранный отказ: окно узнаёт его по коду и берёт `available`, текст — только для показа.
+      return json({ detail: { code: "over_inputs", available: "30", requested: "40", message: "Напарник взял часть: в коробке 30 шт." } }, 422);
+    } });
+    render(<ProductionPage principal={fitter} mine />);
+    const dialog = await openHandIn();
+    fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "40" } });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Подтверждаю: сдаю 40 шт" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Сдать 40 шт" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Напарник взял часть: в коробке 30 шт.");
+    // Страница перечиталась: в коробке 30 — прежнее подтверждение не действует.
+    await waitFor(() => expect(dialog).toHaveTextContent("Во взятых коробках 30 шт, а вы сдаёте 40"));
+    expect(within(dialog).getByRole("checkbox", { name: "Подтверждаю: сдаю 40 шт" })).not.toBeChecked();
+    expect(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ })).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Подтверждаю: сдаю 40 шт" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Сдать 40 шт" }));
+    await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(2));
+    expect(posted(calls, "/submit").map((call) => call.body?.over_inputs)).toEqual([true, true]);
+  });
+
+  it("во взятых коробках ничего — отказ сразу, без подтверждения; не сданный этап-вход назван в предупреждении", async () => {
+    expect(handInCheck("1", "0", { limit: 0, run: 40 })).toMatchObject({ confirm: "",
+      block: "Во взятых коробках ничего не осталось — сдать не из чего: отмените начало и возьмите другую коробку" });
+    const open = { ...operation, neighbours: { consumers: [], sources: [
+      { number: 1, key: null, name: "Резка", state: "in_work" as const, done: "37", required: "40", people: ["Смирнова Е."] }] } };
+    const limits = handInLimits({ input_limit: "37" }, open);
+    expect(limits.openSource).toBe("этап 1 сдал 37 из 40: ещё 3 шт не сданы");
+    expect(flat(handInCheck("40", "0", limits).confirm)).toBe(
+      "Во взятых коробках 37 шт, а вы сдаёте 40 (годные + брак): 3 шт запишутся без входной коробки · этап 1 сдал 37 из 40: ещё 3 шт не сданы");
+    const closed = { ...open, neighbours: { consumers: [], sources: [{ ...open.neighbours.sources[0], state: "done" as const }] } };
+    expect(handInLimits({ input_limit: "37" }, closed).openSource).toBe("");
+  });
+
+  it("MYOPS-08: отказ «Начать работу» (неверный код) — внутри окна, не на странице за ним", async () => {
+    const two: ProductionOperation = { ...operation, readiness: { state: "ready", text: "можно начинать", boxes: [
+      { id: "74000000-0000-0000-0000-000000000001", number: "000001-8", quantity: "20", operation_position: 1, stage: "Резка" },
+      { id: "74000000-0000-0000-0000-000000000002", number: "000002-6", quantity: "20", operation_position: 1, stage: "Резка" },
+    ] } };
+    shop({ mine: { ...task, operations: [two] }, post: (path) => path.endsWith("/work/start") ? json({ detail: "Коробка НЕТ-ТАКОЙ не найдена" }, 422) : null });
+    render(<ProductionPage principal={fitter} mine />);
+    fireEvent.click(await screen.findByRole("button", { name: "Начать" }));
+    const dialog = await screen.findByRole("dialog", { name: "Начать работу" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Начать работу" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Коробка НЕТ-ТАКОЙ не найдена");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("dialog", { name: "Начать работу" })).toBe(dialog);
+  });
+
+  it("MYOPS-19: с мышью и клавиатурой окно сдачи открывается с фокусом в «Годные», Enter сдаёт", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ matches: query === "(pointer: fine)", media: query, onchange: null,
+      addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+    try {
+      const { calls } = shop({ limit: "37" });
+      render(<ProductionPage principal={fitter} mine />);
+      const dialog = await openHandIn();
+      const good = within(dialog).getByLabelText("Годные изделия");
+      await waitFor(() => expect(good).toHaveFocus());
+      fireEvent.change(good, { target: { value: "5" } });
+      fireEvent.keyDown(good, { key: "Enter" });
+      await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
+      expect(posted(calls, "/submit")[0].body).toMatchObject({ good_quantity: "5" });
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("MYOPS-17/18/16: «Выполнено» — факт сдачи с датой, годные и брак; без нормы — не «план истёк»; ПФ одного начала по порядку", async () => {
+    const at = "2026-09-22T09:00:00+03:00";
+    const pf = (position: number): ProductionOperation => ({ ...operation, id: `71000000-0000-0000-0000-00000000010${position}`, position,
+      stage: `Монтаж ${position}`, planned_start: at, planned_finish: at, norm_seconds: 0, my_share: share({ planned_start: at, planned_finish: at }) });
+    const done: ProductionOperation = { ...operation, id: "71000000-0000-0000-0000-000000000009", state: "выполнена", stage: "Опрессовка готовая",
+      fact: { good: "37", defect: "2", processed: "39" }, remaining: "0",
+      my_share: share({ started_at: "2026-12-17T11:00:00+03:00", finished_at: "2026-12-17T12:10:00+03:00", output: "39" }) };
+    const one = (operationItem: ProductionOperation, id: string): ProductionTask => ({ ...task, id, operations: [operationItem] });
+    shop({ mine: one(operation, task.id) });
+    const tasks = [one(operation, task.id), one(pf(7), "70000000-0000-0000-0000-000000000007"), one(pf(5), "70000000-0000-0000-0000-000000000005"),
+      one(pf(6), "70000000-0000-0000-0000-000000000006"), one(done, "70000000-0000-0000-0000-000000000009")];
+    const inner = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => String(input) === "/api/production/my" ? json({ tasks }) : inner(input, init));
+    render(<ProductionPage principal={fitter} mine />);
+    const next = await screen.findByRole("table", { name: "Дальше" });
+    const names = within(next).getAllByRole("row").map((row) => row.querySelector(".mo-col-op")?.textContent).filter((name) => name?.startsWith("Монтаж"));
+    expect(names).toEqual(["Монтаж 5", "Монтаж 6", "Монтаж 7"]);
+    for (const row of within(next).getAllByRole("row").filter((item) => item.querySelector(".mo-col-op")?.textContent?.startsWith("Монтаж"))) {
+      expect(row).not.toHaveClass("late");
+      expect(row).toHaveTextContent("норма не задана");
+    }
+    fireEvent.click(screen.getByText("Выполнено · 1"));
+    const finished = screen.getByRole("table", { name: "Выполнено" });
+    const heads = within(finished).getAllByRole("columnheader").map((cell) => cell.textContent);
+    expect(heads).toEqual(["Сдано", "Операция", "КБ", "Сдано годных, шт", "Брак, шт"]);
+    const row = within(finished).getAllByRole("row")[1];
+    expect(row.querySelector(".mo-col-time")?.textContent).toMatch(/^17\.12 \d\d:\d\d$/);
+    expect(row.querySelector(".mo-col-time")?.textContent).not.toContain("09:00");
+    expect([...row.querySelectorAll(".mo-col-qty")].map((cell) => cell.textContent)).toEqual(["37", "2"]);
+  });
+  it("MYOPS-12: окно группы из «Дальше» — с заголовком и ×, × закрывает", async () => {
+    const group = labelGroup();
+    shop();
+    const inner = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => String(input) === "/api/production/my"
+      ? json({ tasks: [task], cutting_groups: [group] }) : inner(input, init));
+    render(<ProductionPage principal={fitter} mine />);
+    const next = await screen.findByRole("table", { name: "Дальше" });
+    fireEvent.click(within(next).getByRole("button", { name: /группа РЗ-0002/ }));
+    const dialog = await screen.findByRole("dialog", { name: /группа РЗ-0002/ });
+    expect(within(dialog).getByRole("heading", { level: 2, name: /группа РЗ-0002/ })).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /группа РЗ-0002/ })).not.toBeInTheDocument());
+  });
+  it("простой группы, начатый до «Начать», держит в «Сейчас» группу, а не другой ПФ того же задания; простой своей работы — как прежде", async () => {
+    const group = labelGroup();
+    // Другой ПФ того же задания, что и строка группы (t-9), — без группы стал бы «Сейчас» по task_id простоя.
+    const sibling: ProductionTask = { ...task, id: "t-9", number: "ПЗ-0009", operations: [{ ...operation, id: "o-other", stage: "Монтаж ветви" }] };
+    const downtime = (operationId: string, taskId: string) => ({ id: `d-${operationId}`, task_id: taskId, operation_id: operationId, operator_id: fitter.user.id,
+      operator_name: "Оператор", whole_task: false, reason: "material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:00:00+03:00",
+      started_by_name: "Оператор", ended_at: null, ended_by_name: "", open: true, seconds: 60, project: "614К.1", task_number: "ПЗ-0009", item: "КБ9", stage: "" });
+    for (const [down, expectGroup] of [[downtime("o-9", "t-9"), true], [downtime("o-other", "t-9"), false]] as const) {
+      shop();
+      const inner = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+        const path = String(input);
+        if (path === "/api/production/my") return json({ tasks: [task, sibling], cutting_groups: [group] });
+        if (path === "/api/production/downtime/open") return json({ downtimes: [down] });
+        return inner(input, init);
+      });
+      const view = render(<ProductionPage principal={fitter} mine />);
+      if (expectGroup) {
+        await waitFor(() => expect(view.container.querySelector(".mo-now-group")).not.toBeNull());
+        expect(view.container.querySelector("section.mo-now")).toBeNull();
+      } else {
+        await waitFor(() => expect(view.container.querySelector("section.mo-now.stopped")).not.toBeNull());
+        expect(view.container.querySelector("section.mo-now")).toHaveTextContent("Монтаж ветви");
+      }
+      view.unmount();
+      vi.restoreAllMocks();
+    }
+  });
+  it("исправление вверх сверх входной коробки — как сдача: отказ сервера, галочка «Подтверждаю», повтор с подтверждением", async () => {
+    const returned = {
+      id: "74000000-0000-0000-0000-000000000002", number: "000002-6", code: "614К.1·КБ1·22.09·ОП01·2", version: 4,
+      task_id: task.id, operation_id: operation.id, item: "КБ1", operation_position: 2, operator_id: fitter.user.id,
+      quantity: "30", consumed: "0", reserved: "0", rejected: "0", available: "30", status: "Возвращена",
+      created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
+    };
+    const requests: Call[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === "/api/production/my") return json({ tasks: [task] });
+      if (path === "/api/production/my/execution") return json({ session: null, boxes: [returned] });
+      if (path === `/api/production/boxes/${returned.id}/outputs`) return json({ outputs: [{
+        id: "75000000-0000-0000-0000-000000000001", good_quantity: "30", defect_quantity: "0", finished_at: "2026-09-22T10:00:00+03:00", correction_of_id: null,
+      }] });
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        requests.push({ path, body });
+        return body.over_inputs ? json({ box: { ...returned, quantity: "33", status: "Закрыта оператором" }, output: null, defect: null })
+          : json({ detail: { code: "over_inputs", available: "1", requested: "3", message: "В коробке входа 1 шт." } }, 422);
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(<ProductionPage principal={fitter} mine />);
+    fireEvent.click(await screen.findByRole("button", { name: "Исправить" }));
+    const dialog = await screen.findByRole("dialog", { name: "Исправить коробку" });
+    const good = within(dialog).getByLabelText("Годные в коробке 000002-6");
+    await waitFor(() => expect(good).toHaveValue("30"));
+    fireEvent.change(good, { target: { value: "33" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на 33 шт" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("В коробке входа 1 шт.");
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Подтверждаю: исправить на 33 шт/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на 33 шт" }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests.map((call) => call.body?.over_inputs)).toEqual([undefined, true]);
+  });
+  it("2–3 входных на одну: окно говорит во входных штуках коробки, вводят целые штуки выхода", () => {
+    // per_unit 2, в коробке 7: хватает на 3, на 4-ю не хватает 1 входной.
+    const two = handInLimits({ input_limit: "3.5" }, { ...operation, inputs: [{ operation_id: "a", position: 1, per_unit: "2", transfer_batch: null }] });
+    expect(flat(boxesText(two.limit as number, two.perUnit))).toBe("7 шт — хватает на 3 шт");
+    expect(flat(handInCheck("4", "0", two).confirm)).toBe(
+      "Во взятых коробках 7 шт — хватает на 3 шт, а вы сдаёте 4 (годные + брак): на 1 шт не хватает 1 входной — запишутся без входной коробки");
+    expect(handInCheck("3", "0", two).confirm).toBe("");
+    // per_unit 3, в коробке 10: сервер шлёт 3,3333333333333335 — в окне его нет.
+    const three = handInLimits({ input_limit: "3.3333333333333335" }, { ...operation, inputs: [{ operation_id: "a", position: 1, per_unit: "3", transfer_batch: null }] });
+    expect(flat(boxesText(three.limit as number, three.perUnit))).toBe("10 шт — хватает на 3 шт");
+    const over = flat(handInCheck("4", "0", three).confirm);
+    expect(over).toBe("Во взятых коробках 10 шт — хватает на 3 шт, а вы сдаёте 4 (годные + брак): на 1 шт не хватает 2 входных — запишутся без входной коробки");
+    expect(over).not.toMatch(/3,33/);
+    expect(flat(handInCheck("5", "0", three).confirm)).toContain("на 2 шт не хватает 5 входных");
+    expect(goodPrefill("40", "3.3333333333333335")).toBe("3");
+    expect(continueAfter("2", "0", three)).toBe(1);
+    expect(continueAfter("3", "0", three)).toBeNull();
+  });
+
+  it("2–3 входных на одну в окне сдачи: «в коробках 10 шт — хватает на 3 шт», «Вписать 3 шт», без дробей", async () => {
+    const three: ProductionOperation = { ...operation, inputs: [{ operation_id: "a", position: 1, per_unit: "3", transfer_batch: null }] };
+    shop({ mine: { ...task, operations: [three] }, limit: "3.3333333333333335" });
+    render(<ProductionPage principal={fitter} mine />);
+    const dialog = await openHandIn();
+    expect(dialog).toHaveTextContent("Во взятых коробках 10 шт — хватает на 3 шт");
+    expect(within(dialog).getByRole("button", { name: "Вписать 3 шт" })).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "4" } });
+    expect(dialog).toHaveTextContent("на 1 шт не хватает 2 входных");
+    expect(dialog.textContent).not.toMatch(/3,33|3\.33/);
+  });
+
+  it("простой группы узнаётся и по самой группе, когда КБ со строкой простоя уже вышла из группы", async () => {
+    const group = labelGroup();
+    const sibling: ProductionTask = { ...task, id: "t-gone", number: "ПЗ-0010", operations: [{ ...operation, id: "o-gone", stage: "Монтаж ветви" }] };
+    const down = { id: "d-g", task_id: "t-gone", operation_id: "o-gone", operator_id: fitter.user.id, operator_name: "Оператор", whole_task: false,
+      reason: "material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:00:00+03:00", started_by_name: "Оператор",
+      ended_at: null, ended_by_name: "", open: true, seconds: 60, project: "614К.1", task_number: group.number, item: "Группа резки", stage: "Заготовки" };
+    shop();
+    const inner = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === "/api/production/my") return json({ tasks: [task, sibling], cutting_groups: [group] });
+      if (path === "/api/production/downtime/open") return json({ downtimes: [down] });
+      return inner(input, init);
+    });
+    const view = render(<ProductionPage principal={fitter} mine />);
+    await waitFor(() => expect(view.container.querySelector(".mo-now-group")).not.toBeNull());
+    expect(view.container.querySelector("section.mo-now")).toBeNull();
   });
 });

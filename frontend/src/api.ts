@@ -1135,6 +1135,10 @@ export interface ProductionOperation {
   shares?: ProductionShare[];
   my_share?: ProductionShare | null;
   fact?: { good: string; defect: string; processed: string };
+  /** Сколько операция может сделать, если брак выше по графу не вернётся (не больше `required_quantity`); `lost` —
+   *  штуки, ушедшие в брак выше (решает мастер). Нет поля — старый ответ: достижимое = нужное. */
+  reachable_quantity?: string;
+  lost?: string;
   state?: "не начата" | "в работе" | "выполнена";
   wip?: { ok: string; closed: string };
   first?: boolean;
@@ -1196,6 +1200,8 @@ export interface ProductionReadiness {
   source_position?: number | null;
   handed?: string;
   need?: string;
+  /** «3 шт ушли в брак на этапе 1 — решает мастер»: только когда операция из-за брака выше сделает меньше нужного. */
+  losses?: string;
 }
 
 export interface ProductionOperationInput {
@@ -1649,6 +1655,8 @@ export interface CorrectBoxInput {
   defect_quantity: string;
   defect_character: string;
   defect_description: string;
+  /** Исправление вверх сверх входных коробок подтверждено (сервер без него отказывает с тем, что в коробках сейчас). */
+  over_inputs?: boolean;
 }
 
 export interface VswrTracePoint { mhz: number; vswr: number }
@@ -3266,6 +3274,16 @@ function errorMessage(detail: unknown, status: number): string {
   if (status === 404) return "Не найдено на сервере — обновите страницу";
   if (status === 403) return "Нет прав на это действие";
   return `Сервер не принял запрос (код ${status})`;
+}
+
+/** Отказ сдачи или исправления вверх больше, чем во входных коробках, без подтверждения (422, `code: "over_inputs"`):
+ *  `available` — сколько штук выхода дают коробки сейчас, `requested` — сколько сдают (добавляют). Текст — `message`. */
+export interface OverInputsRefusal { code: "over_inputs"; message: string; available: string; requested: string }
+
+export function overInputsRefusal(error: unknown): OverInputsRefusal | null {
+  if (!(error instanceof ApiError) || error.status !== 422) return null;
+  const detail = error.detail as Partial<OverInputsRefusal> | undefined;
+  return detail?.code === "over_inputs" ? (detail as OverInputsRefusal) : null;
 }
 
 export function manualRatePrompt(error: unknown): ManualRatePrompt | null {
@@ -5094,9 +5112,9 @@ export const productionApi = {
   workAction: (sessionId: string, action: "pause" | "resume" | "cancel", work: WorkCall = {}) =>
     api<{ session: ProductionWorkSession }>(`/api/production/work/${sessionId}/${action}${behalfQuery(work.onBehalfOf)}`, { method: "POST", headers: replayHeaders(work.key) }),
   /** `continueWork` — «Продолжаю эту работу»: сервер сразу начинает новую работу с остатком тех же коробок (`continued`). */
-  submitWork: (sessionId: string, goodQuantity: string, defectQuantity: string, defectCharacter = "", defectDescription = "", work: WorkCall & { continueWork?: boolean } = {}) =>
+  submitWork: (sessionId: string, goodQuantity: string, defectQuantity: string, defectCharacter = "", defectDescription = "", work: WorkCall & { continueWork?: boolean; overInputs?: boolean } = {}) =>
     api<{ session: ProductionWorkSession; box: ProductionBox; output_id: string; defect: ProductionDefect | null; continued?: ProductionWorkSession | null }>(`/api/production/work/${sessionId}/submit${behalfQuery(work.onBehalfOf)}`, {
-      method: "POST", headers: replayHeaders(work.key), body: JSON.stringify({ good_quantity: goodQuantity, defect_quantity: defectQuantity, defect_character: defectCharacter, defect_description: defectDescription, ...(work.continueWork ? { continue_work: true } : {}) }),
+      method: "POST", headers: replayHeaders(work.key), body: JSON.stringify({ good_quantity: goodQuantity, defect_quantity: defectQuantity, defect_character: defectCharacter, defect_description: defectDescription, ...(work.continueWork ? { continue_work: true } : {}), ...(work.overInputs ? { over_inputs: true } : {}) }),
     }),
   boxOutputs: (boxId: string) => api<{ outputs: ProductionOutput[] }>(`/api/production/boxes/${boxId}/outputs`),
   correctBox: (boxId: string, version: number, input: CorrectBoxInput, onBehalfOf = "") =>
