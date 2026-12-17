@@ -10,6 +10,7 @@ import { VnaMethodWindow } from "./VnaMethod";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { ViewSwitch, VnaScreensEditor, lossTitle, screenFor, useActiveScreens } from "./VnaScreensEditor";
 import { PageWindow } from "./PageWindow";
+import { qualityApi, type PassportQueue } from "./qualityApi";
 import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
@@ -48,6 +49,7 @@ import {
   type VnaBenchTarget,
   type VnaBenchVerdict,
   type VnaChain,
+  type AdhocPrintJob,
   type VnaChainOption,
   type VnaSameNumber,
 } from "./vnaBenchApi";
@@ -1107,6 +1109,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   /** Ручная цепочка (владелец 17.12.2026): предупреждения — износ прецизионного перехода, переход без поправки —
    *  человек подтверждает перед замером; отказ — null. */
   function confirmed(next: VnaBenchTarget): VnaBenchTarget | null {
+    // Ручная цепочка без её плана (план ещё считается): ждём — иначе предупреждения не спросить (ревью #1480).
+    if (next.kind === "adhoc" && (next.chain1 != null || next.chain2 != null) && !plan?.chain?.manual) return null;
     const warnings = next.kind === "adhoc" && plan?.chain?.manual ? plan.chain.warnings : [];
     if (!warnings.length) return next;
     return window.confirm(`${warnings.join(". ")}. Подключить всё равно?`) ? { ...next, chain_confirmed: true } as VnaBenchTarget : null;
@@ -1133,10 +1137,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const action = !kitMode ? benchMainAction(state, target, plan) : kitSession ? kitMainAction(state, kitSelected, fixturesInUse, kitReversed)
     : { kind: "open" as const, label: "Открыть сеанс «Характеристика мер»" };
   const calibrationAction = action.kind === "step" && action.step === "calibration";
+  const chainPending = target?.kind === "adhoc" && (target.chain1 != null || target.chain2 != null) && !plan?.chain?.manual;
   const actionReason = blockedStart ? state.device.refusal ? refusalText(state.device.refusal)
     : state.device.agent_online && state.device.vna_online !== false && state.device.warmup_min !== null && state.device.warmup_min < 40
     ? `Дождитесь прогрева: ещё ${formatNumber(40 - state.device.warmup_min)} мин` : "Проверьте связь с ВАЦ и готовность прибора" : busy ? "Дождитесь завершения текущего действия"
-    : calibrationAction && !cleaned ? "Подтвердите очистку разъёмов" : action.reason;
+    : calibrationAction && !cleaned ? "Подтвердите очистку разъёмов"
+    // Ручная цепочка без её плана: «Измерить» ждёт — иначе нажатие молча ничего не делает (ревью #1485).
+    : action.kind === "measure" && chainPending ? "считаю цепочку…" : action.reason;
   /** Новый сеанс под объект: на частой сетке (шаг прил. А.2 выбранной КБ) или на полосе ЭТК КБ / сетке «ОТК — переход». */
   const reopenInput = (): VnaBenchSessionInput | undefined => plan?.grid_step_mhz ? { step_mhz: plan.grid_step_mhz } : sessionInput(target);
   async function execute() {
@@ -1209,7 +1216,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const passportReady = Boolean(verdict?.final) && target !== null && target.kind !== "instrument"
     && (target.kind === "assembly" || verdict?.code !== "border") && !verdict?.confirmation_needed
     // Своя сборка: паспорт только годной (замер или решение контролёра «годно»), владелец 17.12.2026.
-    && (target.kind !== "adhoc" || verdict?.code === "pass");
+    && (target.kind !== "adhoc" || (verdict?.code === "pass" && !verdict.loss_fail));
   async function decide(decision: "accept" | "reject") {
     if (!session || !item || busy) return;
     const word = decision === "accept" ? "Принять изделие как годное" : "Отметить изделие браком";
@@ -1369,6 +1376,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         {verdict.norm_vswr !== null ? ` · норма ≤ ${vswr(verdict.norm_vswr)}` : ""}
         {verdict.uncertainty !== null ? ` · U\u00a0${num(verdict.uncertainty, 3)}` : ""}</p>}
       {verdict?.reason && <span className="vna-verdict-reason">{verdict.reason}</span>}
+      {verdict?.loss_fail && <span className="vna-verdict-reason tone-danger" role="status">Паспорт не выдаётся: {verdict.loss_fail}</span>}
       {item.remeasure_reason && <span className="vna-verdict-reason">Измерено повторно: {item.remeasure_reason}</span>}
       {uncorrectedNote(item.plan) && <span className="vna-verdict-reason tone-warn">Измерено {uncorrectedNote(item.plan)}: его отражение вошло в результат</span>}
       {verdict?.confirmation_needed && verdict.confirmation_text
@@ -1616,6 +1624,24 @@ const chainLists = (chain: VnaChain): [string[], string[]] => [
   chain.ports.find((port) => port.port === 1)?.adapters.map((adapter) => adapter.instrument_id) ?? [],
   chain.ports.find((port) => port.port === 2)?.adapters.map((adapter) => adapter.instrument_id) ?? [],
 ];
+/** Ручная цепочка из автоподбора должна быть допустимой (ревью #1480): переход, стоящий на обоих портах, на втором
+ *  порту меняется на свободный того же места (с файлом, стыкуется дальше); такого нет — исключается (напрямую). */
+export function validLists(chain: VnaChain, lists: [string[], string[]]): [string[], string[]] {
+  const [first, second] = lists;
+  const port2 = chain.ports.find((entry) => entry.port === 2);
+  const used = new Set(first);
+  const fixed: string[] = [];
+  second.forEach((id, index) => {
+    if (!used.has(id)) { fixed.push(id); used.add(id); return; }
+    const options = port2?.adapters.find((adapter) => adapter.instrument_id === id)?.options
+      ?? port2?.adapters[index]?.options ?? [];
+    const free = options.find((option) => option.fits !== false && option.characterized && !used.has(option.instrument_id)
+      && !second.includes(option.instrument_id));
+    if (free) { fixed.push(free.instrument_id); used.add(free.instrument_id); }
+  });
+  return [first, fixed];
+}
+
 const optionNote = (option: VnaChainOption) => `${option.serial_number ? `зав. № ${option.serial_number} · ` : ""}${option.usable
   ? "измерен" : option.characterized ? "файл не годен" : "без файла"}${option.fits === false ? " · дальше не стыкуется" : ""}`;
 
@@ -1634,7 +1660,9 @@ function ManualChain({ chain, locked, onChain }: { chain: VnaChain; locked: bool
         <b>Порт {port.port}</b>
         <div className="vna-manual-row">
           <span className="vna-manual-plane">{port.plane}</span>
-          {port.adapters.length === 0 && <><span aria-hidden="true">→</span><span className="machine-muted">напрямую к {port.plane}</span></>}
+          {port.adapters.length === 0 && <><span aria-hidden="true">→</span>{port.unresolved
+            ? <span className="tone-warn">не подобрано — добавьте переход</span>
+            : <span className="machine-muted">напрямую к {port.plane}</span>}</>}
           {port.adapters.map((adapter, index) => <span className="vna-manual-step" key={`${adapter.instrument_id}-${index}`}>
             <span aria-hidden="true">→</span>
             <span className="vna-manual-adapter" data-tone={adapter.corrected ? undefined : "warn"}>
@@ -1647,7 +1675,7 @@ function ManualChain({ chain, locked, onChain }: { chain: VnaChain; locked: bool
                   key: option.instrument_id, number: option.number, text: option.text, note: optionNote(option),
                   on: option.instrument_id === adapter.instrument_id,
                   pick: () => change(port.port, ids.map((id, at) => at === index ? option.instrument_id : id)) }))} />
-                <button type="button" className="link-button" onClick={() => change(port.port, ids.filter((_, at) => at !== index))}>Исключить</button>
+                <button type="button" className="link-button" onClick={() => change(port.port, adapter.exclude ?? ids.filter((_, at) => at !== index))}>Исключить</button>
               </span>}
             </span>
           </span>)}
@@ -1672,14 +1700,14 @@ function StuckAdapter({ chain, id, onChain }: { chain: VnaChain; id: string; onC
   if (!port) return null;
   const index = port.adapters.findIndex((adapter) => adapter.instrument_id === id);
   const adapter = port.adapters[index];
-  const set = (ids: string[]) => onChain(port.port === 1 ? [ids, lists[1]] : [lists[0], ids]);
+  const set = (ids: string[]) => onChain(validLists(chain, port.port === 1 ? [ids, lists[1]] : [lists[0], ids]));
   const ids = lists[port.port - 1];
   return <span className="vna-stuck-actions">
     <ReplaceMenu label={`Сменить ${adapter.number}`} summary={`Сменить ${adapter.number}…`} items={adapter.options.map((option) => ({
       key: option.instrument_id, number: option.number, text: option.text, note: optionNote(option), on: option.instrument_id === id,
       pick: () => set(ids.map((one, at) => at === index ? option.instrument_id : one)) }))} />
-    <button type="button" className="secondary" onClick={() => set(ids.filter((_, at) => at !== index))}>Исключить {adapter.number}</button>
-    <button type="button" className="secondary" onClick={() => onChain(lists)}>Мерить без поправки на {adapter.number}</button>
+    <button type="button" className="secondary" onClick={() => set(adapter.exclude ?? ids.filter((_, at) => at !== index))}>Исключить {adapter.number}</button>
+    <button type="button" className="secondary" onClick={() => onChain(validLists(chain, lists))}>Мерить без поправки на {adapter.number}</button>
   </span>;
 }
 
@@ -1787,6 +1815,13 @@ function PairHalves({ item }: { item: VnaBenchItem }) {
 }
 
 /** Под кнопками замера: отказ, подключения серии, запись в карточку СИ и этикетка; вердикт и график — в VerdictBoard. */
+/** Где выбирают принтер паспортов ОТК: карточка МФУ ПК в «Оборудовании» («Печатать паспорта ОТК»). */
+const PASSPORT_PRINTER_SETUP = "?section=machines";
+
+const PASSPORT_JOB: Record<AdhocPrintJob["status"], string> = {
+  pending: "в очереди", taken: "печатает", spooled: "отправлено на МФУ", failed: "ошибка", unknown: "не подтверждено", cancelled: "отменено",
+};
+
 /** «Паспорт» своей сборки (владелец 17.12.2026): «Посмотреть» — лист «ПРОСМОТР», ничего не закрепляет; «Выдать и
  *  напечатать» — выдача, после неё заводской № не изменить; выданный — «Напечатать ещё раз». */
 function AdhocPassportWindow({ sessionId, item, close, refresh }: {
@@ -1794,31 +1829,56 @@ function AdhocPassportWindow({ sessionId, item, close, refresh }: {
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [job, setJob] = useState<AdhocPrintJob | null>(null);
   const number = item.target.kind === "adhoc" ? item.target.factory_number ?? null : null;
   const name = item.target.kind === "adhoc" ? item.target.name ?? "" : "";
   const issued = item.passport_issued ?? null;
-  async function run(issue: boolean) {
+  const printedJob = issued?.printed?.job_id ?? "";
+  // Окно показывает принтер и состояние последнего задания печати (как у «Печать паспорта» ОТК).
+  useEffect(() => {
+    if (!printedJob) return;
+    let live = true;
+    vnaBenchApi.adhocPrintState(sessionId, item.id).then((answer) => { if (live && answer.job) setJob(answer.job); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [sessionId, item.id, printedJob]);
+  const pdf = vnaBenchApi.adhocPassportPdfUrl(sessionId, item.id);
+  // Принтер паспортов ОТК: не выбран — печать ответит 422, поэтому окно сразу ведёт к настройке (координатор 17.12.2026).
+  const [queue, setQueue] = useState<PassportQueue | null>(null);
+  useEffect(() => {
+    let live = true;
+    qualityApi.passportQueue().then((answer) => { if (live) setQueue(answer); }).catch(() => undefined);
+    return () => { live = false; };
+  }, []);
+  const noPrinter = queue !== null && !queue.printer;
+  /** «Выдать и напечатать» / «Напечатать» / «Напечатать ещё раз»: одно задание на принтер паспортов ОТК. Сбой печати
+   *  выдачу не отменяет — состояние сеанса обновляется в любом случае. */
+  async function print(issue: boolean) {
     setBusy(true); setError("");
-    try {
-      printCoaxPassport(issue ? await vnaBenchApi.adhocPassport(sessionId, item.id) : await vnaBenchApi.adhocPassportPreview(sessionId, item.id));
-      if (issue) { await refresh(); close(); }
-    } catch (reason) { setError(failureText(reason, "Паспорт не открыт")); }
-    finally { setBusy(false); }
+    try { setJob((await vnaBenchApi.printAdhocPassport(sessionId, item.id, crypto.randomUUID(), issue)).job); }
+    catch (reason) { setError(failureText(reason, "Паспорт не отправлен на печать")); }
+    finally { setBusy(false); await refresh(); }
   }
+  const state = job ? `${PASSPORT_JOB[job.status] ?? job.status}${job.status === "failed" && job.error ? `: ${job.error}` : ""}` : "";
   return <PageWindow label="Паспорт сборки" close={close} size="s">
     <section className="panel machine-card vna-adhoc-number-form">
       <header className="machine-card-head"><h2>Паспорт {number ? `№ ${number}` : "без заводского №"}</h2>
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       <p className="machine-muted">{name}</p>
       {error && <p className="error-banner" role="alert">{error}</p>}
+      {job ? <p role="status">Принтер «{job.printer}» · <b>{state}</b></p>
+        : queue?.printer ? <p className="machine-muted">Печать на «{queue.printer}»{queue.online ? "" : " — принтер не на связи, задание подождёт его в очереди"}</p> : null}
+      {noPrinter && <p className="warning-inline" role="status">Принтер паспортов ОТК не выбран — <a href={PASSPORT_PRINTER_SETUP}>выбрать в «Оборудование» → МФУ ПК ОТК</a>. PDF можно открыть и сейчас.</p>}
       {issued ? <>
         <p>Выдан {formatMoment(issued.at)} — {issued.by}.</p>
-        <div className="vna-adhoc-number-actions"><button type="button" className="primary" disabled={busy} onClick={() => void run(true)}>Напечатать ещё раз</button></div>
+        <div className="vna-adhoc-number-actions">
+          <button type="button" className="primary" disabled={busy} onClick={() => void print(false)}>{issued.printed || job ? "Напечатать ещё раз" : "Напечатать"}</button>
+          <a className="secondary button-link" href={pdf} target="_blank" rel="noreferrer">Открыть PDF</a>
+        </div>
       </> : <>
         <p className="machine-muted">После выдачи номер не изменить.</p>
         <div className="vna-adhoc-number-actions">
-          <button type="button" className="secondary" disabled={busy} onClick={() => void run(false)}>Посмотреть</button>
-          <button type="button" className="primary" disabled={busy} onClick={() => void run(true)}>Выдать и напечатать</button>
+          <a className="secondary button-link" href={pdf} target="_blank" rel="noreferrer">Посмотреть</a>
+          <button type="button" className="primary" disabled={busy} onClick={() => void print(true)}>Выдать и напечатать</button>
         </div>
       </>}
     </section>
