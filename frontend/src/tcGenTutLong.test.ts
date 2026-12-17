@@ -152,4 +152,21 @@ describe("правила 4: длинная трубка — своя карта"
     expect(makeGen(D, S).rulesDiff_()).toEqual([]);              // в библиотеке карты нет — предлагать нечего
     expect(makeGen(data(), { ...S, genRules: 3 }).rulesDiff_().length).toBeGreaterThan(0); // карту добавили — карта версии 3 получает предложение
   });
+
+  it("правила 3 (#1499) и 4 сходятся: оба конца паяные — усадка ТУТ у каждой стороны остаётся на HEAT_TYT_short, слои — на длинных картах, порядок операций тот же", () => {
+    const D = data();
+    const soldered = (rules: number) => {
+      let S = form(D, rules);
+      S.endpoints.forEach((e) => { S = updateEndpoint(D, S, e.id, { method: "solder" }); });
+      return S;
+    };
+    const keys = (rules: number) => makeGen(D, soldered(rules)).getActiveOps().map((o) => o.opKey);
+    expect(keys(4)).toEqual(keys(3));                                   // место рукава на ствол и слоёв — как у #1499
+    const ops = build(D, soldered(4));
+    ["heatTutA", "heatTutB"].forEach((key) => { const op = ops.find((o) => o.opKey === key); if (op) expect(op, key).toMatchObject({ templateId: "heat-tyt-short", opNum: "HEAT_TYT_short" }); });
+    expect(byKey(ops, "layerHeatB1")).toMatchObject({ templateId: "heat-tyt-long", tubeLen: "300" });
+    expect(byKey(ops, "trunk")).toMatchObject({ templateId: "ins-tut-long" });
+    const old = build(D, soldered(3));
+    expect(ops.map((o) => [o.opKey, o.type])).toEqual(old.map((o) => [o.opKey, o.type]));
+  });
 });
