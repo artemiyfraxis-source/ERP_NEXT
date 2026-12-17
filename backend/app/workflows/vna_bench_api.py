@@ -32,7 +32,7 @@ from typing import Annotated, Callable, Literal
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import Field
+from pydantic import Field, field_validator
 from sqlalchemy import Integer, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import object_session
@@ -121,6 +121,7 @@ RecoveryFactory = Annotated[Callable, Depends(recovery_uow_factory)]
 Refs = Annotated[Callable | None, Depends(references_uow_factory)]
 MEASURING = ("instrument", "assembly", "kit_characterization", "adhoc")   # stopped by a failed weekly/monthly control (разд. 14)
 ITEMS = ("instrument", "assembly", "adhoc")
+ADHOC_NUMBER_MAX = 64   # заводской № своей сборки (производственный — до 128 в `production_serials`)
 # "flex" stays only to show the bend checks already made (history, an old open session); it is no longer started.
 CHECKS = {"flex": "flex", "weekly": "control_standard", "monthly": "kit_standards"}
 CHECK_NAMES = {v: k for k, v in CHECKS.items()}
@@ -251,6 +252,9 @@ class Target(StrictModel):
     connector_b: str = Field(default="", max_length=120)
     cable: str = Field(default="", max_length=120)
     length_mm: float | None = Field(default=None, gt=0, le=1_000_000)
+    # «Своя сборка»: заводской № по выбору человека (владелец 17.12.2026, «FRX.M.x.SMSF.1») — текст как набран, без формата;
+    # пусто — без номера. Другим объектам не нужен — сервер его не читает.
+    factory_number: str | None = Field(default=None, max_length=300)   # обрезанный — до ADHOC_NUMBER_MAX (`adhoc_number`)
     # КБ and «своя сборка»: the stand adapter the operator put on the cable of port 1 / port 2 (owner 02.12.2026: the
     # planner's guess is only the default); it must be an adapter of the same kind as the plan's on that port.
     port1: UUID | None = None
@@ -262,6 +266,11 @@ class Target(StrictModel):
     # as is after a reload (prod 04.12.2026: «HTTP 422» under a recorded СИ.057). Accepted and ignored.
     ports: str | None = Field(default=None, max_length=500, exclude=True)
     pair_number: str | None = Field(default=None, max_length=120, exclude=True)
+
+    @field_validator("factory_number")
+    @classmethod
+    def _factory_number(cls, value: str | None) -> str | None:
+        return adhoc_number(value)
 
 
 class ItemInput(Version):
@@ -1022,9 +1031,71 @@ def _adhoc_decision(decided):
     return _Decision(data) if data else None
 
 
-def _adhoc_target(desc: dict) -> dict:
+def _adhoc_target(desc: dict, number: str | None = None) -> dict:
     return dict(kind="adhoc", connector_a=desc["connector_a"], connector_b=desc["connector_b"], cable=desc["cable"],
-                length_mm=desc["length_mm"], name=desc["name"], **(desc.get("ports") or {}))
+                length_mm=desc["length_mm"], name=desc["name"], factory_number=number, **(desc.get("ports") or {}))
+
+
+def adhoc_number(value: str | None) -> str | None:
+    """«Заводской №» своей сборки как набран: края обрезаны, пусто — без номера; формат не угадывается, латиница и
+    кириллица не меняются. Управляющие символы (перевод строки, табуляция) не принимаются."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    if len(text) > ADHOC_NUMBER_MAX:
+        raise ValueError(f"Заводской № — не длиннее {ADHOC_NUMBER_MAX} знаков")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError("Заводской № — одной строкой, без переводов строки и табуляции")
+    return text
+
+
+def _number_key(value: str | None) -> str:
+    """Ключ сравнения номеров для предупреждения о повторе: без регистра и лишних пробелов (буквы не переводятся)."""
+    return " ".join((value or "").split()).casefold()
+
+
+def _run_number(run: dict, rows) -> str | None:
+    """Текущий заводской № сборки: с её последней строки замера (исправление пишется во все строки), до замера — из прогона."""
+    if rows:
+        return (rows[-1].adhoc or {}).get("factory_number")
+    return (run.get("adhoc") or {}).get("factory_number")
+
+
+def _passport_issued(rows) -> dict | None:
+    """Паспорт сборки выдан (первое открытие для печати, `POST …/passport`): кто и когда; после этого номер не меняется."""
+    return next((it.result["passport"] for it in rows if (it.result or {}).get("passport")), None)
+
+
+SAME_NUMBER_SHOWN = 3
+
+
+def _same_number(uow, number: str | None, run_id: str) -> list[dict]:
+    """Тот же заводской № у других замеров (своих сборок и изделий КБ) — предупреждение, не отказ: перемер той же сборки —
+    обычное дело. Новые сверху, не больше SAME_NUMBER_SHOWN."""
+    key = _number_key(number)
+    if not key:
+        return []
+    field = VnaBenchItemRow.adhoc["factory_number"].as_string()
+    found: dict[str, dict] = {}
+    rows = uow.session.execute(
+        select(VnaBenchItemRow.run_id, VnaBenchItemRow.created_at, VnaBenchItemRow.adhoc, VnaSessionRow.snapshot)
+        .join(VnaSessionRow, VnaSessionRow.id == VnaBenchItemRow.session_id)
+        .where(VnaBenchItemRow.kind == "adhoc", field.is_not(None), VnaBenchItemRow.run_id != UUID(run_id))
+        .order_by(VnaBenchItemRow.created_at.desc())).all()
+    for r in rows:
+        if _number_key((r.adhoc or {}).get("factory_number")) == key and str(r.run_id) not in found:
+            operator = ((r.snapshot or {}).get("operator") or {}).get("name") or ""
+            found[str(r.run_id)] = dict(kind="adhoc", measured_at=as_utc(r.created_at), name=r.adhoc.get("name") or "",
+                                        operator=operator)
+    others = list(found.values())
+    serials = uow.session.execute(
+        select(ProductionSerialRow.factory_number, ProductionSerialRow.position, ProductionTaskRow.name, ProductionTaskRow.number)
+        .join(ProductionTaskRow, ProductionTaskRow.id == ProductionSerialRow.task_id)
+        .where(ProductionSerialRow.factory_number.is_not(None))
+        .where(func.lower(ProductionSerialRow.factory_number) == number.strip().lower())).all()
+    others += [dict(kind="assembly", measured_at=None, name=s.name or "", operator="", task_number=s.number,
+                    position=s.position) for s in serials]
+    return others[:SAME_NUMBER_SHOWN]
 
 
 def _ports(target) -> dict:
@@ -1062,7 +1133,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
         border = bool(rows) and rows[0].verdict == "border"
         total = bench.REPEATS if border else 1
     elif run["kind"] == "adhoc":
-        target = _adhoc_target(run["adhoc"])
+        target = _adhoc_target(run["adhoc"], _run_number(run, run_rows))
         # Решает один замер (владелец 04.12.2026); старая серия «на границе» — один перемер, дальше решает контролёр.
         total = len(rows) + (1 if rows and rows[-1].verdict == "border" and len(rows) < ADHOC_CONNECTIONS else 0)
         total = max(1, total)
@@ -1146,7 +1217,13 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
               if recorded and run["kind"] == "instrument" else None)
     # The automatic print after the record (owner 04.12.2026): queued / offline / failed / record_failed.
     label = next((it.result["label"] for it in reversed(rows) if (it.result or {}).get("label")), None)
-    return dict(id=run["run_id"], version=row.version, target=target, plan=run.get("plan"), connections_total=total,
+    extra = {}
+    if run["kind"] == "adhoc":
+        issued = _passport_issued(run_rows)
+        # Заводской № своей сборки (17.12.2026): паспорт выдан — номер закреплён; тот же номер у других замеров — предупреждение.
+        extra = dict(passport_issued=dict(at=issued["at"], by=issued["by"]) if issued else None,
+                     same_number=_same_number(uow, target["factory_number"], run["run_id"]))
+    return dict(**extra, id=run["run_id"], version=row.version, target=target, plan=run.get("plan"), connections_total=total,
                 connections=connections, trace=trace, verdict=verdict, refusal=refusal,
                 # «Измерить заново» (12.4.1, 0258): причина контролёра, с которой этот объект измерен повторно.
                 remeasure_reason=run.get("remeasure_reason") or None,
@@ -1388,7 +1465,40 @@ def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None
                      max_vswr=float(r.max_vswr), max_vswr_mhz=float(r.max_vswr_mhz),
                      norm_vswr_max=float(r.norm_vswr_max) if r.norm_vswr_max is not None else None,
                      operator=r.inspector_name, remeasure_reason=r.remeasure_reason) for r in found[:HISTORY_LIMIT]]
-        return {"rows": rows, "truncated": len(found) > HISTORY_LIMIT}
+        own = _adhoc_history(uow, vna.id, date_from, date_to)
+        rows = sorted(rows + own, key=lambda r: r["measured_at"], reverse=True)
+        return {"rows": rows[:HISTORY_LIMIT], "truncated": len(found) > HISTORY_LIMIT or len(rows) > HISTORY_LIMIT}
+
+
+def _adhoc_history(uow, vna_id, date_from, date_to) -> list[dict]:
+    """Свои сборки в «Журнале замеров» (17.12.2026): каждое подключение — строка с заводским № сборки (нет — пусто), без
+    задания и проекта; итог — решение контролёра, если было, иначе вердикт замера."""
+    b, v = VnaBenchItemRow, VnaSessionRow
+    query = (select(b.id, b.run_id, b.created_at, b.connection_no, b.verdict, b.result, b.adhoc, v.snapshot)
+             .join(v, v.id == b.session_id).where(v.instrument_id == vna_id, b.kind == "adhoc")
+             .order_by(b.created_at.desc()).limit(HISTORY_LIMIT + 1))
+    if date_from:
+        query = query.where(b.created_at >= as_utc(datetime.combine(date_from, time.min, MOSCOW)))
+    if date_to:
+        query = query.where(b.created_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, MOSCOW)))
+    rows = []
+    for r in uow.session.execute(query).all():
+        result, desc = r.result or {}, r.adhoc or {}
+        if result.get("worst_vswr") is None:
+            continue
+        decision = result.get("decision") or {}
+        verdict = decision.get("verdict") or r.verdict
+        if verdict == "pass" and result.get("confirmation_required") and not result.get("confirmation"):
+            verdict = "held"
+        rows.append(dict(id=str(r.id), kind="adhoc", run_id=str(r.run_id), measured_at=as_utc(r.created_at),
+                         factory_number=desc.get("factory_number"), serial_number="", product=desc.get("name") or "",
+                         item="", project="", task_number="", position=0, attempt=r.connection_no,
+                         verdict="not_assessed" if verdict == "not_judged" else verdict,
+                         max_vswr=float(result["worst_vswr"]),
+                         max_vswr_mhz=float(result.get("worst_mhz") or 0),
+                         norm_vswr_max=(desc.get("norm") or {}).get("vswrMax"),
+                         operator=((r.snapshot or {}).get("operator") or {}).get("name") or "", remeasure_reason=None))
+    return rows
 
 
 def _version(row, version):
@@ -1735,7 +1845,11 @@ def _measured_before(uow, repository, row, meta: dict) -> bool:
         return False
     measured = {str(item.run_id) for item in repository.items(row.id)}
     key = "instrument_id" if meta["kind"] == "instrument" else "adhoc"
-    return any(run["kind"] == meta["kind"] and run.get(key) == meta.get(key) and run["run_id"] in measured for run in _runs(row))
+
+    def same(value):   # своя сборка — та же по составу; заводской № (17.12.2026) правило перемера не меняет
+        return {k: v for k, v in value.items() if k != "factory_number"} if isinstance(value, dict) else value
+    return any(run["kind"] == meta["kind"] and same(run.get(key)) == same(meta.get(key)) and run["run_id"] in measured
+               for run in _runs(row))
 
 
 def _journal_remeasure(uow, repository, row, item: dict, now) -> None:
@@ -2867,6 +2981,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                     limit = _guarded_vswr(limit, guard)
             if ports := _ports(target):
                 desc["ports"] = ports
+            if number := adhoc_number(target.factory_number):
+                desc["factory_number"] = number
             spec = _screen(uow, "assembly")
             plan, screen = card(spec.name, bench_screen(spec, band_hz=(profile.start_hz, top), assembly_vswr=limit,
                                                 assembly_loss_db=_screen_loss_db(norm, top)),
@@ -3429,6 +3545,10 @@ def next_connection(session_id: UUID, item_id: str, payload: Version, principal:
             _recheck_adapters(uow, row, run["adhoc"], now)
             group, number = (str(uuid4()), 1) if restarted else (str(last.group_id), len(rows) + 1)
             meta = {**head, "target": "dut", "group_id": group, "connection_no": number}
+            # Заводской № мог быть указан или исправлен после первого подключения — перемер несёт текущий.
+            meta["adhoc"] = {k: v for k, v in run["adhoc"].items() if k != "factory_number"}
+            if current := _run_number(run, repository.items(row.id, item_id)):
+                meta["adhoc"]["factory_number"] = current
             what = "сборку"
         else:
             if last.verdict != "border":
@@ -3848,65 +3968,150 @@ def confirm(session_id: UUID, item_id: str, payload: ConfirmInput, principal: Pe
     return _act(factory, session_id, principal, now, action, admin_ok=True)
 
 
+class FactoryNumberInput(Version):
+    factory_number: str | None = Field(default=None, max_length=300)
+
+    @field_validator("factory_number")
+    @classmethod
+    def _factory_number(cls, value: str | None) -> str | None:
+        return adhoc_number(value)
+
+
+@router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/factory-number")
+def set_factory_number(session_id: UUID, item_id: str, payload: FactoryNumberInput, principal: Person, now: Now,
+                       factory: Factory):
+    """«Заводской №» своей сборки после замера (владелец 17.12.2026: меряют сейчас, называют потом): указать, исправить
+    или убрать — пока паспорт не выдан. Номер пишется во все строки замера сборки; в журнал — кто, когда, было → стало.
+    Норма, вердикт и замер не меняются."""
+    def action(uow, repository, row):
+        _planar_only(row)
+        _version(row, payload.version)
+        run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] == "adhoc"), None)
+        if run is None:
+            raise KeyError("Сборка сеанса не найдена")
+        rows = repository.items(row.id, item_id)
+        if not rows:
+            raise Refusal("not_measured", "Сборку ещё не измеряли — номер до замера вводится в строке «Что меряем»")
+        busy = any(c.status in ("pending", "claimed") for c in _commands(uow, row)
+                   if c.expected_step < len(row.steps)
+                   and (row.steps[c.expected_step].get("item") or {}).get("run_id") == item_id)
+        if busy:
+            raise Refusal("busy", "Идёт замер этой сборки — номер можно поменять после него")
+        if issued := _passport_issued(rows):
+            raise Refusal("passport_issued", f"Паспорт сборки уже выдан ({issued['by']}, "
+                                             f"{datetime.fromisoformat(issued['at']).astimezone(MOSCOW):%d.%m.%Y %H:%M})"
+                                             " — заводской № не меняется")
+        old, new = _run_number(run, rows), payload.factory_number
+        if old == new:
+            return
+        for it in rows:
+            it.adhoc = {**{k: v for k, v in (it.adhoc or {}).items() if k != "factory_number"},
+                        **({"factory_number": new} if new else {})}
+        uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_adhoc_factory_number_set",
+                                 actor=Actor(id=principal.actor.id, name=principal.actor.name,
+                                             department=principal.actor.department), occurred_at=now,
+                                 details={"run_id": item_id, "item_id": str(rows[-1].id), "name": run["adhoc"]["name"],
+                                          "old": old, "new": new}))
+        uow.session.flush()
+    return _act(factory, session_id, principal, now, action, admin_ok=True)
+
+
 ADHOC_VERDICT_NAMES = {"pass": "Годно", "fail": "Не годно"}
 
 
 @router.get(PREFIX + "/sessions/{session_id}/items/{item_id}/passport")
 def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now, factory: ReadFactory):
-    """«Паспорт качества» сборки из базы — в форме паспорта КБ (`CableAssemblyPassport`, coaxPassportPrint.ts): номер
-    «<дата>-<короткий id>», без заводского номера и номера заказа (задания нет); только после окончательного решения."""
+    """«Паспорт качества» сборки из базы для просмотра — без выдачи (старые экраны открывали его так). Выдача —
+    `POST` (`issue_adhoc_passport`): после неё заводской № не меняется."""
     with _refusals(), factory() as uow:
         row = uow.session.get(VnaSessionRow, session_id)
         run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] == "adhoc"), None) if row else None
         if run is None:
             raise KeyError("Сборка сеанса не найдена")
-        group = _last_group(VnaSessionRepository(uow.session).items(row.id, item_id))
-        if not group:
-            raise Refusal("not_final", "Сборку ещё не измеряли")
-        last = group[-1]
-        decision = _adhoc_decision(last)
-        verdict = decision.verdict if decision else last.verdict
-        if verdict not in ADHOC_VERDICT_NAMES:
-            raise Refusal("not_final", "Паспорт — после окончательного решения по сборке")
-        confirmation = last.result.get("confirmation")
-        if not decision and last.result.get("confirmation_required") and not confirmation:
-            raise Refusal("not_final", "Паспорт — после подтверждения контролёра: "
-                                       + last.result["confirmation_required"])
-        worst = max(group, key=lambda it: it.result["worst_vswr"])
-        desc, measured_at = run["adhoc"], as_utc(last.created_at).astimezone(MOSCOW)
-        norm = {**_norm_result(desc["norm"]), "basis": ADHOC_BASIS}
-        if norm["vswr_max"] is None:   # no number — never «не более» with nothing after it
-            norm = {**norm, "status": "undefined", "reason": norm["reason"] or "норма КСВН не определена"}
-        ends = [dict(side=end["side"], article=end["article"], vswr_text=end["vswrText"], vswr=end["vswr"],
-                     max_ghz=end["maxGhz"]) for end in desc["norm"]["ends"]]
-        inspector = dict(id=row.snapshot["operator"]["id"], name=row.snapshot["operator"]["name"])
-        reason = decision.verdict_reason if decision else (confirmation or {}).get("reason", "")
-        measurement = dict(id=str(worst.id), serial_number="", attempt=len(group), band_mhz=desc.get("band_mhz") or run["plan"]["band_mhz"],
-                           max_vswr=worst.result["worst_vswr"], max_vswr_mhz=worst.result["worst_mhz"], norm=desc["norm"],
-                           norm_vswr_max=desc["norm"]["vswrMax"], verdict=verdict, verdict_name=ADHOC_VERDICT_NAMES[verdict],
-                           verdict_manual=decision is not None, verdict_reason=reason,
-                           # СТО ФРАК-002-2026 изм. 1 к ред. 3, 12.4.3: разброс серии (первое подключение и перемер) — в паспорт.
-                           vswr_spread=vswr_spread(it.result["worst_vswr"] for it in group))
-        cable = desc["norm"].get("cable") or {}
-        length_m = round(desc["length_mm"] / 1000, 4)
-        parameters = [dict(label="Разъём (сторона 1)", value=desc["connector_a"]),
-                      dict(label="Разъём (сторона 2)", value=desc["connector_b"]),
-                      dict(label="Длина, м", value=number_text(length_m, 3)), dict(label="Марка кабеля", value=desc["cable"])]
-        return dict(
-            product=dict(task_number="", project="", item="", name=desc["name"], serial_number=None, position=0,
-                         factory_number=None, cable=dict(name=desc["cable"], loss_db_m=cable.get("lossDbM"), standard=None),
-                         length_m=length_m, ends=ends),
-            etk=dict(techcard_id=None, item_index="", product_name=desc["name"], revision=None),
-            norm=norm,
-            checks=[dict(kind="vswr", title="КСВН по ВАЦ", verdict=verdict, verdict_name=ADHOC_VERDICT_NAMES[verdict],
-                         measurement=measurement, instrument=_instrument_result(uow.instruments.get(row.instrument_id)),
-                         attempts=len(group), inspector=inspector, inspected_at=measured_at.isoformat())],
-            verdict=verdict, inspector=inspector, inspected_at=measured_at.isoformat(),
-            certificate=dict(issued_on=now.date().isoformat(), made_on=None, made_on_source=None, customer=None,
-                             order_number="", quantity=1, parameters=parameters, mechanical=[], climatic=[], electrical=[]),
-            # Сборка без задания: номер паспорта — дата замера и короткий номер записи, заводского № и заказа нет.
-            adhoc=dict(number=f"{measured_at:%d.%m.%Y}-{last.id.hex[:6].upper()}"),
-        )
+        return _adhoc_passport(uow, row, run, now)[0]
+
+
+@router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/passport")
+def issue_adhoc_passport(session_id: UUID, item_id: str, principal: Person, now: Now, factory: Factory):
+    """«Паспорт» своей сборки — выдача (владелец 17.12.2026): первое открытие для печати записывает, кто и когда выдал
+    и с каким заводским №, — дальше номер не меняется, повторная печать даёт тот же паспорт. Отказ — как у просмотра."""
+    with _refusals(), factory() as uow:
+        row = _owned(uow, session_id, principal, admin_ok=True)
+        VnaSessionRepository(uow.session).lock(row)
+        run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] == "adhoc"), None)
+        if run is None:
+            raise KeyError("Сборка сеанса не найдена")
+        body, last, rows = _adhoc_passport(uow, row, run, now)
+        if _passport_issued(rows) is None:
+            last.result = {**last.result, "passport": dict(
+                at=as_utc(now).isoformat(), by=principal.actor.name, number=body["adhoc"]["number"],
+                factory_number=body["product"]["factory_number"])}
+            uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_adhoc_passport_issued",
+                                     actor=Actor(id=principal.actor.id, name=principal.actor.name,
+                                                 department=principal.actor.department), occurred_at=now,
+                                     details={"run_id": item_id, "item_id": str(last.id), "name": run["adhoc"]["name"],
+                                              "number": body["adhoc"]["number"],
+                                              "factory_number": body["product"]["factory_number"]}))
+            uow.commit()
+            body["adhoc"]["issued"] = dict(at=as_utc(now).isoformat(), by=principal.actor.name)
+        return body
+
+
+def _adhoc_passport(uow, row, run, now):
+    """«Паспорт качества» сборки из базы — в форме паспорта КБ (`CableAssemblyPassport`, coaxPassportPrint.ts): номер
+    «<дата>-<короткий id>», заводской № — тот, что дал человек (нет — прочерк), номера заказа нет (задания нет); только
+    после окончательного решения. Возвращает и решающую строку замера, и все строки сборки (для выдачи)."""
+    rows = VnaSessionRepository(uow.session).items(row.id, run["run_id"])
+    group = _last_group(rows)
+    if not group:
+        raise Refusal("not_final", "Сборку ещё не измеряли")
+    last = group[-1]
+    decision = _adhoc_decision(last)
+    verdict = decision.verdict if decision else last.verdict
+    if verdict not in ADHOC_VERDICT_NAMES:
+        raise Refusal("not_final", "Паспорт — после окончательного решения по сборке")
+    confirmation = last.result.get("confirmation")
+    if not decision and last.result.get("confirmation_required") and not confirmation:
+        raise Refusal("not_final", "Паспорт — после подтверждения контролёра: "
+                                   + last.result["confirmation_required"])
+    worst = max(group, key=lambda it: it.result["worst_vswr"])
+    desc, measured_at = run["adhoc"], as_utc(last.created_at).astimezone(MOSCOW)
+    norm = {**_norm_result(desc["norm"]), "basis": ADHOC_BASIS}
+    if norm["vswr_max"] is None:   # no number — never «не более» with nothing after it
+        norm = {**norm, "status": "undefined", "reason": norm["reason"] or "норма КСВН не определена"}
+    ends = [dict(side=end["side"], article=end["article"], vswr_text=end["vswrText"], vswr=end["vswr"],
+                 max_ghz=end["maxGhz"]) for end in desc["norm"]["ends"]]
+    inspector = dict(id=row.snapshot["operator"]["id"], name=row.snapshot["operator"]["name"])
+    reason = decision.verdict_reason if decision else (confirmation or {}).get("reason", "")
+    measurement = dict(id=str(worst.id), serial_number="", attempt=len(group), band_mhz=desc.get("band_mhz") or run["plan"]["band_mhz"],
+                       max_vswr=worst.result["worst_vswr"], max_vswr_mhz=worst.result["worst_mhz"], norm=desc["norm"],
+                       norm_vswr_max=desc["norm"]["vswrMax"], verdict=verdict, verdict_name=ADHOC_VERDICT_NAMES[verdict],
+                       verdict_manual=decision is not None, verdict_reason=reason,
+                       # СТО ФРАК-002-2026 изм. 1 к ред. 3, 12.4.3: разброс серии (первое подключение и перемер) — в паспорт.
+                       vswr_spread=vswr_spread(it.result["worst_vswr"] for it in group))
+    cable = desc["norm"].get("cable") or {}
+    length_m = round(desc["length_mm"] / 1000, 4)
+    parameters = [dict(label="Разъём (сторона 1)", value=desc["connector_a"]),
+                  dict(label="Разъём (сторона 2)", value=desc["connector_b"]),
+                  dict(label="Длина, м", value=number_text(length_m, 3)), dict(label="Марка кабеля", value=desc["cable"])]
+    issued = _passport_issued(rows)
+    number = issued.get("factory_number") if issued else _run_number(run, rows)
+    return dict(
+        product=dict(task_number="", project="", item="", name=desc["name"], serial_number=None, position=0,
+                     factory_number=number, cable=dict(name=desc["cable"], loss_db_m=cable.get("lossDbM"), standard=None),
+                     length_m=length_m, ends=ends),
+        etk=dict(techcard_id=None, item_index="", product_name=desc["name"], revision=None),
+        norm=norm,
+        checks=[dict(kind="vswr", title="КСВН по ВАЦ", verdict=verdict, verdict_name=ADHOC_VERDICT_NAMES[verdict],
+                     measurement=measurement, instrument=_instrument_result(uow.instruments.get(row.instrument_id)),
+                     attempts=len(group), inspector=inspector, inspected_at=measured_at.isoformat())],
+        verdict=verdict, inspector=inspector, inspected_at=measured_at.isoformat(),
+        certificate=dict(issued_on=now.date().isoformat(), made_on=None, made_on_source=None, customer=None,
+                         order_number="", quantity=1, parameters=parameters, mechanical=[], climatic=[], electrical=[]),
+        # Сборка без задания: номер паспорта — дата замера и короткий номер записи; заводской № — данный человеком.
+        adhoc=dict(number=f"{measured_at:%d.%m.%Y}-{last.id.hex[:6].upper()}",
+                   issued=dict(at=issued["at"], by=issued["by"]) if issued else None),
+    ), last, rows
 
 
 # ---- ad-hoc assembly: a cable assembly put together from the references, without a task (owner 01.12.2026) ----------
