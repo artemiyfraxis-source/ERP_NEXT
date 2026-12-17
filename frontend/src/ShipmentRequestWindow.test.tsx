@@ -157,6 +157,26 @@ it("asks before closing a filled request on Esc and keeps it on «Вернуть
   expect(screen.getByRole("dialog", { name: "Заявка на отгрузку" })).toBeTruthy();
 });
 
+it("closes an untouched request opened from a project card on Esc without asking, and asks after an edit", async () => {
+  const closed = vi.fn();
+  render(<ShipmentRequestWindow close={closed} reload={vi.fn()} initialProject="394К.10" />);
+  await screen.findByText("Сборка КБ2");
+  await waitFor(() => expect((screen.getByLabelText("Тип УПД") as HTMLSelectElement).value).toBe("ЭДО"));
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Несохранённая заявка на отгрузку" })).toBeNull();
+  expect(closed).toHaveBeenCalled();
+});
+
+it("asks when a request opened from a project card is edited", async () => {
+  const closed = vi.fn();
+  render(<ShipmentRequestWindow close={closed} reload={vi.fn()} initialProject="394К.10" />);
+  await screen.findByText("Сборка КБ2");
+  fill("Отгрузить КБ1", "10");
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(await screen.findByRole("dialog", { name: "Несохранённая заявка на отгрузку" })).toBeTruthy();
+  expect(closed).not.toHaveBeenCalled();
+});
+
 const create = () => screen.getByRole("button", { name: /^Создать заявку/ }) as HTMLButtonElement;
 
 it("reads a typed quantity through parseDecimal: «1,5» is never 15; pieces must be whole, bad text and «0» are refused under the field", async () => {

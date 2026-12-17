@@ -4,8 +4,8 @@
 .projects-blocker { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
 .projects-blocker .muted { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; }
 tr.projects-row-closed td { color: var(--muted-foreground); }
-/* 1366–1500 px: «Дальше» и «Блокер» видны без прокрутки вбок — ячейки уже («Комплект» выключен в «Колонках» по умолчанию). */
-@media (max-width: 1500px) {
+/* 1366–1599 px: «Дальше» и «Блокер» видны без прокрутки вбок — ячейки уже («Комплект» выключен в «Колонках» по умолчанию). */
+@media (max-width: 1599px) {
   .projects-table table th, .projects-table table td { padding-left: 6px !important; padding-right: 6px !important; }
 }
 /* «Блокер» и «Дальше» переносятся на вторую строку, но не раздувают таблицу (общий `.grid td.text` держит 220 px). */
@@ -18,9 +18,9 @@ tr.projects-row-closed td { color: var(--muted-foreground); }
 /* 1500–1900 px: чип и причина переносятся (места мало); от 1900 px — «СТОП · причина» в одну строку, пока хватает ширины. */
 .projects-wide .projects-blocker { flex-wrap: wrap; }
 .projects-wider .projects-blocker, .projects-huge .projects-blocker { flex-wrap: nowrap; align-items: baseline; }
-/* 1366: «Блокер» в одну строку с многоточием, полный текст — в подсказке (было: три строки и обрезанное «Ждём утверждённый…»). */
-@media (max-width: 1499px) {
-  .projects-table .grid td.text { max-width: 230px; }
+/* до 1600: «Блокер» в одну строку с многоточием, полный текст — в подсказке (было: три строки и обрезанное «Ждём утверждённый…»). */
+@media (max-width: 1599px) {
+  .projects-table .grid td.text { max-width: 200px; }
   .projects-blocker { flex-wrap: nowrap; }
   .projects-blocker .muted { display: block; flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
 }
@@ -28,3 +28,5 @@ tr.projects-row-closed td { color: var(--muted-foreground); }
 .projects-number { white-space: nowrap; }
 .projects-number > strong { display: inline; }
 .projects-excluded { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--muted-foreground); white-space: nowrap; }
+/* «Заказчик»: не больше двух строк, полное имя — в подсказке (PRJ-19). */
+.projects-customer { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
