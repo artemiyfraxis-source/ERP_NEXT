@@ -282,11 +282,29 @@ def test_section_thinner_than_maker_table_takes_thinnest_height_minus_ten_percen
     others = (_contact_18("M-1", "Molex", "108"), _contact_18("M-2", "Molex", "108"), _contact_18("J-1", "JST", "90"))
     result = resolve_terminal((MOLEX, *others), "39000079", (wire_section("МГТФ 1,0 мм²"),))
     item = result.by_section[0]
-    assert (item.crimp_height, item.pull_force, item.found, item.calculated) == ("1,03–1,12", "108", False, True)
-    assert (item.height_from, item.height_thinner, item.pull_maker) == ("16 AWG", True, "Molex")
+    assert (item.crimp_height, item.pull_force, item.found, item.calculated) == ("1,03–1,12", "68,5", False, True)
+    assert (item.height_from, item.height_thinner, item.pull_own_awg) == ("16 AWG", True, 16)
+    assert item.pull_note == "по самому тонкому сечению таблицы, 16 AWG"
     assert item.height_note == "расчётная: вне диапазона производителя, от 16 AWG −10 % — подтвердить на пробных образцах"
-    assert (result.crimp_height, result.pull_force) == ("1,03–1,12", "108")
-    assert resolve_terminal((MOLEX,), "39000079", (wire_section("МГТФ 1,0 мм²"),)).by_section[0].pull_force == ""
+    assert (result.crimp_height, result.pull_force) == ("1,03–1,12", "68,5")
+    # No pick for the section, the own value exists: the own one.
+    assert resolve_terminal((MOLEX,), "39000079", (wire_section("МГТФ 1,0 мм²"),)).by_section[0].pull_force == "68,5"
+
+
+def test_thinner_wire_pull_is_the_smaller_of_pick_and_own_value():
+    low = (_contact_18("M-1", "Molex", "50"), _contact_18("M-2", "Molex", "50"))
+    item = resolve_terminal((MOLEX, *low), "39000079", (wire_section("1,0 мм²"),)).by_section[0]
+    assert (item.pull_force, item.pull_own_awg, item.pull_maker) == ("50", 0, "Molex")
+    assert item.pull_note == "по сечению, как у других контактов Molex"
+    # Non-numeric own value: ignored, the pick stays; non-numeric and no pick: nothing.
+    text = replace(MOLEX, pull_force_min="по аппликатору")
+    pick = (_contact_18("M-1", "Molex", "108"),)
+    assert resolve_terminal((text, *pick), "39000079", (wire_section("1,0 мм²"),)).by_section[0].pull_force == "108"
+    assert resolve_terminal((text,), "39000079", (wire_section("1,0 мм²"),)).by_section[0].pull_force == ""
+    # A thicker wire keeps the pick as before, the own value is not consulted.
+    thick = resolve_terminal((replace(MOLEX, awg_from="18", awg_to="18", crimp_height="18 AWG: 1,10 - 1,20", pull_force_min="18 AWG: 30"),
+                              replace(_contact_18("M-1", "Molex", "40"), pull_force_min="16 AWG: 40")), "39000079", (WireSection(16, Decimal("1.31")),)).by_section[0]
+    assert (thick.height_thinner, thick.pull_own_awg, thick.pull_force) == (False, 0, "40")
 
 
 def test_thinner_wire_goes_minus_ten_thicker_plus_ten_and_inside_the_table_is_untouched():

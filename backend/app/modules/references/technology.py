@@ -414,6 +414,9 @@ class TerminalSectionResolution:
     # (`pull_maker`, «JST») or, without data for the maker, of all makers (`pull_maker` empty).
     pull_calculated: bool = False
     pull_maker: str = ""
+    # A thinner wire (coordinator 17.12.2026): the pull-off force is the smaller of the per-section pick and the
+    # contact's OWN value at the table's thinnest section; when the own one is taken, its AWG (else 0).
+    pull_own_awg: int = 0
 
     @property
     def calculated(self) -> bool:
@@ -425,6 +428,8 @@ class TerminalSectionResolution:
 
     @property
     def pull_note(self) -> str:
+        if self.pull_own_awg:
+            return f"по самому тонкому сечению таблицы, {self.pull_own_awg} AWG"
         return calculated_pull_note(self.pull_maker) if self.pull_calculated else ""
 
 
@@ -570,9 +575,16 @@ def _calculated(
     if not height:
         return item
     pull = None if item.pull_force else section_pull_force(records, candidates, section.awg)
+    own_awg = 0
+    if nearest[2] and not item.pull_force:
+        # A thinner wire cannot pull harder than the contact's own value at its thinnest section: the smaller of the two.
+        own = next((value for value in (_single_section_pull(record, nearest[0]) for record in candidates) if value is not None), None)
+        if own is not None and (pull is None or own <= _decimal(pull[0])):
+            pull, own_awg = (_comma(own), ""), nearest[0]
     return replace(
         item, crimp_height=height, height_from=f"{nearest[0]} AWG", height_thinner=nearest[2],
         pull_force=pull[0] if pull else item.pull_force, pull_calculated=bool(pull), pull_maker=pull[1] if pull else "",
+        pull_own_awg=own_awg,
     )
 
 
