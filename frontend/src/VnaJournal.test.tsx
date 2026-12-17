@@ -53,3 +53,20 @@ it("shows nothing for an empty or missing re-measure reason", async () => {
   expect(within(table).getAllByText(/попытка 2/)).toHaveLength(2);
   expect(within(table).queryByText(/повторно:/)).not.toBeInTheDocument();
 });
+
+// Своя сборка (17.12.2026): в журнале с заводским № по выбору человека или «без номера», вместо КБ — «Своя сборка».
+it("lists own assemblies with their chosen factory number or «без номера»", async () => {
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ truncated: false, rows: [
+    row({ id: "o1", kind: "adhoc", run_id: "r1", factory_number: "FRX.M.x.SMSF.1", serial_number: "", item: "", project: "",
+      task_number: "", position: 0, product: "Сборка SMA-C316P – SMA-C316F, RG-316, 500 мм" }),
+    row({ id: "o2", kind: "adhoc", run_id: "r2", factory_number: null, serial_number: "", item: "", project: "", task_number: "",
+      position: 0, product: "Сборка N – SMA", verdict: "not_assessed" }),
+  ] });
+  render(<VnaJournal />);
+  const table = await screen.findByRole("table", { name: "Замеры прибора" });
+  const cells = (index: number) => (within(table).getAllByRole("row")[index + 1] as HTMLTableRowElement).cells;
+  expect(cells(0)[1]).toHaveTextContent("FRX.M.x.SMSF.1");
+  expect(cells(0)[2]).toHaveTextContent("Своя сборка · Сборка SMA-C316P – SMA-C316F, RG-316, 500 мм");
+  expect(cells(1)[1]).toHaveTextContent("без номера");
+  expect(cells(1)[3]).toHaveTextContent("норма не определена — решает контролёр");
+});
