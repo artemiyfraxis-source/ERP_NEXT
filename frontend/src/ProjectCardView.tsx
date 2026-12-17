@@ -35,6 +35,7 @@ import { backToProjects, message, gone, openSection, projectsPlace, setCardTabIn
 import { exclusionText, SostavTab } from "./ProjectSostavTab";
 import { SupplyTab } from "./ProjectSupplyTab";
 import { IssueKitWindow, SpecTab } from "./ProjectSpecTab";
+import { specSaves } from "./projectSpecApi";
 import { ProjectPrintWindow } from "./ProjectPrintWindow";
 import { ProjectWindow } from "./ProjectWindow";
 
@@ -178,7 +179,14 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     const wanted = ["journal", "track"].includes(projectsPlace().tab) ? "history" : projectsPlace().tab;
     return (TABS.test(wanted) ? wanted : "now") as Tab;
   });
-  const setTab = (next: Tab) => { setTabState(next); setCardTabInUrl(project, next === "now" ? "" : next); };
+  const showTab = (next: Tab) => { setTabState(next); setCardTabInUrl(project, next === "now" ? "" : next); };
+  // «Снабжение» сразу после правки «Спецификации» читается после её очереди сохранений (ревью #1463).
+  const setTab = (next: Tab) => {
+    if (next === "supply") void specSaves.idle(card?.project ?? project).then(() => showTab(next)); else showTab(next);
+  };
+  // «Спецификация», раз открытая, остаётся смонтированной (скрытой): её очередь и несохранённые строки переживают смену вкладки.
+  const specOpened = useRef(false);
+  if (tab === "spec") specOpened.current = true;
   // «Где сейчас» и строка фактов (UX 09.12.2026): срок, осталось, изготовлено / отгружено, строка на каждую КБ.
   const [now, setNow] = useState<ProjectNow | null>(null);
   // Доставка по КБ — только тому, кому открыта отгрузка (как на доске приёмки).
@@ -376,7 +384,9 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={setNote} setError={setError} setWarning={setWarning} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
     {tab === "supply" && <SupplyTab project={card.project} canOrder={canEdit && canRequest} deadline={card.deadline}
       canSeeStock={canSee(principal, "warehouse") || canSee(principal, "fulfillment", "edit")} />}
-    {tab === "spec" && <SpecTab card={card} canEdit={canEdit} setNote={setNote} setWarning={setWarning} reload={load} />}
+    {specOpened.current && <div hidden={tab !== "spec"}>
+      <SpecTab card={card} canEdit={canEdit} setNote={setNote} setWarning={setWarning} reload={load} />
+    </div>}
     {tab === "gen" && canGen && <GenTab card={card} principal={principal} openDrawing={(index) => setTab(`hn:${index}`)} index={genIndex} pick={setGenIndex} builtId={builtDrafts[genIndex] || ""}
       onBuiltChange={(id) => setBuiltDrafts((current) => ({ ...current, [genIndex]: id }))}
       done={(index) => { void load(); setTab(`tc:${index}`); setNote(`Техкарта ${index} готова — открыта вкладка «ТК ${index}».`); }} />}

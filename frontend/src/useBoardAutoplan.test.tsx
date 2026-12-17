@@ -153,3 +153,25 @@ it.each([["Берлин", BERLIN], ["Москва", MOSCOW]])("время пре
   // 23:30 цеха — ещё 08.12 цеха (в Берлине уже 21:30, но ДЛ — день цеха).
   expect(draft.meetsDeadline).toBe(true);
 });
+
+it("введённый тираж КБ идёт в контекст, предпросмотр и «Применить» (PROD-01)", async () => {
+  const contextCall = vi.spyOn(productionApi, "autoplanContext").mockResolvedValue(context);
+  const run = vi.spyOn(productionApi, "autoplanPreview").mockResolvedValue({ ...preview, proposals: [proposal({})] });
+  const apply = vi.spyOn(productionApi, "autoplanApply").mockResolvedValue({ applied: 1, tasks: [{ id: "t1", number: "ПЗ-1", version: 4 }], created: [], before: [] });
+  const runsOf = vi.fn(() => ({ tc1: 10 }));
+  const { result } = renderHook(() => useBoardAutoplan({ site: "", deadlineOf: () => null, runsOf, onApplied: vi.fn() }));
+  await act(() => result.current.preview({ project: "708К" }));
+  expect(runsOf).toHaveBeenCalledWith("708К");
+  expect(contextCall.mock.calls[0][0]).toMatchObject({ runs: { tc1: 10 } });
+  expect(run.mock.calls[0][0]).toMatchObject({ runs: { tc1: 10 } });
+  await act(() => result.current.apply());
+  expect(apply.mock.calls[0][0]).toMatchObject({ runs: { tc1: 10 } });
+});
+
+it("без введённого тиража поля runs нет — сервер берёт весь тираж КБ", async () => {
+  vi.spyOn(productionApi, "autoplanContext").mockResolvedValue(context);
+  const run = vi.spyOn(productionApi, "autoplanPreview").mockResolvedValue(preview);
+  const { result } = renderHook(() => useBoardAutoplan({ site: "", deadlineOf: () => null, runsOf: () => ({}), onApplied: vi.fn() }));
+  await act(() => result.current.preview({ project: "708К" }));
+  expect(run.mock.calls[0][0]).not.toHaveProperty("runs");
+});

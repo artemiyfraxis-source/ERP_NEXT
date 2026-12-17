@@ -66,6 +66,120 @@ def kit_number(value: object) -> Decimal:
 
 # Верхняя граница ручного тиража: опечатка в лишний ноль не должна раздуть «Заказано» и заявку на комплектацию.
 RUN_MAX = 100000
+# Верхняя граница «На 1 шт» — одна для «Спецификации» и ленты партнёра (`partner_feed`): больше — опечатка, а не
+# состав (обход 17.12, PRJ-01: 999999999 в ячейке давал «19 999 999 980 шт» на партию).
+PER_MAX = Decimal("100000")
+_EDIT_NUMBER = re.compile(r"^(?:\d+(?:[.,]\d*)?|[.,]\d+)$")
+
+
+class KitsetCellConflict(KitsetValidationError):
+    """A spec cell changed by someone else since the person's screen read it (`base` of the edit): the save is refused,
+    never written over silently. `field` — the cell, `current` — what is stored now."""
+
+    def __init__(self, message: str, field: str, current: object) -> None:
+        super().__init__(message)
+        self.field = field
+        self.current = current
+
+
+class KitsetFieldError(KitsetValidationError):
+    """A spec cell refused: the message names the column, `field` says which one («per», «scrap»)."""
+
+    def __init__(self, message: str, field: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+def edit_number(value: object, field: str) -> Decimal:
+    """A number a person typed into «На 1 шт» / «% брака»: digits with one «,» or «.» — no sign, no exponent, no junk
+    read as 0 (обход 17.12, PRJ-01: «abc» → 0, «-2» → −40 на партию, «1e3» → 1000). «На 1 шт» — от 0 до `PER_MAX`,
+    «% брака» — от 0 до 100; anything else is refused with the column's name."""
+    if isinstance(value, bool):
+        value = None
+    text = re.sub(r"\s", "", str(value)) if value is not None else ""
+    number = None
+    if _EDIT_NUMBER.match(text):
+        try:
+            number = Decimal(text.replace(",", "."))
+        except InvalidOperation:
+            number = None
+    if field == "scrap":
+        if number is None or not number.is_finite() or number > 100:
+            raise KitsetFieldError("% брака — число от 0 до 100.", "scrap")
+        return number
+    if number is None or not number.is_finite() or number > PER_MAX:
+        raise KitsetFieldError(f"Количество на 1 шт — число от 0 до {PER_MAX:,}.".replace(",", " "), "per")
+    return number
+
+
+_CELL_LABELS = {"per": "На 1 шт", "scrap": "% брака", "name": "Наименование", "link": "Ссылка", "lot": "ГРН склада"}
+
+
+def _lot_binding(lot: KitLot | None) -> tuple[str, str, str] | None:
+    return None if lot is None else (str(lot.lot_id or ""), lot.grn, lot.package)
+
+
+def _same_lot(stored: KitLot | None, seen: object) -> bool:
+    try:
+        lot = _lot(seen) if seen not in (None, "") else None
+    except (KitsetValidationError, ValueError):
+        return False
+    if stored is None or lot is None:
+        return stored is None and lot is None
+    if stored.lot_id is not None and lot.lot_id is not None:
+        return stored.lot_id == lot.lot_id
+    return (stored.grn, stored.package) == (lot.grn, lot.package)
+
+
+def _cell_text(component: "KitComponent", field: str) -> str:
+    if field == "per":
+        return format(component.per_unit.normalize(), "f")
+    if field == "scrap":
+        return format((component.scrap_pct or Decimal("0")).normalize(), "f")
+    if field == "lot":
+        return component.lot.grn if component.lot is not None else "не выбран"
+    return str(getattr(component, field))
+
+
+def _seen_number(value: object) -> Decimal | None:
+    """A number the screen showed, read without the input bounds: a stored «-2» or «150» (imports have no bounds) must
+    still match, or the row could never be corrected."""
+    text = re.sub(r"\s", "", str(value if value is not None else "")).replace(",", ".")
+    try:
+        number = Decimal(text) if text else Decimal("0")
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def _check_base(component: "KitComponent", base: Mapping[str, Any], who: str) -> None:
+    """The cells the person's screen read before the edit (`base`) must still be what is stored: a cell somebody changed
+    meanwhile is refused with what is there now — two tabs never overwrite each other's cell silently. Cells not in
+    `base` are not checked (different cells of one row merge)."""
+    for field, seen in base.items():
+        if field not in _CELL_LABELS:
+            continue
+        if field == "lot":
+            same = _same_lot(component.lot, seen)
+        elif field in ("per", "scrap"):
+            stored = component.per_unit if field == "per" else (component.scrap_pct or Decimal("0"))
+            same = _seen_number(seen) == stored
+        else:
+            same = str(seen if seen is not None else "") == str(getattr(component, field))
+        if not same:
+            by = f" (карточку последним сохранял(а) {who})" if who else ""
+            current: object = (
+                None if component.lot is None else {
+                    "lot_id": str(component.lot.lot_id or ""), "warehouse": component.lot.warehouse,
+                    "grn": component.lot.grn, "package": component.lot.package,
+                }
+            ) if field == "lot" else _cell_text(component, field)
+            shown = _cell_text(component, field).replace(".", ",") if field in ("per", "scrap") else _cell_text(component, field)
+            raise KitsetCellConflict(
+                f"«{_CELL_LABELS[field]}» у {component.article} уже изменили{by}: сейчас «{shown}». "
+                "Ваше значение не записано.",
+                field, current,
+            )
 
 
 def batch_quantity(per: object, run: object, scrap_pct: object, unit: str) -> Decimal:
@@ -342,26 +456,54 @@ class Kitset:
     def with_edits(self, edits: Iterable[dict[str, Any]], *, who: str, now: datetime) -> tuple[Kitset, int]:
         """`tcKitsetSaveEdits`: [{index, art, per, scrap, name?, link?, lot?}] — structure is not touched.
 
-        name/link/lot None = unchanged; lot {} or "" clears the binding (the person changed their mind).
+        per/scrap/name/link/lot missing or None = unchanged; lot {} or "" clears the binding (the person changed their
+        mind). per/scrap are checked (`edit_number`): a wrong number refuses the whole save, it is never stored as 0.
+        `base` {cell: value the screen read} — a cell changed since is refused (`KitsetCellConflict`).
+        `pos` — the row's place in its КБ (the card gives it): two rows of one article in a КБ are edited one by one;
+        a `pos` whose row is not that article any more is refused (`KitsetCellConflict`, «row»). Without `pos` every
+        row of the article in the КБ is edited, as before.
         """
         wanted: dict[tuple[str, str], dict[str, Any]] = {}
+        placed: dict[tuple[str, int], dict[str, Any]] = {}
         for edit in edits:
-            key = (str(edit.get("index") or "").strip(), str(edit.get("art") or "").strip())
-            wanted[key] = edit
+            index, art = str(edit.get("index") or "").strip(), str(edit.get("art") or "").strip()
+            if edit.get("pos") is not None:
+                try:
+                    pos = int(edit["pos"])
+                except (TypeError, ValueError) as error:
+                    raise KitsetValidationError("Место строки передано не числом") from error
+                assembly = self.assembly(index)
+                found = assembly.components[pos] if assembly is not None and 0 <= pos < len(assembly.components) else None
+                if found is None or found.article != art:
+                    raise KitsetCellConflict(
+                        f"Строки {index or 'КБ'} изменились с момента загрузки — «{art}» не на прежнем месте. Обновите страницу.",
+                        "row", None,
+                    )
+                first = next(i for i, row in enumerate(assembly.components) if row.article == art)
+                if "lot" in edit and pos != first:
+                    # Резерв ГРН ведётся по первой строке артикула в КБ (`kitset_reserve.row_wants`).
+                    raise KitsetValidationError(
+                        f"«{art}» в {assembly.index} не одной строкой: ГРН выбирайте в первой строке этого артикула."
+                    )
+                placed[(assembly.index, pos)] = edit
+            else:
+                wanted[(index, art)] = edit
         updated = 0
         assemblies = []
         for assembly in self.assemblies:
             components = []
-            for component in assembly.components:
-                edit = wanted.get((assembly.index, component.article))
+            for pos, component in enumerate(assembly.components):
+                edit = placed.get((assembly.index, pos)) or wanted.get((assembly.index, component.article))
                 if edit is None:
                     components.append(component)
                     continue
-                changed = replace(
-                    component,
-                    per_unit=kit_number(edit.get("per")),
-                    scrap_pct=kit_number(edit.get("scrap")),
-                )
+                if isinstance(edit.get("base"), Mapping):
+                    _check_base(component, edit["base"], self.updated_by)
+                changed = component
+                if edit.get("per") is not None:
+                    changed = replace(changed, per_unit=edit_number(edit["per"], "per"))
+                if edit.get("scrap") is not None:
+                    changed = replace(changed, scrap_pct=edit_number(edit["scrap"], "scrap"))
                 if edit.get("name") is not None:
                     changed = replace(changed, name=str(edit["name"]))
                 if edit.get("link") is not None:
@@ -402,7 +544,9 @@ class Kitset:
         return self._with_assembly(replace(assembly, components=rest), who=who, now=now)
 
     def with_run(self, index: str, run: object, *, who: str, now: datetime) -> Kitset:
-        """Тираж КБ, введённый человеком: целое число от 1; дальше «Обновить из расчёта» его не трогает."""
+        """Тираж КБ, введённый человеком: целое число от 1; дальше «Обновить из расчёта» его не трогает.
+        Тот же тираж ещё раз (пересчёт заявки и «Заказано» следом) карточку не меняет: ни отметки «вручную», ни версии —
+        иначе пересчёт тихо отрезал бы КБ от тиража партнёра и расчёта."""
         assembly = self._assembly_or_fail(index)
         try:
             value = Decimal(str(run).strip().replace(",", ".")) if run is not None else None
@@ -412,6 +556,8 @@ class Kitset:
             raise KitsetValidationError("Тираж — целое число от 1.")
         if value > RUN_MAX:
             raise KitsetValidationError(f"Тираж больше {RUN_MAX} — проверьте число.")
+        if Decimal(int(value)) == assembly.run:
+            return self
         return self._with_assembly(
             replace(assembly, run=Decimal(int(value)), run_manual=True), who=who, now=now,
         )

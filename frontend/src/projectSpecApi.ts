@@ -1,0 +1,60 @@
+import { api, type KitsetLot } from "./api";
+import { projectEditApi } from "./projectsApi";
+
+/** Живая заявка на комплектацию КБ, которая после правки спецификации осталась со старым количеством. */
+export interface StaleKitRequest {
+  index: string;
+  no: string;
+  status: string;
+  /** Заявку можно пересчитать тем же тиражом; false — комплект на выдаче или выдан: недостающее — «Довыдачей». */
+  resizable: boolean;
+}
+
+export interface SpecLinesSaved {
+  project: string;
+  updated: number;
+  version: number;
+  /** КБ, чья открытая заявка не пересчитана правкой: пересчёт — тот же тираж ещё раз (`PUT …/run`). */
+  kits: StaleKitRequest[];
+}
+
+/** Правка строки: только изменённые ячейки; `base` — что экран в них видел (чужую правку той же ячейки сервер не
+ *  перезапишет: 409 `{message, conflict, current}`). `lot` — только при выборе ГРН (null — снять привязку). */
+export interface SpecLineEdit {
+  index: string;
+  art: string;
+  /** Место строки в КБ: две строки одного артикула правятся каждая своя. */
+  pos?: number;
+  per?: string;
+  scrap?: string;
+  name?: string;
+  link?: string;
+  lot?: KitsetLot | null;
+  base?: Record<string, unknown>;
+}
+
+/** Строки спецификации: «На 1 шт» / «% брака», которых нет в правке, сервер не меняет; неверное число — 422
+ *  `{message, field}` («per» / «scrap»), ничего не сохранено. */
+export const projectSpecApi = {
+  saveLines: (project: string, edits: SpecLineEdit[]) =>
+    api<{ res: SpecLinesSaved }>(`/api/techcards/kitsets/${encodeURIComponent(project)}/lines`, {
+      method: "PUT", body: JSON.stringify({ edits }),
+    }),
+  /** Пересчитать открытую заявку по спецификации: тот же тираж ещё раз, без причины и без записи в «Историю». */
+  recountKit: (project: string, index: string, run: string, version: number) =>
+    projectEditApi.setRun(project, index, run, version, ""),
+};
+
+type SpecSaveState = { idle: () => Promise<void>; unsaved: () => boolean };
+const open = new Map<string, SpecSaveState>();
+
+/** Очередь сохранений открытой «Спецификации» проекта — для карточки: «Снабжение» читается после неё, уход с
+ *  несохранёнными строками спрашивается. Нет открытой вкладки — сохранять нечего. */
+export const specSaves = {
+  register(project: string, state: SpecSaveState) {
+    open.set(project, state);
+    return () => { if (open.get(project) === state) open.delete(project); };
+  },
+  idle: (project: string) => open.get(project)?.idle() ?? Promise.resolve(),
+  unsaved: (project: string) => open.get(project)?.unsaved() ?? false,
+};

@@ -75,3 +75,26 @@ table.cutting-batch-table { width: 100%; border-collapse: collapse; font-size: 1
   .cutting-batch-bar > button { min-height: 44px; }
   .cutting-batch-table .cutting-tick input { width: 28px; height: 28px; }
 }
+/* Полоса группы (редизайн 17.12, docs/design/op-group-1217): разметка полосы операции `.mo-now`; кнопки парами не вылезают
+   из колонки 196 px планшета 1024 — длинная подпись переносится; таблица сводного задания и предупреждения — во всю ширину. */
+.cutting-strip { margin: 0; }
+.cutting-strip .mo-now-pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.cutting-strip .mo-now-actions button { white-space: normal; padding-left: 8px; padding-right: 8px; }
+.cutting-strip .mo-why { color: var(--tone-warn); font-size: 13px; font-weight: 600; }
+.cutting-strip-wide { grid-column: 1 / -1; min-width: 0; }
+.cutting-strip-wide:empty { display: none; }
+.cutting-strip.done .mo-now-title .link-button { color: var(--muted-foreground); }
+.mo-group-window > .cutting-strip { border: 0; border-radius: 0; }
+/* «Сдать группу»: КБ строкой — годные и брак крупными полями с «−» / «+», причина отказа под строкой и у кнопки. */
+.cutting-submit-rows { display: grid; gap: 12px; margin-top: 12px; }
+.cutting-submit-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 16px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.cutting-submit-row > label { display: grid; gap: 4px; font-size: 13px; color: var(--muted-foreground); }
+.cutting-submit-row > label input { width: 100%; text-align: left; }
+.cutting-submit-head { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.cutting-submit-head small { color: var(--muted-foreground); }
+.cutting-submit .mw-count-row .mw-num { width: 100%; min-width: 0; text-align: left; }
+.mw-num[aria-invalid="true"], .cutting-group-instruction input[aria-invalid="true"] { border-color: var(--tone-danger); }
+.cutting-why { grid-column: 1 / -1; margin: 0; color: var(--tone-danger); font-size: 13px; font-weight: 600; }
+.cutting-defect-fields { display: grid; gap: 12px; margin-top: 12px; }
+.cutting-defect-fields > label { display: grid; gap: 4px; }
+@media (max-width: 700px) { .cutting-submit-row { grid-template-columns: 1fr; } }

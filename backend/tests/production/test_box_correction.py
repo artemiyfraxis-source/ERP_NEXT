@@ -38,6 +38,7 @@ from app.modules.production.traceability import (
     DefectDisposition,
     DefectStatus,
     MaterialInput,
+    OverInputsRefused,
     ProductionBox,
     WorkInput,
     format_box_number,
@@ -140,8 +141,10 @@ def test_increase_takes_the_difference_from_the_same_input_box_or_fails_whole():
 
     with pytest.raises(ProductionValidationError, match="Больше, чем в задании"):
         _correct(factory, operator, returned, output, now, good="11")
-    with pytest.raises(ProductionValidationError, match="Добрать 2 шт не из чего: во входных коробках 1 шт"):
+    # Обход 17.12: без подтверждения — отказ с тем, что в коробке сейчас (с подтверждением — test_take_inputs_excess).
+    with pytest.raises(OverInputsRefused) as refused:
         _correct(factory, operator, returned, output, now, good="10")
+    assert (refused.value.code, refused.value.available, refused.value.requested) == ("over_inputs", Decimal(1), Decimal(2))
     with factory() as uow:
         untouched = uow.boxes.get(box.id)
         untouched_source = uow.boxes.get(source.id)
