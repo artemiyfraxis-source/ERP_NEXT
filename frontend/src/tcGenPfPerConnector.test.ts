@@ -51,9 +51,10 @@ const view = (S: GenState) => {
 it("708К.5-like: each connector is its own ПФ, splices keep theirs, the product keeps only assembly ops", () => {
   const { ops, route, of } = view(kb1());
   const names = Object.fromEntries(route.blocks.map((b) => [b.key, b.name]));
-  expect(names["pf-A1"]).toBe("Разъём X1 «XS1» собран");
-  expect(names["pf-A2"]).toBe("Разъём X2 «XF1» собран");
-  expect(names["pf-B1"]).toBe("Разъём X3 «XOP1» собран");
+  // b2 (17.12): обозначение по чертежу — одно имя разъёма, без номера по порядку («Разъём X1 «XS1» собран» было).
+  expect(names["pf-A1"]).toBe("Разъём XS1 собран");
+  expect(names["pf-A2"]).toBe("Разъём XF1 собран");
+  expect(names["pf-B1"]).toBe("Разъём XOP1 собран");
   expect(route.blocks.filter((b) => b.key.startsWith("pf-spl")).length).toBe(1);
   // Опрессовка и монтаж — в блоке своего разъёма, а не кучей в изделии.
   for (const key of ["pf-A1", "pf-A2", "pf-B1"]) expect(of(key).some((k) => k.startsWith("insTerm"))).toBe(true);
@@ -79,7 +80,7 @@ it("708К.5-like: every хлястик is printed in «Маркировка» an
   const installs = ops.filter((o) => o.markPhase === "install");
   expect(installs.map((o) => [o.pf, o.marks!.length])).toEqual([["pf-A1", 1], ["pf-A2", 1], ["pf-B1", 1], ["pf-final", 1]]);
   expect(installs.map((o) => o.label)).toEqual([
-    "Монтаж маркировки X1 «XS1» — «XS1»", "Монтаж маркировки X2 «XF1» — «XF1»", "Монтаж маркировки X3 «XOP1» — «XOP1»", "Монтаж маркировки на изделие — «КБ1»"]);
+    "Монтаж маркировки XS1 — «XS1»", "Монтаж маркировки XF1 — «XF1»", "Монтаж маркировки XOP1 — «XOP1»", "Монтаж маркировки на изделие — «КБ1»"]);
   // Каждая метка встала ровно один раз.
   expect(installs.flatMap((o) => o.marks!.map((m) => ("text" in m ? m.text : ""))).sort()).toEqual(["XF1", "XOP1", "XS1", "КБ1"]);
   // Печать — раньше монтажа, стрелки из «Маркировки» — в блоки мест.
@@ -88,7 +89,7 @@ it("708К.5-like: every хлястик is printed in «Маркировка» an
   // В конфиге — фаза и свои метки; ключи ЭТК различны (ветвь в ключе).
   const cfg = makeGen(D, kb1()).buildConfig() as { ops: Array<Record<string, unknown>> };
   expect(cfg.ops.filter((o) => o.type === "insMark").map((o) => [o.markPhase, o.branch])).toEqual([
-    ["print", "печать"], ["install", "X1 «XS1»"], ["install", "X2 «XF1»"], ["install", "X3 «XOP1»"], ["install", "на изделие"]]);
+    ["print", "печать"], ["install", "XS1"], ["install", "XF1"], ["install", "XOP1"], ["install", "на изделие"]]);
 });
 
 it("a simple two-connector cable without splices keeps one product block: nothing changes", () => {
@@ -106,6 +107,6 @@ it("branches are not touched: a harness with a branch keeps its «Ветвь» b
   const withBranch = { ...S, endpoints: S.endpoints.map((e) => (e.side === "A" && e.label === "XS1" ? { ...e, shrinkOn: true, shrinkMat: "ttk8", shrinkLen: "15" } : e)) };
   const { route } = view(withBranch);
   const names = route.blocks.map((b) => b.name);
-  expect(names).toContain("Ветвь X1 «XS1», сторона А");
+  expect(names).toContain("Ветвь XS1, сторона А");
   expect(names.some((n) => /собран$/.test(n || ""))).toBe(false);
 });

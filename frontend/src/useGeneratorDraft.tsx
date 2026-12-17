@@ -20,6 +20,8 @@ import { formatServerClock, formatServerDateTime, parseServerTime } from "./serv
 const PREFIX = "erp-tcgen-draft";
 const FORMAT = 1;
 export const OFFLINE_TEXT = "Черновик сохранён на этом компьютере (сервер недоступен)";
+/** Черновик старого или битого формата (e4, 17.12): не открывается, форма — по засеву. */
+export const BROKEN_TEXT = "Черновик формы старого формата или повреждён — отброшен, открыта форма по составу.";
 
 /** server — версия серверного черновика, поверх которой сделана запись (0 — на сервере его не было); synced — запись
  *  уже на сервере. У записей до 11.10 этих полей нет: они считаются ещё не отправленными. */
@@ -92,7 +94,7 @@ export const stampText = (iso: string) => formatServerDateTime(iso);
 const serverConflictText = (at: string | null | undefined) =>
   `Черновик изменён на другом устройстве${at ? ` в ${clockText(at)}` : ""} — на сервере оставлен он, правки здесь сохраняются только на этом компьютере. Откройте генератор заново: откроется более новый.`;
 
-export function useGeneratorDraft<T>({ user, project, index, document, value, apply, delay = 1000, server = generatorDraftApi, serverDelay = 2000 }: {
+export function useGeneratorDraft<T>({ user, project, index, document, value, apply, validate, delay = 1000, server = generatorDraftApi, serverDelay = 2000 }: {
   /** Нет пользователя — черновик не ведётся (чужой черновик на общем компьютере цеха не открывается). */
   user?: string;
   project: string;
@@ -100,6 +102,9 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
   document: Record<string, unknown> | null | undefined;
   value: T;
   apply: (value: T) => void;
+  /** Черновик, слитый с засевом, годен для формы (e4, 17.12: старый/битый черновик ронял весь раздел). false — черновик
+   *  отбрасывается (в браузере; серверный — и на сервере), форма открывается по засеву со строкой BROKEN_TEXT. */
+  validate?: (value: T) => boolean;
   delay?: number;
   /** Серверный слой; null — черновик только в браузере. */
   server?: DraftServer | null;
@@ -124,8 +129,14 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
   const inflight = useRef<{ done: Promise<void>; next: { target: Target; keepalive: boolean } | null } | null>(null);
   // Отправленное без ответа (связь оборвалась), по ключу черновика.
   const lost = useRef(new Map<string, string>());
-  const live = useRef({ value, document, apply, server });
-  live.current = { value, document, apply, server };
+  const live = useRef({ value, document, apply, server, validate });
+  live.current = { value, document, apply, server, validate };
+  /** Годен ли черновик: проверка формы; сама проверка упала — не годен. */
+  const usable = (candidate: T) => {
+    const check = live.current.validate;
+    if (!check) return true;
+    try { return check(candidate); } catch { return false; }
+  };
 
   const here = (target: Target) => known.current.key === target.key;
   const quiet = () => known.current.conflict || known.current.blocked;
@@ -271,6 +282,11 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
     let result = seed;
     let stored = read<T>(key);
     if (stored && stored.built !== buildMark(live.current.document)) { remove(key); stored = null; }
+    if (stored && !usable(mergeSeed(seed, stored.value))) {
+      remove(key);
+      stored = null;
+      setStatus({ kind: "note", text: BROKEN_TEXT });
+    }
     if (stored) {
       result = mergeSeed(seed, stored.value);
       Object.assign(known.current, { rev: stored.rev, json: JSON.stringify(result), base: stored.server ?? 0 });
@@ -331,6 +347,14 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
       }
       const seed = state.seed as T;
       const value = mergeSeed(seed, remote.payload as T);
+      if (!usable(value)) {
+        // Серверный черновик старого/битого формата: убирается и там, форма остаётся как открыта.
+        api.remove(target.project, target.index).catch(() => { /* уберётся при следующем открытии */ });
+        state.base = 0;
+        if (local) store(target.key, { ...local, server: 0, synced: false });
+        setStatus({ kind: "note", text: BROKEN_TEXT });
+        return;
+      }
       const record: Stored<T> = {
         v: FORMAT, rev: Math.max(local?.rev ?? 0, state.rev) + 1, savedAt: remote.updated_at, built: mark, value,
         server: remote.version, synced: true,
