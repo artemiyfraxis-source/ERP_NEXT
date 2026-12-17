@@ -136,20 +136,24 @@ export function goodPrefill(remaining: string | undefined, inputLimit: string | 
 }
 
 const pcs = (value: number) => String(value).replace(".", ",");
+/** Отказ сервера «во входных коробках сейчас N шт…» (`traceability._short_text`): можно повторить с подтверждением. */
+const OVER_INPUTS_REFUSAL = /во входных коробках сейчас/i;
 /** Больше миллиона штук за одну сдачу не бывает (как у ручной выработки на сервере) — и число не уйдёт как «1e+21». */
 const MAX_PIECES = 1_000_000;
 
 
 export type HandInLimits = { limit?: number | null; left?: number | null; share?: number | null; run?: number | null;
   /** Сборка (входов несколько): нехватка одного из входов — отказ целиком, как на сервере (`take_inputs`). */
-  assembly?: boolean };
+  assembly?: boolean;
+  /** Этап-вход ещё не сдал всё нужное: «этап 1 сдал 37 из 40: ещё 3 шт не сданы» — к предупреждению о сдаче сверх коробок. */
+  openSource?: string };
 
 /** Проверка сдачи до запроса (сервер проверяет то же сам): `block` — «Сдать» серая с причиной; `confirm` — сдать можно
  *  после галочки «Подтверждаю»; `warn` — сдать можно. `run` — сколько ещё можно сдать по заданию (нужно − сдано: выше
  *  сервер отказывает), `limit` — сколько во взятых коробках, `left` — остаток этапа (число сервера, без своей доли),
  *  `share` — остаток своей доли (тоже число сервера). Владелец (пока цех пробует): больше, чем в коробках, — предупреждение
  *  с подтверждением, не отказ; отказ — только сверх задания. */
-export function handInCheck(good: string, defect: string, { limit = null, left = null, share = null, run = null, assembly = false }: HandInLimits): { block: string; warn: string; confirm: string } {
+export function handInCheck(good: string, defect: string, { limit = null, left = null, share = null, run = null, assembly = false, openSource = "" }: HandInLimits): { block: string; warn: string; confirm: string } {
   const none = { block: "", warn: "", confirm: "" };
   if (!good.trim()) return { ...none, block: "Введите годные" };
   const goodValue = wholePieces(good, null);
@@ -160,9 +164,11 @@ export function handInCheck(good: string, defect: string, { limit = null, left =
   const sum = goodValue + defectValue;
   if (sum <= 0) return { ...none, block: "Годные и брак вместе должны быть больше 0" };
   if (run !== null && sum > run) return { ...none, block: `Больше, чем в задании: по этапу можно сдать ещё ${pcs(run)} шт` };
+  // Во взятых коробках ничего нет — сервер откажет и с подтверждением: сразу так и сказать.
+  if (limit !== null && limit <= 0) return { ...none, block: "Во взятых коробках ничего не осталось — сдать не из чего: отмените начало и возьмите другую коробку" };
   if (assembly && limit !== null && sum > limit) return { ...none, block: `Во взятых коробках хватает на ${pcs(limit)} шт, а вы сдаёте ${pcs(sum)} (годные + брак)` };
   const over = limit !== null && sum > limit
-    ? `Во взятых коробках ${pcs(limit)} шт, а вы сдаёте ${pcs(sum)} (годные + брак): ${pcs(sum - limit)} шт запишутся без входной коробки`
+    ? `Во взятых коробках ${pcs(limit)} шт, а вы сдаёте ${pcs(sum)} (годные + брак): ${pcs(sum - limit)} шт запишутся без входной коробки${openSource ? ` · ${openSource}` : ""}`
     : "";
   // Остаток этапа и своя доля — ориентир, а не запрет (владелец 29.10: пока цех пробует, лишнее предупреждает).
   // Сверх коробок уже сказано с подтверждением — второе предупреждение о том же не нужно.
@@ -199,7 +205,19 @@ export function handInLimits(session: Pick<ProductionWorkSession, "input_limit">
   const hasShare = operation?.my_share?.quantity != null;
   const run = required !== null && processed !== null ? Math.max(0, required - processed) : null;
   const remaining = finite(operation?.remaining) ?? run;
-  return { limit, left: hasShare ? null : remaining, share: hasShare ? remaining : null, run, assembly: (operation?.inputs?.length ?? 0) > 1 };
+  return { limit, left: hasShare ? null : remaining, share: hasShare ? remaining : null, run, assembly: (operation?.inputs?.length ?? 0) > 1,
+    openSource: openSourceText(operation) };
+}
+
+/** «этап 1 сдал 37 из 40: ещё 3 шт не сданы» — единственный вход ещё не сдал всё нужное (обход 17.12): сдача сверх
+ *  коробок тогда опережает этот этап, и это надо назвать. Сосед из ответа «Моих заданий» (`neighbours.sources`). */
+export function openSourceText(operation: ProductionOperation | undefined): string {
+  const sources = operation?.neighbours?.sources ?? [];
+  if (sources.length !== 1) return "";
+  const [source] = sources;
+  const done = Number(source.done), required = Number(source.required);
+  if (source.state === "done" || !Number.isFinite(done) || !Number.isFinite(required) || done >= required) return "";
+  return `этап ${source.number} сдал ${pcs(done)} из ${pcs(required)}: ещё ${pcs(required - done)} шт не сданы`;
 }
 
 /** Ошибка действия — в самой форме: окно не закрывается, а баннер страницы за затемнением оператор не видит. 409
@@ -244,8 +262,9 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
   const [defectDescription, setDefectDescription] = useState("");
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [askClose, setAskClose] = useState(false);
-  // Сдача сверх взятых коробок подтверждена — на это число (поменял число — подтвердить снова).
-  const [overOk, setOverOk] = useState<number | null>(null);
+  // Сдача сверх взятых коробок подтверждена — на это число и этот остаток в коробках (поменяли число или напарник взял
+  // часть из коробки и страница перечиталась — подтвердить снова).
+  const [overOk, setOverOk] = useState("");
   const { error, setError, run } = useFormError(mutate);
   const limits = handInLimits(session, operation);
   const fill = goodPrefill(operation?.remaining, session.input_limit);
@@ -255,8 +274,9 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
   const missingDefect = withDefect && other && !defectDescription.trim();
   const goodValue = wholePieces(good, null), defectValue = wholePieces(defect, 0);
   const total = goodValue !== null && defectValue !== null ? goodValue + defectValue : null;
-  const overConfirmed = Boolean(check.confirm) && overOk === total;
-  const why = check.block || (check.confirm && !overConfirmed ? "Подтвердите сдачу больше, чем в коробках" : "") || (withDefect && !defectCharacter.trim() ? (other ? "Впишите характер брака" : "Выберите, какой брак") : missingDefect ? "Опишите брак" : "");
+  const overKey = `${total}/${limits.limit}`;
+  const overConfirmed = Boolean(check.confirm) && overOk === overKey;
+  const why = check.block || (check.confirm && !overConfirmed ? "Подтвердите сдачу сверх коробок" : "") || (withDefect && !defectCharacter.trim() ? (other ? "Впишите характер брака" : "Выберите, какой брак") : missingDefect ? "Опишите брак" : "");
   const edit = (set: (value: string) => void) => (value: string) => { set(value); setError(""); };
   const work = { onBehalfOf };
   const fillable = wholePieces(fill, null);
@@ -279,9 +299,9 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
     // Брак 0 — поля брака скрыты и не уходят на сервер, даже если в них что-то набрали раньше.
     const goodText = String(goodValue ?? good), defectText = String(defectValue ?? defect);
     const result = await productionApi.submitWork(session.id, goodText, defectText,
-      withDefect ? defectCharacter.trim() : "", withDefect ? defectDescription.trim() : "", { ...work, key: `${session.id}:submit:${continuing ? "continue" : "stop"}`, continueWork: continuing });
+      withDefect ? defectCharacter.trim() : "", withDefect ? defectDescription.trim() : "", { ...work, key: `${session.id}:submit:${continuing ? "continue" : "stop"}`, continueWork: continuing, overInputs: overConfirmed });
     onSubmitted(result.box.number ?? "", result.box);
-    setGood(""); setDefect("0"); setDefectCharacter(""); setDefectDescription(""); setOther(false); setOverOk(null);
+    setGood(""); setDefect("0"); setDefectCharacter(""); setDefectDescription(""); setOther(false); setOverOk("");
     return result;
   });
   const cancelStart = () => void run(session.id, async () => {
@@ -325,7 +345,7 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
     {losses && <div className="warning-inline mw-alert mw-losses" role="note">{losses}</div>}
     {check.confirm && !confirmCancel && <div className="warning-inline mw-alert mw-over" role="status">
       <span>{check.confirm}</span>
-      <label className="mw-keep"><input type="checkbox" checked={overConfirmed} onChange={(event) => setOverOk(event.target.checked ? total : null)} />
+      <label className="mw-keep"><input type="checkbox" checked={overConfirmed} onChange={(event) => { setOverOk(event.target.checked ? overKey : ""); setError(""); }} />
         <span>Подтверждаю: сдаю {pcs(total ?? 0)} шт</span></label>
     </div>}
     {withDefect && <div className="mw-defect">
@@ -522,6 +542,11 @@ function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, closeAsk = 
   const edit = (set: (value: string) => void) => (value: string) => { set(value); setError(""); };
   const refused = Boolean(check.block && good.trim());
   const total = wholePieces(good, null) !== null && defectValue !== null ? (wholePieces(good, null) as number) + defectValue : null;
+  // Исправление вверх сверх входных коробок — по правилу сдачи (обход 17.12): сервер отказал с тем, что в коробках
+  // сейчас, — галочка «Подтверждаю», и повтор уходит с подтверждением на это число.
+  const [overFor, setOverFor] = useState<number | null>(null);
+  const overAsked = OVER_INPUTS_REFUSAL.test(error) || (overFor !== null && overFor === total);
+  const overConfirmed = overFor !== null && overFor === total;
   // Окно как «Сдать работу»: × в шапке, «−/+» у чисел, ошибка под полем, «Отмена» слева от главной «Исправить на N шт».
   const dirty = Boolean(selected) && (good !== shown(selected?.good_quantity) || defect !== shown(selected?.defect_quantity ?? "0") || Boolean(defectCharacter.trim() || defectDescription.trim()));
   const [askClose, setAskClose] = useState(false);
@@ -546,6 +571,9 @@ function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, closeAsk = 
       {refused && <div className="mw-field-error" role="alert">{check.block}</div>}
       {newDefect && <><label className="defect-text">Характер брака<input aria-label={`Характер брака в коробке ${box.number}`} maxLength={255} value={defectCharacter} onChange={(event) => edit(setDefectCharacter)(event.target.value)} /></label><label className="defect-text">Описание брака<AutoTextarea aria-label={`Описание брака в коробке ${box.number}`} multiline maxLength={5000} value={defectDescription} onChange={edit(setDefectDescription)} /></label></>}
       {(loadError || error) && <div className="error-banner mw-alert" role="alert">{loadError || error}</div>}
+      {overAsked && total !== null && <label className="mw-keep mw-over-correct"><input type="checkbox" checked={overConfirmed}
+        onChange={(event) => setOverFor(event.target.checked ? total : null)} />
+        <span>Подтверждаю: исправить на {pcs(total)} шт — сверх входных коробок, без входной коробки</span></label>}
       {askClose
         ? <div className="mw-confirm" role="group" aria-label="Закрыть без исправления" data-esc-layer=""
             onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setAskClose(false); } }}>
@@ -560,6 +588,7 @@ function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, closeAsk = 
             const result = await productionApi.correctBox(box.id, box.version, {
               output_id: outputId, good_quantity: String(wholePieces(good, null) ?? good), defect_quantity: String(defectValue ?? defect),
               defect_character: newDefect ? defectCharacter.trim() : "", defect_description: newDefect ? defectDescription.trim() : "",
+              ...(overConfirmed ? { over_inputs: true } : {}),
             }, onBehalfOf);
             onDone(result.box.number ?? box.number ?? "", result.box);
             return result;

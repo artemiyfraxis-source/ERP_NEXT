@@ -645,15 +645,20 @@ def missing_stages(stages: Sequence[InputStage], boxes: Sequence[ProductionBox])
     return tuple(stage for stage in stages if stage.position not in have)
 
 
-def take_inputs(stages: Sequence[InputStage], sources: Sequence[ProductionBox], quantity: Decimal) -> tuple[WorkInput, ...]:
+OVER_INPUTS_HINT = "Сдать больше, чем в коробках, можно только с подтверждением в окне."
+
+
+def take_inputs(stages: Sequence[InputStage], sources: Sequence[ProductionBox], quantity: Decimal, *,
+                over_inputs: bool = False) -> tuple[WorkInput, ...]:
     """prodPick_ по каждому входу операции: на `quantity` штук выхода с этапа-входа берётся quantity × per_unit
     его штук из его коробок по порядку ввода.
 
     Один вход и в его коробках меньше нужного (владелец, пока цех пробует; обход 17.12 MYOPS-05: в коробке 37, сдают
-    40) — не отказ: берётся всё, что лежит в коробках, а сверх них выход записывается без входной коробки. Учёт остаётся
-    честным: коробки входа пусты, рёбра расхода — 37 из 40 (недостача видна в прослеживаемости коробки выхода), выход —
-    40 шт и идёт дальше. Отказ остаётся, если во входных коробках не осталось ничего (их забрал напарник) и у сборки:
-    не хватает одного из входов — сдача отклоняется целиком. Предел задания проверяет `execution.record_work_output`."""
+    40): без подтверждения (`over_inputs`) — отказ с тем, что лежит в коробках СЕЙЧАС (напарник мог взять часть, пока
+    окно было открыто); с подтверждением — берётся всё, что лежит в коробках, сверх них выход записывается без входной
+    коробки (`unbacked_inputs`; рёбра расхода 37 из 40 — недостача видна в прослеживаемости). Отказ всегда: во входных
+    коробках ничего (их забрал напарник) и у сборки, где не хватает одного из входов. Предел задания проверяет
+    `execution.record_work_output`."""
     taken: list[WorkInput] = []
     for stage in stages:
         own = [box for box in sources if box.operation_position == stage.position]
@@ -669,10 +674,30 @@ def take_inputs(stages: Sequence[InputStage], sources: Sequence[ProductionBox], 
                 raise ProductionValidationError(
                     f"Во входных коробках этапа {stage.label} ничего не осталось — начните работу с другой коробкой.",
                 )
+            if not over_inputs:
+                raise ProductionValidationError(_short_text(stage, have, need, quantity, "сдаёте"))
             need = have
         taken.extend(pick_inputs(own, need))
     return tuple(taken)
 
+
+def _short_text(stage: InputStage, have: Decimal, need: Decimal, quantity: Decimal, verb: str) -> str:
+    """«Во входных коробках сейчас 7 шт, а вы сдаёте 37 (годные + брак). …» — с тем, что лежит в коробках сейчас."""
+    if stage.per_unit == 1:
+        return f"Во входных коробках сейчас {_count(have)} шт, а вы {verb} {_count(quantity)} (годные + брак). {OVER_INPUTS_HINT}"
+    return (f"С этапа {stage.label} во входных коробках сейчас {_count(have)} шт, а на {_count(quantity)} шт нужно "
+            f"{_count(need)} ({_count(stage.per_unit)} на одну). {OVER_INPUTS_HINT}")
+
+
+def unbacked_inputs(stages: Sequence[InputStage], taken: Sequence[WorkInput], boxes: dict[UUID, ProductionBox],
+                    pieces: Decimal) -> Decimal:
+    """Сколько штук выхода записано без входной коробки: у единственного входа — pieces − взятое нетто ÷ per_unit
+    (сдача сверх коробок с подтверждением). У сборки сдача сверх коробок не проходит — 0. `taken` — нетто по коробкам."""
+    if len(stages) != 1:
+        return Decimal(0)
+    per_unit = stages[0].per_unit if stages[0].per_unit > 0 else Decimal(1)
+    backed = sum((item.quantity for item in taken), Decimal(0))
+    return max(Decimal(0), Decimal(pieces) - backed / per_unit)
 
 
 def correction_moves(
@@ -680,10 +705,19 @@ def correction_moves(
     taken: Sequence[WorkInput],
     boxes: dict[UUID, ProductionBox],
     delta: Decimal,
+    *,
+    before: Decimal = Decimal(0),
+    over_inputs: bool = False,
 ) -> tuple[WorkInput, ...]:
     """prodWorkFix_ по каждому входу: разница в штуках выхода × per_unit добирается из тех же коробок этого
     входа (delta > 0) или возвращается в них, последние — первыми (delta < 0). `taken` — нетто по коробкам,
-    `boxes` — те из них, что есть в учёте. Один вход — все взятые коробки его, как до сетевого графика."""
+    `boxes` — те из них, что есть в учёте, `before` — штук в исправляемой записи. Один вход — все взятые коробки его,
+    как до сетевого графика.
+
+    Сдача сверх коробок (обход 17.12): при уменьшении сначала снимаются штуки, записанные без входной коробки (`before`
+    × per_unit − взятое), и только остаток возвращается в коробки — иначе в коробку вернулись бы штуки, которых в ней
+    не было. При увеличении у единственного входа и нехватке в коробках — как при сдаче: без подтверждения отказ с
+    тем, что в коробках сейчас; с подтверждением берётся всё, что есть, остальное — без входной коробки."""
     moves: list[WorkInput] = []
     for stage in stages:
         own = [item for item in taken if len(stages) == 1 or (
@@ -691,9 +725,20 @@ def correction_moves(
         )]
         amount = abs(Decimal(delta)) * stage.per_unit
         if delta > 0:
-            moves.extend(pick_inputs([boxes[item.box_id] for item in own if item.box_id in boxes], amount))
+            sources = [boxes[item.box_id] for item in own if item.box_id in boxes]
+            have = sum((box.available for box in sources if box.status in TAKEABLE_BOX), Decimal(0))
+            if len(stages) == 1 and have < amount:
+                if not over_inputs:
+                    raise ProductionValidationError(_short_text(stage, have, amount, Decimal(delta), "добавляете"))
+                amount = have
+            if amount > 0:
+                moves.extend(pick_inputs(sources, amount))
         elif delta < 0:
-            moves.extend(give_back_inputs(own, amount))
+            backed = sum((item.quantity for item in own), Decimal(0))
+            unbacked = max(Decimal(0), Decimal(before) * stage.per_unit - backed)
+            amount -= min(unbacked, amount)
+            if amount > 0:
+                moves.extend(give_back_inputs(own, amount))
     return tuple(moves)
 
 

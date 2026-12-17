@@ -235,3 +235,6 @@ table.mo-table { table-layout: fixed; }
   .mo-table-done .mo-col-qty { width: 96px; }
   .mo-table .mo-col-state { width: 30%; }
 }
+/* Строка действий окна сдачи (обход 17.12): подсказка сжимается и переносится сама, «Отмена» и «Сдать» — вместе справа. */
+.mw-foot .win-why { flex: 1 1 0; min-width: 0; text-align: right; }
+.mw-foot > button { flex: none; }

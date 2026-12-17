@@ -1655,6 +1655,8 @@ export interface CorrectBoxInput {
   defect_quantity: string;
   defect_character: string;
   defect_description: string;
+  /** Исправление вверх сверх входных коробок подтверждено (сервер без него отказывает с тем, что в коробках сейчас). */
+  over_inputs?: boolean;
 }
 
 export interface VswrTracePoint { mhz: number; vswr: number }
@@ -5100,9 +5102,9 @@ export const productionApi = {
   workAction: (sessionId: string, action: "pause" | "resume" | "cancel", work: WorkCall = {}) =>
     api<{ session: ProductionWorkSession }>(`/api/production/work/${sessionId}/${action}${behalfQuery(work.onBehalfOf)}`, { method: "POST", headers: replayHeaders(work.key) }),
   /** `continueWork` — «Продолжаю эту работу»: сервер сразу начинает новую работу с остатком тех же коробок (`continued`). */
-  submitWork: (sessionId: string, goodQuantity: string, defectQuantity: string, defectCharacter = "", defectDescription = "", work: WorkCall & { continueWork?: boolean } = {}) =>
+  submitWork: (sessionId: string, goodQuantity: string, defectQuantity: string, defectCharacter = "", defectDescription = "", work: WorkCall & { continueWork?: boolean; overInputs?: boolean } = {}) =>
     api<{ session: ProductionWorkSession; box: ProductionBox; output_id: string; defect: ProductionDefect | null; continued?: ProductionWorkSession | null }>(`/api/production/work/${sessionId}/submit${behalfQuery(work.onBehalfOf)}`, {
-      method: "POST", headers: replayHeaders(work.key), body: JSON.stringify({ good_quantity: goodQuantity, defect_quantity: defectQuantity, defect_character: defectCharacter, defect_description: defectDescription, ...(work.continueWork ? { continue_work: true } : {}) }),
+      method: "POST", headers: replayHeaders(work.key), body: JSON.stringify({ good_quantity: goodQuantity, defect_quantity: defectQuantity, defect_character: defectCharacter, defect_description: defectDescription, ...(work.continueWork ? { continue_work: true } : {}), ...(work.overInputs ? { over_inputs: true } : {}) }),
     }),
   boxOutputs: (boxId: string) => api<{ outputs: ProductionOutput[] }>(`/api/production/boxes/${boxId}/outputs`),
   correctBox: (boxId: string, version: number, input: CorrectBoxInput, onBehalfOf = "") =>

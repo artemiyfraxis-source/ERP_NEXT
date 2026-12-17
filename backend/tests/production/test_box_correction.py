@@ -140,7 +140,8 @@ def test_increase_takes_the_difference_from_the_same_input_box_or_fails_whole():
 
     with pytest.raises(ProductionValidationError, match="Больше, чем в задании"):
         _correct(factory, operator, returned, output, now, good="11")
-    with pytest.raises(ProductionValidationError, match="Добрать 2 шт не из чего: во входных коробках 1 шт"):
+    # Обход 17.12: без подтверждения — отказ с тем, что в коробке сейчас (с подтверждением — test_take_inputs_excess).
+    with pytest.raises(ProductionValidationError, match=r"Во входных коробках сейчас 1 шт, а вы добавляете 2 \(годные \+ брак\)"):
         _correct(factory, operator, returned, output, now, good="10")
     with factory() as uow:
         untouched = uow.boxes.get(box.id)
