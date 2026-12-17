@@ -19,7 +19,7 @@ def _save(client, operator_id, holidays, expected):
     return client.put("/api/production/calendar", json={
         "holidays": holidays,
         "absences": [{"operator_id": str(operator_id), "from_date": "2026-12-15", "to_date": "2026-12-16", "kind": "Больничный"}],
-        "shift": {"weekdays": [0, 1, 2, 3, 4], "start": "09:00", "finish": "17:30", "breaks": [["13:00", "13:30"]], "effective_hours": "8.3"},
+        "shift": {"weekdays": [0, 1, 2, 3, 4], "start": "09:00", "finish": "17:30", "breaks": [["13:00", "13:30"]], "effective_hours": "7.5"},
         "expected": expected,
     })
 
@@ -33,7 +33,7 @@ def test_saves_when_the_calendar_is_what_the_window_saw(production_api):
     assert saved.status_code == 204, saved.text
     after = client.get("/api/production/calendar").json()
     assert after["holidays"] == ["2026-12-31"]
-    assert after["shift"]["effective_hours"] == "8.3"
+    assert after["shift"]["effective_hours"] == "7.5"
     assert [(item["from_date"], item["kind"]) for item in after["absences"]] == [("2026-12-15", "Больничный")]
     # Только что записанное и есть «что видит окно»: следующая запись с ним проходит.
     assert _save(client, operator_id, ["2026-12-31", "2027-01-02"], _shown(client)).status_code == 204

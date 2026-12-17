@@ -410,17 +410,25 @@ def launched_quantity(tasks: Iterable[ProductionTask]) -> dict[str, int]:
     return result
 
 
+def general_operation_name(code: str) -> str:
+    """Общее название операции по коду из справочника операций (карта библиотеки, затем словарь типов генератора).
+    Пусто — названия нет: экран покажет сам код. Текст шага конкретной КБ («Свивка X1 «I3» — 3 пары») названием
+    операции не бывает (проход 17.12, PROD-21)."""
+    return (_card_names().get(code) or OPERATION_TYPE_NAMES.get(code) or "").strip()
+
+
 def operation_codes(routes: Sequence[tuple[RouteStep, ...]], skill_codes: Iterable[tuple[str, str]]) -> list[dict[str, str]]:
-    """prodOpCodes_: codes from issued routes plus codes already in the skills matrix, sorted by code."""
-    seen: dict[str, str] = {}
+    """prodOpCodes_: codes from issued routes plus codes already in the skills matrix, sorted by code. Name — the
+    general operation name by code, never the step text of one КБ."""
+    seen: set[str] = set()
     for route in routes:
         for step in route:
-            if step.code and step.code not in seen:
-                seen[step.code] = step.stage
-    for code, name in skill_codes:
-        if code and code not in seen:
-            seen[code] = name
-    return [{"code": code, "name": seen[code]} for code in sorted(seen)]
+            if step.code:
+                seen.add(step.code)
+    for code, _name in skill_codes:
+        if code:
+            seen.add(code)
+    return [{"code": code, "name": general_operation_name(code)} for code in sorted(seen)]
 
 
 def _step_block(step: RouteStep) -> str:
