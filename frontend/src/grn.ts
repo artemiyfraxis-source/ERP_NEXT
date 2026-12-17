@@ -3,13 +3,17 @@ export const GRN_CATEGORIES = [
   ['GOS', 'Хозяйственные материалы'], ['SUB', 'Изделия подрядчика'],
   ['CSM', 'Давальческие материалы'], ['FRX', 'Собственная продукция'], ['R&D', 'Опытная разработка'],
 ] as const;
-export type GrnCategory = typeof GRN_CATEGORIES[number][0];
+/** «Поставка» only (владелец 17.12.2026, миграция 0266): старые остатки без документов поставщика — номер OLD.ГГ.NNNNNNN,
+ *  без ВК. Не в «Приёмке» (закупка) и не в шаблонах этикеток. */
+export const OLD_CATEGORY = ['OLD', 'Старые остатки (без документов)'] as const;
+export const RECEIPT_CATEGORIES = [...GRN_CATEGORIES, OLD_CATEGORY] as const;
+export type GrnCategory = typeof RECEIPT_CATEGORIES[number][0];
 export type QualityState = 'IQH' | 'QTN' | 'RELEASED' | 'REJECTED' | 'NOT_REQUIRED';
 export type GrnContext = Partial<Record<'owner_id' | 'customer_order' | 'transfer_document' | 'project' | 'production_order' | 'subcontractor' | 'acceptance_document' | 'purpose' | 'equipment', string | null>>;
 export type GrnInput = { grn_category?: GrnCategory | null; grn_context?: GrnContext | null; expiry_required?: boolean; quality_state?: QualityState | null; quality_basis?: string | null };
 export type GrnPassport = GrnInput & { grn_id?: string | null; grn_contract_version?: number | null; material_owner_id?: string | null; quality_version?: number | null; quality_decided_by?: string | null; quality_decided_at?: string | null };
 export type MaterialOwner = { id: string; display_name: string; legal_identity: string };
-export const categoryName = (code?: string | null) => GRN_CATEGORIES.find(([key]) => key === code)?.[1] ?? 'Категория не указана';
+export const categoryName = (code?: string | null) => RECEIPT_CATEGORIES.find(([key]) => key === code)?.[1] ?? 'Категория не указана';
 export function grnError(input: GrnInput): string {
   const context = input.grn_context ?? {};
   const has = (key: keyof GrnContext) => Boolean(context[key]?.trim());

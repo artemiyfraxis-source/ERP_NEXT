@@ -73,6 +73,13 @@ def check_line(uow: UnitOfWork, receipt: WarehouseReceipt, item: ManualStockItem
     has a «Тип» from the list (the dictionary, then the types already on the stock — `listed_item_type`, the same rule as
     «Правка строки»), a «Наименование» and a «Место» (owner's audit 23.11: lots without type, name or place). Returns
     the line with the type spelled as the list spells it."""
+    if str(item.grn_category or "") == GrnCategory.OLD.value:
+        # OLD — an old balance WITHOUT documents (0266): a delivery with a УПД or an invoice is a purchase.
+        document = (f"УПД № {receipt.upd_number.strip()}" if receipt.upd_number.strip() not in ("", *NO_UPD)
+                    else f"счёт № {receipt.invoice_number.strip()}" if receipt.invoice_number.strip() else "")
+        if document:
+            raise WarehouseValidationError(f"У поставки есть {document}: это покупка, а не старый остаток — выберите "
+                                           "категорию покупки (PPM, PAM, GOS)")
     if str(item.grn_category or "") == GrnCategory.PPM.value:
         upd = receipt.upd_number.strip()
         if not upd:
@@ -425,8 +432,13 @@ def accept_receipt_line(
             purpose=str(command.item.purpose or "").strip() or receipt.purpose,
         )
         draft = manual_lot(item, receipt)
-        if not command.confirm_expected and expected is not None:
+        old = draft.grn_category == GrnCategory.OLD.value
+        if (old or not command.confirm_expected) and expected is not None:
             found = expected(receipt, draft.article)
+            if found is not None and old:
+                # A purchased line (ordered, awaited in «Приёмка») is never an old balance — not even when confirmed.
+                raise WarehouseValidationError(f"Позиция ожидается в Приёмке по заказу {found.order_number or '—'}: "
+                                               "закупку не принять как старый остаток (OLD)")
             if found is not None:
                 raise ExpectedInReceiving(expected_text(found))
         [placed] = place_manual_lots(uow, [(0, draft)], command.actor, command.now, receipt,

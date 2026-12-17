@@ -41,7 +41,7 @@ from .domain import (
     normalize_location_code,
 )
 from .item_types import canonical_item_type
-from .grn import NO_QC_CATEGORIES, GrnCategory, GrnContext, GrnRequest, fingerprint_body
+from .grn import NO_QC_CATEGORIES, OLD_QUALITY_BASIS, GrnCategory, GrnContext, GrnRequest, fingerprint_body
 from .acceptance import (
     allocator_in, check_owner, claim_quick_acceptance, lot_by_grn, lot_for_identity, quick_result, quick_result_id,
 )
@@ -727,7 +727,8 @@ def place_manual_lots(
                       source_receiving_ids=(f"{identity.source_kind}:{identity.source_op_id}",))
         if identity.category.value in NO_QC_CATEGORIES:
             lot = replace(lot, quality_state="NOT_REQUIRED",
-                          quality_basis=f"ВК не требуется: маршрут {identity.category.value}; "
+                          quality_basis=OLD_QUALITY_BASIS if identity.category == GrnCategory.OLD else
+                                        f"ВК не требуется: маршрут {identity.category.value}; "
                                         f"{identity.context.purpose or identity.context.equipment or identity.context.project or identity.context.production_order or ''}",
                           quality_decided_by=actor.id, quality_decided_at=now)
         elif not ((lot.expiry_required and lot.expiry_date is None) or (lot.expiry_date and lot.expiry_date < now.date())):

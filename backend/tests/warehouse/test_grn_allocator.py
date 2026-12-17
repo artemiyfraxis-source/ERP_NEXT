@@ -18,12 +18,16 @@ from app.modules.warehouse.grn import (
     GrnCapacityExceeded, GrnCategory, GrnConflict, GrnContext, GrnRequest, fingerprint_body,
 )
 from app.modules.warehouse.grn_registry import GrnCounterRow, GrnRegistryRow, MaterialOwnerRow, SqlAlchemyGrnAllocator
+from app.modules.warehouse.infrastructure import StockLotRow, WarehouseReceiptRow, WarehouseSequenceRow
 from app.shared.persistence import Base
 from app.workflows.grn_allocation import grn_allocator
 
 NOW = datetime(2026, 11, 23, 12, tzinfo=UTC)
 OWNER = uuid4()
-TABLES = [MaterialOwnerRow.__table__, GrnCounterRow.__table__, GrnRegistryRow.__table__]
+TABLES = [MaterialOwnerRow.__table__, GrnCounterRow.__table__, GrnRegistryRow.__table__, WarehouseSequenceRow.__table__,
+          WarehouseReceiptRow.__table__, StockLotRow.__table__]
+# Categories numbered by the per-category counters (OLD continues the `manual:{year}` queue — its own tests below).
+COUNTED = [category for category in GrnCategory if category != GrnCategory.OLD]
 
 
 def request(category=GrnCategory.PPM, *, operation=None, source="warehouse_receipt", **changes):
@@ -34,6 +38,7 @@ def request(category=GrnCategory.PPM, *, operation=None, source="warehouse_recei
         GrnCategory.CSM: GrnContext(owner_id=OWNER, customer_order="customer-order:17", transfer_document="Передача 6"),
         GrnCategory.FRX: GrnContext(production_order="591К.3", acceptance_document="act:12"),
         GrnCategory.RD: GrnContext(project="591К", purpose="Опытный образец"),
+        GrnCategory.OLD: GrnContext(),
     }[category]
     return GrnRequest(**{"category": category, "source_kind": source, "source_op_id": operation or str(uuid4()),
                          "context": context, "body_fingerprint": fingerprint_body({"article": "A", "quantity": "2"}), **changes})
@@ -76,7 +81,7 @@ def sessions(request, tmp_path):
 def test_all_prefixes_independent_years_and_literal_ampersand(sessions):
     with sessions.begin() as session:
         allocator = grn_allocator(session)
-        for category in GrnCategory:
+        for category in COUNTED:
             first = allocator.allocate(request(category), registered_at=NOW)
             second = allocator.allocate(request(category), registered_at=NOW)
             following = allocator.allocate(request(category), registered_at=NOW.replace(year=2027))
@@ -205,7 +210,7 @@ def test_changed_body_concurrency_preserves_winner(sessions):
         assert session.scalar(select(GrnCounterRow.last_serial)) == 1
 
 
-@pytest.mark.parametrize("category", list(GrnCategory)[1:])
+@pytest.mark.parametrize("category", COUNTED[1:])
 def test_category_context_is_required(category):
     with pytest.raises(ValueError):
         request(category, context=GrnContext())
@@ -246,3 +251,90 @@ def test_postgresql_statement_has_atomic_first_insert_and_bounded_returning():
         assert "ON CONFLICT (category, full_year) DO UPDATE" in sql
         assert "WHERE warehouse_grn_counters.last_serial <" in sql
         assert "RETURNING warehouse_grn_counters.last_serial" in sql
+
+
+# ── OLD · старые остатки (без документов), 0266 ──
+
+
+def _legacy_old(session, number: str) -> None:
+    """A number carried over at the start: a legacy identity without a category (0218)."""
+    session.add(GrnRegistryRow(id=uuid4(), number=number, is_legacy=True, source_kind="legacy",
+                               source_op_id=f"warehouse_lots:{uuid4().hex}"))
+
+
+def _queue(session, year: int = 2026):
+    return session.scalar(select(WarehouseSequenceRow.value).where(WarehouseSequenceRow.name == f"manual:{year}"))
+
+
+def test_old_continues_the_manual_queue_with_seven_digits_and_a_retry_keeps_its_number(sessions):
+    with sessions.begin() as session:
+        session.add(WarehouseSequenceRow(name="manual:2026", value=120))
+    command = request(GrnCategory.OLD)
+    with sessions.begin() as session:
+        allocator = grn_allocator(session)
+        first = allocator.allocate(command, registered_at=NOW)
+        second = allocator.allocate(request(GrnCategory.OLD), registered_at=NOW)
+        assert (first.number, first.serial, second.number) == ("OLD.26.0000121", 121, "OLD.26.0000122")
+        assert allocator.allocate(command, registered_at=NOW) == first
+        assert allocator.allocate(request(GrnCategory.OLD), registered_at=NOW.replace(year=2027)).number == "OLD.27.0000001"
+        assert _queue(session) == 122
+        # The per-category counters are not touched by OLD.
+        assert session.scalar(select(func.count()).select_from(GrnCounterRow)) == 0
+
+
+def test_old_never_repeats_a_number_when_the_queue_is_missing_or_behind(sessions):
+    with sessions.begin() as session:
+        _legacy_old(session, "OLD.26.0000050")
+        session.add(StockLotRow(id=uuid4(), version=1, warehouse="ЦАР", grn="OLD.26.0000077", package="", article="A",
+                                series="", name="Перенесённый остаток", item_type="Комплектующие", purpose="Склад",
+                                unit="шт", storage_location="1A1", inbound=1, written_off=0, reserved=0,
+                                source_receiving_ids=[]))
+    with sessions.begin() as session:
+        # No queue row at all: above the highest number on stock (a lot carried over after 0218 has no registry row).
+        assert grn_allocator(session).allocate(request(GrnCategory.OLD), registered_at=NOW).number == "OLD.26.0000078"
+        assert _queue(session) == 78
+    with sessions.begin() as session:
+        session.execute(WarehouseSequenceRow.__table__.update().values(value=10))
+    with sessions.begin() as session:
+        # The queue fell behind (10): the registry already has 78 — the next is 79, and the queue catches up.
+        assert grn_allocator(session).allocate(request(GrnCategory.OLD), registered_at=NOW).number == "OLD.26.0000079"
+        assert _queue(session) == 79
+
+
+def test_old_parallel_entries_get_distinct_consecutive_numbers(sessions):
+    with sessions.begin() as session:
+        _legacy_old(session, "OLD.26.0000300")
+    barrier = Barrier(4)
+
+    def allocate(_worker):
+        barrier.wait(timeout=10)
+        result = []
+        for _ in range(4):
+            with sessions.begin() as session:
+                result.append(grn_allocator(session).allocate(request(GrnCategory.OLD), registered_at=NOW).number)
+        return result
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        numbers = [item for batch in pool.map(allocate, range(4)) for item in batch]
+    assert sorted(numbers) == [f"OLD.26.{serial:07d}" for serial in range(301, 317)]
+    with sessions.begin() as session:
+        assert _queue(session) == 316
+        assert session.scalar(select(func.count()).select_from(GrnRegistryRow).where(GrnRegistryRow.category == "OLD")) == 16
+
+
+def test_old_number_form_is_enforced_by_the_database(sessions):
+    """ck_grn_canonical_number: seven digits for OLD only; six for every other category."""
+    from sqlalchemy.exc import IntegrityError
+    rows = (("OLD.26.000123", "OLD", 123), ("PPM.26.0000123", "PPM", 123))
+    for number, category, serial in rows:
+        with pytest.raises(IntegrityError):
+            with sessions.begin() as session:
+                session.add(GrnRegistryRow(id=uuid4(), number=number, category=category, full_year=2026, serial=serial,
+                                           is_legacy=False, source_kind="warehouse_receipt", source_op_id=str(uuid4()),
+                                           request_fingerprint="a" * 64, registered_at=NOW))
+
+
+def test_old_needs_no_context_and_takes_no_owner():
+    assert request(GrnCategory.OLD).context == GrnContext()
+    with pytest.raises(ValueError, match="CSM"):
+        request(GrnCategory.OLD, context=GrnContext(owner_id=OWNER))

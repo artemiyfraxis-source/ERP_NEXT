@@ -89,7 +89,7 @@ class LabelJobRow(Base):
         ForeignKeyConstraint(["grn_id", "grn_category", "grn_number"],
                              ["warehouse_grn_registry.id", "warehouse_grn_registry.category", "warehouse_grn_registry.number"],
                              name="fk_label_jobs_grn_identity", ondelete="RESTRICT"),
-        CheckConstraint("grn_category IS NULL OR grn_category IN ('PPM', 'PAM', 'GOS', 'SUB', 'CSM', 'FRX', 'R&D')",
+        CheckConstraint("grn_category IS NULL OR grn_category IN ('PPM', 'PAM', 'GOS', 'SUB', 'CSM', 'FRX', 'R&D', 'OLD')",
                         name="ck_label_jobs_grn_category"),
         CheckConstraint("grn_id IS NULL OR (grn_number IS NOT NULL AND grn_provenance IS NOT NULL "
                         "AND template_kind IS NOT NULL AND template_format IS NOT NULL "

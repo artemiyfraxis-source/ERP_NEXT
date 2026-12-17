@@ -359,3 +359,18 @@ def test_own_production_lots_carry_the_otk_stamp_not_the_incoming_one(category, 
     data = GrnLabelData(grn=f"{category}.26.000012", sku="", item_name="Жгут", quantity="1", unit="шт",
                         manufacturer_batch="", received_on=date(2026, 12, 4), category=category, quality_state=state)
     assert lot_content(data).stamp.show is show
+
+
+@pytest.mark.parametrize("state, stamp, quality", [("NOT_REQUIRED", ("БЕЗ", "ВК"), "БЕЗ ВК · старый остаток"),
+                                                   (None, ("БЕЗ", "ВК"), "БЕЗ ВК · старый остаток"),
+                                                   ("QTN", ("КАРАНТИН",), "КАРАНТИН")])
+def test_an_old_balance_never_looks_inspected_on_its_label(state, stamp, quality):
+    """OLD (0266): no «ВК · ГОДЕН» stamp and no «ВК не требуется» — the label says the lot was never inspected."""
+    content = lot_content(replace(SAMPLE, category="OLD", grn="OLD.26.0000042", grn_number="OLD.26.0000042",
+                                  item_name="N-male RG-402", quality_state=state))
+    assert content.value("quality") == quality
+    assert quality in content.value("receipt_quality")
+    layout, _ = _builtin_render(content, PrintSettings(width_mm=58, height_mm=30))
+    assert "OLD.26.0000042" in layout.texts
+    assert "FRAXIS · ВХОДНОЙ КОНТРОЛЬ" not in layout.texts and "ГОДЕН" not in layout.texts
+    assert layout.texts[12:] == stamp

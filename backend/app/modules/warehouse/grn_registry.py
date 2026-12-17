@@ -3,20 +3,27 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+import re
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint, Uuid, select
+from sqlalchemy import (
+    Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint, Uuid, case, select, text,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.persistence import Base
-from .grn import GrnCapacityExceeded, GrnCategory, GrnConflict, GrnContext, GrnIdentity, GrnRequest, MAX_SERIAL
+from .grn import (
+    GrnCapacityExceeded, GrnCategory, GrnConflict, GrnContext, GrnIdentity, GrnRequest, MAX_SERIAL, OLD_MAX_SERIAL,
+    old_number,
+)
 
 
-PREFIX_SQL = "'PPM', 'PAM', 'GOS', 'SUB', 'CSM', 'FRX', 'R&D'"
+# 0266: OLD — old balances without documents (seven-digit numbers from the `manual:{year}` queue).
+PREFIX_SQL = "'PPM', 'PAM', 'GOS', 'SUB', 'CSM', 'FRX', 'R&D', 'OLD'"
 CONTEXT_CHECKS = {
     "pam": "category <> 'PAM' OR purpose IS NOT NULL OR equipment IS NOT NULL",
     "gos": "category <> 'GOS' OR purpose IS NOT NULL",
@@ -26,10 +33,17 @@ CONTEXT_CHECKS = {
     "rd": "category <> 'R&D' OR (project IS NOT NULL AND purpose IS NOT NULL)",
     "owner_category": "owner_id IS NULL OR category = 'CSM'",
 }
+# The canonical number: CAT.YY.NNNNNN — and only OLD (0266) with seven digits, as the numbers carried over at the start.
 NUMBER_CHECK = (
     "number = category || '.' || substr(CAST(full_year AS VARCHAR), 3, 2) || '.' || "
-    "substr('000000', 1, 6 - length(CAST(serial AS VARCHAR))) || CAST(serial AS VARCHAR)"
+    "(CASE WHEN category = 'OLD' "
+    "THEN substr('0000000', 1, 7 - length(CAST(serial AS VARCHAR))) || CAST(serial AS VARCHAR) "
+    "ELSE substr('000000', 1, 6 - length(CAST(serial AS VARCHAR))) || CAST(serial AS VARCHAR) END)"
 )
+SERIAL_CHECK = "serial IS NULL OR serial BETWEEN 1 AND 999999 OR (category = 'OLD' AND serial BETWEEN 1 AND 9999999)"
+# The numbers OLD may never repeat: every OLD.YY.NNNNNNN already known — in the registry (legacy identities included)
+# and on stock (lots carried over after 0218 have no registry row).
+_OLD_KNOWN = re.compile(r"^OLD\.(\d{2})\.(\d{7})$")
 
 
 class MaterialOwnerRow(Base):
@@ -68,7 +82,7 @@ class GrnRegistryRow(Base):
         UniqueConstraint("id", "owner_id", name="uq_grn_owner_reference"),
         CheckConstraint(f"category IS NULL OR category IN ({PREFIX_SQL})", name="ck_grn_category"),
         CheckConstraint("full_year IS NULL OR full_year BETWEEN 2000 AND 9999", name="ck_grn_year"),
-        CheckConstraint("serial IS NULL OR serial BETWEEN 1 AND 999999", name="ck_grn_serial"),
+        CheckConstraint(SERIAL_CHECK, name="ck_grn_serial"),
         CheckConstraint("length(number) > 0", name="ck_grn_number"),
         CheckConstraint("trim(source_kind) <> '' AND trim(source_op_id) <> ''", name="ck_grn_source"),
         CheckConstraint("(is_legacy AND serial IS NULL AND source_kind = 'legacy') OR "
@@ -152,6 +166,8 @@ class SqlAlchemyGrnAllocator:
         if not 2000 <= year <= 9999:
             raise ValueError("Год регистрации ГРН должен быть в пределах 2000–9999")
         registered_at = registered_at.astimezone(UTC)
+        if request.category == GrnCategory.OLD:
+            return self._allocate_old(request, year, registered_at)
         # A losing concurrent retry rolls back only its speculative counter increment. The caller's
         # transaction stays intact; a genuine failure is propagated for the caller to handle.
         with self.session.begin_nested() as savepoint:
@@ -177,6 +193,49 @@ class SqlAlchemyGrnAllocator:
             inserted = self.session.scalar(self._insert(registry).values(
                 id=identity.id, number=identity.number, category=identity.category.value, full_year=year,
                 serial=serial, is_legacy=False, source_kind=request.source_kind, source_op_id=request.source_op_id,
+                request_fingerprint=request.fingerprint, registered_at=registered_at, **asdict(request.context),
+            ).on_conflict_do_nothing(index_elements=[registry.c.source_kind, registry.c.source_op_id]).returning(registry.c.id))
+            if inserted is not None:
+                return identity
+            savepoint.rollback()
+        existing = self._existing(request)
+        if existing is None:
+            raise RuntimeError("Concurrent GRN disappeared; retry the entire transaction")
+        return existing
+
+    def _old_floor(self, year: int) -> int:
+        """The highest OLD serial of the year anybody has: the registry and the stock lots (the queue may lag or be missing)."""
+        head = f"OLD.{year % 100:02d}."
+        highest = 0
+        for table, column in (("warehouse_grn_registry", "number"), ("warehouse_lots", "grn")):
+            for (value,) in self.session.execute(text(f"SELECT {column} FROM {table} WHERE {column} LIKE :head"),
+                                                 {"head": head + "%"}):
+                match = _OLD_KNOWN.fullmatch(str(value or "").strip())
+                if match:
+                    highest = max(highest, int(match.group(2)))
+        return highest
+
+    def _allocate_old(self, request: GrnRequest, year: int, registered_at: datetime) -> GrnIdentity:
+        """OLD continues the `manual:{year}` queue of the stock carried over at the start (one atomic upsert of the
+        queue row, the row is locked by it until the caller commits), never below a number anybody already has."""
+        from .infrastructure import WarehouseSequenceRow
+        with self.session.begin_nested() as savepoint:
+            floor = self._old_floor(year)
+            queue = WarehouseSequenceRow.__table__
+            serial = self.session.scalar(self._insert(queue).values(name=f"manual:{year}", value=floor + 1)
+                .on_conflict_do_update(index_elements=[queue.c.name], set_={
+                    "value": case((queue.c.value > floor, queue.c.value), else_=floor) + 1})
+                .returning(queue.c.value))
+            if serial > OLD_MAX_SERIAL:
+                raise GrnCapacityExceeded(f"OLD.{year % 100:02d}: исчерпано 9999999 номеров")
+            identity = GrnIdentity(id=uuid4(), number=old_number(year, serial), category=GrnCategory.OLD,
+                                   full_year=year, serial=serial, registered_at=registered_at,
+                                   source_kind=request.source_kind, source_op_id=request.source_op_id,
+                                   context=request.context)
+            registry = GrnRegistryRow.__table__
+            inserted = self.session.scalar(self._insert(registry).values(
+                id=identity.id, number=identity.number, category=GrnCategory.OLD.value, full_year=year, serial=serial,
+                is_legacy=False, source_kind=request.source_kind, source_op_id=request.source_op_id,
                 request_fingerprint=request.fingerprint, registered_at=registered_at, **asdict(request.context),
             ).on_conflict_do_nothing(index_elements=[registry.c.source_kind, registry.c.source_op_id]).returning(registry.c.id))
             if inserted is not None:

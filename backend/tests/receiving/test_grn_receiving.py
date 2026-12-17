@@ -260,3 +260,14 @@ def test_routes_without_vk_start_as_not_required_not_as_a_hold(erp, category, co
                                                quality_state=None, quality_basis=""), receiving())
     assert result.quality_state == "NOT_REQUIRED" and result.status is ReceivingStatus.ACCEPTED
     assert result.quality_basis.startswith("ВК не требуется") and result.quality_decided_by == RECEIVER.id
+
+
+def test_a_purchased_line_is_never_received_as_an_old_balance():
+    """OLD (0266) is the warehouse's «старые остатки без документов»: «Приёмка» takes purchased lines only."""
+    import pydantic
+
+    from app.modules.receiving.api import GrnInspectionPayload
+
+    assert GrnInspectionPayload(grn_category="GOS").grn_category == "GOS"
+    with pytest.raises(pydantic.ValidationError):
+        GrnInspectionPayload(grn_category="OLD")
