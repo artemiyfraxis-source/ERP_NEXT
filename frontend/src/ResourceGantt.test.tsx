@@ -460,7 +460,6 @@ describe("не начато и затянулось — разные состо�
     expect(bar).toHaveClass("missed");
     expect(bar).not.toHaveClass("late");
     expect(bar.title).toContain("не начато, срок прошёл");
-    expect(screen.getByText("не начато, срок прошёл", { selector: ".rb-gantt-states span" })).toBeInTheDocument();
     fireEvent.click(bar);
     const pop = screen.getByRole("dialog");
     expect(pop).toHaveTextContent("Не начато, срок прошёл");
@@ -495,10 +494,22 @@ describe("неделя коротких работ — одна подписан
     const restore = withLaneWidth(1000);
     try {
       const mine = [9, 10, 11].map((hour, index) => shortOp(`m${index}`, index + 1, hour));
-      const other = [12, 13].map((hour, index) => shortOp(`o${index}`, index + 1, hour));
+      const other = [15, 16].map((hour, index) => shortOp(`o${index}`, index + 1, hour));
       render(<ResourceGantt {...props({ tasks: [task("6", "AAA", mine), task("7", "BBB", other)], now: new Date("2026-12-07T08:00:00").getTime() })} />);
       expect(screen.getByRole("button", { name: "AAA · КБ1 · 3 работы" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "BBB · КБ1 · 2 работы" })).toBeInTheDocument();
+    } finally { restore(); }
+  });
+  it("короткие работы разных КБ вплотную — общая кучка «N работ» нейтрального цвета; подпись — целиком или никакой", () => {
+    const restore = withLaneWidth(1000);
+    try {
+      const mine = [9, 10].map((hour, index) => shortOp(`m${index}`, index + 1, hour, 59));
+      const other = [11, 12].map((hour, index) => shortOp(`o${index}`, index + 1, hour, 59));
+      render(<ResourceGantt {...props({ tasks: [task("6", "AAA", mine), task("7", "BBB", other)], now: new Date("2026-12-07T08:00:00").getTime() })} />);
+      const pile = screen.getByRole("button", { name: "4 работы в одно время" });
+      expect(pile).toHaveClass("rb-cluster", "mix");
+      // Одиночная короткая полоса: «AAA» целиком или пусто, но не «AA…».
+      for (const bar of document.querySelectorAll(".rb-bar b")) expect(["AAA", "BBB", "AAA · КБ1", "BBB · КБ1"].some((text) => bar.textContent === text) || /^\d+$|работ/.test(bar.textContent ?? "")).toBe(true);
     } finally { restore(); }
   });
 });

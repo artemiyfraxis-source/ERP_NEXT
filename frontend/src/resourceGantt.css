@@ -11,10 +11,10 @@
 .rb-bar.group.thin .rb-bar-s::before { content: " · "; }
 /* Не начато, срок прошёл: цвет проекта остаётся, поверх — тёплая штриховка и пунктирная рамка; «затянулось» — красная полоса целиком. */
 .rb-bar.missed { border-style: dashed; border-color: var(--tone-warn); background-image: repeating-linear-gradient(135deg, transparent 0 5px, var(--rb-missed-hatch) 5px 8px); }
-.rb-gantt-states { display: flex; gap: 16px; padding: 6px 16px; font-size: 12px; color: var(--muted-foreground); flex-wrap: wrap; align-items: center; border-top: 1px solid var(--border); }
-.rb-gantt-states i { display: inline-block; width: 16px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 1px solid; }
-.rb-gantt-states i.missed { background: var(--card) repeating-linear-gradient(135deg, transparent 0 3px, var(--rb-missed-hatch) 3px 5px); border: 1px dashed var(--tone-warn); }
-.rb-gantt-states i.group { background: var(--rb-p1); border-color: var(--rb-p1b); width: 22px; }
+.rb-legend i.missed { background: var(--card) repeating-linear-gradient(135deg, transparent 0 3px, var(--rb-missed-hatch) 3px 5px); border: 1px dashed var(--tone-warn); }
+.rb-legend i.group { background: var(--rb-p5); border-color: var(--rb-p5b); width: 22px; }
+/* Кучка «N работ» разных КБ: нейтральная серо-синяя заливка и та же рамка, что у остальных полос. */
+.rb-bar.mix { background: var(--rb-p5); border-color: var(--rb-p5b); color: var(--rb-p5t); }
 /* Окно «Отдать в ЖУК»: группа резки держит передачу — строка с номером и ссылкой в «Резку». */
 .rb-handover-groups { margin: 0; padding-left: 18px; }
 .rb-handover-groups li { margin: 2px 0; }

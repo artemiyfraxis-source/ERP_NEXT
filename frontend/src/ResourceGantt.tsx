@@ -99,6 +99,9 @@ const CLUSTER_PX = 28;
 const SHORT_PX = 64;
 const GROUP_GAP_PX = 48;
 const GROUP_PX = 104;
+const TOUCH_PX = 12;
+/** Подпись — целиком или никакой: номер проекта (или КБ) не режется до «7…»; ширина текста 11 px жирным ≈ 6,6 px на знак + поля. */
+const textPx = (text: string) => Math.ceil(text.length * 6.6) + 14;
 const STATE_WORD: Record<BarModel["state"], string> = { done: "сделано", late: "затянулось", missed: "не начато, срок прошёл", run: "в работе", plan: "план", ghost: "предложено" };
 
 type BarModel = {
@@ -154,7 +157,7 @@ function usesTouch() {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
 }
 
-/** Единицы строки: короткие (< 64 px) полосы одной КБ подряд — одна единица; сделанное и несделанное не смешивается, ждущие и затянувшиеся
+/** Единицы строки: короткие (< 64 px) полосы одной КБ подряд — одна единица; сделанное и несделанное не смешивается, затянувшиеся
  *  остаются своими полосами (красное не прячется в группе). Индексы единиц — по порядку начала. Ширина полосы неизвестна — по одной. */
 function groupShort(all: BarModel[], spans: Array<{ start: number; width: number }>, laneWidth: number): number[][] {
   const order = all.map((_, index) => index).sort((a, b) => spans[a].start - spans[b].start || a - b);
@@ -164,10 +167,12 @@ function groupShort(all: BarModel[], spans: Array<{ start: number; width: number
   for (const index of order) {
     const bar = all[index];
     const end = spans[index].start + spans[index].width;
-    const mergeable = laneWidth > 0 && !bar.ghost && bar.state !== "late" && bar.state !== "missed" && spans[index].width * laneWidth < SHORT_PX;
-    const key = mergeable ? `${bar.task.id}|${bar.state === "done"}` : "";
+    const mergeable = laneWidth > 0 && !bar.ghost && bar.state !== "late" && spans[index].width * laneWidth < SHORT_PX;
+    const key = mergeable ? `${bar.state === "done"}` : "";
     const at = units.length - 1;
-    if (key && at >= 0 && keys[at] === key && (spans[index].start - ends[at]) * laneWidth <= GROUP_GAP_PX) {
+    // Одной КБ — зазор до 48 px; разных КБ — только вплотную (≤ 12 px): их берёт общая кучка «N работ».
+    const sameKb = at >= 0 && units[at].every((other) => all[other].task?.id === bar.task?.id);
+    if (key && at >= 0 && keys[at] === key && (spans[index].start - ends[at]) * laneWidth <= (sameKb ? GROUP_GAP_PX : TOUCH_PX)) {
       units[at].push(index);
       ends[at] = Math.max(ends[at], end);
     } else {
@@ -268,9 +273,6 @@ export function ResourceGantt(props: ResourceGanttProps) {
     return { person, bars, all, units: units.map((unit) => unit.map((index) => all[index])), items, count, away, free, top, barHeight, height };
   });
 
-  const anyMissed = rows.some((row) => row.bars.some((bar) => bar.state === "missed"));
-  const anyGroup = rows.some((row) => row.units.some((unit) => unit.length > 1));
-  const stateNote = anyMissed || anyGroup;
   const popBar = popup ? rows.flatMap((row) => row.bars).find((bar) => bar.id === popup) ?? null : null;
   const popCluster = popup?.startsWith("cluster|") ? rows.flatMap((row) => row.items.map((item) => ({ item, row, bars: item.members.flatMap((index) => row.units[index]) }))
     .filter((entry) => entry.bars.length > 1)
@@ -376,13 +378,15 @@ export function ResourceGantt(props: ResourceGanttProps) {
     const width = item.finish - item.start;
     const thin = row.count > 1;
     // Подпись по ширине полосы: две строки «КБ · ПФ», только КБ или пусто (подробности — в подсказке и окне полосы).
+    const px = lane.width > 0 ? width * lane.width : 0;
     const wide = width >= 0.14 && !thin;
-    const mid = width >= 0.045;
+    // Подпись КБ целиком, иначе только номер проекта целиком, иначе без текста (подсказка и окно остаются). Ширина неизвестна — как раньше.
+    const shown = bar.ghost ? "" : px <= 0 ? (width >= 0.045 ? bar.label : "") : px >= textPx(bar.label) ? bar.label : px >= textPx(bar.task.project) ? bar.task.project : "";
     const style = place(row, item);
     const draggable = canEdit && !bar.ghost && bar.state !== "done" && !bar.taken && !bar.crew && !busy;
     const body = bar.ghost
       ? <span className="rb-bar-s">{wide ? "предложено" : ""}</span>
-      : <>{(wide || mid) && <b>{bar.label}</b>}{wide && <span className="rb-bar-s">{bar.pf}</span>}</>;
+      : <>{shown && <b>{shown}</b>}{wide && shown === bar.label && <span className="rb-bar-s">{bar.pf}</span>}</>;
     if (bar.ghost) return <div key={bar.id} className={barClasses(bar, thin)} style={style} title={bar.title} data-testid="ghost-bar">{body}</div>;
     return <button type="button" key={bar.id} className={barClasses(bar, thin)} style={style} title={bar.title} draggable={draggable}
       ref={(node) => remember([bar.id], node)}
@@ -407,13 +411,14 @@ export function ResourceGantt(props: ResourceGanttProps) {
     const classes = ["rb-bar", "rb-cluster", sameKb ? "group" : "", projects.size === 1 ? `p${colors[bars[0].task.project] ?? 1}` : "mix", state, row.count > 1 ? "thin" : "",
       bars.some((bar) => bar.away) ? "away" : "", popup === id || bars.some((bar) => bar.id === popup) ? "sel" : ""].filter(Boolean).join(" ");
     const kb = bars[0].label;
+    const fits = (text: string) => (lane.width > 0 ? width * lane.width >= textPx(text) : width >= 0.045);
     return <button type="button" key={id} className={classes} style={place(row, item)} ref={(node) => remember([id, ...bars.map((bar) => bar.id)], node)}
       title={`${sameKb ? `${kb} · ` : ""}${works(bars.length)}: ${bars.map((bar) => sameKb ? bar.pf : `${bar.label} · ${bar.pf}`).join("; ")}`}
       aria-label={sameKb ? `${kb} · ${works(bars.length)}` : `${works(bars.length)} в одно время`} aria-haspopup="dialog" aria-expanded={popup === id}
       onClick={(event) => { if (pickMode) return; event.stopPropagation(); setPopup(popup === id ? null : id); }}>
       {sameKb
-        ? <><b>{width >= 0.045 ? kb : bars.length}</b>{width >= 0.045 && <span className="rb-bar-s">{works(bars.length)}</span>}</>
-        : <b>{width >= 0.045 ? works(bars.length) : bars.length}</b>}
+        ? <><b>{fits(kb) ? kb : bars.length}</b>{fits(kb) && <span className="rb-bar-s">{works(bars.length)}</span>}</>
+        : <b>{fits(works(bars.length)) ? works(bars.length) : bars.length}</b>}
     </button>;
   }
 
@@ -480,10 +485,6 @@ export function ResourceGantt(props: ResourceGanttProps) {
         {!people.length && <div className="empty">На участке нет монтажников — отметьте «Монтажник» в карточке сотрудника.</div>}
       </div>
     </div>
-    {stateNote && <div className="rb-gantt-states" aria-label="Состояния полос">
-      {anyMissed && <span><i className="missed" />не начато, срок прошёл</span>}
-      {anyGroup && <span><i className="group" />«КБ · N работ» — короткие работы одной КБ подряд; щелчок открывает список</span>}
-    </div>}
     {handed.length > 0 && <div className="rb-handed" role="group" aria-label={`Отдано в ${HANDOVER_SITE}`}>
       <b className="rb-handed-h">Отдано в {Array.from(new Set(handed.map((item) => item.handed_to))).join(", ")}</b>
       {handed.map((item) => <span key={item.id} className="rb-handed-i">
