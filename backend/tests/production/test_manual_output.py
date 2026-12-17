@@ -169,6 +169,9 @@ def test_api_assign_returns_start_notices_and_saves_only_with_confirm(production
     assert asked.status_code == 200, asked.text
     plan = asked.json()["plan"]
     assert plan["saved"] is False and [item["kind"] for item in plan["notices"]] == ["past"]
+    # Те же факты полями: экран строит строку в поясе смотрящего, text остаётся для старых клиентов.
+    notice = plan["notices"][0]
+    assert notice["start"] == "2020-01-01T09:00:00" and notice["now"].startswith("2026-") and "в прошлом" in notice["text"]
     assert asked.json()["task"]["version"] == task.version
 
     saved = client.post(url, json={**body, "confirm": True})

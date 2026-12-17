@@ -26,7 +26,7 @@ export function ConfirmWindow({ title, subject, lines, warn = false, confirmLabe
       {children}
       <div className="form-actions">
         <button type="button" className="secondary" onClick={close}>{cancelLabel}</button>
-        <button type="button" className={danger ? "danger" : "primary"} disabled={busy} onClick={onConfirm}>{confirmLabel}</button>
+        <button type="button" className={danger ? "primary danger" : "primary"} disabled={busy} onClick={onConfirm}>{confirmLabel}</button>
       </div>
     </div>
   </PageWindow>;

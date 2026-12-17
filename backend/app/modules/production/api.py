@@ -1,6 +1,7 @@
 """HTTP contract for production resource planning."""
 
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from typing import Annotated, Literal
@@ -28,6 +29,7 @@ from .application import (
     AssignShareCommand,
     AutoScheduleCommand,
     ConcurrentProductionUpdate,
+    DatedVariant,
     LaunchProductionCommand,
     CalendarChanged,
     CalendarSnapshot,
@@ -73,7 +75,6 @@ from .launchable import (
     norms_outdated, route_from_document, semifinished_steps, stage_name,
 )
 from .plan import kit_stage_key
-from .scheduling import ScheduleVariant
 from .execution import (
     _card_versions,
     CorrectBoxCommand,
@@ -754,7 +755,7 @@ def _shift_result(shift: WorkShift) -> dict:
     }
 
 
-def _variant_result(variant: ScheduleVariant) -> dict:
+def _variant_result(variant: DatedVariant) -> dict:
     return {
         "transfer_batch": variant.transfer_batch,
         "first_ready": variant.first_ready.isoformat(),
@@ -762,8 +763,8 @@ def _variant_result(variant: ScheduleVariant) -> dict:
         "finish": variant.finish.isoformat(),
         "idle_seconds": variant.idle_seconds,
         "warnings": list(variant.warnings),
-        "outdated": bool(getattr(variant, "outdated", False)),
-        "stale_since": stale.isoformat() if (stale := getattr(variant, "stale_since", None)) else None,
+        "outdated": variant.outdated,
+        "stale_since": variant.stale_since.isoformat() if variant.stale_since else None,
         "operations": [{
             "operation_id": str(item.operation_id), "position": item.position,
             "operator_ids": [str(value) for value in item.operator_ids],
@@ -2467,8 +2468,9 @@ def assign(
             "start": plan.start.isoformat() if plan.start else None,
             "finish": plan.finish.isoformat() if plan.finish else None,
             "warnings": list(plan.warnings),
-            "notices": [{"kind": item.kind, "text": item.text} for item in getattr(plan, "notices", ())],
-            "saved": bool(getattr(plan, "saved", True)),
+            # Каждое предупреждение — текст (для старых клиентов) и те же факты полями: экран строит строку сам.
+            "notices": [{key: value for key, value in asdict(item).items() if value is not None} for item in plan.notices],
+            "saved": plan.saved,
         }
         return task
     response = _run(execute)

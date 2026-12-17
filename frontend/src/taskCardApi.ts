@@ -1,11 +1,19 @@
 import { api, type ProductionAssignPlan, type ProductionMachineBinding, type ProductionOperation, type ProductionScheduleVariant, type ProductionTask } from "./api";
 import { formatMoment } from "./format";
+import { formatServerMoment } from "./serverTime";
 
 /* Карточка задания: поля ответа сервера (PB-PAST, обход 17.12), которых ещё нет в общих типах `api.ts`. */
 
 /** Чем плох явный старт этапа: «past» — раньше «сейчас», «overlap» — занятое время человека, «before_previous» — раньше
  *  готовности входа. */
-export interface StartNotice { kind: "past" | "overlap" | "before_previous" | "warning"; text: string }
+export interface StartNotice {
+  kind: "past" | "overlap" | "before_previous" | "warning";
+  /** Строка сервера в часовом поясе цеха — для старых клиентов; экран строит свою из полей ниже (`noticeLine`). */
+  text: string;
+  /** ISO-моменты (время цеха): старт этапа или чужая работа, «сейчас», конец чужой работы, готовность входа. */
+  start?: string; now?: string; until?: string; ready?: string;
+  who?: string; label?: string; stage?: number; stage_name?: string;
+}
 
 export type CheckedPlan = ProductionAssignPlan & { notices?: StartNotice[]; saved?: boolean };
 
@@ -30,6 +38,16 @@ export type DatedVariant = ProductionScheduleVariant & { outdated?: boolean; sta
 
 const KIND_NAMES: Record<StartNotice["kind"], string> = { past: "Старт в прошлом", overlap: "Люди заняты", before_previous: "Вход не готов", warning: "Предупреждение" };
 export const noticeKind = (kind: string) => KIND_NAMES[kind as StartNotice["kind"]] ?? "Предупреждение";
+
+/** Строка предупреждения с временем в часовом поясе смотрящего — в том же, что поле «Плановый старт». Нет нужных полей
+ *  (старый ответ) — строка сервера как есть. */
+export function noticeLine(item: StartNotice, timeZone?: string): string {
+  const m = (value: string) => formatServerMoment(value, timeZone);
+  if (item.kind === "past" && item.start && item.now) return `Старт ${m(item.start)} — в прошлом (сейчас ${m(item.now)})`;
+  if (item.kind === "overlap" && item.who && item.label && item.start && item.until) return `${item.who} занят(а): ${item.label}, ${m(item.start)}–${m(item.until)}`;
+  if (item.kind === "before_previous" && item.stage && item.ready) return `Старт раньше окончания этапа ${item.stage}${item.stage_name ? ` «${item.stage_name}»` : ""} (${m(item.ready)})`;
+  return item.text;
+}
 
 /** Всё, о чём сервер предупредил при `confirm=false`: разобранные предупреждения о старте и остальные строки плана. */
 export function startProblems(plan: CheckedPlan): StartNotice[] {

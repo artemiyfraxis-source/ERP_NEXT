@@ -12,7 +12,7 @@ import { deadlineChips, feedsText, isNetwork, requiredNote, requiredOf, taskItem
 import { hours } from "./productionShared";
 import { ReworkList, ShortCloseWindow } from "./TaskShortfall";
 import { taskShortfall, type ShortTask } from "./productionShortApi";
-import { assignChecked, cancelConsequences, noticeKind, staleWarning, startProblems, type CheckedPlan, type DatedVariant, type StartNotice } from "./taskCardApi";
+import { assignChecked, cancelConsequences, noticeKind, noticeLine, staleWarning, startProblems, type CheckedPlan, type DatedVariant, type StartNotice } from "./taskCardApi";
 import { ConfirmWindow } from "./TaskCardWindows";
 
 // Мастер площадки ставит только своих (назначенных раньше оставляем, чтобы были видны); без площадки — всех.
@@ -163,7 +163,7 @@ function AssignCard({ task, operation, tasks, operators, skills, holidays, week,
     return () => window.clearTimeout(timer);
   }, [machineKey, machinesReady, JSON.stringify(machines?.bindings), start]);
 
-  const previewLines = preview ? [...new Set([...preview.warnings, ...(preview.notices ?? []).map((item) => item.text)])] : [];
+  const previewLines = preview ? [...new Set(startProblems(preview).map((item) => noticeLine(item)))] : [];
   // Сначала без записи (`confirm=false`): есть предупреждения о старте — окно подтверждения, иначе назначено сразу.
   function save(confirm: boolean) {
     return mutate(operation.id, async () => {
@@ -217,7 +217,7 @@ function AssignCard({ task, operation, tasks, operators, skills, holidays, week,
     </div>
     <div className="form-actions"><button className="primary" disabled={busy || !machinesReady} onClick={() => void save(false)}>Назначить</button></div>
     {asking && <ConfirmWindow title="Назначить с предупреждениями?" subject={<b>{task.number} · этап {operation.position} · {operation.stage}</b>}
-      lines={asking.map((item) => <><span className="tc-kind">{noticeKind(item.kind)}</span>{item.text}</>)} warn
+      lines={asking.map((item) => <><span className="tc-kind">{noticeKind(item.kind)}</span>{noticeLine(item)}</>)} warn
       confirmLabel="Назначить всё равно" cancelLabel="Изменить" busy={busy} onConfirm={() => { setAsking(null); void save(true); }} close={() => setAsking(null)} />}
   </div>;
 }
