@@ -259,7 +259,7 @@ def test_the_last_kb_in_the_order_is_refused(stand):
 
     assert refused.status_code == 422
     assert refused.json()["detail"] == (
-        "Нельзя снять КБ3 с заказа: это последняя КБ проекта «663К.3» в заказе — снимите проект целиком.")
+        "Нельзя снять КБ3 с заказа: это последняя КБ проекта «663К.3» в заказе — отмените проект: этап ▾ → «Отменён».")
 
 
 def test_unknown_kb_repeat_empty_reason_and_unknown_project(stand):

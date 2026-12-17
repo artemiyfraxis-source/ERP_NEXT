@@ -1502,8 +1502,18 @@ function RevisionChanges({ id, revision }: { id: string; revision: TechcardRevis
 /** «Генератор» сборки: «Исходные данные → Проверка → Выпуск» (RD9). Сборка ничего не выпускает сама: «Сохранить черновик
     ЭТК» пишет черновик (карта остаётся «Черновик»), «Выпустить ЭТК» — черновик и выдача ревизии 1, у выданной ЭТК
     «Выпустить ревизию N» — новая ревизия, только если ЭТК изменилась (сервер сравнивает с выданной). */
-export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBuiltChange, onOpenDrawing, onDirtyChange }: {
+/** Карточки ТК у сборки ещё нет: генератор открыт «на чтение», карточку заводит первое настоящее действие (PRJ-04). */
+export const PENDING_CARD_PREFIX = "pending:";
+
+export function pendingTechcard(project: string, index: string, name: string, calc: string): ProjectTechcard {
+  return { id: `${PENDING_CARD_PREFIX}${project}:${index}`, version: 0, project, item_index: index, product_name: name, source_calculation: calc,
+    deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [], created_at: "", updated_at: "", issued_at: null };
+}
+
+export function GeneratorPane({ card: given, principal, onChange, onDone, builtId, onBuiltChange, onOpenDrawing, onDirtyChange, ensureCard }: {
   card: ProjectTechcard; principal: Principal; onChange: (card: ProjectTechcard) => void;
+  /** Заводит карточку ТК сборки (первое действие над «ещё не заведённой»); без него карточка должна быть настоящей. */
+  ensureCard?: () => Promise<ProjectTechcard>;
   /** Сборка записана: карта после неё и итог словами («ЭТК выпущена · ревизия 1», «Изменений нет — ревизия не выпущена»). */
   onDone?: (card: ProjectTechcard, message: string) => void;
   /** Черновик, по которому собрали и чей урок ещё не записан (хранит владелец вкладок). */
@@ -1516,6 +1526,22 @@ export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBu
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  // Форма генератора ключует состояние по `card.id`: пока панель жива, он остаётся прежним, даже когда карточку завели.
+  const shownId = useRef(given.id);
+  const card = given.id === shownId.current ? given : { ...given, id: shownId.current };
+  const pending = given.id.startsWith(PENDING_CARD_PREFIX);
+  const creating = useRef<Promise<ProjectTechcard> | null>(null);
+  /** Настоящая карточка: уже есть — она; нет — заводится один раз (параллельные вызовы ждут одного). */
+  const real = useCallback(async (): Promise<ProjectTechcard> => {
+    if (!pending) return given;
+    if (!ensureCard) throw new Error("Карточка ТК не заведена");
+    if (!creating.current) {
+      creating.current = ensureCard().then((made) => { onChange(made); return made; }, (reason) => { creating.current = null; throw reason; });
+    }
+    return creating.current;
+  }, [pending, given, ensureCard, onChange]);
+  // Пока человек ничего не вводил, схема ПФ не просит карточку: просмотр ничего не пишет.
+  const [touched, setTouched] = useState(false);
   const [kit, setKit] = useState<{ data: KitsetBom | null; error: string }>({ data: null, error: "" });
   // Как сервер (`section_allowed`): «Техкарты проектов» на правку или полный доступ.
   const canIssue = canSee(principal, "techcards", "edit");
@@ -1533,8 +1559,10 @@ export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBu
   }, [card.project, card.item_index]);
 
   // Схема ПФ и «Проверка» генератора — сборка ЭТК без записи; версия карты — та, что открыта (сервер её не сверяет).
-  const buildPreview = useCallback((config: Record<string, unknown>, accepted?: AcceptedEntry[]) =>
-    techcardsApi.buildPreview(card.id, card.version, config, accepted), [card.id, card.version]);
+  const buildPreview = useCallback(async (config: Record<string, unknown>, accepted?: AcceptedEntry[]) => {
+    const base = await real();
+    return techcardsApi.buildPreview(base.id, base.version, config, accepted);
+  }, [real]);
 
   /** true — записано (черновик или выпуск); отказ сервера — исключением: генератор показывает его строкой «Проверки». */
   async function build(config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>, mode: "draft" | "issue" = "issue",
@@ -1542,11 +1570,12 @@ export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBu
     if (busy) return false;
     setBusy(true); setError(""); setNotice("");
     try {
-      const wasIssued = card.status === "Выдана";
-      let updated = await techcardsApi.autoBuild(card.id, card.version, config, draftId, generatorOrigin, accepted);
+      const base = await real();
+      const wasIssued = base.status === "Выдана";
+      let updated = await techcardsApi.autoBuild(base.id, base.version, config, draftId, generatorOrigin, accepted);
       let message: string;
       if (wasIssued) {
-        message = updated.revision > card.revision ? `Выпущена ревизия ${updated.revision}` : `Изменений нет — ревизия ${card.revision} остаётся, новая не выпущена`;
+        message = updated.revision > base.revision ? `Выпущена ревизия ${updated.revision}` : `Изменений нет — ревизия ${base.revision} остаётся, новая не выпущена`;
       } else if (mode === "issue" && canIssue) {
         try { updated = await techcardsApi.issue(updated.id, updated.version); }
         catch (reason) {
@@ -1568,7 +1597,7 @@ export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBu
 
   /** «Открыть свежую ЭТК» после отказа «ЭТК изменилась…»: карта перечитывается, форма генератора остаётся. */
   async function reload() {
-    try { onChange(await techcardsApi.get(card.id)); }
+    try { onChange(await techcardsApi.get((await real()).id)); }
     catch (reason) { setError(failureText(reason, "ЭТК не перечитана")); }
   }
 
@@ -1576,14 +1605,15 @@ export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBu
     if (busy) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      onChange(await techcardsApi.discardDraft(card.id, card.version));
+      const base = await real();
+      onChange(await techcardsApi.discardDraft(base.id, base.version));
       setNotice("Черновик ЭТК удалён");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Черновик не удалён");
     } finally { setBusy(false); }
   }
 
-  return <div className="gen-pane">
+  return <div className="gen-pane" onInputCapture={() => setTouched(true)} onChangeCapture={() => setTouched(true)}>
     {notice && <div className="success-banner" role="status">{notice}</div>}
     <TcGenerator card={card} kit={kit.data} kitError={kit.error} busy={busy} onBuild={build} onDiscard={discardDraft} builtId={builtId} onBuiltChange={onBuiltChange} onOpenDrawing={onOpenDrawing}
       canIssue={canIssue} onReload={reload} onDirtyChange={onDirtyChange}
@@ -1592,7 +1622,7 @@ export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBu
         remove: async (art) => (await kitsetsApi.removeComponent(card.project, card.item_index, art)).bom,
         apply: (bom) => setKit({ data: bom, error: "" }),
       } : undefined}
-      userId={principal.user.id} buildPreview={buildPreview} />
+      userId={principal.user.id} buildPreview={pending && !touched ? undefined : buildPreview} />
     {error && <div className="error-banner" role="alert">{error}</div>}
   </div>;
 }

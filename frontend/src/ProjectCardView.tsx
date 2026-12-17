@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   failureText,
@@ -12,6 +12,7 @@ import {
   type Principal,
   type ProjectTechcard,
   shippingApi,
+  techcardsApi,
 } from "./api";
 import { canAct, canSee } from "./navigation";
 import { ProjectFactsStrip } from "./ProjectFactsStrip";
@@ -25,11 +26,11 @@ import { ItemDeliveryWindow } from "./ProjectData";
 import { PendingLesson } from "./AssemblyDrafts";
 import { PageWindow } from "./PageWindow";
 import { EtkWindowHead } from "./EtkSheetShell";
-import { EtkSheet, GeneratorPane, useCardSetupUnits, useTechcard } from "./ProjectEtk";
+import { EtkSheet, GeneratorPane, pendingTechcard, useCardSetupUnits, useTechcard } from "./ProjectEtk";
 import { AutoTextarea } from "./AutoTextarea";
 import { formatDay, formatMoment } from "./format";
 import { StatusChip } from "./StatusChip";
-import { ProjectStatus } from "./ProjectStatus";
+import { focusFirstMenuItem, menuArrowKeys, ProjectStatus } from "./ProjectStatus";
 import { ProjectTrack } from "./ProjectTrack";
 import { backToProjects, message, gone, openSection, projectsPlace, setCardTabInUrl, type Flash } from "./projectsShared";
 import { exclusionText, SostavTab } from "./ProjectSostavTab";
@@ -45,31 +46,30 @@ const HarnessPage = lazy(() => import("./HarnessPage").then((module) => ({ defau
 const HarnessRouteView = lazy(() => import("./HarnessRouteView"));
 
 /** «Генератор» карточки проекта (SUPPLYMAP renderGen_ / mountGen_): сверху сборки проекта, ниже генератор выбранной.
-    Карточку ТК сборки заводит открытие генератора (kitsetsApi.openTechcard). */
+    Открытие генератора ничего не пишет (PRJ-04): карточку ТК сборки заводит первое настоящее действие — ввод в форме
+    (схема ПФ), «Сохранить черновик», «Выпустить» (`ensureCard` в панели генератора). */
 function GenTab({ card, principal, index, pick, done, builtId, onBuiltChange, openDrawing }: {
   card: KitsetCard; openDrawing: (index: string) => void; principal: Principal; index: string; pick: (index: string) => void; done: (index: string) => void;
   builtId: string; onBuiltChange: (draftId: string) => void;
 }) {
-  const [cardId, setCardId] = useState("");
-  const [error, setError] = useState("");
-  const { card: techcard, setCard: setTechcard, error: loadError } = useTechcard(cardId);
   const assembly = card.assemblies.find((item) => item.index === index);
   const known = assembly?.techcard?.card_id || "";
+  // Заведённая из панели карточка: держится, пока открыта эта сборка, и не даёт панели пересоздаться, когда карточка проекта перечитается.
+  const [made, setMade] = useState<ProjectTechcard | null>(null);
+  const madeFor = made && made.project === card.project && made.item_index === index ? made : null;
+  const { card: loaded, setCard: setLoaded, error: loadError } = useTechcard(madeFor ? "" : known);
+  const blank = useMemo(() => (assembly && !known && !assembly.excluded
+    ? pendingTechcard(card.project, assembly.index, assembly.name, card.calc_source) : null), [card.project, assembly?.index, assembly?.name, known, assembly?.excluded, card.calc_source]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const techcard = madeFor ?? (known ? loaded : blank);
+  const onChange = useCallback((next: ProjectTechcard) => { setMade(next); setLoaded(next); }, [setLoaded]);
+  const ensureCard = useCallback(async () => {
+    const { card_id } = await kitsetsApi.openTechcard(card.project, index);
+    return techcardsApi.get(card_id);
+  }, [card.project, index]);
   // Одна-две сборки — генератор первой открывается сразу, без лишнего клика (аудит 10.10, ПР-10). Снятые с заказа не в счёт.
   const live = card.assemblies.filter((item) => !item.excluded);
   const first = !index && live.length > 0 && live.length <= 2 ? live[0].index : "";
   useEffect(() => { if (first) pick(first); }, [first]);  // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    let live = true;
-    setError("");
-    // Карточка ТК уже есть — открываем сразу; нет — «Генератор» заводит её первым открытием.
-    setCardId(known);
-    if (!index || known || assembly?.excluded) return;
-    kitsetsApi.openTechcard(card.project, index)
-      .then((result) => { if (live) setCardId(result.card_id); })
-      .catch((reason) => { if (live) setError(failureText(reason, "Генератор не открылся")); });
-    return () => { live = false; };
-  }, [card.project, index, known]);
   return <div className="kit-pane">
     <div className="seg-tabs sub" role="tablist" aria-label="Сборка">{card.assemblies.map((item) =>
       // Снятая с заказа КБ — зачёркнута и не выбирается: генератор завёл бы ей техкарту.
@@ -78,10 +78,10 @@ function GenTab({ card, principal, index, pick, done, builtId, onBuiltChange, op
         : <button key={item.index} role="tab" aria-selected={item.index === index} className={item.index === index ? "on" : ""} onClick={() => pick(item.index)}>{item.index}</button>)}</div>
     {!index && !first && <div className="empty">{card.assemblies.length ? "Выберите сборку — генератор откроется здесь." : "В проекте нет сборок."}</div>}
     {assembly && <p className="kit-meta"><strong>{assembly.index}</strong> {assembly.name} · кол-во {assembly.run} · ТК: {assembly.techcard?.issued ? `готова, ревизия ${assembly.techcard.revision}` : assembly.techcard?.stages ? "черновик" : assembly.techcard ? "не собрана" : "нет"}{assembly.kd.some((document) => document.kind === "harness") && <> · <button className="link-button" onClick={() => openDrawing(assembly.index)}>Чертёж жгута</button></>}</p>}
-    {(error || loadError) && <div className="error-banner" role="alert">{error || loadError}</div>}
-    {index && !error && !loadError && !techcard && <div className="empty">Читаю состав {index}…</div>}
+    {loadError && <div className="error-banner" role="alert">{loadError}</div>}
+    {index && !loadError && !techcard && !assembly?.excluded && <div className="empty">Читаю состав {index}…</div>}
     {assembly?.excluded && <div className="empty">{assembly.index} снята с заказа — генератор для неё не открывается.</div>}
-    {techcard && !assembly?.excluded && <GeneratorPane key={techcard.id} card={techcard} principal={principal} onChange={setTechcard} builtId={builtId} onBuiltChange={onBuiltChange} onOpenDrawing={() => openDrawing(index)}
+    {techcard && !assembly?.excluded && <GeneratorPane key={`${card.project}:${index}`} card={techcard} principal={principal} onChange={onChange} ensureCard={ensureCard} builtId={builtId} onBuiltChange={onBuiltChange} onOpenDrawing={() => openDrawing(index)}
       onDone={(updated) => { if (updated.status === "Выдана") done(index); }} />}
   </div>;
 }
@@ -266,6 +266,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       .catch(() => setKitLeft(null));
     setRefreshKey((key) => key + 1);
   }
+  /** Карточка и «Где сейчас» вместе: отправка на комплектацию версию карточки не меняет, без этого «не отправлена» держится до F5 (PRJ-05). */
+  async function reloadAll() { await load(); await loadNow(); }
   useEffect(() => { if (card) void loadNow(); }, [card?.version, card?.status, card?.blocker, card?.deadline]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Удаление после подтверждения в окне: итог уходит баннером в список проектов. */
@@ -371,7 +373,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     {issuing && <IssueKitWindow project={card.project} deadline={now?.deadline ?? card.deadline} close={() => setIssuing(false)} done={(text, reserveError) => {
       setIssuing(false); setNote(text);
       setWarning(reserveError ? `Резерв ГРН пересчитан не полностью: ${reserveError}` : "");
-      void load();
+      void reloadAll();
     }} />}
     {deleting && <DeleteProjectDialog project={card.project} remove={remove} onClose={() => setDeleting(false)} />}
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -385,7 +387,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     {tab === "supply" && <SupplyTab project={card.project} canOrder={canEdit && canRequest} deadline={card.deadline}
       canSeeStock={canSee(principal, "warehouse") || canSee(principal, "fulfillment", "edit")} />}
     {specOpened.current && <div hidden={tab !== "spec"}>
-      <SpecTab card={card} canEdit={canEdit} setNote={setNote} setWarning={setWarning} reload={load} />
+      <SpecTab card={card} canEdit={canEdit} setNote={setNote} setWarning={setWarning} reload={reloadAll} />
     </div>}
     {tab === "gen" && canGen && <GenTab card={card} principal={principal} openDrawing={(index) => setTab(`hn:${index}`)} index={genIndex} pick={setGenIndex} builtId={builtDrafts[genIndex] || ""}
       onBuiltChange={(id) => setBuiltDrafts((current) => ({ ...current, [genIndex]: id }))}
@@ -425,8 +427,10 @@ type MoreItem = { label: string; run?: () => void; href?: string; disabled?: boo
 function CardMoreMenu({ project, items }: { project: string; items: MoreItem[] }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
+    focusFirstMenuItem(list.current);
     const outside = (event: MouseEvent) => { if (root.current && !root.current.contains(event.target as Node)) setOpen(false); };
     document.addEventListener("mousedown", outside);
     return () => document.removeEventListener("mousedown", outside);
@@ -438,10 +442,10 @@ function CardMoreMenu({ project, items }: { project: string; items: MoreItem[] }
   }}>
     <button type="button" className="secondary more-menu-trigger" aria-haspopup="menu" aria-expanded={open}
       aria-label={`Ещё действия с проектом ${project}`} onClick={() => setOpen((value) => !value)}>Ещё ▾</button>
-    {open && <div className="more-menu-list" role="menu">
-      {items.map((item, index) => item.href
-        ? <a key={item.label} role="menuitem" href={item.href} target="_blank" rel="noopener" autoFocus={index === 0} onClick={() => setOpen(false)}>{item.label}</a>
-        : <button key={item.label} type="button" role="menuitem" className={item.danger ? "kit-more-danger" : undefined} autoFocus={index === 0} disabled={item.disabled}
+    {open && <div className="more-menu-list" role="menu" ref={list} onKeyDown={(event) => menuArrowKeys(list.current, event)}>
+      {items.map((item) => item.href
+        ? <a key={item.label} role="menuitem" href={item.href} target="_blank" rel="noopener" onClick={() => setOpen(false)}>{item.label}</a>
+        : <button key={item.label} type="button" role="menuitem" className={item.danger ? "kit-more-danger" : undefined} disabled={item.disabled}
           onClick={() => { setOpen(false); item.run?.(); }}>{item.label}</button>)}
     </div>}
   </div>;
@@ -543,7 +547,7 @@ function JournalTab({ card, canEdit, changed }: { card: KitsetCard; canEdit: boo
   return <div className="kit-pane kit-journal">
     {/* Комментарий сверху, Enter записывает; дедлайн правится из строки фактов (окно «Дедлайн»). */}
     {canEdit && <form className="kit-journal-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <AutoTextarea aria-label="Комментарий" maxRows={4} placeholder="что происходит с проектом" value={text} onChange={setText}
+      <AutoTextarea aria-label="Комментарий" maxRows={4} multiline placeholder="что происходит с проектом" value={text} onChange={setText}
         onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submit(); } }} />
       <button type="submit" className="secondary small" disabled={busy || !valid}>Записать комментарий</button>
     </form>}
