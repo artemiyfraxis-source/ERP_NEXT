@@ -155,15 +155,18 @@ def test_my_reads_only_own_tasks_and_their_boxes(production_api, monkeypatch):  
     _as_operator(operator_id)
     calls = []
     real_box_list, real_task_list = SqlAlchemyBoxRepository.list, SqlAlchemyProductionRepository.list
+    real_for_tasks = SqlAlchemyBoxRepository.for_tasks
     monkeypatch.setattr(SqlAlchemyBoxRepository, "list", lambda self, **kw: calls.append(("boxes", kw)) or real_box_list(self, **kw))
+    monkeypatch.setattr(SqlAlchemyBoxRepository, "for_tasks", lambda self, ids: calls.append(("box_tasks", set(ids))) or real_for_tasks(self, ids))
     monkeypatch.setattr(SqlAlchemyProductionRepository, "list", lambda self, *a, **kw: calls.append(("tasks", kw)) or real_task_list(self, *a, **kw))
 
     tasks = client.get("/api/production/my").json()["tasks"]
 
     assert {row["id"] for row in tasks} == {str(mine.id)}
     assert ("tasks", {}) not in calls and not any(name == "tasks" for name, _ in calls)
-    box_calls = [kw for name, kw in calls if name == "boxes"]
-    assert box_calls and all(kw.get("task_id") == mine.id and kw["limit"] <= 2_000 for kw in box_calls)
+    # Коробки — одним запросом и только своих ПЗ (не запрос на задание, не все коробки цеха).
+    assert not [kw for name, kw in calls if name == "boxes"]
+    assert [ids for name, ids in calls if name == "box_tasks"] == [{mine.id}]
 
 
 def test_start_work_refuses_a_box_of_another_task_with_the_same_item(production_api):  # noqa: F811

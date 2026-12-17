@@ -957,7 +957,6 @@ def _period(date_from: date, date_to: date) -> tuple[datetime, datetime]:
 
 
 _MY_TASK_LIMIT = 300
-_MY_BOX_LIMIT = 2_000
 
 
 def _input_losses(task: ProductionTask, operation, rows: dict[str, dict]) -> str:
@@ -1096,7 +1095,8 @@ def my_operations(
         # Только ПЗ этого монтажника (запрос по операторам операций), коробки и выпуск — только этих ПЗ.
         mine = [task for task in uow.production.for_operator(viewed, limit=_MY_TASK_LIMIT) if task.status.value != "Отменено"]
         mine_ids = {task.id for task in mine}
-        boxes = [box for task in mine for box in uow.boxes.list(task_id=task.id, limit=_MY_BOX_LIMIT)]
+        # Коробки всех своих ПЗ одним запросом (не запрос на задание — прод 23.11), свежие первыми, как прежде.
+        boxes = sorted(uow.boxes.for_tasks(tuple(mine_ids)), key=lambda box: (box.created_at, str(box.id)), reverse=True)
         outputs = list(uow.outputs.active_for_tasks(tuple(mine_ids)))
         facts = _facts(uow, mine, boxes, outputs)
         names = {item.id: item.name for item in uow.operators.list()}
@@ -1137,12 +1137,15 @@ def my_operations(
     boxes_by_task: dict[UUID, list[ProductionBox]] = {}
     for box in boxes:
         boxes_by_task.setdefault(box.task_id, []).append(box)
-    etk_views = _issued_etk_views(techcards_factory, [
+    etk_cards = _issued_etk_cards(techcards_factory, [
         (task.project, task.item) for task in mine if any(viewed in item.operator_ids for item in task.operations)
     ])
+    etk_views = {key: view for key, (_card, view) in etk_cards.items()}
     operations = []
     for task in mine:
         result = _result(task, facts)
+        kits = _pinned_kits(task, etk_cards.get((task.project, task.item), (None, None))[0])
+        rows = result["operations"]
         for index, operation in enumerate(task.operations):
             if viewed in operation.operator_ids:
                 # prodMyOps_: напарники по операции и первый ли это этап (вход без коробок). Сетевой график:
@@ -1159,6 +1162,9 @@ def my_operations(
                         {row["id"]: row for row in result["operations"]},
                     ),
                     "remaining": _remaining(task, operation, viewed, outputs, result["operations"][index]),
+                    # От кого получить и кому сдать: ПФ-источники и ПФ-потребители этой операции в том же задании.
+                    "neighbours": _neighbours(task, operation, rows, names, kits),
+                    **_kit_field(operation, kits),
                     "time_fact": _time_fact_result(logged.get(operation.id, ())),
                     # «по шаблону от 17.10» / «правлена в ТК» по операциям ЭТК этого ПФ: как сейчас и как на начале.
                     "etk_cards": {
@@ -1226,10 +1232,10 @@ def available_inputs(
 
 
 
-def _issued_etk_views(
+def _issued_etk_cards(
     techcards_factory: Callable[[], TechcardsUnitOfWork] | None, items: list[tuple[str, str]],
-) -> dict[tuple[str, str], dict]:
-    """Выданные ЭТК позиций (проект, изделие) с живыми карточками операций — одно чтение шаблонов на все."""
+) -> dict[tuple[str, str], tuple]:
+    """Выданные ЭТК позиций (проект, изделие): (карта, вид с живыми карточками операций) — одно чтение шаблонов на все."""
     keys = list(dict.fromkeys(items))
     if techcards_factory is None or not keys:
         return {}
@@ -1237,7 +1243,85 @@ def _issued_etk_views(
         cards = {key: issued_card_for_item(techcards, *key) for key in keys}
         found = [(key, card) for key, card in cards.items() if card is not None]
         views = card_views(techcards, [card for _, card in found]) if found else []
-    return {key: view for (key, _), view in zip(found, views)}
+    return {key: (card, view) for (key, card), view in zip(found, views)}
+
+
+def _issued_etk_views(
+    techcards_factory: Callable[[], TechcardsUnitOfWork] | None, items: list[tuple[str, str]],
+) -> dict[tuple[str, str], dict]:
+    """Выданные ЭТК позиций (проект, изделие) с живыми карточками операций."""
+    return {key: view for key, (_card, view) in _issued_etk_cards(techcards_factory, items).items()}
+
+
+def _pinned_kits(task: ProductionTask, card) -> dict[str, bool] | None:
+    """Блок схемы → комплект ли он (`block.kit is True`, как читает запуск в `launchable._route_blocks`) по документу
+    той ревизии карты, к которой закреплено задание. Известно точно, только когда уже прочитанная текущая выданная
+    карта и есть эта ревизия; задание без ревизии или по старой ревизии — None (старый документ не читаем: это запрос
+    на карту; признак не угадываем)."""
+    if card is None or task.techcard_revision is None or task.techcard_id != card.id or card.revision != task.techcard_revision:
+        return None
+    route = (card.document or {}).get("route") if isinstance(card.document, dict) else None
+    blocks = route.get("blocks") if isinstance(route, dict) else None
+    if not isinstance(blocks, list):
+        return None
+    # Блок без ключа пропускаем: его флаг не должен лечь под «» и достаться операциям без stage_key (ревью #1456).
+    return {key: block.get("kit") is True for block in blocks
+            if isinstance(block, dict) and (key := str(block.get("key") or "").strip())}
+
+
+def _kit_field(operation, kits: dict[str, bool] | None) -> dict:
+    """`{"kit": bool}`, когда блок операции найден в схеме закреплённой ревизии; иначе поля нет."""
+    key = str(operation.stage_key or "").strip()
+    return {"kit": kits[key]} if key and kits is not None and key in kits else {}
+
+
+def _short_name(name: str) -> str:
+    """«Смирнова Елена Петровна» → «Смирнова Е.» (как `shortName` в pfProgress.ts); одно слово — как есть."""
+    words = str(name or "").split()
+    if not words:
+        return ""
+    return f"{words[0]} {words[1][0].upper()}." if len(words) > 1 else words[0]
+
+
+def _neighbour_state(state: str, processed: Decimal, *, assigned: bool, started: bool) -> str:
+    """done / in_work / waiting / unassigned — как блоки хода на схеме (pfProgress): выполнена; что-то сдано или кто-то
+    взял; назначен, но не начат; никого нет."""
+    if state == "выполнена":
+        return "done"
+    if state == "в работе" or processed > 0 or started:
+        return "in_work"
+    return "waiting" if assigned else "unassigned"
+
+
+def _neighbours(task: ProductionTask, operation, rows: list[dict], names: dict, kits: dict[str, bool] | None) -> dict:
+    """ПФ-источники (входы операции) и ПФ-потребители (операции, чей вход — она) того же задания: номер (номер ПФ =
+    позиция операции задания по ПФ = место блока в route.blocks), ключ блока, название, состояние, сделано / нужно и
+    короткие фамилии назначенных. Ни id людей, ни других операций задания. Всё — из уже прочитанного задания."""
+    row_of = {row["id"]: row for row in rows}
+
+    def item(neighbour) -> dict:
+        row = row_of[str(neighbour.id)]
+        # Только действующие сотрудники (`names` — активные): назначенный, но выключенный — не «назначен» (ревью #1456).
+        assigned = list(dict.fromkeys([*neighbour.operator_ids, *(share.operator_id for share in neighbour.shares)]))
+        people = [_short_name(names[person]) for person in assigned if names.get(person)]
+        processed = Decimal(row.get("fact", {}).get("processed") or 0)
+        required = Decimal(row["required_quantity"])
+        state = _neighbour_state(row.get("state") or "", processed, assigned=bool(people),
+                                 started=any(share.started_at for share in neighbour.shares))
+        return {
+            "number": neighbour.position, "key": neighbour.stage_key, "name": stage_name(neighbour.stage),
+            # Сделано — сданное на деле, и у выполненной: она бывает выполнена по достижимому после списания брака выше.
+            "state": state, "done": _number(min(processed, required)),
+            "required": _number(required),
+            "people": people,
+            **_kit_field(neighbour, kits),
+        }
+
+    sources = {edge.input_operation_id for edge in operation.inputs}
+    consumers = {other.id for other in task.operations if any(edge.input_operation_id == operation.id for edge in other.inputs)}
+    ordered = sorted(task.operations, key=lambda other: other.position)
+    return {"sources": [item(other) for other in ordered if other.id in sources],
+            "consumers": [item(other) for other in ordered if other.id in consumers]}
 
 
 def _start_card_versions(

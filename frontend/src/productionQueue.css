@@ -171,6 +171,10 @@ table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-v
 .mw-foot .mw-keep { flex: 1 1 100%; min-height: 44px; }
 .mw-field-error { margin-top: -4px; color: var(--tone-danger); font-size: 13px; font-weight: 600; }
 .mo-etk-bench .etk-bench-foot { bottom: 0; margin-bottom: 0; }
+/* Строка действий окна задания — над содержимым окна: липкая шапка таблицы операций (z-index 2–5) и закреплённая
+   строка «Получить / Сдать» (3) уходят под неё, а не закрывают «Начать» (390×844, шапка таблицы ловила нижнюю половину
+   кнопки). Фон — непрозрачный --card. */
+.mo-etk-bench .etk-bench-foot { z-index: 10; background: var(--card); }
 /* Прилипшая строка действий — целиком в окне (bottom: -18px прятал 18 px кнопок на 1024×768). */
 .page-window .win-foot { bottom: 0; }
 .mo-row-error { display: block; color: var(--tone-danger); font-weight: 600; }

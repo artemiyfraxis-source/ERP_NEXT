@@ -1155,6 +1155,23 @@ export interface ProductionOperation {
   inputs?: ProductionOperationInput[];
   final?: boolean;
   required_quantity?: string;
+  /** Блок схемы — комплект (`route.blocks[].kit` ревизии, к которой закреплено задание); нет поля — не известно. */
+  kit?: boolean;
+  /** «Мои задания»: ПФ-источники и ПФ-потребители своей операции в том же задании — кто делает и ход. */
+  neighbours?: { sources: ProductionNeighbour[]; consumers: ProductionNeighbour[] };
+}
+
+/** Соседний ПФ задания для монтажника: номер ПФ (место в route.blocks), ключ блока, ход и короткие фамилии. */
+export interface ProductionNeighbour {
+  number: number;
+  key: string | null;
+  name: string;
+  state: "done" | "in_work" | "waiting" | "unassigned";
+  done: string;
+  required: string;
+  /** «Смирнова Е.»; пусто — никто не назначен. */
+  people: string[];
+  kit?: boolean;
 }
 
 export interface ProductionReadyBox {

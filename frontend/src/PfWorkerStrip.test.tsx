@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { ProductionOperation, ProductionReadiness, ProductionTask } from "./api";
-import { PfWorkerStrip, pfQty, pfWorkerStrip } from "./PfWorkerStrip";
+import type { ProductionNeighbour, ProductionOperation, ProductionReadiness, ProductionTask } from "./api";
+import { PfWorkerStrip, pfPeople, pfQty, pfWorkerStrip } from "./PfWorkerStrip";
 import { PF_FIXTURE_6, PF_REAL_16 } from "./pfSchemeFixtures";
 
 /* Строка «Получить / Сдать» под схемой в задании монтажника (TC-E T5): данные только из «Моих заданий» и схемы карточки. */
@@ -87,7 +87,83 @@ describe("PfWorkerStrip — the strip under the scheme", () => {
     expect(screen.getByRole("group", { name: "Что взять и кому сдать" })).not.toHaveTextContent("Получить");
   });
 
+  it("names who makes each source and who receives the output, with the neighbour's progress (макет 06)", () => {
+    const near = (number: number, key: string, name: string, state: ProductionNeighbour["state"], done: string, people: string[]): ProductionNeighbour =>
+      ({ number, key, name, state, done, required: "40", people });
+    const neighbours = {
+      sources: [near(2, "parts", "Трубки, оплётка, метки", "done", "40", ["Иванова А."]), near(3, "s1", "Сросток С1", "in_work", "18", ["Смирнова Е."])],
+      consumers: [near(6, "end", "Жгут ЖД-1", "waiting", "0", ["Волков Д."])],
+    };
+    render(<PfWorkerStrip route={PF_FIXTURE_6.route} blockKey="a6"
+      task={task([[2, "Трубки, оплётка, метки", "1"], [3, "Сросток С1", "1"]], { state: "waiting_stage", boxes: [box(2, "40")], source_position: 3, handed: "18", need: "40" }, { neighbours }, "a6")} />);
+    const strip = screen.getByRole("group", { name: "Что взять и кому сдать" });
+    expect(strip).toHaveTextContent("ПФ 3 Сросток С1— Смирнова Е., в работе 18 / 40в коробках пока нет");
+    expect(strip).toHaveTextContent("ПФ 2 Трубки, оплётка, метки— Иванова А., сделано 40 / 40в коробках 40 шт");
+    expect(strip).toHaveTextContent("→ ПФ 6 «Жгут ЖД-1»— Волков Д.");
+    expect(within(strip).getByText("— Смирнова Е., в работе 18 / 40").getAttribute("title")?.replace(/\u00a0/g, " ")).toBe("Смирнова Е., в работе 18 / 40");
+  });
+
+  it("says «не назначен» in words when nobody is assigned, and folds a crowd into «+N»", () => {
+    const neighbours = {
+      sources: [{ number: 3, key: "s1", name: "Сросток С1", state: "unassigned" as const, done: "0", required: "40", people: [] }],
+      consumers: [{ number: 6, key: "end", name: "Жгут ЖД-1", state: "unassigned" as const, done: "0", required: "40", people: [] }],
+    };
+    render(<PfWorkerStrip route={PF_FIXTURE_6.route} blockKey="a6" task={task([[3, "Сросток С1", "1"]], { state: "waiting_stage", boxes: [] }, { neighbours }, "a6")} />);
+    const strip = screen.getByRole("group", { name: "Что взять и кому сдать" });
+    expect(strip).toHaveTextContent("ПФ 3 Сросток С1— не назначен");
+    expect(strip).toHaveTextContent("→ ПФ 6 «Жгут ЖД-1»— не назначен");
+    expect([pfPeople([]), pfPeople(["А Б."]), pfPeople(["А Б.", "В Г."]), pfPeople(["А Б.", "В Г.", "Д Е."])])
+      .toEqual(["не назначен", "А Б.", "А Б., В Г.", "А Б. +2"]);
+  });
+
   it("formats quantities to a tenth with a comma", () => {
     expect([pfQty(40), pfQty(5.71428), pfQty(34.28568)]).toEqual(["40", "5,7", "34,3"]);
+  });
+});
+
+describe("boxes against what is still to hand over (`remaining` of «Мои задания»)", () => {
+  /** ПФ 4 «Ветвь A6» берёт ПФ 3 «Сросток С1» (`per` штук на одну); сдать `required`, осталось `remaining`, в коробках `inBox`. */
+  function strip(per: string, required: string, remaining: string | undefined, inBox: string | null) {
+    const neighbours = { sources: [{ number: 3, key: "s1", name: "Сросток С1", state: "done" as const, done: "80", required: "80", people: ["Смирнова Е."] }], consumers: [] };
+    const extra: Partial<ProductionOperation> = { neighbours, required_quantity: required, ...(remaining === undefined ? {} : { remaining }) };
+    const view = render(<PfWorkerStrip route={PF_FIXTURE_6.route} blockKey="a6"
+      task={task([[3, "Сросток С1", per]], { state: "assembly", boxes: inBox === null ? [] : [box(3, inBox)] }, extra, "a6")} />);
+    const item = screen.getByText("Сросток С1").closest("li") as HTMLElement;
+    const status = item.querySelector(".pfws-st");
+    const result = { text: (item.textContent ?? "").replace(/\u00a0/g, " "), tone: status?.className.replace("pfws-st ", "") ?? "" };
+    view.unmount();
+    return result;
+  }
+
+  it("nothing consumed yet: the whole need is in the boxes — enough, one number", () => {
+    expect(strip("1", "40", "40", "40")).toEqual({ text: "ПФ 3 Сросток С1— Смирнова Е., сделано 80 / 80в коробках 40 шт", tone: "tone-ok" });
+  });
+
+  it("partly consumed and enough: 18 of 80 handed over, 31 left in the boxes for the remaining 62 × 0,5 — no warning", () => {
+    expect(strip("0.5", "80", "62", "31")).toEqual({ text: "ПФ 3 Сросток С1— Смирнова Е., сделано 80 / 80в коробках 31 шт", tone: "tone-ok" });
+  });
+
+  it("partly consumed and short: amber «в коробках 12 из 31 шт»", () => {
+    expect(strip("0.5", "80", "62", "12")).toEqual({ text: "ПФ 3 Сросток С1— Смирнова Е., сделано 80 / 80в коробках 12 из 31 шт", tone: "tone-warn" });
+  });
+
+  it("two per product: 10 left to hand over needs 20 — 16 in the boxes is short, 20 is enough", () => {
+    expect(strip("2", "40", "10", "16").text).toContain("в коробках 16 из 20 шт");
+    expect(strip("2", "40", "10", "20")).toMatchObject({ tone: "tone-ok" });
+  });
+
+  it("after defects the server's remainder already counts them (reachable 37, processed 30 → 7): 7 is enough, 5 is short", () => {
+    expect(strip("1", "40", "7", "7")).toMatchObject({ tone: "tone-ok" });
+    expect(strip("1", "40", "7", "5").text).toContain("в коробках 5 из 7 шт");
+  });
+
+  it("nothing left to hand over: empty boxes are no alarm; no box yet with work left — «в коробках пока нет»", () => {
+    expect(strip("1", "40", "0", null)).toEqual({ text: "ПФ 3 Сросток С1— Смирнова Е., сделано 80 / 80", tone: "" });
+    expect(strip("1", "40", "12", null)).toMatchObject({ text: expect.stringContaining("в коробках пока нет"), tone: "tone-danger" });
+  });
+
+  it("without `remaining` (not «Мои задания») the need is the whole work, as before", () => {
+    const model = pfWorkerStrip(PF_FIXTURE_6.route, "a6", task([[3, "Сросток С1", "0.5"]], { state: "assembly", boxes: [box(3, "31")] }, { required_quantity: "80" }, "a6"))!;
+    expect(model.sources.find((source) => source.number === 3)).toMatchObject({ need: 40, state: "partial" });
   });
 });

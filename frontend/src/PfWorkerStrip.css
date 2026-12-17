@@ -12,8 +12,22 @@
 .pfws-st.tone-danger { color: var(--tone-danger); }
 .pfws-need { color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
 .pfws-plain { min-width: 0; overflow-wrap: anywhere; }
+/* Кто делает соседний ПФ: длинные фамилии и «+N» не выталкивают строку — обрезаются многоточием, полностью в title. */
+.pfws-who { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.pfws-who.tone-warn { color: var(--tone-warn); }
 .pfws-plain b.num { font-variant-numeric: tabular-nums; }
+/* Строка закреплена над кнопками окна: как бы ни были длинны фамилии и сколько бы ни было источников, она не выше этой
+   доли окна — остальное листается внутри строки, схема и кнопки остаются видны. */
+.pfws { max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; }
 @media (max-width: 640px) {
+  /* Телефон 390×844: строка помещается между схемой и подвалом окна с кнопкой (≈ 200 px); длинное — листается в ней. */
+  .pfws { max-height: 24vh; gap: 4px; padding: 8px 10px; font-size: 13px; line-height: 1.3; }
+  .pfws-need { font-size: 12px; }
   .pfws-row { grid-template-columns: minmax(0, 1fr); }
   .pfws-k { font-size: 13px; color: var(--muted-foreground); }
+  /* Телефон: «ПФ N название — кто, ход · готово» одним абзацем, как в макете 06, а не столбиком. */
+  .pfws-item { display: block; }
+  .pfws-item > * { display: inline; }
+  .pfws-item > * + * { margin-left: 6px; }
+  .pfws-who { white-space: normal; overflow: visible; }
 }
