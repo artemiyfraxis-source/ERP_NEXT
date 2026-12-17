@@ -339,8 +339,13 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   // В полосе «Сейчас»: начатая работа; иначе работа с моим открытым простоем (полоса жёлтая, «Закончить простой» в ней);
   // иначе первая, которую можно начать; иначе первая в очереди.
   const startable = (item: Entry) => item.task ? jobOf(item.task).canStart : Boolean(item.group && !item.group.session && !item.group.partial_view && !session && !readOnly);
+  // Простой группы резки, начатый до «Начать», записан на задания её КБ: сначала ищем группу по операции простоя — иначе
+  // «Сейчас» уходило к чужому ПФ того же задания (OP-GROUP, #1468). Затем — простой своей работы по заданию, как прежде.
+  const myDowntimes = (downtimes ?? []).filter((down) => down.operator_id === performerId);
   const nowEntry = activeEntries.find((item) => item.title === NOW_RUNNING)
-    ?? activeEntries.find((item) => item.task && downtimes?.some((down) => down.task_id === item.task?.id && down.operator_id === performerId))
+    ?? activeEntries.find((item) => item.group && myDowntimes.some((down) => down.operation_id
+      && cuttingRows(item.group as CuttingGroup).some((row) => row.operation_id === down.operation_id)))
+    ?? activeEntries.find((item) => item.task && myDowntimes.some((down) => down.task_id === item.task?.id))
     ?? activeEntries.find(startable) ?? activeEntries[0];
   const nextEntries = activeEntries.filter((item) => item !== nowEntry);
   // Выполненное — по времени сдачи (факт «закончил»), сданное позже — ниже; без факта — по плану.

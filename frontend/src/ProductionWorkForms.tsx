@@ -165,7 +165,8 @@ export function handInCheck(good: string, defect: string, { limit = null, left =
     ? `Во взятых коробках ${pcs(limit)} шт, а вы сдаёте ${pcs(sum)} (годные + брак): ${pcs(sum - limit)} шт запишутся без входной коробки`
     : "";
   // Остаток этапа и своя доля — ориентир, а не запрет (владелец 29.10: пока цех пробует, лишнее предупреждает).
-  const warn = left !== null && sum > left ? `Больше, чем осталось по этапу: ${pcs(left)} шт`
+  // Сверх коробок уже сказано с подтверждением — второе предупреждение о том же не нужно.
+  const warn = over ? "" : left !== null && sum > left ? `Больше, чем осталось по этапу: ${pcs(left)} шт`
     : share !== null && sum > share ? `Больше вашей доли: вам осталось ${pcs(share)} шт` : "";
   return { block: "", warn, confirm: over };
 }

@@ -618,6 +618,15 @@ describe("обход 17.12: «Задания» оператора", () => {
     started_at: null, finished_at: null, ...extra,
   });
 
+  const labelGroup = () => ({
+    id: "group-2", number: "РЗ-0002", version: 1, recipe_version: 1, recipe_key: "r", kind: "labels", project: "614К.1", site: "ЦАР",
+    state: "open", membership_frozen: false, planned_start: "2026-09-23T09:00:00+03:00", planned_finish: "2026-09-23T10:00:00+03:00", norm_seconds: 3600,
+    rows: [{ id: "m-1", task_id: "t-9", operation_id: "o-9", task_version: 1, task_number: "ПЗ-0009", project: "614К.1", item: "КБ9", name: "Кабель", position: 1,
+      assembly_quantity: 10, blank_quantity: "10", operation_quantity: "10", cables_per_assembly: 1, cut_length_mm: null, labels: [],
+      good: "0", defects: "0", membership_state: "active", state: "assigned", operator_ids: [fitter.user.id],
+      planned_start: "2026-09-23T09:00:00+03:00", planned_finish: "2026-09-23T10:00:00+03:00", norm_seconds: 3600, boxes: [], etk_url: "" }],
+  }) as unknown as CuttingGroup;
+
   it("MYOPS-01: полоса и окно сдачи показывают один остаток сервера (37), «из 97» и строку о браке выше", async () => {
     const lossy: ProductionOperation = { ...operation, required_quantity: "100", reachable_quantity: "97", lost: "3", remaining: "37",
       fact: { good: "60", defect: "0", processed: "60" }, readiness: { ...operation.readiness!, losses: loss } };
@@ -727,14 +736,7 @@ describe("обход 17.12: «Задания» оператора", () => {
     expect([...row.querySelectorAll(".mo-col-qty")].map((cell) => cell.textContent)).toEqual(["37", "2"]);
   });
   it("MYOPS-12: окно группы из «Дальше» — с заголовком и ×, × закрывает", async () => {
-    const group = {
-      id: "group-2", number: "РЗ-0002", version: 1, recipe_version: 1, recipe_key: "r", kind: "labels", project: "614К.1", site: "ЦАР",
-      state: "open", membership_frozen: false, planned_start: "2026-09-23T09:00:00+03:00", planned_finish: "2026-09-23T10:00:00+03:00", norm_seconds: 3600,
-      rows: [{ id: "m-1", task_id: "t-9", operation_id: "o-9", task_version: 1, task_number: "ПЗ-0009", project: "614К.1", item: "КБ9", name: "Кабель", position: 1,
-        assembly_quantity: 10, blank_quantity: "10", operation_quantity: "10", cables_per_assembly: 1, cut_length_mm: null, labels: [],
-        good: "0", defects: "0", membership_state: "active", state: "assigned", operator_ids: [fitter.user.id],
-        planned_start: "2026-09-23T09:00:00+03:00", planned_finish: "2026-09-23T10:00:00+03:00", norm_seconds: 3600, boxes: [], etk_url: "" }],
-    } as unknown as CuttingGroup;
+    const group = labelGroup();
     shop();
     const inner = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;
     vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => String(input) === "/api/production/my"
@@ -746,5 +748,33 @@ describe("обход 17.12: «Задания» оператора", () => {
     expect(within(dialog).getByRole("heading", { level: 2, name: /группа РЗ-0002/ })).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /группа РЗ-0002/ })).not.toBeInTheDocument());
+  });
+  it("простой группы, начатый до «Начать», держит в «Сейчас» группу, а не другой ПФ того же задания; простой своей работы — как прежде", async () => {
+    const group = labelGroup();
+    // Другой ПФ того же задания, что и строка группы (t-9), — без группы стал бы «Сейчас» по task_id простоя.
+    const sibling: ProductionTask = { ...task, id: "t-9", number: "ПЗ-0009", operations: [{ ...operation, id: "o-other", stage: "Монтаж ветви" }] };
+    const downtime = (operationId: string, taskId: string) => ({ id: `d-${operationId}`, task_id: taskId, operation_id: operationId, operator_id: fitter.user.id,
+      operator_name: "Оператор", whole_task: false, reason: "material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:00:00+03:00",
+      started_by_name: "Оператор", ended_at: null, ended_by_name: "", open: true, seconds: 60, project: "614К.1", task_number: "ПЗ-0009", item: "КБ9", stage: "" });
+    for (const [down, expectGroup] of [[downtime("o-9", "t-9"), true], [downtime("o-other", "t-9"), false]] as const) {
+      shop();
+      const inner = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+        const path = String(input);
+        if (path === "/api/production/my") return json({ tasks: [task, sibling], cutting_groups: [group] });
+        if (path === "/api/production/downtime/open") return json({ downtimes: [down] });
+        return inner(input, init);
+      });
+      const view = render(<ProductionPage principal={fitter} mine />);
+      if (expectGroup) {
+        await waitFor(() => expect(view.container.querySelector(".mo-now-group")).not.toBeNull());
+        expect(view.container.querySelector("section.mo-now")).toBeNull();
+      } else {
+        await waitFor(() => expect(view.container.querySelector("section.mo-now.stopped")).not.toBeNull());
+        expect(view.container.querySelector("section.mo-now")).toHaveTextContent("Монтаж ветви");
+      }
+      view.unmount();
+      vi.restoreAllMocks();
+    }
   });
 });

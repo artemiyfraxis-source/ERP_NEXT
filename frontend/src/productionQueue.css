@@ -217,10 +217,10 @@ table.mo-table { table-layout: fixed; }
 .mo-table .mo-col-time { width: 72px; white-space: normal; }
 .mo-table-done .mo-col-time { width: 104px; white-space: nowrap; }
 .mo-table .mo-col-kb { width: 15%; white-space: normal; overflow-wrap: anywhere; }
-.mo-table .mo-col-op { overflow-wrap: anywhere; }
-.mo-table .mo-col-state { width: 32%; overflow-wrap: anywhere; }
+.mo-table .mo-col-op { white-space: normal; overflow-wrap: anywhere; }
+.mo-table .mo-col-state { width: 32%; white-space: normal; overflow-wrap: anywhere; }
 .mo-table-done .mo-col-qty { width: 128px; }
-.mo-state-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.mo-state-text { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 /* Норма операции не задана: окно плана нулевой длины — не «план истёк», а серая пометка под временем (MYOPS-18). */
 .mo-no-norm { display: block; font-size: 11px; font-weight: 400; line-height: 1.2; color: var(--muted-foreground); white-space: normal; }
 /* Брак выше по графу (MYOPS-01): почему «из 97», а не «из 100» — строкой в полосе «Сейчас» и в окне сдачи. */
