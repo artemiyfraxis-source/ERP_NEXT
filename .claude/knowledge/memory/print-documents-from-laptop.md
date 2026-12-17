@@ -15,6 +15,10 @@ copies=1&color=false&idempotency_key=…` with multipart field `file` (one PDF �
 then `GET /api/stock/devices/prints/{id}` until `spooled`. One combined PDF = one job, pages stay in order.
 
 - Project drawings are attached to the КБ in the ERP project card (663К.2: 18 КБ × 2 PDF) — no Drive access needed.
+- **Passports and multi-page documents go DOUBLE-SIDED** (owner 17.12.2026, after a one-sided passport: «двухсторонняя
+  печать епт»). The ERP upload print has «С двух сторон» (parameter `duplex`, #1486), on by default for 2+ pages. For
+  colour on the Canon: ssh to the bench PC (the Canon hangs on it, not on the ОТК PC) and run the print agent's SumatraPDF
+  with `-print-to "<queue>" -print-settings "duplexlong,color" -silent`, then check `Get-PrintJob`.
 - Owner wants drawings on **A4** (A3 sheets scaled down), black-and-white, sorted КБ1 → КБ n.
 
 What did NOT work the same day:
