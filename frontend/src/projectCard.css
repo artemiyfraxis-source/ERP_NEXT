@@ -72,3 +72,5 @@ tr.kb-off > td, .kit-spec.kb-off > p { color: var(--muted-foreground); }
 .kit-sostav .kb-act-button { color: var(--muted-foreground); text-decoration: none; }
 .kit-sostav tr:hover .kb-act-button, .kit-sostav .kb-act-button:focus-visible { color: var(--primary); text-decoration: underline; }
 @media (pointer: coarse) { .kit-sostav .kb-act-button { min-height: 44px; } .kb-off-mark { line-height: 24px; } }
+/* История: многострочный комментарий остаётся многострочным (PRJ-21); длинное слово без пробелов не растягивает строку. */
+.kit-journal-list li > span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

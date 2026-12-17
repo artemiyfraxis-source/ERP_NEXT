@@ -6,6 +6,32 @@ import { UNSAVED_QUESTION } from "./ProjectWindow";
 import { StatusChip } from "./StatusChip";
 import { statusTone } from "./statusTone";
 
+const MENU_ITEMS = "button:not(:disabled)[role^='menuitem'], a[role='menuitem']";
+
+/** Пункты меню, на которые встаёт фокус стрелками: доступные кнопки и ссылки `menuitem*`. */
+function menuItems(menu: HTMLElement | null): HTMLElement[] {
+  return menu ? Array.from(menu.querySelectorAll<HTMLElement>(MENU_ITEMS)) : [];
+}
+
+/** Фокус на первый пункт открытого меню (мышью и с клавиатуры одинаково): без этого стрелки идут мимо меню (PRJ-25). */
+export function focusFirstMenuItem(menu: HTMLElement | null) {
+  if (!menu || menu.contains(document.activeElement)) return;
+  menuItems(menu)[0]?.focus({ preventScroll: true });
+}
+
+/** ↑ ↓ Home End по пунктам меню по кругу; в поле ввода внутри меню (причина блокера) клавиши остаются полю. */
+export function menuArrowKeys(menu: HTMLElement | null, event: { key: string; target: EventTarget; preventDefault: () => void }) {
+  const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+  if (!keys.includes(event.key) || !(event.target instanceof HTMLElement) || !event.target.matches(MENU_ITEMS)) return;
+  const items = menuItems(menu);
+  if (!items.length) return;
+  const at = items.indexOf(event.target);
+  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+    : event.key === "ArrowDown" ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
+  event.preventDefault();
+  items[next].focus();
+}
+
 /** Запасной список этапов — только когда экран не передал свой (порядок этапов ведёт сервер: `stages` плана и карточки). */
 const FALLBACK_STAGES = ["Новый", "В работе", "Готово", "ОТК", "ОТК пройден", "Принято складом", "Упаковано", "Отгружено"];
 export const PROJECT_TERMINALS = ["Отменён"];
@@ -117,6 +143,8 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
     setOpen(false);
   }
   useEffect(() => { if (!open) setDiscarding(false); }, [open]);
+  // Первый пункт — в фокус при открытии; плавающее меню до расстановки скрыто (visibility), поэтому ждём `place`.
+  useEffect(() => { if (open && (!floating || place)) focusFirstMenuItem(menu.current); }, [open, floating, place]);
   // Плавающее меню: под кнопкой, у нижнего края окна — над ней; прокрутка и смена размера закрывают его.
   useLayoutEffect(() => {
     if (!floating || !open || !box.current || !menu.current) { setPlace(undefined); return; }
@@ -184,7 +212,8 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
     </button>
     {marks}
     {blockChip}
-    {open && <div className="proj-status-menu" ref={menu} style={floating ? place ?? { visibility: "hidden" } : undefined} role="menu" aria-label={`Статус проекта ${project}`} onClick={keep}>
+    {open && <div className="proj-status-menu" ref={menu} style={floating ? place ?? { visibility: "hidden" } : undefined} role="menu" aria-label={`Статус проекта ${project}`} onClick={keep}
+      onKeyDown={(event) => menuArrowKeys(menu.current, event)}>
       <div className="psm-head">Этап</div>
       <div className="psm-row">
         {stages.map((stage) => <button type="button" key={stage} role="menuitemradio" aria-checked={stage === status} disabled={busy}

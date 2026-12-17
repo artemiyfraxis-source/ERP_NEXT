@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { BoardTask, ProductionOperator, ProductionShift } from "./api";
-import { fastestFor, pfKey, pfKits, pfNodes, pfSchemeInput, pfSources } from "./pfGraph";
+import { fastestFor, pfKey, pfKits, pfNodes, pfPrecedence, pfSchemeInput, pfSources, pfUpstream } from "./pfGraph";
 import type { PfNode, PlanContext } from "./resourceBoardTypes";
+import fixture from "./pfPlanFixture.json";
+import { serverMoment } from "./masterBoardModel";
 
 const SHIFT: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30", breaks: [["13:00", "13:30"]], effective_hours: "8" };
 // Вторник 08.12.2026, 09:00 (местное время).
@@ -174,4 +176,118 @@ it("pfSources: blocks without inputs that feed something", () => {
   const nodes = pfNodes(task(DIAMOND), plan());
   expect([...pfSources(nodes)]).toEqual(["a"]);
   expect(pfSources(pfNodes(task([{ id: "x", position: 1, code: "CUT", inputs: [] }]), plan())).size).toBe(0);
+});
+
+describe("порядок ПФ (PROD-04) и норма на штуку (PROD-06)", () => {
+  const slot = (start: number, finish: number) => ({ operatorId: "p1", operatorName: "П", start, finish, quantity: null });
+  const base = { taskId: "t", techcardId: null, title: "Э", ops: "", seconds: 600, final: false, level: 0, state: "free" as const, slots: [] };
+  const node = (key: string, position: number, inputs: string[], over: Partial<PfNode> = {}): PfNode => ({ ...base, key, position, inputs, ...over });
+
+  it("pfUpstream — все ПФ выше по схеме, как upstream_ids на сервере", () => {
+    const nodes = [node("a", 1, []), node("b", 2, ["a"]), node("c", 3, ["b"])];
+    expect([...pfUpstream("c", nodes)].sort()).toEqual(["a", "b"]);
+    expect(pfUpstream("a", nodes).size).toBe(0);
+  });
+
+  const task = (nodes: PfNode[], batch: number | null = null, quantity = 50) => ({
+    id: "t", quantity, operations: nodes.map((item) => ({ id: item.key, position: item.position, inputs: item.inputs.map((input) => ({ operation_id: input, transfer_batch: batch == null ? null : String(batch) })) })),
+  }) as unknown as BoardTask;
+  const calendar = { shift: SHIFT, holidays: [] as string[] };
+  const day = (hhmm: string) => new Date(`2026-12-08T${hhmm}:00`).getTime();
+  const pair = (consumerStart: string, consumerFinish: string, over: Partial<PfNode> = {}) => [
+    node("a", 1, [], { state: "assigned", slots: [{ ...slot(day("09:00"), day("11:00")), quantity: 50 }] }),
+    node("b", 2, ["a"], { state: "assigned", slots: [{ ...slot(day(consumerStart), day(consumerFinish)), quantity: 50 }], ...over }),
+  ];
+
+  it("pfPrecedence: потребитель раньше конца входа и вход без плана — в статусе, выполненный вход не мешает", () => {
+    const hour = 3600_000;
+    const nodes = [
+      node("a", 1, [], { state: "assigned", slots: [slot(NOW + 8 * hour, NOW + 10 * hour)] }),
+      node("b", 2, ["a"], { state: "assigned", slots: [slot(NOW + 7 * hour, NOW + 8 * hour)] }),
+      node("c", 3, [], {}),
+      node("d", 4, ["c"], { state: "assigned", slots: [slot(NOW, NOW + hour)] }),
+      node("e", 5, [], { state: "done", slots: [slot(NOW + 20 * hour, NOW + 21 * hour)] }),
+      node("f", 6, ["e"], { state: "assigned", slots: [slot(NOW, NOW + hour)] }),
+    ];
+    const status = pfPrecedence(nodes, task(nodes));
+    expect(status.get("b")?.[0].text).toMatch(/^ПФ 2 раньше входа: ПФ 1 будет готов \d\d\.\d\d \d\d:\d\d$/);
+    expect(status.get("d")?.map((note) => note.text)).toEqual(["Вход ПФ 3 ещё не назначен — ПФ 4 может встать раньше входа"]);
+    expect(status.has("a") || status.has("f")).toBe(false);
+  });
+
+  it("партия целиком: старт ровно в конец входа — без заметки, на минуту раньше — одна заметка (календарь не нужен)", () => {
+    expect(pfPrecedence(pair("11:00", "12:00"), task(pair("11:00", "12:00"))).size).toBe(0);
+    const early = pair("10:59", "11:59");
+    const status = pfPrecedence(early, task(early));
+    expect([...status.values()].flat()).toHaveLength(1);
+  });
+
+  it("партия 10 из 50: потребитель вправе начать раньше конца входа; граница — минута (как dispatch.ready_by_input)", () => {
+    // Вход 09:00–11:00 (7200 с), первая партия — 1440 с → 09:24; потребитель 1 ч: хвост 3600 − 720 = 2880 с → не раньше 11:00 − 48 мин = 10:12.
+    const ok = pair("10:12", "11:12");
+    expect(pfPrecedence(ok, task(ok, 10), calendar).size).toBe(0);
+    const early = pair("10:11", "11:11");
+    expect([...pfPrecedence(early, task(early, 10), calendar).values()].flat()).toHaveLength(1);
+    // Без календаря партию меньше входа не решить — метки нет, а не ложная красная.
+    expect(pfPrecedence(early, task(early, 10)).size).toBe(0);
+  });
+
+  it("вход сдан полностью, но не закрыт (сдано ≥ нужного) — готов, как на сервере (stage_done)", () => {
+    const rows = [{ id: "x", position: 1, stage: "Резка", norm_seconds: 60, required_quantity: "10", fact: { good: "8", defect: "2", processed: "10" }, shares: [{ operator_id: "p", planned_start: "2026-12-08T09:00:00", planned_finish: "2026-12-08T10:00:00" }] }];
+    const parsed = pfNodes({ id: "t", techcard_id: "tc", quantity: 10, pending: false, operations: rows } as unknown as BoardTask, { operators: [{ id: "p", name: "П" }], tasks: [], shift: SHIFT, holidays: [], absences: [], skills: [], now: NOW } as unknown as PlanContext);
+    expect(parsed[0].state).toBe("done");
+  });
+
+  it("pfSchemeInput: наладка не делится на тираж — штучная норма стоит при любом тираже", () => {
+    const nodes = [node("a", 1, [], { seconds: 600 + 90 * 100, final: true })];
+    const [block] = pfSchemeInput(nodes, 100, new Set(), new Map([["a", 600]])).route.blocks;
+    expect(block.unit_minutes).toBeCloseTo(1.5);
+  });
+});
+
+// Фикстура `pfPlanFixture.json` — вывод самого сервера (авторасчёт задания из двух ПФ, `/api/production/tasks`): без партии
+// (стрелка «целиком», окно через обед), с партией 25 (внахлёст, окно через обед) и с партией 500 на 6000 шт (окно через выходные 26–27.09).
+describe("порядок ПФ по плану, посчитанному сервером (PROD-04)", () => {
+  interface Case {
+    quantity: number;
+    shift: unknown;
+    holidays: string[];
+    operations: Array<{ id: string; position: number; inputs: Array<{ id: string; batch: string | null }>; shares: Array<{ start: string; finish: string; quantity: number | null }> }>;
+  }
+  const plans = fixture as unknown as Record<"whole" | "batch" | "weekend", Case>;
+  const build = (plan: Case, earlierMinutes = 0, calendar = true) => {
+    const ops = plan.operations;
+    const nodes: PfNode[] = ops.map((operation, index) => {
+      const shift = index === ops.length - 1 ? earlierMinutes * 60_000 : 0;
+      return {
+        key: operation.id, taskId: "t", techcardId: null, position: operation.position, title: `Э${operation.position}`, ops: "", seconds: 600,
+        inputs: operation.inputs.map((input) => input.id), final: index === ops.length - 1, level: index, state: "assigned" as const,
+        slots: operation.shares.map((share) => ({
+          operatorId: "p", operatorName: "П", quantity: share.quantity, start: serverMoment(share.start)! - shift, finish: serverMoment(share.finish)! - shift,
+        })),
+      };
+    });
+    const task = { id: "t", quantity: plan.quantity, operations: ops.map((operation) => ({
+      id: operation.id, position: operation.position, inputs: operation.inputs.map((input) => ({ operation_id: input.id, transfer_batch: input.batch })),
+    })) } as unknown as BoardTask;
+    return pfPrecedence(nodes, task, calendar ? { shift: plan.shift as unknown as ProductionShift, holidays: plan.holidays } : undefined);
+  };
+
+  // Сервер ставит потребителя на целую минуту ВВЕРХ от «разрешённого» момента, а длительности округляет на часах: у случая «batch»
+  // разрешённый старт 14:44:34 (вход 12:49–17:08 по 25 из 400, хвост потребителя 2 ч 23 м 26 с от конца входа), сервер поставил 14:46.
+  // «Минута раньше разрешённого» (целая минута 14:45 − 1) — это на 2 минуты раньше плана сервера; у остальных случаев запаса нет.
+  const EARLIER = { whole: 1, batch: 2, weekend: 1 } as const;
+  for (const name of ["whole", "batch", "weekend"] as const) {
+    it(`${name}: план сервера — ноль меток, потребитель на минуту раньше разрешённого — одна`, () => {
+      expect(build(plans[name]).size).toBe(0);
+      const marks = [...build(plans[name], EARLIER[name]).values()].flat();
+      expect(marks).toHaveLength(1);
+      expect(marks[0].text).toContain("раньше входа");
+    });
+  }
+
+  it("без календаря партия меньше входа не помечается (нет ложной красной), «целиком» — помечается", () => {
+    expect(build(plans.batch, 1, false).size).toBe(0);
+    expect(build(plans.whole, 1, false).size).toBe(1);
+  });
 });
