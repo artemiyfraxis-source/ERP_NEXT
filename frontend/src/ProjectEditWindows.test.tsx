@@ -36,6 +36,23 @@ describe("project edit windows", () => {
     expect(saved).toHaveBeenCalled();
   });
 
+  it("«Дедлайн»: первый срок — причина необязательна; дата в прошлом — предупреждение и второе нажатие", async () => {
+    const close = vi.fn();
+    render(<DeadlineWindow project="713К.4" current={null} close={close} saved={vi.fn()} />);
+    expect(screen.getByText("Откуда срок (необязательно)")).toBeTruthy();
+    expect(screen.queryByLabelText("Почему сдвинули")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Станет"), { target: { value: "2026-01-01" } });
+    expect(screen.getByLabelText("Станет")).toHaveAttribute("min");
+    expect(screen.getByRole("alert")).toHaveTextContent("Дата уже прошла — проект сразу станет просроченным");
+    fireEvent.click(screen.getByRole("button", { name: "Поставить 01.01.2026" }));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(document.getElementById("deadline-reason-error")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Всё равно поставить 01.01.2026" }));
+    await waitFor(() => expect(close).toHaveBeenCalled());
+    const [, init] = vi.mocked(fetch).mock.calls[0];
+    expect(JSON.parse(String(init?.body))).toEqual({ kind: "deadline", text: "", deadline: "2026-01-01" });
+  });
+
   it("«с погрешностями» спрашивает текст окном ERP, а не системным prompt", async () => {
     const prompt = vi.spyOn(window, "prompt");
     const save = vi.fn(async () => undefined);

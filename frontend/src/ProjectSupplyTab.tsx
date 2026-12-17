@@ -7,6 +7,9 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { CANDIDATE_LEGEND, candidateTone, matchText } from "./stockCandidates";
 import { supplyApi, type SupplyLine } from "./supplyApi";
 import { message } from "./projectsShared";
+import { formatQty } from "./format";
+import { serverDay } from "./serverTime";
+import "./projectSupply.css";
 
 /* «Стадия» одним словом (владелец 12.10.2026): счётчики сверху идут в том же порядке и тех же цветах. */
 const SUPPLY_STATES: Array<[key: string, label: string, tone: string]> = [
@@ -14,6 +17,13 @@ const SUPPLY_STATES: Array<[key: string, label: string, tone: string]> = [
   ["stock", "Со склада", "info"], ["kitting", "В комплектации", "ok"], ["issued", "Выдано в производство", "ok"],
   ["received", "Принято на склад", "ok"],
 ];
+
+/* Ширина экрана: ниже 1600 px разбивка «Без ГРН / В закупке / В комплектации» скрыта (она в «Колонки»). */
+const WIDE_SCREEN = 1600;
+/* «КБ1, КБ2, КБ3»; больше трёх — «КБ1, КБ2 +38», полный список — в подсказке. */
+export function kbsText(kbs: string[]): string {
+  return kbs.length > 3 ? `${kbs.slice(0, 2).join(", ")} +${kbs.length - 2}` : kbs.join(", ");
+}
 
 type Maybe = { items: FulfillmentCandidate[]; more: number };
 
@@ -28,7 +38,12 @@ export function SupplyTab({ project, canOrder, canSeeStock, deadline }: {
   const [lines, setLines] = useState<SupplyLine[] | null>(null);
   const [error, setError] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [until, setUntil] = useState((deadline || "").slice(0, 10));
+  const today = serverDay(new Date());
+  // Прошедший дедлайн проекта в «Срок закупки» не подставляем: сервер такой срок отклонит.
+  const deadlinePast = Boolean(deadline) && (deadline || "").slice(0, 10) < today;
+  const [until, setUntil] = useState(deadline && !deadlinePast ? deadline.slice(0, 10) : "");
+  const untilPast = Boolean(until) && until < today;
+  const [narrow] = useState(() => typeof window !== "undefined" && Boolean(window.matchMedia?.(`(max-width: ${WIDE_SCREEN - 1}px)`).matches));
   const [ordering, setOrdering] = useState(false);
   const [result, setResult] = useState<{ text: string; bad: boolean } | null>(null);
   // «Возможно есть»: one request for the positions short of stock; a failure leaves the column empty.
@@ -56,6 +71,8 @@ export function SupplyTab({ project, canOrder, canSeeStock, deadline }: {
   const chosen = shortLines.filter((line) => picked.has(lineKey(line)));
   const count = chosen.length || shortLines.length;
   const zeroDash = (value: string) => Number(value) ? value : "—";
+  // Единица внутри числа («40 шт»): колонки «Ед.» на экране нет.
+  const qty = (value: string, line: SupplyLine) => Number(value) ? formatQty(value, line.unit) : "—";
   // «Готово · без ГРН»: партию к строке привязывает её закупщик — подсказка говорит, где.
   const grnHint = (line: SupplyLine) => {
     const row = line.rows.find((item) => item.status.endsWith("без ГРН"));
@@ -63,6 +80,8 @@ export function SupplyTab({ project, canOrder, canSeeStock, deadline }: {
   };
   const stateHint = (line: SupplyLine) => [line.state_hint, line.rows.length ? `Цепочка: ${line.stage}` : "", grnHint(line)]
     .filter(Boolean).join("\n");
+  // «Не хватает» без числа: число — в колонке «Не хватает» и в подсказке.
+  const stageText = (line: SupplyLine) => line.state === "short" ? "Не хватает" : line.state_label || line.stage;
   const offered = (line: SupplyLine) => (isShort(line) && maybe ? maybe.get(line.art) : undefined);
   const candTone = (line: SupplyLine) => {
     const found = offered(line);
@@ -97,21 +116,21 @@ export function SupplyTab({ project, canOrder, canSeeStock, deadline }: {
       render: (line: SupplyLine) => isShort(line)
         ? <label className="sel-hit"><input type="checkbox" aria-label={`Заказать ${choiceLabel(line)}`} checked={picked.has(lineKey(line))} onChange={(event) => toggle(lineKey(line), event.target.checked)} /></label>
         : null }] : []),
-    { key: "art", title: "Артикул КД", width: 170, wrap: true, value: (line) => line.art, render: (line) => <strong>{choiceLabel(line)}</strong> },
+    { key: "art", title: "Артикул КД", width: 130, wrap: true, value: (line) => line.art, render: (line) => <strong>{choiceLabel(line)}</strong> },
     // Источник имени — подсказкой (справочник / склад / спецификация / сайт); без имени — «—» и почему.
-    { key: "name", title: "Наименование", width: 260, value: (line) => line.name, wrap: true,
+    { key: "name", title: "Наименование", width: 210, value: (line) => line.name, wrap: true,
       render: (line) => line.name
         ? <span title={line.name_hint || undefined}>{line.name}</span>
         : <span className="supply-unknown" title={line.name_hint || undefined}>— <small>артикул неизвестен</small></span> },
     // «Стадия» одним словом сразу за именем (владелец 12.10.2026): цифры за ней — в подсказке.
-    { key: "stage", title: "Стадия", width: 165, wrap: true, filter: true, value: (line) => line.state_label || line.stage,
-      render: (line) => <span className={`tone-${line.state_tone || "neutral"}`} title={stateHint(line) || undefined}>{line.state_label || line.stage}</span> },
-    { key: "need", title: "Нужно", width: 72, value: (line) => line.need, numeric: true },
-    { key: "free", title: "Свободно", width: 90, value: (line) => zeroDash(line.free), numeric: true, hint: "Свободно на складе, с резервами самого проекта" },
+    { key: "stage", title: "Стадия", width: 110, wrap: true, filter: true, value: (line) => stageText(line),
+      render: (line) => <span className={`tone-${line.state_tone || "neutral"}`} title={stateHint(line) || undefined}>{stageText(line)}</span> },
+    { key: "need", title: "Нужно", width: 84, value: (line) => line.need, numeric: true, render: (line) => qty(line.need, line) },
+    { key: "free", title: "Свободно", width: 84, value: (line) => zeroDash(line.free), numeric: true, render: (line) => qty(line.free, line), hint: "Свободно на складе, с резервами самого проекта" },
     // Ключевые — до «Возможно есть» (влезают в 16"), разбивка «Без ГРН / В закупке / В комплектации» — за ней.
     { key: "short", title: "Не хватает", width: 100, value: (line) => zeroDash(line.short), numeric: true,
-      render: (line) => isShort(line) ? <strong className="tone-danger">{line.short}</strong> : <span className="muted">—</span> },
-    ...(canSeeStock ? [{ key: "maybe", title: "Возможно есть", width: 200, wrap: true,
+      render: (line) => isShort(line) ? <strong className="tone-danger">{qty(line.short, line)}</strong> : <span className="muted">—</span> },
+    ...(canSeeStock ? [{ key: "maybe", title: "Возможно есть", width: 190, wrap: true,
       hint: "Партии склада, которые могут быть этой позицией: тот же артикул или похожий",
       value: (line: SupplyLine) => offered(line)?.items[0]?.grn ?? "",
       render: (line: SupplyLine) => {
@@ -126,15 +145,16 @@ export function SupplyTab({ project, canOrder, canSeeStock, deadline }: {
           <small>{matchText(best)} · {best.warehouse}{others > 0 ? ` · ещё ${others}` : ""}</small>
         </span>;
       } }] : []),
-    { key: "off_book", title: "Без ГРН", width: 76, value: (line) => zeroDash(line.off_book || "0"), numeric: true, hint: "Закупка отметила «Есть на складе, без ГРН»: лежит на полке, но не заведено в партию и не в резерве" },
-    { key: "ordered", title: "В закупке", width: 84, value: (line) => zeroDash(line.ordered), numeric: true, hint: "Заявки и строки закупки проекта, ещё не принятые" },
-    { key: "kitted", title: "В комплектации", width: 132, value: (line) => zeroDash(line.kitted), numeric: true, hint: "В резерве или выдано по комплектации проекта" },
-    { key: "unit", title: "Ед.", width: 48, value: (line) => line.unit },
-    { key: "kbs", title: "КБ", width: 72, wrap: true, value: (line) => line.kbs.join(" · ") },
+    { key: "off_book", title: "Без ГРН", width: 90, hidden: narrow, value: (line) => zeroDash(line.off_book || "0"), numeric: true, render: (line) => qty(line.off_book || "0", line), hint: "Закупка отметила «Есть на складе, без ГРН»: лежит на полке, но не заведено в партию и не в резерве" },
+    { key: "ordered", title: "В закупке", width: 96, hidden: narrow, value: (line) => zeroDash(line.ordered), numeric: true, render: (line) => qty(line.ordered, line), hint: "Заявки и строки закупки проекта, ещё не принятые" },
+    { key: "kitted", title: "В комплектации", width: 140, hidden: narrow, value: (line) => zeroDash(line.kitted), numeric: true, render: (line) => qty(line.kitted, line), hint: "В резерве или выдано по комплектации проекта" },
+    { key: "unit", title: "Ед.", width: 48, hidden: true, export: true, value: (line) => line.unit },
+    { key: "kbs", title: "КБ", width: 110, value: (line) => line.kbs.join(" · "),
+      render: (line) => <span title={line.kbs.length > 3 ? line.kbs.join(", ") : undefined}>{kbsText(line.kbs)}</span> },
     { key: "rows", title: "Строк", width: 64, hidden: true, value: (line) => line.rows.length || "—", numeric: true },
   ];
 
-  return <div className="kit-pane">
+  return <div className="kit-pane supply-pane">
     {/* Счётчики одной строкой (аудит 10.10, ПР-8): число — цветом своего тона, ноль — серым. */}
     <dl className="kit-supply-summary" aria-label="Итог по снабжению">
       {SUPPLY_STATES.map(([key, label, toneName]) => {
@@ -156,9 +176,11 @@ export function SupplyTab({ project, canOrder, canSeeStock, deadline }: {
       label="Снабжение проекта"
       exportName={`Снабжение ${project}`}
       toolbar={canOrder ? <>
-        <label className="check-inline">Срок закупки <input type="date" aria-label="Срок закупки" value={until} onChange={(event) => setUntil(event.target.value)} /></label>
-        <button type="button" className="primary small" disabled={ordering || !count || !until} onClick={() => void order()}
-          title={until ? undefined : "Укажите срок закупки"}>
+        <label className="check-inline">Срок закупки <input type="date" aria-label="Срок закупки" min={today} aria-invalid={untilPast} value={until} onChange={(event) => setUntil(event.target.value)} /></label>
+        {untilPast ? <span className="supply-deadline-note tone-danger" role="alert">Срок закупки уже прошёл — укажите сегодняшнюю или более позднюю дату.</span>
+          : !until && deadlinePast ? <span className="supply-deadline-note tone-warn">Дедлайн проекта уже прошёл — укажите срок.</span> : null}
+        <button type="button" className="primary small" disabled={ordering || !count || !until || untilPast} onClick={() => void order()}
+          title={untilPast ? "Срок закупки уже прошёл" : until ? undefined : "Укажите срок закупки"}>
           {ordering ? "Оформляю заявки…" : `Заказать недостающее (${count})`}
         </button>
       </> : undefined}
