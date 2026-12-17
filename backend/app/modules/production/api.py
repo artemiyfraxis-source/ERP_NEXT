@@ -103,7 +103,7 @@ from .execution import (
 )
 from .marking_sources import serial_designation
 from .workload import in_shift
-from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentCategory, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, ProductionBox, ProductionOutput, WorkSession
+from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentCategory, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, OverInputsRefused, ProductionBox, ProductionOutput, WorkSession
 from .instrument_validity import shown_status, stored_due, validity_of
 from .instrument_serials import InstrumentSerialContext, in_house_serial_number
 from .norm_fact import COUNTED_SINCE, counted_window
@@ -290,6 +290,8 @@ class SubmitWorkPayload(BaseModel):
     defect_description: str = Field(default="", max_length=5000)
     # «Продолжаю эту работу»: после сдачи сразу новая работа той же операции с оставшимися штуками входных коробок.
     continue_work: bool = False
+    # Сдача больше, чем во взятых коробках, подтверждена в окне; без неё — отказ с тем, что в коробках сейчас.
+    over_inputs: bool = False
 
 
 class ManualOutputPayload(BaseModel):
@@ -309,6 +311,8 @@ class CorrectBoxPayload(BoxVersionPayload):
     defect_quantity: NonnegativeDecimal = Decimal("0")
     defect_character: str = Field(default="", max_length=255)
     defect_description: str = Field(default="", max_length=5000)
+    # Исправление вверх сверх входных коробок подтверждено (как `over_inputs` сдачи).
+    over_inputs: bool = False
 
 
 class ReturnBoxPayload(BoxVersionPayload):
@@ -797,6 +801,12 @@ def _output_result(output: ProductionOutput) -> dict:
 def _execution(operation):
     try:
         return operation()
+    except OverInputsRefused as error:
+        # Разобранный отказ (как `kitset_api` `already`): окна узнают его по коду; текст — в `message`.
+        raise HTTPException(status_code=422, detail={
+            "code": error.code, "message": str(error),
+            "available": _number(error.available), "requested": _number(error.requested),
+        }) from error
     except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except ConcurrentProductionUpdate as error:
@@ -1746,7 +1756,7 @@ def submit_execution(session_id: UUID, payload: SubmitWorkPayload, principal: An
         good_quantity=payload.good_quantity, defect_quantity=payload.defect_quantity,
         defect_character=payload.defect_character,
         defect_description=payload.defect_description, continue_work=payload.continue_work,
-        performer=performer, idempotency_key=_replay_key(idempotency_key),
+        over_inputs=payload.over_inputs, performer=performer, idempotency_key=_replay_key(idempotency_key),
     ), uow_factory()))
     return {
         "session": _session_result(session), "box": _box_result(box),
@@ -1841,7 +1851,7 @@ def correct_execution_box(box_id: UUID, payload: CorrectBoxPayload, principal: A
         output_id=payload.output_id, good_quantity=payload.good_quantity,
         defect_quantity=payload.defect_quantity,
         defect_character=payload.defect_character,
-        defect_description=payload.defect_description,
+        defect_description=payload.defect_description, over_inputs=payload.over_inputs,
     ), uow_factory()))
     return {
         "box": _box_result(box), "output": _output_result(output),

@@ -8,7 +8,12 @@ import { buildPrintDocumentHtml, openPrintDocument } from "./print";
 import { captureQueueRefresh } from "./test/queueRefresh";
 
 vi.mock("./print", async (original) => ({ ...await original<typeof import("./print")>(), openPrintDocument: vi.fn() }));
-afterEach(() => vi.restoreAllMocks());
+// Открытые простои (простой группы до «Начать») — без запроса: тесты считают свои запросы.
+const openDowntimes = vi.hoisted(() => ({ items: [] as unknown[], refresh: 0 }));
+vi.mock("./downtimeApi", async (original) => ({ ...await original<typeof import("./downtimeApi")>(),
+  useOpenDowntimes: () => ({ items: openDowntimes.items, error: "" }),
+  refreshOpenDowntimes: () => { openDowntimes.refresh += 1; return Promise.resolve(); } }));
+afterEach(() => { vi.restoreAllMocks(); openDowntimes.items = []; openDowntimes.refresh = 0; });
 
 const group: CuttingGroup = {
   id: "group-1", number: "РЗ-0001", version: 1, recipe_version: 1, recipe_key: "recipe", project: "708К.", site: "ЦАР",
@@ -26,6 +31,8 @@ const group: CuttingGroup = {
     boxes: [], etk_url: `/api/production/my/tasks/task-${index}/operations/op-${index}/etk`,
   })),
 };
+/** Факты полосы группы по порядку: «Осталось…» крупно, затем остальные. */
+const facts = () => Array.from(document.querySelectorAll(".mo-now-facts dd")).map((cell) => cell.textContent);
 const ranges = Object.fromEntries(group.rows.map((row) => [row.id, { first: 1, last: 15 }]));
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const plain = (rows: CuttingGroup["rows"]) => rows.map((row) => ({ ...row, labels: [] }));
@@ -39,16 +46,20 @@ it("starts one group and renders a working timer with separate PF and blank quan
   render(<CuttingGroupCard group={group} readOnly={false} renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Инструкция" }));
   expect(screen.getByRole("heading", { name: "Резка · 708К. · ПФ 1 Заготовки · 4 КБ" })).toBeTruthy();
-  expect(screen.getByText("РЗ-0001 · ЦАР")).toBeTruthy();
+  expect(document.querySelector(".mo-now-sub")).toHaveTextContent("РЗ-0001 · ЦАР · КБ1, КБ2, КБ3, КБ4 · план");
   expect(screen.getAllByRole("button", { name: "Начать" })).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Начать" })).toBeEnabled();
-  expect(screen.getByRole("button", { name: "Брак…" })).toBeDisabled();
-  expect(screen.getAllByRole("button", { name: "Брак…" })).toHaveLength(1);
-  expect(screen.getAllByRole("button", { name: "Простой" })).toHaveLength(1);
+  // Редизайн 17.12: до «Начать» одна главная — «Начать»; «Брак…» появляется у начатой группы.
+  expect(screen.queryByRole("button", { name: "Брак…" })).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Простой…" })).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Простой…" })).toBeEnabled();
   expect(screen.getAllByRole("row")).toHaveLength(5);
   expect(screen.getAllByText("60")).toHaveLength(4);
   fireEvent.click(screen.getByRole("button", { name: "Начать" }));
-  await screen.findByText(/В работе · время 0:02/);
+  await screen.findByText(/^Сейчас в работе · с \d\d:\d\d · 0:02$/);
+  expect(screen.getByRole("button", { name: "Готово…" })).toHaveClass("primary");
+  // «Начать» ends the operator's own open downtime on the server: the shared list is read again at once.
+  expect(openDowntimes.refresh).toBe(1);
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(String(fetch.mock.calls[0][0])).toContain("/cutting-groups/group-1/start");
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ version: 1 });
@@ -74,14 +85,15 @@ it("«Брак…» posts one КБ with good 0 and the chosen cut in the descrip
   render(<CuttingGroupCard group={combined} readOnly={false} onBehalfOf="operator" renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Брак…" }));
   const dialog = screen.getByRole("dialog", { name: "Брак группы резки" });
-  fireEvent.change(within(dialog).getByLabelText("Брак, шт ПФ"), { target: { value: "2" } });
+  fireEvent.change(within(dialog).getByLabelText("Брак, шт"), { target: { value: "2" } });
   fireEvent.change(within(dialog).getByLabelText("Характер брака"), { target: { value: "Длина" } });
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Короткий рез" } });
   expect(within(dialog).getByRole("button", { name: "Записать брак" })).toBeDisabled();
   fireEvent.change(within(dialog).getByLabelText("Отрезок"), { target: { value: "1:2" } });
-  fireEvent.change(within(dialog).getByLabelText("Брак, шт ПФ"), { target: { value: "16" } });
+  fireEvent.change(within(dialog).getByLabelText("Брак, шт"), { target: { value: "16" } });
   expect(within(dialog).getByRole("button", { name: "Записать брак" })).toBeDisabled();
-  fireEvent.change(within(dialog).getByLabelText("Брак, шт ПФ"), { target: { value: "2" } });
+  expect(within(dialog).getByText("Больше остатка (15 шт)")).toBeInTheDocument();
+  fireEvent.change(within(dialog).getByLabelText("Брак, шт"), { target: { value: "2" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Записать брак" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Брак группы резки" })).toBeNull());
   expect(String(fetch.mock.calls[0][0])).toBe("/api/production/cutting-groups/group-1/submit?on_behalf_of=operator");
@@ -104,7 +116,7 @@ it("submits all KB quantities atomically and keeps the retry key and form after 
   fireEvent.change(screen.getByLabelText("Описание брака КБ1"), { target: { value: "Короткий рез" } });
   fireEvent.click(screen.getByRole("button", { name: "Сдать группу" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Повторите запрос");
-  expect(screen.getByLabelText("Годные КБ1")).toHaveValue(4);
+  expect(screen.getByLabelText("Годные КБ1")).toHaveValue("4");
   fireEvent.click(screen.getByRole("button", { name: "Сдать группу" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const fetch = { mock: { calls: submits() } };
@@ -124,9 +136,9 @@ it("fills «Готово» of the КБ of that length from the ОБ.019 count, w
     : json({ group: working, outputs: [] }));
   render(<CuttingGroupCard group={{ ...working, kind: "cut", rows: plain(group.rows) }} readOnly={false} onBehalfOf="operator" renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
-  await waitFor(() => expect(screen.getByLabelText("Сколько готово КБ1")).toHaveValue(5));
+  await waitFor(() => expect(screen.getByLabelText("Сколько готово КБ1")).toHaveValue("5"));
   expect(screen.getByText(/Счётчик ОБ.019: 20 шт провода 700 мм, прогонов: 2.*«Готово» заполнено/)).toBeInTheDocument();
-  expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue(15);
+  expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue("15");
 });
 
 it("starts and stops group downtime and prevents submission during it", async () => {
@@ -134,13 +146,17 @@ it("starts and stops group downtime and prevents submission during it", async ()
     downtime: { id: "down-1", reason: "other", reason_name: "Другое", comment: "Настройка", started_at: new Date().toISOString() } };
   const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(json({ group: paused, outputs: [] })).mockResolvedValueOnce(json({ group: working, outputs: [] }));
   render(<CuttingGroupCard group={working} readOnly={false} renderInstruction={() => null} />);
-  fireEvent.click(screen.getByRole("button", { name: "Простой" }));
+  fireEvent.click(screen.getByRole("button", { name: "Простой…" }));
   fireEvent.change(screen.getByLabelText("Причина"), { target: { value: "other" } });
   expect(screen.getByRole("button", { name: "Начать простой" })).toBeDisabled();
+  expect(screen.getByText("Для «Другое» напишите комментарий")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Комментарий"), { target: { value: "Настройка" } });
   fireEvent.click(screen.getByRole("button", { name: "Начать простой" }));
   const stop = await screen.findByRole("button", { name: "Закончить простой" });
-  expect(screen.getByRole("button", { name: "Брак…" })).toBeDisabled();
+  expect(stop).toHaveClass("primary");
+  expect(screen.getByText(/^Простой · Другое · с \d\d:\d\d$/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Брак…" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Простой…" })).toBeNull();
   fireEvent.click(stop);
   await waitFor(() => expect(screen.getByRole("button", { name: "Брак…" })).toBeEnabled());
   expect(String(fetch.mock.calls[0][0])).toContain("/downtime/start");
@@ -149,12 +165,15 @@ it("starts and stops group downtime and prevents submission during it", async ()
 
 it("blocks execution for partial views, another active session, and a different performer", () => {
   const { rerender } = render(<CuttingGroupCard group={{ ...group, partial_view: true }} readOnly={false} renderInstruction={() => null} />);
-  expect(screen.getByRole("button", { name: "Начать" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Начать" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Простой…" })).toBeNull();
   rerender(<CuttingGroupCard group={group} activeSession={working.session} readOnly={false} renderInstruction={() => null} />);
   expect(screen.getByRole("button", { name: "Начать" })).toBeDisabled();
+  expect(screen.getByText("Сначала сдайте начатую работу")).toBeInTheDocument();
   rerender(<CuttingGroupCard group={working} performerId="someone-else" readOnly={false} renderInstruction={() => null} />);
-  expect(screen.getByRole("button", { name: "Брак…" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Простой" })).toBeDisabled();
+  expect(screen.getByText("Группу ведёт другой сотрудник")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Брак…" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Простой…" })).toBeNull();
 });
 
 it("produces 17 label rows per KB in member order, preserving serial presentation and totals", () => {
@@ -222,7 +241,7 @@ it("uses real groups instead of duplicate child cards in MyQueue and counts a gr
   });
   const { container } = render(<ProductionPage principal={principal} mine />);
   await screen.findByRole("region", { name: "Резка · 708К. · ПФ 1 Заготовки · 4 КБ" });
-  expect(container.querySelectorAll(".mo-card")).toHaveLength(1);
+  expect(container.querySelectorAll(".cutting-group")).toHaveLength(1);
   expect(container.querySelector(".page-count")?.textContent).toBe("к выполнению: 1");
   expect(screen.queryByText(/Резка списком/)).toBeNull();
   expect(screen.queryByText(/Операции вам пока не назначены/)).toBeNull();
@@ -243,7 +262,7 @@ it("loads only the chosen group member instruction and machine actions, and keep
   const { container } = render(<ProductionPage principal={principal} mine />);
   await screen.findByText("Выполнено · 1");
   // Редизайн 10.12: невыполненная группа — в полосе «Сейчас», выполненная — строкой «Выполнено».
-  expect(container.querySelectorAll(".mo-now-group, .mo-row")).toHaveLength(2);
+  expect(container.querySelectorAll(".cutting-strip, .mo-row")).toHaveLength(2);
   expect(container.querySelector(".page-count")).toHaveTextContent("к выполнению: 1");
   expect(container.querySelector(".mo-finished")).not.toHaveAttribute("open");
   expect(fetch.mock.calls.some(([path]) => String(path).includes("/etk"))).toBe(false);
@@ -326,13 +345,16 @@ it("tubes group: material, length and pieces, one value per column", () => {
   const rows = plain(group.rows).map((row, index) => ({ ...row, tubes: [
     { material: "ТУТ 2:1 Ø3", length_mm: 35, quantity: 30 + index }, { material: "ТУТ 2:1 Ø3", length_mm: 55, quantity: 15 }] }));
   render(<CuttingGroupCard group={{ ...group, kind: "tubes", rows }} readOnly={false} renderInstruction={() => null} />);
-  // Face: one row per material × length, no КБ column; КБ rows only behind «Подробно».
-  const face = screen.getByRole("region", { name: "Трубки группы, итого" });
+  // Редизайн 17.12: на полосе — только работа; трубки итогом по материалу × длине — за «Материалы», КБ — за «Подробно».
+  expect(screen.queryByRole("region", { name: "Трубки группы, итого" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Материалы" }));
+  const face = within(screen.getByRole("dialog", { name: "Материалы группы" })).getByRole("region", { name: "Трубки группы, итого" });
   expect(within(face).getAllByRole("columnheader").map((cell) => cell.textContent?.trim())).toEqual(["Материал", "Длина, мм", "План, шт"]);
   expect(within(face).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent)))
     .toEqual([["ТУТ 2:1 Ø3", "35", "126"], ["ТУТ 2:1 Ø3", "55", "60"]]);
-  expect(screen.getByText("Сдано КБ: 0 из 4")).toBeInTheDocument();
   expect(screen.queryByText(/По проектам/)).toBeNull();
+  fireEvent.keyDown(screen.getByRole("dialog", { name: "Материалы группы" }), { key: "Escape" });
+  expect(facts()).toEqual(["60\u00a0шт", "0 из 4"]);
   fireEvent.click(screen.getByRole("button", { name: "Подробно" }));
   expect(screen.getByRole("heading", { name: "Резка трубок · 708К. · 4 КБ" })).toBeTruthy();
   const dialog = screen.getByRole("dialog", { name: "Подробно по КБ" });
@@ -358,7 +380,7 @@ it("«Готово» on a KB row posts a one-row group submit; the input is lock
   expect(screen.getByRole("button", { name: "Готово КБ2" })).toBeDisabled();
   rerender(<CuttingGroupCard group={{ ...cut, session: working.session }} readOnly={false} renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Инструкция" }));
-  expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue(15);
+  expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue("15");
   fireEvent.change(screen.getByLabelText("Сколько готово КБ2"), { target: { value: "6" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Готово КБ2" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Готово КБ2" }));
@@ -375,10 +397,15 @@ it("row «Готово» takes whole pieces only", async () => {
   render(<CuttingGroupCard group={cut} readOnly={false} renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Инструкция" }));
   const input = screen.getByLabelText("Сколько готово КБ2");
-  expect(input).toHaveAttribute("step", "1");
   await waitFor(() => expect(screen.getByRole("button", { name: "Готово КБ2" })).toBeEnabled());
   fireEvent.change(input, { target: { value: "2.5" } });
   expect(screen.getByRole("button", { name: "Готово КБ2" })).toBeDisabled();
+  // MYOPS-11: «11,5» остаётся как набрано (не 115), «Готово» серая, причина словами.
+  fireEvent.change(input, { target: { value: "11,5" } });
+  expect(input).toHaveValue("11,5");
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByRole("button", { name: "Готово КБ2" })).toBeDisabled();
+  expect(screen.getByText("«Готово» — целое число штук от 1 до остатка КБ: КБ2")).toBeInTheDocument();
   fireEvent.change(input, { target: { value: "3" } });
   expect(screen.getByRole("button", { name: "Готово КБ2" })).toBeEnabled();
 });
@@ -422,7 +449,7 @@ it("«Готово» waits for the ОБ.019 count; unavailable — said and enab
   fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
   expect(await screen.findByText(/Счётчик станка недоступен/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Готово КБ1" })).toBeEnabled();
-  expect(screen.getByLabelText("Сколько готово КБ1")).toHaveValue(15);
+  expect(screen.getByLabelText("Сколько готово КБ1")).toHaveValue("15");
   cleanup();
   // Two КБ of 700 мм: a run of 20 fills 15 and 5; КБ1 handed in → the server offers what is left, read again.
   const same = { ...cut, rows: cut.rows.map((row, index) => ({ ...row, blank_quantity: "15", cables_per_assembly: "1", cut_length_mm: index === 1 ? 700 : row.cut_length_mm })) };
@@ -431,14 +458,14 @@ it("«Готово» waits for the ОБ.019 count; unavailable — said and enab
   answer = async () => run(20);
   const view = render(<CuttingGroupCard group={same} readOnly={false} renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
-  await waitFor(() => expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue(5));
-  expect(screen.getByLabelText("Сколько готово КБ1")).toHaveValue(15);
+  await waitFor(() => expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue("5"));
+  expect(screen.getByLabelText("Сколько готово КБ1")).toHaveValue("15");
   answer = async () => run(5);
   const handed = { ...same, version: same.version + 1, rows: same.rows.map((row, index) => index === 0 ? { ...row, good: "15", state: "done" as const } : row) };
   view.rerender(<CuttingGroupCard group={handed} readOnly={false} renderInstruction={() => null} />);
   await waitFor(() => expect(screen.getByText(/Счётчик ОБ.019: 5 шт провода 700 мм/)).toBeInTheDocument());
   expect(screen.queryByText(/Счётчик ОБ.019: 20 шт/)).toBeNull();
-  expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue(5);
+  expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue("5");
   expect(fetch.mock.calls.filter(([input]) => String(input).includes("/machines/runs/cutting/")).length).toBeGreaterThanOrEqual(4);
   void rerender;
 });
@@ -486,14 +513,16 @@ it("labels group: «Отметить напечатанные вне ERP» opens
   fireEvent.click(screen.getByRole("button", { name: "Подробно" }));
   await waitFor(() => expect(within(screen.getByRole("dialog", { name: "Подробно по КБ" })).getAllByText("0")).toHaveLength(4));
   fireEvent.keyDown(screen.getByRole("dialog", { name: "Подробно по КБ" }), { key: "Escape" });
-  fireEvent.click(screen.getByRole("button", { name: "Отметить напечатанные вне ERP" }));
+  // MYOPS-12: на полосе одна главная; «Отметить напечатанные вне ERP» — в окне «Этикетки группы».
+  expect(screen.queryByRole("button", { name: "Отметить напечатанные вне ERP" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Этикетки группы" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Этикетки группы" })).getByRole("button", { name: "Отметить напечатанные вне ERP" }));
   const dialog = screen.getByRole("dialog", { name: "Отметить напечатанные вне ERP" });
   fireEvent.click(await within(dialog).findByRole("button", { name: /^Отметить 4\sэтикетки$/ }));
   await waitFor(() => expect(fetch.mock.calls.filter(([url]) => String(url).startsWith("/api/production/marking/progress"))).toHaveLength(2));
   fireEvent.keyDown(dialog, { key: "Escape" });
   // Face counters follow the reload: 4 КБ × 45 label pieces, 3 of each КБ marked printed.
-  expect(within(screen.getByRole("group", { name: "Этикетки группы, шт" })).getAllByRole("definition").map((cell) => cell.textContent))
-    .toEqual(["180", "12", "168"]);
+  expect(facts()).toEqual(["168\u00a0шт", "12 из 180", "0 из 4"]);
   fireEvent.click(screen.getByRole("button", { name: "Подробно" }));
   await waitFor(() => expect(within(screen.getByRole("dialog", { name: "Подробно по КБ" })).getAllByText("14")).toHaveLength(4));
   expect(fetch.mock.calls.filter(([url]) => String(url).startsWith("/api/production/marking/progress"))).toHaveLength(2);
@@ -523,15 +552,15 @@ it("labels face: counters over the shown КБ, split by project only when КБ o
   const answer = { rows: rows.map((row, index) => ({ task_id: row.task_id, task_number: row.task_number, item: row.item, quantity: 15,
     printed: 0, remaining: 15, remaining_labels: 45 - index * 5, total_labels: 45, printed_labels: index * 5 })), printed: 0, remaining: 60, remaining_labels: 150 };
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(answer));
-  const counters = () => within(screen.getByRole("group", { name: "Этикетки группы, шт" })).getAllByRole("definition").map((cell) => cell.textContent);
+  const counters = () => facts().slice(0, 2);
   const { unmount } = render(<CuttingGroupCard group={{ ...group, kind: "labels", rows }} readOnly={false} renderInstruction={() => null} />);
-  await waitFor(() => expect(counters()).toEqual(["180", "30", "150"]));
-  expect(screen.getByText("Сдано КБ: 1 из 4")).toBeInTheDocument();
+  await waitFor(() => expect(counters()).toEqual(["150\u00a0шт", "30 из 180"]));
+  expect(facts()[2]).toBe("1 из 4");
   expect(screen.getByText(/Осталось по проектам/).textContent?.replaceAll("\u00a0", " ")).toBe("Осталось по проектам: 708К.: 120 шт; 709К.: 30 шт");
   unmount();
   // Partial view of the first two КБ: no other КБ leaks into the counters, one project — no hint.
   render(<CuttingGroupCard group={{ ...group, kind: "labels", partial_view: true, rows: rows.slice(0, 2) }} readOnly={false} renderInstruction={() => null} />);
-  await waitFor(() => expect(counters()).toEqual(["90", "5", "85"]));
+  await waitFor(() => expect(counters()).toEqual(["85\u00a0шт", "5 из 90"]));
   expect(screen.queryByText(/Осталось по проектам/)).toBeNull();
 });
 
@@ -539,8 +568,10 @@ it("tubes face: two projects get the allocation hint; a КБ without tubes is na
   const rows = plain(group.rows).map((row, index) => ({ ...row, project: index < 2 ? "708К." : "709К.",
     tubes: index === 3 ? [] : [{ material: "ТУТ 2:1 Ø3", length_mm: "15", quantity: index < 2 ? 20 + index * 10 : 30 }] }));
   render(<CuttingGroupCard group={{ ...group, kind: "tubes", rows }} readOnly={false} renderInstruction={() => null} />);
-  expect(screen.getByText(/^По проектам/).textContent?.replaceAll("\u00a0", " ")).toBe("По проектам: 708К.: 50 шт; 709К.: 30 шт");
   expect(screen.getByText("Нет трубок в ЭТК: КБ4")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Материалы" }));
+  expect(screen.getByText(/^По проектам/).textContent?.replaceAll("\u00a0", " ")).toBe("По проектам: 708К.: 50 шт; 709К.: 30 шт");
+  expect(within(screen.getByRole("dialog", { name: "Материалы группы" })).getByText("Нет трубок в ЭТК: КБ4")).toBeInTheDocument();
 });
 
 it("a started group's «Готово…» table keeps the typed quantity through the automatic queue refresh (OP-1/OP-2)", async () => {
@@ -567,5 +598,95 @@ it("a started group's «Готово…» table keeps the typed quantity through
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(screen.getByRole("dialog", { name: "Готово по КБ" })).toBeInTheDocument();
   expect(screen.getByLabelText("Сколько готово КБ2")).toBe(qty);
-  expect(qty).toHaveValue(6);
+  expect(qty).toHaveValue("6");
+});
+
+it("MYOPS-06: the card handed to another group drops the open «Готово по КБ»; a handed-in group closes it", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).includes("/machines/runs/") ? json({ runs: [] })
+    : json({ group: { ...cut1, version: 3, rows: cut1.rows.map((row) => ({ ...row, good: "15", state: "done" })) }, outputs: [] }));
+  const cut1 = { ...working, kind: "cut" as const, rows: plain(group.rows).slice(0, 1) };
+  const { rerender } = render(<CuttingGroupCard group={cut1} readOnly={false} renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
+  expect(screen.getByRole("dialog", { name: "Готово по КБ" })).toBeInTheDocument();
+  // Another group in the same strip (ProductionQueue renders the card without a key).
+  rerender(<CuttingGroupCard group={{ ...group, id: "group-2", number: "РЗ-0003", kind: "tubes", rows: plain(group.rows) }} readOnly={false} renderInstruction={() => null} />);
+  expect(screen.queryByRole("dialog", { name: "Готово по КБ" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Начать" })).toHaveClass("primary");
+  // Back to the started group: «Готово» of its last КБ closes the window (nothing left to hand in).
+  rerender(<CuttingGroupCard group={cut1} readOnly={false} renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Готово КБ1" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Готово КБ1" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Готово по КБ" })).toBeNull());
+});
+
+it("MYOPS-07: a group hand-in shows «Подпишите коробку» for each new box; a double tap hands in once; the queue reloads after", async () => {
+  const outputs = [
+    { member_id: "member-0", output_id: "o1", box_id: "b1", box_number: "К-000141", box_code: "716К.1·КБ1·17.12·Б07·1", quantity: "12", item: "КБ1", operation_position: 1, closed_at: null },
+    { member_id: "member-1", output_id: "o2", box_id: "b2", box_number: "К-000142", box_code: "716К.1·КБ2·17.12·Б07·1", quantity: "15", item: "КБ2", operation_position: 1, closed_at: null },
+  ];
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).includes("/machines/runs/") ? json({ runs: [] })
+    : json({ group: { ...working, version: 3 }, outputs }));
+  const reloads: string[] = [];
+  const mutate = async (_key: string, action: () => Promise<unknown>) => { await action(); reloads.push("reload"); };
+  render(<CuttingGroupCard group={{ ...working, kind: "tubes", rows: plain(group.rows).slice(0, 2) }} readOnly={false} mutate={mutate} renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Сдать…" }));
+  const hand = screen.getByRole("button", { name: "Сдать группу" });
+  fireEvent.click(hand);
+  fireEvent.click(hand);
+  expect(await screen.findByText("716К.1·КБ1·17.12·Б07·1", { normalizer: (text) => text })).toBeInTheDocument();
+  expect(fetch.mock.calls.filter(([input]) => String(input).includes("/submit"))).toHaveLength(1);
+  expect(screen.getByRole("dialog", { name: "Подпишите коробку" })).toHaveTextContent("12 шт");
+  expect(screen.getByRole("button", { name: "Печать этикетки" })).toBeEnabled();
+  expect(reloads).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Готово" }));
+  expect(await screen.findByText(/716К\.1·КБ2/)).toBeInTheDocument();
+  expect(reloads).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Готово" }));
+  await waitFor(() => expect(reloads).toEqual(["reload"]));
+  expect(screen.queryByRole("dialog", { name: "Подпишите коробку" })).toBeNull();
+});
+
+it("MYOPS-11: «Сдать группу» keeps «11,5» as typed, refuses it with a reason and sends whole pieces only", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).includes("/machines/runs/") ? json({ runs: [] })
+    : json({ group: working, outputs: [] }));
+  render(<CuttingGroupCard group={{ ...working, kind: "tubes", rows: plain(group.rows).slice(0, 1) }} readOnly={false} renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Сдать…" }));
+  const dialog = screen.getByRole("dialog", { name: "Сдать группу резки" });
+  expect(within(dialog).getByText("Годные, шт")).toBeInTheDocument();
+  expect(within(dialog).getByText("Брак, шт")).toBeInTheDocument();
+  const good = within(dialog).getByLabelText("Годные КБ1");
+  fireEvent.change(good, { target: { value: "11,5" } });
+  expect(good).toHaveValue("11,5");
+  expect(good).toHaveAttribute("aria-invalid", "true");
+  expect(within(dialog).getByRole("button", { name: "Сдать группу" })).toBeDisabled();
+  expect(within(dialog).getByRole("status")).toHaveTextContent("КБ1: годные — целое число штук");
+  fireEvent.change(good, { target: { value: "16" } });
+  expect(within(dialog).getByRole("status")).toHaveTextContent("КБ1: больше остатка (15 шт)");
+  fireEvent.change(good, { target: { value: "11,0" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать группу" }));
+  await waitFor(() => expect(fetch.mock.calls.some(([input]) => String(input).includes("/submit"))).toBe(true));
+  const call = fetch.mock.calls.find(([input]) => String(input).includes("/submit"))!;
+  expect(JSON.parse(String((call[1] as RequestInit).body)).rows[0]).toMatchObject({ good_quantity: "11", defect_quantity: "0" });
+});
+
+it("MYOPS-14: «Простой…» before «Начать» posts the group downtime; an open one turns the strip into «Закончить простой»", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ group: { ...group, version: 2 }, outputs: [] }));
+  const { rerender } = render(<CuttingGroupCard group={group} readOnly={false} performerId="operator" renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Простой…" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Простой группы резки" })).getByRole("button", { name: "Начать простой" }));
+  await waitFor(() => expect(openDowntimes.refresh).toBe(1));
+  expect(String(fetch.mock.calls[0][0])).toContain("/cutting-groups/group-1/downtime/start");
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ version: 1, reason: "no_material", comment: "" });
+  // The open downtime comes from the shop's open downtimes (the group has no session yet).
+  openDowntimes.items = [{ id: "d1", task_id: "task-1", operation_id: "op-1", operator_id: "operator", reason: "no_material",
+    reason_name: "Нет материала", comment: "", started_at: "2026-12-17T12:20:00+03:00", open: true }];
+  rerender(<CuttingGroupCard group={{ ...group, version: 2 }} readOnly={false} performerId="operator" renderInstruction={() => null} />);
+  expect(await screen.findByText(/^Простой · Нет материала · с \d\d:\d\d$/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Закончить простой" })).toHaveClass("primary");
+  expect(screen.getByRole("button", { name: "Начать" })).toHaveClass("secondary");
+  expect(screen.queryByRole("button", { name: "Простой…" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Закончить простой" }));
+  await waitFor(() => expect(fetch.mock.calls.some(([input]) => String(input).includes("/downtime/stop"))).toBe(true));
+  expect(openDowntimes.refresh).toBe(2);
 });

@@ -8,19 +8,23 @@ import "./VnaJournal.css";
 
 /* «Журнал замеров» карточки ВАЦ (ОТК-4): все замеры КСВН изделий этим прибором, новые сверху. Только чтение:
    изделие — заводской номер с этикетки (до печати — номер задания и позиция), КБ и проект — из задания,
-   итог — вердикт и наибольший КСВН в полосе, контролёр — тот, кто снял замер. */
+   итог — вердикт и наибольший КСВН в полосе, контролёр — тот, кто снял замер. Своя сборка (без задания, 17.12.2026) —
+   её заводской № по выбору человека (может не быть) и «Своя сборка» вместо КБ и проекта. */
 
 const VERDICT: Record<Exclude<VnaHistoryRow["verdict"], "border">, { text: string; tone: string }> = {
   pass: { text: "годен", tone: "tone-ok" }, fail: { text: "не годен", tone: "tone-danger" },
   held: { text: "ждёт подтверждения контролёра", tone: "tone-warn" },
+  not_assessed: { text: "норма не определена — решает контролёр", tone: "tone-warn" },
 };
+/** Строки одного изделия: КБ — по номеру изделия задания, своя сборка — по её замеру (прогону). */
+const unitKey = (row: VnaHistoryRow) => row.kind === "adhoc" ? `adhoc:${row.run_id ?? row.id}` : row.serial_number;
 
 /** Итог строки. Старый «на границе» (до 04.12.2026) — слова `vswrLegacyBorder` по состоянию серии, как на пульте и
  *  плитках. Строка журнала не несёт `repeat_of`, состояние — по строкам того же изделия в журнале: есть более поздняя
  *  попытка — история; перед ней уже был «на границе» — это перемер, ждёт решения контролёра; иначе — нужен новый замер. */
 function rowVerdict(row: VnaHistoryRow, rows: VnaHistoryRow[]): { text: string; tone: string } {
   if (row.verdict !== "border") return VERDICT[row.verdict];
-  const same = rows.filter((other) => other.serial_number === row.serial_number && other.id !== row.id);
+  const same = rows.filter((other) => unitKey(other) === unitKey(row) && other.id !== row.id);
   const repeat = same.some((other) => other.attempt < row.attempt && other.verdict === "border");
   const state = legacyBorderState({ verdict: "border", repeat_of: repeat ? "перемер" : null },
     !same.some((other) => other.attempt > row.attempt)) ?? "open";
@@ -59,12 +63,13 @@ export function VnaJournal() {
         const verdict = rowVerdict(row, data.rows);
         return <tr key={row.id}>
           <td className="num">{formatServerMoment(row.measured_at)}</td>
-          <td><span className="vna-journal-number">{row.factory_number ?? `${row.task_number} · № ${row.position}`}</span>
+          <td>{row.kind === "adhoc" && !row.factory_number ? <span className="machine-muted">без номера</span>
+            : <span className="vna-journal-number">{row.factory_number ?? `${row.task_number} · № ${row.position}`}</span>}
             {row.attempt > 1 && <span className="machine-muted"> · попытка {row.attempt}</span>}
             {/* Причина повторного измерения (СТО ФРАК-002 п. 12.4.1, 0258) — с записью замера. */}
             {row.remeasure_reason?.trim() && <span className="machine-muted vna-journal-reason" title={row.remeasure_reason}>
               {" "}· повторно: {row.remeasure_reason}</span>}</td>
-          <td>{[row.item, row.project].filter(Boolean).join(" · ") || EMPTY}<span className="machine-muted"> · {row.product}</span></td>
+          <td>{row.kind === "adhoc" ? "Своя сборка" : [row.item, row.project].filter(Boolean).join(" · ") || EMPTY}<span className="machine-muted"> · {row.product}</span></td>
           <td className={verdict.tone}>{verdict.text}</td>
           <td className="num">{formatNumber(row.max_vswr, { digits: 2, minDigits: 2 })}<span className="machine-muted"> на {formatNumber(row.max_vswr_mhz, { digits: 0 })} МГц</span></td>
           <td>{row.operator || EMPTY}</td>

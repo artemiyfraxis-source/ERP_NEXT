@@ -1031,7 +1031,7 @@ describe("ProjectsPage", () => {
     fireEvent.blur(per);
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/techcards/kitsets/708%D0%9A.4/lines", expect.objectContaining({ method: "PUT" })));
     const saved = vi.mocked(fetch).mock.calls.find(([url]) => decodeURIComponent(String(url)).endsWith("/lines"));
-    expect(JSON.parse(String(saved?.[1]?.body)).edits).toEqual([{ index: "КБ1", art: "UL1007 22AWG", per: "2", scrap: "5", name: "", link: "", lot: null }]);
+    expect(JSON.parse(String(saved?.[1]?.body)).edits).toEqual([{ index: "КБ1", art: "UL1007 22AWG", pos: 0, per: "2", base: { per: "1,5" } }]);  // только изменённая ячейка
 
     fireEvent.click(screen.getAllByRole("button", { name: "выбрать со склада" })[1]);
     expect(await screen.findByText("из них резерв проекта 5 шт")).toBeTruthy();

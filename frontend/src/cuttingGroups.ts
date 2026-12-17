@@ -106,9 +106,15 @@ export interface CuttingSubmission {
   defect_description: string;
 }
 
+/** Новая коробка сдачи группы; код, количество, КБ и этап — для «Подпишите коробку» (нет у ответа старого сервера). */
+export interface CuttingOutput {
+  member_id: string; output_id: string; box_id: string; box_number: string;
+  box_code?: string | null; quantity?: string; item?: string; operation_position?: number; closed_at?: string | null;
+}
+
 export interface CuttingWorkResult {
   group: CuttingGroup;
-  outputs: { member_id: string; output_id: string; box_id: string; box_number: string }[];
+  outputs: CuttingOutput[];
 }
 
 export const cuttingState: Record<CuttingMember["state"], string> = {

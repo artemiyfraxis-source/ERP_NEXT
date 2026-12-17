@@ -4,7 +4,7 @@
 БД.ОП нет, берётся по умолчанию по семейству кода (ЕТКС, «Монтажник радиоэлектронной аппаратуры и приборов»):
 - 2: резка (CUT_), зачистка (STRIP_), подготовка (PREP_FOLD), стяжки, лента, гофра (INS_стяжки, INS_tape*, INS_гофра*);
 - 3: опрессовка (PRS_), монтаж и изоляция (INS_, HEAT_), скрутка (TWIST, TWST_), герметизация, плазма, маркировка
-  (SEAL, PLASM, LASER_MARK, PRINT_MARK), пайка (SDR_);
+  (SEAL, PLASM, LASER_MARK, PRINT_MARK), пайка (SDR_); заливка компаундом (POT_COMPOUND) — по аналогу SEAL (17.12.2026);
 - 4: пайка коаксиала (SDR_COAX*), сборка коаксиала (раздел 5.6 СТО ФРАК-003-2026: INS_housing_COAX*, PRS_CAP_COAX, Str-/R/A-/MHF1-),
   ультразвуковая сварка (US_WELD), литьё (MOLD_);
 - ОТК (OTK_) — «Контролёр радиоэлектронной аппаратуры и приборов», 4.
@@ -35,7 +35,8 @@ _RULES: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
         (r"^(US_WELD$|MOLD_)", 0, FITTER, "4"),
         (r"^(CUT_|STRIP_|PREP_FOLD$|INS_стяжки$|INS_гофра)", 0, FITTER, "2"),
         (r"^INS_tape", re.IGNORECASE, FITTER, "2"),
-        (r"^(PRS_|INS_|HEAT_|TWIST|TWST_|SEAL$|PLASM$|LASER_MARK$|PRINT_MARK$|SDR_)", 0, FITTER, "3"),
+        # POT_COMPOUND — по аналогу SEAL: разряд не из ЕТКС, а как у герметизации (проверить при задании в БД.ОП).
+        (r"^(PRS_|INS_|HEAT_|TWIST|TWST_|SEAL$|POT_COMPOUND$|PLASM$|LASER_MARK$|PRINT_MARK$|SDR_)", 0, FITTER, "3"),
     )
 )
 _COMBINED_THREE = re.compile(r"\+\d*(crimp|tin|mark)\b", re.IGNORECASE)
