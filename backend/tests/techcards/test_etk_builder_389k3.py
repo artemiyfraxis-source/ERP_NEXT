@@ -396,3 +396,11 @@ def test_a_material_without_unit_is_said_and_never_becomes_pieces():
     document = build(pot(material={**COMPOUND, "unit": ""}))
     assert document["operations"][0]["components"][0]["unit"] == ""
     assert any("нет единицы" in text and "Компаунд К-1" in text for text in document["warnings"])
+
+
+def test_the_sealing_op_hands_on_an_entry_sealed_not_a_housing_assembled():
+    from app.modules.techcards.etk_builder import _scheme_step
+    seal = {"type": "insHousing", "opKey": "sealTubeA1", "templateId": "housing", "opNum": "INS_SEAL_TUBE", "tOp": "25",
+            "label": "Уплотнение входа X1", "units": 1, "housingParts": [{"art": "ТВ-40 30", "name": "ТВ-40 30", "qty": 0.25, "unit": "м"}]}
+    assert _scheme_step(seal, config()) == "Вход уплотнён"
+    assert _scheme_step({**seal, "opNum": "INS_housing_2RM"}, config()) == "Корпус собран"

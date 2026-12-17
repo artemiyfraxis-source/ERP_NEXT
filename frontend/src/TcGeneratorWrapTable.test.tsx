@@ -117,7 +117,7 @@ it("G1: layer «на ствол» — one piece by its own length, put on in the
   fireEvent.change(table.getByLabelText("Где слой 1"), { target: { value: "trunk" } });
   expect(table.queryByLabelText("Оплётка ветви А1, отрезок")).toBeNull();
   expect(table.getByLabelText("Длина на изделие")).toBeInTheDocument();
-  expect(table.getByText(/на ствол одним отрезком, в изделии после ветвей, до разъёмов стороны В/)).toBeInTheDocument();
+  expect(table.getByText(/на ствол одним отрезком, в изделии после ветвей, до разъёмов второй стороны/)).toBeInTheDocument();
   expect(await screen.findByText(/на ствол — /)).toBeInTheDocument();
   // Норма карты — на короткий отрезок: время трубки на ствол ставит технолог.
   expect(screen.getByText("норма не задана — поставьте")).toBeInTheDocument();

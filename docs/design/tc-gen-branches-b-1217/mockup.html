@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Генератор: ветви на стороне В, ТУТ на ветвь, детали корпуса по разъёмам (выдуманные данные)</title>
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/wrapTable.css">
+<style>
+  body { margin: 0; padding: 16px; background: var(--background); }
+  .tcgen .v:not(.on) { display: none; }
+  .tcgen .gsec { max-width: 980px; }
+  .tcgen .wt-head, .tcgen .wt-row { grid-template-columns: 24px minmax(120px, 1.2fr) minmax(150px, 1.4fr) 112px 108px; }
+  .tcgen .wt select { width: 100%; }
+  .row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+  .hp { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(170px, 1fr) 110px 28px; gap: 6px 8px; align-items: center; font-size: 13px; }
+  .hp-head { color: var(--muted-foreground); font-size: 12px; }
+  .ep-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--card); display: grid; gap: 8px; }
+  .ep-head { display: flex; gap: 8px; align-items: baseline; }
+  .note { font-size: 12px; color: var(--muted-foreground); }
+</style></head>
+<body><div class="tcgen">
+<section class="gsec v" id="branches" aria-label="Жгут">
+  <div class="gsec-head"><h3>Жгут</h3></div>
+  <div class="row"><label class="gfield" style="width:280px"><span class="gfield-label">Ветви — на стороне</span>
+    <select><option>Авто: В (у стороны А один разъём)</option><option>А</option><option>В</option></select></label>
+    <span class="note">ветвей: 8 — X1…X8, у стороны А — X9</span></div>
+  <div class="gopt on"><label class="gsw"><input type="checkbox" role="switch" checked><span class="gsw-text"><span>Лента / оплётка на жгут</span><small>что надеть на жгут и в каком порядке</small></span></label>
+  <div class="gopt-body"><div class="wt">
+    <div class="wt-head"><span>№</span><span>Материал из состава</span><span>Как надеть</span><span>Где</span><span>Длина</span></div>
+    <div class="wt-layer"><div class="wt-row"><span class="wt-n">1</span><select><option>ТУТ 16/8мм, черное</option></select><select><option>Оплётка, рукав</option></select>
+      <select><option>на ветви: 8</option></select><span class="wt-by">по ветвям</span></div>
+      <div class="wt-branches"><span class="wt-where">Ветви</span>
+        <label class="wt-branch"><span>X1</span><span class="gunit" data-unit="мм"><input value="420"></span></label>
+        <label class="wt-branch"><span>X2</span><span class="gunit" data-unit="мм"><input value="420"></span></label>
+        <label class="wt-branch"><span>X3</span><span class="gunit" data-unit="мм"><input value="420"></span></label>
+        <label class="wt-branch"><span>X4</span><span class="gunit" data-unit="мм"><input value="420"></span></label>
+        <label class="wt-branch"><span>…X8</span><span class="gunit" data-unit="мм"><input value="420"></span></label></div></div>
+    <div class="wt-layer"><div class="wt-row"><span class="wt-n">2</span><select><option>ТУТ 40/20мм, черная</option></select><select><option>Оплётка, рукав</option></select>
+      <select><option>на ствол</option></select><span class="gunit" data-unit="мм"><input value="1100"></span></div></div>
+    <ol class="wrap-plan"><li>ТУТ 16/8мм — термоусадка на ветвь: надеть и усадить в ПФ ветви, после монтажа её разъёма</li><li>ТУТ 40/20мм — термоусадка на ствол одним отрезком, в изделии до пайки X9</li></ol>
+  </div></div></div>
+</section>
+<section class="gsec v" id="housing" aria-label="Разъёмы">
+  <div class="gsec-head"><h3>Разъёмы</h3></div>
+  <div class="ep-card">
+    <div class="ep-head"><b class="ep-badge">А1</b><b>X9</b><span>2РМТ42КПН50Г2В1В</span><span class="ep-kind">пайка</span></div>
+    <div class="note">Разъём 2РМ / 2РМТ: пайка — «Пайка разъёма 2РМ / 2РМТ», патрубок — «Монтаж патрубка 2РМ / 2РМТ»</div>
+    <div class="warning-inline">Разъём распознан по артикулу — проверьте (в справочнике его нет).</div>
+    <label class="gchip on"><input type="checkbox" checked>Сборка корпуса после пайки<small>детали корпуса — на кабель до пайки</small></label>
+    <div class="hp" role="group" aria-label="Детали корпуса X9">
+      <span class="hp-head">Деталь из состава</span><span class="hp-head">Что это</span><span class="hp-head">На корпус</span><span></span>
+      <select><option>Трубка ТВ-40 30мм белая</option></select><select><option>Уплотнение входа скрученной трубкой</option><option>Деталь корпуса (кожух)</option></select>
+      <span class="gunit" data-unit="шт"><input value="0,25"></span><button class="btn-remove" type="button">×</button>
+      <select><option value="">+ деталь из состава</option></select><span></span><span></span><span></span>
+    </div>
+  </div>
+  <div class="warning-inline" style="margin-top:8px">Деталь корпуса «DS1045-50PA1» подходит к двум разъёмам (X1, X2) — выберите её у разъёма, сама не ставится.</div>
+</section>
+</div>
+<script>const v = new URLSearchParams(location.search).get("v"); document.getElementById(v).classList.add("on");</script>
+</body></html>
