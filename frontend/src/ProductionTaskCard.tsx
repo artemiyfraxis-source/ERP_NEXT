@@ -217,7 +217,7 @@ function AssignCard({ task, operation, tasks, operators, skills, holidays, week,
     </div>
     <div className="form-actions"><button className="primary" disabled={busy || !machinesReady} onClick={() => void save(false)}>Назначить</button></div>
     {asking && <ConfirmWindow title="Назначить с предупреждениями?" subject={<b>{task.number} · этап {operation.position} · {operation.stage}</b>}
-      lines={asking.map((item) => <><span className="tc-kind">{noticeKind(item.kind)}</span>{noticeLine(item)}</>)} warn
+      lines={asking.map((item) => <><span className="task-notice-kind">{noticeKind(item.kind)}</span>{noticeLine(item)}</>)} warn
       confirmLabel="Назначить всё равно" cancelLabel="Изменить" busy={busy} onConfirm={() => { setAsking(null); void save(true); }} close={() => setAsking(null)} />}
   </div>;
 }

@@ -4,7 +4,7 @@
 .tc-notice { display: grid; gap: 6px; margin: 8px 0; }
 .tc-notice .tc-lines { margin: 0; }
 .tc-moved { border: 1px solid var(--border); border-radius: 8px; padding: 8px 11px; font-size: 13px; background: var(--card); }
-.tc-kind { display: inline-block; margin-right: 6px; font-weight: 600; }
+.task-notice-kind { display: inline-block; margin-right: 6px; font-weight: 600; }
 .tc-hint { font-size: 12px; color: var(--muted-foreground); }
 .tc-hint.stale { color: var(--fg-orange-8); }
 .tc-stale { border-radius: 8px; padding: 8px 11px; margin: 8px 0; font-size: 13px; color: var(--fg-orange-8); background: var(--bg-orange-4); }
