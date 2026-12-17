@@ -5,7 +5,7 @@ import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkC
 import { minutesText, secondsText } from "./durationText";
 import { etkRouteLevels, etkRouteOf } from "./etkRoute";
 import { countLabel, formatQty } from "./format";
-import { etkConnectorText, etkEndName, etkOperationEndpoint } from "./etkEndpoint";
+import { etkConnectorText, etkEndName, etkOperationEndpoint, etkTwinArticles } from "./etkEndpoint";
 import { etkSolderListOnly } from "./etkFigSolder";
 
 /* Данные операции «У станка» без разметки: числа этого изделия, присоединения, время, оборудование, «Взять». Их читают
@@ -273,32 +273,39 @@ export type EtkPinLinkInfo = {
 export function etkPinLinkInfo(document: Row | null | undefined, operation: Row, options: { topology?: boolean } = {}): EtkPinLinkInfo {
   const article = str(operation.connector_article).trim();
   const connections = list(obj(document).connections);
-  const endpoint = etkOperationEndpoint(document, operation);
+  const endpoint = etkOperationEndpoint(document, operation), twins = etkTwinArticles(document);
+  const name = (end: Row) => etkEndName(end, twins);
   const own = list(obj(operation.fields).links);
   const norm = (text: unknown) => str(text).trim().toLocaleLowerCase("ru-RU").replace(/\s+/g, " ");
-  // Провод связи назван — он должен быть проводом строки; не назван — связь годится как есть.
-  const byWire = <T extends Row>(items: T[], wire: string) => {
-    const name = norm(wire), named = items.filter((item) => norm(item.wire));
-    return named.length ? named.filter((item) => name && (norm(item.wire) === name || name.includes(norm(item.wire)) || norm(item.wire).includes(name))) : items;
+  // Провод связи назван — у гнезда берутся связи провода строки. Ни одна не совпала по названию (в строке — название поставщика
+  // «Автомобильный провод ПВАМ…», в связи — «ПВАМ 0,35 красный»): если в гнезде у операции один провод и у разъёма одна связь — это
+  // она; иначе (второй провод гнезда без связи) — пусто, чужой конец не подставляется.
+  const perPin = new Map<number, number>();
+  etkPfPinRows([operation as EtkDocOperation]).forEach((row) => perPin.set(row.pin, (perPin.get(row.pin) ?? 0) + 1));
+  const byWire = <T extends Row>(items: T[], row: EtkPinRow) => {
+    const name = norm(row.wire), named = items.filter((item) => norm(item.wire));
+    if (!named.length) return items;
+    const same = named.filter((item) => name && (norm(item.wire) === name || name.includes(norm(item.wire)) || norm(item.wire).includes(name)));
+    return same.length || items.length !== 1 || perPin.get(row.pin) !== 1 ? same : items;
   };
   const join = (ends: string[]) => [...new Set(ends.filter(Boolean))].join("\n");
   if (connections.length && endpoint.how !== "none") {
     const at = (end: Row, pin: number) => str(end.pin) === String(pin) && endpoint.own(end);
     return {
       ambiguous: false,
-      link: (row) => join(byWire(connections.filter((item) => at(obj(item.from), row.pin) || at(obj(item.to), row.pin)), row.wire)
-        .map((item) => etkEndName(at(obj(item.from), row.pin) ? obj(item.to) : obj(item.from)))),
+      link: (row) => join(byWire(connections.filter((item) => at(obj(item.from), row.pin) || at(obj(item.to), row.pin)), row)
+        .map((item) => name(at(obj(item.from), row.pin) ? obj(item.to) : obj(item.from)))),
     };
   }
   if (own.length) {
-    return { ambiguous: false, link: (row) => join(byWire(own.filter((item) => str(item.pin) === String(row.pin)), row.wire).map((item) => etkEndName(obj(item.peer)))) };
+    return { ambiguous: false, link: (row) => join(byWire(own.filter((item) => str(item.pin) === String(row.pin)), row).map((item) => name(obj(item.peer)))) };
   }
   if (connections.length && article) {
     const at = (end: Row, pin: number) => str(end.pin) === String(pin) && endpoint.own(end);
     return {
       ambiguous: endpoint.ambiguous,
-      link: (row) => join(byWire(connections.filter((item) => at(obj(item.from), row.pin) || at(obj(item.to), row.pin)), row.wire).map((item) => {
-        const mine = at(obj(item.from), row.pin) ? obj(item.from) : obj(item.to), far = etkEndName(mine === obj(item.from) ? obj(item.to) : obj(item.from));
+      link: (row) => join(byWire(connections.filter((item) => at(obj(item.from), row.pin) || at(obj(item.to), row.pin)), row).map((item) => {
+        const mine = at(obj(item.from), row.pin) ? obj(item.from) : obj(item.to), far = name(mine === obj(item.from) ? obj(item.to) : obj(item.from));
         return endpoint.ambiguous ? `${endpoint.nameOf(mine)}:${row.pin} → ${far}` : far;
       })),
     };

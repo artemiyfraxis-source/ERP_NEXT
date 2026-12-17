@@ -41,9 +41,10 @@ export function etkOperationEndKey(operation: Row): string {
   return match ? `${match[1] === "A" ? "А" : "В"}${match[2]}` : "";
 }
 
-/** Имя конца связи на листе: обозначение по КД с гнездом («X5:1»); без обозначения — артикул и ключ разъёма («DS1035-78M (В1):5»),
- *  чтобы одинаковые колодки на двух сторонах не читались одной; корпус, свободный конец, сросток — словом. */
-export function etkEndName(end: Row): string {
+/** Имя конца связи на листе: обозначение по КД с гнездом («X5:1»); без обозначения — артикул, а у артикула из `twins` (он стоит
+ *  на нескольких разъёмах документа) ещё и сторона («SHR-04 (сторона В):1»), а при двух таких на одной стороне — ключ разъёма
+ *  («DS1035-78M (В2):5»): одинаковые колодки не читаются одной. Корпус, свободный конец, сросток — словом. */
+export function etkEndName(end: Row, twins: ReadonlyMap<string, readonly string[]> = new Map()): string {
   if (end.case === true) return "корпус";
   const kind = str(end.kind);
   if (kind === "free") return "свободный конец";
@@ -52,8 +53,20 @@ export function etkEndName(end: Row): string {
   const label = str(end.label).trim();
   const key = etkEndKey(end.end);
   const conn = str(end.conn).trim();
-  const name = label || (conn ? `${conn}${key ? ` (${key})` : ""}` : key || (typeof end.end === "string" ? end.end.trim() : ""));
+  const same = twins.get(conn) ?? [];
+  const where = !key || same.length < 2 ? "" : same.filter((id) => id[0] === key[0]).length === 1 ? `сторона ${key[0]}` : key;
+  const name = label || (conn ? `${conn}${where ? ` (${where})` : ""}` : key || (typeof end.end === "string" ? end.end.trim() : ""));
   return `${name}${pin ? `:${pin}` : ""}`;
+}
+
+/** Артикулы, что стоят в связях документа на нескольких разъёмах с ключами генератора «А1», «В1», — с этими ключами. */
+export function etkTwinArticles(document: Row | null | undefined): Map<string, string[]> {
+  const seen = new Map<string, Set<string>>();
+  list(obj(document).connections).flatMap((item) => [obj(item.from), obj(item.to)]).forEach((end) => {
+    const conn = str(end.conn).trim(), id = etkEndKey(end.end);
+    if (conn && id) seen.set(conn, (seen.get(conn) ?? new Set()).add(id));
+  });
+  return new Map([...seen].filter(([, ids]) => ids.size > 1).map(([conn, ids]) => [conn, [...ids]]));
 }
 
 export type EtkEndpoint = {
