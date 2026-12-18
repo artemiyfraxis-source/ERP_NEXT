@@ -496,3 +496,44 @@ def test_a_split_hood_is_closed_around_the_soldered_connector_and_braids_stay_on
 def test_a_hood_without_the_new_fields_keeps_the_card_text():
     operation = build_etk(config(hood()), [HOOD_CARD])["operations"][0]
     assert texts(operation) == [step.text for step in HOOD_CARD.steps]
+
+
+# ── Листы G5 (18.12.2026, правила генератора 5): другой конец «× N», фаза меток, бандаж без числа, кожух без экрана ──
+
+def test_the_other_end_of_a_wire_is_on_the_sheet_only_when_the_generator_names_it():
+    ends = [{"epId": f"B{index}", "label": f"X{index}", "wire": WIRE, "pin": "1", "other": f"X7:{index}"} for index in range(1, 5)]
+    named = build(grouped(groupEnds=ends))["operations"][0]
+    assert named["fields"]["groupEnds"] == [{"label": f"X{index}", "wire": WIRE, "pin": "1", "other": f"X7:{index}"} for index in range(1, 5)]
+    assert "other" not in build(grouped())["operations"][0]["fields"]["groupEnds"][0]  # прежняя карта: три поля, как были
+
+
+def test_the_mark_phase_is_on_the_sheet_only_for_rules_5():
+    marks = [{"text": "X1", "target": "X1", "name": "Хлястик", "qty": 1}]
+    mark = {"type": "insMark", "opKey": "printMarks", "markPhase": "print", "marks": marks, "tOp": "3"}
+    old = build_etk(config(mark), CARDS)["operations"][0]
+    new = build_etk({**config(mark), "genRules": 5}, CARDS)["operations"][0]
+    assert "markPhase" not in old["fields"]
+    assert new["fields"]["markPhase"] == "print"
+
+
+def test_a_lace_without_distance_says_it_is_not_in_the_card_when_the_generator_says_so():
+    operation = build(solder(), lace(distanceMm="", laceNoDistance=True))["operations"][1]
+    assert operation["fields"]["lace"]["distanceMm"] == "" and operation["fields"]["lace"]["distanceText"] == "нет в карте"
+    assert "расстояние от торца — нет в карте" in texts(operation)[0]
+    plain = build(solder(), lace(distanceMm=""))["operations"][1]
+    assert "distanceText" not in plain["fields"]["lace"] and "расстояние" not in texts(plain)[0]
+
+
+def test_a_plain_wire_hood_says_nothing_of_a_screen_or_a_sheath():
+    card_ = card("housing-plain", "INS_housing_DB/DH/СНП",
+                 ("Операция", "Подключить экран кабеля к зажиму кожуха по чертежу."),
+                 ("Операция", "Собрать кожух: уложить провода без перекручивания и защемления, установить кабельный зажим (разгрузку натяжения) на оболочку кабеля."),
+                 ("Контроль", "Проверить собранный соединитель: экран подключён, кожух собран, винты затянуты, кабель закреплён зажимом за оболочку."))
+    operation = build_etk(config(hood(templateId="housing-plain", hoodSplit=True, hoodPlain=True)), [card_])["operations"][0]
+    steps = texts(operation)
+    assert len(steps) == 2 and [step["number"] for step in operation["card"]["steps"]] == ["1", "2"]
+    joined = " ".join(steps)
+    assert "экран" not in joined.lower() and "оболочк" not in joined.replace("оболочки у проводов нет", "")
+    assert "на пучок проводов" in steps[0] and "пучок закреплён зажимом" in steps[1]
+    kept = build_etk(config(hood(templateId="housing-plain", hoodSplit=True)), [card_])["operations"][0]
+    assert "экран" in " ".join(texts(kept)).lower()  # без hoodPlain — как было

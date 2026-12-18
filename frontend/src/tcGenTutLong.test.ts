@@ -42,7 +42,7 @@ const data = (opts: { long?: boolean; row?: boolean } = {}): GenData => ({
 });
 
 /** X1 (2РМТ, пайка) на А; X2–X4 на В; слой 1 — ТУТ Ø16 на ветви (900 мм на три ветви), слой 2 — трубка ПВХ на ствол 1400 мм. */
-function form(D: GenData, rules: number | null = GEN_RULES_): GenState {
+function form(D: GenData, rules: number | null = GEN_RULES_TUT_LONG_): GenState {
   let S = complexByHand(initState(D));
   S = { ...S, markRows: [], mark: false, hs: { ...S.hs, enabled: false } };
   while (S.endpoints.filter((e) => e.side === "A").length < 1) S = addEndpoint(S, "A");
@@ -64,7 +64,7 @@ const byKey = (ops: Op[], key: string) => ops.find((o) => o.opKey === key)!;
 
 describe("правила 4: длинная трубка — своя карта", () => {
   it("версии: правила 4 включают правила 3", () => {
-    expect([GEN_RULES_, GEN_RULES_GROUPS_, GEN_RULES_TUT_LONG_]).toEqual([4, 3, 4]);
+    expect([GEN_RULES_, GEN_RULES_GROUPS_, GEN_RULES_TUT_LONG_]).toEqual([5, 3, 4]);
   });
 
   it("трубка ПВХ на ствол: INS_TUT_long, время не «не задано» — считает ЭТК по длине трубки", () => {

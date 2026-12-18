@@ -350,9 +350,16 @@ export function harnessTubeDrawing(left: TubeBranch[], right: TubeBranch[], tube
 
 /** Плоский обзор жгута: разъёмы А слева (оплётка и трубка у разъёма), провода своих цветов, посередине — зона сростков под
  *  одной трубкой на жгуте (каждый сросток под своей), справа разъёмы Б; хвосты — короткими отростками. */
+const OVERVIEW_SIDE_MAX = 8;
+
 export function harnessOverview(model: HarnessModel): Drawing {
   const W = 320, top = 26, rowH = 30;
-  const left = model.conns.filter((conn) => conn.side === "A"), right = model.conns.filter((conn) => conn.side === "B");
+  // Больше OVERVIEW_SIDE_MAX разъёмов на стороне (78 штекеров) на одном рисунке не читаются — в строку выстраиваются первые, последний и
+  // подпись «ещё N такого же»; остальные такие же разъёмы названы числом, их провода — в таблице операции.
+  const fold = (list: typeof model.conns): { shown: typeof model.conns; hidden: number } =>
+    list.length > OVERVIEW_SIDE_MAX ? { shown: [...list.slice(0, OVERVIEW_SIDE_MAX - 2), list[list.length - 1]], hidden: list.length - (OVERVIEW_SIDE_MAX - 1) } : { shown: list, hidden: 0 };
+  const foldedA = fold(model.conns.filter((conn) => conn.side === "A")), foldedB = fold(model.conns.filter((conn) => conn.side === "B"));
+  const left = foldedA.shown, right = foldedB.shown;
   const lines = Math.max(left.length, model.splices.length, right.length, 1);
   const spread = (count: number, index: number) => top + (lines * rowH * (index + 0.5)) / count;
   type Place = { x: number; y: number; conn?: TopConnector | null; pins?: Record<number, number[]> };
@@ -417,6 +424,12 @@ export function harnessOverview(model: HarnessModel): Drawing {
       body += `<path d="M${f(p.x + 28)},${f(p.y)} h26" stroke="${INK}" stroke-width="4.8" stroke-linecap="round"/><path d="M${f(p.x + 28)},${f(p.y)} h26" stroke="#8a97a0" stroke-width="3" stroke-linecap="round"/>` +
         `<circle cx="${f(p.x + 55)}" cy="${f(p.y)}" r="2.4" fill="#d8dde0" stroke="${INK}" stroke-width=".8"/>` + text(p.x + 31, p.y + 14, "хвост", 10, 600, MUTED, "start");
     }
+  });
+  // Свёрнутые разъёмы: подпись между показанными и последним.
+  ([[foldedA, 2, "start"], [foldedB, W - 2, "end"]] as const).forEach(([folded, x, anchor]) => {
+    if (!folded.hidden) return;
+    const shownCount = folded.shown.length, y = top + (lines * rowH * (shownCount - 1)) / shownCount;
+    body += text(x, y + 3, `… ещё ${folded.hidden}`, 10, 700, MUTED, anchor);
   });
   // Легенда: что значат штриховка и тёмная вставка.
   const y0 = top + lines * rowH + 18;

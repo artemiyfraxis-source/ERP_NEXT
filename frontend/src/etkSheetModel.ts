@@ -446,8 +446,50 @@ function insertDrafts(operation: Row): Draft[] {
   return out;
 }
 
+/** «X1…X8» для подряд идущих номеров одной приставки; иначе через запятую («X7, X1…X8»). */
+function markRange(texts: string[]): string {
+  const out: string[] = [];
+  let run: Array<{ pre: string; n: number; text: string }> = [];
+  const flush = () => { out.push(run.length >= 3 ? `${run[0].text}…${run[run.length - 1].text}` : run.map((x) => x.text).join(", ")); run = []; };
+  texts.forEach((text) => {
+    const m = /^(.*?)(\d+)$/.exec(text), item = m ? { pre: m[1], n: Number(m[2]), text } : null, last = run[run.length - 1];
+    if (item && last && last.pre === item.pre && item.n === last.n + 1) { run.push(item); return; }
+    if (run.length) flush();
+    if (item) run.push(item); else out.push(text);
+  });
+  if (run.length) flush();
+  return out.filter(Boolean).join(", ");
+}
+
+/** Метки одной операции свёрнуты в строки: подряд идущие метки с одним местом, материалом и числом («X1…X8» на корпусах
+ *  штекеров) — одним шагом. Только листы правил 5 (`fields.markPhase` записан сборщиком): выданные листы читаются, как были. */
+function foldedMarkDrafts(operation: Row, print: boolean): Draft[] {
+  const groups: Array<{ key: string; rows: Row[] }> = [];
+  etkMarkRows(operation).forEach((mark) => {
+    if (!str(mark.text).trim()) return;
+    const key = JSON.stringify([str(mark.place).trim(), str(mark.material).trim(), known(mark.qty), known(mark.length), str(mark.target).replace(/\d+/g, "#")]);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) last.rows.push(mark); else groups.push({ key, rows: [mark] });
+  });
+  return groups.map(({ rows }): Draft => {
+    const first = rows[0], qty = known(first.qty), length = known(first.length), material = str(first.material).trim();
+    const texts = rows.map((mark) => str(mark.text).trim());
+    const shown = rows.length > 1 ? markRange(texts) : texts[0];
+    const word = rows.length > 1 ? `метки ${shown} (${rows.length} шт)` : `«${shown}»`;
+    if (print) {
+      const details = [qty ? `${rows.length > 1 ? "по " : ""}${qty} шт на изделие` : "", length ? `длина ${length} мм` : "", material].filter(Boolean).join(", ");
+      return { text: `Напечатать ${rows.length > 1 ? word : `«${shown}»`}${details ? ` — ${details}` : ""}`, numeric: true };
+    }
+    const target = str(first.target).trim(), place = str(first.place).trim();
+    const where = rows.length > 1 ? [place || (target ? `на ${target.replace(/\d+/g, "…")}` : "")] : [target ? `на ${target}` : "", place];
+    const tail = where.filter(Boolean).join(", ");
+    return { text: `Надеть ${rows.length > 1 ? word : `метку ${word}`}${tail ? ` ${tail}` : ""}`, numeric: true };
+  });
+}
+
 function markDrafts(operation: Row): Draft[] {
   const print = etkMarkPhase(operation) === "print";
+  if (str(obj(operation.fields).markPhase)) return foldedMarkDrafts(operation, print);
   return etkMarkRows(operation).flatMap((mark): Draft[] => {
     const text = str(mark.text).trim();
     if (!text) return [];

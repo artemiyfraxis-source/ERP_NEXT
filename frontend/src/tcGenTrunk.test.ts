@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
-  addEndpoint, complexByHand, GEN_RULES_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type OpSpec, type TerRec, type Tmpl,
+  addEndpoint, complexByHand, GEN_RULES_TUT_LONG_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type OpSpec, type TerRec, type Tmpl,
 } from "./tcGenLogic";
 import { assignPinJoined } from "./tcGenSplices";
 import { laceDefault_, lacePlaces_, laceTutLen_, type LaceState } from "./tcGenTrunk";
@@ -50,7 +50,7 @@ function form(D: GenData, opts: { trunk?: boolean; lace?: Partial<LaceState> | n
   S = { ...S, wrap: { enabled: true, slots: S.wrap.slots.map((slot, i) => (i === 0 ? { mat: "k4", kind: "braid" as const, len: "5600" }
     : i === 1 && opts.trunk !== false ? { mat: "k3", kind: "braid" as const, len: "1200", where: "trunk" as const } : { ...slot, mat: "" })) } };
   if (opts.lace !== null) S = { ...S, lace: { ...laceDefault_(), ...(opts.lace || {}) } };
-  if (opts.rules !== null) S = { ...S, genRules: opts.rules ?? GEN_RULES_ };
+  if (opts.rules !== null) S = { ...S, genRules: opts.rules ?? GEN_RULES_TUT_LONG_ };
   return S;
 }
 type Route = { blocks: Array<{ key: string; name: string; ops: number[]; kit?: boolean; final?: boolean }>; edges: Array<{ from: string; to: string; item: string }> };
@@ -105,7 +105,7 @@ describe("рукав на ствол", () => {
     expect(JSON.stringify(build(D, old))).toBe(JSON.stringify(build(D, plain)));
     expect(keys(ops(D, old))).not.toContain("trunk");
     // А правила 17.12 без поля — тоже без изменений.
-    const now = { ...plain, genRules: GEN_RULES_ };
+    const now = { ...plain, genRules: GEN_RULES_TUT_LONG_ };
     expect(keys(ops(D, now))).not.toContain("trunk");
   });
 
@@ -173,7 +173,7 @@ describe("нитяной бандаж", () => {
 describe("ствол там, где нет свободного конца (ревью 1488)", () => {
   it("жгут со сростками и разъёмами без ветвей: рукав на ствол снимает ПФ «Разъём X собран» — трубка идёт до монтажа разъёмов", async () => {
     const { DSA, harness } = await import("./tcGenRealHarness.fixture");
-    const S0 = { ...harness(DSA), genRules: GEN_RULES_ };
+    const S0 = { ...harness(DSA), genRules: GEN_RULES_TUT_LONG_ };
     const before = makeGen(DSA, S0).getActiveOps();
     expect(before.some((o) => /^pf-A\d$/.test(o.pf || "") && o.type === "insTerm")).toBe(true); // «Разъём X собран»
     const S = { ...S0, wrap: { enabled: true, slots: S0.wrap.slots.map((slot, i) => (i === 0 ? { mat: "xp3", kind: "braid" as const, len: "300", where: "trunk" as const } : { ...slot, mat: "" })) } };

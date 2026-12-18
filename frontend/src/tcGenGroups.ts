@@ -55,12 +55,22 @@ const PLACES_ = (n: number) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? "мес�
 /** Операция заливки (`pot`): места — концы, компаунд — строка состава целиком на изделие; `where` — куда льют («во вход провода
  *  собранных корпусов штекеров»: КБ4 СБ п.8 — выноска на ввод провода в собранный корпус вилки; чтение чертежа, ОСТ 92-8589 в
  *  репозитории нет). */
-export function potOp_(comp: Comp | null, ends: string[], qty: number, where = ""): OpSpec {
+const BARE_COMPOUND_ = /^\s*компаунд\s*$/i;
+const grade_ = (comp: Comp | null): string => {
+  if (!comp) return "";
+  const art = artOf_(comp);
+  if (art && !BARE_COMPOUND_.test(art)) return art;
+  const name = (comp.name || "").replace(/^\s*компаунд\s+/i, "").trim();
+  return name && !BARE_COMPOUND_.test(comp.name || "") ? name : "";
+};
+export function potOp_(comp: Comp | null, ends: string[], qty: number, where = "", listText = ""): OpSpec {
   const art = comp ? artOf_(comp) : "";
   return {
     type: "pot", opKey: "pot", tmplHint: POT_CODE_, cat: "Герметизация", places: Math.max(1, ends.length),
     ...(comp ? { material: { art, name: comp.name || art, qty, unit: comp.unit || "" } } : {}),
-    label: `Заливка компаундом${art && !/^\s*компаунд\s*$/i.test(art) ? ` ${art}` : ""}${where ? ` ${where}` : ""} — ${PLACES_(ends.length)}${ends.length ? `: ${rangeText_(ends)}` : ""}`,
+    // Марка — как в шаге листа (сборщик называет компаунд по наименованию строки): артикул «Компаунд» без марки, а наименование
+    // «Компаунд ЭЗК-6» — марка в название операции тоже.
+    label: `Заливка компаундом${grade_(comp) ? ` ${grade_(comp)}` : ""}${where ? ` ${where}` : ""} — ${PLACES_(ends.length)}${ends.length ? `: ${listText || rangeText_(ends)}` : ""}`,
   };
 }
 
@@ -122,7 +132,9 @@ export function groupEndOps_(ops: OpSpec[], ctx: GroupCtx): OpSpec[] {
       const tag = rangeText_(names);
       const own = ctx.nameOf(ids[0]);
       const pos = first.label.indexOf(own);
-      const side = ctx.sideWord(first);
+      // Имя одиночной операции уже может нести сторону («X1 (сторона А)», правила 5): второй раз её не пишем.
+      const named = pos >= 0 && first.label.slice(pos + own.length).startsWith(" (сторона ");
+      const side = named ? "" : ctx.sideWord(first);
       const head = `${tag} × ${ids.length}${side ? ` (${side})` : ""}`;
       const label = pos >= 0 ? `${first.label.slice(0, pos)}${head}${first.label.slice(pos + own.length)}` : `${first.label} — ${head}`;
       const { epId: _epId, ...rest } = first;

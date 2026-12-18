@@ -100,7 +100,7 @@ export function etkFigLace(operation: Row): string {
   s += `<line x1="${first + 30}" y1="${y - 76}" x2="${first + 6}" y2="${y - 36}" stroke="${MUTED}"/>` + text(first + 40, y - 80, "бандаж", "b");
   s += thread ? fitText(first + 40, y - 62, `нитки: ${thread}`, FIG_W - first - 60, "m") : chip(first + 40, y - 64, gapText("нитки"));
   let bottom = y + 110;
-  if (!distance) s += chip(tube ? tx1 : 400, y + 76, "расстояние — по чертежу", "calc");
+  if (!distance) s += chip(tube ? tx1 : 400, y + 76, `расстояние — ${str(lace.distanceText).trim() || "по чертежу"}`, "calc");
   else if (!tube) s += text(483, y + 76, `${distance} мм от места «где»`, "dim", "middle");
   if (n > spots.length) { s += text(16, bottom, `на рисунке — одно место; всего ${n} ${plural(n, ["место", "места", "мест"])}: ${where || "по чертежу"}`, "m"); bottom += 18; }
   if (shrinkName) {
@@ -423,7 +423,8 @@ export function etkFigOps(operation: Row, config?: Row): string | null {
 }
 
 // ---------- Операция «× N»: таблица концов ----------
-export type GroupEndRow = { label: string; wire: string; pin: string };
+/** `other` — другой конец провода («X7:3», правила 5); у прежних карт пусто. */
+export type GroupEndRow = { label: string; wire: string; pin: string; other: string };
 export type GroupEndBlock = { label: string; rows: GroupEndRow[] };
 const GROUP_TYPES = new Set(["solderConn", "insTerm", "prsTerm", "insHousing"]);
 
@@ -431,7 +432,7 @@ const GROUP_TYPES = new Set(["solderConn", "insTerm", "prsTerm", "insHousing"]);
 export function etkGroupEnds(operation: Row): GroupEndRow[] {
   // Заливка (G3) несёт залитые концы той же таблицей.
   if (!GROUP_TYPES.has(str(operation.type)) && str(operation.type) !== "pot") return [];
-  return list(obj(operation.fields).groupEnds).map((row) => ({ label: str(row.label).trim(), wire: str(row.wire).trim(), pin: str(row.pin).trim() }))
+  return list(obj(operation.fields).groupEnds).map((row) => ({ label: str(row.label).trim(), wire: str(row.wire).trim(), pin: str(row.pin).trim(), other: str(row.other).trim() }))
     .filter((row) => row.label || row.wire || row.pin);
 }
 
@@ -448,7 +449,7 @@ export function etkGroupColumns(rows: GroupEndRow[]): GroupEndBlock[][] {
     const last = blocks.at(-1);
     if (last && last.label === row.label) last.rows.push(row); else blocks.push({ label: row.label, rows: [row] });
   });
-  const count = rows.length > 40 ? 3 : rows.length > 14 ? 2 : 1, target = Math.ceil(rows.length / count);
+  const count = rows.length > 40 && !rows.some((row) => row.other) ? 3 : rows.length > 14 ? 2 : 1, target = Math.ceil(rows.length / count);
   const columns: GroupEndBlock[][] = [[]];
   let filled = 0;
   blocks.forEach((block) => {

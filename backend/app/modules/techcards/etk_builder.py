@@ -1688,6 +1688,17 @@ MATERIAL_TYPES = {"lace": "нить", "pot": "компаунд"}
 _UNITS = {"м": "М.", "м.": "М.", "m": "М.", "шт": "Шт.", "шт.": "Шт.", "pcs": "Шт."}
 
 
+SHEET_RULES = 5  # genRules, с которых листы G5: фаза меток, другой конец «× N», бандаж с концом трубки
+
+
+def _sheet_rules(config: Mapping[str, Any]) -> bool:
+    """The card was built by generator rules 5 or later (`build_config.genRules`); older cards keep their sheets."""
+    try:
+        return int(config.get("genRules") or 0) >= SHEET_RULES
+    except (TypeError, ValueError):
+        return False
+
+
 def _group_ids(op: Mapping[str, Any]) -> list[str]:
     """The ends of an operation «× N» (`epIds`, ≥ 2 distinct ids); [] — an ordinary operation on one end."""
     if op.get("type") not in GROUP_TYPES:
@@ -1698,7 +1709,7 @@ def _group_ids(op: Mapping[str, Any]) -> list[str]:
 
 def _group_rows(op: Mapping[str, Any]) -> list[dict[str, str]]:
     """`groupEnds` as sent: one row per wire end — end id, designation, wire, contact."""
-    return [{key: str(item.get(key) or "").strip() for key in ("epId", "label", "wire", "pin")}
+    return [{key: str(item.get(key) or "").strip() for key in ("epId", "label", "wire", "pin", "other")}
             for item in _list(op.get("groupEnds")) if isinstance(item, Mapping)]
 
 
@@ -1716,8 +1727,11 @@ def _pot_rows(op: Mapping[str, Any]) -> list[dict[str, str]]:
 
 
 def _group_ends(op: Mapping[str, Any]) -> list[dict[str, str]]:
-    """The table of a grouped operation on the sheet: designation, wire, contact."""
-    return [{key: row[key] for key in ("label", "wire", "pin")} for row in _group_rows(op)]
+    """The table of a grouped operation on the sheet: designation, wire, contact and, when the generator names it (rules 5),
+    the other end of the wire («X7:3»)."""
+    rows = _group_rows(op)
+    keys = ("label", "wire", "pin", "other") if any(row["other"] for row in rows) else ("label", "wire", "pin")
+    return [{key: row[key] for key in keys} for row in rows]
 
 
 def _group_problems(op: Mapping[str, Any]) -> list[str]:
@@ -1846,6 +1860,8 @@ def _shape_fields(op: Mapping[str, Any]) -> dict[str, Any]:
         fields["lace"] = {"places": int(_places(op)), "end": str(op.get("end") or "").strip(),
                           "distanceMm": _format(op.get("distanceMm")) if _decimal(op.get("distanceMm")) > 0 else "",
                           "material": name}
+        if op.get("laceNoDistance") is True and not fields["lace"]["distanceMm"]:
+            fields["lace"]["distanceText"] = "нет в карте"  # правила 5: расстояния нет в карте — лист не ссылается на чертёж
         if (cover := _lace_cover(op)) is not None:
             fields["lace"]["cover"] = cover
     if op.get("type") == "pot":
@@ -2030,6 +2046,8 @@ def _housing_steps(steps: list[dict[str, Any]], op: Mapping[str, Any]) -> list[d
 _HOOD_ON_CHECK = re.compile(r"^Проверить, что детали кожуха[^.]*надеты на кабель до заделки контактов\.?$")
 _HOOD_ASSEMBLE = re.compile(r"^Собрать кожух:\s*")
 _HOOD_SCREEN = re.compile(r"^Подключить экран кабеля к зажиму кожуха[^.]*\.?$")
+_HOOD_PLAIN_CLAMP = re.compile(r"установить кабельный зажим \(разгрузку натяжения\) на оболочку кабеля")
+_HOOD_PLAIN_CHECK = re.compile(r"экран подключён, кожух собран")
 _HOOD_PUT_ON_SOLDER = re.compile(r"\s+и детали кожуха, надеваемые на кабель")
 _HOOD_ON_DEFECT = re.compile(r"4\.7\.2 Детали кожуха не надеты до заделки;\s*")
 
@@ -2038,9 +2056,16 @@ def _hood_steps(card: dict[str, Any], steps: list[dict[str, Any]], op: Mapping[s
     """Split hood and braids to contacts in the hood assembly and the soldering of its connector."""
     split = op.get("hoodSplit") is True
     contacts = str(op.get("braidContacts") or "").strip()
+    plain = op.get("hoodPlain") is True  # правила 5: монтажные провода — экрана и оболочки нет
     out = []
     for step in steps:
         text = str(step.get("text") or "")
+        if op.get("type") == "insHousing" and split and plain and _HOOD_SCREEN.match(text):
+            continue
+        if op.get("type") == "insHousing" and split and plain and "кабельный зажим" in text and step.get("kind") == "Операция":
+            text = _HOOD_PLAIN_CLAMP.sub("кабельный зажим (если он есть в комплекте) — на пучок проводов, оболочки у проводов нет", text)
+        if op.get("type") == "insHousing" and split and plain and step.get("kind") == "Контроль" and "экран подключён" in text:
+            text = _HOOD_PLAIN_CHECK.sub("кожух собран", text).replace("кабель закреплён зажимом за оболочку", "пучок закреплён зажимом")
         if op.get("type") == "insHousing" and split and _HOOD_ON_CHECK.match(text):
             text = "Кожух разъёмный (две половины): до пайки на кабель не надевается — проверить комплект: половины кожуха, кабельный зажим, винты."
         elif op.get("type") == "insHousing" and split and _HOOD_ASSEMBLE.match(text):
@@ -2070,7 +2095,8 @@ def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
     if op.get("type") == "lace":
         values = _shape_fields(op)["lace"]
         text = (f"Места бандажа — {values['places'] or NOT_SET}: {values['end'] or 'по чертежу'}"
-                + (f"; от торца — {values['distanceMm']} мм" if values["distanceMm"] else "") + f". Нить — {name}.")
+                + (f"; от торца — {values['distanceMm']} мм" if values["distanceMm"]
+                   else f"; расстояние от торца — {values['distanceText']}" if values.get("distanceText") else "") + f". Нить — {name}.")
         steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])
         if (cover := _lace_cover(op)) is not None:
             steps = _lace_cover_steps(steps, cover, values["places"])
@@ -2082,6 +2108,8 @@ def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
         steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])
     if op.get("hoodSplit") is True or op.get("braidContacts"):
         steps = _hood_steps(card, steps, op)
+        if op.get("hoodPlain") is True:
+            steps = _numbered(steps)
     if _housing_on(op):
         # «Надеть детали корпуса» (генератор, правила 3): текст о деталях корпуса, не о трубках карты INS_TUT.
         steps = _housing_steps(steps, op)
@@ -3311,6 +3339,10 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
         fields["noTooling"] = True
     if (operation_type == "insMark" or _kd_print(op) or _kit_mark_print(op)) and _kd_marks(_mark_items(op)):
         fields["marks"] = _mark_rows(op, config)
+        # Правила генератора 5 (G5): фаза меток пишется в лист — иначе «Печать маркировки» по слову «Установка» в названии карты
+        # читается как монтаж и велит надевать метки. Карты прежних правил сохраняют прежний вид листа.
+        if _sheet_rules(config) and op.get("markPhase") in {"print", "install"}:
+            fields["markPhase"] = op["markPhase"]
     elif _mark_fit(op):
         # Its own key, not `marks`: label printing and serial numbers read `marks` of every operation, and these labels are
         # already there in the print operation — the fitting table must not count them a second time.

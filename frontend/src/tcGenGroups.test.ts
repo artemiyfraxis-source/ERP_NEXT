@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
-  addEndpoint, complexByHand, configDiff_, GEN_RULES_, GEN_RULES_1217_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type Tmpl,
+  addEndpoint, complexByHand, configDiff_, GEN_RULES_, GEN_RULES_GROUPS_, GEN_RULES_1217_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type Tmpl,
 } from "./tcGenLogic";
 import { assignPinJoined, joinSplice } from "./tcGenSplices";
 import { copyEndpoint_, groupEndOps_, isCompound_, isSealant_, nextDesignations_, rangeText_ } from "./tcGenGroups";
@@ -27,7 +27,7 @@ const data = (kit: Comp[] = KIT, templates: Tmpl[] = TEMPLATES): GenData => ({
 });
 
 /** Форма: 6 штекеров на А и 6 на В, провод n — сторона А → сторона В, пайка. `same` — обозначения сторон одинаковые. */
-function form(D: GenData, rules = GEN_RULES_, same = false): GenState {
+function form(D: GenData, rules = GEN_RULES_GROUPS_, same = false): GenState {
   let S = complexByHand(initState(D));
   S = { ...S, markRows: [], mark: false, hs: { ...S.hs, enabled: false }, wrap: { ...S.wrap, enabled: false }, seal: { enabled: false, mat: "", places: "" } };
   while (S.endpoints.filter((e) => e.side === "A").length < 6) S = addEndpoint(S, "A");
@@ -113,7 +113,7 @@ describe("одинаковые концы «× N»", () => {
   });
 
   it("одинаковые обозначения на сторонах (КД «Xn → Xn»): в названии — ключи сторон, в таблице концов — обозначения по чертежу", () => {
-    const D = data(), cfg = build(D, form(D, GEN_RULES_, true));
+    const D = data(), cfg = build(D, form(D, GEN_RULES_GROUPS_, true));
     const [a, b] = solders(cfg);
     expect(a.label).toBe("Пайка разъёма А1…А6 × 6 — Штекер Ш-4 banana");
     expect(b.label).toBe("Пайка разъёма В1…В6 × 6 — Штекер Ш-4 banana");
@@ -159,7 +159,7 @@ describe("одинаковые концы «× N»", () => {
     expect(diff).toContainEqual({ what: "Операция уйдёт", before: "Пайка разъёма X2 — Штекер Ш-4 banana", after: "", path: "ops.[solderConnA2]" });
     expect(diff.some((row) => /genRules/.test(row.what))).toBe(false);
     expect(diff.some((row) => /Заливка компаундом/.test(row.after))).toBe(true);
-    expect(makeGen(D, form(D)).rulesDiff_()).toEqual([]);
+    expect(makeGen(D, form(D, GEN_RULES_)).rulesDiff_()).toEqual([]);
   });
 });
 
@@ -229,7 +229,7 @@ describe("ревью 1495", () => {
     for (let u = 0; u < 6; u++) S = assignPinJoined(D, S, a, 0, u, u + 1);
     bs.forEach((ep, k) => { for (let p = 1; p <= 2; p++) S = assignPinJoined(D, S, ep, 0, k * 2 + p - 1, p); });
     S = { ...S, wrap: { enabled: true, slots: S.wrap.slots.map((slot, i) => (i === 0 ? { mat: "k4", kind: "braid" as const, len: "900" } : { ...slot, mat: "" })) },
-      pot: { on: true, mat: "", conns: ["РШ-2"] }, genRules: GEN_RULES_ };
+      pot: { on: true, mat: "", conns: ["РШ-2"] }, genRules: GEN_RULES_GROUPS_ };
     const cfg = build(D, S);
     const pot = cfg.ops.find((o) => o.type === "pot")!;
     expect(pot.places).toBe(3);
