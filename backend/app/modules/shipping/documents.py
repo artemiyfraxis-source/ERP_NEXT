@@ -322,7 +322,7 @@ def _as_issued(shipment: Shipment, terms: DeliveryTerms | None, carrier: str, ad
     """Самовывоз читается пустым, пока документов нет; выданный документ перепечатывается как был (на бумаге у клиента
     адрес и перевозчик уже стоят): упакованная, отгруженная, закрытая отправка и всякая с PL/DN — значения как хранятся."""
     issued = shipment.status in {ShipmentStatus.PACKED, ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED} \
-        or bool(shipment.pl_number or shipment.dn_number)
+        or shipment.has_documents
     return (carrier, address) if issued else without_pickup_delivery(terms, carrier, address)
 
 

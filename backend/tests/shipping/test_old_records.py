@@ -160,3 +160,16 @@ def test_an_old_open_pickup_is_cleared_when_its_documents_are_issued_so_the_pape
     shipped = replace(_legacy_pickup().pack("PL1", "DN1", date(2026, 9, 22)), status=ShipmentStatus.SHIPPED, carrier="СДЭК",
                       shipping_point="г. Тула, ул. Оружейная, 12")
     assert "Оружейная" in str(build_delivery_note(shipped, "Заказчик", "Кладовщик", None))
+
+
+def test_a_repacked_old_pickup_with_an_issued_pl_keeps_its_address_on_the_reprint():
+    """add_pieces вернул «Упакована» в «Собрана» с PL/DN: бумага уже у клиента, повторная упаковка адрес не стирает."""
+    issued = replace(_legacy_pickup().pack("PL1", "DN1", date(2026, 9, 22)), carrier="СДЭК", shipping_point="г. Тула, ул. Оружейная, 12")
+    back = replace(issued, status=ShipmentStatus.ASSEMBLED)
+    assert back.has_documents
+    again = back.pack("PL1", "", date(2026, 9, 23))
+    assert (again.carrier, again.shipping_point) == ("СДЭК", "г. Тула, ул. Оружейная, 12")
+    assert "Оружейная" in str(build_delivery_note(again, "Заказчик", "Кладовщик", None))
+    assert any("Оружейная" in label.address for label in build_box_labels(again))
+    only_dn = replace(_legacy_pickup(), dn_number="DN1")
+    assert only_dn.has_documents and only_dn.pack("PL2", "", date(2026, 9, 23)).carrier == "СДЭК"

@@ -1303,8 +1303,9 @@ class Shipment:
             raise ShippingValidationError("В текущем статусе упаковка недоступна")
         # Пустой DN — «PL отдельно» (владелец 20.11.2026): уже выданный DN сохраняется, свежий не выдаётся.
         # Старый самовывоз с хранимыми ТК/адресом: в момент выдачи документа они очищаются, чтобы печаталось то, что видел человек.
+        base = self if self.has_documents else self._without_pickup_delivery()  # перепаковка с выданным PL/DN бумагу не меняет
         return replace(
-            self._without_pickup_delivery(), status=ShipmentStatus.PACKED, pl_number=_text(pl_number, "Номер PL"),
+            base, status=ShipmentStatus.PACKED, pl_number=_text(pl_number, "Номер PL"),
             dn_number=str(dn_number or "").strip() or self.dn_number, packed_at=day, version=self.version + 1,
         )
 
@@ -1314,7 +1315,7 @@ class Shipment:
             raise ShippingValidationError("DN формируется у набранной или упакованной отправки")
         if self.dn_number:
             raise ShippingValidationError(f"DN уже сформирован: {self.dn_number}")
-        base = self if self.pl_number else self._without_pickup_delivery()  # до PL документов ещё нет — как у `pack`
+        base = self if self.has_documents else self._without_pickup_delivery()  # как у `pack`: чистим, пока документов нет
         return replace(base, dn_number=_text(dn_number, "Номер DN"), version=self.version + 1)
 
     def update_documents(
@@ -1371,6 +1372,11 @@ class Shipment:
         if not edited.receiver:
             raise ShippingValidationError("Организация не может быть пустой")
         return replace(edited, version=self.version + 1)
+
+    @property
+    def has_documents(self) -> bool:
+        """PL или DN уже выданы: бумага ушла к клиенту, и хранимые значения доставки больше не «чистятся»."""
+        return bool(self.pl_number or self.dn_number)
 
     def _without_pickup_delivery(self) -> Shipment:
         """Самовывоз: перевозчик и адрес доставки не хранятся. Отгруженное и закрытое не переписывается."""
