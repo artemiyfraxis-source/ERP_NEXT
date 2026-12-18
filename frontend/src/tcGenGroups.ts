@@ -62,6 +62,20 @@ export type OtherLink = { wire: string; shield?: boolean; from: { end: string; l
 export type OtherRow = { wire: string; pin: string; sig?: string };
 const SHIELD_WORD_ = "Экран ";
 
+/** Что известно о жиле строки таблицы концов: поля провода (`plain` — как на листе, без номера строки и числа), ветвь-источник, число жил кабеля,
+ *  цвета и цепи по жилам и жила(ы), чей контакт стоит в этой строке (`coreAtPin`: null — не определить; не одна — несколько жил на контакте). */
+export type CoreInfo = { plain: Record<string, unknown>; source: string; cores: number; coreColors: string[]; nets: string[]; coreAtPin: number[] | null };
+
+/** Подпись жилы для общей чашки: жилы взаимозаменяемы, только если равны и известны цвет, цепь, длина и ветвь-источник. Провод в одну жилу — по
+ *  своим полям; многожильный кабель — по цвету и цепи именно этой жилы (общее поле `coreColors` кабеля у всех его строк одно и то же, оно не
+ *  различает). Жилу или её цвет не определить — подпись каждый раз новая (`fresh`): «любой из …» не говорится. */
+export function coreSig_(info: CoreInfo, fresh: () => string): string {
+  if (info.cores <= 1 && !info.coreColors.length) return JSON.stringify({ ...info.plain, source: info.source, net: info.nets[0] || "" });
+  if (!info.coreAtPin || info.coreAtPin.length !== 1) return fresh();
+  const k = info.coreAtPin[0], colour = info.coreColors[k] || "";
+  return colour ? JSON.stringify({ art: info.plain.art, name: info.plain.name, length: info.plain.length, colour, net: info.nets[k] || "", source: info.source }) : fresh();
+}
+
 /** Другой конец провода для каждой строки таблицы одного конца (правила 5): по связи именно этого провода и этого контакта, не по контакту
  *  одному — в одной чашке может сходиться несколько проводов. Экран сравнивается по флагу связи `shield` и имени провода отдельно (в режиме
  *  топологии у связи экрана имя без « · экран»). Одна связь на строку — её; жила на двух концах и одна строка — оба через запятую;

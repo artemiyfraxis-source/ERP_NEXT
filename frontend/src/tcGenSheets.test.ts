@@ -4,7 +4,7 @@ import {
   addEndpoint, complexByHand, GEN_RULES_, GEN_RULES_GROUPS_, GEN_RULES_SHEETS_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type Tmpl,
 } from "./tcGenLogic";
 import { assignPinJoined, joinSplice } from "./tcGenSplices";
-import { resolveOtherEnds_, type OtherLink } from "./tcGenGroups";
+import { coreSig_, resolveOtherEnds_, type CoreInfo, type OtherLink } from "./tcGenGroups";
 import { laceEndText_, laceDefault_, trunkOps_, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
 
 /*
@@ -217,5 +217,55 @@ describe("рукав на ствол: отступы торцов", () => {
     const mk = (rules: number) => build(D, { ...withGap(rules), lace: { ...laceDefault_(), on: false } }).ops.find((o) => o.opKey === "trunk");
     expect(mk(GEN_RULES_)?.trunkGap).toEqual({ A: "400", B: "200" });
     expect(mk(4)?.trunkGap).toBeUndefined();
+  });
+});
+
+describe("пробные образцы: число изделий не задано — предупреждения нет", () => {
+  const tight = KIT.map((c) => (c.id === "k1" ? { ...c, qty: 12, unit: "м" } : c));
+  const withRun = (n: string | null): GenData => ({ ...data(tight), assemblyInfo: { "Индекс": "КБ9", "Наименование": "Пример", ...(n === null ? {} : { "Кол-во": n }) } });
+  const warn = (D: GenData) => makeGen(D, form(D, GEN_RULES_)).validate().warnings.filter((w) => /^Пробные образцы/.test(w));
+  it("нет числа — молчит (не «1»); партия 1 с нехваткой — предупреждает", () => {
+    expect(warn(withRun(null))).toEqual([]);
+    expect(warn(withRun("1"))).toHaveLength(1);
+  });
+});
+
+describe("общая чашка: подпись жилы — цвет и цепь именно этой жилы", () => {
+  let fresh = 0;
+  const next = () => `unknown:${fresh++}`;
+  const plain = { name: "LiYCY 4x0,5", art: "LiYCY 4x0,5", length: 2000 };
+  const multi = (coreAtPin: number[] | null, extra: Partial<CoreInfo> = {}): CoreInfo => ({ plain, source: "А1", cores: 4, coreColors: ["красный", "синий", "белый", "жёлтый"], nets: ["GND", "CAN_H", "", ""], coreAtPin, ...extra });
+  const same = { plain: { name: "МПО 0,5", art: "МПО 0,5", length: 2000, idx: undefined }, source: "А1", cores: 1, coreColors: [], nets: [], coreAtPin: [0] } as CoreInfo;
+
+  it("две жилы одного кабеля разного цвета и цепи — подписи разные, «любой из» не получается", () => {
+    const red = coreSig_(multi([0]), next), blue = coreSig_(multi([1]), next);
+    expect(red).not.toBe(blue);
+    const rows = resolveOtherEnds_("В1", [{ wire: "LiYCY 4x0,5", pin: "1", sig: red }, { wire: "LiYCY 4x0,5", pin: "1", sig: blue }],
+      [{ wire: "LiYCY 4x0,5 · красный", from: { end: "А1", label: "X1", pin: 1 }, to: { end: "В1", label: "XB", pin: 1 } }, { wire: "LiYCY 4x0,5 · синий", from: { end: "А2", label: "X2", pin: 1 }, to: { end: "В1", label: "XB", pin: 1 } }],
+      (far) => `${far.label}:${far.pin}`);
+    expect(rows).toEqual([{ other: "", unclear: true }, { other: "", unclear: true }]);
+  });
+
+  it("одинаковый цвет, цепь, длина и ветвь — подпись одна; другая цепь, ветвь или длина — другая", () => {
+    expect(coreSig_(multi([0]), next)).toBe(coreSig_(multi([0]), next));
+    expect(coreSig_(multi([0]), next)).not.toBe(coreSig_(multi([0], { nets: ["GND_2", "", "", ""] }), next));
+    expect(coreSig_(multi([0]), next)).not.toBe(coreSig_(multi([0], { source: "А2" }), next));
+    expect(coreSig_(multi([0]), next)).not.toBe(coreSig_(multi([0], { plain: { ...plain, length: 2100 } }), next));
+  });
+
+  it("цвет жилы или сама жила не известны — подпись каждый раз новая (неразличимыми не считаются)", () => {
+    expect(coreSig_(multi([0], { coreColors: ["", "синий", "белый", "жёлтый"] }), next)).not.toBe(coreSig_(multi([0], { coreColors: ["", "синий", "белый", "жёлтый"] }), next));
+    expect(coreSig_(multi(null), next)).not.toBe(coreSig_(multi(null), next));
+    expect(coreSig_(multi([0, 1]), next)).not.toBe(coreSig_(multi([0, 1]), next)); // два контакта в одной чашке у жил — какая из них, не определить
+    expect(coreSig_(multi([0], { coreColors: [] , cores: 4 }), next)).not.toBe(coreSig_(multi([0], { coreColors: [], cores: 4 }), next));
+  });
+
+  it("две одинаковые одножильные жилы — одна подпись, «любой из …»", () => {
+    const a = coreSig_(same, next), b = coreSig_({ ...same }, next);
+    expect(a).toBe(b);
+    const rows = resolveOtherEnds_("В1", [{ wire: "МПО 0,5", pin: "1", sig: a }, { wire: "МПО 0,5", pin: "1", sig: b }],
+      [{ wire: "МПО 0,5", from: { end: "А1", label: "X1", pin: 1 }, to: { end: "В1", label: "XB", pin: 1 } }, { wire: "МПО 0,5", from: { end: "А2", label: "X2", pin: 1 }, to: { end: "В1", label: "XB", pin: 1 } }],
+      (far) => `${far.label}:${far.pin}`);
+    expect(rows.map((r) => r.other)).toEqual(["любой из X1:1, X2:1", "любой из X1:1, X2:1"]);
   });
 });

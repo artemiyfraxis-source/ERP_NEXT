@@ -4683,7 +4683,7 @@ def _typed_operation(
         operation["card"]["steps"] = _xt90_no_vice(operation["card"]["steps"])
     if operation["card"] is not None and _sleeve_kind(op) in {"tube", "corrugated"}:
         operation["card"]["steps"] = (_long_tube_card_steps(op, operation["card"]["steps"])
-                                      if _sheet_rules(config) and code.strip() == "INS_TUT_long" and op.get("type") == "insWrap"
+                                      if _sheet_rules(config) and code.strip() == "INS_TUT_long" and op.get("type") == "insWrap" and _sleeve_kind(op) == "tube"
                                       else _sleeve_steps(op, operation["card"]["steps"]))
         _sleeve_tools(operation["card"]["tooling"], op)
         if op.get("type") == "insWrap":

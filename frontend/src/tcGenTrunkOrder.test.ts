@@ -78,3 +78,18 @@ describe("рукав на ствол и порядок изделия по пр�
     expect(at(list, /^trunk$/)).toBeLessThan(at(list, /^solderConnA1$/));
   });
 });
+
+describe("карта длинной трубки только у трубки ПВХ", () => {
+  const LONG_TEMPLATES: Tmpl[] = [...TEMPLATES, { id: "ins-tut-long", title: "INS_TUT_long | Монтаж длинной трубки", category: "Монтаж" }];
+  const DL: GenData = { ...D, components: [...KIT, C("k7", "Др", "Гофра ПА 16 неразрезная", 2, "м")], templates: LONG_TEMPLATES,
+    ops: [...D.ops, { opNumber: "INS_TUT_long", opName: "Монтаж длинной трубки", tOp: "25", tPrep: "120", tMachine: "5" }] };
+  const hint = (mat: string) => {
+    const S = form();
+    const trunkS = { ...S, wrap: { ...S.wrap, slots: S.wrap.slots.map((slot, i) => (i === 0 ? { ...slot, mat } : slot)) } };
+    return makeGen(DL, trunkS).getActiveOps().find((o) => o.opKey === "trunk")?.tmplHint;
+  };
+  it("трубка ПВХ на ствол — INS_TUT_long; гофра — нет", () => {
+    expect(hint("k3")).toBe("INS_TUT_long");
+    expect(hint("k7")).not.toBe("INS_TUT_long");
+  });
+});

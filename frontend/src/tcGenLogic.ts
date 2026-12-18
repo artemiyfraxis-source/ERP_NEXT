@@ -20,7 +20,7 @@ import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups"
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
 import { isTrunkSlot_, laceProblem_, laceTut_, laceTutPieces_, longNoNorm_, lengthUsable_, TUT_LONG_CODE_, trunkOps_, trunkWarnings_, type LaceState, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
-import { compoundRows_, groupEndOps_, isCompound_, POT_CODE_, potEnds_, potMaterial_, potOp_, rangeText_, resolveOtherEnds_, type PotState } from "./tcGenGroups";
+import { compoundRows_, groupEndOps_, isCompound_, POT_CODE_, potEnds_, potMaterial_, potOp_, rangeText_, resolveOtherEnds_, coreSig_, type PotState } from "./tcGenGroups";
 import { ambiguousHousingRows_, HOUSING_2RM_CODE_, housingPartRow_, housingPartsOf_, rmConn_, SDR_2RM_CODE_, SEAL_TUBE_CODE_, type HousingPart } from "./tcGenHousing";
 
 /** `art` — what the row actually uses (selects, gauge, terminals, ETK); `kd` — the КД article it replaced, display only. */
@@ -2673,9 +2673,13 @@ export function makeGen(D: GenData, S: GenState) {
     const t = getCompById(endpointsOnSide_("A")[0].termId);
     return t ? t.art || t.name || "" : "";
   }
-  function partQtyFromInfo_() {
+  /** Число изделий партии, как задано (форма «Кол-во» или `D.partQty`); не задано — 0 (в отличие от partQtyFromInfo_, где «не задано» = 1). */
+  function partQtyGiven_() {
     const e = Object.entries(D.assemblyInfo || {}).find(([k]) => /кол[- ]?во|количеств/i.test(k));
-    return parseDecimal_(e ? String(e[1] ?? "") : "") || Number(D.partQty) || 1;
+    return parseDecimal_(e ? String(e[1] ?? "") : "") || Number(D.partQty) || 0;
+  }
+  function partQtyFromInfo_() {
+    return partQtyGiven_() || 1;
   }
   const batchWires_ = () => activeWires_().reduce((s, w) => s + (Number(w.qty) || 1), 0) * partQtyFromInfo_();
   function crimpCutEnabled_() {
@@ -4991,7 +4995,7 @@ export function makeGen(D: GenData, S: GenState) {
    *  неизвестно — молчим: сравнить не с чем. */
   function sampleReserveWarnings_(): string[] {
     if (!sheetRules_()) return [];
-    const run = partQtyFromInfo_();
+    const run = partQtyGiven_();
     if (!(run > 0)) return [];
     const out: string[] = [];
     const num_ = (n: number) => String(Math.round(n * 1000) / 1000).replace(".", ",");
@@ -5993,6 +5997,8 @@ export function makeGen(D: GenData, S: GenState) {
       // как у этого конца (КД «Xn → Xn»). Жила без пары (нет второго конца в соединениях) — без поля.
       let unclear = 0;
       const rowSig = new Map<object, string>();
+      let unknownSig = 0;
+      const entriesOf = (ep: Endpoint) => { const routed = new Set(routedWireIdxs_(ep)); return activeWires.filter((x) => routed.has(x.idx)); };
       const showFar = (e: Endpoint, label: string) => (far: { end: string; label: string; pin: number }) => {
         const farEp = S.endpoints.find((x) => endKey_(x) === far.end);
         const name = far.label || far.end;
@@ -6015,7 +6021,17 @@ export function makeGen(D: GenData, S: GenState) {
           const wire = String(w.art || w.name || "");
           const pins = String(det.pins[i] || "").split(/,\s*/).filter(Boolean);
           const n = Math.max(1, Math.round(Number(qty) || 1));
-          const add = (pin: string) => { const row = { epId: e.id, label, wire, pin }; rows.push(row); rowSig.set(row, JSON.stringify(same)); };
+          // Подпись жилы для общей чашки (resolveOtherEnds_): жилы взаимозаменяемы, только если равны и известны цвет, цепь, длина и ветвь, откуда
+          // они идут. Провод в одну жилу — по своим полям; многожильный кабель — по цвету и цепи именно этой жилы (по контакту); цвета или жилы
+          // не определить — подпись у каждой строки своя, «любой из …» не говорится.
+          const entry = i < entriesOf(e).length ? entriesOf(e)[i] : null;
+          const source = String(det.sources[i] ?? "");
+          const { idx: _own, ...plain } = same as Record<string, unknown>;
+          const sigOf = (pin: string): string => !entry ? `unknown:${unknownSig++}` : coreSig_({
+            plain, source, cores: wireCores_(entry), coreColors: entry.coreColors || [], nets: entry.nets || [],
+            coreAtPin: topologyOn_() ? null : corePinsOf_(e, entry.idx).flatMap((p, k) => (p === Number(pin) && !isShieldPos_(entry, k) ? [k] : [])),
+          }, () => `unknown:${unknownSig++}`);
+          const add = (pin: string) => { const row = { epId: e.id, label, wire, pin }; rows.push(row); rowSig.set(row, sigOf(pin)); };
           if (pins.length === n && n > 1) pins.forEach(add);
           else add(pins.join(", "));
         });

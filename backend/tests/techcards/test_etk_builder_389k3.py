@@ -602,3 +602,12 @@ def test_a_long_tube_header_time_is_per_metre_only_for_rules_5():
     new = build_etk({**config(long_tube()), "genRules": 5}, [LONG_CARD])["operations"][0]["times"]
     old = build_etk(config(long_tube()), [LONG_CARD])["operations"][0]["times"]
     assert float(new["operation_seconds"]) == 33.0 and old["operation_seconds"] == "30"
+
+
+def test_a_corrugated_tube_never_takes_the_long_tube_path():
+    corrugated = long_tube(wrapKind="corrugated", wrapArt="Гофра 16", wrapName="Гофра 16", wrapCut=False)
+    got = texts(build_etk({**config(corrugated), "genRules": 5}, [LONG_CARD])["operations"][0])
+    old = texts(build_etk(config(corrugated), [LONG_CARD])["operations"][0])
+    assert got == old  # свои шаги гофры, а не шаги карты длинной трубки
+    assert got[0].startswith("Отрезать гофру")  # шаг реза гофры — свой, шаги карты — как были (длина «по чертежу» не подставлена)
+    assert any(step.startswith("Проверить отрезок трубки: длина — по чертежу") for step in got)
