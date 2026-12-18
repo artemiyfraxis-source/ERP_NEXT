@@ -10,6 +10,10 @@ from enum import Enum
 import re
 from uuid import UUID, uuid4, uuid5
 
+from app.shared.units import unit_key
+
+from .normalize_rules import normalize_company, normalize_contact
+
 
 class ShippingValidationError(ValueError):
     """A finished-goods or shipment operation breaks traceability."""
@@ -27,6 +31,26 @@ def _positive(value: Decimal, label: str) -> Decimal:
     if not normalized.is_finite() or normalized <= 0:
         raise ShippingValidationError(f"{label} должно быть положительным числом")
     return normalized
+
+
+def require_whole(unit: str | None, quantity: Decimal, label: str = "") -> Decimal:
+    """Штуки — только целым числом (владелец 17.12.2026: «2,5 шт» упаковывали и принимали). Одно правило для приёмки,
+    набора, заявки, упаковки и прихода запаса; метры и прочие единицы остаются дробными. Возвращает количество."""
+    amount = Decimal(quantity)
+    if amount.is_finite() and unit_key(unit) == "шт" and amount != amount.to_integral_value():
+        raise ShippingValidationError(f"{label + ': ' if label else ''}штуки — только целым числом")
+    return amount
+
+
+def normalized_name(key: str, value: object) -> str:
+    """Одно написание при записи (владелец 17.12.2026): организация — кавычки «ёлочки» и пробелы, контакт — регистр имени.
+    Что правила не берутся менять (кавычки не сходятся, имя вперемешку с названием), остаётся как есть."""
+    text = str(value or "").strip()
+    if key in ("customer", "receiver"):
+        return normalize_company(text).text
+    if key == "contact":
+        return normalize_contact(text).text
+    return text
 
 
 class ShipmentStatus(str, Enum):
@@ -133,6 +157,11 @@ class FinishedGood:
     quality_decided_at: datetime | None = None
     quality_version: int | None = None
     expiry_required: bool | None = None
+
+    @property
+    def order_remainder(self) -> Decimal:
+        """Сколько заказа ещё не взято в отправки: `ordered − shipped` (упакованное и уехавшее — уже взято)."""
+        return max(self.ordered - self.shipped, Decimal("0"))
 
     @classmethod
     def create(
@@ -603,7 +632,7 @@ class StockLot:
         if (origin is LotOrigin.STOCK) != (origin_good_id is None):
             raise ShippingValidationError(
                 "Остаток и излишек ссылаются на КБ, откуда они; запас «на склад» — без КБ")
-        amount = _positive(quantity, "Количество")
+        amount = require_whole(unit, _positive(quantity, "Количество"), "Количество")
         if amount.as_tuple().exponent < -6:
             raise ShippingValidationError("Количество: не более 6 знаков после запятой")
         place = str(location or "").strip()
@@ -651,6 +680,14 @@ class LotTransfer:
 
 
 ADDRESSEE_CONTACT_FIELDS =("shipping_point", "contact", "phone")
+def without_pickup_delivery(terms: object, carrier: str, shipping_point: str) -> tuple[str, str]:
+    """Самовывоз — клиент забирает сам: ни перевозчика, ни адреса доставки (владелец 17.12.2026). Остальные условия —
+    без изменений. Кого хранили до правила (ТК «Самовывоз» при другом условии), `is_pickup` по-прежнему узнаёт."""
+    if terms == DeliveryTerms.PICKUP:
+        return "", ""
+    return carrier, shipping_point
+
+
 ADDRESSEE_CARD_FIELDS = ("receiver", "shipping_point", "contact", "phone", "terms", "carrier", "upd_type")
 # Шапка отправки, которую правят руками (`SHIP_HEAD_FIELDS_` без УПД и трека — они в «Документах»).
 SHIPMENT_HEAD_FIELDS = ("receiver", "shipping_point", "contact", "phone", "terms", "carrier", "deadline", "note")
@@ -712,7 +749,9 @@ class ProjectAddressee:
         patch = {"shipping_point": shipping_point, "contact": contact, "phone": phone}
         changes = {}
         for key in ADDRESSEE_CONTACT_FIELDS:
-            value = str(patch[key] or "").strip()
+            value = normalized_name(key, patch[key])
+            if key == "shipping_point" and self.terms == DeliveryTerms.PICKUP:
+                continue
             if value and value != getattr(self, key):
                 changes[key] = value
         return replace(self, **changes) if changes else self
@@ -736,8 +775,10 @@ class ProjectAddressee:
                 text = str(value or "").strip()
                 changes[key] = text if text == self.phone else normalize_phone_input(text)  # сохранённое не переписывается
             else:
-                changes[key] = str(value or "").strip()
-        return replace(self, **changes)
+                changes[key] = normalized_name(key, value)
+        edited = replace(self, **changes)
+        carrier, point = without_pickup_delivery(edited.terms, edited.carrier, edited.shipping_point)
+        return replace(edited, carrier=carrier, shipping_point=point)
 
     def differs(self, other: ProjectAddressee) -> bool:
         return any(
@@ -798,6 +839,9 @@ class ItemAddressee:
             raise ShippingValidationError("Поля доставки не должны повторяться или быть неизвестными")
         parsed = ProjectAddressee(self.project, phone=self.phone).edit(fields)
         values = {key: getattr(parsed, key) for key in fields}
+        if values.get("terms") == DeliveryTerms.PICKUP:
+            values.update(carrier="", shipping_point="")
+            fields = {**fields, "carrier": "", "shipping_point": ""}
         for key in inherit:
             values[key] = None if key in {"terms", "upd_type"} else ""
         return replace(self, **values, overridden=frozenset((self.overridden | fields.keys()) - set(inherit)))
@@ -821,6 +865,11 @@ def item_delivery(card: ProjectAddressee | None, item: ItemAddressee | None, cus
                 value, source = customer, "customer"
         values[key] = value if value is not None else (None if key in {"terms", "upd_type"} else "")
         provenance[key] = source
+    values["carrier"], values["shipping_point"] = without_pickup_delivery(
+        values.get("terms"), values["carrier"], values["shipping_point"])
+    for key in ("carrier", "shipping_point"):
+        if values["terms"] == DeliveryTerms.PICKUP:
+            provenance[key] = "empty"
     return values, provenance
 
 
@@ -1080,7 +1129,7 @@ class ShipmentLine:
         return cls(
             id=uuid4(), finished_good_id=good.id, project=good.project,
             item_index=good.item_index, article=good.article, name=good.name,
-            requested=_positive(quantity, "Заказанное количество"),
+            requested=require_whole(good.unit, _positive(quantity, "Заказанное количество"), good.item_index),
             picked=Decimal("0"), unit=good.unit,
         )
 
@@ -1139,8 +1188,8 @@ class Shipment:
         taken = [line for line in self.lines if line.picked > 0] or list(self.lines)
         items = list(dict.fromkeys(line.item_index for line in taken))
         what = ", ".join(items[:3]) + (f" и ещё {len(items) - 3}" if len(items) > 3 else "")
-        # До упаковки PL ещё нет: «от дд.мм чч:мм» отличает две неупакованные отправки одного проекта/КБ.
-        stamp = "" if self.pl_number else f"от {self.created_at:%d.%m %H:%M}"
+        # Времени в имени нет (17.12.2026: в уведомлении стояло московское, в списке — берлинское): до упаковки — «без PL».
+        stamp = "" if self.pl_number else "без PL"
         return " · ".join(part for part in (" + ".join(projects), what, self.pl_number, stamp) if part)
 
     @classmethod
@@ -1158,15 +1207,17 @@ class Shipment:
             raise ShippingValidationError("Не выбрано ни одной позиции с количеством")
         if len({line.finished_good_id for line in lines}) != len(lines):
             raise ShippingValidationError("Позиция готовой продукции указана дважды")
+        carrier, shipping_point = without_pickup_delivery(
+            terms, str(carrier or "").strip(), str(shipping_point or "").strip())
         return cls(
             id=id or uuid4(), number=_text(number, "Номер отгрузки"), version=1,
             created_at=created_at, status=ShipmentStatus.NEW,
-            customer=str(customer or "").strip(), receiver=_text(receiver, "Организация"),
+            customer=normalized_name("customer", customer), receiver=normalized_name("receiver", _text(receiver, "Организация")),
             # Адрес может быть пуст: упаковывает кладовщик, адрес и телефон вносит менеджер позже (владелец 28.10.2026);
             # без него отправка не уедет — `shipping_gaps`.
-            shipping_point=str(shipping_point or "").strip(),
-            contact=str(contact or "").strip(), phone=str(phone or "").strip(),
-            terms=terms, carrier=str(carrier or "").strip(), deadline=deadline,
+            shipping_point=shipping_point,
+            contact=normalized_name("contact", contact), phone=str(phone or "").strip(),
+            terms=terms, carrier=carrier, deadline=deadline,
             upd_type=upd_type, upd_number=str(upd_number or "").strip(), upd_date=upd_date,
             upd_url=str(upd_url or "").strip(), pl_number="", dn_number="",
             track_number="", packed_at=None, shipped_at=None,
@@ -1288,18 +1339,30 @@ class Shipment:
                 value = ""
             if key == "phone" and isinstance(value, str) and value != self.phone:
                 value = normalize_phone_input(value)
+            if key in ("receiver", "contact") and isinstance(value, str) and value != getattr(self, key):
+                value = normalized_name(key, value)  # сохранённое не переписывается: нормализуется только присланное новое
             inherited.discard(key)
             values[key] = value
         edited = replace(self, **values, inherited=frozenset(inherited))._followed(card)
+        edited = edited._without_pickup_delivery()
         if edited == self:
             return self
         if not edited.receiver:
             raise ShippingValidationError("Организация не может быть пустой")
         return replace(edited, version=self.version + 1)
 
+    def _without_pickup_delivery(self) -> Shipment:
+        """Самовывоз: перевозчик и адрес доставки не хранятся. Отгруженное и закрытое не переписывается."""
+        if self.status in {ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED, ShipmentStatus.CANCELLED}:
+            return self
+        carrier, point = without_pickup_delivery(self.terms, self.carrier, self.shipping_point)
+        if (carrier, point) == (self.carrier, self.shipping_point):
+            return self
+        return replace(self, carrier=carrier, shipping_point=point)
+
     def follow(self, card: ProjectAddressee | None) -> Shipment:
         """Карточка проекта изменилась: активная отправка следует за ней до отгрузки."""
-        followed = self._followed(card)
+        followed = self._followed(card)._without_pickup_delivery()
         return self if followed == self else replace(followed, version=self.version + 1)
 
     def _followed(self, card: ProjectAddressee | None) -> Shipment:
@@ -1411,6 +1474,7 @@ class Shipment:
         for line in self.lines:
             if line.id == line_id:
                 found = True
+                require_whole(line.unit, amount, line.item_index)
                 if amount < line.picked:
                     raise ShippingValidationError(f"По позиции уже набрано {_plain(line.picked)} — сначала верни на склад")
                 updated.append(replace(line, requested=amount))

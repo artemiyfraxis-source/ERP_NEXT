@@ -68,7 +68,7 @@ def _stock(client, item_index="КБ1", quantity="6") -> dict:
 
 def _card(client, **fields) -> dict:
     # Карточка проекта со всем, что нужно для отгрузки (владелец 28.10.2026): телефон и условия доставки.
-    fields = {"phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", **fields}
+    fields = {"phone": "+7 900 000-00-00", "terms": "ДОСТАВКА ТК", "carrier": "Курьер (наш)", **fields}
     return client.put("/api/shipping/project-addressee", json={"project": PROJECT, "version": 0, **fields}).json()["addressee"]
 
 
@@ -162,7 +162,7 @@ def test_manager_alias_uses_one_card_for_cas_and_freezes_the_copy(env):
     alias = "591K.3"
     card = client.put("/api/shipping/project-addressee", json={
         "project": alias, "version": 0, "shipping_point": "Верный адрес", "phone": "+7 900 000-00-00",
-        "terms": "САМОВЫВОЗ",
+        "terms": "ДОСТАВКА ТК", "carrier": "Курьер (наш)",
     }).json()["addressee"]
     loaded = client.get("/api/shipping/project-addressee", params={"project": PROJECT})
     assert loaded.status_code == 200 and loaded.json()["addressee"]["version"] == card["version"]
@@ -246,7 +246,7 @@ def test_alias_with_conflicting_address_cards_refuses_without_writes(env, endpoi
 def test_manager_with_warehouse_ships_card_change_documents_and_file_in_one_request(env):
     client, sessions = env
     good = _stock(client)
-    card = _card(client, shipping_point="Москва", terms="САМОВЫВОЗ", upd_type="БУМАГА")
+    card = _card(client, shipping_point="Москва", upd_type="БУМАГА")
     _decide(client)
     response = _ship(client, _body([(good, "6")], addressee_version=card["version"],
         addressee={"contact": "Иванов", "phone": "+7 900 000-00-00"},

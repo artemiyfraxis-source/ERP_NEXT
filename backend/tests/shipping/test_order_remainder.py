@@ -1,0 +1,64 @@
+"""Заявка и «отгрузить» сверх остатка заказа — предупреждение, не молчаливое создание (INT-07): 409 `beyond_order`,
+повтор с `confirm_beyond_order`; в строках КБ — «в отправках» (упаковано, не уехало) рядом с «уехало»."""
+
+from __future__ import annotations
+
+from tests.shipping.test_api import _stocked_good, permit_fixture_goods, shipping_api  # noqa: F401
+
+
+def _request(client, good, quantity, **extra):
+    return client.post("/api/shipping/shipments", json={
+        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ",
+        "upd_type": "ЭДО", "upd_number": "УПД-1", "no_docs": True,
+        "lines": [{"good_id": good["id"], "quantity": quantity}], **extra})
+
+
+def _good(client, good_id):
+    return next(item for item in client.get("/api/shipping/goods").json()["goods"] if item["id"] == good_id)
+
+
+def test_a_request_above_the_order_remainder_is_refused_with_the_numbers_until_confirmed(shipping_api):
+    client = shipping_api
+    good = _stocked_good(client, "КБ2", "5")  # заказано 40
+    permit_fixture_goods(client)
+    first = _request(client, good, "20")  # 20 не выше остатка 40
+    assert first.status_code == 200, first.text
+    before = client.get("/api/shipping/shipments").json()["shipments"]
+
+    warned = _request(client, good, "999")
+    assert warned.status_code == 409, warned.text
+    body = warned.json()
+    assert (body["kind"], body["remainder"], body["requested"]) == ("beyond_order", "35", "999")
+    assert body["rows"][0]["item_index"] == "КБ2" and "больше заказа" in body["detail"]
+    assert client.get("/api/shipping/shipments").json()["shipments"] == before  # ничего не записано
+
+    confirmed = _request(client, good, "999", confirm_beyond_order=True)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["shipment"]["lines"][0]["requested"] == "999"
+
+
+def test_the_remainder_counts_what_is_already_packed_not_only_what_left(shipping_api):
+    client = shipping_api
+    good = _stocked_good(client, "КБ2", "30")
+    permit_fixture_goods(client)
+    assert _request(client, good, "30").status_code == 200  # упаковано 30, не отгружено
+    row = _good(client, good["id"])
+    assert (row["sent"], row["in_shipments"], row["order_remainder"]) == ("0", "30", "10")
+    warned = _request(client, good, "11")
+    assert warned.status_code == 409 and warned.json()["remainder"] == "10"
+    assert _request(client, good, "10").status_code == 200
+
+
+def test_project_ship_has_the_same_warning(shipping_api):
+    client = shipping_api
+    good = _stocked_good(client, "КБ2", "5")
+    permit_fixture_goods(client)
+    body = {"project": "591К.3", "addressee_version": 0,
+            "lines": [{"good_id": good["id"], "version": good["version"], "quantity": "999"}]}
+    warned = client.post("/api/shipping/project-ship", headers={"Idempotency-Key": "o-1"}, json=body)
+    assert warned.status_code == 409 and warned.json()["kind"] == "beyond_order", warned.text
+    assert (warned.json()["remainder"], warned.json()["requested"]) == ("40", "999")
+    # С подтверждением заказ больше не держит; остаток склада по-прежнему: 5 штук.
+    still = client.post("/api/shipping/project-ship", headers={"Idempotency-Key": "o-2"},
+                        json={**body, "confirm_beyond_order": True})
+    assert still.status_code == 409 and "на складе ГП только 5" in still.json()["detail"]
