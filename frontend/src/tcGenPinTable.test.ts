@@ -71,6 +71,12 @@ describe("таблица распиновки: правки концов", () =>
     expect(row(S, W.xs1r).cells.A.text).toBe("XS1·2");
     expect(row(S, W.xs1b).cells.A.text).toBe("XS1·1");
   });
+  it("«первый свободный» в значение поля не попадает: после выбора там номер контакта, не «auto»", () => {
+    let S = set(harness663(), W.xs1r, 0, "A", "sp:s1");
+    S = set(S, W.xs1r, 0, "A", "pin:a1:auto");
+    expect(row(S, W.xs1r).cells.A.value).toBe("pin:a1:1");
+    expect(view(S).rows.every((r) => !r.cells.A.value.endsWith(":auto") && !r.cells.B.value.endsWith(":auto"))).toBe(true);
+  });
   it("«первый свободный»: все заняты — выбор не меняет жгут", () => {
     const S = harness663();
     const v = view(S);
