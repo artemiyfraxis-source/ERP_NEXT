@@ -124,8 +124,10 @@ describe("ShipmentDataWindow read-only mode", () => {
     render(<ShipmentDataWindow shipment={shipment} stage="packed" close={close} onSaved={saved} />);
     fireEvent.change(screen.getByLabelText("Получатель"), { target: { value: "Петров" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByText("Самовывоз: перевозчик и адрес не сохраняются");
+    await screen.findByText("Сохранено. Самовывоз: перевозчик и адрес не сохраняются");
     expect(saved).toHaveBeenCalled(); expect(close).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Закрыть" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Отмена" })).toBeNull();
   });
   function openCorrection() {
     fireEvent.click(screen.getByRole("button", { name: "Исправить историю" }));

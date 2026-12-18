@@ -106,9 +106,10 @@ def _legacy_pickup(**changes):
 
 def test_an_issued_pickup_reprints_as_it_was_on_paper():
     """Документы уже у клиента: PL/DN и этикетки старого самовывоза печатаются с адресом и ТК, как были выданы."""
-    packed = _legacy_pickup().pack("PL1", "DN1", date(2026, 9, 22))
+    # выдан давно, ещё до правила: в строке остались ТК и адрес (сейчас `pack` их бы очистил)
+    packed = replace(_legacy_pickup().pack("PL1", "DN1", date(2026, 9, 22)), carrier="СДЭК", shipping_point="г. Тула, ул. Оружейная, 12")
     for old in (packed, replace(packed, status=ShipmentStatus.SHIPPED), replace(packed, status=ShipmentStatus.CLOSED),
-                replace(_legacy_pickup(), pl_number="PL1", dn_number="DN1")):
+                replace(_legacy_pickup(), pl_number="PL1", dn_number="DN1", status=ShipmentStatus.NEW)):
         assert "Оружейная" in str(build_delivery_note(old, "Заказчик", "Кладовщик", None))
         assert any("Оружейная" in label.address for label in build_box_labels(old))
         assert "СДЭК" in str(build_delivery_note(old, "Заказчик", "Кладовщик", None))
@@ -143,3 +144,19 @@ def test_the_screens_own_pickup_marker_in_the_carrier_field_is_not_a_warning(shi
     card = client.put("/api/shipping/project-addressee", json={
         "project": "591К.3", "terms": "САМОВЫВОЗ", "carrier": "Самовывоз", "phone": "+7 900 000-00-00"})
     assert card.status_code == 200 and card.json()["warnings"] == []
+
+
+def test_an_old_open_pickup_is_cleared_when_its_documents_are_issued_so_the_paper_matches_the_screen():
+    old = _legacy_pickup()  # «Собрана», самовывоз, в строке ещё СДЭК и адрес
+    assert (old.carrier, old.shipping_point) == ("СДЭК", "г. Тула, ул. Оружейная, 12")
+    packed = old.pack("PL1", "DN1", date(2026, 9, 22))
+    assert (packed.carrier, packed.shipping_point) == ("", "")
+    assert "Оружейная" not in str(build_delivery_note(packed, "Заказчик", "Кладовщик", None))
+    assert "СДЭК" not in str(build_delivery_note(packed, "Заказчик", "Кладовщик", None))
+    assert all("Оружейная" not in label.address for label in build_box_labels(packed))
+    dn_only = old.issue_dn("DN1")
+    assert (dn_only.carrier, dn_only.shipping_point) == ("", "")
+    # уже отгруженный печатает то, что было выдано
+    shipped = replace(_legacy_pickup().pack("PL1", "DN1", date(2026, 9, 22)), status=ShipmentStatus.SHIPPED, carrier="СДЭК",
+                      shipping_point="г. Тула, ул. Оружейная, 12")
+    assert "Оружейная" in str(build_delivery_note(shipped, "Заказчик", "Кладовщик", None))

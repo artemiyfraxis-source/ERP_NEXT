@@ -126,7 +126,7 @@ it("keeps the project card open and shows the server warning when a pickup answe
   render(<ProjectDataWindow project="591К.3" customer="З" stored={undefined} canManage close={close} onSaved={saved} />);
   fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "+7 900 000-00-00" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-  await screen.findByText("Самовывоз: перевозчик и адрес не сохраняются");
+  await screen.findByText("Сохранено. Самовывоз: перевозчик и адрес не сохраняются");
   expect(save).toHaveBeenCalled(); expect(saved).toHaveBeenCalled(); expect(close).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Закрыть" })).toBeInTheDocument();
 });

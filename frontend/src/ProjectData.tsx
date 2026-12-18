@@ -42,7 +42,7 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
   const save = async () => {
     const summary = problemSummary(deliveryProblems({ phone }, { phone: stored?.phone ?? "" }));
     if (summary) { setError(summary); return; }
-    setSaving(true); setError("");
+    setSaving(true); setError(""); setWarning("");
     try {
       const changed: Record<string, unknown> = {};
       const was = (key: keyof ProjectAddressee) => String(stored?.[key] ?? "").trim();
@@ -91,7 +91,7 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
         </div>
       </details>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {warning && <p className="warning-inline" role="status">{warning}</p>}
+      {warning && <p className="warning-inline" role="status">Сохранено. {warning}</p>}
       <div className="ship-actions"><span className="ship-actions-end">
         <button type="button" className="secondary" onClick={close}>{warning ? "Закрыть" : "Отмена"}</button>
         <button className="primary" disabled={saving}>{saving ? "Сохраняем…" : "Сохранить"}</button>

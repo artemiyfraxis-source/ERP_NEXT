@@ -1302,8 +1302,9 @@ class Shipment:
         if self.status != ShipmentStatus.ASSEMBLED:
             raise ShippingValidationError("В текущем статусе упаковка недоступна")
         # Пустой DN — «PL отдельно» (владелец 20.11.2026): уже выданный DN сохраняется, свежий не выдаётся.
+        # Старый самовывоз с хранимыми ТК/адресом: в момент выдачи документа они очищаются, чтобы печаталось то, что видел человек.
         return replace(
-            self, status=ShipmentStatus.PACKED, pl_number=_text(pl_number, "Номер PL"),
+            self._without_pickup_delivery(), status=ShipmentStatus.PACKED, pl_number=_text(pl_number, "Номер PL"),
             dn_number=str(dn_number or "").strip() or self.dn_number, packed_at=day, version=self.version + 1,
         )
 
@@ -1313,7 +1314,8 @@ class Shipment:
             raise ShippingValidationError("DN формируется у набранной или упакованной отправки")
         if self.dn_number:
             raise ShippingValidationError(f"DN уже сформирован: {self.dn_number}")
-        return replace(self, dn_number=_text(dn_number, "Номер DN"), version=self.version + 1)
+        base = self if self.pl_number else self._without_pickup_delivery()  # до PL документов ещё нет — как у `pack`
+        return replace(base, dn_number=_text(dn_number, "Номер DN"), version=self.version + 1)
 
     def update_documents(
         self, *, upd_type: UpdType | None, upd_number: str, upd_date: date | None,

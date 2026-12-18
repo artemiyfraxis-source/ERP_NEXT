@@ -267,7 +267,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
     if (!canEdit) return;
     const summary = canEditHead ? problemSummary(deliveryProblems({ phone }, { phone: shipment.phone })) : "";
     if (summary) { setError(summary); return; }
-    setSaving(true); setError("");
+    setSaving(true); setError(""); setWarning("");
     try {
       let current = shipment;
       const head: Record<string, unknown> = {};
@@ -370,7 +370,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
       {shipment.no_upd_approved_by && <p className="ship-no-upd">без УПД — разрешил {shipment.no_upd_approved_by}{shipment.no_upd_approved_at ? `, ${formatDate(String(shipment.no_upd_approved_at).slice(0, 10))}` : ""}</p>}
       </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {warning && <p className="warning-inline" role="status">{warning}</p>}
+      {warning && <p className="warning-inline" role="status">Сохранено. {warning}</p>}
       {deliveryNotice && <p className="ship-data-sub" role="status">{deliveryNotice}</p>}
       <div className="ship-actions"><span className="ship-actions-end">
         {canEditHead && <button type="button" className="secondary" disabled={saving || reading} onClick={async () => {
@@ -386,7 +386,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         }}>Взять данные КБ</button>}
         {grantedEdit && canCorrectHistory && historical && <button type="button" className="secondary" disabled={saving || reading} onClick={() => setCorrecting(true)}>Исправить историю</button>}
         {shipment.pl_number && canPrint && <button type="button" className="secondary" onClick={() => void printPl()}>Печать ПЛ · {shipment.pl_number}</button>}
-        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="secondary" onClick={close}>{warning ? "Закрыть" : "Отмена"}</button>
         {canEdit && <button className="primary" disabled={saving || reading}>{saving ? "Сохраняем…" : "Сохранить"}</button>}
       </span></div>
     </form>
