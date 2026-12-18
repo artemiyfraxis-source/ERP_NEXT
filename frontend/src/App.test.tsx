@@ -1380,6 +1380,32 @@ describe("leaving a screen with unsaved edits", () => {
     expect(screen.queryByText("Уйти без сохранения?")).toBeNull();
   });
 
+  it("a #hash change keeps the screen mounted (no new visit)", async () => {
+    serve();
+    window.history.replaceState({}, "", "/?section=stock");
+    render(<App />);
+    const heading = await screen.findByRole("heading", { level: 1, name: /Склад/ });
+    window.history.pushState({}, "", `${window.location.pathname}${window.location.search}#a`);
+    window.history.pushState({}, "", `${window.location.pathname}${window.location.search}#b`);
+    window.history.back(); await settle();
+    expect(screen.getByRole("heading", { level: 1, name: /Склад/ })).toBe(heading);
+  });
+
+  it("a step forward that does nothing does not swallow the next real Back", async () => {
+    await onAccess();
+    addDirty();
+    const go = vi.spyOn(window.history, "go").mockImplementation(() => undefined);
+    window.history.back(); await settle();
+    fireEvent.click(await screen.findByRole("button", { name: "Вернуться к правкам" }));
+    expect(go).toHaveBeenCalledWith(1);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+    go.mockRestore();
+    window.history.pushState({}, "", "/?section=access&tab=users&y=1");
+    fireEvent(window, new PopStateEvent("popstate"));
+    window.history.back(); await settle();
+    await screen.findByText("Уйти без сохранения?");
+  });
+
   it("changes nothing without unsaved edits", async () => {
     serve();
     render(<App />);

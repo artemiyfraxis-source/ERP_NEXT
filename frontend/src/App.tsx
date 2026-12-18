@@ -371,13 +371,16 @@ export function App() {
       if (event.isTrusted) {
         if (restoring.current) { restoring.current = false; return; }
         if (backSteps.current) { backSteps.current += 1; return; }
+        // Back/Forward over a pure #hash change: same screen, no new visit (a screen keyed by it would lose its edits).
+        if (withoutHash(window.location.href) === shown.current) return;
         if (withoutHash(window.location.href) !== shown.current && (hasUnsaved() || isAskingItself())) {
           backSteps.current = 1;
           const stay = () => {
             const steps = backSteps.current;
             backSteps.current = 0;
             restoring.current = true;
-            window.setTimeout(() => { restoring.current = false; }, 1000);
+            // `go` fires one popstate (clears the flag); if it fires none (no forward entry), the timer frees the next real Back.
+            window.setTimeout(() => { restoring.current = false; }, 250);
             window.history.go(steps);
           };
           if (isAskingItself()) stay();
