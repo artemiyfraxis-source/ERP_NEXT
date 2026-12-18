@@ -16,7 +16,7 @@ const kit: KitsetBom = { project: "P-1", index: "КБ13", name: "Доработ�
 function mockApi() {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    const body = path === "/api/techcards/templates" ? { metadata: null, items:
+    const body = path.split("?")[0] === "/api/techcards/templates" ? { metadata: null, items:
       [["CUT_WIRE_hand", "Резка"], ["STRIP_WIRE", "Разделка"], ["SDR_tin", "Лужение"], ["INS_MARK", "Монтаж маркировки"]]
         .map(([code, name]) => ({ id: code, code, title: `${code} | ${name}`, name, side: "", category: name, steps: 1, tooling: 1 })) }
       : path.includes("/generator-draft") ? { draft: null }

@@ -30,7 +30,7 @@ function serve(hold: string[] = []) {
     const path = String(input);
     asked.push(`${init?.method ?? "GET"} ${path}`);
     const answer = () => {
-      if (path === "/api/techcards/templates") return json(TEMPLATES);
+      if (path.split("?")[0] === "/api/techcards/templates") return json(TEMPLATES);
       if (path === "/api/techcards/connector-families") return json({ items: [], match: null, series_count: 0 });
       if (path === "/api/references/maps") return json({ suppliers: [{ key: "example.ru", value: "Поставщик" }], countries: [], gost_awg: [] });
       if (path === "/api/references/bases") return json({ bases: [] });

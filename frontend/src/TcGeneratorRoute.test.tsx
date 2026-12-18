@@ -18,7 +18,7 @@ function json(body: unknown, status = 200) {
 function mockApi() {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [
       { id: "cut", code: "CUT_WIRE_auto", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Резка", steps: 1, tooling: 1 },
       { id: "prsA", code: "PRS", title: "PRS_TERMINAL | Опрессовка терминалов (А)", name: "", category: "Опрессовка терминалов", steps: 1, tooling: 1 },
     ] });
@@ -184,7 +184,7 @@ const usbKit = (): KitsetBom => ({
 function mockUsb() {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [
       { id: "cwc", code: "CUT_WIRE+1crimp", title: "CUT_WIRE+1crimp | Автомат резка + опрессовка", name: "", category: "Автомат резка + опрессовка", steps: 1, tooling: 1 },
       { id: "ins", code: "INS_terminal_2.50", title: "INS_terminal_2.50 | Монтаж терминалов", name: "", category: "Монтаж терминалов", steps: 1, tooling: 1 },
     ] });

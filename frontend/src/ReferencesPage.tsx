@@ -320,7 +320,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         const focus = focusTool || urlParam("equipment");
         const target = family.records.find((record) => record.id === focus);
         if (target && isEquipmentTab(target.tab) && target.tab !== next) setTab(target.tab);
-        void referencesApi.techOperations("op", "", 5000).then((ops) => setObOps(ops.records)).catch(() => setObOps([]));
+        void referencesApi.techOperations("op", "", 5000, false, true).then((ops) => setObOps(ops.records)).catch(() => setObOps([]));
       }
       if (next === "mat") void loadMaterialIndex();
       if (coaxCables) {
@@ -710,7 +710,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     {stockLog && <StockLinksJournal fieldTitle={fieldTitle} />}
     <div hidden={stockLog}>
 
-    {tab === "templates" && <TechcardsPage principal={principal} view="templates" embedded />}
+    {tab === "templates" && <TechcardsPage principal={principal} view="templates" embedded onCount={setOpCount} />}
     {tab === "connectors" && <ConnectorGallery canEdit={canRemove} />}
     {tab === "ob_measuring" && <ReferenceInstrumentRegistry key={instrumentRevision} onCount={(count, quantity) => setInstrumentCount({ count, quantity })} />}
     {(tab === "cov" || tab === "heat_shrink") && <CoveringsTable key={tab} tab={tab} revision={coveringRevision} canEdit={canRemove}

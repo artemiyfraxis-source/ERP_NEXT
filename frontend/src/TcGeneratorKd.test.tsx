@@ -44,7 +44,7 @@ function json(body: unknown, status = 200) {
 function mockApi(revision: number | null) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = decodeURIComponent(String(input));
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [
       { id: "cut2", code: "CUT_WIRE+2strip", side: "", title: "CUT_WIRE+2strip | Резка с разделкой", name: "Резка с разделкой", category: "Резка", steps: 8, tooling: 3 },
       { id: "prsA", code: "PRS_TERMINAL_hand", side: "A", title: "PRS_TERMINAL_hand | Опрессовка терминалов (A)", name: "Опрессовка терминалов",
         category: "Опрессовка терминалов", steps: 8, tooling: 3 },

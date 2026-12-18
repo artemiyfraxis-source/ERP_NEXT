@@ -31,9 +31,15 @@ from app.shared.http_auth import (
 )
 from app.modules.references.application import UnitOfWork as ReferencesUnitOfWork
 from app.modules.references.application import FieldEdit
-from app.modules.references.domain import TERMINAL_TABS, ReferenceValidationError, StaleRecordError, TechOperationTab
+from app.modules.references.domain import (
+    TERMINAL_TABS, ReferenceValidationError, StaleRecordError, TechOperationTab, archive_key,
+)
+from app.modules.references.application import archived_operation_facts
 from app.workflows.etk_lots import IssuedKitLots
 from app.workflows.new_operation import NewOperationUnitOfWork, create_operation
+from app.workflows.operation_archive import (
+    ArchiveCommand, OperationArchiveConflict, archive_usage, archived_of_unit, set_archived,
+)
 from app.workflows.operation_card_save import SaveOperationCard, save_operation_card
 from app.workflows.techcard_build import coax_customer_problem, with_technology
 from app.workflows.item_names import ReferenceNames, reference_records
@@ -420,6 +426,14 @@ def _operation_norms(references_factory: Callable[[], ReferencesUnitOfWork] | No
     return norms
 
 
+def _archived_operations(references_factory: Callable[[], ReferencesUnitOfWork] | None) -> dict[str, dict[str, str]]:
+    """Casefolded code → {reason, by, at} of the archived operations («В архив»); {} — no references wired."""
+    if references_factory is None:
+        return {}
+    with references_factory() as references_uow:
+        return archived_operation_facts(references_uow)
+
+
 def operation_grade_reference(
     references_factory: Annotated[
         Callable[[], ReferencesUnitOfWork] | None,
@@ -436,6 +450,7 @@ def operation_grade_reference(
 
 def _operation_card_result(
     card: OperationCardTemplate, *, detail: bool = False, norms: dict[str, dict[str, str]] | None = None,
+    archived: dict[str, dict[str, str]] | None = None,
 ) -> dict:
     controls = sum(1 for step in card.steps if step.kind == "Контроль")
     result = {
@@ -454,6 +469,9 @@ def _operation_card_result(
         "changed_at": card.changed_at.isoformat() if card.changed_at else None,
         "changed_by": card.changed_by,
         "version": card_version(card),
+        "archived": archive_key(card.code) in (archived or {}),
+        **{key: (archived or {}).get(archive_key(card.code), {}).get(source, "")
+           for key, source in (("archive_reason", "reason"), ("archive_by", "by"), ("archive_at", "at"))},
     }
     if detail:
         result["document"] = card.document()
@@ -495,12 +513,18 @@ def operation_card_templates(
         Callable[[], ReferencesUnitOfWork] | None,
         Depends(optional_references_uow_factory),
     ],
+    include_archived: bool = False,
 ) -> dict:
+    """The library of operation cards. A card of an archived operation («В архив») is left out — every picker reads this
+    list — unless `include_archived`: then it is in, marked `archived` with its reason (the «Показать архив» switch)."""
     with uow_factory() as uow:
         cards = uow.operation_cards.list()
     norms = _operation_norms(references_factory)
+    archived = _archived_operations(references_factory)
+    if not include_archived:
+        cards = [card for card in cards if archive_key(card.code) not in archived]
     return {
-        "items": [_operation_card_result(card, norms=norms) for card in cards],
+        "items": [_operation_card_result(card, norms=norms, archived=archived) for card in cards],
     }
 
 
@@ -517,7 +541,8 @@ def operation_card_template(
         card = uow.operation_cards.get(source_id)
     if card is None:
         raise HTTPException(status_code=404, detail="Карточка операции не найдена")
-    return _operation_card_result(card, detail=True, norms=_operation_norms(references_factory))
+    return _operation_card_result(card, detail=True, norms=_operation_norms(references_factory),
+                                  archived=_archived_operations(references_factory))
 
 
 @router.get("/techcards/templates/{source_id}/usage")
@@ -599,7 +624,7 @@ def save_template_sheet_draft(
 ) -> dict:
     return _sheet_run(lambda: save_template_draft(
         uow_factory(), draft_id, title=payload.title, category=payload.category,
-        description=payload.description, actor=principal.actor, now=now,
+        description=payload.description, actor=principal.actor, now=now, archived_of=archived_of_unit,
     ))
 
 
@@ -629,7 +654,8 @@ def delete_template_sheet_endpoint(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
-    return _sheet_run(lambda: delete_template_sheet(uow_factory(), template_id, actor=principal.actor, now=now))
+    return _sheet_run(lambda: delete_template_sheet(
+        uow_factory(), template_id, actor=principal.actor, now=now, archived_of=archived_of_unit))
 
 
 @router.put("/techcards/templates/{source_id}")
@@ -704,6 +730,63 @@ def create_operation_endpoint(
                    "fields": record.fields},
         "templates": [_operation_card_result(card, detail=True, norms=norms) for card in created.templates],
     }
+
+
+class ArchivePayload(BaseModel):
+    code: str = Field(default="", max_length=255)
+    reason: str = Field(default="", max_length=1_000)  # optional; its limit is checked with a Russian message inside
+
+
+def _archive_run(operation):
+    try:
+        return _run(operation)
+    except OperationArchiveConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except ReferenceValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+def _archive_command(payload: ArchivePayload, principal: Principal, now: datetime, archive: bool) -> ArchiveCommand:
+    if not section_allowed(principal, ("erpref",), "edit"):
+        raise HTTPException(status_code=403, detail="Раздел «Справочник» открыт вам только на просмотр.")
+    return ArchiveCommand(code=payload.code, reason=payload.reason, actor=principal.actor, now=now, archive=archive)
+
+
+@router.post("/techcards/operations/archive")
+def archive_operation_endpoint(
+    payload: ArchivePayload,
+    principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """«В архив»: the operation (its БД.ОП row and its card) leaves every picker; nothing is deleted. Who may edit the
+    operations reference may do it (as «Новая операция»). 409 — it is already archived."""
+    command = _archive_command(payload, principal, now, True)
+    return _archive_run(lambda: set_archived(command, NewOperationUnitOfWork(uow_factory())))
+
+
+@router.post("/techcards/operations/restore")
+def restore_operation_endpoint(
+    payload: ArchivePayload,
+    principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """«Вернуть из архива». 409 — it is not in the archive any more."""
+    command = _archive_command(payload, principal, now, False)
+    return _archive_run(lambda: set_archived(command, NewOperationUnitOfWork(uow_factory())))
+
+
+@router.get("/techcards/operations/archive-usage")
+def archive_usage_endpoint(
+    code: Annotated[str, Query(max_length=255)],
+    principal: Annotated[Principal, Depends(tctemplates_view_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """What the «В архив» window shows before the confirmation: the row, the card, the ETKs (issued, drafts) using the
+    code. Without the right to «Техкарты проектов» only the counts go out (as «Где используется»)."""
+    return _archive_run(lambda: archive_usage(
+        code, NewOperationUnitOfWork(uow_factory()), with_cards=section_allowed(principal, ("techcards",), "view")))
 
 
 def _operation_count(document: Any) -> int:

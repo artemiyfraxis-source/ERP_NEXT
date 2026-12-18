@@ -18,7 +18,7 @@ beforeEach(() => {
   resetPinoutHousings();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [
       { id: "cut", code: "CUT_WIRE_auto", side: "", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Резка", steps: 1, tooling: 1 },
     ] });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: [], records: [] });
