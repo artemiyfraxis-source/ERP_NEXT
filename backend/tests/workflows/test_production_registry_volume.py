@@ -94,7 +94,8 @@ def test_registry_lists_pages_and_finds_a_350k_order(tmp_path, monkeypatch):
     made = next(group for group in body["groups"] if group["project"] == "901К.1")
     assert made["items"] == SERIALS and made["counts"]["Брак"] == 30 and made["counts"]["Отгружено"] == 25_000
     assert made["counts"]["Сдано на ГП"] == 5_000 and made["passed"] == 20_004 and made["measured"] == 4
-    assert made["no_qc"] == 4_998 and made["controls"] == ["visual"]
+    # Без ОТК — и отгружено, и сдано на ГП без решения ОТК: 5 000 + 5 000, минус 4 изделия с решением ОТК (склад берёт их первыми).
+    assert made["no_qc"] == 9_996 and made["handed_without_qc"] == 9_996 and made["controls"] == ["visual"]
     assert body["counts"]["Отгружено"] == 325_000
     assert page["shown"] == ARCHIVE_PIECES and [row["position"] for row in page["rows"]] == list(range(340_001, 340_201))
     assert all(row["archive"] and row["status"] == "Сдано на ГП" for row in page["rows"])

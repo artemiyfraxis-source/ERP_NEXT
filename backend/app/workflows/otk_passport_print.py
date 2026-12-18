@@ -57,7 +57,7 @@ from app.shared.http_auth import Principal, require_section
 from app.shared.identity import Actor
 from app.shared.persistence import SqlAlchemyOutboxRepository
 
-from .coax_passport_archive import OTK_ACCEPTED
+from .coax_passport_archive import otk_accepted_status
 from .coax_vswr_api import _task
 from .item_passport import passport_pdf_of
 
@@ -83,13 +83,15 @@ class PrintInput(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=100)
 
 
-def _accepted(status: SerialStatus | str) -> bool:
-    return (status.value if isinstance(status, SerialStatus) else str(status)) in OTK_ACCEPTED
+def _accepted(serial) -> bool:
+    status = serial.status
+    return otk_accepted_status(status.value if isinstance(status, SerialStatus) else str(status),
+                               serial.current_box_id is not None)
 
 
 def _passed_otk(uow, serial) -> bool:
     """«Годен» ОТК: решение по изделию (коробка ещё может ждать остальные изделия) или уже принятое изделие."""
-    if _accepted(serial.status):
+    if _accepted(serial):
         return True
     review = latest_reviews(list(uow.qc_reviews.for_serial(serial.id))).get(serial.id)
     return review is not None and review.state is ReviewState.ACCEPTED
@@ -234,7 +236,7 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
         return "superseded"
     review = latest_reviews(reviews).get(serial.id)
     # Уже «Годен» (контролёр — его «Годен» уже отправил паспорт; перемер после приёмки) — второй паспорт не печатается.
-    if _accepted(serial.status) or (review is not None and review.state is ReviewState.ACCEPTED):
+    if _accepted(serial) or (review is not None and review.state is ReviewState.ACCEPTED):
         return "already_accepted"
     version = review.version if review is not None and review.state is ReviewState.OPEN else 0
     checklist, revision, rule = _checklist(serial, task, now, factory, techcards, refs)
@@ -315,7 +317,7 @@ def print_box_after_accept(payload: dict, now: datetime, factory, techcards, ref
     with factory() as uow:
         task = uow.production.get(task_id)
         serials = sorted((serial for serial in uow.serials.list_for_task(task_id)
-                          if serial.current_box_id == box_id and _accepted(serial.status)),
+                          if serial.current_box_id == box_id and _accepted(serial)),
                          key=lambda serial: serial.position) if task is not None else []
     pdfs = []
     for serial in serials[:TASK_ITEMS_MAX]:

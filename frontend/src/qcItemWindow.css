@@ -1,0 +1,10 @@
+/* Окно изделия ОТК: «только просмотр», брак из приёмки коробкой, колонка «№» и ячейка «Проверка» чек-листа. */
+.qci-readonly { margin: 0; font-size: 13px; color: var(--muted-foreground); }
+.qci-readonly .link-button { padding: 0; font-size: 13px; }
+.qci-tag.state-rejected_batch { color: var(--tone-danger); }
+/* «№»: правило окон-таблиц (`width: 1%`) сжимало колонку до 14 px и срезало цифру и заголовок. */
+.qci-checks th.num, .qci-checks td.num,
+.page-window[data-size] .qci-checks th.num, .page-window[data-size] .qci-checks td.num { width: 44px; min-width: 44px; padding-left: 6px; padding-right: 6px; text-align: center; }
+/* «Проверка» — ячейка строки, фон строки (не белый на подкрашенной строке). */
+.table-wrap .qc-item-checks tbody th[scope="row"] { background: transparent; }
+.table-wrap .qc-item-checks tbody tr:nth-child(even) > th { background: var(--table-zebra); }

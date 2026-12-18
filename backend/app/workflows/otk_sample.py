@@ -163,20 +163,43 @@ def document_vswr_rule(document: Mapping[str, Any] | None, otk: OtkState | None 
     return vswr_rule(coax_vswr_control(document), otk or OtkState(otk_control(document)))
 
 
+# ЭТК задания не нашлась: замер, которого она могла бы требовать, не проверить — каждое изделие мерится само.
+MEASURE_OWN = VswrRule(witness=lambda serial: serial.position, planned=lambda serial: serial.position)
+
+
+def etk_vswr_rule(document: Mapping[str, Any] | None, etk: Mapping[str, Any], measured: Callable[[], bool] | bool,
+                  otk: OtkState | None = None) -> VswrRule:
+    """Правило замера КСВН задания по найденной ЭТК — три ветки, одни для окна изделия, коробки ОТК, реестра и паспортов
+    (владелец 18.12.2026: нет «принято» и паспорта без годного замера, где ЭТК его требует): карточка ЭТК есть — по её
+    документу (`document_vswr_rule`); карточки нет, но у задания уже есть замер КСВН (сборка явно коаксиальная) — каждое
+    изделие мерится само (`MEASURE_OWN`); карточки нет и замеров нет — замер не требуется (жгут без ЭТК)."""
+    if etk.get("techcard_id"):
+        return document_vswr_rule(document, otk)
+    return MEASURE_OWN if (measured() if callable(measured) else measured) else NO_VSWR
+
+
 def context_vswr_rule(context: Mapping[str, Any]) -> VswrRule:
-    """`vswr_rule` по контексту `qc_plan_api.build_plan` (контроль КСВН, состояние ОТК задания)."""
+    """`vswr_rule` по контексту `qc_plan_api.build_plan` (контроль КСВН, состояние ОТК задания); без карточки ЭТК —
+    `etk_vswr_rule`."""
+    etk = context.get("etk")
+    if etk is not None and not etk.get("techcard_id"):
+        return etk_vswr_rule(None, etk, context.get("measured") or False)
     return vswr_rule(context.get("control") if context["coax"] else None, context["otk"])
 
 
-def late_vswr_gap(document: Mapping[str, Any] | None) -> Callable[[Any, SerialUnit, Any], str | None]:
+def late_vswr_gap(document: Mapping[str, Any] | None,
+                  etk: Mapping[str, Any] | None = None) -> Callable[[Any, SerialUnit, Any], str | None]:
     """Для `vswr.RecordVswrCommand.vswr_gap` — поздний замер изделия, уже принятого ОТК (ревью #1289, п. 2, 6): можно,
     только если годного замера, которого требует ЭТК, нет и СВОЕГО замера у изделия нет (непокрыто — нет замера или
     образец группы не годен) → текст пробела. Свой замер есть и не годен — решение ОТК принято по нему: отказ с причиной.
     Принятое «как есть» — ещё и класс дефектов (`defect_class_refusal`, СТО-001 п. 5.3.7): старое «как есть» по
-    критическому или значительному дефекту поздним замером паспорт не получает. Покрыто — None (после решения не мерят)."""
-    planned = document_vswr_rule(document).planned
+    критическому или значительному дефекту поздним замером паспорт не получает. Покрыто — None (после решения не мерят).
+    `etk` — ссылка на ЭТК (`_task_etk`): правило замера то же, что у окна и реестра (`etk_vswr_rule`), в том числе без карточки
+    ЭТК, но с замерами задания — иначе изделие, принятое без замера, ждало бы замера, который нельзя записать."""
 
     def gap(uow, serial: SerialUnit, review) -> str | None:
+        planned = (document_vswr_rule(document) if etk is None else etk_vswr_rule(
+            document, etk, lambda: bool(list(uow.vswr.outcomes(task_id=serial.task_id))))).planned
         found = item_witness(uow, serial, review, planned)
         if found is None or found.passes:
             return None
@@ -237,8 +260,9 @@ def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit
     def guard(uow, task, serials: Sequence[SerialUnit]) -> None:
         if not serials:
             return
-        document, _etk, _current = _task_etk(techcards_factory, task)
-        rule = document_vswr_rule(document, otk_state_in(uow, task.id, document))
+        document, etk, _current = _task_etk(techcards_factory, task)
+        rule = etk_vswr_rule(document, etk, lambda: bool(list(uow.vswr.outcomes(task_id=task.id))),
+                             otk_state_in(uow, task.id, document))
         reviews = getattr(uow, "qc_reviews", None)
         task_reviews = list(reviews.for_task(task.id)) if reviews is not None else []
         everyone = list(uow.serials.list_for_task(task.id))

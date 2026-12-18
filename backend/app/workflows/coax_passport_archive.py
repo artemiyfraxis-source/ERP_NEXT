@@ -26,6 +26,7 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
+from app.modules.production.traceability import otk_accepted_status
 from app.shared.public_url import item_passport_url
 from app.workflows.coax_passport_pdf import DRAFTS, coax_passport_pdf, document_designation
 from app.workflows.passport_sheet import item_passport_pdf
@@ -113,7 +114,9 @@ OTK_ACCEPTED = ("Принято ОТК", "Сдано на ГП")
 
 
 def accepted_by_otk(passport: Mapping[str, Any]) -> bool:
-    return str((passport.get("product") or {}).get("status") or "") in OTK_ACCEPTED
+    # «Сдано на ГП» без приёмки ОТК (нет попытки и коробки — `acceptance`) принятым не считается (`otk_accepted_status`).
+    product = passport.get("product") or {}
+    return otk_accepted_status(str(product.get("status") or ""), bool(product.get("in_box") or passport.get("acceptance")))
 
 
 def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mapping[str, Any], *, issued_by: str,

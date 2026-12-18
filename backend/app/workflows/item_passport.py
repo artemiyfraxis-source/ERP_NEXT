@@ -30,7 +30,7 @@ from app.modules.production.qc_items import (SAMPLE_MODES, QcReview, ReviewState
                                              conceded, item_witness, latest_reviews)
 from app.modules.techcards.etk_builder import otk_control
 from app.shared.clock import MOSCOW
-from app.workflows.coax_passport_archive import ITEM, OTK_ACCEPTED, accepted_by_otk, issued_pdf, passport_file_name
+from app.workflows.coax_passport_archive import ITEM, accepted_by_otk, otk_accepted_status, issued_pdf, passport_file_name
 from app.workflows.coax_passport_form import made_on
 from app.workflows.coax_passport_pdf import technical_cells
 from app.workflows.coax_vswr_api import (
@@ -143,7 +143,7 @@ def acceptance_of(uow_factory: Callable[[], Any], techcards_factory, refs_factor
                 # «Использовать как есть»: изделие допущено решением о несоответствии, а не соответствием чертежу.
                 result["concession"] = concession_facts(review)
             return result
-        if serial.status.value not in OTK_ACCEPTED or serial.current_box_id is None:
+        if not otk_accepted_status(serial.status.value, serial.current_box_id is not None) or serial.current_box_id is None:
             return None
         inspection = uow.qc.by_box(serial.current_box_id)
         box = uow.boxes.get(serial.current_box_id) if inspection is not None else None
@@ -299,6 +299,7 @@ def item_passport_data(uow_factory, techcards_factory, refs_factory, task, posit
             "name": name, "serial_number": serial.serial_number if serial else None,
             "factory_number": serial.factory_number if serial else None, "position": position,
             "status": serial.status.value if serial else None,
+            "in_box": bool(serial and serial.current_box_id is not None),   # принято коробкой ОТК (`otk_accepted_status`)
         },
         "etk": etk,
         "certificate": {
@@ -329,18 +330,19 @@ def _sample_measured(passport: Mapping[str, Any]) -> bool:
 def serial_passport(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime) -> dict[str, Any]:
     """Диспетчер паспорта изделия задания: коаксиальная сборка с замером (или выборкой партии) и ещё не принятая
     сборка — паспорт сборки (`kind: "coax"`, с чек-листом ОТК); всё остальное — паспорт изделия (`kind: "item"`)."""
-    document, _etk, _current = _task_etk(techcards_factory, task)
+    document, etk, _current = _task_etk(techcards_factory, task)
     if otk_control(document)["mode"] in SAMPLE_MODES:
         # «Контроль ОТК» 1 шт. на партию / 1 из N / без проверки — паспорт на партию (владелец 03.12.2026).
         return batch_passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
-    from .otk_sample import document_vswr_rule
+    from .otk_sample import etk_vswr_rule
 
     with uow_factory() as uow:
         serial = uow.serials.by_position(task.id, position)
         measured = serial is not None and uow.vswr.latest_for_serial(serial.id) is not None
         latest = latest_reviews(list(uow.qc_reviews.for_serial(serial.id))).get(serial.id) if serial is not None else None
         # Правило свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК) — одно с приёмкой, паспортом на партию и «Паспортами».
-        witness = (item_witness(uow, serial, latest, document_vswr_rule(document).planned)
+        witness = (item_witness(uow, serial, latest, etk_vswr_rule(
+            document, etk, lambda: bool(list(uow.vswr.outcomes(task_id=task.id)))).planned)
                    if serial is not None else None)
     if accepted_by_batch(latest):
         # Принято «партией ОТК» (владелец 07.12.2026) — паспорт на партию принятых партией, как у выборки: замера у

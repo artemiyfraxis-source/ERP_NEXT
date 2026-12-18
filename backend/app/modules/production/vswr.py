@@ -28,7 +28,7 @@ from app.shared.identity import Actor
 
 from .domain import ProductionValidationError
 from .instrument_norms import spread_text, uncertainty_for, vna_model, vswr_resolvable, vswr_spread
-from .traceability import InstrumentKind, SerialStatus
+from .traceability import InstrumentKind, SerialStatus, otk_accepted_status
 from .vna_files import VnaTrace, VswrPoint, parse_vna_traces, vna_header
 from .vna_profiles import stand_limit_note, stand_note_of
 
@@ -752,7 +752,7 @@ def _measurable(uow, serial, command: "RecordVswrCommand") -> str:
     state = getattr(getattr(review, "state", None), "value", None)
     disposition = getattr(review, "disposition", None)
     use_as_is = disposition is not None and disposition.value == "Использовать как есть"
-    accepted = serial.status in (SerialStatus.QC_ACCEPTED, SerialStatus.FINISHED_GOODS) or (
+    accepted = otk_accepted_status(serial.status.value, serial.current_box_id is not None) or (
         serial.status is SerialStatus.IN_PROGRESS and (state == "accepted" or (state == "rejected" and use_as_is)))
     if serial.status is SerialStatus.IN_PROGRESS and not accepted:
         return ""

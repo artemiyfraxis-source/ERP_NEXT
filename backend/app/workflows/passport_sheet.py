@@ -18,6 +18,7 @@ from io import BytesIO
 import re
 from typing import Any
 
+from app.modules.production.traceability import otk_accepted_status
 from app.shared.clock import MOSCOW
 from app.shared.fraxis_document import COMPANY, FONT, HEAD_FILL, INK, LABEL_FILL, MUTED, RULE, SOFT, FraxisPdf, png_qr
 
@@ -507,16 +508,12 @@ def concession_text(concession: Mapping[str, Any]) -> str:
                                     act=concession.get("act_reference") or DASH)
 
 
-# Статусы изделия после приёмки ОТК (`coax_passport_archive.OTK_ACCEPTED`).
-ACCEPTED_STATUSES = ("Принято ОТК", "Сдано на ГП")
-
-
 def otk_decided(passport: Mapping[str, Any]) -> bool:
     """ОТК приняло изделие: есть его приёмка (попытка ОТК, «использовать как есть», коробка ОТК) или статус «Принято
     ОТК» / «Сдано на ГП». До этого ни один лист не пишет «ОТК подтверждает соответствие» и фамилию контролёра (QUALITY-22)."""
     acceptance = passport.get("acceptance")
     status = str((passport.get("product") or {}).get("status") or "")
-    return bool(acceptance) or status in ACCEPTED_STATUSES
+    return bool(acceptance) or otk_accepted_status(status, bool((passport.get("product") or {}).get("in_box")))
 
 
 def item_accepted(passport: Mapping[str, Any]) -> bool:
