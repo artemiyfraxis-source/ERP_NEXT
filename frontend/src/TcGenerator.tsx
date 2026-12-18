@@ -538,6 +538,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // Засев — один раз на карту и набор: обновлённый справочник («Записать в БД», «Добавить в БД.КОАКС») форму не
   // пересевает — иначе введённое после засева (длина по чертежу, концы) пропадало.
   const seededFor = useRef<{ card: string; kit: KitsetBom } | null>(null);
+  const timesTrusted = useRef(true);
   /** Карта, для которой форма уже засеяна (layout-эффект ниже): по нему применяется выбор маркировки проекта. */
   const [seededCard, setSeededCard] = useState("");
   /** Форма выданной карты без снимка восстановлена из её сборки (TC-N01): строка на «Исходных данных»; `json` — форма, как
@@ -587,6 +588,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // Карта, собранная после 14.10, несёт снимок формы: открывается с ним, сверенным с нынешним составом набора.
     const snap = restored ? null : snapshotFromConfig(card.document?.build_config);
     const back = snap ? restoreFromSnapshot(components, init, snap) : null;
+    // Время без отпечатка (снимок до отпечатков) принимается молча, только если состав КБ тот же, что в снимке; иначе разъёмы и «× N» могли
+    // перестроиться, и время остаётся с пометкой «проверьте».
+    const match = snap ? snapshotKitMatch(components, snap) : null;
+    timesTrusted.current = !match || (match.same === match.total && match.added === 0);
     // Карта без снимка: способ сростков — по её операции «Сростки» (без `method` — пайка, как собиралась до 16.10).
     const oldSplMethod = splMethodFromConfig(card.document?.build_config);
     const fromPinout = (S0: GenState) => (oldSplMethod ? { ...S0, spl: { ...S0.spl, method: oldSplMethod } } : S0);
@@ -874,8 +879,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       if (!spec) { dropped.push(key); notes.push(`«${name}»: операции больше нет в сборке — введённое время снято`); continue; }
       if (own.tmpl !== gen.opRow(spec).templateId) { dropped.push(key); notes.push(`«${name}»: сменилась карточка — время взято из БД.ОП, введённое снято`); continue; }
       const print = opFingerprint(spec, S.endpoints);
-      // Время из прежнего снимка без отпечатка принимается за верное и получает его сейчас.
-      if (own.fp === undefined) stamp[key] = print;
+      // Время из прежнего снимка без отпечатка: состав тот же — получает отпечаток молча; иначе остаётся с пометкой в строке операции.
+      if (own.fp === undefined) { if (timesTrusted.current) stamp[key] = print; }
       else if (own.fp !== print) { dropped.push(key); notes.push(`«${name}»: изменились разъём, терминал или число — время взято из БД.ОП, введённое снято`); }
     }
     if (!dropped.length && !Object.keys(stamp).length) return;
@@ -1640,6 +1645,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const code = cards.byId.get(row.templateId)?.code || "";
     const groups = reworkTab ? cards.groups.map(([label, items]): [string, CardOption[]] => [label, items.filter((item) => reworkTemplateFits(spec.type, item.code))]).filter(([, items]) => items.length) : cards.groups;
     const setTime = (key: "tPrep" | "tOp" | "tMachine", value: string) => setS((current) => ({ ...current, times: { ...current.times, [spec.opKey]: { ...row.times, [key]: value, fp: opFingerprint(spec, current.endpoints) } as StampedTimes } }));
+    const own = S.times[spec.opKey] as StampedTimes | undefined;
+    const unverified = !!own && own.fp === undefined && own.tmpl === row.templateId;
+    const confirmTime = () => setS((current) => ({ ...current, times: { ...current.times, [spec.opKey]: { ...current.times[spec.opKey], fp: opFingerprint(spec, current.endpoints) } as StampedTimes } }));
     return <div className={row.templateId ? "op-row" : "op-row is-off"} key={spec.opKey}>
       <span className="op-num">{number}</span>
       <div className="op-name"><span className="op-title">{spec.label}</span>{code && <small className="op-code">{code}</small>}</div>
@@ -1649,6 +1657,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         {row.noNorm ? <small className="op-nodb tone-warn" title="Норма карты — на короткий отрезок; для трубки на ствол время ставит технолог">норма не задана — поставьте</small>
           : row.matched ? <CheckMark title={`Нормы из БД.ОП: ${row.matched.opName}${row.matched.opNumber ? ` · ${row.matched.opNumber}` : ""}`} />
           : <small className="op-nodb">{row.templateId ? "нет в БД.ОП — время вручную" : reworkTab ? "выберите карточку" : "без карточки не войдёт в ТК"}</small>}
+        {unverified && <small className="op-nodb tone-warn op-time-old">время введено раньше — проверьте <button type="button" className="link-button" onClick={confirmTime}>Верно</button></small>}
       </div>
       {OP_TIMES.map(([key, , aria]) => <NumInput key={key} unit="сек" min={0} placeholder={row.noNorm && key === "tOp" ? "—" : "0"} aria-label={`${aria}: ${spec.label}`}
         value={row.times[key]} onChange={(event) => setTime(key, event.target.value)} />)}
