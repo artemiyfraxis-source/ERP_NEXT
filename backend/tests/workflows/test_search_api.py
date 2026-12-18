@@ -135,7 +135,7 @@ def test_every_group_answers_and_tells_where_to_go(env):
     assert titles(suppliers, "Поставщики") == ["Ромашка Электро"]
     commercial = client.get(URL, params={"q": "591"}).json()["results"]
     assert {"group": "Проекты", "title": "591К.3", "subtitle": "в плане, карточки проекта нет",
-            "section": "prodplan", "params": {"q": "591К.3"}, "rank": 1} in commercial
+            "section": "prodplan", "params": {}, "rank": 1} in commercial
 
 
 def test_words_in_any_order_alias_and_inn(env):
@@ -294,7 +294,7 @@ def test_a_plan_only_project_opens_the_plan_not_a_missing_card(env):
     seed_all(seed)
     hits = [item for item in client.get(URL, params={"q": "591К.3"}).json()["results"] if item["group"] == "Проекты"]
     assert [(item["section"], item["params"], item["subtitle"]) for item in hits] == [
-        ("prodplan", {"q": "591К.3"}, "в плане, карточки проекта нет")]
+        ("prodplan", {}, "в плане, карточки проекта нет")]
     from app.modules.techcards.kitset_infrastructure import KitsetRow
     seed(fill(KitsetRow, project="591К.3", project_key="591к.3", customer="АО", assemblies=[], version=1))
     hits = [item for item in client.get(URL, params={"q": "591К.3"}).json()["results"] if item["group"] == "Проекты"]

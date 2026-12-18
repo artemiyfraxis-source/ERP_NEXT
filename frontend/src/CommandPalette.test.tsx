@@ -348,7 +348,7 @@ it("SH-06: word forms and personal commands are found", async () => {
   }
 });
 
-it("the arrow keeps the active row in view", async () => {
+it("the arrow keeps the active row in view; the mouse does not scroll", async () => {
   const scroll = vi.fn();
   Element.prototype.scrollIntoView = scroll;
   const rows = Array.from({ length: 30 }, (_, i) => ({ group: "Склад", title: `Лот ${i}`, subtitle: "", section: "stock", params: {}, rank: 2 }));
@@ -356,8 +356,42 @@ it("the arrow keeps the active row in view", async () => {
   await screen.findByText("Лот 29");
   scroll.mockClear();
   fireEvent.keyDown(input, { key: "ArrowDown" });
-  await waitFor(() => expect(scroll).toHaveBeenCalledWith({ block: "nearest" }));
+  await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+  expect((scroll.mock.instances[0] as HTMLElement).id).toBe(screen.getByRole("combobox").getAttribute("aria-activedescendant"));
+  scroll.mockClear();
+  fireEvent.mouseMove(screen.getByText("Лот 7"));
+  expect(screen.getByText("Лот 7").closest("[role=option]")).toHaveAttribute("aria-selected", "true");
+  expect(scroll).not.toHaveBeenCalled();
   delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+});
+
+it("the second «Закупка» is the one scrolled to and named by aria-activedescendant", async () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  const input = await typeQuery(person({ procurement: "view" }), "закупка");
+  const ids = screen.getAllByRole("option").map((option) => option.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  const second = screen.getAllByRole("option").findIndex((option) => option.querySelector(".palette-title")?.textContent === "Закупка" && option.textContent?.includes("Справочники"));
+  for (let step = 0; step < second; step++) fireEvent.keyDown(input, { key: "ArrowDown" });
+  await waitFor(() => expect(input.getAttribute("aria-activedescendant")).toBe(ids[second]));
+  expect((scroll.mock.instances.at(-1) as HTMLElement).id).toBe(ids[second]);
+  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+});
+
+it("«crk» typed for «скл» finds «Склад» though part numbers match it as typed", async () => {
+  await typeQuery(person({ warehouse: "view" }), "crk", [
+    { group: "Склад", title: "CRK-100 · лот", subtitle: "", section: "stock", params: { q: "CRK-100" }, rank: 2 },
+  ], { variants: ["скл"], shown_for: null });
+  await screen.findByText("CRK-100 · лот");
+  expect(screen.getAllByRole("option").map((option) => option.querySelector(".palette-title")?.textContent)).toContain("Склад");
+});
+
+it("a word form ranks below an exact name", async () => {
+  await typeQuery(person({ requests: "edit", myrequests: "edit", newrequest: "edit" }), "мои заявки");
+  expect(titlesOf()[0]).toBe("Мои заявки");
+  cleanup();
+  await typeQuery(person({ requests: "edit", myrequests: "edit", newrequest: "edit" }), "заявки");
+  expect(titlesOf().indexOf("Реестр заявок")).toBeLessThan(titlesOf().indexOf("Оформить заявку"));
 });
 
 it("two sections of one name say where each one is", async () => {

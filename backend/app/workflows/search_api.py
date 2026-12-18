@@ -274,7 +274,7 @@ def _projects(session: Session, request: Request, words: list[str], patterns: li
             key = normalize_project_number(number)
             if key not in seen and plan_open:
                 seen.add(key)
-                found.append(_result(G_PROJECTS, number, "в плане, карточки проекта нет", "prodplan", q=number))
+                found.append(_result(G_PROJECTS, number, "в плане, карточки проекта нет", "prodplan"))
     if len(found) >= PER_GROUP:
         return found
     row = InternalProjectRow
