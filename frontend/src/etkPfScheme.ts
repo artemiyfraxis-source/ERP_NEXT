@@ -350,7 +350,7 @@ export function harnessTubeDrawing(left: TubeBranch[], right: TubeBranch[], tube
 
 /** Плоский обзор жгута: разъёмы А слева (оплётка и трубка у разъёма), провода своих цветов, посередине — зона сростков под
  *  одной трубкой на жгуте (каждый сросток под своей), справа разъёмы Б; хвосты — короткими отростками. */
-const OVERVIEW_SIDE_MAX = 8;
+const OVERVIEW_SIDE_MAX = 12;
 
 export function harnessOverview(model: HarnessModel): Drawing {
   const W = 320, top = 26, rowH = 30;
@@ -360,7 +360,10 @@ export function harnessOverview(model: HarnessModel): Drawing {
     list.length > OVERVIEW_SIDE_MAX ? { shown: [...list.slice(0, OVERVIEW_SIDE_MAX - 2), list[list.length - 1]], hidden: list.length - (OVERVIEW_SIDE_MAX - 1) } : { shown: list, hidden: 0 };
   const foldedA = fold(model.conns.filter((conn) => conn.side === "A")), foldedB = fold(model.conns.filter((conn) => conn.side === "B"));
   const left = foldedA.shown, right = foldedB.shown;
-  const lines = Math.max(left.length, model.splices.length, right.length, 1);
+  // Свёрнутая сторона держит лишний ряд под подпись «… ещё N» между показанными и последним разъёмом.
+  const slots = (folded: { shown: unknown[]; hidden: number }) => folded.shown.length + (folded.hidden ? 1 : 0);
+  const slotOf = (folded: { shown: unknown[]; hidden: number }, index: number) => index + (folded.hidden && index === folded.shown.length - 1 ? 1 : 0);
+  const lines = Math.max(slots(foldedA), model.splices.length, slots(foldedB), 1);
   const spread = (count: number, index: number) => top + (lines * rowH * (index + 0.5)) / count;
   type Place = { x: number; y: number; conn?: TopConnector | null; pins?: Record<number, number[]> };
   const at: Record<string, Place> = {}, hasLeaf: Record<string, boolean> = {};
@@ -369,7 +372,7 @@ export function harnessOverview(model: HarnessModel): Drawing {
   // Разъёмы видом сверху, как на ПФ 2: А слева (провода вправо, оплётка и трубка у разъёма), Б справа (провода влево);
   // обозначение рядом; нет корпуса — плоский контур.
   left.forEach((conn, index) => {
-    const y = spread(left.length, index), tc = topConnector(conn.housing, conn.byPin, "A", 24, y, 34, 26);
+    const y = spread(slots(foldedA), slotOf(foldedA, index)), tc = topConnector(conn.housing, conn.byPin, "A", 24, y, 34, 26);
     const exit = tc ? tc.wireX : 24 + 32;
     body += (tc ? tc.svg : connectorBox(24, y - 11, 32, 22, "")) + designator("A", 1, y, conn.label);
     if (conn.braidLen) body += `<rect data-part="${SLEEVE_PART[model.braidKind]}" x="${f(exit + 1)}" y="${f(y - 6)}" width="16" height="12" rx="4" fill="${SLEEVE_FILL[model.braidKind]}" stroke="${INK}" stroke-width=".9"/>`;
@@ -377,7 +380,7 @@ export function harnessOverview(model: HarnessModel): Drawing {
     at[`c:${conn.label}`] = { x: exit + (conn.braidLen ? 18 : 3), y, conn: tc, pins: conn.pinList ?? {} };
   });
   right.forEach((conn, index) => {
-    const y = spread(right.length, index), tc = topConnector(conn.housing, conn.byPin, "B", W - 24, y, 34, 26);
+    const y = spread(slots(foldedB), slotOf(foldedB, index)), tc = topConnector(conn.housing, conn.byPin, "B", W - 24, y, 34, 26);
     const exit = tc ? tc.wireX : W - 24 - 32;
     body += (tc ? tc.svg : connectorBox(W - 24 - 32, y - 11, 32, 22, "")) + designator("B", W - 1, y, conn.label);
     // Ветви на стороне В (G2): отрезок рукава у разъёма, как у стороны А.
@@ -428,7 +431,7 @@ export function harnessOverview(model: HarnessModel): Drawing {
   // Свёрнутые разъёмы: подпись между показанными и последним.
   ([[foldedA, 2, "start"], [foldedB, W - 2, "end"]] as const).forEach(([folded, x, anchor]) => {
     if (!folded.hidden) return;
-    const shownCount = folded.shown.length, y = top + (lines * rowH * (shownCount - 1)) / shownCount;
+    const y = spread(slots(folded), folded.shown.length - 1);
     body += text(x, y + 3, `… ещё ${folded.hidden}`, 10, 700, MUTED, anchor);
   });
   // Легенда: что значат штриховка и тёмная вставка.
