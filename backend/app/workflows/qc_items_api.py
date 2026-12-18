@@ -61,6 +61,9 @@ from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.modules.production.vna_sessions import TERMINAL
 from sqlalchemy import select
+from types import SimpleNamespace
+
+from app.modules.production.infrastructure import ProductionSerialRow, ProductionTaskRow
 from app.shared.clock import moscow_now
 from app.shared.http_auth import (
     Principal,
@@ -287,19 +290,44 @@ ETK_UNREAD = "ЭТК не прочитана — замер не провере�
 ETK_UNCHECKED = "не проверено: ЭТК не прочитана"   # изделие уже принято коробкой ОТК — состояние не меняется
 
 
-def withheld_serials(factory, techcards, task_ids) -> dict[UUID, str]:
+def _light_serials(uow, task_id: UUID, ids: set[UUID] | None = None, positions: set[int] | None = None) -> list[SimpleNamespace]:
+    """Изделия задания колонками (id, позиция, номера) — для правила свидетеля, без чтения всех изделий большого задания:
+    `ids` — нужные изделия, `positions` — ещё и изделия на этих позициях (образцы групп); обоих нет — все."""
+    row = ProductionSerialRow
+    query = select(row.id, row.position, row.factory_number, row.serial_number, row.status, row.current_box_id).where(
+        row.task_id == task_id)
+    if ids is None and positions is None:
+        return [SimpleNamespace(**item._asdict()) for item in uow.session.execute(query)]
+    found: dict[UUID, SimpleNamespace] = {}
+    wanted = list(ids or ())
+    for start in range(0, len(wanted), 500):
+        for item in uow.session.execute(query.where(row.id.in_(wanted[start:start + 500]))):
+            found[item.id] = SimpleNamespace(**item._asdict())
+    if positions:
+        for item in uow.session.execute(query.where(row.position.in_(sorted(positions)))):
+            found.setdefault(item.id, SimpleNamespace(**item._asdict()))
+    return list(found.values())
+
+
+def withheld_serials(factory, techcards, task_ids, only: set[UUID] | None = None) -> dict[UUID, str]:
     """{изделие: почему}: изделиям заданий нужен годный замер КСВН (ЭТК по плану — свидетель `witness_of`), а его нет — паспорта
     нет, коробка их не принимает (`finalize_task_boxes`, «Принято ОТК» без замера не ставится). Правило замера — то же,
     что в окне изделия и у коробки ОТК (`otk_sample.etk_vswr_rule`: ЭТК есть / нет карточки, но замеры есть / ни того ни
     другого). Читается только ЭТК (`_task_etk`): не прочиталась — как «нет карточки»: у задания с замерами каждое изделие
     без своего годного замера держится с `ETK_UNREAD` (уже принятое коробкой — только пометка `ETK_UNCHECKED`, состояние то
     же), у задания без замеров (жгут) ничего не меняется; следующее удачное чтение снимает всё само. Ошибка чтения заданий
-    и изделий и ошибка самого правила — ошибка запроса, а не тихое состояние."""
+    и изделий и ошибка самого правила — ошибка запроса, а не тихое состояние. `only` — только эти изделия (реестр читает
+    нужные, а не все 50 000 изделий задания)."""
     held: dict[UUID, str] = {}
     for task_id in task_ids:
-        task = _task(factory, task_id)
         with factory() as uow:
-            serials = list(uow.serials.list_for_task(task.id))
+            # Задание — колонками (id, ЭТК, проект, КБ): целиком (`uow.production.get`) оно тянет таблицы исполнителей операций.
+            row = uow.session.execute(select(
+                ProductionTaskRow.id, ProductionTaskRow.number, ProductionTaskRow.project, ProductionTaskRow.item,
+                ProductionTaskRow.techcard_id, ProductionTaskRow.techcard_revision, ProductionTaskRow.qc_norm_revision,
+            ).where(ProductionTaskRow.id == task_id)).one()
+            task = SimpleNamespace(**row._asdict())
+            serials = _light_serials(uow, task.id, only)
             reviews = list(uow.qc_reviews.for_task(task.id))
             outcomes = list(uow.vswr.outcomes(task_id=task.id))
         try:
@@ -313,13 +341,16 @@ def withheld_serials(factory, techcards, task_ids) -> dict[UUID, str]:
                 if item.serial_id not in latest_outcome or item.attempt > latest_outcome[item.serial_id].attempt:
                     latest_outcome[item.serial_id] = item
             passing = {serial_id for serial_id, item in latest_outcome.items() if item.outcome == VswrVerdict.PASS}
-            held.update({serial.id: (ETK_UNCHECKED if otk_accepted_status(serial.status.value, serial.current_box_id is not None)
-                                     else ETK_UNREAD)
+            held.update({serial.id: (ETK_UNCHECKED if otk_accepted_status(serial.status, serial.current_box_id is not None) else ETK_UNREAD)
                          for serial in serials if serial.id not in passing})
             continue
         rule = etk_vswr_rule(document, etk, bool(outcomes))
+        if only is not None:   # образцы групп — изделия на позициях свидетелей
+            with factory() as uow:
+                serials = _light_serials(uow, task.id, only, {at for serial in serials if (at := rule.planned(serial)) is not None})
         found = vswr_witnesses(serials, reviews, outcomes, rule.planned)
-        held.update({serial_id: item.gap or "" for serial_id, item in found.items() if item is not None and not item.passes})
+        held.update({serial_id: item.gap or "" for serial_id, item in found.items()
+                     if item is not None and not item.passes and (only is None or serial_id in only)})
     return held
 
 

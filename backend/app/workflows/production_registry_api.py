@@ -249,10 +249,10 @@ def _allocation(session, goods: dict[str, dict[str, Any]], task_ids: set[UUID] |
     return cuts, served
 
 
-def _held(uow_factory, techcards, *, project: str | None = None, item: str | None = None) -> tuple[frozenset[UUID], dict[UUID, str]]:
-    """(изделия, принятые попыткой ОТК, но без годного замера КСВН, которого требует ЭТК; {изделие: причина} для всех изделий
-    этих заданий без такого замера). Список — только задания, где есть принятое «В работе» без коробки (`project`/`item` — задания одной КБ):
-    ЭТК читается лишь у них. Правило — `qc_items_api.withheld_serials`, то же, что в окне изделия и у коробки ОТК."""
+def _held(uow_factory, techcards, *, project: str | None = None, item: str | None = None) -> frozenset[UUID]:
+    """Изделия, принятые попыткой ОТК, но без годного замера КСВН, которого требует ЭТК (`qc_items_api.withheld_serials` — то
+    же правило, что в окне изделия и у коробки ОТК): «Принято ОТК» они не получают. Смотрятся только принятое «В работе»
+    без коробки — изделий мало, ЭТК читается лишь у их заданий (`project`/`item` — задания одной КБ)."""
     from app.workflows.qc_items_api import withheld_serials
 
     serial, task, review = ProductionSerialRow, ProductionTaskRow, ProductionQcReviewRow
@@ -265,12 +265,11 @@ def _held(uow_factory, techcards, *, project: str | None = None, item: str | Non
         query = query.where(task.project == project, task.item == item)
     with uow_factory() as uow:
         pending = [(row.id, row.task_id) for row in uow.session.execute(query).all()]
-        kb_tasks = set(uow.session.scalars(select(task.id).where(task.project == project, task.item == item))) \
-            if project is not None else set()
-    if not pending and not kb_tasks:
-        return frozenset(), {}
-    withheld = withheld_serials(uow_factory, techcards, kb_tasks | {task_id for _serial_id, task_id in pending})
-    return frozenset(serial_id for serial_id, _task_id in pending if serial_id in withheld), withheld
+    if not pending:
+        return frozenset()
+    withheld = withheld_serials(uow_factory, techcards, {task_id for _serial_id, task_id in pending},
+                                {serial_id for serial_id, _task_id in pending})
+    return frozenset(withheld)
 
 
 def _ranked(cuts: dict[tuple[UUID, str], tuple[int, int]], *, cancelled: bool, project: str | None = None,
@@ -779,7 +778,7 @@ def _number_parts(session, found: list[_Archive], search: _Search, date_from: da
 def production_registry(
     _principal: Annotated[Principal, Depends(registry_principal)],
     uow_factory: Factory,
-    techcards: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
+    techcards: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)] = None,
     q: Annotated[str, Query(max_length=200)] = "",
     project: Annotated[str, Query(max_length=255)] = "",
     status: StatusFilter = "",
@@ -792,7 +791,7 @@ def production_registry(
     """Группы «проект → КБ» с изделиями по отбору, свежие первыми; `counts` — изделия по статусам без фильтра статуса,
     `projects` — проекты реестра для фильтра."""
     wanted_project = _fold(project.strip())
-    held, _withheld = _held(uow_factory, techcards)
+    held = _held(uow_factory, techcards)
     with uow_factory() as uow:
         session = uow.session
         goods = _goods_by_kb(session)
@@ -1213,7 +1212,7 @@ def production_registry_kb(
     (поиск, статус, период), с результатами этих проверок — страницей: изделия заданий, затем архивные. Шапка — группа
     КБ без отбора; архив и штуки без номеров — у той же группы, что в списке (`_owner`)."""
     raw, key = (project, item), kit_stage_key(project, item)
-    held, withheld = _held(uow_factory, techcards, project=project, item=item)
+    held = _held(uow_factory, techcards, project=project, item=item)
     with uow_factory() as uow:
         session = uow.session
         goods = _goods_by_kb(session)
@@ -1280,6 +1279,11 @@ def production_registry_kb(
     extra, conflict = _settle_extra(found.extra if found is not None else {}, whole, whole_parts, entry)
     header = _group(project, item, list(own.values()), dict(whole), entry, extra, "", whole_parts or None,
                     quantity=int(entry["row"].ordered or 0) if not own and entry is not None else None, conflict=conflict)
+    from app.workflows.qc_items_api import withheld_serials
+
+    # Паспорт строк страницы — по правилу окна изделия; читаются только изделия страницы (в КБ их может быть 50 000).
+    page_ids = {UUID(row["serial_id"]) for row in rows if row.get("serial_id")}
+    withheld = withheld_serials(uow_factory, techcards, set(own), page_ids) if page_ids else {}
     for row in rows:
         row["passport_state"], row["vswr_gap"] = _passport_state(row, withheld)
     return {**header, "shown": shown, "plan": plan, "plan_error": plan_error, "columns": columns, "rows": rows,

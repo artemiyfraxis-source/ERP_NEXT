@@ -68,10 +68,16 @@ def registry_tables():
 
 
 @pytest.fixture
-def engine():
+def engine(tmp_path):
     raw = os.environ.get("ERP_TEST_POSTGRES_URL")
     if raw is None:
-        pytest.skip("ERP_TEST_POSTGRES_URL is not set (production registry not verified on PostgreSQL)")
+        # Без PostgreSQL те же сценарии идут на SQLite (набор таблиц — только то, что читает реестр: чтение лишней таблицы
+        # здесь тоже падает, как на PostgreSQL); PostgreSQL проверяет CI (job migrations-pg).
+        result = create_engine(f"sqlite+pysqlite:///{(tmp_path / 'registry.db').as_posix()}")
+        Base.metadata.create_all(result, tables=registry_tables())
+        yield result
+        result.dispose()
+        return
     url = make_url(raw)
     if url.drivername not in {"postgresql", "postgresql+psycopg"} or url.host not in {"localhost", "127.0.0.1", "::1"} \
             or url.database != "erp_stock_test" or url.query:
@@ -218,8 +224,10 @@ def test_list_without_filters_counts_every_group_in_pieces(api):
     body = api.listing()
     assert {group["item"] for group in body["groups"]} == {"КБ1", "КБ2", "КБ3", "КБ7"} and body["total"] == 4
     one = _group(body, "КБ1")
-    assert one["items"] == 4 and one["unnumbered"] == 2 and one["no_serials"] is False
-    assert one["counts"]["Отгружено"] == 3 and one["counts"]["Сдано на ГП"] == 2 and one["counts"]["Брак"] == 1
+    # Склад принял 5, изделий под выдачу 3 (одно в браке): сверх изделий 2 штуки, одна объяснена браком («склад принял 5, годных 3»).
+    assert one["items"] == 4 and one["unnumbered"] == 1 and one["no_serials"] is False
+    assert one["warehouse_conflict"] == {"accepted": 5, "good": 3}
+    assert one["counts"]["Отгружено"] == 3 and one["counts"]["Сдано на ГП"] == 1 and one["counts"]["Брак"] == 1
     assert one["counts"]["Принято ОТК"] == 0 and one["counts"]["В работе"] == 0
     assert one["passed"] == 1 and one["passports"] == 1 and one["measured"] == 1 and one["controls"] == ["visual", "vswr"]
     assert one["goods"]["sent"] == 3 and one["goods"]["accepted"] == 5 and one["goods"]["shipped_at"] == "2026-12-05"
@@ -289,7 +297,8 @@ def test_card_pages_of_task_items_then_archive_items(api):
     first = card["rows"][0]
     assert first["stored_status"] == "Принято ОТК" and first["derived"] and not first["no_qc"]
     assert first["vswr"]["verdict"] == "pass" and first["passport"]["version"] == 1 and set(first["checks"]) == {"visual", "vswr"}
-    assert card["unnumbered"] == 2 and card["columns"] == ["visual", "vswr"]
+    assert card["unnumbered"] == 1 and card["warehouse_conflict"] == {"accepted": 5, "good": 3}
+    assert card["columns"] == ["visual", "vswr"]
     page = api.card("КБ1", offset=2, limit=2)
     assert [row["position"] for row in page["rows"]] == [3, 4] and page["shown"] == 4
     archive = api.card("КБ3", limit=4)

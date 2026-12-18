@@ -285,8 +285,8 @@ def test_a_bug_in_the_rule_or_an_unreadable_task_is_a_request_error_not_a_quiet_
         with pytest.raises(AttributeError):
             _kb(client, project, item="КБ2")
     with monkeypatch.context() as patch:
-        patch.setattr(qc_items_api, "_task", lambda *_args: (_ for _ in ()).throw(RuntimeError("БД недоступна")))
-        with pytest.raises(RuntimeError):
+        patch.setattr(qc_items_api, "ProductionTaskRow", None)   # чтение задания не удалось
+        with pytest.raises(AttributeError):
             _registry(client)
 
 
