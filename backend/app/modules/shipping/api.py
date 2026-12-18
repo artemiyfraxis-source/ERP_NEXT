@@ -483,7 +483,10 @@ PICKUP_WARNING = "Самовывоз: перевозчик и адрес не с
 
 def _pickup_warnings(typed: dict, terms: DeliveryTerms | None) -> list[str]:
     """Перевозчик или адрес набраны, а условие — самовывоз: домен их не хранит; человеку об этом говорят, а не молчат."""
-    if terms == DeliveryTerms.PICKUP and any(str(typed.get(key) or "").strip() for key in ("carrier", "shipping_point")):
+    # «Самовывоз» в поле перевозчика ставит сам экран как метку условия — это не набранный перевозчик.
+    carrier = str(typed.get("carrier") or "").strip()
+    typed_carrier = bool(carrier) and carrier.casefold() != "самовывоз"
+    if terms == DeliveryTerms.PICKUP and (typed_carrier or str(typed.get("shipping_point") or "").strip()):
         return [PICKUP_WARNING]
     return []
 

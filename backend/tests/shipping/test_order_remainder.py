@@ -87,3 +87,30 @@ def test_a_caller_that_does_not_map_beyond_order_gets_words_not_a_server_error()
     with pytest.raises(HTTPException) as caught:
         _run(refuse)
     assert caught.value.status_code == 409 and "больше заказа" in caught.value.detail
+
+
+def test_packing_into_a_shipment_does_not_count_that_shipments_own_shortage(shipping_api):
+    """Заказ 40, заявка на 40 не набрана (на складе 5): докладывать в неё же ещё 5 — не «сверх заказа»."""
+    client = shipping_api
+    good = _stocked_good(client, "КБ2", "5")
+    permit_fixture_goods(client)
+    made = _request(client, good, "40")
+    assert made.status_code == 200, made.text
+    head = made.json()["shipment"]
+    body = {"project": "591К.3", "addressee_version": 0, "shipment_id": head["id"], "shipment_version": head["version"],
+            "lines": [{"good_id": good["id"], "version": _good(client, good["id"])["version"], "quantity": "1"}]}
+    answer = client.post("/api/shipping/project-ship", headers={"Idempotency-Key": "into-1"}, json=body)
+    assert answer.status_code != 409 or answer.json().get("kind") != "beyond_order", answer.text
+
+
+def test_the_projects_shipments_are_read_once_per_request_not_once_per_kb():
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from app.modules.shipping.application import check_beyond_order
+    from app.modules.shipping.domain import FinishedGood
+    reads = []
+    uow = SimpleNamespace(shipments=SimpleNamespace(for_project=lambda project: reads.append(project) or []))
+    goods = [FinishedGood.create(project=project, item_index=index, customer="З", article="", name="Ж", ordered=Decimal("40"), unit="шт")
+             for project, index in (("П1", "КБ1"), ("П1", "КБ2"), ("П1", "КБ3"), ("П2", "КБ1"))]
+    check_beyond_order(uow, [(good, Decimal("1")) for good in goods], False)
+    assert reads == ["П1", "П2"]

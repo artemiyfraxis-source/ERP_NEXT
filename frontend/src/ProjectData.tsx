@@ -35,6 +35,7 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
   const [plan, setPlan] = useState({ plan_date: stored?.plan_date ?? "", note: stored?.note ?? "" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [warning, setWarning] = useState("");  // ответ сервера: самовывоз не хранит перевозчика и адрес — окно остаётся и говорит об этом
   const pickup = delivery === "САМОВЫВОЗ";
   const carrierTrip = delivery === "ДОСТАВКА ТК";
 
@@ -55,8 +56,9 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
       if (canManage) for (const [key] of REQUISITES) if (requisites[key].trim() !== was(key)) changed[key] = requisites[key].trim();
       if (plan.plan_date !== (stored?.plan_date ?? "")) changed.plan_date = plan.plan_date || null;
       if (plan.note.trim() !== (stored?.note ?? "").trim()) changed.note = plan.note.trim();
-      if (Object.keys(changed).length) await shippingApi.saveAddressee({ project, version: stored?.version ?? 0, ...changed });
+      const answer = Object.keys(changed).length ? await shippingApi.saveAddressee({ project, version: stored?.version ?? 0, ...changed }) : null;
       await onSaved();
+      if (answer?.warnings?.length) { setWarning(answer.warnings.join(" ")); return; }
       close();
     } catch (reason) {
       setError(failureText(reason, "Не удалось сохранить данные отправки"));
@@ -89,8 +91,9 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
         </div>
       </details>
       {error && <div className="error-banner" role="alert">{error}</div>}
+      {warning && <p className="warning-inline" role="status">{warning}</p>}
       <div className="ship-actions"><span className="ship-actions-end">
-        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="secondary" onClick={close}>{warning ? "Закрыть" : "Отмена"}</button>
         <button className="primary" disabled={saving}>{saving ? "Сохраняем…" : "Сохранить"}</button>
       </span></div>
     </form>

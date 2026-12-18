@@ -41,25 +41,29 @@ class ShippingPermissionError(PermissionError):
     """Часть команды, которую этой роли делать нельзя: отказ всей команде (HTTP 403)."""
 
 
-def order_remainder(uow, good: FinishedGood) -> Decimal:
+def order_remainder(good: FinishedGood, shipments: Sequence[Shipment], exclude: UUID | None = None) -> Decimal:
     """Сколько заказа ещё не занято: `ordered − набрано в отправки (shipped) − обещано открытыми заявками, но не набрано`.
-    Две заявки по 40 при заказе 40 — вторая уже сверх остатка, даже пока обе не набраны."""
+    Две заявки по 40 при заказе 40 — вторая уже сверх остатка, даже пока обе не набраны. `exclude` — отправка, которую
+    правят или в которую упаковывают: её собственное недобранное не вычитается."""
     promised = sum((
         line.shortage
-        for other in uow.shipments.for_project(good.project) if other.status in ACTIVE_SHIPMENT_STATUSES
+        for other in shipments if other.id != exclude and other.status in ACTIVE_SHIPMENT_STATUSES
         for line in other.lines if line.finished_good_id == good.id
     ), Decimal("0"))
     return max(good.ordered - good.shipped - promised, Decimal("0"))
 
 
-def check_beyond_order(uow, wanted: Sequence[tuple[FinishedGood, Decimal]], confirmed: bool) -> None:
+def check_beyond_order(uow, wanted: Sequence[tuple[FinishedGood, Decimal]], confirmed: bool, exclude: UUID | None = None) -> None:
     """Количество КБ больше остатка заказа — предупреждение, не запрет: заказчик мог попросить больше, чем в заказе
     (владелец 17.12.2026: «заявка на 999 при заказе 40» создавалась молча)."""
     if confirmed:
         return
     rows = []
+    loaded: dict[str, Sequence[Shipment]] = {}  # отправки проекта читаются один раз на запрос, не на КБ
     for good, amount in wanted:
-        remainder = order_remainder(uow, good)
+        if good.project not in loaded:
+            loaded[good.project] = uow.shipments.for_project(good.project)
+        remainder = order_remainder(good, loaded[good.project], exclude)
         if amount > remainder:
             rows.append({"good_id": str(good.id), "project": good.project, "item_index": good.item_index,
                          "ordered": _plain(good.ordered), "remainder": _plain(remainder), "requested": _plain(amount)})
@@ -2044,7 +2048,7 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
             require_whole(good.unit, quantity, good.item_index, closing=(good.remaining,))
             wanted.append((good, quantity))
             requested.append(RequestedGood(good_id=good.id, quantity=quantity, grn=line.grn))
-        check_beyond_order(uow, wanted, command.confirm_beyond_order)
+        check_beyond_order(uow, wanted, command.confirm_beyond_order, exclude=command.shipment_id)
         for good, quantity in wanted:
             if quantity > good.remaining:
                 raise ConcurrentShippingUpdate(f"{good.item_index}: на складе ГП только {format(good.remaining.normalize(), 'f')} {good.unit}")

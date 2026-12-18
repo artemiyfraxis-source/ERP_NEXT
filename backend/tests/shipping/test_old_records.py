@@ -12,9 +12,9 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.main import app
-from app.modules.shipping.documents import build_box_labels, build_delivery_note
+from app.modules.shipping.documents import _as_issued, _delivery_fields, build_box_labels, build_delivery_note
 from app.modules.shipping.domain import (
-    DeliveryTerms, FinishedGood, LotOrigin, ProjectAddressee, ShippingValidationError, StockLot,
+    DeliveryTerms, FinishedGood, LotOrigin, ProjectAddressee, ShipmentStatus, ShippingValidationError, StockLot,
 )
 from app.modules.shipping.infrastructure import FinishedGoodRow
 from tests.shipping.test_api import _queued_good, permit_fixture_goods, shipping_api  # noqa: F401
@@ -97,14 +97,30 @@ def test_a_name_the_person_did_not_touch_is_not_rewritten():
     assert legacy.remember(shipping_point="", contact="иванов иван", phone="").contact == "иванов иван"
 
 
-def test_print_forms_read_a_legacy_pickup_like_the_screen_does():
+def _legacy_pickup(**changes):
     item = good().accept(Decimal("10"), date(2026, 9, 22), "ГП.26.0000001")
     picked, _ = shipment(item, terms=DeliveryTerms.CARRIER, carrier="СДЭК", shipping_point="г. Тула, ул. Оружейная, 12").pick(
         {item.id: item.remaining}, {item.id: item.grn or ""})
-    legacy = replace(picked.pack("PL1", "DN1", date(2026, 9, 22)), terms=DeliveryTerms.PICKUP)
-    note = build_delivery_note(legacy, "Заказчик", "Кладовщик", None)
-    assert "Оружейная" not in str(note) and "СДЭК" not in str(note)
-    assert all("Оружейная" not in label.address for label in build_box_labels(legacy))
+    return replace(picked, terms=DeliveryTerms.PICKUP, **changes)
+
+
+def test_an_issued_pickup_reprints_as_it_was_on_paper():
+    """Документы уже у клиента: PL/DN и этикетки старого самовывоза печатаются с адресом и ТК, как были выданы."""
+    packed = _legacy_pickup().pack("PL1", "DN1", date(2026, 9, 22))
+    for old in (packed, replace(packed, status=ShipmentStatus.SHIPPED), replace(packed, status=ShipmentStatus.CLOSED),
+                replace(_legacy_pickup(), pl_number="PL1", dn_number="DN1")):
+        assert "Оружейная" in str(build_delivery_note(old, "Заказчик", "Кладовщик", None))
+        assert any("Оружейная" in label.address for label in build_box_labels(old))
+        assert "СДЭК" in str(build_delivery_note(old, "Заказчик", "Кладовщик", None))
+
+
+def test_a_pickup_not_yet_packed_prints_no_address_or_carrier():
+    fresh = _legacy_pickup()  # «Собрана», без PL: документов ещё нет — читается как экран
+    assert fresh.pl_number == "" and fresh.status != ShipmentStatus.PACKED
+    fields = _delivery_fields(fresh, "Заказчик", None)
+    assert fields["address"] == "" and fields["carrier"] == ""
+    assert _as_issued(fresh, DeliveryTerms.PICKUP, "СДЭК", "Тула") == ("", "")
+    assert _as_issued(fresh.pack("PL1", "DN1", date(2026, 9, 22)), DeliveryTerms.PICKUP, "СДЭК", "Тула") == ("СДЭК", "Тула")
 
 
 def test_the_api_warns_when_a_carrier_or_address_is_typed_on_a_pickup(shipping_api):
@@ -119,3 +135,11 @@ def test_the_api_warns_when_a_carrier_or_address_is_typed_on_a_pickup(shipping_a
     made = client.post("/api/shipping/shipments", json={"terms": "САМОВЫВОЗ", "shipping_point": "Тула", "no_docs": True,
                                                          "lines": [{"good_id": item["id"], "quantity": "1"}]})
     assert made.json()["warnings"] == ["Самовывоз: перевозчик и адрес не сохраняются"]
+
+
+def test_the_screens_own_pickup_marker_in_the_carrier_field_is_not_a_warning(shipping_api):
+    client = shipping_api
+    _queued_good(client)
+    card = client.put("/api/shipping/project-addressee", json={
+        "project": "591К.3", "terms": "САМОВЫВОЗ", "carrier": "Самовывоз", "phone": "+7 900 000-00-00"})
+    assert card.status_code == 200 and card.json()["warnings"] == []
