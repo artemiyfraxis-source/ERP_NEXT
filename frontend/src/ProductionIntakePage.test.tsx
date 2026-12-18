@@ -196,6 +196,34 @@ describe("доска по стадиям", () => {
     await waitFor(() => expect(writes().at(-1)).toMatchObject({ url: "/api/shipping/shipments/s2/ship", method: "POST", body: expect.objectContaining({ version: 3 }) }));
   });
 
+  it("пакетная упаковка: «больше заказа» — окно ERP; «Отгрузить больше заказа» повторяет с подтверждением, «Вернуться» пропускает группу", async () => {
+    intakeRows = [ROWS[0], row({ item_index: "КБ2", name: "Кабель", good_id: "g2", pack_permission_remaining: "4", pack_permission_quantity: "4", accepted: "4", remaining: "4", needed: "10" }), ...ROWS.slice(1)];
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    let attempts = 0;
+    const base = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/shipping/project-ship") {
+        const body = JSON.parse(String(init?.body)); calls.push({ url: String(input), method: "POST", body });
+        attempts += 1;
+        return body.confirm_beyond_order ? json({ shipment: shipment(), shipped: false, closed: false, why: "", replayed: false })
+          : json({ detail: "x", kind: "beyond_order", remainder: "4", requested: "6", rows: [{ good_id: "g1", project: "591К.3", item_index: "КБ1", ordered: "10", remainder: "4", requested: "6" }] }, 409);
+      }
+      return base(input, init);
+    });
+    await load();
+    fireEvent.click(within(cardsIn("Принято")[0]).getByRole("button", { name: /^Ещё действия/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Упаковать все разрешённые КБ/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Больше заказа" });
+    expect(confirm).toHaveBeenCalledTimes(1);  // обычный вопрос «Упаковать N КБ?»; про заказ — только окно ERP
+    fireEvent.click(within(dialog).getByRole("button", { name: "Отгрузить больше заказа" }));
+    await waitFor(() => expect(calls.filter((call) => call.url === "/api/shipping/project-ship")).toHaveLength(2));
+    const sent = calls.filter((call) => call.url === "/api/shipping/project-ship");
+    expect((sent[0].body as Record<string, unknown>).confirm_beyond_order).toBeUndefined();
+    expect((sent[1].body as Record<string, unknown>).confirm_beyond_order).toBe(true);
+    await screen.findByText(/Упаковано 2 КБ/);
+    expect(attempts).toBe(2);
+  });
+
   it("поиск по PL, КБ и треку скрывает чужие карточки во всех колонках", async () => {
     shipments = SHIPMENTS();
     await load(warehouse);

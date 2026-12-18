@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
@@ -26,7 +27,7 @@ from app.workflows.shipping_packing import known_pack_items, pack_item_details
 from .application import (
     ItemAddresseeChange, set_item_addressees,
     AttachCardUpdCommand, AttachUpdCommand, attach_upd_file, store_card_upd_file, UPD_FILE_URL_PREFIX, upd_file_url,
-    ConcurrentShippingUpdate, CreateShipmentCommand, DropProjectCommand, EditHeadCommand, HistoryCorrectionCommand,
+    BeyondOrder, ConcurrentShippingUpdate, CreateShipmentCommand, DropProjectCommand, EditHeadCommand, HistoryCorrectionCommand,
     IssueDocumentCommand, LayOutCommand, MergeShipmentsCommand, merge_shipments, PickCommand, PackPermissionChange, SetPackPermissionsCommand, set_pack_permissions, PackProjectCommand, ProjectShipCommand, ProjectShipLine, QueueProjectCommand, RegisterGoodCommand,
     RequestedGood, StockLotRequest, RollbackAcceptanceCommand, RollbackShippedCommand, SetProjectAddresseeCommand, SetRequestedCommand, SetTkNoteCommand, ShipmentCommand,
     ShipCommand, ShippingConflict, ShippingPermissionError, UnitOfWork, UnpickCommand, UpdUpload, UpdateDocumentsCommand, cancel_shipment,
@@ -124,6 +125,8 @@ class ShipmentPayload(BaseModel):
     upd_url: str = Field(default="", max_length=5000)
     note: str = Field(default="", max_length=5000)
     no_docs: bool = False
+    # Заявка сверх остатка заказа — только с подтверждением (иначе 409 `kind: "beyond_order"`).
+    confirm_beyond_order: bool = False
     lines: list[ShipmentLinePayload] = Field(min_length=1, max_length=500)
     # Запас без заказа в КБ заявки (0233): только один проект на заявку и только с заголовком Idempotency-Key.
     stock_lots: list[StockLotTakePayload] = Field(default_factory=list, max_length=500)
@@ -339,6 +342,8 @@ class ProjectShipPayload(BaseModel):
     documents: ProjectShipDocumentsPayload = Field(default_factory=ProjectShipDocumentsPayload)
     upd_file: UpdUploadPayload | None = None
     ship: bool = False
+    # Сверх остатка заказа — только с подтверждением (иначе 409 `kind: "beyond_order"`).
+    confirm_beyond_order: bool = False
     # «Куда упаковать» (владелец 03.12.2026): открытая отправка проекта и её версия; без них — новая отправка.
     shipment_id: UUID | None = None
     shipment_version: int | None = Field(default=None, ge=1)
@@ -369,6 +374,8 @@ def _good_result(good: FinishedGood) -> dict:
         "name": good.name, "ordered": _number(good.ordered), "unit": good.unit,
         "accepted": _number(good.accepted), "shipped": _number(good.shipped),
         "remaining": _number(good.remaining), "sent": _number(good.sent), "before_erp": _number(good.before_erp),
+        # Упаковано в отправки и ещё не уехало (`shipped` — набранное вместе с уехавшим; `sent` — только уехавшее).
+        "in_shipments": _number(good.shipped - good.sent),
         "received_at": good.received_at.isoformat() if good.received_at else None,
         "grn": good.grn, "note": good.note, "location": good.location,
     }
@@ -377,8 +384,10 @@ def _good_result(good: FinishedGood) -> dict:
 def _addressee_result(addressee: ProjectAddressee) -> dict:
     return {
         "project": addressee.project, "version": addressee.version, "receiver": addressee.receiver,
-        "shipping_point": addressee.shipping_point, "contact": addressee.contact, "phone": addressee.phone,
-        "terms": addressee.terms.value if addressee.terms else None, "carrier": addressee.carrier,
+        "shipping_point": "" if addressee.terms == DeliveryTerms.PICKUP else addressee.shipping_point,
+        "contact": addressee.contact, "phone": addressee.phone,
+        "terms": addressee.terms.value if addressee.terms else None,
+        "carrier": "" if addressee.terms == DeliveryTerms.PICKUP else addressee.carrier,
         "upd_type": addressee.upd_type.value if addressee.upd_type else None,
         "updated_by": addressee.updated_by,
         "updated_at": addressee.updated_at.isoformat() if addressee.updated_at else None,
@@ -423,8 +432,9 @@ def _shipment_result(shipment: Shipment) -> dict:
         "created_at": shipment.created_at.isoformat(), "status": shipment.status.value,
         "delivery_snapshot_at": shipment.delivery_snapshot_at.isoformat() if shipment.delivery_snapshot_at else None,
         "customer": shipment.customer, "receiver": shipment.receiver,
-        "shipping_point": shipment.shipping_point, "contact": shipment.contact,
-        "phone": shipment.phone, "terms": shipment.terms.value if shipment.terms else None, "carrier": shipment.carrier,
+        "shipping_point": "" if shipment.terms == DeliveryTerms.PICKUP else shipment.shipping_point,
+        "contact": shipment.contact, "phone": shipment.phone, "terms": shipment.terms.value if shipment.terms else None,
+        "carrier": "" if shipment.terms == DeliveryTerms.PICKUP else shipment.carrier,
         "deadline": shipment.deadline.isoformat() if shipment.deadline else None,
         "upd_type": shipment.upd_type.value if shipment.upd_type else None, "upd_number": shipment.upd_number,
         "upd_date": shipment.upd_date.isoformat() if shipment.upd_date else None,
@@ -468,9 +478,37 @@ def _shipment_result(shipment: Shipment) -> dict:
     }
 
 
-def _run(operation):
+PICKUP_WARNING = "Самовывоз: перевозчик и адрес не сохраняются"
+
+
+def _pickup_warnings(typed: dict, terms: DeliveryTerms | None) -> list[str]:
+    """Перевозчик или адрес набраны, а условие — самовывоз: домен их не хранит; человеку об этом говорят, а не молчат."""
+    # «Самовывоз» в поле перевозчика ставит сам экран как метку условия — это не набранный перевозчик.
+    carrier = str(typed.get("carrier") or "").strip()
+    typed_carrier = bool(carrier) and carrier.casefold() != "самовывоз"
+    if terms == DeliveryTerms.PICKUP and (typed_carrier or str(typed.get("shipping_point") or "").strip()):
+        return [PICKUP_WARNING]
+    return []
+
+
+def _beyond_order(operation):
+    """Заявка или упаковка сверх остатка заказа без подтверждения — 409 со структурой: `detail` словами, `kind`
+    «beyond_order», `remainder` и `requested` первой строки и `rows` по всем КБ; ничего не записано. Повтор — с
+    `confirm_beyond_order: true` (как `confirm_beyond_tasks` у приёмки). Ручка, не разбирающая ответ, получает
+    обычный 409 со словами (см. `_run`)."""
+    return _run(operation, structured_beyond_order=True)
+
+
+def _run(operation, *, structured_beyond_order: bool = False):
     try:
         return operation()
+    except BeyondOrder as error:
+        if not structured_beyond_order:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return JSONResponse(status_code=409, content={
+            "detail": str(error), "kind": error.kind, "remainder": error.rows[0]["remainder"],
+            "requested": error.rows[0]["requested"], "rows": error.rows,
+        })
     except ShippingValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except ConcurrentShippingUpdate as error:
@@ -747,14 +785,17 @@ def ship_project_goods(
             file_name=payload.upd_file.file_name, content_type=payload.upd_file.content_type,
             content=decode_upload(payload.upd_file.content_base64, "Файл УПД повреждён"),
         )
-    result = _run(lambda: ship_project(ProjectShipCommand(
+    result = _beyond_order(lambda: ship_project(ProjectShipCommand(
         idempotency_key=idempotency_key, project=payload.project,
         lines=tuple(ProjectShipLine(good_id=line.good_id, version=line.version, quantity=line.quantity, grn=line.grn) for line in payload.lines),
         addressee_version=payload.addressee_version, addressee_fields=fields,
         deadline=payload.documents.deadline, upd_number=payload.documents.upd_number, upd_date=payload.documents.upd_date,
         upd_file=upload, ship=payload.ship, as_manager=section_allowed(principal, ("shipping",), "edit"),
         actor=principal.actor, now=now, shipment_id=payload.shipment_id, shipment_version=payload.shipment_version,
+        confirm_beyond_order=payload.confirm_beyond_order,
     ), uow_factory()))
+    if isinstance(result, JSONResponse):
+        return result
     status = result.shipment.status.value
     return {
         "shipment": _shipment_result(result.shipment), "shipped": status in {"Отгружена", "Закрыта"},
@@ -780,7 +821,7 @@ def save_project_addressee(
         project=payload.project, fields=fields, expected_version=payload.version,
         actor=principal.actor, now=now,
     ), uow_factory()))
-    return {"addressee": _addressee_results([addressee], uow_factory)[0]}
+    return {"addressee": _addressee_results([addressee], uow_factory)[0], "warnings": _pickup_warnings(fields, addressee.terms)}
 
 
 @router.get("/shipments")
@@ -813,14 +854,16 @@ def add_shipment(
     """«Заявка на отгрузку». `stock_lots` — штуки запаса без заказа в её КБ: передаются в той же транзакции и набираются
     первыми. С `Idempotency-Key` повтор с тем же телом отдаёт ту же заявку, с другим — 409; с `stock_lots` ключ обязателен."""
     data = payload.model_dump(exclude={"lines", "stock_lots"})
-    shipment = _run(lambda: create_shipment(CreateShipmentCommand(
+    shipment = _beyond_order(lambda: create_shipment(CreateShipmentCommand(
         **data, lines=tuple(RequestedGood(good_id=line.good_id, quantity=line.quantity, grn=line.grn) for line in payload.lines),
         actor=principal.actor, now=now, grant_pack=True,
         stock_lots=tuple(StockLotRequest(lot_id=item.lot_id, good_id=item.good_id, quantity=item.quantity)
                          for item in payload.stock_lots),
         idempotency_key=idempotency_key,
     ), uow_factory()))
-    return {"shipment": _shipment_result(shipment)}
+    if isinstance(shipment, JSONResponse):
+        return shipment
+    return {"shipment": _shipment_result(shipment), "warnings": _pickup_warnings(data, shipment.terms)}
 
 
 def _command(shipment_id: UUID, payload: VersionPayload, principal: Principal, now: datetime) -> ShipmentCommand:
@@ -875,7 +918,7 @@ def head(shipment_id: UUID, payload: HeadPayload, principal: Annotated[Principal
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now, fields=fields,
         refresh_delivery=payload.refresh_delivery,
     ), uow_factory()))
-    return {"shipment": _shipment_result(shipment)}
+    return {"shipment": _shipment_result(shipment), "warnings": _pickup_warnings(fields, shipment.terms)}
 
 
 @router.put("/shipments/{shipment_id}/tk-note")

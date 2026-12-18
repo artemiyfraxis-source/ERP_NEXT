@@ -1592,10 +1592,11 @@ class SqlAlchemyOperatorRepository:
         return [self._domain(row) for row in rows]
 
 
-def _xact_lock(session: Session, name: str) -> None:
-    """PostgreSQL: one writer of this table set at a time until commit; SQLite writers are already serialized."""
+def _xact_lock(session: Session, name: str, value: object = "all") -> None:
+    """PostgreSQL: one writer of this table set (or of one `value`, e.g. a project) at a time until commit; SQLite
+    writers are already serialized."""
     if session.get_bind().dialect.name == "postgresql":
-        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key(name, "all")})
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key(name, value)})
 
 
 class SqlAlchemyCalendarRepository:
@@ -1835,7 +1836,28 @@ class SqlAlchemyPlanEventRepository:
             delete(ProductionPlanEventRow).where(ProductionPlanEventRow.project.in_(names))
         ).rowcount or 0
 
+    def lock_journal(self, project: str) -> None:
+        """Serialize writers of one project's journal for the rest of this transaction (PostgreSQL advisory lock on a
+        stable hash of the project): the sequence is read and written by one writer at a time. SQLite has one writer
+        anyway. The unique (project, sequence) index stays as the backstop."""
+        _xact_lock(self.session, "production-plan-journal", project)
+
+    def latest_event(self, project: str) -> PlanEvent | None:
+        """The project's newest journal record (None — empty)."""
+        row = self.session.scalar(select(ProductionPlanEventRow).where(
+            ProductionPlanEventRow.project == project,
+        ).order_by(ProductionPlanEventRow.sequence.desc()).limit(1))
+        return self._domain(row) if row is not None else None
+
+    def actor_of(self, event_id: UUID) -> UUID | None:
+        """Who wrote the record, by user id (the journal keeps only the display name; the audit row has the id)."""
+        return self.session.scalar(select(AuditEventRow.actor_id).where(
+            AuditEventRow.aggregate_id == event_id, AuditEventRow.event_type == "production.plan_event_added",
+        ).limit(1))
+
     def add(self, event: PlanEvent) -> PlanEvent:
+        if not (event.kind == PLAN_KINDS["progress"] and event.sequence > 0):
+            self.lock_journal(event.project)
         # Progress reserves the preview's next sequence. Never renumber it past a concurrent journal write:
         # the unique index must reject that race, even if it happened after the application's version check.
         sequence = event.sequence if event.kind == PLAN_KINDS["progress"] and event.sequence > 0 else self.last_sequence(event.project) + 1

@@ -106,6 +106,8 @@ class ProductionPlanRow:
     deadline_from: DeadlineSource | None = None
     # Комплектующие: ждём / на складе / набран (F7) — что стоит за «Приход комплектующих» и «Комплект на складе».
     kit: KitSupply | None = None
+    # Есть ли карточка набора проекта (КБ в «Наборах»); без неё номер строки не открывает проект в ERP (PP-03).
+    has_card: bool = False
 
 
 def plan_projects(
@@ -546,11 +548,15 @@ def build_production_plan(
                 stage.status, project_journal.blocker.type if project_journal.blocker else "", is_terminal,
             ),
             calendar=_safe(
-                "calendar", lambda: sheet_calendar(project_tasks, project_marks, first_day, last_day),
+                "calendar", lambda: sheet_calendar(
+                    project_tasks, project_marks, first_day, last_day, processed=processed, today=today,
+                ),
                 SheetCalendar(),
             ),
             markers=markers,
             kit=kit,
+            # Карточка проекта есть и ссылка её откроет — и когда все её КБ в архиве (снятые с заказа): ключ — сам набор.
+            has_card=project in kit_indexes,
         ))
     return tuple(sorted(rows, key=lambda row: (
         row.journal.blocker is None,

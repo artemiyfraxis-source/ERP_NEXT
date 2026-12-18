@@ -3,6 +3,7 @@
 // оснастка, дефекты) и параметры строки БД.ОП, каждая часть по своему праву (erptctpl / erpref).
 import { useMemo, useState, type ReactNode } from "react";
 import { referencesApi, type OperationCardDetail, type OperationRecordEdit, type TechOperationRecord } from "./api";
+import { formatDay } from "./format";
 import { parseDecimal } from "./decimalInput";
 import { groupModels, OP_LINK_COLUMNS, operationField } from "./equipmentModel";
 import type { CardOpEdits } from "./operationCardApi";
@@ -145,7 +146,7 @@ function Steps({ template }: { template: OperationCardDetail }) {
   </section>;
 }
 
-export function OperationCard({ code, name, template, op, canEditTemplate, canEditOp, onBack, onSaveTemplate, onOpSaved, onSaved, equipment, initialEdit = false }: {
+export function OperationCard({ code, name, template, op, canEditTemplate, canEditOp, onBack, onSaveTemplate, onOpSaved, onSaved, equipment, initialEdit = false, archive }: {
   code: string;
   name: string;
   /** Лист БД.ТК с версией (`operationCardApi`); у операции только из БД.ОП его нет. */
@@ -163,6 +164,8 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
   equipment?: TechOperationRecord[];
   /** Только что созданная операция открывается сразу в «Править». */
   initialEdit?: boolean;
+  /** «В архив» / «Вернуть из архива»: состояние операции и кнопка, которая открывает окно действия. */
+  archive?: { archived: boolean; reason: string; by?: string; at?: string; canEdit: boolean; onOpen: () => void };
 }) {
   const [editing, setEditing] = useState(initialEdit);
   const [draft, setDraft] = useState<Fields>(() => (initialEdit ? { ...(op?.fields ?? {}) } : {}));
@@ -262,7 +265,8 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
   }
 
   return <article className="panel template-detail tr-paper">
-    {head(<><button className="secondary" onClick={onBack}>← Все операции</button>{(templateEditable || opEditable) && <button className="primary" onClick={startEdit}>Править</button>}</>)}
+    {head(<><button className="secondary" onClick={onBack}>← Все операции</button>{(templateEditable || opEditable) && <button className="primary" onClick={startEdit}>Править</button>}{archive?.canEdit && <button className="secondary" onClick={archive.onOpen}>{archive.archived ? "Вернуть из архива" : "В архив"}</button>}</>)}
+    {archive?.archived && <div className="warning-inline" role="status"><strong>Операция в архиве</strong>{archive.reason ? ` — ${archive.reason}` : ""}{archive.by ? ` (${archive.by}${archive.at ? `, ${formatDay(archive.at)}` : ""})` : ""}. Её нет в выборе операций; выданные ЭТК и нормы времени работают как раньше.</div>}
     {!template && <div className="warning-inline">Шаблона листа (БД.ТК) у этой операции нет: шагов, оснастки и контроля нет.</div>}
     {template?.document.safety && <div className="warning-inline"><strong>Требование безопасности</strong><br />{template.document.safety.replace(SAFETY_HEAD, "")}</div>}
     {template && <OperationUsageBlock state={usage} />}

@@ -18,7 +18,7 @@ beforeEach(() => {
   resetPinoutHousings();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.startsWith("/api/references/tech-operations?tab=prov")) return json({ metadata: null, columns: [], records: [
       { id: "p1", tab: "prov", display_text: "Helukabel 15201", source_sheet: "БД.ПРОВ",
         fields: { "Марка": "Helukabel 15201", "Число жил": "19", "Цвета": COLORS, "Экран": "оплётка луж. медь" } },
@@ -80,7 +80,7 @@ it("the shield goes on a contact like a core: the card says which contact, a 20t
 it("a multicore cable missing from БД.ПРОВ: «Жил» is still there, 19 cores turn 19 single wires into one cable", async () => {
   vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: [], records: [] });
     if (path.startsWith("/api/techcards/connector-families")) return json({ items: [], match: null });
     if (path === "/api/references/technology/resolve-terminal") return json({ applicator: "", crimp_height: "", pull_force: "", by_section: [] });

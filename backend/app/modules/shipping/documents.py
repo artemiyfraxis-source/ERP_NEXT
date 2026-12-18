@@ -31,7 +31,7 @@ from uuid import UUID
 from .domain import (
     DeliveryTerms, PackedItem, ProjectAddressee, Shipment, ShipmentBox, ShipmentStatus, ShippingValidationError, UpdType, default_boxes,
     packed_by_index, shipping_gaps,
-    total_gross,
+    total_gross, without_pickup_delivery,
 )
 
 SHIPPER_SHORT = 'ООО "ЗЭП ФРАКСИС"'
@@ -318,18 +318,28 @@ def _places(numbers: list[int]) -> str:
     return f"BXN {', '.join(str(number) for number in numbers)}" if numbers else ""
 
 
+def _as_issued(shipment: Shipment, terms: DeliveryTerms | None, carrier: str, address: str) -> tuple[str, str]:
+    """Самовывоз читается пустым, пока документов нет; выданный документ перепечатывается как был (на бумаге у клиента
+    адрес и перевозчик уже стоят): упакованная, отгруженная, закрытая отправка и всякая с PL/DN — значения как хранятся."""
+    issued = shipment.status in {ShipmentStatus.PACKED, ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED} \
+        or shipment.has_documents
+    return (carrier, address) if issued else without_pickup_delivery(terms, carrier, address)
+
+
 def _delivery_fields(shipment: Shipment, customer: str, card: ProjectAddressee | None) -> dict[str, str]:
     """Данные доставки DN и шапки PL: отправка, иначе карточка проекта (у отправки без снимка доставки)."""
     project = (_projects(shipment) or (card.project if card else "",))[0]
     delivery = (card or ProjectAddressee(project=project)) if shipment.delivery_snapshot_at is None else ProjectAddressee(project=project)
-    carrier, track = split_carrier(shipment.carrier or delivery.carrier, shipment.track_number)
     terms = shipment.terms or delivery.terms
+    # Одна правда с экраном: у самовывоза ни перевозчика, ни адреса, даже если в старой строке они остались.
+    own_carrier, address = _as_issued(shipment, terms, shipment.carrier or delivery.carrier, shipment.shipping_point or delivery.shipping_point)
+    carrier, track = split_carrier(own_carrier, shipment.track_number)
     # Получатель, отличный от заказчика, — в адресе доставки DN: ТК везёт ему.
     receiver = shipment.receiver if shipment.receiver and shipment.receiver != customer else ""
     return {
         # Условий нет, но едет ТК — «Доставка ТК».
         "terms": _TERMS_LABELS[terms] if terms else ("Доставка ТК" if carrier else ""),
-        "receiver": receiver, "address": shipment.shipping_point or delivery.shipping_point,
+        "receiver": receiver, "address": address,
         "contact": shipment.contact or delivery.contact, "phone": shipment.phone or delivery.phone,
         "carrier": carrier, "track": track,
     }
@@ -420,7 +430,7 @@ def build_box_labels(shipment: Shipment) -> list[BoxLabel]:
     projects = list(dict.fromkeys(line.project for line in shipment.lines if line.picked > 0 and line.project))
     return [
         BoxLabel(
-            shipper=SHIPPER_SHORT, consignee=shipment.receiver, address=shipment.shipping_point,
+            shipper=SHIPPER_SHORT, consignee=shipment.receiver, address=_as_issued(shipment, shipment.terms, "", shipment.shipping_point)[1],
             contact=_person(shipment.contact), phone=_person(shipment.phone),
             project=", ".join(projects), pl_number=shipment.pl_number, place=f"Упаковка {box.place}/{len(boxes)}",
             items=tuple((entry.item_index, _qty(entry.quantity), units.get(entry.item_index) or "шт") for entry in box.items),

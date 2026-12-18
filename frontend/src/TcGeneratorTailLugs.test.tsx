@@ -33,7 +33,7 @@ beforeEach(() => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
-    if (path === "/api/techcards/templates") {
+    if (path.split("?")[0] === "/api/techcards/templates") {
       const templates = [...FULL_TEMPLATES, { id: "t-nki", title: "PRS_HKИ/НВИ/РПИ | Опрессовка наконечников", category: "Опрессовка наконечников" }];
       return json({ metadata: null, items: templates.map((t) => ({ ...t, code: t.title.split("|")[0].trim(), side: "", name: t.category })) });
     }

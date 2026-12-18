@@ -257,6 +257,17 @@ def normalize_person(text: object) -> Fix:
     return Fix(value, tuple(rules))
 
 
+def normalize_contact(text: object) -> Fix:
+    """Контакт при записи: как `normalize_person`, плюс одно слово маленькими буквами — имя («николай» → «Николай»).
+    Получатель-организация сюда не попадает: у неё одно слово — не имя."""
+    fix = normalize_person(text)
+    word = fix.text
+    if not fix.manual and re.fullmatch(r"[а-яё]+(?:-[а-яё]+)*", word):
+        titled = "-".join(part[:1].upper() + part[1:] for part in word.split("-"))
+        return Fix(titled, (*fix.rules, "регистр ФИО"))
+    return fix
+
+
 def normalize_phone(text: object) -> Fix:
     """«+7 XXX XXX-XX-XX», когда это явно российский номер; иначе как есть (с пометкой, если цифры есть, а номер не разобран)."""
     original = str(text or "")

@@ -118,6 +118,17 @@ describe("ShipmentDataWindow read-only mode", () => {
     await waitFor(() => expect(close).toHaveBeenCalled());
     expect(head).toHaveBeenCalledWith(shipment.id, { version: 4, contact: "Петров" });
   });
+  it("keeps the window open and shows the server warning when the head answer says a pickup does not store carrier and address", async () => {
+    vi.spyOn(shippingApi, "head").mockResolvedValue({ shipment: { ...shipment, contact: "Петров", version: 5 }, warnings: ["Самовывоз: перевозчик и адрес не сохраняются"] });
+    const close = vi.fn(); const saved = vi.fn();
+    render(<ShipmentDataWindow shipment={shipment} stage="packed" close={close} onSaved={saved} />);
+    fireEvent.change(screen.getByLabelText("Получатель"), { target: { value: "Петров" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await screen.findByText("Сохранено. Самовывоз: перевозчик и адрес не сохраняются");
+    expect(saved).toHaveBeenCalled(); expect(close).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Закрыть" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Отмена" })).toBeNull();
+  });
   function openCorrection() {
     fireEvent.click(screen.getByRole("button", { name: "Исправить историю" }));
     fireEvent.click(screen.getByLabelText("Исправить Телефон"));

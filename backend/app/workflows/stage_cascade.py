@@ -773,6 +773,8 @@ def apply_stage_change(
     project = normalize_project_number(command.project)
     with uow:
         uow.production.lock_projects(projects=(project,))
+        # Lock order everywhere: projects, then the journal — and both before the first read of the journal's version.
+        uow.plan_events.lock_journal(project)
         sequence = uow.plan_events.last_sequence(project)
         if command.expected_sequence is not None and sequence != command.expected_sequence:
             raise StageChangeConflict(CASCADE_CONFLICT)

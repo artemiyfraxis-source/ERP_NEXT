@@ -43,7 +43,7 @@ afterEach(() => vi.restoreAllMocks());
 it("gives the same config as opening the generator and pressing «Создать»", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: refs.templates });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: refs.templates });
     if (path.startsWith("/api/references/tech-operations?")) {
       const tab = new URLSearchParams(path.split("?")[1]).get("tab") as keyof BatchRefs;
       const rows = tab === "ter" ? refs.ter : ((refs[tab] || []) as Array<Record<string, string>>).map((fields, i) => ({ id: `${tab}${i}`, fields }));
@@ -77,4 +77,20 @@ it("reports what the form would refuse instead of building", () => {
   expect(items[0]).toEqual({ key: "a", config: null, error: "Выберите шаблон хотя бы для одной операции.", warnings: [] });
   expect(items[1].config).toBeNull();
   expect(items[1].error).toMatch(/^генератор не справился: /);
+});
+
+it("batch: an archived operation is never chosen for a new card; a card that already has it keeps it", () => {
+  const archivedRefs: BatchRefs = { ...refs, archived: { templateIds: ["cut"], codes: ["cut_wire_auto"] } };
+  const plain = runBatch({ refs, items: [{ key: "1", bom: kit }] }).items[0];
+  const fresh = runBatch({ refs: archivedRefs, items: [{ key: "1", bom: kit, kept: null }] }).items[0];
+  const holder = runBatch({ refs: archivedRefs, items: [{ key: "1", bom: kit, kept: { codes: ["cut_wire_auto"], ids: [], undecided: false } }] }).items[0];
+
+  const ids = (item: typeof plain) => ((item.config?.ops as Array<{ templateId: string }> | undefined) ?? []).map((op) => op.templateId);
+  expect(ids(plain)).toContain("cut");
+  expect(ids(fresh)).not.toContain("cut");
+  expect(holder.config).toEqual(plain.config);
+  // an operation without code and template id warns, but opens no archived operation to the card
+  const unsure = runBatch({ refs: archivedRefs, items: [{ key: "1", bom: kit, kept: { codes: [], ids: [], undecided: true } }] }).items[0];
+  expect(ids(unsure)).not.toContain("cut");
+  expect(unsure.warnings.join(" ")).toContain("с архивом она не сопоставляется");
 });

@@ -88,7 +88,7 @@ const opRow = { id: "o1", tab: "op", display_text: "Резка", source_sheet: "
 function stubPage(posts: Array<Record<string, unknown>> = []) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: [opRow] });
     if (path === "/api/techcards/operations" && init?.method === "POST") {
       posts.push(JSON.parse(String(init.body)));

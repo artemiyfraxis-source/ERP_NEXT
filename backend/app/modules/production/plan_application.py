@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Mapping, Protocol, Sequence
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from app.shared.clock import as_utc
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
@@ -41,6 +42,9 @@ class PlanEventRepository(Protocol):
     def list(self, project: str | None = None, limit: int = 10_000) -> Sequence[PlanEvent]: ...
     def list_with_latest_progress(self) -> Sequence[PlanEvent]: ...
     def add(self, event: PlanEvent) -> PlanEvent: ...
+    def lock_journal(self, project: str) -> None: ...
+    def latest_event(self, project: str) -> PlanEvent | None: ...
+    def actor_of(self, event_id: UUID) -> UUID | None: ...
     def of_project(self, project: str) -> Sequence[PlanEvent]: ...
     def delete_project(self, project: str) -> int: ...
     def last_sequence(self, project: str) -> int: ...
@@ -145,6 +149,37 @@ def replace_plan_projects(
     return normalized
 
 
+DUPLICATE_WINDOW_SECONDS = 5
+
+
+def _own_text(event: PlanEvent) -> str:
+    """The free text the user typed: a deadline's text is «было → стало · комментарий», only the comment is theirs."""
+    if event.kind == PLAN_KINDS["deadline"]:
+        return event.text.partition(" · ")[2]
+    return event.text
+
+
+def _is_repeat(known: PlanEvent | None, event: PlanEvent, known_actor: UUID | None, actor: UUID) -> bool:
+    """`event` repeats the journal's newest record: same author (by user id), kind, field, value and text, written
+    within seconds. Both times go through UTC: the clock is aware Moscow, the database may hand back another zone."""
+    if known is None or known_actor != actor:
+        return False
+    if abs((as_utc(event.occurred_at) - as_utc(known.occurred_at)).total_seconds()) > DUPLICATE_WINDOW_SECONDS:
+        return False
+    return (
+        known.kind == event.kind and known.blocker == event.blocker and known.deadline == event.deadline
+        and known.item_index == event.item_index and known.value == event.value and known.field == event.field
+        and known.reason == event.reason and _own_text(known) == _own_text(event)
+    )
+
+
+def _repeat_of(uow: PlanUnitOfWork, project: str, event: PlanEvent, actor: UUID) -> PlanEvent | None:
+    known = uow.plan_events.latest_event(project)
+    if known is not None and _is_repeat(known, event, uow.plan_events.actor_of(known.id), actor):
+        return known
+    return None
+
+
 def add_plan_event(command: AddPlanEventCommand, uow: PlanUnitOfWork) -> PlanEvent:
     payload = {
         "project": command.project, "kind": command.kind,
@@ -173,7 +208,16 @@ def add_plan_event(command: AddPlanEventCommand, uow: PlanUnitOfWork) -> PlanEve
     if cancelling and not text:
         raise ProductionValidationError("Напишите причину отмены проекта.")
     with uow:
+        # One writer per project journal at a time: the repeat check and the next sequence see the same journal.
+        uow.plan_events.lock_journal(project)
         if command.kind == "status":
+            probe = PlanEvent(
+                project=project, occurred_at=command.now, who=command.actor.name, kind=kind, text=text,
+                item_index=str(command.item_index or "").strip().upper(), value=value, reason=text if cancelling else "",
+            )
+            repeated = _repeat_of(uow, project, probe, command.actor.id)
+            if repeated is not None:
+                return repeated  # the second click of the same status change is harmless
             # «Было → станет» на сервере: второй отмены и возврата открытого проекта нет (лишняя строка журнала).
             journal = summarize_journal(uow.plan_events.list(project=project)).get(project)
             snapshot = next((item for item in uow.plan_projects.list() if normalize_project_number(item.project) == project), None)
@@ -197,6 +241,10 @@ def add_plan_event(command: AddPlanEventCommand, uow: PlanUnitOfWork) -> PlanEve
             item_index=str(command.item_index or "").strip().upper(),
             value=value, field=field_name, reason=text if cancelling else "",
         )
+        repeated = _repeat_of(uow, project, event, command.actor.id)
+        if repeated is not None:
+            # Двойной щелчок или повтор запроса: та же запись того же автора за секунды — не пишем вторую.
+            return repeated
         event = uow.plan_events.add(event)
         details = {"project": project, "kind": kind}
         if field_name:
@@ -322,6 +370,8 @@ def write_stage_change(command: ChangeStageCommand, uow: PlanUnitOfWork) -> tupl
     reopen_from = str(command.reopen_from or "").strip()
     notes = dict(command.notes)
     closed = {kit_label(item): list(labels) for item, labels in command.closed if labels}
+    # The journal lock comes before the first read of its version: what is checked is what is then written over.
+    uow.plan_events.lock_journal(project)
     if command.expected_sequence is not None and uow.plan_events.last_sequence(project) != command.expected_sequence:
         raise StageChangeConflict("Этапы проекта только что изменили — обновите и повторите.")
     events: list[PlanEvent] = []

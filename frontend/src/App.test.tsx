@@ -5,6 +5,7 @@ import { AUTH_REQUIRED_EVENT, type Principal } from "./api";
 import { forgetPersonalViews, loadPersonalViews, SAVE_DELAY, savePersonalView } from "./personalViews";
 import { forgetScanDevice, loadScanDevice } from "./ScanAgent";
 import { openPlace } from "./navigation";
+import { useUnsavedGuard } from "./EditSection";
 import { machineLink } from "./ProjectEtk";
 
 const principal: Principal = {
@@ -1294,5 +1295,145 @@ describe("the update-failure banner", () => {
     await screen.findByText("Добрый день, Сотрудник");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByText(/обновление не собралось/)).not.toBeInTheDocument();
+  });
+});
+
+function DirtyScreen() { useUnsavedGuard(true, "Тестовый блок"); return null; }
+
+describe("leaving a screen with unsaved edits", () => {
+  const serve = (person = as("admin", {})) => vi.spyOn(globalThis, "fetch").mockImplementation(async input =>
+    String(input) === "/api/auth/me" ? json(person) : String(input).includes("/auth/logout") ? json({}) : json({}, 404));
+  const qs = (name: string) => new URLSearchParams(window.location.search).get(name);
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+  // A started history: [/?section=stock, /?section=access&tab=levels→(replaced) &tab=users], the screen on the last one.
+  async function onAccess() {
+    serve();
+    window.history.replaceState({}, "", "/?section=stock");
+    render(<App />);
+    await screen.findByText("Добрый день, Сотрудник").catch(() => undefined);
+    act(() => openPlace("access"));
+    await settle();
+    window.history.replaceState({}, "", "/?section=access&tab=users");
+  }
+  const addDirty = () => render(<DirtyScreen />);
+
+  it("asks before openPlace (Ctrl+K, bell, home) and moves only after «Уйти без сохранения»", async () => {
+    serve();
+    render(<><App /><DirtyScreen /></>);
+    await screen.findByText("Добрый день, Сотрудник");
+    const before = window.location.href;
+    act(() => openPlace("stock"));
+    await screen.findByText("Уйти без сохранения?");
+    expect(window.location.href).toBe(before);
+    fireEvent.click(screen.getByRole("button", { name: "Вернуться к правкам" }));
+    expect(window.location.href).toBe(before);
+    act(() => openPlace("stock"));
+    fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
+    expect(qs("section")).toBe("stock");
+  });
+
+  it("Back: the question, «Вернуться к правкам» brings back the exact address (replaced tab included), history intact", async () => {
+    await onAccess();
+    addDirty();
+    const here = window.location.href, length = window.history.length;
+    window.history.back(); await settle();
+    await screen.findByText("Уйти без сохранения?");
+    fireEvent.click(screen.getByRole("button", { name: "Вернуться к правкам" }));
+    await settle();
+    expect(window.location.href).toBe(here);
+    expect(window.history.length).toBe(length);
+    // the forward entry is still there: Back again, «Уйти», Forward lands on the same address
+    window.history.back(); await settle();
+    fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
+    expect(qs("section")).toBe("stock");
+    expect(window.history.length).toBe(length);
+  });
+
+  it("Back twice while the question is open: one question, both steps undone on «Вернуться»", async () => {
+    await onAccess();
+    window.history.pushState({}, "", "/?section=access&tab=users&x=2");
+    fireEvent(window, new PopStateEvent("popstate"));
+    addDirty();
+    const here = window.location.href;
+    window.history.back(); await settle();
+    window.history.back(); await settle();
+    expect(screen.getAllByText("Уйти без сохранения?")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Вернуться к правкам" }));
+    await settle();
+    expect(window.location.href).toBe(here);
+  });
+
+  it("Forward with unsaved edits asks too", async () => {
+    await onAccess();
+    window.history.back(); await settle();
+    addDirty();
+    window.history.forward(); await settle();
+    await screen.findByText("Уйти без сохранения?");
+  });
+
+  it("a pure #hash change does not ask", async () => {
+    await onAccess();
+    addDirty();
+    window.history.pushState({}, "", `${window.location.pathname}${window.location.search}#a`);
+    window.history.pushState({}, "", `${window.location.pathname}${window.location.search}#b`);
+    window.history.back(); await settle();
+    expect(screen.queryByText("Уйти без сохранения?")).toBeNull();
+  });
+
+  it("a #hash change keeps the screen mounted (no new visit)", async () => {
+    serve();
+    window.history.replaceState({}, "", "/?section=stock");
+    render(<App />);
+    const heading = await screen.findByRole("heading", { level: 1, name: /Склад/ });
+    window.history.pushState({}, "", `${window.location.pathname}${window.location.search}#a`);
+    window.history.pushState({}, "", `${window.location.pathname}${window.location.search}#b`);
+    window.history.back(); await settle();
+    expect(screen.getByRole("heading", { level: 1, name: /Склад/ })).toBe(heading);
+  });
+
+  it("a step forward that does nothing does not swallow the next real Back", async () => {
+    await onAccess();
+    addDirty();
+    const go = vi.spyOn(window.history, "go").mockImplementation(() => undefined);
+    window.history.back(); await settle();
+    fireEvent.click(await screen.findByRole("button", { name: "Вернуться к правкам" }));
+    expect(go).toHaveBeenCalledWith(1);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+    go.mockRestore();
+    window.history.pushState({}, "", "/?section=access&tab=users&y=1");
+    fireEvent(window, new PopStateEvent("popstate"));
+    window.history.back(); await settle();
+    await screen.findByText("Уйти без сохранения?");
+  });
+
+  it("changes nothing without unsaved edits", async () => {
+    serve();
+    render(<App />);
+    await screen.findByText("Добрый день, Сотрудник");
+    act(() => openPlace("stock"));
+    expect(qs("section")).toBe("stock");
+    expect(screen.queryByText("Уйти без сохранения?")).toBeNull();
+  });
+
+  it("asks before «Выйти» and logs out only after «Уйти без сохранения»", async () => {
+    const fetch = serve();
+    render(<><App /><DirtyScreen /></>);
+    await screen.findByText("Добрый день, Сотрудник");
+    fireEvent.click(screen.getByRole("button", { name: "Выйти" }));
+    await screen.findByText("Уйти без сохранения?");
+    expect(fetch.mock.calls.some(([url]) => String(url).includes("/auth/logout"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Уйти без сохранения" }));
+    await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url).includes("/auth/logout"))).toBe(true));
+  });
+
+  it("view-as switch asks first (the banner's «Вернуться к себе»)", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      if (String(input) === "/api/auth/me") return json(as("admin", {}, { viewing: { viewer: { id: "v", name: "Админ" }, until: null } }));
+      return json({}, 404);
+    });
+    render(<><App /><DirtyScreen /></>);
+    fireEvent.click(await screen.findByRole("button", { name: "Вернуться к себе" }));
+    await screen.findByText("Уйти без сохранения?");
+    expect(fetch.mock.calls.some(([url]) => String(url).includes("view-as"))).toBe(false);
   });
 });

@@ -635,7 +635,7 @@ def test_legacy_open_shipment_follows_project_card_until_closed_and_head_edit_ov
     client = shipping_api
     good = _queued_good(client)
     card = client.put("/api/shipping/project-addressee", json={
-        "project": "591К.3", "shipping_point": "Москва", "contact": "Иванов", "terms": "САМОВЫВОЗ", "upd_type": "БУМАГА",
+        "project": "591К.3", "shipping_point": "Москва", "contact": "Иванов", "terms": "ДОСТАВКА ТК", "carrier": "СДЭК", "upd_type": "БУМАГА",
     }).json()["addressee"]
     permit_fixture_goods(client)
     shipment = client.post("/api/shipping/shipments", json={
@@ -684,7 +684,7 @@ def test_legacy_open_shipment_follows_project_card_until_closed_and_head_edit_ov
 def test_closed_shipment_keeps_its_address_when_project_card_changes(shipping_api):
     client = shipping_api
     good = _stocked_good(client, "КБ1", "5")
-    card = client.put("/api/shipping/project-addressee", json={"project": "591К.3", "shipping_point": "Москва", "upd_type": "ЭДО", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ"}).json()["addressee"]
+    card = client.put("/api/shipping/project-addressee", json={"project": "591К.3", "shipping_point": "Москва", "upd_type": "ЭДО", "phone": "+7 900 000-00-00", "terms": "ДОСТАВКА ТК", "carrier": "Курьер (наш)"}).json()["addressee"]
     permit_fixture_goods(client)
     shipment = client.post("/api/shipping/shipments", json={"lines": [{"good_id": good["id"], "quantity": "5"}]}).json()["shipment"]
     shipment = client.put(f"/api/shipping/shipments/{shipment['id']}/documents", json={
@@ -719,7 +719,7 @@ def test_first_shipment_without_card_does_not_seed_project_defaults(shipping_api
 
     # Владелец 28.10.2026: упаковывает кладовщик, адрес вносит менеджер позже — заявка без адреса заводится.
     assert no_point.status_code == 200
-    assert no_point.json()["shipment"]["shipping_point"] == ""
+    assert no_point.json()["shipment"]["shipping_point"] == ""  # самовывоз: адреса доставки нет
     # shipRequestCreate_: условия доставки и тип УПД могут остаться пустыми.
     assert no_terms.status_code == 200
     assert (no_terms.json()["shipment"]["terms"], no_terms.json()["shipment"]["upd_type"]) == (None, "ЭДО")

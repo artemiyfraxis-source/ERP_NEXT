@@ -25,7 +25,7 @@ function mockApi(extra?: (path: string, init?: RequestInit) => Response | undefi
     const path = String(input);
     const custom = extra?.(path, init);
     if (custom) return custom;
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [
       { id: "cut", code: "CUT_WIRE_auto", side: "", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Резка", steps: 1, tooling: 1 },
       { id: "prsA", code: "PRS", side: "A", title: "PRS_TERMINAL | Опрессовка терминалов (А)", name: "", category: "Опрессовка терминалов", steps: 1, tooling: 1 },
     ] });
@@ -343,7 +343,7 @@ it("RD9: «Нет нормы обжима» — «Открыть термина�
 
 it("«Маркировка по КД»: fills marks by connectors and from the harness drawing and sends them to the build", async () => {
   mockApi((path) => {
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [
       { id: "cut", code: "CUT_WIRE_auto", side: "", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Резка", steps: 1, tooling: 1 },
       { id: "mark", code: "INS_MARK_HARNESS", side: "", title: "INS_MARK_HARNESS | Маркировка жгута", name: "Маркировка жгута", category: "Монтаж маркировки", steps: 1, tooling: 1 },
     ] });
