@@ -260,7 +260,8 @@ describe("ревью 1495", () => {
     const D2 = data(KIT.filter((c) => c.id !== "k2"));
     const S2 = form(D2, GEN_RULES_1217_);
     const distinct = { ...S2, endpoints: S2.endpoints.map((e, i) => ({ ...e, solderStrip: String(4 + i) })) };
-    expect(makeGen(D2, distinct).rulesDiff_()).toEqual([]);
+    // Предупреждение «Пробные образцы» (правила 5) — новое в окне перевода, к «вне операций» отношения не имеет.
+    expect(makeGen(D2, distinct).rulesDiff_().filter((r) => !/^Пробные образцы/.test(r.after))).toEqual([]);
   });
 
   it("концы на разных ПФ (ветви) в одну операцию не сливаются", () => {

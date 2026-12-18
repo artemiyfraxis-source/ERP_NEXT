@@ -537,3 +537,36 @@ def test_a_plain_wire_hood_says_nothing_of_a_screen_or_a_sheath():
     assert "на пучок проводов" in steps[0] and "пучок закреплён зажимом" in steps[1]
     kept = build_etk(config(hood(templateId="housing-plain", hoodSplit=True)), [card_])["operations"][0]
     assert "экран" in " ".join(texts(kept)).lower()  # без hoodPlain — как было
+
+
+def test_an_undecidable_other_end_is_a_warning_never_a_guess():
+    document = build(grouped(otherUnclear=2))
+    assert any("«× 4»" in warning and "у 2 проводов другой конец не определён" in warning for warning in document["warnings"])
+    assert not any("другой конец" in warning for warning in build(grouped())["warnings"])
+    potted = build(pot(groupEnds=[{"epId": "A1", "label": "X1", "wire": WIRE, "pin": "1", "other": ""}], places=1, otherUnclear=1))
+    assert any("другой конец не определён" in warning for warning in potted["warnings"])
+
+
+def trunk_tube(**extra: Any) -> dict[str, Any]:
+    return {"type": "insWrap", "opKey": "trunk", "templateId": "ins-tut", "opNum": "INS_TUT", "tOp": "30", "wrapKind": "tube", "wrapCut": True,
+            "wrapArt": "ТВ-40 12мм", "wrapName": "ТВ-40 12мм", "wrapLen": "1400", "label": "Надеть трубку ПВХ на ствол", **extra}
+
+
+def test_the_trunk_tube_names_its_end_offsets_when_the_generator_sends_them():
+    operation = build(trunk_tube(trunkGap={"A": "400", "B": "200"}))["operations"][0]
+    assert operation["fields"]["trunkGap"] == {"A": "400", "B": "200"}
+    joined = " ".join(texts(operation))
+    assert "торец со стороны А — на 400 мм от разъёмов стороны А; торец со стороны В — на 200 мм от разъёмов стороны В" in joined
+    one = build(trunk_tube(trunkGap={"A": "400", "B": ""}))["operations"][0]
+    assert "торец со стороны В — расстояние нет в карте" in " ".join(texts(one))
+    plain = build(trunk_tube())["operations"][0]
+    assert "trunkGap" not in plain["fields"] and "по чертежу" in " ".join(texts(plain)) and "торец" not in " ".join(texts(plain))
+
+
+def test_a_cut_sheet_names_both_times_by_meaning_only_for_rules_5():
+    cut = {"type": "cutWire", "opKey": "cutWire", "templateId": "sdr-pin", "opNum": "SDR_PIN", "tOp": "6.5", "tPrep": "600", "tMachine": "6.5"}
+    old = build_etk(config(cut), CARDS)["operations"][0]["times"]
+    new = build_etk({**config(cut), "genRules": 5}, CARDS)["operations"][0]["times"]
+    assert "each_label" not in old and "batch_label" not in old
+    assert new["each_label"] == "на отрез" and new["batch_label"] == "на партию (по скорости станка)"
+    assert "each_label" not in build_etk({**config(solder()), "genRules": 5}, CARDS)["operations"][0]["times"]  # не резка

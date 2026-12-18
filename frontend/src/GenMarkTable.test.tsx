@@ -114,3 +114,13 @@ it("ревью 10.12: одна строка — одно значение в я�
   fireEvent.click(screen.getByRole("button", { name: "Поставить 20 мм" }));
   expect(rows[0].len).toBe("20");
 });
+
+it("флажки печатает маркиратор карты операции: «Чем печатаем» называет его, а не принтер трубок", () => {
+  const props = { enabled: true, onEnabled: () => undefined, hint: "", onChange: () => undefined, targets: [], kitMarks: [], comps: [], mats: [], rows: [newMarkRow({ text: "X1", material: "Хлястик" })],
+    printer: "portable" as const, onPrinter: () => undefined };
+  const { rerender } = render(<MarkTable {...props} plan={{ line: "1 метка · печать: маркиратор флажков ZCUT-RT430", where: "" }} />);
+  expect(screen.queryByLabelText("Чем печатаем метки")).toBeNull();
+  expect(screen.getByText("маркиратор флажков ZCUT-RT430", { selector: "b" })).toBeTruthy();
+  rerender(<MarkTable {...props} plan={{ line: "1 метка · печать: портативный принтер TP80E", where: "" }} />);
+  expect(screen.getByLabelText("Чем печатаем метки")).toBeTruthy();
+});

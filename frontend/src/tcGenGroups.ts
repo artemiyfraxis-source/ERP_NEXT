@@ -55,6 +55,45 @@ const PLACES_ = (n: number) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? "мес�
 /** Операция заливки (`pot`): места — концы, компаунд — строка состава целиком на изделие; `where` — куда льют («во вход провода
  *  собранных корпусов штекеров»: КБ4 СБ п.8 — выноска на ввод провода в собранный корпус вилки; чтение чертежа, ОСТ 92-8589 в
  *  репозитории нет). */
+/** Связь жилы с одного контакта на другой (`Connection` генератора, только нужные поля). */
+export type OtherLink = { wire: string; shield?: boolean; from: { end: string; label: string; pin: number }; to: { end: string; label: string; pin: number } };
+/** Строка таблицы концов одного конца: провод (как в строке) и контакт(ы) этого конца («1» или «1, 2»). */
+export type OtherRow = { wire: string; pin: string };
+const SHIELD_WORD_ = "Экран ";
+
+/** Другой конец провода для каждой строки таблицы одного конца (правила 5): по связи именно этого провода (имя, экран) и этого контакта,
+ *  не по контакту одному — в одной чашке может сходиться несколько проводов. Одна связь на строку — её; общая чашка (строк столько же,
+ *  сколько связей) — по порядку жил; жила на двух концах и одна строка — оба через запятую; связей нет — пусто (конец без пары, не ошибка);
+ *  не решить (строк и связей разное число, провод связи не найден, контакт не число) — пусто и `unclear`: сборщик предупредит, а не
+ *  угадает. `show` называет дальний конец («X7:3», со стороной, если обозначение то же). */
+export function resolveOtherEnds_(endKey: string, rows: OtherRow[], links: OtherLink[], show: (far: { end: string; label: string; pin: number }) => string): Array<{ other: string; unclear: boolean }> {
+  const near = (link: OtherLink, pin: number) => (link.from.end === endKey && link.from.pin === pin ? link.to : link.to.end === endKey && link.to.pin === pin ? link.from : null);
+  const matches = (link: OtherLink, wire: string) => (wire.startsWith(SHIELD_WORD_) ? !!link.shield && link.wire === `${wire.slice(SHIELD_WORD_.length)} · экран`
+    : !link.shield && (link.wire === wire || link.wire.startsWith(`${wire} · `)));
+  const cells = rows.map((row) => ({ row, pins: row.pin.split(/,\s*/).filter(Boolean) }));
+  const result = cells.map(() => ({ others: [] as string[], unclear: false }));
+  // Одинаковые (провод, контакт) этого конца — по порядку жил: k-я строка берёт k-ю связь.
+  const seen = new Map<string, number>();
+  const total = new Map<string, number>();
+  cells.forEach(({ row, pins }) => pins.forEach((pin) => { const key = `${row.wire}|${pin}`; total.set(key, (total.get(key) || 0) + 1); }));
+  cells.forEach(({ row, pins }, at) => {
+    if (!pins.length) return;
+    pins.forEach((text) => {
+      if (!/^\d+$/.test(text)) { result[at].unclear = true; return; }
+      const pin = Number(text), key = `${row.wire}|${text}`;
+      const mine = links.filter((link) => !!near(link, pin) && matches(link, row.wire));
+      const any = links.some((link) => !!near(link, pin));
+      const count = total.get(key) || 1, index = seen.get(key) || 0;
+      seen.set(key, index + 1);
+      if (!mine.length) { if (any) result[at].unclear = true; return; }
+      if (count === 1) { mine.forEach((link) => result[at].others.push(show(near(link, pin)!))); return; }
+      if (count === mine.length) { result[at].others.push(show(near(mine[index], pin)!)); return; }
+      result[at].unclear = true;
+    });
+  });
+  return result.map((item) => (item.unclear ? { other: "", unclear: true } : { other: item.others.join(", "), unclear: false }));
+}
+
 const BARE_COMPOUND_ = /^\s*компаунд\s*$/i;
 const grade_ = (comp: Comp | null): string => {
   if (!comp) return "";

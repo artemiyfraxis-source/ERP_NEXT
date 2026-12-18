@@ -391,6 +391,9 @@ export function etkFigTubeLong(operation: Row): string {
   const rows = list(operation.components).filter((row) => rowName(row));
   const tubeName = (rows[0] ? rowName(rows[0]) : "") || str(fields.tubeName || material.art || material.name || fields.wrapArt || fields.wrapName || fields.tutArt || fields.tutName).trim();
   const head = connectorHead(operation);
+  // Отступы торцов трубки на ствол от разъёмов сторон А и В (правила 5, `fields.trunkGap`): числа на рисунке, а не «по чертежу».
+  const gap = obj(fields.trunkGap), gaps = [["А", str(gap.A).trim()], ["В", str(gap.B).trim()]].filter(([, mm]) => mm).map(([side, mm]) => `${side}: ${comma(mm)} мм`);
+  const gapLabel = gaps.length ? `от разъёмов ${gaps.join(" · ")}` : "по чертежу";
   const y = 150, tx1 = 250, tx2 = 650;
   let s = DEFS + fitText(16, 24, `${head ? `${head} · ` : ""}трубка надевается на жгут со свободного конца`, 800, "m");
   s += bundle(20, FIG_W - 20, y);
@@ -402,7 +405,7 @@ export function etkFigTubeLong(operation: Row): string {
   s += `<rect data-part="reference" x="${FIG_W - 150}" y="${y - 52}" width="130" height="104" rx="10" fill="#eceff1" stroke="#333" stroke-width="2"/>` +
     text(FIG_W - 85, y + 4, "разъём / метка", "b", "middle");
   // Подпись расстояния — между выносными линиями (зазор 166 ед. шире надписи), не на пунктире конца трубки.
-  s += dimLine(tx2, FIG_W - 150, y + 66, { e1: 36, e2: 54 }) + text((tx2 + FIG_W - 150) / 2, y + 90, "по чертежу", "dim", "middle", 'data-role="gap-label"');
+  s += dimLine(tx2, FIG_W - 150, y + 66, { e1: 36, e2: 54 }) + text((tx2 + FIG_W - 150) / 2, y + 90, gapLabel, "dim", "middle", 'data-role="gap-label"');
   s += length ? dimLine(tx1, tx2, y + 110, { e1: 90, e2: 90, label: `L ${length} мм` })
     : chip((tx1 + tx2) / 2 - chipWidth(gapText("длина")) / 2, y + 110, gapText("длина"));
   s += tubeName ? fitText((tx1 + tx2) / 2, y - 40, tubeName, 480, "l", "middle") : chip((tx1 + tx2) / 2 - chipWidth(gapText("трубка")) / 2, y - 42, gapText("трубка"));

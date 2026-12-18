@@ -465,9 +465,13 @@ function markRange(texts: string[]): string {
  *  штекеров) — одним шагом. Только листы правил 5 (`fields.markPhase` записан сборщиком): выданные листы читаются, как были. */
 function foldedMarkDrafts(operation: Row, print: boolean): Draft[] {
   const groups: Array<{ key: string; rows: Row[] }> = [];
+  // Монтаж: метка сворачивается в ряд, только если её надпись названа в её месте («X5» на «Разъём X5»); метка «X5» на разъёме X3 или
+  // номер на изделии — отдельным шагом со своим местом, иначе из листа пропадает, куда её надевать.
+  const named = (mark: Row) => print || new RegExp(`(?<![\\p{L}\\d])${str(mark.text).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d])`, "u").test(str(mark.target));
+  let alone = 0;
   etkMarkRows(operation).forEach((mark) => {
     if (!str(mark.text).trim()) return;
-    const key = JSON.stringify([str(mark.place).trim(), str(mark.material).trim(), known(mark.qty), known(mark.length), str(mark.target).replace(/\d+/g, "#")]);
+    const key = named(mark) ? JSON.stringify([str(mark.place).trim(), str(mark.material).trim(), known(mark.qty), known(mark.length), str(mark.target).replace(/\d+/g, "#")]) : `alone:${alone++}`;
     const last = groups[groups.length - 1];
     if (last && last.key === key) last.rows.push(mark); else groups.push({ key, rows: [mark] });
   });

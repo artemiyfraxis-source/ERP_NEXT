@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { etkGroupColumns, etkGroupEnds, etkFigLace } from "./etkFigOps";
 import { etkShortSteps } from "./etkSheetModel";
 import { etkMarkPhase } from "./etkOperation";
+import { etkStationTime } from "./etkStationData";
+import { harnessOverview } from "./etkPfScheme";
 
 /* Листы G5 (18.12): другой конец провода, фаза меток, свёрнутые метки, бандаж «нет в карте». Данные выдуманы. */
 type Row = Record<string, unknown>;
@@ -43,5 +45,51 @@ describe("бандаж", () => {
     const op = (lace: Row) => ({ type: "lace", code: "INS_LACE", fields: { lace } });
     expect(etkFigLace(op({ places: 1, end: "конец трубки на стволе со стороны В", distanceMm: "", distanceText: "нет в карте", material: "Нитки" }))).toContain("расстояние — нет в карте");
     expect(etkFigLace(op({ places: 1, end: "оба конца трубки X на стволе", distanceMm: "", material: "Нитки" }))).toContain("расстояние — по чертежу");
+  });
+});
+
+describe("обзор изделия: длинный ряд одинаковых разъёмов", () => {
+  type Model = Parameters<typeof harnessOverview>[0];
+  const conn = (n: number, side: "A" | "B", extra: Partial<Model["conns"][number]> = {}) => ({ label: `X${n}`, side, wires: [n], braidLen: "", tube: "", tubeLen: "", pins: {}, byPin: {}, housing: null, ...extra });
+  const model = (count: number, rules: number, odd = 0): Model => ({
+    wires: [], endA: {}, endB: {}, splices: [], braidKind: "braid", braid: "", spliceTube: "", spliceTubeLen: "", harnessTube: "", harnessTubeLen: "", rules,
+    conns: [conn(100, "A"), ...Array.from({ length: count }, (_, i) => conn(i + 1, "B", i + 1 === odd ? { tube: "ТУТ 8/2" } : {}))],
+  });
+  const labels = (body: string) => [...body.matchAll(/>X(\d+)</g)].map((m) => Number(m[1])).filter((n) => n < 100);
+
+  it("правила 5: два первых, последний, середина названа диапазоном", () => {
+    const body = harnessOverview(model(20, 5)).body;
+    expect(labels(body)).toEqual([1, 2, 20]);
+    expect(body).toContain("… ещё 17 (X3…X19)");
+  });
+  it("прежние правила и короткие ряды рисуются целиком, как были", () => {
+    expect(labels(harnessOverview(model(20, 4)).body)).toHaveLength(20);
+    expect(labels(harnessOverview(model(12, 5)).body)).toHaveLength(12);
+    expect(harnessOverview(model(20, 4)).body).not.toContain("ещё");
+  });
+  it("не такой разъём внутри ряда не прячется", () => {
+    const body = harnessOverview(model(20, 5, 7)).body;
+    expect(labels(body)).toContain(7);
+    expect(body).toContain("… ещё ");
+  });
+});
+
+describe("метки: свёртка не прячет, куда надевать", () => {
+  it("метка, чья надпись не названа в её месте, — отдельным шагом с местом", () => {
+    const list = [...marks(3), { text: "X5", target: "Разъём X3 (Штекер)", material: "Метки", place: "на корпусе штекера", qty: "1" }, { text: "НСАМ.1", target: "Изделие", material: "Номер", place: "на трубке", qty: "1" }];
+    const steps = etkShortSteps(markOp({ marks: list, markPhase: "install" }), {}).steps.map((s) => s.text);
+    expect(steps).toEqual(["Надеть метки X1…X3 (3 шт) на корпусе штекера", "Надеть метку «X5» на Разъём X3 (Штекер), на корпусе штекера", "Надеть метку «НСАМ.1» на Изделие, на трубке"]);
+  });
+  it("печать называет надписи — там свёртка по надписям", () => {
+    const list = [...marks(3), { text: "X5", target: "Разъём X3 (Штекер)", material: "Метки", place: "на корпусе штекера", qty: "1" }];
+    expect(etkShortSteps(markOp({ marks: list, markPhase: "print" }), {}).steps.map((s) => s.text)).toEqual(["Напечатать метки X1…X3, X5 (4 шт) — по 1 шт на изделие, Метки"]);
+  });
+});
+
+describe("время в шапке резки", () => {
+  const op = (times: Record<string, string>) => ({ type: "cutWire", times: { operation_seconds: "6.5", setup_seconds: "600", ...times }, time: [{ name: "Провод", norm: "1,39" }] });
+  it("правила 5: «на отрез» и «на партию (по скорости станка)»; прежний лист — как был", () => {
+    expect(etkStationTime(op({ each_label: "на отрез", batch_label: "на партию (по скорости станка)" })).text.replace(/\s/g, " ")).toBe("7 с на отрез · подготовка 10 мин · на партию (по скорости станка) 1 мин 23 с");
+    expect(etkStationTime(op({})).text.replace(/\s/g, " ")).toBe("7 с на шт. · подготовка 10 мин · на партию 1 мин 23 с");
   });
 });

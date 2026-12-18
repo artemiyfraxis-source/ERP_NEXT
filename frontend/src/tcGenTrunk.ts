@@ -78,7 +78,7 @@ export function laceTutLen_(lace: LaceState, tut: Comp | null, places: number, u
 }
 
 /** Рукав на ствол, как его надевает изделие: материал, длина по чертежу, вид. */
-export type TrunkSleeve = { comp: Comp; len: string; kind: SleeveKind };
+export type TrunkSleeve = { comp: Comp; len: string; kind: SleeveKind; gapA?: string; gapB?: string };
 /** Слова рукава для подписи (из tcGenLogic: sleeveWord_ / sleeveArt_), чтобы подписи ствола и ветвей совпадали. */
 export type SleeveWords = { on: (kind: SleeveKind, art: string) => string; art: (kind: SleeveKind, art: string) => string; onCard: (kind: SleeveKind) => string };
 
@@ -106,6 +106,7 @@ export function trunkOps_(trunks: TrunkSleeve[], lace: LaceState | null, comps: 
     // INS_TUT_long (правила 4) считает время от длины трубки сама.
     type: "insWrap", opKey: `trunk${i ? i + 1 : ""}`, tmplHint: words.onCard(t.kind), cat: "Монтаж", wrapKind: t.kind, wrapCut: true, ...(words.onCard(t.kind) === TUT_LONG_CODE_ ? longNoNorm_(TUT_LONG_CODE_, t.len) : { noNorm: true }),
     wrapArt: artOf_(t.comp), wrapName: t.comp.name || artOf_(t.comp), wrapLen: t.len, branch: "ствол",
+    ...(parseDecimal_(t.gapA || "") > 0 || parseDecimal_(t.gapB || "") > 0 ? { trunkGap: { A: (t.gapA || "").trim(), B: (t.gapB || "").trim() } } : {}),
     label: `Надеть ${words.on(t.kind, artOf_(t.comp))} на ствол — ${words.art(t.kind, artOf_(t.comp))}, ${mm_(t.len)}`,
   }));
   if (!lace?.on) return out;

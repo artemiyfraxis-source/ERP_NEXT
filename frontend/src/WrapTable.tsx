@@ -30,7 +30,7 @@ export function WrapTable({ slots, visible, materials, branches, allOwn, summary
   onMat: (i: number, id: string) => void;
   onKind: (i: number, kind: WrapKind) => void;
   onLen: (i: number, len: string) => void;
-  onFix: (i: number, patch: Partial<Pick<WrapSlot, "fix" | "points" | "step" | "segs">>) => void;
+  onFix: (i: number, patch: Partial<Pick<WrapSlot, "fix" | "points" | "step" | "segs" | "gapA" | "gapB">>) => void;
   onBranchLen: (epId: string, len: string) => void;
   /** «Где» рукава — на ветви или на ствол (G1, правила генератора 17.12). Нет — «Где» текстом, как раньше. */
   onWhere?: (i: number, where: "trunk" | undefined) => void;
@@ -70,6 +70,12 @@ export function WrapTable({ slots, visible, materials, branches, allOwn, summary
             ? <span className="wt-by" title="Длина — по отрезкам ветвей">по ветвям</span>
             : <UnitInput unit="мм" autoComplete="off" aria-label="Длина на изделие" value={slot.len} placeholder="по КД" onChange={(event) => onLen(i, event.target.value)} />) : <span />}
         </div>
+        {filled && onTrunk && <div className="wt-fix wt-gap" role="group" aria-label={`Отступы торцов трубки на ствол, слой ${i + 1}`}>
+          <span className="wt-where">Торцы от разъёмов</span>
+          <UnitInput unit="мм" autoComplete="off" inputMode="numeric" aria-label={`Отступ трубки от разъёмов стороны А, слой ${i + 1}`} value={slot.gapA || ""} placeholder="сторона А" onChange={(event) => onFix(i, { gapA: event.target.value })} />
+          <UnitInput unit="мм" autoComplete="off" inputMode="numeric" aria-label={`Отступ трубки от разъёмов стороны В, слой ${i + 1}`} value={slot.gapB || ""} placeholder="сторона В" onChange={(event) => onFix(i, { gapB: event.target.value })} />
+          <small className="wt-hint">{slot.gapA || slot.gapB ? "отступ от штекеров или разъёмов стороны до торца трубки" : "не задано"}</small>
+        </div>}
         {filled && !braid && <div className="wt-fix">
           <select aria-label={`Закрепление слоя ${i + 1}`} value={slot.fix || ""} onChange={(event) => onFix(i, { fix: (event.target.value || undefined) as WrapFix | undefined })}>
             {FIXES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>

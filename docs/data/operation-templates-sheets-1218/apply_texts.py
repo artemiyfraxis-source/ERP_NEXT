@@ -1,4 +1,4 @@
-"""Тексты карт SDR_BANANA, POT_COMPOUND, CUT_WIRE+2strip, CUT_TUT_short, CUT_TUT_long (18.12.2026): прозвонка цепей и лишние слова — одной транзакцией.
+"""Тексты карт SDR_BANANA и POT_COMPOUND (18.12.2026): прозвонка цепей до закрытия корпуса и заливки — одной транзакцией.
 
 Лист пайки «× N» (G5) называет другой конец каждого провода; карта пайки штекера «банан» не говорила, как найти жилу и
 прозвонить цепь, а заливка не требовала прозвонки (после заливки ошибку не исправить). Здесь — только тексты шагов существующих карт
@@ -8,8 +8,8 @@
     ERP_DATABASE_URL=... PYTHONPATH=backend python apply_texts.py --apply --rollback-out rb.json
     ERP_DATABASE_URL=... PYTHONPATH=backend python apply_texts.py --rollback rb.json [--apply]
 
-Без --apply всё откатывается. Шаги карты сейчас должны быть ровно теми, с которых снят `texts.json` (`old`), иначе отказ целиком — ничего
-не пишется. Повтор после записи — «уже так», без новой правки. Откат — только если карту не правили после записи. Каждая правка текста
+Без --apply всё откатывается. Шаги карты сейчас должны быть ровно теми, с которых снят `texts.json`: у замен — `old`, у вставок — `anchor` (текст шага, после
+которого вставка); иначе отказ целиком — ничего не пишется. Повтор после записи — «уже так», без новой правки. Откат — только если карту не правили после записи. Каждая правка текста
 даёт ЭТК с этой картой новую ревизию — скрипт печатает, какие это ЭТК.
 """
 
@@ -64,6 +64,9 @@ def new_steps(code: str, old: list[dict], edits: list[dict]) -> list[dict]:
                 raise Refused(f"{code}: шаг {edit['number']} сейчас не прежний — правка текста отменена")
             steps[at] = {**steps[at], "text": edit["new"], **({"tolerance": edit["tolerance"]} if "tolerance" in edit else {})}
         elif edit["op"] == "insert":
+            at = edit["after"] - 1
+            if at >= len(old) or old[at]["text"] != edit["anchor"]:
+                raise Refused(f"{code}: шаг {edit['after']}, после которого вставка, сейчас не прежний — правка текста отменена")
             after.setdefault(edit["after"], []).append({"kind": edit["kind"], "text": edit["text"], "tolerance": edit.get("tolerance", "")})
         else:
             raise Refused(f"{code}: неизвестная правка {edit['op']}")

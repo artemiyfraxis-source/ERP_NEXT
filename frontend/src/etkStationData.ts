@@ -182,7 +182,9 @@ export function etkStationTime(operation: Row): { text: string; missing: boolean
   const rows = etkTimeRows(operation);
   const batch = rows.length && rows.every((row) => row.norm.trim())
     ? minutesText(rows.reduce((sum, row) => sum + (Number(row.norm.replace(",", ".")) || 0), 0)) : "";
-  const parts = [each ? `${each} на шт.` : "", setup ? `подготовка ${setup}` : "", batch ? `на партию ${batch}` : ""].filter(Boolean);
+  // Резка (правила 5): «на отрез» — норма БД.ОП, «на партию» — по скорости станка; подписи сборщик пишет в `times`, у прежних листов их нет.
+  const eachLabel = str(times.each_label).trim() || "на шт.", batchLabel = str(times.batch_label).trim() || "на партию";
+  const parts = [each ? `${each} ${eachLabel}` : "", setup ? `подготовка ${setup}` : "", batch ? `${batchLabel} ${batch}` : ""].filter(Boolean);
   return { text: parts.join(" · "), missing: !parts.length };
 }
 

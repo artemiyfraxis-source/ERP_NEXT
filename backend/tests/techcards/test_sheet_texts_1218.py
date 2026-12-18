@@ -44,6 +44,8 @@ def _old_steps(item: dict) -> list[dict]:
     for edit in item["edits"]:
         if edit["op"] == "replace":
             steps[edit["number"] - 1]["text"] = edit["old"]
+        else:
+            steps[edit["after"] - 1]["text"] = edit["anchor"]
     return steps
 
 
@@ -59,13 +61,15 @@ def _uow(sessions):
     return NewOperationUnitOfWork(SqlAlchemyTechcardsUnitOfWork(sessions))
 
 
-def _production(sessions, *, skip: str = "", change: str = ""):
+def _production(sessions, *, skip: str = "", change: str = "", anchor: str = ""):
     for item in PAYLOAD:
         if item["code"] == skip:
             continue
         steps = _old_steps(item)
         if item["code"] == change:
-            steps[4] = {**steps[4], "text": "кто-то правил шаг"}
+            steps[0] = {**steps[0], "text": "кто-то правил шаг"}
+        if item["code"] == anchor:
+            steps[17] = {**steps[17], "text": "кто-то правил шаг перед вставкой"}
         with _uow(sessions) as uow:
             create_operation_templates_in(new_operation(item["code"], "Карта", "", "Пайка"), ACTOR, NOW, uow)
             record = {"name": "Карта", "safety": "", "defects": "", "revision": "", "steps": steps, "tooling": []}
@@ -91,8 +95,13 @@ def test_payload_names_the_continuity_and_every_replacement_has_its_old_text():
     banana = next(item for item in PAYLOAD if item["code"] == "SDR_BANANA")
     inserts = [e for e in banana["edits"] if e["op"] == "insert"]
     assert any("Прозвонить тестером" in e["text"] and e["kind"] == "Контроль" for e in inserts)
-    assert any("Найти жилу" in e["text"] for e in inserts)
-    assert any("прозвонка" in e["text"] and "не заливать" in e["text"] for item in PAYLOAD if item["code"] == "POT_COMPOUND" for e in item["edits"])
+    assert any("найти жилу" in e["text"] and "тестером" in e["text"] for e in inserts)
+    assert any("прозвонка" in e["text"] and "не заливать" in e["text"] for item in PAYLOAD if item["code"] == "POT_COMPOUND" for e in item["edits"] if e["op"] == "insert")
+    # Карта правится для каждого листа, где она стоит: слов про таблицу «Концы операции» и «Другой конец» (есть только у «× N» по правилам 5) нет.
+    text = json.dumps(PAYLOAD, ensure_ascii=False)
+    assert "Концы операции" not in text and "Другой конец" not in text and "одного цвета" not in text
+    assert [item["code"] for item in PAYLOAD] == ["SDR_BANANA", "POT_COMPOUND"]  # карты резки с «2–3 пробных образца» не правятся
+    assert all(e["op"] != "insert" or e["anchor"] for item in PAYLOAD for e in item["edits"])
     assert all(e["old"] and e["new"] and e["old"] != e["new"] for item in PAYLOAD for e in item["edits"] if e["op"] == "replace")
     assert not any("высоковольтн" in e.get("new", "") for item in PAYLOAD for e in item["edits"])
 
@@ -107,17 +116,24 @@ def test_dry_run_writes_nothing_then_apply_replaces_inserts_and_repeat_is_quiet(
     assert done["texts_edited"] == [item["code"] for item in PAYLOAD]
     banana = _steps(sessions, "SDR_BANANA")
     assert len(banana) == len(before["SDR_BANANA"]) + 2
-    assert banana[4].startswith("Найти жилу") and any(s.startswith("Прозвонить тестером") for s in banana)
+    assert banana[4].startswith("Если провода нельзя отличить") and any(s.startswith("Прозвонить тестером") for s in banana)
     assert any(s.startswith("Убедиться, что прозвонка") for s in _steps(sessions, "POT_COMPOUND"))
     again = _run(sessions)
     assert again["texts_edited"] == [] and again["texts_kept"] == [item["code"] for item in PAYLOAD]
 
 
 def test_a_card_edited_by_someone_else_refuses_everything(sessions):
-    _production(sessions, change="CUT_TUT_long")
+    _production(sessions, change="POT_COMPOUND")
     with pytest.raises(SCRIPT.Refused):
         _run(sessions)
-    assert not any(s.startswith("Найти жилу") for s in _steps(sessions, "SDR_BANANA"))
+    assert not any(s.startswith("Если провода нельзя отличить") for s in _steps(sessions, "SDR_BANANA"))
+
+
+def test_an_insertion_anchor_that_changed_refuses_everything(sessions):
+    _production(sessions, anchor="SDR_BANANA")
+    with pytest.raises(SCRIPT.Refused, match="вставка"):
+        _run(sessions)
+    assert not any(s.startswith("Убедиться, что прозвонка") for s in _steps(sessions, "POT_COMPOUND"))
 
 
 def test_a_missing_card_refuses(sessions):

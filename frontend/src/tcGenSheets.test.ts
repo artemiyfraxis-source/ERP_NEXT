@@ -4,6 +4,7 @@ import {
   addEndpoint, complexByHand, GEN_RULES_, GEN_RULES_GROUPS_, GEN_RULES_SHEETS_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type Tmpl,
 } from "./tcGenLogic";
 import { assignPinJoined, joinSplice } from "./tcGenSplices";
+import { resolveOtherEnds_, type OtherLink } from "./tcGenGroups";
 import { laceEndText_, laceDefault_, trunkOps_, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
 
 /*
@@ -118,5 +119,87 @@ describe("нитяной бандаж: конец трубки и расстоя
     expect(out.distanceMm).toBe("20");
     expect(out.laceNoDistance).toBeUndefined();
     expect(String(out.label)).toContain("20 мм от торца");
+  });
+});
+
+describe("другой конец провода: по связи провода и контакта", () => {
+  const link = (wire: string, from: [string, number], to: [string, number], shield = false): OtherLink =>
+    ({ wire, ...(shield ? { shield: true as const } : {}), from: { end: from[0], label: `X${from[0].slice(1)}`, pin: from[1] }, to: { end: to[0], label: `X${to[0].slice(1)}`, pin: to[1] } });
+  const show = (far: { label: string; pin: number }) => `${far.label}:${far.pin}`;
+  const resolve = (end: string, rows: Array<[string, string]>, links: OtherLink[]) => resolveOtherEnds_(end, rows.map(([wire, pin]) => ({ wire, pin })), links, show);
+
+  it("общая чашка: два и три провода на одном контакте — каждой строке свой конец по порядку жил", () => {
+    const two = resolve("В1", [["МГТФ", "1"], ["МГТФ", "1"]], [link("МГТФ", ["А1", 1], ["В1", 1]), link("МГТФ", ["А2", 1], ["В1", 1])]);
+    expect(two.map((r) => r.other)).toEqual(["X1:1", "X2:1"]);
+    const three = resolve("В1", [["МГТФ", "1"], ["МГТФ", "1"], ["МГТФ", "1"]], [1, 2, 3].map((n) => link("МГТФ", [`А${n}`, 4], ["В1", 1])));
+    expect(three.map((r) => r.other)).toEqual(["X1:4", "X2:4", "X3:4"]);
+    expect(three.every((r) => !r.unclear)).toBe(true);
+  });
+
+  it("разные провода на одном контакте различаются по имени провода", () => {
+    const rows = resolve("В1", [["МГТФ 0,2", "1"], ["МГТФ 0,35", "1"]], [link("МГТФ 0,35", ["А2", 7], ["В1", 1]), link("МГТФ 0,2", ["А1", 3], ["В1", 1])]);
+    expect(rows.map((r) => r.other)).toEqual(["X1:3", "X2:7"]);
+  });
+
+  it("жила на двух концах: одна строка называет оба", () => {
+    const rows = resolve("А1", [["МГТФ", "1"]], [link("МГТФ", ["А1", 1], ["В1", 1]), link("МГТФ", ["А1", 1], ["В2", 1])]);
+    expect(rows).toEqual([{ other: "X1:1, X2:1", unclear: false }]);
+  });
+
+  it("экран, свитая пара, коаксиал: по своему проводу и контакту", () => {
+    const shield = resolve("А1", [["Экран LiYCY 4x0,5", "5"]], [link("LiYCY 4x0,5 · экран", ["А1", 5], ["В1", 5], true), link("LiYCY 4x0,5 · белый", ["А1", 5], ["В1", 9])]);
+    expect(shield).toEqual([{ other: "X1:5", unclear: false }]);
+    const pair = resolve("А1", [["LiYCY 4x0,5", "1"], ["LiYCY 4x0,5", "2"]], [link("LiYCY 4x0,5 · белый", ["А1", 1], ["В1", 2]), link("LiYCY 4x0,5 · синий", ["А1", 2], ["В1", 1])]);
+    expect(pair.map((r) => r.other)).toEqual(["X1:2", "X1:1"]);
+    const coax = resolve("А1", [["РК 50", "1"], ["Экран РК 50", "2"]], [link("РК 50", ["А1", 1], ["В1", 1]), link("РК 50 · экран", ["А1", 2], ["В1", 2], true)]);
+    expect(coax.map((r) => r.other)).toEqual(["X1:1", "X1:2"]);
+  });
+
+  it("конец без пары — пусто без тревоги; не решить — пусто и тревога, не догадка", () => {
+    expect(resolve("А1", [["МГТФ", "1"]], [])).toEqual([{ other: "", unclear: false }]);
+    // Строк на контакте две, связей три; связь есть, а имя провода другое; контакт не число.
+    expect(resolve("В1", [["МГТФ", "1"], ["МГТФ", "1"]], [1, 2, 3].map((n) => link("МГТФ", [`А${n}`, 1], ["В1", 1])))).toEqual([{ other: "", unclear: true }, { other: "", unclear: true }]);
+    expect(resolve("В1", [["МГТФ", "1"]], [link("Другой провод", ["А1", 1], ["В1", 1])])).toEqual([{ other: "", unclear: true }]);
+    expect(resolve("В1", [["МГТФ", "А"]], [link("МГТФ", ["А1", 1], ["В1", 1])])).toEqual([{ other: "", unclear: true }]);
+  });
+
+  it("контакты строки перечнем: каждый со своей связью", () => {
+    expect(resolve("А1", [["МГТФ", "1, 2"]], [link("МГТФ", ["А1", 1], ["В1", 3]), link("МГТФ", ["А1", 2], ["В1", 4])])).toEqual([{ other: "X1:3, X1:4", unclear: false }]);
+  });
+});
+
+describe("пробные образцы и запас материала", () => {
+  const warn = (D: GenData, rules: number) => makeGen(D, form(D, rules)).validate().warnings.filter((w) => /^Пробные образцы/.test(w));
+  it("запаса меньше двух отрезков — предупреждение на проверке, карта резки не трогается; у прежних правил его нет", () => {
+    const tight = data(KIT.map((c) => (c.id === "k1" ? { ...c, qty: 12, unit: "м" } : c)));
+    const found = warn(tight, GEN_RULES_);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toContain("запаса материала не хватает — «МПО 0,5»");
+    expect(warn(tight, 4)).toEqual([]);
+  });
+  it("запаса хватает — молчит; материал не в метрах — молчит", () => {
+    expect(warn(data(KIT.map((c) => (c.id === "k1" ? { ...c, qty: 20, unit: "м" } : c))), GEN_RULES_)).toEqual([]);
+    expect(warn(data(KIT.map((c) => (c.id === "k1" ? { ...c, qty: 6, unit: "шт" } : c))), GEN_RULES_)).toEqual([]); // не метры — расчёта нет
+  });
+});
+
+describe("рукав на ствол: отступы торцов", () => {
+  const words: SleeveWords = { on: () => "трубку", art: (_k, art) => art, onCard: () => "INS_TUT_long" };
+  const trunk = (extra: Partial<TrunkSleeve>): TrunkSleeve => ({ comp: C("t", "Др", "ТВ-40 12мм", 1.4, "м"), len: "1400", kind: "tube", ...extra });
+  it("отступы идут в операцию; не заданы — поля нет", () => {
+    const op = trunkOps_([trunk({ gapA: "400", gapB: "200" })], null, [], words)[0];
+    expect(op.trunkGap).toEqual({ A: "400", B: "200" });
+    expect(trunkOps_([trunk({ gapA: "400" })], null, [], words)[0].trunkGap).toEqual({ A: "400", B: "" });
+    expect(trunkOps_([trunk({})], null, [], words)[0].trunkGap).toBeUndefined();
+  });
+  it("форма правил 5 несёт отступы слоя в конфиг, прежняя — нет", () => {
+    const withGap = (rules: number) => {
+      const S = form(data(), rules);
+      return { ...S, wrap: { enabled: true, slots: [{ mat: "k3", kind: "braid" as const, len: "1400", where: "trunk" as const, gapA: "400", gapB: "200" }, ...S.wrap.slots.slice(1)] }, genRules: rules };
+    };
+    const D = data(KIT.concat(C("k3", "Др", "ТВ-40 12мм", 1.4, "м")));
+    const mk = (rules: number) => build(D, { ...withGap(rules), lace: { ...laceDefault_(), on: false } }).ops.find((o) => o.opKey === "trunk");
+    expect(mk(GEN_RULES_)?.trunkGap).toEqual({ A: "400", B: "200" });
+    expect(mk(4)?.trunkGap).toBeUndefined();
   });
 });
