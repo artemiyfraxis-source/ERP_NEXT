@@ -839,6 +839,28 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // набором операций, под который сделаны (сменились операции — правки не подходят и не уходят на сервер).
   const routeSpecs = useMemo(() => ops.filter((spec) => gen.opRow(spec).templateId), [gen, ops]);
   const docMinutes = useMemo(() => documentMinutes(card.document, routeSpecs.map((spec) => spec.type)), [card.document, routeSpecs]);
+  // Введённые вручную времена живут, пока живёт операция: убрана из сборки или сменилась её карточка — время снимается, подпись остаётся
+  // над списком операций до «Понятно».
+  const opLabels = useRef<Record<string, string>>({});
+  for (const spec of ops) opLabels.current[spec.opKey] = spec.label;
+  const [droppedTimes, setDroppedTimes] = useState<string[]>([]);
+  useEffect(() => {
+    if (!refs || manualTab || compiled.problems.length) return;
+    const present = new Map(ops.map((spec) => [spec.opKey, spec]));
+    const borrowed = new Set(ops.map((spec) => spec.tmplFrom).filter(Boolean));
+    const dropped: string[] = [];
+    const notes: string[] = [];
+    for (const [key, own] of Object.entries(S.times)) {
+      const spec = present.get(key);
+      if (!spec && borrowed.has(key)) continue;
+      const name = spec?.label || opLabels.current[key] || "операция";
+      if (!spec) { dropped.push(key); notes.push(`«${name}»: операции больше нет в сборке — введённое время снято`); }
+      else if (own.tmpl !== gen.opRow(spec).templateId) { dropped.push(key); notes.push(`«${name}»: сменилась карточка — время взято из БД.ОП, введённое снято`); }
+    }
+    if (!dropped.length) return;
+    setS((current) => ({ ...current, times: Object.fromEntries(Object.entries(current.times).filter(([key]) => !dropped.includes(key))) }));
+    setDroppedTimes((current) => [...new Set([...current, ...notes])]);
+  }, [S.times, ops, refs]); // eslint-disable-line react-hooks/exhaustive-deps
   const routeOps = useMemo<RouteOp[]>(() => {
     const codeOf = (title: string) => (title.includes("|") ? title.split("|")[0].trim() : "");
     const norm = (code: string) => code.replace(/\s+/g, "").toLowerCase();
@@ -920,8 +942,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     return () => { alive = false; };
   }, [normKey, gostAwg]);
 
-  // Любая правка формы перерисовывает карточку операций (refresh → renderOpsCard): ручные времена сбрасываются
-  // к БД.ОП. Правка самих времён — setTime, она карточку не перерисовывает.
+  // Время операции, введённое технологом, переживает любую другую правку формы и снимается, только когда исчезла сама
+  // операция или у неё сменилась карточка (effect «droppedTimes» ниже, с подписью на экране); раньше его молча сбрасывала каждая правка.
   const update = (patch: Partial<GenState> | ((current: GenState) => GenState)) => {
     if (needField) setNeedField("");
     return setS((current) => {
@@ -938,7 +960,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
             tubes: next.topology.tubes?.filter((t) => { const target = t.target; return target.kind === "splice" ? splices.some((sp) => sp.id === target.spliceId) : valid(target.end); })
               .map((t) => t.preloadEnd && !valid(t.preloadEnd) ? { ...t, preloadEnd: undefined } : t) } };
       }
-      return { ...next, times: {} };
+      return next;
     });
   };
   function switchMode(tab: Tab) {
@@ -1008,7 +1030,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const termPairsKey = complex ? JSON.stringify(termPairs) : "";
   useEffect(() => {
     if (!termPairsKey || termPairsKey === "{}") return;
-    setS((current) => { const next = autoPickTerminals(D, current, termPairs); return next === current ? current : { ...next, times: {} }; });
+    setS((current) => { const next = autoPickTerminals(D, current, termPairs); return next; });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [termPairsKey]);
   // Экран кабеля — не отдельный провод резки: на эскизах маршрута его нет.
@@ -2651,6 +2673,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
               <div className="op-list" role="group" aria-label="Операции">
                 {ops.length > 0 && <div className="op-row head" aria-hidden="true"><span>№</span><span>Операция</span><span>Карточка</span>{OP_TIMES.map(([key, label]) => <span key={key}>{label}</span>)}</div>}
                 {!ops.length && <div className="gempty">{S.tab === "coax" ? "Выберите разъём — появятся операции" : "Добавьте кабель — появятся операции"}</div>}
+                {droppedTimes.length > 0 && <div className="warning-inline op-times-dropped" role="status">
+                  <span>{droppedTimes.join(" · ")}</span>
+                  <button type="button" className="link-button" onClick={() => setDroppedTimes([])}>Понятно</button>
+                </div>}
                 {ops.map((spec, i) => opItem(spec, i + 1))}
               </div>
               {reworkTab ? <GenPfScheme preview={pf} /> : <RouteEditor key="typical" ops={routeOps} finalName={finalName} quantity={docMinutes?.quantity ?? 1} value={routeOverride}

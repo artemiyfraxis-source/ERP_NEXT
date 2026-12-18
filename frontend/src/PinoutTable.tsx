@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useRef, useState, type ReactNode } from "react";
 import { plural, type PinUnit } from "./pinoutCheck";
 import { connName, firstFreePin, occupiedPins, pinSpan, type EndValue, type PinConn, type PinRow, type SpliceLine } from "./tcGenPinTable";
 import { lengthValue_, parseNumberInput_, sameWireEnd, type Side, type WireEnd, type TopologyMaterial, type TubePlacement } from "./tcGenLogic";
@@ -24,6 +24,83 @@ export type SleeveControl = {
 
 /** Число контактов разъёма в строке «Разъёмы по чертежу»: своё, из базы, по названию (подсказка) или не известно. */
 const COUNT_FROM: Record<string, string> = { name: "по названию, проверьте", "": "число контактов не известно" };
+
+/** Занятые контакты каждого разъёма — один раз на отрисовку таблицы, не на каждое из сотен полей выбора. */
+type Occupancy = Map<string, { busy: Map<number, string[]>; free: number | null }>;
+
+/** Список концов в одном поле выбора: до этого числа вариантов — полный, у крупных форм — только у поля под рукой. */
+const LAZY_OPTIONS = 3000;
+
+type RowShared = {
+  rowCount: number; hasJumper: boolean; spliceIds: Array<{ id: string; label: string }>; hasDetails: boolean;
+  api: { onEnd: (row: PinRow, side: Side, value: EndValue) => void; onJumper?: (row: PinRow) => void; onLength: (idx: number, mm: number) => void;
+    arm: (key: string) => void; disarm: (key: string, select: HTMLSelectElement) => void };
+};
+
+/** Строка жилы: перерисовывается, только если изменилась она сама (`sig`), разъёмы (`connsKey`), занятость контактов (`occKey`),
+ *  список сростков или поле выбора под рукой (`armed`). Остальные 77 строк правка одного поля не трогает. */
+const PinRowView = memo(function PinRowView({ row, conns, occ, shared, armed }: { row: PinRow; sig: string; conns: PinConn[]; connsKey: string; occ: Occupancy; occKey: string;
+  shared: RowShared; spliceKey: string; armed: Side | "all" | null; }) {
+  const { rowCount, hasJumper, spliceIds, api } = shared;
+  const select = (side: Side) => {
+    const cell = row.cells[side];
+    const sideConns = hasJumper ? conns : conns.filter((c) => c.side === side);
+    const label = `Конец ${sideRu(side)} провода № ${row.num}`;
+    const full = armed === "all" || armed === side;
+    const value = cell.value;
+    const pinOf = (c: PinConn, pin: number) => {
+      const who = (occ.get(c.id)?.busy.get(pin) || []).filter((n) => !(pin === (value.startsWith(`pin:${c.id}:`) ? Number(value.split(":")[2]) : 0) && n === row.num));
+      return `${connName(c)} · контакт ${pin}${who.length ? ` — занят № ${who.join(", ")}` : ""}`;
+    };
+    // Крупная форма, поле не под рукой: в списке только то, что выбрано — полный список (сотни контактов у каждого из сотен
+    // полей) появляется, когда на поле навели, встали фокусом или нажали.
+    const current = (() => {
+      if (value.startsWith("pin:")) {
+        const [, id, pin] = value.split(":");
+        const c = sideConns.find((item) => item.id === id);
+        return c && pin !== "auto" ? <option value={value}>{pinOf(c, Number(pin))}</option> : null;
+      }
+      if (value.startsWith("sp:")) { const found = spliceIds.find((item) => `sp:${item.id}` === value); return found ? <option value={value}>{`Сросток ${found.label}`}</option> : null; }
+      return null;
+    })();
+    return <div className="pt-end" style={cell.value === "lug" ? { flexDirection: "column", alignItems: "stretch" } : undefined}>
+      <select aria-label={label} value={cell.value} className={cell.value === "" && sideConns.length ? "is-open" : undefined}
+        {...(armed === "all" ? {} : { onPointerEnter: () => api.arm(`${row.key}|${side}`), onPointerDown: () => api.arm(`${row.key}|${side}`), onFocus: () => api.arm(`${row.key}|${side}`),
+          onPointerLeave: (event: { currentTarget: HTMLSelectElement }) => api.disarm(`${row.key}|${side}`, event.currentTarget), onBlur: (event: { currentTarget: HTMLSelectElement }) => api.disarm(`${row.key}|${side}`, event.currentTarget) })}
+        onChange={(event) => event.target.value === "jumper" ? api.onJumper?.(row) : api.onEnd(row, side, event.target.value)}>
+        <option value="">{sideConns.length ? "— не задан —" : "— свободный —"}</option>
+        {full ? sideConns.map((c) => {
+          const free = occ.get(c.id)?.free ?? null;
+          const count = pinSpan(c, rowCount);
+          return <optgroup key={c.id} label={`${connName(c)}${c.conn ? ` · ${c.conn}` : ""}`}>
+            {free != null && <option value={`pin:${c.id}:auto`}>{`${connName(c)} · первый свободный (${free})`}</option>}
+            {Array.from({ length: count }, (_, k) => k + 1).map((pin) => <option key={pin} value={`pin:${c.id}:${pin}`}>{pinOf(c, pin)}</option>)}
+          </optgroup>;
+        }) : current}
+        {full ? <optgroup label="Сростки">
+          {spliceIds.map((s) => <option key={s.id} value={`sp:${s.id}`}>{`Сросток ${s.label}`}</option>)}
+          <option value="new">+ Новый сросток</option>
+        </optgroup> : null}
+        <option value="tail">Свободный конец</option>
+        {shared.hasDetails && <option value="lug">Наконечник</option>}
+        {hasJumper && side === "B" && <option value="jumper">Перемычка в одном разъёме</option>}
+      </select>
+      {cell.extra.length > 0 && <small className="pt-extra" title="Ответвление: провод идёт ещё и на этот контакт">+ {cell.extra.join(", ")}</small>}
+    </div>;
+  };
+  return <tr className={`${row.first ? "pt-first" : ""}${row.problems.length ? " has-problem" : ""}`}>
+    <td className="pt-num">{row.num}</td>
+    <td className="pt-wire"><div className="pt-wire-in"><Swatch color={row.color} stripe={row.stripe} /><span className="pt-wire-name" title={`${row.name}${row.colorName ? ` · ${row.colorName}` : ""}`}>{row.name || "провод"}{row.colorName && <small>{row.colorName}</small>}</span></div>
+      {row.cells.A.value.startsWith("pin:") && row.cells.B.value.startsWith("pin:") && row.cells.A.value.split(":")[1] === row.cells.B.value.split(":")[1] && <small className="tone-info">Перемычка в одном разъёме</small>}
+    </td>
+    <td className="pt-len">{row.first
+      ? <NumInput length aria-label={`Длина провода № ${row.num}`} value={row.length || ""} placeholder="—" onChange={(event) => api.onLength(row.idx, lengthValue_(event.target.value))} />
+      : <span className="pt-same" title="Длина общая для жил одного кабеля">″</span>}</td>
+    <td>{select("A")}</td>
+    <td>{select("B")}</td>
+  </tr>;
+}, (a, b) => a.sig === b.sig && a.connsKey === b.connsKey && a.occKey === b.occKey && a.spliceKey === b.spliceKey && a.armed === b.armed
+  && a.shared.rowCount === b.shared.rowCount && a.shared.hasJumper === b.shared.hasJumper && a.shared.hasDetails === b.shared.hasDetails);
 
 export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, sleeve, methodControl, endDetails, connectorActions, onJumper, onEnd, onLength, onLabel, onPinCount, onQuickPins, onSplit, onRemoveSplice, onRenameSplice }: {
   summary: string;
@@ -57,38 +134,28 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
     const result = onQuickPins(epId, text, doubles);
     setQuick((current) => ({ ...current, [epId]: { text: result.error ? text : "", ...result } }));
   };
-  const select = (row: PinRow, side: Side) => {
-    const cell = row.cells[side];
-    const sideConns = onJumper ? conns : conns.filter((c) => c.side === side);
-    const label = `Конец ${sideRu(side)} провода № ${row.num}`;
-    return <div className="pt-end" style={cell.value === "lug" ? { flexDirection: "column", alignItems: "stretch" } : undefined}>
-      <select aria-label={label} value={cell.value} className={cell.value === "" && sideConns.length ? "is-open" : undefined}
-        onChange={(event) => event.target.value === "jumper" ? onJumper?.(row) : onEnd(row, side, event.target.value)}>
-        <option value="">{sideConns.length ? "— не задан —" : "— свободный —"}</option>
-        {sideConns.map((c) => {
-          const busy = occupiedPins(c, units);
-          const free = firstFreePin(c, units);
-          const count = pinSpan(c, rows.length);
-          const own = row.cells[side].value.startsWith(`pin:${c.id}:`) ? Number(row.cells[side].value.split(":")[2]) : 0;
-          return <optgroup key={c.id} label={`${connName(c)}${c.conn ? ` · ${c.conn}` : ""}`}>
-            {free != null && <option value={`pin:${c.id}:auto`}>{`${connName(c)} · первый свободный (${free})`}</option>}
-            {Array.from({ length: count }, (_, k) => k + 1).map((pin) => {
-              const who = (busy.get(pin) || []).filter((n) => !(pin === own && n === row.num));
-              return <option key={pin} value={`pin:${c.id}:${pin}`}>{`${connName(c)} · контакт ${pin}${who.length ? ` — занят № ${who.join(", ")}` : ""}`}</option>;
-            })}
-          </optgroup>;
-        })}
-        <optgroup label="Сростки">
-          {spliceIds.map((s) => <option key={s.id} value={`sp:${s.id}`}>{`Сросток ${s.label}`}</option>)}
-          <option value="new">+ Новый сросток</option>
-        </optgroup>
-        <option value="tail">Свободный конец</option>
-        {endDetails && <option value="lug">Наконечник</option>}
-        {onJumper && side === "B" && <option value="jumper">Перемычка в одном разъёме</option>}
-      </select>
-      {cell.extra.length > 0 && <small className="pt-extra" title="Ответвление: провод идёт ещё и на этот контакт">+ {cell.extra.join(", ")}</small>}
-    </div>;
-  };
+  // Обработчики строк читают свежие свойства через ссылку: строки не должны перерисовываться из-за новых функций родителя.
+  const latest = useRef({ onEnd, onJumper, onLength });
+  latest.current = { onEnd, onJumper, onLength };
+  const [armedKey, setArmedKey] = useState("");
+  const shared = useRef<RowShared["api"] | null>(null);
+  if (!shared.current) {
+    shared.current = {
+      onEnd: (row, side, value) => latest.current.onEnd(row, side, value),
+      onJumper: (row) => latest.current.onJumper?.(row),
+      onLength: (idx, mm) => latest.current.onLength(idx, mm),
+      arm: (key) => setArmedKey(key),
+      // Поле, в котором открыт список или стоит фокус, остаётся с полным списком; уход мыши без фокуса и потеря фокуса — снимают.
+      disarm: (key, select) => { if (document.activeElement !== select) setArmedKey((current) => (current === key ? "" : current)); },
+    };
+  }
+  const occupancy: Occupancy = new Map(conns.map((c) => [c.id, { busy: occupiedPins(c, units), free: firstFreePin(c, units) }]));
+  const occKey = JSON.stringify([...occupancy].map(([id, item]) => [id, [...item.busy], item.free]));
+  const connsKey = JSON.stringify(conns);
+  const spliceKey = JSON.stringify(spliceIds);
+  const weight = rows.length * 2 * conns.reduce((sum, c) => sum + pinSpan(c, rows.length), 0);
+  const lazy = weight > LAZY_OPTIONS;
+  const rowShared: RowShared = { rowCount: rows.length, hasJumper: !!onJumper, spliceIds, hasDetails: !!endDetails, api: shared.current };
   return <div className="pt" aria-label="Распиновка и сростки" role="group">
     <div className="pt-head">
       <span className="pt-summary" role="status" aria-live="polite">{summary}</span>
@@ -127,17 +194,8 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
         <thead><tr><th scope="col" className="pt-num">№</th><th scope="col">Провод</th><th scope="col" className="pt-len">Длина, мм</th><th scope="col">Конец А</th><th scope="col">Конец В</th></tr></thead>
         <tbody>
           {rows.map((row) => [
-            <tr key={row.key} className={`${row.first ? "pt-first" : ""}${row.problems.length ? " has-problem" : ""}`}>
-              <td className="pt-num">{row.num}</td>
-              <td className="pt-wire"><div className="pt-wire-in"><Swatch color={row.color} stripe={row.stripe} /><span className="pt-wire-name" title={`${row.name}${row.colorName ? ` · ${row.colorName}` : ""}`}>{row.name || "провод"}{row.colorName && <small>{row.colorName}</small>}</span></div>
-                {row.cells.A.value.startsWith("pin:") && row.cells.B.value.startsWith("pin:") && row.cells.A.value.split(":")[1] === row.cells.B.value.split(":")[1] && <small className="tone-info">Перемычка в одном разъёме</small>}
-              </td>
-              <td className="pt-len">{row.first
-                ? <NumInput length aria-label={`Длина провода № ${row.num}`} value={row.length || ""} placeholder="—" onChange={(event) => onLength(row.idx, lengthValue_(event.target.value))} />
-                : <span className="pt-same" title="Длина общая для жил одного кабеля">″</span>}</td>
-              <td>{select(row, "A")}</td>
-              <td>{select(row, "B")}</td>
-            </tr>,
+            <PinRowView key={row.key} row={row} sig={JSON.stringify(row)} conns={conns} connsKey={connsKey} occ={occupancy} occKey={occKey} shared={rowShared} spliceKey={spliceKey}
+              armed={!lazy ? "all" : armedKey === `${row.key}|A` ? "A" : armedKey === `${row.key}|B` ? "B" : null} />,
             (row.cells.A.value === "lug" || row.cells.B.value === "lug") && <tr key={`${row.key}-lugs`}><td colSpan={5}>
               {endDetails?.(row, "A")}{endDetails?.(row, "B")}
             </td></tr>,

@@ -220,7 +220,7 @@ it("shows the kit error instead of a hand-made composition", async () => {
   expect(screen.queryByRole("button", { name: "Создать" })).not.toBeInTheDocument();
 });
 
-it("resets hand-typed times to БД.ОП on the next form change, as renderOpsCard does", async () => {
+it("keeps hand-typed times through other form edits and drops them with a note only when the operation disappears", async () => {
   mockApi((path) => (path.startsWith("/api/references/tech-operations?") && path.includes("tab=op")
     ? json({ metadata: null, columns: [], records: [{ id: "o1", tab: "op", display_text: "", source_sheet: "", fields: { opNumber: "CUT_WIRE_auto", opName: "Резка", tPrep: "30", tOp: "5", tMachine: "" } }] })
     : undefined));
@@ -231,8 +231,15 @@ it("resets hand-typed times to БД.ОП on the next form change, as renderOpsCa
   await waitFor(() => expect(prep()).toHaveValue("30"));
   fireEvent.change(prep(), { target: { value: "45" } });
   expect(prep()).toHaveValue("45");
+  // Другая правка формы время не трогает (раньше молча возвращала 30 из БД.ОП).
   fireEvent.change(screen.getByLabelText("Длина по чертежу"), { target: { value: "200" } });
-  expect(prep()).toHaveValue("30");
+  expect(prep()).toHaveValue("45");
+  expect(screen.queryByText(/введённое время снято/)).not.toBeInTheDocument();
+  // Операция исчезла (кабеля нет) — время снимается, и это сказано на экране.
+  fireEvent.click(screen.getByRole("button", { name: /^Удалить кабель/ }));
+  expect(await screen.findByText(/операции больше нет в сборке — введённое время снято/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Понятно" }));
+  expect(screen.queryByText(/введённое время снято/)).not.toBeInTheDocument();
 });
 
 it("RD9: «Проверить ЭТК» → «Проверка» → «Сохранить черновик ЭТК» / «Выпустить ЭТК»; у выданной — «Выпустить ревизию N»", async () => {
