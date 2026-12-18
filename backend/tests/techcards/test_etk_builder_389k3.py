@@ -611,3 +611,20 @@ def test_a_corrugated_tube_never_takes_the_long_tube_path():
     assert got == old  # свои шаги гофры, а не шаги карты длинной трубки
     assert got[0].startswith("Отрезать гофру")  # шаг реза гофры — свой, шаги карты — как были (длина «по чертежу» не подставлена)
     assert any(step.startswith("Проверить отрезок трубки: длина — по чертежу") for step in got)
+
+
+def test_an_old_rules_branch_tube_keeps_the_steps_of_main_to_the_letter():
+    """Issued cards (no `genRules`, PVC tube on a branch, card INS_TUT): the steps of the sleeve operation are exactly what `main` builds —
+    the offsets and the rules-5 wording are not behind a side door."""
+    branch = {"type": "insWrap", "opKey": "braidA1", "templateId": "ins-tut", "opNum": "INS_TUT", "tOp": "3", "side": "A", "wrapKind": "tube",
+              "wrapCut": True, "wrapArt": "ТВ-40 6мм", "wrapName": "ТВ-40 6мм", "wrapLen": "1400", "branch": "X1", "label": "Надеть трубку ПВХ X1"}
+    steps = [(step["kind"], step["text"], step["tolerance"]) for step in build(branch)["operations"][0]["card"]["steps"]]
+    assert steps == [
+        ("Операция", "Надеть отрезок трубки ПВХ ТВ-40 6мм, L 1400 мм на жгут со свободного конца, до монтажа второго конца, без перекрута и натяжения проводов.", ""),
+        ("Операция", "Расположить трубку на жгуте по чертежу: положение и длину участка — рулеткой.", "±10 мм"),
+        ("Операция", "Трубку не нагревать: трубка ПВХ не термоусаживаемая, торцы не обрабатываются.", ""),
+        ("Контроль", "Контролировать: длина трубки L 1400 мм — рулеткой; положение на жгуте — по чертежу; трубка без надрывов, проколов и заломов; изоляция проводов не повреждена.", "±10 мм"),
+    ]
+    # Отступов нет и правила 5 — то же слово «по чертежу» без лишнего двоеточия.
+    new = build_etk({**config(branch), "genRules": 5}, CARDS)["operations"][0]["card"]["steps"]
+    assert new[1]["text"] == "Расположить трубку на жгуте по чертежу: положение и длину участка — рулеткой."
