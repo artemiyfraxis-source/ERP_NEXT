@@ -20,6 +20,9 @@ import { setScanDeviceUser } from "./ScanAgent";
 import {
   accessLevelOf,
   canAct,
+  canWrite,
+  NAVIGATE_REQUEST,
+  type NavigateRequest,
   canSee,
   hasAccess,
   hasFullAccess,
@@ -47,7 +50,7 @@ import {
 } from "./navigation";
 import { LoginPage, SessionChangedDialog, SessionExpiredDialog } from "./LoginPage";
 import { UpdateFailure } from "./UpdateBanner";
-import { useLeaveAsk } from "./EditSection";
+import { hasUnsaved, isAskingItself, useLeaveAsk } from "./EditSection";
 import { SectionErrorBoundary } from "./ErrorBoundary";
 import { HomeToday, myDeeds, sectionCounts, useToday } from "./HomeToday";
 import { FulfillmentPage } from "./FulfillmentPage";
@@ -189,11 +192,6 @@ export function App() {
     setVisit(count => count + 1);
   }, [principal, place.section]);
 
-  useEffect(() => {
-    const listener = () => { setPlace(placeFromUrl()); setVisit((count) => count + 1); setNavOpen(false); setDenied(""); };
-    window.addEventListener("popstate", listener);
-    return () => window.removeEventListener("popstate", listener);
-  }, []);
 
   useEffect(() => {
     const requireLogin = () => {
@@ -355,6 +353,65 @@ export function App() {
   // matrix, an «EditSection» block); `go` itself is for programmatic moves (session switch, redirects) and never asks.
   const [leave, leaveWindow] = useLeaveAsk();
   const goAsk = (next: Place) => leave(() => go(next));
+  // Every other way out (Ctrl+K, the bell, the home deeds, a link in a notification, the browser's «Назад») meets the same
+  // question: `openPlace` asks through `erp:navigate-request`. A real «Назад» has already moved the browser: «Уйти без
+  // сохранения» just takes the new place, «Вернуться к правкам» steps forward again (`history.go`) — the exact address
+  // the person was on, tab parameters included, and no extra history entry. A window that asks its own «Закрыть без…?»
+  // keeps the only question; a second «Назад» while the question is open is counted and undone with the first.
+  const shown = useRef(withoutHash(window.location.href));
+  const backSteps = useRef(0);
+  const restoring = useRef(false);
+  useEffect(() => {
+    const accept = () => {
+      shown.current = withoutHash(window.location.href);
+      setPlace(placeFromUrl()); setVisit((count) => count + 1); setNavOpen(false); setDenied("");
+    };
+    const listener = (event: Event) => {
+      // Only a person's Back/Forward is trusted: the shell's own moves (`go`, `openPlace`) dispatch a synthetic popstate.
+      if (event.isTrusted) {
+        if (restoring.current) { restoring.current = false; return; }
+        if (backSteps.current) { backSteps.current += 1; return; }
+        // Back/Forward over a pure #hash change: same screen, no new visit (a screen keyed by it would lose its edits).
+        if (withoutHash(window.location.href) === shown.current) return;
+        if (withoutHash(window.location.href) !== shown.current && (hasUnsaved() || isAskingItself())) {
+          backSteps.current = 1;
+          const stay = () => {
+            const steps = backSteps.current;
+            backSteps.current = 0;
+            restoring.current = true;
+            // `go` fires one popstate (clears the flag); if it fires none (no forward entry), the timer frees the next real Back.
+            window.setTimeout(() => { restoring.current = false; }, 250);
+            window.history.go(steps);
+          };
+          if (isAskingItself()) stay();
+          else leave(() => { backSteps.current = 0; accept(); }, undefined, stay);
+          return;
+        }
+      }
+      accept();
+    };
+    const request = (event: Event) => {
+      const detail = (event as CustomEvent<NavigateRequest>).detail;
+      detail.handled = true;
+      if (!isAskingItself()) leave(detail.proceed);
+    };
+    // The screens move the address themselves (`replaceState` for a tab or a filter): `shown` follows every such move, so
+    // only a person's Back/Forward to another address is ever compared against it.
+    const { pushState, replaceState } = window.history;
+    const follow = <T extends typeof pushState>(original: T) => function (this: History, ...args: Parameters<T>) {
+      const result = original.apply(this, args);
+      shown.current = withoutHash(window.location.href);
+      return result;
+    } as T;
+    window.history.pushState = follow(pushState);
+    window.history.replaceState = follow(replaceState);
+    window.addEventListener("popstate", listener);
+    window.addEventListener(NAVIGATE_REQUEST, request);
+    return () => {
+      window.history.pushState = pushState; window.history.replaceState = replaceState;
+      window.removeEventListener("popstate", listener); window.removeEventListener(NAVIGATE_REQUEST, request);
+    };
+  }, [leave]);
   const navigate = (section: Section) => goAsk({ section, block: null });
   const openItem = (item: NavItem) => goAsk({ section: item.id, block: null, tab: item.tab ?? null });
   // «Карточка проекта» from the production plan (SUPPLYMAP planAct_ 'card' → openKitsetCard): the kitset card
@@ -390,7 +447,12 @@ export function App() {
   }
 
   // «Смотреть как сотрудник» (из своей карточки): весь ERP глазами выбранного — с главного экрана, как у него.
-  async function startViewAs(employee: { id: string }) {
+  function startViewAs(employee: { id: string }): Promise<void> {
+    if (!hasUnsaved()) return switchToViewAs(employee);
+    leave(() => { void switchToViewAs(employee).catch((error) => setShellError(error instanceof Error ? error.message : "Просмотр не включён")); });
+    return Promise.resolve();
+  }
+  async function switchToViewAs(employee: { id: string }) {
     bindPersonalState(null);
     try {
       const viewed = await identityApi.viewAs(employee.id);
@@ -402,7 +464,12 @@ export function App() {
     }
   }
   // «Вернуться к себе» — туда, откуда начали: своя карточка.
-  async function exitViewAs() {
+  function exitViewAs(): Promise<void> {
+    if (!hasUnsaved()) return leaveViewAs();
+    leave(() => { void leaveViewAs().catch((error) => setShellError(error instanceof Error ? error.message : "Просмотр не закрыт")); });
+    return Promise.resolve();
+  }
+  async function leaveViewAs() {
     bindPersonalState(null);
     try {
       const own = await identityApi.stopViewAs();
@@ -478,8 +545,9 @@ export function App() {
   // warehouse section the screen hands over to the ordinary shell.
   if (place.tsd) {
     return <>
-      <TsdScreen key={principal.user.id} principal={principal} onSignOut={() => void signOut()}
+      <TsdScreen key={principal.user.id} principal={principal} onSignOut={() => leave(() => void signOut())}
         onLeave={() => goAsk({ section: "cabinet", block: null })} />
+      {leaveWindow}
       {expired && <div className="tsd-relogin"><TsdLogin onLogin={signInAgain}
         title={changedTo ? `Вошёл другой сотрудник (${changedTo.user.name}) — войдите снова` : "Сессия истекла — войдите снова"} /></div>}
     </>;
@@ -594,7 +662,7 @@ export function App() {
           <ThemeSwitch />
           <button
             className="link-button"
-            onClick={() => void signOut()}
+            onClick={() => leave(() => void signOut())}
           >
             Выйти
           </button>
@@ -616,14 +684,14 @@ export function App() {
         {activeSection === "newrequest" && <RequestsPage principal={principal} view="create" />}
         {activeSection === "myrequests" && <RequestsPage principal={principal} view="mine" />}
         {activeSection === "requests" && <RequestsPage principal={principal} />}
-        {activeSection === "procurement" && <ProcurementPage key={visit} readOnly={!canAct(principal, "procurement")} buyerName={principal.user.name}
-          canHandoff={canAct(principal, "procurement") || canAct(principal, "requests")} openRegister={visibleNav.some(({ id }) => id === "requests") ? () => navigate("requests") : undefined} />}
-        {activeSection === "purchasingrefs" && <PurchasingRefsPage key={visit} readOnly={!canAct(principal, "procurement")} />}
-        {activeSection === "primarydocs" && <PrimaryDocsPage key={visit} readOnly={!canAct(principal, "procurement")} />}
-        {activeSection === "receiving" && <ReceivingPage readOnly={!canAct(principal, "receiving")} />}
-        {activeSection === "stock" && <WarehousePage key={visit} admin={hasFullAccess(principal)} readOnly={!canAct(principal, "warehouse")}
+        {activeSection === "procurement" && <ProcurementPage key={visit} readOnly={!canWrite(principal, "procurement")} buyerName={principal.user.name}
+          canHandoff={canWrite(principal, "procurement") || canWrite(principal, "requests")} openRegister={visibleNav.some(({ id }) => id === "requests") ? () => navigate("requests") : undefined} />}
+        {activeSection === "purchasingrefs" && <PurchasingRefsPage key={visit} readOnly={!canWrite(principal, "procurement")} />}
+        {activeSection === "primarydocs" && <PrimaryDocsPage key={visit} readOnly={!canWrite(principal, "procurement")} />}
+        {activeSection === "receiving" && <ReceivingPage readOnly={!canWrite(principal, "receiving")} />}
+        {activeSection === "stock" && <WarehousePage key={visit} admin={hasFullAccess(principal)} readOnly={!canWrite(principal, "warehouse")}
           canEditReferences={hasAccess(principal.permissions, "erpref", "edit")} finishedGoods={canSee(principal, "shipping") || canSee(principal, "shipping_goods")}
-          equipment={canSee(principal, "warehouse")} canFinish={canAct(principal, "warehouse") && canAct(principal, "shipping_goods")} />}
+          equipment={canSee(principal, "warehouse")} canFinish={canWrite(principal, "warehouse") && canWrite(principal, "shipping_goods")} />}
         {activeSection === "intake" && <ProductionIntakePage key={visit} principal={principal} />}
         {activeSection === "kitting" && <FulfillmentPage principal={principal} mode="all" />}
         {activeSection === "prodplan" && <ProductionPlanPage principal={principal} openProjectCard={visibleNav.some(({ id }) => id === "projects") ? openProjectCard : undefined} />}
@@ -638,7 +706,7 @@ export function App() {
           </section>)}
         {activeSection === "machines" && <Suspense fallback={<p className="empty">Загрузка…</p>}><MachinesPage key={visit} setupViewer={setupAvailable}
           initialView={place.section === "equipmentsetup" ? "setup" : undefined}
-          canWrite={canAct(principal, "production") || canAct(principal, "myops")} canQuality={canAct(principal, "quality")} /></Suspense>}
+          canWrite={canWrite(principal, "production") || canWrite(principal, "myops")} canQuality={canWrite(principal, "quality")} /></Suspense>}
         {activeSection === "manualjobs" && <section className="page"><h1>Журнал работ</h1>
           {manualJobsDestination(principal) ? <p className="empty">Загрузка…</p>
             : <p className="error-banner" role="alert">Журнал работ вам не открыт.</p>}
@@ -689,6 +757,7 @@ function placeTitle(place: Place, principal: Principal | null, blocks: VisibleBl
 const TODAY_REFRESH_MS = 120_000;
 
 /** Layers that own their Esc over the page: any window plus PageWindow's own list of popups, menus, lists and dialogs. */
+const withoutHash = (href: string) => href.split("#")[0];
 const ESC_LAYERS = `[data-page-window], ${FOREIGN_LAYER}`;
 
 /** The width at which the sidebar becomes a drawer behind «☰» (styles.css, «Tablet and narrower»). */

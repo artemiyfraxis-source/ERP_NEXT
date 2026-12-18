@@ -58,7 +58,7 @@ beforeEach(() => {
       if (init?.method === "DELETE") { serverDraft = null; return json({}); }
       return json({ draft: serverDraft });
     }
-    if (path === "/api/techcards/templates") return json({ items: templates });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ items: templates });
     if (path.startsWith("/api/references/tech-operations?") && new URLSearchParams(path.split("?")[1]).get("tab") === "coax")
       return json({ records: fields.map((fields, i) => ({ id: String(i), fields })) });
     return json({ items: [], records: [], columns: [] });

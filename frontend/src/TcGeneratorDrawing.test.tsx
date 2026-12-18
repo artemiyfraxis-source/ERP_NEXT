@@ -39,7 +39,7 @@ beforeEach(() => {
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
     calls.push({ method, path, body });
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.startsWith("/api/references/")) return json({ metadata: null, columns: [], records: [] });
     if (path.startsWith("/api/techcards/connector-families")) return json({ items: [], match: null });
     if (path === "/api/techcards/harness-components") return json([]);

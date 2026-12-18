@@ -245,7 +245,8 @@ def _lines(session: Session, words: list[str], patterns: list[str]) -> list[dict
     return found
 
 
-def _projects(session: Session, request: Request, words: list[str], patterns: list[str]) -> list[dict]:
+def _projects(session: Session, request: Request, words: list[str], patterns: list[str],
+              plan_open: bool = False) -> list[dict]:
     """The projects of the «Проекты» screen (its kitsets, SHELL-08: 713К.4 is there without a plan row), then the open
     ones of the plan that have no kitset yet, then the internal ones."""
     found: list[dict] = []
@@ -269,7 +270,11 @@ def _projects(session: Session, request: Request, words: list[str], patterns: li
         if number.startswith("ВП-"):
             continue  # internal projects come from their own table, with names
         if _hit(words, _text(number)):
-            add(number, "Проект")
+            # No kitset: «Проекты» has no card for it (the screen would say «в ERP нет») — the plan is where it is.
+            key = normalize_project_number(number)
+            if key not in seen and plan_open:
+                seen.add(key)
+                found.append(_result(G_PROJECTS, number, "в плане, карточки проекта нет", "prodplan"))
     if len(found) >= PER_GROUP:
         return found
     row = InternalProjectRow
@@ -725,7 +730,7 @@ def _groups(request: Request, principal: Principal, q: str) -> list[tuple[str, C
     procurement = _may(principal, "procurement")
     groups: list[tuple[str, Callable[[Session], list[dict]]]] = []
     if _may(principal, "projects"):  # a project number leads: its lines, kits and cards name it too
-        groups.append((G_PROJECTS, lambda s: _projects(s, request, words, patterns)))
+        groups.append((G_PROJECTS, lambda s: _projects(s, request, words, patterns, _may(principal, "production"))))
     if procurement:
         groups.append((G_LINES, lambda s: _lines(s, words, patterns)))
     if procurement:
@@ -802,7 +807,7 @@ def search(
     """`variants` — the other readings of the query (the palette matches its sections by them too); `shown_for` — the
     reading the results are for, when the query as typed found nothing."""
     started = time.perf_counter()
-    if not fold(q).split():
+    if not any(char.isalnum() for char in q):  # «%», «--», «'"<»: nothing to look for
         return {"query": q, "results": [], "variants": [], "shown_for": None, "ms": 0}
     variants = query_variants(q)
     results, shown_for = _found(request, principal, factory, q), None

@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { ACCESS_LEVEL_LABELS, accessLevelLabel, type AccessMode, type Principal } from "./api";
 import {
-  ALIAS_PARAMS, BLOCKS, SECTION_ALIASES, MOVED_TABS, MOVED_TAB_NAMES, NAV, canAct, canSee, hasFullAccess, isSection, isViewOnly, manualJobsDestination, myWork, navKey, worksByDepartment, procurementMenuTab, runsTheSystem, sectionOfTab,
+  ALIAS_PARAMS, BLOCKS, SECTION_ALIASES, MOVED_TABS, MOVED_TAB_NAMES, NAV, canAct, canSee, canWrite, hasFullAccess, isSection, isViewOnly, manualJobsDestination, myWork, navKey, worksByDepartment, procurementMenuTab, runsTheSystem, sectionOfTab,
   openSection, openUpdCard, setUrlParam, useUrlChoice, visibleBlocks, visibleNav,
 } from "./navigation";
 
@@ -551,3 +551,17 @@ it.each(["Руководящий состав", "Административны�
     expect(worksByDepartment(inDepartment(level, department))).toBe(false);
     expect(myWork(inDepartment(level, department)).map(navKey)).toEqual(myWork(level).map(navKey));
   });
+
+it("turns every write off while «Смотреть как сотрудник» is on, and back on after it", () => {
+  const edit = as("foreman", { production: "edit", warehouse: "edit", myops: "edit" });
+  const viewing = { ...edit, viewing: { viewer: { id: "v", name: "Админ" }, until: null } };
+  for (const section of ["production", "warehouse", "myops"]) {
+    expect(canWrite(edit, section)).toBe(true);
+    expect(canWrite(viewing, section)).toBe(false);
+    // The rights themselves (menu, «Моя работа») do not change in the view.
+    expect(canAct(viewing, section)).toBe(true);
+  }
+  expect(canWrite({ ...viewing, viewing: null }, "production")).toBe(true);
+  expect(canWrite(as("admin", {}), "production")).toBe(true);
+  expect(canWrite({ ...as("admin", {}), viewing: viewing.viewing }, "production")).toBe(false);
+});

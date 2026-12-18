@@ -23,6 +23,7 @@ from app.shared.project_number import normalize_project_number
 from .customers import address_key, bounded_key, contact_key
 from .customers_infrastructure import CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory
 from .infrastructure import FinishedGoodRow, ProjectAddresseeRow, ShipmentLineRow, ShipmentRow
+from .domain import DeliveryTerms
 from .normalize_rules import normalize_address
 
 EPOCH = datetime(2000, 1, 1)
@@ -117,8 +118,9 @@ def backfill(session: Session, now: datetime | None = None) -> Summary:
         if row is None:
             summary.cards_without_customer += 1
             continue
-        add(row, card.project, card.updated_at or now, address=card.shipping_point or "", contact=card.contact or "",
-            phone=card.phone or "", carrier=card.carrier or "", upd_type=card.upd_type)
+        pickup = card.terms == DeliveryTerms.PICKUP.value  # самовывоз: ни ТК, ни адреса в справочник не идёт
+        add(row, card.project, card.updated_at or now, address="" if pickup else card.shipping_point or "", contact=card.contact or "",
+            phone=card.phone or "", carrier="" if pickup else card.carrier or "", upd_type=card.upd_type)
 
     first_project: dict = {}
     for shipment_id, project in session.execute(select(ShipmentLineRow.shipment_id, ShipmentLineRow.project).order_by(ShipmentLineRow.position)):
@@ -131,8 +133,9 @@ def backfill(session: Session, now: datetime | None = None) -> Summary:
         if row is None:
             summary.shipments_without_customer += 1
             continue
-        add(row, project, shipment.created_at, address=shipment.shipping_point or "", contact=shipment.contact or "",
-            phone=shipment.phone or "", carrier=shipment.carrier or "", upd_type=shipment.upd_type)
+        pickup = shipment.terms == DeliveryTerms.PICKUP.value
+        add(row, project, shipment.created_at, address="" if pickup else shipment.shipping_point or "", contact=shipment.contact or "",
+            phone=shipment.phone or "", carrier="" if pickup else shipment.carrier or "", upd_type=shipment.upd_type)
 
     # Заказчики из ГП без карточек и отправок тоже попадают в справочник со своими проектами.
     for key, customer in project_customer.items():

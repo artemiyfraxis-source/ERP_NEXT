@@ -1,0 +1,86 @@
+"""Штуки — только целым числом на сервере (INT-01, прогон 17–18.12.2026): приёмка, заявка, упаковка, «отгрузить», запас.
+Метры и прочие единицы остаются дробными."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+
+from app.modules.shipping.domain import (
+    FinishedGood, LotOrigin, ShipmentLine, ShippingValidationError, StockLot, require_whole,
+)
+from tests.shipping.test_api import _queued_good, _stocked_good, permit_fixture_goods, shipping_api  # noqa: F401
+
+
+def _good(unit: str = "шт") -> FinishedGood:
+    return FinishedGood.create(project="591К.3", item_index="КБ2", customer="З", article="", name="Жгут",
+                               ordered=Decimal("40"), unit=unit)
+
+
+@pytest.mark.parametrize("unit", ["шт", "Шт.", "штук", "pcs"])
+def test_pieces_refuse_a_fraction_in_every_spelling(unit):
+    with pytest.raises(ShippingValidationError, match="штуки — только целым числом"):
+        require_whole(unit, Decimal("0.5"), "КБ2")
+    assert require_whole(unit, Decimal("3.000000")) == Decimal("3")
+
+
+@pytest.mark.parametrize("unit", ["м", "кг", "уп"])
+def test_other_units_stay_fractional(unit):
+    assert require_whole(unit, Decimal("0.5")) == Decimal("0.5")
+
+
+def test_a_shipment_line_and_a_stock_lot_refuse_fractional_pieces():
+    with pytest.raises(ShippingValidationError, match="целым"):
+        ShipmentLine.create(_good(), Decimal("2.5"))
+    assert ShipmentLine.create(_good("м"), Decimal("2.5")).requested == Decimal("2.5")
+    args = dict(id=uuid4(), origin=LotOrigin.STOCK, origin_good_id=None, article="А", name="Н", reason="р",
+                received_at=date(2026, 12, 18), actor="К", actor_id=uuid4(), created_at=datetime(2026, 12, 18, 10))
+    with pytest.raises(ShippingValidationError, match="целым"):
+        StockLot.create(unit="шт", quantity=Decimal("0.5"), **args)
+    assert StockLot.create(unit="м", quantity=Decimal("0.5"), **args).quantity == Decimal("0.5")
+
+
+def _accept(client, good, quantity):
+    return client.post(f"/api/shipping/goods/{good['id']}/accept", json={
+        "confirm_beyond_tasks": True, "version": good["version"], "quantity": quantity})
+
+
+def test_accept_refuses_half_a_piece_and_takes_half_a_metre(shipping_api):
+    client = shipping_api
+    pieces = _queued_good(client)
+    refused = _accept(client, pieces, "0.5")
+    assert refused.status_code == 422 and "целым числом" in refused.text
+    assert client.get("/api/shipping/goods").json()["goods"][0]["accepted"] == "0"
+    metres = client.post("/api/shipping/goods", json={
+        "project": "591К.3", "item_index": "КБ9", "customer": "З", "name": "Провод", "ordered": "40", "unit": "м",
+    }).json()["good"]
+    assert _accept(client, metres, "0.5").status_code == 200
+
+
+def test_pack_and_project_ship_refuse_a_fraction_but_nothing_is_written(shipping_api):
+    client = shipping_api
+    good = _stocked_good(client, "КБ2", "5")
+    permit_fixture_goods(client)
+    packed = client.post("/api/shipping/project-pack", json={
+        "project": "591К.3", "lines": [{"good_id": good["id"], "quantity": "2.5"}]})
+    assert packed.status_code == 422 and "целым" in packed.text
+    shipped = client.post("/api/shipping/project-ship", headers={"Idempotency-Key": "k-1"}, json={
+        "project": "591К.3", "addressee_version": 0, "lines": [{"good_id": good["id"], "version": good["version"], "quantity": "0.5"}]})
+    assert shipped.status_code == 422 and "целым" in shipped.text
+    request = client.post("/api/shipping/shipments", json={"lines": [{"good_id": good["id"], "quantity": "1.5"}]})
+    assert request.status_code == 422 and "целым" in request.text
+    assert client.get("/api/shipping/shipments").json()["shipments"] == []
+    assert client.get("/api/shipping/goods").json()["goods"][0]["shipped"] == "0"
+
+
+from tests.shipping.test_stock_lots import _post, client, shop  # noqa: E402,F401,F811
+
+
+def test_stock_receipt_refuses_half_a_piece_and_takes_half_a_metre(shop, client):  # noqa: F811
+    stock = dict(article="ФРКС 685611-001", name="Жгут", reason="Сделали впрок")
+    refused = _post(client, unit="шт", quantity="0.5", idempotency_key="w-1", **{k: v for k, v in stock.items() if k != "reason"})
+    assert refused.status_code == 422 and "целым" in refused.text
+    assert _post(client, unit="м", quantity="0.5", idempotency_key="w-2", **{k: v for k, v in stock.items() if k != "reason"}).status_code == 200

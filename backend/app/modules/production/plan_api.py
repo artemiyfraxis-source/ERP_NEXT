@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -231,7 +231,7 @@ def production_plan(
             },
             "days_left": row.days_left,
             "work_days_left": work_days_left(row.deadline, today, holidays, weekdays), "stage": row.stage.status, "terminal": row.terminal,
-            "stage_manual": row.stage.manual,
+            "stage_manual": row.stage.manual, "has_card": row.has_card,
             # «ТК готова» / «КБ набрана» (owner 29.10): bool + ручной переключатель («да» / «нет», None — авто).
             **(row.markers or project_markers(row.stage)).payload(),
             "kits": [{
@@ -275,13 +275,21 @@ def production_plan(
             "events": [_event_result(event) for event in row.journal.events[:30]],
             "group": row.group,
             "sheet": {
-                name: {"value": cell.value, "auto": cell.auto, "manual": cell.manual}
+                name: {
+                    "value": cell.value, "auto": cell.auto, "manual": cell.manual,
+                    **({"source": cell.source} if cell.source else {}),
+                }
                 for name, cell in (row.sheet or {}).items()
             },
             "calendar": {
                 "work": [day.isoformat() for day in row.calendar.work],
                 "starts": {day.isoformat(): quantity for day, quantity in row.calendar.starts},
                 "notes": {day.isoformat(): text for day, text in row.calendar.notes},
+                "overdue": [{
+                    "task": item.task, "stage": item.stage,
+                    "planned_start": item.planned_start.isoformat(), "planned_finish": item.planned_finish.isoformat(),
+                    "days_late": item.days_late,
+                } for item in row.calendar.overdue],
             },
         } for row in rows],
     }
@@ -296,6 +304,50 @@ def _require_project_closing(principal: Principal, detail: str = PROJECT_CLOSING
     «Производство: правка»: кладовщик и мастер ведут лист, но закрыть проект не могут."""
     if principal.service or not section_allowed(principal, ("projects",), "edit"):
         raise HTTPException(status_code=403, detail=detail)
+
+
+T = TypeVar("T")
+PLAN_CONFLICT_TEXT = "Запись уже изменили — обновите лист"
+PLAN_WRITE_ATTEMPTS = 3
+
+
+SEQUENCE_INDEX = "ux_production_plan_events_project_sequence"
+SQLITE_SEQUENCE_COLUMNS = "production_plan_events.project, production_plan_events.sequence"
+
+
+def _is_sequence_conflict(error: IntegrityError) -> bool:
+    """Only the unique (project, sequence) index is a lost race; checks and foreign keys are real errors.
+    PostgreSQL: unique violation (23505) naming the index; SQLite: «UNIQUE constraint failed: <columns>»."""
+    reason = error.orig
+    # psycopg 3: `diag.constraint_name` and `sqlstate`; the text is the fallback (and SQLite's only signal).
+    name = getattr(getattr(reason, "diag", None), "constraint_name", None)
+    if name:
+        return name == SEQUENCE_INDEX
+    sqlstate = getattr(reason, "sqlstate", None)
+    if sqlstate is not None and sqlstate != "23505":
+        return False
+    return SEQUENCE_INDEX in str(reason) or SQLITE_SEQUENCE_COLUMNS in str(reason)
+
+
+def _integrity_detail(error: IntegrityError) -> str:
+    """A plain Russian answer for a database refusal; the original (SQL, parameters) goes to the log only."""
+    logger.warning("production plan write refused by the database", exc_info=error)
+    return "Запись не сохранена: данные не прошли проверку базы. Обновите лист и повторите."
+
+
+def _retry_on_conflict(write: Callable[[], T]) -> T:
+    """Две записи журнала одновременно берут один и тот же номер: проигравшая повторяется с новым номером. Если
+    и после повторов не вышло — 409 по-русски; текст ошибки БД пользователю не показываем. Любая другая ошибка
+    целостности (CHECK, внешний ключ) уходит дальше как была."""
+    for attempt in range(PLAN_WRITE_ATTEMPTS):
+        try:
+            return write()
+        except IntegrityError as error:
+            if not _is_sequence_conflict(error):
+                raise
+            if attempt == PLAN_WRITE_ATTEMPTS - 1:
+                raise HTTPException(status_code=409, detail=PLAN_CONFLICT_TEXT) from error
+    raise AssertionError("unreachable")
 
 
 @router.put("/projects-snapshot")
@@ -319,8 +371,10 @@ def save_project_snapshot(
         ), uow_factory())
     except ProjectStatusConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    except (ProductionValidationError, IntegrityError) as error:
+    except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except IntegrityError as error:
+        raise HTTPException(status_code=422, detail=_integrity_detail(error)) from error
     return {"projects": len(projects)}
 
 
@@ -422,30 +476,35 @@ def save_plan_event(
             if state.terminal:
                 # Этап у закрытого проекта сначала возвращает его в работу — то же право, что у отмены.
                 _require_project_closing(principal)
-            change = stage_flow.change_project_stage(stage_flow.ChangeProjectStageCommand(
+            change = _retry_on_conflict(lambda: stage_flow.change_project_stage(stage_flow.ChangeProjectStageCommand(
                 project=payload.project, value=payload.value, kb=payload.item_index,
                 reason=payload.reason or payload.text, actor=principal.actor, now=now,
                 preview_token=payload.preview_token, confirm_cancel=payload.confirm_cancel,
                 confirm_not_ready=payload.confirm_not_ready,
-            ), state, uow_factory)
+            ), state, uow_factory))
         except StageChangeConflict as error:
             raise HTTPException(status_code=409, detail=stage_cascade.conflict_detail(error)) from error
-        except (ProductionValidationError, IntegrityError) as error:
+        except ProductionValidationError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+        except IntegrityError as error:
+            raise HTTPException(status_code=422, detail=_integrity_detail(error)) from error
         return {
             "event": _event_result(change.events[-1]) if change.events else None,
             "events": [_event_result(event) for event in change.events], "change": change.payload(),
         }
     known_projects = _known_projects(uow_factory, techcards_uow_factory)
     try:
-        event = add_plan_event(AddPlanEventCommand(
+        command = AddPlanEventCommand(
             project=payload.project, kind=payload.kind, blocker=payload.blocker,
             text=payload.text, deadline=payload.deadline,
             item_index=payload.item_index, value=payload.value, field=payload.field,
             known_projects=tuple(known_projects), actor=principal.actor, now=now,
-        ), uow_factory())
+        )
+        event = _retry_on_conflict(lambda: add_plan_event(command, uow_factory()))
     except ProjectStatusConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    except (ProductionValidationError, IntegrityError) as error:
+    except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except IntegrityError as error:
+        raise HTTPException(status_code=422, detail=_integrity_detail(error)) from error
     return {"event": _event_result(event)}

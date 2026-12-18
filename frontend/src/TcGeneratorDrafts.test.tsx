@@ -61,7 +61,7 @@ function mockApi(drafts: AssemblyDraft[] | "error", extra?: (path: string, init?
     calls.push({ path, method: init?.method || "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
     const custom = extra?.(path, init);
     if (custom) return custom;
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [
       { id: "cut", code: "CUT_WIRE_auto", side: "", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Резка", steps: 1, tooling: 1 },
       { id: "prsA", code: "PRS", side: "A", title: "PRS_TERMINAL | Опрессовка терминалов (А)", name: "", category: "Опрессовка терминалов", steps: 1, tooling: 1 },
     ] });

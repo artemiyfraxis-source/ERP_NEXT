@@ -14,6 +14,7 @@ import { CountStepper, wholePieces } from "./CountStepper";
 import { requirementsOf } from "./PfTaskBlocks";
 import { PageWindow } from "./PageWindow";
 import { canSee } from "./navigation";
+import { useOwnQuestion, useUnsavedGuard } from "./EditSection";
 import "./productionWork.css";
 
 // ЭТК операции для монтажника: выданная карта проекта и изделия, только чтение, открыта на этой операции — в окне поверх
@@ -327,6 +328,9 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
   const continuing = after !== null && (keep ?? session.in_shift === true);
   const typical = useTypicalDefects(session.task_id, session.operation_id, withDefect);
   const dirty = Boolean(good.trim()) || withDefect;
+  // Typed quantity: the shell asks before Back / Ctrl+K / the bell throw it away; the form's own «Закрыть без сдачи?» stands alone.
+  useUnsavedGuard(dirty && !busy, "Сдать работу");
+  useOwnQuestion(askClose);
   // Esc / «×» окна: введённое не теряется молча.
   // Счётчик живёт в очереди дольше окна: считается только нажатие после открытия этого окна.
   const openedAsk = useRef(closeAsk);

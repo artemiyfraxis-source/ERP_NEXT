@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { failureText, shippingApi, type FinishedGood, type FromProductionRow } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDate } from "./format";
+import { openPlace } from "./navigation";
 import { GOODS_STATES, goodsPieces, sumPieces, type GoodsPieces } from "./FinishedGoodsStates";
 
 /* «Склад → Готовая продукция» (владелец 12.10.2026): только просмотр — по проекту и КБ, сколько штук в каждом
@@ -17,12 +18,7 @@ const keyOf = (project: string, index: string) => `${project.trim().toUpperCase(
 
 /** Шаг на «Приёмке с производства» (владелец 29.10: там принимают, упаковывают и отгружают; экран «Отгрузка» убран). */
 function openIntake(tab: string) {
-  const url = new URL(window.location.href);
-  url.searchParams.set("section", "intake");
-  url.searchParams.delete("block");
-  url.searchParams.set("tab", tab);
-  window.history.pushState({}, "", url);
-  window.dispatchEvent(new PopStateEvent("popstate"));
+  openPlace("intake", { tab });
 }
 
 function IntakeLink({ tab, children }: { tab: string; children: string }) {
