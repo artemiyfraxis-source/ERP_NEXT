@@ -19,7 +19,7 @@ import { bundleDiaMm, WIRE_MARK_TUBE_MARGIN_MM, laserMarkOf, laserPrintedKey, ma
 import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups";
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
-import { isTrunkSlot_, laceProblem_, laceTut_, laceTutPieces_, trunkOps_, trunkWarnings_, type LaceState, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
+import { isTrunkSlot_, laceProblem_, laceTut_, laceTutPieces_, longNoNorm_, lengthUsable_, TUT_LONG_CODE_, trunkOps_, trunkWarnings_, type LaceState, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
 import { compoundRows_, groupEndOps_, isCompound_, POT_CODE_, potEnds_, potMaterial_, potOp_, type PotState } from "./tcGenGroups";
 import { ambiguousHousingRows_, HOUSING_2RM_CODE_, housingPartRow_, housingPartsOf_, rmConn_, SDR_2RM_CODE_, SEAL_TUBE_CODE_, type HousingPart } from "./tcGenHousing";
 
@@ -706,6 +706,8 @@ export type OpSpec = {
   /** Exact materials carried through cut → preload → shrink; never a combined temperature. */
   shrinkMaterials?: Array<{ art: string; name: string }>;
   harness?: boolean; units?: number; twistPairs?: number[][]; wrapKind?: "tape" | SleeveKind; under?: boolean; wrapArt?: string; wrapName?: string;
+  /** Длина слоя ТУТ на ветви или стволе, мм (правила 4): время «надеть» (INS_TUT_long) и «усадить» (HEAT_*_long, если её строка «Погонная») — от неё. */
+  tubeLen?: string;
   wrapLen?: string; wrapFix?: string; marks?: Array<{ art: string; name: string; qty: number } | MarkSpec>;
   sealArt?: string; sealName?: string; sealQty?: string; sealPlaces?: number; tin?: boolean;
   /** Коакс, резка с разделкой на станке: модель станка (COAX_MACHINES) и разделываемые концы. */
@@ -1124,7 +1126,13 @@ const qtyNum = (c: Comp) => Number(String(c.qty).replace(",", ".")) || 0;
  *  ТУТ на чашки по Ø провода, состав вне операций целиком, ствол и бандаж, ветви на стороне В, 2РМ и детали корпуса.
  *  3 — 17.12, G3 (tcGenGroups): одинаковые концы одного ПФ — операцией «× N», компаунд — заливкой. Сборка без версии
  *  (`GenState.genRules`) идёт по прежним правилам; по версии 2 — без «× N» и заливки (карты версии 2 уже собирались). */
-export const GEN_RULES_ = 3;
+export const GEN_RULES_ = 4;
+/** Правила 3 — «× N» и заливка (G3); версия 4 включает и их. */
+export const GEN_RULES_GROUPS_ = 3;
+/** Правила 4 (17.12): длинная трубка на стволе и ветви (рукав ПВХ, слой ТУТ до усадки) — своя карта INS_TUT_long («Монтаж
+ *  длинной трубки», время от длины), слой ТУТ усаживается картой HEAT_*_long, время обеих — от длины слоя (строки «Погонные»). Короткие трубки на контактах, чашках и метки
+ *  остаются на INS_TUT. Карты версии 3 и ниже собираются, как собирались (окно «Перевести на новые правила» покажет разницу). */
+export const GEN_RULES_TUT_LONG_ = 4;
 /** Правила 17.12 (версия 2) — всё, что включено ими, остаётся и в версии 3. */
 export const GEN_RULES_1217_ = 2;
 /** Строка окна «Перевести на новые правила»: что (по-русски, с операцией и разъёмом), было, станет; `path` — место в build_config. */
@@ -1610,7 +1618,16 @@ export function makeGen(D: GenData, S: GenState) {
   /** Правила генератора с 17.12 (версия 2 и выше) или прежние — снимок выданной карты без правок. */
   const newRules_ = () => (S.genRules || 0) >= GEN_RULES_1217_;
   /** Правила G3 (версия 3): одинаковые концы «× N», заливка компаундом. */
-  const groupRules_ = () => (S.genRules || 0) >= GEN_RULES_;
+  const groupRules_ = () => (S.genRules || 0) >= GEN_RULES_GROUPS_;
+  /** Правила 4: длинная трубка — своей картой, если и карта, и строка БД.ОП с её нормой есть в библиотеке (иначе — INS_TUT). */
+  const tutLong_ = () => (S.genRules || 0) >= GEN_RULES_TUT_LONG_ && hasOperation_(TUT_LONG_CODE_);
+  /** Карта надевания рукава: трубка ПВХ длиной на ствол или ветвь — INS_TUT_long (правила 4), остальные рукава — как были. */
+  const sleeveOnCard_ = (kind: SleeveKind) => (kind === "tube" && tutLong_() ? TUT_LONG_CODE_ : SLEEVE_KINDS_[kind].on);
+  /** Карта усадки слоя ТУТ на ветви или стволе: длинная (HEAT_TYT_long / HEAT_TTK_long) по правилам 4, если она есть. */
+  const layerHeatCard_ = (glue: boolean) => {
+    const long = glue ? "HEAT_TTK_long" : "HEAT_TYT_long";
+    return tutLong_() && hasOperation_(long) ? long : glue ? "HEAT_TTK_short" : "HEAT_TYT_short";
+  };
   /** Карта собрана не по последним правилам (окно «Перевести на новые правила»). */
   const rulesBehind_ = () => (S.genRules || 0) < GEN_RULES_;
   /** Обозначение разъёма по чертежу («X8»), если оно задано и у других разъёмов такого нет: два разъёма с одним обозначением
@@ -4318,7 +4335,7 @@ export function makeGen(D: GenData, S: GenState) {
       const fix = kind === "tape" ? wrapFixText(slot) : "";
       const segTotal = kind === "tape" && slot.fix === "spiral" ? wrapSegsTotal(slot.segs) : 0;
       const len = (slot.len || "").trim() || (segTotal ? String(segTotal) : "");
-      return { type: "insWrap", opKey: "insWrap" + n, tmplHint: kind === "tape" ? "INS_WRAP" : SLEEVE_KINDS_[kind].on, cat: "Монтаж", wrapKind: kind,
+      return { type: "insWrap", opKey: "insWrap" + n, tmplHint: kind === "tape" ? "INS_WRAP" : sleeveOnCard_(kind), cat: "Монтаж", wrapKind: kind, ...(kind === "tape" ? {} : longNoNorm_(sleeveOnCard_(kind), len)),
         under: slot.kind === "under",
         label: `Монтаж ${kind === "tape" ? "ленты" : sleeveWord_(kind, "cut", [comp.art || comp.name || ""])} — ${kind === "tape" ? comp.art || comp.name : sleeveArt_(kind, comp.art || comp.name)}${len ? ", " + len + " мм" : ""}${fix ? ", " + fix : ""}`,
         wrapArt: comp.art || comp.name || "", wrapName: comp.name || comp.art || "", wrapLen: len, ...(fix ? { wrapFix: fix } : {}) };
@@ -4892,7 +4909,7 @@ export function makeGen(D: GenData, S: GenState) {
     return groupEndOps_(ops, { ownerOf, endSig, opSig, nameOf, sideWord });
   }
   const sleeveWords_: SleeveWords = {
-    on: (kind, art) => sleeveWord_(kind, "on", [art]), art: (kind, art) => sleeveArt_(kind, art), onCard: (kind) => SLEEVE_KINDS_[kind].on,
+    on: (kind, art) => sleeveWord_(kind, "on", [art]), art: (kind, art) => sleeveArt_(kind, art), onCard: (kind) => sleeveOnCard_(kind),
   };
   /** Предупреждения 2РМ и деталей корпуса (G2): разъём узнан по артикулу; деталь «корпус» без однозначного разъёма;
    *  выбранной детали нет в составе. */
@@ -4988,11 +5005,13 @@ export function makeGen(D: GenData, S: GenState) {
   function shrinkLayerOps_(comp: Comp, len: string, key: string, onWhere: string, heatWhere: string, branch: string): OpSpec[] {
     const art = comp.art || comp.name || "", name = comp.name || art, kind = tubeKind_(comp);
     const mmText = len ? `, ${len.replace(".", ",")} мм` : "";
+    const long = tutLong_(), mmLen = lengthUsable_(len) ? len.trim().replace(",", ".") : "";
     return [
-      { type: "insTut", opKey: `layerOn${key}`, tmplHint: "INS_TUT", cat: "Монтаж", harness: true, tutCount: 1, tutArt: art, tutName: name,
-        noNorm: true, branch, shrinkMaterials: [{ art, name }], label: `Надеть ${kind} ${onWhere} — ${art}${mmText}` },
-      { type: "heatTut", opKey: `layerHeat${key}`, tmplHint: isGlueSleeve_(comp) ? "HEAT_TTK_short" : "HEAT_TYT_short", cat: "Усадка", harness: true,
-        tutCount: 1, tutArt: art, tutName: name, noNorm: true, branch, shrinkMaterials: [{ art, name }], label: `Усадка ${kind} ${heatWhere} — ${art}` },
+      { type: "insTut", opKey: `layerOn${key}`, tmplHint: long ? TUT_LONG_CODE_ : "INS_TUT", cat: "Монтаж", harness: true, tutCount: 1, tutArt: art, tutName: name,
+        // Длинная карта считает время от длины слоя (`tubeLen`, мм); короткая INS_TUT — норма на отрезок у пайки, не на слой.
+        ...(long && mmLen ? { tubeLen: mmLen } : { noNorm: true }), branch, shrinkMaterials: [{ art, name }], label: `Надеть ${kind} ${onWhere} — ${art}${mmText}` },
+      { type: "heatTut", opKey: `layerHeat${key}`, tmplHint: long ? layerHeatCard_(isGlueSleeve_(comp)) : isGlueSleeve_(comp) ? "HEAT_TTK_short" : "HEAT_TYT_short", cat: "Усадка", harness: true,
+        tutCount: 1, tutArt: art, tutName: name, ...(long && mmLen ? { tubeLen: mmLen } : { noNorm: true }), branch, shrinkMaterials: [{ art, name }], label: `Усадка ${kind} ${heatWhere} — ${art}` },
     ];
   }
 
@@ -5401,7 +5420,7 @@ export function makeGen(D: GenData, S: GenState) {
         label: `Свивка ${name} — ${pairs} ${pluralRu(pairs, "пара", "пары", "пар")}` });
       if (braided.includes(ep)) braids.forEach((slot, i) => {
         const len = braidLenOf_(ep, slot.len);
-        out.push({ type: "insWrap", opKey: `braid${side}${ord}${i ? i + 1 : ""}`, tmplHint: SLEEVE_KINDS_[slot.kind].on, cat: "Монтаж", wrapKind: slot.kind, wrapCut: true,
+        out.push({ type: "insWrap", opKey: `braid${side}${ord}${i ? i + 1 : ""}`, tmplHint: sleeveOnCard_(slot.kind), cat: "Монтаж", wrapKind: slot.kind, wrapCut: true, ...longNoNorm_(sleeveOnCard_(slot.kind), len),
           wrapArt: artOf(slot.comp), wrapName: slot.comp.name || artOf(slot.comp), wrapLen: len, side, ord, branch: name,
           label: `Надеть ${sleeveWord_(slot.kind, "on", [artOf(slot.comp)])} ${name} — ${sleeveArt_(slot.kind, artOf(slot.comp))}, ${mm(len)}` });
       });
@@ -5807,7 +5826,10 @@ export function makeGen(D: GenData, S: GenState) {
     const cfg0 = buildConfigMode_();
     // Версия правил генератора — в самой сборке (1462), рядом с остальными полями: и у карты без снимка формы (пакетная
     // сборка). Нет поля — правила до 17.12; у выданных карт его нет, и пересборка без перевода его не добавляет.
-    const cfg = S.genRules ? { ...cfg0, genRules: S.genRules } : cfg0;
+    // Правила 4 в сборке пишутся, только если карта INS_TUT_long была в библиотеке: иначе сборка шла по правилам 3, и позже
+    // (когда карту добавят) окно «Перевести» должно её предложить, а не считать карту уже новой.
+    const stamped = S.genRules && S.genRules >= GEN_RULES_TUT_LONG_ && !hasOperation_(TUT_LONG_CODE_) ? GEN_RULES_GROUPS_ : S.genRules;
+    const cfg = stamped ? { ...cfg0, genRules: stamped } : cfg0;
     const otk = otkControl_(S);
     return otk ? { ...cfg, otkControl: otk } : cfg;
   }
@@ -5965,6 +5987,7 @@ export function makeGen(D: GenData, S: GenState) {
         op.tutArt = spec.tutArt || ""; op.tutName = spec.tutName || ""; op.tutCount = spec.tutCount || 0;
         if (spec.shieldNote) op.shieldNote = spec.shieldNote;
         if (spec.harness) op.harness = true;
+        if (spec.tubeLen) op.tubeLen = spec.tubeLen;
         if (/^(?:insSpl|heatSpl)\d*$/.test(spec.opKey) && welded) op.spliceWeld = true;
         if (spec.tutSegs) op.tutSegs = spec.tutSegs;
         if (spec.markTube) op.markTube = true;
