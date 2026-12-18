@@ -22,7 +22,7 @@ export function equipmentOptions(equipment: TechOperationRecord[]): EquipmentOpt
     [...new Set(models.filter((model) => operationField(model.type) === column).map((model) => model.base))].sort((a, b) => a.localeCompare(b, "ru"))]));
 }
 
-/** «Время операции» и «Время машины» у погонной операции с прокатом не действуют: ЭТК считает время по длине провода. */
+/** «Время операции» и «Время машины» у погонной операции с прокатом не действуют: ЭТК считает время по длине. */
 const BY_LENGTH_HIDDEN = new Set(["Время операции", "Время машины"]);
 
 /** Отличается ли правка параметров от строки БД.ОП (что набрано, а не что пересчитано). */
@@ -100,7 +100,7 @@ function LinearCalc({ fields }: { fields: Fields }) {
         : <><b>{seconds2(piece.total)} с</b> {piece.hands > piece.feed + piece.tool
           ? `(ручные работы ${seconds2(piece.hands)} с дольше машины ${seconds2(piece.feed + piece.tool)} с)`
           : `(подача ${seconds2(piece.feed)} с + инструмент ${seconds2(piece.tool)} с)`}</>}</span>
-    <small>ЭТК считает время по длине провода, «Время операции» не применяется.</small>
+    <small>ЭТК считает время по длине, «Время операции» не применяется.</small>
   </div>;
 }
 
@@ -241,7 +241,7 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
   const head = (actions?: ReactNode) => <div className={`tr-head${actions ? " with-act" : ""}`}>
     <div><small>Операция</small><b className="tr-code">{code}</b></div>
     <div className="tr-head-name"><small>Наименование</small><b>{template?.name || name || "—"}</b></div>
-    <div><small>Время операции</small><b>{byLength ? "по длине провода" : template
+    <div><small>Время операции</small><b>{byLength ? "по длине" : template
       ? (template.norms_known === false ? "справочник не загружен" : norms ? seconds(norms.operation_seconds || fields.tOp, type) : <span className="danger-text">нет в БД.ОП</span>)
       : seconds(fields.tOp, type)}</b></div>
     <div><small>Подготовка</small><b>{seconds(norms?.setup_seconds || fields.tPrep, type, true)}</b></div>
