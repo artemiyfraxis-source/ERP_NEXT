@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { MarkTable } from "./GenMarkTable";
 import { PinoutTable } from "./PinoutTable";
@@ -61,4 +61,36 @@ it("распиновка на малую форму — списки полны�
   render(<PinoutTable {...props} rows={props.rows.slice(0, 3)} conns={props.conns.slice(0, 4)} />);
   const field = screen.getByLabelText("Конец А провода № 1.1") as HTMLSelectElement;
   expect(field.querySelectorAll("option[value^='pin:c1:']").length).toBe(78 + 1);
+});
+
+const opts = (label: string) => screen.getByLabelText(label).querySelectorAll("option").length;
+
+it("распиновка: поле с фокусом остаётся с полным списком, пока мышь задевает соседние", () => {
+  render(<PinoutTable {...bigProps()} />);
+  const a = screen.getByLabelText("Конец А провода № 1.5");
+  const b = screen.getByLabelText("Конец А провода № 1.6");
+  fireEvent.focus(a);
+  expect(opts("Конец А провода № 1.5")).toBeGreaterThan(70);
+  fireEvent.pointerEnter(b);
+  expect(opts("Конец А провода № 1.6")).toBeGreaterThan(70);
+  expect(opts("Конец А провода № 1.5")).toBeGreaterThan(70);
+  fireEvent.pointerLeave(b);
+  expect(opts("Конец А провода № 1.6")).toBeLessThan(10);
+  expect(opts("Конец А провода № 1.5")).toBeGreaterThan(70);
+  fireEvent.blur(a);
+  expect(opts("Конец А провода № 1.5")).toBeLessThan(10);
+});
+
+it("распиновка: при касании список не сворачивается на pointerleave, только на потере фокуса (на живом планшете — проверить руками)", () => {
+  render(<PinoutTable {...bigProps()} />);
+  const field = screen.getByLabelText("Конец А провода № 1.7");
+  fireEvent.pointerDown(field);
+  expect(opts("Конец А провода № 1.7")).toBeGreaterThan(70);
+  const leave = createEvent.pointerLeave(field);
+  Object.defineProperty(leave, "pointerType", { value: "touch" });
+  fireEvent(field, leave);
+  expect(opts("Конец А провода № 1.7")).toBeGreaterThan(70);
+  fireEvent.focus(field);
+  fireEvent.blur(field);
+  expect(opts("Конец А провода № 1.7")).toBeLessThan(10);
 });

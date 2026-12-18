@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { TcGenerator } from "./TcGenerator";
+import { TcGenerator, opFingerprint } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
 import { pressBuild, pressIssue, toCheck } from "./test/pressBuild";
 
@@ -240,6 +240,39 @@ it("keeps hand-typed times through other form edits and drops them with a note o
   expect(await screen.findByText(/операции больше нет в сборке — введённое время снято/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Понятно" }));
   expect(screen.queryByText(/введённое время снято/)).not.toBeInTheDocument();
+});
+
+it("a hand-typed time belongs to what the operation is done on: other edits keep it, another connector drops it with a note", async () => {
+  mockApi((path) => (path.startsWith("/api/references/tech-operations?") && path.includes("tab=op")
+    ? json({ metadata: null, columns: [], records: [{ id: "o2", tab: "op", display_text: "", source_sheet: "", fields: { opNumber: "PRS_TERMINAL", opName: "Опрессовка", tPrep: "30", tOp: "5", tMachine: "" } }] })
+    : undefined));
+  const kit = kitOf("Жгут XHP 150мм", [...XH, { type: "Соед", name: "Колодка XH 3", art: "XHP-3", qty: 2 }]);
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Межплатная" }));
+  expect((await screen.findAllByText("Опрессовка терминалов А1"))[0]).toBeInTheDocument();
+  const prs = () => screen.getByLabelText(/^Подготовка, сек: Опрессовка терминалов А1/) as HTMLInputElement;
+  await waitFor(() => expect(prs()).toHaveValue("30"));
+  fireEvent.change(prs(), { target: { value: "77" } });
+  // Правка, не касающаяся операции, время не трогает.
+  fireEvent.change(screen.getByLabelText("Длина по чертежу"), { target: { value: "200" } });
+  expect(prs()).toHaveValue("77");
+  expect(screen.queryByText(/введённое снято/)).not.toBeInTheDocument();
+  // Сменился разъём — другая работа: время взято из БД.ОП, это сказано.
+  fireEvent.change(screen.getByLabelText("Разъём А1"), { target: { value: "kit-3" } });
+  expect(await screen.findByText(/изменились разъём, терминал или число/)).toBeInTheDocument();
+  await waitFor(() => expect(prs()).toHaveValue("30"));
+});
+
+it("operation fingerprint: connector, terminal and the «× N» group size change it; the time-irrelevant fields do not", () => {
+  const ep = (id: string, connId: string, termId = "t") => ({ id, connId, termId, method: "crimp", double: false }) as never;
+  const spec = (patch: Record<string, unknown>) => ({ opKey: "prsA1", label: "Опрессовка терминалов А1…А3", type: "prs", epId: "e1", epIds: ["e1", "e2", "e3"], ...patch }) as never;
+  const ends = [ep("e1", "c1"), ep("e2", "c1"), ep("e3", "c1")];
+  const base = opFingerprint(spec({}), ends);
+  expect(opFingerprint(spec({ marks: [{ art: "x" }] }), ends)).toBe(base);
+  expect(opFingerprint(spec({}), [ep("e1", "c2"), ep("e2", "c1"), ep("e3", "c1")])).not.toBe(base);
+  expect(opFingerprint(spec({}), [ep("e1", "c1", "t2"), ep("e2", "c1"), ep("e3", "c1")])).not.toBe(base);
+  expect(opFingerprint(spec({ epIds: ["e1", "e2"] }), ends)).not.toBe(base);
+  expect(opFingerprint(spec({ units: 4 }), ends)).not.toBe(base);
 });
 
 it("RD9: «Проверить ЭТК» → «Проверка» → «Сохранить черновик ЭТК» / «Выпустить ЭТК»; у выданной — «Выпустить ревизию N»", async () => {

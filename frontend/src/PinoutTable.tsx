@@ -30,23 +30,28 @@ type Occupancy = Map<string, { busy: Map<number, string[]>; free: number | null 
 
 /** Список концов в одном поле выбора: до этого числа вариантов — полный, у крупных форм — только у поля под рукой. */
 const LAZY_OPTIONS = 3000;
+const armedSide = (armed: { hover: string; focus: string }, rowKey: string): Side | "both" | null => {
+  const a = armed.hover === `${rowKey}|A` || armed.focus === `${rowKey}|A`;
+  const b = armed.hover === `${rowKey}|B` || armed.focus === `${rowKey}|B`;
+  return a && b ? "both" : a ? "A" : b ? "B" : null;
+};
 
 type RowShared = {
   rowCount: number; hasJumper: boolean; spliceIds: Array<{ id: string; label: string }>; hasDetails: boolean;
   api: { onEnd: (row: PinRow, side: Side, value: EndValue) => void; onJumper?: (row: PinRow) => void; onLength: (idx: number, mm: number) => void;
-    arm: (key: string) => void; disarm: (key: string, select: HTMLSelectElement) => void };
+    arm: (kind: "hover" | "focus", key: string) => void; disarm: (kind: "hover" | "focus", key: string, pointerType?: string) => void };
 };
 
 /** Строка жилы: перерисовывается, только если изменилась она сама (`sig`), разъёмы (`connsKey`), занятость контактов (`occKey`),
  *  список сростков или поле выбора под рукой (`armed`). Остальные 77 строк правка одного поля не трогает. */
 const PinRowView = memo(function PinRowView({ row, conns, occ, shared, armed }: { row: PinRow; sig: string; conns: PinConn[]; connsKey: string; occ: Occupancy; occKey: string;
-  shared: RowShared; spliceKey: string; armed: Side | "all" | null; }) {
+  shared: RowShared; spliceKey: string; armed: Side | "both" | "all" | null; }) {
   const { rowCount, hasJumper, spliceIds, api } = shared;
   const select = (side: Side) => {
     const cell = row.cells[side];
     const sideConns = hasJumper ? conns : conns.filter((c) => c.side === side);
     const label = `Конец ${sideRu(side)} провода № ${row.num}`;
-    const full = armed === "all" || armed === side;
+    const full = armed === "all" || armed === "both" || armed === side;
     const value = cell.value;
     const pinOf = (c: PinConn, pin: number) => {
       const who = (occ.get(c.id)?.busy.get(pin) || []).filter((n) => !(pin === (value.startsWith(`pin:${c.id}:`) ? Number(value.split(":")[2]) : 0) && n === row.num));
@@ -65,8 +70,10 @@ const PinRowView = memo(function PinRowView({ row, conns, occ, shared, armed }: 
     })();
     return <div className="pt-end" style={cell.value === "lug" ? { flexDirection: "column", alignItems: "stretch" } : undefined}>
       <select aria-label={label} value={cell.value} className={cell.value === "" && sideConns.length ? "is-open" : undefined}
-        {...(armed === "all" ? {} : { onPointerEnter: () => api.arm(`${row.key}|${side}`), onPointerDown: () => api.arm(`${row.key}|${side}`), onFocus: () => api.arm(`${row.key}|${side}`),
-          onPointerLeave: (event: { currentTarget: HTMLSelectElement }) => api.disarm(`${row.key}|${side}`, event.currentTarget), onBlur: (event: { currentTarget: HTMLSelectElement }) => api.disarm(`${row.key}|${side}`, event.currentTarget) })}
+        {...(armed === "all" ? {} : {
+          onPointerEnter: () => api.arm("hover", `${row.key}|${side}`), onPointerDown: () => api.arm("hover", `${row.key}|${side}`),
+          onPointerLeave: (event: { pointerType?: string }) => api.disarm("hover", `${row.key}|${side}`, event.pointerType),
+          onFocus: () => api.arm("focus", `${row.key}|${side}`), onBlur: () => api.disarm("focus", `${row.key}|${side}`) })}
         onChange={(event) => event.target.value === "jumper" ? api.onJumper?.(row) : api.onEnd(row, side, event.target.value)}>
         <option value="">{sideConns.length ? "— не задан —" : "— свободный —"}</option>
         {full ? sideConns.map((c) => {
@@ -137,16 +144,20 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
   // Обработчики строк читают свежие свойства через ссылку: строки не должны перерисовываться из-за новых функций родителя.
   const latest = useRef({ onEnd, onJumper, onLength });
   latest.current = { onEnd, onJumper, onLength };
-  const [armedKey, setArmedKey] = useState("");
+  // Полный список — у поля, где стоит фокус, и у поля под указателем (оба сразу: фокус не снимается, если мышь задела соседнее).
+  const [armed, setArmed] = useState({ hover: "", focus: "" });
   const shared = useRef<RowShared["api"] | null>(null);
   if (!shared.current) {
     shared.current = {
       onEnd: (row, side, value) => latest.current.onEnd(row, side, value),
       onJumper: (row) => latest.current.onJumper?.(row),
       onLength: (idx, mm) => latest.current.onLength(idx, mm),
-      arm: (key) => setArmedKey(key),
-      // Поле, в котором открыт список или стоит фокус, остаётся с полным списком; уход мыши без фокуса и потеря фокуса — снимают.
-      disarm: (key, select) => { if (document.activeElement !== select) setArmedKey((current) => (current === key ? "" : current)); },
+      arm: (kind, key) => setArmed((current) => (current[kind] === key ? current : { ...current, [kind]: key })),
+      // Касание: pointerleave приходит сразу после pointerup, раньше фокуса, — список не сворачиваем, пока поле не потеряло фокус.
+      disarm: (kind, key, pointerType) => {
+        if (kind === "hover" && pointerType === "touch") return;
+        setArmed((current) => (current[kind] !== key ? current : { ...current, [kind]: "", ...(kind === "focus" ? { hover: current.hover === key ? "" : current.hover } : {}) }));
+      },
     };
   }
   const occupancy: Occupancy = new Map(conns.map((c) => [c.id, { busy: occupiedPins(c, units), free: firstFreePin(c, units) }]));
@@ -195,7 +206,7 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
         <tbody>
           {rows.map((row) => [
             <PinRowView key={row.key} row={row} sig={JSON.stringify(row)} conns={conns} connsKey={connsKey} occ={occupancy} occKey={occKey} shared={rowShared} spliceKey={spliceKey}
-              armed={!lazy ? "all" : armedKey === `${row.key}|A` ? "A" : armedKey === `${row.key}|B` ? "B" : null} />,
+              armed={!lazy ? "all" : armedSide(armed, row.key)} />,
             (row.cells.A.value === "lug" || row.cells.B.value === "lug") && <tr key={`${row.key}-lugs`}><td colSpan={5}>
               {endDetails?.(row, "A")}{endDetails?.(row, "B")}
             </td></tr>,

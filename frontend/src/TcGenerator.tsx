@@ -102,6 +102,7 @@ import {
   type GenData,
   type GenState,
   type OpSpec,
+  type OpTimes,
   type RulesChange,
   type Side, type WireEnd,
   type SpliceMethod,
@@ -303,6 +304,16 @@ async function readRefs(): Promise<Refs> {
     coaxCards: coaxCards?.cards || [],
     archived: archivedSetOf(templates?.items || [], op?.records || []),
   };
+}
+
+/** Время, введённое технологом, привязано к операции: на чём она делается и сколько (ключ операции идёт по стороне, а не по
+ *  разъёму или трубке — сменился разъём, терминал или число «× N», это уже другая работа). Прочие правки отпечаток не меняют. */
+type StampedTimes = OpTimes & { fp?: string };
+export function opFingerprint(spec: OpSpec, endpoints: Endpoint[]): string {
+  const ends = [...new Set([spec.epId, ...(spec.epIds || []), ...(spec.crimpEpIds || []), ...(spec.crimpEpIdsB || [])].filter((id): id is string => !!id))]
+    .map((id) => { const ep = endpoints.find((item) => item.id === id); return [id, ep?.connId, ep?.termId, ep?.method, ep?.double]; });
+  return JSON.stringify([spec.label, ends, spec.units, spec.stripCount, spec.tutCount, spec.wireUnits, spec.potEnds, spec.lugEnds, spec.cutUnits,
+    spec.parts?.map((part) => [part.art, part.qty]), spec.machine]);
 }
 
 /** Правка состава КБ из генератора: добавить строку технолога, убрать её, отдать новый состав наверх. */
@@ -855,16 +866,22 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const borrowed = new Set(ops.map((spec) => spec.tmplFrom).filter(Boolean));
     const dropped: string[] = [];
     const notes: string[] = [];
-    for (const [key, own] of Object.entries(S.times)) {
+    const stamp: Record<string, string> = {};
+    for (const [key, own] of Object.entries(S.times) as Array<[string, StampedTimes]>) {
       const spec = present.get(key);
       if (!spec && borrowed.has(key)) continue;
       const name = spec?.label || opLabels.current[key] || "операция";
-      if (!spec) { dropped.push(key); notes.push(`«${name}»: операции больше нет в сборке — введённое время снято`); }
-      else if (own.tmpl !== gen.opRow(spec).templateId) { dropped.push(key); notes.push(`«${name}»: сменилась карточка — время взято из БД.ОП, введённое снято`); }
+      if (!spec) { dropped.push(key); notes.push(`«${name}»: операции больше нет в сборке — введённое время снято`); continue; }
+      if (own.tmpl !== gen.opRow(spec).templateId) { dropped.push(key); notes.push(`«${name}»: сменилась карточка — время взято из БД.ОП, введённое снято`); continue; }
+      const print = opFingerprint(spec, S.endpoints);
+      // Время из прежнего снимка без отпечатка принимается за верное и получает его сейчас.
+      if (own.fp === undefined) stamp[key] = print;
+      else if (own.fp !== print) { dropped.push(key); notes.push(`«${name}»: изменились разъём, терминал или число — время взято из БД.ОП, введённое снято`); }
     }
-    if (!dropped.length) return;
-    setS((current) => ({ ...current, times: Object.fromEntries(Object.entries(current.times).filter(([key]) => !dropped.includes(key))) }));
-    setDroppedTimes((current) => [...new Set([...current, ...notes])]);
+    if (!dropped.length && !Object.keys(stamp).length) return;
+    setS((current) => ({ ...current, times: Object.fromEntries(Object.entries(current.times).filter(([key]) => !dropped.includes(key))
+      .map(([key, own]) => [key, key in stamp ? { ...own, fp: stamp[key] } as StampedTimes : own])) }));
+    if (notes.length) setDroppedTimes((current) => [...new Set([...current, ...notes])]);
   }, [S.times, ops, refs]); // eslint-disable-line react-hooks/exhaustive-deps
   const routeOps = useMemo<RouteOp[]>(() => {
     const codeOf = (title: string) => (title.includes("|") ? title.split("|")[0].trim() : "");
@@ -1622,7 +1639,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const row = gen.opRow(spec);
     const code = cards.byId.get(row.templateId)?.code || "";
     const groups = reworkTab ? cards.groups.map(([label, items]): [string, CardOption[]] => [label, items.filter((item) => reworkTemplateFits(spec.type, item.code))]).filter(([, items]) => items.length) : cards.groups;
-    const setTime = (key: "tPrep" | "tOp" | "tMachine", value: string) => setS((current) => ({ ...current, times: { ...current.times, [spec.opKey]: { ...row.times, [key]: value } } }));
+    const setTime = (key: "tPrep" | "tOp" | "tMachine", value: string) => setS((current) => ({ ...current, times: { ...current.times, [spec.opKey]: { ...row.times, [key]: value, fp: opFingerprint(spec, current.endpoints) } as StampedTimes } }));
     return <div className={row.templateId ? "op-row" : "op-row is-off"} key={spec.opKey}>
       <span className="op-num">{number}</span>
       <div className="op-name"><span className="op-title">{spec.label}</span>{code && <small className="op-code">{code}</small>}</div>

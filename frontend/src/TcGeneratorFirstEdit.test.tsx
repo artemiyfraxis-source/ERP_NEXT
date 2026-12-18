@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { GeneratorPane } from "./ProjectEtk";
 import { kitsetsApi, type KitsetBom, type Principal, type ProjectTechcard } from "./api";
@@ -61,7 +61,14 @@ it("первая правка применяется и у ещё не заве�
   const length = await screen.findByLabelText("Длина по чертежу");
   fireEvent.change(length, { target: { value: "35" } });
   expect(length).toHaveValue("35");
+  // Отметка «тронуто» ставится после события (таймер) и перерисовывает родителя; правка после этого тоже не теряется.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(length).toHaveValue("35");
   fireEvent.change(length, { target: { value: "350" } });
   expect(length).toHaveValue("350");
-  await waitFor(() => expect(made.mock.calls.length).toBeLessThanOrEqual(1));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); });
+  expect(length).toHaveValue("350");
+  fireEvent.change(length, { target: { value: "3500" } });
+  expect(length).toHaveValue("3500");
+  expect(made.mock.calls.length).toBeLessThanOrEqual(1);
 });
