@@ -110,13 +110,14 @@ function PinsTable({ rows, link, title, contact = "", ambiguous = "", note = "" 
 function GroupEndsTable({ rows }: { rows: GroupEndRow[] }) {
   const ends = new Set(rows.map((row) => row.label)).size;
   const cell = (value: string) => (value || <span className="etk-st-gap">{ETK_GAP}</span>);
+  const anyOther = rows.some((row) => row.other);
   return <section className="etk-st-box etk-st-group">
     <h4>Концы операции × {ends}<span className="etk-st-count">{etkGroupTitleTail(rows.length)}</span></h4>
     <div className="etk-st-group-cols">{etkGroupColumns(rows).map((column, at) => <table key={at} className="etk-st-table etk-st-group-table">
-      <thead><tr><th scope="col">Обозначение</th><th scope="col">Провод</th><th scope="col" className="num">Контакт</th></tr></thead>
+      <thead><tr><th scope="col">Обозначение</th><th scope="col">Провод</th><th scope="col" className="num">Контакт</th>{anyOther && <th scope="col">Другой конец</th>}</tr></thead>
       <tbody>{column.map((block, b) => block.rows.map((row, i) => <tr key={`${b}:${i}`} className={i === 0 ? "etk-st-group-first" : undefined}>
         {i === 0 && <th scope="rowgroup" rowSpan={block.rows.length} className="etk-st-group-label">{cell(block.label)}</th>}
-        <td>{cell(row.wire)}</td><td className="num"><b>{cell(row.pin)}</b></td>
+        <td>{cell(row.wire)}</td><td className="num"><b>{cell(row.pin)}</b></td>{anyOther && <td><b>{cell(row.other)}</b></td>}
       </tr>))}</tbody>
     </table>)}</div>
   </section>;

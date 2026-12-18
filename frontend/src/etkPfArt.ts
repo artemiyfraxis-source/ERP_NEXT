@@ -240,7 +240,7 @@ export type PfBranch = {
   colors?: string[];
   twist: { pairs: string[][]; pitch: string } | null;
   braid: { label: string; len: string; sleeve?: "braid" | "tube" | "corrugated" } | null; wrap: { label: string; len: string } | null;
-  sleeve: { label: string; heat: boolean } | null; marks: Array<{ text: string; place: string }>;
+  sleeve: { label: string; heat: boolean; cups?: number } | null; marks: Array<{ text: string; place: string }>;
 };
 
 /** Надписи меток из строки генератора: «Надеть маркировку X4 «A6» — «A6», «A7»» → ["A6", "A7"]. */
@@ -290,8 +290,10 @@ export function pfBranch(operations: Row[], source: (operation: Row) => Row, con
       branch.wrap ??= { label: material({ art: own.wrapArt }) || material(parts[0] ?? {}) || "Лента", len: mmText(own.wrapLen) || perUnit(parts[0] ?? {}, batch) };
     }
     if (kind === "tube") {
-      const label = str(own.tutArt) || material(parts[0] ?? {}) || str(own.tutName);
-      branch.sleeve = { label: label || branch.sleeve?.label || "Термоусадка", heat: (branch.sleeve?.heat ?? false) || operation.type === "heatTut" };
+      // ТУТ на каждой чашке (правила 17.12: «Усадка ТУТ — 78 шт»): не одна трубка на тыле разъёма — число и материал берутся из операции.
+      const cups = num(own.tutCount) > 1 ? num(own.tutCount) : 0;
+      const label = str(own.tutArt) || material(parts[0] ?? {}) || str(own.tutName) || (cups ? str(obj(rows(obj(operation.fields).shrinkMaterials)[0]).article || obj(rows(obj(operation.fields).shrinkMaterials)[0]).name) : "");
+      branch.sleeve = { label: label || branch.sleeve?.label || "Термоусадка", heat: (branch.sleeve?.heat ?? false) || operation.type === "heatTut", ...(cups ? { cups } : {}) };
     }
     if (kind === "mark") {
       const marks = rows(obj(operation.fields).marks).filter((mark) => str(mark.text).trim());
@@ -401,7 +403,7 @@ export function pfBranchSvg(branch: PfBranch): string {
     const tx = faceRight + 6;
     body += `<rect data-part="sleeve" x="${sleeveX.toFixed(1)}" y="${cy - 20}" width="${sleeveW}" height="40" rx="10" fill="#2f3b40" opacity=".96" stroke="${INK}" stroke-width="1.2"/>` +
       `<text x="${tx.toFixed(1)}" y="${cy + 70}" font-size="17" font-weight="700" fill="${INK}">${esc(cut(branch.sleeve.label, 16))}</text>` +
-      `<text x="${tx.toFixed(1)}" y="${cy + 88}" font-size="15" fill="${MUTED}">${branch.sleeve.heat ? "усажена на разъёме" : "у разъёма"}</text>`;
+      `<text x="${tx.toFixed(1)}" y="${cy + 88}" font-size="15" fill="${MUTED}">${branch.sleeve.cups ? `${branch.sleeve.cups} шт — на каждой чашке` : branch.sleeve.heat ? "усажена на разъёме" : "у разъёма"}</text>`;
   };
   const drawMarks = (from: number): number => {
     let mx = from;

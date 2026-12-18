@@ -486,6 +486,50 @@ def _sleeve_length_text(lengths: Sequence[Decimal]) -> str:
     return f"L {', '.join(f'{_format(length)} мм' for length in lengths)}"
 
 
+def _trunk_gap(op: Mapping[str, Any]) -> dict[str, str]:
+    """The trunk tube's end offsets from the connectors of sides А and В, mm, as the generator sends them (`trunkGap`, G5); only the
+    numbers greater than zero."""
+    gap = op.get("trunkGap")
+    if not isinstance(gap, Mapping):
+        return {}
+    return {side: _format(_decimal(gap.get(side))) for side in ("A", "B") if _decimal(gap.get(side)) > 0}
+
+
+def _trunk_gap_text(op: Mapping[str, Any]) -> str:
+    """«торец со стороны А — на 400 мм от разъёмов стороны А, со стороны В — на 200 мм» (one side given — the other «нет в карте»);
+    nothing sent — "": the steps keep «по чертежу», as before rules 5."""
+    gap = _trunk_gap(op)
+    if not gap:
+        return ""
+    return "; ".join(f"торец со стороны {name} — " + (f"на {gap[key]} мм от разъёмов стороны {name}" if key in gap else "расстояние нет в карте")
+                     for key, name in (("A", "А"), ("B", "В")))
+
+
+_LONG_LENGTH_KD = "длина — по КД"
+_LONG_PLACE = re.compile(r"^Установить трубку на расстоянии от разъёма или от метки по чертежу, измерить рулеткой\.?$")
+_LONG_CHECK = "положение и длина трубки — по КД"
+
+
+def _long_tube_card_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rules 5: a trunk or branch tube of the card INS_TUT_long keeps the card's own steps (its time is per metre, its text is about a
+    long tube) and says what the config knows: the length in the first check, the end offsets from the connectors of sides А and В in
+    the placing step and in the control (`trunkGap`). Nothing sent — the card's wording («по чертежу», «по КД») stays, so one sheet
+    never gives a number and «по чертежу» for the same thing."""
+    length = _decimal(op.get("wrapLen"))
+    gap = _trunk_gap_text(op)
+    out = []
+    for step in steps:
+        text = str(step.get("text") or "")
+        if length > 0:
+            text = text.replace(_LONG_LENGTH_KD, f"длина {_format(length)} мм", 1)
+        if gap and _LONG_PLACE.match(text):
+            text = f"Установить трубку: {gap}, измерить рулеткой."
+        if gap and step.get("kind") == "Контроль":
+            text = text.replace(_LONG_CHECK, (f"длина трубки {_format(length)} мм" if length > 0 else "длина трубки") + f", положение: {gap}", 1)
+        out.append({**step, "text": text})
+    return out
+
+
 def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """«Ход операции» of a PVC tube (its own set: the INS_TUT / CUT_TUT_long cards speak of heat-shrink tubes) and of a
     corrugated tube put on without its own cut (the INS_гофра card does not cut). A braid keeps its card. The length the
@@ -520,6 +564,7 @@ def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[di
         ]
     else:
         # «Трубка ТВ-50 ПВХ 8мм (кембрик) чёрная» → «ТВ-50 ПВХ 8мм (кембрик) чёрная»: the step says «трубки» itself.
+        gap_text = _trunk_gap_text(op)
         material = re.sub(r"^\s*трубк[аи]\s+", "", str(op.get("wrapName") or op.get("wrapArt") or ""), flags=re.IGNORECASE).strip()
         noun = _tube_genitive(material)
         piece = (f" {material}" if material else "") + (f", {length}" if lengths else "")
@@ -529,10 +574,11 @@ def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[di
         work += [
             ("Операция", f"Надеть {'отрезок ' if op.get('wrapCut') else ''}{noun}{piece} на жгут со свободного конца, до "
                          "монтажа второго конца, без перекрута и натяжения проводов.", "" if lengths else "по КД"),
-            ("Операция", "Расположить трубку на жгуте по чертежу: положение и длину участка — рулеткой.", tolerance or "по КД"),
+            ("Операция", (f"Расположить трубку на жгуте: {gap_text}: положение и длину участка — рулеткой." if gap_text
+                          else "Расположить трубку на жгуте по чертежу: положение и длину участка — рулеткой."), tolerance or "по КД"),
             ("Операция", PVC_TUBE_NO_HEAT, ""),
-            ("Контроль", (f"Контролировать: длина трубки {length} — рулеткой; положение на жгуте — по чертежу; " if lengths
-                          else "Контролировать: длина трубки — нет в карте, положение — по чертежу; ")
+            ("Контроль", (f"Контролировать: длина трубки {length} — рулеткой; положение на жгуте — {gap_text or 'по чертежу'}; " if lengths
+                          else f"Контролировать: длина трубки — нет в карте, положение — {gap_text or 'по чертежу'}; ")
              + "трубка без надрывов, проколов и заломов; изоляция проводов не повреждена.", tolerance or "по КД"),
         ]
     return [{"number": str(index), "kind": kind_, "text": text, "tolerance": tolerance_}
@@ -1688,6 +1734,17 @@ MATERIAL_TYPES = {"lace": "нить", "pot": "компаунд"}
 _UNITS = {"м": "М.", "м.": "М.", "m": "М.", "шт": "Шт.", "шт.": "Шт.", "pcs": "Шт."}
 
 
+SHEET_RULES = 5  # genRules, с которых листы G5: фаза меток, другой конец «× N», бандаж с концом трубки
+
+
+def _sheet_rules(config: Mapping[str, Any]) -> bool:
+    """The card was built by generator rules 5 or later (`build_config.genRules`); older cards keep their sheets."""
+    try:
+        return int(config.get("genRules") or 0) >= SHEET_RULES
+    except (TypeError, ValueError):
+        return False
+
+
 def _group_ids(op: Mapping[str, Any]) -> list[str]:
     """The ends of an operation «× N» (`epIds`, ≥ 2 distinct ids); [] — an ordinary operation on one end."""
     if op.get("type") not in GROUP_TYPES:
@@ -1698,7 +1755,7 @@ def _group_ids(op: Mapping[str, Any]) -> list[str]:
 
 def _group_rows(op: Mapping[str, Any]) -> list[dict[str, str]]:
     """`groupEnds` as sent: one row per wire end — end id, designation, wire, contact."""
-    return [{key: str(item.get(key) or "").strip() for key in ("epId", "label", "wire", "pin")}
+    return [{key: str(item.get(key) or "").strip() for key in ("epId", "label", "wire", "pin", "other")}
             for item in _list(op.get("groupEnds")) if isinstance(item, Mapping)]
 
 
@@ -1716,8 +1773,11 @@ def _pot_rows(op: Mapping[str, Any]) -> list[dict[str, str]]:
 
 
 def _group_ends(op: Mapping[str, Any]) -> list[dict[str, str]]:
-    """The table of a grouped operation on the sheet: designation, wire, contact."""
-    return [{key: row[key] for key in ("label", "wire", "pin")} for row in _group_rows(op)]
+    """The table of a grouped operation on the sheet: designation, wire, contact and, when the generator names it (rules 5),
+    the other end of the wire («X7:3»)."""
+    rows = _group_rows(op)
+    keys = ("label", "wire", "pin", "other") if any(row["other"] for row in rows) else ("label", "wire", "pin")
+    return [{key: row[key] for key in keys} for row in rows]
 
 
 def _group_problems(op: Mapping[str, Any]) -> list[str]:
@@ -1737,7 +1797,18 @@ def _group_problems(op: Mapping[str, Any]) -> list[str]:
     empty = sum(1 for row in rows if not (row["label"] and row["wire"] and row["pin"]))
     if empty:
         problems.append(f"строк без обозначения, провода или контакта — {empty}")
+    problems.extend(_other_unclear(op))
     return problems
+
+
+def _other_unclear(op: Mapping[str, Any]) -> list[str]:
+    """The generator could not tell the other end of some wires (one cup for several wires that do not match the links, a
+    contact that is not a number): the cell is empty and this says why — the sheet never guesses."""
+    try:
+        count = int(op.get("otherUnclear") or 0)
+    except (TypeError, ValueError):
+        return []
+    return [f"у {count} проводов другой конец не определён (общая чашка или связь неоднозначна) — проверьте соединения в генераторе"] if count > 0 else []
 
 
 def _pin_numbers(text: str) -> set[int]:
@@ -1846,6 +1917,8 @@ def _shape_fields(op: Mapping[str, Any]) -> dict[str, Any]:
         fields["lace"] = {"places": int(_places(op)), "end": str(op.get("end") or "").strip(),
                           "distanceMm": _format(op.get("distanceMm")) if _decimal(op.get("distanceMm")) > 0 else "",
                           "material": name}
+        if op.get("laceNoDistance") is True and not fields["lace"]["distanceMm"]:
+            fields["lace"]["distanceText"] = "нет в карте"  # правила 5: расстояния нет в карте — лист не ссылается на чертёж
         if (cover := _lace_cover(op)) is not None:
             fields["lace"]["cover"] = cover
     if op.get("type") == "pot":
@@ -1855,6 +1928,8 @@ def _shape_fields(op: Mapping[str, Any]) -> dict[str, Any]:
             fields["groupEnds"] = _group_ends(op)
     if (bundle := _shield_bundle(op)) is not None:
         fields["shieldBundle"] = bundle
+    if gap := _trunk_gap(op):
+        fields["trunkGap"] = gap  # правила 5: отступы торцов трубки на ствол от разъёмов сторон А и В — лист и рисунок называют их
     return fields
 
 
@@ -1911,6 +1986,7 @@ def _shape_warnings(op: Mapping[str, Any], config: Mapping[str, Any], position: 
             warnings.append(f"{head}: мест {_format(_places(op))}, а залитых концов в таблице {ends} — проверьте места заливки")
         if any(not (row["label"] and row["wire"]) for row in rows):
             warnings.append(f"{head}: в таблице залитых концов строка без обозначения или провода")
+        warnings.extend(f"{head}: {problem}" for problem in _other_unclear(op))
     if (bundle := _shield_bundle(op)) is not None:
         if not bundle["method"]:
             warnings.append(f"{head}: способ присоединения оплёток экранов к контактам {bundle['contacts'] or NOT_SET} не задан — "
@@ -2030,6 +2106,8 @@ def _housing_steps(steps: list[dict[str, Any]], op: Mapping[str, Any]) -> list[d
 _HOOD_ON_CHECK = re.compile(r"^Проверить, что детали кожуха[^.]*надеты на кабель до заделки контактов\.?$")
 _HOOD_ASSEMBLE = re.compile(r"^Собрать кожух:\s*")
 _HOOD_SCREEN = re.compile(r"^Подключить экран кабеля к зажиму кожуха[^.]*\.?$")
+_HOOD_PLAIN_CLAMP = re.compile(r"установить кабельный зажим \(разгрузку натяжения\) на оболочку кабеля")
+_HOOD_PLAIN_CHECK = re.compile(r"экран подключён, кожух собран")
 _HOOD_PUT_ON_SOLDER = re.compile(r"\s+и детали кожуха, надеваемые на кабель")
 _HOOD_ON_DEFECT = re.compile(r"4\.7\.2 Детали кожуха не надеты до заделки;\s*")
 
@@ -2038,9 +2116,16 @@ def _hood_steps(card: dict[str, Any], steps: list[dict[str, Any]], op: Mapping[s
     """Split hood and braids to contacts in the hood assembly and the soldering of its connector."""
     split = op.get("hoodSplit") is True
     contacts = str(op.get("braidContacts") or "").strip()
+    plain = op.get("hoodPlain") is True  # правила 5: монтажные провода — экрана и оболочки нет
     out = []
     for step in steps:
         text = str(step.get("text") or "")
+        if op.get("type") == "insHousing" and split and plain and _HOOD_SCREEN.match(text):
+            continue
+        if op.get("type") == "insHousing" and split and plain and "кабельный зажим" in text and step.get("kind") == "Операция":
+            text = _HOOD_PLAIN_CLAMP.sub("кабельный зажим (если он есть в комплекте) — на пучок проводов, оболочки у проводов нет", text)
+        if op.get("type") == "insHousing" and split and plain and step.get("kind") == "Контроль" and "экран подключён" in text:
+            text = _HOOD_PLAIN_CHECK.sub("кожух собран", text).replace("кабель закреплён зажимом за оболочку", "пучок закреплён зажимом")
         if op.get("type") == "insHousing" and split and _HOOD_ON_CHECK.match(text):
             text = "Кожух разъёмный (две половины): до пайки на кабель не надевается — проверить комплект: половины кожуха, кабельный зажим, винты."
         elif op.get("type") == "insHousing" and split and _HOOD_ASSEMBLE.match(text):
@@ -2070,7 +2155,8 @@ def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
     if op.get("type") == "lace":
         values = _shape_fields(op)["lace"]
         text = (f"Места бандажа — {values['places'] or NOT_SET}: {values['end'] or 'по чертежу'}"
-                + (f"; от торца — {values['distanceMm']} мм" if values["distanceMm"] else "") + f". Нить — {name}.")
+                + (f"; от торца — {values['distanceMm']} мм" if values["distanceMm"]
+                   else f"; расстояние от торца — {values['distanceText']}" if values.get("distanceText") else "") + f". Нить — {name}.")
         steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])
         if (cover := _lace_cover(op)) is not None:
             steps = _lace_cover_steps(steps, cover, values["places"])
@@ -2082,6 +2168,8 @@ def _shape_steps(card: dict[str, Any], op: Mapping[str, Any]) -> None:
         steps = _numbered([{"number": "", "kind": "Операция", "text": text, "tolerance": ""}, *steps])
     if op.get("hoodSplit") is True or op.get("braidContacts"):
         steps = _hood_steps(card, steps, op)
+        if op.get("hoodPlain") is True:
+            steps = _numbered(steps)
     if _housing_on(op):
         # «Надеть детали корпуса» (генератор, правила 3): текст о деталях корпуса, не о трубках карты INS_TUT.
         steps = _housing_steps(steps, op)
@@ -3311,6 +3399,10 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
         fields["noTooling"] = True
     if (operation_type == "insMark" or _kd_print(op) or _kit_mark_print(op)) and _kd_marks(_mark_items(op)):
         fields["marks"] = _mark_rows(op, config)
+        # Правила генератора 5 (G5): фаза меток пишется в лист — иначе «Печать маркировки» по слову «Установка» в названии карты
+        # читается как монтаж и велит надевать метки. Карты прежних правил сохраняют прежний вид листа.
+        if _sheet_rules(config) and op.get("markPhase") in {"print", "install"}:
+            fields["markPhase"] = op["markPhase"]
     elif _mark_fit(op):
         # Its own key, not `marks`: label printing and serial numbers read `marks` of every operation, and these labels are
         # already there in the print operation — the fitting table must not count them a second time.
@@ -4533,7 +4625,7 @@ def _typed_operation(
         "result": _result_rows(op, config, result, is_last, single, manual=manual) if result_rows is None else result_rows,
         "result_label": "Изделие" if is_last else "Полуфабрикат",
         "time": _time(op, config, single),
-        "times": _times(op),
+        "times": _times(op, config),
         "fields": fields,
     }
     if op.get("opKey") and not manual:
@@ -4591,7 +4683,9 @@ def _typed_operation(
     if operation["card"] is not None and code.strip() == XT90_SOLDER_CODE:
         operation["card"]["steps"] = _xt90_no_vice(operation["card"]["steps"])
     if operation["card"] is not None and _sleeve_kind(op) in {"tube", "corrugated"}:
-        operation["card"]["steps"] = _sleeve_steps(op, operation["card"]["steps"])
+        operation["card"]["steps"] = (_long_tube_card_steps(op, operation["card"]["steps"])
+                                      if _sheet_rules(config) and code.strip() == "INS_TUT_long" and op.get("type") == "insWrap" and _sleeve_kind(op) == "tube"
+                                      else _sleeve_steps(op, operation["card"]["steps"]))
         _sleeve_tools(operation["card"]["tooling"], op)
         if op.get("type") == "insWrap":
             operation["card"]["defects"] = SLEEVE_DEFECTS[_sleeve_kind(op)]
@@ -4736,9 +4830,22 @@ def _operation_issues(op: Mapping[str, Any], config: Mapping[str, Any], code: st
     return issues
 
 
-def _times(op: Mapping[str, Any]) -> dict[str, str]:
-    return {name: "" if op.get(key) is None else str(op[key]) for name, key in (
+CUT_TIME_TYPES = frozenset({"cutWire", "cutWireStrip", "cutWireCrimp", "cutTut", "cutTutLong"})
+
+
+def _times(op: Mapping[str, Any], config: Mapping[str, Any] | None = None) -> dict[str, str]:
+    times = {name: "" if op.get(key) is None else str(op[key]) for name, key in (
         ("operation_seconds", "tOp"), ("setup_seconds", "tPrep"), ("machine_seconds", "tMachine"))}
+    # Правила 5: у резки «время операции» — норма БД.ОП на один отрез, а «на партию» считается по скорости станка; шапка листа называет
+    # обе цифры по смыслу, а не «на шт.» рядом с суммой, с которой оно не сходится.
+    if config is not None and _sheet_rules(config) and str(op.get("type") or "") in CUT_TIME_TYPES:
+        times["each_label"] = "на отрез"
+        times["batch_label"] = "на партию (по скорости станка)"
+    # Правила 5: у «Погонной» операции (длинная трубка) время на штуку в шапке — от длины по узлам строки БД.ОП (33 с на 1400 мм), а не запасное
+    # «время операции» строки, с которым итог на партию не сходился.
+    if config is not None and _sheet_rules(config) and (seconds := _long_tube_seconds(op)) is not None:
+        times["operation_seconds"] = _format(seconds)
+    return times
 
 
 def _physical_topology(config: Mapping[str, Any]) -> dict[str, Any]:

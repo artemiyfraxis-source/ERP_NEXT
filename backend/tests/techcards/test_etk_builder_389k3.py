@@ -496,3 +496,135 @@ def test_a_split_hood_is_closed_around_the_soldered_connector_and_braids_stay_on
 def test_a_hood_without_the_new_fields_keeps_the_card_text():
     operation = build_etk(config(hood()), [HOOD_CARD])["operations"][0]
     assert texts(operation) == [step.text for step in HOOD_CARD.steps]
+
+
+# ── Листы G5 (18.12.2026, правила генератора 5): другой конец «× N», фаза меток, бандаж без числа, кожух без экрана ──
+
+def test_the_other_end_of_a_wire_is_on_the_sheet_only_when_the_generator_names_it():
+    ends = [{"epId": f"B{index}", "label": f"X{index}", "wire": WIRE, "pin": "1", "other": f"X7:{index}"} for index in range(1, 5)]
+    named = build(grouped(groupEnds=ends))["operations"][0]
+    assert named["fields"]["groupEnds"] == [{"label": f"X{index}", "wire": WIRE, "pin": "1", "other": f"X7:{index}"} for index in range(1, 5)]
+    assert "other" not in build(grouped())["operations"][0]["fields"]["groupEnds"][0]  # прежняя карта: три поля, как были
+
+
+def test_the_mark_phase_is_on_the_sheet_only_for_rules_5():
+    marks = [{"text": "X1", "target": "X1", "name": "Хлястик", "qty": 1}]
+    mark = {"type": "insMark", "opKey": "printMarks", "markPhase": "print", "marks": marks, "tOp": "3"}
+    old = build_etk(config(mark), CARDS)["operations"][0]
+    new = build_etk({**config(mark), "genRules": 5}, CARDS)["operations"][0]
+    assert "markPhase" not in old["fields"]
+    assert new["fields"]["markPhase"] == "print"
+
+
+def test_a_lace_without_distance_says_it_is_not_in_the_card_when_the_generator_says_so():
+    operation = build(solder(), lace(distanceMm="", laceNoDistance=True))["operations"][1]
+    assert operation["fields"]["lace"]["distanceMm"] == "" and operation["fields"]["lace"]["distanceText"] == "нет в карте"
+    assert "расстояние от торца — нет в карте" in texts(operation)[0]
+    plain = build(solder(), lace(distanceMm=""))["operations"][1]
+    assert "distanceText" not in plain["fields"]["lace"] and "расстояние" not in texts(plain)[0]
+
+
+def test_a_plain_wire_hood_says_nothing_of_a_screen_or_a_sheath():
+    card_ = card("housing-plain", "INS_housing_DB/DH/СНП",
+                 ("Операция", "Подключить экран кабеля к зажиму кожуха по чертежу."),
+                 ("Операция", "Собрать кожух: уложить провода без перекручивания и защемления, установить кабельный зажим (разгрузку натяжения) на оболочку кабеля."),
+                 ("Контроль", "Проверить собранный соединитель: экран подключён, кожух собран, винты затянуты, кабель закреплён зажимом за оболочку."))
+    operation = build_etk(config(hood(templateId="housing-plain", hoodSplit=True, hoodPlain=True)), [card_])["operations"][0]
+    steps = texts(operation)
+    assert len(steps) == 2 and [step["number"] for step in operation["card"]["steps"]] == ["1", "2"]
+    joined = " ".join(steps)
+    assert "экран" not in joined.lower() and "оболочк" not in joined.replace("оболочки у проводов нет", "")
+    assert "на пучок проводов" in steps[0] and "пучок закреплён зажимом" in steps[1]
+    kept = build_etk(config(hood(templateId="housing-plain", hoodSplit=True)), [card_])["operations"][0]
+    assert "экран" in " ".join(texts(kept)).lower()  # без hoodPlain — как было
+
+
+def test_an_undecidable_other_end_is_a_warning_never_a_guess():
+    document = build(grouped(otherUnclear=2))
+    assert any("«× 4»" in warning and "у 2 проводов другой конец не определён" in warning for warning in document["warnings"])
+    assert not any("другой конец" in warning for warning in build(grouped())["warnings"])
+    potted = build(pot(groupEnds=[{"epId": "A1", "label": "X1", "wire": WIRE, "pin": "1", "other": ""}], places=1, otherUnclear=1))
+    assert any("другой конец не определён" in warning for warning in potted["warnings"])
+
+
+def trunk_tube(**extra: Any) -> dict[str, Any]:
+    return {"type": "insWrap", "opKey": "trunk", "templateId": "ins-tut", "opNum": "INS_TUT", "tOp": "30", "wrapKind": "tube", "wrapCut": True,
+            "wrapArt": "ТВ-40 12мм", "wrapName": "ТВ-40 12мм", "wrapLen": "1400", "label": "Надеть трубку ПВХ на ствол", **extra}
+
+
+def test_the_trunk_tube_names_its_end_offsets_when_the_generator_sends_them():
+    operation = build(trunk_tube(trunkGap={"A": "400", "B": "200"}))["operations"][0]
+    assert operation["fields"]["trunkGap"] == {"A": "400", "B": "200"}
+    joined = " ".join(texts(operation))
+    assert "торец со стороны А — на 400 мм от разъёмов стороны А; торец со стороны В — на 200 мм от разъёмов стороны В" in joined
+    one = build(trunk_tube(trunkGap={"A": "400", "B": ""}))["operations"][0]
+    assert "торец со стороны В — расстояние нет в карте" in " ".join(texts(one))
+    plain = build(trunk_tube())["operations"][0]
+    assert "trunkGap" not in plain["fields"] and "по чертежу" in " ".join(texts(plain)) and "торец" not in " ".join(texts(plain))
+
+
+def test_a_cut_sheet_names_both_times_by_meaning_only_for_rules_5():
+    cut = {"type": "cutWire", "opKey": "cutWire", "templateId": "sdr-pin", "opNum": "SDR_PIN", "tOp": "6.5", "tPrep": "600", "tMachine": "6.5"}
+    old = build_etk(config(cut), CARDS)["operations"][0]["times"]
+    new = build_etk({**config(cut), "genRules": 5}, CARDS)["operations"][0]["times"]
+    assert "each_label" not in old and "batch_label" not in old
+    assert new["each_label"] == "на отрез" and new["batch_label"] == "на партию (по скорости станка)"
+    assert "each_label" not in build_etk({**config(solder()), "genRules": 5}, CARDS)["operations"][0]["times"]  # не резка
+
+
+LONG_CARD = card("ins-tut-long", "INS_TUT_long",
+                 ("Операция", "Проверить отрезок трубки: длина — по КД, торцы без заусенцев и острых кромок, срез ровный."),
+                 ("Операция", "Собрать провода в ровный жгут без перекрещивания."),
+                 ("Операция", "Надеть трубку на жгут со свободного конца без перекрута и растяжения трубки."),
+                 ("Операция", "Установить трубку на расстоянии от разъёма или от метки по чертежу, измерить рулеткой."),
+                 ("Контроль", "Контролировать: положение и длина трубки — по КД; трубка без надрывов, проколов, складок и перекрута."))
+
+
+def long_tube(**extra: Any) -> dict[str, Any]:
+    return trunk_tube(templateId="ins-tut-long", opNum="INS_TUT_long", linearTiming={"rollSpeed": "0.05", "toolSeconds": "5", "toolOps": "1"}, **extra)
+
+
+def test_a_long_tube_keeps_the_cards_five_steps_and_the_offsets_do_not_contradict_the_card():
+    gap = {"A": "400", "B": "200"}
+    operation = build_etk({**config(long_tube(trunkGap=gap)), "genRules": 5}, [LONG_CARD])["operations"][0]
+    steps = texts(operation)
+    assert len(steps) == 5 and steps[0].startswith("Проверить отрезок трубки: длина 1400 мм,")
+    assert steps[3] == "Установить трубку: торец со стороны А — на 400 мм от разъёмов стороны А; торец со стороны В — на 200 мм от разъёмов стороны В, измерить рулеткой."
+    assert "положение: торец со стороны А — на 400 мм" in steps[4] and "по КД" not in steps[4]
+    assert "по чертежу" not in steps[3]
+    # Без отступов слово карты остаётся целиком; до правил 5 — прежние шаги рукава.
+    plain = texts(build_etk({**config(long_tube()), "genRules": 5}, [LONG_CARD])["operations"][0])
+    assert plain[3].endswith("по чертежу, измерить рулеткой.") and len(plain) == 5
+    assert texts(build_etk(config(long_tube()), [LONG_CARD])["operations"][0]) != plain  # до правил 5 — прежние шаги рукава
+
+
+def test_a_long_tube_header_time_is_per_metre_only_for_rules_5():
+    new = build_etk({**config(long_tube()), "genRules": 5}, [LONG_CARD])["operations"][0]["times"]
+    old = build_etk(config(long_tube()), [LONG_CARD])["operations"][0]["times"]
+    assert float(new["operation_seconds"]) == 33.0 and old["operation_seconds"] == "30"
+
+
+def test_a_corrugated_tube_never_takes_the_long_tube_path():
+    corrugated = long_tube(wrapKind="corrugated", wrapArt="Гофра 16", wrapName="Гофра 16", wrapCut=False)
+    got = texts(build_etk({**config(corrugated), "genRules": 5}, [LONG_CARD])["operations"][0])
+    old = texts(build_etk(config(corrugated), [LONG_CARD])["operations"][0])
+    assert got == old  # свои шаги гофры, а не шаги карты длинной трубки
+    assert got[0].startswith("Отрезать гофру")  # шаг реза гофры — свой, шаги карты — как были (длина «по чертежу» не подставлена)
+    assert any(step.startswith("Проверить отрезок трубки: длина — по чертежу") for step in got)
+
+
+def test_an_old_rules_branch_tube_keeps_the_steps_of_main_to_the_letter():
+    """Issued cards (no `genRules`, PVC tube on a branch, card INS_TUT): the steps of the sleeve operation are exactly what `main` builds —
+    the offsets and the rules-5 wording are not behind a side door."""
+    branch = {"type": "insWrap", "opKey": "braidA1", "templateId": "ins-tut", "opNum": "INS_TUT", "tOp": "3", "side": "A", "wrapKind": "tube",
+              "wrapCut": True, "wrapArt": "ТВ-40 6мм", "wrapName": "ТВ-40 6мм", "wrapLen": "1400", "branch": "X1", "label": "Надеть трубку ПВХ X1"}
+    steps = [(step["kind"], step["text"], step["tolerance"]) for step in build(branch)["operations"][0]["card"]["steps"]]
+    assert steps == [
+        ("Операция", "Надеть отрезок трубки ПВХ ТВ-40 6мм, L 1400 мм на жгут со свободного конца, до монтажа второго конца, без перекрута и натяжения проводов.", ""),
+        ("Операция", "Расположить трубку на жгуте по чертежу: положение и длину участка — рулеткой.", "±10 мм"),
+        ("Операция", "Трубку не нагревать: трубка ПВХ не термоусаживаемая, торцы не обрабатываются.", ""),
+        ("Контроль", "Контролировать: длина трубки L 1400 мм — рулеткой; положение на жгуте — по чертежу; трубка без надрывов, проколов и заломов; изоляция проводов не повреждена.", "±10 мм"),
+    ]
+    # Отступов нет и правила 5 — то же слово «по чертежу» без лишнего двоеточия.
+    new = build_etk({**config(branch), "genRules": 5}, CARDS)["operations"][0]["card"]["steps"]
+    assert new[1]["text"] == "Расположить трубку на жгуте по чертежу: положение и длину участка — рулеткой."

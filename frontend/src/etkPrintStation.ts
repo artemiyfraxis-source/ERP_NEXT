@@ -83,8 +83,9 @@ function groupHtml(operation: Row): string {
   if (!rows.length) return "";
   const ends = new Set(rows.map((row) => row.label)).size;
   const cell = (value: string) => (value ? esc(value) : GAP);
-  const tables = etkGroupColumns(rows).map((column) => `<table class="t grp"><thead><tr><th>Обозн.</th><th>Провод</th><th class="n">Конт.</th></tr></thead><tbody>${
-    column.map((block) => block.rows.map((row, i) => `<tr>${i ? "" : `<td class="v" rowspan="${block.rows.length}">${cell(block.label)}</td>`}<td>${cell(row.wire)}</td><td class="n v">${cell(row.pin)}</td></tr>`).join("")).join("")}</tbody></table>`).join("");
+  const anyOther = rows.some((row) => row.other);
+  const tables = etkGroupColumns(rows).map((column) => `<table class="t grp"><thead><tr><th>Обозн.</th><th>Провод</th><th class="n">Конт.</th>${anyOther ? "<th>Другой конец</th>" : ""}</tr></thead><tbody>${
+    column.map((block) => block.rows.map((row, i) => `<tr>${i ? "" : `<td class="v" rowspan="${block.rows.length}">${cell(block.label)}</td>`}<td>${cell(row.wire)}</td><td class="n v">${cell(row.pin)}</td>${anyOther ? `<td class="v">${cell(row.other)}</td>` : ""}</tr>`).join("")).join("")}</tbody></table>`).join("");
   return `<section class="box"><h2>Концы операции × ${ends} · ${etkGroupTitleTail(rows.length)}</h2><div class="grpcols">${tables}</div></section>`;
 }
 

@@ -1432,11 +1432,11 @@ export function etkDrawSplitHood(operation: Row, ctx: FigContext = {}): string {
     // Кабель: зажим на оболочке у выхода кожуха, трубка ПВХ с зазором после кожуха.
     `<rect data-band="cable" x="266" y="${cy - 9}" width="460" height="18" fill="#2b2f31"/>` +
     `<rect data-part="clamp" x="240" y="${cy - 14}" width="22" height="28" rx="2" fill="#b9853a" stroke="#7a5a17"/>` +
-    `<text x="272" y="${cy + 30}" font-size="12">зажим на оболочку</text>` +
+    `<text x="272" y="${cy + 30}" font-size="12">${own.hoodPlain === true ? "зажим на пучок проводов" : "зажим на оболочку"}</text>` +
     `<rect data-band="tube" x="320" y="${cy - 13}" width="400" height="26" rx="6" fill="#e6ebee" fill-opacity=".85" stroke="#55666b"/>` +
     `<text x="520" y="${cy - 22}" text-anchor="middle" font-size="12.5">трубка на жгуте — кончается у кожуха</text>`;
   const y = cy + 92;
-  body += `<text x="40" y="${y}" font-size="13.5">Половины кожуха сложить вокруг распаянного разъёма; кабельный зажим — на оболочку кабеля.</text>` +
+  body += `<text x="40" y="${y}" font-size="13.5">${own.hoodPlain === true ? "Половины кожуха — вокруг распаянного разъёма; зажим — на пучок проводов." : "Половины кожуха сложить вокруг распаянного разъёма; кабельный зажим — на оболочку кабеля."}</text>` +
     (contacts ? `<text x="40" y="${y + 22}" font-size="13.5">Экран к зажиму не подключать: оплётки — на контактах <tspan font-weight="700">${esc(contacts)}</tspan>.</text>` : "");
   return svg(W, y + (contacts ? 34 : 12), body);
 }

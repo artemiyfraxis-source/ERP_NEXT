@@ -141,3 +141,20 @@ it("G1: without onWhere (form under the old rules) «Где» stays the plain te
   expect(screen.getByText("весь ствол")).toBeInTheDocument();
   expect(screen.queryByLabelText("Где слой 1")).toBeNull();
 });
+
+it("рукав на ствол: два поля отступа торцов от разъёмов сторон А и В пишутся в слой", () => {
+  const onFix = vi.fn();
+  const slot = { mat: "k1", kind: "braid" as const, len: "1400", where: "trunk" as const };
+  const props = {
+    slots: [slot, { mat: "", kind: "tape" as const, len: "" }], visible: 1, materials: [{ id: "k1", label: "ТВ-40 12мм" }], plan: [], branches: [], allOwn: false, summary: "",
+    onMat: vi.fn(), onKind: vi.fn(), onLen: vi.fn(), onFix, onBranchLen: vi.fn(), onWhere: vi.fn(),
+  };
+  const { rerender } = render(<WrapTable {...props} />);
+  fireEvent.change(screen.getByLabelText("Отступ трубки от разъёмов стороны А, слой 1"), { target: { value: "400" } });
+  expect(onFix).toHaveBeenLastCalledWith(0, { gapA: "400" });
+  fireEvent.change(screen.getByLabelText("Отступ трубки от разъёмов стороны В, слой 1"), { target: { value: "200" } });
+  expect(onFix).toHaveBeenLastCalledWith(0, { gapB: "200" });
+  // На ветви поля нет: отступ — только у рукава на ствол.
+  rerender(<WrapTable {...props} slots={[{ ...slot, where: undefined }, props.slots[1]]} />);
+  expect(screen.queryByLabelText("Отступ трубки от разъёмов стороны А, слой 1")).toBeNull();
+});

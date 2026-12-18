@@ -100,7 +100,7 @@ export function etkFigLace(operation: Row): string {
   s += `<line x1="${first + 30}" y1="${y - 76}" x2="${first + 6}" y2="${y - 36}" stroke="${MUTED}"/>` + text(first + 40, y - 80, "бандаж", "b");
   s += thread ? fitText(first + 40, y - 62, `нитки: ${thread}`, FIG_W - first - 60, "m") : chip(first + 40, y - 64, gapText("нитки"));
   let bottom = y + 110;
-  if (!distance) s += chip(tube ? tx1 : 400, y + 76, "расстояние — по чертежу", "calc");
+  if (!distance) s += chip(tube ? tx1 : 400, y + 76, `расстояние — ${str(lace.distanceText).trim() || "по чертежу"}`, "calc");
   else if (!tube) s += text(483, y + 76, `${distance} мм от места «где»`, "dim", "middle");
   if (n > spots.length) { s += text(16, bottom, `на рисунке — одно место; всего ${n} ${plural(n, ["место", "места", "мест"])}: ${where || "по чертежу"}`, "m"); bottom += 18; }
   if (shrinkName) {
@@ -391,6 +391,9 @@ export function etkFigTubeLong(operation: Row): string {
   const rows = list(operation.components).filter((row) => rowName(row));
   const tubeName = (rows[0] ? rowName(rows[0]) : "") || str(fields.tubeName || material.art || material.name || fields.wrapArt || fields.wrapName || fields.tutArt || fields.tutName).trim();
   const head = connectorHead(operation);
+  // Отступы торцов трубки на ствол от разъёмов сторон А и В (правила 5, `fields.trunkGap`): числа на рисунке, а не «по чертежу».
+  const gap = obj(fields.trunkGap), gaps = [["А", str(gap.A).trim()], ["В", str(gap.B).trim()]].filter(([, mm]) => mm).map(([side, mm]) => `${side}: ${comma(mm)} мм`);
+  const gapLabel = gaps.length ? `от разъёмов ${gaps.join(" · ")}` : "по чертежу";
   const y = 150, tx1 = 250, tx2 = 650;
   let s = DEFS + fitText(16, 24, `${head ? `${head} · ` : ""}трубка надевается на жгут со свободного конца`, 800, "m");
   s += bundle(20, FIG_W - 20, y);
@@ -402,7 +405,7 @@ export function etkFigTubeLong(operation: Row): string {
   s += `<rect data-part="reference" x="${FIG_W - 150}" y="${y - 52}" width="130" height="104" rx="10" fill="#eceff1" stroke="#333" stroke-width="2"/>` +
     text(FIG_W - 85, y + 4, "разъём / метка", "b", "middle");
   // Подпись расстояния — между выносными линиями (зазор 166 ед. шире надписи), не на пунктире конца трубки.
-  s += dimLine(tx2, FIG_W - 150, y + 66, { e1: 36, e2: 54 }) + text((tx2 + FIG_W - 150) / 2, y + 90, "по чертежу", "dim", "middle", 'data-role="gap-label"');
+  s += dimLine(tx2, FIG_W - 150, y + 66, { e1: 36, e2: 54 }) + text((tx2 + FIG_W - 150) / 2, y + 90, gapLabel, "dim", "middle", 'data-role="gap-label"');
   s += length ? dimLine(tx1, tx2, y + 110, { e1: 90, e2: 90, label: `L ${length} мм` })
     : chip((tx1 + tx2) / 2 - chipWidth(gapText("длина")) / 2, y + 110, gapText("длина"));
   s += tubeName ? fitText((tx1 + tx2) / 2, y - 40, tubeName, 480, "l", "middle") : chip((tx1 + tx2) / 2 - chipWidth(gapText("трубка")) / 2, y - 42, gapText("трубка"));
@@ -423,7 +426,8 @@ export function etkFigOps(operation: Row, config?: Row): string | null {
 }
 
 // ---------- Операция «× N»: таблица концов ----------
-export type GroupEndRow = { label: string; wire: string; pin: string };
+/** `other` — другой конец провода («X7:3», правила 5); у прежних карт пусто. */
+export type GroupEndRow = { label: string; wire: string; pin: string; other: string };
 export type GroupEndBlock = { label: string; rows: GroupEndRow[] };
 const GROUP_TYPES = new Set(["solderConn", "insTerm", "prsTerm", "insHousing"]);
 
@@ -431,7 +435,7 @@ const GROUP_TYPES = new Set(["solderConn", "insTerm", "prsTerm", "insHousing"]);
 export function etkGroupEnds(operation: Row): GroupEndRow[] {
   // Заливка (G3) несёт залитые концы той же таблицей.
   if (!GROUP_TYPES.has(str(operation.type)) && str(operation.type) !== "pot") return [];
-  return list(obj(operation.fields).groupEnds).map((row) => ({ label: str(row.label).trim(), wire: str(row.wire).trim(), pin: str(row.pin).trim() }))
+  return list(obj(operation.fields).groupEnds).map((row) => ({ label: str(row.label).trim(), wire: str(row.wire).trim(), pin: str(row.pin).trim(), other: str(row.other).trim() }))
     .filter((row) => row.label || row.wire || row.pin);
 }
 
@@ -448,7 +452,7 @@ export function etkGroupColumns(rows: GroupEndRow[]): GroupEndBlock[][] {
     const last = blocks.at(-1);
     if (last && last.label === row.label) last.rows.push(row); else blocks.push({ label: row.label, rows: [row] });
   });
-  const count = rows.length > 40 ? 3 : rows.length > 14 ? 2 : 1, target = Math.ceil(rows.length / count);
+  const count = rows.length > 40 && !rows.some((row) => row.other) ? 3 : rows.length > 14 ? 2 : 1, target = Math.ceil(rows.length / count);
   const columns: GroupEndBlock[][] = [[]];
   let filled = 0;
   blocks.forEach((block) => {

@@ -14,6 +14,8 @@ export function markTotal(rows: MarkRow[]): string {
   return String(rows.filter(markRowActive).reduce((sum, row) => sum + (Number(row.qty.replace(",", ".")) || 1), 0)).replace(".", ",");
 }
 
+/** Флажки на провод печатает маркиратор карты INS_MARK_AUTO — так он назван и в строке «что будет», и в выборе «Чем печатаем». */
+const FLAG_MARKER_NAME = "маркиратор флажков ZCUT-RT430";
 type PlanOp = { type: string; opKey: string; tmplHint?: string; markTube?: boolean; markPhase?: string; marks?: unknown[] };
 const MARK_PLURAL = (n: number) => (n % 10 === 1 && n % 100 !== 11 ? "метка" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? "метки" : "меток");
 /** Что сделает генератор с метками (10.12, G13): «4 метки · печать: портативный принтер TP80E · надеть до монтажа разъёмов · усадка»
@@ -25,7 +27,7 @@ export function markPlan(ops: PlanOp[], rows: MarkRow[]): { line: string; where:
   const code = String(print?.tmplHint || "").toUpperCase();
   const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
   const printer = !print ? "" : code === "PRINT_MARK" ? lower(markPrinterName("portable")) : code === "PRINT_MARK_TUBE" || code === "INS_MARK_TUBE_AUTO" ? lower(markPrinterName("tube"))
-    : code === "INS_MARK_AUTO" ? "маркиратор флажков ZCUT-RT430" : "без печати — резка трубки";
+    : code === "INS_MARK_AUTO" ? FLAG_MARKER_NAME : "без печати — резка трубки";
   const fit = ops.filter((op) => op.type === "insTut" && op.markTube && /^onMark/.test(op.opKey));
   const shrink = ops.some((op) => op.type === "heatTut" && op.markTube && /^heatMark/.test(op.opKey));
   const own = ops.some((op) => op.type === "insMark" && op.markPhase !== "print" && (op.marks || []).length);
@@ -156,6 +158,7 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
   /** Строка «что будет» (markPlan): под шапкой включённого блока. */
   plan?: { line: string; where: string };
 }) {
+  const flagMarker = !!plan && plan.line.includes(`печать: ${FLAG_MARKER_NAME}`);
   const id = useId();
   // Поле «Надпись» строки и где в нём стоял курсор: «№ изделия» встаёт туда, иначе в конец.
   const textBoxes = useRef(new Map<number, HTMLTextAreaElement>());
@@ -196,10 +199,13 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
   return <div className="gen-marks" aria-label="Маркировка по КД">
     <div className="gen-marks-bar">
       <Toggle checked={enabled} onChange={onEnabled} title={title} hint={hint} />
-      {enabled && printer && onPrinter && <label className="gen-marks-printer"><span>Чем печатаем</span>
-        <select aria-label="Чем печатаем метки" value={printer} onChange={(event) => onPrinter(event.target.value as MarkPrinter)}>
-          {MARK_PRINTERS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select></label>}
+      {enabled && printer && onPrinter && (flagMarker
+        // Флажки на провод печатает маркиратор карты INS_MARK_AUTO — выбор принтера для трубок здесь не при чём: называем тот, что в операции.
+        ? <span className="gen-marks-printer"><span>Чем печатаем</span><b>{FLAG_MARKER_NAME}</b></span>
+        : <label className="gen-marks-printer"><span>Чем печатаем</span>
+          <select aria-label="Чем печатаем метки" value={printer} onChange={(event) => onPrinter(event.target.value as MarkPrinter)}>
+            {MARK_PRINTERS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select></label>)}
       {enabled && <span className="gen-marks-actions">
         {onByConnectors && <button type="button" className="secondary small" onClick={onByConnectors}>По разъёмам</button>}
         {onFromDrawing && <button type="button" className="secondary small" disabled={drawingBusy} onClick={onFromDrawing}>{drawingBusy ? "Читаю чертёж…" : "Из чертежа жгута"}</button>}

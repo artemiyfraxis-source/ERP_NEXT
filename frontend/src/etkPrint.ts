@@ -88,7 +88,7 @@ function paramsTable(operation: Row): PrintBlock[] {
       // «Время» шапки — тем же читаемым временем, что и маршрут (на экране оно в секундах и дробных минутах).
       if (!item[2] && item[0] === "Время") {
         const times = object(operation.times);
-        return `Время: ${secondsText(text(times.operation_seconds)) || "—"} на шт. · подгот. ${secondsText(text(times.setup_seconds)) || "—"}`;
+        return `Время: ${secondsText(text(times.operation_seconds)) || "—"} ${text(times.each_label) || "на шт."} · подгот. ${secondsText(text(times.setup_seconds)) || "—"}`;
       }
       return item[2] ? [`${item[0]}:`, ...item[2].map(([sub, value]) => `${sub} — ${shown(value)}`)].join("\n") : `${item[0]}: ${shown(item[1])}`;
     })) } }];

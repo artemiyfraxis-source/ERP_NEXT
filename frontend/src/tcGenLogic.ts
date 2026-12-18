@@ -20,7 +20,7 @@ import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups"
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
 import { isTrunkSlot_, laceProblem_, laceTut_, laceTutPieces_, longNoNorm_, lengthUsable_, TUT_LONG_CODE_, trunkOps_, trunkWarnings_, type LaceState, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
-import { compoundRows_, groupEndOps_, isCompound_, POT_CODE_, potEnds_, potMaterial_, potOp_, type PotState } from "./tcGenGroups";
+import { compoundRows_, groupEndOps_, isCompound_, POT_CODE_, potEnds_, potMaterial_, potOp_, rangeText_, resolveOtherEnds_, coreSig_, type PotState } from "./tcGenGroups";
 import { ambiguousHousingRows_, HOUSING_2RM_CODE_, housingPartRow_, housingPartsOf_, rmConn_, SDR_2RM_CODE_, SEAL_TUBE_CODE_, type HousingPart } from "./tcGenHousing";
 
 /** `art` — what the row actually uses (selects, gauge, terminals, ETK); `kd` — the КД article it replaced, display only. */
@@ -181,7 +181,8 @@ export type WrapKind = "tape" | "braid" | "under";
 export type WrapFix = "spots" | "spiral";
 /** `where` (G1, 17.12, только по правилам генератора 17.12): рукав «на ствол» — один отрезок длины по чертежу на изделие
  *  (tcGenTrunk); нет поля — отрезками на ветви, как раньше. */
-export type WrapSlot = { mat: string; kind: WrapKind; len: string; fix?: WrapFix; points?: string; step?: string; segs?: string; where?: "trunk" };
+export type WrapSlot = { mat: string; kind: WrapKind; len: string; fix?: WrapFix; points?: string; step?: string; segs?: string; where?: "trunk";
+  /** Рукав на ствол (правила 5): отступ его торцов от разъёмов стороны А и стороны В, мм («400 / 200» по КД); пусто — в карте не задано. */ gapA?: string; gapB?: string };
 /** Сумма участков «40, 40, 140» → 260; пусто или не числа — 0. */
 export function wrapSegsTotal(segs?: string): number {
   return wrapSegParts(segs).map(Number).reduce((sum, n) => sum + n, 0);
@@ -690,7 +691,7 @@ export type OpSpec = {
   /** Карта, которую операция хочет по правилу, когда tmplHint — замена за её отсутствием (CUT_WIRE+2crimp → +1crimp). */
   tmplWant?: string;
   /** Разъёмный кожух этого разъёма (правила 3) и контакты оплёток экранов — строки карт сборки корпуса и пайки. */
-  hoodSplit?: boolean; braidContacts?: string;
+  hoodSplit?: boolean; braidContacts?: string; /** Правила 5: провода разъёма — монтажные, без экрана и оболочки: листу кожуха нечего говорить об экране и оболочке. */ hoodPlain?: true;
   /** «Надеть детали корпуса» (G4, правила 3): детали корпуса из состава и конец, на который их надевают до пайки. */
   housingOn?: Array<{ art: string; end: string; side: Side }>;
   /** Скрутка экрана: куда экран — «скрутить и изолировать», «скрутить в вывод, на корпус», «на контакт А1·5 — 1, …». */
@@ -742,7 +743,8 @@ export type OpSpec = {
   printedTube?: boolean;
   parts?: Array<{ art: string; name: string; qty: number; unit?: string }>; noTooling?: boolean;
   /** Нитяной бандаж (type «lace», G1): мест, где (словами листа), расстояние от торца, мм, нить — строка состава целиком. */
-  places?: number; laceEnd?: string; distanceMm?: string; material?: { art: string; name: string; qty: number; unit: string };
+  /** Рукав на ствол (правила 5): отступы торцов от разъёмов сторон А и В, мм. */ trunkGap?: { A: string; B: string };
+  places?: number; laceEnd?: string; distanceMm?: string; /** Правила 5: расстояние от торца в карте не задано — лист говорит «нет в карте». */ laceNoDistance?: true; material?: { art: string; name: string; qty: number; unit: string };
   /** ТУТ поверх бандажа (lace, G1): материал и длина отрезка на место, мм ("" — по чертежу). */
   cover?: { art: string; name: string; lengthMm: string };
   /** Детали корпуса операции (insHousing → контракт сборщика ЭТК, T2): на один корпус, в единице строки состава. */
@@ -1126,7 +1128,10 @@ const qtyNum = (c: Comp) => Number(String(c.qty).replace(",", ".")) || 0;
  *  ТУТ на чашки по Ø провода, состав вне операций целиком, ствол и бандаж, ветви на стороне В, 2РМ и детали корпуса.
  *  3 — 17.12, G3 (tcGenGroups): одинаковые концы одного ПФ — операцией «× N», компаунд — заливкой. Сборка без версии
  *  (`GenState.genRules`) идёт по прежним правилам; по версии 2 — без «× N» и заливки (карты версии 2 уже собирались). */
-export const GEN_RULES_ = 4;
+export const GEN_RULES_ = 5;
+/** Правила 5 (18.12, G5): листы пайки «× N» называют другой конец провода, концы названы обозначениями чертежа со стороной, бандаж
+ *  называет конец трубки и «расстояние — нет в карте», метки печатаются, а не «надеваются». Карты версии 4 и ниже собираются, как собирались. */
+export const GEN_RULES_SHEETS_ = 5;
 /** Правила 3 — «× N» и заливка (G3); версия 4 включает и их. */
 export const GEN_RULES_GROUPS_ = 3;
 /** Правила 4 (17.12): длинная трубка на стволе и ветви (рукав ПВХ, слой ТУТ до усадки) — своя карта INS_TUT_long («Монтаж
@@ -1155,7 +1160,7 @@ const RULES_FIELD_RU_: Record<string, string> = { label: "название", bra
   braidA: "оплётка А, мм", braidB: "оплётка В, мм", a: "сторона А", b: "сторона В", shieldNote: "экран", shieldBundle: "оплётки на контакты",
   contacts: "контакты", method: "способ", machine: "станок", cardWant: "карта по правилу", wireIdxs: "провода",
   // G3: операция «× N» и заливка компаундом.
-  epIds: "концов в операции", qty: "количество", unit: "единица", units: "концов, шт", groupEnds: "таблица концов", places: "мест", material: "материал", wires: "провода",
+  epIds: "концов в операции", qty: "количество", unit: "единица", units: "концов, шт", groupEnds: "таблица концов", other: "другой конец", laceNoDistance: "расстояние бандажа", hoodPlain: "кожух: провода без экрана", places: "мест", material: "материал", wires: "провода",
   templateId: "карта", opNum: "карта", tOp: "время на шт., с", tPrep: "подготовка, с", tMachine: "машинное, с", ep: "разъём", firstTerm: "первая опрессовка" };
 /** Значение в окне перевода — словами: трубка «ТУТ 2/1мм, черная, 10 мм», а не JSON. */
 const rulesText_ = (v: unknown) => {
@@ -1619,6 +1624,8 @@ export function makeGen(D: GenData, S: GenState) {
   const newRules_ = () => (S.genRules || 0) >= GEN_RULES_1217_;
   /** Правила G3 (версия 3): одинаковые концы «× N», заливка компаундом. */
   const groupRules_ = () => (S.genRules || 0) >= GEN_RULES_GROUPS_;
+  /** Правила 5 (G5): листы называют другой конец провода, сторону и конец трубки. */
+  const sheetRules_ = () => (S.genRules || 0) >= GEN_RULES_SHEETS_;
   /** Правила 4: длинная трубка — своей картой, если и карта, и строка БД.ОП с её нормой есть в библиотеке (иначе — INS_TUT). */
   const tutLong_ = () => (S.genRules || 0) >= GEN_RULES_TUT_LONG_ && hasOperation_(TUT_LONG_CODE_);
   /** Карта надевания рукава: трубка ПВХ длиной на ствол или ветвь — INS_TUT_long (правила 4), остальные рукава — как были. */
@@ -1635,19 +1642,29 @@ export function makeGen(D: GenData, S: GenState) {
   function designationOf_(ep: Endpoint): string {
     const own = connDesignation_(ep.label);
     if (!own) return "";
-    const same = S.endpoints.filter((e) => connDesignation_(e.label).toLowerCase() === own.toLowerCase());
+    // Правила 5: КД «Xn → Xn» — одно обозначение на двух сторонах изделия не путает: имя разъёма получает сторону (epName_),
+    // путает только повтор на одной стороне.
+    const same = S.endpoints.filter((e) => connDesignation_(e.label).toLowerCase() === own.toLowerCase() && (!sheetRules_() || e.side === ep.side));
     return same.length > 1 ? "" : own;
   }
   function designationWarnings_(): string[] {
     if (!newRules_() || (S.tab !== "inter" && S.tab !== "complex")) return [];
     const by = new Map<string, Endpoint[]>();
-    S.endpoints.forEach((e) => { const d = connDesignation_(e.label); if (d) by.set(d.toLowerCase(), [...(by.get(d.toLowerCase()) || []), e]); });
+    S.endpoints.forEach((e) => { const d = connDesignation_(e.label); const key = `${d.toLowerCase()}${sheetRules_() ? `|${e.side}` : ""}`; if (d) by.set(key, [...(by.get(key) || []), e]); });
     return [...by.values()].filter((list) => list.length > 1).map((list) =>
       `Обозначение ${connDesignation_(list[0].label)} у ${list.length} разъёмов (${list.map(endKey_).join(", ")}) — в названиях операций они идут по ключам; задайте разные.`);
   }
   /** Разъём в названиях операций (b3, 17.12): обозначение по чертежу («X8», «XS1»), если задано, иначе ключ формы «А1».
    *  Подпись-название («GIMBAL», надпись метки «I3») — не обозначение: названия остаются с ключом, как до 17.12. */
-  const epName_ = (ep: Endpoint) => (newRules_() && designationOf_(ep)) || endKey_(ep);
+  const epName_ = (ep: Endpoint) => {
+    const own = newRules_() ? designationOf_(ep) : "";
+    if (!own) return endKey_(ep);
+    // Правила 5: то же обозначение на другой стороне — в названии одиночной операции со стороной («X1 (сторона А)»).
+    const onOther = sheetRules_() && S.endpoints.some((e) => e.side !== ep.side && connDesignation_(e.label).toLowerCase() === own.toLowerCase());
+    return onOther ? `${own} (сторона ${sideRu_(ep.side)})` : own;
+  };
+  /** Обозначение разъёма в списках «X1…X10» (без стороны: её называет операция). */
+  const epBare_ = (ep: Endpoint) => (newRules_() && designationOf_(ep)) || endKey_(ep);
   /** Подпись разъёма в таблице соединений: «Сложная сборка» — как задана; «Межплатная» — только обозначение по чертежу
    *  (поле появилось 17.12; подпись, оставшаяся от другой вкладки, соединения не меняет). */
   const connLabel_ = (ep: Endpoint) => (isComplex_() ? (ep.label || "").trim() : newRules_() ? designationOf_(ep) : "");
@@ -2656,9 +2673,13 @@ export function makeGen(D: GenData, S: GenState) {
     const t = getCompById(endpointsOnSide_("A")[0].termId);
     return t ? t.art || t.name || "" : "";
   }
-  function partQtyFromInfo_() {
+  /** Число изделий партии, как задано (форма «Кол-во» или `D.partQty`); не задано — 0 (в отличие от partQtyFromInfo_, где «не задано» = 1). */
+  function partQtyGiven_() {
     const e = Object.entries(D.assemblyInfo || {}).find(([k]) => /кол[- ]?во|количеств/i.test(k));
-    return parseDecimal_(e ? String(e[1] ?? "") : "") || Number(D.partQty) || 1;
+    return parseDecimal_(e ? String(e[1] ?? "") : "") || Number(D.partQty) || 0;
+  }
+  function partQtyFromInfo_() {
+    return partQtyGiven_() || 1;
   }
   const batchWires_ = () => activeWires_().reduce((s, w) => s + (Number(w.qty) || 1), 0) * partQtyFromInfo_();
   function crimpCutEnabled_() {
@@ -4247,6 +4268,7 @@ export function makeGen(D: GenData, S: GenState) {
       const split = groupRules_() && splitHood_(ep), braids = shieldBundle_(ep);
       const op: OpSpec = { type: "insHousing", opKey: "housing" + side + ord, side, ord, epId: ep.id, units: 1,
         ...(split ? { hoodSplit: true } : {}), ...(braids && braids.braids > 0 ? { braidContacts: braids.contacts.join(", ") } : {}),
+        ...(split && sheetRules_() && routedWireIdxs_(ep).every((idx) => { const w = activeWires_().find((x) => x.idx === idx); return !!w && wireCores_(w) <= 1 && !isCoaxWire_(w) && shieldCount_(w) === 0; }) ? { hoodPlain: true as const } : {}),
         ...(tmpl ? { tmplHint: tmpl, cat: "Монтаж корпуса" } : {}), ...(own.length ? { housingParts: own } : {}),
         label: `${word} ${epName_(ep)}${conn ? ` — ${conn.art || conn.name}` : ""}${own.length ? `, ${own.map((p) => p.art).join(", ")}` : ""}${tmpl || (groupRules_() && S.selectedTemplates["housing" + side + ord]) ? "" : " (норма — уточнить)"}` };
       const seal: OpSpec | null = seals.length ? { type: "insHousing", opKey: "sealTube" + side + ord, side, ord, epId: ep.id, units: 1,
@@ -4811,7 +4833,7 @@ export function makeGen(D: GenData, S: GenState) {
     if (!S.wrap.enabled) return [];
     return S.wrap.slots.slice(0, 4).flatMap((slot) => {
       const comp = trunkSlot_(slot) ? getCompById(slot.mat) : null;
-      return comp && !shrinkLayerComp_(comp) ? [{ comp, len: (slot.len || "").trim().replace(",", "."), kind: sleeveKind_(comp) }] : [];
+      return comp && !shrinkLayerComp_(comp) ? [{ comp, len: (slot.len || "").trim().replace(",", "."), kind: sleeveKind_(comp), ...(sheetRules_() ? { gapA: (slot.gapA || "").trim(), gapB: (slot.gapB || "").trim() } : {}) }] : [];
     });
   }
   /** Бандаж формы: «Сложная сборка» по правилам 17.12, включён. */
@@ -4844,7 +4866,10 @@ export function makeGen(D: GenData, S: GenState) {
     const comp = potMaterial_(comps(), pot).comp;
     // Штекеры «банан»: корпус надвигает карта пайки (SDR_BANANA), компаунд льют во вход провода собранного корпуса.
     const where = ends.every((e) => /banana|банан/i.test(connArtOf_(e))) ? "во вход провода собранных корпусов штекеров" : "";
-    const op = { ...potOp_(comp, ends.map(epName_), comp ? qtyNum(comp) : 0, where), potEnds: ends.map((e) => e.id) };
+    // Правила 5: концы двух сторон с одинаковыми обозначениями — диапазоном на каждую сторону («X1…X10 (сторона А), X1…X10 (сторона В)»).
+    const sidesOf = (["A", "B"] as Side[]).map((side) => ({ side, names: ends.filter((e) => e.side === side).map(epBare_) })).filter((x) => x.names.length);
+    const listText = sheetRules_() && sidesOf.length > 1 ? sidesOf.map((x) => `${rangeText_(x.names)} (сторона ${sideRu_(x.side)})`).join(", ") : "";
+    const op = { ...potOp_(comp, ends.map(epName_), comp ? qtyNum(comp) : 0, where, listText), potEnds: ends.map((e) => e.id) };
     // Заливают собранный и принятый конец (ТУТ не надвигают на незастывший компаунд). ПФ заливки: все залитые концы в одном
     // ПФ — в нём; в разных (ветви, сростки в стволе) — в изделии, куда сходятся все ПФ (ревью 1495). Место — после пайки и
     // сборки корпуса залитых концов этого ПФ и после всех его усадок (ТУТ на чашках, слой на ветвь), до монтажа маркировки.
@@ -4901,10 +4926,10 @@ export function makeGen(D: GenData, S: GenState) {
       const { opKey, label: _label, epId: _epId, ord: _ord, firstTerm: _first, pf: _pf, ...rest } = op;
       return JSON.stringify([rest, templateIdFor(op), S.times[opKey] || null, S.manualTemplates.includes(opKey)]);
     };
-    const nameOf = (id: string) => { const ep = epById_(id); return ep ? epName_(ep) : id; };
+    const nameOf = (id: string) => { const ep = epById_(id); return ep ? epBare_(ep) : id; };
     const sideWord = (op: OpSpec) => {
       const ep = op.epId ? epById_(op.epId) : null;
-      return ep && epName_(ep) !== endKey_(ep) ? `сторона ${sideRu_(ep.side)}` : "";
+      return ep && epBare_(ep) !== endKey_(ep) ? `сторона ${sideRu_(ep.side)}` : "";
     };
     return groupEndOps_(ops, { ownerOf, endSig, opSig, nameOf, sideWord });
   }
@@ -4964,7 +4989,28 @@ export function makeGen(D: GenData, S: GenState) {
     return out;
   }
   /** Предупреждения ствола и бандажа (G1). */
-  const trunkWarnings = () => (isComplex_() && newRules_() ? trunkWarnings_(trunkSlots_(), lace_(), comps(), hasTemplateCode_, sleeveWords_, laceCoverUsed_()) : []);
+  /** Пробные образцы резки (правила 5): карта резки велит отрезать 2–3 пробных образца из того же материала один раз на партию. Запас всей партии
+   *  (строка состава в метрах за вычетом того, что идёт в изделия, — на число изделий партии) меньше двух отрезков — пробным придётся считать
+   *  первый отрезок партии, а не браковать годный. Карту резки не правим (решение технолога) — говорим на проверке. Число изделий партии
+   *  неизвестно — молчим: сравнить не с чем. */
+  function sampleReserveWarnings_(): string[] {
+    if (!sheetRules_()) return [];
+    const run = partQtyGiven_();
+    if (!(run > 0)) return [];
+    const out: string[] = [];
+    const num_ = (n: number) => String(Math.round(n * 1000) / 1000).replace(".", ",");
+    const check = (comp: Comp | null, pieceMm: number, usedPieces: number, what: string) => {
+      if (!comp || !(pieceMm > 0) || !/^\s*м\.?\s*$/i.test(comp.unit || "")) return;
+      const piece = pieceMm / 1000, kit = qtyNum(comp);
+      if (!(kit > 0)) return;
+      const reserve = (kit - piece * usedPieces) * run;
+      if (reserve + 1e-9 < 2 * piece) out.push(`Пробные образцы: запаса материала не хватает — «${comp.art || comp.name}»: в составе ${num_(kit)} м на изделие, в изделие идёт ${num_(piece * usedPieces)} м (${what}), партия ${run} шт — запас партии ${num_(Math.max(0, reserve))} м, а карта резки велит отрезать 2–3 пробных образца по ${num_(piece)} м. Пробным считайте первый отрезок партии либо добавьте материал в состав.`);
+    };
+    activeWires_().forEach((w) => check(w.compId ? getCompById(w.compId) : null, parseDecimal_(w.length) || 0, unitCount_(w), `${unitCount_(w)} отрезков`));
+    trunkSlots_().forEach((t) => check(t.comp, parseDecimal_(t.len) || 0, 1, "трубка на ствол"));
+    return out;
+  }
+  const trunkWarnings = () => (isComplex_() && newRules_() ? trunkWarnings_(trunkSlots_(), lace_(), comps(), hasTemplateCode_, sleeveWords_, laceCoverUsed_(), sheetRules_()) : []);
   /** Сторона ветвей (G2, 17.12): выбор технолога; иначе сторона с двумя и более разъёмами, когда у другой разъём один;
    *  иначе — А, как было. По прежним правилам — всегда А. */
   function branchSide_(): Side {
@@ -5064,7 +5110,11 @@ export function makeGen(D: GenData, S: GenState) {
       });
     }
     const xDes = (ep: Endpoint) => xNames.get(ep.id) || xKey(ep);
-    const xList = (eps: Array<Endpoint | null | undefined>) => xOrder.filter((e) => eps.some((x) => x && x.id === e.id)).map(xDes).join(", ");
+    // Правила 5: список разъёмов в названии резки — диапазоном без повторов («X1…X10», «X7, X1…X8»), не перечнем всех концов.
+    const xList = (eps: Array<Endpoint | null | undefined>) => {
+      const names = xOrder.filter((e) => eps.some((x) => x && x.id === e.id)).map(xDes);
+      return sheetRules_() ? rangeText_([...new Set(names)]) : names.join(", ");
+    };
 
     // ── Сростки: группы по разъёмам стороны А, с которых приходят их провода ──
     const sizes = spliceSizes_();
@@ -5141,14 +5191,29 @@ export function makeGen(D: GenData, S: GenState) {
       const target = raw.trim();
       return S.endpoints.find((ep) => markTargetIs(target, (ep.label || "").trim() || endKey_(ep))) || null;
     };
+    /** Перечень меток в названии операции: до правил 5 — все по одной в кавычках; с ними — «N шт: X7, X1…X8, …» (список в 79 меток
+     *  не лезет в заголовок, полный перечень — таблица меток операции). */
+    const markList_ = (list: Array<{ text?: string; target?: string }>) => sheetRules_()
+      ? `${list.length} ${pluralRu(list.length, "метка", "метки", "меток")}: ${rangeText_(list.map((m) => m.text || m.target || ""))}`
+      : list.map((m) => `«${m.text || m.target}»`).join(", ");
     const markEp = (t: MarkTube) => epOfTarget(t.spec.target);
     const sleeves = sleeveItems_();
     // Термоусадка на жгут — свой ПФ «ТУТ на месте Б» перед разъёмами стороны В (владелец 17.10); нет её — нет и ПФ.
     const hsOn = sleeves.harness.some((x) => x.cnt > 0);
 
     // ── Ветви стороны А ──
+    // Правила 5: при рукаве на ствол и бандаже многоконтактный разъём стороны ветвей — своя ветвь («Ветвь X7»): пайка, усадка ТУТ на чашках и
+    // сборка корпуса идут сразу, а трубку на ствол надевают со свободного конца, на уже собранный разъём (иначе в изделии они шли
+    // после пайки штекеров, а корпус — после заливки).
+    // Условие названо прямо: у другой стороны есть подключённые концы, и все — одноконтактные паяные штекеры без деталей корпуса, что надеваются
+    // на кабель: их монтируют после трубки, на свободном конце ничего нет и трубка проходит. Нет концов, обжатые контакты, детали корпуса или
+    // многоконтактные разъёмы — прежний порядок.
+    const otherSide: Side = branchSide_() === "A" ? "B" : "A";
+    const otherEnds = endpointsOnSide_(otherSide).filter((e) => !!e.connId);
+    const trunkBranch = sheetRules_() && (trunkSlots_().length > 0 || shrinkLayers_().some((layer) => layer.trunk) || !!lace_())
+      && otherEnds.length > 0 && otherEnds.every((e) => !multiContact_(e) && e.method === "solder" && !housingOn_(e));
     const branchEps = endpointsOnSide_(branchSide_()).filter((ep) => !!ep.connId && (!newRules_() || multiContact_(ep)) && (!!shrinkOf_(ep) || braidEp_(ep) || twistAt.has(`ep:${ep.id}`)
-      || markTubes.some((t) => markEp(t) === ep)));
+      || markTubes.some((t) => markEp(t) === ep) || trunkBranch));
     // Разъёмы без ветвей (владелец 26.10, 708К.5 КБ1: «слишком много операций в куче»): у жгута со сростками и двумя и более разъёмами
     // каждый разъём — свой ПФ «Разъём X собран» (обжим, монтаж, своя усадка и метки), как ветвь; в изделии остаётся сборка: метки на
     // изделии, лента или оплётка на ствол, контроль. Не трогаем жгут с ветвями (схема уже по ветвям), с термоусадкой на жгут (трубку
@@ -5208,7 +5273,7 @@ export function makeGen(D: GenData, S: GenState) {
       const hint = ["INS_MARK", "INS_MARK_HARNESS"].find(hasTemplateCode_);
       return [{ type: "insMark", opKey: blockKey === FINAL ? "insMark" : `insMark${blockKey.slice(3)}`, cat: hint ? "Монтаж маркировки" : "Монтаж", ...(hint ? { tmplHint: hint } : {}),
         markPhase: "install", marks: own, branch: blockKey === FINAL ? "на изделие" : blockName,
-        label: `Монтаж маркировки ${blockKey === FINAL ? "на изделие" : blockName} — ${own.map((m) => `«${m.text || m.target}»`).join(", ")}` }];
+        label: `Монтаж маркировки ${blockKey === FINAL ? "на изделие" : blockName} — ${markList_(own)}` }];
     };
     const rebuilt = (o: OpSpec) => o === insMarkKd || o.type === "cutTut"
       || ["insSleeves", "onMark", "heatMark", "onWireMark", "heatWireMark", "onWireMarkCover", "heatWireMarkCover", "insSpl", "heatSpl", "splice", "stripSpl"].includes(o.opKey)
@@ -5382,7 +5447,7 @@ export function makeGen(D: GenData, S: GenState) {
       const printHint = ["INS_MARK_AUTO"].find(hasTemplateCode_);
       sources.push({ type: "insMark", opKey: "printMarks", cat: printHint ? "Монтаж маркировки" : "Монтаж", ...(printHint ? { tmplHint: printHint } : {}),
         markPhase: "print", marks: restMarks, branch: "печать", pf: MARK,
-        label: `Печать маркировки — ${restMarks.map((m) => `«${m.text || m.target}»`).join(", ")}` });
+        label: `Печать маркировки — ${markList_(restMarks)}` });
       restMarks.forEach((m) => link(MARK, blockOfEp(epOfTarget(m.target)), `Маркировка «${m.text || m.target}»`, m.qty));
     }
 
@@ -5505,7 +5570,8 @@ export function makeGen(D: GenData, S: GenState) {
     // собраны), до монтажа разъёмов стороны В: трубку на ствол и ТУТ бандажа надевают со свободного конца.
     // Свободный конец у трубки на ствол есть всегда: ветви — на одной стороне, разъёмы другой монтируются в изделии после
     // неё, а ПФ «Разъём X собран» рукав на ствол отменяет (connBlocks).
-    finalOps.push(...trunkOps_(trunks, lace_(), comps(), sleeveWords_, laceCoverUsedMm_));
+    const sideList_ = (side: Side) => rangeText_([...new Set(endpointsOnSide_(side).filter((e) => !!e.connId).map(epBare_))]);
+    finalOps.push(...trunkOps_(trunks, lace_(), comps(), sleeveWords_, laceCoverUsedMm_, sheetRules_() ? { sides: { A: sideList_("A"), B: sideList_("B") } } : null));
     shrinkLayers.filter((layer) => layer.trunk).forEach((layer, i) => finalOps.push(...shrinkLayerOps_(layer.comp, layer.len, `Trunk${i ? i + 1 : ""}`, "на ствол", "на стволе", "ствол")));
     finalOps.push(...kept.filter((o) => blockOf(o) === FINAL && !prepKeys(o) && o !== heatHs));
     // Усадка термоусадки на жгуте — после пайки и обжима концов (раньше шла сразу за надеванием).
@@ -5926,7 +5992,19 @@ export function makeGen(D: GenData, S: GenState) {
     /** Концы «× N» и заливки: провода всех концов (одинаковые строки — суммой) и таблица — строка на провод конца. */
     const endRows_ = (eps: Endpoint[]) => {
       const merged = new Map<string, Record<string, unknown>>();
-      const rows: Array<{ epId: string; label: string; wire: string; pin: string }> = [];
+      const rows: Array<{ epId: string; label: string; wire: string; pin: string; other?: string }> = [];
+      // Другой конец провода (правила 5): «X7:3» — разъём и контакт, куда идёт эта жила; обозначение со стороной, если оно такое же,
+      // как у этого конца (КД «Xn → Xn»). Жила без пары (нет второго конца в соединениях) — без поля.
+      let unclear = 0;
+      const rowSig = new Map<object, string>();
+      let unknownSig = 0;
+      const entriesOf = (ep: Endpoint) => { const routed = new Set(routedWireIdxs_(ep)); return activeWires.filter((x) => routed.has(x.idx)); };
+      const showFar = (e: Endpoint, label: string) => (far: { end: string; label: string; pin: number }) => {
+        const farEp = S.endpoints.find((x) => endKey_(x) === far.end);
+        const name = far.label || far.end;
+        const shown = farEp && (name === (e.label || "").trim() || name === label.replace(/ \(.\)$/, "")) && farEp.side !== e.side ? `${name} (${sideRu_(farEp.side)})` : name;
+        return `${shown}:${far.pin}`;
+      };
       // Одно обозначение у концов разных сторон (КД «Xn → Xn», заливка обеих сторон) — со стороной: «X1 (А)», иначе в таблице
       // два «X1» читались бы одним концом на два провода.
       const own = (e: Endpoint) => (e.label || "").trim() || endKey_(e);
@@ -5943,11 +6021,30 @@ export function makeGen(D: GenData, S: GenState) {
           const wire = String(w.art || w.name || "");
           const pins = String(det.pins[i] || "").split(/,\s*/).filter(Boolean);
           const n = Math.max(1, Math.round(Number(qty) || 1));
-          if (pins.length === n && n > 1) pins.forEach((pin) => rows.push({ epId: e.id, label, wire, pin }));
-          else rows.push({ epId: e.id, label, wire, pin: pins.join(", ") });
+          // Подпись жилы для общей чашки (resolveOtherEnds_): жилы взаимозаменяемы, только если равны и известны цвет, цепь, длина и ветвь, откуда
+          // они идут. Провод в одну жилу — по своим полям; многожильный кабель — по цвету и цепи именно этой жилы (по контакту); цвета или жилы
+          // не определить — подпись у каждой строки своя, «любой из …» не говорится.
+          const entry = i < entriesOf(e).length ? entriesOf(e)[i] : null;
+          const source = String(det.sources[i] ?? "");
+          const { idx: _own, ...plain } = same as Record<string, unknown>;
+          const sigOf = (pin: string): string => !entry ? `unknown:${unknownSig++}` : coreSig_({
+            plain, source, cores: wireCores_(entry), coreColors: entry.coreColors || [], nets: entry.nets || [],
+            coreAtPin: topologyOn_() ? null : corePinsOf_(e, entry.idx).flatMap((p, k) => (p === Number(pin) && !isShieldPos_(entry, k) ? [k] : [])),
+          }, () => `unknown:${unknownSig++}`);
+          const add = (pin: string) => { const row = { epId: e.id, label, wire, pin }; rows.push(row); rowSig.set(row, sigOf(pin)); };
+          if (pins.length === n && n > 1) pins.forEach(add);
+          else add(pins.join(", "));
         });
+        // Другой конец — по связи этого провода и контакта (resolveOtherEnds_): общая чашка и жила на двух концах не путаются.
+        if (sheetRules_()) {
+          const mine = rows.filter((r) => r.epId === e.id);
+          resolveOtherEnds_(endKey_(e), mine.map((r) => ({ wire: r.wire, pin: r.pin, sig: rowSig.get(r) })), links, showFar(e, label)).forEach((item, i) => {
+            if (item.other) mine[i].other = item.other;
+            if (item.unclear) unclear++;
+          });
+        }
       });
-      return { wires: [...merged.values()], rows };
+      return { wires: [...merged.values()], rows, unclear };
     };
     const ops = specs.map((spec) => {
       const row = opRow(spec);
@@ -6009,6 +6106,7 @@ export function makeGen(D: GenData, S: GenState) {
         op.wrapArt = spec.wrapArt; op.wrapName = spec.wrapName; op.wrapLen = spec.wrapLen; op.wrapKind = spec.wrapKind;
         if (spec.wrapFix) op.wrapFix = spec.wrapFix;
         if (spec.wrapCut) op.wrapCut = true;
+        if (spec.trunkGap) op.trunkGap = spec.trunkGap;
       }
       if (spec.type === "insMark") { op.marks = spec.marks; if (spec.markPhase) op.markPhase = spec.markPhase; }
       if (spec.tin) op.tin = true;
@@ -6057,6 +6155,7 @@ export function makeGen(D: GenData, S: GenState) {
       if (spec.type === "lace") {
         op.places = spec.places || 1; op.end = spec.laceEnd || "";
         if (spec.distanceMm) op.distanceMm = spec.distanceMm;
+        if (spec.laceNoDistance) op.laceNoDistance = true;
         if (spec.material) op.material = spec.material;
         if (spec.cover) op.cover = spec.cover;
       }
@@ -6093,6 +6192,7 @@ export function makeGen(D: GenData, S: GenState) {
         if (bundle && bundle.braids > 0) op.shieldBundle = { contacts: bundle.contacts, method: SHIELD_METHOD_TEXT_[bundle.method] };
         if (spec.type === "solderConn" && groupRules_() && housingOn_(ep) && splitHood_(ep)) op.hoodSplit = true;
         if (spec.type === "insHousing" && spec.hoodSplit) op.hoodSplit = true;
+        if (spec.type === "insHousing" && spec.hoodPlain) op.hoodPlain = true;
         if (spec.type === "insHousing" && spec.braidContacts) op.braidContacts = spec.braidContacts;
         if (topologyOn_()) {
           op.epId = ep.id;
@@ -6109,9 +6209,10 @@ export function makeGen(D: GenData, S: GenState) {
         op.side = spec.side; op.firstTerm = !!spec.firstTerm;
         op.ep = { ...epSnap(eps[0] || null), label: eps.map((e) => (e.label || "").trim() || endKey_(e)).join(", ") };
         op.epIds = spec.epIds; op.units = spec.epIds.length;
-        const { wires: merged, rows } = endRows_(eps);
+        const { wires: merged, rows, unclear } = endRows_(eps);
         op.wires = merged;
         op.groupEnds = rows;
+        if (unclear) op.otherUnclear = unclear;
         // Рисунок «× N» (одна чашка, провод, зачистка, трубка): длина зачистки под пайку и ТУТ на чашки — первого конца
         // (у концов группы они одинаковы).
         const first = eps[0];
@@ -6125,7 +6226,9 @@ export function makeGen(D: GenData, S: GenState) {
       }
       // Заливка (G3): залитые концы — та же таблица концов, что у «× N» (обозначение, провод, контакт).
       if (spec.type === "pot" && spec.potEnds?.length) {
-        op.groupEnds = endRows_(spec.potEnds.map(epById_).filter((e): e is Endpoint => !!e)).rows;
+        const potRows = endRows_(spec.potEnds.map(epById_).filter((e): e is Endpoint => !!e));
+        op.groupEnds = potRows.rows;
+        if (potRows.unclear) op.otherUnclear = potRows.unclear;
       }
       return op;
     });
@@ -6441,7 +6544,7 @@ export function makeGen(D: GenData, S: GenState) {
     if (potStop) return { cfg, error: potStop, warnings: [] };
     const finalCfg = { ...cfg, ops };
     return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), unusedOther: unusedOtherRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
-      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_(), trunkWarnings(), housingWarnings_(), potWarnings_()) };
+      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_(), trunkWarnings(), sampleReserveWarnings_(), housingWarnings_(), potWarnings_()) };
   }
 
   return {
