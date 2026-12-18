@@ -38,11 +38,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from app.modules.production.plan import MANUAL_TECHCARD_PROJECTS, normalize_project_number
-from app.modules.references.application import coax_dia_rows
+from app.modules.references.application import archived_operation_codes, coax_dia_rows
 from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, TechOperationTab
 from app.modules.references.wire_dia import read_wire_dia
 from app.modules.requests.application import CalcSheetError
 from app.modules.requests.domain import spreadsheet_id_from_url
+from app.modules.techcards.archive_keep import code_key, kept_of_card
 from app.modules.techcards.application import (
     AutoBuildProjectTechcardCommand,
     CreateProjectTechcardCommand,
@@ -184,8 +185,9 @@ def generator_refs(techcards_factory: Callable[[], Any], references_factory: Cal
     со строкой на каждое другое имя кабеля (`coax_dia_rows`, GET /api/references/coax-dia) и «Ø изоляции по маркам» из
     базы монтажных проводов (`wire_dia`, GET /api/references/wire-dia) и БД.ПРОВ со списком кабелей (`prov`)."""
     with techcards_factory() as uow:
-        templates = [{"id": card.source_id, "title": card.title, "category": card.category}
-                     for card in uow.operation_cards.list()]
+        cards = list(uow.operation_cards.list())
+    templates = [{"id": card.source_id, "title": card.title, "category": card.category} for card in cards]
+    archived: set[str] = set()
     tabs: dict[str, list] = {tab: [] for tab in ("op", "ter", "coax", "kab_coax")}
     wire_dia: list[dict[str, str]] = []
     prov: list[dict] = []
@@ -197,13 +199,18 @@ def generator_refs(techcards_factory: Callable[[], Any], references_factory: Cal
                 records = uow.tech_operations.list(tab=bases, query="", limit=5000)
                 tabs[tab] = ([{"id": str(item.id), "fields": item.fields} for item in records] if tab == "ter"
                              else [item.fields for item in records])
+            archived = set(archived_operation_codes(uow))
             tabs["kab_coax"] = coax_dia_rows(uow)
             wire_dia = read_wire_dia(uow)
             # БД.ПРОВ целиком — монтажные и базы кабелей (миграция 0165) — с видом кабеля строки (`cable_kind`, из её базы):
             # монтажный/многожильный/LAN/коаксиал решает форма так же, как в браузере.
             prov = [{"cable_kind": item.cable_kind, "fields": item.fields}
                     for item in uow.tech_operations.list(tab=CABLE_TABS, query="", limit=5000)]
-    return {"templates": templates, **tabs, "wire_dia": wire_dia, "prov": prov}
+    # «В архив»: шаблоны и БД.ОП читаются целиком (карточка, где операция уже есть, её сохраняет), а какие из них архивные —
+    # отдельно: генератор не выбирает их для нового (`withoutArchived` в tcGenBatch.ts).
+    marked = {"templateIds": [card.source_id for card in cards if code_key(card.code) in archived],
+              "codes": sorted(archived)}
+    return {"templates": templates, **tabs, "wire_dia": wire_dia, "prov": prov, "archived": marked}
 
 
 def node_generator(script: Path = GENERATOR_SCRIPT, node: str | None = None) -> Callable[[dict], dict]:
@@ -258,7 +265,9 @@ def generate(
         calc = calc_ops_for(kitset, [assembly.index for _, assembly, _ in group], reader, report)
         for _, assembly, card in group:
             key = f"{len(items)}"
-            items.append({"key": key, "bom": generator_bom(kitset, assembly, calc.get(assembly.index, []))})
+            items.append({"key": key, "bom": generator_bom(kitset, assembly, calc.get(assembly.index, [])),
+                          # what the card already holds keeps its archived operations on a rebuild (archive_keep.py)
+                          "kept": kept_of_card(card.document) if card is not None else None})
             by_key[key] = (kitset, assembly, card)
     results = generator({"refs": generator_refs(techcards, getattr(state, "references_uow_factory", None)),
                          "items": items})["items"]

@@ -6,13 +6,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from app.shared.project_number import normalize_project_number
 
 from .customers import CustomerSummary, is_generic_name
-from .domain import DeliveryTerms, ProjectAddressee, UpdType
+from .domain import DeliveryTerms, ProjectAddressee, UpdType, without_pickup_delivery
 
 if TYPE_CHECKING:
     from .application import UnitOfWork
@@ -64,6 +64,8 @@ def addressee_suggestions(project: str, customer: str, uow: UnitOfWork) -> list[
     found: list[AddresseeSuggestion] = []
     seen: set[tuple] = set()
     for card in cards:
+        carrier, point = without_pickup_delivery(card.terms, card.carrier, card.shipping_point)  # как на экране карточки
+        card = replace(card, carrier=carrier, shipping_point=point)
         signature = (card.receiver, card.shipping_point, card.contact, card.phone, card.carrier)
         if signature in seen:
             continue

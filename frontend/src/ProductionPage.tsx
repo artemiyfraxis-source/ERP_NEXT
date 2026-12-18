@@ -168,7 +168,8 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const viewedMissing = mine && Boolean(viewAs) && staffState === "ok" && !viewedName;
   const viewedWho = viewedName ? ` ${viewedName}` : "";
   const acting = mine && Boolean(viewAs) && actFor === viewAs;
-  const readOnly = mine && Boolean(viewAs) && !acting;
+  // «Смотреть как сотрудник» (сеанс): сервер отказывает любой записи — кнопки выключены сразу.
+  const readOnly = mine && ((Boolean(viewAs) && !acting) || Boolean(principal.viewing));
   const onBehalfOf = acting ? viewAs : "";
   const canPick = mine && canOverview && viewable.length > 0;
 

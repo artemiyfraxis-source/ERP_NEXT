@@ -89,7 +89,7 @@ def test_carrier_canonical_list_unknown_stays():
 def _dirty_world(client, sessions):
     """Закрытая отправка проекта с «грязными» полями и карточка с ними же."""
     good = _stock(client)
-    card = _card(client, shipping_point="Москва", terms="САМОВЫВОЗ", upd_type="БУМАГА")
+    card = _card(client, shipping_point="Москва", upd_type="БУМАГА")
     _decide(client)
     response = _ship(client, _body([(good, "6")], addressee_version=card["version"],
         addressee={"contact": "иванов иван", "phone": "8 903 111-22-33"},
@@ -100,6 +100,7 @@ def _dirty_world(client, sessions):
     with sessions() as session:
         shipment = session.scalar(select(ShipmentRow))
         shipment.receiver, shipment.shipping_point, shipment.carrier = 'ООО"Мега"', "г Москва ,ул Ленина д5", "сдек"
+        shipment.contact = "иванов иван"  # при записи имя уже приводится к виду — грязь кладём напрямую
         shipment.inherited_fields = ""
         row = session.get(ProjectAddresseeRow, PROJECT)
         row.shipping_point, row.carrier, row.receiver = "г Москва ,ул Ленина д5", "сдек", 'ООО"Мега"'

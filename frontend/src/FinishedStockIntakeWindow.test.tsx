@@ -78,6 +78,9 @@ describe("окно прихода ГП", () => {
     type(/Количество/ as unknown as string, "0");
     fireEvent.click(screen.getByRole("button", { name: "Оприходовать и напечатать этикетку" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Количество должно быть больше нуля");
+    type(/Количество/ as unknown as string, "0,5");
+    fireEvent.click(screen.getByRole("button", { name: "Оприходовать и напечатать этикетку" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("штуки — только целым числом");
     type(/Количество/ as unknown as string, "2"); type("Место хранения", "А1");
     fireEvent.click(screen.getByRole("button", { name: "Оприходовать и напечатать этикетку" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Заполните «Откуда взялось»");

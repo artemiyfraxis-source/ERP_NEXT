@@ -1,0 +1,27 @@
+{
+  "note": "One list of cases for both implementations of «what the card already has»: backend/app/modules/techcards/archive_keep.py (pytest) and frontend/src/archivedRefs.ts (vitest). Same input, same expected result.",
+  "keys": [
+    [" CUT_WIRE+1crimp ", "cut_wire+1crimp"],
+    ["SDR_X | Пайка", "sdr_x"],
+    ["SDR_PIN (А)", "sdr_pin"],
+    ["SDR_PIN (B)", "sdr_pin"],
+    ["Old_Op", "old_op"],
+    ["CUT_COAX+2strip", "cut_coax+2strip"],
+    ["", ""]
+  ],
+  "cards": [
+    { "name": "old card without template_id", "document": { "operations": [{ "position": 1, "code": "Old_Op", "type": "heatTut" }] },
+      "expect": { "codes": ["old_op"], "ids": [], "undecided": false } },
+    { "name": "a stored code in another case, with spaces", "document": { "operations": [{ "code": " CUT_WIRE+2crimp " }] },
+      "expect": { "codes": ["cut_wire+2crimp"], "ids": [], "undecided": false } },
+    { "name": "a former side id also names the merged template", "document": { "operations": [{ "code": "SDR_PIN", "template_id": "sdr-pin-a" }, { "code": "X", "template_id": "plain" }] },
+      "expect": { "codes": ["sdr_pin", "x"], "ids": ["plain", "sdr-pin", "sdr-pin-a"], "undecided": false } },
+    { "name": "a code with a side mark and a name tail", "document": { "operations": [{ "code": "OLD_OP (В)" }, { "code": "SDR_X | Пайка", "template_id": "t9" }] },
+      "expect": { "codes": ["old_op", "sdr_x"], "ids": ["t9"], "undecided": false } },
+    { "name": "the saved generator form inside the document", "document": { "operations": [], "build_config": { "ops": [{ "templateId": "t-old", "opNum": "OLD_OP" }, { "type": "cutWire", "templateId": "t-cut", "opNum": "CUT_WIRE+2crimp" }] } },
+      "expect": { "codes": ["cut_wire+2crimp", "old_op"], "ids": ["t-cut", "t-old"], "undecided": false } },
+    { "name": "an operation with neither code nor template id is undecided, the others are kept", "document": { "operations": [{ "position": 3, "title": "Без кода" }, { "code": "KNOWN" }] },
+      "expect": { "codes": ["known"], "ids": [], "undecided": true } },
+    { "name": "no document", "document": null, "expect": { "codes": [], "ids": [], "undecided": false } }
+  ]
+}

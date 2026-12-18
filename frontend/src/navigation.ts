@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccessMode, Principal } from "./api";
+import { hasUnsaved } from "./EditSection";
 
 /* NAV-1: the portal is four blocks you drill into, as in SUPPLYMAP (PortalApp.html HOME_BLOCKS_, labels
    from Portal.gs PORTAL_SECTIONS_). The home screen shows the blocks as tiles, a block shows its section
@@ -227,6 +228,13 @@ export function canAct(principal: Principal, section: string, minimum: AccessMod
   return canSee(principal, section, minimum);
 }
 
+/** The write controls of a screen: `canAct`, but never while «Смотреть как сотрудник» is on (the server refuses every
+ *  write of a viewing session with 403 — the buttons are off up front). `canAct` itself stays the person's rights: the
+ *  menu, «Моя работа» and the home screen read who someone is from it, and that must not change in the view. */
+export function canWrite(principal: Principal, section: string): boolean {
+  return !principal.viewing && canAct(principal, section);
+}
+
 // The sections of one's own work: filing and own rows, own operations. Edit rights here do not make a person someone
 // who runs the shop or the system.
 const OWN_WORK_SECTIONS: readonly string[] = ["newrequest", "myrequests", "myops"];
@@ -421,6 +429,21 @@ export function isBlock(value: string | null): value is BlockId {
 
 /** Open a section with exactly these parameters (the global search): `?section=…&tab=…&q=…`, no leftovers. */
 export function openPlace(section: string, params: Record<string, string> = {}) {
+  // Unsaved edits on the open screen: the shell asks first (the same window as a menu click) and runs this on «Уйти».
+  if (hasUnsaved()) {
+    const request: NavigateRequest = { proceed: () => openPlaceNow(section, params), handled: false };
+    window.dispatchEvent(new CustomEvent(NAVIGATE_REQUEST, { detail: request }));
+    if (!request.handled) request.proceed();
+    return;
+  }
+  openPlaceNow(section, params);
+}
+
+/** `erp:navigate-request`: a move with unsaved edits waits for the shell's «Уйти без сохранения?» (`detail.proceed`). */
+export const NAVIGATE_REQUEST = "erp:navigate-request";
+export interface NavigateRequest { proceed: () => void; handled: boolean }
+
+function openPlaceNow(section: string, params: Record<string, string>) {
   const url = new URL(window.location.href);
   url.search = "";
   url.searchParams.set("section", sectionOfTab(section, params.tab));

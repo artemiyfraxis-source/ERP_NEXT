@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { failureText, shippingApi, type FinishedGood, type StockItemSuggestion } from "./api";
 import { PageWindow } from "./PageWindow";
+import { checkQuantity, isQuantityError } from "./shipQuantity";
 
 /* «+ Приход ГП на склад» (владелец 02.12): партия готовой продукции без заказа. Два случая — остаток старого заказа
    (КБ, которую ERP уже не держит на складе) и «сделано на склад». ГРН появляется только после сохранения. */
@@ -61,6 +62,8 @@ export function FinishedStockIntakeWindow({ close, onPrintLabel, onSaved }: {
     // Только обычное число: «1e2» и «0x10» Number() пропускает, а сервер прочтёт иначе или откажет; знаков после запятой ≤ 6.
     if (!/^\d+([.,]\d{1,6})?$/.test(quantity.trim())) return "Количество — число, не больше 6 знаков после запятой";
     if (!(Number(quantity.trim().replace(",", ".")) > 0)) return "Количество должно быть больше нуля";
+    const checked = checkQuantity(quantity, { unit: mode === "leftover" ? good?.unit : unit });  // штуки — только целые, как в других окнах
+    if (isQuantityError(checked)) return `Количество: ${checked.error}`;
     if (!location.trim()) return "Укажите место хранения";
     if (!reason.trim()) return `Заполните «${LABELS[mode]}»`;
     return "";

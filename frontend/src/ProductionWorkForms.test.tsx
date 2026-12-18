@@ -3,6 +3,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProductionPage } from "./ProductionPage";
+import { hasUnsaved } from "./EditSection";
 import { boxesText, continueAfter, goodPrefill, handInCheck, handInLimits, inputNeeds } from "./ProductionWorkForms";
 import type { Principal, ProductionOperation, ProductionTask } from "./api";
 import type { CuttingGroup } from "./cuttingGroups";
@@ -522,6 +523,19 @@ it("Esc с введённым числом спрашивает «Закрыть
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть без сдачи" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Сдать работу" })).not.toBeInTheDocument());
+});
+
+it("введённое число в окне сдачи — несохранённая правка для оболочки; без числа и после закрытия — нет", async () => {
+  shop();
+  render(<ProductionPage principal={fitter} mine />);
+  const dialog = await openHandIn();
+  expect(hasUnsaved()).toBe(false);
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "3" } });
+  expect(hasUnsaved()).toBe(true);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть без сдачи" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Сдать работу" })).not.toBeInTheDocument());
+  expect(hasUnsaved()).toBe(false);
 });
 
 it("ключ сдачи следует галочке «Продолжаю…»: повтор с другой галочкой — другой ключ", async () => {
