@@ -6,7 +6,7 @@
 import { connectorTopView } from "./connectorTopView";
 import { etkWireColor, type EtkHousing } from "./etkDraw";
 import { coreColor } from "./pinoutCheck";
-import { GEN_RULES_, parseCorePins_, sleeveArt_, sleeveKindOf_, type Comp, type SleeveKind } from "./tcGenLogic";
+import { GEN_RULES_GROUPS_, parseCorePins_, sleeveArt_, sleeveKindOf_, type Comp, type SleeveKind } from "./tcGenLogic";
 import { setCustomColors } from "./wireColors";
 
 type Row = Record<string, unknown>;
@@ -163,7 +163,7 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
   const sideCount = { A: 0, B: 0 };
   // Отрезки на ветвях — только у слоя «на ветви» (G1): слой, переведённый «на ствол», оставляет в форме длины ветвей,
   // но на ветвях его нет.
-  const onTrunk = (slot: Row) => str(S.tab) === "complex" && num(S.genRules) >= GEN_RULES_ && str(slot.where) === "trunk";
+  const onTrunk = (slot: Row) => str(S.tab) === "complex" && num(S.genRules) >= GEN_RULES_GROUPS_ && str(slot.where) === "trunk";
   // Без слоя «на ствол» — как было (длины ветвей рисуются как есть).
   const slots = rows(obj(S.wrap).slots);
   const branchLayer = !slots.some(onTrunk) || slots.some((slot) => str(slot.kind) === "braid" && str(slot.mat) && !onTrunk(slot));
@@ -186,7 +186,7 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
         byPin[number] = wire?.cores[k] || wire?.name || "";
       });
     });
-    return { label, side: (str(ep.side) === "A" ? "A" : "B") as "A" | "B", wires: list, braidLen: branchLayer && (sideKey === "A" || num(S.genRules) >= GEN_RULES_) ? str(ep.braidLen).trim() : "",
+    return { label, side: (str(ep.side) === "A" ? "A" : "B") as "A" | "B", wires: list, braidLen: branchLayer && (sideKey === "A" || num(S.genRules) >= GEN_RULES_GROUPS_) ? str(ep.braidLen).trim() : "",
       tube: shrink ? tubeShort(shrink) : "", tubeLen: shrink ? str(ep.shrinkLen).trim() : "", pins, byPin, pinList, housing: housingOf(label) };
   });
   const splices = rows(S.splices).map((splice, index) => {
@@ -206,7 +206,7 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
   const kitType = (id: unknown) => (rows(gen.kit).find((item) => str(item.id) === str(id))?.key as string | undefined)?.split("|")[0] ?? "";
   const layerKind = (slot: Row | undefined, name: string): LayerKind => {
     const pvc = /кембрик|(?<![а-яёa-z])тв[\s-]*\d{2}(?!\d)/i.test(name) || (/пвх/i.test(name) && !/термоусад|(?<![а-яёa-z])(?:тут|ттк)(?![а-яёa-z])/i.test(name));
-    const shrink = !!slot && str(S.tab) === "complex" && num(S.genRules) >= GEN_RULES_ && !pvc
+    const shrink = !!slot && str(S.tab) === "complex" && num(S.genRules) >= GEN_RULES_GROUPS_ && !pvc
       && (/^\s*(?:тут|ттк)/i.test(kitType(slot.mat)) || /термоусад|(?<![а-яёa-z])(?:тут|ттк)(?![а-яёa-z])/i.test(name));
     return shrink ? "shrink" : sleeveKindOf_({ name, art: name } as Comp);
   };

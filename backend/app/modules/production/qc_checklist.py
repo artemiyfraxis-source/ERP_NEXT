@@ -22,6 +22,19 @@ _OPERATION_NUMBER = re.compile(r"^\s*(\d+)\.")
 # Контроль самого исполнителя в операции (пробные образцы, «исполнителем — 100 %», «через каждые 50 шт.», первая сборка
 # партии): ОТК его не повторяет на готовом изделии — в чек-лист он не входит, окно показывает его справочно.
 _EXECUTOR = re.compile(r"исполнител|пробн(?!ик)|тестов\w*\s+рез|через\s+кажд|на\s+первой\s+сборке", re.IGNORECASE)
+# Слова процесса и наладки: только для осмотра и размеров, и только когда шаг не называет ОТК и приёмку. Электрика
+# (прозвонка, изоляция) — всегда ОТК, эти слова к ней не применяются. Сомнение — проверка остаётся в плане ОТК.
+# Pull-test — исполнителя лишь когда речь об образце или наладке: на готовом изделии его делает ОТК.
+_EXECUTOR_PROCESS = re.compile(
+    r"тестов\w*\s+образц|межоперационн|в\s+процессе\s+(?:выполнения|изготовления)\s+парти|выборочн\w*[^.]*\bв\s+парти"
+    r"|(?:наладк|настройк)\w*[^.]*(?:образц|пробн)|(?:образц|пробн)\w*[^.]*(?:наладк|настройк)",
+    re.IGNORECASE)
+_OTK_OWN = re.compile(r"(?<![А-ЯЁа-яё])ОТК(?![А-ЯЁа-яё])|[Пп]риёмк|[Пп]риемк")
+# Вид контроля — метка в начале шага ЭТК: заглавные «ВИЗУАЛЬНЫЙ КОНТРОЛЬ (…):». Длинный текст до «:» меткой не считается.
+_LABEL = re.compile(r"^\s*([А-ЯЁ][А-ЯЁ\- ]{0,60}?)\s*(?:\([^)]{0,80}\))?\s*:")
+_LABEL_VISUAL = re.compile(r"ВИЗУАЛЬН")
+_LABEL_DIMENSIONS = re.compile(r"ИНСТРУМЕНТАЛЬН|ИЗМЕРИТЕЛЬН")
+_MAGNIFIER = re.compile(r"^лупа(?:\s+изм\.?)?(?:\s*(\d+)\s*[×xх])?\s*(?:\(.*\))?$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -77,14 +90,53 @@ def _points(items: Sequence[Mapping[str, Any]]) -> list[str]:
     return list(dict.fromkeys(text for text in (_item_text(item) for item in items) if text))
 
 
-def is_executor_control(text: str) -> bool:
-    return bool(_EXECUTOR.search(text))
+def is_executor_control(text: str, *, electrical: bool = False) -> bool:
+    """Контроль исполнителя; `electrical` — прозвонка/изоляция: только прежние слова (исполнитель, пробные образцы…)."""
+    if _EXECUTOR.search(text):
+        return True
+    return not electrical and bool(_EXECUTOR_PROCESS.search(text)) and not _OTK_OWN.search(text)
 
 
-def _split(items: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], list[str]]:
+def _control_label(item: Mapping[str, Any]) -> str:
+    """Короткое имя вида контроля в начале шага («ВИЗУАЛЬНЫЙ КОНТРОЛЬ (…):»); иначе пусто — шаг остаётся где был."""
+    match = _LABEL.match(str(item.get("text") or ""))
+    return match[1] if match and "КОНТРОЛЬ" in match[1] else ""
+
+
+def _regroup(visual: Sequence[Mapping[str, Any]], dimensions: Sequence[Mapping[str, Any]]):
+    """Шаги осмотра и размеров ЭТК → (осмотр, размеры) по метке вида контроля в тексте шага; без метки — как было."""
+    both = [("visual", item) for item in visual] + [("dimensions", item) for item in dimensions]
+    out: dict[str, list[Mapping[str, Any]]] = {"visual": [], "dimensions": []}
+    for kind, item in both:
+        label = _control_label(item)
+        if _LABEL_VISUAL.search(label):
+            kind = "visual"
+        elif _LABEL_DIMENSIONS.search(label):
+            kind = "dimensions"
+        out[kind].append(item)
+    return out["visual"], out["dimensions"]
+
+
+def instruments(tools: Sequence[str]) -> list[str]:
+    """Чем меряют: без «Визуально», без повторов; из луп остаётся самая сильная («Лупа 4×», «Лупа» → «Лупа 10×»)."""
+    found: list[str] = []
+    best: tuple[int, str] | None = None
+    for tool in dict.fromkeys(str(tool).strip() for tool in tools):
+        if not tool or tool.casefold() in ("визуально", "визуальный", "—"):
+            continue
+        magnifier = _MAGNIFIER.match(tool)
+        if magnifier is None:
+            found.append(tool)
+        elif best is None or int(magnifier[1] or 0) > best[0]:
+            best = (int(magnifier[1] or 0), tool)
+    return ([best[1]] if best else []) + found
+
+
+def _split(items: Sequence[Mapping[str, Any]], electrical: bool = False) -> tuple[list[Mapping[str, Any]], list[str]]:
     """Шаги ЭТК → (шаги для ОТК, пункты контроля исполнителя)."""
-    otk = [item for item in items if not is_executor_control(_item_text(item))]
-    executor = [item for item in items if is_executor_control(_item_text(item))]
+    flags = [(item, is_executor_control(_item_text(item), electrical=electrical)) for item in items]
+    otk = [item for item, own in flags if not own]
+    executor = [item for item, own in flags if own]
     return otk, _points(executor)
 
 
@@ -118,7 +170,7 @@ def _vswr_row(facts: ChecklistFacts, plan: Mapping[str, Any] | None) -> dict[str
     else:
         reason = str(vswr.get("norm_reason") or "").strip()
         criterion = NO_NORM + (f" ({reason})" if reason else "")
-    tools = ", ".join(plan.get("tools") or ()) if plan else "ВАЦ (S11, S22)"
+    tools = ", ".join(instruments(plan.get("tools") or ())) if plan else "ВАЦ (S11, S22)"
     return dict(kind="vswr", title="КСВН", criterion=criterion, source=source, tools=tools or "ВАЦ", required=True)
 
 
@@ -137,9 +189,12 @@ def build_checklist(facts: ChecklistFacts) -> tuple[ReviewCheck, ...]:
                  for index, row in enumerate(rows, 1))
 
 
-def checklist_points(facts: ChecklistFacts) -> ChecklistPoints:
-    """Пункты для карточки изделия: те же, из которых собран критерий строки (`criterion` = пункты через «; »)."""
+def checklist_points(facts: ChecklistFacts, stored: Sequence[str] = ()) -> ChecklistPoints:
+    """Пункты для карточки изделия: те же, из которых собран критерий строки (`criterion` = пункты через «; »).
+    `stored` — критерии/пункты строк уже записанной попытки: у изделия с открытой или решённой попыткой строки
+    остаются прежними, и то, что среди них есть, во «Контроле исполнителя» не повторяется."""
     rows, executor = _rows(facts)
+    executor = [point for point in executor if not any(point in text for text in stored)]
     return ChecklistPoints({row["kind"]: list(row.get("points") or [row["criterion"]]) for row in rows}, executor)
 
 
@@ -148,23 +203,31 @@ def _rows(facts: ChecklistFacts) -> tuple[list[dict[str, Any]], list[str]]:
     rows: list[dict[str, Any]] = []
     executor: list[str] = []
 
-    def otk_items(items: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-        kept, own = _split(items)
+    def otk_items(items: Sequence[Mapping[str, Any]], electrical: bool = False) -> list[Mapping[str, Any]]:
+        kept, own = _split(items, electrical)
         executor.extend(own)
         return kept
 
-    visual = plans.get("visual")
+    visual, dimensions = plans.get("visual"), plans.get("dimensions")
+    visual_steps, dimension_steps = _regroup(list((visual or {}).get("items") or ()),
+                                             list((dimensions or {}).get("items") or ()))
+    if visual is None and visual_steps:
+        visual = {"items": visual_steps}
     if visual is not None:
-        items = otk_items(list(visual.get("items") or ()))
+        items = otk_items(visual_steps)
         points = _points(items) or ["без типовых дефектов операций по СТО"]
         rows.append(dict(kind="visual", title="Внешний осмотр", criterion="; ".join(points), points=points,
                          source=_source(_operations(items), str(visual.get("method") or "")),
-                         tools=", ".join(visual.get("tools") or ()) or "визуально", required=True))
+                         tools=", ".join(instruments(visual.get("tools") or ())) or "—", required=True))
 
-    dimensions = plans.get("dimensions")
-    if dimensions is not None or facts.length_mm:
-        items = otk_items(list((dimensions or {}).get("items") or ()))
-        measured = [item for item in items if str(item.get("tolerance") or "").strip()]
+    items = otk_items(dimension_steps)
+    # «Измерить» без допуска в тексте, но с меткой «ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ», — тоже измеряемый пункт; проверка не теряется.
+    measured = [item for item in items if str(item.get("tolerance") or "").strip()
+                or _LABEL_DIMENSIONS.search(_control_label(item))]
+    # План размеров без шагов ЭТК вовсе или с шагами без допуска — строка «норма не установлена» (порог не придумывается);
+    # а если все его шаги ушли в осмотр или к исполнителю, строки без нормы нет.
+    unnormed = dimensions is not None and (bool(items) or not (dimensions.get("items") or ()))
+    if measured or facts.length_mm or unnormed:
         if measured:
             points = _points(measured)
         elif facts.length_mm:
@@ -173,17 +236,17 @@ def _rows(facts: ChecklistFacts) -> tuple[list[dict[str, Any]], list[str]]:
             points = [NO_NORM]
         rows.append(dict(kind="dimensions", title="Размеры", criterion="; ".join(points), points=points,
                          source=_source("КД", _operations(items), str((dimensions or {}).get("method") or "")),
-                         tools=", ".join((dimensions or {}).get("tools") or ()) or "рулетка, линейка, штангенциркуль",
+                         tools=", ".join(instruments((dimensions or {}).get("tools") or ())) or "рулетка, линейка, штангенциркуль",
                          required=True))
 
     if facts.marks or facts.factory_number:
         texts = [str(mark.get("text") or "").strip() for mark in facts.marks if str(mark.get("text") or "").strip()]
         parts = ([f"заводской номер {facts.factory_number} на этикетке, читается"] if facts.factory_number else [])
-        parts += [text for text in dict.fromkeys(texts) if "{№" not in text]
+        parts += [f"надпись «{text}» по ЭТК, читается" for text in dict.fromkeys(texts) if "{№" not in text]
         parts = parts or ["метки по ЭТК, читаются"]
         rows.append(dict(kind="marking", title="Маркировка", criterion="; ".join(parts), points=parts,
                          source=_operations(facts.marks) or "ЭТК",
-                         tools="скан QR этикетки" if facts.factory_number else "визуально", required=True))
+                         tools="скан QR этикетки" if facts.factory_number else "—", required=True))
 
     vswr = _vswr_row(facts, plans.get("vswr"))
     if vswr is not None:
@@ -191,7 +254,7 @@ def _rows(facts: ChecklistFacts) -> tuple[list[dict[str, Any]], list[str]]:
 
     continuity = plans.get("continuity")
     if continuity is not None:
-        items = otk_items(list(continuity.get("items") or ()))
+        items = otk_items(list(continuity.get("items") or ()), electrical=True)
         circuits = [item for item in items if not _INSULATION.search(_item_text(item))]
         insulation = [item for item in items if _INSULATION.search(_item_text(item))]
         measures_vswr = vswr is not None and vswr["required"]

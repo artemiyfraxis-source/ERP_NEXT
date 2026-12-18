@@ -14,7 +14,7 @@
 - маркировка (INS_MARK*, INS_ПМЛ, LASER_MARK, PRINT_MARK*) → 4.6; корпуса, терминалы, фиксаторы, RJ (INS_housing*,
   INS_terminal*, INS_lock, INS_RJ*) → 4.7; стяжки, гофра и нитяной бандаж (INS_стяжки, INS_гофра*, INS_LACE), раскладка на плазе
   (Раскладка), ручная сборка жгута (Handjob) и смотка в бухту (TWIST_BAY) → 4.9; скрутка экрана на станке снятия оболочки
-  (TWST_SHILED) — разделка экрана → 4.2; изоляция (HEAT_*, INS_TUT,
+  (TWST_SHILED) — разделка экрана → 4.2; изоляция (HEAT_*, INS_TUT, INS_TUT_long,
   INS_SLEEVE*, INS_WRAP, INS_BRAID, INS_NEYLON, INS_CAP, INS_END_CAP, INS_tape, INS_TAPE*) → 4.5;
 - по префиксу: CUT_ → 4.1 (и совмещённые CUT_WIRE+1strip…), STRIP_ → 4.2, PRS_ → 4.3, TWIST/TWST → 4.10,
   MOLD_ / SEAL / PLASM / US_WELD, заливка компаундом (POT_COMPOUND) и уплотнение входа трубкой (INS_SEAL_TUBE) → 4.11,
@@ -62,7 +62,7 @@ _RULES: tuple[tuple[re.Pattern[str], tuple[tuple[str, str], ...]], ...] = tuple(
     (r"^(INS_стяжки$|INS_гофра|INS_LACE$|Раскладка$|Handjob$|TWIST_BAY$)", "4.9"),
     (r"^INS_SEAL_TUBE$", "4.11"),
     (r"^TWST_SHILED$", "4.2"),
-    (r"^(HEAT_|INS_TUT$|INS_SLEEVE|INS_WRAP$|INS_BRAID$|INS_NEYLON$|INS_CAP$|INS_END_CAP$|INS_tape$|INS_TAPE)", "4.5"),
+    (r"^(HEAT_|INS_TUT(?:_long)?$|INS_SLEEVE|INS_WRAP$|INS_BRAID$|INS_NEYLON$|INS_CAP$|INS_END_CAP$|INS_tape$|INS_TAPE)", "4.5"),
     (r"^CUT_", "4.1"),
     (r"^STRIP_", "4.2"),
     (r"^PRS_", "4.3"),
