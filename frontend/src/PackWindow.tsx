@@ -15,6 +15,7 @@ import { saveShipment } from "./shipmentSaves";
 import { shipmentTitle } from "./shipmentTitle";
 import { StatusChip } from "./StatusChip";
 import { formatNumber, plural } from "./format";
+import { checkQuantity, isQuantityError } from "./shipQuantity";
 
 /* Окно «Упаковка» (владелец 02.12.2026): четыре шага сверху вниз — что упаковать, короба, данные отправки, упаковано и ждёт
    отгрузки. Одна кнопка «Упаковать»: отправка → короба → данные отправки → PL → DN. «—» в данных значит «данных нет,
@@ -65,6 +66,8 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
   onPrintLabel?: (grn: string) => void;
 }) {
   const { busy, error, notice, mutate } = useMutate(reload);
+  // Новая попытка упаковки убирает зелёное «Упаковано…» прошлой, даже если её отказал сам экран, а не сервер.
+  const [dismissed, setDismissed] = useState("");
   const [dataFor, setDataFor] = useState<string | null>(null);
   const candidates = rows.filter((row) => packable(row) > 0 && row.good_id);
   const open = shipments.filter((shipment) => ["Новая", "Собрана", "Упакована"].includes(shipment.status)).sort(compareShipments);
@@ -75,10 +78,10 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
       <header className="page-head"><div><h2>Упаковка · {project}</h2>
         <p className="muted pw-sub">Отметьте КБ → разложите по коробам → проверьте данные отправки → «Упаковать». PL, DN и этикетки коробов сформируются сами.</p></div>
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
-      <Banners error={error} notice={notice} />
+      <Banners error={error} notice={notice === dismissed ? "" : notice} />
       {dataShipment && <ShipmentDataWindow key={dataShipment.id} shipment={dataShipment} canEdit={rights.canManage || rights.canWarehouse} close={() => setDataFor(null)} onSaved={reload} />}
       {candidates.length > 0
-        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} />
+        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} />
         : <div className="empty">Принятого и не упакованного по проекту нет.</div>}
       {open.length > 0 && <PackedTable shipments={open} rights={rights} busy={busy} mutate={mutate} reload={reload} openData={setDataFor} />}
     </section>
@@ -91,9 +94,9 @@ function Step({ no, title, children }: { no: number; title: string; children?: R
 
 type PackStep = "Короба" | "Данные отправки" | "PL" | "DN";
 
-function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel }: {
+function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt }: {
   project: string; candidates: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate;
-  reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void;
+  reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void; onAttempt: () => void;
 }) {
   const [qty, setQty] = useState<Record<string, string>>({});
   const [marked, setMarked] = useState<Record<string, boolean>>({});
@@ -206,13 +209,17 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   };
 
   const pack = () => {
-    setProblem("");
-    const bad = candidates.find((row) => canPack(row) && qty[kbKey(row)]?.trim() && !(num(qty[kbKey(row)]) > 0));
-    if (bad) { setProblem(`${bad.item_index}: введите число больше нуля`); return; }
+    setProblem(""); onAttempt();
+    // Те же правила количества, что в остальных окнах: число, больше нуля, штуки — только целые.
+    for (const row of candidates) {
+      if (!(canPack(row) && qty[kbKey(row)]?.trim())) continue;
+      const checked = checkQuantity(qty[kbKey(row)], { unit: row.unit });
+      if (isQuantityError(checked)) { setProblem(`${row.item_index}: ${checked.error}`); return; }
+    }
     if (!chosen.length) { setProblem("Отметьте КБ и укажите количество"); return; }
     if (chosenGroups.length > 1) { setProblem("У выбранных КБ разные данные доставки. Упакуйте каждую группу отдельной отправкой; введённые количества сохранены."); return; }
     const over = chosen.find((row) => num(qty[kbKey(row)]) > permittedPack(row));
-    if (over) { setProblem(`${over.item_index}: можно упаковать не больше ${permittedPack(over)}`); return; }
+    if (over) { setProblem(`${over.item_index}: можно упаковать не больше ${formatNumber(permittedPack(over))}`); return; }
     if (!layoutOk) { setProblem("Разложите всё упакованное по коробам: у каждой КБ сумма по местам должна совпасть, пустых мест быть не должно."); return; }
     if (badWeight >= 0) { setProblem(`Место ${badWeight + 1}: вес — число в кг, например 12,5`); return; }
     const summary = problemSummary(deliveryProblems({ phone: value("phone") }, { phone: String(base?.phone ?? "") }));
@@ -277,8 +284,9 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
         const typed = qty[key] ?? "";
         const amount = num(typed);
         const limit = permittedPack(row);
-        const invalid = typed.trim() !== "" && (!Number.isFinite(Number(typed.replace(",", "."))) || amount <= 0 || amount > limit);
-        const reason = typed.trim() === "" ? "" : amount <= 0 || !Number.isFinite(Number(typed.replace(",", "."))) ? "Введите число больше нуля" : amount > limit ? `Можно не больше ${formatNumber(limit)}` : "";
+        const checked = typed.trim() === "" ? null : checkQuantity(typed, { unit: row.unit });
+        const reason = checked === null ? "" : isQuantityError(checked) ? checked.error : amount > limit ? `Можно не больше ${formatNumber(limit)}` : "";
+        const invalid = reason !== "";
         // Только партии, что ещё лежат на складе ГП (из них «На складе»); упакованные раньше сюда не попадают.
         const grns = [...new Set(actShares(row, shipments).map((share) => share.grn).filter(Boolean))];
         return <tr key={key} className={allowed ? undefined : "pw-off"}>
@@ -297,7 +305,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
                 onChange={(event) => { setQty({ ...qty, [key]: event.target.value }); setMarked({ ...marked, [key]: num(event.target.value) > 0 }); }} />
               <small className={invalid ? "tone-danger" : "muted"} id={`pack-hint-${key}`}>{invalid ? reason : `можно ещё ${formatNumber(limit)}`}</small>
             </span> : <span className="muted">—</span>}</td>
-          <td>{canPack(row) ? <StatusChip tone="success">можно паковать</StatusChip>
+          <td>{canPack(row) ? <StatusChip tone="success">можно упаковать</StatusChip>
             : <StatusChip tone="warning" title="Упаковать можно после решения менеджера «упаковывать»">{packAllowed(row) ? "нечего упаковывать" : "ждёт разрешения менеджера"}</StatusChip>}</td>
         </tr>;
       })}</tbody>

@@ -44,7 +44,7 @@ it("shows the four steps and no «Отгрузить до», «№ УПД» or �
   expect(screen.queryByLabelText(/№ УПД/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Обновить доставку КБ" })).not.toBeInTheDocument();
   for (const name of ["КБ", "Наименование", "ГРН", "Заказано", "Уже упаковано", "На складе", "Упаковать", "Статус"]) expect(screen.getByRole("columnheader", { name })).toBeInTheDocument();
-  expect(screen.getByText("можно паковать")).toBeInTheDocument();
+  expect(screen.getByText("можно упаковать")).toBeInTheDocument();
 });
 
 it("caps the quantity by permission and blocks the pack button until every КБ is laid out", async () => {
@@ -273,4 +273,22 @@ it("step 1 shows a dash instead of the КБ's old ГРН when part is packed and
   show([{ ...row, grn: "FRX.26.000A", accepted: "20", packed: "4" } as IntakeRow], []);
   const cells = screen.getByText("Сборка").closest("tr")!;
   expect(cells.textContent).not.toContain("FRX.26.000A");
+});
+
+it("refuses a fraction of pieces on the screen, in Russian number form, and drops the old «Упаковано» banner on a new attempt", async () => {
+  const fetcher = stub();
+  show();
+  const qty = screen.getByLabelText("Сколько упаковать КБ1");
+  fireEvent.change(qty, { target: { value: "2,5" } });
+  expect(qty).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByText("штуки — только целым числом")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Упаковать 2,5 шт/ })).toBeDisabled();
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes("project-ship"))).toBe(false);
+});
+
+it("writes the permitted maximum with a comma in the refusal, not with a dot", async () => {
+  stub();
+  show([{ ...row, pack_permission_remaining: "0.5", unit: "м" } as IntakeRow]);
+  fireEvent.change(screen.getByLabelText("Сколько упаковать КБ1"), { target: { value: "3" } });
+  expect(screen.getByText("Можно не больше 0,5")).toBeInTheDocument();
 });
