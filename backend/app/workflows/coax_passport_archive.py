@@ -112,8 +112,17 @@ def passport_file_name(factory_number: str) -> str:
 OTK_ACCEPTED = ("Принято ОТК", "Сдано на ГП")
 
 
+def otk_accepted_status(status: str, in_box: bool) -> bool:
+    """Записанный статус изделия говорит «принято ОТК»: «Принято ОТК» — да; «Сдано на ГП» — только если изделие принято
+    коробкой ОТК (`current_box_id`): статус «Сдано на ГП» без коробки и решения ОТК — склад принял сам, паспорта и «принято» нет
+    (владелец 18.12.2026). Одно правило для реестра, паспортов, доски и окна изделия."""
+    return status == "Принято ОТК" or (status == "Сдано на ГП" and in_box)
+
+
 def accepted_by_otk(passport: Mapping[str, Any]) -> bool:
-    return str((passport.get("product") or {}).get("status") or "") in OTK_ACCEPTED
+    # «Сдано на ГП» без приёмки ОТК (нет попытки и коробки — `acceptance`) принятым не считается (`otk_accepted_status`).
+    status = str((passport.get("product") or {}).get("status") or "")
+    return status == "Принято ОТК" or (status == "Сдано на ГП" and bool(passport.get("acceptance")))
 
 
 def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mapping[str, Any], *, issued_by: str,

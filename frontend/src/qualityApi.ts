@@ -2,7 +2,8 @@ import { api, type ProductionBox } from "./api";
 
 /** ОТК по изделиям (план ОТК v2, 0224): доска, карточка изделия, чек-лист, решение и брак. */
 
-export type QcItemState = "waiting" | "open" | "rework" | "rejected" | "accepted" | "scrapped" | "idle";
+/** `rejected_batch` — брак из приёмки коробкой: решения ОТК по изделию нет, статус «Брак» записала коробка. */
+export type QcItemState = "waiting" | "open" | "rework" | "rejected" | "rejected_batch" | "accepted" | "scrapped" | "idle";
 export type QcColumn = "waiting" | "rework" | "rejected" | "accepted";
 export type QcDisposition = "Доработка" | "Списание" | "Использовать как есть";
 
@@ -131,6 +132,8 @@ export interface QcItemCard {
     can_check: boolean;
     /** Паспорт изделия есть (принято ОТК или у сборки — после замера КСВН). */
     passport_available?: boolean;
+    /** Когда выпущен документ паспорта; null — документа нет (паспорт лишь «готов к печати»). */
+    passport_issued_at?: string | null;
     blocked: string;
     state_label: string;
     /** Образец выборки ОТК (его проверяют); остальные изделия партии принимаются по образцу. */

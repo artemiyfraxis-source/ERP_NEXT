@@ -123,7 +123,7 @@ def test_serial_state_follows_the_board_and_marks_unhanded_serials_idle():
     def item_state(serial, review):
         return "waiting" if review is None else review.state.value
 
-    fresh = SimpleNamespace(status=SimpleNamespace(value="В работе"))
+    fresh = SimpleNamespace(status=SimpleNamespace(value="В работе"), current_box_id=None)
     assert serial_state(fresh, None, False, item_state) == "idle"
     assert serial_state(fresh, None, True, item_state) == "waiting"
 

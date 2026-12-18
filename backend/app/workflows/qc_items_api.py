@@ -71,11 +71,11 @@ from app.shared.http_auth import (
     section_allowed,
 )
 
-from .coax_passport_archive import OTK_ACCEPTED
+from .coax_passport_archive import otk_accepted_status
 from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm_result
 from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import print_after_accept
-from .otk_sample import OtkState, accept_covered, context_vswr_rule, otk_state
+from .otk_sample import OtkState, accept_covered, context_vswr_rule, document_vswr_rule, otk_state
 from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
@@ -277,9 +277,26 @@ def passport_ready(serial: SerialUnit, review: QcReview | None, withheld: bool =
     """Есть ли у изделия PDF паспорта (`item_passport.passport_available`, без сборки листа): только у принятого ОТК
     («Годен», «использовать как есть» или коробка принята) — до решения ОТК паспорта нет (QUALITY-22, 409), замер есть
     или нет. `withheld` — ЭТК требует замер КСВН, а годного замера нет: и принятому паспорта нет."""
-    accepted = serial.status.value in OTK_ACCEPTED or (review is not None and review.final and review.accepted_outcome
+    accepted = otk_accepted_status(serial.status.value, serial.current_box_id is not None) or (review is not None and review.final and review.accepted_outcome
                                                        and serial.status is not SerialStatus.DEFECT)
     return accepted and not withheld
+
+
+def withheld_serials(factory, techcards, task_ids) -> set[UUID]:
+    """Изделия заданий, которым нужен годный замер КСВН (ЭТК по плану — свидетель `witness_of`), а его нет: паспорта нет, коробка
+    их не принимает (`finalize_task_boxes`, «Принято ОТК» без замера не ставится). Одно правило с окном изделия
+    (`vswr_withheld` по `VswrRule.planned`), реестром и паспортами; ЭТК задания не читается — замер не требуется."""
+    held: set[UUID] = set()
+    for task_id in task_ids:
+        try:
+            task = _task(factory, task_id)
+            document, _etk, _current = _task_etk(techcards, task)
+            with factory() as uow:
+                held |= vswr_withheld(list(uow.serials.list_for_task(task.id)), list(uow.qc_reviews.for_task(task.id)),
+                                      list(uow.vswr.outcomes(task_id=task.id)), document_vswr_rule(document).planned)
+        except Exception:  # noqa: BLE001 — реестр только читает: ЭТК не прочиталась — замер не требуем
+            log.exception("ОТК: правило замера КСВН задания %s не прочитано", task_id)
+    return held
 
 
 def _task_result(task) -> dict[str, Any]:

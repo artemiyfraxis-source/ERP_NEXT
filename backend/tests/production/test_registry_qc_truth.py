@@ -2,17 +2,20 @@
 считает только решение ОТК или приёмка коробкой, сданное на склад без ОТК — «без ОТК», брак из приёмки коробкой не
 «Ждёт ОТК», паспорт «готов к печати» против «выпущен» — по документу."""
 
-from uuid import UUID
+from datetime import datetime
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 from sqlalchemy import update
 
 from app.main import app
-from app.modules.production.infrastructure import ProductionSerialRow
-from tests.production.test_api import production_api  # noqa: F401
+from app.modules.production.infrastructure import ProductionQcReviewRow, ProductionSerialRow
+from app.modules.production.traceability import SerialStatus
+from tests.production.test_api import MASTER_ID, production_api  # noqa: F401
 from tests.production.test_qc_items import (
     QUALITY, _board, _caliper, _card, _coax_task, _decide, _hand, _items, _pass_manual_checks)
 from tests.workflows.test_coax_vswr_api import GOOD, _as, _body, _instrument
-from tests.workflows.test_production_registry_api import _goods
+from tests.workflows.test_production_registry_api import _goods, _harness
 
 
 def _registry(client):
@@ -22,8 +25,8 @@ def _registry(client):
     return body.json()
 
 
-def _kb(client, project, **params):
-    response = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ7", **params})
+def _kb(client, project, item="КБ7", **params):
+    response = client.get("/api/production/registry/kb", params={"project": project, "item": item, **params})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -130,3 +133,95 @@ def test_surplus_beyond_the_defects_stays_unnumbered_and_a_whole_kb_reports_what
     assert bare["no_serials"] is True and bare["unaccounted"] == 34 and body["unaccounted"] == 34
     tab = client.get("/api/production/registry", params={"status": "Сдано на ГП"}).json()
     assert all(entry["unaccounted"] is None for entry in tab["groups"])
+
+
+def _decide_accepted(task, position):
+    """Принятая попытка ОТК («Годен») без замера: как решение, записанное до правила замера КСВН."""
+    with app.state.production_uow_factory() as uow:
+        serial = uow.session.scalar(__import__("sqlalchemy").select(ProductionSerialRow).where(
+            ProductionSerialRow.task_id == UUID(task["id"]), ProductionSerialRow.position == position))
+        uow.session.add(ProductionQcReviewRow(
+            id=uuid4(), serial_id=serial.id, attempt=1, state="accepted", version=1, opened_at=datetime(2026, 12, 18, 9, 0),
+            inspector_id=MASTER_ID, inspector_name="Контролёр", decided_at=datetime(2026, 12, 18, 9, 5)))
+        uow.commit()
+
+
+def test_accepted_without_the_vswr_the_etk_requires_is_not_accepted_but_waits_for_the_measurement(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _coax_task(client, "reg-qc-held", quantity=3)
+    first = _accept_first(client, task)
+    _decide_accepted(task, 3)   # «Годен» без замера КСВН, которого требует ЭТК
+
+    group = _registry(client)["groups"][0]
+    assert group["counts"]["Принято ОТК"] == 1 and group["accepted_qc"] == 1 and group["awaiting_vswr"] == 1
+    rows = {row["position"]: row for row in _kb(client, group["project"])["rows"]}
+    assert rows[1]["status"] == "Принято ОТК" and rows[1]["awaiting_vswr"] is False
+    assert rows[3]["status"] == "В работе" and rows[3]["awaiting_vswr"] is True
+    assert rows[3]["accepted_by"] is None and rows[3]["passport_state"] is None and rows[3]["qc"]["state"] == "accepted"
+    # Окно изделия решает так же: паспорта нет, пока замера нет; у измеренного — «готов к печати» и в окне, и в реестре.
+    assert _card(client, str(rows[3]["serial_id"]))["item"]["passport_available"] is False
+    assert _card(client, first)["item"]["passport_available"] is True and rows[1]["passport_state"] == "ready"
+    tab = client.get("/api/production/registry", params={"status": "Принято ОТК"}).json()
+    assert tab["items"] == 1
+
+
+def test_the_warehouse_piece_goes_to_the_item_with_an_otk_decision_first(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _harness(client, quantity=3)
+    _decide_accepted(task, 2)
+    project = _registry(client)["groups"][0]["project"]
+    _goods(project, "КБ2", accepted=1)   # склад принял одну штуку
+
+    rows = {row["position"]: row for row in _kb(client, project, item="КБ2")["rows"]}
+    assert rows[2]["status"] == "Сдано на ГП" and rows[2]["no_qc"] is False and rows[2]["accepted_by"] == "review"
+    assert rows[1]["status"] == "В работе" and rows[3]["status"] == "В работе"
+    group = _registry(client)["groups"][0]
+    assert group["accepted_qc"] == 1 and group["handed_without_qc"] == 0
+
+
+def test_only_a_reject_explains_a_warehouse_surplus_not_a_rework_and_nothing_else_counts_as_good(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _harness(client, quantity=3)
+    _set(task, 3, status="На доработке")
+    project = _registry(client)["groups"][0]["project"]
+    _goods(project, "КБ2", accepted=3)   # склад принял 3, изделий под выдачу — 2: одна штука без номера, не «конфликт»
+    group = _registry(client)["groups"][0]
+    assert group["unnumbered"] == 1 and group["warehouse_conflict"] is None
+
+    big = _harness(client, index="КБ3", key="reg-qc-ten", quantity=10)
+    _set(big, 10, status="Брак")
+    _goods(project, "КБ3", accepted=10)
+    card = _kb(client, project, item="КБ3")
+    assert card["warehouse_conflict"] == {"accepted": 10, "good": 9} and card["unnumbered"] == 0
+    assert card["counts"]["Сдано на ГП"] == 9 and card["counts"]["В работе"] == 0
+
+
+def test_a_stored_handed_status_without_a_box_or_review_gives_no_passport_and_does_not_read_accepted(production_api):  # noqa: F811
+    from app.workflows.qc_board_projects import serial_state
+    from app.workflows.qc_items_api import item_state
+
+    client, _ = production_api
+    task = _harness(client, quantity=2)
+    box = _hand(task, 2)
+    _set(task, 1, status="Сдано на ГП", current_box_id=box.id)
+    _set(task, 2, status="Сдано на ГП")
+    ids = {entry["position"]: entry["id"] for entry in client.get(f"/api/production/tasks/{task['id']}/serials").json()["serials"]}
+    assert _card(client, ids[1])["item"]["passport_available"] is True
+    assert _card(client, ids[2])["item"]["passport_available"] is False
+    unit = lambda status, box_id: SimpleNamespace(status=SerialStatus(status), current_box_id=box_id)  # noqa: E731
+    assert serial_state(unit("Сдано на ГП", box.id), None, False, item_state) == "accepted"
+    assert serial_state(unit("Сдано на ГП", None), None, False, item_state) == "idle"
+    assert serial_state(unit("Принято ОТК", None), None, False, item_state) == "accepted"
+
+
+def test_a_box_reject_is_not_offered_a_defect_decision_on_the_board(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _coax_task(client, "reg-qc-board", quantity=2)
+    box = _hand(task, 2)
+    _set(task, 2, status="Брак", current_box_id=box.id)
+    ids = {entry["position"]: entry["id"] for entry in client.get(f"/api/production/tasks/{task['id']}/serials").json()["serials"]}
+    board = _board(client)
+    assert ids[2] not in [item["serial_id"] for group in board["groups"] for item in group["items"]]
+    refused = client.post(f"/api/production/qc/items/{ids[2]}/disposition", json={
+        "version": 1, "disposition": "Списание", "act_reference": "Акт 18.12-01"})
+    assert refused.status_code in (404, 409, 422), refused.text

@@ -62,7 +62,7 @@ from app.shared.identity import Actor
 from app.shared.public_url import item_passport_url
 from app.shared.stored_files import file_response
 
-from .coax_passport_archive import OTK_ACCEPTED
+from .coax_passport_archive import otk_accepted_status
 from .coax_passport_form import made_on
 from .coax_passport_pdf import (
     PANEL_EXTRA,
@@ -204,7 +204,7 @@ def _checked_by_otk(serial, review) -> bool:
     """ОТК проверило изделие само, по чек-листу: принято своей попыткой (не «по выборке», не «партией ОТК») или, по
     старому порядку, коробкой ОТК — для строки «Контроль ОТК» (выборочный контроль был, только если образец проверен)."""
     if review is None:
-        return serial.status.value in OTK_ACCEPTED
+        return otk_accepted_status(serial.status.value, serial.current_box_id is not None)
     return (conceded(review) or review.state is ReviewState.ACCEPTED) and not (
         accepted_by_sample(review) or accepted_by_batch(review))
 
@@ -277,7 +277,7 @@ def batch_number(task, first_factory_number: str, seq: int) -> str:
 def _accepted(serial, review) -> bool:
     """Принято ОТК: статус «Принято ОТК» / «Сдано на ГП» или окончательное «годное» решение; «использовать как есть» —
     и пока коробка не закрыта (изделие ещё числится «Брак»), паспорт тогда — со строкой допуска (QUALITY-05)."""
-    if serial.status.value in OTK_ACCEPTED:
+    if otk_accepted_status(serial.status.value, serial.current_box_id is not None):
         return True
     return (review is not None and review.final and review.accepted_outcome
             and (serial.status is not SerialStatus.DEFECT or conceded(review)))

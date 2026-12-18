@@ -345,6 +345,7 @@ class RegisterItem:
     # замер есть, но только в другой попытке (`qc_items.Fact`); (None, False, False) — изделие не мерили.
     standing: tuple[str | None, bool, bool] = (None, False, False)
     as_sample: tuple[str | None, bool, bool] = (None, False, False)
+    in_box: bool = False         # изделие принято коробкой ОТК (`current_box_id`): «Сдано на ГП» без коробки — не принято ОТК
     by_batch: bool = False       # последняя попытка ОТК — «Принято партией ОТК» (паспорт — на партию принятых партией)
 
 
@@ -440,7 +441,7 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
             verdict=latest[serial.id][1] if serial.id in latest else None,
             measured_at=latest[serial.id][2] if serial.id in latest else None, document=documents.get(serial.id),
             measurement_id=latest_id.get(serial.id),
-            status=serial.status,
+            status=serial.status, in_box=serial.current_box_id is not None,
             item_accepted=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[1],
             conceded=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[2],
             repeat=latest[serial.id][3] if serial.id in latest else False,

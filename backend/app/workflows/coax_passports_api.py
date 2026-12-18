@@ -28,7 +28,7 @@ from app.modules.techcards.etk_builder import otk_control
 from app.shared.http_auth import Principal, section_allowed
 from app.shared.public_url import item_passport_url
 from app.shared.project_number import normalize_project_number
-from app.workflows.coax_passport_archive import OTK_ACCEPTED
+from app.workflows.coax_passport_archive import otk_accepted_status
 from app.workflows.batch_passport import _accepted, batch_summary
 from app.workflows.coax_vswr_api import _task_etk, passport_print_principal
 from app.workflows.otk_sample import document_vswr_rule
@@ -106,12 +106,12 @@ def _status(item: RegisterItem, witness: VswrWitness | None) -> str:
         return {"border": BORDER, VSWR_HELD: HELD}.get(witness.outcome, REJECTED)
     if item.conceded and item.item_accepted:
         # «Использовать как есть» — паспорт с решением о несоответствии (замер, которого требует ЭТК, — годный).
-        return READY if item.status in OTK_ACCEPTED else ACCEPTED_OPEN_BOX
+        return READY if otk_accepted_status(item.status, item.in_box) else ACCEPTED_OPEN_BOX
     if witness is not None:
         # QUALITY-22: годный замер — ещё не паспорт: PDF только у принятого ОТК (`item_passport.passport_available`);
         # принятое по изделию при открытой коробке — «Принято, коробка не закрыта».
-        return READY if item.status in OTK_ACCEPTED else ACCEPTED_OPEN_BOX if item.item_accepted else NOT_ACCEPTED
-    if item.status in OTK_ACCEPTED:
+        return READY if otk_accepted_status(item.status, item.in_box) else ACCEPTED_OPEN_BOX if item.item_accepted else NOT_ACCEPTED
+    if otk_accepted_status(item.status, item.in_box):
         return READY
     if item.item_accepted:
         return ACCEPTED_OPEN_BOX

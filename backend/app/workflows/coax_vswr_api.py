@@ -84,7 +84,7 @@ from app.workflows.coax_passport_form import (
     mechanical_rows,
     parameter_rows,
 )
-from app.workflows.coax_passport_archive import OTK_ACCEPTED
+from app.workflows.coax_passport_archive import otk_accepted_status
 from app.workflows.coax_passport_pdf import loss_series, peak
 from app.workflows.techcard_build import enrich_coax_vswr_norm, load_coax_refs
 from app.workflows.vna_capture_instrument import capture_evidence
@@ -989,7 +989,8 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
         checks.append(check)
         # Начальник ОТК (руководитель отдела «ОТК», `otk_head`) подписывает годное изделие, принятое ОТК, той же датой,
         # что контролёр (владелец 01.12.2026: «дату такую же»); его нет или изделие не принято — строки для руки.
-        if head and check["verdict"] == "pass" and serial is not None and serial.status.value in OTK_ACCEPTED:
+        if head and check["verdict"] == "pass" and serial is not None and otk_accepted_status(
+                serial.status.value, serial.current_box_id is not None):
             approval = {"head": head, "date": latest.measured_at.astimezone(MOSCOW).date().isoformat()}
     control = etk_control(document, etk_side)
     sample = None

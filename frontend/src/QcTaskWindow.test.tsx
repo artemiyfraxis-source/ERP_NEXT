@@ -12,7 +12,7 @@ const vswr = { id: "m1", attempt: 1, max_vswr: 1.27, max_vswr_mhz: 11820, norm_v
   measured_at: "2026-11-27T15:44:00+03:00", inspector: "Контролёр", instrument: "СИ.002 Planar S50180" };
 const tile = (position: number, state: QcTaskCard["items"][number]["state"], extra: Partial<QcTaskCard["items"][number]> = {}): QcTaskCard["items"][number] => ({
   serial_id: `s${position}`, position, serial_number: `ПЗ-0412-000${position}`, factory_number: `FRX.831К.КБ1.${position}`, short: `.КБ1.${position}`,
-  state, state_name: { waiting: "Ждёт ОТК", open: "Проверяется", rework: "На доработке", rejected: "Брак — решение", accepted: "Годен", scrapped: "Списан", idle: "Не сдано в ОТК" }[state],
+  state, state_name: { waiting: "Ждёт ОТК", open: "Проверяется", rework: "На доработке", rejected: "Брак — решение", rejected_batch: "Брак — приёмка коробкой", accepted: "Годен", scrapped: "Списан", idle: "Не сдано в ОТК" }[state],
   attempt: 1, version: 0, review_version: 2, reason: "", defect_number: state === "rejected" ? "Б-000004-2" : null, defect_character: "4.8.16 КСВН вне нормы",
   defect_description: "КСВН 2,31 > 1,99", decided_at: null, inspector: "", disposition: null, act_reference: "", disposed_by: "", disposed_at: null,
   in_qc: state !== "idle", in_sample: true, vswr: null, ...extra,

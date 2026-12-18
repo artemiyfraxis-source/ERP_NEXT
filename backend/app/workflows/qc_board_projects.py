@@ -22,8 +22,8 @@ from app.modules.production.baseline import MOSCOW, moment
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import BoxInspectionRecord
 from app.modules.production.qc_items import QcReview, ReviewState, final_boxes, task_queue
-from app.modules.production.traceability import SerialStatus
 from app.shared.project_number import normalize_project_number
+from app.workflows.coax_passport_archive import otk_accepted_status
 
 COUNT_KEYS = ("items", "idle", "waiting", "rework", "rejected", "accepted", "scrapped")
 _CHUNK = 500
@@ -51,7 +51,7 @@ def serial_state(serial, review: QcReview | None, queued: bool, item_state: Call
     проверяется — вместе); иначе — ещё не сдано. `item_state` — `qc_items_api.item_state` (одно правило с доской)."""
     if review is not None and review.final:
         return item_state(serial, review)
-    if serial.status in (SerialStatus.QC_ACCEPTED, SerialStatus.FINISHED_GOODS):
+    if otk_accepted_status(serial.status.value, serial.current_box_id is not None):
         return "accepted"
     if queued or review is not None:
         state = item_state(serial, review)

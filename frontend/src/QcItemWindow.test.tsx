@@ -532,8 +532,30 @@ it("shows «выпущен» with the document time once the passport document e
 it("an item the warehouse took without an ОТК decision is marked «без ОТК», not as accepted", async () => {
   vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { can_check: false }));
   render(<QcItemWindow serialId="s3" canQuality={false} instruments={[]} close={() => {}} onChanged={() => {}}
-    regRow={{ status: "Сдано на ГП", date: "2026-12-05", grn: "" }} />);
+    regRow={{ status: "Сдано на ГП", date: "2026-12-05", grn: "", noQc: true }} />);
   const tag = await screen.findByText(/Сдано на ГП · 05\.12\.2026 · без ОТК/);
   expect(tag).toHaveClass("state-waiting");
   expect(tag).not.toHaveClass("state-accepted");
+});
+
+it("an item the registry calls accepted by a box is not marked «без ОТК»", async () => {
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { can_check: false }));
+  render(<QcItemWindow serialId="s3" canQuality={false} instruments={[]} close={() => {}} onChanged={() => {}}
+    regRow={{ status: "Сдано на ГП", date: "2026-12-05", grn: "", noQc: false }} />);
+  const tag = await screen.findByText(/Сдано на ГП · 05\.12\.2026/);
+  expect(tag).toHaveClass("state-accepted");
+  expect(tag.textContent).not.toMatch(/без ОТК/);
+});
+
+it("offers «Открыть в ОТК» only to someone who sees the quality section", async () => {
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: [], access_level: "user", permissions: { warehouse: "edit" } });
+  open(card({}, { can_check: false }), false);
+  await screen.findByText(/только просмотр/);
+  expect(screen.queryByRole("link", { name: "Открыть в ОТК" })).toBeNull();
+  setRightsPrincipal(null);
+});
+
+it("names the box reject as such", async () => {
+  open(card({}, { can_check: false, state: "rejected_batch", state_name: "Брак — приёмка коробкой" }), false);
+  expect(await screen.findByText("Брак — приёмка коробкой")).toHaveClass("state-rejected_batch");
 });
