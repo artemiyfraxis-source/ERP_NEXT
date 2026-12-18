@@ -719,7 +719,7 @@ def test_first_shipment_without_card_does_not_seed_project_defaults(shipping_api
 
     # Владелец 28.10.2026: упаковывает кладовщик, адрес вносит менеджер позже — заявка без адреса заводится.
     assert no_point.status_code == 200
-    assert no_point.json()["shipment"]["shipping_point"] is None  # самовывоз: адреса доставки нет
+    assert no_point.json()["shipment"]["shipping_point"] == ""  # самовывоз: адреса доставки нет
     # shipRequestCreate_: условия доставки и тип УПД могут остаться пустыми.
     assert no_terms.status_code == 200
     assert (no_terms.json()["shipment"]["terms"], no_terms.json()["shipment"]["upd_type"]) == (None, "ЭДО")

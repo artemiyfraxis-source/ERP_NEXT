@@ -58,10 +58,10 @@ def test_a_legacy_row_with_a_pickup_and_an_address_is_read_as_empty_but_stays_st
     assert (values["carrier"], values["shipping_point"]) == ("", "")
     assert provenance["carrier"] == provenance["shipping_point"] == "empty"
     result = _addressee_result(legacy)
-    assert (result["carrier"], result["shipping_point"]) == (None, None)
+    assert (result["carrier"], result["shipping_point"]) == ("", "")
     old = replace(_carrier_shipment(), terms=PICKUP)
     head = _shipment_result(old)
-    assert (head["carrier"], head["shipping_point"]) == (None, None)
+    assert (head["carrier"], head["shipping_point"]) == ("", "")
     assert old.carrier == "СДЭК"  # хранимое читалка не переписывает; чистку данных делает отдельный прогон
     assert is_pickup(PICKUP, "СДЭК") and is_pickup(CARRIER, "Самовывоз")
 
@@ -72,14 +72,14 @@ def test_pickup_through_the_api_keeps_carrier_and_address_empty(shipping_api):
     card = client.put("/api/shipping/project-addressee", json={
         "project": "591К.3", "terms": "САМОВЫВОЗ", "carrier": "СДЭК", "shipping_point": "Тула", "phone": "+7 900 000-00-00"})
     assert card.status_code == 200, card.text
-    assert (card.json()["addressee"]["carrier"], card.json()["addressee"]["shipping_point"]) == (None, None)
+    assert (card.json()["addressee"]["carrier"], card.json()["addressee"]["shipping_point"]) == ("", "")
     permit_fixture_goods(client)
     made = client.post("/api/shipping/shipments", json={
         "terms": "САМОВЫВОЗ", "carrier": "СДЭК", "shipping_point": "Тула, ул. Оружейная, 12", "no_docs": True,
         "lines": [{"good_id": item["id"], "quantity": "1"}]})
     assert made.status_code == 200, made.text
     head = made.json()["shipment"]
-    assert (head["terms"], head["carrier"], head["shipping_point"]) == ("САМОВЫВОЗ", None, None)
+    assert (head["terms"], head["carrier"], head["shipping_point"]) == ("САМОВЫВОЗ", "", "")
     edited = client.put(f"/api/shipping/shipments/{head['id']}/head", json={"version": head["version"], "carrier": "ПЭК"})
     assert edited.status_code == 200, edited.text
-    assert edited.json()["shipment"]["carrier"] is None
+    assert edited.json()["shipment"]["carrier"] == ""
