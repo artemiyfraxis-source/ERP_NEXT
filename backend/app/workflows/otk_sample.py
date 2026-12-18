@@ -187,15 +187,19 @@ def context_vswr_rule(context: Mapping[str, Any]) -> VswrRule:
     return vswr_rule(context.get("control") if context["coax"] else None, context["otk"])
 
 
-def late_vswr_gap(document: Mapping[str, Any] | None) -> Callable[[Any, SerialUnit, Any], str | None]:
+def late_vswr_gap(document: Mapping[str, Any] | None,
+                  etk: Mapping[str, Any] | None = None) -> Callable[[Any, SerialUnit, Any], str | None]:
     """Для `vswr.RecordVswrCommand.vswr_gap` — поздний замер изделия, уже принятого ОТК (ревью #1289, п. 2, 6): можно,
     только если годного замера, которого требует ЭТК, нет и СВОЕГО замера у изделия нет (непокрыто — нет замера или
     образец группы не годен) → текст пробела. Свой замер есть и не годен — решение ОТК принято по нему: отказ с причиной.
     Принятое «как есть» — ещё и класс дефектов (`defect_class_refusal`, СТО-001 п. 5.3.7): старое «как есть» по
-    критическому или значительному дефекту поздним замером паспорт не получает. Покрыто — None (после решения не мерят)."""
-    planned = document_vswr_rule(document).planned
+    критическому или значительному дефекту поздним замером паспорт не получает. Покрыто — None (после решения не мерят).
+    `etk` — ссылка на ЭТК (`_task_etk`): правило замера то же, что у окна и реестра (`etk_vswr_rule`), в том числе без карточки
+    ЭТК, но с замерами задания — иначе изделие, принятое без замера, ждало бы замера, который нельзя записать."""
 
     def gap(uow, serial: SerialUnit, review) -> str | None:
+        planned = (document_vswr_rule(document) if etk is None else etk_vswr_rule(
+            document, etk, lambda: bool(list(uow.vswr.outcomes(task_id=serial.task_id))))).planned
         found = item_witness(uow, serial, review, planned)
         if found is None or found.passes:
             return None

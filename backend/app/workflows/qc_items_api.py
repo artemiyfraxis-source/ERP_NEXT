@@ -284,39 +284,42 @@ def passport_ready(serial: SerialUnit, review: QcReview | None, withheld: bool =
 
 
 ETK_UNREAD = "ЭТК не прочитана — замер не проверен"
+ETK_UNCHECKED = "не проверено: ЭТК не прочитана"   # изделие уже принято коробкой ОТК — состояние не меняется
 
 
 def withheld_serials(factory, techcards, task_ids) -> dict[UUID, str]:
     """{изделие: почему}: изделиям заданий нужен годный замер КСВН (ЭТК по плану — свидетель `witness_of`), а его нет — паспорта
     нет, коробка их не принимает (`finalize_task_boxes`, «Принято ОТК» без замера не ставится). Правило замера — то же,
     что в окне изделия и у коробки ОТК (`otk_sample.etk_vswr_rule`: ЭТК есть / нет карточки, но замеры есть / ни того ни
-    другого). ЭТК не прочиталась — закрыто: каждое изделие без своего годного замера держится с `ETK_UNREAD`; следующее
-    удачное чтение снимает его само."""
+    другого). Читается только ЭТК (`_task_etk`): не прочиталась — как «нет карточки»: у задания с замерами каждое изделие
+    без своего годного замера держится с `ETK_UNREAD` (уже принятое коробкой — только пометка `ETK_UNCHECKED`, состояние то
+    же), у задания без замеров (жгут) ничего не меняется; следующее удачное чтение снимает всё само. Ошибка чтения заданий
+    и изделий и ошибка самого правила — ошибка запроса, а не тихое состояние."""
     held: dict[UUID, str] = {}
     for task_id in task_ids:
-        try:
-            task = _task(factory, task_id)
-            with factory() as uow:
-                serials = list(uow.serials.list_for_task(task.id))
-                reviews = list(uow.qc_reviews.for_task(task.id))
-                outcomes = list(uow.vswr.outcomes(task_id=task.id))
-        except Exception:  # noqa: BLE001 — задания нет или БД не отдала: решать нечем
-            log.exception("ОТК: задание %s для правила замера КСВН не прочитано", task_id)
-            continue
+        task = _task(factory, task_id)
+        with factory() as uow:
+            serials = list(uow.serials.list_for_task(task.id))
+            reviews = list(uow.qc_reviews.for_task(task.id))
+            outcomes = list(uow.vswr.outcomes(task_id=task.id))
         try:
             document, etk, _current = _task_etk(techcards, task)
-            rule = etk_vswr_rule(document, etk, bool(outcomes))
-            found = vswr_witnesses(serials, reviews, outcomes, rule.planned)
-            held.update({serial_id: item.gap or "" for serial_id, item in found.items()
-                         if item is not None and not item.passes})
-        except Exception:  # noqa: BLE001 — реестр только читает, но «принято» без проверки замера не показывает
-            log.exception("ОТК: правило замера КСВН задания %s не прочитано", task_id)
+        except Exception:  # noqa: BLE001 — читается только ЭТК; остальное падает ошибкой запроса
+            log.exception("ОТК: ЭТК задания %s не прочитана — замер КСВН не проверен", task_id)
+            if not outcomes:
+                continue
             latest_outcome: dict[UUID, Any] = {}
             for item in outcomes:
                 if item.serial_id not in latest_outcome or item.attempt > latest_outcome[item.serial_id].attempt:
                     latest_outcome[item.serial_id] = item
             passing = {serial_id for serial_id, item in latest_outcome.items() if item.outcome == VswrVerdict.PASS}
-            held.update({serial.id: ETK_UNREAD for serial in serials if serial.id not in passing})
+            held.update({serial.id: (ETK_UNCHECKED if otk_accepted_status(serial.status.value, serial.current_box_id is not None)
+                                     else ETK_UNREAD)
+                         for serial in serials if serial.id not in passing})
+            continue
+        rule = etk_vswr_rule(document, etk, bool(outcomes))
+        found = vswr_witnesses(serials, reviews, outcomes, rule.planned)
+        held.update({serial_id: item.gap or "" for serial_id, item in found.items() if item is not None and not item.passes})
     return held
 
 

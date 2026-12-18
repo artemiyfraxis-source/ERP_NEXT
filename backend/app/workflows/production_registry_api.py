@@ -1005,6 +1005,10 @@ def _passport_state(row: dict[str, Any], withheld: dict[UUID, str]) -> tuple[str
     if not decided or row.get("status") in ("Брак", "На доработке", CANCELLED_STATUS):
         return None, ""
     reason = withheld.get(UUID(row["serial_id"])) if row.get("serial_id") else None
+    from app.workflows.qc_items_api import ETK_UNCHECKED
+
+    if reason == ETK_UNCHECKED:   # принято коробкой, ЭТК не прочиталась: состояние то же, мерило — «не проверено»
+        return "ready", reason
     return ("waiting", reason) if reason is not None else ("ready", "")
 
 

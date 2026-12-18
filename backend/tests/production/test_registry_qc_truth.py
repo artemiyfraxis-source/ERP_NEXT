@@ -232,27 +232,81 @@ def _no_card(*_args):
                 "fallback": None}, None
 
 
-def test_an_unreadable_etk_holds_the_decided_items_with_a_reason_and_clears_on_the_next_read(production_api, monkeypatch):  # noqa: F811
+def _broken(*_args):
+    raise ValueError("справочник недоступен")
+
+
+def test_an_unreadable_etk_never_drops_a_task_without_measurements_and_holds_one_with_them(production_api, monkeypatch):  # noqa: F811
     from app.workflows import qc_items_api
 
     client, _ = production_api
-    task = _harness(client, quantity=3)
+    harness = _harness(client, quantity=3)
+    _decide_accepted(harness, 2)
+    coax = _coax_task(client, "reg-qc-unread", quantity=3)
+    _accept_first(client, coax)
+    _decide_accepted(coax, 3)                   # принято без замера
+    _set(coax, 2, status="Принято ОТК")         # принято коробкой, своего замера нет
+    project = _registry(client)["groups"][0]["project"]
+
+    def rows(item):
+        return {row["position"]: row for row in _kb(client, project, item=item)["rows"]}
+
+    assert rows("КБ7")[3]["status"] == "В работе" and rows("КБ2")[2]["status"] == "Принято ОТК"   # ЭТК читается: замера нет
+    with monkeypatch.context() as patch:
+        patch.setattr(qc_items_api, "_task_etk", _broken)
+        # Жгут без замеров: временный отказ чтения его не роняет.
+        plain = rows("КБ2")[2]
+        assert plain["status"] == "Принято ОТК" and plain["awaiting_vswr"] is False and plain["passport_state"] == "ready"
+        held = rows("КБ7")
+        assert held[3]["status"] == "В работе" and held[3]["awaiting_vswr"] is True and held[3]["accepted_by"] is None
+        assert held[3]["passport_state"] == "waiting" and held[3]["vswr_gap"] == qc_items_api.ETK_UNREAD
+        assert held[1]["status"] == "Принято ОТК" and held[1]["passport_state"] == "ready"   # свой годный замер
+        boxed = held[2]   # принято коробкой: состояние то же, мерило — «не проверено»
+        assert boxed["status"] == "Принято ОТК" and boxed["passport_state"] == "ready" and boxed["vswr_gap"] == qc_items_api.ETK_UNCHECKED
+    again = rows("КБ7")[3]   # следующее удачное чтение: причина — уже по ЭТК, а не «не прочитана»
+    assert again["status"] == "В работе" and again["vswr_gap"] and again["vswr_gap"] != qc_items_api.ETK_UNREAD
+
+
+def test_a_bug_in_the_rule_or_an_unreadable_task_is_a_request_error_not_a_quiet_state(production_api, monkeypatch):  # noqa: F811
+    import pytest
+
+    from app.workflows import qc_items_api
+
+    client, _ = production_api
+    task = _harness(client, quantity=2)
     _decide_accepted(task, 2)
     project = _registry(client)["groups"][0]["project"]
-    ready = {row["position"]: row for row in _kb(client, project, item="КБ2")["rows"]}[2]
-    assert ready["status"] == "Принято ОТК" and ready["passport_state"] == "ready" and ready["vswr_gap"] == ""
 
-    def broken(*_args):
-        raise ValueError("справочник недоступен")
+    def bug(*_args, **_kwargs):
+        raise AttributeError("ошибка в правиле")
 
     with monkeypatch.context() as patch:
-        patch.setattr(qc_items_api, "_task_etk", broken)
-        held = {row["position"]: row for row in _kb(client, project, item="КБ2")["rows"]}[2]
-        assert held["status"] == "В работе" and held["awaiting_vswr"] is True and held["accepted_by"] is None
-        assert held["passport_state"] == "waiting" and held["vswr_gap"] == qc_items_api.ETK_UNREAD
-        assert _registry(client)["groups"][0]["accepted_qc"] == 0
-    again = {row["position"]: row for row in _kb(client, project, item="КБ2")["rows"]}[2]
-    assert again["status"] == "Принято ОТК" and again["passport_state"] == "ready"
+        patch.setattr(qc_items_api, "vswr_witnesses", bug)
+        with pytest.raises(AttributeError):
+            _kb(client, project, item="КБ2")
+    with monkeypatch.context() as patch:
+        patch.setattr(qc_items_api, "_task", lambda *_args: (_ for _ in ()).throw(RuntimeError("БД недоступна")))
+        with pytest.raises(RuntimeError):
+            _registry(client)
+
+
+def test_an_item_accepted_without_a_measurement_can_be_measured_late_when_the_card_is_missing(production_api, monkeypatch):  # noqa: F811
+    from app.workflows import otk_sample
+
+    client, _ = production_api
+    task = _coax_task(client, "reg-qc-late", quantity=3)
+    _accept_first(client, task)       # у задания есть замер
+    _decide_accepted(task, 3)         # принято без замера
+    project = _registry(client)["groups"][0]["project"]
+    assert {row["position"]: row for row in _kb(client, project)["rows"]}[3]["status"] == "В работе"   # ждёт замера
+    original = otk_sample.late_vswr_gap
+    monkeypatch.setattr(otk_sample, "late_vswr_gap", lambda document, etk=None: original({}, {"techcard_id": None}))
+    # без карточки правило — «каждое изделие мерится само»: поздний замер записывается, а не «после решения не меряют»
+    analyser = next(item for item in client.get("/api/production/instruments").json()["instruments"] if item["inventory_number"] == "ВАЦ-01")
+    recorded = client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=3))
+    assert recorded.status_code == 200, recorded.text
+    after = {row["position"]: row for row in _kb(client, project)["rows"]}[3]
+    assert after["status"] == "Принято ОТК" and after["vswr"]["verdict"] == "pass"
 
 
 def test_without_an_etk_card_a_task_with_measurements_is_held_and_one_without_is_not(production_api, monkeypatch):  # noqa: F811

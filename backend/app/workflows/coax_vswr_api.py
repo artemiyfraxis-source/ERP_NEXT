@@ -591,7 +591,7 @@ def _record_command(payload: RecordVswrPayload, principal: Principal, now: datet
                       else measured_loss_norm(norm, payload.band_to_mhz)),
         stand_top_mhz=top,
         verdict=payload.verdict, reason=payload.reason, remeasure_reason=payload.remeasure_reason,
-        vswr_gap=late_vswr_gap(document),
+        vswr_gap=late_vswr_gap(document, etk),
         capture_settings=legacy.capture_settings if legacy else None,
         capture_verified=legacy.capture_verified if legacy else False, port_mapping=payload.port_mapping,
         evidence_id=legacy.evidence_id if legacy else None, files=files,
