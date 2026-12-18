@@ -126,14 +126,17 @@ describe("другой конец провода: по связи провода
   const link = (wire: string, from: [string, number], to: [string, number], shield = false): OtherLink =>
     ({ wire, ...(shield ? { shield: true as const } : {}), from: { end: from[0], label: `X${from[0].slice(1)}`, pin: from[1] }, to: { end: to[0], label: `X${to[0].slice(1)}`, pin: to[1] } });
   const show = (far: { label: string; pin: number }) => `${far.label}:${far.pin}`;
-  const resolve = (end: string, rows: Array<[string, string]>, links: OtherLink[]) => resolveOtherEnds_(end, rows.map(([wire, pin]) => ({ wire, pin })), links, show);
+  const resolve = (end: string, rows: Array<[string, string] | [string, string, string]>, links: OtherLink[]) => resolveOtherEnds_(end, rows.map(([wire, pin, sig]) => ({ wire, pin, ...(sig ? { sig } : {}) })), links, show);
 
-  it("общая чашка: два и три провода на одном контакте — каждой строке свой конец по порядку жил", () => {
-    const two = resolve("В1", [["МГТФ", "1"], ["МГТФ", "1"]], [link("МГТФ", ["А1", 1], ["В1", 1]), link("МГТФ", ["А2", 1], ["В1", 1])]);
-    expect(two.map((r) => r.other)).toEqual(["X1:1", "X2:1"]);
-    const three = resolve("В1", [["МГТФ", "1"], ["МГТФ", "1"], ["МГТФ", "1"]], [1, 2, 3].map((n) => link("МГТФ", [`А${n}`, 4], ["В1", 1])));
-    expect(three.map((r) => r.other)).toEqual(["X1:4", "X2:4", "X3:4"]);
+  it("общая чашка: неразличимые на листе жилы — «любой из …» у каждой строки; различимые — не угадывается", () => {
+    const two = resolve("В1", [["МГТФ", "1", "a"], ["МГТФ", "1", "a"]], [link("МГТФ", ["А1", 1], ["В1", 1]), link("МГТФ", ["А2", 1], ["В1", 1])]);
+    expect(two.map((r) => r.other)).toEqual(["любой из X1:1, X2:1", "любой из X1:1, X2:1"]);
+    const three = resolve("В1", [["МГТФ", "1", "a"], ["МГТФ", "1", "a"], ["МГТФ", "1", "a"]], [1, 2, 3].map((n) => link("МГТФ", [`А${n}`, 4], ["В1", 1])));
+    expect(three.map((r) => r.other)).toEqual(Array(3).fill("любой из X1:4, X2:4, X3:4"));
     expect(three.every((r) => !r.unclear)).toBe(true);
+    // Одна статья, но разная длина: какая куда — по данным не прочитать.
+    const differ = resolve("В1", [["МГТФ", "1", "L2000"], ["МГТФ", "1", "L2100"]], [link("МГТФ", ["А1", 1], ["В1", 1]), link("МГТФ", ["А2", 1], ["В1", 1])]);
+    expect(differ).toEqual([{ other: "", unclear: true }, { other: "", unclear: true }]);
   });
 
   it("разные провода на одном контакте различаются по имени провода", () => {
@@ -149,6 +152,9 @@ describe("другой конец провода: по связи провода
   it("экран, свитая пара, коаксиал: по своему проводу и контакту", () => {
     const shield = resolve("А1", [["Экран LiYCY 4x0,5", "5"]], [link("LiYCY 4x0,5 · экран", ["А1", 5], ["В1", 5], true), link("LiYCY 4x0,5 · белый", ["А1", 5], ["В1", 9])]);
     expect(shield).toEqual([{ other: "X1:5", unclear: false }]);
+    // Режим топологии: у связи экрана имя провода без « · экран», признак — флаг shield.
+    const topology = resolve("А1", [["Экран LiYCY 4x0,5", "5"], ["LiYCY 4x0,5", "1"]], [link("LiYCY 4x0,5", ["А1", 5], ["В1", 5], true), link("LiYCY 4x0,5", ["А1", 1], ["В1", 2])]);
+    expect(topology).toEqual([{ other: "X1:5", unclear: false }, { other: "X1:2", unclear: false }]);
     const pair = resolve("А1", [["LiYCY 4x0,5", "1"], ["LiYCY 4x0,5", "2"]], [link("LiYCY 4x0,5 · белый", ["А1", 1], ["В1", 2]), link("LiYCY 4x0,5 · синий", ["А1", 2], ["В1", 1])]);
     expect(pair.map((r) => r.other)).toEqual(["X1:2", "X1:1"]);
     const coax = resolve("А1", [["РК 50", "1"], ["Экран РК 50", "2"]], [link("РК 50", ["А1", 1], ["В1", 1]), link("РК 50 · экран", ["А1", 2], ["В1", 2], true)]);
@@ -163,8 +169,12 @@ describe("другой конец провода: по связи провода
     expect(resolve("В1", [["МГТФ", "А"]], [link("МГТФ", ["А1", 1], ["В1", 1])])).toEqual([{ other: "", unclear: true }]);
   });
 
+  it("строка «1, 1» — две жилы в одной чашке: неразличимые — «любой из …»", () => {
+    expect(resolve("В1", [["МГТФ", "1, 1", "a"]], [link("МГТФ", ["А1", 1], ["В1", 1]), link("МГТФ", ["А2", 1], ["В1", 1])])).toEqual([{ other: "любой из X1:1, X2:1; любой из X1:1, X2:1", unclear: false }]);
+  });
+
   it("контакты строки перечнем: каждый со своей связью", () => {
-    expect(resolve("А1", [["МГТФ", "1, 2"]], [link("МГТФ", ["А1", 1], ["В1", 3]), link("МГТФ", ["А1", 2], ["В1", 4])])).toEqual([{ other: "X1:3, X1:4", unclear: false }]);
+    expect(resolve("А1", [["МГТФ", "1, 2"]], [link("МГТФ", ["А1", 1], ["В1", 3]), link("МГТФ", ["А1", 2], ["В1", 4])])).toEqual([{ other: "X1:3; X1:4", unclear: false }]);
   });
 });
 
@@ -176,6 +186,12 @@ describe("пробные образцы и запас материала", () =>
     expect(found).toHaveLength(1);
     expect(found[0]).toContain("запаса материала не хватает — «МПО 0,5»");
     expect(warn(tight, 4)).toEqual([]);
+  });
+  it("пробные образцы — один раз на партию: запас на изделие считается на всю партию", () => {
+    const kit = KIT.map((c) => (c.id === "k1" ? { ...c, qty: 13, unit: "м" } : c));
+    const run = (n: string) => ({ ...data(kit), assemblyInfo: { "Индекс": "КБ9", "Наименование": "Пример", "Кол-во": n } });
+    expect(warn(run("2"), GEN_RULES_)).toHaveLength(1); // запас партии 2 м < двух отрезков по 2 м
+    expect(warn(run("10"), GEN_RULES_)).toEqual([]); // 10 м ≥ 4 м
   });
   it("запаса хватает — молчит; материал не в метрах — молчит", () => {
     expect(warn(data(KIT.map((c) => (c.id === "k1" ? { ...c, qty: 20, unit: "м" } : c))), GEN_RULES_)).toEqual([]);

@@ -4985,18 +4985,22 @@ export function makeGen(D: GenData, S: GenState) {
     return out;
   }
   /** Предупреждения ствола и бандажа (G1). */
-  /** Пробные образцы резки (правила 5): карта резки велит отрезать 2–3 пробных образца из того же материала; если запаса в составе
-   *  (строка в метрах за вычетом того, что идёт в изделие) меньше двух отрезков, пробным придётся считать первый отрезок партии, а не
-   *  браковать годный. Карту резки не правим (решение технолога) — говорим на проверке. */
+  /** Пробные образцы резки (правила 5): карта резки велит отрезать 2–3 пробных образца из того же материала один раз на партию. Запас всей партии
+   *  (строка состава в метрах за вычетом того, что идёт в изделия, — на число изделий партии) меньше двух отрезков — пробным придётся считать
+   *  первый отрезок партии, а не браковать годный. Карту резки не правим (решение технолога) — говорим на проверке. Число изделий партии
+   *  неизвестно — молчим: сравнить не с чем. */
   function sampleReserveWarnings_(): string[] {
     if (!sheetRules_()) return [];
+    const run = partQtyFromInfo_();
+    if (!(run > 0)) return [];
     const out: string[] = [];
+    const num_ = (n: number) => String(Math.round(n * 1000) / 1000).replace(".", ",");
     const check = (comp: Comp | null, pieceMm: number, usedPieces: number, what: string) => {
       if (!comp || !(pieceMm > 0) || !/^\s*м\.?\s*$/i.test(comp.unit || "")) return;
       const piece = pieceMm / 1000, kit = qtyNum(comp);
       if (!(kit > 0)) return;
-      const reserve = kit - piece * usedPieces;
-      if (reserve + 1e-9 < 2 * piece) out.push(`Пробные образцы: запаса материала не хватает — «${comp.art || comp.name}»: в составе ${String(kit).replace(".", ",")} м на изделие, в изделие идёт ${String(Math.round(piece * usedPieces * 1000) / 1000).replace(".", ",")} м (${what}); карта резки велит отрезать 2–3 пробных образца по ${String(piece).replace(".", ",")} м — запас меньше двух. Пробным считайте первый отрезок партии либо добавьте материал в состав.`);
+      const reserve = (kit - piece * usedPieces) * run;
+      if (reserve + 1e-9 < 2 * piece) out.push(`Пробные образцы: запаса материала не хватает — «${comp.art || comp.name}»: в составе ${num_(kit)} м на изделие, в изделие идёт ${num_(piece * usedPieces)} м (${what}), партия ${run} шт — запас партии ${num_(Math.max(0, reserve))} м, а карта резки велит отрезать 2–3 пробных образца по ${num_(piece)} м. Пробным считайте первый отрезок партии либо добавьте материал в состав.`);
     };
     activeWires_().forEach((w) => check(w.compId ? getCompById(w.compId) : null, parseDecimal_(w.length) || 0, unitCount_(w), `${unitCount_(w)} отрезков`));
     trunkSlots_().forEach((t) => check(t.comp, parseDecimal_(t.len) || 0, 1, "трубка на ствол"));
@@ -5988,6 +5992,7 @@ export function makeGen(D: GenData, S: GenState) {
       // Другой конец провода (правила 5): «X7:3» — разъём и контакт, куда идёт эта жила; обозначение со стороной, если оно такое же,
       // как у этого конца (КД «Xn → Xn»). Жила без пары (нет второго конца в соединениях) — без поля.
       let unclear = 0;
+      const rowSig = new Map<object, string>();
       const showFar = (e: Endpoint, label: string) => (far: { end: string; label: string; pin: number }) => {
         const farEp = S.endpoints.find((x) => endKey_(x) === far.end);
         const name = far.label || far.end;
@@ -6010,13 +6015,14 @@ export function makeGen(D: GenData, S: GenState) {
           const wire = String(w.art || w.name || "");
           const pins = String(det.pins[i] || "").split(/,\s*/).filter(Boolean);
           const n = Math.max(1, Math.round(Number(qty) || 1));
-          if (pins.length === n && n > 1) pins.forEach((pin) => rows.push({ epId: e.id, label, wire, pin }));
-          else rows.push({ epId: e.id, label, wire, pin: pins.join(", ") });
+          const add = (pin: string) => { const row = { epId: e.id, label, wire, pin }; rows.push(row); rowSig.set(row, JSON.stringify(same)); };
+          if (pins.length === n && n > 1) pins.forEach(add);
+          else add(pins.join(", "));
         });
         // Другой конец — по связи этого провода и контакта (resolveOtherEnds_): общая чашка и жила на двух концах не путаются.
         if (sheetRules_()) {
           const mine = rows.filter((r) => r.epId === e.id);
-          resolveOtherEnds_(endKey_(e), mine, links, showFar(e, label)).forEach((item, i) => {
+          resolveOtherEnds_(endKey_(e), mine.map((r) => ({ wire: r.wire, pin: r.pin, sig: rowSig.get(r) })), links, showFar(e, label)).forEach((item, i) => {
             if (item.other) mine[i].other = item.other;
             if (item.unclear) unclear++;
           });

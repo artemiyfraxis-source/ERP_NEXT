@@ -570,3 +570,35 @@ def test_a_cut_sheet_names_both_times_by_meaning_only_for_rules_5():
     assert "each_label" not in old and "batch_label" not in old
     assert new["each_label"] == "на отрез" and new["batch_label"] == "на партию (по скорости станка)"
     assert "each_label" not in build_etk({**config(solder()), "genRules": 5}, CARDS)["operations"][0]["times"]  # не резка
+
+
+LONG_CARD = card("ins-tut-long", "INS_TUT_long",
+                 ("Операция", "Проверить отрезок трубки: длина — по КД, торцы без заусенцев и острых кромок, срез ровный."),
+                 ("Операция", "Собрать провода в ровный жгут без перекрещивания."),
+                 ("Операция", "Надеть трубку на жгут со свободного конца без перекрута и растяжения трубки."),
+                 ("Операция", "Установить трубку на расстоянии от разъёма или от метки по чертежу, измерить рулеткой."),
+                 ("Контроль", "Контролировать: положение и длина трубки — по КД; трубка без надрывов, проколов, складок и перекрута."))
+
+
+def long_tube(**extra: Any) -> dict[str, Any]:
+    return trunk_tube(templateId="ins-tut-long", opNum="INS_TUT_long", linearTiming={"rollSpeed": "0.05", "toolSeconds": "5", "toolOps": "1"}, **extra)
+
+
+def test_a_long_tube_keeps_the_cards_five_steps_and_the_offsets_do_not_contradict_the_card():
+    gap = {"A": "400", "B": "200"}
+    operation = build_etk({**config(long_tube(trunkGap=gap)), "genRules": 5}, [LONG_CARD])["operations"][0]
+    steps = texts(operation)
+    assert len(steps) == 5 and steps[0].startswith("Проверить отрезок трубки: длина 1400 мм,")
+    assert steps[3] == "Установить трубку: торец со стороны А — на 400 мм от разъёмов стороны А; торец со стороны В — на 200 мм от разъёмов стороны В, измерить рулеткой."
+    assert "положение: торец со стороны А — на 400 мм" in steps[4] and "по КД" not in steps[4]
+    assert "по чертежу" not in steps[3]
+    # Без отступов слово карты остаётся целиком; до правил 5 — прежние шаги рукава.
+    plain = texts(build_etk({**config(long_tube()), "genRules": 5}, [LONG_CARD])["operations"][0])
+    assert plain[3].endswith("по чертежу, измерить рулеткой.") and len(plain) == 5
+    assert texts(build_etk(config(long_tube()), [LONG_CARD])["operations"][0]) != plain  # до правил 5 — прежние шаги рукава
+
+
+def test_a_long_tube_header_time_is_per_metre_only_for_rules_5():
+    new = build_etk({**config(long_tube()), "genRules": 5}, [LONG_CARD])["operations"][0]["times"]
+    old = build_etk(config(long_tube()), [LONG_CARD])["operations"][0]["times"]
+    assert float(new["operation_seconds"]) == 33.0 and old["operation_seconds"] == "30"

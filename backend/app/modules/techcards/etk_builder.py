@@ -505,6 +505,31 @@ def _trunk_gap_text(op: Mapping[str, Any]) -> str:
                      for key, name in (("A", "А"), ("B", "В")))
 
 
+_LONG_LENGTH_KD = "длина — по КД"
+_LONG_PLACE = re.compile(r"^Установить трубку на расстоянии от разъёма или от метки по чертежу, измерить рулеткой\.?$")
+_LONG_CHECK = "положение и длина трубки — по КД"
+
+
+def _long_tube_card_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rules 5: a trunk or branch tube of the card INS_TUT_long keeps the card's own steps (its time is per metre, its text is about a
+    long tube) and says what the config knows: the length in the first check, the end offsets from the connectors of sides А and В in
+    the placing step and in the control (`trunkGap`). Nothing sent — the card's wording («по чертежу», «по КД») stays, so one sheet
+    never gives a number and «по чертежу» for the same thing."""
+    length = _decimal(op.get("wrapLen"))
+    gap = _trunk_gap_text(op)
+    out = []
+    for step in steps:
+        text = str(step.get("text") or "")
+        if length > 0:
+            text = text.replace(_LONG_LENGTH_KD, f"длина {_format(length)} мм", 1)
+        if gap and _LONG_PLACE.match(text):
+            text = f"Установить трубку: {gap}, измерить рулеткой."
+        if gap and step.get("kind") == "Контроль":
+            text = text.replace(_LONG_CHECK, (f"длина трубки {_format(length)} мм" if length > 0 else "длина трубки") + f", положение: {gap}", 1)
+        out.append({**step, "text": text})
+    return out
+
+
 def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """«Ход операции» of a PVC tube (its own set: the INS_TUT / CUT_TUT_long cards speak of heat-shrink tubes) and of a
     corrugated tube put on without its own cut (the INS_гофра card does not cut). A braid keeps its card. The length the
@@ -4657,7 +4682,9 @@ def _typed_operation(
     if operation["card"] is not None and code.strip() == XT90_SOLDER_CODE:
         operation["card"]["steps"] = _xt90_no_vice(operation["card"]["steps"])
     if operation["card"] is not None and _sleeve_kind(op) in {"tube", "corrugated"}:
-        operation["card"]["steps"] = _sleeve_steps(op, operation["card"]["steps"])
+        operation["card"]["steps"] = (_long_tube_card_steps(op, operation["card"]["steps"])
+                                      if _sheet_rules(config) and code.strip() == "INS_TUT_long" and op.get("type") == "insWrap"
+                                      else _sleeve_steps(op, operation["card"]["steps"]))
         _sleeve_tools(operation["card"]["tooling"], op)
         if op.get("type") == "insWrap":
             operation["card"]["defects"] = SLEEVE_DEFECTS[_sleeve_kind(op)]
@@ -4813,6 +4840,10 @@ def _times(op: Mapping[str, Any], config: Mapping[str, Any] | None = None) -> di
     if config is not None and _sheet_rules(config) and str(op.get("type") or "") in CUT_TIME_TYPES:
         times["each_label"] = "на отрез"
         times["batch_label"] = "на партию (по скорости станка)"
+    # Правила 5: у «Погонной» операции (длинная трубка) время на штуку в шапке — от длины по узлам строки БД.ОП (33 с на 1400 мм), а не запасное
+    # «время операции» строки, с которым итог на партию не сходился.
+    if config is not None and _sheet_rules(config) and (seconds := _long_tube_seconds(op)) is not None:
+        times["operation_seconds"] = _format(seconds)
     return times
 
 

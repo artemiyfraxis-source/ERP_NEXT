@@ -74,7 +74,7 @@ export function WrapTable({ slots, visible, materials, branches, allOwn, summary
           <span className="wt-where">Торцы от разъёмов</span>
           <UnitInput unit="мм" autoComplete="off" inputMode="numeric" aria-label={`Отступ трубки от разъёмов стороны А, слой ${i + 1}`} value={slot.gapA || ""} placeholder="сторона А" onChange={(event) => onFix(i, { gapA: event.target.value })} />
           <UnitInput unit="мм" autoComplete="off" inputMode="numeric" aria-label={`Отступ трубки от разъёмов стороны В, слой ${i + 1}`} value={slot.gapB || ""} placeholder="сторона В" onChange={(event) => onFix(i, { gapB: event.target.value })} />
-          <small className="wt-hint">{slot.gapA || slot.gapB ? "отступ от штекеров или разъёмов стороны до торца трубки" : "не задано"}</small>
+          <small className="wt-hint">{slot.gapA || slot.gapB ? "отступ от штекеров или разъёмов стороны до торца трубки; действует с правил генератора 5" : "действует с правил генератора 5"}</small>
         </div>}
         {filled && !braid && <div className="wt-fix">
           <select aria-label={`Закрепление слоя ${i + 1}`} value={slot.fix || ""} onChange={(event) => onFix(i, { fix: (event.target.value || undefined) as WrapFix | undefined })}>
