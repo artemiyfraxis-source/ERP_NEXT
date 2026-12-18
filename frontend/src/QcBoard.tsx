@@ -11,6 +11,7 @@ export const STATE_MARKS: Record<QcItemState, { mark: string; tone: string; labe
   open: { mark: "•", tone: "tone-info", label: "проверяется" },
   rework: { mark: "↺", tone: "tone-warn", label: "на доработке" },
   rejected: { mark: "✗", tone: "tone-danger", label: "брак" },
+  rejected_batch: { mark: "✗", tone: "tone-danger", label: "брак (коробкой)" },
   accepted: { mark: "✓", tone: "tone-ok", label: "годен" },
   scrapped: { mark: "✗", tone: "tone-danger", label: "списан" },
   idle: { mark: "", tone: "muted", label: "не сдано" },

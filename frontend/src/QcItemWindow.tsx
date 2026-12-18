@@ -6,7 +6,8 @@ import { QcRejectWindow, vswrDefectCode } from "./QcRejectWindow";
 import { qualityApi, type QcItemCard, type QcItemCheck, type QcLoss, type QcVswr } from "./qualityApi";
 import { VswrUploadWindow } from "./VswrSection";
 import { isVectorAnalyser, suitsCheck } from "./instrumentKind";
-import { useCanPrint } from "./rights";
+import { useCanPrint, useCanSee } from "./rights";
+import "./qcItemWindow.css";
 
 const num = (value: number | null | undefined, digits = 2) => (value == null ? "" : formatNumber(value, { digits }));
 /** Значение плитки замера — всегда два знака, как в паспорте и на приборе: «1,60», «1,40 дБ». */
@@ -136,7 +137,7 @@ const shortName = (link: { short: string }) => link.short.replace(/^\./, "");
  *  карточки задания: замер на ВАЦ ведёт панель ВАЦ задания (`onMeasure`), окно не закрывается само. */
 export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, workplace = false, tools: rememberedTools, onToolPicked, lengths, onLengthTyped, onDecided, onMeasure, refreshKey = 0, sampleOf = "", onNavigate, regRow }: {
   /** Реестр изделий: статус строки (из склада ГП) — ОТК-состояние «ждёт» у отгруженного изделия не показываем. */
-  regRow?: { status: string; date: string; grn: string };
+  regRow?: { status: string; date: string; grn: string; noQc?: boolean };
   serialId: string;
   canQuality: boolean;
   /** «Поток»: замер на ВАЦ открывается сразу, после него — назад к скану следующего. */
@@ -183,6 +184,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   const [upload, setUpload] = useState<{ overview: VswrTaskOverview; capture: boolean } | null>(null);
   const [notice, setNotice] = useState("");
   const canPrint = useCanPrint();
+  const seesQuality = useCanSee("quality");
   const flowStarted = useRef(false);
   const loadSeq = useRef(0);
 
@@ -345,7 +347,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
         <div className="manual-stock-head qc-item-head qci-head">
           {embedded || workplace ? <h3 className="tabular">{number}</h3> : <h2 className="tabular">{number}</h2>}
           {shippedRow
-            ? <span className="qci-tag state-accepted" title="Статус из реестра изделий (склад ГП)">{[regRow!.status, regRow!.date ? formatDay(regRow!.date) : "", regRow!.grn ? `ГРН ${regRow!.grn}` : ""].filter(Boolean).join(" · ")}</span>
+            ? <span className={`qci-tag ${regRow!.noQc ? "state-waiting" : "state-accepted"}`} title="Статус из реестра изделий (склад ГП)">{[regRow!.status, regRow!.date ? formatDay(regRow!.date) : "", regRow!.grn ? `ГРН ${regRow!.grn}` : "", regRow!.noQc ? "без ОТК" : ""].filter(Boolean).join(" · ")}</span>
             : <span className={`qci-tag state-${item.state}`}>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>}
           {workplace && nav && nav.total > 1 && <span className="qci-sub qci-index tabular">{nav.index} из {nav.total}</span>}
           {!embedded && !workplace && <span className="qci-sub" title={`Задание ${item.task.number}`}>{[item.task.project, item.task.item.split(".").pop(), item.task.name,
@@ -359,6 +361,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           </span>}
           {close && <button type="button" className="secondary small qci-close" aria-label="Закрыть" onClick={close}>Закрыть</button>}
         </div>
+        {!canQuality && <p className="qci-readonly" role="note">только просмотр{seesQuality && <> · <a className="link-button" href={`?section=quality&item=${serialId}`}>Открыть в ОТК</a></>}</p>}
+        {accepted && item.vswr_gap && <p className="warning-inline" role="status">Паспорта нет: {item.vswr_gap}</p>}
         {error && <div className="error-banner" role="alert">{error}</div>}
         {notice && <div className="success-banner" role="status">{notice}</div>}
         {item.blocked && !shippedRow && <p className="warning-inline" role="status">{item.blocked}</p>}
@@ -380,7 +384,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
             <th scope="row">{check.title}{!check.required && <small className="muted"> · не требуется</small>}</th>
             <td><ol className="qci-points">{checkPoints(check).map((point, index) => <li key={index}>{point}</li>)}</ol>
               {check.source && <div className="qci-basis">Основание: {check.source}</div>}</td>
-            <td>{NEEDS_INSTRUMENT.has(check.kind) ? <>
+            <td>{NEEDS_INSTRUMENT.has(check.kind) && !editable ? <InstrumentText card={card} id={instrumentOf(check)} />
+              : NEEDS_INSTRUMENT.has(check.kind) ? <>
               <select aria-label={`СИ для «${check.title}»`} value={instrumentOf(check)} disabled={!editable || busy}
                 title={(() => { const chosen = card.instruments.find((entry) => entry.id === instrumentOf(check)); return chosen ? `${chosen.inventory_number} ${chosen.name}` : undefined; })()}
                 onChange={(event) => { const id = event.target.value; setPicked((current) => ({ ...current, [check.position]: id })); if (id) onToolPicked?.(check.kind, id); }}>
@@ -469,6 +474,12 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   </>;
 }
 
+/** Только просмотр или решённое изделие: записанное СИ текстом (или «—»), без выбора, «Показать все СИ» и «нужно СИ». */
+function InstrumentText({ card, id }: { card: QcItemCard; id: string }) {
+  const chosen = card.instruments.find((entry) => entry.id === id);
+  return chosen ? <span className="tabular">{chosen.inventory_number} {chosen.name}</span> : <span className="muted">—</span>;
+}
+
 /** «Лупа 4×, Визуально» — приборы строки чипами. */
 function ToolChips({ tools }: { tools: string }) {
   const list = tools.split(/,\s*/).map((tool) => tool.trim()).filter((tool) => tool && tool !== "—");
@@ -492,6 +503,8 @@ function MeasureStrip({ card, check, accepted, editable, busy, onMeasure, openUp
   const lossVerdict = loss?.verdict ?? sameMeasure;
   const lossTone = lossVerdict === "pass" ? "ok" : lossVerdict === "fail" ? "bad" : "";
   const measuring = editable && check.required;
+  // «Выпущен» — только когда документ паспорта есть (его время); решение ОТК само паспорт не выпускает.
+  const issuedAt = card.item.passport_issued_at;
   return <div className="qci-strip">
     <div className={`qci-tile ${check.required ? tone : ""}`} title={check.source || undefined}>
       <span className="qci-label">КСВН{normText}</span>
@@ -508,7 +521,7 @@ function MeasureStrip({ card, check, accepted, editable, busy, onMeasure, openUp
       <span className="qci-note">{loss.verdict ? lossLine(loss).replace(/^[\d,]+ дБ /, "") : sameMeasure && vswr ? `по замеру ${formatMoment(vswr.measured_at)}` : "из того же замера"}</span>
     </div>}
     <div className="qci-vna">
-      {accepted && passport ? <><b>Паспорт изделия</b><span className="qci-note">выпущен {formatMoment(card.item.decided_at)}</span>{passport}</>
+      {accepted && passport ? <><b>Паспорт изделия</b><span className="qci-note">{issuedAt ? `выпущен ${formatMoment(issuedAt)}` : "готов к печати"}</span>{passport}</>
         : <><b>ВАЦ</b><span className="qci-note">{vswr?.instrument || "замер КСВН и затухания"}</span>
           {measuring && <div className="qci-vna-actions">
             {onMeasure ? <button type="button" className={vswr ? "secondary small" : "primary small"} disabled={busy} onClick={onMeasure}>{vswr ? "Перемерить" : "Измерить КСВН на ВАЦ"}</button>

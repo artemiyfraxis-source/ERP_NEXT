@@ -248,6 +248,13 @@ class SerialStatus(str, Enum):
     REWORK = "На доработке"
 
 
+def otk_accepted_status(status: str, in_box: bool) -> bool:
+    """Записанный статус изделия говорит «принято ОТК»: «Принято ОТК» — да; «Сдано на ГП» — только если изделие принято
+    коробкой ОТК (`current_box_id`): «Сдано на ГП» без коробки и решения ОТК — склад принял сам, паспорта и «принято» нет
+    (владелец 18.12.2026). Одно правило для реестра, паспортов, доски и окна изделия."""
+    return status == SerialStatus.QC_ACCEPTED.value or (status == SerialStatus.FINISHED_GOODS.value and in_box)
+
+
 class InstrumentStatus(str, Enum):
     ACTIVE = "Действует"
     INACTIVE = "Не используется"

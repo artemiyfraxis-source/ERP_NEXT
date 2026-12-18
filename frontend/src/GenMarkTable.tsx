@@ -1,4 +1,4 @@
-import { useId, useRef } from "react";
+import { memo, useId, useRef } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import { Toggle } from "./GenControls";
 import {
@@ -39,6 +39,93 @@ export function markPlan(ops: PlanOp[], rows: MarkRow[]): { line: string; where:
   return { line: parts.join(" · "), where };
 }
 
+/** Вид строки: список материалов (общий у строк с одним набором — те же массивы, чтобы строка не перерисовывалась зря), подписи
+ *  к нему и «нет в справочнике». Считается один раз на строку, пока она не менялась (материал, позиция состава) и не менялись
+ *  справочник, состав и метки состава: на 80 метках иначе «короткие имена» считались строки × материалы² на каждую правку. */
+type RowView = { missing: boolean; listed: string[]; labels: Map<string, string> };
+type MarkViewCache = { mats: MarkMat[]; comps: CompLike[]; kitSig: string; tp80e: boolean; views: WeakMap<MarkRow, RowView>; lists: Map<string, { listed: string[]; labels: Map<string, string> }> };
+
+function useMarkRowViews(kitMarks: CompLike[], comps: CompLike[], mats: MarkMat[], tp80e: boolean) {
+  const cache = useRef<MarkViewCache | null>(null);
+  const kitSig = kitMarks.map((comp) => `${comp.art || ""}\u0001${comp.name || ""}`).join("\u0002");
+  if (!cache.current || cache.current.mats !== mats || cache.current.comps !== comps || cache.current.kitSig !== kitSig || cache.current.tp80e !== tp80e) {
+    cache.current = { mats, comps, kitSig, tp80e, views: new WeakMap(), lists: new Map() };
+  }
+  const current = cache.current;
+  return (row: MarkRow): RowView => {
+    const known = current.views.get(row);
+    if (known) return known;
+    const options = markMaterialOptions(row, kitMarks, mats, tp80e);
+    const listed = options.includes(row.material) ? options : [...options, row.material];
+    const listKey = listed.join("\u0001");
+    let list = current.lists.get(listKey);
+    if (!list) {
+      list = { listed, labels: new Map(listed.filter((name) => name && !markIsTp80e(name)).map((name) => [name, markMaterialShort(name, listed)])) };
+      current.lists.set(listKey, list);
+    }
+    const view = { missing: markMaterialSource(row.material, mats, comps, row.kit) === null, listed: list.listed, labels: list.labels };
+    current.views.set(row, view);
+    return view;
+  };
+}
+
+type MarkRowApi = {
+  set: (index: number, patch: Partial<MarkRow>) => void;
+  setTarget: (index: number, target: string) => void;
+  remove: (index: number) => void;
+  insertSerial: (index: number) => void;
+  box: (index: number, node: HTMLTextAreaElement | null) => void;
+  caret: (index: number, at: number) => void;
+};
+
+/** Строка таблицы меток. Перерисовывается, только когда изменилась она сама (объект строки), её список материалов, Ø TP80E,
+ *  «не помещается» или номер: правка одной метки не трогает остальные 79. */
+const MarkRowView = memo(function MarkRowView({ row, index, listId, view, mm, tp80eOn, shortNeed, api }: {
+  row: MarkRow; index: number; listId: string; view: RowView; mm: number; tp80eOn: boolean; shortNeed: number | null; api: MarkRowApi;
+}) {
+  const n = index + 1;
+  const { missing, listed, labels } = view;
+  const label = (name: string) => (name ? (markIsTp80e(name) ? markMaterialShort(name, listed, mm) : labels.get(name) ?? name) : "— не задан —");
+  return <tr>
+    <td className="num">{n}</td>
+    <td><input aria-label={`Что маркируем ${n}`} list={`${listId}-targets`} value={row.target} title={row.target || undefined} placeholder="ветвь, разъём, провод, жгут" onChange={(event) => api.setTarget(index, event.target.value)} /></td>
+    <td><AutoTextarea aria-label={`Надпись ${n}`} value={row.text} placeholder="как в КД" title="Флажок с разным текстом на половинах — через «|»: X1 | X2" onChange={(text) => api.set(index, { text })}
+        ref={(node) => api.box(index, node)}
+        onSelect={(event) => api.caret(index, event.currentTarget.selectionStart)} />
+      {/* «№ изделия»: у надписи с номером — разрядность и пример всегда; у остальных кнопка видна в строке с фокусом. */}
+      {hasMarkSerial(row.text) ? <span className="gen-marks-serial on">
+        <select aria-label={`Цифр в номере ${n}`} value={markSerialWidth(row.text)} onChange={(event) => api.set(index, { text: withMarkSerialWidth(row.text, Number(event.target.value)) })}>
+          {MARK_SERIAL_WIDTHS.map((width) => <option key={width} value={width}>{width ? `${width} цифры, ${"1".padStart(width, "0")}` : "без нулей, 1"}</option>)}
+        </select>
+        <small title="Номер изделия ставит задание: на каждом изделии свой">{expandMarkSerial(row.text, 1)}, {expandMarkSerial(row.text, 2)} …</small>
+      </span> : <span className="gen-marks-serial">
+        <button type="button" className="gen-marks-serial-add" aria-label={`Вставить № изделия в надпись ${n}`}
+          title="Номер изделия в партии: на каждом изделии задания свой — 1, 2, 3…" onClick={() => api.insertSerial(index)}>+ № изделия</button>
+      </span>}</td>
+    {/* Одно значение в ячейке (ревью 10.12): материал коротко, полное наименование, позиция состава, Ø TP80E и «нет в
+        справочнике» — в подсказке; пропуск — рамка. */}
+    <td><select aria-label={`Материал ${n}`} className={missing ? "is-warn" : undefined} value={row.material}
+      title={[row.material, row.kit ? `расходует позицию состава ${row.kit}` : "", tp80eOn && markIsTp80e(row.material) ? "Ø трубки по тому, что под меткой" : "",
+        missing ? "нет в справочнике БД.МАТ и в составе" : ""].filter(Boolean).join(" — ") || undefined}
+      onChange={(event) => api.set(index, { material: event.target.value })}>
+      {listed.map((name) => <option key={name} value={name} title={name}>{label(name)}</option>)}
+    </select></td>
+    <td><span className="gen-marks-place">
+      <select aria-label={`Где ${n}`} value={row.place} title={MARK_PLACES.find(([key]) => key === row.place)?.[1]} onChange={(event) => api.set(index, { place: event.target.value as MarkPlace })}>
+        {MARK_PLACES.map(([key, full]) => <option key={key} value={key} title={full}>{MARK_PLACES_SHORT[key]}</option>)}
+      </select>
+      {row.place === "dist" && <span className="gunit" data-unit="мм"><input aria-label={`Расстояние от конца ${n}`} inputMode="decimal" value={row.mm} placeholder="—" onChange={(event) => api.set(index, { mm: event.target.value })} /></span>}
+      {row.place === "body" && <span className="gunit" data-unit="мм"><input aria-label={`Расстояние от корпуса ${n}`} inputMode="decimal" value={row.mm} placeholder="—" title="Расстояние от корпуса разъёма, мм; пусто — по КД" onChange={(event) => api.set(index, { mm: event.target.value })} /></span>}
+      {row.place === "free" && <AutoTextarea aria-label={`Место ${n}`} value={row.where} placeholder="где по КД" onChange={(where) => api.set(index, { where })} />}
+    </span></td>
+    <td><input aria-label={`На изделие ${n}`} title="Штук на изделие" className="num" inputMode="decimal" value={row.qty} onChange={(event) => api.set(index, { qty: event.target.value })} /></td>
+    <td>{markIsTube(row.material) && <input aria-label={`Длина трубки ${n}`} title={shortNeed !== null ? `Надпись не помещается — нужно ${shortNeed} мм` : "Длина отрезка трубки, мм"}
+      className={shortNeed !== null ? "num is-warn" : "num"} inputMode="decimal" value={row.len ?? ""} placeholder={markIsTp80e(row.material) ? String(kdMarkLen({ text: row.text })) : "—"}
+      onChange={(event) => api.set(index, { len: event.target.value })} />}</td>
+    <td><button type="button" className="btn-x" aria-label={`Удалить метку ${n}`} onClick={() => api.remove(index)}>×</button></td>
+  </tr>;
+});
+
 /** «Маркировка жгута» генератора: таблица меток (что, надпись, материал, где, сколько на изделие) и быстрое
  *  заполнение — по разъёмам формы и из чертежа жгута позиции. Материал — из состава или БД.МАТ; чужой помечен. */
 export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, kitMarks, comps, mats, productDesignation, onByConnectors, onFromDrawing, drawingBusy, note, tp80eMm,
@@ -76,24 +163,39 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
   // Поле «Надпись» строки и где в нём стоял курсор: «№ изделия» встаёт туда, иначе в конец.
   const textBoxes = useRef(new Map<number, HTMLTextAreaElement>());
   const carets = useRef(new Map<number, number>());
-  const set = (index: number, patch: Partial<MarkRow>) => onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  // Обработчики строк — одни и те же между отрисовками (читают свежие строки через ссылку): иначе строки не удержать от перерисовки.
+  const live = useRef({ rows, onChange });
+  live.current = { rows, onChange };
+  const api = useRef<MarkRowApi | null>(null);
+  if (!api.current) {
+    const set = (index: number, patch: Partial<MarkRow>) => live.current.onChange(live.current.rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+    api.current = {
+      set,
+      setTarget: (index, target) => set(index, { target, ...(markTargetIsBranch(target) && live.current.rows[index]?.place === "conn" ? { place: "body" as MarkPlace } : {}) }),
+      remove: (index) => live.current.onChange(live.current.rows.filter((_, i) => i !== index)),
+      insertSerial: (index) => {
+        const inserted = insertMarkSerial(live.current.rows[index].text, carets.current.get(index));
+        set(index, { text: inserted.text });
+        carets.current.set(index, inserted.caret);
+        requestAnimationFrame(() => {
+          const box = textBoxes.current.get(index);
+          box?.focus();
+          box?.setSelectionRange(inserted.caret, inserted.caret);
+        });
+      },
+      box: (index, node) => { if (node) textBoxes.current.set(index, node); else textBoxes.current.delete(index); },
+      caret: (index, at) => { carets.current.set(index, at); },
+    };
+  }
+  const rowApi = api.current;
+  const viewOf = useMarkRowViews(kitMarks, comps, mats, !!tp80eMm);
   // Позиции состава с надписью («Маркировка "A6" 4/2мм») — не материал: их строки привязаны к позиции (`kit`).
   const kitNames = kitMarks.filter((comp) => !markItemText(comp)).map((comp) => comp.art || comp.name || "").filter(Boolean);
-  const setTarget = (index: number, target: string) =>
-    set(index, { target, ...(markTargetIsBranch(target) && rows[index].place === "conn" ? { place: "body" as MarkPlace } : {}) });
   const hasProductRow = rows.some((row) => row.place === "item");
   // Надпись длиннее отрезка трубки (ревью 10.12): строка помечена, над таблицей — сколько нужно и кнопка поставить.
   const shortLens = rows.map((row, index) => ({ index, need: markLenShort(row) })).filter((item): item is { index: number; need: number } => item.need !== null);
-  function insertSerial(index: number) {
-    const inserted = insertMarkSerial(rows[index].text, carets.current.get(index));
-    set(index, { text: inserted.text });
-    carets.current.set(index, inserted.caret);
-    requestAnimationFrame(() => {
-      const box = textBoxes.current.get(index);
-      box?.focus();
-      box?.setSelectionRange(inserted.caret, inserted.caret);
-    });
-  }
+  const shortOf = new Map(shortLens.map((item) => [item.index, item.need]));
+  const set = rowApi.set;
   return <div className="gen-marks" aria-label="Маркировка по КД">
     <div className="gen-marks-bar">
       <Toggle checked={enabled} onChange={onEnabled} title={title} hint={hint} />
@@ -123,52 +225,8 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
     {rows.length ? <div className="gtable-wrap"><table className="gtable">
       <colgroup><col className="c-n" /><col className="c-target" /><col className="c-text" /><col className="c-mat" /><col className="c-place" /><col className="c-qty" /><col className="c-len" /><col className="c-x" /></colgroup>
       <thead><tr><th>№</th><th>Что маркируем</th><th>Надпись</th><th>Вид / материал</th><th>Где</th><th className="num" title="Штук на изделие">Шт.</th><th className="num" title="Длина отрезка трубки, мм">Длина</th><th aria-label="Удалить" /></tr></thead>
-      <tbody>{rows.map((row, index) => {
-        const n = index + 1;
-        const missing = markMaterialSource(row.material, mats, comps, row.kit) === null;
-        const options = markMaterialOptions(row, kitMarks, mats, !!tp80eMm);
-        const listed = options.includes(row.material) ? options : [...options, row.material];
-        const label = (name: string) => (name ? markMaterialShort(name, listed, tp80eMm && markIsTp80e(name) ? tp80eMm(row) : 0) : "— не задан —");
-        const short = shortLens.find((item) => item.index === index);
-        return <tr key={index}>
-          <td className="num">{n}</td>
-          <td><input aria-label={`Что маркируем ${n}`} list={`${id}-targets`} value={row.target} title={row.target || undefined} placeholder="ветвь, разъём, провод, жгут" onChange={(event) => setTarget(index, event.target.value)} /></td>
-          <td><AutoTextarea aria-label={`Надпись ${n}`} value={row.text} placeholder="как в КД" title="Флажок с разным текстом на половинах — через «|»: X1 | X2" onChange={(text) => set(index, { text })}
-              ref={(node) => { if (node) textBoxes.current.set(index, node); else textBoxes.current.delete(index); }}
-              onSelect={(event) => carets.current.set(index, event.currentTarget.selectionStart)} />
-            {/* «№ изделия»: у надписи с номером — разрядность и пример всегда; у остальных кнопка видна в строке с фокусом. */}
-            {hasMarkSerial(row.text) ? <span className="gen-marks-serial on">
-              <select aria-label={`Цифр в номере ${n}`} value={markSerialWidth(row.text)} onChange={(event) => set(index, { text: withMarkSerialWidth(row.text, Number(event.target.value)) })}>
-                {MARK_SERIAL_WIDTHS.map((width) => <option key={width} value={width}>{width ? `${width} цифры, ${"1".padStart(width, "0")}` : "без нулей, 1"}</option>)}
-              </select>
-              <small title="Номер изделия ставит задание: на каждом изделии свой">{expandMarkSerial(row.text, 1)}, {expandMarkSerial(row.text, 2)} …</small>
-            </span> : <span className="gen-marks-serial">
-              <button type="button" className="gen-marks-serial-add" aria-label={`Вставить № изделия в надпись ${n}`}
-                title="Номер изделия в партии: на каждом изделии задания свой — 1, 2, 3…" onClick={() => insertSerial(index)}>+ № изделия</button>
-            </span>}</td>
-          {/* Одно значение в ячейке (ревью 10.12): материал коротко, полное наименование, позиция состава, Ø TP80E и «нет в
-              справочнике» — в подсказке; пропуск — рамка. */}
-          <td><select aria-label={`Материал ${n}`} className={missing ? "is-warn" : undefined} value={row.material}
-            title={[row.material, row.kit ? `расходует позицию состава ${row.kit}` : "", tp80eMm && markIsTp80e(row.material) ? "Ø трубки по тому, что под меткой" : "",
-              missing ? "нет в справочнике БД.МАТ и в составе" : ""].filter(Boolean).join(" — ") || undefined}
-            onChange={(event) => set(index, { material: event.target.value })}>
-            {listed.map((name) => <option key={name} value={name} title={name}>{label(name)}</option>)}
-          </select></td>
-          <td><span className="gen-marks-place">
-            <select aria-label={`Где ${n}`} value={row.place} title={MARK_PLACES.find(([key]) => key === row.place)?.[1]} onChange={(event) => set(index, { place: event.target.value as MarkPlace })}>
-              {MARK_PLACES.map(([key, full]) => <option key={key} value={key} title={full}>{MARK_PLACES_SHORT[key]}</option>)}
-            </select>
-            {row.place === "dist" && <span className="gunit" data-unit="мм"><input aria-label={`Расстояние от конца ${n}`} inputMode="decimal" value={row.mm} placeholder="—" onChange={(event) => set(index, { mm: event.target.value })} /></span>}
-            {row.place === "body" && <span className="gunit" data-unit="мм"><input aria-label={`Расстояние от корпуса ${n}`} inputMode="decimal" value={row.mm} placeholder="—" title="Расстояние от корпуса разъёма, мм; пусто — по КД" onChange={(event) => set(index, { mm: event.target.value })} /></span>}
-            {row.place === "free" && <AutoTextarea aria-label={`Место ${n}`} value={row.where} placeholder="где по КД" onChange={(where) => set(index, { where })} />}
-          </span></td>
-          <td><input aria-label={`На изделие ${n}`} title="Штук на изделие" className="num" inputMode="decimal" value={row.qty} onChange={(event) => set(index, { qty: event.target.value })} /></td>
-          <td>{markIsTube(row.material) && <input aria-label={`Длина трубки ${n}`} title={short ? `Надпись не помещается — нужно ${short.need} мм` : "Длина отрезка трубки, мм"}
-            className={short ? "num is-warn" : "num"} inputMode="decimal" value={row.len ?? ""} placeholder={markIsTp80e(row.material) ? String(kdMarkLen({ text: row.text })) : "—"}
-            onChange={(event) => set(index, { len: event.target.value })} />}</td>
-          <td><button type="button" className="btn-x" aria-label={`Удалить метку ${n}`} onClick={() => onChange(rows.filter((_, i) => i !== index))}>×</button></td>
-        </tr>;
-      })}</tbody>
+      <tbody>{rows.map((row, index) => <MarkRowView key={index} row={row} index={index} listId={id} view={viewOf(row)} tp80eOn={!!tp80eMm}
+        mm={tp80eMm && markIsTp80e(row.material) ? tp80eMm(row) : 0} shortNeed={shortOf.get(index) ?? null} api={rowApi} />)}</tbody>
     </table></div> : <div className="gempty">Метки не заданы — в маркировку пойдут бирки из состава. Заполните по разъёмам, из чертежа жгута или добавьте метку.</div>}
   </>}
   </div>;

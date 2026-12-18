@@ -1547,6 +1547,9 @@ export function GeneratorPane({ card: given, principal, onChange, onDone, builtI
   }, [pending, given, ensureCard, onChange]);
   // Пока человек ничего не вводил, схема ПФ не просит карточку: просмотр ничего не пишет.
   const [touched, setTouched] = useState(false);
+  // Только у ещё не заведённой карточки и один раз. Отметка ставится после разбора самого события: состояние родителя, изменённое
+  // внутри обработчика ввода, съедало первую правку любого поля формы под ним («35» становилось «5»).
+  const markTouched = () => { if (pending && !touched) window.setTimeout(() => setTouched(true), 0); };
   const [kit, setKit] = useState<{ data: KitsetBom | null; error: string }>({ data: null, error: "" });
   // Как сервер (`section_allowed`): «Техкарты проектов» на правку или полный доступ.
   const canIssue = canSee(principal, "techcards", "edit");
@@ -1618,7 +1621,7 @@ export function GeneratorPane({ card: given, principal, onChange, onDone, builtI
     } finally { setBusy(false); }
   }
 
-  return <div className="gen-pane" onInputCapture={() => setTouched(true)} onChangeCapture={() => setTouched(true)}>
+  return <div className="gen-pane" onInputCapture={markTouched} onChangeCapture={markTouched}>
     {notice && <div className="success-banner" role="status">{notice}</div>}
     <TcGenerator card={card} kit={kit.data} kitError={kit.error} busy={busy} onBuild={build} onDiscard={discardDraft} builtId={builtId} onBuiltChange={onBuiltChange} onOpenDrawing={onOpenDrawing}
       canIssue={canIssue} onReload={reload} onDirtyChange={onDirtyChange}

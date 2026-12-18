@@ -503,6 +503,8 @@ def _open_review(uow, serial: SerialUnit, task: ProductionTask, expected_version
     _check_norm_revision(task, etk_revision)
     if serial.status is SerialStatus.REWORK:
         raise ProductionValidationError("Изделие на доработке у монтажника — проверка после «Сдать после доработки»")
+    if serial.status is SerialStatus.DEFECT and latest is None:
+        raise ProductionValidationError("Брак записан приёмкой коробки ОТК: решения по изделию нет и принять его нельзя")
     if serial.status is not SerialStatus.IN_PROGRESS or serial.current_box_id is not None:
         raise ProductionValidationError(f"Изделие «{serial.status.value}» — ОТК по нему уже решён")
     if latest is not None and not (latest.state is ReviewState.REWORK or latest.disposition is DefectDisposition.REWORK):
@@ -740,6 +742,9 @@ def dispose_item(command: DisposeItemCommand, uow) -> QcReview:
         serial, task = _locked_serial(uow, command.serial_id)
         reviews = list(uow.qc_reviews.for_serial(serial.id))
         review = max(reviews, key=lambda item: item.attempt, default=None)
+        if review is None and serial.status is SerialStatus.DEFECT:
+            raise ProductionValidationError(
+                "Брак записан приёмкой коробки ОТК: решения ОТК по изделию нет, решать по нему нечего — изделие уже списано коробкой")
         if review is None or review.state is not ReviewState.REJECTED:
             raise ProductionValidationError("У изделия нет брака ОТК на решение")
         if review.disposition is not None:

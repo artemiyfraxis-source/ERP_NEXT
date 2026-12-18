@@ -218,7 +218,10 @@ def test_shipped_status_is_derived_from_warehouse_goods_accepted_serials_first(p
     accepted_first = next(row for row in shipped if not row["no_qc"])
     assert accepted_first["stored_status"] == "Принято ОТК" and "qc_ok" not in accepted_first
     handed = [row for row in rows if row["status"] == "Сдано на ГП"]
-    assert len(handed) == 2 and all(row["stored_status"] == "В работе" and not row["no_qc"] for row in handed)
+    # Сдано на ГП без решения ОТК — «без ОТК», а не «принято» (владелец 18.12.2026).
+    assert len(handed) == 2 and all(row["stored_status"] == "В работе" and row["no_qc"] and row["accepted_by"] is None
+                                    for row in handed)
+    assert group["handed_without_qc"] == 4 and group["accepted_qc"] == 1
 
 
 def test_warehouse_pieces_beyond_the_kb_items_count_as_unnumbered_not_lost(production_api):  # noqa: F811

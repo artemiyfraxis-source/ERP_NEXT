@@ -28,10 +28,10 @@ from app.modules.techcards.etk_builder import otk_control
 from app.shared.http_auth import Principal, section_allowed
 from app.shared.public_url import item_passport_url
 from app.shared.project_number import normalize_project_number
-from app.workflows.coax_passport_archive import OTK_ACCEPTED
+from app.workflows.coax_passport_archive import otk_accepted_status
 from app.workflows.batch_passport import _accepted, batch_summary
 from app.workflows.coax_vswr_api import _task_etk, passport_print_principal
-from app.workflows.otk_sample import document_vswr_rule
+from app.workflows.otk_sample import etk_vswr_rule
 
 router = APIRouter(prefix="/api/production/passports", tags=["production"])
 passports_principal = passport_print_principal   # один вход: просмотр «Производства» или «ОТК»
@@ -64,7 +64,8 @@ def _etk_facts(techcards_factory, items: list[RegisterItem]) -> tuple[dict[Any, 
     by_batch_tasks = {item.task_id for item in items if item.by_batch}
     planned: dict[Any, Planned] = {}
     batch: dict[Any, dict[str, Any]] = {}
-    by_etk: dict[Any, tuple[Planned, bool]] = {}
+    by_etk: dict[Any, tuple[Any, Any, bool]] = {}
+    measured_tasks = {item.task_id for item in items if item.measured_at is not None}
     for item in items:
         if item.task_id in planned:
             continue
@@ -72,9 +73,10 @@ def _etk_facts(techcards_factory, items: list[RegisterItem]) -> tuple[dict[Any, 
         if key not in by_etk:
             task = SimpleNamespace(techcard_id=item.techcard_id, techcard_revision=item.techcard_revision,
                                    project=item.project, item=item.item)
-            document, _etk, _current = _task_etk(techcards_factory, task)
-            by_etk[key] = (document_vswr_rule(document).planned, otk_control(document)["mode"] in SAMPLE_MODES)
-        rule, sampled = by_etk[key]
+            document, etk, _current = _task_etk(techcards_factory, task)
+            by_etk[key] = (document, etk, otk_control(document)["mode"] in SAMPLE_MODES)
+        document, etk, sampled = by_etk[key]
+        rule = etk_vswr_rule(document, etk, item.task_id in measured_tasks).planned
         planned[item.task_id] = rule
         if sampled or item.task_id in by_batch_tasks:
             batch[item.task_id] = {"planned": rule, "by_batch": not sampled}
@@ -106,12 +108,12 @@ def _status(item: RegisterItem, witness: VswrWitness | None) -> str:
         return {"border": BORDER, VSWR_HELD: HELD}.get(witness.outcome, REJECTED)
     if item.conceded and item.item_accepted:
         # «Использовать как есть» — паспорт с решением о несоответствии (замер, которого требует ЭТК, — годный).
-        return READY if item.status in OTK_ACCEPTED else ACCEPTED_OPEN_BOX
+        return READY if otk_accepted_status(item.status, item.in_box) else ACCEPTED_OPEN_BOX
     if witness is not None:
         # QUALITY-22: годный замер — ещё не паспорт: PDF только у принятого ОТК (`item_passport.passport_available`);
         # принятое по изделию при открытой коробке — «Принято, коробка не закрыта».
-        return READY if item.status in OTK_ACCEPTED else ACCEPTED_OPEN_BOX if item.item_accepted else NOT_ACCEPTED
-    if item.status in OTK_ACCEPTED:
+        return READY if otk_accepted_status(item.status, item.in_box) else ACCEPTED_OPEN_BOX if item.item_accepted else NOT_ACCEPTED
+    if otk_accepted_status(item.status, item.in_box):
         return READY
     if item.item_accepted:
         return ACCEPTED_OPEN_BOX

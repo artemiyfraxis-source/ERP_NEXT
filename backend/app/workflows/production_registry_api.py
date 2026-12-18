@@ -88,6 +88,7 @@ STATUSES = ("В работе", "Принято ОТК", HANDED, SHIPPED, "Бра
 CANCELLED_STATUS = "Задание отменено"
 CANCELLED_TASK = ProductionStatus.CANCELLED.value
 ACCEPTED = frozenset({"Принято ОТК", HANDED})
+DEFECTIVE = ("Брак", "На доработке")
 SHIP_ORDER = {HANDED: 0, "Принято ОТК": 1, "В работе": 2}
 ELIGIBLE = tuple(SHIP_ORDER)
 LOSS_NAMES = {"pass": "Годно", "fail": "Не годно"}
@@ -169,6 +170,7 @@ class _Agg:
     measured: int = 0
     passed: int = 0
     no_qc: int = 0
+    awaiting: int = 0   # принято попыткой ОТК, но ждёт замера КСВН, которого требует ЭТК
     passports: int = 0
     vswr: bool = False
     kinds: set[str] = field(default_factory=set)
@@ -181,6 +183,7 @@ class _Agg:
         self.measured += other.measured
         self.passed += other.passed
         self.no_qc += other.no_qc
+        self.awaiting += other.awaiting
         self.passports += other.passports
         self.vswr = self.vswr or other.vswr
         self.kinds |= other.kinds
@@ -210,10 +213,10 @@ def _tasks(session, *, cancelled: bool, project: str | None = None, item: str | 
 def _allocation(session, goods: dict[str, dict[str, Any]], task_ids: set[UUID] | None = None
                 ) -> tuple[dict[tuple[UUID, str], tuple[int, int]], dict[str, tuple[int, int]]]:
     """Какие изделия заданий — «Отгружено» и «Сдано на ГП», и сколько штук склада КБ ушло на изделия заданий. Свод по
-    заданию и записанному статусу (строк — задания, не изделия): порядок выдачи КБ (статус, задание, позиция) режется
-    на отрезки «задание × статус»; у отрезка первые по позиции изделия — «Отгружено», следующие — «Сдано на ГП».
-    Возвращает границы по позиции {(задание, статус): (последняя позиция «Отгружено», последняя «Сдано на ГП»)} — 0, если
-    таких нет; позицию внутри отрезка ищет один запрос по заданиям на границе (их не больше двух на КБ). `task_ids` —
+    заданию и записанному статусу (строк — задания, не изделия): порядок выдачи КБ (статус, задание) режется на отрезки
+    «задание × статус»; в отрезке первые по месту — «Отгружено», следующие — «Сдано на ГП». Место изделия в отрезке
+    (`_ranked`): сначала изделия с решением ОТК, затем по позиции — склад не берёт «без ОТК» изделие, пока в отрезке есть
+    принятое ОТК. Возвращает {(задание, статус): (штук «Отгружено», штук «Сдано на ГП»)} — только непустые. `task_ids` —
     только задания этих КБ (все задания КБ, иначе порядок выдачи неполон)."""
     serial, task = ProductionSerialRow, ProductionTaskRow
     query = (select(task.id, task.project, task.item, task.number, serial.status, func.count().label("count"))
@@ -221,12 +224,10 @@ def _allocation(session, goods: dict[str, dict[str, Any]], task_ids: set[UUID] |
              .group_by(task.id, task.project, task.item, task.number, serial.status))
     if task_ids is not None:
         query = query.where(task.id.in_(task_ids or {None}))
-    rows = session.execute(query).all()
     by_kb: dict[str, list[Any]] = defaultdict(list)
-    for row in rows:
+    for row in session.execute(query).all():
         by_kb[kit_stage_key(row.project, row.item)].append(row)
     cuts: dict[tuple[UUID, str], tuple[int, int]] = {}
-    inside: dict[tuple[UUID, str, int], list[tuple[tuple[UUID, str], int]]] = defaultdict(list)   # место → границы
     served: dict[str, tuple[int, int]] = {}
     for key, segments in by_kb.items():
         entry = goods.get(key)
@@ -243,36 +244,39 @@ def _allocation(session, goods: dict[str, dict[str, Any]], task_ids: set[UUID] |
             ship = min(ship_left, size)
             hand = min(hand_left, size - ship)
             ship_left, hand_left = ship_left - ship, hand_left - hand
-            if not ship and not hand:
-                continue
-            cut = (segment.id, segment.status)
-            bounds = []
-            for index, taken in enumerate((ship, ship + hand)):
-                bounds.append(0 if not taken else ALL_POSITIONS if taken == size else -1)
-                if bounds[-1] == -1:
-                    inside[(segment.id, segment.status, taken)].append((cut, index))
-            cuts[cut] = (bounds[0], bounds[1])
-    if inside:
-        targets = values(column("task_id", Uuid()), column("status", String), column("place", Integer), name="targets") \
-            .data(list(inside)).cte("targets")
-        numbered = select(serial.task_id, serial.status, serial.position, func.row_number().over(
-            partition_by=(serial.task_id, serial.status), order_by=serial.position).label("place")) \
-            .where(serial.task_id.in_({task_id for task_id, _status, _place in inside})).subquery("numbered")
-        for row in session.execute(select(numbered.c.task_id, numbered.c.status, numbered.c.place, numbered.c.position)
-                                   .join(targets, and_(targets.c.task_id == numbered.c.task_id,
-                                                       targets.c.status == numbered.c.status,
-                                                       targets.c.place == numbered.c.place))).all():
-            for cut, index in inside[(row.task_id, row.status, int(row.place))]:
-                bounds = list(cuts[cut])
-                bounds[index] = int(row.position)
-                cuts[cut] = (bounds[0], bounds[1])
+            if ship or hand:
+                cuts[(segment.id, segment.status)] = (ship, hand)
     return cuts, served
 
 
+def _held(uow_factory, techcards, *, project: str | None = None, item: str | None = None) -> frozenset[UUID]:
+    """Изделия, принятые попыткой ОТК, но без годного замера КСВН, которого требует ЭТК (`qc_items_api.withheld_serials` — то
+    же правило, что в окне изделия и у коробки ОТК): «Принято ОТК» они не получают. Смотрятся только принятое «В работе»
+    без коробки — изделий мало, ЭТК читается лишь у их заданий (`project`/`item` — задания одной КБ)."""
+    from app.workflows.qc_items_api import withheld_serials
+
+    serial, task, review = ProductionSerialRow, ProductionTaskRow, ProductionQcReviewRow
+    last = select(review.serial_id, func.max(review.attempt).label("attempt")).group_by(review.serial_id).subquery("held_last")
+    query = (select(serial.id, serial.task_id).join(task, task.id == serial.task_id)
+             .join(last, last.c.serial_id == serial.id)
+             .join(review, and_(review.serial_id == serial.id, review.attempt == last.c.attempt))
+             .where(review.state == ReviewState.ACCEPTED.value, serial.status == "В работе", task.status != CANCELLED_TASK))
+    if project is not None:
+        query = query.where(task.project == project, task.item == item)
+    with uow_factory() as uow:
+        pending = [(row.id, row.task_id) for row in uow.session.execute(query).all()]
+    if not pending:
+        return frozenset()
+    withheld = withheld_serials(uow_factory, techcards, {task_id for _serial_id, task_id in pending},
+                                {serial_id for serial_id, _task_id in pending})
+    return frozenset(withheld)
+
+
 def _ranked(cuts: dict[tuple[UUID, str], tuple[int, int]], *, cancelled: bool, project: str | None = None,
-            item: str | None = None):
+            item: str | None = None, held: frozenset[UUID] = frozenset()):
     """Изделия заданий строками SQL (не Python): последняя попытка ОТК и замера (max(attempt)), виды проверок,
-    паспорт, дата и выведенный статус — по границам отрезков «задание × статус» (`_allocation`)."""
+    паспорт, дата и выведенный статус — по числам отрезков «задание × статус» (`_allocation`). `held` — изделия, принятые попыткой ОТК,
+    но без годного замера КСВН, которого требует ЭТК (`qc_items_api.withheld_serials`): «Принято ОТК» не получают."""
     serial, task = ProductionSerialRow, ProductionTaskRow
     review = ProductionQcReviewRow.__table__.alias("latest_review")
     measure = ProductionVswrMeasurementRow.__table__.alias("latest_measure")
@@ -286,11 +290,20 @@ def _ranked(cuts: dict[tuple[UUID, str], tuple[int, int]], *, cancelled: bool, p
                    *(func.max(case((check.c.kind == kind, 1), else_=0)).label(f"k_{kind}") for kind in CHECK_ORDER)) \
         .group_by(check.c.review_id).subquery("check_kinds")
     passport = ProductionPassportDocumentRow
+    # Решение ОТК по изделию («Годен») само статус серийного номера не меняет (он пишется при приёмке коробкой): изделие
+    # «В работе» с принятой попыткой реестр показывает «Принято ОТК» (REG-1217-01).
+    decided = and_(serial.status.not_in(DEFECTIVE), review.c.state == ReviewState.ACCEPTED.value)
+    # Принятая попытка без замера, которого требует ЭТК, — не «принято»: коробка такое изделие не принимает (`finalize_task_boxes`).
+    accepted_review = and_(decided, serial.id.not_in(list(held))) if held else decided
+    waiting_vswr = and_(decided, serial.status == "В работе", serial.id.in_(list(held))) if held else false()
     effective = case((and_(task.status == CANCELLED_TASK, serial.status.in_(("В работе", "На доработке"))), CANCELLED_STATUS),
+                     (and_(serial.status == "В работе", accepted_review), "Принято ОТК"),
                      else_=serial.status)
-    qc_ok = case((serial.status.in_(tuple(ACCEPTED)), 1),
-                 (and_(serial.status.not_in(("Брак", "На доработке")), review.c.state == ReviewState.ACCEPTED.value), 1),
-                 else_=0)
+    # «Принято ОТК» — только решение ОТК: принятая попытка или приёмка коробкой. «Сдано на ГП» без попытки и без коробки
+    # (склад принял сам) принятым не считается (REG-1217-04).
+    box_accepted = or_(serial.status == "Принято ОТК", and_(serial.status == HANDED, serial.current_box_id.is_not(None)))
+    qc_ok = case((box_accepted, 1), (accepted_review, 1), else_=0)
+    by_review = case((accepted_review, 1), else_=0)
     source = serial.__table__.join(task.__table__, task.id == serial.task_id) \
         .outerjoin(review_last, review_last.c.serial_id == serial.id) \
         .outerjoin(review, and_(review.c.serial_id == review_last.c.serial_id, review.c.attempt == review_last.c.attempt)) \
@@ -298,13 +311,16 @@ def _ranked(cuts: dict[tuple[UUID, str], tuple[int, int]], *, cancelled: bool, p
         .outerjoin(measure, and_(measure.c.serial_id == measure_last.c.serial_id,
                                  measure.c.attempt == measure_last.c.attempt)) \
         .outerjoin(kinds, kinds.c.review_id == review.c.id)
+    # Место изделия в отрезке «задание × записанный статус»: сначала с решением ОТК, затем по позиции.
+    place = func.row_number().over(partition_by=(serial.task_id, serial.status),
+                                   order_by=(qc_ok.desc(), serial.position)).label("place")
     if cuts:
         cut = values(column("task_id", Uuid()), column("status", String), column("ship", Integer), column("hand", Integer),
                      name="cuts").data([(task_id, name, ship, hand) for (task_id, name), (ship, hand) in cuts.items()]) \
             .cte("cuts")
         source = source.outerjoin(cut, and_(cut.c.task_id == serial.task_id, cut.c.status == serial.status))
-        shipped = serial.position <= func.coalesce(cut.c.ship, 0)
-        taken = serial.position <= func.coalesce(cut.c.hand, 0)
+        shipped = place <= func.coalesce(cut.c.ship, 0)
+        taken = place <= func.coalesce(cut.c.ship, 0) + func.coalesce(cut.c.hand, 0)
     else:
         shipped = taken = false()
     query = select(
@@ -317,7 +333,8 @@ def _ranked(cuts: dict[tuple[UUID, str], tuple[int, int]], *, cancelled: bool, p
         case((select(passport.serial_id).where(passport.serial_id == serial.id).exists(), 1), else_=0).label("passport"),
         case((shipped, SHIPPED), (taken, HANDED), else_=effective).label("status"),
         case((taken, 1), else_=0).label("derived"),
-        case((and_(shipped, qc_ok == 0), 1), else_=0).label("no_qc"),
+        case((and_(or_(shipped, taken), qc_ok == 0), 1), else_=0).label("no_qc"),
+        by_review.label("by_review"), case((waiting_vswr, 1), else_=0).label("awaiting_vswr"),
     ).select_from(source)
     if not cancelled:
         query = query.where(task.status != CANCELLED_TASK)
@@ -340,12 +357,14 @@ def _period_where(rows, date_from: date | None, date_to: date | None) -> list[An
 
 def _task_stats(session, cuts, *, cancelled: bool, date_from: date | None, date_to: date | None,
                 project: str | None = None, item: str | None = None,
-                where: Callable[[Any], list[Any]] | None = None) -> dict[UUID, dict[str, _Agg]]:
+                where: Callable[[Any], list[Any]] | None = None,
+                held: frozenset[UUID] = frozenset()) -> dict[UUID, dict[str, _Agg]]:
     """Свод изделий по заданию и (выведенному) статусу — строк столько, сколько заданий × статусов; `where` — отбор
     изделий поиском (`_serial_where`)."""
-    rows = _ranked(cuts, cancelled=cancelled, project=project, item=item)
+    rows = _ranked(cuts, cancelled=cancelled, project=project, item=item, held=held)
     query = select(
         rows.c.task_id, rows.c.status, func.count().label("items"),
+        func.sum(rows.c.awaiting_vswr).label("awaiting"),
         func.sum(case((rows.c.factory_number.is_not(None), 1), else_=0)).label("numbered"),
         func.sum(case((or_(rows.c.vswr == 1, rows.c.checks > 0), 1), else_=0)).label("measured"),
         func.sum(rows.c.qc_ok).label("passed"), func.sum(rows.c.no_qc).label("no_qc"),
@@ -357,7 +376,7 @@ def _task_stats(session, cuts, *, cancelled: bool, date_from: date | None, date_
     for row in session.execute(query).all():
         result[row.task_id][row.status] = _Agg(
             items=int(row.items), numbered=int(row.numbered or 0), measured=int(row.measured or 0),
-            passed=int(row.passed or 0), no_qc=int(row.no_qc or 0), passports=int(row.passports or 0),
+            passed=int(row.passed or 0), no_qc=int(row.no_qc or 0), awaiting=int(row.awaiting or 0), passports=int(row.passports or 0),
             vswr=bool(row.vswr), kinds={kind for kind in CHECK_ORDER if getattr(row, f"k_{kind}")},
             first=as_utc(row.first) if row.first is not None else None,
             last=as_utc(row.last) if row.last is not None else None)
@@ -586,7 +605,8 @@ def _no_serial_group(entry: dict[str, Any]) -> dict[str, Any]:
     return {
         "key": f"{good.project}␟{good.item_index}", "project": good.project, "item": good.item_index, "name": good.name or "",
         "tasks": [], "quantity": int(good.ordered or 0), "items": 0, "counts": counts, "numbered": 0, "measured": 0,
-        "passed": 0, "no_qc": 0, "passports": 0, "controls": [], "date_from": _day(first).isoformat() if first else "",
+        "passed": 0, "accepted_qc": 0, "no_qc": 0, "handed_without_qc": 0, "awaiting_vswr": 0, "unaccounted": max(int(good.ordered or 0) - sent - max(accepted - sent, 0), 0),
+        "warehouse_conflict": None, "passports": 0, "controls": [], "date_from": _day(first).isoformat() if first else "",
         "date_to": _day(last).isoformat() if last else "", "last": last.isoformat() if last else "",
         "cancelled": False, "no_serials": True, "unnumbered": 0, "archive": 0, "goods": _goods_info(entry),
     }
@@ -612,11 +632,34 @@ def _controls(agg: _Agg) -> list[str]:
     return [kind for kind in CHECK_ORDER if kind in seen]
 
 
+def _settle_extra(extra: dict[str, int], stats: dict[str, _Agg], archive: dict[str, tuple[int, datetime | None]],
+                  entry: dict[str, Any] | None) -> tuple[dict[str, int], dict[str, int] | None]:
+    """Штуки склада сверх изделий КБ минус брак: склад принимает коробку целиком, а забракованное изделие лежит в ней же
+    (приёмка ОТК коробкой), поэтому «склад принял 40, годных 39» — не «+1 без №». Возвращает штуки без номеров (уже без
+    объяснённых браком) и `{accepted, good}`, когда что-то объяснено (REG-1217-03)."""
+    surplus = sum(max(pieces, 0) for pieces in extra.values())
+    defects = stats["Брак"].items if "Брак" in stats else 0   # только брак: «На доработке» вернётся, склад его не принимал
+    absorbed = min(surplus, defects)
+    if not absorbed or entry is None:
+        return extra, None
+    net, left = dict(extra), absorbed
+    for name in (HANDED, SHIPPED):
+        take = min(max(net.get(name, 0), 0), left)
+        net[name] = net.get(name, 0) - take
+        left -= take
+    # Годные — принятые ОТК и сданные/отгруженные; «В работе» (ещё не принято) в годные не идёт.
+    good = sum(stats[name].items for name in ("Принято ОТК", HANDED, SHIPPED) if name in stats) \
+        + sum(pieces for pieces, _m in archive.values())
+    return net, {"accepted": int(entry["row"].accepted or 0), "good": good}
+
+
 def _group(project: str, kb: str, tasks: list[dict[str, Any]], stats: dict[str, _Agg], goods: dict[str, Any] | None = None,
            extra: dict[str, int] | None = None, status: str = "",
-           archive: dict[str, tuple[int, datetime | None]] | None = None, quantity: int | None = None) -> dict[str, Any]:
+           archive: dict[str, tuple[int, datetime | None]] | None = None, quantity: int | None = None,
+           conflict: dict[str, int] | None = None, complete: bool = True) -> dict[str, Any]:
     """Группа КБ из свода изделий по статусам (`stats`, уже под вкладкой), архивных изделий по статусам (`archive`) и
-    штук склада без номеров (`extra`, в счётчики — по выбранному статусу)."""
+    штук склада без номеров (`extra`, в счётчики — по выбранному статусу). `complete` — счётчики без отбора: только
+    тогда считается `unaccounted` (заказано минус всё учтённое по статусам)."""
     agg, counts = _Agg(), _zero_counts()
     for name, part in stats.items():
         agg.add(part)
@@ -639,18 +682,26 @@ def _group(project: str, kb: str, tasks: list[dict[str, Any]], stats: dict[str, 
         moments += [as_utc(goods[key]) for key in ("first", "last") if goods[key] is not None]
     dates = sorted(_day(moment).isoformat() for moment in (own or moments)) or [""]
     ordered = sorted(tasks, key=lambda task: task["number"])
+    total = quantity if quantity is not None else sum(task["quantity"] for task in tasks if not task["cancelled"])
+    accounted = sum(value for name, value in counts.items() if name != CANCELLED_STATUS)
     return {
         "key": f"{project}␟{kb}", "project": project, "item": kb,
         "name": next((task["name"] for task in ordered if task["name"]), (goods["row"].name or "") if goods is not None else ""),
         "tasks": [{"id": task["id"], "number": task["number"], "quantity": task["quantity"], "cancelled": task["cancelled"]}
                   for task in ordered],
-        "quantity": quantity if quantity is not None else sum(task["quantity"] for task in tasks if not task["cancelled"]),
+        "quantity": total,
+        # Заказано, но нигде не учтено (ни изделием, ни штукой склада): шапка «460 шт» против строк по 60 (REG-LIST).
+        "unaccounted": max(total - accounted, 0) if complete and not status else None,
+        "warehouse_conflict": conflict,
         "items": agg.items + archived, "counts": counts,
         "numbered": agg.numbered + archived,
         "measured": agg.measured,
         "passed": agg.passed,
-        # Отгружено без решения ОТК — только изделия заданий: у архивных ОТК не было по определению (тег «номера в ERP»).
+        "accepted_qc": agg.passed,   # принято решением ОТК (попытка «Годен» или приёмка коробкой)
+        # Сдано на ГП / отгружено без решения ОТК — только изделия заданий: у архивных ОТК не было по определению (тег «номера в ERP»).
         "no_qc": agg.no_qc,
+        "handed_without_qc": agg.no_qc,
+        "awaiting_vswr": agg.awaiting,
         "passports": agg.passports,
         "controls": _controls(agg),
         "date_from": dates[0], "date_to": dates[-1],
@@ -727,6 +778,7 @@ def _number_parts(session, found: list[_Archive], search: _Search, date_from: da
 def production_registry(
     _principal: Annotated[Principal, Depends(registry_principal)],
     uow_factory: Factory,
+    techcards: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)] = None,
     q: Annotated[str, Query(max_length=200)] = "",
     project: Annotated[str, Query(max_length=255)] = "",
     status: StatusFilter = "",
@@ -739,6 +791,7 @@ def production_registry(
     """Группы «проект → КБ» с изделиями по отбору, свежие первыми; `counts` — изделия по статусам без фильтра статуса,
     `projects` — проекты реестра для фильтра."""
     wanted_project = _fold(project.strip())
+    held = _held(uow_factory, techcards)
     with uow_factory() as uow:
         session = uow.session
         goods = _goods_by_kb(session)
@@ -753,14 +806,14 @@ def production_registry(
         archives = _archives(session, goods, served, task_keys, keys=None if hit is None else {hit.key})
         if hit is None:
             matched = [task_id for task_id, task in tasks.items() if _task_matches(task, search.words)]
-            stats = _task_stats(session, cuts, cancelled=cancelled, date_from=date_from, date_to=date_to,
+            stats = _task_stats(session, cuts, cancelled=cancelled, date_from=date_from, date_to=date_to, held=held,
                                 where=lambda rows: _serial_where(rows, search, None if len(matched) == len(tasks) else matched))
         else:   # точный номер: свод только этого изделия (счётчики и вкладки — по нему одному, не по всей КБ)
             stats = {}
             if hit.serial_id is not None and hit.raw is not None:
                 ids = {task_id for task_id, task in tasks.items() if (task["project"], task["item"]) == hit.raw}
                 stats = _task_stats(session, {cut: bounds for cut, bounds in cuts.items() if cut[0] in ids},
-                                    cancelled=cancelled, date_from=date_from, date_to=date_to,
+                                    cancelled=cancelled, date_from=date_from, date_to=date_to, held=held,
                                     project=hit.raw[0], item=hit.raw[1],
                                     where=lambda rows: [rows.c.serial_id == hit.serial_id])
 
@@ -790,6 +843,7 @@ def production_registry(
         for task in tasks.values():
             spellings[kit_stage_key(task["project"], task["item"])].add((task["project"], task["item"]))
         extra_of: dict[tuple[str, str], dict[str, int]] = {}
+        conflict_of: dict[tuple[str, str], dict[str, int]] = {}
         archive_of: dict[tuple[str, str], dict[str, tuple[int, datetime | None]]] = {}
         archive_only: set[tuple[str, str]] = set()
         # КБ, чьи задания подходят словами поиска (без поиска — все): у них в отборе вся КБ, со штуками без номеров.
@@ -820,6 +874,9 @@ def production_registry(
             # Штуки склада без номеров — когда КБ нашлась словами (её задание, проект, наименование или строка склада); найдена
             # только номером или его частью — штук без номеров в отборе нет.
             extra = found.extra if hit is None and (key in word_keys or _goods_matches(found.entry, search.words, "")) else {}
+            extra, conflict = _settle_extra(extra, stats_of.get(owner, {}), parts, found.entry)
+            if conflict is not None:
+                conflict_of[owner] = conflict
             extra_of[owner] = extra
             for name, (pieces, _moment) in parts.items():
                 counts[name] += pieces
@@ -838,9 +895,12 @@ def production_registry(
         for name in ("Сдано на ГП", "Отгружено"):
             counts[name] += group["counts"][name]
     # Под вкладкой статуса у группы без номеров — только штуки этого статуса, как у групп с изделиями.
-    bare = [{**group, "counts": {name: (value if name == status else 0) for name, value in group["counts"].items()}}
+    bare = [{**group, "unaccounted": None,
+             "counts": {name: (value if name == status else 0) for name, value in group["counts"].items()}}
             if status else group for group in bare if not status or group["counts"].get(status)]
 
+    # Без отбора (статус, период, слова) счётчики группы полные — только тогда «не учтено» что-то значит.
+    complete = not status and not date_from and not date_to and not q.strip() and hit is None
     groups = []
     for raw in set(stats_of) | set(archive_of) | set(extra_of):
         found_stats = {name: part for name, part in stats_of.get(raw, {}).items()
@@ -853,7 +913,8 @@ def production_registry(
                        if not status or status in names]
         entry = goods.get(kit_stage_key(*raw))
         groups.append(_group(raw[0], raw[1], group_tasks, found_stats, entry, extra, status, parts,
-                             quantity=int(entry["row"].ordered or 0) if raw in archive_only and entry is not None else None))
+                             quantity=int(entry["row"].ordered or 0) if raw in archive_only and entry is not None else None,
+                             conflict=conflict_of.get(raw), complete=complete))
     groups.extend(bare)
     # Заказы — свежие первыми (последнее событие его КБ), КБ внутри заказа — по номеру: КБ1, КБ2, …, КБ10.
     fresh: dict[str, str] = {}
@@ -864,6 +925,7 @@ def production_registry(
     pieces = sum(group["counts"][name] for group in bare for name in (("Сдано на ГП", "Отгружено") if not status else (status,)))
     pieces += sum(group["items"] + group["unnumbered"] for group in groups if not group["no_serials"])
     return {"groups": groups[offset:offset + limit], "total": len(groups), "items": pieces, "offset": offset,
+            "unaccounted": sum(group["unaccounted"] or 0 for group in groups),
             "limit": limit, "counts": counts, "projects": projects, "exact": hit is not None and hit.key is not None}
 
 
@@ -929,6 +991,24 @@ def _plans(tasks: list[dict[str, Any]], factory, techcards, refs, now: datetime)
         kinds.update(check["kind"] for check in plan["checks"]
                      if not (check["kind"] == "vswr" and plan["vswr"] is not None and plan["vswr"]["mode"] == "none"))
     return primary, [kind for kind in CHECK_ORDER if kind in kinds], "; ".join(errors)
+
+
+def _passport_state(row: dict[str, Any], withheld: dict[UUID, str]) -> tuple[str | None, str]:
+    """(паспорт, почему ждёт) строки реестра — то же правило, что в окне изделия ОТК (`qc_items_api.passport_ready`):
+    «issued» — документ паспорта есть; «ready» — принято ОТК, документа ещё нет (печатается из окна изделия); «waiting» —
+    ОТК решило, но годного замера КСВН, которого требует ЭТК (с выборкой группы, `withheld_serials`), нет — причина текстом;
+    иначе None."""
+    if row.get("passport") is not None:
+        return "issued", ""
+    decided = row.get("accepted_by") or row.get("awaiting_vswr") or (row.get("qc") or {}).get("state") == "accepted"
+    if not decided or row.get("status") in ("Брак", "На доработке", CANCELLED_STATUS):
+        return None, ""
+    reason = withheld.get(UUID(row["serial_id"])) if row.get("serial_id") else None
+    from app.workflows.qc_items_api import ETK_UNCHECKED
+
+    if reason == ETK_UNCHECKED:   # принято коробкой, ЭТК не прочиталась: состояние то же, мерило — «не проверено»
+        return "ready", reason
+    return ("waiting", reason) if reason is not None else ("ready", "")
 
 
 def _items(session, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
@@ -1132,6 +1212,7 @@ def production_registry_kb(
     (поиск, статус, период), с результатами этих проверок — страницей: изделия заданий, затем архивные. Шапка — группа
     КБ без отбора; архив и штуки без номеров — у той же группы, что в списке (`_owner`)."""
     raw, key = (project, item), kit_stage_key(project, item)
+    held = _held(uow_factory, techcards, project=project, item=item)
     with uow_factory() as uow:
         session = uow.session
         goods = _goods_by_kb(session)
@@ -1156,12 +1237,12 @@ def production_registry_kb(
             raise HTTPException(status_code=404, detail=f"У КБ {item} проекта {project} нет изделий")
         whole: dict[str, _Agg] = defaultdict(_Agg)
         for by_status in (_task_stats(session, cuts, cancelled=cancelled, date_from=None, date_to=None,
-                                      project=project, item=item) if own else {}).values():
+                                      project=project, item=item, held=held) if own else {}).values():
             for name, part in by_status.items():
                 whole[name].add(part)
         shown, rows = 0, []
         if own:
-            ranked = _ranked(cuts, cancelled=cancelled, project=project, item=item)
+            ranked = _ranked(cuts, cancelled=cancelled, project=project, item=item, held=held)
             where = _serial_filters(ranked, search, raw, own, date_from, date_to)
             if status:
                 where.append(ranked.c.status == status)
@@ -1169,13 +1250,16 @@ def production_registry_kb(
                 shown = session.scalar(select(func.count()).select_from(ranked).where(*where)) or 0
             else:
                 shown = sum(part.items for part in whole.values())
-            page = session.execute(select(ranked.c.serial_id, ranked.c.status, ranked.c.derived, ranked.c.no_qc)
+            page = session.execute(select(ranked.c.serial_id, ranked.c.status, ranked.c.derived, ranked.c.no_qc,
+                                          ranked.c.qc_ok, ranked.c.by_review, ranked.c.awaiting_vswr)
                                    .where(*where).order_by(ranked.c.task_number, ranked.c.position)
                                    .offset(offset).limit(limit)).all()
             details = _items(session, [row.serial_id for row in page])
             for row in page:
                 rows.append({**details[row.serial_id], "status": row.status, "derived": bool(row.derived),
-                             "no_qc": bool(row.no_qc)})
+                             "no_qc": bool(row.no_qc),
+                             "accepted_by": "review" if row.by_review else "box" if row.qc_ok else None,
+                             "awaiting_vswr": bool(row.awaiting_vswr)})
         if found is not None and found.total and raw == owner:
             archived, archive_rows = _archive_page(
                 session, found, status=status, date_from=date_from, date_to=date_to, search=search,
@@ -1191,8 +1275,16 @@ def production_registry_kb(
     if "vswr" not in columns and agg.vswr:
         columns = [kind for kind in CHECK_ORDER if kind in {*columns, "vswr"}]
     # Шапка — вся КБ; строки — страница изделий по отбору списка.
-    header = _group(project, item, list(own.values()), dict(whole), entry, found.extra if found is not None else None, "",
-                    found.parts(None, None) if found is not None else None,
-                    quantity=int(entry["row"].ordered or 0) if not own and entry is not None else None)
+    whole_parts = found.parts(None, None) if found is not None else {}
+    extra, conflict = _settle_extra(found.extra if found is not None else {}, whole, whole_parts, entry)
+    header = _group(project, item, list(own.values()), dict(whole), entry, extra, "", whole_parts or None,
+                    quantity=int(entry["row"].ordered or 0) if not own and entry is not None else None, conflict=conflict)
+    from app.workflows.qc_items_api import withheld_serials
+
+    # Паспорт строк страницы — по правилу окна изделия; читаются только изделия страницы (в КБ их может быть 50 000).
+    page_ids = {UUID(row["serial_id"]) for row in rows if row.get("serial_id")}
+    withheld = withheld_serials(uow_factory, techcards, set(own), page_ids) if page_ids else {}
+    for row in rows:
+        row["passport_state"], row["vswr_gap"] = _passport_state(row, withheld)
     return {**header, "shown": shown, "plan": plan, "plan_error": plan_error, "columns": columns, "rows": rows,
             "offset": offset, "limit": limit}
