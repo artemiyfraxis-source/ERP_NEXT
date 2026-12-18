@@ -36,7 +36,7 @@ function mockApi(honest: boolean, kin: Record<string, string> | null = null) {
   const patches: unknown[] = [];
   const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.startsWith("/api/references/tech-operations?")) {
       const tab = new URLSearchParams(path.split("?")[1]).get("tab");
       return json({ metadata: null, columns: [], records: tab === "ter"

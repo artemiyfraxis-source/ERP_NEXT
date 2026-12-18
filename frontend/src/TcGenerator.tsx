@@ -163,15 +163,16 @@ import { copyEndpoint_, nextDesignations_, rangeText_, type PotState } from "./t
 import { LACE_ENDS_, laceDefault_, lacePlaces_, laceThread_, laceTut_, laceTutLen_, laceTutRows_, threadRows_, type LaceEnd, type LaceState } from "./tcGenTrunk";
 import { CoaxCableCardField, CoaxLength, CoaxMarking, CoaxReseed } from "./GenCoaxSettings";
 import { coaxReseedPatch, coaxSerialPatch } from "./tcGenLogic";
+import { NO_ARCHIVED, archivedSetOf, keptArchivedCodes, keptOfDocument, withoutArchived, type ArchivedSet } from "./archivedRefs";
 import { markingApi } from "./markingApi";
 import { applyEnd, firstFreePin, pinConns, pinRows, pinSummary, quickPins, spliceLines } from "./tcGenPinTable";
 import { useTerminalPairs } from "./useTerminalPairs";
 import { coaxCoverLengths, coaxSerialKb, coaxSerialText, type CoaxLabelProfile, MARK_KIND_DEFAULT, markIsTube, markSpecs, markMatsFromRecords, markRowsByConnectors, markRowsFromHarness, markTargets, mergeMarkRows, seedMarks, type MarkPrinter } from "./tcGenMarks";
 
 /** library — карточки библиотеки операций целиком (код, сторона, нормы) для «Ручной сборки». */
-type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "markMats" | "cableRecords" | "lugRecords" | "coaxCards"> & { library: LibraryCard[] };
+type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "markMats" | "cableRecords" | "lugRecords" | "coaxCards"> & { library: LibraryCard[]; archived: ArchivedSet };
 
-const EMPTY_REFS: Refs = { templates: [], ops: [], terRecords: [], coaxRecords: [], wireDia: null, coaxCableDia: null, markMats: [], cableRecords: [], lugRecords: [], coaxCards: [], library: [] };
+const EMPTY_REFS: Refs = { templates: [], ops: [], terRecords: [], coaxRecords: [], wireDia: null, coaxCableDia: null, markMats: [], cableRecords: [], lugRecords: [], coaxCards: [], library: [], archived: NO_ARCHIVED };
 const OTK_OPTIONS = [["all", "Каждое изделие"], ["batch", "1 шт. на партию"], ["sample", "1 из N"], ["none", "Без проверки"]] as const;
 const COAX_VSWR_OPTIONS = [["all", "Каждое изделие"], ["sample", "Выборочно"], ["none", "Не проверять"]] as const;
 const TABS: Array<[Tab, string]> = [["inter", "Межплатная"], ["complex", "Сложная сборка"], ["coax", "КОАКС"], ["manual", "Ручная сборка"], ["rework", "Доработка давальческого изделия"]];
@@ -270,8 +271,9 @@ async function readRefs(): Promise<Refs> {
   const safe = <T,>(promise: Promise<T>, fallback: T) => promise.catch(() => fallback);
   const noRecords = { metadata: null, columns: [], records: [] };
   const [templates, op, ter, coax, wireDia, kabCoax, mat, prov, coaxCards] = await Promise.all([
-    safe(techcardsApi.templates(), { items: [] }),
-    safe(referencesApi.techOperations("op", "", 5000), noRecords),
+    // Весь справочник, архив тоже: пересборка старой ЭТК не теряет операцию и её время (отбор для нового — `withoutArchived`).
+    safe(techcardsApi.templates(true), { items: [] }),
+    safe(referencesApi.techOperations("op", "", 5000, false, true), noRecords),
     // БД.ТЕР целиком — «Терминалы» и «Наконечники» (с 0165 — отдельные базы): контакты ищутся по артикулу среди всех строк
     // листа, как до разделения; наконечник — строка с `ter_kind` "lug" (lugRecordsOf).
     safe(referencesApi.techOperations("ter", "", 5000, true), noRecords),
@@ -299,6 +301,7 @@ async function readRefs(): Promise<Refs> {
     cableRecords: (prov?.records || []).map((record) => cableRecFromFields(record.fields || {}, record.cable_kind)).filter((record): record is CableRec => !!record),
     lugRecords: lugRecordsOf(ter?.records),
     coaxCards: coaxCards?.cards || [],
+    archived: archivedSetOf(templates?.items || [], op?.records || []),
   };
 }
 
@@ -445,9 +448,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const assemblyInfo = useMemo<Record<string, string>>(() => ({
     "Индекс": kit?.index || "", "Наименование": kit?.name || "", "Кол-во": kit?.run || "",
   }), [kit]);
+  const kept = useMemo(() => keptOfDocument(card.document as Parameters<typeof keptOfDocument>[0]), [card.document]);
+  const available = useMemo(() => withoutArchived(refs || EMPTY_REFS, kept), [refs, kept]);
   const D: GenData = useMemo(() => ({
-    ...(refs || EMPTY_REFS), components, assemblyInfo, projectNo: card.project, itemIndex: card.item_index, partQty: Number(kit?.part_qty) || 1, calcOps: kit?.calc_ops || [],
-  }), [refs, components, assemblyInfo, kit, card.project, card.item_index]);
+    ...available, components, assemblyInfo, projectNo: card.project, itemIndex: card.item_index, partQty: Number(kit?.part_qty) || 1, calcOps: kit?.calc_ops || [],
+  }), [available, components, assemblyInfo, kit, card.project, card.item_index]);
   // Свои цвета жил карты (S.colorHex) нужны всем рисовальщикам по названию: схема, чертёж, ЭТК.
   setCustomColors(S.colorHex);
   const gen = useMemo(() => makeGen(D, S), [D, S]);
@@ -2577,7 +2582,14 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     })}</div>}
   </section>;
 
+  // Операции этой ЭТК, ушедшие в архив: остаются в ней со своим временем (`withoutArchived`), в новые ЭТК не попадают.
+  const archivedKept = keptArchivedCodes(refs.archived, kept, (code) => {
+    const found = refs.library.find((item) => item.code.trim().toLowerCase() === code);
+    return found ? `${found.name || found.code} (${found.code})` : code;
+  });
   return <NumGuard.Provider value={numErrors}><NumNeed.Provider value={needField}><div className="tcgen" data-reports-dirty="" {...draft.bind}>
+    {archivedKept.length > 0 && <div className="warning-inline" role="status">Операция в архиве: {archivedKept.join(", ")} — осталась в этой ЭТК со своим временем, в новые ЭТК не попадает.</div>}
+    {kept.undecided && refs.archived.codes.length > 0 && <div className="warning-inline" role="status">В ЭТК есть операция без кода и шаблона — с архивом она не сопоставляется; архивные операции ей не открываются, проверьте её.</div>}
     <div className="seg-tabs gen-modes" role="tablist" aria-label="Вид сборки">{TABS.map(([tab, label]) =>
       <button key={tab} type="button" role="tab" aria-selected={S.tab === tab} className={S.tab === tab ? "on" : ""}
         onClick={() => switchMode(tab)}>{label}</button>)}</div>
@@ -2615,7 +2627,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         {manualTab && <AssemblyDrafts project={card.project} itemIndex={card.item_index} items={drafts.items} error={drafts.error}
           openId={draftId} builtId={builtId} onOpen={openDraft} onUploaded={() => void reloadDrafts()}
           onChanged={(changed) => setDrafts((current) => ({ ...current, items: current.items.map((item) => (item.id === changed.id ? changed : item)) }))} />}
-        {manualTab && <ManualAssembly state={manual} onChange={(next) => { setRouteError(""); setManual(next); }} library={refs.library} opRecs={D.ops} components={components}
+        {manualTab && <ManualAssembly state={manual} onChange={(next) => { setRouteError(""); setManual(next); }} library={available.library} opRecs={D.ops} components={components}
           partQty={partQty} finalName={finalName} error={routeError} kd={kdOffer} />}
         {manualTab && <section className="gsec full" aria-label="Чертёж жгута">
           <div className="gsec-head"><h3>Чертёж жгута</h3>

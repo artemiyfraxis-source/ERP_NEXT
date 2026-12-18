@@ -133,6 +133,19 @@ describe("«Маршрут КБn» в карточке проекта", () => {
     await waitFor(() => expect((client.saveRoute.mock.calls.at(-1)![2].nodes as unknown[]).length).toBe(4));
   });
 
+  it("keeps an operation that points to an archived card by id: its title, time and data come from the route, not from the library", async () => {
+    const doc = document() as { nodes: Array<{ title: string; operations?: unknown[] }> };
+    const last = doc.nodes.find((node) => node.title === "Готовый жгут")!;
+    last.operations = [{ id: "op-old", title: "Старая операция", kind: "static", lengthMm: 0, speedMmPerMinute: 1000, employees: 1, quantity: 1,
+      minutesEach: 2.5, code: "OLD_OP", templateId: "t-archived" }];
+    const { library } = mount({ first: read({ route: { ...read().route!, document: doc as unknown as Record<string, unknown> } }) });
+    await waitFor(() => expect(titles()).toHaveLength(3));
+    expect(card("Готовый жгут")).toHaveTextContent("2,5 мин");
+    fireEvent.keyDown(card("Готовый жгут"), { key: "Enter" });
+    expect(screen.getByLabelText("Название операции")).toHaveValue("Старая операция");
+    expect(library).not.toHaveBeenCalled(); // the library is read only when «+ Операция из библиотеки» is opened
+  });
+
   it("keeps the edits on a 409 and offers to load the saved route", async () => {
     const { client } = mount();
     client.saveRoute.mockRejectedValueOnce(new ApiError("Маршрут уже сохранил Иванов 12.10 в 11:00 — обновите страницу и повторите правку", 409));

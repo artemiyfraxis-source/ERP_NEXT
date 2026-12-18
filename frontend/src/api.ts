@@ -2697,6 +2697,11 @@ export interface TechOperationRecord {
   fields: Record<string, string>;
   material_group?: string;
   classification_status?: "classified" | "unknown";
+  /** БД.ОП: операция в архиве («В архив»); строки архива приходят только с «Показать архив». */
+  archived?: boolean;
+  archive_reason?: string;
+  archive_by?: string;
+  archive_at?: string;
   /** БД.ОБ / БД.ОП — связи по id (миграция 0171): модель единицы, её вид, «Инструмент» и «Обслуживает»; ячейки БД.ОП → модели. */
   equipment_model_id?: string;
   instrument_id?: string | null;
@@ -2848,6 +2853,27 @@ export interface OperationCardSummary {
   norms_known?: boolean;
   changed_at?: string | null;
   changed_by?: string;
+  /** «В архив»: карточка архивной операции приходит только с «Показать архив» (`include_archived`). */
+  archived?: boolean;
+  archive_reason?: string;
+  /** Кто и когда перенёс в архив (последнее «В архив» из журнала). */
+  archive_by?: string;
+  archive_at?: string;
+}
+
+/** «В архив» / «Вернуть»: что показывает окно до подтверждения — где операция используется. */
+export interface OperationArchiveUsage {
+  code: string;
+  name: string;
+  has_row: boolean;
+  has_template: boolean;
+  archived: boolean;
+  reason: string;
+  issued: number;
+  drafts: number;
+  /** Пусто, если нет права на «Техкарты проектов» (`restricted`): тогда только числа. */
+  cards: Array<{ card_id: string; project: string; item_index: string; product_name: string; status: string; revision: number; operations: number }>;
+  restricted: boolean;
 }
 
 export interface OperationCardStepValue { number?: string; kind: string; text: string; tolerance: string }
@@ -5400,8 +5426,9 @@ export const shippingApi = {
 };
 
 const coveringsPath = (tab: CoveringTab) => `/api/references/coverings?${new URLSearchParams({ tab })}`;
-function techOperationsPath(tab: TechOperationTab, query = "", limit?: number, family = false) {
+function techOperationsPath(tab: TechOperationTab, query = "", limit?: number, family = false, archived = false) {
   const params = new URLSearchParams({ tab });
+  if (archived) params.set("include_archived", "true");
   if (query.trim()) params.set("q", query.trim());
   if (limit) params.set("limit", String(limit));
   if (family) params.set("family", "true");
@@ -5439,8 +5466,8 @@ export const referencesApi = {
   }),
   /** Строки одной базы и её столбцы (каждая база — своя таблица, миграция 0165); `family` — строки всего листа семьи
    *  (БД.ТЕР: «Терминалы» и «Наконечники»; БД.ПРОВ: четыре базы кабелей), столбцы остаются базы `tab`. */
-  techOperations: (tab: TechOperationTab, query = "", limit?: number, family = false) =>
-    visitRead<TechOperationResult>(techOperationsPath(tab, query, limit, family)),
+  techOperations: (tab: TechOperationTab, query = "", limit?: number, family = false, archived = false) =>
+    visitRead<TechOperationResult>(techOperationsPath(tab, query, limit, family, archived)),
   /** The same lists as already settled visit reads, with no await (`visitPeek`); `undefined` until they came. */
   peekTechOperations: (tab: TechOperationTab, query = "", limit?: number, family = false) =>
     visitPeek<TechOperationResult>(techOperationsPath(tab, query, limit, family)),
@@ -5532,7 +5559,14 @@ export const techcardsApi = {
   get: (cardId: string) => api<ProjectTechcard>(`/api/techcards/projects/${encodeURIComponent(cardId)}`),
   /** Налаженные станки карточки по позициям ЭТК (открытые задания) — для строк пула на экране ЭТК. */
   setupUnits: (cardId: string) => api<{ units: EtkSetupUnit[] }>(`/api/techcards/projects/${encodeURIComponent(cardId)}/setup-units`),
-  templates: () => visitRead<{ items: OperationCardSummary[] }>("/api/techcards/templates"),
+  /** Библиотека операций; карточки архивных операций — только с `archived` («Показать архив»), иначе их нет ни в одном выборе. */
+  templates: (archived = false) => visitRead<{ items: OperationCardSummary[] }>(`/api/techcards/templates${archived ? "?include_archived=true" : ""}`),
+  /** «В архив» / «Вернуть» операции БД.ОП вместе с шаблоном; 409 — её состояние уже другое. */
+  archiveOperation: (code: string, reason: string) =>
+    api<{ code: string; archived: boolean; reason: string }>("/api/techcards/operations/archive", { method: "POST", body: JSON.stringify({ code, reason }) }),
+  restoreOperation: (code: string) =>
+    api<{ code: string; archived: boolean; reason: string }>("/api/techcards/operations/restore", { method: "POST", body: JSON.stringify({ code }) }),
+  archiveUsage: (code: string) => api<OperationArchiveUsage>(`/api/techcards/operations/archive-usage?${new URLSearchParams({ code })}`),
   template: (templateId: string) =>
     api<OperationCardDetail>(`/api/techcards/templates/${encodeURIComponent(templateId)}`),
   saveTemplate: (templateId: string, record: OperationRecordEdit) =>

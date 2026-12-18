@@ -36,7 +36,7 @@ afterEach(() => vi.restoreAllMocks());
 function mockApi() {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    const body = path === "/api/techcards/templates" ? { metadata: null, items: [] }
+    const body = path.split("?")[0] === "/api/techcards/templates" ? { metadata: null, items: [] }
       : path.startsWith("/api/references/technology/resolve-terminal") ? { applicator: "", crimp_height: "", pull_force: "", by_section: [] }
       : path.includes("/assembly/drafts") ? { items: [] } : { metadata: null, columns: [], records: [] };
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });

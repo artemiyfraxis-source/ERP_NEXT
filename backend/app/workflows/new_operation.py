@@ -19,9 +19,12 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.modules.references.application import create_operation_row_in
+from app.modules.references.application import archived_code_message, archived_operation_codes, create_operation_row_in
+from app.modules.references.domain import archive_key
 from app.modules.references.domain import ReferenceValidationError, TechOperationRecord
-from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork, SqlAlchemyTechOperationRepository
+from app.modules.references.infrastructure import (
+    SqlAlchemyReferenceRepository, SqlAlchemyReferencesUnitOfWork, SqlAlchemyTechOperationRepository,
+)
 from app.modules.techcards.application import NewOperation, create_operation_templates_in
 from app.modules.techcards.infrastructure import OperationCardSnapshotRow, OperationCardTemplateRow
 from app.modules.techcards.operation_cards import OperationCardTemplate
@@ -64,6 +67,7 @@ class NewOperationUnitOfWork:
         self.operation_cards = self.inner.operation_cards
         self.audit = self.inner.audit
         self.tech_operations = SqlAlchemyTechOperationRepository(self.session)
+        self.references = SqlAlchemyReferenceRepository(self.session)
         self.operation_templates = SqlAlchemyOperationTemplateCodes(self.session)
         return self
 
@@ -89,6 +93,9 @@ def create_operation(operation: NewOperation, actor: Actor, now: datetime, uow: 
     """БД.ОП row + card template(s) of a new operation in one transaction; a taken code refuses both."""
     with uow:
         uow.serialise()
+        archived = archived_operation_codes(uow)
+        if archive_key(operation.code) in archived:  # a new operation never takes the code of an archived one
+            raise TechcardValidationError(archived_code_message(operation.code, archived[archive_key(operation.code)]))
         templates = create_operation_templates_in(operation, actor, now, uow)
         try:
             record = create_operation_row_in(operation.code, operation.name, operation.copy_of, uow)

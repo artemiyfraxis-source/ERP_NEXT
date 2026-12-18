@@ -17,7 +17,7 @@ afterEach(() => vi.restoreAllMocks());
 it("keeps the tab chosen at the moment the tabs appear (the seeding does not overwrite it)", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    const body = path === "/api/techcards/templates" ? { metadata: null, items: [] }
+    const body = path.split("?")[0] === "/api/techcards/templates" ? { metadata: null, items: [] }
       : path.includes("/assembly/drafts") ? { items: [] } : { metadata: null, columns: [], records: [] };
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   });

@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Iterable, Mapping
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from .lugs import TER_KIND_REASON, TER_KIND_VALUES
 from .shrink_temperature import COLUMNS as SHRINK_TEMPERATURE_COLUMNS
@@ -40,6 +40,11 @@ class ReferenceKind(str, Enum):
     # the data of a hidden column stays in the records, so the generator and the warehouse read it as before.
     COLUMN_VIEW = "column_view"
     REMOVED_COLUMN = "removed_column"  # A catalog column removed from its schema; its payload is retained.
+    # An operation put in the archive («В архив», БД.ОП and its card template): key — the operation code, value — the reason
+    # (may be empty). The code is the one thing the row and the template share, so the state sits on it: a row without a
+    # template and a template without a row are archived the same way. The unique index (kind, normalized_key) lets a code
+    # be archived once. Nothing is deleted: readers by code (issued ETK, norms, machine speed, journal) ignore this entry.
+    OPERATION_ARCHIVE = "operation_archive"
 
 
 # The three maps of «Соответствия» / ГОСТ→AWG; a maps save never touches the other kinds.
@@ -437,7 +442,31 @@ _KEY_NORMALIZERS = {
     ReferenceKind.CUSTOM_COLUMN: lambda key: " ".join(str(key).casefold().split()),
     ReferenceKind.COLUMN_VIEW: lambda key: " ".join(str(key).casefold().split()),
     ReferenceKind.REMOVED_COLUMN: lambda key: " ".join(str(key).casefold().split()),
+    ReferenceKind.OPERATION_ARCHIVE: lambda key: archive_key(key),
 }
+
+
+def archived_operations(entries: Iterable[ReferenceEntry]) -> dict[str, str]:
+    """Operation code (casefolded) → the reason it was archived ('' — none given)."""
+    return {entry.normalized_key: entry.value for entry in entries if entry.kind == ReferenceKind.OPERATION_ARCHIVE}
+
+
+OPERATION_ARCHIVE_NS = UUID("6f0a1c52-3d1e-4c63-9a55-0b1f6f7d2a10")
+
+
+def archive_aggregate(code: str) -> UUID:
+    """The journal aggregate of one archived code: the facts query reads exactly these events, not the whole journal."""
+    return uuid5(OPERATION_ARCHIVE_NS, archive_key(code))
+
+
+_SIDE_MARK = re.compile(r"\s*\((?:[AaBbАаВв])\)\s*$")
+
+
+def archive_key(code: object) -> str:
+    """The one key of an operation code, for the archive and for «what the card already has» (techcards/archive_keep.py,
+    frontend archivedRefs.ts): without case, a «КОД | название» tail or a side mark."""
+    text = str(code or "").split("|")[0].strip()
+    return _SIDE_MARK.sub("", text).strip().casefold()
 
 
 @dataclass(frozen=True)

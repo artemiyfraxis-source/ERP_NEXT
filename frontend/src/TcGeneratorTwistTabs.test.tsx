@@ -30,7 +30,7 @@ beforeEach(() => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.startsWith("/api/references/")) return json({ metadata: null, columns: [], records: [] });
     if (path.startsWith("/api/techcards/connector-families")) return json({ items: [], match: null });
     if (path === "/api/techcards/harness-components") return json([]);
