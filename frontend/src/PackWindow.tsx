@@ -16,6 +16,7 @@ import { shipmentTitle } from "./shipmentTitle";
 import { StatusChip } from "./StatusChip";
 import { formatNumber, plural } from "./format";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
+import { BeyondOrderWindow, beyondOrder, type BeyondOrder } from "./BeyondOrderWindow";
 
 /* Окно «Упаковка» (владелец 02.12.2026): четыре шага сверху вниз — что упаковать, короба, данные отправки, упаковано и ждёт
    отгрузки. Одна кнопка «Упаковать»: отправка → короба → данные отправки → PL → DN. «—» в данных значит «данных нет,
@@ -208,7 +209,8 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       (outcome) => `Упаковано: ${[project, (outcome as { shipment: Shipment }).shipment.pl_number].filter(Boolean).join(" · ")}`);
   };
 
-  const pack = () => {
+  const [beyond, setBeyond] = useState<BeyondOrder | null>(null);
+  const pack = (confirmBeyond = false) => {
     setProblem(""); onAttempt();
     // Те же правила количества, что в остальных окнах: число, больше нуля, штуки — только целые.
     for (const row of candidates) {
@@ -229,7 +231,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       items: totals.map((item) => ({ item_index: item.index, quantity: String(num(box.q[item.index])) })).filter((item) => num(item.quantity) > 0) }));
     const draft = Object.fromEntries(Object.entries(edits).filter(([, text]) => text !== undefined));
     // Ключ повтора привязан к телу запроса: тот же набор КБ и количеств — тот же ключ (повтор), иной — новый (иначе 409).
-    const signature = JSON.stringify([project, addresseeVersion ?? 0, lines, target?.id ?? "", target?.version ?? 0]);
+    const signature = JSON.stringify([project, addresseeVersion ?? 0, lines, target?.id ?? "", target?.version ?? 0, confirmBeyond]);
     if (packSignature.current !== signature) { packKey.current = crypto.randomUUID(); packSignature.current = signature; }
     const into = target ? { shipment_id: target.id, shipment_version: target.version } : {};
     const typedBoxes = boxesDraft !== null;
@@ -239,9 +241,12 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       let warning = "";
       try {
         // The server resolves all selected KBs and freezes the destination for this consignment.
-        const result = await shippingApi.projectShip({ project, addressee_version: addresseeVersion ?? 0, lines, ship: false, ...into }, packKey.current);
+        const result = await shippingApi.projectShip({ project, addressee_version: addresseeVersion ?? 0, lines, ship: false, ...into, ...(confirmBeyond ? { confirm_beyond_order: true } : {}) }, packKey.current);
         shipment = result.shipment; reissued = Boolean(result.reissued); warning = result.warning ?? "";
       } catch (reason) {
+        // Сверх остатка заказа — не отказ: окно спрашивает, подтверждение повторяет упаковку.
+        const info = beyondOrder(reason);
+        if (info) { setBeyond(info); return { beyond: info }; }
         if (reason instanceof ApiError && [409, 422].includes(reason.status)) {
           setProblem("Проверьте обновлённые остатки, разрешения и доставку; ваш ввод сохранён.");
           setAddresseeVersion(null);
@@ -260,6 +265,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       const placed = [...shipment.boxes.slice(0, -1).map(boxBodyOf), ...boxBody];
       return { shipment: await finish(shipment, typedBoxes ? "Короба" : "Данные отправки", placed, draft, false), into: true, reissued, warning };
     }, (outcome) => {
+      if ((outcome as { beyond?: BeyondOrder }).beyond) return { warning: "" };
       const { shipment, into: added, reissued, warning } = outcome as { shipment: Shipment; into?: boolean; reissued?: boolean; warning?: string };
       if (!added) return `Упаковано: ${[project, shipment.pl_number].filter(Boolean).join(" · ")}`;
       return `Добавлено в ${shipment.pl_number || shipmentTitle(shipment)}: ${totals.map((item) => item.index).join(", ")} · ${formatNumber(total)} шт`
@@ -268,6 +274,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   };
 
   return <>
+    {beyond && <BeyondOrderWindow info={beyond} busy={Boolean(busy)} back={() => setBeyond(null)} confirm={() => { setBeyond(null); pack(true); }} />}
     {groups.length > 1 && <div className="item-delivery-groups" aria-label="Группы доставки">
       {groups.map((group, index) => <div key={index}>
         <strong>{`Доставка ${index + 1} · `}{group.items.join(", ")}</strong>
@@ -362,7 +369,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
         {refreshFailed && <button type="button" className="secondary" onClick={() => setDeliveryReload((count) => count + 1)}>Повторить загрузку доставки</button>}
         {pending && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={retry}>{`Повторить: ${pending.step}`}</button>}
         {pending && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => setPending(null)}>Не повторять</button>}
-        <button type="button" className="primary" disabled={!chosen.length || !layoutOk || Boolean(busy) || addresseeVersion === null || Boolean(pending)} onClick={pack}
+        <button type="button" className="primary" disabled={!chosen.length || !layoutOk || Boolean(busy) || addresseeVersion === null || Boolean(pending)} onClick={() => pack()}
           title={chosen.length && !layoutOk ? "Сначала разложите всё по коробам" : undefined}>
           {busy === `pack:${project}` ? "Упаковываем…" : target ? `Добавить в ${docName(target)} · ${formatNumber(total)} шт`
             : chosen.length ? `Упаковать ${formatNumber(total)} шт · ${placesText(boxes.length)}` : "Упаковать 0 шт"}</button>

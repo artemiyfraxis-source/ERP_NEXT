@@ -376,7 +376,6 @@ def _good_result(good: FinishedGood) -> dict:
         "remaining": _number(good.remaining), "sent": _number(good.sent), "before_erp": _number(good.before_erp),
         # Упаковано в отправки и ещё не уехало (`shipped` — набранное вместе с уехавшим; `sent` — только уехавшее).
         "in_shipments": _number(good.shipped - good.sent),
-        "order_remainder": _number(good.order_remainder),
         "received_at": good.received_at.isoformat() if good.received_at else None,
         "grn": good.grn, "note": good.note, "location": good.location,
     }
@@ -479,22 +478,34 @@ def _shipment_result(shipment: Shipment) -> dict:
     }
 
 
+PICKUP_WARNING = "Самовывоз: перевозчик и адрес не сохраняются"
+
+
+def _pickup_warnings(typed: dict, terms: DeliveryTerms | None) -> list[str]:
+    """Перевозчик или адрес набраны, а условие — самовывоз: домен их не хранит; человеку об этом говорят, а не молчат."""
+    if terms == DeliveryTerms.PICKUP and any(str(typed.get(key) or "").strip() for key in ("carrier", "shipping_point")):
+        return [PICKUP_WARNING]
+    return []
+
+
 def _beyond_order(operation):
     """Заявка или упаковка сверх остатка заказа без подтверждения — 409 со структурой: `detail` словами, `kind`
     «beyond_order», `remainder` и `requested` первой строки и `rows` по всем КБ; ничего не записано. Повтор — с
-    `confirm_beyond_order: true` (как `confirm_beyond_tasks` у приёмки)."""
+    `confirm_beyond_order: true` (как `confirm_beyond_tasks` у приёмки). Ручка, не разбирающая ответ, получает
+    обычный 409 со словами (см. `_run`)."""
+    return _run(operation, structured_beyond_order=True)
+
+
+def _run(operation, *, structured_beyond_order: bool = False):
     try:
-        return _run(operation)
+        return operation()
     except BeyondOrder as error:
+        if not structured_beyond_order:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         return JSONResponse(status_code=409, content={
             "detail": str(error), "kind": error.kind, "remainder": error.rows[0]["remainder"],
             "requested": error.rows[0]["requested"], "rows": error.rows,
         })
-
-
-def _run(operation):
-    try:
-        return operation()
     except ShippingValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except ConcurrentShippingUpdate as error:
@@ -807,7 +818,7 @@ def save_project_addressee(
         project=payload.project, fields=fields, expected_version=payload.version,
         actor=principal.actor, now=now,
     ), uow_factory()))
-    return {"addressee": _addressee_results([addressee], uow_factory)[0]}
+    return {"addressee": _addressee_results([addressee], uow_factory)[0], "warnings": _pickup_warnings(fields, addressee.terms)}
 
 
 @router.get("/shipments")
@@ -849,7 +860,7 @@ def add_shipment(
     ), uow_factory()))
     if isinstance(shipment, JSONResponse):
         return shipment
-    return {"shipment": _shipment_result(shipment)}
+    return {"shipment": _shipment_result(shipment), "warnings": _pickup_warnings(data, shipment.terms)}
 
 
 def _command(shipment_id: UUID, payload: VersionPayload, principal: Principal, now: datetime) -> ShipmentCommand:
@@ -904,7 +915,7 @@ def head(shipment_id: UUID, payload: HeadPayload, principal: Annotated[Principal
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now, fields=fields,
         refresh_delivery=payload.refresh_delivery,
     ), uow_factory()))
-    return {"shipment": _shipment_result(shipment)}
+    return {"shipment": _shipment_result(shipment), "warnings": _pickup_warnings(fields, shipment.terms)}
 
 
 @router.put("/shipments/{shipment_id}/tk-note")

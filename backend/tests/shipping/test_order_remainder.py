@@ -28,7 +28,7 @@ def test_a_request_above_the_order_remainder_is_refused_with_the_numbers_until_c
     warned = _request(client, good, "999")
     assert warned.status_code == 409, warned.text
     body = warned.json()
-    assert (body["kind"], body["remainder"], body["requested"]) == ("beyond_order", "35", "999")
+    assert (body["kind"], body["remainder"], body["requested"]) == ("beyond_order", "20", "999")  # заказано 40 − набрано 5 − обещано ещё 15
     assert body["rows"][0]["item_index"] == "КБ2" and "больше заказа" in body["detail"]
     assert client.get("/api/shipping/shipments").json()["shipments"] == before  # ничего не записано
 
@@ -43,7 +43,7 @@ def test_the_remainder_counts_what_is_already_packed_not_only_what_left(shipping
     permit_fixture_goods(client)
     assert _request(client, good, "30").status_code == 200  # упаковано 30, не отгружено
     row = _good(client, good["id"])
-    assert (row["sent"], row["in_shipments"], row["order_remainder"]) == ("0", "30", "10")
+    assert (row["sent"], row["in_shipments"]) == ("0", "30")
     warned = _request(client, good, "11")
     assert warned.status_code == 409 and warned.json()["remainder"] == "10"
     assert _request(client, good, "10").status_code == 200
@@ -62,3 +62,28 @@ def test_project_ship_has_the_same_warning(shipping_api):
     still = client.post("/api/shipping/project-ship", headers={"Idempotency-Key": "o-2"},
                         json={**body, "confirm_beyond_order": True})
     assert still.status_code == 409 and "на складе ГП только 5" in still.json()["detail"]
+
+
+def test_two_unpacked_requests_cannot_both_take_the_whole_order_without_a_question(shipping_api):
+    client = shipping_api
+    good = client.post("/api/shipping/goods", json={
+        "project": "591К.3", "item_index": "КБ7", "customer": "З", "name": "Жгут", "ordered": "40", "unit": "шт"}).json()["good"]
+    permit_fixture_goods(client)
+    assert _request(client, good, "40").status_code == 200  # на складе пусто: заявка не набрана, но обещана
+    second = _request(client, good, "40")
+    assert second.status_code == 409 and second.json()["remainder"] == "0"
+    assert _request(client, good, "40", confirm_beyond_order=True).status_code == 200
+
+
+def test_a_caller_that_does_not_map_beyond_order_gets_words_not_a_server_error():
+    from app.modules.shipping.api import _run
+    from app.modules.shipping.domain import BeyondOrder, ShippingValidationError
+    import pytest
+    from fastapi import HTTPException
+    assert issubclass(BeyondOrder, ShippingValidationError)
+
+    def refuse():
+        raise BeyondOrder([{"project": "П", "item_index": "КБ1", "ordered": "40", "remainder": "5", "requested": "9"}])
+    with pytest.raises(HTTPException) as caught:
+        _run(refuse)
+    assert caught.value.status_code == 409 and "больше заказа" in caught.value.detail

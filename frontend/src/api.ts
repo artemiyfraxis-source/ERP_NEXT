@@ -5382,6 +5382,8 @@ export const shippingApi = {
     /** «Куда упаковать»: открытая отправка проекта с той же доставкой и её версия; без них — новая отправка. */
     shipment_id?: string;
     shipment_version?: number;
+    /** Количество больше остатка заказа допущено явно (после предупреждения 409 `beyond_order`). */
+    confirm_beyond_order?: boolean;
   }, idempotencyKey: string) => api<{ shipment: Shipment; shipped: boolean; closed: boolean; why: string; replayed: boolean;
     /** Упаковано в существующую отправку; `reissued` — у неё уже были PL/DN: перепечатать с новым составом. */
     added?: boolean; reissued?: boolean;

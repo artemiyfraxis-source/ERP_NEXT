@@ -33,13 +33,31 @@ def _positive(value: Decimal, label: str) -> Decimal:
     return normalized
 
 
-def require_whole(unit: str | None, quantity: Decimal, label: str = "") -> Decimal:
+def require_whole(unit: str | None, quantity: Decimal, label: str = "", closing: Sequence[Decimal] = ()) -> Decimal:
     """Штуки — только целым числом (владелец 17.12.2026: «2,5 шт» упаковывали и принимали). Одно правило для приёмки,
-    набора, заявки, упаковки и прихода запаса; метры и прочие единицы остаются дробными. Возвращает количество."""
+    набора, заявки, упаковки и прихода запаса; метры и прочие единицы остаются дробными. Возвращает количество.
+
+    Старая запись с дробным остатком не должна застревать: количество, равное всему остатку этой записи (`closing`:
+    остаток склада, недоприёмка, набранное), проходит — её закрывают одним шагом. Новая дробь остаётся отказом."""
     amount = Decimal(quantity)
-    if amount.is_finite() and unit_key(unit) == "шт" and amount != amount.to_integral_value():
+    if amount.is_finite() and unit_key(unit) == "шт" and amount != amount.to_integral_value() \
+            and amount not in {Decimal(item) for item in closing}:
         raise ShippingValidationError(f"{label + ': ' if label else ''}штуки — только целым числом")
     return amount
+
+
+class BeyondOrder(ShippingValidationError):
+    """Заявка или упаковка больше остатка заказа без подтверждения (`confirm_beyond_order`). Ничего не записано.
+    Это отказ домена (не RuntimeError): вызывающий, не разобравший его, отдаёт 422/409 со словами, а не 500.
+    `rows` — [{good_id, project, item_index, ordered, remainder, requested}], числа текстом."""
+
+    kind = "beyond_order"
+
+    def __init__(self, rows: list[dict]):
+        self.rows = rows
+        super().__init__("; ".join(
+            f"{row['project']} {row['item_index']}: в заказе {row['ordered']}, к отгрузке осталось {row['remainder']}, "
+            f"в заявке {row['requested']} — больше заказа" for row in rows) + ". Подтвердите, если так и нужно.")
 
 
 def normalized_name(key: str, value: object) -> str:
@@ -158,11 +176,6 @@ class FinishedGood:
     quality_version: int | None = None
     expiry_required: bool | None = None
 
-    @property
-    def order_remainder(self) -> Decimal:
-        """Сколько заказа ещё не взято в отправки: `ordered − shipped` (упакованное и уехавшее — уже взято)."""
-        return max(self.ordered - self.shipped, Decimal("0"))
-
     @classmethod
     def create(
         cls, *, project: str, item_index: str, customer: str, article: str,
@@ -172,7 +185,7 @@ class FinishedGood:
             id=uuid4(), version=1, project=_text(project, "Проект"),
             item_index=_text(item_index, "КБ"), customer=str(customer or "").strip(),
             article=str(article or "").strip(), name=_text(name, "Наименование"),
-            ordered=_positive(ordered, "Количество в заказе"), unit=_text(unit, "Единица"),
+            ordered=require_whole(unit, _positive(ordered, "Количество в заказе"), "Количество в заказе"), unit=_text(unit, "Единица"),
             note=str(note or "").strip(),
         )
 
@@ -208,7 +221,8 @@ class FinishedGood:
     def reorder(self, ordered: Decimal) -> FinishedGood:
         if self.shipped > 0:
             raise ShippingValidationError("Позиция уже отгружалась: количество в заказе не меняется")
-        return replace(self, ordered=_positive(ordered, "Количество в заказе"), version=self.version + 1)
+        return replace(self, ordered=require_whole(self.unit, _positive(ordered, "Количество в заказе"), "Количество в заказе"),
+                       version=self.version + 1)
 
     @property
     def has_movement(self) -> bool:
@@ -632,7 +646,9 @@ class StockLot:
         if (origin is LotOrigin.STOCK) != (origin_good_id is None):
             raise ShippingValidationError(
                 "Остаток и излишек ссылаются на КБ, откуда они; запас «на склад» — без КБ")
-        amount = require_whole(unit, _positive(quantity, "Количество"), "Количество")
+        amount = _positive(quantity, "Количество")
+        if origin is not LotOrigin.SURPLUS:  # излишек считается из заказа КБ: старая дробь не должна запирать приёмку
+            amount = require_whole(unit, amount, "Количество")
         if amount.as_tuple().exponent < -6:
             raise ShippingValidationError("Количество: не более 6 знаков после запятой")
         place = str(location or "").strip()
@@ -749,11 +765,11 @@ class ProjectAddressee:
         patch = {"shipping_point": shipping_point, "contact": contact, "phone": phone}
         changes = {}
         for key in ADDRESSEE_CONTACT_FIELDS:
-            value = normalized_name(key, patch[key])
+            value = str(patch[key] or "").strip()
             if key == "shipping_point" and self.terms == DeliveryTerms.PICKUP:
                 continue
             if value and value != getattr(self, key):
-                changes[key] = value
+                changes[key] = value if value == getattr(self, key) else normalized_name(key, value)
         return replace(self, **changes) if changes else self
 
     def edit(self, fields: dict) -> ProjectAddressee:
@@ -775,7 +791,9 @@ class ProjectAddressee:
                 text = str(value or "").strip()
                 changes[key] = text if text == self.phone else normalize_phone_input(text)  # сохранённое не переписывается
             else:
-                changes[key] = normalized_name(key, value)
+                text = str(value or "").strip()
+                # Имя, которого человек не трогал, не переписывается: нормализуется только присланное новое.
+                changes[key] = text if text == getattr(self, key, None) else normalized_name(key, text)
         edited = replace(self, **changes)
         carrier, point = without_pickup_delivery(edited.terms, edited.carrier, edited.shipping_point)
         return replace(edited, carrier=carrier, shipping_point=point)
@@ -1129,7 +1147,8 @@ class ShipmentLine:
         return cls(
             id=uuid4(), finished_good_id=good.id, project=good.project,
             item_index=good.item_index, article=good.article, name=good.name,
-            requested=require_whole(good.unit, _positive(quantity, "Заказанное количество"), good.item_index),
+            requested=require_whole(good.unit, _positive(quantity, "Заказанное количество"), good.item_index,
+                                    closing=(good.remaining,)),
             picked=Decimal("0"), unit=good.unit,
         )
 
@@ -1474,7 +1493,7 @@ class Shipment:
         for line in self.lines:
             if line.id == line_id:
                 found = True
-                require_whole(line.unit, amount, line.item_index)
+                require_whole(line.unit, amount, line.item_index, closing=(line.picked,))
                 if amount < line.picked:
                     raise ShippingValidationError(f"По позиции уже набрано {_plain(line.picked)} — сначала верни на склад")
                 updated.append(replace(line, requested=amount))

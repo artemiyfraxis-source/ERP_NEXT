@@ -292,3 +292,47 @@ it("writes the permitted maximum with a comma in the refusal, not with a dot", a
   fireEvent.change(screen.getByLabelText("Сколько упаковать КБ1"), { target: { value: "3" } });
   expect(screen.getByText("Можно не больше 0,5")).toBeInTheDocument();
 });
+
+const beyondBody = { detail: "П · КБ1: в заказе 20, к отгрузке осталось 5, в заявке 6 — больше заказа", kind: "beyond_order", remainder: "5", requested: "6",
+  rows: [{ good_id: "g1", project: "П", item_index: "КБ1", ordered: "20", remainder: "5", requested: "6" }] };
+
+it("asks in an ERP window when the pack is above the order remainder and repeats it with the confirmation", async () => {
+  let first = true;
+  const fetcher = stub();
+  const base = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input, init) => {
+    if (String(input).includes("project-ship") && first) { first = false; calls.push({ url: String(input), method: "POST", body: JSON.parse(String(init?.body)) }); return json(beyondBody, 409); }
+    return base(input, init);
+  });
+  show();
+  await pick("5");
+  fireEvent.click(screen.getByRole("button", { name: /^Упаковать 5 шт/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Больше заказа" });
+  expect(within(dialog).getByText("П · КБ1")).toBeInTheDocument();
+  expect(within(dialog).getByText("20")).toBeInTheDocument();   // в заказе
+  expect(within(dialog).getByText("6")).toBeInTheDocument();    // просят
+  expect(screen.queryByText(/больше заказа\. Подтвердите/)).not.toBeInTheDocument(); // не сырой текст
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отгрузить больше заказа" }));
+  await waitFor(() => expect(calls.filter((call) => call.url.includes("project-ship"))).toHaveLength(2));
+  const sent = calls.filter((call) => call.url.includes("project-ship"));
+  expect(sent[0].body.confirm_beyond_order).toBeUndefined();
+  expect(sent[1].body.confirm_beyond_order).toBe(true);
+  await screen.findByText(/Упаковано: П/);
+});
+
+it("«Вернуться» closes the question and sends nothing more", async () => {
+  const fetcher = stub();
+  const base = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input, init) => {
+    if (!String(input).includes("project-ship")) return base(input, init);
+    calls.push({ url: String(input), method: "POST", body: JSON.parse(String(init?.body)) });
+    return json(beyondBody, 409);
+  });
+  show();
+  await pick("5");
+  fireEvent.click(screen.getByRole("button", { name: /^Упаковать 5 шт/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Больше заказа" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Вернуться" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Больше заказа" })).not.toBeInTheDocument());
+  expect(calls.filter((call) => call.url.includes("project-ship"))).toHaveLength(1);
+});

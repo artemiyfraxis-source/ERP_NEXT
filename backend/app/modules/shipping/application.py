@@ -29,7 +29,7 @@ from .domain import (
     ADDRESSEE_CARD_FIELDS, ItemAddressee, item_delivery,
     HISTORY_CORRECTION_LIMITS, AcceptanceAct, normalize_phone_input, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
     ShipmentStatus, ShippingValidationError, StockLot, LotOrigin, LotTransfer, kb_lot_article, StoredFile, UpdType, balance_moves, check_boxes, effective_address, packed_by_index,
-    no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted, require_whole, boxes_with_added, upd_identity, upd_text,
+    no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted, require_whole, BeyondOrder, boxes_with_added, upd_identity, upd_text,
 )
 
 
@@ -41,28 +41,28 @@ class ShippingPermissionError(PermissionError):
     """Часть команды, которую этой роли делать нельзя: отказ всей команде (HTTP 403)."""
 
 
-class BeyondOrder(RuntimeError):
-    """Заявка или упаковка больше остатка заказа без подтверждения (`confirm_beyond_order`). Ничего не записано.
-    `rows` — [{good_id, project, item_index, ordered, remainder, requested}], строки — числами текстом."""
-
-    kind = "beyond_order"
-
-    def __init__(self, rows: list[dict]):
-        self.rows = rows
-        super().__init__("; ".join(
-            f"{row['project']} {row['item_index']}: в заказе {row['ordered']}, к отгрузке осталось {row['remainder']}, "
-            f"в заявке {row['requested']} — больше заказа" for row in rows) + ". Подтвердите, если так и нужно.")
+def order_remainder(uow, good: FinishedGood) -> Decimal:
+    """Сколько заказа ещё не занято: `ordered − набрано в отправки (shipped) − обещано открытыми заявками, но не набрано`.
+    Две заявки по 40 при заказе 40 — вторая уже сверх остатка, даже пока обе не набраны."""
+    promised = sum((
+        line.shortage
+        for other in uow.shipments.for_project(good.project) if other.status in ACTIVE_SHIPMENT_STATUSES
+        for line in other.lines if line.finished_good_id == good.id
+    ), Decimal("0"))
+    return max(good.ordered - good.shipped - promised, Decimal("0"))
 
 
-def check_beyond_order(wanted: Sequence[tuple[FinishedGood, Decimal]], confirmed: bool) -> None:
-    """Количество КБ больше остатка заказа (`ordered − shipped`) — предупреждение, не запрет: заказчик мог попросить
-    больше, чем в заказе (владелец 17.12.2026: «заявка на 999 при заказе 40» создавалась молча)."""
+def check_beyond_order(uow, wanted: Sequence[tuple[FinishedGood, Decimal]], confirmed: bool) -> None:
+    """Количество КБ больше остатка заказа — предупреждение, не запрет: заказчик мог попросить больше, чем в заказе
+    (владелец 17.12.2026: «заявка на 999 при заказе 40» создавалась молча)."""
     if confirmed:
         return
-    rows = [{
-        "good_id": str(good.id), "project": good.project, "item_index": good.item_index,
-        "ordered": _plain(good.ordered), "remainder": _plain(good.order_remainder), "requested": _plain(amount),
-    } for good, amount in wanted if amount > good.order_remainder]
+    rows = []
+    for good, amount in wanted:
+        remainder = order_remainder(uow, good)
+        if amount > remainder:
+            rows.append({"good_id": str(good.id), "project": good.project, "item_index": good.item_index,
+                         "ordered": _plain(good.ordered), "remainder": _plain(remainder), "requested": _plain(amount)})
     if rows:
         raise BeyondOrder(rows)
 
@@ -607,7 +607,8 @@ def accept_into_stock(
     amount = Decimal(quantity)
     if not amount.is_finite() or amount <= 0:
         raise ShippingValidationError(f"{good.project} {good.item_index}: количество должно быть больше нуля")
-    require_whole(good.unit, amount, f"{good.project} {good.item_index}")
+    require_whole(good.unit, amount, f"{good.project} {good.item_index}",
+                  closing=(good.ordered - good.accepted, limit - good.accepted if limit is not None else Decimal("0")))
     if uow.goods.lock(good.id) != good.version:
         raise ConcurrentShippingUpdate(f"{good.project} {good.item_index}: позиция готовой продукции изменилась — обновите страницу")
     surplus_before = uow.goods.surplus_totals([good.id]).get(good.id, Decimal("0")) if limit is not None else Decimal("0")
@@ -803,7 +804,7 @@ def _create_shipment(
         raise ShippingValidationError(
             "Заявка с запасом без заказа — только по одному проекту: разделите КБ разных проектов на отдельные заявки")
     uow.lock_projects([good.project for good in found if good is not None])
-    check_beyond_order([(good, Decimal(line.quantity)) for good, line in zip(found, command.lines) if good is not None],
+    check_beyond_order(uow, [(good, Decimal(line.quantity)) for good, line in zip(found, command.lines) if good is not None],
                        command.confirm_beyond_order)
     lines = []
     for requested in command.lines:
@@ -1006,9 +1007,10 @@ def set_pack_permissions(
         for line in command.lines:
             if line.item_index not in known:
                 raise ShippingValidationError(f"{line.item_index}: КБ не найдена в проекте")
-            if any(unit_key(good.unit) == "шт" for good in goods if good.item_index == line.item_index) and line.quantity != line.quantity.to_integral_value():
-                raise ShippingValidationError(f"{line.item_index}: штуки — только целым числом")
             consumed = sum((good.shipped for good in goods if good.item_index == line.item_index), Decimal("0"))
+            for good in goods:
+                if good.item_index == line.item_index:  # старый дробный заказ закрывается лимитом «весь заказ»
+                    require_whole(good.unit, line.quantity, line.item_index, closing=(good.ordered, consumed))
             current = uow.pack_permissions.get(project, line.item_index) or PackPermission(
                 project, line.item_index, quantity=consumed,
             )
@@ -1873,7 +1875,7 @@ def pack_project(command: PackProjectCommand, uow: UnitOfWork) -> Shipment:
                 raise ShippingValidationError("Позиция не относится к проекту")
             good = goods[requested.good_id]
             allowed = limits.get(good.item_index, Decimal("0"))
-            require_whole(good.unit, requested.quantity, good.item_index)
+            require_whole(good.unit, requested.quantity, good.item_index, closing=(good.remaining,))
             if requested.quantity <= 0 or requested.quantity > min(good.remaining, allowed):
                 raise ShippingValidationError(f"{good.item_index}: количество превышает остаток или разрешение упаковки")
         customer = next(iter(goods.values())).customer
@@ -2039,10 +2041,10 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
             quantity = Decimal(line.quantity)
             if not quantity > 0:
                 raise ShippingValidationError(f"{good.item_index}: количество должно быть больше нуля")
-            require_whole(good.unit, quantity, good.item_index)
+            require_whole(good.unit, quantity, good.item_index, closing=(good.remaining,))
             wanted.append((good, quantity))
             requested.append(RequestedGood(good_id=good.id, quantity=quantity, grn=line.grn))
-        check_beyond_order(wanted, command.confirm_beyond_order)
+        check_beyond_order(uow, wanted, command.confirm_beyond_order)
         for good, quantity in wanted:
             if quantity > good.remaining:
                 raise ConcurrentShippingUpdate(f"{good.item_index}: на складе ГП только {format(good.remaining.normalize(), 'f')} {good.unit}")

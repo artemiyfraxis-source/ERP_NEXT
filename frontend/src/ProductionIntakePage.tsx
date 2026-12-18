@@ -16,6 +16,7 @@ import { deliveryGroups, intakeApi, type DispatchShipment, type IntakeAct, type 
 import { IntakeWindow, RollbackActWindow } from "./IntakeWindow";
 import { printResultText, useAgentStatus, type PrintResult } from "./LabelPrint";
 import { PackWindow } from "./PackWindow";
+import { BeyondOrderWindow, beyondOrder, type BeyondOrder } from "./BeyondOrderWindow";
 import { PrintSetupButton } from "./PrintSetupWindow";
 import { NoUpdWindow, onlyUpdBlocks, ShipWithoutDataWindow, type CardRights, type Mutate } from "./ShipmentCard";
 import { FinishedStockIntakeWindow } from "./FinishedStockIntakeWindow";
@@ -99,6 +100,9 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
+  // «Больше заказа» при пакетной упаковке: окно ERP, ответ — «Отгрузить больше заказа» (true) или «Вернуться» (false).
+  const [beyondAsk, setBeyondAsk] = useState<{ info: BeyondOrder; answer: (ok: boolean) => void } | null>(null);
+  const askBeyond = (info: BeyondOrder) => new Promise<boolean>((answer) => setBeyondAsk({ info, answer }));
   const [accepting, setAccepting] = useState<ReturnType<typeof acceptPlan> | null>(null);
   const [rollingBack, setRollingBack] = useState<RollingBack | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
@@ -209,11 +213,20 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     for (const entries of buckets.values()) {
       try {
         const addressee = await intakeApi.dispatch(project);
-        await shippingApi.projectShip({
+        const send = (confirm: boolean) => shippingApi.projectShip({
           project, addressee_version: addressee.addressee?.version ?? 0, ship: false,
           lines: entries.map((entry) => ({ good_id: String(entry.kb.good_id), version: entry.kb.good_version ?? 0, quantity: String(entry.quantity) })),
           ...(canManage ? { documents: { upd_number: "", upd_date: null, deadline: null } } : {}),
+          ...(confirm ? { confirm_beyond_order: true } : {}),
         }, crypto.randomUUID());
+        try { await send(false); }
+        catch (reason) {
+          // Сверх остатка заказа: окно спрашивает; «Вернуться» пропускает эту группу, «Отгрузить больше заказа» повторяет с подтверждением.
+          const info = beyondOrder(reason);
+          if (!info) throw reason;
+          if (!(await askBeyond(info))) throw new Error("не упаковано — вы вернулись из окна «больше заказа»");
+          await send(true);
+        }
         packedKb += entries.length; packedPieces += entries.reduce((sum, entry) => sum + entry.quantity, 0);
       } catch (reason) {
         failed.push(`${entries.map((entry) => entry.kb.item_index).join(", ")}: ${failureText(reason, "не упаковано")}`);
@@ -358,6 +371,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       projectCard={addressees.find((item) => item.project === open.project)} onRollback={(row, rolledAct, onStock) => setRollingBack({ row, act: rolledAct, onStock })} onPrintLabel={(grn) => void printLabel(grn)} close={() => setCard(null)} />}
     {accepting && <IntakeWindow rows={accepting.rows} quantities={accepting.quantities} blank={accepting.blank} close={() => setAccepting(null)} onDone={accepted} />}
     {rollingBack && <RollbackActWindow row={rollingBack.row} act={rollingBack.act} onStock={rollingBack.onStock} close={() => setRollingBack(null)} onDone={rolledBack} />}
+    {beyondAsk && <BeyondOrderWindow info={beyondAsk.info} back={() => { beyondAsk.answer(false); setBeyondAsk(null); }}
+      confirm={() => { beyondAsk.answer(true); setBeyondAsk(null); }} />}
     {opened?.kind === "pack" && <PackWindow project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
     {opened?.kind === "ship" && <ShipWindow project={opened.project} shipments={projectShips(opened.project)} rights={rights} reload={reload} close={() => setOpened(null)} />}
     {opened?.kind === "noupd" && <NoUpdWindow shipment={opened.shipment} mutate={mutate} close={() => setOpened(null)} />}
