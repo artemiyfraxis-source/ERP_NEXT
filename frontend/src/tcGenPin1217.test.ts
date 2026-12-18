@@ -3,7 +3,7 @@ import { pinoutEnds, pinUnits } from "./pinoutCheck";
 import { DSA, fullHarness } from "./tcGenRealHarness.fixture";
 import { pinConns, pinCountFromName, pinRows, pinSpan, quickPins } from "./tcGenPinTable";
 import {
-  addEndpoint, complexByHand, configDiff_, connDesignation_, GEN_RULES_, initState as initOld, makeGen, updateEndpoint, wireDiaFromRecords, type Comp, type GenData, type GenState,
+  addEndpoint, complexByHand, configDiff_, connDesignation_, GEN_RULES_, GEN_RULES_GROUPS_, initState as initOld, makeGen, updateEndpoint, wireDiaFromRecords, type Comp, type GenData, type GenState,
 } from "./tcGenLogic";
 
 /* 17.12 (технолог на стенде, выдуманные данные той же формы): разъём не из базы в «Сложной сборке» — число контактов и
@@ -299,7 +299,7 @@ describe("ревью 1462", () => {
     // Полнота: каждое отличие сборки по новым правилам — строка окна.
     const next = makeGen(D, { ...S0, genRules: GEN_RULES_ });
     const { genRules, ...after } = next.buildConfig();
-    expect(genRules).toBe(GEN_RULES_);
+    expect(genRules).toBe(GEN_RULES_GROUPS_); // карты INS_TUT_long в этой библиотеке нет: метка 4 не ставится (правила 3)
     expect(rows.flatMap((r) => r.paths || (r.path ? [r.path] : [])).filter((p) => p !== "kitNotInOperations").sort()).toEqual(configDiff_(gen.buildConfig(), after).map((r) => r.path).sort());
     expect(rows).toContainEqual(expect.objectContaining({ what: "Название операции", before: "Пайка разъёма А1 — 2РМ24КПН19Г1В1", after: "Пайка разъёма X9 — 2РМ24КПН19Г1В1" }));
     expect(next.getActiveOps().find((o) => o.opKey === "cutTut")!.tutArt).toBe("ТУТ 2/1мм, черная");
