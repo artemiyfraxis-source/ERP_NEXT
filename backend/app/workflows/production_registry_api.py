@@ -249,9 +249,9 @@ def _allocation(session, goods: dict[str, dict[str, Any]], task_ids: set[UUID] |
     return cuts, served
 
 
-def _held(uow_factory, techcards, *, project: str | None = None, item: str | None = None) -> tuple[frozenset[UUID], set[UUID]]:
-    """(изделия, принятые попыткой ОТК, но без годного замера КСВН, которого требует ЭТК; все изделия этих заданий без
-    такого замера). Список — только задания, где есть принятое «В работе» без коробки (`project`/`item` — задания одной КБ):
+def _held(uow_factory, techcards, *, project: str | None = None, item: str | None = None) -> tuple[frozenset[UUID], dict[UUID, str]]:
+    """(изделия, принятые попыткой ОТК, но без годного замера КСВН, которого требует ЭТК; {изделие: причина} для всех изделий
+    этих заданий без такого замера). Список — только задания, где есть принятое «В работе» без коробки (`project`/`item` — задания одной КБ):
     ЭТК читается лишь у них. Правило — `qc_items_api.withheld_serials`, то же, что в окне изделия и у коробки ОТК."""
     from app.workflows.qc_items_api import withheld_serials
 
@@ -268,7 +268,7 @@ def _held(uow_factory, techcards, *, project: str | None = None, item: str | Non
         kb_tasks = set(uow.session.scalars(select(task.id).where(task.project == project, task.item == item))) \
             if project is not None else set()
     if not pending and not kb_tasks:
-        return frozenset(), set()
+        return frozenset(), {}
     withheld = withheld_serials(uow_factory, techcards, kb_tasks | {task_id for _serial_id, task_id in pending})
     return frozenset(serial_id for serial_id, _task_id in pending if serial_id in withheld), withheld
 
@@ -994,15 +994,18 @@ def _plans(tasks: list[dict[str, Any]], factory, techcards, refs, now: datetime)
     return primary, [kind for kind in CHECK_ORDER if kind in kinds], "; ".join(errors)
 
 
-def _passport_state(row: dict[str, Any], withheld: set[UUID]) -> str | None:
-    """Паспорт строки реестра — то же правило, что в окне изделия ОТК (`qc_items_api.passport_ready`): «issued» — документ
-    паспорта есть; «ready» — принято ОТК, документа ещё нет (печатается из окна изделия) и замера, которого требует ЭТК с
-    выборкой группы (`withheld_serials`), не ждёт; иначе нет."""
+def _passport_state(row: dict[str, Any], withheld: dict[UUID, str]) -> tuple[str | None, str]:
+    """(паспорт, почему ждёт) строки реестра — то же правило, что в окне изделия ОТК (`qc_items_api.passport_ready`):
+    «issued» — документ паспорта есть; «ready» — принято ОТК, документа ещё нет (печатается из окна изделия); «waiting» —
+    ОТК решило, но годного замера КСВН, которого требует ЭТК (с выборкой группы, `withheld_serials`), нет — причина текстом;
+    иначе None."""
     if row.get("passport") is not None:
-        return "issued"
-    if not row.get("accepted_by") or row.get("status") in ("Брак", "На доработке", CANCELLED_STATUS):
-        return None
-    return None if UUID(row["serial_id"]) in withheld else "ready"
+        return "issued", ""
+    decided = row.get("accepted_by") or row.get("awaiting_vswr") or (row.get("qc") or {}).get("state") == "accepted"
+    if not decided or row.get("status") in ("Брак", "На доработке", CANCELLED_STATUS):
+        return None, ""
+    reason = withheld.get(UUID(row["serial_id"])) if row.get("serial_id") else None
+    return ("waiting", reason) if reason is not None else ("ready", "")
 
 
 def _items(session, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
@@ -1274,6 +1277,6 @@ def production_registry_kb(
     header = _group(project, item, list(own.values()), dict(whole), entry, extra, "", whole_parts or None,
                     quantity=int(entry["row"].ordered or 0) if not own and entry is not None else None, conflict=conflict)
     for row in rows:
-        row["passport_state"] = _passport_state(row, withheld)
+        row["passport_state"], row["vswr_gap"] = _passport_state(row, withheld)
     return {**header, "shown": shown, "plan": plan, "plan_error": plan_error, "columns": columns, "rows": rows,
             "offset": offset, "limit": limit}

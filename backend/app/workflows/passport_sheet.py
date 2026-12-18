@@ -18,6 +18,7 @@ from io import BytesIO
 import re
 from typing import Any
 
+from app.modules.production.traceability import otk_accepted_status
 from app.shared.clock import MOSCOW
 from app.shared.fraxis_document import COMPANY, FONT, HEAD_FILL, INK, LABEL_FILL, MUTED, RULE, SOFT, FraxisPdf, png_qr
 
@@ -512,7 +513,7 @@ def otk_decided(passport: Mapping[str, Any]) -> bool:
     ОТК» / «Сдано на ГП». До этого ни один лист не пишет «ОТК подтверждает соответствие» и фамилию контролёра (QUALITY-22)."""
     acceptance = passport.get("acceptance")
     status = str((passport.get("product") or {}).get("status") or "")
-    return bool(acceptance) or status == "Принято ОТК"   # «Сдано на ГП» без приёмки ОТК — не принято
+    return bool(acceptance) or otk_accepted_status(status, bool((passport.get("product") or {}).get("in_box")))
 
 
 def item_accepted(passport: Mapping[str, Any]) -> bool:

@@ -362,6 +362,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           {close && <button type="button" className="secondary small qci-close" aria-label="Закрыть" onClick={close}>Закрыть</button>}
         </div>
         {!canQuality && <p className="qci-readonly" role="note">только просмотр{seesQuality && <> · <a className="link-button" href={`?section=quality&item=${serialId}`}>Открыть в ОТК</a></>}</p>}
+        {accepted && item.vswr_gap && <p className="warning-inline" role="status">Паспорта нет: {item.vswr_gap}</p>}
         {error && <div className="error-banner" role="alert">{error}</div>}
         {notice && <div className="success-banner" role="status">{notice}</div>}
         {item.blocked && !shippedRow && <p className="warning-inline" role="status">{item.blocked}</p>}

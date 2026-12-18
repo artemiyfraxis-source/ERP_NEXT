@@ -50,6 +50,7 @@ from app.modules.production.qc_items import (
     vswr_since,
     item_witness,
     vswr_withheld,
+    vswr_witnesses,
 )
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
 from app.modules.production.passport_documents import SqlAlchemyPassportDocumentRepository
@@ -75,7 +76,7 @@ from .coax_passport_archive import otk_accepted_status
 from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm_result
 from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import print_after_accept
-from .otk_sample import OtkState, accept_covered, context_vswr_rule, document_vswr_rule, otk_state
+from .otk_sample import OtkState, accept_covered, context_vswr_rule, etk_vswr_rule, otk_state
 from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
@@ -243,7 +244,7 @@ def item_state(serial: SerialUnit, review: QcReview | None) -> str:
 STATE_TEXT = {"waiting": "Ждёт ОТК", "open": "Проверяется", "rework": "На доработке", "rejected": "Брак — решение", "rejected_batch": "Брак — приёмка коробкой",
               "accepted": "Годен", "scrapped": "Списан", "idle": "Не сдано в ОТК"}
 COLUMN_OF = {"waiting": "waiting", "open": "waiting", "rework": "rework", "rejected": "rejected",
-             "rejected_batch": "rejected", "accepted": "accepted", "scrapped": "accepted"}
+             "accepted": "accepted", "scrapped": "accepted"}
 
 
 def defects_result(defects: Sequence[ReviewDefect]) -> list[dict[str, Any]]:
@@ -282,20 +283,40 @@ def passport_ready(serial: SerialUnit, review: QcReview | None, withheld: bool =
     return accepted and not withheld
 
 
-def withheld_serials(factory, techcards, task_ids) -> set[UUID]:
-    """Изделия заданий, которым нужен годный замер КСВН (ЭТК по плану — свидетель `witness_of`), а его нет: паспорта нет, коробка
-    их не принимает (`finalize_task_boxes`, «Принято ОТК» без замера не ставится). Одно правило с окном изделия
-    (`vswr_withheld` по `VswrRule.planned`), реестром и паспортами; ЭТК задания не читается — замер не требуется."""
-    held: set[UUID] = set()
+ETK_UNREAD = "ЭТК не прочитана — замер не проверен"
+
+
+def withheld_serials(factory, techcards, task_ids) -> dict[UUID, str]:
+    """{изделие: почему}: изделиям заданий нужен годный замер КСВН (ЭТК по плану — свидетель `witness_of`), а его нет — паспорта
+    нет, коробка их не принимает (`finalize_task_boxes`, «Принято ОТК» без замера не ставится). Правило замера — то же,
+    что в окне изделия и у коробки ОТК (`otk_sample.etk_vswr_rule`: ЭТК есть / нет карточки, но замеры есть / ни того ни
+    другого). ЭТК не прочиталась — закрыто: каждое изделие без своего годного замера держится с `ETK_UNREAD`; следующее
+    удачное чтение снимает его само."""
+    held: dict[UUID, str] = {}
     for task_id in task_ids:
         try:
             task = _task(factory, task_id)
-            document, _etk, _current = _task_etk(techcards, task)
             with factory() as uow:
-                held |= vswr_withheld(list(uow.serials.list_for_task(task.id)), list(uow.qc_reviews.for_task(task.id)),
-                                      list(uow.vswr.outcomes(task_id=task.id)), document_vswr_rule(document).planned)
-        except Exception:  # noqa: BLE001 — реестр только читает: ЭТК не прочиталась — замер не требуем
+                serials = list(uow.serials.list_for_task(task.id))
+                reviews = list(uow.qc_reviews.for_task(task.id))
+                outcomes = list(uow.vswr.outcomes(task_id=task.id))
+        except Exception:  # noqa: BLE001 — задания нет или БД не отдала: решать нечем
+            log.exception("ОТК: задание %s для правила замера КСВН не прочитано", task_id)
+            continue
+        try:
+            document, etk, _current = _task_etk(techcards, task)
+            rule = etk_vswr_rule(document, etk, bool(outcomes))
+            found = vswr_witnesses(serials, reviews, outcomes, rule.planned)
+            held.update({serial_id: item.gap or "" for serial_id, item in found.items()
+                         if item is not None and not item.passes})
+        except Exception:  # noqa: BLE001 — реестр только читает, но «принято» без проверки замера не показывает
             log.exception("ОТК: правило замера КСВН задания %s не прочитано", task_id)
+            latest_outcome: dict[UUID, Any] = {}
+            for item in outcomes:
+                if item.serial_id not in latest_outcome or item.attempt > latest_outcome[item.serial_id].attempt:
+                    latest_outcome[item.serial_id] = item
+            passing = {serial_id for serial_id, item in latest_outcome.items() if item.outcome == VswrVerdict.PASS}
+            held.update({serial.id: ETK_UNREAD for serial in serials if serial.id not in passing})
     return held
 
 
@@ -433,7 +454,8 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                 shown.append(_item(serial, review, task.project, sifted_defects))
         by_column: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for item in shown:
-            by_column[COLUMN_OF[item["state"]]].append(item)
+            if item["state"] != "rejected_batch":   # брак коробкой — не решение ОТК по изделию: на доске ему делать нечего
+                by_column[COLUMN_OF[item["state"]]].append(item)
         for column, items in by_column.items():
             groups.append({**base, "key": f"{task_id}:{column}", "column": column, "kind": "items",
                            "items": sorted(items, key=lambda item: item["position"])})
@@ -661,6 +683,8 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                  "passport_available": passport_ready(serial, latest, missing),
                  # «Выпущен» — только когда документ паспорта есть; иначе паспорт лишь «готов к печати» (одно правило с реестром).
                  "passport_issued_at": passport_issued_at,
+                 # Почему паспорта нет, хотя ОТК решило: нужен замер КСВН (текст правила свидетеля).
+                 "vswr_gap": (witness.gap or "") if missing and witness is not None else "",
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,

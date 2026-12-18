@@ -77,7 +77,7 @@ from .coax_passport_pdf import (
 from .coax_vswr_api import _customer, _task, _task_etk, otk_head, passport_print_principal
 from .item_passport import RESULTS, _local, concession_facts, instrument_tool, is_coax, technical_groups
 from .otk_passport_print import Printer, PrintInput, Warehouse, _queue
-from .otk_sample import OtkState, coax_vswr_control, document_vswr_rule, otk_state
+from .otk_sample import OtkState, coax_vswr_control, etk_vswr_rule, otk_state
 from .passport_sheet import (
     DASH,
     ITEM_RESOURCES,
@@ -385,7 +385,7 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         archived = uow.batch_passport_documents.versions(task.id)
         # Одно правило #1289: свидетель КСВН каждого изделия по плану ЭТК; не годен — изделие не в партии.
         witnesses = vswr_witnesses(serials, list(uow.qc_reviews.for_task(task.id)), uow.vswr.outcomes(task_id=task.id),
-                                   document_vswr_rule(document).planned)
+                                   etk_vswr_rule(document, etk, lambda: bool(list(uow.vswr.outcomes(task_id=task.id)))).planned)
         withheld = {serial_id for serial_id, witness in witnesses.items() if witness is not None and not witness.passes}
         withheld_numbers = [serial.factory_number or f"№ {serial.position}" for serial in serials
                             if serial.id in withheld and _accepted(serial, latest.get(serial.id))]
@@ -464,6 +464,7 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
             "task_id": str(task.id), "task_number": task.number, "project": task.project, "item": task.item,
             "name": name, "factory_number": first_number or None, "serial_number": first.serial_number if first else None,
             "position": first.position if first else None, "status": first.status.value if first else None,
+            "in_box": bool(first and first.current_box_id is not None),
         },
         "etk": etk,
         "control": {**state.as_json(), "line": control_line(

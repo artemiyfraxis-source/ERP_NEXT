@@ -157,7 +157,7 @@ def test_accepted_without_the_vswr_the_etk_requires_is_not_accepted_but_waits_fo
     rows = {row["position"]: row for row in _kb(client, group["project"])["rows"]}
     assert rows[1]["status"] == "Принято ОТК" and rows[1]["awaiting_vswr"] is False
     assert rows[3]["status"] == "В работе" and rows[3]["awaiting_vswr"] is True
-    assert rows[3]["accepted_by"] is None and rows[3]["passport_state"] is None and rows[3]["qc"]["state"] == "accepted"
+    assert rows[3]["accepted_by"] is None and rows[3]["passport_state"] == "waiting" and rows[3]["vswr_gap"] and rows[3]["qc"]["state"] == "accepted"
     # Окно изделия решает так же: паспорта нет, пока замера нет; у измеренного — «готов к печати» и в окне, и в реестре.
     assert _card(client, str(rows[3]["serial_id"]))["item"]["passport_available"] is False
     assert _card(client, first)["item"]["passport_available"] is True and rows[1]["passport_state"] == "ready"
@@ -225,3 +225,81 @@ def test_a_box_reject_is_not_offered_a_defect_decision_on_the_board(production_a
     refused = client.post(f"/api/production/qc/items/{ids[2]}/disposition", json={
         "version": 1, "disposition": "Списание", "act_reference": "Акт 18.12-01"})
     assert refused.status_code in (404, 409, 422), refused.text
+
+
+def _no_card(*_args):
+    return {}, {"techcard_id": None, "item_index": "", "product_name": "", "revision": None, "current_revision": None,
+                "fallback": None}, None
+
+
+def test_an_unreadable_etk_holds_the_decided_items_with_a_reason_and_clears_on_the_next_read(production_api, monkeypatch):  # noqa: F811
+    from app.workflows import qc_items_api
+
+    client, _ = production_api
+    task = _harness(client, quantity=3)
+    _decide_accepted(task, 2)
+    project = _registry(client)["groups"][0]["project"]
+    ready = {row["position"]: row for row in _kb(client, project, item="КБ2")["rows"]}[2]
+    assert ready["status"] == "Принято ОТК" and ready["passport_state"] == "ready" and ready["vswr_gap"] == ""
+
+    def broken(*_args):
+        raise ValueError("справочник недоступен")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(qc_items_api, "_task_etk", broken)
+        held = {row["position"]: row for row in _kb(client, project, item="КБ2")["rows"]}[2]
+        assert held["status"] == "В работе" and held["awaiting_vswr"] is True and held["accepted_by"] is None
+        assert held["passport_state"] == "waiting" and held["vswr_gap"] == qc_items_api.ETK_UNREAD
+        assert _registry(client)["groups"][0]["accepted_qc"] == 0
+    again = {row["position"]: row for row in _kb(client, project, item="КБ2")["rows"]}[2]
+    assert again["status"] == "Принято ОТК" and again["passport_state"] == "ready"
+
+
+def test_without_an_etk_card_a_task_with_measurements_is_held_and_one_without_is_not(production_api, monkeypatch):  # noqa: F811
+    from app.workflows import qc_items_api, qc_plan_api
+
+    client, _ = production_api
+    coax = _coax_task(client, "reg-qc-nocard", quantity=3)
+    _accept_first(client, coax)        # измерено и принято: свой годный замер у изделия 1
+    _decide_accepted(coax, 3)          # принято без замера
+    harness = _harness(client, quantity=2)
+    _decide_accepted(harness, 2)       # жгут без замеров
+    project = _registry(client)["groups"][0]["project"]
+    monkeypatch.setattr(qc_items_api, "_task_etk", _no_card)
+    monkeypatch.setattr(qc_plan_api, "_task_etk", _no_card)
+
+    rows = {row["position"]: row for row in _kb(client, project)["rows"]}
+    assert rows[1]["status"] == "Принято ОТК" and rows[1]["passport_state"] == "ready"
+    assert rows[3]["status"] == "В работе" and rows[3]["awaiting_vswr"] is True and rows[3]["passport_state"] == "waiting"
+    assert rows[3]["vswr_gap"]
+    window = _card(client, str(rows[3]["serial_id"]))["item"]
+    assert window["passport_available"] is False and window["vswr_gap"]
+    assert _card(client, str(rows[1]["serial_id"]))["item"]["passport_available"] is True
+    plain = {row["position"]: row for row in _kb(client, project, item="КБ2")["rows"]}[2]
+    assert plain["status"] == "Принято ОТК" and plain["awaiting_vswr"] is False and plain["passport_state"] == "ready"
+
+
+def test_a_box_reject_without_an_attempt_is_refused_a_decision_with_a_clear_text(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _coax_task(client, "reg-qc-refuse", quantity=2)
+    box = _hand(task, 2)
+    _set(task, 2, status="Брак", current_box_id=box.id)
+    ids = {entry["position"]: entry["id"] for entry in client.get(f"/api/production/tasks/{task['id']}/serials").json()["serials"]}
+    disposed = client.post(f"/api/production/qc/items/{ids[2]}/disposition", json={
+        "version": 1, "disposition": "Списание", "act_reference": "Акт 18.12-01"})
+    assert disposed.status_code == 422 and "приёмкой коробки" in disposed.json()["detail"]
+    decided = _decide(client, ids[2], 0, "accept")
+    assert decided.status_code == 422 and "приёмкой коробки" in decided.json()["detail"]
+
+
+def test_a_handed_item_counts_as_accepted_in_the_passport_only_with_a_box_or_an_acceptance():
+    from app.workflows.coax_passport_archive import accepted_by_otk
+    from app.workflows.passport_sheet import otk_decided
+
+    def passport(status, in_box=False, acceptance=None):
+        return {"product": {"status": status, "in_box": in_box}, "acceptance": acceptance}
+
+    for check in (accepted_by_otk, otk_decided):
+        assert check(passport("Принято ОТК")) and check(passport("Сдано на ГП", in_box=True))
+        assert check(passport("Сдано на ГП", acceptance={"mode": "batch"}))
+        assert not check(passport("Сдано на ГП")) and not check(passport("В работе"))

@@ -366,6 +366,7 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.serial_id == ProductionSerialRow.id)
     archived = select(ProductionSerialRow.task_id).join(
         ProductionPassportDocumentRow, ProductionPassportDocumentRow.serial_id == ProductionSerialRow.id)
+    # Только отбор заданий для чтения (все изделия таких заданий): «принято» у изделия решает `otk_accepted_status` по `in_box`.
     accepted = select(ProductionSerialRow.task_id).where(ProductionSerialRow.status.in_(
         (SerialStatus.QC_ACCEPTED.value, SerialStatus.FINISHED_GOODS.value)))
     # Принятое по изделию (паспорт печатается сразу после «Годен»), даже если коробка ещё не принята.

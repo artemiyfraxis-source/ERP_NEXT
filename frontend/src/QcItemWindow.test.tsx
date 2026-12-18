@@ -559,3 +559,9 @@ it("names the box reject as such", async () => {
   open(card({}, { can_check: false, state: "rejected_batch", state_name: "Брак — приёмка коробкой" }), false);
   expect(await screen.findByText("Брак — приёмка коробкой")).toHaveClass("state-rejected_batch");
 });
+
+it("an accepted item without the measurement the ETK requires says why there is no passport", async () => {
+  open(card({}, { state: "accepted", state_name: "Годен", can_check: false, passport_available: false,
+    vswr_gap: "ЭТК не прочитана — замер не проверен" }), false);
+  expect(await screen.findByText("Паспорта нет: ЭТК не прочитана — замер не проверен")).toBeInTheDocument();
+});

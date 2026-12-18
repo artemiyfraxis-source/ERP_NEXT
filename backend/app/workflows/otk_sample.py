@@ -163,8 +163,27 @@ def document_vswr_rule(document: Mapping[str, Any] | None, otk: OtkState | None 
     return vswr_rule(coax_vswr_control(document), otk or OtkState(otk_control(document)))
 
 
+# ЭТК задания не нашлась: замер, которого она могла бы требовать, не проверить — каждое изделие мерится само.
+MEASURE_OWN = VswrRule(witness=lambda serial: serial.position, planned=lambda serial: serial.position)
+
+
+def etk_vswr_rule(document: Mapping[str, Any] | None, etk: Mapping[str, Any], measured: Callable[[], bool] | bool,
+                  otk: OtkState | None = None) -> VswrRule:
+    """Правило замера КСВН задания по найденной ЭТК — три ветки, одни для окна изделия, коробки ОТК, реестра и паспортов
+    (владелец 18.12.2026: нет «принято» и паспорта без годного замера, где ЭТК его требует): карточка ЭТК есть — по её
+    документу (`document_vswr_rule`); карточки нет, но у задания уже есть замер КСВН (сборка явно коаксиальная) — каждое
+    изделие мерится само (`MEASURE_OWN`); карточки нет и замеров нет — замер не требуется (жгут без ЭТК)."""
+    if etk.get("techcard_id"):
+        return document_vswr_rule(document, otk)
+    return MEASURE_OWN if (measured() if callable(measured) else measured) else NO_VSWR
+
+
 def context_vswr_rule(context: Mapping[str, Any]) -> VswrRule:
-    """`vswr_rule` по контексту `qc_plan_api.build_plan` (контроль КСВН, состояние ОТК задания)."""
+    """`vswr_rule` по контексту `qc_plan_api.build_plan` (контроль КСВН, состояние ОТК задания); без карточки ЭТК —
+    `etk_vswr_rule`."""
+    etk = context.get("etk")
+    if etk is not None and not etk.get("techcard_id"):
+        return etk_vswr_rule(None, etk, context.get("measured") or False)
     return vswr_rule(context.get("control") if context["coax"] else None, context["otk"])
 
 
@@ -237,8 +256,9 @@ def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit
     def guard(uow, task, serials: Sequence[SerialUnit]) -> None:
         if not serials:
             return
-        document, _etk, _current = _task_etk(techcards_factory, task)
-        rule = document_vswr_rule(document, otk_state_in(uow, task.id, document))
+        document, etk, _current = _task_etk(techcards_factory, task)
+        rule = etk_vswr_rule(document, etk, lambda: bool(list(uow.vswr.outcomes(task_id=task.id))),
+                             otk_state_in(uow, task.id, document))
         reviews = getattr(uow, "qc_reviews", None)
         task_reviews = list(reviews.for_task(task.id)) if reviews is not None else []
         everyone = list(uow.serials.list_for_task(task.id))

@@ -190,7 +190,8 @@ def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory
     coax = coax_config(document) is not None
     vswr = None
     otk = otk_state(uow_factory, task, document)
-    context: dict[str, Any] = {"document": document, "etk": etk, "coax": coax, "control": None, "otk": otk}
+    context: dict[str, Any] = {"document": document, "etk": etk, "coax": coax, "control": None, "otk": otk,
+                               "measured": task_measured(uow_factory, task.id)}
     if coax:
         norm = (task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), now,
                           measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
