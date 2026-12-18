@@ -5318,7 +5318,7 @@ export const shippingApi = {
     method: "PUT", body: JSON.stringify(payload),
   }),
   /** `shipSetHead_`: шапка отправки; приходят только правленые поля, пустое поле адресата — из карточки проекта. */
-  head: (shipmentId: string, payload: Record<string, unknown>) => api<{ shipment: Shipment }>(`/api/shipping/shipments/${shipmentId}/head`, {
+  head: (shipmentId: string, payload: Record<string, unknown>) => api<{ shipment: Shipment; warnings?: string[] }>(`/api/shipping/shipments/${shipmentId}/head`, {
     method: "PUT", body: JSON.stringify(payload),
   }),
   correctHistory: (shipmentId: string, payload: ShipmentHistoryCorrection) => api<{ shipment: Shipment }>(`/api/shipping/shipments/${encodeURIComponent(shipmentId)}/history-correction`, {
@@ -5388,7 +5388,7 @@ export const shippingApi = {
   approveNoUpd: (shipmentId: string, version: number, approverId: string, pin: string) => api<{ shipment: Shipment }>(`/api/shipping/shipments/${shipmentId}/approve-no-upd`, {
     method: "POST", body: JSON.stringify({ version, approver_id: approverId, pin }),
   }),
-  saveAddressee: (payload: Record<string, unknown>) => api<{ addressee: ProjectAddressee }>("/api/shipping/project-addressee", {
+  saveAddressee: (payload: Record<string, unknown>) => api<{ addressee: ProjectAddressee; warnings?: string[] }>("/api/shipping/project-addressee", {
     method: "PUT", body: JSON.stringify(payload),
   }),
   /** `portalShipPack`: «Упаковать» отмеченное в карточке проекта. */
@@ -5408,6 +5408,8 @@ export const shippingApi = {
     /** «Куда упаковать»: открытая отправка проекта с той же доставкой и её версия; без них — новая отправка. */
     shipment_id?: string;
     shipment_version?: number;
+    /** Количество больше остатка заказа допущено явно (после предупреждения 409 `beyond_order`). */
+    confirm_beyond_order?: boolean;
   }, idempotencyKey: string) => api<{ shipment: Shipment; shipped: boolean; closed: boolean; why: string; replayed: boolean;
     /** Упаковано в существующую отправку; `reissued` — у неё уже были PL/DN: перепечатать с новым составом. */
     added?: boolean; reissued?: boolean;

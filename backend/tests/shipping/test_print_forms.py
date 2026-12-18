@@ -179,7 +179,7 @@ def test_delivery_note_sums_each_kb_over_boxes_with_project_card_requisites(ship
 def test_delivery_note_takes_upd_number_and_date_and_the_shipping_day(shipping_api):
     client = shipping_api
     good = _stocked(client, accepted="10")
-    shipment = _shipment(client, [{"good_id": good["id"], "quantity": "2.5"}], upd_type="БУМАГА", terms="САМОВЫВОЗ", carrier="",
+    shipment = _shipment(client, [{"good_id": good["id"], "quantity": "3"}], upd_type="БУМАГА", terms="САМОВЫВОЗ",
                          upd_number="УПД-17", upd_date="2026-09-21", upd_url="https://files.example/upd.pdf")
     shipped = client.post(f"/api/shipping/shipments/{shipment['id']}/ship", json={"version": shipment["version"]})
     assert shipped.status_code == 200, shipped.text
@@ -190,7 +190,7 @@ def test_delivery_note_takes_upd_number_and_date_and_the_shipping_day(shipping_a
     assert (dn["upd"], dn["date"], dn["shipped_at"], dn["places"]) == ("УПД-17 от 21.09.26", "22.09.26", "22.09.26", "1")
     assert (dn["upd_edo"], dn["upd_paper"]) == (False, True)
     assert dn["rows"][0]["boxes"] == "BXN 1"
-    assert [row["quantity"] for row in pl[0]["rows"]] == ["2,5"]
+    assert [row["quantity"] for row in pl[0]["rows"]] == ["3"]
 
 
 def test_upd_without_number_refuses_the_dn_and_no_upd_says_so(shipping_api):
@@ -353,12 +353,12 @@ def test_box_labels_one_per_box_with_contents_weight_and_dims(shipping_api):
 def test_box_labels_without_laid_out_boxes_is_one_label_for_everything_packed(shipping_api):
     client = shipping_api
     good = _stocked(client, accepted="10")
-    shipment = _shipment(client, [{"good_id": good["id"], "quantity": "2.5"}])
+    shipment = _shipment(client, [{"good_id": good["id"], "quantity": "3"}])
 
     labels = client.get(f"/api/shipping/shipments/{shipment['id']}/labels").json()["labels"]
 
     assert [(label["place"], label["items"]) for label in labels] == [
-        ("Упаковка 1/1", [{"item_index": "КБ1", "quantity": "2,5", "unit": "шт"}]),
+        ("Упаковка 1/1", [{"item_index": "КБ1", "quantity": "3", "unit": "шт"}]),
     ]
 
 

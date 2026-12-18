@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, DELIVERY_FIELDS, shippingApi, type ItemAddressee } from "./api";
-import { ItemDeliveryWindow } from "./ProjectData";
+import { ItemDeliveryWindow, ProjectDataWindow } from "./ProjectData";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const item = (item_index: string, version = 0): ItemAddressee => ({
@@ -118,4 +118,15 @@ it("телефон-мусор отклоняется под полем, а со�
   fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "8 (900) 555 01 91" } });
   fireEvent.blur(screen.getByLabelText("Телефон"));
   expect(screen.getByLabelText("Телефон")).toHaveValue("+7 900 555-01-91");
+});
+
+it("keeps the project card open and shows the server warning when a pickup answer says carrier and address are not stored", async () => {
+  const save = vi.spyOn(shippingApi, "saveAddressee").mockResolvedValue({ addressee: { project: "591К.3", version: 2 } as never, warnings: ["Самовывоз: перевозчик и адрес не сохраняются"] });
+  const close = vi.fn(); const saved = vi.fn();
+  render(<ProjectDataWindow project="591К.3" customer="З" stored={undefined} canManage close={close} onSaved={saved} />);
+  fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "+7 900 000-00-00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  await screen.findByText("Сохранено. Самовывоз: перевозчик и адрес не сохраняются");
+  expect(save).toHaveBeenCalled(); expect(saved).toHaveBeenCalled(); expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Закрыть" })).toBeInTheDocument();
 });

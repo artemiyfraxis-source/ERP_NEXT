@@ -220,3 +220,52 @@ it("«1,5» шт из запаса без заказа — отказ под п�
   expect(screen.getByRole("button", { name: "Закрыть окно" })).toBeTruthy();
   expect(create().textContent).toBe("Создать заявку на 1 поз.");
 });
+
+it("asks in an ERP window when the request is above the order remainder and repeats it with the confirmation", async () => {
+  const base = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  let first = true;
+  (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "POST" && first) {
+      first = false; posts.push({ headers: new Headers(init.headers), body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ detail: "394К.10 КБ1: в заказе 100, к отгрузке осталось 60, в заявке 999 — больше заказа", kind: "beyond_order", remainder: "60", requested: "999",
+        rows: [{ good_id: "g1", project: "394К.10", item_index: "КБ1", ordered: "100", remainder: "60", requested: "999" }] }), { status: 409 });
+    }
+    return base(input, init);
+  });
+  await open();
+  fill("Отгрузить КБ1", "999");
+  fireEvent.click(screen.getByRole("button", { name: /^Создать заявку/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Больше заказа" });
+  expect(dialog.textContent).toMatch(/394К\.10 · КБ1/);
+  expect(screen.queryByText(/Подтвердите, если так и нужно/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Отгрузить больше заказа" }));
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[0].body.confirm_beyond_order).toBeUndefined();
+  expect(posts[1].body.confirm_beyond_order).toBe(true);
+});
+
+it("«Вернуться» leaves the request as typed and sends nothing", async () => {
+  const base = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      posts.push({ headers: new Headers(init.headers), body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ detail: "x", kind: "beyond_order", rows: [{ good_id: "g1", project: "394К.10", item_index: "КБ1", ordered: "100", remainder: "60", requested: "999" }] }), { status: 409 });
+    }
+    return base(input, init);
+  });
+  await open();
+  fill("Отгрузить КБ1", "999");
+  fireEvent.click(screen.getByRole("button", { name: /^Создать заявку/ }));
+  await screen.findByRole("dialog", { name: "Больше заказа" });
+  fireEvent.click(screen.getByRole("button", { name: "Вернуться" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Больше заказа" })).toBeNull());
+  expect(posts).toHaveLength(1);
+  expect((screen.getByLabelText("Отгрузить КБ1") as HTMLInputElement).value).toBe("999");
+});
+
+it("warns on the screen when a carrier or address is typed with «Самовывоз»", async () => {
+  await open();
+  fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
+  fireEvent.change(screen.getByLabelText("Адрес доставки"), { target: { value: "Тула" } });
+  expect(screen.getByText("Самовывоз: перевозчик и адрес не сохраняются")).toBeTruthy();
+});

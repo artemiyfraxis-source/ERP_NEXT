@@ -4,6 +4,7 @@ import { CarrierSelect, termsFor, termsText } from "./carriers";
 import { parseDecimal } from "./decimalInput";
 import { formatDayMonth, unitKey } from "./format";
 import { PageWindow } from "./PageWindow";
+import { BeyondOrderWindow, beyondOrder, type BeyondOrder } from "./BeyondOrderWindow";
 import { Banners, useMutate } from "./ShipmentCard";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { UPD_TYPES, updLabel } from "./ShipmentData";
@@ -146,14 +147,19 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
     return out;
   };
   const needCarrier = draft.terms === "ДОСТАВКА ТК" && !draft.carrier.trim();
-  const submit = () => {
+  const [beyond, setBeyond] = useState<BeyondOrder | null>(null);
+  const submit = (confirmBeyond = false) => {
     if (needCarrier) { setTried(true); return; }
-    const payload = body();
+    const payload = { ...body(), ...(confirmBeyond ? { confirm_beyond_order: true } : {}) };
     const text = JSON.stringify(payload);
     // Ключ один на тело: повтор после обрыва — тот же ключ; правка или успех — новый.
     if (attempt.current?.body !== text) attempt.current = { body: text, key: newKey() };
     const { key } = attempt.current;
-    void mutate("shipment:new", () => shippingApi.create(payload, key), "Заявка на отгрузку создана").then((saved) => {
+    // Сверх остатка заказа — не ошибка: окно спрашивает, «Отгрузить больше заказа» повторяет заявку с подтверждением.
+    void mutate("shipment:new", async () => {
+      try { return await shippingApi.create(payload, key); }
+      catch (reason) { const info = beyondOrder(reason); if (info) { setBeyond(info); return { beyond: info }; } throw reason; }
+    }, (result) => (result as { beyond?: BeyondOrder }).beyond ? { warning: "" } : "Заявка на отгрузку создана").then((saved) => {
       if (saved) { attempt.current = null; close(); }
     });
   };
@@ -206,6 +212,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
           <option value="">из карточки проекта</option>{["САМОВЫВОЗ", "ДОСТАВКА ТК"].map((value) => <option key={value} value={value}>{termsText(value)}</option>)}</select></label>
         <label>ТК<CarrierSelect label="ТК заявки" empty="из карточки проекта" value={draft.carrier} onChange={(carrier) => edit({ carrier, terms: carrier ? termsFor(carrier) ?? draft.terms : draft.terms })} />{tried && needCarrier && <small className="ship-req-hint" role="alert">выберите ТК</small>}</label>
         {field("shipping_point", "Адрес доставки", "из карточки проекта", "ship-span2")}
+        {draft.terms === "САМОВЫВОЗ" && (draft.carrier.trim() || draft.shipping_point.trim()) && <p className="warning-inline ship-span2" role="status">Самовывоз: перевозчик и адрес не сохраняются</p>}
         {field("receiver", "Организация", "как в документах")}
         {field("contact", "Получатель", "ФИО, кому передать груз")}
         {field("phone", "Телефон", "из карточки проекта")}
@@ -250,6 +257,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
         </span>
       </div>
     </form>
+    {beyond && <BeyondOrderWindow info={beyond} busy={Boolean(busy)} back={() => setBeyond(null)} confirm={() => { setBeyond(null); submit(true); }} />}
     {asking && <PageWindow label="Несохранённая заявка на отгрузку" size="confirm" close={() => setAsking(false)}><div className="panel">
       <h2>Закрыть без сохранения?</h2><p>Введённое в заявке будет потеряно.</p>
       <div className="form-actions"><button type="button" className="primary" onClick={() => setAsking(false)}>Вернуться к заявке</button>
