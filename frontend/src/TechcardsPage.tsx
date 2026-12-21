@@ -714,7 +714,7 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
     />
     {removing && <PageWindow label="Удалить карточку ТК" size="confirm" close={() => { if (!removeBusy) setRemoving(null); }}><div className="panel">
       <h2>Удалить карточку ТК {removing.project} · {removing.item_index}?</h2>
-      <p>ЭТК по ней не собиралась. Карточка исчезнет из списка; запись об удалении останется в журнале.</p>
+      <p>ЭТК по ней не собиралась. Карточка исчезнет из списка. Если КБ остаётся в составе проекта, она появится снова при открытии генератора. Запись об удалении останется в журнале.</p>
       {removeError && <div className="error-banner" role="alert">{removeError}</div>}
       <div className="form-actions">
         <button type="button" className="secondary" disabled={removeBusy} onClick={() => setRemoving(null)}>Отмена</button>

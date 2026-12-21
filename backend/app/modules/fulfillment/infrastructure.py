@@ -16,6 +16,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.procurement.infrastructure import SqlAlchemyStockCoverRepository
 from app.modules.production.domain import ProductionStatus
+from app.shared.advisory_lock import lock_project_run
 from app.shared.project_number import digit_stem, normalize_project_number, project_from_purpose
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseRepository, SqlAlchemyWriteOffJournal
 from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
@@ -320,6 +321,8 @@ class SqlAlchemyKitReserveRepository:
         return Decimal(str(total or 0))
 
     def add(self, reserve: KitReserve) -> None:
+        if reserve.project:
+            lock_project_run(self.session, reserve.project)  # a reserve is a holder of the КБ's techcard (see the request)
         stored = self.session.get(FulfillmentKitReserveRow, reserve.id)
         if stored is None:
             stored = FulfillmentKitReserveRow(id=reserve.id)
@@ -585,6 +588,10 @@ class SqlAlchemyFulfillmentRepository:
         ]
 
     def add(self, request: FulfillmentRequest) -> None:
+        kit = kit_key(request.purpose)
+        if kit is not None:
+            # A kit request for a КБ of a project is a holder of its techcard: the delete of the card takes this lock first.
+            lock_project_run(self.session, kit[0])
         row = self.session.get(FulfillmentRequestRow, request.id)
         if row is None:
             row = FulfillmentRequestRow(id=request.id)
@@ -597,7 +604,6 @@ class SqlAlchemyFulfillmentRepository:
         row.requester = request.requester
         row.requester_id = request.requester_id
         row.purpose = request.purpose
-        kit = kit_key(request.purpose)
         row.project_key, row.item_index = kit if kit is not None else (None, None)
         row.kind = request.kind.value
         row.deadline = request.deadline

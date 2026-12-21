@@ -178,3 +178,77 @@ def test_a_build_that_read_the_card_before_the_delete_cannot_bring_it_back(env):
             reader.commit()
     with sessions() as session:
         assert session.scalars(select(ProjectTechcardRow)).first() is None
+
+
+def _fill(model, **given):
+    """A row of `model` with every NOT NULL column without a default filled by type (the test names only the key columns)."""
+    import datetime as dt
+    import uuid
+    from sqlalchemy import Boolean, Date, DateTime, Integer, JSON, Numeric, String, Text, Uuid
+
+    values = dict(given)
+    for column in model.__table__.columns:
+        if column.name in values or column.nullable or column.default is not None or column.server_default is not None:
+            continue
+        kind = column.type
+        values[column.name] = (
+            uuid.uuid4() if isinstance(kind, Uuid) else 1 if isinstance(kind, Integer) else Decimal(1) if isinstance(kind, Numeric)
+            else NOW if isinstance(kind, DateTime) else NOW.date() if isinstance(kind, Date) else True if isinstance(kind, Boolean)
+            else {} if isinstance(kind, JSON) else "x" if isinstance(kind, (String, Text)) else None)
+    return model(**values)
+
+
+@pytest.mark.parametrize("which", ["task", "plan", "goods"])
+def test_holders_are_found_by_the_text_key_in_any_spelling(env, which):
+    from app.modules.production.infrastructure import ProductionPlanEventRow, ProductionTaskRow
+    from app.modules.shipping.infrastructure import FinishedGoodRow
+
+    client, sessions = env
+    card = _create(client)
+    model, keys = {
+        "task": (ProductionTaskRow, dict(project="621к.2", item="кб 1")),
+        "plan": (ProductionPlanEventRow, dict(project="621К.2", item_index="КБ-1", kind="Комментарий", blocker="")),
+        "goods": (FinishedGoodRow, dict(project="621К.2", item_index="КБ1")),
+    }[which]
+    with sessions() as session:
+        row = _fill(model, **keys)
+        session.add(row)
+        session.commit()
+        row_id = row.id
+    refused = _delete(client, card)
+    assert refused.status_code == 422 and "КБ1" in refused.json()["detail"]
+    with sessions() as session:
+        session.delete(session.get(model, row_id))
+        session.commit()
+    assert _delete(client, card).status_code == 200
+
+
+def test_leftover_drafts_go_with_the_card_and_a_final_assembly_result_holds_it(env):
+    from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
+    from app.modules.techcards.generator_drafts_infrastructure import GeneratorDraftRow
+
+    client, sessions = env
+    card = _create(client)
+    with sessions() as session:
+        session.add(_fill(AssemblyDraftRow, project="621К.2", item_index="КБ1", status="final", drawing_document_id=None))
+        session.commit()
+    refused = _delete(client, card)
+    assert refused.status_code == 422 and "итог сборки" in refused.json()["detail"]
+    with sessions() as session:
+        for row in session.scalars(select(AssemblyDraftRow)):
+            row.status = "draft"
+        session.commit()
+    gen = {}
+    with sessions() as session:
+        from app.modules.identity.infrastructure import IdentityUserRow
+        user = _fill(IdentityUserRow)
+        session.add(user)
+        session.flush()
+        session.add(_fill(GeneratorDraftRow, user_id=user.id, project="621К.2", item_index="КБ1", payload={}))
+        session.commit()
+    assert _delete(client, card).status_code == 200
+    with sessions() as session:
+        assert session.scalars(select(AssemblyDraftRow)).first() is None
+        assert session.scalars(select(GeneratorDraftRow)).first() is None
+        event_row = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "techcards.project_card_deleted")).one()
+    assert event_row.details["черновики сборки"] == "1" and "manual_operation_keys" in event_row.details["было"]

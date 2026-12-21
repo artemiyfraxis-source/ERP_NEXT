@@ -986,6 +986,7 @@ it("L16: a never-built card reads «Не собрана» with its preset; КБ 
   const rows = within(table).getAllByRole("row").slice(1);
   expect(within(rows[0]).getAllByRole("cell").slice(0, 4).map((cell) => cell.textContent)).toEqual(["33МФ.2", "КБ1", "Стойка питания", "Не собрана"]);
   expect(within(rows[1]).getAllByRole("cell").slice(0, 4).map((cell) => cell.textContent)).toEqual(["33МФ.2", "КБ2", "Жгут сети", "Черновик"]);
+  expect(within(rows[0]).getByText("Не собрана").closest("[data-tone]")).toHaveAttribute("data-tone", "neutral");
   fireEvent.click(screen.getByRole("button", { name: /Не собрана · 1/ }));
   expect(rowNames()).toEqual(["33МФ.2 КБ1"]);
   fireEvent.click(screen.getByRole("button", { name: /Не собрана · 1/ }));
@@ -1050,5 +1051,8 @@ it("L16: saved column layouts keep working — a layout saved before the «КБ�
   window.history.replaceState({}, "", "/?section=techcards");
   render(<TechcardsPage principal={engineer} view="projects" />);
   await screen.findByText("КБ1");
-  expect(within(screen.getByRole("table")).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(expect.arrayContaining(["КБ"]));
+  const heads = within(screen.getByRole("table")).getAllByRole("columnheader").map((head) => head.textContent);
+  // Новая колонка встаёт рядом с «Проект», перед «Изделие»; сохранённые порядок и скрытые колонки целы.
+  expect(heads.slice(0, 3)).toEqual(["Проект", "КБ", "Изделие"]);
+  expect(heads).not.toContain("Ревизия");
 });

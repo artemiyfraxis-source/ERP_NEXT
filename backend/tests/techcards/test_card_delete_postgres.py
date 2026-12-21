@@ -16,7 +16,6 @@ from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from app.modules.techcards import application
 from app.modules.techcards.application import (
     ChangeProjectTechcardCommand, CreateProjectTechcardCommand, RebuildProjectTechcardCommand, create_project_techcard,
     delete_project_techcard, rebuild_project_techcard,
@@ -25,6 +24,12 @@ from app.modules.techcards.infrastructure import (
     ProjectTechcardRow, SqlAlchemyTechcardRepository, SqlAlchemyTechcardsUnitOfWork,
 )
 from app.shared.persistence import create_schema
+from app.modules.fulfillment.domain import KitReserve
+from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
+from app.modules.production.domain import ProductionOperation, ProductionTask
+from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.techcards.project_cards import TechcardValidationError
+from decimal import Decimal
 from tests.factories import Actor
 
 NOW = datetime(2026, 12, 21, 9, 0)
@@ -73,9 +78,10 @@ def test_a_delete_holding_the_project_lock_beats_a_waiting_build_and_leaves_no_r
     real = SqlAlchemyTechcardRepository.delete_card
 
     def delete_then_wait(self, current):
-        real(self, current)  # the project lock and the DELETE are taken; the commit has not happened yet
+        result = real(self, current)  # the project lock and the DELETE are taken; the commit has not happened yet
         locked.set()
         assert release.wait(15)
+        return result
 
     monkeypatch.setattr(SqlAlchemyTechcardRepository, "delete_card", delete_then_wait)
     outcome: dict[str, object] = {}
@@ -111,3 +117,66 @@ def test_a_delete_holding_the_project_lock_beats_a_waiting_build_and_leaves_no_r
     assert isinstance(outcome["build"], StaleDataError)
     with pg_sessions() as session:
         assert session.scalars(select(ProjectTechcardRow)).first() is None
+
+
+def _card(pg_sessions, actor):
+    return create_project_techcard(CreateProjectTechcardCommand(
+        project="621К.2", item_index="КБ1", product_name="Жгут", source_calculation="", deadline=None, actor=actor, now=NOW,
+    ), SqlAlchemyTechcardsUnitOfWork(pg_sessions))
+
+
+def _reserve(sessions, added, release):
+    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
+        uow.kit_reserves.add(KitReserve(
+            id=uuid4(), project="621к.2", item_index="КБ1", article="A", lot_id=uuid4(), warehouse="ЦАР", grn="G",
+            package="", unit="шт", quantity=Decimal(1), created_at=NOW, created_by="t"))
+        uow.session.flush()
+        added.set()
+        assert release.wait(15)
+        uow.commit()
+
+
+def _task(sessions, added, release):
+    operation = ProductionOperation.create(position=1, code="OP", stage="Резка", description="", seconds_per_unit=Decimal(1),
+                                           setup_seconds=Decimal(0), quantity=1)
+    task = ProductionTask.create(
+        number="ПЗ-1", source_idempotency_key="k", source_fingerprint="f", project="621К.2", item="КБ1", name="Жгут", quantity=1,
+        fulfillment_request_id=None, deadline=None, launched_by="t", operations=(operation,), created_at=NOW)
+    with SqlAlchemyProductionUnitOfWork(sessions) as uow:
+        uow.production.add(task)
+        uow.session.flush()
+        added.set()
+        assert release.wait(15)
+        uow.commit()
+
+
+@pytest.mark.parametrize("holder", [_reserve, _task], ids=["kit-reserve", "production-task"])
+def test_a_holder_created_in_parallel_is_never_orphaned_by_the_delete(pg_sessions, holder):
+    """The holder's writer holds the project lock before it flushes; the delete waits for it, then sees the holder
+    and refuses. Never a deleted card with a holder created «between» the check and the DELETE."""
+    actor = Actor(id=uuid4(), name="Тест", department="")
+    card = _card(pg_sessions, actor)
+    added, release = threading.Event(), threading.Event()
+    outcome: dict[str, object] = {}
+    writer = threading.Thread(target=holder, args=(pg_sessions, added, release))
+    writer.start()
+    assert added.wait(15)
+
+    def delete():
+        try:
+            delete_project_techcard(ChangeProjectTechcardCommand(
+                card_id=card.id, expected_version=card.version, actor=actor, now=NOW), SqlAlchemyTechcardsUnitOfWork(pg_sessions))
+            outcome["delete"] = "ok"
+        except Exception as error:  # noqa: BLE001
+            outcome["delete"] = error
+
+    deleter = threading.Thread(target=delete)
+    deleter.start()
+    deleter.join(1.0)
+    assert deleter.is_alive(), "the delete must wait for the project lock held by the holder's writer"
+    release.set()
+    writer.join(20)
+    deleter.join(20)
+    assert isinstance(outcome["delete"], TechcardValidationError)
+    with pg_sessions() as session:
+        assert session.get(ProjectTechcardRow, card.id) is not None
