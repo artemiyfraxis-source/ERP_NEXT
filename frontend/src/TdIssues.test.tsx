@@ -307,7 +307,7 @@ it("the first issue asks no notice", async () => {
 
 it("print buttons call the print functions", async () => {
   mount([issue()]);
-  fireEvent.click(await screen.findByRole("button", { name: "Печать комплекта ТД" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Печать комплекта ТД (ЕСТД)" }));
   await waitFor(() => expect(openTdKitPrint).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByRole("button", { name: "Печать СТО" }));
   await waitFor(() => expect(openStoPrint).toHaveBeenCalledTimes(1));
@@ -330,12 +330,19 @@ it("document print buttons are hidden without the «print» right and shown with
   setRightsPrincipal(asPrincipal({ print: "view" }));
   mount([issue({ status: "active", status_label: "действует" })]);
   expect(await screen.findByText("ФРАК.60185.00001")).toBeInTheDocument();
-  for (const name of ["Печать СТО", "Печать комплекта ТД", "Сопроводительный лист"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  for (const name of ["Печать СТО", "Печать комплекта ТД (ЕСТД)", "Сопроводительный лист"]) expect(screen.queryByRole("button", { name })).toBeNull();
 });
 
 it("«print» on edit shows the document print buttons", async () => {
   setRightsPrincipal(asPrincipal({ print: "edit" }));
   mount([issue({ status: "active", status_label: "действует" })]);
-  expect(await screen.findByRole("button", { name: "Печать комплекта ТД" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Печать комплекта ТД (ЕСТД)" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Печать СТО" })).toBeInTheDocument();
+});
+
+it("TC-05 (обход 21.12): an annulled issue offers no kit or route-sheet print and says why", async () => {
+  mount([issue({ status: "annulled", status_label: "аннулирован" })]);
+  expect(await screen.findByText("Выпуск аннулирован — не печатается")).toBeInTheDocument();
+  for (const name of ["Печать комплекта ТД (ЕСТД)", "Сопроводительный лист"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  expect(screen.getByRole("button", { name: "Печать СТО" })).toBeInTheDocument();  // the standard is not the issue
 });
