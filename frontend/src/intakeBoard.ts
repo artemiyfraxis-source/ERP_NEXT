@@ -54,7 +54,7 @@ export type Role = "manager" | "warehouse";
 export interface Todo { manager: string[]; warehouse: string[] }
 export interface Pill { text: string; tone: "ok" | "warn" | "info" | "wait" }
 /** Строка списка КБ на карточке: «КБ1 | 500 шт | ГРН | можно упаковать». */
-export interface KbRow { index: string; name: string; qty: string; grns: string[]; pill: Pill | null; note?: string }
+export interface KbRow { index: string; name: string; qty: string; grns: string[]; pill: Pill | null; note?: string; /** «недобор 994»: заявка просит больше, чем набрано. */ short?: string }
 
 export interface BoardCard {
   id: string;
@@ -121,7 +121,20 @@ export function distinctKbNames(names: string[]): string[] {
   // Одно имя целиком — начало другого («Кабельная сборка» и «Кабельная сборка RG58»): различать нечего, имена как есть.
   if (words.some((list) => shared >= list.length)) return names;
   const rest = words.map((list) => list.slice(shared).join(" ").replace(/^[\s,.;:—–-]+/, ""));
-  return shared && rest.every(Boolean) ? rest.map((text) => `…${text}`) : names;
+  const cut = Boolean(shared) && rest.every(Boolean);
+  return cutCommonDesignation(cut ? rest : names.map((name) => name.trim()), cut);
+}
+
+/** Обозначения вида «БЦТС.002.01.03400.22.203.00» / «…22.208.00» различаются в хвосте, который обрезает многоточие карточки:
+ *  общее начало первого слова (до «.» или «-», не меньше 4 знаков и с точкой — это обозначение, а не «1225-01») заменяется на «…». */
+function cutCommonDesignation(texts: string[], already: boolean): string[] {
+  const first = texts.map((text) => text.split(/\s+/)[0]);
+  let at = 0;
+  while (first.every((word) => at < word.length && word[at] === first[0][at])) at += 1;
+  const boundary = Math.max(first[0].lastIndexOf(".", at - 1), first[0].lastIndexOf("-", at - 1));
+  const keep = boundary + 1;
+  if (keep < 4 || !first[0].slice(0, keep).includes(".") || first.some((word) => word.length <= keep)) return already ? texts.map((text) => `…${text}`) : texts;
+  return texts.map((text) => `…${text.slice(keep)}`);
 }
 
 /** Строка КБ: одна — с полным коротким именем, до трёх — «КБ1 Имя, КБ2 Имя», остальные — «и ещё N». */
@@ -357,7 +370,8 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
     if (!stage || stage === "waiting" || stage === "production" || stage === "ready") continue;
     if (stage === "shipped" && !recentShipment(shipment, now)) continue;
     const projects = [...new Set(shipment.lines.map((line) => line.project))];
-    const kbs = shipment.lines.filter((line) => num(line.picked) > 0 || shipment.lines.every((other) => !(num(other.picked) > 0)));
+    // Строка с недобором остаётся на карточке, даже если в неё ничего не набрано: недобор виден, а не спрятан.
+    const kbs = shipment.lines.filter((line) => num(line.picked) > 0 || num(line.shortage) > 0 || shipment.lines.every((other) => !(num(other.picked) > 0)));
     const column: ColumnId = stage === "accepted" ? "accepted" : stage;
     const closed = shipment.status === "Закрыта";
     const delivery = deliveryText(shipment);
@@ -411,6 +425,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
     const shown = column === "shipped" ? [] : kbs;
     const kbRows: KbRow[] = shown.map((line, index) => ({
       index: `${projects.length > 1 ? `${line.project} ` : ""}${line.item_index}`, name: line.name, qty: qtyText(num(line.picked), line.unit), grns: lineGrns(line), pill,
+      ...(num(line.shortage) > 0 && column !== "shipped" ? { short: `недобор ${formatNumber(num(line.shortage))}` } : {}),
       ...(column === "to_ship" && index === 0 ? { note: [delivery, shipment.upd_number ? `УПД № ${shipment.upd_number}` : ""].filter(Boolean).join(" · ") } : {}),
     }));
     cards.push({

@@ -269,3 +269,11 @@ it("warns on the screen when a carrier or address is typed with «Самовыв
   fireEvent.change(screen.getByLabelText("Адрес доставки"), { target: { value: "Тула" } });
   expect(screen.getByText("Самовывоз: перевозчик и адрес не сохраняются")).toBeTruthy();
 });
+
+it("INT-07: a request far above the stock says how much is on stock, how much will be taken and what is missing; «В отправках» is a column", async () => {
+  await open();
+  expect(screen.getByRole("columnheader", { name: "В отправках" })).toBeTruthy();
+  fill("Отгрузить КБ1", "999");
+  expect(screen.getByText("на складе 60 — наберём 60, не хватает 939")).toBeTruthy();
+  expect(screen.queryByText("нет нигде")).toBeNull();
+});

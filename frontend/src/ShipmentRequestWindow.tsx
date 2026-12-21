@@ -184,7 +184,8 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   const pill = (plan: RowPlan) => {
     if (plan.qty > 0 && plan.shortage === 0) return <span className="pill ok">{stockPill}</span>;
     if (plan.shortage > 0 && lotsFailed) return <span className="pill warn">не удалось проверить склад без заказа</span>;
-    if (plan.shortage > 0 && plan.freeTotal > 0) return <span className="pill warn">на складе нет — ниже есть {show(plan.freeTotal)} без заказа</span>;
+    if (plan.shortage > 0 && plan.freeTotal > 0) return <span className="pill warn">{plan.remaining > 0 ? `на складе ${show(plan.remaining)}` : "на складе нет"} — ниже есть {show(plan.freeTotal)} без заказа</span>;
+    if (plan.shortage > 0 && plan.remaining > 0) return <span className="pill warn">на складе {show(plan.remaining)} — наберём {show(plan.remaining)}, не хватает {show(plan.shortage)}</span>;
     if (plan.shortage > 0) return <span className="pill warn">нет нигде</span>;
     return plan.remaining > 0 ? <span className="pill ok">{stockPill}</span> : <span className="pill wait">в работе в цехе</span>;
   };
@@ -221,10 +222,10 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
       </div>
       <h3 className="ship-req-title">Позиции заказа</h3>
       {!goods ? <div className="empty">Загрузка…</div> : !chosen ? <div className="empty">Выберите проект — покажем его КБ.</div> : <div className="table-scroll"><table className="ship-lines">
-        <thead><tr><th>КБ</th><th>Наименование</th><th className="num">В заказе</th><th className="num">Уже отгружено</th><th className="num">На складе</th><th className="num">Отгрузить</th><th>Что будет</th></tr></thead>
+        <thead><tr><th>КБ</th><th>Наименование</th><th className="num">В заказе</th><th className="num">Уже отгружено</th><th className="num">В отправках</th><th className="num">На складе</th><th className="num">Отгрузить</th><th>Что будет</th></tr></thead>
         <tbody>{plans.map((plan) => <tr key={plan.good.id}>
           <td><strong>{plan.good.item_index}</strong></td><td className="ship-name">{plan.good.name}</td>
-          <td className="num">{plan.good.ordered}</td><td className="num">{plan.good.sent}</td><td className="num">{plan.good.remaining}</td>
+          <td className="num">{plan.good.ordered}</td><td className="num">{plan.good.sent}</td><td className="num">{(plan.good as FinishedGood & { in_shipments?: string }).in_shipments ?? "0"}</td><td className="num">{plan.good.remaining}</td>
           <td className="num"><input className={rowProblem(plan.good) ? "ship-qty invalid" : "ship-qty"} aria-label={`Отгрузить ${plan.good.item_index}`} aria-invalid={rowProblem(plan.good) ? true : undefined} type="text" inputMode="decimal" autoComplete="off" value={quantities[plan.good.id] ?? ""}
             onChange={(event) => setQuantities({ ...quantities, [plan.good.id]: event.target.value })} />
             {rowProblem(plan.good) && <small className="tone-danger ship-row-error" role="alert">{rowProblem(plan.good)}</small>}</td>
