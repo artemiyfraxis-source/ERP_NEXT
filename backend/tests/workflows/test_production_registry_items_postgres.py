@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.infrastructure import (
-    ProductionBoxRow, ProductionOperationRow, ProductionQcReviewRow, ProductionSerialRow, ProductionVswrMeasurementRow,
+    ProductionBoxRow, ProductionOperationRow, ProductionQcReviewRow, ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow,
     SqlAlchemyProductionReadUnitOfWork,
 )
 from app.modules.production.traceability import SerialStatus, otk_accepted_status
@@ -258,8 +258,8 @@ def test_paging_and_a_fixed_number_of_statements_per_page(api, monkeypatch):
     assert not set(_numbers(first)) & set(_numbers(second))
     reads: list = []
     original = qc_items_api.withheld_serials
-    monkeypatch.setattr(qc_items_api, "withheld_serials", lambda factory, techcards, task_ids, only=None: (
-        reads.append(len(task_ids)), original(factory, techcards, task_ids, only))[1])
+    monkeypatch.setattr(qc_items_api, "withheld_serials", lambda factory, techcards, task_ids, only=None, cache=None: (
+        reads.append(len(task_ids)), original(factory, techcards, task_ids, only, cache))[1])
     api.statements.clear()
     api.items(limit=4)
     few, few_tasks = len(api.statements), sum(reads)
@@ -351,13 +351,14 @@ def _fail(session, serial_id, inspector, attempt=1):
         remeasure_reason="повторный замер" if attempt > 1 else None))
 
 
-def _progress_by_position(factory, task, control):
+def _progress_by_position(factory, task, control, otk=None):
     """Прежний `_vswr_progress` (до REG-CARD): изделие задания — запросом на каждую позицию. Эталон для сравнения."""
     from app.modules.production.vswr import VswrVerdict, list_vswr_for_task, verdict_name
     from app.workflows.coax_vswr_api import _num
 
     latest = {item.serial_id: item for item in list_vswr_for_task(task.id, factory())}
-    required = [position for position in range(1, task.quantity + 1) if vswr_in_sample(control, position)]
+    required = [position for position in range(1, task.quantity + 1)
+                if (otk.measured(control, position) if otk is not None else vswr_in_sample(control, position))]
     units, measured = [], 0
     with factory() as uow:
         for position in range(1, task.quantity + 1):
@@ -402,10 +403,16 @@ def test_vswr_progress_reads_the_task_items_in_one_query_with_the_same_result(ap
     small = made("ПЗ-0811", ["В работе"] * 6)                       # 4-я и 6-я позиции не мерились
     cancelled = made("ПЗ-0812", ["В работе"] * 4, status="Отменено")
     big = made("ПЗ-0813", ["В работе"] * 60)
-    for task in (small, cancelled, big):
-        new = qc_plan_api._vswr_progress(factory, task, control, {}, None)
-        old = _progress_by_position(factory, task, control)
-        assert {key: new[key] for key in ("total", "measured", "failed", "units")} == old, task
+    # Количество задания уменьшили, изделия за ним остались (и одно из них мерили: позиция 5 — годный, 6 — не мерян).
+    reduced = SimpleNamespace(id=small.id, quantity=4)
+    # Ветка «Контроля ОТК» (`otk` есть): мерить — нечётные позиции.
+    otk = SimpleNamespace(measured=lambda _control, position: position % 2 == 1)
+    for task, state in ((small, None), (cancelled, None), (big, None), (reduced, None), (small, otk), (big, otk), (reduced, otk)):
+        new = qc_plan_api._vswr_progress(factory, task, control, {}, state)
+        old = _progress_by_position(factory, task, control, state)
+        assert {key: new[key] for key in ("total", "measured", "failed", "units")} == old, (task, state)
+    assert [unit["position"] for unit in qc_plan_api._vswr_progress(factory, reduced, control, {}, None)["units"]] == [1, 2]
+    assert qc_plan_api._vswr_progress(factory, small, control, {}, otk)["total"] == 3
     assert [unit["verdict"] for unit in qc_plan_api._vswr_progress(factory, small, control, {}, None)["units"]] == ["pass", "fail", "fail"]
     api.statements.clear()
     qc_plan_api._vswr_progress(factory, small, control, {}, None)
@@ -448,3 +455,77 @@ def test_passport_can_be_issued_only_after_a_qc_decision_and_never_without_a_pas
     # Карточка КБ отвечает так же.
     card = {row["factory_number"]: row["passport_state"] for row in api.card("КБ21")["rows"]}
     assert card == {number: row["passport_state"] for number, row in rows.items() if row["item"] == "КБ21"}
+
+
+def _big_kb(session, item, tasks, per_task, base):
+    """КБ на `tasks` заданий по `per_task` изделий: в каждом задании — принятые коробкой ОТК без паспорта («Принято ОТК»),
+    принятые попыткой с годным замером, принятые попыткой без замера (удержаны), негодный замер, брак, в работе."""
+    inspector = _inspector(session)
+    statuses = ["Принято ОТК"] * (per_task // 2) + ["Брак"] * 2 + ["В работе"] * (per_task - per_task // 2 - 2)
+    for n in range(tasks):
+        ids = _task(session, f"ПЗ-{base + n}", item, "Запущено", statuses, first_k=1 + n * per_task)
+        at = per_task // 2 + 2
+        _accept(session, ids[at], inspector)
+        _measure(session, ids[at], inspector)
+        _accept(session, ids[at + 1], inspector)           # удержан: задание мерят, своего замера нет
+        _fail(session, ids[at + 2], inspector)
+        _measure(session, ids[0], inspector)
+    session.commit()
+
+
+def test_kb_card_costs_the_same_statements_for_3_or_10_tasks_and_600_or_2000_items(api):
+    """Цена всего запроса карточки КБ (страница 200) не растёт с заданиями и изделиями КБ: удержанные — пакетом по всем
+    заданиям (`withheld_serials` → `_withheld_batch`), ответ «ждёт ли паспорт» — только изделиям страницы, ЭТК — раз на
+    ЭТК за запрос. Раньше карточка брала все принятые коробкой изделия КБ без паспорта и читала правило задание за
+    заданием (4+ запроса и ЭТК на задание)."""
+    with Session(api.db) as session:
+        _big_kb(session, "КБ31", 3, 200, 3100)
+        _big_kb(session, "КБ32", 10, 200, 3200)
+    counts = {}
+    for item in ("КБ31", "КБ32"):
+        for offset in (0, 400):
+            api.statements.clear()
+            started = time.perf_counter()
+            card = api.card(item, limit=200, offset=offset)
+            spent = time.perf_counter() - started
+            assert len(card["rows"]) == 200
+            counts[(item, offset)] = len(api.statements)
+            print(f"\n/registry/kb {item} ({card['items']} items, {len(card['tasks'])} tasks), offset {offset}: "
+                  f"{len(api.statements)} SQL statements, {spent * 1000:.0f} ms ({api.db.dialect.name})")
+    assert counts[("КБ32", 0)] == counts[("КБ31", 0)], counts
+    assert counts[("КБ32", 400)] == counts[("КБ31", 400)], counts
+    assert max(counts.values()) <= 40, counts
+    # Ответ тот же, что у «По изделиям»: удержанный — «waiting», принятый с годным замером — «ready».
+    rows = {row["factory_number"]: row for row in api.card("КБ32", q="КБ32.10", limit=50)["rows"]}
+    flat = {row["factory_number"]: row for row in api.items(q="КБ32.10", limit=100)["rows"]}
+    for number, row in rows.items():
+        _same(flat[number], row)
+    assert rows["FRX.831К.1.КБ32.104"]["passport_state"] == "waiting" and rows["FRX.831К.1.КБ32.104"]["vswr_gap"]
+    assert rows["FRX.831К.1.КБ32.103"]["passport_state"] == "ready"
+
+
+@pytest.mark.parametrize("only_page", [True, False])
+def test_withheld_in_one_batch_answers_like_task_by_task(api, only_page):
+    """`withheld_serials` пакетом (`_withheld_batch`) отвечает так же, как прежнее чтение задание за заданием
+    (`_withheld_by_task`): удержанные, принятые коробкой, без замера, с негодным замером, ЭТК не прочитана."""
+    from app.workflows import qc_items_api
+
+    with Session(api.db) as session:
+        _big_kb(session, "КБ33", 3, 20, 3300)
+        ids = list(session.scalars(select(ProductionSerialRow.id).join(ProductionTaskRow, ProductionTaskRow.id == ProductionSerialRow.task_id)
+                                   .where(ProductionTaskRow.item.in_(("КБ33", "КБ4")))))
+        task_ids = set(session.scalars(select(ProductionTaskRow.id).where(ProductionTaskRow.item.in_(("КБ33", "КБ4")))))
+    factory = lambda: SqlAlchemyProductionReadUnitOfWork(sessionmaker(api.db, expire_on_commit=False))  # noqa: E731
+    only = set(ids[::3]) if only_page else set(ids)
+    batch = qc_items_api.withheld_serials(factory, None, task_ids, only)
+    each = qc_items_api._withheld_by_task(factory, None, task_ids, only)
+    assert batch == each and batch
+
+    def broken(_techcards, _task):
+        raise RuntimeError("ЭТК недоступна")
+    original = qc_items_api._task_etk
+    qc_items_api._task_etk = broken
+    try:
+        assert qc_items_api.withheld_serials(factory, None, task_ids, only) == qc_items_api._withheld_by_task(factory, None, task_ids, only)
+    finally:
+        qc_items_api._task_etk = original

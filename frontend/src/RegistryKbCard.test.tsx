@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { KbCardWindow, itemColumns, itemsCountText, type KbLoader } from "./RegistryKbCard";
+import { KbCardWindow, excelName, itemColumns, itemsCountText, type KbLoader } from "./RegistryKbCard";
 import type { KbCard, KbPlan, KbQuery, RegistryGroup, RegistryItem } from "./productionRegistryApi";
 
 afterEach(() => {
@@ -208,4 +208,26 @@ it("exports the whole current selection of the КБ to Excel page by page, with 
   fireEvent.click(dialog.getByRole("button", { name: "Excel" }));
   expect(await dialog.findByText(/Excel выгружает не больше 20\s000: сузьте отбор/)).toBeInTheDocument();
   expect(clicked).toHaveBeenCalledTimes(1);
+});
+
+it("names the Excel file by КБ, period and selection, and refuses a file when the selection changed while paging", async () => {
+  expect(excelName({ project: "ЛКФТ.301", item: "КБ7" }, { q: "", status: "" })).toBe("Реестр изделий ЛКФТ.301 КБ7.xls");
+  expect(excelName({ project: "ЛКФТ.301", item: "КБ7" }, { q: "55", status: "", date_from: "2026-11-01", date_to: "2026-11-30" }))
+    .toBe("Реестр изделий ЛКФТ.301 КБ7 01.11.2026–30.11.2026 (отбор).xls");
+  expect(excelName({ project: "ЛКФТ.301", item: "КБ7" }, { q: "", status: "Брак", date_from: "2026-11-01" }))
+    .toBe("Реестр изделий ЛКФТ.301 КБ7 с 01.11.2026 (отбор).xls");
+  let shown = 1150;
+  const loadKb = vi.fn<KbLoader>(async (_group, _query, offset = 0, limit = 200) => {
+    const page = card(Array.from({ length: Math.max(Math.min(limit, shown - offset), 0) }, (_, index) => item(offset + index + 1)), { shown, offset, limit });
+    if (limit === 500) shown += 1;   // пока выгружаем, изделий КБ стало больше
+    return page;
+  });
+  vi.spyOn(URL, "createObjectURL").mockImplementation(() => "blob:x");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  const clicked = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  const { dialog } = open(loadKb);
+  await dialog.findByText(/^Изделий 1\s150 · показано 200$/);
+  fireEvent.click(dialog.getByRole("button", { name: "Excel" }));
+  expect(await dialog.findByText("Данные менялись во время выгрузки — повторите")).toBeInTheDocument();
+  expect(clicked).not.toHaveBeenCalled();
 });

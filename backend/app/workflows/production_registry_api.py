@@ -256,7 +256,8 @@ def _held(uow_factory, techcards, *, project: str | None = None, item: str | Non
 
 
 def _held_reasons(uow_factory, techcards, *, project: str | None = None, item: str | None = None,
-                  with_box: bool = False) -> tuple[frozenset[UUID], dict[UUID, str], frozenset[UUID], frozenset[UUID]]:
+                  with_box: bool = False, etk_cache: dict[tuple, Any] | None = None,
+                  ) -> tuple[frozenset[UUID], dict[UUID, str], frozenset[UUID], frozenset[UUID]]:
     """(удержанные — статус «Принято ОТК» не получают; {изделие: почему} по всем проверенным; проверенные изделия;
     задания, чью ЭТК прочитали). `with_box` — заодно проверить у тех же заданий принятые коробкой изделия без паспорта
     (их паспорт «ждёт» по тому же правилу): ЭТК задания читается один раз на запрос."""
@@ -287,7 +288,7 @@ def _held_reasons(uow_factory, techcards, *, project: str | None = None, item: s
     if not pending:
         return frozenset(), {}, frozenset(), frozenset()
     checked = {serial_id for serial_id, _task_id in pending} | set(boxed)
-    withheld = withheld_serials(uow_factory, techcards, task_ids, checked)
+    withheld = withheld_serials(uow_factory, techcards, task_ids, checked, etk_cache)
     pending_ids = {serial_id for serial_id, _task_id in pending}
     return frozenset(key for key in withheld if key in pending_ids), withheld, frozenset(checked), frozenset(task_ids)
 
@@ -1042,7 +1043,8 @@ def _passport_state(row: dict[str, Any], withheld: dict[UUID, str]) -> tuple[str
 
 
 def _set_passport_states(rows: list[dict[str, Any]], uow_factory, techcards, reasons: dict[UUID, str],
-                         checked: frozenset[UUID], read_tasks: frozenset[UUID]) -> None:
+                         checked: frozenset[UUID], read_tasks: frozenset[UUID],
+                         etk_cache: dict[tuple, Any] | None = None) -> None:
     """Паспорт строк страницы (`passport_state`, `vswr_gap`) — по правилу окна изделия (удержанные замером КСВН — «ждёт»).
     Ответ нужен только строкам с решением ОТК без паспорта (не брак, не доработка, не отменённое): у заданий, чью ЭТК уже
     прочитал `_held_reasons` (`read_tasks`, проверены все их изделия с решением без паспорта — `checked`), он есть; ЭТК
@@ -1054,7 +1056,7 @@ def _set_passport_states(rows: list[dict[str, Any]], uow_factory, techcards, rea
     withheld = dict(reasons)
     if rest:
         withheld.update(withheld_serials(uow_factory, techcards, {UUID(row["task_id"]) for row in rest},
-                                         {UUID(row["serial_id"]) for row in rest}))
+                                         {UUID(row["serial_id"]) for row in rest}, etk_cache))
     for row in rows:
         row["passport_state"], row["vswr_gap"] = _passport_state(row, withheld)
 
@@ -1260,9 +1262,11 @@ def production_registry_kb(
     (поиск, статус, период), с результатами этих проверок — страницей: изделия заданий, затем архивные. Шапка — группа
     КБ без отбора; архив и штуки без номеров — у той же группы, что в списке (`_owner`)."""
     raw, key = (project, item), kit_stage_key(project, item)
-    # Удержанные замером КСВН и заодно ответ «ждёт ли паспорт» по всем изделиям КБ с решением ОТК без паспорта: ЭТК задания
-    # читается один раз на запрос (не на каждое задание КБ заново для паспорта страницы).
-    held, reasons, checked, read_tasks = _held_reasons(uow_factory, techcards, project=project, item=item, with_box=True)
+    # Удержанные замером КСВН — только принятые попыткой ОТК «В работе» без коробки (от них зависят статусы и шапка КБ);
+    # ответ «ждёт ли паспорт» — только изделиям страницы (`_set_passport_states`), не всем принятым коробкой изделиям КБ.
+    # ЭТК — раз на ЭТК за запрос (`etk_cache`), правило замера — пакетом по всем заданиям (`withheld_serials`).
+    etk_cache: dict[tuple, Any] = {}
+    held, reasons, checked, _read = _held_reasons(uow_factory, techcards, project=project, item=item, etk_cache=etk_cache)
     with uow_factory() as uow:
         session = uow.session
         goods = _goods_by_kb(session)
@@ -1330,7 +1334,7 @@ def production_registry_kb(
     header = _group(project, item, list(own.values()), dict(whole), entry, extra, "", whole_parts or None,
                     quantity=int(entry["row"].ordered or 0) if not own and entry is not None else None, conflict=conflict)
     # Паспорт строк страницы — по правилу окна изделия; читаются только изделия страницы (в КБ их может быть 50 000).
-    _set_passport_states(rows, uow_factory, techcards, reasons, checked, read_tasks)
+    _set_passport_states(rows, uow_factory, techcards, reasons, checked, frozenset(), etk_cache)
     return {**header, "shown": shown, "plan": plan, "plan_error": plan_error, "columns": columns, "rows": rows,
             "offset": offset, "limit": limit}
 
@@ -1400,7 +1404,8 @@ def production_registry_items(
     первыми), один SQL — штуки по статусам для вкладок (без отбора статуса); подробности строк страницы — `_items`
     кусками по IN. `total` — строк под отбором со статусом."""
     wanted_project = _fold(project.strip())
-    held, reasons, checked, read_tasks = _held_reasons(uow_factory, techcards, with_box=True)
+    etk_cache: dict[tuple, Any] = {}
+    held, reasons, checked, read_tasks = _held_reasons(uow_factory, techcards, with_box=True, etk_cache=etk_cache)
     with uow_factory() as uow:
         session = uow.session
         goods = _goods_by_kb(session)
@@ -1494,6 +1499,6 @@ def production_registry_items(
         result.append({**details[row.serial_id], "status": row.status, "derived": bool(row.derived), "no_qc": bool(row.no_qc),
                        "accepted_by": "review" if row.by_review else "box" if row.qc_ok else None,
                        "awaiting_vswr": bool(row.awaiting_vswr)})
-    _set_passport_states(result, uow_factory, techcards, reasons, checked, read_tasks)
+    _set_passport_states(result, uow_factory, techcards, reasons, checked, read_tasks, etk_cache)
     return {"rows": result, "total": total, "counts": counts, "offset": offset, "limit": limit,
             "exact": hit is not None and hit.key is not None}

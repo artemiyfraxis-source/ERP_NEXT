@@ -203,8 +203,12 @@ export function utf16(text: string) {
   return bytes;
 }
 
-/** Отбор изделий карточки КБ: свой поиск и статус карточки (сервер ищет по всем изделиям КБ, не по загруженной странице). */
-export interface KbQuery { q: string; status: "" | RegistryStatus }
+/** Отбор изделий карточки КБ: свой поиск и статус карточки (сервер ищет по всем изделиям КБ, не по загруженной странице);
+ *  период и «Отменённые задания» — снимок отбора списка в момент открытия карточки (список под ней их уже не меняет). */
+export interface KbQuery {
+  q: string; status: "" | RegistryStatus;
+  date_from?: string; date_to?: string; cancelled?: boolean;
+}
 
 export function registryQuery(filters: RegistryFilters, offset = 0, limit = REGISTRY_PAGE): string {
   const params = new URLSearchParams();

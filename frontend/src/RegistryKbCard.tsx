@@ -203,7 +203,7 @@ export interface KbMore { busy: boolean; error: string; load: () => void }
 
 /** Карточка КБ страницами: первая страница по отбору карточки, следующие дописываются к строкам (подгрузка при прокрутке);
  *  новый отбор — снова с первой, шапка КБ (вся КБ, без отбора) остаётся на месте, пока идёт ответ. */
-export function useKb(group: RegistryGroup, loadKb: KbLoader, initial: KbQuery) {
+export function useKb(group: RegistryGroup, loadKb: KbLoader, initial: KbQuery, stamp = 0) {
   const [query, setQuery] = useState<KbQuery>(initial);
   const [card, setCard] = useState<KbCard | null>(null);
   const [error, setError] = useState("");
@@ -219,7 +219,7 @@ export function useKb(group: RegistryGroup, loadKb: KbLoader, initial: KbQuery) 
       .catch((reason) => { if (mine === ticket.current) setError(failureText(reason, "Изделия КБ не загрузились")); })
       .finally(() => { if (mine === ticket.current) setLoading(false); });
     return () => { ticket.current++; };
-  }, [group.project, group.item, loadKb, query.q, query.status]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [group.project, group.item, loadKb, query.q, query.status, stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   function load() {
     if (!card || busy || loading) return;
     const mine = ticket.current;
@@ -230,6 +230,14 @@ export function useKb(group: RegistryGroup, loadKb: KbLoader, initial: KbQuery) 
       .finally(() => { if (mine === ticket.current) setBusy(false); });
   }
   return { card, error, loading, query, setQuery, more: { busy, error: moreError, load } satisfies KbMore };
+}
+
+/** «01.11.2026 — 30.11.2026» / «с 01.11.2026» / «по 30.11.2026» / "" — период отбора карточки словами. */
+export function scopePeriod(query: Pick<KbQuery, "date_from" | "date_to">): string {
+  const from = query.date_from ? formatDay(query.date_from) : "";
+  const to = query.date_to ? formatDay(query.date_to) : "";
+  if (from && to) return `${from} — ${to}`;
+  return from ? `с ${from}` : to ? `по ${to}` : "";
 }
 
 /** КБ знает только архивные номера (заданий нет): ОТК по ним не проводился — плана и «Проверено» нет. */
@@ -249,7 +257,7 @@ function Fact({ term, children, title }: { term: string; children: ReactNode; ti
 
 /** Шапка карточки одной полосой: факты КБ (задания, ЭТК, изделия, решение ОТК, паспорта) и склад готовой продукции. «Принято
  *  ОТК» — только решением ОТК (сервер, `accepted_qc`); то, что склад взял без решения ОТК, — отдельно, «Сдано без ОТК». */
-export function KbFacts({ card }: { card: KbCard }) {
+export function KbFacts({ card, query = { q: "", status: "" } }: { card: KbCard; query?: KbQuery }) {
   const archived = archiveOnly(card);
   const goods = card.goods;
   const tasks = card.tasks.map((task) => `${task.number}${task.cancelled ? " (отменено)" : ""}`).join(", ");
@@ -261,6 +269,8 @@ export function KbFacts({ card }: { card: KbCard }) {
   return <dl className="reg-facts">
     <div className="reg-facts-group" aria-label="КБ">
       <Fact term="Задания" title={taskTitle || undefined}><span className="reg-facts-tasks">{tasks || empty}</span></Fact>
+      {(scopePeriod(query) || query.cancelled) && <Fact term="Отбор списка" title="Период и «Отменённые задания» — отбор списка в момент открытия карточки">
+        {[scopePeriod(query) && `Период: ${scopePeriod(query)}`, query.cancelled && "с отменёнными"].filter(Boolean).join(" · ")}</Fact>}
       {card.tasks.length > 0 && <Fact term="Штук по заданиям"><span className="tnum">{counter(card.quantity)}</span></Fact>}
       {!card.no_serials && !archived && <Fact term="ЭТК">{etk || noPlanText(card)}</Fact>}
       {card.no_serials ? <Fact term="Изделий">без номеров</Fact> : <Fact term="Изделий"><span className="tnum">{counter(card.items)}</span></Fact>}
@@ -315,6 +325,12 @@ function cardColumns(card: KbCard, rows: RegistryItem[] = card.rows): DataColumn
   return itemColumns(card.columns, card.plan, revisions.size > 1);
 }
 
+/** Имя файла Excel карточки: КБ, период отбора, «(отбор)» — когда поиск или статус сузили КБ. */
+export function excelName(card: Pick<KbCard, "project" | "item">, query: KbQuery): string {
+  const period = scopePeriod(query);
+  return `Реестр изделий ${card.project} ${card.item}${period ? ` ${period.replace(/ — /, "–")}` : ""}${query.q || query.status ? " (отбор)" : ""}.xls`;
+}
+
 /** Excel карточки — вся текущая выборка КБ (поиск, статус, период), а не загруженные 200: страницами того же запроса по
  *  `EXPORT_PAGE`, ход на кнопке, отмена; больше `EXPORT_CAP` строк не выгружается — сказать, а не выгрузить часть. */
 export function useKbExport(group: RegistryGroup, loadKb: KbLoader, query: KbQuery) {
@@ -332,9 +348,15 @@ export function useKbExport(group: RegistryGroup, loadKb: KbLoader, query: KbQue
     try {
       let rows: RegistryItem[] = [];
       let total = card.shown;
+      let first: number | null = null;
       while (rows.length < total) {
         const page = await loadKb(group, query, rows.length, EXPORT_PAGE);
         if (mine !== ticket.current) return;
+        first ??= page.shown;
+        if (page.shown !== first) {   // изделия КБ менялись между страницами — неполный файл не отдаём
+          setNote("Данные менялись во время выгрузки — повторите");
+          return;
+        }
         total = page.shown;
         if (total > EXPORT_CAP) {
           setNote(`В выборке ${counter(total)} изделий — Excel выгружает не больше ${counter(EXPORT_CAP)}: сузьте отбор (поиск, статус)`);
@@ -349,7 +371,7 @@ export function useKbExport(group: RegistryGroup, loadKb: KbLoader, query: KbQue
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `Реестр изделий ${card.project} ${card.item}${query.q || query.status ? " (отбор)" : ""}.xls`;
+      link.download = excelName(card, query);
       link.click();
       URL.revokeObjectURL(url);
     } catch (reason) {
@@ -366,13 +388,13 @@ export function useKbExport(group: RegistryGroup, loadKb: KbLoader, query: KbQue
 }
 
 /** Вкладка «Изделия»: поиск и статус — запросом к серверу по всем изделиям КБ; следующие изделия — при прокрутке окна. */
-function KbItems({ card, loading, query, setQuery, more, openItem, period, excel }: {
-  card: KbCard; loading: boolean; query: KbQuery; setQuery: (query: KbQuery) => void; more: KbMore; openItem: OpenItem; period: string;
+function KbItems({ card, loading, query, setQuery, more, openItem, excel }: {
+  card: KbCard; loading: boolean; query: KbQuery; setQuery: (query: KbQuery) => void; more: KbMore; openItem: OpenItem;
   excel: ReturnType<typeof useKbExport>;
 }) {
   const archived = archiveOnly(card);
   const rows = loading ? [] : card.rows;
-  const filtered = Boolean(query.q || query.status || period);
+  const filtered = Boolean(query.q || query.status || query.date_from || query.date_to);
   const excelButton = excel.exporting
     ? <button type="button" className="secondary small" onClick={excel.cancel} title="Остановить выгрузку">
       Excel: {counter(excel.exporting.done)} из {counter(excel.exporting.total)} · Отменить</button>
@@ -443,14 +465,15 @@ type Tab = "items" | "plan";
 
 /** Карточка КБ: шапка (факты КБ и склад ГП), вкладки «Изделия» и «План ОТК»; одна прокрутка — окна (шапка таблицы
  *  изделий липнет к верху окна). */
-export function KbCardWindow({ group, loadKb, close, openItem, initial = { q: "", status: "" }, period = "" }: {
+export function KbCardWindow({ group, loadKb, close, openItem, initial = { q: "", status: "" }, stamp = 0 }: {
   group: RegistryGroup; loadKb: KbLoader; close: () => void; openItem: OpenItem;
-  /** Отбор списка, с которым карточку открыли: поиск и статус — в поле и вкладках карточки, их можно сбросить. */
+  /** Снимок отбора списка в момент открытия: поиск и статус — в поле и вкладках карточки (их можно сбросить), период и
+   *  «Отменённые задания» — в шапке; без них (открыли не из отобранного списка) — вся КБ без отменённых. */
   initial?: KbQuery;
-  /** Период списка словами («01.11.2026 — 30.11.2026»), если он задан: изделия карточки — за этот период. */
-  period?: string;
+  /** Меняется — карточка перечитывается с первой страницы (закрыли окно изделия). */
+  stamp?: number;
 }) {
-  const { card, error, loading, query, setQuery, more } = useKb(group, loadKb, initial);
+  const { card, error, loading, query, setQuery, more } = useKb(group, loadKb, initial, stamp);
   const excel = useKbExport(group, loadKb, query);
   const [tab, setTab] = useState<Tab>("items");
   const archived = card ? archiveOnly(card) : false;
@@ -463,7 +486,7 @@ export function KbCardWindow({ group, loadKb, close, openItem, initial = { q: ""
       {error && <div className="error-banner" role="alert">{error}</div>}
       {!error && !card && <p className="empty">Загрузка…</p>}
       {card && <>
-        <KbFacts card={card} />
+        <KbFacts card={card} query={query} />
         {card.no_serials ? <p className="empty">{NO_SERIALS_TEXT}: склад принял и отгрузил её по штукам, заданий и ОТК по номерам в ERP нет.</p> : <>
           {archived ? <p className="reg-card-note">{ARCHIVE_TEXT}.</p> : <div className="reg-card-tabs">
             <div className="seg-tabs" role="tablist" aria-label="Карточка КБ">
@@ -472,10 +495,9 @@ export function KbCardWindow({ group, loadKb, close, openItem, initial = { q: ""
               <button type="button" role="tab" aria-selected={tab === "plan"} className={tab === "plan" ? "on" : undefined} onClick={() => setTab("plan")}>
                 План ОТК {card.plan ? <span className="ship-tab-count">{card.plan.checks.length}</span> : <span className="ship-tab-count is-zero">нет</span>}</button>
             </div>
-            {period && tab === "items" && <span className="muted">Период списка: {period}</span>}
           </div>}
           {tab === "plan" && !archived ? <KbPlanTab card={card} />
-            : <KbItems card={card} loading={loading} query={query} setQuery={setQuery} more={more} openItem={openItem} period={period} excel={excel} />}
+            : <KbItems card={card} loading={loading} query={query} setQuery={setQuery} more={more} openItem={openItem} excel={excel} />}
         </>}
       </>}
     </section>
