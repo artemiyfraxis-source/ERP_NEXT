@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   productionApi,
   productionPlanApi,
@@ -87,10 +87,14 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     return { operations: operations.length, tasks: live.filter((task) => task.operations.some((operation) => !operation.operator_ids.length && operation.state !== "выполнена")).length };
   }, [tasks]);
 
+  const inflight = useRef(false);
+
   /** `inline` — запись из окна правки листа: отказ уходит окну (оно остаётся открытым), а не плашкой наверх. */
   async function addEvent(payload: Parameters<typeof productionPlanApi.addEvent>[0], inline = false) {
     // Окно правки не закрывается «как будто записано», пока идёт предыдущая запись.
-    if (busy) { if (inline) throw new Error(BUSY_TEXT); return; }
+    // Ссылка, а не `busy`: второе нажатие в том же такте видит прежнее состояние и прошло бы второй записью.
+    if (busy || inflight.current) { if (inline) throw new Error(BUSY_TEXT); return; }
+    inflight.current = true;
     setBusy(true);
     setError("");
     try {
@@ -100,6 +104,7 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
       if (inline) throw reason;
       setError(reason instanceof Error ? reason.message : "Запись в журнал не добавлена");
     } finally {
+      inflight.current = false;
       setBusy(false);
     }
   }

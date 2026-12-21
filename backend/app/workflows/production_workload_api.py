@@ -194,7 +194,10 @@ def compose_workload(
             "by_site": {site: _hours(hours) for site, hours in item.by_site.items()},
             "by_kind": kinds_of(by_kind),
             "ready": _iso(result.ready) if result and not unknown else None,
-            "status": "неполные нормы" if unknown else result.status if result else "нет часов",
+            # Прошедший срок — первым («не успевает» при любых нормах); неполные нормы — вторым признаком (PP-13).
+            "status": ("не успевает" if unknown and item.deadline and item.deadline < today
+                       else "неполные нормы" if unknown else result.status if result else "нет часов"),
+            **({"norms_incomplete": True} if unknown else {}),
             "slack_days": result.slack_days if result and not unknown else None,
             "order": order.get(item.project, len(order)),
             "kbs": [{
