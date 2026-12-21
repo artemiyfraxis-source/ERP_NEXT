@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date
 
-from .domain import RequestDraft, ValidationError, apply_draft_defaults
+from .domain import RequestDraft, ValidationError, apply_draft_defaults, check_storable
 
 
 def _day(value: date) -> str:
@@ -22,14 +22,10 @@ def _day(value: date) -> str:
 def check_new_draft(draft: RequestDraft, today: date) -> None:
     """``draft`` as filed; omitted dates take their defaults first (they always pass)."""
     filled = apply_draft_defaults(draft, today)
-    deadline, planned = filled.procurement_deadline, filled.planned_date
+    deadline = filled.procurement_deadline
     if deadline < today:
         raise ValidationError(f"срок закупки {_day(deadline)} уже прошёл — укажите сегодня ({_day(today)}) или позже")
-    if planned < deadline:
-        raise ValidationError(f"план. дата {_day(planned)} раньше срока закупки {_day(deadline)}")
-    for label, value in (("Цена", filled.price), ("Цена с НДС", filled.price_with_vat)):
-        if value is not None and value < 0:
-            raise ValidationError(f"{label} не может быть отрицательной")
+    check_storable(filled)  # planned date and prices: the rules every writer passes (domain, database 0268)
 
 
 def check_new_drafts(drafts: Sequence[RequestDraft], today: date) -> None:

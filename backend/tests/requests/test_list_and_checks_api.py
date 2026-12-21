@@ -77,8 +77,18 @@ class Lookup:
         self.stages = stages or {}
         self.covers = covers or {}
 
-    def stage_index(self):
-        return dict(self.stages)
+    def stage_aggregate(self):
+        """The same aggregate the real port builds over procurement lines, here from fixed stages."""
+        from sqlalchemy import Uuid, literal, select, union_all
+
+        rows = [(item, len(parts), parts.count("Жду счет"), parts.count("В оплату"),
+                 sum(part not in ("Готово", "Отменено") for part in parts), parts.count("Готово"))
+                for item, parts in ((item, stage.split(" / ")) for item, stage in self.stages.items())]
+        rows = rows or [(UUID(int=0), 0, 0, 0, 0, 0)]
+        names = ("lines", "invoice", "pay", "open", "done")
+        return union_all(*(select(literal(item, Uuid).label("request_id"),
+                                  *(literal(value).label(name) for name, value in zip(names, numbers)))
+                           for item, *numbers in rows)).subquery("stages")
 
     def stages_for(self, ids):
         return {item: self.stages[item] for item in ids if item in self.stages}

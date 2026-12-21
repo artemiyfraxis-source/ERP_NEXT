@@ -60,6 +60,7 @@ function retransferQuestion(row: RequestListRow): string {
   return [
     `Повторно в закупку: ${row.legacy_id} «${row.name}», заявка на ${row.quantity.replace(".", ",")} ${row.unit}.`,
     `Сейчас в закупке: ${row.procurement_lines || "строк нет"}.`,
+    ...(row.retransfer_failed ? [`Внимание: ${row.retransfer_failed}.`] : []),
     `Новой строкой уйдёт: ${row.retransfer_quantity} ${row.unit}. Продолжить?`,
   ].join("\n");
 }
@@ -332,7 +333,8 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     setBusy(true);
     setError("");
     try {
-      await requestsApi.handoff(ids, retransfer);
+      if (retransfer && target) await requestsListApi.retransfer(target.id, Boolean(target.retransfer_failed));
+      else await requestsApi.handoff(ids, retransfer);
       setNotice(
         retransfer
           ? `Повторно в закупку ушло ${target?.retransfer_quantity ?? ""} ${target?.unit ?? ""}: в закупке новая строка`.replace(/\s+:/, ":")

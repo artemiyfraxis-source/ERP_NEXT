@@ -22,6 +22,8 @@ export interface RequestListRow extends RequestRow {
   retransfer_reason?: string | null;
   /** The request's procurement lines: «"Отменено" 150 м, "В пути" 50 м». */
   procurement_lines?: string | null;
+  /** An earlier transfer never reached purchasing (the background job gave up): the repeat closes it, after a yes. */
+  retransfer_failed?: string | null;
 }
 
 export interface RequestListPage {
@@ -44,6 +46,12 @@ export const requestsListApi = {
     query.set("offset", String(params.offset));
     return api<RequestListPage>(`/api/requests?${query.toString()}`, { signal });
   },
+  /** «Повторно в закупку»; `replaceFailed` — the person confirmed closing a failed earlier transfer. */
+  retransfer: (requestId: string, replaceFailed: boolean) =>
+    api<{ accepted: unknown[] }>("/api/requests/handoff", {
+      method: "POST",
+      body: JSON.stringify({ request_ids: [requestId], retransfer: true, replace_failed: replaceFailed }),
+    }),
   /** «Из расчёта» without Google: the pasted ЗКП range plus the project the operator chose. */
   importParse: (grid: Array<Array<string | null>>, project: string) =>
     api<CalcImportPreview>("/api/requests/import/parse", {

@@ -19,8 +19,11 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    and_,
+    case,
     false,
     func,
+    literal,
     or_,
     select,
     update,
@@ -40,6 +43,7 @@ from app.shared.persistence import (
 )
 
 from .domain import Request, RequestStatus
+from .retransfer import PendingTransfer
 from .composition import CalcComposition, CompositionConflict
 
 
@@ -146,7 +150,7 @@ class RequestRow(Base):
     project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     purpose_project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     designation_project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
-    # Set only by migration 0268 on old rows that break a check above; the application never writes it.
+    # Set only by migration 0268 on old rows that break a check above; `add` drops it once such a row obeys them.
     legacy_unchecked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
     __mapper_args__ = {
@@ -180,6 +184,36 @@ class RequestDesignationRow(Base):
     creation_key: Mapped[str] = mapped_column(String(255), primary_key=True)
     purpose: Mapped[str] = mapped_column(String(128), primary_key=True)
     designation: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+
+
+def _preset_conditions(base, staged: bool) -> dict:
+    """The chips of «Заявки» in SQL, the same rules as `stages.presets_of` (tested against each other)."""
+    from .stages import CANCELLED, DONE, PRESETS
+
+    status = base.c.status
+    zero = literal(0)
+    lines = func.coalesce(base.c.lines, 0) if staged else zero
+    count = (lambda column: func.coalesce(column, 0)) if staged else (lambda column: zero)
+    has_lines = lines > 0
+    closed = or_(and_(has_lines, count(base.c.open if staged else None) == 0),
+                 and_(~has_lines, status.in_((DONE, CANCELLED))))
+    done = and_(closed, or_(count(base.c.done if staged else None) > 0, and_(~has_lines, status == DONE)))
+    conditions = {
+        "new": status == "Новый",
+        "in_work": and_(status == "В работе", ~closed),
+        "awaiting_invoice": count(base.c.invoice if staged else None) > 0,
+        "to_pay": count(base.c.pay if staged else None) > 0,
+        "done": done,
+        "cancelled": and_(closed, ~done),
+    }
+    assert list(conditions) == list(PRESETS)
+    return conditions
+
+
+def _obeys_checks(row: RequestRow) -> bool:
+    """The rules of 0268 (`ck_requests_*`): prices ≥ 0, planned date ≥ deadline."""
+    return ((row.price is None or row.price >= 0) and (row.price_with_vat is None or row.price_with_vat >= 0)
+            and row.planned_date >= row.procurement_deadline)
 
 
 def _designation_base(designation: str, purpose: str) -> str:
@@ -344,6 +378,8 @@ class SqlAlchemyRequestRepository:
         for column in RequestRow.__table__.columns:
             if column.name not in ("id", "legacy_unchecked"):
                 setattr(stored, column.name, getattr(row, column.name))
+        if stored.legacy_unchecked and _obeys_checks(stored):
+            stored.legacy_unchecked = False  # brought into line: the 0268 checks protect the row again
 
     def get(self, request_id: UUID) -> Request | None:
         row = self.session.get(RequestRow, request_id)
@@ -406,14 +442,31 @@ class SqlAlchemyRequestRepository:
         )
         return [_request_domain(row) for row in self.session.scalars(statement)]
 
-    def list_index(self, search: str = "") -> list[tuple[UUID, str]]:
-        """(id, own status) of every request in the search, newest first — the «Заявки» chips count over all of them."""
-        statement = (
-            select(RequestRow.id, RequestRow.status)
-            .where(*_search_filter(search))
-            .order_by(RequestRow.created_at.desc(), RequestRow.creation_index, RequestRow.id)
-        )
-        return [(row_id, status) for row_id, status in self.session.execute(statement)]
+    def list_page(
+        self, search: str, preset: str, limit: int, offset: int, stages=None,
+    ) -> tuple[list[UUID], int, dict[str, int], int]:
+        """«Заявки» (RQ-02/RQ-09): the page's ids, the total under ``preset``, the chip counts and «Все» — two
+        statements, whatever the number of requests. ``stages`` — Procurement's per-request aggregate of its lines
+        (columns request_id, lines, invoice, pay, open, done; `ProcurementLineStageLookup.stage_aggregate`); None —
+        nothing handed off is known, the request's own status stands."""
+        columns = [RequestRow.id, RequestRow.status, RequestRow.created_at, RequestRow.creation_index]
+        if stages is not None:
+            base = (select(*columns, stages.c.lines, stages.c.invoice, stages.c.pay, stages.c.open, stages.c.done)
+                    .outerjoin(stages, stages.c.request_id == RequestRow.id))
+        else:
+            base = select(*columns)
+        base = base.where(*_search_filter(search)).subquery()
+        conditions = _preset_conditions(base, stages is not None)
+        totals = self.session.execute(select(
+            func.count(), *(func.coalesce(func.sum(case((condition, 1), else_=0)), 0) for condition in conditions.values())
+        ).select_from(base)).one()
+        counts = dict(zip(conditions, (int(value) for value in totals[1:])))
+        chosen = conditions[preset] if preset else None
+        ids = list(self.session.scalars(
+            select(base.c.id).where(*([chosen] if chosen is not None else []))
+            .order_by(base.c.created_at.desc(), base.c.creation_index, base.c.id).limit(limit).offset(offset)
+        ))
+        return ids, counts[preset] if preset else int(totals[0]), counts, int(totals[0])
 
     def by_ids(self, request_ids: Sequence[UUID]) -> list[Request]:
         """The requests of one list page, in the order of ``request_ids``."""
@@ -423,25 +476,42 @@ class SqlAlchemyRequestRepository:
         rows = {row.id: row for row in self.session.scalars(select(RequestRow).where(RequestRow.id.in_(ids)))}
         return [_request_domain(rows[item]) for item in ids if item in rows]
 
-    def pending_procurement_transfers(self, request_ids: Sequence[UUID]) -> dict[UUID, int]:
-        """Transfers to Procurement still in the outbox (not yet a procurement line), per request — dead letters too:
-        a message an administrator may still re-drive is not a lost one."""
-        wanted = {str(item): item for item in request_ids}
-        if not wanted:
+    def pending_procurement_transfers(self, request_ids: Sequence[UUID]) -> dict[UUID, list[PendingTransfer]]:
+        """Transfers to Procurement not consumed yet (not a procurement line), per request: waiting ones and dead
+        letters (the outbox gave up after its attempts), told apart. Only the keys of the asked requests are read."""
+        keys = {f"request:{item}:procurement:v": item for item in request_ids}
+        if not keys:
             return {}
-        keys = self.session.scalars(
-            select(OutboxMessageRow.idempotency_key).where(
+        rows = self.session.execute(
+            select(OutboxMessageRow.idempotency_key, OutboxMessageRow.created_at, OutboxMessageRow.dead_lettered_at)
+            .where(
                 OutboxMessageRow.topic == "procurement.requested",
                 OutboxMessageRow.published_at.is_(None),
+                or_(*(OutboxMessageRow.idempotency_key.startswith(prefix, autoescape=True) for prefix in keys)),
             )
         )
-        found: dict[UUID, int] = {}
-        for key in keys:
-            parts = str(key).split(":")
-            if len(parts) >= 3 and parts[0] == "request" and parts[2] == "procurement" and parts[1] in wanted:
-                request_id = wanted[parts[1]]
-                found[request_id] = found.get(request_id, 0) + 1
+        found: dict[UUID, list[PendingTransfer]] = {}
+        for key, created_at, dead_at in rows:
+            prefix = str(key).rsplit("v", 1)[0] + "v"
+            if prefix in keys:
+                found.setdefault(keys[prefix], []).append(PendingTransfer(created_at, dead_at is not None))
         return found
+
+    def close_failed_transfers(self, request_id: UUID, now) -> int:
+        """A confirmed repeat replaces the dead-lettered transfers of the request: they are closed (published_at set,
+        the reason in last_error), so a later «повторить» in «Системный журнал» cannot buy the request twice."""
+        rows = self.session.scalars(
+            select(OutboxMessageRow).where(
+                OutboxMessageRow.topic == "procurement.requested",
+                OutboxMessageRow.published_at.is_(None),
+                OutboxMessageRow.dead_lettered_at.is_not(None),
+                OutboxMessageRow.idempotency_key.startswith(f"request:{request_id}:procurement:v", autoescape=True),
+            ).with_for_update()
+        ).all()
+        for row in rows:
+            row.published_at = now
+            row.last_error = ((row.last_error or "") + " · закрыто: заявка передана в закупку повторно")[:1000]
+        return len(rows)
 
     def count_by_initiator(self, actor_id: UUID, search: str = "") -> int:
         statement = (

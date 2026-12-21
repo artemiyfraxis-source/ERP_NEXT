@@ -207,6 +207,8 @@ class HandoffRequestsCommand:
     # buyer's. `own_only` — without «Заявки»/«Снабжение» on edit only one's own requests (by initiator id).
     as_buyer: bool = True
     own_only: bool = False
+    # RQ-03: the person confirmed a repeat over a failed (dead-lettered) earlier transfer; it is closed.
+    replace_failed: bool = False
 
 
 def _creation_fingerprint(command: CreateRequestsCommand) -> str:
@@ -381,7 +383,8 @@ def handoff_requests(
                 if not command.as_buyer:
                     raise ValidationError("Повторно в закупку передаёт закупщик")
                 if covers is not None:
-                    quantity = guard_retransfer(request, uow.requests, covers)
+                    quantity = guard_retransfer(
+                        request, uow.requests, covers, replace_failed=command.replace_failed, now=command.now)
                 request = request.retransfer(command.actor)
             elif request.status is RequestStatus.NEW:
                 request = request.start_procurement(command.actor) if command.as_buyer else request.queue_for_procurement()

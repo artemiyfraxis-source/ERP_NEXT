@@ -138,12 +138,36 @@ describe("RequestsPage", () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       "/api/requests/handoff",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ request_ids: [row.id], retransfer: true }) }),
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ request_ids: [row.id], retransfer: true, replace_failed: false }) }),
     ));
     expect(confirm).toHaveBeenCalledTimes(2);
     expect(confirm.mock.calls[0][0]).toContain("Сейчас в закупке: «Отменено» 200 м.");
     expect(confirm.mock.calls[0][0]).toContain("Новой строкой уйдёт: 200 м.");
     expect(await screen.findByText("Повторно в закупку ушло 200 м: в закупке новая строка")).toBeInTheDocument();
+  });
+
+  it("a repeat over a failed earlier transfer says so and confirms closing it (RQ-03)", async () => {
+    const failed = {
+      ...row, status: "В работе", stage: "В работе", quantity: "5", unit: "шт", retransfer_quantity: "5",
+      procurement_lines: null, retransfer_failed: "прежняя передача от 21.12 12:40 не дошла до закупки (ошибка фонового задания) — при повторе она будет закрыта",
+    };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === "/api/requests/schema") return json(schema);
+      if (isList(path)) return page([failed]);
+      if (path === "/api/requests/handoff" && init?.method === "POST") return json({ accepted: [row.id] });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<RequestsPage principal={principal} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Повторно в закупку" }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/requests/handoff", expect.objectContaining({
+      body: JSON.stringify({ request_ids: [row.id], retransfer: true, replace_failed: true }),
+    })));
+    expect(confirm.mock.calls[0][0]).toContain("Внимание: прежняя передача от 21.12 12:40 не дошла до закупки");
+    expect(confirm.mock.calls[0][0]).toContain("Сейчас в закупке: строк нет.");
   });
 
   it("shows the server's chip counts over every request and asks the server for the chosen chip (RQ-09)", async () => {

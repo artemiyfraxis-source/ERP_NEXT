@@ -357,6 +357,18 @@ def validate_draft(
     return normalized
 
 
+def check_storable(draft: RequestDraft) -> None:
+    """What the database holds for every new request (migration 0268, walk 21.12.2026 RQ-16), refused here first so
+    every writer — the form, an import, «Состав ЗКП», the techcard, a reorder — gets the same words, not a failed flush.
+    ``draft`` has its dates filled (`apply_draft_defaults`)."""
+    deadline, planned = draft.procurement_deadline, draft.planned_date
+    if deadline is not None and planned is not None and planned < deadline:
+        raise ValidationError(f"план. дата {planned:%d.%m.%Y} раньше срока закупки {deadline:%d.%m.%Y}")
+    for label, value in (("Цена", draft.price), ("Цена с НДС", draft.price_with_vat)):
+        if value is not None and value < 0:
+            raise ValidationError(f"{label} не может быть отрицательной")
+
+
 def derive_priority(deadline: date, today: date) -> str:
     days = (deadline - today).days
     if days <= 3:
@@ -424,7 +436,9 @@ def create_request_batch(
     normalized_drafts = []
     for index, item in enumerate(drafts, start=1):
         try:
-            normalized_drafts.append(validate_draft(item, now.date(), directory_purposes))
+            normalized = validate_draft(item, now.date(), directory_purposes)
+            check_storable(normalized)
+            normalized_drafts.append(normalized)
         except ValidationError as error:
             if str(error).startswith("Позиция "):
                 raise

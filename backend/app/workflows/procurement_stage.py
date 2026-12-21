@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 
 from app.modules.procurement.application import UnitOfWork as ProcurementUnitOfWork
 from app.modules.procurement.infrastructure import ProcurementLineRow
@@ -88,15 +88,20 @@ class ProcurementLineStageLookup:
             ))
         return covers
 
-    def stage_index(self) -> dict[UUID, str]:
-        """The «Заявки» chips (RQ-09): the stage of every handed-off request in one light read of all lines (two
-        columns), joined as `stages_for` joins them."""
-        statement = select(ProcurementLineRow.source_request_id, ProcurementLineRow.status).order_by(
-            ProcurementLineRow.created_at, ProcurementLineRow.id)
-        stages: dict[UUID, list[str]] = {}
-        with self.procurement_uow_factory() as uow:
-            for request_id, status in uow.session.execute(statement):
-                values = stages.setdefault(request_id, [])
-                if status not in values:
-                    values.append(status)
-        return {request_id: " / ".join(values) for request_id, values in stages.items()}
+    def stage_aggregate(self):
+        """The «Заявки» chips (RQ-09): per request — how many lines, how many «Жду счет» / «В оплату» / still open /
+        «Готово». A SQL selectable the Requests list joins and counts in the database (no rows come to Python)."""
+        line = ProcurementLineRow
+        status = line.status
+
+        def number(condition):
+            return func.sum(case((condition, 1), else_=0))
+
+        return select(
+            line.source_request_id.label("request_id"),
+            func.count().label("lines"),
+            number(status == "Жду счет").label("invoice"),
+            number(status == "В оплату").label("pay"),
+            number(status.not_in(("Готово", "Отменено"))).label("open"),
+            number(status == "Готово").label("done"),
+        ).group_by(line.source_request_id).subquery("procurement_stages")

@@ -8,7 +8,9 @@ a received 200 m wire became 600 m in two clicks. Now the retransfer sends only 
   КОЛ-ВО (Расчет): those lines partition the request's quantity;
 - any other live line (copies «Раздробить по поставщикам» — each holds the whole quantity —, backorders, imported
   rows) or a live line in another unit covers the whole request: the guard errs on the side of not buying;
-- a transfer still waiting in the outbox (not yet a line) refuses the repeat outright.
+- a transfer still waiting in the outbox (not yet a line) refuses the repeat, saying since when it waits and what to
+  do; a transfer the outbox gave up on (dead letter) is reported as failed — the repeat goes only after the person
+  confirms it, and the failed message is then closed so a later «повторить» in «Системный журнал» cannot buy twice.
 
 Nothing left → refused with the stages and quantities named. The guard runs in the handoff transaction: the outbox is
 read first, then the lines (a line and the publishing of its message commit together, so one of the two reads sees
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
 from uuid import UUID
@@ -42,6 +45,14 @@ class ProcurementCover:
     legacy_id: str = ""
 
 
+@dataclass(frozen=True)
+class PendingTransfer:
+    """A `procurement.requested` of the request not yet consumed: waiting (``dead`` False) or given up on."""
+
+    created_at: datetime
+    dead: bool = False
+
+
 class RetransferLookup(Protocol):
     """Port to Procurement (read only): every line of the given requests, cancelled ones included."""
 
@@ -53,6 +64,7 @@ class RetransferPlan:
     quantity: Decimal  # what a repeat would send now; zero when refused
     reason: str | None  # why it is refused (shown to the buyer as is)
     live: tuple[ProcurementCover, ...] = ()
+    failed: str | None = None  # a failed earlier transfer: the repeat needs the person's confirmation
 
 
 def line_kind(request_id: UUID, source_idempotency_key: str) -> str:
@@ -77,12 +89,24 @@ def _same_unit(left: str, right: str) -> bool:
     return " ".join(str(left or "").split()).casefold().rstrip(".") == " ".join(str(right or "").split()).casefold().rstrip(".")
 
 
-def plan_retransfer(request: Request, covers: Sequence[ProcurementCover], pending: int = 0) -> RetransferPlan:
-    if pending:
+def _moment(value: datetime) -> str:
+    return f"{value:%d.%m %H:%M}"
+
+
+def plan_retransfer(
+    request: Request, covers: Sequence[ProcurementCover], pending: Sequence[PendingTransfer] = (),
+) -> RetransferPlan:
+    waiting = sorted(item.created_at for item in pending if not item.dead)
+    if waiting:
         return RetransferPlan(
             Decimal("0"),
-            f"Заявка {request.legacy_id} ещё не дошла до закупки: передача в очереди — повтор не нужен",
+            f"Заявка {request.legacy_id} ещё не дошла до закупки: передача в очереди с {_moment(waiting[0])} — "
+            "повтор не нужен. Если не ушла за 10 минут, откройте «Системный журнал» → «Фоновые процессы» "
+            "или обратитесь к администратору",
         )
+    dead = sorted(item.created_at for item in pending if item.dead)
+    failed = (f"прежняя передача от {_moment(dead[-1])} не дошла до закупки (ошибка фонового задания) — "
+              "при повторе она будет закрыта") if dead else None
     live = tuple(line for line in covers if line.status != CANCELLED)
     whole = any(line.kind not in (TRANSFER, PART) or not _same_unit(line.unit, request.unit) for line in live)
     covered = request.quantity if whole else sum((line.quantity for line in live), Decimal("0"))
@@ -94,22 +118,31 @@ def plan_retransfer(request: Request, covers: Sequence[ProcurementCover], pendin
             f"{request.unit} уже в закупке — {describe(live)}",
             live,
         )
-    return RetransferPlan(remainder, None, live)
+    return RetransferPlan(remainder, None, live, failed)
 
 
-def pending_transfers(repository: object, request_ids: Sequence[UUID]) -> dict[UUID, int]:
+def pending_transfers(repository: object, request_ids: Sequence[UUID]) -> dict[UUID, list[PendingTransfer]]:
     getter = getattr(repository, "pending_procurement_transfers", None)
     if not callable(getter):
         raise ValidationError("Нет данных об очереди передач в закупку — повтор невозможен")
     return getter(request_ids)
 
 
-def guard_retransfer(request: Request, requests_repository: object, lookup: RetransferLookup) -> Decimal:
-    """The quantity a retransfer of ``request`` may send; refuses (ValidationError) when nothing is left to buy."""
-    pending = pending_transfers(requests_repository, [request.id]).get(request.id, 0)  # outbox first, then lines
+def guard_retransfer(
+    request: Request, requests_repository: object, lookup: RetransferLookup, *,
+    replace_failed: bool = False, now: datetime | None = None,
+) -> Decimal:
+    """The quantity a retransfer of ``request`` may send; refuses (ValidationError) when nothing is left to buy.
+
+    A failed earlier transfer needs ``replace_failed`` (the person confirmed); it is closed in this transaction."""
+    pending = pending_transfers(requests_repository, [request.id]).get(request.id, [])  # outbox first, then lines
     plan = plan_retransfer(request, lookup.covers_for([request.id]).get(request.id, []), pending)
     if plan.reason:
         raise ValidationError(plan.reason)
+    if plan.failed:
+        if not replace_failed:
+            raise ValidationError(f"Заявка {request.legacy_id}: {plan.failed}. Подтвердите повтор")
+        requests_repository.close_failed_transfers(request.id, now)  # type: ignore[attr-defined]
     return plan.quantity
 
 

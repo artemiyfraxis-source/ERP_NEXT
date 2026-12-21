@@ -109,6 +109,29 @@ def test_old_breaking_requests_are_still_handed_over(database):
                      ("SM-PLANNED-EARLY", "В работе", 2, 1)]
 
 
+def test_a_marked_row_brought_into_line_loses_the_mark_and_is_protected_again(database):
+    """No edit path for prices and dates exists on 21.12.2026; `add` drops the mark the moment a row obeys the rules."""
+    from dataclasses import replace
+
+    command.upgrade(_config(database), AFTER)
+    engine = create_engine(f"sqlite+pysqlite:///{database.as_posix()}")
+    try:
+        sessions = sessionmaker(bind=engine, expire_on_commit=False)
+        with SqlAlchemyUnitOfWork(sessions) as uow:
+            early = uow.requests.get(UUID(f"{5:032x}"))  # SM-PLANNED-EARLY
+            uow.requests.add(replace(early, planned_date=early.procurement_deadline))
+            negative = uow.requests.get(UUID(f"{3:032x}"))  # SM-NEGATIVE, unchanged values
+            uow.requests.add(replace(negative, comment="ещё отмечена"))
+            uow.commit()
+    finally:
+        engine.dispose()
+    with sqlite3.connect(database) as connection:
+        flags = _flags(connection)
+        assert (flags["SM-PLANNED-EARLY"], flags["SM-NEGATIVE"]) == (0, 1)
+        with pytest.raises(sqlite3.IntegrityError, match="ck_requests_planned_not_before_deadline"):
+            connection.execute("UPDATE requests SET planned_date = '2026-01-01' WHERE legacy_id = 'SM-PLANNED-EARLY'")
+
+
 def test_downgrade_removes_the_column_and_upgrade_again(database):
     command.upgrade(_config(database), AFTER)
     command.downgrade(_config(database), BEFORE)
@@ -180,22 +203,131 @@ def test_postgresql_keeps_old_rows_moving_and_refuses_new_ones():
         sessions = sessionmaker(bind=engine)
         with sessions() as session:
             repository = SqlAlchemyRequestRepository(session)
-            assert repository.list_index("Провод") == [(old, "В работе")]
-            assert repository.list_index("нет такого") == []
+            staged = ProcurementLineStageLookup(None).stage_aggregate()
+            assert repository.list_page("Провод", "", 10, 0, staged)[:2] == ([old], 1)
+            assert repository.list_page("Провод", "in_work", 10, 0, staged)[1] == 1
+            assert repository.list_page("нет такого", "", 10, 0, staged)[3] == 0
             assert repository.pending_procurement_transfers([old, uuid4()]) == {old: 1}
             assert [item.legacy_id for item in repository.by_ids([old])] == ["SM-OLD"]
 
-        class Uow:
-            def __enter__(self):
-                self.session = sessions()
-                return self
-
-            def __exit__(self, *args):
-                self.session.close()
-
-        assert ProcurementLineStageLookup(Uow).stage_index() == {}
     finally:
         engine.dispose()
         with admin.begin() as connection:
             connection.execute(DropSchema(schema, cascade=True))
         admin.dispose()
+
+
+def test_outbox_idempotency_key_is_unique_in_the_migrated_database(database):
+    """The retransfer race relies on it: two transfers of one request version cannot both be stored (since 0001)."""
+    command.upgrade(_config(database), AFTER)
+    insert = ("INSERT INTO outbox_messages (id, topic, idempotency_key, created_at, payload, attempt_count) "
+              "VALUES (?, 'procurement.requested', 'request:x:procurement:v2', '2026-12-21 10:00:00', '{}', 0)")
+    with sqlite3.connect(database) as connection:
+        connection.execute(insert, ("a" * 32,))
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+            connection.execute(insert, ("b" * 32,))
+
+
+def _postgres_schema(name: str):
+    """Opt-in like the other PostgreSQL tests: loopback database erp_stock_test, an isolated schema."""
+    import os
+
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.pool import NullPool
+    from sqlalchemy.schema import CreateSchema
+
+    raw = os.environ.get("ERP_TEST_POSTGRES_URL")
+    if raw is None:
+        pytest.skip("ERP_TEST_POSTGRES_URL is not set (PostgreSQL not verified)")
+    url = make_url(raw)
+    if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "erp_stock_test":
+        pytest.fail("PostgreSQL tests require loopback database erp_stock_test")
+    url = url.set(drivername="postgresql+psycopg")
+    admin = create_engine(url, poolclass=NullPool)
+    engine = create_engine(url, connect_args={"options": f"-csearch_path={name}"}, pool_size=4)
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(name))
+    return admin, engine
+
+
+def test_postgresql_two_presses_at_once_store_one_repeat_and_refuse_the_other():
+    """Two connections read the request at the same version and both press «Повторно в закупку»: exactly one new
+    transfer is stored; the other loses on the version / the unique outbox key and its retry is refused (queued)."""
+    import threading
+    from decimal import Decimal
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+    from sqlalchemy import func, select, update
+    from sqlalchemy.schema import DropSchema
+
+    from app.modules.requests.api import _retry_transaction
+    from app.modules.requests.application import CreateRequestsCommand, create_requests
+    from app.modules.requests.domain import RequestDraft, ValidationError
+    from app.modules.requests.infrastructure import RequestDesignationRow, RequestRow
+    from app.modules.requests.retransfer import TRANSFER, ProcurementCover
+    from app.shared.persistence import AuditEventRow, OutboxMessageRow
+
+    schema = f"erp_retransfer_race_{uuid4().hex}"
+    admin, engine = _postgres_schema(schema)
+    try:
+        for table in (RequestRow, RequestDesignationRow, AuditEventRow, OutboxMessageRow):
+            table.__table__.create(engine)
+        sessions = sessionmaker(bind=engine, expire_on_commit=False)
+        buyer = Actor(name="Петров", department="Закупки")
+        now = datetime(2026, 12, 21, 10, 0)
+        (request,) = create_requests(CreateRequestsCommand(
+            creation_key="race", actor=buyer, now=now, drafts=(RequestDraft(
+                purpose="RND", delivery_point=None, name="Провод", item_type=None, quantity=Decimal("200"), unit="м",
+                quality_document=None, procurement_deadline=datetime(2026, 12, 28).date(),
+                planned_date=datetime(2027, 1, 10).date()),)), SqlAlchemyUnitOfWork(sessions))
+        handoff_requests(HandoffRequestsCommand(request_ids=(request.id,), actor=buyer, now=now),
+                         SqlAlchemyUnitOfWork(sessions))
+        with sessions() as session:  # the consumer took the first transfer; purchasing then cancelled its line
+            session.execute(update(OutboxMessageRow).values(published_at=now))
+            session.commit()
+
+        gate, lock, calls = threading.Barrier(2, timeout=30), threading.Lock(), []
+
+        class Cancelled:
+            def covers_for(self, ids):
+                with lock:
+                    calls.append(1)
+                    first_round = len(calls) <= 2
+                if first_round:
+                    gate.wait()  # both transactions have read the request at the same version
+                return {item: [ProcurementCover("Отменено", Decimal("200"), "м", TRANSFER)] for item in ids}
+
+        outcomes = []
+
+        def press():
+            command = HandoffRequestsCommand(request_ids=(request.id,), actor=buyer, now=now, retransfer=True)
+            try:
+                messages = _retry_transaction(
+                    lambda: handoff_requests(command, SqlAlchemyUnitOfWork(sessions), Cancelled()))
+                outcomes.append(("ok", messages[0].idempotency_key))
+            except (ValidationError, HTTPException) as error:
+                outcomes.append(("refused", str(getattr(error, "detail", error))))
+
+        threads = [threading.Thread(target=press) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+
+        assert len(calls) >= 3, "the loser retried"
+        assert sorted(kind for kind, _ in outcomes) == ["ok", "refused"], outcomes
+        assert dict(outcomes)["ok"] == f"request:{request.id}:procurement:v3"
+        assert "передача в очереди" in dict(outcomes)["refused"]
+        with sessions() as session:
+            keys = session.scalars(select(OutboxMessageRow.idempotency_key).order_by(OutboxMessageRow.idempotency_key))
+            assert list(keys) == [f"request:{request.id}:procurement:v2", f"request:{request.id}:procurement:v3"]
+            assert session.get(RequestRow, request.id).version == 3
+            assert session.scalar(select(func.count()).select_from(AuditEventRow).where(
+                AuditEventRow.event_type == "request.resent_to_procurement")) == 1
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+

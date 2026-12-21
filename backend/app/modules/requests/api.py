@@ -66,7 +66,7 @@ from .domain import (
     validate_draft,
 )
 from .checks import check_import_drafts, check_new_draft, check_new_drafts
-from .listing import list_requests_page, stage_index_of
+from .listing import list_requests_page, stage_aggregate_of
 from .retransfer import RetransferLookup, describe, pending_transfers, plan_retransfer, shown_quantity
 from .stages import stage_closed
 
@@ -154,6 +154,7 @@ class CalcImportInput(BaseModel):
 class HandoffRequestsInput(BaseModel):
     request_ids: list[UUID] = Field(min_length=1, max_length=100)
     retransfer: bool = False
+    replace_failed: bool = False  # RQ-03: the person confirmed a repeat over a failed earlier transfer
 
 
 def unit_of_work_factory(request: WebRequest) -> Callable[[], UnitOfWork]:
@@ -346,15 +347,16 @@ def _retransfer_results(items, uow: UnitOfWork, covers: RetransferLookup | None)
     if not in_work or covers is None:
         return {}
     with uow:
-        pending = pending_transfers(uow.requests, [item.id for item in in_work])
+        pending = pending_transfers(uow.requests, [item.id for item in in_work])  # this page's requests only
     lines = covers.covers_for([item.id for item in in_work])
     results = {}
     for item in in_work:
         found = lines.get(item.id, [])
-        plan = plan_retransfer(item, found, pending.get(item.id, 0))
+        plan = plan_retransfer(item, found, pending.get(item.id, []))
         results[item.id] = {
             "retransfer_quantity": shown_quantity(plan.quantity) if plan.reason is None else None,
             "retransfer_reason": plan.reason,
+            "retransfer_failed": plan.failed,
             "procurement_lines": describe(found) or None,
         }
     return results
@@ -375,7 +377,7 @@ def list_requests(
     the search on the server, `preset` picks one chip, the rows come a page at a time with their procurement stage."""
     try:
         page = list_requests_page(
-            uow_factory(), stage_index_of(stages), search=q, preset=preset, limit=limit, offset=offset,
+            uow_factory(), stage_aggregate_of(stages), search=q, preset=preset, limit=limit, offset=offset,
         )
     except ValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -385,7 +387,7 @@ def list_requests(
     for item in page.items:
         details = details_by_id.get(item.id)
         results.append({
-            **_request_result(item, details.stage if details else page.stages.get(item.id), today),
+            **_request_result(item, details.stage if details else None, today),
             **_procurement_result(details),
             **retransfer.get(item.id, {}),
         })
@@ -588,6 +590,7 @@ def handoff_requests(
             actor=principal.actor,
             now=now,
             retransfer=payload.retransfer,
+            replace_failed=payload.replace_failed,
             as_buyer=buyer,
             own_only=not buyer and not section_allowed(principal, ("requests",), "edit"),
         )

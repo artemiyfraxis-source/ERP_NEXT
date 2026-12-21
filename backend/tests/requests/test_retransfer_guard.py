@@ -24,7 +24,7 @@ from app.modules.requests.application import (
 )
 from app.modules.requests.domain import RequestDraft, ValidationError
 from app.modules.requests.infrastructure import RequestRow, SqlAlchemyUnitOfWork
-from app.modules.requests.retransfer import OTHER, PART, TRANSFER, ProcurementCover, plan_retransfer
+from app.modules.requests.retransfer import OTHER, PART, TRANSFER, PendingTransfer, ProcurementCover, plan_retransfer
 from app.shared.persistence import OutboxMessageRow, create_schema
 from app.workflows.procurement_stage import ProcurementLineStageLookup
 from tests.factories import Actor
@@ -222,6 +222,35 @@ def test_plan_counts_live_parts_and_errs_towards_not_buying(stand, covers, expec
     assert (plan.reason is None) == (expected > 0)
 
 
-def test_a_queued_transfer_refuses_the_repeat(stand):
+def test_a_queued_transfer_refuses_the_repeat_saying_since_when_and_what_to_do(stand):
     request = stand.create()
-    assert plan_retransfer(request, [], pending=1).reason.startswith(f"Заявка {request.legacy_id} ещё не дошла")
+    reason = plan_retransfer(request, [], [PendingTransfer(datetime(2026, 12, 21, 12, 40))]).reason
+    assert reason.startswith(f"Заявка {request.legacy_id} ещё не дошла до закупки: передача в очереди с 21.12 12:40")
+    assert "Если не ушла за 10 минут, откройте «Системный журнал» → «Фоновые процессы»" in reason
+
+
+def test_a_dead_lettered_transfer_is_failed_not_queued_and_the_repeat_needs_confirmation(stand):
+    request = stand.create()
+    stand.handoff(request)  # the transfer never becomes a line: the outbox gives up on it
+    with stand.sessions() as session:
+        session.execute(update(OutboxMessageRow).values(dead_lettered_at=DAY, attempt_count=5, last_error="сбой"))
+        session.commit()
+    plan = plan_retransfer(request, [], [PendingTransfer(DAY, dead=True)])
+    assert plan.reason is None and plan.quantity == Decimal("200") and "не дошла до закупки" in plan.failed
+
+    with pytest.raises(ValidationError, match="Подтвердите повтор"):
+        stand.handoff(request, retransfer=True)
+    assert stand.messages() == 1
+    handoff_requests(
+        HandoffRequestsCommand(request_ids=(request.id,), actor=BUYER, now=DAY, retransfer=True, replace_failed=True),
+        stand.request_uow(), stand.lookup,
+    )
+    with stand.sessions() as session:
+        rows = session.scalars(select(OutboxMessageRow).order_by(OutboxMessageRow.idempotency_key)).all()
+    assert [(row.idempotency_key.rsplit(":", 1)[1], row.published_at is not None) for row in rows] == [
+        ("v2", True), ("v3", False)]  # the dead one is closed: «повторить» in the journal cannot buy it twice
+    assert "закрыто: заявка передана в закупку повторно" in rows[0].last_error
+    (line,) = stand.drain()
+    assert line.calculated_quantity == Decimal("200")
+    with pytest.raises(ValidationError, match="«В работе» 200 м"):
+        stand.handoff(request, retransfer=True)
