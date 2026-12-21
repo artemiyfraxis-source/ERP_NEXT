@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, shippingApi } from "./api";
 import { CARRIERS, isPickupShipment, needsTrack, shipmentCarrierText, termsText } from "./carriers";
 import { formatDay } from "./format";
+import { shortOrgName } from "./orgName";
 import { normalizePhone, trackWarning } from "./phone";
 import type { DispatchShipment } from "./productionIntakeApi";
 import { recentShipment } from "./intakeStages";
@@ -122,7 +123,7 @@ const FIELDS: Field[] = [
   { key: "upd_number", title: "№ УПД", draft: "upd_number", kind: "text", maxLength: 255 },
   { key: "upd_date", title: "Дата УПД", draft: "upd_date", kind: "date" },
   { key: "track_number", title: "Трек-номер", head: "Трек", draft: "track_number", kind: "text", dash: DASH, maxLength: 40 },
-  { key: "upd_url", title: "Файл УПД", draft: "upd_url", kind: "file" },
+  { key: "upd_url", title: "Файл УПД", head: "Файл", draft: "upd_url", kind: "file" },
 ];
 
 const SHOWN = ["Собрана", "Упакована", "Отгружена"];
@@ -231,7 +232,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     if (!filledText(value, field.key !== "upd_number")) return <span className="muted">—</span>;
     const auto = fromFile[shipment.id] && (field.key === "upd_number" || field.key === "upd_date");
     const warning = field.key === "track_number" ? trackWarning(value) : "";
-    return <span className="sd-text" title={warning ? `${value}. ${warning}` : value}>{value}{warning && <small className="sd-auto tone-warn">проверьте трек</small>}{auto && <small className="sd-auto">из файла</small>}</span>;
+    return <span className="sd-text" title={warning ? `${value}. ${warning}` : value}>{field.key === "receiver" ? shortOrgName(value) : value}{warning && <small className="sd-auto tone-warn">проверьте трек</small>}{auto && <small className="sd-auto">из файла</small>}</span>;
   };
 
   const cell = (shipment: DispatchShipment, field: Field) => {

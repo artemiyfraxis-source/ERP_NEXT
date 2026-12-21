@@ -36,7 +36,7 @@ const cellOf = (name: string) => screen.getByRole("button", { name: new RegExp(`
 it("columns follow the mock, no «Срок»; empty required cells are «внести» / «загрузить»", () => {
   render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
   const heads = screen.getAllByRole("columnheader").map((head) => head.textContent);
-  expect(heads).toEqual(["Проект", "PL", "Стадия", "Организация", "Получатель", "Телефон", "Адрес", "Доставка", "ТК", "Тип УПД", "№ УПД", "Дата УПД", "Трек", "Файл УПД"]);
+  expect(heads).toEqual(["Проект", "PL", "Стадия", "Организация", "Получатель", "Телефон", "Адрес", "Доставка", "ТК", "Тип УПД", "№ УПД", "Дата УПД", "Трек", "Файл"]);
   // Короткая шапка — полное имя поля в подсказке; «Проект» и «PL» закреплены слева при прокрутке вбок.
   expect(screen.getByRole("columnheader", { name: "Адрес" })).toHaveAttribute("title", "Адрес доставки");
   expect(screen.getByRole("columnheader", { name: "Проект" })).toHaveClass("sd-pin");
@@ -174,4 +174,12 @@ it("трек 0000 — предупреждение под полем при вв
   render(<ShipmentDataTable shipments={[ship({ track_number: "000000", missing_ship: [] })]} rights={manager} reload={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
   expect(screen.getByText("проверьте трек")).toBeInTheDocument();
+});
+
+it("организация в ячейке — с сокращённой формой, в подсказке полностью", () => {
+  render(<ShipmentDataTable shipments={[ship({ receiver: "Общество с ограниченной ответственностью «Радиоком»" })]} rights={manager} reload={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+  const cell = screen.getAllByRole("row")[1].querySelector('td[data-key="receiver"] .sd-text')!;
+  expect(cell).toHaveTextContent("ООО «Радиоком»");
+  expect(cell).toHaveAttribute("title", "Общество с ограниченной ответственностью «Радиоком»");
 });

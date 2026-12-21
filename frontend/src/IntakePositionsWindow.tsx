@@ -6,6 +6,7 @@ import { actShares, dataRows, type DataRow } from "./dispatchPositionRows";
 import { isPickupShipment, needsTrack, shipmentCarrierText, termsText } from "./carriers";
 import { formatDay, formatNumber, NBSP } from "./format";
 import { kbKey, num } from "./intakeStages";
+import { shortOrgName } from "./orgName";
 import { PageWindow } from "./PageWindow";
 import { readiness } from "./shippingCells";
 import { intakeApi, type IntakeRow } from "./productionIntakeApi";
@@ -160,7 +161,7 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
       render: (row) => field(row.shipment?.track_number, Boolean(row.shipment && needsTrack(row.shipment))) },
     { key: "receiver", title: "Организация", value: (row) => deliveryOf(row).receiver, width: 120,
       render: (row) => { const data = deliveryOf(row); const full = [data.receiver, data.contact, pickupOf(row) ? "самовывоз" : data.shipping_point].filter(Boolean).join(" · ");
-        return <span className="pos-clip" title={full || undefined}>{field(data.receiver)}</span>; } },
+        return <span className="pos-clip" title={full || undefined}>{typeof field(data.receiver) === "string" ? shortOrgName(data.receiver) : field(data.receiver)}</span>; } },
     { key: "contact", title: "Получатель", value: (row) => deliveryOf(row).contact, width: 160, wrap: true, maxWidth: 220, render: (row) => field(deliveryOf(row).contact, false) },
     { key: "phone", title: "Телефон", value: (row) => deliveryOf(row).phone, width: 136, render: (row) => field(deliveryOf(row).phone) },
     { key: "address", title: "Адрес", value: (row) => deliveryOf(row).shipping_point, width: 200, wrap: true, maxWidth: 280,
