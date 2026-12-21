@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { identityApi, type ProductionPlanRow } from "./api";
-import { PlanLoadSheet, readyError, statusColumnWidth } from "./PlanLoadSheet";
+import { PlanLoadSheet, readyError, sheetLayout, statusColumnWidth, type ColumnKey } from "./PlanLoadSheet";
 import { forgetPersonalViews, SAVE_DELAY, setPersonalViewsUser } from "./personalViews";
 
 const view = "production-plan.load";
@@ -383,4 +383,106 @@ it("keeps the ТК / КБ marks out of «Статус» while their columns are 
   expect(cellOf("status").textContent).not.toMatch(/ТК готова|КБ не набрана/);
   const marked = [{ stage: "В работе", blocker: null, tc_ready: true, kit_picked: false }];
   expect(statusColumnWidth(marked, { tc: false, kit: false })).toBeLessThan(statusColumnWidth(marked));
+});
+
+it("a project without a card opens the journal from № and customer, with the honest title (PP-03)", async () => {
+  const onOpenProject = vi.fn();
+  const onOpenJournal = vi.fn();
+  const bare = { ...row, has_card: false } as ProductionPlanRow;
+  render(<PlanLoadSheet {...props} rows={[bare]} onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} />);
+  await settle();
+  const number = screen.getByRole("button", { name: "708К.4" });
+  expect(number.title).toContain("Карточки проекта в ERP нет — открыть журнал");
+  fireEvent.click(number);
+  fireEvent.click(screen.getByRole("button", { name: "Заказчик" }));
+  expect(onOpenJournal).toHaveBeenCalledTimes(2);
+  expect(onOpenProject).not.toHaveBeenCalled();
+});
+
+it("draws overdue work on today's cell with the stage and dates in the title (PP-05)", async () => {
+  const late = { ...row, calendar: { work: [], starts: {}, notes: {}, overdue: [{ task: "ЗД-5", stage: "Пайка", planned_start: "2026-10-28", planned_finish: "2026-10-30", days_late: 3 }] } } as ProductionPlanRow;
+  render(<PlanLoadSheet {...props} rows={[late]} />);
+  await settle();
+  const mark = document.querySelector("td.zg-today .zg-overdue");
+  expect(mark).not.toBeNull();
+  const title = mark!.closest("td")!.getAttribute("title")!;
+  expect(title).toContain("просрочено 3 дн");
+  expect(title).toContain("Пайка");
+  expect(title).toContain("28.10.2026");
+});
+
+it("a kit cell set from the manual «Комплект набран» mark shows the corner and the hint (PP-06)", async () => {
+  const picked = { ...row, sheet: { ...row.sheet, kit_present: { value: "да", auto: "да", manual: false, source: "mark" } } } as ProductionPlanRow;
+  render(<PlanLoadSheet {...props} rows={[picked]} />);
+  await settle();
+  expect(cellOf("kit_present").className).toContain("zg-manual");
+  expect(cellOf("kit_present").title).toContain("по ручной отметке «Комплект набран»");
+});
+
+it("Enter in an unchanged comment only closes the window, nothing is written (PP-08)", async () => {
+  const onMark = vi.fn(async () => {});
+  render(<PlanLoadSheet {...props} onMark={onMark} />);
+  await settle();
+  fireEvent.click(cellOf("comment"));
+  fireEvent.keyDown(screen.getByLabelText("Комментарий"), { key: "Enter" });
+  await settle();
+  expect(onMark).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog", { name: "Правка: 708К.4" })).toBeNull();
+});
+
+it("Esc with typed text asks before dropping it; «Вернуться» keeps the text (PP-09)", async () => {
+  render(<PlanLoadSheet {...props} />);
+  await settle();
+  fireEvent.click(cellOf("comment"));
+  fireEvent.change(screen.getByLabelText("Комментарий"), { target: { value: "новый текст" } });
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.getByRole("alert")).toHaveTextContent("Закрыть без сохранения? Введённое пропадёт.");
+  fireEvent.click(screen.getByRole("button", { name: "Вернуться" }));
+  expect(screen.getByLabelText("Комментарий")).toHaveValue("новый текст");
+  fireEvent.click(document.querySelector(".zg-scrim")!);
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
+  expect(screen.queryByRole("dialog", { name: "Правка: 708К.4" })).toBeNull();
+});
+
+it("Esc without changes closes at once (PP-09)", async () => {
+  render(<PlanLoadSheet {...props} />);
+  await settle();
+  fireEvent.click(cellOf("comment"));
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Правка: 708К.4" })).toBeNull();
+});
+
+it("the day mark shows a counter and the hint instead of cutting silently (PP-10)", async () => {
+  render(<PlanLoadSheet {...props} />);
+  await settle();
+  fireEvent.click(document.querySelector("tr[data-project=\"708К.4\"] td.zg-day")!);
+  fireEvent.change(screen.getByLabelText("Отметка дня"), { target: { value: "Пайка разъём" } });
+  expect(screen.getByText("12/16")).toBeInTheDocument();
+  expect(screen.getByText(/Длинный текст — в «Комментарий»/)).toBeInTheDocument();
+});
+
+it("two saves from the window in the same tick write once (PP-01)", async () => {
+  const gate = deferred<void>();
+  const onMark = vi.fn(() => gate.promise);
+  render(<PlanLoadSheet {...props} onMark={onMark} />);
+  await settle();
+  fireEvent.click(cellOf("comment"));
+  fireEvent.change(screen.getByLabelText("Комментарий"), { target: { value: "новый" } });
+  const save = screen.getByRole("button", { name: "Записать" });
+  fireEvent.click(save);
+  fireEvent.click(save);
+  expect(onMark).toHaveBeenCalledTimes(1);
+  gate.resolve();
+  await settle();
+});
+
+it("with every column on, the frozen part stays within 55 % of the sheet and the calendar is reachable (PP-02)", () => {
+  const all = ["project", "customer", "status", "ready", "in_plan", "customer_supplied", "zkp", "kit_arrival", "kit_present", "kit_checked", "tc_ready", "kit_picked", "test_sb", "deadline", "days_left", "comment"] as ColumnKey[];
+  const layout = sheetLayout([], all, false, 150, 1192);
+  expect(layout.columns.length).toBe(16);
+  expect(layout.frozenWidth).toBeLessThanOrEqual(1192 * 0.55);
+  expect(layout.frozenCount).toBeGreaterThanOrEqual(3);
+  expect(layout.frozenCount).toBeLessThan(16);
+  expect(1192 - layout.frozenWidth).toBeGreaterThan(24);
+  expect(sheetLayout([], all, false, 150, 0).frozenCount).toBe(16);
 });
