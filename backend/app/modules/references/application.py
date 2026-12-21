@@ -62,7 +62,7 @@ class TechOperationRepository(Protocol):
     def delete(self, record_id: UUID) -> None: ...
     def deleted_event(self, event_id: UUID) -> dict | None: ...
     def was_restored(self, event_id: UUID) -> bool: ...
-    def deleted_events(self, limit: int) -> list: ...
+    def deleted_events(self, limit: int, offset: int = 0) -> list: ...
     def deleted_mirror_records(self, records: tuple[TechOperationRecord, ...]) -> tuple[TechOperationRecord, ...]: ...
     def lock_identity(self, scope: str, key: str) -> None: ...  # held until the transaction ends (REFA-01)
     def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset()) -> dict[str, int]: ...
@@ -1691,20 +1691,19 @@ def delete_record(record_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork,
             mark = cable_mark(record)
             if holders and mark:
                 of_mark = list(find_usages(record, [mark], []))
-                if any(place.startswith("склад: партии") for place in of_mark):
-                    places.append(f"на складе есть партии марки «{mark}» — цвет по партии определить нельзя")
-                places += [place for place in of_mark if not place.startswith("склад: партии")
-                           and place not in places]
+                if any(place.startswith("партия") for place in of_mark):
+                    places.insert(0, f"на складе есть партии марки «{mark}» — цвет по партии определить нельзя")
+                places += [place for place in of_mark if not place.startswith("партия") and place not in places]
                 if of_mark and not any("цвет" in place for place in places):
-                    places.append(f"марка «{mark}» используется, а цвет по месту использования определить нельзя")
+                    places.insert(0, f"марка «{mark}» используется, а цвет по месту использования определить нельзя")
             if record.tab == TechOperationTab.CAB_COAX and cable_key(mark):
                 card, exact = card_for(cable_key(mark), {item.name_key: item for item in uow.cable_structure.cards()})
                 if card is not None and exact:
                     places.append(f"карточка коаксиального кабеля «{card.name}»")
             if places:
+                shown = "; ".join(places[:3]) + (f"; и ещё {len(places) - 3}" if len(places) > 3 else "")
                 raise ReferenceValidationError(
-                    "Запись используется, удалить её нельзя: " + "; ".join(places)
-                    + ". Сначала уберите её оттуда или исправьте саму запись")
+                    f"Запись используется, удалить её нельзя: {shown}. Сначала уберите её оттуда или исправьте саму запись")
             wire = None
             if record.tab in CABLE_TABS and not holders and cable_key(mark):
                 wire = uow.cable_structure.hookup(normalized_cable_key(mark))
@@ -1745,9 +1744,10 @@ def restore_record(event_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork)
         record_id = UUID(details["record_id"])
         if uow.tech_operations.get(record_id) is not None:
             raise ReferenceValidationError("Запись с этим номером уже есть в базе")
+        cells, dropped = _current_cells(tab, dict(details["fields"]), uow)
         record = TechOperationRecord(
             id=record_id, tab=tab, display_text=details["display_text"], normalized_search=details.get("normalized_search", ""),
-            source_sheet=details["source_sheet"], sort_key=details["sort_key"], fields=dict(details["fields"]),
+            source_sheet=details["source_sheet"], sort_key=details["sort_key"], fields=cells,
             mirror_key=details.get("mirror_key", ""), edited_in_erp=True,
             equipment_model_id=UUID(details["equipment_model_id"]) if details.get("equipment_model_id") else None,
             material_group=details.get("material_group", ""), classification_status=details.get("classification_status", ""))
@@ -1761,9 +1761,13 @@ def restore_record(event_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork)
             gauge_id = UUID(wire["gauge_id"])
             if not any(item.id == gauge_id for item in gauges):
                 old = wire.get("gauge") or {}
-                uow.cable_structure.save_gauge(WireGauge.create(
-                    id=gauge_id, awg=old.get("awg") or "", section_mm2=old.get("section_mm2"),
-                    conductor_d_mm=old.get("conductor_d_mm") or "", position=len(gauges)))
+                same = next((item for item in gauges if section_key(item.section_mm2) == section_key(old.get("section_mm2") or "0")), None)
+                if same is not None:  # re-created meanwhile under another id: the same size, no duplicate
+                    gauge_id = same.id
+                else:
+                    uow.cable_structure.save_gauge(WireGauge.create(
+                        id=gauge_id, awg=old.get("awg") or "", section_mm2=old.get("section_mm2"),
+                        conductor_d_mm=old.get("conductor_d_mm") or "", position=len(gauges)))
             uow.cable_structure.save_hookup(HookupWire.create(
                 id=UUID(wire["id"]), mark=wire["mark"], series=wire["series"], gauge_id=gauge_id,
                 insulation=wire.get("insulation", ""), outer_d_mm=wire.get("outer_d_mm"), voltage_v=wire.get("voltage_v"),
@@ -1772,9 +1776,34 @@ def restore_record(event_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork)
                 insulation_thickness_mm=wire.get("insulation_thickness_mm")), now)
         _audit("references.record_restored", actor, now, {
             "deleted_event_id": str(event_id), "record_id": str(record_id), "tab": tab.value,
-            "display_text": record.display_text}, uow)
+            "display_text": record.display_text, "dropped_cells": dropped}, uow)
         uow.commit()
     return record
+
+
+def _current_cells(tab: TechOperationTab, fields: dict[str, str], uow: UnitOfWork) -> tuple[dict[str, str], dict[str, str]]:
+    """The cells of a deleted row that the tab's CURRENT columns still have; the others are dropped and returned to be listed
+    in the journal. A cell is dropped when its column was removed (the tab's removed / dropped sets) or, while the tab has
+    other rows, when no row, schema or own column of the tab has it any more. Identity cells (articles, marks, names)
+    are always kept."""
+    from .technology import schema_keys
+    dropped_sets = set(_dropped_columns(tab))
+    if tab in MATERIAL_CATALOG_TABS:
+        dropped_sets |= set(removed_columns(tab, uow))
+    live = uow.tech_operations.list(tab=tab, query="", limit=100_000)
+    allowed = set(custom_columns(tab, uow)) | set(BASE_COLUMNS.get(family_root(tab), ())) | set(schema_keys(family_root(tab).value))
+    if tab in MATERIAL_CATALOG_TABS:
+        allowed |= set(material_columns(tab, uow))
+    for other in live:
+        allowed |= set(other.fields)
+
+    def gone(name: str) -> bool:
+        if _ARTICLE_CELL.search(str(name)) or name in {"Марка", "Наименование", "Цвет"}:
+            return False
+        return name in dropped_sets or (bool(live) and name not in allowed)
+
+    return ({name: value for name, value in fields.items() if not gone(name)},
+            {name: value for name, value in fields.items() if gone(name)})
 
 
 def delete_gauge(gauge_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork) -> None:

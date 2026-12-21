@@ -812,7 +812,7 @@ class SqlAlchemyTechOperationRepository:
             return None
         return dict(row.details)
 
-    def deleted_events(self, limit):
+    def deleted_events(self, limit, offset=0):
         """The newest deletions of a record of the bases, not yet brought back: (event id, when, who, details)."""
         restored = {details.get("deleted_event_id") for details in self.session.scalars(select(AuditEventRow.details).where(
             AuditEventRow.event_type == "references.record_restored")) if isinstance(details, dict)}
@@ -821,9 +821,7 @@ class SqlAlchemyTechOperationRepository:
                                         .order_by(AuditEventRow.occurred_at.desc(), AuditEventRow.id)):
             if isinstance(row.details, dict) and row.details.get("tab") in _TAB_VALUES and str(row.id) not in restored:
                 found.append((row.id, row.occurred_at, row.actor_name, dict(row.details)))
-                if len(found) >= limit:
-                    break
-        return found
+        return found[offset:offset + limit]
 
     def was_restored(self, event_id):
         for details in self.session.scalars(select(AuditEventRow.details).where(

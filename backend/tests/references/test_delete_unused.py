@@ -77,7 +77,7 @@ def test_a_record_a_warehouse_lot_carries_is_refused_in_words_and_stays(stock_re
     refused = client.delete(f"{URL}/{record['id']}")
 
     assert refused.status_code == 422
-    assert "нельзя" in refused.json()["detail"] and "склад: партии" in refused.json()["detail"]
+    assert "нельзя" in refused.json()["detail"] and "партия" in refused.json()["detail"]
     assert record["id"] in {row["id"] for row in _tab(client, "ter")}
     assert not [item for item in _deleted_events(sessions) if item.details["record_id"] == record["id"]]
 
@@ -105,7 +105,7 @@ def test_an_etk_naming_the_article_holds_the_record(stock_refs):  # noqa: F811
 
     refused = client.delete(f"{URL}/{record['id']}")
 
-    assert refused.status_code == 422 and "ЭТК проектов, черновик: 100К.1 поз. КБ1" in refused.json()["detail"]
+    assert refused.status_code == 422 and "ЭТК 100К.1 поз. КБ1, черновик" in refused.json()["detail"]
 
 
 def test_other_places_are_found_by_the_reader_not_by_the_screen(stock_refs):  # noqa: F811
@@ -114,7 +114,7 @@ def test_other_places_are_found_by_the_reader_not_by_the_screen(stock_refs):  # 
     _create(client, "coax", {"coaxArticle": "AUD-COAX-009", "coaxWire": "ШВВП 2×0,75"})  # a connector «под кабель»
     with sessions() as session:
         found = reference_usages(session, UUID(cable["id"]), "cab_multi", ids=["ШВВП 2×0,75"])
-    assert found == ["другие таблицы базы данных, «Коаксиальные разъёмы»: " + next(
+    assert found == ["таблица «Коаксиальные разъёмы»: " + next(
         row["display_text"] for row in _tab(client, "coax"))]
     assert client.delete(f"{URL}/{cable['id']}").status_code == 422
 
@@ -155,10 +155,10 @@ def test_every_identifying_article_of_a_terminal_counts_not_only_the_reel(stock_
     client, _lot_, _record, sessions = stock_refs
     record = _create(client, "ter", {REEL: "AUD-R-1", BAG: "AUD-R-1-B", "Производитель": "Т", "Series": "AUD"})
     _lot(sessions, "AUD-R-1-B")
-    assert "склад: партии" in _refused(client, record)
+    assert "партия" in _refused(client, record)
     other = _create(client, "ter", {REEL: "AUD-R-2", "Артикул поставщика": "SUP-77", "Производитель": "Т", "Series": "AUD"})
     _lot(sessions, "Деталь", supplier_article="sup 77")
-    assert "склад: партии" in _refused(client, other)
+    assert "партия" in _refused(client, other)
 
 
 @pytest.mark.parametrize(("article", "lot_article"), [
@@ -170,7 +170,7 @@ def test_one_canonical_key_for_every_spelling(stock_refs, article, lot_article):
     client, _lot_, _record, sessions = stock_refs
     record = _create(client, "ter", {REEL: article, "Производитель": "Т", "Series": "AUD"})
     _lot(sessions, lot_article)
-    assert "склад: партии" in _refused(client, record)
+    assert "партия" in _refused(client, record)
 
 
 def test_latin_and_cyrillic_look_alikes_are_two_different_texts(stock_refs):  # noqa: F811
@@ -184,7 +184,7 @@ def test_a_cyrillic_mark_with_another_case_and_dash_is_the_same_key(stock_refs):
     client, _lot_, _record, sessions = stock_refs
     record = _create(client, "cab_multi", {"Марка": "МГТФ 0,12"})
     _lot(sessions, "мгтф-0,12")
-    assert "склад: партии" in _refused(client, record)
+    assert "партия" in _refused(client, record)
 
 
 def test_other_readers_hold_the_record(stock_refs):  # noqa: F811
@@ -195,7 +195,7 @@ def test_other_readers_hold_the_record(stock_refs):  # noqa: F811
         session.add(KitsetRow(project="777К.1", project_key="777к1", version=1, customer="", calc_source="", assemblies=[
             {"index": "1", "components": [{"art": "aud k 1", "type": "", "name": ""}]}], created_at=NOW, updated_at=NOW, updated_by="т"))
         session.commit()
-    assert "наборы КБ: 777К.1" in _refused(client, record)
+    assert "набор КБ 777К.1" in _refused(client, record)
 
 
 def test_a_mark_whose_colour_cannot_be_told_by_the_lot_is_refused(references_api, ):  # noqa: F811
@@ -283,7 +283,7 @@ def test_an_old_revision_still_opens_after_its_only_record_is_deleted(stock_refs
     document["operations"][0]["inputs"] = [{"article": "AUD-OLD-1", "qty": 2}]
     built = client.put(f"/api/techcards/projects/{card['id']}/etk", json={"version": card["version"], "document": document}).json()
     issued = client.post(f"/api/techcards/projects/{card['id']}/issue", json={"version": built["version"]}).json()
-    assert "ЭТК проектов, выдана: P-100" in _refused(client, record)  # while the issued ETK names it
+    assert "ЭТК P-100 поз. 01, выдана" in _refused(client, record)  # while the issued ETK names it
     # the card moved on (its current documents no longer name the article); revision 1 keeps what was issued
     from app.modules.techcards.infrastructure import ProjectTechcardRow
     with sessions() as session:
@@ -297,3 +297,84 @@ def test_an_old_revision_still_opens_after_its_only_record_is_deleted(stock_refs
     assert revisions.status_code == 200 and [item["revision"] for item in revisions.json()["items"]] == [1]
     assert "AUD-OLD-1" in json.dumps(revisions.json()["items"][0], ensure_ascii=False)
     assert client.get("/api/techcards/projects").status_code == 200
+
+
+def _issued_etk(sessions, document, *, project="713К.4", item="КБ1", status="Выдана") -> None:
+    from app.modules.techcards.infrastructure import ProjectTechcardRow
+    with sessions() as session:
+        session.add(ProjectTechcardRow(
+            id=uuid4(), version=1, project=project, item_index=item, product_name="Жгут", source_calculation="", status=status,
+            revision=1, document=document, manual_operation_keys=[], created_at=NOW, updated_at=NOW))
+        session.commit()
+
+
+@pytest.mark.parametrize(("article", "spelled"), [
+    ("430300001", "43030-0001"),          # separators the record does not have
+    ("RG316", "RG-316/U"),                # a list cell of the document
+    ("AUD-V-1", "aud v 1"),
+    ("МГТФ 0,12", "МгТФ-0,12"),           # mixed Cyrillic case, a Cyrillic key reads the whole table
+])
+def test_an_issued_etk_names_the_record_only_in_another_spelling(stock_refs, article, spelled):  # noqa: F811
+    client, _lot_, _record, sessions = stock_refs
+    record = _create(client, "cab_multi", {"Марка": article}) if " " in article else _create(
+        client, "ter", {REEL: article, "Производитель": "Т", "Series": "AUD"})
+    _issued_etk(sessions, {"operations": [{"inputs": [{"article": spelled, "qty": 4}]}]})
+    detail = _refused(client, record)
+    assert "ЭТК 713К.4 поз. КБ1, выдана" in detail
+
+
+def test_one_of_several_articles_and_a_list_are_each_checked(stock_refs):  # noqa: F811
+    client, _lot_, _record, sessions = stock_refs
+    record = _create(client, "ter", {REEL: "AUD-S-1", BAG: "AUD-S-2", "Производитель": "Т", "Series": "AUD"})
+    _issued_etk(sessions, {"operations": [{"inputs": [{"article": "AUD-X-9; aud s 2"}]}]})
+    assert "ЭТК 713К.4 поз. КБ1" in _refused(client, record)
+
+
+def test_the_refusal_names_three_places_and_counts_the_rest(stock_refs):  # noqa: F811
+    client, _lot_, _record, sessions = stock_refs
+    record = _create(client, "ter", {REEL: "AUD-P-1", "Производитель": "Т", "Series": "AUD"})
+    for index in range(5):
+        _lot(sessions, "AUD-P-1", name=f"Деталь {index}")
+    detail = _refused(client, record)
+    assert detail.count("партия FRX.26.0000077") == 3 and "и ещё 2" in detail
+
+
+def test_deleting_an_unused_record_leaves_the_etk_refresh_quiet(stock_refs, monkeypatch):  # noqa: F811
+    from app.modules.techcards.infrastructure import ProjectTechcardRow, TechcardRevisionRow
+    from app.workflows.etk_refresh import refresh_tick, run_refresh
+    client, _lot_, _record, sessions = stock_refs
+    monkeypatch.setenv("ETK_AUTO_REVISION", "1")
+    record = _create(client, "ter", {REEL: "AUD-F-1", "Производитель": "Т", "Series": "AUD"})
+    _issued_etk(sessions, {"operations": [{"inputs": [{"article": "OTHER-1"}]}]})
+    assert client.delete(f"{URL}/{record['id']}").status_code == 200
+    assert refresh_tick(sessions) == 0
+    report = run_refresh(sessions, everything=True)
+    assert report.count("revised", "refreshed") == 0
+    with sessions() as session:
+        assert session.scalar(select(func.count()).select_from(TechcardRevisionRow)) == 0
+        assert [row.review_note for row in session.scalars(select(ProjectTechcardRow))] == [None]
+
+
+def test_the_check_stays_fast_on_a_big_stock_and_many_etk_documents(stock_refs):  # noqa: F811
+    import time
+    from app.modules.warehouse.infrastructure import StockLotRow, _row
+    client, _lot_, _record, sessions = stock_refs
+    sample = StockLot.create(
+        warehouse="ЦАР", grn="FRX.26.0000001", package="1", name="Деталь", article="X-0", item_type="Комплектующие",
+        purpose="FRX.001", unit="шт", quantity=Decimal("1"), storage_location="1F4",
+        source_receiving_ids=("20000000-0000-0000-0000-000000000001",))
+    with sessions() as session:
+        for index in range(20000):
+            row = _row(sample)
+            row.id, row.package, row.article, row.name = uuid4(), str(index), f"ART-{index:05d}-{index % 7}", f"Деталь {index}"
+            session.add(row)
+        session.commit()
+    padding = [{"article": f"P-{n}", "text": "Резка провода " * 6} for n in range(300)]
+    for index in range(200):
+        _issued_etk(sessions, {"operations": [{"inputs": padding}]}, project=f"P{index}К.1")
+    for article, cyrillic in (("AUD-T-1", False), ("МГТФ 0,12", True)):
+        with sessions() as session:
+            started = time.perf_counter()
+            assert reference_usages(session, uuid4(), "ter", ids=[article]) == []
+            elapsed = time.perf_counter() - started
+        assert elapsed < 2.0, (article, elapsed)

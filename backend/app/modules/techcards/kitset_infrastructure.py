@@ -4,7 +4,6 @@ The КД files are stored in the database with their register row (owner, 29.09:
 are kept read-only for rows attached while КД lived on Drive."""
 
 from __future__ import annotations
-from app.shared.text_key import lock_text_keys
 
 from datetime import datetime
 from decimal import Decimal
@@ -14,6 +13,7 @@ from uuid import UUID
 from sqlalchemy import JSON, CheckConstraint, DateTime, Index, Integer, LargeBinary, String, Text, Uuid, delete, func, select, text, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.shared.text_key import lock_text_keys
 from app.shared.persistence import Base
 from app.shared.advisory_lock import lock_project_run
 

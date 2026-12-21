@@ -26,6 +26,7 @@ from sqlalchemy import (JSON, CheckConstraint, DateTime, ForeignKey, ForeignKeyC
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from app.shared.text_key import lock_text_keys
 from app.shared.persistence import Base
 
 STATUSES = ("running", "done", "cancelled")
@@ -259,6 +260,7 @@ def start(session: Session, job: NewJob, *, actor_id: UUID, actor_name: str, now
     current = running(session, job.equipment_id)
     if current is not None:
         raise _busy(current)
+    lock_text_keys(session, (job.wire, job.contact))  # names «База данных» records: serialised with their delete
     for _ in range(NUMBER_ATTEMPTS):
         number = next_number(session)
         row = ManualJobRow(id=uuid4(), number=number, equipment_id=job.equipment_id, status="running",

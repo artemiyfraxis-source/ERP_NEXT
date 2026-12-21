@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 from typing import Any, Protocol, Sequence
+from app.shared.text_key import article_values, lock_text_keys
 from uuid import UUID, uuid4
 
 from app.shared.clock import MOSCOW, as_utc
@@ -616,6 +617,8 @@ def issue_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWor
         if getattr(command, "refuse_open_warnings", False):
             _refuse_open_warnings(current.document)
         updated = current.issue(command.now)
+        # the issued document holds articles of «База данных» for long: serialised with their delete (shared/text_key.py)
+        lock_text_keys(getattr(uow, "session", None), article_values(updated.document))
         uow.techcards.save(updated)
         _record_revision(uow, updated, _revision(updated, "Первая выдача", command.actor, command.now,
                                                  accepted=accepted_warnings(updated.document)))

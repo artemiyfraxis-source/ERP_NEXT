@@ -5522,7 +5522,7 @@ export const referencesApi = {
   createRecord: (tab: TechOperationTab, fields: Record<string, string>) =>
     api<TechOperationRecord>("/api/references/tech-operations", { method: "POST", body: JSON.stringify({ tab, fields }) }),
   deleteRecord: (id: string) => api<{ id: string }>(`/api/references/tech-operations/${id}`, { method: "DELETE" }),
-  deletedRecords: () => api<{ items: Array<{ event_id: string; occurred_at: string | null; actor: string; tab: string; display_text: string; reason: string }> }>("/api/references/tech-operations/deleted"),
+  deletedRecords: (offset = 0) => api<{ has_more?: boolean; items: Array<{ event_id: string; occurred_at: string | null; actor: string; tab: string; display_text: string; reason: string; title?: string }> }>(`/api/references/tech-operations/deleted?limit=50&offset=${offset}`),
   restoreRecord: (eventId: string) => api<{ id: string; tab: string }>("/api/references/tech-operations/restore", { method: "POST", body: JSON.stringify({ event_id: eventId }) }),
   equipmentNumber: (type: string) =>
     api<{ inventory: string; row: string }>(`/api/references/tech-operations/equipment-number?${new URLSearchParams({ type })}`),

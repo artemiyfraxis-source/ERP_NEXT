@@ -1178,12 +1178,18 @@ class RestoreRecordBody(BaseModel):
 def deleted_records(
     _principal: Annotated[Principal, Depends(references_edit_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> dict:
-    """Удалённые записи, которые ещё можно вернуть (последние 200)."""
+    """Удалённые записи, которые ещё можно вернуть: новые сверху, страницами (`has_more` — есть ещё)."""
     with uow_factory() as uow:
-        events = uow.tech_operations.deleted_events(200)
-    return {"items": [{"event_id": str(event_id), "occurred_at": when.isoformat() if when else None, "actor": actor,
-                       "tab": details["tab"], "display_text": details.get("display_text", ""), "reason": details.get("reason", "")}
+        events = uow.tech_operations.deleted_events(limit + 1, offset)
+    has_more, events = len(events) > limit, events[:limit]
+    return {"has_more": has_more, "items": [{"event_id": str(event_id), "occurred_at": when.isoformat() if when else None, "actor": actor,
+                       "tab": details["tab"], "display_text": details.get("display_text", ""), "reason": details.get("reason", ""),
+                       "title": next((str(value) for name, value in (details.get("fields") or {}).items()
+                                      if str(value or "").strip() and any(word in str(name).lower() for word in ("артикул", "article", "марка", "наименование"))),
+                                     details.get("display_text", ""))}
                       for event_id, when, actor, details in events]}
 
 

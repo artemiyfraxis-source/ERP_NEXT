@@ -1,7 +1,6 @@
 """SQLAlchemy adapters for warehouse stock lots."""
 
 from __future__ import annotations
-from app.shared.text_key import lock_text_keys
 
 from collections.abc import Callable
 from decimal import Decimal
@@ -15,6 +14,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
+from app.shared.text_key import lock_text_keys
 from app.shared.persistence import (
     AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository, check_read_version,
     note_written_version, track_read_versions,

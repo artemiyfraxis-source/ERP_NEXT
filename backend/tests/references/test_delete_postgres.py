@@ -79,7 +79,7 @@ def test_cyrillic_is_case_folded_in_python_not_by_the_c_locale_database(sessions
     with SqlAlchemyWarehouseUnitOfWork(sessions) as uow:
         uow.warehouse.add(_lot("МГТФ-0,12"))
         uow.commit()
-    with pytest.raises(ReferenceValidationError, match="склад: партии"):
+    with pytest.raises(ReferenceValidationError, match="партия"):
         _delete(sessions, record)
     lookalike = _record(sessions, "ШВВП 2×0,5")  # the same letters, Latin «B»
     with SqlAlchemyWarehouseUnitOfWork(sessions) as uow:
@@ -107,7 +107,7 @@ def test_a_delete_waits_for_a_lot_being_written_and_then_refuses(sessions):
             delete_future.result(timeout=1.5)  # the delete waits on the lock: it cannot check around the open insert
         release.set()
         lot_future.result(timeout=20)
-        with pytest.raises(ReferenceValidationError, match="склад: партии"):
+        with pytest.raises(ReferenceValidationError, match="партия"):
             delete_future.result(timeout=20)
 
 
@@ -130,3 +130,42 @@ def test_a_lot_written_after_the_delete_waits_for_it(sessions):
         holder.__exit__(None, None, None)
         future.result(timeout=20)
     assert done.is_set() and record.id
+
+
+@pytest.mark.parametrize("text", [
+    "RG-316/U", "rg 316", "МгТФ 0,12", "МГТФ-0,12", "мгтф\u20130,12", "Ёлка", "ЁЖ-1", "ҐЄІЇ ґєії", "430300001", "43030-0001",
+    "A\tB\nC", "  X  ", "AUD\u2212H\u20111", "A\u00a0B", "\u0410-1", "A-1", "ШВВП 2×0,5", "",
+])
+def test_sql_canonical_is_canonical_key_on_postgresql_with_the_c_locale(sessions, text):
+    from sqlalchemy import literal, select
+    from app.shared.text_key import canonical_key, sql_canonical
+    with sessions() as session:
+        assert session.execute(select(sql_canonical(literal(text), "postgresql"))).scalar() == canonical_key(text)
+
+
+def test_the_check_stays_fast_on_postgresql_and_finds_a_spelling_variant(sessions):
+    import time
+    from app.modules.techcards.infrastructure import ProjectTechcardRow
+    from app.modules.warehouse.infrastructure import _row
+    sample = _lot("X-0")
+    with sessions() as session:
+        for index in range(20000):
+            row = _row(sample)
+            row.id, row.package, row.article, row.name = uuid4(), str(index), f"ART-{index:05d}-{index % 7}", f"Деталь {index}"
+            session.add(row)
+        padding = [{"article": f"P-{n}", "text": "Резка провода " * 6} for n in range(300)]
+        for index in range(200):
+            document = {"operations": [{"inputs": padding + ([{"article": "43030-0001"}] if index == 7 else [])}]}
+            session.add(ProjectTechcardRow(id=uuid4(), version=1, project=f"P{index}К.1", item_index="КБ1", product_name="Жгут",
+                                           source_calculation="", status="Выдана", revision=1, document=document,
+                                           manual_operation_keys=[], created_at=NOW, updated_at=NOW))
+        session.commit()
+    with sessions() as session:
+        started = time.perf_counter()
+        found = reference_usages(session, uuid4(), "ter", ids=["430300001"])
+        elapsed = time.perf_counter() - started
+    assert found == ["ЭТК P7К.1 поз. КБ1, выдана"] and elapsed < 2.0, (found, elapsed)
+    with sessions() as session:
+        started = time.perf_counter()
+        assert reference_usages(session, uuid4(), "ter", ids=["МГТФ 0,12"]) == []
+        assert time.perf_counter() - started < 2.0

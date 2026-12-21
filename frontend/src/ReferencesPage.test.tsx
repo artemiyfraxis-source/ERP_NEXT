@@ -767,7 +767,7 @@ it("«Удалённые записи» lists the deletions and «Вернуть
     const path = String(input);
     if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
     if (path === "/api/references/bases") return json({ bases: [] });
-    if (path === "/api/references/tech-operations/deleted") return json({ items: listed });
+    if (path.startsWith("/api/references/tech-operations/deleted")) return json({ items: listed, has_more: false });
     if (path === "/api/references/tech-operations/restore" && init?.method === "POST") {
       restored.push(JSON.parse(String(init.body)).event_id); listed = []; return json({ id: "t1", tab: "ter" });
     }
