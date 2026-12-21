@@ -23,7 +23,6 @@ that rule moves with a new role, site or department (`followed_flags`), until th
 from __future__ import annotations
 
 import json
-import secrets
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum
@@ -43,6 +42,7 @@ from .domain import (
     department_list,
     hash_password,
     hash_pin,
+    new_password,
     new_pin,
     validate_pin,
     normalize_department,
@@ -99,7 +99,7 @@ class NewEmployee:
     name: str
     role: str = ""  # legacy role; "" — none. Without `access_level` the level follows it.
     access_level: str = ""
-    password: str = ""  # empty → no password: the employee signs in by PIN (SUPPLYMAP had PINs only)
+    password: str = ""  # empty → generated and returned once (the ERP signs in by login + password)
     login: str = ""  # empty → the e-mail, as SUPPLYMAP logged in by e-mail
     department: str = ""
     site: str | None = None
@@ -214,6 +214,7 @@ class CreatedEmployee:
 
     user: IdentityUser
     pin: str  # the PIN the administrator entered, or the one generated for a blank field — shown once
+    password: str = ""  # the generated password when none was typed — shown once, never stored in clear or journaled
 
 
 def _level_of(user: IdentityUser) -> str:
@@ -252,8 +253,9 @@ def create_employee(
     else:
         raise IdentityValidationError("Укажите уровень доступа.")
     site = normalize_site(data.site)
-    # Without a password the credential is a hash of a random secret nobody knows: only the PIN opens the door.
-    password_hash = hash_password(data.password or secrets.token_urlsafe(32))
+    # Blank password → generate one (the ERP signs in by login + password); it goes back once, in the create response.
+    generated_password = "" if data.password else new_password()
+    password_hash = hash_password(data.password or generated_password)
     typed_pin = str(data.pin or "").strip()
     pin = validate_pin(typed_pin) if typed_pin else new_pin()  # blank → issue one so the admin can hand it over
     pin_hash = hash_pin(pin)
@@ -287,6 +289,8 @@ def create_employee(
             "login": login, "email": email, "name": name, "department": department, "role": role,
             "access_level": level, "site": site or "", "pin": "назначен",
         }
+        if generated_password:
+            details["пароль"] = "задан автоматически"
         personnel = {
             "personnel_number": personnel_number, "job_title": job_title, "qualification": qualification,
             "job_since": _shown(data.job_since), "manager": _person(data.manager_id, users),
@@ -295,7 +299,7 @@ def create_employee(
         details.update({key: "да" for key in WORK_FLAGS if getattr(user, key)})
         _audit(uow, user.id, "identity.user_created", actor, now, details)
         uow.commit()
-        return CreatedEmployee(user=user, pin=pin)
+        return CreatedEmployee(user=user, pin=pin, password=generated_password)
 
 
 def access_keepers(users: list[IdentityUser]) -> set[UUID]:
