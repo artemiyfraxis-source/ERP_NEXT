@@ -25,18 +25,6 @@ day the owner said of ultracode «тебе виднее, мне главное �
 multi-agent scenario for one named task needs only his word for that task. Related: [[owner-working-rules]],
 [[parallel-sessions-worktrees]].
 
-**Owner 22.12.2026 (night run), after the coordinator asked his leave to raise worker effort and to run multi-agent
-reviews:** «так ты же сам решаешь как агентов запускать, на какой модели и на каком размышлении и давать ли им
-ультракод, я думал это в твоей стезе, а то мне кажется что мы не всё используем, много чего упускаем». So the choice of
-model, reasoning effort and a multi-agent workflow (`review-pr`, a designed-lane plan, `env-cleanup-audit`) for a task
-is the coordinator's own, standing — do not ask. This replaces «ultracode stays off unless he turns it on» above; the
-limit arithmetic below still binds (a workflow is spent where a mistake is expensive: data deletion, migrations,
-counts of pieces or money, controlled documents — not on wiring and copy).
-The same night showed the cost of NOT reloading this note after a context compaction: four screen lanes (two of them
-redesigns) went to Sonnet and no `design-critique` ran, against the rule above. **How to apply:** at the start of a
-session and after every compaction re-read this note and [[erp-screens-rules]] before dispatching; a redesign lane =
-Opus + mockups first + `design-critique` on the after-shots; a dangerous PR = `review-pr` workflow, not one reviewer.
-
 **Measured burn, 10.12.2026 (owner's numbers):** weekly limit 22 % at ~09:50 → 38 % at ~12:45 → 52 % at 15:42 Berlin, i.e. about
 5 % of the WEEK per hour with 8–9 agents at once (several on Opus) plus the coordinator answering every notification; the 5-hour
 window ran out at ~15:20 and killed six agents mid-work. **How to apply:** with N % left and D days to the reset, the day's budget

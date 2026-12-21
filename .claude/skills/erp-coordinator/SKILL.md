@@ -62,6 +62,12 @@ order you will merge them, and no push per commit.
   Alembic migrations, stock/money quantities, generators, data importers, a hard bug, a domain plan; haiku — lookups,
   log/CI digests, mechanical edits without code string literals (re-check literals yourself). Split a screen out of
   an opus task instead of upgrading it.
+- Owner 22.12.2026: «ты же сам решаешь как агентов запускать, на какой модели и на каком размышлении и давать ли
+  им ультракод». Model, reasoning effort (`effort` on the Agent call) and multi-agent workflows are YOUR call per task
+  — never ask. A screen REDESIGN is Opus + mockups first + `design-critique` on the after-shots (four redesign-sized
+  screen lanes went to Sonnet without a critique on 21.12 and all needed must-fixes); a PR that deletes data, migrates,
+  or changes counts of pieces or money gets the `review-pr` workflow, not one reviewer. The account limit is the cap.
+- After every context compaction or resume invoke this skill with the Skill tool before dispatching anything.
 - Never `git stash` anywhere (one stack for all worktrees); never commit or switch branches in the main checkout.
 
 ## Review — sized by risk

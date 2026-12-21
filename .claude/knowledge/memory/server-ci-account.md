@@ -19,12 +19,10 @@ Owner 21.12.2026 (night run): «в чём проблема разбить сер
   variable `CI_RUNNER` (unset = GitHub-hosted, the instant rollback). Workflows that deploy or hold secrets stay hosted.
 - The repo is public: outside contributors' workflows need approval (repo setting, set 21.12) — never loosen it while
   self-hosted runners exist.
-- Production dumps were world-readable to every local account until 21.12; the backups folder is now root + the
-  deploy account's group only.
 
 **Why:** CI took ~20 min per PR in the shared GitHub queue, PostgreSQL tests could not run before CI, the laptop is
 the only machine and sleeps/dies; the server has the capacity.
 **How to apply:** never install Claude Code or agent sessions on the server; coordination stays on the laptop. A
 worker may get SSH to the fenced account when its brief grants it (CI and stand work) — never to the deploy account.
 Anything that needs root there is the coordinator's step. Related: [[erp-server]], [[repo-public-ci]],
-[[use-ssh-dont-ask-owner]].
+[[shop-pcs-ssh]].
