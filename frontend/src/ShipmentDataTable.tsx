@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, failureText, shippingApi } from "./api";
-import { CARRIERS, isPickup, needsTrack, termsText } from "./carriers";
+import { ApiError, failureText, shippingApi, shippingFailureText } from "./api";
+import { CARRIERS, isPickupShipment, needsTrack, shipmentCarrierText, termsText } from "./carriers";
 import { formatDay } from "./format";
-import { normalizePhone } from "./phone";
+import { shortOrgName } from "./orgName";
+import { normalizePhone, trackWarning } from "./phone";
 import type { DispatchShipment } from "./productionIntakeApi";
 import { recentShipment } from "./intakeStages";
 import { compareShipments } from "./shipmentOrder";
@@ -24,7 +25,7 @@ const UPD_OPTIONS: Array<readonly [string, string]> = [["", "не выбран"]
 export type CellKind = "text" | "tel" | "date" | "select" | "file";
 
 /** Ячейка с пробелом: «внести» (файл — «загрузить»); щелчок открывает поле. `dash` — что ставит кнопка «—». */
-export function GapCell({ label, kind = "text", options = [], value, dash, fileLabel, onSave, onFile, onNext, autoOpen = false, empty, display, hook = false }: {
+export function GapCell({ label, kind = "text", options = [], value, dash, fileLabel, onSave, onFile, onNext, autoOpen = false, empty, display, hook = false, maxLength, warn }: {
   label: string; kind?: CellKind; options?: ReadonlyArray<readonly [string, string]>; value: string;
   /** Значение кнопки «—»; без него кнопки нет. */
   dash?: string;
@@ -40,6 +41,10 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
   display?: ReactNode;
   /** Скрытая «ручка» `.inline-field-pencil`: так окно отправки (главные кнопки карточки) открывает поле, не зная о ячейке. */
   hook?: boolean;
+  /** Предел длины поля — как у сервера: лишнее не набирается. */
+  maxLength?: number;
+  /** Предупреждение под полем по набранному (не блокирует сохранение). */
+  warn?: (draft: string) => string;
 }) {
   const [open, setOpen] = useState(autoOpen);
   const [draft, setDraft] = useState(value);
@@ -86,7 +91,7 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
     else if (event.key === "Enter") { event.preventDefault(); void send(draft); }
     else if (event.key === "Tab" && !event.shiftKey && onNext) { event.preventDefault(); void send(draft, onNext); }
   };
-  const common = { "aria-label": label, value: draft, disabled: busy, autoFocus: true, onKeyDown: keys,
+  const common = { "aria-label": label, value: draft, disabled: busy, autoFocus: true, onKeyDown: keys, maxLength: kind === "select" ? undefined : maxLength,
     onBlur: () => { if (!closed.current && kind !== "select" && draft.trim() !== value.trim()) void send(draft); else if (!closed.current && kind !== "select") close(); } };
   return <span className="gap-cell-box gap-cell-open">
     {kind === "select"
@@ -95,6 +100,7 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
         {draft && !options.some(([key]) => key === draft) && <option value={draft}>{draft}</option>}</select>
       : <input {...common} type={kind === "date" ? "date" : kind} onChange={(event) => { setDraft(event.target.value); setError(""); }} />}
     {dash !== undefined && <DashButton label={label} title={dash === DASH ? undefined : "УПД нет — отправляем без него"} onClick={() => void send(dash)} />}
+    {!error && kind !== "select" && warn?.(draft) && <span className="inline-field-warning tone-warn" role="status">{warn(draft)}</span>}
     {error && <span className="inline-field-error" role="alert">{error}</span>}
   </span>;
 }
@@ -103,19 +109,21 @@ interface Field {
   /** `title` — имя поля в подписях ячеек; `head` — короче в шапке, если имя длиннее значений (полное — в подсказке). */
   key: string; title: string; head?: string; draft: DraftKey; kind: CellKind;
   options?: ReadonlyArray<readonly [string, string]>; dash?: string;
+  /** Предел длины поля на сервере. */
+  maxLength?: number;
 }
 const FIELDS: Field[] = [
-  { key: "receiver", title: "Организация", draft: "receiver", kind: "text", dash: DASH },
-  { key: "contact", title: "Получатель", draft: "contact", kind: "text", dash: DASH },
-  { key: "phone", title: "Телефон", draft: "phone", kind: "tel", dash: DASH },
-  { key: "shipping_point", title: "Адрес доставки", head: "Адрес", draft: "shipping_point", kind: "text", dash: DASH },
+  { key: "receiver", title: "Организация", draft: "receiver", kind: "text", dash: DASH, maxLength: 512 },
+  { key: "contact", title: "Получатель", draft: "contact", kind: "text", dash: DASH, maxLength: 255 },
+  { key: "phone", title: "Телефон", draft: "phone", kind: "tel", dash: DASH, maxLength: 128 },
+  { key: "shipping_point", title: "Адрес доставки", head: "Адрес", draft: "shipping_point", kind: "text", dash: DASH, maxLength: 1000 },
   { key: "terms", title: "Способ доставки", head: "Доставка", draft: "terms", kind: "select", options: TERMS_OPTIONS },
   { key: "carrier", title: "ТК", draft: "carrier", kind: "select", options: CARRIER_OPTIONS },
   { key: "upd_type", title: "Тип УПД", draft: "upd_type", kind: "select", options: UPD_OPTIONS, dash: "БЕЗ УПД" },
-  { key: "upd_url", title: "Файл УПД", draft: "upd_url", kind: "file" },
-  { key: "upd_number", title: "№ УПД", draft: "upd_number", kind: "text" },
+  { key: "upd_number", title: "№ УПД", draft: "upd_number", kind: "text", maxLength: 255 },
   { key: "upd_date", title: "Дата УПД", draft: "upd_date", kind: "date" },
-  { key: "track_number", title: "Трек-номер", head: "Трек", draft: "track_number", kind: "text", dash: DASH },
+  { key: "track_number", title: "Трек-номер", head: "Трек", draft: "track_number", kind: "text", dash: DASH, maxLength: 40 },
+  { key: "upd_url", title: "Файл УПД", head: "Файл", draft: "upd_url", kind: "file" },
 ];
 
 const SHOWN = ["Собрана", "Упакована", "Отгружена"];
@@ -157,16 +165,16 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   /** Что правится в ячейке: ключ шапки или документов, плюс правила показа (самовывоз, БЕЗ УПД, трек). */
   const cellState = (shipment: DispatchShipment, field: Field) => {
     const keys = editableKeys(shipment, canEdit);
-    const pickup = shipment.terms === "САМОВЫВОЗ" || isPickup(shipment.carrier);
+    const pickup = isPickupShipment(shipment);
     const noUpd = shipment.upd_type === "БЕЗ УПД";
     const gap = shipmentGapCells(shipment).some((item) => item.field === field.key);
     let editable = keys.has(field.draft);
     let hidden = "";
     if (field.key === "shipping_point" && pickup) hidden = "—";
-    if (field.key === "carrier" && shipment.terms !== "ДОСТАВКА ТК" && !shipment.carrier.trim()) hidden = "—";
+    if (field.key === "carrier" && (pickup || (shipment.terms !== "ДОСТАВКА ТК" && !(shipment.carrier ?? "").trim()))) hidden = "—";
     if (["upd_url", "upd_number", "upd_date"].includes(field.key) && (noUpd || !shipment.upd_type)) hidden = "—";
     if (field.key === "upd_url" && shipment.upd_type === "ЭДО" && !shipment.upd_url) hidden = "—";
-    if (field.key === "track_number" && !needsTrack(shipment) && !shipment.track_number.trim()) hidden = "не нужен";
+    if (field.key === "track_number" && !needsTrack(shipment) && !(shipment.track_number ?? "").trim()) hidden = "не нужен";
     // Пробел, который просит доска, не прячется правилами показа: ячейка и доска говорят одно.
     if (gap) hidden = "";
     if (hidden) editable = false;
@@ -187,7 +195,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     const cause = reason instanceof PartialSaveError ? reason.cause : reason;
     if (cause instanceof ApiError && cause.status === 409) { await reload(); throw new Error(CONFLICT_TEXT); }
     if (reason instanceof PartialSaveError && reason.saved) { setLocal((current) => ({ ...current, [reason.shipment.id]: reason.shipment })); setKept((current) => ({ ...current, [reason.shipment.id]: true })); }
-    throw new Error(failureText(cause, "Не удалось сохранить отправку"));
+    throw new Error(shippingFailureText(cause, "Не удалось сохранить отправку"));
   };
   const save = async (shipment: DispatchShipment, field: Field, value: string) => {
     setError("");
@@ -217,12 +225,14 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     const value = field.key === "terms" ? termsText(shipment.terms)
       : field.key === "upd_type" ? updLabel(shipment.upd_type)
       : field.key === "upd_date" ? formatDay(shipment.upd_date)
+      : field.key === "carrier" ? shipmentCarrierText(shipment).replace(/^—$/, "")
       : field.key === "upd_url" ? "" : String(shipment[field.key as keyof DispatchShipment] ?? "");
     if (field.key === "upd_url") return shipment.upd_url
       ? <a href={shipment.upd_url} target="_blank" rel="noreferrer" aria-label={`Открыть файл УПД ${shipmentTitle(shipment)}`}>Открыть файл</a> : <span className="muted">—</span>;
     if (!filledText(value, field.key !== "upd_number")) return <span className="muted">—</span>;
     const auto = fromFile[shipment.id] && (field.key === "upd_number" || field.key === "upd_date");
-    return <span className="sd-text" title={value}>{value}{auto && <small className="sd-auto">из файла</small>}</span>;
+    const warning = field.key === "track_number" ? trackWarning(value) : "";
+    return <span className="sd-text" title={warning ? `${value}. ${warning}` : value}>{field.key === "receiver" ? shortOrgName(value) : value}{warning && <small className="sd-auto tone-warn">проверьте трек</small>}{auto && <small className="sd-auto">из файла</small>}</span>;
   };
 
   const cell = (shipment: DispatchShipment, field: Field) => {
@@ -237,7 +247,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     const options = field.key === "upd_type" && shipment.upd_type === "БЕЗ УПД" ? [...UPD_OPTIONS, ["БЕЗ УПД", "Без УПД"] as const] : field.options;
     return <td key={field.key} data-key={field.key} className={state.gap ? "gap-cell" : undefined}>
       <GapCell key={`${shipment.id}:${field.key}:${open}`} label={name} kind={field.kind} options={options} dash={field.dash} value={value}
-        autoOpen={open} empty={state.gap ? undefined : "—"} display={filled ? plain(shipment, field) : undefined}
+        autoOpen={open} maxLength={field.maxLength} warn={field.key === "track_number" ? trackWarning : undefined} empty={state.gap ? undefined : "—"} display={filled ? plain(shipment, field) : undefined}
         onSave={(next) => save(shipment, field, next)} onFile={(file) => upload(shipment, file)} onNext={() => next(shipment.id, field.key)} />
     </td>;
   };

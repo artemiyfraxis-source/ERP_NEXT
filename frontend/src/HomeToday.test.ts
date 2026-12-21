@@ -1,8 +1,10 @@
 import { expect, it } from "vitest";
 import type { Principal, ProductionTask } from "./api";
 import type { NavItem } from "./navigation";
-import { deedGroups, helpDeeds, moscowDayEnd, myDeeds, planWindow, sectionCounts, todayLine, todayOperations, type TodayRow } from "./HomeToday";
+import { DEEDS, deedGroups, helpDeeds, moscowDayEnd, myDeeds, overdueDays, planWindow, sectionCounts, todayLine, todayOperations, type TodayRow } from "./HomeToday";
 import { myWork } from "./navigation";
+import { requestMatches } from "./fulfillmentBoardModel";
+import type { FulfillmentRequest } from "./api";
 
 const row = (key: string, group: string, count: number, date: string | null = null, section = "receiving"): TodayRow => ({
   key, group, label: `Дело ${key}`, count, forms: ["позиция", "позиции", "позиций"], date, date_label: "срок", overdue: false,
@@ -14,7 +16,7 @@ it("groups the deeds, earliest date first, and lists the empty kinds once", () =
     row("a", "Приёмка", 2, "2026-12-12"), row("b", "Приёмка", 0), row("c", "Комплектация и выдача", 3, "2026-12-11", "kitting"),
     row("d", "Отгрузка", 1, null, "intake"), row("e", "Приёмка", 1),
   ]);
-  expect(view.groups.map((group) => [group.title, group.count])).toEqual([["Комплектация и выдача", 3], ["Приёмка", 3], ["Отгрузка", 1]]);
+  expect(view.groups.map((group) => [group.title, group.count])).toEqual([["Комплектация и выдача", 1], ["Приёмка", 2], ["Отгрузка", 1]]);  // дела, не сумма разных единиц
   expect(view.empty).toEqual(["дело b"]);
   expect(deedGroups([row("b", "Приёмка", 0)]).groups).toEqual([]);
   expect(deedGroups([{ ...row("x", "Техкарты", 0), label: "Выпустить ЭТК" }]).empty).toEqual(["выпустить ЭТК"]);
@@ -89,4 +91,23 @@ it("puts a department's own deeds first and the rest under «Могу помоч
   const stranger = { ...master, user: { ...master.user, department: "КБ" } };
   expect(helpDeeds(rows, stranger, myWork(stranger))).toEqual([]);
   expect(helpDeeds(rows, { ...master, roles: ["admin"], access_level: "admin" }, [])).toEqual([]);
+});
+
+it("marks a plan that ended before today's server day as overdue, in whole days", () => {
+  expect(overdueDays("2026-12-08T17:19:00+03:00", "2026-12-21")).toBe(13);
+  expect(overdueDays("2026-12-20T23:00:00+03:00", "2026-12-21")).toBe(1);
+  expect(overdueDays("2026-12-21T00:30:00+03:00", "2026-12-21")).toBe(0);
+  expect(overdueDays("2026-12-22T10:00:00+03:00", "2026-12-21")).toBe(0);
+  expect(overdueDays(null, "2026-12-21")).toBe(0);
+});
+
+it("says «дело» in the right form", () => {
+  expect([1, 2, 5, 11, 21].map((n) => DEEDS(n).replace("\u00a0", " "))).toEqual(["1 дело", "2 дела", "5 дел", "11 дел", "21 дело"]);
+});
+
+it("the kitting board search finds a request by the number and by the project the home button passes", () => {
+  const request = { number: "REQ.26.0000002", purpose: "614К.1 · КБ2", requester: "x", status: "Новая", lines: [] } as unknown as FulfillmentRequest;
+  expect(requestMatches(request, "REQ.26.0000002")).toBe(true);
+  expect(requestMatches(request, "614К.1")).toBe(true);
+  expect(requestMatches(request, "708К.2")).toBe(false);
 });

@@ -1,11 +1,12 @@
 import { useRef, useState, type ReactNode } from "react";
-import { ApiError, failureText, shippingApi } from "./api";
-import { CARRIERS, isPickup, needsTrack, termsText } from "./carriers";
+import { ApiError, failureText, shippingApi, shippingFailureText } from "./api";
+import { CARRIERS, isPickupShipment, needsTrack, termsText } from "./carriers";
 import { EditSection } from "./EditSection";
 import { formatDay } from "./format";
 import { InlineField } from "./InlineField";
 import type { DispatchShipment } from "./productionIntakeApi";
 import { DASH, UPD_TYPES, attachUpdFile, gapCodes, updLabel } from "./ShipmentData";
+import { trackWarning } from "./phone";
 import { GapCell } from "./ShipmentDataTable";
 import { shipmentTitle } from "./shipmentTitle";
 import { editableKeys, PartialSaveError, saveShipment, storedValue, type DraftKey, type ShipmentDraft } from "./shipmentSaves";
@@ -57,7 +58,7 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
   const [fileError, setFileError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const historical = ["Отгружена", "Закрыта"].includes(shipment.status);
-  const pickup = isPickup(shipment.carrier) || shipment.terms === "САМОВЫВОЗ";
+  const pickup = isPickupShipment(shipment);
   const noUpd = shipment.upd_type === "БЕЗ УПД";
 
   /** Одна правка: шапка → документы → «Для перевозчика»; что успело сохраниться — в экран, отказ — словами сервера. */
@@ -68,9 +69,9 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
       if (conflicted(cause)) { await onConflict(); throw new Error(CONFLICT_TEXT); }
       if (reason instanceof PartialSaveError) {
         if (reason.saved) onShipment(reason.shipment);
-        throw new Error(failureText(reason.cause, "Не удалось сохранить отправку") + (reason.saved ? " Часть полей сохранена." : ""));
+        throw new Error(shippingFailureText(reason.cause, "Не удалось сохранить отправку") + (reason.saved ? " Часть полей сохранена." : ""));
       }
-      throw new Error(failureText(reason, "Не удалось сохранить отправку"));
+      throw new Error(shippingFailureText(reason, "Не удалось сохранить отправку"));
     }
   };
   const one = (key: DraftKey) => (value: string) => save({ [key]: value });
@@ -86,7 +87,7 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
       const kind = extra.kind === "select" ? "select" : extra.kind === "tel" ? "tel" : "text";
       return <div className="intake-field gap-field"><span className="intake-field-label">{label}</span>
         <span className="intake-field-value" data-label={extra.dataLabel ?? label}>
-          <GapCell hook label={label} kind={kind} options={extra.options} value={storedValue(shipment, key)} onSave={one(key)}
+          <GapCell hook label={label} kind={kind} maxLength={extra.maxLength} warn={key === "track_number" ? trackWarning : undefined} options={extra.options} value={storedValue(shipment, key)} onSave={one(key)}
             dash={kind === "select" ? (key === "upd_type" ? "БЕЗ УПД" : undefined) : (key === "upd_number" ? undefined : DASH)} /></span></div>;
     }
     return <InlineField name={key} label={label} value={storedValue(shipment, key)} editable={can(key)} onSave={one(key)} {...extra} />;
@@ -136,7 +137,8 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
   </div>;
 
   const updTypeOptions: Array<readonly [string, string]> = [["", shipment.delivery_snapshot_at ? "не выбран" : "из карточки проекта"], ...UPD_TYPES, ...(noUpd ? [["БЕЗ УПД", "Без УПД"] as const] : [])];
-  const track = shipment.track_number.trim();
+  const track = (shipment.track_number ?? "").trim();
+  const trackWarn = trackWarning(track);
   const trackDisplay = track || (needsTrack(shipment) ? dash : <span className="muted">не нужен</span>);
   const historyButton = historical && rights.canHistory
     ? <button type="button" className="link-button" aria-label={`Исправить историю ${name}`} onClick={onHistory}>Исправить историю…</button> : null;
@@ -165,15 +167,16 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
           {field("terms", "Способ доставки", { kind: "select", options: TERMS_OPTIONS, display: (pickup ? "Самовывоз" : termsText(shipment.terms)) || undefined })}
           {field("carrier", "Перевозчик", { kind: "select", options: CARRIER_OPTIONS, dataLabel: "ТК", display: pickup ? dash : undefined })}
           {field("track_number", "Трек-номер", { wide: true, dataLabel: "Трек", display: trackDisplay, editable: can("track_number") && (needsTrack(shipment) || Boolean(track)),
-            after: track ? <CopyButton text={track} label="трек-номер" /> : null })}
+            maxLength: 40,
+            after: track ? <>{trackWarn && <small className="tone-warn" role="status" title={trackWarn}>проверьте трек</small>}<CopyButton text={track} label="трек-номер" /></> : null })}
         </div>
       </EditSection>
       <EditSection scope={shipment.id} title="Получатель" editable={any(recipientKeys)} values={values(recipientKeys)} onSave={save} extra={historyButton}>
         <div className="intake-fields">
           {field("contact", "Получатель", { maxLength: 255 })}
-          {field("phone", "Телефон", { kind: "tel", maxLength: 255, after: shipment.phone.trim() ? <CopyButton text={shipment.phone.trim()} label="телефон" /> : null })}
+          {field("phone", "Телефон", { kind: "tel", maxLength: 128, after: (shipment.phone ?? "").trim() ? <CopyButton text={shipment.phone.trim()} label="телефон" /> : null })}
           {field("shipping_point", "Адрес", { wide: true, maxLength: 1000, display: pickup ? <span className="muted">самовывоз</span> : undefined,
-            after: !pickup && shipment.shipping_point.trim() ? <CopyButton text={shipment.shipping_point.trim()} label="адрес" /> : null })}
+            after: !pickup && (shipment.shipping_point ?? "").trim() ? <CopyButton text={shipment.shipping_point.trim()} label="адрес" /> : null })}
         </div>
       </EditSection>
     <EditSection scope={shipment.id} title="Срок и комментарии" className="intake-panel intake-strip-section" editable={any(stripKeys)} values={values(stripKeys)} onSave={save}>
