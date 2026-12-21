@@ -254,6 +254,16 @@ def hash_pin(pin: str, *, salt: bytes | None = None) -> str:
     return PASSWORD_HASHER.hash(value, salt=actual_salt)
 
 
+# No look-alikes (0/O, 1/l/I); `secrets.choice` draws without modulo bias.
+PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+GENERATED_PASSWORD_LENGTH = 12
+
+
+def new_password() -> str:
+    """The first password of an employee created without one: 12 characters, shown to the administrator once."""
+    return "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(GENERATED_PASSWORD_LENGTH))
+
+
 def new_pin() -> str:
     """portalNewPin_: six digits, the first is not zero (a PIN typed as a number loses a leading zero)."""
     return str(secrets.randbelow(9) + 1) + "".join(str(secrets.randbelow(10)) for _ in range(5))

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { StaffPage } from "./StaffPage";
 import type { StaffDirectory } from "./api";
@@ -676,12 +676,12 @@ it("names the server's field ids in Russian in a refusal (ADM-11)", async () => 
   expect(alert.textContent).not.toMatch(/«name»/);
 });
 
-it("generates a password for a new employee left without one and shows it once with the PIN (ADM-02)", async () => {
+it("shows the server-generated password once with the PIN for a new employee left without one (ADM-02)", async () => {
   let created: Record<string, unknown> = {};
   serve(DIRECTORY, (path, init) => {
     if (path === "/api/auth/staff" && init?.method === "POST") {
       created = JSON.parse(String(init.body));
-      return json({ user: { ...DIRECTORY.users[1], id: "u3", login: "novikov", name: "Новиков" }, pin: "654321" }, 201);
+      return json({ user: { ...DIRECTORY.users[1], id: "u3", login: "novikov", name: "Новиков" }, pin: "654321", generated_password: "Qx7mK2pLw9Zt" }, 201);
     }
   });
   render(<StaffPage />);
@@ -690,9 +690,8 @@ it("generates a password for a new employee left without one and shows it once w
   fireEvent.click(screen.getByRole("button", { name: "Завести сотрудника" }));
 
   const banner = await screen.findByText(/заведён, вход — novikov/);
-  const password = String(created.password);
-  expect(password).toHaveLength(12);
-  expect(banner).toHaveTextContent(`пароль — ${password}; PIN для ТСД — 654321`);
+  expect(banner).toHaveTextContent("пароль — Qx7mK2pLw9Zt; PIN для ТСД — 654321");
+  expect(created.password).toBe(""); // the browser generates nothing: the server does
   expect(created.pin).toBe("");
 });
 
@@ -718,4 +717,136 @@ it("a switched-off employee's menu offers «Включить вход», not «�
   fireEvent.click(screen.getByRole("menuitem", { name: "Включить вход" }));
   expect(await screen.findByText("Вход включён: Закупкин")).toBeInTheDocument();
   expect(updates[0]).toMatchObject({ active: true, name: "Закупкин", access_level: "tech_lead" });
+});
+
+function serveCreate(afterCreate: () => Response | undefined = () => undefined) {
+  let created = false;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(ME_ADMIN);
+    if (path === "/api/auth/staff" && init?.method === "POST") {
+      created = true;
+      return json({ user: { ...DIRECTORY.users[1], id: "u3", login: "novikov", name: "Новиков" }, pin: "654321", generated_password: "Qx7mK2pLw9Zt" }, 201);
+    }
+    if (path === "/api/auth/staff") return (created && afterCreate()) || json(DIRECTORY);
+    throw new Error(`Unexpected request: ${path}`);
+  });
+}
+
+it("shows the credentials even when the list reload after creating fails, and says so separately", async () => {
+  serveCreate(() => json({ detail: "Сервер недоступен" }, 503));
+  render(<StaffPage />);
+  await screen.findByRole("region", { name: "Сотрудники" });
+  openNewForm("Новиков");
+  fireEvent.click(screen.getByRole("button", { name: "Завести сотрудника" }));
+  expect(await screen.findByText(/пароль — Qx7mK2pLw9Zt; PIN для ТСД — 654321/)).toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("заведён, но список не обновился");
+  expect(screen.getByRole("alert")).not.toHaveTextContent("Qx7mK2pLw9Zt");
+});
+
+it("hides the credentials by «Скрыть», after copying and after two minutes; they do not outlive the page, nor reach any storage", async () => {
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  serveCreate();
+  const view = render(<StaffPage />);
+  await screen.findByRole("region", { name: "Сотрудники" });
+  const create = async () => {
+    openNewForm("Новиков");
+    fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Завести сотрудника" }));
+    await screen.findByText(/пароль — Qx7mK2pLw9Zt/);
+  };
+  await create();
+  // Typing in the form never writes the secrets to a storage.
+  expect(JSON.stringify([sessionStorage, localStorage])).not.toMatch(/Qx7mK2pLw9Zt|654321/);
+  fireEvent.click(screen.getByRole("button", { name: "Скрыть" }));
+  expect(screen.queryByText(/Qx7mK2pLw9Zt/)).toBeNull();
+
+  await create();
+  fireEvent.click(screen.getByRole("button", { name: "Скопировать" }));
+  await waitFor(() => expect(screen.queryByText(/Qx7mK2pLw9Zt/)).toBeNull());
+  expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Пароль: Qx7mK2pLw9Zt"));
+
+  // The two-minute clock: catch the timer the page sets for the banner and fire it.
+  const real = window.setTimeout.bind(window);
+  const clocks: Array<{ run: () => void; ms: number }> = [];
+  const spy = vi.spyOn(window, "setTimeout").mockImplementation(((run: () => void, ms?: number) => {
+    if (ms === 120_000) { clocks.push({ run, ms }); return 0; }
+    return real(run, ms);
+  }) as typeof window.setTimeout);
+  await create();
+  expect(screen.getByText(/Qx7mK2pLw9Zt/)).toBeInTheDocument();
+  expect(clocks.length).toBeGreaterThan(0);
+  act(() => clocks.forEach((clock) => clock.run()));
+  expect(screen.queryByText(/Qx7mK2pLw9Zt/)).toBeNull();
+  spy.mockRestore();
+
+  // A page left and opened again starts without the credentials.
+  await create();
+  view.unmount();
+  render(<StaffPage />);
+  await screen.findByRole("region", { name: "Сотрудники" });
+  expect(screen.queryByText(/Qx7mK2pLw9Zt/)).toBeNull();
+});
+
+it("never writes the typed password or PIN of the staff form to sessionStorage / localStorage", async () => {
+  serve(DIRECTORY);
+  render(<StaffPage />);
+  await screen.findByRole("region", { name: "Сотрудники" });
+  openNewForm("Проверкин");
+  fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "typed-secret-77" } });
+  fireEvent.change(screen.getByLabelText("PIN"), { target: { value: "482913" } });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const stored = JSON.stringify([Object.entries(sessionStorage), Object.entries(localStorage)]);
+  expect(stored).not.toContain("typed-secret-77");
+  expect(stored).not.toContain("482913");
+});
+
+it("counts the password length in code points like the server", async () => {
+  serve(DIRECTORY);
+  render(<StaffPage />);
+  await screen.findByRole("region", { name: "Сотрудники" });
+  openNewForm("Проверкин");
+  const save = screen.getByRole("button", { name: "Завести сотрудника" });
+  fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "😀😀😀😀" } }); // 4 code points, 8 UTF-16 units
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "😀😀😀😀😀😀😀😀" } });
+  expect(save).toBeEnabled();
+});
+
+it("re-reads the employee before «Включить вход» and sends the fresh values, not the stale row", async () => {
+  const stale = { ...DIRECTORY.users[1], active: false, job_title: "Старая должность" };
+  const fresh = { ...stale, job_title: "Новая должность" };
+  const updates: Array<Record<string, unknown>> = [];
+  let reads = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(ME_ADMIN);
+    if (path === "/api/auth/staff/u2" && init?.method === "PUT") { updates.push(JSON.parse(String(init.body))); return json({ user: { ...fresh, active: true } }); }
+    if (path === "/api/auth/staff") { reads += 1; return json({ ...DIRECTORY, users: [DIRECTORY.users[0], reads === 1 ? stale : fresh] }); }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<StaffPage />);
+  fireEvent.click(await screen.findByLabelText("Показать отключённых (1)"));
+  fireEvent.click(await screen.findByRole("button", { name: "Действия: Закупкин" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Включить вход" }));
+  expect(await screen.findByText("Вход включён: Закупкин")).toBeInTheDocument();
+  expect(updates[0]).toMatchObject({ active: true, job_title: "Новая должность" });
+});
+
+it("shows the server's refusal when switching a login on is not allowed", async () => {
+  const off = { ...DIRECTORY.users[1], active: false };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(ME_ADMIN);
+    if (path === "/api/auth/staff/u2" && init?.method === "PUT") return json({ detail: "Уровень «Суперадминистратор» выдаёт и снимает только суперадминистратор." }, 403);
+    if (path === "/api/auth/staff") return json({ ...DIRECTORY, users: [DIRECTORY.users[0], off] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<StaffPage />);
+  fireEvent.click(await screen.findByLabelText("Показать отключённых (1)"));
+  fireEvent.click(await screen.findByRole("button", { name: "Действия: Закупкин" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Включить вход" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("только суперадминистратор");
+  expect(screen.queryByText(/Вход включён/)).toBeNull();
 });
