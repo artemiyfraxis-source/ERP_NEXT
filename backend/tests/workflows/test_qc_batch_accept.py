@@ -591,3 +591,23 @@ def test_a_coax_batch_the_etk_does_not_measure_is_accepted_without_vswr(otk):  #
     witness = vswr_rule({"mode": "none"}, OtkState({"mode": "all", "every": None})).witness
     assert witness(SimpleNamespace(position=1)) is None
     assert vswr_rule(None, OtkState({"mode": "all"})).witness(SimpleNamespace(position=1)) is None
+
+
+def test_sifting_an_unmeasured_vswr_sample_keeps_its_group_refused_in_the_window_and_on_post(production_api):  # noqa: F811
+    """Ревью #1554, п. 3: окно берёт запрет КСВН у сервера (`items[].vswr_gap`), а отсев образца покрытие его группы не
+    снимает ни там, ни там — окно не разрешает того, на что POST ответит 409."""
+    from tests.workflows.test_otk_sample import _coax_etk
+
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk({"mode": "batch"}, "КБ53"), key="sample-sifted", quantity=3)
+    _hand(task, 3)
+    window = _window(client, task)
+    sample, *covered = window["items"]
+    assert all(item["vswr_gap"] for item in window["items"])
+    response = _post(client, task, window["task"]["version"],
+                     [_sift(sample, "rework", {"code": None, "name": "Перепаять разъём", "location": "конец А"})],
+                     items=[item["serial_id"] for item in window["items"]])
+    # Отсеян образец — у остальных запрет остаётся тем же, что окно показало у них заранее.
+    assert response.status_code == 409 and _code(response) == "rule", response.text
+    assert all(item["number"] in _message(response) for item in covered)

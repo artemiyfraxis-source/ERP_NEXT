@@ -218,3 +218,19 @@ it("with an unread ETK the window opens, says why nothing can be accepted and st
   expect(screen.getByText(reason)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Принять 2 шт/ })).toBeDisabled();
 });
+
+it("keeps the server's VSWR refusal of a sample's group when the sample itself is sifted", async () => {
+  const card = makeCard();
+  const sampleGap = "образец выборки FRX.831К.КБ4.1: не измерен";
+  card.items = [{ ...card.items[0], values: {}, missing: ["vswr"], vswr_gap: "нет годного замера КСВН" },
+    { ...card.items[1], missing: ["vswr"], vswr_gap: sampleGap }];
+  show(card);
+  await screen.findByText(/Без годного замера КСВН принять нельзя/);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.1" }));
+  fireEvent.click(screen.getByRole("button", { name: /5\.8\.1/ }));
+  fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.1"), { target: { value: "конец А" } });
+  // Сервер покрытие группы отсевом образца не снимает — окно тоже (запрет — из `vswr_gap` каждого изделия).
+  expect(screen.getByRole("alert")).toHaveTextContent("Без годного замера КСВН принять нельзя: FRX.831К.КБ4.2 — измерьте или отсейте.");
+  expect(screen.getByRole("button", { name: /^Принять 1 шт ·/ })).toBeDisabled();
+  expect(screen.getByText("нет замера — нельзя")).toHaveAttribute("title", sampleGap);
+});

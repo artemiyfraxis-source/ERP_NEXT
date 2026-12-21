@@ -16,10 +16,7 @@ from app.modules.production.qc_items import QcReview, ReviewState
 from app.modules.techcards.project_cards import ProjectTechcard
 from app.shared.clock import moscow_now
 from app.workflows import qc_board_projects as projects_module
-from app.modules.production.traceability import DefectDisposition
 from app.workflows.qc_board_projects import (
-    add_shop,
-    batch_rejects,
     counts_for_batch,
     counts_from_states,
     history_rows,
@@ -27,7 +24,6 @@ from app.workflows.qc_board_projects import (
     kb_label,
     project_deadline,
     project_row,
-    rework_out,
     serial_state,
     sort_projects,
     today_counts,
@@ -123,23 +119,6 @@ def test_counts_and_done_flag():
     batch = counts_for_batch(10, waiting=3, accepted=4, scrapped=1, rejected=1)
     assert batch["idle"] == 1 and batch["items"] == 10 and not is_done(batch)
     assert is_done(counts_for_batch(5, 0, 4, 1, 0))
-
-
-def test_box_rejects_split_by_decision_rework_keeps_the_kb_open_and_shop_defects_count_as_rejects():
-    rework, as_is = DefectDisposition.REWORK, DefectDisposition.USE_AS_IS
-    # Обход 21.12 Q2: решённый брак — по решению; «Доработка» не списание; без решения — ждёт.
-    assert batch_rejects(5, 1, {rework: 2, as_is: 1}) == (1, 2, 1)
-    assert batch_rejects(2, 0, {}) == (2, 0, 0)
-    out = counts_for_batch(50, 0, 48, 0, 0, rework_out(2, 50, 50))
-    assert (out["rework"], out["scrapped"], out["idle"], out["items"]) == (2, 0, 0, 50) and not is_done(out)
-    # Доработанные сданы снова (52 сдачи на тираж 50) и приняты — КБ готов, лишних «изделий» нет.
-    back = counts_for_batch(50, 0, 50, 0, 0, rework_out(2, 52, 50))
-    assert (back["rework"], back["items"]) == (0, 50) and is_done(back)
-    # Q11: брак цеха, ждущий решения, — в «Брак», из «не сдано»; сдано всё — сверх тиража.
-    shop = add_shop(counts_for_batch(10, 4, 4, 0, 0), 2)
-    assert (shop["rejected"], shop["idle"], shop["items"]) == (2, 0, 10) and not is_done(shop)
-    full = add_shop(counts_for_batch(3, 0, 3, 0, 0), 1)
-    assert (full["rejected"], full["items"]) == (1, 4) and not is_done(full)
 
 
 def test_serial_state_follows_the_board_and_marks_unhanded_serials_idle():
@@ -385,41 +364,65 @@ def _decide_box(client, inspection_id, disposition):
     assert response.status_code == 200, response.text
 
 
-def test_a_box_reject_decided_rework_stays_on_rework_and_keeps_the_kb_open(production_api):  # noqa: F811
+@pytest.mark.parametrize("disposition", [None, "Доработка", "Списание"])
+def test_board_and_project_card_show_the_same_reject_count_for_a_batch_kb(production_api, disposition):  # noqa: F811
+    """Ревью #1554, п. 4: «Брак» карточки проекта (`project_now.read_defects`) и доски (ждёт решения + решён) по одному КБ —
+    одно число, решён брак коробки или нет."""
+    from app.workflows.project_now import read_defects
+
     client, _ = production_api
     task = _task(client, "712К.2", "КБ1", quantity=4, vswr="none")
-    _decide_box(client, _reject_box(client, task, 3, 1), "Доработка")
-    project = _project(_board(client), "712К.2")
-    kb = _kb(project, "КБ1")
-    assert kb["counts"] == {"items": 4, "idle": 0, "waiting": 0, "rework": 1, "rejected": 0, "accepted": 3, "scrapped": 0}
-    assert kb["done"] is False and project["active"] is True and project["counts"]["rework"] == 1
+    inspection = _reject_box(client, task, 3, 1)
+    if disposition:
+        _decide_box(client, inspection, disposition)
+    kb = _kb(_project(_board(client), "712К.2"), "КБ1")
+    with app.state.production_uow_factory() as uow:
+        tasks = [uow.production.get(UUID(task["id"]))]
+    card = read_defects(app.state.production_uow_factory, tasks)
+    assert kb["counts"]["rejected"] + kb["counts"]["scrapped"] == sum(card.values()) == 1
 
 
-@pytest.mark.parametrize("disposition, scrapped, accepted", [("Списание", 1, 3), ("Использовать как есть", 0, 4)])
-def test_a_box_reject_decided_scrap_or_use_as_is_closes_the_kb(production_api, disposition, scrapped, accepted):  # noqa: F811
-    client, _ = production_api
-    task = _task(client, "713К.3", "КБ1", quantity=4, vswr="none")
-    box = _hand(task, 4)
-    _as(QUALITY)
-    inspected = client.post(f"/api/production/boxes/{box.id}/qc", json={
-        "version": 1, "accepted": 3, "rejected": 1, "defect_character": "4.6.16 Трубка-маркер: вмятины от роликов",
-        "defect_description": "конец А", "instrument_ids": []})
-    assert inspected.status_code == 200, inspected.text
-    _decide_box(client, inspected.json()["inspection_id"], disposition)
-    kb = _kb(_project(_board(client), "713К.3"), "КБ1")
-    assert (kb["counts"]["scrapped"], kb["counts"]["accepted"], kb["counts"]["rework"], kb["done"]) == (scrapped, accepted, 0, True)
-
-
-def test_a_pending_shop_defect_counts_as_a_reject_and_keeps_the_project_on_the_board(production_api):  # noqa: F811
+def test_a_pending_shop_defect_keeps_the_project_on_the_board_without_changing_the_kb_counts(production_api):  # noqa: F811
     client, operator_id = production_api
     task = _chain(client, operator_id, "shop-q11", quantity=5, stages=("Монтаж",))
     defect = _work(client, operator_id, task, 1, 3, 2)["defect"]
     _as(QUALITY)
     project = next(item for item in _board(client)["projects"] if any(kb["task_id"] == task["id"] for kb in item["kbs"]))
     kb = next(item for item in project["kbs"] if item["task_id"] == task["id"])
-    assert (kb["shop"], project["shop"], project["active"], kb["done"]) == (2, 2, True, False)
-    assert kb["counts"]["rejected"] >= 2 and kb["counts"]["items"] == 5
+    # Ревью #1554, п. 2: брак цеха — отдельной строкой; штуки КБ не трогает (тираж 5 — изделий 5, «Брак» 0).
+    assert (kb["shop"], project["shop"], project["active"]) == (2, 2, True)
+    assert (kb["counts"]["rejected"], kb["counts"]["items"]) == (0, 5)
     _decide_shop_defect(client, defect, "Списание")
     _as(QUALITY)
     after = [kb for item in _board(client)["projects"] for kb in item["kbs"] if kb["task_id"] == task["id"]]
     assert all(kb["shop"] == 0 for kb in after)
+
+
+@pytest.fixture()
+def file_api(tmp_path, monkeypatch):
+    """`production_api` на файловой SQLite с отдельными соединениями, как на сервере: у `production_api` все фабрики
+    делят одно соединение StaticPool, и откат чтения техкарт посреди приёмки коробки (`box_vswr_guard`) откатывает и
+    уже записанный номер брака — второй брак получает тот же Б-номер (только в тестовой обвязке)."""
+    from sqlalchemy import create_engine
+    from tests.production import test_api
+
+    url = f"sqlite+pysqlite:///{(tmp_path / 'qc.db').as_posix()}"
+    monkeypatch.setattr(test_api, "create_engine", lambda *_args, **_kwargs: create_engine(url))
+    generator = test_api.production_api.__wrapped__()
+    yield next(generator)
+    generator.close()
+
+
+def test_two_box_rejects_in_a_row_get_different_defect_numbers(file_api):
+    client, _ = file_api
+    task = _task(client, "714К.4", "КБ1", quantity=4, vswr="none")
+    numbers = []
+    for minutes in (0, 1):
+        box = _hand(task, 2, minutes=minutes)
+        _as(QUALITY)
+        response = client.post(f"/api/production/boxes/{box.id}/qc", json={
+            "version": 1, "accepted": 1, "rejected": 1, "defect_character": "4.1.1 Длина провода",
+            "defect_description": "короче на 5 мм", "instrument_ids": []})
+        assert response.status_code == 200, response.text
+        numbers.append(response.json()["defect_number"])
+    assert numbers[0] and numbers[1] and numbers[0] != numbers[1], numbers

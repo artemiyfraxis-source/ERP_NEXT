@@ -74,7 +74,7 @@ export interface QcProjectKb {
   task_id: string; task_number: string; kb: string; item: string; name: string; quantity: number;
   handed_at: string | null; control: string; escalated: boolean; vswr_mode: "all" | "sample" | "none" | "unread"; vswr_norm: number | null;
   batch: boolean; counts: QcCounts; last_accepted_at: string | null; done: boolean;
-  /** Брак цеха, ждущий решения, — уже в `counts.rejected` («в т.ч. цех»); старый сервер не шлёт. */
+  /** Брак цеха, ждущий решения, штук — отдельно от `counts` (единицы операции, не КБ); старый сервер не шлёт. */
   shop?: number;
 }
 
@@ -82,7 +82,7 @@ export interface QcProjectKb {
 export interface QcProject {
   /** Нормализованный номер проекта (как на сервере): по нему ищут проект по коду из скана и ссылки; "" — без проекта. */
   key: string; project: string; customer: string; deadline: string | null; last_handed_at: string | null; active: boolean; counts: QcCounts; kbs: QcProjectKb[];
-  /** Брак цеха, ждущий решения, — уже в `counts.rejected`. */
+  /** Брак цеха, ждущий решения, штук: проект с ним остаётся на доске; в `counts` не входит. */
   shop?: number;
 }
 

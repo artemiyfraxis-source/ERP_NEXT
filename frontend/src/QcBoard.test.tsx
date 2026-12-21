@@ -61,15 +61,15 @@ it("lists active projects in a table with counts in the tabs, a red stripe on re
   expect(screen.getByRole("tab", { name: /Принято за 7 дней/ })).toHaveTextContent("Принято за 7 дней 1");
   const table = screen.getByRole("table", { name: "Проекты в ОТК" });
   expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(
-    ["Проект", "Заказчик", "Срок отгрузки", "КБ", "Изделий", "Ждут ОТК", "На доработке", "Брак", "Годны", "Последняя сдача", ""]);
+    ["Проект", "Заказчик", "Срок отгрузки", "КБ", "Изделий", "Ждут ОТК", "На доработке", "Брак", "Брак цеха", "Годны", "Последняя сдача", ""]);
   const row = within(table).getByRole("row", { name: "831К." });
   expect(row).toHaveClass("hot");
   expect(within(row).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(
-    ["831К.", "Заказчик Север", "12.12", "1", "8", "4", "1", "1", "2", "07.12 08:30", "Открыть"]);
+    ["831К.", "Заказчик Север", "12.12", "1", "8", "4", "1", "1", "0", "2", "07.12 08:30", "Открыть"]);
   const calmRow = within(table).getByRole("row", { name: "713К.4" });
   expect(calmRow).not.toHaveClass("hot");
   expect(within(calmRow).getAllByRole("cell")[1]).toHaveTextContent("—");
-  expect(calmRow.querySelectorAll(".qcb-zero").length).toBe(3);
+  expect(calmRow.querySelectorAll(".qcb-zero").length).toBe(4);
   expect(within(table).queryByRole("row", { name: "708К." })).not.toBeInTheDocument();
   expect(screen.getByText(/Сегодня проверено/)).toHaveTextContent("Сегодня проверено 11 · брак 1");
 });
@@ -87,7 +87,7 @@ it("shows the empty state and treats a payload without projects as empty", () =>
   expect(screen.getByRole("tab", { name: /Проекты в ОТК/ })).toHaveTextContent("Проекты в ОТК 0");
   expect(screen.getByText("Сейчас проверять нечего")).toBeInTheDocument();
   expect(screen.getByText("Проект появится здесь, когда монтажник сдаст коробку с последней операции.")).toBeInTheDocument();
-  expect(screen.getAllByRole("columnheader").length).toBe(11);
+  expect(screen.getAllByRole("columnheader").length).toBe(12);
   expect(screen.getByText(/Сегодня проверено/)).toHaveTextContent("Сегодня проверено 0 · брак 0");
 });
 
@@ -218,10 +218,12 @@ it("the old VSWR link switches the checkbox on at once", async () => {
   await waitFor(() => expect(productionApi.vswrTasks).toHaveBeenCalled());
 });
 
-it("counts pending shop rejects into «Брак» and says so", () => {
-  show({ board: { ...board, projects: [{ ...calm, counts: counts({ items: 6, waiting: 4, rejected: 2 }), shop: 2 }] } });
+it("shows pending shop rejects in their own column, apart from the КБ pieces", () => {
+  show({ board: { ...board, projects: [{ ...calm, counts: counts({ items: 6, waiting: 6 }), shop: 2 }] } });
   const row = screen.getByRole("row", { name: "713К.4" });
-  const cell = within(row).getAllByRole("cell")[7];
-  expect(cell).toHaveTextContent(/^2$/);   // одно число в ячейке, «в т.ч. цех» — подсказкой
-  expect(cell).toHaveAttribute("title", "в т.ч. брак цеха 2 шт — ждёт решения");
+  const cells = within(row).getAllByRole("cell");
+  expect(cells[7]).toHaveTextContent(/^0$/);   // «Брак» КБ не тронут
+  expect(cells[8]).toHaveTextContent(/^2$/);
+  expect(cells[8]).toHaveAttribute("title", "брак цеха ждёт решения: 2 шт");
+  expect(row).toHaveClass("hot");
 });

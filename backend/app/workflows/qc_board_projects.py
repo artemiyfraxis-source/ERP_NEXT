@@ -20,11 +20,8 @@ from uuid import UUID
 from app.modules.production.api import shipped_task_ids
 from app.modules.production.baseline import MOSCOW, moment
 from app.modules.production.domain import ProductionStatus
-from sqlalchemy import select
-
-from app.modules.production.infrastructure import BoxInspectionRecord, ProductionQcDecisionRow
+from app.modules.production.infrastructure import BoxInspectionRecord
 from app.modules.production.qc_items import QcReview, ReviewState, final_boxes, task_queue
-from app.modules.production.traceability import DefectDisposition, DefectStatus
 from app.shared.project_number import normalize_project_number
 from app.workflows.coax_passport_archive import otk_accepted_status
 
@@ -72,36 +69,12 @@ def counts_from_states(states: Sequence[str], quantity: int) -> dict[str, int]:
     return counts
 
 
-def counts_for_batch(quantity: int, waiting: int, accepted: int, scrapped: int, rejected: int, rework: int = 0) -> dict[str, int]:
-    """КБ партией: коробки ждут приёмки (штуки), приняты, брак ждёт решения, брак списан, брак на доработке."""
+def counts_for_batch(quantity: int, waiting: int, accepted: int, scrapped: int, rejected: int) -> dict[str, int]:
+    """КБ партией: коробки ждут приёмки (штуки), приняты, брак ждёт решения, брак решён (списан)."""
     counts = empty_counts()
-    counts.update(waiting=waiting, accepted=accepted, scrapped=scrapped, rejected=rejected, rework=rework)
-    counts["items"] = max(int(quantity), waiting + accepted + scrapped + rejected + rework)
-    counts["idle"] = counts["items"] - waiting - accepted - scrapped - rejected - rework
-    return counts
-
-
-def batch_rejects(rejected: int, pending: int, decided: Mapping[DefectDisposition, int]) -> tuple[int, int, int]:
-    """Решённый брак коробок по решению (обход 21.12, Q2): (списано, на доработке, принято как есть). «Доработка» — не
-    списание; решённый брак без прочитанного решения — списан (как было до разбора)."""
-    rework = decided.get(DefectDisposition.REWORK, 0)
-    as_is = decided.get(DefectDisposition.USE_AS_IS, 0)
-    return max(0, rejected - pending - rework - as_is), rework, as_is
-
-
-def rework_out(rework: int, pieces: int, quantity: int) -> int:
-    """Штуки брака коробок на доработке, ещё не сданные снова. Брак коробки с новой сдачей не связан, поэтому вернувшимися
-    считаются штуки, сданные в ОТК сверх тиража (`pieces` — принято + брак + ждёт приёмки)."""
-    return max(0, rework - max(0, pieces - int(quantity)))
-
-
-def add_shop(counts: dict[str, int], shop: int) -> dict[str, int]:
-    """Брак цеха, ждущий решения (Q11), — в «Брак» КБ: эти штуки не сданы в ОТК, поэтому берутся из «не сдано»."""
-    if shop > 0:
-        taken = min(shop, counts["idle"])
-        counts["rejected"] += shop
-        counts["idle"] -= taken
-        counts["items"] += shop - taken
+    counts.update(waiting=waiting, accepted=accepted, scrapped=scrapped, rejected=rejected)
+    counts["items"] = max(int(quantity), waiting + accepted + scrapped + rejected)
+    counts["idle"] = counts["items"] - waiting - accepted - scrapped - rejected
     return counts
 
 
@@ -134,7 +107,7 @@ class KbFacts:
     batch: bool = False
     handed_at: datetime | None = None
     last_accepted_at: datetime | None = None
-    shop: int = 0
+    shop: int = 0   # брак цеха, ждущий решения, штук — отдельно от счётчиков КБ (Q11)
 
 
 def kb_label(item: str) -> str:
@@ -169,9 +142,12 @@ def project_row(project: str, customer: str, deadline, kbs: list[dict[str, Any]]
     for row in kbs:
         add_counts(counts, row["counts"])
     handed = _latest(datetime.fromisoformat(row["handed_at"]) for row in kbs if row["handed_at"])
+    # Брак цеха, ждущий решения (Q11): отдельной строкой, в штуки КБ не входит (его единицы — штуки операции, не КБ),
+    # но проект с ним остаётся в «Проектах в ОТК», пока решения нет.
+    shop = sum(row.get("shop", 0) for row in kbs)
     return {"project": project, "key": normalize_project_number(project), "customer": customer, "deadline": deadline.isoformat() if deadline else None,
-            "last_handed_at": _iso(handed), "active": has_work(counts), "counts": counts,
-            "shop": sum(row.get("shop", 0) for row in kbs), "kbs": sort_kbs(kbs)}
+            "last_handed_at": _iso(handed), "active": has_work(counts) or shop > 0, "counts": counts,
+            "shop": shop, "kbs": sort_kbs(kbs)}
 
 
 def sort_projects(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -238,7 +214,6 @@ class _Loaded:
     recent: list[BoxInspectionRecord] = field(default_factory=list)
     members: dict[str, list[UUID]] = field(default_factory=dict)
     shop: dict[UUID, int] = field(default_factory=dict)
-    dispositions: dict[UUID, DefectDisposition] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -264,10 +239,8 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
     loaded = _Loaded(tasks=dict(tasks), per_task=dict(per_task), shipped=set(shipped))
     with factory() as uow:
         loaded.recent = uow.qc.box_inspections(since=since)
-        # Брак цеха, ждущий решения: его КБ и проект остаются на доске, пока решения нет (Q11).
-        for defect in uow.defects.list():
-            if defect.status is DefectStatus.PENDING and not defect.replaced_by_output_id:
-                loaded.shop[defect.task_id] = loaded.shop.get(defect.task_id, 0) + int(defect.quantity)
+        # Брак цеха, ждущий решения: проект остаётся на доске, пока решения нет (Q11).
+        loaded.shop = dict(uow.defects.pending_by_task())
         missing = ({item.task_id for item in loaded.recent} | set(loaded.shop)) - set(loaded.tasks)
         loaded.tasks.update(uow.production.get_many(list(missing)))
         seed = set(loaded.tasks)
@@ -289,11 +262,6 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                                         list(uow.qc_reviews.for_task(task_id)), {})
         for start in range(0, len(used), _CHUNK):
             loaded.inspections += uow.qc.box_inspections(task_ids=used[start:start + _CHUNK])
-        rejected_ids = [item.id for item in loaded.inspections if item.rejected > 0]
-        for start in range(0, len(rejected_ids), _CHUNK):
-            loaded.dispositions.update((inspection_id, DefectDisposition(value)) for inspection_id, value in uow.session.execute(
-                select(ProductionQcDecisionRow.inspection_id, ProductionQcDecisionRow.disposition).where(
-                    ProductionQcDecisionRow.inspection_id.in_(rejected_ids[start:start + _CHUNK]))))
         for item in uow.plan_projects.list():
             key = normalize_project_number(item.project)
             loaded.customers[key] = str(item.customer or "").strip()
@@ -317,14 +285,8 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 accepted = sum(item.accepted for item in done)
                 rejected = sum(item.rejected for item in done)
                 pending = min(pending_rejected.get(task_id, 0), rejected)
-                decided: dict[DefectDisposition, int] = defaultdict(int)
-                for item in done:
-                    if item.rejected and item.id in loaded.dispositions:
-                        decided[loaded.dispositions[item.id]] += item.rejected
-                scrapped, rework, as_is = batch_rejects(rejected, pending, decided)
                 waiting = 0 if task_id in loaded.shipped else sum(int(box.available) for box in task_boxes)
-                rework = rework_out(rework, accepted + rejected + waiting, task.quantity)
-                counts = counts_for_batch(task.quantity, waiting, accepted + as_is, scrapped, pending, rework)
+                counts = counts_for_batch(task.quantity, waiting, accepted, rejected - pending, pending)
                 if task_id in loaded.shipped:  # склад отгрузил КБ мимо ОТК: нереализованные штуки приняты, не «не сдано»
                     counts["accepted"] += counts["idle"]
                     counts["idle"] = 0
@@ -344,7 +306,6 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 last = _latest(r.disposed_at or r.decided_at for r in finals)
                 handed = handed or _latest(r.opened_at for r in reviews)
             shop = loaded.shop.get(task_id, 0)
-            add_shop(counts, shop)
             kbs.append(kb_row(KbFacts(
                 task=task, counts=counts, control=" · ".join(p for p in (rules.control_text(document), otk.board_text) if p),
                 escalated=otk.escalated, vswr_mode=(progress or {}).get("mode") or "none",
