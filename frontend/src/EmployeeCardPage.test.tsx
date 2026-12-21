@@ -70,45 +70,39 @@ function serve(card: EmployeeCard, seen: string[] = []) {
 
 afterEach(() => vi.restoreAllMocks());
 
-it("shows the own card: header, the «Обзор» tab and the cards in the concept's order", async () => {
+it("shows the own card: facts in the header, data blocks, the tasks table and the account blocks aside", async () => {
   const seen = serve(FULL);
   render(<EmployeeCardPage principal={principal()} />);
 
   expect(await screen.findByRole("heading", { level: 1, name: "Иванов Пётр Сергеевич" })).toBeInTheDocument();
   expect(seen[0]).toBe("/api/employee-card/me");
   expect(screen.getByText("ИП")).toBeInTheDocument();
-  // Нет должности — серая подсказка, а не роль доступа вместо неё; роль — маленькой серой строкой.
-  expect(screen.getByText("должность не указана")).toBeInTheDocument();
+  // Нет должности — серая подсказка, а не роль доступа вместо неё; доступ — фактом в полосе шапки.
   expect(screen.getByText("должность не указана").closest("p")).toHaveTextContent("должность не указана · Монтаж");
-  expect(screen.getByText("доступ: Мастер")).toBeInTheDocument();
+  const strip = screen.getByLabelText("Кадровые данные");
+  expect(Array.from(strip.querySelectorAll("div")).map((fact) => fact.textContent)).toEqual(["ПлощадкаЦАР · Москва", "ДоступМастер"]);
   expect(screen.getByText("Карточка активна")).toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Обзор" })).toBeInTheDocument();
   expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Обзор", "Отпуска и заявления", "Документы", "Компетенции", "Рабочее время"]);
   expect(screen.getByText("Сведения на 04.10.2026")).toBeInTheDocument();
 
-  const titles = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.firstChild?.textContent);
+  // SH-18: «Основных данных» карточкой больше нет; разделы с данными — карточками, вход и ПИН — сбоку.
+  const titles = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.firstChild?.textContent?.trim());
   expect(titles).toEqual([
-    "Основные данные", "Подчинённость", "Проекты", "Отпуска", "Рабочее время", "Компетенции", "Мои заявки на покупку", "Задачи", "Вход и пароль",
+    "Задачи", "Подчинённость", "Проекты", "Отпуска", "Рабочее время", "Компетенции", "Мои заявки на покупку", "Вход и пароль",
     "Разрешительный ПИН",
   ]);
-
-  const main = screen.getByRole("region", { name: "Основные данные" });
-  expect(within(main).getByText("ЦАР · Москва")).toBeInTheDocument();
-  expect(within(main).getByText("Площадка")).toBeInTheDocument();
-  expect(within(main).getByText("Роль доступа")).toBeInTheDocument();
-  expect(within(main).queryByText("Табельный номер")).toBeNull();
+  expect(screen.queryByText(/нет данных/i)).toBeNull();
 
   expect(within(screen.getByRole("region", { name: "Подчинённость" })).getByText("Сидоров Олег")).toBeInTheDocument();
 
   const projects = screen.getByRole("region", { name: "Проекты" });
-  expect(within(projects).getByText("Исполнитель · Инициатор заявок")).toBeInTheDocument();
+  expect(within(projects).getByText("Исполнитель, Инициатор заявок")).toBeInTheDocument();
   expect(within(projects).getByText("срок 20.10.2026")).toBeInTheDocument();
-  expect(within(projects).getByText("нет данных")).toBeInTheDocument();
+  expect(within(projects).getByText("срок не задан")).toBeInTheDocument();
 
   const vacations = screen.getByRole("region", { name: "Отпуска" });
   expect(within(vacations).getByText(/12\.10\.2026 – 25\.10\.2026/)).toBeInTheDocument();
   expect(within(vacations).getByText("Больничный")).toBeInTheDocument();
-  expect(within(vacations).queryByText("Отпуск")).toBeNull();
 
   const hours = screen.getByRole("region", { name: "Рабочее время" });
   expect(within(hours).getByText(/126,5/)).toBeInTheDocument();
@@ -119,26 +113,33 @@ it("shows the own card: header, the «Обзор» tab and the cards in the conc
   expect(within(requests).getByText("Показаны первые 1 из 12")).toBeInTheDocument();
 
   const tasks = screen.getByRole("region", { name: "Задачи" });
-  expect(within(tasks).getByText("Согласовать замену терминала")).toBeInTheDocument();
-  expect(within(tasks).getByText("Закупка")).toBeInTheDocument();
+  const row = within(tasks).getAllByRole("row")[1];
+  expect(within(row).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["01.10", "708К.4", "—", "Согласовать замену терминала", "Закупка"]);
+  expect(within(tasks).getByRole("button", { name: "Все задачи (1)" })).toBeInTheDocument();
+
+  // SH-12: подписи над полями, правило строкой под ними (не в обрезанной подсказке поля).
+  const password = screen.getByRole("region", { name: "Вход и пароль" });
+  for (const label of ["Текущий пароль", "Новый пароль", "Повтор нового пароля"]) {
+    expect(within(password).getByLabelText(label)).not.toHaveAttribute("placeholder");
+  }
+  expect(within(password).getByLabelText("Новый пароль")).toHaveAccessibleDescription("Не короче 8 символов.");
 });
 
-it("names the competences in Russian, the allowed ones first, with the code as a small second line", async () => {
+it("names the competences in Russian, the allowed ones first, the code only as a hint (SH-11)", async () => {
   const seen = serve(FULL);
   render(<EmployeeCardPage principal={principal()} />);
   const skills = await screen.findByRole("region", { name: "Компетенции" });
   expect(await within(skills).findByText("Резка провода")).toBeInTheDocument();
   expect(seen).not.toContain("/api/production/skills");
-  // Код без названия: «операция без названия», код — только в подсказке.
-  expect(within(skills).getByText("операция без названия")).toHaveAttribute("title", "PRS_TERM");
   expect(within(skills).queryByText("PRS_TERM")).toBeNull();
-  expect(within(skills).getByText("CUT_WIRE")).toBeInTheDocument();
+  expect(within(skills).queryByText("CUT_WIRE")).toBeNull();
+  const rows = within(skills).getAllByRole("row");
+  expect(rows.map((row) => row.getAttribute("title"))).toEqual(["CUT_WIRE", "PRS_TERM"]);
+  expect(rows[0]).toHaveTextContent("Резка провода");
+  expect(rows[1]).toHaveTextContent("операция без названия");
+  expect(rows[1]).toHaveTextContent("нет допуска");
   expect(within(skills).getByLabelText("3 из 5")).toBeInTheDocument();
-  expect(within(skills).getByText(/×1,25/)).toBeInTheDocument();
-  expect(within(skills).getByText("нет допуска")).toBeInTheDocument();
-  const rows = within(skills).getAllByRole("listitem").map((row) => row.textContent);
-  expect(rows[0]).toContain("Резка провода");
-  expect(rows[1]).toContain("нет допуска");
+  expect(within(skills).getByText("×1,25")).toBeInTheDocument();
   // Звёзды без легенды нечитаемы (аудит М-4): одна строка говорит, что они значат.
   expect(within(skills).getByText(/уровень владения операцией, от 1 до 5/)).toBeInTheDocument();
 });
@@ -149,31 +150,35 @@ it("does not print «0 ч» for a month with work sessions but no counted hours"
   const time = await screen.findByRole("region", { name: "Рабочее время" });
   expect(time).toHaveTextContent("рабочих сессий: 2, учтённых часов нет");
   expect(within(time).queryByText(/^0\s*ч$/)).toBeNull();
-  expect(within(time).getByText("нет данных")).toBeInTheDocument();
 });
 
-it("says «нет данных» for every section the modules gave nothing for, never a zero", async () => {
+it("folds every empty section into one «Нет данных» line instead of a card each (SH-18)", async () => {
   serve(EMPTY);
   render(<EmployeeCardPage principal={principal()} />);
   await screen.findByRole("heading", { level: 1, name: "Петров Иван" });
 
   for (const title of ["Подчинённость", "Проекты", "Отпуска", "Рабочее время", "Компетенции", "Мои заявки на покупку", "Задачи"]) {
-    expect(within(screen.getByRole("region", { name: title })).getByText("нет данных")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: title })).toBeNull();
   }
-  // Отдела нет — в шапке и в «Основных данных» тоже «нет данных»; площадки нет — «все площадки».
-  const main = screen.getByRole("region", { name: "Основные данные" });
-  expect(within(main).getByText("нет данных")).toBeInTheDocument();
-  expect(within(main).getByText("все площадки")).toBeInTheDocument();
+  expect(screen.getByText(/^Нет данных:/)).toHaveTextContent(
+    "Нет данных: подчинённость, проекты, отпуска, рабочее время за октябрь 2026, компетенции, заявки на покупку, задачи.",
+  );
+  // Площадки нет — «все площадки» фактом в шапке.
+  expect(screen.getByText("все площадки")).toBeInTheDocument();
   expect(screen.queryByText(/^0$/)).toBeNull();
   expect(screen.queryByText(/NaN|undefined|null/)).toBeNull();
 });
 
 it("tells a real empty list (zero open requests and tasks) from missing data", async () => {
+  const openMyRequests = vi.fn();
   serve({ ...EMPTY, requests: { count: 0, items: [] }, tasks: { count: 0, items: [] } });
-  render(<EmployeeCardPage principal={principal()} />);
+  render(<EmployeeCardPage principal={principal()} openMyRequests={openMyRequests} />);
   await screen.findByRole("heading", { level: 1, name: "Петров Иван" });
-  expect(screen.getByText("Открытых заявок нет")).toBeInTheDocument();
-  expect(screen.getByText("Открытых задач нет")).toBeInTheDocument();
+  const line = screen.getByText(/^Нет данных:/);
+  expect(line).not.toHaveTextContent("задачи");
+  expect(line).toHaveTextContent("Открытых задач нет. Открытых заявок на покупку нет — Мои заявки");
+  fireEvent.click(within(line).getByRole("button", { name: "Мои заявки" }));
+  expect(openMyRequests).toHaveBeenCalled();
 });
 
 it("opens another person's card by id with the staff-directory back link and no «Мои заявки»", async () => {
@@ -264,14 +269,11 @@ it("renders the personnel fields only when the card brings them", async () => {
   });
   render(<EmployeeCardPage principal={principal()} />);
   expect(await screen.findByText("Мастер участка · Монтаж")).toBeInTheDocument();
-  // Должность указана — шапка показывает её, роль доступа остаётся отдельной серой строкой.
   expect(screen.queryByText("должность не указана")).toBeNull();
-  expect(screen.getByText("доступ: Мастер")).toBeInTheDocument();
-  expect(screen.getByText("Категория:")).toBeInTheDocument();
-  expect(screen.getAllByText("01.03.2024")).toHaveLength(2);
-  const main = screen.getByRole("region", { name: "Основные данные" });
-  expect(within(main).getByText("0147")).toBeInTheDocument();
-  expect(within(main).getByText("Кузнецов А. П.")).toBeInTheDocument();
+  const strip = screen.getByLabelText("Кадровые данные");
+  expect(Array.from(strip.querySelectorAll("div")).map((fact) => fact.textContent)).toEqual([
+    "Таб. №0147", "ПлощадкаЦАР · Москва", "РуководительКузнецов А. П.", "ДоступМастер", "КатегорияПервая", "В должности с01.03.2024",
+  ]);
 });
 
 it("never shows the access role in place of a missing position, even with a blank department", async () => {
@@ -281,7 +283,8 @@ it("never shows the access role in place of a missing position, even with a blan
   const sub = screen.getByText("должность не указана");
   expect(sub).toHaveClass("ec-nodata");
   expect(sub.closest("p")).toHaveTextContent(/^должность не указана$/);
-  expect(screen.getByText("доступ: Сотрудник")).toBeInTheDocument();
+  expect(screen.getByLabelText("Кадровые данные")).toHaveTextContent("ДоступСотрудник");
+  expect(screen.getByText(/^Нет данных:/)).toHaveTextContent("Нет данных: табельный номер, руководитель, категория, в должности с, подчинённость");
 });
 
 it("shows the server's refusal instead of an empty card", async () => {
@@ -392,25 +395,62 @@ it("keeps the open tab in the address, so F5 and Back return to it (SHELL-21)", 
   window.history.replaceState({}, "", "/");
 });
 
-it("closes a task from the card and shows the list the server gives back (SHELL-14)", async () => {
+const MANY: EmployeeCard = {
+  ...FULL,
+  tasks: {
+    count: 12,
+    items: Array.from({ length: 12 }, (_, index) => ({
+      id: `t${index + 1}`, project: index % 2 ? "663К.2" : "708К.4", item_index: `КБ${index + 1}`, module: "shipping",
+      module_label: "Отгрузка", kind: "ship_goods", title: `Оформить отгрузку: ${index % 2 ? "663К.2" : "708К.4"} КБ${index + 1}`,
+      created_at: `2026-10-${String(20 - index).padStart(2, "0")}T09:00:00+03:00`,
+    })),
+  },
+};
+
+it("shows the newest tasks on the overview and all of them in the «Все задачи» window (SH-10)", async () => {
+  serve(MANY);
+  render(<EmployeeCardPage principal={principal()} />);
+  const tasks = await screen.findByRole("region", { name: "Задачи" });
+  expect(within(tasks).getAllByRole("row")).toHaveLength(1 + 8);
+  expect(within(tasks).getAllByRole("row")[1]).toHaveTextContent("20.10708К.4КБ1Оформить отгрузкуОтгрузка");
+  expect(tasks).toHaveTextContent("ещё 4 — в окне «Все задачи» · там же «Закрыть отмеченные»");
+  expect(within(tasks).queryByRole("button", { name: /^Закрыть/ })).toBeNull();
+
+  fireEvent.click(within(tasks).getByRole("button", { name: "Все задачи (12)" }));
+  const dialog = await screen.findByRole("dialog", { name: "Все задачи" });
+  expect(within(dialog).getByText("КБ12")).toBeInTheDocument();
+  expect(within(dialog).getByText("09.10.2026")).toBeInTheDocument();
+});
+
+it("closes the marked tasks from the window and shows the list the server gives back (SHELL-14, SH-10)", async () => {
   const calls: string[] = [];
-  let closed = false;
+  const closed = new Set<string>();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     calls.push(`${init?.method ?? "GET"} ${path}`);
-    if (path === "/api/project-tasks/t1/close") { closed = true; return json({ task: { id: "t1" } }); }
-    if (path === "/api/employee-card/me") return json(closed ? { ...FULL, tasks: { count: 0, items: [] } } : FULL);
+    const close = path.match(/^\/api\/project-tasks\/(t\d+)\/close$/);
+    if (close) { closed.add(close[1]); return json({ task: { id: close[1] } }); }
+    if (path === "/api/employee-card/me") {
+      const items = MANY.tasks.items.filter((item) => !closed.has(item.id));
+      return json({ ...MANY, tasks: { count: items.length, items } });
+    }
     return json({ count: 0 });
   });
   render(<EmployeeCardPage principal={principal()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Все задачи (12)" }));
+  const dialog = await screen.findByRole("dialog", { name: "Все задачи" });
 
-  fireEvent.click(await screen.findByRole("button", { name: "Закрыть задачу «Согласовать замену терминала»" }));
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Выбрать: Оформить отгрузку: 708К.4 КБ1" }));
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Выбрать: Оформить отгрузку: 663К.2 КБ2" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть отмеченные (2)" }));
 
-  expect(await screen.findByText("Открытых задач нет")).toBeInTheDocument();
-  expect(calls).toContain("POST /api/project-tasks/t1/close");
+  expect(await within(dialog).findByText("Закрыто задач: 2")).toBeInTheDocument();
+  expect(calls).toEqual(expect.arrayContaining(["POST /api/project-tasks/t1/close", "POST /api/project-tasks/t2/close"]));
+  await waitFor(() => expect(within(dialog).queryByText("КБ1")).toBeNull());
+  expect(screen.getByRole("region", { name: "Задачи" })).toHaveTextContent(/^Задачи\s*10\s*Все задачи \(10\)/);
 });
 
-it("shows the refusal when a task is not closed and offers no «Закрыть» while viewing as someone", async () => {
+it("shows the refusal when a task is not closed and offers no closing while viewing as someone", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/project-tasks/t1/close") return json({ detail: "Задача уже закрыта" }, 409);
@@ -418,12 +458,18 @@ it("shows the refusal when a task is not closed and offers no «Закрыть»
     return json({ count: 0 });
   });
   const view = render(<EmployeeCardPage principal={principal()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Закрыть задачу «Согласовать замену терминала»" }));
-  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Задача уже закрыта"));
+  fireEvent.click(await screen.findByRole("button", { name: "Все задачи (1)" }));
+  let dialog = await screen.findByRole("dialog", { name: "Все задачи" });
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Выбрать: Согласовать замену терминала" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть отмеченные (1)" }));
+  await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("Не закрыто: 1. Задача уже закрыта"));
   view.unmount();
 
   const viewing = { ...principal({}, "admin"), viewing: { viewer: { id: OTHER, name: "Админ" } } } as unknown as Principal;
   render(<EmployeeCardPage principal={viewing} />);
-  await screen.findByText("Согласовать замену терминала");
-  expect(screen.queryByRole("button", { name: /Закрыть задачу/ })).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "Все задачи (1)" }));
+  dialog = await screen.findByRole("dialog", { name: "Все задачи" });
+  expect(within(dialog).getAllByText("Согласовать замену терминала").length).toBeGreaterThan(0);
+  expect(within(dialog).queryByRole("checkbox")).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: /Закрыть отмеченные/ })).toBeNull();
 });

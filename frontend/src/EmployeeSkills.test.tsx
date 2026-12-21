@@ -9,7 +9,7 @@ const SKILLS: EmployeeCardSkill[] = [
   { operation: "SLD_JOINT", name: "Пайка", allowed: true, stars: 5, coefficient: "1.00" },
 ];
 
-it("shows the competences as a dense table: allowed first, stars, coefficient, code as a small second line", () => {
+it("shows the competences as a dense table: allowed first, stars, coefficient, the code only as a hint (SH-11)", () => {
   render(<EmployeeSkills skills={SKILLS} personnel={{ tab_number: "17", position: "Монтажник", category: "3 разряд", since: "2025-03-01", manager_name: null }} />);
 
   const qualification = screen.getByRole("region", { name: "Квалификация" });
@@ -25,7 +25,9 @@ it("shows the competences as a dense table: allowed first, stars, coefficient, c
   expect(rows[0]).toHaveTextContent("×1");
   expect(within(rows[0]).getByLabelText("5 из 5")).toBeInTheDocument();
   expect(rows[1]).toHaveTextContent("Резка провода");
-  expect(rows[1]).toHaveTextContent("CUT_WIRE");
+  // SH-11: код операции не дублируется второй строкой — только подсказкой у названия.
+  expect(rows[1]).not.toHaveTextContent("CUT_WIRE");
+  expect(within(rows[1]).getByText("Резка провода").closest("[title]")).toHaveAttribute("title", "CUT_WIRE");
   expect(rows[1]).toHaveTextContent("×1,25");
   expect(rows[2]).toHaveTextContent("операция без названия");
   expect(rows[2]).toHaveTextContent("Нет допуска");
