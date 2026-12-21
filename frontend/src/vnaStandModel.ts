@@ -18,7 +18,9 @@ export interface ReplaceItem { key: string; number: string; text: string; note: 
 /** «заменить ▾» у звена или «добавить переход» в пустом месте. */
 export interface ReplaceSpec { label: string; summary: string; items: ReplaceItem[] }
 
-export interface StandLink extends StandPart { key: string; id: string; side: "left" | "right"; index: number; auto: boolean; replace: ReplaceSpec | null }
+export interface StandLink extends StandPart { key: string; id: string; side: "left" | "right"; index: number; auto: boolean; replace: ReplaceSpec | null;
+  /** Тихая причина вместо «заменить ▾», когда менять не на что: оператор не гадает, почему управления нет. */
+  note?: string }
 export interface StandPort { port: 1 | 2; cables: StandPart[]; permanent: StandPart[] }
 export interface StandItem extends VnaBenchIdent { title: string; ends: string; kind: "instrument" | "assembly" | "adhoc" }
 export interface StandChain {
@@ -135,7 +137,8 @@ export function buildStandChain(input: StandInput): StandChain {
   }
   const withReplace = (side: "left" | "right"): StandLink[] => {
     const boxes = boxesOf(side);
-    return boxes.map((box) => ({ ...box, replace: replaceOf(box, boxes.length) }));
+    return boxes.map((box) => { const replace = replaceOf(box, boxes.length);
+      return { ...box, replace, ...(!replace && !locked ? { note: "другого подходящего нет" } : {}) }; });
   };
   const left = withReplace("left"), right = withReplace("right");
   const item: StandItem | null = target ? {

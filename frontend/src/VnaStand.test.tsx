@@ -152,3 +152,32 @@ it("offers «⇄ поменять порты местами» when both ports ca
   expect(onPorts).toHaveBeenLastCalledWith({ port1: "x", port2: "" });
   expect(open.direct.right).toBeNull();
 });
+
+it("«заменить ▾» is on the links of BOTH ports (the server takes port 1 and port 2); a link with nothing to swap says why", () => {
+  const choice = (id: string, number: string) => ({ instrument_id: id, number, name: "n", text: "t" });
+  const kb: VnaBenchTarget = { kind: "assembly", task_id: "t", task_number: "ПЗ-1", position: 1, serial: "FRX.1", name: "К", item: "КБ1", operation_id: "o" };
+  const adapter = (end: string, id: string, number: string) => ({ end, instrument_id: id, number, name: "", text: "t", characterized: true });
+  const plan = { adapters: [adapter("A", "a1", "СИ.008"), adapter("A", "a2", "СИ.041"), adapter("B", "b1", "СИ.009"), adapter("B", "b2", "СИ.042")],
+    adapter_choices: { port1: [choice("a1", "СИ.008"), choice("a3", "СИ.043")], port2: [choice("b1", "СИ.009"), choice("b3", "СИ.046")] } } as unknown as VnaBenchPlan;
+  const onPorts = vi.fn();
+  const chain = buildStandChain({ state: state(), session, target: kb, itemTitle: "К", plan, fixtures: null, suggested: null, locked: false, onSide: noop, onPorts });
+  const byNumber = (links: typeof chain.left) => Object.fromEntries(links.map((link) => [link.number, link]));
+  const left = byNumber(chain.left), right = byNumber(chain.right);
+  // port 1: СИ.008 has СИ.043 to swap with; port 2: СИ.009 has СИ.046 — the same control on both sides
+  expect(left["СИ.008"].replace?.items.map((entry) => entry.number)).toEqual(["СИ.008", "СИ.043"]);
+  expect(right["СИ.009"].replace?.items.map((entry) => entry.number)).toEqual(["СИ.009", "СИ.046"]);
+  right["СИ.009"].replace?.items[1].pick();
+  expect(onPorts).toHaveBeenCalledWith({ port1: "a1", port2: "b3" });
+  left["СИ.008"].replace?.items[1].pick();
+  expect(onPorts).toHaveBeenLastCalledWith({ port1: "a3", port2: "b1" });
+  // СИ.041 / СИ.042 are not in the choices lists: nothing to offer — the link says so instead of showing nothing
+  expect(left["СИ.041"].replace).not.toBeNull();   // two options exist for the port, the mounted one is simply not marked
+  const none = buildStandChain({ state: state(), session, target: kb, itemTitle: "К", plan: { ...plan, adapter_choices: { port1: [choice("a1", "СИ.008")], port2: [] } } as VnaBenchPlan,
+    fixtures: null, suggested: null, locked: false, onSide: noop, onPorts });
+  expect(none.right.every((link) => link.replace === null && link.note === "другого подходящего нет")).toBe(true);
+  expect(none.left.every((link) => link.note === "другого подходящего нет")).toBe(true);
+  const running = buildStandChain({ state: state(), session, target: kb, itemTitle: "К", plan, fixtures: null, suggested: null, locked: true, onSide: noop, onPorts });
+  expect(running.right.every((link) => link.replace === null && link.note === undefined)).toBe(true);   // a running measurement locks the controls, no «nothing to swap» claim
+  render(<VnaStandChain chain={none} />);
+  expect(screen.getAllByText("другого подходящего нет").length).toBe(4);
+});

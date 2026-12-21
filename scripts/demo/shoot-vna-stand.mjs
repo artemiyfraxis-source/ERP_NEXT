@@ -46,7 +46,8 @@ const adapterB2 = { end: "B", instrument_id: "b2", number: "СИ.042", name: "П
 const choice = (id, number, text) => ({ instrument_id: id, number, name: "Переход", text, article: "SMA-MF-A", serial_number: `S${number.slice(-3)}`, grn: `FRX.26.000${number.slice(-3)}` });
 const planKb = { screen_name: "ОТК — кабельная сборка", band_mhz: [1, 6000], points: 1601, ifbw_hz: 1000, power_dbm: -5, traces: [{ label: "КСВН S11", scale: "1,0–1,5" }],
   norm_vswr: 1.35, norm_source: "по разъёмам", uncertainty: 0.02, connection_hint: "Сторона А — к порту 1, сторона Б — к порту 2, затяжка SMA ключом 0,9 Н·м", refusal: null,
-  adapters: [adapterA1, adapterA2, adapterB2, adapterB1], adapter_choices: { port1: [choice("a1", "СИ.008", "3,5 мм розетка – 3,5 мм розетка"), choice("a3", "СИ.043", "3,5 мм розетка – 3,5 мм розетка")], port2: [] } };
+  adapters: [adapterA1, adapterA2, adapterB2, adapterB1], adapter_choices: { port1: [choice("a1", "СИ.008", "3,5 мм розетка – 3,5 мм розетка"), choice("a2", "СИ.041", "SMA вилка – SMA розетка"), choice("a3", "СИ.043", "3,5 мм розетка – 3,5 мм розетка")],
+    port2: [choice("b1", "СИ.009", "3,5 мм розетка – 3,5 мм розетка"), choice("b2", "СИ.042", "SMA вилка – SMA розетка"), choice("b3", "СИ.046", "3,5 мм розетка – 3,5 мм розетка")] } };
 const item = (extra = {}) => ({ id: "i1", version: 4, target: kb, plan: planKb, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null,
   recorded_at: null, recorded_to: null, label_instrument_id: null, ...extra });
 const si035 = { kind: "instrument", instrument_id: "si-035", number: "СИ.035", name: "Переход ADP1A 3,5 мм", serial_number: "N8B035" };

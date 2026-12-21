@@ -437,7 +437,7 @@ it("shows the adapter by its number, article, factory number and ГРН with the
   expect(link.querySelector(".vna-stand-text")).toHaveTextContent("3,5 мм розетка – 3,5 мм розетка");
   // A link with only an inventory number: no article line; «зав. №» and «ГРН» say «—» (fixed lines, 21.12.2026).
   const box = Array.from(chain.querySelectorAll<HTMLElement>(".vna-stand-cell")).find((node) => node.textContent?.includes("ВО.903"))!;
-  expect(box.textContent).toBe("ПереходВО.903зав. № —ГРН —SMA вилка – N вилкаподобран по разъёмам");
+  expect(box.textContent).toBe("ПереходВО.903зав. № —ГРН —SMA вилка – N вилкадругого подходящего нетподобран по разъёмам");
   fireEvent.click(within(chain).getAllByText("заменить ▾")[0]);
   const list = within(chain).getByRole("group", { name: "Заменить ВО.901" });
   expect(within(list).getAllByText("ADP1A-35F-35F")).toHaveLength(2);

@@ -63,6 +63,7 @@ function LinkCell({ link }: { link: StandLink }) {
   return <div className="vna-stand-cell vna-stand-link" data-auto={link.auto || undefined}>
     <span className="vna-stand-label"><span>Переход</span>{replaceControl(link.replace)}</span>
     <PartLines part={link} />
+    {link.note && <span className="vna-stand-quiet">{link.note}</span>}
     {link.auto && <span className="vna-chip" data-tone="ok">подобран по разъёмам</span>}
   </div>;
 }
@@ -85,7 +86,7 @@ export function VnaStandChain({ chain }: { chain: StandChain }) {
     <div className="vna-stand-head"><b>Стенд</b><span className="machine-muted">что стоит на портах и что меряем</span>
       {chain.swap && <button type="button" className="link-button vna-stand-swap" aria-label="Поменять переходы портов местами" onClick={chain.swap}>⇄ поменять порты местами</button>}</div>
     <div className="vna-stand-chain" role="group" aria-label="Цепочка подключения">
-      <div className="vna-stand-half" style={halfSize(chain.left.length)}>
+      <div className="vna-stand-half" style={halfSize(chain.left.length + (leftEmpty ? 1 : 0))}>
         <PortBlock port={chain.ports[0]} source={chain.source} />
         <span className="vna-stand-plane" aria-hidden="true"><i>плоскость калибровки</i></span>
         {chain.left.flatMap((link) => slot(<LinkCell link={link} />, "→", link.key))}
@@ -107,7 +108,7 @@ export function VnaStandChain({ chain }: { chain: StandChain }) {
           </div>}
         </div>
       </div>
-      <div className="vna-stand-half vna-stand-half-right" style={halfSize(chain.right.length, 24)}>
+      <div className="vna-stand-half vna-stand-half-right" style={halfSize(chain.right.length + (rightEmpty ? 1 : 0), 24)}>
         {[...chain.right].reverse().flatMap((link) => slot(<LinkCell link={link} />, "←", link.key))}
         {rightEmpty && slot(rightEmpty, "←", "dr")}
         {arrow("←", "p2")}
