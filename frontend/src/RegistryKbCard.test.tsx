@@ -239,8 +239,8 @@ it("a passport waiting for an unread ETK says so in the row, not «ждёт за
 });
 
 it("the KB header counts items of tasks with an unread ETK apart from the VSWR wait", async () => {
-  const { dialog } = open(async () => card([item(2, {})], { awaiting_vswr: 0, etk_unread: 3 }));
+  const { dialog } = open(async () => card([item(2, {})], { awaiting_vswr: 0, etk_unread: 3, etk_unread_kinds: ["в документе нет операций"] }));
   await dialog.findByText("FRX.ЛКФТ.301.КБ7.2");
-  expect(dialog.getByText("ЭТК не прочитана").nextElementSibling).toHaveTextContent(/^3$/);
+  expect(dialog.getByText("ЭТК не прочитана").nextElementSibling).toHaveTextContent(/^3 в документе нет операций$/);
   expect(dialog.queryByText("Ждут замера КСВН")).toBeNull();
 });

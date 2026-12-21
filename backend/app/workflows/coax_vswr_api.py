@@ -299,8 +299,8 @@ def acceptance_revision(task) -> int | None:
     return override if override is not None else task.techcard_revision
 
 
-# Ошибки разбора сохранённого документа ЭТК модулем техкарт (`ProjectTechcard` из строки базы) — только вокруг чтения
-# карточки в `_task_etk`; база и программа в остальном коде падают ошибкой запроса.
+# Ошибки разбора сохранённого документа ЭТК — только вокруг `dict(документ)` в `_task_etk` (и разбора правилом КСВН в
+# `otk_sample.read_task_etk`); чтение карточки, база и программа в остальном коде падают ошибкой запроса.
 ETK_PARSE_ERRORS: tuple[type[BaseException], ...] = (TypeError, ValueError, AttributeError, KeyError)
 
 
@@ -320,21 +320,21 @@ def _task_etk(
     if techcards_factory is None:
         return {}, empty, None
     with techcards_factory() as techcards:
-        try:
-            card = techcards.techcards.get(task.techcard_id) if task.techcard_id else None
-            if card is None:
-                card = issued_card_for_item(techcards, task.project, task.item)
-            if card is None:
-                return {}, empty, None
-            shown, info = pinned_card(techcards, card, acceptance_revision(task))
-        except ETK_PARSE_ERRORS as error:
-            # Модуль ЭТК не разобрал сохранённый документ (форма не та: `build_config` не словарь и т. п.) — «не
-            # прочитана», а не ошибка запроса; ошибки базы сюда не попадают.
-            raise EtkUnreadable(f"документ ЭТК не разобран — {type(error).__name__}: {error}") from error
+        card = techcards.techcards.get(task.techcard_id) if task.techcard_id else None
+        if card is None:
+            card = issued_card_for_item(techcards, task.project, task.item)
+        if card is None:
+            return {}, empty, None
+        shown, info = pinned_card(techcards, card, acceptance_revision(task))
+    # Разбор документа — единственное место, где ошибка значит «ЭТК не прочитана» (`EtkUnreadable`); чтение карточки,
+    # ревизии и база выше — наш код: их ошибка падает ошибкой запроса.
     if shown.document is not None and not isinstance(shown.document, Mapping):
         raise EtkUnreadable(f"документ ЭТК {card.item_index} (ревизия {info['pinned']}) — не словарь, а "
                             f"{type(shown.document).__name__}")
-    document = dict(shown.document or {})
+    try:
+        document = dict(shown.document or {})
+    except ETK_PARSE_ERRORS as error:
+        raise EtkUnreadable(f"документ ЭТК {card.item_index} не разобран — {type(error).__name__}: {error}") from error
     if getattr(task, "qc_norm_revision", None) is not None and isinstance(document.get(NORM_KEY), Mapping):
         # Норма из «Обновить нормы ОТК»: замер хранит в снимке нормы её ревизию — паспорт и карточка ОТК называют
         # ревизию, по которой судили замер, а не только текущую норму задания.
@@ -777,8 +777,12 @@ def task_measurements(
             serial = uow.serials.by_position(task.id, position)
             if serial is not None:
                 serials.append((position, serial))
-    document, etk, current = _task_etk(techcards_factory, task)
-    norm = (task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), now,
+    from .otk_sample import ETK_UNREAD_TEXT, read_task_etk
+
+    read = read_task_etk(techcards_factory, task)   # ЭТК не прочитана — норма «не задана» с этой причиной, не 500
+    document, etk, current = read.document, read.etk, read.current
+    norm = (undefined_norm(ETK_UNREAD_TEXT) if read.unread else
+            task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), now,
                       measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
             else undefined_norm(NO_ETK_REASON))
     control = etk_control(document, norm)
@@ -962,10 +966,14 @@ def _judged_revision(task, etk: Mapping[str, Any], norm: Mapping[str, Any], late
 
 def passport_data(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime) -> dict[str, Any]:
     """JSON паспорта изделия задания по позиции — общий для экрана ОТК, PDF и электронного паспорта."""
+    from .otk_sample import ETK_UNREAD_TEXT, read_task_etk
+
     serial, rows = _serial_measurements(uow_factory, task, position)
-    document, etk, current = _task_etk(techcards_factory, task)
+    read = read_task_etk(techcards_factory, task)   # ЭТК не прочитана — норма «не задана» с этой причиной, не 500
+    document, etk, current = read.document, read.etk, read.current
     refs = CoaxRefs(refs_factory)
-    etk_side = (task_norm(document, current, etk["current_revision"], refs, now,
+    etk_side = (undefined_norm(ETK_UNREAD_TEXT) if read.unread else
+                task_norm(document, current, etk["current_revision"], refs, now,
                           measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
                 else undefined_norm(NO_ETK_REASON))
     latest = rows[-1] if rows else None

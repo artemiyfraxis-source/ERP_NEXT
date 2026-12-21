@@ -74,7 +74,7 @@ from .coax_passport_pdf import (
     number,
     peak_frequency,
 )
-from .coax_vswr_api import _customer, _task, _task_etk, otk_head, passport_print_principal
+from .coax_vswr_api import _customer, _task, otk_head, passport_print_principal
 from .item_passport import RESULTS, _local, concession_facts, instrument_tool, is_coax, technical_groups
 from .otk_passport_print import Printer, PrintInput, Warehouse, _queue
 from .otk_sample import ETK_UNREAD_TEXT, OtkState, coax_vswr_control, otk_state, read_task_etk
@@ -366,13 +366,14 @@ def by_batch_only(state: OtkState) -> bool:
     return not state.sampled
 
 
-def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now: datetime) -> dict[str, Any]:
+def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now: datetime, *,
+                        read=None) -> dict[str, Any]:
     """JSON паспорта на партию задания — общий для экрана, PDF и электронного паспорта. «Контроль ОТК» каждое
     изделие — партия из изделий, принятых «партией ОТК» (`by_batch_only`)."""
     from .coax_vswr_api import passport_data
     from .qc_items_api import _serial_on_item
 
-    read = read_task_etk(techcards_factory, task)
+    read = read if read is not None else read_task_etk(techcards_factory, task)   # уже прочитанная — не второй раз
     document, etk = read.document, read.etk
     state = otk_state(uow_factory, task, document)
     with uow_factory() as uow:
@@ -726,8 +727,8 @@ def is_batch_task(techcards_factory, task) -> bool:
     from app.modules.production.qc_items import SAMPLE_MODES
     from app.modules.techcards.etk_builder import otk_control
 
-    document, _etk, _current = _task_etk(techcards_factory, task)
-    return otk_control(document)["mode"] in SAMPLE_MODES
+    # ЭТК не прочитана — документа нет: паспорт не на партию (выданный на партию открывается из архива, `item_passport`).
+    return otk_control(read_task_etk(techcards_factory, task).document)["mode"] in SAMPLE_MODES
 
 
 def has_batch_accepted(uow_factory, task) -> bool:

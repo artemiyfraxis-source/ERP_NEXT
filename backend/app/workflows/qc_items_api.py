@@ -27,6 +27,7 @@ from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, checklist_points, number_text
 from app.modules.production.qc_items import (
     STATE_NAMES,
+    _refreshed,
     DecideItemCommand,
     DisposeItemCommand,
     QcReview,
@@ -78,8 +79,8 @@ from app.shared.http_auth import (
 from .coax_passport_archive import otk_accepted_status
 from .coax_vswr_api import _task, coax_config, etk_control, loss_norm_result
 from .batch_passport import batch_summary, print_batch_when_complete
-from .otk_passport_print import print_after_accept
-from .otk_sample import (ETK_UNREAD, ETK_UNREAD_TEXT, UNREAD_REASON, OtkState, TaskEtk, accept_covered, context_vswr_rule, etk_unread, otk_state,
+from .otk_passport_print import AUTO_ACCEPT_SKIPPED_TEXT, auto_accept_skipped, print_after_accept
+from .otk_sample import (ETK_UNREAD, ETK_UNREAD_REFUSAL, ETK_UNREAD_TEXT, UNREAD_REASON, OtkState, TaskEtk, accept_covered, context_vswr_rule, etk_unread, otk_state,
                          read_task_etk)
 from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
@@ -139,6 +140,23 @@ def _serial_on_item(document: Mapping[str, Any]) -> bool:
     return False
 
 
+# Доска ОТК: задание, чью ЭТК не прочитать, — метка вместо документа (значение — вид причины, `TaskEtk.kind`).
+UNREAD_MARK = "__etk_unread__"
+
+
+def board_control(document: Mapping[str, Any]) -> str:
+    """Подпись контроля на доске: ЭТК не прочитана — первым словом с видом причины (контролёр видит это до кнопки,
+    которая ответит 409); иначе «Контроль» ЭТК."""
+    if UNREAD_MARK in document:
+        return f"ЭТК не прочитана ({document[UNREAD_MARK]}) — принять нельзя, брак записывается"
+    return _control_text(document)
+
+
+def board_items_mode(document: Mapping[str, Any], serials: list[SerialUnit], reviewed: bool = False) -> bool:
+    """`items_mode` доски; ЭТК не прочитана — явно «по изделиям» (режим не угадывается по пустому документу)."""
+    return True if UNREAD_MARK in document else items_mode(document, serials, reviewed)
+
+
 def items_mode(document: Mapping[str, Any], serials: list[SerialUnit], reviewed: bool = False) -> bool:
     """ОТК по изделиям, если есть хоть одно: заводской номер на изделии, КСВН «каждое изделие», «Паспорт по ВАЦ»;
     иначе партией (решение владельца 27.11 №3). Изделия уже проверяются по номерам — так и остаётся."""
@@ -180,14 +198,11 @@ def vswr_progress(document: Mapping[str, Any], serials: list[SerialUnit], verdic
 
 
 def _checklist(plan: dict, context: dict, serial: SerialUnit):
-    """Чек-лист ОТК изделия из ЭТК. ЭТК не прочитана — одна строка осмотра «ЭТК не прочитана»: попытка открывается, брак и
-    доработка записываются (принять её правило не даст, `UNREAD_RULE`)."""
+    """Чек-лист ОТК изделия из ЭТК. ЭТК не прочитана — строк нет (заглушка не сохраняется никогда): проверки не
+    записываются, «Годен» — отказ, «Брак» / «На доработку» пишутся без строк с пометкой «ЭТК не прочитана на момент
+    решения» в журнале (`qc_items.decide_item`)."""
     if etk_unread(context):
-        from app.modules.production.qc_items import ReviewCheck
-
-        return (ReviewCheck(position=1, kind="visual", title="Осмотр — ЭТК не прочитана",
-                            criterion="ЭТК задания не прочитана: брак и доработка записываются, приёмки нет",
-                            source="ЭТК не прочитана", tools="—", required=False),)
+        return ()
     return build_checklist(_facts(plan, context, serial))
 
 
@@ -549,7 +564,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                   and item not in _usable([item], now))
 
     etk_seen: dict[UUID, tuple[Any, OtkState]] = {}
-    unread_tasks: set[UUID] = set()
+    unread_tasks: dict[UUID, str] = {}   # задание → вид причины «ЭТК не прочитана»
 
     def etk_of(task) -> tuple[Any, OtkState]:
         """Документ ЭТК и состояние ОТК задания — один раз на запрос (группы и проекты доски берут одно и то же). ЭТК —
@@ -557,8 +572,11 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         if task.id not in etk_seen:
             read = read_task_etk(techcards, task)
             if read.unread:
-                unread_tasks.add(task.id)
-            etk_seen[task.id] = (read.document, otk_state(factory, task, read.document))
+                unread_tasks[task.id] = read.kind
+            # (в): документа нет — вместо пустого документа метка с видом причины (`board_control`, `board_items_mode`
+            # читают её и для групп, и для проектов доски).
+            document = {UNREAD_MARK: read.kind} if read.unread else read.document
+            etk_seen[task.id] = (document, otk_state(factory, task, read.document))
         return etk_seen[task.id]
 
     groups: list[dict[str, Any]] = []
@@ -567,13 +585,11 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         reviewed = bool(reviews)
         document, otk = etk_of(task)
         handed = max((box.closed_at or box.created_at for box in task_boxes), default=None)
-        # ЭТК не прочитана — первым словом в подписи группы: контролёр видит это до кнопки, которая ответит 409.
-        unread_text = "ЭТК не прочитана — принять нельзя, брак записывается" if task_id in unread_tasks else ""
-        control = " · ".join(part for part in (unread_text, _control_text(document), otk.board_text) if part)
+        control = " · ".join(part for part in (board_control(document), otk.board_text) if part)
         base = {"task": _task_result(task), "control": control, "otk": otk.board_text, "handed_at": _iso(handed),
                 "etk_unread": ETK_UNREAD_TEXT if task_id in unread_tasks else "",
                 "vswr": vswr_progress(document, serials, verdicts, otk)}
-        if not items_mode(document, serials, reviewed):
+        if not board_items_mode(document, serials, reviewed):
             if task_id in shipped:
                 continue
             for box in task_boxes:
@@ -625,11 +641,20 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
     for rejection in rejections:
         if rejection_boxes.get(rejection.box_id):
             pending_rejected[rejection_boxes[rejection.box_id].task_id] += rejection.rejected
+    # Годный замер, но автоприёмки не было (ЭТК не прочитана, `otk_passport_print.after_pass`): изделие ещё не принято —
+    # на доске «автоприёмка не выполнена», человек принимает вручную.
+    waiting = [item for group in groups for item in group["items"] if item.get("state") in ("waiting", "open")]
+    if waiting:
+        with factory() as uow:
+            skipped = auto_accept_skipped(uow, [UUID(item["serial_id"]) for item in waiting])
+        for item in waiting:
+            if UUID(item["serial_id"]) in skipped:
+                item["auto_accept_note"] = AUTO_ACCEPT_SKIPPED_TEXT
     return {"groups": groups, "workshop_defects": len(defects), "expired_instruments": expired,
             "accepted_days": ACCEPTED_DAYS,
             **board_projects(factory, now, since, tasks=tasks, per_task=per_task, boxes=boxes, shipped=shipped,
                              board_reviews=board_reviews, pending_rejected=pending_rejected,
-                             rules=BoardRules(etk_of, item_state, items_mode, vswr_progress, _control_text))}
+                             rules=BoardRules(etk_of, item_state, board_items_mode, vswr_progress, board_control))}
 
 
 @router.get("/qc/tasks/{task_id}")
@@ -649,6 +674,7 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         registry = {item.id: item for item in uow.instruments.list()}
         otk: OtkState = context["otk"]
         queue = task_queue(boxes, serials, reviews)
+        skipped = auto_accept_skipped(uow, [serial.id for serial in serials])
         control = context.get("control") if context["coax"] else None
         # Паспорт — по правилу свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК): то же, что у паспорта и «Паспортов».
         # ЭТК не прочитана — паспорта нет ни у одного изделия задания (`withheld_serials`).
@@ -684,6 +710,9 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
                       "otk_sample": otk.sampled and otk.in_sample(serial.position),
                       "sample_of": (sample.factory_number or f"№ {sample.position}") if sample is not None else None,
                       "accepted_by_sample": accepted_by_sample(review),
+                      # Годный замер, автоприёмка не выполнена (ЭТК не прочитана) — примите вручную.
+                      "auto_accept_note": (AUTO_ACCEPT_SKIPPED_TEXT if serial.id in skipped
+                                           and item["state"] in ("waiting", "open") else ""),
                       "passport_available": (bool(batch and batch["available"]) and item["state"] == "accepted"
                                              and serial.id not in withheld if otk.sampled else
                                              passport_ready(serial, review, serial.id in withheld))})
@@ -692,7 +721,8 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
     handed = max((box.closed_at or box.created_at for box in boxes), default=None)
     return {
         "task": _task_result(task), "etk": plan["etk"], "control": _control_text(document), "handed_at": _iso(handed),
-        "items_mode": items_mode(document, serials, bool(reviews)),
+        # ЭТК не прочитана — явно «по изделиям» (документа нет, режим не угадывается).
+        "items_mode": etk_unread(context) or items_mode(document, serials, bool(reviews)),
         "norm": ({"vswr_max": vswr["norm_vswr_max"], "band_mhz": vswr["band_mhz"], "status": vswr["norm_status"],
                   "reason": vswr["norm_reason"], "basis": context.get("basis"), "source": context.get("source")}
                  if vswr else None),
@@ -788,7 +818,10 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     latest = latest_reviews(reviews).get(serial.id)
     item = _item(serial, latest, task.project, sifted_defects)
     open_review = latest if latest is not None and latest.state is ReviewState.OPEN else None
-    checks = open_review.checks if open_review else (latest.checks if latest is not None and item["state"] != "waiting" else checklist)
+    # Открытая попытка — строками ЭТК сейчас (`qc_items._refreshed`: собрана по другой ЭТК — пересобирается так же, как
+    # при записи и решении).
+    checks = (_refreshed(open_review, checklist, plan["etk"]["revision"]).checks if open_review else
+              latest.checks if latest is not None and item["state"] != "waiting" else checklist)
     attempt = item["attempt"]
     vswr = current_vswr(measurements[-1] if measurements else None, vswr_since(reviews, attempt)) if item["state"] in ("waiting", "open") else None
     in_queue = any(unit.id == serial.id for unit in (*queue.reviewed, *queue.waiting))
@@ -812,6 +845,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     # (`qc_items.witness_of`, как паспорт); `vswr_witness` — чей замер покрывает изделие.
     unread = etk_unread(context)
     with factory() as uow:
+        skipped = item["state"] in ("waiting", "open") and serial.id in auto_accept_skipped(uow, [serial.id])
         # ЭТК не прочитана — свидетеля нет: паспорта нет, причина — «ЭТК не прочитана» (`withheld_serials`).
         witness = None if unread else item_witness(uow, serial, latest, context_vswr_rule(context).planned)
         rf_roles = {item_id: details.role for item_id, details in RfRepository(uow.session).list().items()}
@@ -833,6 +867,8 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                  "vswr_gap": ETK_UNREAD_TEXT if unread else (witness.gap or "") if missing and witness is not None else "",
                  # ЭТК задания не прочитана: текст на экране (шапка окна, кнопка паспорта), печать — отказ сервера (409).
                  "etk_unread": ETK_UNREAD_TEXT if unread else "",
+                 # Годный замер, автоприёмка не выполнена (ЭТК не прочитана) — примите вручную.
+                 "auto_accept_note": AUTO_ACCEPT_SKIPPED_TEXT if skipped else "",
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,
@@ -905,6 +941,8 @@ def qc_item_check(serial_id: UUID, position: int, payload: CheckInput,
                   principal: Annotated[Principal, Depends(production_quality_principal)], now: Now, factory: Factory,
                   techcards: Techcards, refs: Refs) -> dict:
     serial, _task_, plan, _context, checklist = _prepared(serial_id, now, factory, techcards, refs)
+    if etk_unread(_context):   # строк чек-листа по непрочитанной ЭТК нет — и попытка не открывается
+        raise HTTPException(status_code=409, detail=ETK_UNREAD_REFUSAL)
     review = _execution(lambda: record_check(RecordCheckCommand(
         serial_id=serial.id, position=position, result=payload.result, value=payload.value,
         instrument_id=payload.instrument_id, expected_version=payload.version, checklist=checklist,

@@ -14,6 +14,8 @@ export interface QcItemDefect { code: string | null; name: string; class: string
 
 export interface QcBoardItem {
   serial_id: string;
+  /** Годный замер, но автоприёмка не выполнена (ЭТК задания не прочитана): примите изделие вручную; "" — нет. */
+  auto_accept_note?: string;
   position: number;
   serial_number: string;
   factory_number: string | null;

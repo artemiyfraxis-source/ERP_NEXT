@@ -251,6 +251,7 @@ class TaskEtk:
     etk: dict[str, Any]
     current: dict[str, Any] | None = None
     cause: str = ""
+    kind: str = ""   # (в): вид причины для экрана — `UNPARSED` / `NO_OPERATIONS` / `NO_LAUNCH_CARD`
 
     @property
     def unread(self) -> bool:
@@ -270,32 +271,34 @@ class TaskEtk:
         return document_vswr_rule(self.document, otk)
 
 
-def read_task_etk(techcards_factory: Callable[[], Any] | None, task) -> TaskEtk:
+def read_task_etk(techcards_factory: Callable[[], Any] | None, task, reader: Callable[..., Any] | None = None) -> TaskEtk:
     """Прочитать ЭТК задания (`coax_vswr_api._task_etk`) и сказать, что она требует (`EtkCase`). Не прочитана (в):
     документ не словарь (`EtkUnreadable`), карточка, с которой задание запущено, не находится, в документе нет операций,
     разбор документа правилом КСВН упал (`PARSE_ERRORS`). Ошибка базы — не (в): она падает ошибкой запроса. Без
     подключённых техкарт (`techcards_factory` None — только тестовые и частичные сборки приложения) — как (г). Причина
-    пишется в журнал один раз на чтение."""
+    пишется в журнал один раз на чтение. `reader` — `_task_etk` модуля вызывающего (по умолчанию `coax_vswr_api`)."""
     from . import coax_vswr_api
 
     try:
-        document, etk, current = coax_vswr_api._task_etk(techcards_factory, task)
+        document, etk, current = (reader or coax_vswr_api._task_etk)(techcards_factory, task)
     except coax_vswr_api.EtkUnreadable as error:
-        return _unread(task, f"{type(error).__name__}: {error}")
+        return _unread(task, f"{type(error).__name__}: {error}", kind=UNPARSED, error=error)
     if techcards_factory is None:
         return TaskEtk(EtkCase.NO_CARD, document, etk, current, "техкарты не подключены")
     if not etk.get("techcard_id"):
         if getattr(task, "techcard_id", None):
-            return _unread(task, f"карточка ЭТК {task.techcard_id}, с которой запущено задание, не найдена")
+            return _unread(task, f"карточка ЭТК {task.techcard_id}, с которой запущено задание, не найдена", kind=NO_LAUNCH_CARD)
         return TaskEtk(EtkCase.NO_CARD, document, etk, current)
     operations = document.get("operations")
     if not isinstance(operations, list) or not any(isinstance(item, Mapping) for item in operations):
-        return _unread(task, f"в документе ЭТК {etk.get('item_index')} (ревизия {etk.get('revision')}) нет операций", etk)
+        return _unread(task, f"в документе ЭТК {etk.get('item_index')} (ревизия {etk.get('revision')}) нет операций", etk,
+                       kind=NO_OPERATIONS)
     try:
         rule = document_vswr_rule(document)
         rule.planned(_FIRST)   # разбор ленивый: первое изделие проверяет форму «Контроля КСВН» и «Контроля ОТК»
     except PARSE_ERRORS as error:
-        return _unread(task, f"документ ЭТК {etk.get('item_index')} не разобран — {type(error).__name__}: {error}", etk)
+        return _unread(task, f"документ ЭТК {etk.get('item_index')} не разобран — {type(error).__name__}: {error}", etk,
+                       kind=UNPARSED, error=error)
     return TaskEtk(EtkCase.NO_VSWR if rule is NO_VSWR else EtkCase.VSWR, document, etk, current)
 
 
@@ -306,13 +309,20 @@ class _First:
 _FIRST = _First()
 
 
-def _unread(task, cause: str, etk: Mapping[str, Any] | None = None) -> TaskEtk:
+# Вид причины «ЭТК не прочитана» — для администратора на экране (шапка КБ, доска ОТК); подробность — в журнале.
+UNPARSED = "документ не разбирается"
+NO_OPERATIONS = "в документе нет операций"
+NO_LAUNCH_CARD = "карта запуска не найдена"
+
+
+def _unread(task, cause: str, etk: Mapping[str, Any] | None = None, *, kind: str,
+            error: BaseException | None = None) -> TaskEtk:
     log.warning("ОТК: ЭТК задания %s (%s %s) не прочитана — %s; паспорт не выпускается",
                 getattr(task, "number", None) or getattr(task, "id", ""), getattr(task, "project", ""),
-                getattr(task, "item", ""), cause)
+                getattr(task, "item", ""), cause, exc_info=error)
     empty = {"techcard_id": None, "item_index": "", "product_name": "", "revision": None, "current_revision": None,
              "fallback": None}
-    return TaskEtk(EtkCase.UNREAD, {}, {**empty, **(etk or {})}, None, cause)
+    return TaskEtk(EtkCase.UNREAD, {}, {**empty, **(etk or {})}, None, cause, kind)
 
 
 def etk_unread(context: Mapping[str, Any]) -> bool:

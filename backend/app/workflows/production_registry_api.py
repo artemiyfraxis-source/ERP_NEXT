@@ -308,8 +308,9 @@ def _held_reasons(uow_factory, techcards, *, project: str | None = None, item: s
             frozenset(task_ids))
 
 
-def _unread_tasks(uow_factory, techcards, task_ids: list[UUID], etk_cache: dict[tuple, Any]) -> set[UUID]:
-    """Задания, чью ЭТК не прочитать (`EtkCase.UNREAD`): задания — одним запросом, ЭТК — раз на ЭТК (`etk_cache`)."""
+def _unread_tasks(uow_factory, techcards, task_ids: list[UUID], etk_cache: dict[tuple, Any]) -> dict[UUID, str]:
+    """{задание: вид причины} заданий, чью ЭТК не прочитать (`EtkCase.UNREAD`): задания — одним запросом, ЭТК — раз на
+    ЭТК (`etk_cache`)."""
     from types import SimpleNamespace
 
     from app.workflows.qc_items_api import _read_once
@@ -318,7 +319,8 @@ def _unread_tasks(uow_factory, techcards, task_ids: list[UUID], etk_cache: dict[
     with uow_factory() as uow:
         rows = uow.session.execute(select(task.id, task.number, task.project, task.item, task.techcard_id,
                                           task.techcard_revision, task.qc_norm_revision).where(task.id.in_(task_ids))).all()
-    return {row.id for row in rows if _read_once(techcards, SimpleNamespace(**row._asdict()), etk_cache).unread}
+    found = {row.id: _read_once(techcards, SimpleNamespace(**row._asdict()), etk_cache) for row in rows}
+    return {task_id: read.kind for task_id, read in found.items() if read.unread}
 
 
 def _ranked(cuts: dict[tuple[UUID, str], tuple[int, int]], *, cancelled: bool, project: str | None = None,
@@ -1373,9 +1375,10 @@ def production_registry_kb(
     _set_passport_states(rows, uow_factory, techcards, reasons, checked, frozenset(), etk_cache)
     # «ЭТК не прочитана» — изделия заданий КБ, чью ЭТК не прочитать (`otk_sample.read_task_etk`), в любом статусе: ЭТК —
     # раз на ЭТК за запрос (`etk_cache`), задания — одним запросом.
-    unread = _unread_tasks(uow_factory, techcards, list(own), etk_cache) if own else set()
+    unread = _unread_tasks(uow_factory, techcards, list(own), etk_cache) if own else {}
     header["etk_unread"] = sum(part.items for task_id, by_status in task_stats.items() if task_id in unread
                                for part in by_status.values())
+    header["etk_unread_kinds"] = sorted(set(unread.values()))   # почему — для администратора
     return {**header, "shown": shown, "plan": plan, "plan_error": plan_error, "columns": columns, "rows": rows,
             "offset": offset, "limit": limit}
 

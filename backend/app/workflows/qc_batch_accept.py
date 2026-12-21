@@ -172,7 +172,7 @@ def _prepared(task_id: UUID, now: datetime, factory, techcards, refs):
         reviews = list(uow.qc_reviews.for_task(task.id))
         boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
         measurements = list(uow.vswr.list_for_task(task.id))
-    if not items_mode(context["document"], serials, bool(reviews)):
+    if not etk_unread(context) and not items_mode(context["document"], serials, bool(reviews)):   # (в) — по изделиям
         raise HTTPException(status_code=422, detail=BOX_MODE)
     return task, plan, context, serials, reviews, boxes, measurements, (lambda serial: _checklist(plan, context, serial))
 

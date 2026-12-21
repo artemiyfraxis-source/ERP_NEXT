@@ -365,6 +365,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           {close && <button type="button" className="secondary small qci-close" aria-label="Закрыть" onClick={close}>Закрыть</button>}
         </div>
         {!canQuality && <p className="qci-readonly" role="note">только просмотр{seesQuality && <> · <a className="link-button" href={`?section=quality&item=${serialId}`}>Открыть в ОТК</a></>}</p>}
+        {item.auto_accept_note && !accepted && <p className="warning-inline" role="status">{item.auto_accept_note}</p>}
         {item.etk_unread ? <p className="warning-inline" role="status">{item.etk_unread}</p>
           : accepted && item.vswr_gap && <p className="warning-inline" role="status">Паспорта нет: {item.vswr_gap}</p>}
         {error && <div className="error-banner" role="alert">{error}</div>}
