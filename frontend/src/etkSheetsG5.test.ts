@@ -92,4 +92,11 @@ describe("время в шапке резки", () => {
     expect(etkStationTime(op({ each_label: "на отрез", batch_label: "на партию (по скорости станка)" })).text.replace(/\s/g, " ")).toBe("7 с на отрез · подготовка 10 мин · на партию (по скорости станка) 1 мин 23 с");
     expect(etkStationTime(op({})).text.replace(/\s/g, " ")).toBe("7 с на шт. · подготовка 10 мин · на партию 1 мин 23 с");
   });
+  it("экран (exact): 6,5 с с десятой, у прежней резки подписи «на отрез» / «на партию (по скорости станка)»; печать без exact не меняется", () => {
+    expect(etkStationTime(op({}), { exact: true }).text.replace(/\s/g, " ")).toBe("6,5 с на отрез · подготовка 10 мин · на партию (по скорости станка) 1 мин 23 с");
+    expect(etkStationTime(op({ each_label: "на отрез" }), { exact: true }).text).toContain("6,5");
+    const other = { type: "crimp", times: { operation_seconds: "6.5" }, time: [] };
+    expect(etkStationTime(other, { exact: true }).text.replace(/\s/g, " ")).toBe("6,5 с на шт.");
+    expect(etkStationTime(other).text.replace(/\s/g, " ")).toBe("7 с на шт.");
+  });
 });

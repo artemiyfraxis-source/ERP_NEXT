@@ -17,3 +17,12 @@ export function secondsText(seconds: number | string | null | undefined): string
   const value = typeof seconds === "string" ? Number(seconds.trim().replace(",", ".")) : seconds;
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? minutesText(value / 60) : "";
 }
+
+/** Секунды для экрана листа: до 10 с — с десятой («3,5 с»; secondsText округлил бы до «4 с» и разошёлся бы с «3,5 с» в правке
+ *  операции и генераторе), от 10 с — как secondsText («12 с», «1 мин 38 с»). Печать держится на secondsText — её числа не меняются. */
+export function exactSecondsText(seconds: number | string | null | undefined): string {
+  const value = typeof seconds === "string" ? Number(seconds.trim().replace(",", ".")) : seconds;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return "";
+  const tenth = Math.round(value * 10) / 10;
+  return tenth < 10 && tenth !== Math.round(tenth) ? `${String(tenth).replace(".", ",")}${NBSP}с` : secondsText(value);
+}

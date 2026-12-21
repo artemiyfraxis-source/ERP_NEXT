@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EtkRoute, Principal, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
-import { etkTocGroups } from "./EtkSheetShell";
+import { EtkTabs, etkTocGroups } from "./EtkSheetShell";
 import { revisionSummary } from "./etkRevisions";
 import { EtkSheetModeProvider, etkSheetModeKey, useEtkSheetMode } from "./etkSheetMode";
 
@@ -87,7 +87,7 @@ describe("вкладки листа", () => {
   it("are real tabs with counts; «Операции» is open first and the others are hidden panels", async () => {
     render(sheet());
     const list = screen.getByRole("tablist", { name: "Разделы листа ТК" });
-    expect(within(list).getAllByRole("tab").map((tab) => tab.textContent?.replace(/\s+/g, " "))).toEqual(["Операции 4", "Схема ПФ 3", "Комплект ТД (ЕСТД)", "Журнал 0"]);
+    expect(within(list).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label") ?? tab.textContent)).toEqual(["Операции 4", "Схема ПФ 3", "Комплект ТД (ЕСТД)", "Журнал 0"]);
     expect(screen.getByRole("tab", { name: /^Операции/ })).toHaveAttribute("aria-selected", "true");
     const ops = screen.getByRole("tabpanel", { name: /^Операции/ });
     expect(ops).toHaveAttribute("id", screen.getByRole("tab", { name: /^Операции/ }).getAttribute("aria-controls"));
@@ -301,4 +301,31 @@ it("etkPfShortName cuts a generator's PF name to its first clause", async () => 
   expect(etkPfShortName("Сторона А собрана: провода вставлены в разъём Molex 39012140")).toBe("Сторона А собрана");
   expect(etkPfShortName("Провода нарезаны: ПВАМ 1,5 белый — 7 шт по 264 мм; ПВАМ 1,5 черный")).toBe("Провода нарезаны");
   expect(etkPfShortName("Жгут питания стойки")).toBe("Жгут питания стойки");
+  // накопительное название: заголовок — последнее звено, без хвоста «1 шт по»
+  expect(etkPfShortName("Провода нарезаны — 1 шт по ; трубка надета на провода")).toBe("Трубка надета на провода");
+  expect(etkPfShortName("Провода нарезаны — 1 шт по")).toBe("Провода нарезаны");
+});
+
+describe("заголовки ПФ накопительных названий и стороны операций", () => {
+  const block = (key: string, name: string, ops: number[], final = false) => ({ key, name, ops, final, components: [], outputs: 1, inputs: 0, minutes: 0, unit_minutes: 0, rolled_minutes: 0, rolled_ops: ops.length });
+  it("три ПФ «Сторона А собрана» остаются различимыми и без «1 шт по»", () => {
+    const route: EtkRoute = { source: "derived", final: "b4", blocks: [block("b1", "Провода нарезаны — 1 шт по", [1]), block("b2", "Сторона А собрана: провода в разъёме X1", [2]),
+      block("b3", "Сторона А собрана: провода в разъёме X1; обжаты терминалы (сторона В)", [3]), block("b4", "Изделие", [4], true)],
+      edges: [{ from: "b1", to: "b4", per_unit: 1 }, { from: "b2", to: "b4", per_unit: 1 }, { from: "b3", to: "b4", per_unit: 1 }] };
+    const headings = etkTocGroups(route, [1, 2, 3, 4].map((position) => ({ position })), (item) => `Операция ${item.position}`).map((group) => group.heading);
+    expect(new Set(headings).size).toBe(headings.length);
+    expect(headings.join("|")).not.toMatch(/шт по/);
+  });
+  it("одноимённые операции: в списке видна сторона А / В", () => {
+    const route: EtkRoute = { source: "derived", final: "b1", blocks: [block("b1", "Жгут", [1, 2], true)], edges: [] };
+    const groups = etkTocGroups(route, [{ position: 1, side: "A" }, { position: 2, side: "B" }, { position: 3, side: "A" }], (item) => (item.position === 3 ? "Резка" : "Пайка разъёма X1…X10 — TS-1"));
+    const titles = groups.flatMap((group) => group.items.map((item) => item.title));
+    expect(titles).toEqual(["Пайка разъёма X1…X10 — TS-1 (сторона А)", "Пайка разъёма X1…X10 — TS-1 (сторона В)", "Резка"]);
+  });
+  it("число вкладки — отдельным элементом с отступом, не текстовым пробелом", () => {
+    const { container } = render(<EtkTabs prefix="t" value="ops" onChange={() => undefined} tabs={[{ id: "ops", label: "Операции", count: 16 } as never]} />);
+    const n = container.querySelector(".etk-tab-n");
+    expect(n?.textContent).toBe("16");
+    expect(n?.previousSibling?.textContent).toBe("Операции");
+  });
 });
