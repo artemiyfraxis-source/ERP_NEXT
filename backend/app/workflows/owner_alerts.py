@@ -9,7 +9,8 @@
 
 The jobs read Requests, Procurement and Receiving tables read-only (a cross-module read model, like
 the other adapters in `app/workflows`); they never change a business row. Their day gates and marks
-live in `operations_job_marks` (SUPPLYMAP ScriptProperties).
+live in `operations_job_marks` (SUPPLYMAP ScriptProperties). The only inbox write is the digest's own: a new day's
+digest retires the unread digests of the days before (SH-08).
 """
 
 from __future__ import annotations
@@ -20,10 +21,10 @@ import hashlib
 import json
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.modules.operations.infrastructure import SqlAlchemyJobMarks, SqlAlchemyOperationsRepository
+from app.modules.operations.infrastructure import NotificationRow, SqlAlchemyJobMarks, SqlAlchemyOperationsRepository
 from app.modules.procurement.infrastructure import ProcurementLineRow
 from app.modules.receiving.domain import QUARANTINE_WORKDAYS, ReceivingStatus, workdays_between
 from app.modules.receiving.infrastructure import ReceivingLineRow
@@ -59,6 +60,7 @@ _PURCHASE_TO_REQUEST_STATUS = {
 }
 
 _DIGEST_GATE = "last_overdue_digest"
+DIGEST_KIND = "digest"
 _ESCALATION_GATE = "last_quar_escalation"
 _DISPOSAL_MARKS = "quarantine_notified"
 _ERROR_MARKS = "error_alerted"
@@ -212,25 +214,42 @@ def digest_parts(session: Session, today: date) -> list[DigestPart]:
     return parts
 
 
+def retire_stale_digests(session: Session, now: datetime) -> int:
+    """SH-08: the digest is a state, not an event — today's run replaces the days before. Every still unread digest
+    delivered before `now` is marked read (never deleted; one already read keeps its own time), so the bell counts what
+    is new and 22 days of «просрочен срок закупки — 88 заявок» do not pile up. On a day when nothing is burning the old
+    digest is stale too and is retired the same way. Returns how many rows were marked."""
+    result = session.execute(
+        update(NotificationRow)
+        .where(NotificationRow.kind == DIGEST_KIND, NotificationRow.read_at.is_(None), NotificationRow.created_at < now)
+        .values(read_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    return int(result.rowcount or 0)
+
+
 def daily_overdue_digest(now: datetime, sessions: sessionmaker[Session]) -> bool:
-    """dailyOverdueDigest_: the day is marked BEFORE the digest, so a failure does not repeat it."""
+    """dailyOverdueDigest_, once a day. The parts are computed first; then the day mark, retiring the earlier digests
+    (`retire_stale_digests`) and publishing today's go in ONE commit (SH-08 review): if computing or publishing fails,
+    nothing is written — the old digests stay unread (their warning is still the latest one) and, the day not being
+    marked, the next run of the same day tries again. SUPPLYMAP marked the day before sending so that a failure was not
+    repeated; here a repeat is harmless (one notification per part and day: the outbox key carries the date), and losing
+    the day's digest is not."""
     today = now.date()
     with sessions() as session:
         marks = SqlAlchemyJobMarks(session)
         if marks.get(_DIGEST_GATE) == today.isoformat():
             return False
-        marks.put(_DIGEST_GATE, today.isoformat(), now)
-        session.commit()
         parts = digest_parts(session, today)
-        if not parts:
-            return False
+        marks.put(_DIGEST_GATE, today.isoformat(), now)
+        retire_stale_digests(session, now)
         outbox = SqlAlchemyOutboxRepository(session)
         published = [publish_notification(outbox, notification_requested(
             key=f"digest:{today.isoformat()}:{part.key}",
             now=now,
             title=part.title,
             body=part.body,
-            kind="digest",
+            kind=DIGEST_KIND,
             audiences=OWNER_AUDIENCES,
             link=part.link,
         )) for part in parts]
