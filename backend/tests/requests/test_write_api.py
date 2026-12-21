@@ -4,13 +4,14 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.modules.requests.api import Principal, authenticated_principal, moscow_now
 from app.modules.requests.application import ProcurementDetails
+from app.modules.requests.retransfer import TRANSFER, ProcurementCover
 from app.modules.requests.infrastructure import (
     OutboxMessageRow,
     RequestRow,
@@ -280,12 +281,27 @@ def test_retransfer_is_an_explicit_flag_and_refused_for_a_new_request(write_api)
         permissions={"procurement": "edit", "myrequests": "edit"},
     )
 
-    too_early = client.post("/api/requests/handoff", json={"request_ids": [request_id], "retransfer": True})
-    first = client.post("/api/requests/handoff", json={"request_ids": [request_id]})
-    again = client.post("/api/requests/handoff", json={"request_ids": [request_id], "retransfer": True})
+    class CancelledLine:  # RQ-03: the first line was cancelled in purchasing — the repeat sends it again
+        def covers_for(self, request_ids):
+            return {item: [ProcurementCover("Отменено", Decimal("2"), "шт", TRANSFER)] for item in request_ids}
 
+    no_port = client.post("/api/requests/handoff", json={"request_ids": [request_id], "retransfer": True})
+    app.state.procurement_stage_lookup = CancelledLine()
+    try:
+        too_early = client.post("/api/requests/handoff", json={"request_ids": [request_id], "retransfer": True})
+        first = client.post("/api/requests/handoff", json={"request_ids": [request_id]})
+        queued = client.post("/api/requests/handoff", json={"request_ids": [request_id], "retransfer": True})
+        with sessions() as session:  # the consumer took the first transfer
+            session.execute(update(OutboxMessageRow).values(published_at=datetime(2026, 9, 15, 11, 0)))
+            session.commit()
+        again = client.post("/api/requests/handoff", json={"request_ids": [request_id], "retransfer": True})
+    finally:
+        del app.state.procurement_stage_lookup
+
+    assert no_port.status_code == 422 and "Нет данных закупки" in no_port.json()["detail"]
     assert too_early.status_code == 422, too_early.text
     assert first.status_code == 202, first.text
+    assert queued.status_code == 422 and "ещё не дошла до закупки" in queued.json()["detail"]
     assert again.status_code == 202, again.text
     assert again.json() != first.json()
     with sessions() as session:

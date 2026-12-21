@@ -13,8 +13,12 @@ from collections.abc import Callable, Sequence
 from decimal import Decimal
 from uuid import UUID
 
+from sqlalchemy import select
+
 from app.modules.procurement.application import UnitOfWork as ProcurementUnitOfWork
+from app.modules.procurement.infrastructure import ProcurementLineRow
 from app.modules.requests.application import ProcurementDetails
+from app.modules.requests.retransfer import ProcurementCover, line_kind
 
 
 def _joined(values: list[str | None]) -> str | None:
@@ -69,4 +73,30 @@ class ProcurementLineStageLookup:
             values = stages.setdefault(line.source_request_id, [])
             if line.status.value not in values:
                 values.append(line.status.value)
+        return {request_id: " / ".join(values) for request_id, values in stages.items()}
+
+    def covers_for(self, request_ids: Sequence[UUID]) -> dict[UUID, list[ProcurementCover]]:
+        """«Повторно в закупку» (RQ-03): every line of the requests with its КОЛ-ВО (Расчет), cancelled ones too."""
+        covers: dict[UUID, list[ProcurementCover]] = {}
+        for line in self._lines(request_ids):
+            covers.setdefault(line.source_request_id, []).append(ProcurementCover(
+                status=line.status.value,
+                quantity=line.calculated_quantity,
+                unit=line.calculated_unit,
+                kind=line_kind(line.source_request_id, line.source_idempotency_key),
+                legacy_id=line.legacy_id,
+            ))
+        return covers
+
+    def stage_index(self) -> dict[UUID, str]:
+        """The «Заявки» chips (RQ-09): the stage of every handed-off request in one light read of all lines (two
+        columns), joined as `stages_for` joins them."""
+        statement = select(ProcurementLineRow.source_request_id, ProcurementLineRow.status).order_by(
+            ProcurementLineRow.created_at, ProcurementLineRow.id)
+        stages: dict[UUID, list[str]] = {}
+        with self.procurement_uow_factory() as uow:
+            for request_id, status in uow.session.execute(statement):
+                values = stages.setdefault(request_id, [])
+                if status not in values:
+                    values.append(status)
         return {request_id: " / ".join(values) for request_id, values in stages.items()}

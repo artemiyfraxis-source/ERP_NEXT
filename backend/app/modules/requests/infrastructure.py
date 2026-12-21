@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from decimal import Decimal
 from datetime import datetime
-from typing import Any
+from typing import Any, Sequence
 from uuid import UUID
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     func,
     or_,
     select,
@@ -95,6 +97,13 @@ class RequestRow(Base):
             "creation_index",
             name="uq_requests_actor_creation_item",
         ),
+        # 0268 (RQ-16): new rows never carry a negative price or a planned date before the deadline; rows that did
+        # before 21.12.2026 are marked `legacy_unchecked` by the migration and keep moving through their statuses.
+        CheckConstraint("legacy_unchecked OR (price IS NULL OR price >= 0)", name="ck_requests_price_not_negative"),
+        CheckConstraint("legacy_unchecked OR (price_with_vat IS NULL OR price_with_vat >= 0)",
+                        name="ck_requests_price_with_vat_not_negative"),
+        CheckConstraint("legacy_unchecked OR (planned_date >= procurement_deadline)",
+                        name="ck_requests_planned_not_before_deadline"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -137,6 +146,8 @@ class RequestRow(Base):
     project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     purpose_project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     designation_project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    # Set only by migration 0268 on old rows that break a check above; the application never writes it.
+    legacy_unchecked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
     __mapper_args__ = {
         "version_id_col": version,
@@ -169,6 +180,11 @@ class RequestDesignationRow(Base):
     creation_key: Mapped[str] = mapped_column(String(255), primary_key=True)
     purpose: Mapped[str] = mapped_column(String(128), primary_key=True)
     designation: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+
+
+def _designation_base(designation: str, purpose: str) -> str:
+    head, dot, number = str(designation or "").rpartition(".")
+    return head if dot and head and number.isdigit() else purpose
 
 
 def _request_row(request: Request) -> RequestRow:
@@ -308,22 +324,25 @@ class SqlAlchemyRequestRepository:
         stored = self.session.get(RequestRow, request.id)
         if stored is None:
             self.session.add(row)
+            # One allocation per designation base of the batch (RQ-15: two customer projects in one batch are two
+            # bases under one purpose); the base is what precedes «.NNN» — the purpose itself for other requests.
+            base = _designation_base(request.designation, request.purpose)
             allocation = self.session.get(
                 RequestDesignationRow,
-                (request.actor.id, request.creation_key, request.purpose),
+                (request.actor.id, request.creation_key, base),
             )
             if allocation is None:
                 self.session.add(
                     RequestDesignationRow(
                         actor_id=request.actor.id,
                         creation_key=request.creation_key,
-                        purpose=request.purpose,
+                        purpose=base,
                         designation=request.designation,
                     )
                 )
             return
         for column in RequestRow.__table__.columns:
-            if column.name != "id":
+            if column.name not in ("id", "legacy_unchecked"):
                 setattr(stored, column.name, getattr(row, column.name))
 
     def get(self, request_id: UUID) -> Request | None:
@@ -386,6 +405,43 @@ class SqlAlchemyRequestRepository:
             .offset(offset)
         )
         return [_request_domain(row) for row in self.session.scalars(statement)]
+
+    def list_index(self, search: str = "") -> list[tuple[UUID, str]]:
+        """(id, own status) of every request in the search, newest first — the «Заявки» chips count over all of them."""
+        statement = (
+            select(RequestRow.id, RequestRow.status)
+            .where(*_search_filter(search))
+            .order_by(RequestRow.created_at.desc(), RequestRow.creation_index, RequestRow.id)
+        )
+        return [(row_id, status) for row_id, status in self.session.execute(statement)]
+
+    def by_ids(self, request_ids: Sequence[UUID]) -> list[Request]:
+        """The requests of one list page, in the order of ``request_ids``."""
+        ids = list(request_ids)
+        if not ids:
+            return []
+        rows = {row.id: row for row in self.session.scalars(select(RequestRow).where(RequestRow.id.in_(ids)))}
+        return [_request_domain(rows[item]) for item in ids if item in rows]
+
+    def pending_procurement_transfers(self, request_ids: Sequence[UUID]) -> dict[UUID, int]:
+        """Transfers to Procurement still in the outbox (not yet a procurement line), per request — dead letters too:
+        a message an administrator may still re-drive is not a lost one."""
+        wanted = {str(item): item for item in request_ids}
+        if not wanted:
+            return {}
+        keys = self.session.scalars(
+            select(OutboxMessageRow.idempotency_key).where(
+                OutboxMessageRow.topic == "procurement.requested",
+                OutboxMessageRow.published_at.is_(None),
+            )
+        )
+        found: dict[UUID, int] = {}
+        for key in keys:
+            parts = str(key).split(":")
+            if len(parts) >= 3 and parts[0] == "request" and parts[2] == "procurement" and parts[1] in wanted:
+                request_id = wanted[parts[1]]
+                found[request_id] = found.get(request_id, 0) + 1
+        return found
 
     def count_by_initiator(self, actor_id: UUID, search: str = "") -> int:
         statement = (

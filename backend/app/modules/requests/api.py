@@ -65,11 +65,15 @@ from .domain import (
     parse_zpk,
     validate_draft,
 )
+from .checks import check_import_drafts, check_new_draft, check_new_drafts
+from .listing import list_requests_page, stage_index_of
+from .retransfer import RetransferLookup, describe, pending_transfers, plan_retransfer, shown_quantity
+from .stages import stage_closed
 
 
 router = APIRouter(prefix="/api/requests", tags=["requests"])
 Quantity = Annotated[Decimal, Field(max_digits=18, decimal_places=6)]
-Money = Annotated[Decimal, Field(max_digits=18, decimal_places=2)]
+Money = Annotated[Decimal, Field(max_digits=18, decimal_places=2, ge=0)]  # RQ-16: never negative
 CALC_IMPORT_LIMIT = 500  # SUPPLYMAP has no cap on an import; решено агентом — проверить
 
 
@@ -235,6 +239,7 @@ def validate_request(
 ) -> dict:
     try:
         normalized = validate_draft(payload.request.to_domain(), today, directory_purposes(projects))
+        check_new_draft(normalized, today)
         line_sum = calculate_line_sum(normalized.price_with_vat, normalized.quantity)
     except ValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -284,7 +289,9 @@ def _procurement_result(details: ProcurementDetails | None) -> dict:
     }
 
 
-def _request_result(request, stage: str | None = None) -> dict:
+def _request_result(request, stage: str | None = None, today: date | None = None) -> dict:
+    """``today`` — lists: the priority follows the date (RQ-08), except for a request whose purchase is over."""
+    live = today is not None and request.status.value in ("Новый", "В работе") and not stage_closed(stage)
     return {
         "id": str(request.id),
         "legacy_id": request.legacy_id,
@@ -302,7 +309,7 @@ def _request_result(request, stage: str | None = None) -> dict:
         "category": request.category,
         "quantity": format(request.quantity.normalize(), "f"),
         "unit": request.unit,
-        "priority": request.priority,
+        "priority": derive_priority(request.procurement_deadline, today) if live else request.priority,
         "planned_date": request.planned_date.isoformat(),
         "procurement_deadline": request.procurement_deadline.isoformat(),
         "quality_document": request.quality_document,
@@ -329,17 +336,66 @@ def _retry_transaction(operation):
     raise AssertionError("unreachable")
 
 
+def retransfer_lookup(stages: object | None) -> RetransferLookup | None:
+    return stages if callable(getattr(stages, "covers_for", None)) else None  # type: ignore[return-value]
+
+
+def _retransfer_results(items, uow: UnitOfWork, covers: RetransferLookup | None) -> dict:
+    """RQ-03: for each request «В работе» of a page — what «Повторно в закупку» would send now, or why not."""
+    in_work = [item for item in items if item.status.value == "В работе"]
+    if not in_work or covers is None:
+        return {}
+    with uow:
+        pending = pending_transfers(uow.requests, [item.id for item in in_work])
+    lines = covers.covers_for([item.id for item in in_work])
+    results = {}
+    for item in in_work:
+        found = lines.get(item.id, [])
+        plan = plan_retransfer(item, found, pending.get(item.id, 0))
+        results[item.id] = {
+            "retransfer_quantity": shown_quantity(plan.quantity) if plan.reason is None else None,
+            "retransfer_reason": plan.reason,
+            "procurement_lines": describe(found) or None,
+        }
+    return results
+
+
 @router.get("")
 def list_requests(
     _principal: Annotated[Principal, Depends(requests_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
+    stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
+    today: Annotated[date, Depends(moscow_today)],
     q: Annotated[str, Query(max_length=200)] = "",
+    preset: Annotated[str, Query(max_length=32)] = "",
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> dict:
+    """RQ-02/RQ-09 (21.12.2026): every request, not the newest 200 — the chips (`counts`, `all`) count all requests in
+    the search on the server, `preset` picks one chip, the rows come a page at a time with their procurement stage."""
+    try:
+        page = list_requests_page(
+            uow_factory(), stage_index_of(stages), search=q, preset=preset, limit=limit, offset=offset,
+        )
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    details_by_id = stages.details_for([item.id for item in page.items]) if stages is not None else {}
+    retransfer = _retransfer_results(page.items, uow_factory(), retransfer_lookup(stages))
+    results = []
+    for item in page.items:
+        details = details_by_id.get(item.id)
+        results.append({
+            **_request_result(item, details.stage if details else page.stages.get(item.id), today),
+            **_procurement_result(details),
+            **retransfer.get(item.id, {}),
+        })
     return {
-        "requests": [
-            _request_result(request)
-            for request in recent_requests_use_case(200, uow_factory(), q)
-        ]
+        "requests": results,
+        "total": page.total,
+        "all": page.all_count,
+        "counts": page.counts,
+        "limit": limit,
+        "offset": offset,
     }
 
 
@@ -348,6 +404,7 @@ def my_requests(
     principal: Annotated[Principal, Depends(myrequests_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
     stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
+    today: Annotated[date, Depends(moscow_today)],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     q: Annotated[str, Query(max_length=200)] = "",
@@ -364,7 +421,7 @@ def my_requests(
         details = details_by_id.get(item.id)
         results.append(
             {
-                **_request_result(item, details.stage if details else None),
+                **_request_result(item, details.stage if details else None, today),
                 **_procurement_result(details),
             }
         )
@@ -391,6 +448,7 @@ def create_requests(
     try:
         drafts = tuple(item.to_domain() for item in payload.requests)
         ensure_internal_projects_open(drafts, projects)
+        check_new_drafts(drafts, now.date())
         command = CreateRequestsCommand(
             creation_key=idempotency_key,
             drafts=drafts,
@@ -470,6 +528,13 @@ def parse_calculation(
     return _calc_preview(calc_project(payload.project, payload.title), parse_zpk(grid))
 
 
+def _checked_import(data, projects, today: date) -> tuple[RequestDraft, ...]:
+    """RQ-07/RQ-16: purposes as the manual form checks them, then the dates and prices of new input."""
+    drafts = tuple(build_import_drafts(data, directory_purposes(projects)))
+    check_import_drafts(drafts, today)
+    return drafts
+
+
 @router.post("/import", status_code=201)
 def import_requests(
     payload: CalcImportInput,
@@ -487,14 +552,14 @@ def import_requests(
         data = payload.to_domain()
         command = CreateRequestsCommand(
             creation_key=idempotency_key,
-            drafts=tuple(build_import_drafts(data)),
+            drafts=_checked_import(data, projects, now.date()),
             actor=principal.actor,
             now=now,
             designation_base=data.project.strip(),
             source="import",
         )
         requests = _retry_transaction(
-            lambda: create_requests_use_case(command, uow_factory()),
+            lambda: create_requests_use_case(command, uow_factory(), projects),
         )
     except ValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -511,7 +576,11 @@ def handoff_requests(
     principal: Annotated[Principal, Depends(handoff_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
+    stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
 ) -> dict:
+    covers = retransfer_lookup(stages)
+    if payload.retransfer and covers is None:
+        raise HTTPException(status_code=422, detail="Нет данных закупки — повторно в закупку передать нельзя")
     try:
         buyer = section_allowed(principal, ("procurement",), "edit")
         command = HandoffRequestsCommand(
@@ -523,7 +592,7 @@ def handoff_requests(
             own_only=not buyer and not section_allowed(principal, ("requests",), "edit"),
         )
         messages = _retry_transaction(
-            lambda: handoff_requests_use_case(command, uow_factory()),
+            lambda: handoff_requests_use_case(command, uow_factory(), covers),
         )
     except ValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

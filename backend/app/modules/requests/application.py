@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent, OutboxMessage
 from .composition import CompositionRepository, CompositionSeed, save_composition
+from .retransfer import RetransferLookup, guard_retransfer, with_quantity
 
 from .domain import (
     UNITS,
@@ -353,7 +354,10 @@ def create_requests(
 def handoff_requests(
     command: HandoffRequestsCommand,
     uow: UnitOfWork,
+    covers: RetransferLookup | None = None,
 ) -> list[OutboxMessage]:
+    """``covers`` — Procurement's lines of the requests: with it a retransfer sends only what no live line covers and
+    is refused when nothing is left (RQ-03, 21.12.2026); the HTTP API always passes it."""
     request_ids = list(dict.fromkeys(command.request_ids))
     if not request_ids:
         raise ValidationError("Не выбрано ни одной заявки")
@@ -372,13 +376,18 @@ def handoff_requests(
         pending: list[tuple[Request, ProcurementRequestedSnapshot, OutboxMessage]] = []
         for request_id in request_ids:
             request = requests[request_id]
+            quantity = None
             if command.retransfer:
                 if not command.as_buyer:
                     raise ValidationError("Повторно в закупку передаёт закупщик")
+                if covers is not None:
+                    quantity = guard_retransfer(request, uow.requests, covers)
                 request = request.retransfer(command.actor)
             elif request.status is RequestStatus.NEW:
                 request = request.start_procurement(command.actor) if command.as_buyer else request.queue_for_procurement()
             line = build_procurement_requested_snapshot(request, today=command.now.date())
+            if quantity is not None:
+                line = with_quantity(line, quantity)
             existing_message = uow.outbox.by_idempotency_key(line.idempotency_key)
             if existing_message is not None:
                 messages[request_id] = existing_message
@@ -450,13 +459,17 @@ def _reorder_draft(original: Request, payload: dict[str, str | None]) -> Request
         unit=unit if unit.casefold() in {item.casefold() for item in UNITS} else original.unit,
         quality_document=original.quality_document,
         procurement_deadline=original.procurement_deadline,
-        planned_date=original.planned_date,
+        # An old request may hold a planned date before its deadline or a negative price (accepted before 21.12.2026);
+        # the reorder is a new row, which the database checks (0268): the planned date moves up to the deadline.
+        planned_date=max(original.planned_date, original.procurement_deadline),
         project_reference=original.project_reference,
         category=original.category,
         design_article=original.design_article,
         link=None,  # a new supplier is looked for: SUPPLYMAP clears ССЫЛКА
-        price=original.price,
-        price_with_vat=original.price_with_vat,
+        price=original.price if original.price is None or original.price >= 0 else None,
+        price_with_vat=(
+            original.price_with_vat if original.price_with_vat is None or original.price_with_vat >= 0 else None
+        ),
         comment=f"Отмена дозавоза {payload.get('legacy_id') or ''}: новый поставщик".strip(),
     )
 
