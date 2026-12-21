@@ -66,6 +66,7 @@ from .application import (
     new_operation,
     cards_waiting_for_template,
     create_template_for_operation,
+    delete_project_techcard,
     discard_project_techcard_draft,
     edit_project_operation,
     issue_project_techcard,
@@ -1125,6 +1126,22 @@ def discard_project_etk_draft(
         now=now,
     ), uow_factory()))
     return etk.one(card)
+
+
+@router.delete("/techcards/projects/{card_id}")
+def delete_project_techcard_card(
+    card_id: UUID,
+    payload: VersionPayload,
+    principal: Annotated[Principal, Depends(techcards_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """«Удалить карточку ТК»: только карточку, на которую ничего не опирается (не выдавалась, без ЭТК, ревизий, выпусков
+    ТД, заданий, комплектации); иначе 422 с тем, что её держит."""
+    card = _run(lambda: delete_project_techcard(ChangeProjectTechcardCommand(
+        card_id=card_id, expected_version=payload.version, actor=principal.actor, now=now,
+    ), uow_factory()))
+    return {"id": str(card.id), "project": card.project, "item_index": card.item_index}
 
 
 @router.put("/techcards/projects/{card_id}/operations/{operation_key:path}")

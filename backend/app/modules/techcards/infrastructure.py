@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import JSON, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, Uuid, delete, func, or_, select
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker, validates
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.shared.persistence import Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
 from app.shared.advisory_lock import lock_project_run
@@ -196,6 +197,9 @@ def _sketch(row: OperationSketchRow) -> OperationSketch:
 class SqlAlchemyTechcardRepository:
     def __init__(self, session: Session):
         self.session = session
+        # The session's identity map holds rows weakly; a card read for an edit stays loaded until the unit of work ends,
+        # so its save is an UPDATE guarded by the row version — never an INSERT of a card deleted meanwhile.
+        self._read: dict[UUID, ProjectTechcardRow] = {}
 
     @staticmethod
     def _domain(row: ProjectTechcardRow) -> ProjectTechcard:
@@ -223,6 +227,8 @@ class SqlAlchemyTechcardRepository:
 
     def get(self, card_id: UUID) -> ProjectTechcard | None:
         row = self.session.get(ProjectTechcardRow, card_id)
+        if row is not None:
+            self._read[card_id] = row
         return self._domain(row) if row is not None else None
 
     def by_key(self, project: str, item_index: str) -> ProjectTechcard | None:
@@ -333,6 +339,28 @@ class SqlAlchemyTechcardRepository:
         ).rowcount or 0
         cards = self.session.execute(delete(ProjectTechcardRow).where(ProjectTechcardRow.id.in_(ids))).rowcount or 0
         return cards, revisions, td_issues
+
+    def own_holds(self, card_id: UUID) -> list[str]:
+        """What of the card's own children keeps it: revisions (a revision is a trace of issuing), ТД issues, sketches."""
+        holds: list[str] = []
+        for label, model in (
+            ("у неё есть ревизии ЭТК", TechcardRevisionRow),
+            ("по ней есть выпуски ТД", TdIssueRow),
+            ("к ней загружены эскизы операций", OperationSketchRow),
+        ):
+            if self.session.scalar(select(func.count()).select_from(model).where(model.project_card_id == card_id)):
+                holds.append(label)
+        return holds
+
+    def delete_card(self, card: ProjectTechcard) -> None:
+        """Delete one card under the project lock; the row's version guards against a concurrent writer (a build that
+        saved first makes this DELETE match no row → StaleDataError → 409)."""
+        lock_project_run(self.session, card.project)
+        removed = self.session.execute(delete(ProjectTechcardRow).where(
+            ProjectTechcardRow.id == card.id, ProjectTechcardRow.version == card.version,
+        )).rowcount
+        if removed != 1:
+            raise StaleDataError("Карточка проекта изменена конкурентно")
 
     def revisions(self, card_id: UUID) -> list[TechcardRevision]:
         rows = self.session.scalars(

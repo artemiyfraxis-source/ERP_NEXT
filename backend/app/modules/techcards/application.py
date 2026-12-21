@@ -53,6 +53,8 @@ class TechcardRepository(Protocol):
     def add_revision(self, revision: TechcardRevision) -> None: ...
     def revisions(self, card_id: UUID) -> Sequence[TechcardRevision]: ...
     def last_revision(self, card_id: UUID) -> TechcardRevision | None: ...
+    def own_holds(self, card_id: UUID) -> list[str]: ...
+    def delete_card(self, card: ProjectTechcard) -> None: ...
 
 
 class OperationCardRepository(Protocol):
@@ -855,6 +857,50 @@ def discard_project_techcard_draft(command: ChangeProjectTechcardCommand, uow: U
         ))
         uow.commit()
         return updated
+
+
+def _card_holds(uow: UnitOfWork, card: ProjectTechcard) -> list[str]:
+    """Why a card cannot be deleted: its own state, its children, and the neighbour modules that point at it."""
+    holds: list[str] = []
+    if card.status is TechcardStatus.ISSUED or card.issued_at is not None or card.revision > 0:
+        holds.append("она выдавалась")
+    if card.document is not None:
+        holds.append("у неё есть собранная ЭТК — сначала удалите черновик ЭТК")
+    holds.extend(uow.techcards.own_holds(card.id))
+    session = getattr(uow, "session", None)
+    if session is not None:
+        from app.workflows.techcard_holds import neighbour_holds  # lazy: the port reads the neighbours' tables
+
+        holds.extend(neighbour_holds(session, card))
+    return holds
+
+
+def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
+    """«Удалить карточку ТК»: only a card nothing rests on. The check and the delete are one transaction under the
+    project lock and the row version: a build that saves first makes the delete fail, never an orphan."""
+    with uow:
+        current = _current(command, uow)
+        holds = _card_holds(uow, current)
+        if holds:
+            raise TechcardValidationError(
+                f"Карточку ТК {current.project} · {current.item_index} удалить нельзя: " + "; ".join(holds))
+        uow.techcards.delete_card(current)
+        old = {
+            "id": str(current.id), "project": current.project, "item_index": current.item_index,
+            "product_name": current.product_name, "source_calculation": current.source_calculation,
+            "deadline": current.deadline.isoformat() if current.deadline else None, "status": current.status.value,
+            "version": current.version, "revision": current.revision, "review_note": current.review_note,
+            "inputs": current.inputs, "overrides": current.overrides,
+            "created_at": current.created_at.isoformat(), "updated_at": current.updated_at.isoformat(),
+        }
+        uow.audit.add(AuditEvent(
+            id=uuid4(), aggregate_id=current.id, event_type="techcards.project_card_deleted",
+            actor=command.actor, occurred_at=command.now,
+            details={"project": current.project, "item_index": current.item_index,
+                     "было": json.dumps(old, ensure_ascii=False, default=str)},
+        ))
+        uow.commit()
+        return current
 
 
 def _card_to_template(
