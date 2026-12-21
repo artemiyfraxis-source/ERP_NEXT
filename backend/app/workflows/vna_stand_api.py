@@ -1,0 +1,437 @@
+"""The VNA bench stand on the server (T4b of the bench rebuild, 21.12.2026): what is mounted on each port.
+
+Owner: «она выбирает, но я могу сменить»; «почему-то мне программа дала SMA F–SMA F которые я снял» — the program must
+know what is physically on the ports. The session snapshot keeps `snapshot["stand"]`:
+
+    {"mode": "two_port" | "one_port", "ports": {"1": [link, …], "2": [link, …]}, "updated_at": iso,
+     "carried_from": the session id the links were carried over from, or None}
+    link = {"instrument_id", "reversed", "set_at" (iso), "source" (`vna_stand.SOURCES`), "confirmed"}
+
+It is written only through the version-checked `VnaSessionRepository.set_stand`; a new session of the same VNA starts
+with the links of the latest earlier one, marked «из прошлого раза» (source `carried-over`, not confirmed) until the
+operator confirms or changes them (coordinator 21.12.2026: adapters stay mounted until changed). An old snapshot without
+the key is read from its `ports` (the single adapter per port of `/ports`) — shown, but only a stored stand steers the
+link selection.
+
+Link SELECTION only: every item (КБ, СИ, «своя сборка») asks `kept` which declared links still fit (`vna_stand.
+combine_port`: the registry, the frequency, the resource and control, mating from the calibration plane) and its own
+engine in `vna_bench_api` prefers them; the engines still build the chain entries, read the files and judge. With the
+declared links equal to the engine's own pick the chain is the same (the parity tests of T4b).
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import date, datetime
+from uuid import UUID
+
+from sqlalchemy import select
+
+from app.modules.production import vna_bench as bench
+from app.modules.production.adapter_files import adapter_file_problem
+from app.modules.production.infrastructure import ProductionInstrumentRow
+from app.modules.production.instrument_characterization import characterization, series_cap_ghz
+from app.modules.production.instrument_control import control_due, next_control_date
+from app.modules.production.mating_infrastructure import MatingRepository
+from app.modules.production.rf_infrastructure import RfRepository
+from app.modules.production.rf_interfaces import RfDetails
+from app.modules.production.vna_planner import rf_data_unconfirmed
+from app.modules.production.vna_port_adapters import outer_interface
+from app.modules.production.vna_session_infrastructure import VnaSessionRow
+from app.shared.clock import MOSCOW, as_utc
+
+from .vna_stand import (MAX_LINKS, SOURCES, Adapter, Face, Link, LinkResult, PortResult, PortSide, combine_port,
+                        link_status, mates, validate_declared)
+
+KEY = "stand"
+MODES = ("two_port", "one_port")
+CARRIED = "carried-over"
+CARRY_LOOKBACK = 10   # earlier sessions of the VNA looked at for the last stand
+
+
+class StandReadError(ValueError):
+    """A stored `snapshot["stand"]` that cannot be read: the screen says so, the selection ignores it."""
+
+
+# ---- reading and writing the snapshot -----------------------------------------------------------------------------
+
+def _moment(value) -> datetime | None:
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise StandReadError("время установки перехода не читается")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as error:
+        raise StandReadError("время установки перехода не читается") from error
+
+
+def _link(raw) -> Link:
+    if not isinstance(raw, dict):
+        raise StandReadError("звено стенда не читается")
+    try:
+        instrument_id = str(UUID(str(raw["instrument_id"])))
+    except (KeyError, ValueError) as error:
+        raise StandReadError("у звена стенда нет карточки СИ") from error
+    source = raw.get("source", "picked")
+    if source not in SOURCES:
+        raise StandReadError(f"неизвестный источник звена стенда: {source}")
+    return Link(instrument_id=instrument_id, reversed=bool(raw.get("reversed", False)), set_at=_moment(raw.get("set_at")),
+                source=source, confirmed=bool(raw.get("confirmed", False)))
+
+
+def read_stand(snapshot: dict) -> dict:
+    """{mode, ports: {1: (Link, …), 2: (Link, …)}, stored, carried_from, updated_at}. `stored` — the snapshot has its own
+    stand; else the links come from the old `ports` (one adapter per port, `/ports`). StandReadError — a broken stand."""
+    raw = (snapshot or {}).get(KEY)
+    if raw is None:
+        legacy = (snapshot or {}).get("ports") or {}
+        if not isinstance(legacy, dict):
+            raise StandReadError("переходы портов сеанса не читаются")
+        ports = {}
+        for port in (1, 2):
+            value = legacy.get(f"port{port}")
+            ports[port] = (_link(dict(instrument_id=value, source="picked", confirmed=True)),) if value else ()
+        return dict(mode="two_port", ports=ports, stored=False, carried_from=None, updated_at=None)
+    if not isinstance(raw, dict) or not isinstance(raw.get("ports", {}), dict):
+        raise StandReadError("состояние стенда не читается")
+    mode = raw.get("mode", "two_port")
+    if mode not in MODES:
+        raise StandReadError(f"неизвестный режим стенда: {mode}")
+    ports = {}
+    for port in (1, 2):
+        links = raw.get("ports", {}).get(str(port)) or []
+        if not isinstance(links, list) or len(links) > MAX_LINKS:
+            raise StandReadError(f"звенья порта {port} не читаются")
+        ports[port] = tuple(_link(one) for one in links)
+    return dict(mode=mode, ports=ports, stored=True, carried_from=raw.get("carried_from"),
+                updated_at=_moment(raw.get("updated_at")))
+
+
+def _link_json(link: Link) -> dict:
+    return dict(instrument_id=link.instrument_id, reversed=link.reversed,
+                set_at=link.set_at.isoformat() if link.set_at else None, source=link.source, confirmed=link.confirmed)
+
+
+def stand_json(mode: str, ports: dict, now: datetime, carried_from: str | None = None) -> dict:
+    return dict(mode=mode, ports={str(port): [_link_json(one) for one in ports.get(port, ())] for port in (1, 2)},
+                updated_at=now.isoformat(), carried_from=carried_from)
+
+
+def stored_links(snapshot: dict) -> dict[int, tuple[Link, ...]]:
+    """The declared links that steer the selection: only a stand of this very session that reads; else nothing (an old
+    snapshot keeps its `ports` path in `vna_bench_api._mounted`)."""
+    try:
+        stand = read_stand(snapshot)
+    except StandReadError:
+        return {1: (), 2: ()}
+    return stand["ports"] if stand["stored"] else {1: (), 2: ()}
+
+
+def permanent_ids(snapshot: dict) -> set[str]:
+    return {c["port_adapter"]["instrument_id"] for c in (snapshot or {}).get("cables") or () if c.get("port_adapter")}
+
+
+def carried_stand(session, vna_id: UUID, permanent: set[str], now: datetime) -> dict | None:
+    """The stand of a new session: the links of the latest earlier session of THIS VNA that kept a stand, each marked
+    «из прошлого раза» (`carried-over`, not confirmed) with its own «стоит с»; a link that is now a permanent port adapter
+    is dropped. None — nothing to carry (no earlier stand, or it is empty or unreadable)."""
+    rows = session.scalars(select(VnaSessionRow).where(VnaSessionRow.instrument_id == vna_id,
+                                                       VnaSessionRow.purpose == "bench")
+                           .order_by(VnaSessionRow.created_at.desc()).limit(CARRY_LOOKBACK))
+    for row in rows:
+        if KEY not in (row.snapshot or {}):
+            continue
+        try:
+            stand = read_stand(row.snapshot)
+        except StandReadError:
+            return None
+        ports = {port: tuple(Link(instrument_id=one.instrument_id, reversed=one.reversed, set_at=one.set_at,
+                                  source=CARRIED, confirmed=False)
+                             for one in links if one.instrument_id not in permanent)
+                 for port, links in stand["ports"].items()}
+        if not any(ports.values()):
+            return None
+        return stand_json(stand["mode"], ports, now, carried_from=str(row.id))
+    return None
+
+
+# ---- registry records for `vna_stand` -------------------------------------------------------------------------------
+
+def face_of(interface) -> Face:
+    """A registry interface as the stand sees it: the REAL series («3.5mm», «SMA»), the body, the centre contact."""
+    return Face(interface.series, interface.body, interface.center)
+
+
+def item_face(pair) -> Face | None:
+    """`vna_bench_api._Face` (mating key, body, `shown`) → Face with the real series («3,5 мм», «SMA»)."""
+    if pair is None:
+        return None
+    return Face(getattr(pair, "shown", "") or pair[0], pair[1])
+
+
+def mate_of(face: Face) -> Face:
+    """The face that mates this one (the item side a chain must reach)."""
+    body = "розетка" if face.body == "вилка" else "вилка"
+    center = {"штырь": "гнездо", "гнездо": "штырь"}.get(face.center, "")
+    return Face(face.series, body, center)
+
+
+def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz: float | None = None,
+            model: str = "", files: bool = True) -> dict[str, Adapter]:
+    """`vna_stand.Adapter` per card id: faces, status, frequency limit (the lowest interface f_max and the series cap)
+    and, with `files`, the characterization file and why it does not hold (`adapter_file_problem`), the periodic
+    control by the file's day and matings (`ControlDue`) and the mating resource. An id without a card is absent."""
+    keys = list(dict.fromkeys(str(i) for i in ids))
+    if not keys:
+        return {}
+    uuids = [UUID(k) for k in keys]
+    cards = {str(c.id): c for c in uow.session.scalars(select(ProductionInstrumentRow).where(
+        ProductionInstrumentRow.id.in_(uuids)))}
+    registry = RfRepository(uow.session)
+    latest = {str(i): f for i, f in registry.latest_characterization_file_ids(uuids)} if files else {}
+    matings = MatingRepository(uow.session)
+    out = {}
+    for key, card in cards.items():
+        rf = registry.get(card.id) or RfDetails()
+        caps = [p.f_max_ghz for p in rf.interfaces if p.f_max_ghz] + (
+            [cap] if (cap := series_cap_ghz(tuple(p.series for p in rf.interfaces))) else [])
+        values = dict(instrument_id=key, number=card.inventory_number, faces=tuple(face_of(p) for p in rf.interfaces),
+                      name=card.name, status=str(getattr(card.status, "value", card.status)), quantity=card.quantity or 0,
+                      role=rf.role, permanent=key in permanent, f_max_ghz=min(caps) if caps else None,
+                      rf_unconfirmed=rf_data_unconfirmed(rf))
+        if files and today is not None:
+            file_id = latest.get(key)
+            if file_id is not None:
+                values.update(has_file=True, file_problem=adapter_file_problem(uow, card, rf, file_id, today, top_hz,
+                                                                               model or bench.VNA_MODEL))
+                measured = characterization(uow.instrument_files.get(card.id, file_id))
+                if measured is not None:
+                    due = control_due(measured.measured_on, matings.matings_since(card.id, measured.measured_on), today)
+                    values.update(control_due=next_control_date(measured.measured_on), control_reason=due.reason)
+            counter = matings.snapshot(card.id)
+            if counter.get("resource"):
+                values.update(resource_limit=counter["resource"],
+                              resource_used=max((end["total"] for end in counter["ends"]), default=0))
+        out[key] = Adapter(**values)
+    return out
+
+
+def planes(uow, snapshot: dict) -> list[tuple[Face | None, str]]:
+    """Per port (1, 2): the calibration plane face — the permanent port adapter's outer end, else the cable's end (as
+    `vna_bench_api._adapter_chain`) — and its inventory number; (None, …) when the registry does not describe it."""
+    registry = RfRepository(uow.session)
+    out = []
+    for index, cable in enumerate(((snapshot or {}).get("cables") or ())[:2]):
+        adapter = cable.get("port_adapter")
+        if adapter:
+            outer = outer_interface(registry.get(UUID(adapter["instrument_id"])))
+            out.append((face_of(outer) if outer is not None else None, adapter.get("inventory_number") or ""))
+            continue
+        interfaces = registry.get(UUID(cable["instrument_id"])).interfaces
+        position = 0 if cable.get("end") == "A" else 1
+        out.append((face_of(interfaces[position]) if len(interfaces) > position else None,
+                    cable.get("inventory_number") or f"кабель порта {index + 1}"))
+    while len(out) < 2:
+        out.append((None, ""))
+    return out
+
+
+def _context(row, now: datetime | None) -> tuple[date, float, str]:
+    """(today in Moscow, the top of the band the links must hold, the VNA model): a КБ session — its band; else the grid."""
+    today = as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date()
+    assembly = (row.snapshot or {}).get("assembly")
+    top = (float(assembly["band_mhz"][1]) * 1e6 if assembly and assembly.get("band_mhz")
+           else float((row.snapshot or {}).get("profile", {}).get("stop_hz") or 0.0))
+    return today, top, (row.snapshot or {}).get("vna_model") or bench.VNA_MODEL
+
+
+# ---- link selection -----------------------------------------------------------------------------------------------
+
+def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float) -> dict[int, PortResult]:
+    """Per port with declared links in the session's stand: `vna_stand.combine_port` from its plane to the item face
+    (`items[0]` side А → port 1, `items[1]` side Б → port 2). A port without declared links, without a described plane
+    or without an item face is absent — its engine picks as before."""
+    declared = stored_links(row.snapshot)
+    if not any(declared.values()):
+        return {}
+    ids = [one.instrument_id for links in declared.values() for one in links]
+    adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top_hz,
+                       model=(row.snapshot or {}).get("vna_model") or bench.VNA_MODEL)
+    out = {}
+    for port, (plane, name) in enumerate(planes(uow, row.snapshot), start=1):
+        item = items[port - 1] if len(items) >= port else None
+        if not declared[port] or plane is None or item is None:
+            continue
+        other = {one.instrument_id: 3 - port for one in declared[3 - port]}
+        side = PortSide(port=port, plane=plane, item=item, declared=declared[port], plane_name=name)
+        out[port] = combine_port(side, list(adapters.values()), top_hz, today, other)
+    return out
+
+
+def kept(result: PortResult | None) -> list[LinkResult]:
+    """The declared links that fit, from the plane up to the first one that does not."""
+    out = []
+    for one in (result.links if result is not None else ()):
+        if one.state != "kept":
+            break
+        out.append(one)
+    return out
+
+
+def kept_ids(uow, row, items: list[Face | None], *, today: date, top_hz: float) -> dict[str, list[str]]:
+    """{"left": ids, "right": ids} — the fitting declared links per side, for `_adapter_chain(declared=…)`."""
+    results = combine(uow, row, items, today=today, top_hz=top_hz)
+    return {side: [one.instrument_id for one in kept(results.get(port))] for port, side in ((1, "left"), (2, "right"))
+            if kept(results.get(port))}
+
+
+def reaching(uow, row, items: list[Face | None], *, today: date, top_hz: float) -> dict[str, list[dict]]:
+    """СИ (`_fixture_suggestion`): per side the declared links when ALL of them fit and the last one mates the item face —
+    [{instrument_id, reversed}] as a fixture chain; a side whose declared links do not reach the item is absent."""
+    results = combine(uow, row, items, today=today, top_hz=top_hz)
+    if not results:
+        return {}
+    declared = stored_links(row.snapshot)
+    adapters = records(uow, [one.instrument_id for links in declared.values() for one in links],
+                       permanent=permanent_ids(row.snapshot), files=False)
+    out = {}
+    for port, side in ((1, "left"), (2, "right")):
+        links = kept(results.get(port))
+        if not links or len(links) != len(declared[port]):
+            continue
+        last = adapters[links[-1].instrument_id]
+        # Onward face: port 1 meets side 1 (onward side 2) unless reversed; port 2 meets side 2 (onward side 1).
+        onward = last.faces[1 if (port == 1) != links[-1].reversed else 0]
+        if mates(onward, items[port - 1]):
+            out[side] = [dict(instrument_id=one.instrument_id, reversed=one.reversed) for one in links]
+    return out
+
+
+def assembly_items(uow, row, assembly: dict) -> list[Face | None]:
+    """The КБ faces per side, read from its planned chain: the mate of the last planned adapter's outer end, or of the
+    plane when the side has none (the КБ plan holds the faces as labels, not the connector articles — spike T4b)."""
+    registry = RfRepository(uow.session)
+    out = []
+    for port, side in ((1, "left"), (2, "right")):
+        chain = sorted((a for a in assembly.get("adapters") or () if a["side"] == side), key=lambda a: a["order"])
+        if not chain:
+            plane = planes(uow, row.snapshot)[port - 1][0]
+            out.append(mate_of(plane) if plane is not None else None)
+            continue
+        interfaces = registry.get(UUID(chain[-1]["instrument_id"])).interfaces
+        if len(interfaces) != 2:
+            out.append(None)
+            continue
+        outer = interfaces[1 if (port == 1) != bool(chain[-1]["reversed"]) else 0]
+        out.append(mate_of(face_of(outer)))
+    return out
+
+
+def assembly_wanted(uow, row, assembly: dict, now) -> dict[str, str]:
+    """КБ: per side with ONE planned adapter and one declared fitting link — its id when it differs from the plan's
+    (`_choose_ports` then puts it, same kind, in place of the planner's pick), None when the stand holds the plan's own
+    (nothing changes, and the session's old `/ports` choice does not override the stand). Other sides are absent."""
+    today, _, _ = _context(row, now)
+    top = float(assembly["band_mhz"][1]) * 1e6
+    results = combine(uow, row, assembly_items(uow, row, assembly), today=today, top_hz=top)
+    out: dict[str, str | None] = {}
+    for port, side in ((1, "left"), (2, "right")):
+        planned = [a for a in assembly.get("adapters") or () if a["side"] == side]
+        links = kept(results.get(port))
+        if len(planned) == 1 and len(links) == 1:
+            out[side] = links[0].instrument_id if links[0].instrument_id != planned[0]["instrument_id"] else None
+    return out
+
+
+# ---- the operator declares a port (`POST …/stand`) -------------------------------------------------------------------
+
+def declare(uow, row, port: int | None, links: list[dict] | None, mode: str | None, now: datetime) -> dict:
+    """The new `snapshot["stand"]`: `links` (each {instrument_id, reversed, source}) on `port`, confirmed now — a link
+    standing where it stood keeps its «стоит с»; `mode` when given. ValueError with every reason refused (unknown card,
+    not an adapter, a permanent port adapter, SMA розетка – розетка, «Не используется», over MAX_LINKS, twice, both
+    ports) for the declared port only — a stale link on the other port does not block it."""
+    if port is None and mode is None:
+        raise ValueError("Укажите порт и его переходы или режим стенда")
+    if (port is None) != (links is None):
+        raise ValueError("Переходы указывают вместе с портом")
+    try:
+        current = read_stand(row.snapshot)
+    except StandReadError:
+        current = dict(mode="two_port", ports={1: (), 2: ()}, carried_from=None)
+    ports = dict(current["ports"])
+    if port is not None:
+        before = {(k, one.instrument_id): one for k, one in enumerate(ports.get(port, ()))}
+        new = []
+        for index, raw in enumerate(links):
+            key = str(raw["instrument_id"])
+            old = before.get((index, key))
+            new.append(Link(instrument_id=key, reversed=bool(raw.get("reversed", False)),
+                            set_at=old.set_at if old is not None and old.set_at else now,
+                            source=raw.get("source") or "picked", confirmed=True))
+        ports[port] = tuple(new)
+        sides = [PortSide(port=p, plane=None, item=None, declared=ports.get(p, ())) for p in (1, 2)]
+        adapters = records(uow, [one.instrument_id for p in (1, 2) for one in ports.get(p, ())],
+                           permanent=permanent_ids(row.snapshot), files=False)
+        posted = {one.instrument_id for one in ports[port]}
+        reasons = [r.reason for r in validate_declared(sides, list(adapters.values()))
+                   if r.port == port or (r.instrument_id in posted)]
+        if reasons:
+            raise ValueError("; ".join(dict.fromkeys(reasons)))
+    return stand_json(mode or current["mode"], ports, now, carried_from=current.get("carried_from"))
+
+
+# ---- `/state.stand` ---------------------------------------------------------------------------------------------------
+
+def _when(moment: datetime | None) -> str | None:
+    return moment.isoformat() if moment else None
+
+
+def stand_state(uow, row, now: datetime) -> dict:
+    """`state.stand` keys of T4b (T1 adds `source` and `ports` — the cable skeleton): the declared links per port with
+    each link's status (`vna_stand.link_status`: frequency, resource, control, file) and its registry refusal, the mode,
+    the session version the next `POST …/stand` must send, and whether links still wait for «из прошлого раза» to be
+    confirmed."""
+    empty = dict(links=[dict(port=1, links=[]), dict(port=2, links=[])], mode="two_port", version=None,
+                 carried_over=False, carried_from=None, stored=False, problem=None)
+    if row is None:
+        return empty
+    try:
+        stand = read_stand(row.snapshot)
+    except StandReadError as error:
+        return {**empty, "version": row.version, "problem": f"Состояние стенда не читается: {error}"}
+    from .vna_bench_api import _face, _face_text, _ident   # the screen's own texts (avoids a circular import)
+
+    today, top, model = _context(row, now)
+    ids = [one.instrument_id for links in stand["ports"].values() for one in links]
+    adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top, model=model)
+    sides = [PortSide(port=p, plane=None, item=None, declared=stand["ports"][p]) for p in (1, 2)]
+    problems: dict[tuple[int, int], list[str]] = {}
+    for refusal in validate_declared(sides, list(adapters.values())):
+        if refusal.index is not None:
+            problems.setdefault((refusal.port, refusal.index), []).append(refusal.reason)
+    cards = {str(c.id): c for c in uow.session.scalars(select(ProductionInstrumentRow).where(
+        ProductionInstrumentRow.id.in_([UUID(i) for i in ids])))} if ids else {}
+    registry = RfRepository(uow.session)
+    ports = []
+    for port in (1, 2):
+        views = []
+        for order, link in enumerate(stand["ports"][port]):
+            adapter, card = adapters.get(link.instrument_id), cards.get(link.instrument_id)
+            faces = [_face(p) for p in registry.get(card.id).interfaces] if card is not None else []
+            views.append(dict(order=order, instrument_id=link.instrument_id,
+                              number=card.inventory_number if card else "", name=card.name if card else "",
+                              **_ident(card), text=" – ".join(_face_text(f) for f in faces if f[0]),
+                              reversed=link.reversed, source=link.source, set_at=_when(link.set_at),
+                              confirmed=link.confirmed, carried_over=link.source == CARRIED and not link.confirmed,
+                              status=asdict(link_status(adapter, top, today)) if adapter is not None and top else None,
+                              problem="; ".join(problems.get((port, order), [])) or None))
+        ports.append(dict(port=port, links=views))
+    return dict(links=ports, mode=stand["mode"], version=row.version,
+                carried_over=any(v["carried_over"] for p in ports for v in p["links"]),
+                carried_from=stand.get("carried_from"), stored=stand["stored"], problem=None)
+
+
+__all__ = ["CARRIED", "KEY", "MODES", "StandReadError", "assembly_items", "assembly_wanted", "carried_stand", "combine",
+           "declare", "face_of", "item_face", "kept", "kept_ids", "mate_of", "planes", "reaching", "read_stand", "records",
+           "stand_json", "stand_state", "stored_links"]

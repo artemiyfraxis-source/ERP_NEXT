@@ -274,6 +274,11 @@ class VnaSessionRepository:
         """Bench: the stand adapters mounted on the cables of port 1 / 2 (owner 02.12.2026) — kept for the whole session."""
         self._change(row, now, snapshot={**row.snapshot, "ports": ports})
 
+    def set_stand(self, row, stand: dict, now):
+        """Bench (T4b, 21.12.2026): what is mounted on the ports (`vna_stand_api`) — version-checked like every change;
+        carried over to the next session of the same VNA."""
+        self._change(row, now, snapshot={**row.snapshot, "stand": stand})
+
     def _enqueue(self, row, op, args, now):
         args = command_args(protocol(row), op, args)
         command = VnaCommandRow(id=uuid4(), session_id=row.id, expected_version=row.version,
