@@ -46,10 +46,12 @@ const ACCESS_TAB_LABELS: Record<string, string> = {
  *  block of their own): the same stored rights the server checks, shown apart so a narrowing is never an accident. */
 const DOCUMENT_KEYS = ["print", "scan"];
 const DOCUMENTS_TITLE = "Документы: печать и сканирование";
-const DOCUMENTS_HINT = "Печать чертежей и документов, задания сканеру. Сохраняется вместе с матрицей, права те же, что проверяет сервер.";
+const DOCUMENTS_HINT = "Печать чертежей, документов и маркировки (этикетки на проводе), задания сканеру. Сохраняется вместе с матрицей, права те же, что проверяет сервер.";
+/** `print` also gates the marking-label print (Godex, workflows/marking_labels.py): the row says so. */
+const DOCUMENT_LABELS: Record<string, string> = { print: "Печать документов и маркировки" };
 
 function documentSections(sections: AccessOverview["sections"]): Section[] {
-  return sections.filter(({ key }) => DOCUMENT_KEYS.includes(key)).sort((a, b) => DOCUMENT_KEYS.indexOf(a.key) - DOCUMENT_KEYS.indexOf(b.key)).map((section) => ({ ...section, group: DOCUMENTS_TITLE, apiLabel: section.label }));
+  return sections.filter(({ key }) => DOCUMENT_KEYS.includes(key)).sort((a, b) => DOCUMENT_KEYS.indexOf(a.key) - DOCUMENT_KEYS.indexOf(b.key)).map((section) => ({ ...section, label: DOCUMENT_LABELS[section.key] ?? section.label, group: DOCUMENTS_TITLE, apiLabel: section.label }));
 }
 
 /** Presentation only: keys and complete stored rows remain untouched when permissions are saved. */

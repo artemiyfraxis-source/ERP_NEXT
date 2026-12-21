@@ -118,9 +118,9 @@ it.each(["levels", "people"])("keeps print/scan out of the matrix rows and prese
     fireEvent.change(screen.getByLabelText("Сотрудник"), { target: { value: "u2" } });
   }
   const main = screen.getByRole("region", { name: tab === "people" ? "Исключения: Бригадиров" : "Матрица доступов" });
-  expect(within(main).queryByText("Печать документов")).toBeNull();
+  expect(within(main).queryByText("Печать документов и маркировки")).toBeNull();
   expect(within(main).queryByText("Сканирование документов")).toBeNull();
-  expect(screen.getAllByText("Печать документов")).toHaveLength(1); // only in the block of their own
+  expect(screen.getAllByText("Печать документов и маркировки")).toHaveLength(1); // only in the block of their own
   expect(screen.getByText("Новый раздел сервера")).toBeInTheDocument();
   expect(levelModes(overview, "foreman")).toMatchObject({ scan: "edit", future_section: "view" });
   expect(levelModes(overview, "foreman")).not.toHaveProperty("print");
@@ -466,17 +466,17 @@ const WITH_DOCS: AccessOverview = {
 it("shows print and scan as a block of their own under the matrix, not among its rows", async () => {
   serve(WITH_DOCS);
   render(<AccessPage viewerId="viewer-a" />);
-  await screen.findByLabelText("Печать документов · Оператор");
+  await screen.findByLabelText("Печать документов и маркировки · Оператор");
   expect(screen.getByRole("heading", { name: "Документы: печать и сканирование" })).toBeInTheDocument();
   const matrix = screen.getByRole("region", { name: "Матрица доступов" });
-  expect(within(matrix).queryByText("Печать документов")).toBeNull();
+  expect(within(matrix).queryByText("Печать документов и маркировки")).toBeNull();
   expect(within(matrix).queryByText("Сканирование документов")).toBeNull();
   const block = screen.getByRole("region", { name: "Печать и сканирование документов" });
   expect(within(block).getAllByRole("row")).toHaveLength(3); // header + print + scan
-  expect((screen.getByLabelText("Печать документов · Оператор") as HTMLSelectElement).value).toBe("edit");
+  expect((screen.getByLabelText("Печать документов и маркировки · Оператор") as HTMLSelectElement).value).toBe("edit");
   expect((screen.getByLabelText("Сканирование документов · Оператор") as HTMLSelectElement).value).toBe("");
   expect((screen.getByLabelText("Сканирование документов · Менеджер по проектам") as HTMLSelectElement).value).toBe("edit");
-  expect(screen.queryByLabelText("Печать документов · Суперадминистратор")).toBeNull();
+  expect(screen.queryByLabelText("Печать документов и маркировки · Суперадминистратор")).toBeNull();
 });
 
 it("saves print and scan in the same level matrix and counts them as unsaved changes", async () => {
@@ -488,10 +488,10 @@ it("saves print and scan in the same level matrix and counts them as unsaved cha
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<AccessPage viewerId="viewer-a" />);
-  await screen.findByLabelText("Печать документов · Оператор");
+  await screen.findByLabelText("Печать документов и маркировки · Оператор");
   const save = screen.getByRole("button", { name: "Сохранить доступы уровней" });
   expect(save).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("Печать документов · Оператор"), { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Печать документов и маркировки · Оператор"), { target: { value: "" } });
   fireEvent.change(screen.getByLabelText("Сканирование документов · Оператор"), { target: { value: "view" } });
   expect(save).toBeEnabled();
   fireEvent.click(save);
@@ -516,8 +516,8 @@ it("lists print and scan in the exceptions of a person as a block of their own",
   fireEvent.change(screen.getByLabelText("Сотрудник"), { target: { value: "u2" } });
   expect(screen.getByRole("heading", { name: "Документы: печать и сканирование" })).toBeInTheDocument();
   const block = screen.getByRole("region", { name: "Исключения, документы: Бригадиров" });
-  expect(within(block).getByText("Печать документов")).toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText("Исключение: Печать документов"), { target: { value: "none" } });
+  expect(within(block).getByText("Печать документов и маркировки")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Исключение: Печать документов и маркировки"), { target: { value: "none" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить исключения" }));
   await waitFor(() => expect(saved).toEqual([{ access: { quality: "view", print: "none" } }]));
 });
