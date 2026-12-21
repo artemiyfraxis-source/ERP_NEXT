@@ -37,7 +37,8 @@ const session = (extra = {}) => ({ id: "s1", version: 5, status: "open", state: 
 
 const trace = Array.from({ length: 121 }, (_, i) => { const mhz = 1 + (i * 5999) / 120; return { mhz: Math.round(mhz * 10) / 10,
   vswr: Math.round((1.04 + 0.08 * (mhz / 6000) + 0.03 * Math.sin(mhz / 500)) * 1000) / 1000 }; });
-const kb = { kind: "assembly", task_id: "t1", task_number: "ПЗ-0412", position: 3, serial: "FRX.831К.КБ2.3", name: "Сборка SMA вилка – SMA вилка, RG316, 300 мм", item: "831К.КБ2", operation_id: "op1" };
+const TASK = "6f1c2a52-3b7e-4d0a-9a1e-0c2b7d5e8f11";
+const kb = { kind: "assembly", task_id: TASK, task_number: "ПЗ-0412", position: 3, serial: "FRX.831К.КБ2.3", name: "Сборка SMA вилка – SMA вилка, RG316, 300 мм", item: "831К.КБ2", operation_id: "op1" };
 const adapterA1 = { end: "A", instrument_id: "a1", number: "СИ.008", name: "Переход ADP1A", text: "3,5 мм розетка – 3,5 мм розетка", article: "ADP1A-35F-35F", serial_number: "N8B008", grn: "FRX.26.000008", characterized: true };
 const adapterA2 = { end: "A", instrument_id: "a2", number: "СИ.041", name: "Переход SMA", text: "SMA вилка – SMA розетка", article: "SMA-MF-A", serial_number: "S041", grn: "FRX.26.000041", characterized: true };
 const adapterB1 = { end: "B", instrument_id: "b1", number: "СИ.009", name: "Переход ADP1A", text: "3,5 мм розетка – 3,5 мм розетка", article: "ADP1A-35F-35F", serial_number: "N8B009", grn: "FRX.26.000009", characterized: true };
@@ -73,11 +74,21 @@ const scenes = {
     plan: { ...planSi, refusal: { code: "adapter_band", message: "Переход СИ.027 годен только до 4 ГГц, а норма изделия — до 6 ГГц" },
       fixture_suggestion: { left: [{ instrument_id: "f27", reversed: false }], right: [], choices: { left: [{ ...choice("f27", "СИ.027", "SMA вилка – SMA розетка"), reversed: false, measured: true },
         { ...choice("f41", "СИ.041", "SMA вилка – SMA розетка"), reversed: false, measured: true }, { ...choice("f43", "СИ.043", "SMA вилка – SMA розетка"), reversed: false, measured: true }], right: [] } } } },
+  three: { state: { session: session() }, scan: kb, plan: { ...planKb, adapters: [adapterA1, adapterA2, { ...adapterA2, instrument_id: "a4", number: "СИ.044", serial_number: "S044", grn: "FRX.26.000044" },
+    { ...adapterB2, instrument_id: "b4", number: "СИ.045", serial_number: "S045", grn: "FRX.26.000045" }, adapterB2, adapterB1] } },
   si: { state: { session: session() }, scan: si035, plan: planSi },
 };
 
+const serial = (position, latest) => ({ position, serial_id: `5a0d1c00-0000-4000-8000-00000000000${position}`, serial_number: `ПЗ-0412-000${position}`,
+  factory_number: `FRX.831К.КБ2.${position}`, status: "В работе", attempts: latest ? 1 : 0, in_sample: true, latest });
+const overview = { task: { id: TASK, number: "ПЗ-0412", name: "Сборка SMA вилка – SMA вилка, RG316, 300 мм", quantity: 6, project: "831К", item: "КБ2" },
+  etk: { item_index: "831К.КБ2", revision: 1, current_revision: 1 },
+  norm: { status: "ok", reason: "", vswr_max: 1.35, band_mhz: [1, 6000], length_m: 0.3, cable: "RG316", ends: [{ side: "A", article: "SMA-C316P" }, { side: "B", article: "SMA-C316P" }], loss: { status: "ok", loss_max_db: 1 } },
+  control: { mode: "all", every: null }, required: { total: 6, measured: 2 },
+  serials: [serial(1, { id: "m1", verdict: "pass", max_vswr: 1.23, max_vswr_mhz: 5110, repeat_of: null, measured_at: at("13:58") }),
+    serial(2, { id: "m2", verdict: "pass", max_vswr: 1.19, max_vswr_mhz: 4820, repeat_of: null, measured_at: at("14:12") }), serial(3, null)] };
 const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scenes);
-const sizes = [{ tag: "1536", width: 1536, height: 864 }, { tag: "1920", width: 1920, height: 1080 }];
+const sizes = [{ tag: "1536", width: 1536, height: 864 }, { tag: "1920", width: 1920, height: 1080 }, { tag: "1366", width: 1366, height: 768, only: ["three", "open", "ready"] }];
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 const browser = await chromium.launch();
 let bad = 0;
@@ -85,7 +96,7 @@ for (const size of sizes) {
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height } });
   const login = await context.request.post(`${BASE}/api/auth/login`, { data: { login: "preview", password: "Preview-2026!" } });
   if (!login.ok()) throw new Error(`login ${login.status()}`);
-  for (const name of names) {
+  for (const name of names.filter((entry) => !size.only || size.only.includes(entry))) {
     const scene = scenes[name];
     const page = await context.newPage();
     await page.route("**/api/production/vna-bench/**", (route) => {
@@ -98,9 +109,10 @@ for (const size of sizes) {
       if (url.pathname.endsWith("/screens")) return json(route, { screens: [] });
       return json(route, { targets: [], screens: [] });
     });
+    await page.route("**/api/production/vswr/tasks/**", (route) => json(route, overview));
     await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" ? json(route, { instruments: fixtures }) : route.fallback());
     page.on("pageerror", (error) => console.log("pageerror:", error.message));
-    page.on("console", (message) => { if (message.type() === "error") console.log("console:", message.text().slice(0, 300)); });
+    page.on("response", (response) => { if (response.status() >= 400) console.log("http", response.status(), response.url().replace(BASE, "")); });
     await page.goto(`${BASE}/?section=quality&tab=vna`, { waitUntil: "networkidle" });
     await page.locator(".vna-bench").first().waitFor({ timeout: 15000 }).catch(async (error) => {
       await page.screenshot({ path: path.join(OUT, `stand-${name}-${size.tag}-fail.png`) }); throw error; });

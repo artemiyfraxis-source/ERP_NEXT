@@ -351,13 +351,13 @@ it("lets the operator put the stand adapters on the ports for the session and sw
     adapters: [{ end: "A", instrument_id: "si-008", number: "СИ.008", name: "", text: "", characterized: true },
       { end: "B", instrument_id: "si-009", number: "СИ.009", name: "", text: "", characterized: true }] });
   render(<VnaBench canEdit />);
-  const ports = await screen.findByRole("group", { name: "Переходы на портах" });
-  expect(within(ports).getByLabelText("Порт 1")).toHaveValue("si-008");
+  const stand = await screen.findByRole("region", { name: "Стенд" });
+  await waitFor(() => expect(within(stand).getByRole("button", { name: "Поменять переходы портов местами" })).toBeInTheDocument());
   // The ports are the session's (review #1093): saved on the server, then the plan of the same object is made again.
   const mounted = vi.spyOn(vnaBenchApi, "ports").mockResolvedValue(state({ session: session({ items: [passedItem(adhoc)],
     ports: { port1: "si-009", port2: "si-008" } }) }));
   const calls = planned.mock.calls.length;
-  fireEvent.click(within(ports).getByRole("button", { name: "Поменять переходы портов местами" }));
+  fireEvent.click(within(stand).getByRole("button", { name: "Поменять переходы портов местами" }));
   await waitFor(() => expect(mounted).toHaveBeenCalledWith("s1", 7, { port1: "si-009", port2: "si-008" }));
   await waitFor(() => expect(planned.mock.calls.length).toBeGreaterThan(calls));
   expect(planned).toHaveBeenLastCalledWith("s1", adhoc);
@@ -431,13 +431,13 @@ it("shows the adapter by its number, article, factory number and ГРН with the
   const chain = await screen.findByRole("group", { name: "Цепочка подключения" });
   await waitFor(() => expect(chain).toHaveTextContent("ВО.901"));   // the stand is drawn at once; the adapters come with the plan
   const link = Array.from(chain.querySelectorAll<HTMLElement>(".vna-stand-cell")).find((node) => node.textContent?.includes("Переход") && node.textContent?.includes("ВО.901"))!;
-  expect(link.querySelector(".vna-stand-number > b")).toHaveTextContent("ВО.901");
-  expect(within(link).getByText("· ADP1A-35F-35F")).toBeInTheDocument();
-  expect(within(link).getByText("зав. № ZZ-0001 · ГРН TST.26.000001")).toBeInTheDocument();
+  expect(link.querySelector(".vna-stand-number")).toHaveTextContent("ВО.901");
+  expect(link.querySelector(".vna-stand-article")).toHaveTextContent("ADP1A-35F-35F");
+  expect(Array.from(link.querySelectorAll(".vna-stand-pair")).map((node) => node.textContent)).toEqual(["зав. № ZZ-0001", "ГРН TST.26.000001"]);
   expect(link.querySelector(".vna-stand-text")).toHaveTextContent("3,5 мм розетка – 3,5 мм розетка");
-  // A link with only an inventory number: no article, no «зав. №», no «ГРН», no dashes.
+  // A link with only an inventory number: no article line; «зав. №» and «ГРН» say «—» (fixed lines, 21.12.2026).
   const box = Array.from(chain.querySelectorAll<HTMLElement>(".vna-stand-cell")).find((node) => node.textContent?.includes("ВО.903"))!;
-  expect(box.textContent).toBe("ПереходВО.903SMA вилка – N вилкаподобран по разъёмам");
+  expect(box.textContent).toBe("ПереходВО.903зав. № —ГРН —SMA вилка – N вилкаподобран по разъёмам");
   fireEvent.click(within(chain).getAllByText("заменить ▾")[0]);
   const list = within(chain).getByRole("group", { name: "Заменить ВО.901" });
   expect(within(list).getAllByText("ADP1A-35F-35F")).toHaveLength(2);

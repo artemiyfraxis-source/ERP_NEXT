@@ -70,7 +70,8 @@ it("draws the empty stand with the cables from the card and «Сканируйт
     locked: false, onSide: noop, onPorts: noop })} />);
   const chain = screen.getByRole("group", { name: "Цепочка подключения" });
   expect(within(chain).getByRole("heading", { name: "Сканируйте изделие или СИ" })).toBeInTheDocument();
-  expect(chain).toHaveTextContent("зав. № S106 · ГРН FRX.26.000106");
+  expect(chain).toHaveTextContent("зав. № S106");
+  expect(chain).toHaveTextContent("ГРН FRX.26.000106");
   expect(chain).toHaveTextContent("ADP1A-35M-35F");
   expect(chain).toHaveTextContent("3,5 мм вилка – 3,5 мм розетка");   // the real series, not «SMA»
   expect(chain.textContent).not.toMatch(/\bSMA\b/);
@@ -120,4 +121,34 @@ it("the status line says «не на связи» and «Калибровки н�
   render(<VnaStatusStrip status={{ tone: "danger", text: "x" }} state={down} />);
   expect(screen.getByRole("status")).toHaveTextContent("ВАЦ не на связи");
   expect(screen.getByRole("status")).toHaveTextContent("Калибровки нет");
+});
+
+it("lays every block out as fixed lines: number, full article, «зав. №», «ГРН», series; an empty value is «—», a pair never splits", () => {
+  const bare = { number: "СИ.050", name: "n", text: "SMA вилка – N вилка", article: "ADP1A-35F-35M-LONG-ARTICLE" };
+  const skeleton = state({ session: null, stand: { source: "card", ports: [{ port: 1, cables: [bare as never], permanent: [] }, { port: 2, cables: [], permanent: [] }] } });
+  render(<VnaStandChain chain={buildStandChain({ state: skeleton, session: null, target: null, itemTitle: "", plan: null, fixtures: null, suggested: null,
+    locked: false, onSide: noop, onPorts: noop })} />);
+  const port = document.querySelector(".vna-stand-port[data-port=\"1\"]") as HTMLElement;
+  const lines = Array.from(port.querySelectorAll(".vna-stand-part > *")).map((node) => node.textContent);
+  expect(lines).toEqual(["кабель", "СИ.050", "ADP1A-35F-35M-LONG-ARTICLE", "зав. № —", "ГРН —", "SMA вилка – N вилка"]);   // the article is whole
+  expect(Array.from(port.querySelectorAll(".vna-stand-pair")).map((node) => node.textContent)).toEqual(["зав. № —", "ГРН —"]);
+  expect(document.querySelector(".vna-stand")!.innerHTML).not.toContain("…");
+});
+
+it("offers «⇄ поменять порты местами» when both ports can take the other's adapter, and «добавить переход» on an empty port", () => {
+  const choice = (id: string, number: string) => ({ instrument_id: id, number, name: "n", text: "t" });
+  const adhoc: VnaBenchTarget = { kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG", length_mm: 100, name: "Сборка" };
+  const both = { adapters: [{ end: "A", instrument_id: "x", number: "СИ.008", name: "", text: "", characterized: true }, { end: "B", instrument_id: "y", number: "СИ.009", name: "", text: "", characterized: true }],
+    adapter_choices: { port1: [choice("x", "СИ.008"), choice("y", "СИ.009")], port2: [choice("x", "СИ.008"), choice("y", "СИ.009")] } } as unknown as VnaBenchPlan;
+  const onPorts = vi.fn();
+  const chain = buildStandChain({ state: state(), session, target: adhoc, itemTitle: "С", plan: both, fixtures: null, suggested: null, locked: false, onSide: noop, onPorts });
+  chain.swap?.();
+  expect(onPorts).toHaveBeenCalledWith({ port1: "y", port2: "x" });
+  expect(buildStandChain({ state: state(), session, target: adhoc, itemTitle: "С", plan: both, fixtures: null, suggested: null, locked: true, onSide: noop, onPorts }).swap).toBeNull();
+  const empty = { adapters: [], adapter_choices: { port1: [choice("x", "СИ.008")], port2: [] } } as unknown as VnaBenchPlan;
+  const open = buildStandChain({ state: state(), session, target: adhoc, itemTitle: "С", plan: empty, fixtures: null, suggested: null, locked: false, onSide: noop, onPorts });
+  expect(open.direct.left?.summary).toBe("добавить переход");
+  open.direct.left?.items[0].pick();
+  expect(onPorts).toHaveBeenLastCalledWith({ port1: "x", port2: "" });
+  expect(open.direct.right).toBeNull();
 });

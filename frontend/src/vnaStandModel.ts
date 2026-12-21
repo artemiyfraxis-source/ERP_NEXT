@@ -28,6 +28,8 @@ export interface StandChain {
   /** Пустая сторона: «добавить переход» (только у СИ) или null. */
   direct: { left: ReplaceSpec | null; right: ReplaceSpec | null };
   item: StandItem | null;
+  /** «⇄ поменять порты местами»: есть, когда оба порта стоят на переходах, подходящих и другому порту. */
+  swap: (() => void) | null;
 }
 
 /** Артикул, зав. № и ГРН одной строкой: «зав. № N8B139 · ГРН FRX.26.000123»; пустое не показывается. */
@@ -123,9 +125,11 @@ export function buildStandChain(input: StandInput): StandChain {
     }
     const port = box.side === "left" ? "port1" : "port2";
     const options = (plan.adapter_choices?.[port] ?? []).filter((option) => option.instrument_id === box.id || !isUnused(fixtures, option.instrument_id));
-    if (options.length < 2 || !box.id) return null;
+    // Пустой порт с подходящими переходами — «добавить переход» (так же, как раньше выбирали из списка порта).
+    if (options.length < (box.id ? 2 : 1)) return null;
     const port1 = planned("A"), port2 = planned("B");
-    return { label: `Заменить ${options.find((option) => option.instrument_id === box.id)?.number ?? "переход"}`, summary: "заменить",
+    return { label: box.id ? `Заменить ${options.find((option) => option.instrument_id === box.id)?.number ?? "переход"}` : `Переход ${box.side === "left" ? "порта 1" : "порта 2"}`,
+      summary: box.id ? "заменить" : "добавить переход",
       items: options.map((option) => ({ key: option.instrument_id, number: option.number, text: option.text, ident: option, on: option.instrument_id === box.id, note: "",
         pick: () => onPorts(port === "port1" ? { port1: option.instrument_id, port2 } : { port1, port2: option.instrument_id }) })) };
   }
@@ -141,7 +145,11 @@ export function buildStandChain(input: StandInput): StandChain {
       grn: input.targetCard?.grn || fixtures?.find((card) => card.id === target.instrument_id)?.warehouse_grn || "",
       serial_number: target.serial_number } : {}),
   } : null;
-  return { source: base.source, ports: base.ports, left, right, item,
+  const choices1 = plan?.adapter_choices?.port1 ?? [], choices2 = plan?.adapter_choices?.port2 ?? [];
+  const mounted1 = planned("A"), mounted2 = planned("B");
+  const swappable = !locked && target !== null && !instrument && Boolean(mounted1 && mounted2)
+    && choices1.some((entry) => entry.instrument_id === mounted2) && choices2.some((entry) => entry.instrument_id === mounted1);
+  return { source: base.source, ports: base.ports, left, right, item, swap: swappable ? () => onPorts({ port1: mounted2, port2: mounted1 }) : null,
     direct: { left: left.length ? null : replaceOf({ side: "left", id: null }, 0), right: right.length ? null : replaceOf({ side: "right", id: null }, 0) } };
 }
 

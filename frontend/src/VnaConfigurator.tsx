@@ -102,34 +102,16 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
             </div> : null}
     {shown === "si" && !siChosen && !kitLabel && <VnaTargetList sessionId={sessionId} query={query} visible={!looking}
       onPick={(next) => onPick(next)} />}
-    {target && target.kind !== "instrument" && plan?.adapter_choices && <PortPickers plan={plan} locked={locked} onPorts={onPorts} />}
+    {target && target.kind !== "instrument" && plan?.adapter_choices && <PortPickers plan={plan} />}
   </section>;
 }
 
-/** Переходы стенда на портах (владелец 02.12.2026): план подставляет свои, оператор ставит те, что на кабелях — на весь
- *  сеанс: «Измерить следующее» и новый объект берут их же, если они подходят к его разъёмам. */
-function PortPickers({ plan, locked, onPorts }: {
-  plan: VnaBenchPlan; locked: boolean;
-  onPorts: (ports: { port1?: string | null; port2?: string | null }) => void;
-}) {
+/** Переходы стенда на портах (владелец 02.12.2026): ставятся на самой схеме стенда — «заменить ▾» на звене, «⇄» в её шапке
+ *  (21.12.2026: один способ вместо второго списка здесь); тут остаётся только подсказка. */
+function PortPickers({ plan }: { plan: VnaBenchPlan }) {
   const choices = plan.adapter_choices ?? { port1: [], port2: [] };
-  const planned = (end: "A" | "B") => (plan.adapters ?? []).find((adapter) => adapter.end === end)?.instrument_id ?? "";
-  const port1 = planned("A"), port2 = planned("B");
   if (!choices.port1.length && !choices.port2.length) return null;
-  const swappable = Boolean(port1 && port2) && choices.port1.some((c) => c.instrument_id === port2)
-    && choices.port2.some((c) => c.instrument_id === port1);
-  const picker = (no: 1 | 2, value: string, options: VnaBenchAdapterChoice[]) => options.length
-    ? <label>Порт {no}
-      <select name={`vna-port${no}`} value={value} disabled={locked}
-        onChange={(event) => onPorts(no === 1 ? { port1: event.target.value, port2 } : { port1, port2: event.target.value })}>
-        {options.map((option) => <option key={option.instrument_id} value={option.instrument_id}>{option.number} · {option.text}</option>)}
-      </select>
-    </label> : <span className="machine-muted">Порт {no}: напрямую</span>;
-  return <div className="vna-config-ports" role="group" aria-label="Переходы на портах">
-    {picker(1, port1, choices.port1)}
-    {swappable && <button type="button" className="secondary small" disabled={locked} aria-label="Поменять переходы портов местами"
-      onClick={() => onPorts({ port1: port2, port2: port1 })}>⇄</button>}
-    {picker(2, port2, choices.port2)}
+  return <div className="vna-config-ports">
     <span className="machine-muted">поставьте те переходы, что стоят на кабелях стенда — поправка считается по ним</span>
   </div>;
 }

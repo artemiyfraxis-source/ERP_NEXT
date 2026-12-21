@@ -38,7 +38,8 @@ it("opens as the stand without a session: cables from the card, «Открыть
   render(<VnaBench canEdit />);
   const chain = await screen.findByRole("group", { name: "Цепочка подключения" });
   expect(chain).toHaveTextContent("СИ.100");
-  expect(chain).toHaveTextContent("зав. № S106 · ГРН FRX.26.000106");
+  expect(chain).toHaveTextContent("зав. № S106");
+  expect(chain).toHaveTextContent("ГРН FRX.26.000106");
   expect(within(chain).getByRole("heading", { name: "Сканируйте изделие или СИ" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Открыть сеанс" })).toBeInTheDocument();
   expect(document.querySelectorAll(".vna-strip")).toHaveLength(1);

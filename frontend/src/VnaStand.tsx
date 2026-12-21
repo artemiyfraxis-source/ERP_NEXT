@@ -3,7 +3,7 @@ import { failureText } from "./api";
 import { formatMoment, formatNumber } from "./format";
 import { formatServerClock } from "./serverTime";
 import { vnaBenchApi, type VnaBenchIdent, type VnaHistoryRow } from "./vnaBenchApi";
-import { identText, type ReplaceSpec, type StandChain, type StandLink, type StandPart, type StandPort } from "./vnaStandModel";
+import { type ReplaceSpec, type StandChain, type StandLink, type StandPart, type StandPort } from "./vnaStandModel";
 import "./VnaStand.css";
 
 /* Окно ВАЦ как сам стенд (концепция A «Схема стенда», docs/design/vna-bench-2026-12-21): поперёк экрана — «Порт 1 → переходы →
@@ -33,12 +33,14 @@ export function ReplaceMenu({ label, summary, items }: {
 
 const replaceControl = (spec: ReplaceSpec | null): ReactNode => spec ? <ReplaceMenu label={spec.label} summary={spec.summary} items={spec.items} /> : null;
 
-/** Номер жирным, затем артикул; зав. № и ГРН — своей строкой; настоящая серия — серым. */
+/** Звено пятью строками (владелец 21.12.2026: артикул — чтобы различать переходы, поэтому ничего не обрезается):
+ *  номер жирным · артикул целиком · «зав. №» · «ГРН» · настоящая серия. Пара «метка значение» не рвётся; пустое — «—». */
 function PartLines({ part }: { part: StandPart }) {
   return <>
-    <span className="vna-stand-number"><b>{part.number || "—"}</b>
-      {part.article && <span className="vna-stand-article" title={part.article}>· {part.article}</span>}</span>
-    {identText(part) && <span className="vna-stand-ident">{identText(part)}</span>}
+    <b className="vna-stand-number">{part.number || "—"}</b>
+    {part.article && <span className="vna-stand-article">{part.article}</span>}
+    <span className="vna-stand-ident vna-stand-pair">зав. № {part.serial_number || "—"}</span>
+    <span className="vna-stand-ident vna-stand-pair">ГРН {part.grn || "—"}</span>
     {part.text && <span className="vna-stand-text">{part.text}</span>}
   </>;
 }
@@ -65,36 +67,53 @@ function LinkCell({ link }: { link: StandLink }) {
   </div>;
 }
 
-/** Схема стенда. Изделия нет — в середине «Сканируйте изделие или СИ»; сеанса нет — кабели берутся из карточки ВАЦ. */
+/** Ширина группы до переноса: порт с пунктиром (206) + по 154 на переход со стрелкой; растёт пропорционально числу переходов. */
+const halfSize = (links: number) => ({ flexGrow: links, flexBasis: 206 + links * 154 });
+
+/** Схема стенда. Изделия нет — в середине «Сканируйте изделие или СИ»; сеанса нет — кабели берутся из карточки ВАЦ.
+ *  Три группы: порт 1 со своими переходами · изделие · переходы порта 2 с портом. Не помещаются — группа переносится целиком,
+ *  а внутри группы переход уходит на вторую строку; ничего не обрезается. */
 export function VnaStandChain({ chain }: { chain: StandChain }) {
-  const cells: ReactNode[] = [];
   const arrow = (direction: "→" | "←", key: string) => <span key={`a-${key}`} className="vna-stand-arrow" aria-hidden="true">{direction}</span>;
-  const push = (node: ReactNode, direction: "→" | "←", key: string) => { if (node) cells.push(arrow(direction, key), <div className="vna-stand-slot" key={key}>{node}</div>); };
-  chain.left.forEach((link) => push(<LinkCell link={link} />, "→", link.key));
-  if (!chain.left.length && chain.direct.left) push(<div className="vna-stand-cell vna-stand-direct"><span className="vna-stand-label">Без перехода</span>{replaceControl(chain.direct.left)}</div>, "→", "dl");
+  const slot = (node: ReactNode, direction: "→" | "←", key: string) => [arrow(direction, key), <div className="vna-stand-slot" key={key}>{node}</div>];
+  const direct = (spec: ReplaceSpec | null) => spec
+    ? <div className="vna-stand-cell vna-stand-direct"><span className="vna-stand-label">Без перехода</span>{replaceControl(spec)}</div> : null;
   const item = chain.item;
-  cells.push(arrow("→", "item"), <div className="vna-stand-slot vna-stand-slot-item" key="item">
-    {item ? <div className="vna-stand-cell vna-stand-item">
-      <span className="vna-stand-label">Изделие · {item.ends}</span>
-      <h2 className="vna-stand-title">{item.title}</h2>
-      {(item.article || item.grn) && <span className="vna-stand-ident">{[item.article, item.grn ? `ГРН ${item.grn}` : ""].filter(Boolean).join(" · ")}</span>}
-    </div> : <div className="vna-stand-cell vna-stand-empty">
-      <span className="vna-stand-label">Что меряем</span>
-      <h2 className="vna-stand-title">Сканируйте изделие или СИ</h2>
-      <span className="vna-stand-ident">сторона А → порт 1, сторона Б → порт 2</span>
-    </div>}
-  </div>);
-  [...chain.right].reverse().forEach((link) => push(<LinkCell link={link} />, "←", link.key));
-  if (!chain.right.length && chain.direct.right) push(<div className="vna-stand-cell vna-stand-direct"><span className="vna-stand-label">Без перехода</span>{replaceControl(chain.direct.right)}</div>, "←", "dr");
-  cells.push(arrow("←", "p2"));
+  const leftEmpty = direct(chain.left.length ? null : chain.direct.left);
+  const rightEmpty = direct(chain.right.length ? null : chain.direct.right);
   return <section className="vna-stand" aria-label="Стенд">
-    <div className="vna-stand-head"><b>Стенд</b><span className="machine-muted">что стоит на портах и что меряем</span></div>
+    <div className="vna-stand-head"><b>Стенд</b><span className="machine-muted">что стоит на портах и что меряем</span>
+      {chain.swap && <button type="button" className="link-button vna-stand-swap" aria-label="Поменять переходы портов местами" onClick={chain.swap}>⇄ поменять порты местами</button>}</div>
     <div className="vna-stand-chain" role="group" aria-label="Цепочка подключения">
-      <PortBlock port={chain.ports[0]} source={chain.source} />
-      <span className="vna-stand-plane" aria-hidden="true"><i>плоскость калибровки</i></span>
-      {cells}
-      <span className="vna-stand-plane" aria-hidden="true"><i>плоскость калибровки</i></span>
-      <PortBlock port={chain.ports[1]} source={chain.source} />
+      <div className="vna-stand-half" style={halfSize(chain.left.length)}>
+        <PortBlock port={chain.ports[0]} source={chain.source} />
+        <span className="vna-stand-plane" aria-hidden="true"><i>плоскость калибровки</i></span>
+        {chain.left.flatMap((link) => slot(<LinkCell link={link} />, "→", link.key))}
+        {leftEmpty && slot(leftEmpty, "→", "dl")}
+      </div>
+      <div className="vna-stand-mid">
+        {arrow("→", "item")}
+        <div className="vna-stand-slot vna-stand-slot-item">
+          {item ? <div className="vna-stand-cell vna-stand-item">
+            <span className="vna-stand-label">Изделие · {item.ends}</span>
+            <h2 className="vna-stand-title">{item.title}</h2>
+            {item.article && <span className="vna-stand-article">{item.article}</span>}
+            {item.kind === "instrument" && <span className="vna-stand-ident vna-stand-pair">зав. № {item.serial_number || "—"}</span>}
+            {item.kind === "instrument" && <span className="vna-stand-ident vna-stand-pair">ГРН {item.grn || "—"}</span>}
+          </div> : <div className="vna-stand-cell vna-stand-empty">
+            <span className="vna-stand-label">Что меряем</span>
+            <h2 className="vna-stand-title">Сканируйте изделие или СИ</h2>
+            <span className="vna-stand-ident">сторона А → порт 1, сторона Б → порт 2</span>
+          </div>}
+        </div>
+      </div>
+      <div className="vna-stand-half vna-stand-half-right" style={halfSize(chain.right.length)}>
+        {[...chain.right].reverse().flatMap((link) => slot(<LinkCell link={link} />, "←", link.key))}
+        {rightEmpty && slot(rightEmpty, "←", "dr")}
+        {arrow("←", "p2")}
+        <span className="vna-stand-plane" aria-hidden="true"><i>плоскость калибровки</i></span>
+        <PortBlock port={chain.ports[1]} source={chain.source} />
+      </div>
     </div>
   </section>;
 }
