@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptedEntries, acceptedFromDocument, blockingCount, checkId, collectChecks, kitArt, openCount, openDocumentWarnings } from "./tcGenCheck";
+import { FORM_WARNINGS_KEY, acceptedEntries, acceptedFromDocument, blockingCount, checkId, collectChecks, issueStopText, kitArt, openCount, openDocumentWarnings, opWithoutCardWarning, splitFormWarnings } from "./tcGenCheck";
 
 describe("шаг «Проверка» генератора (RD9)", () => {
   it("блокирующее сверху, предупреждения — с полем, куда вести «Исправить…»", () => {
@@ -132,5 +132,46 @@ describe("G4: a warning acceptance does not remove", () => {
     expect(acceptedEntries({ [item.id]: "так надо" }, items, [BRAIDS])).toEqual([]);
     const document = { warnings: [BRAIDS], accepted_warnings: [{ key: BRAIDS, text: BRAIDS, reason: "так надо" }] };
     expect(openDocumentWarnings(document).map((one) => one.noAccept)).toEqual([true]);
+  });
+});
+
+describe("L07 (обход 21.12): проверки экрана генератора записываются в ЭТК", () => {
+  const WIRE = "• «Провод НВ4 0,5 мм²» (0.5 мм²) вне диапазона терминала A «Клемма JST SXH-001T-P0.6» (0.08–0.35 мм²)";
+  const items = collectChecks({ warnings: [WIRE], opsWithoutCard: [{ label: "Пайка разъёма А1 — XHP-4", number: 2 }] });
+  const wire = items.find((item) => item.title === "Провод не подходит к контакту")!;
+  const noCard = items.find((item) => item.title === "Операция без карточки")!;
+
+  it("операция без карточки принятием не снимается; обе проверки знают свой текст в ЭТК", () => {
+    expect(noCard).toMatchObject({ level: "warn", noAccept: true, stored: checkId(opWithoutCardWarning("Пайка разъёма А1 — XHP-4")) });
+    expect(noCard.text).toBe("2 «Пайка разъёма А1 — XHP-4» не войдёт в ЭТК — заведите карточку операции. Принять как есть нельзя.");
+    expect(wire.stored).toBe(checkId(WIRE));
+    // Принять нельзя: даже с причиной она остаётся открытой.
+    expect(openCount(items, { [noCard.id]: "так надо", [wire.id]: "по КД" })).toBe(1);
+  });
+
+  it("сборка получает их отдельно от принятого: в конфиге `formWarnings`, принятое — с причиной", () => {
+    const entries = acceptedEntries({ [wire.id]: "по КД", [noCard.id]: "так надо" }, items, []);
+    expect(entries.filter((entry) => !entry.form)).toEqual([{ key: wire.id, text: `${wire.title}. ${wire.text}`, reason: "по КД" }]);
+    expect(entries.filter((entry) => entry.form).map((entry) => [entry.key, entry.reason])).toEqual([[noCard.stored, ""], [wire.stored, ""]]);
+    const sent = splitFormWarnings({ ops: [] }, entries);
+    expect(sent.config).toEqual({ ops: [], [FORM_WARNINGS_KEY]: [noCard.stored, wire.stored] });
+    expect(sent.accepted).toEqual([{ key: wire.id, text: `${wire.title}. ${wire.text}`, reason: "по КД" }]);
+    // Нечего нести — ключа нет вовсе (не пустой список): конфиг как до L07.
+    expect(splitFormWarnings({ ops: [] }, []).config).toEqual({ ops: [] });
+    expect(splitFormWarnings({ ops: [] }, undefined)).toEqual({ config: { ops: [] } });
+  });
+
+  it("в предпросмотре сервер возвращает их же — второй строкой в «Проверке» они не встают", () => {
+    const again = collectChecks({ warnings: [WIRE], opsWithoutCard: [{ label: "Пайка разъёма А1 — XHP-4", number: 2 }],
+      preview: { warnings: [WIRE, opWithoutCardWarning("Пайка разъёма А1 — XHP-4")], operations: [], hasRoute: true } });
+    expect(again.map((item) => item.title)).toEqual(["Операция без карточки", "Провод не подходит к контакту"]);
+  });
+
+  it("лист ЭТК видит их так же, как «Проверка»: провод — с заголовком, операция без карточки закрывает выпуск", () => {
+    const document = { warnings: [WIRE, opWithoutCardWarning("Пайка разъёма А1 — XHP-4")], operations: [] };
+    const open = openDocumentWarnings(document);
+    expect(open.map((item) => [item.title, Boolean(item.noAccept)])).toEqual([["Провод не подходит к контакту", false], ["Операция без карточки", true]]);
+    expect(issueStopText(open)).toBe("Выпуск закрыт: «Пайка разъёма А1 — XHP-4» не войдёт в ЭТК — заведите карточку операции");
+    expect(issueStopText(open.slice(0, 1))).toBe("");
   });
 });

@@ -5,7 +5,7 @@ import { PageWindow } from "./PageWindow";
 import { intakeApi, type IntakeAct, type IntakeRow } from "./productionIntakeApi";
 import { isoDay } from "./Gantt";
 import { formatDay, formatNumber } from "./format";
-import { handedOf, kbKey, leftOf } from "./intakeStages";
+import { kbKey } from "./intakeStages";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { parseDecimal } from "./decimalInput";
 
@@ -20,8 +20,9 @@ const num = (value: string | number | null | undefined) => {
 };
 const round2 = (value: number) => Math.round(value * 100) / 100;
 export const keyOf = (row: Pick<IntakeRow, "project" | "item_index">) => `${row.project}\u0000${row.item_index}`;
-/** Остаток заказа и «сдано цехом, не принято» (N) — общие с карточкой доски, чтобы числа доски и окна не расходились. */
-export { handedOf, leftOf };
+export const leftOf = (row: IntakeRow) => round2(Math.max(num(row.needed) - num(row.accepted), 0));
+/** Сдано цехом по заданиям и ещё не принято (N) — тот же счёт, что у сервера (`handed_over`). */
+export const handedOf = (row: IntakeRow) => round2(Math.max(num(row.delivered) - num(row.accepted), 0));
 
 /** Строка сверх сданного: N, M и есть ли у КБ задания в ERP (нет — N = 0 не потому, что цех ничего не сдал). */
 type Beyond = { row: IntakeRow; handed: number; quantity: number; hasTasks: boolean };

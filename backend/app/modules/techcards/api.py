@@ -8,9 +8,10 @@
 обязательно…» вместо типов, которые проверяются сами.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import base64
 import binascii
+import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
@@ -34,7 +35,9 @@ from app.modules.references.application import FieldEdit
 from app.modules.references.domain import (
     TERMINAL_TABS, ReferenceValidationError, StaleRecordError, TechOperationTab, archive_key,
 )
-from app.modules.references.application import archived_operation_facts
+from app.modules.references.application import (
+    OPERATION_NAME_KEY, archived_operation_codes, archived_operation_facts, operation_code,
+)
 from app.workflows.etk_lots import IssuedKitLots
 from app.workflows.new_operation import NewOperationUnitOfWork, create_operation
 from app.workflows.operation_archive import (
@@ -61,6 +64,7 @@ from .application import (
     card_version,
     preview_project_techcard_changes,
     new_operation,
+    create_template_for_operation,
     discard_project_techcard_draft,
     edit_project_operation,
     issue_project_techcard,
@@ -732,6 +736,44 @@ def create_operation_endpoint(
     }
 
 
+class OperationTemplatePayload(BaseModel):
+    """«Создать шаблон» операции справочника: `code` — её «Номер» в БД.ОП."""
+
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(default="", max_length=255)
+
+
+def _reference_operation(uow: NewOperationUnitOfWork, code: str) -> tuple[str, str, str | None] | None:
+    """The БД.ОП row of `code` (case as stored, the name, the archive reason or None); none — None."""
+    wanted = code.casefold()
+    archived = archived_operation_codes(uow)
+    for record in uow.tech_operations.list(tab=TechOperationTab.OPERATION, query="", limit=100_000):
+        stored = operation_code(record.fields)
+        if stored and stored.casefold() == wanted:
+            return stored, str(record.fields.get(OPERATION_NAME_KEY) or ""), archived.get(archive_key(stored))
+    return None
+
+
+@router.post("/techcards/operations/template", status_code=201)
+def create_operation_template_endpoint(
+    payload: OperationTemplatePayload,
+    principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+    references_factory: Annotated[
+        Callable[[], ReferencesUnitOfWork] | None,
+        Depends(optional_references_uow_factory),
+    ],
+) -> dict:
+    """«Создать шаблон» для операции, что уже есть в справочнике (строки закупки и прочие операции только БД.ОП):
+    пустой шаблон техкарты с кодом и названием строки. Строка БД.ОП не создаётся и не меняется; право — «Шаблоны
+    техкарт» на правку. Шаблон уже есть, операции нет или она в архиве — 422 с причиной."""
+    card = _run(lambda: create_template_for_operation(
+        payload.code, principal.actor, now, NewOperationUnitOfWork(uow_factory()), _reference_operation))
+    return {"code": card.code, "name": card.title.split(" | ", 1)[-1],
+            "template": _operation_card_result(card, detail=True, norms=_operation_norms(references_factory))}
+
+
 class ArchivePayload(BaseModel):
     code: str = Field(default="", max_length=255)
     reason: str = Field(default="", max_length=1_000)  # optional; its limit is checked with a Russian message inside
@@ -1133,6 +1175,59 @@ def _shown_mm(value: Decimal) -> str:
     return f"{value:.2f}".replace(".", ",")
 
 
+_CUT_LENGTH = re.compile(r"(\d+(?:[.,]\d+)?)\s*мм")
+
+
+def _cut_length_mm(length_kd: object) -> Decimal | None:
+    """The cut length of a wire cut, mm, from the ETK's «Длина по КД» («255.5мм»; a batch of lengths «180 мм ×3, 200 мм
+    ×1» — the shortest): what a strip is checked against. None — not known (no length in the ETK)."""
+    found = []
+    for number in _CUT_LENGTH.findall(str(length_kd or "")):
+        try:
+            value = Decimal(number.replace(",", "."))
+        except InvalidOperation:
+            continue
+        if value.is_finite() and value > 0:
+            found.append(value)
+    return min(found) if found else None
+
+
+def _other_strip_mm(strip: Mapping[str, Any], values: Mapping[str, tuple[Decimal, str]], side: str) -> Decimal:
+    """The strip of the other end, as it will be after this correction (sent now, else stored); not stripped — 0."""
+    other = "b" if side == "a" else "a"
+    if other in values:
+        return values[other][0]
+    if not strip.get(other):
+        return Decimal(0)
+    try:
+        value = Decimal(str(strip.get("len" + other.upper()) or "0").replace(",", "."))
+    except InvalidOperation:
+        return Decimal(0)
+    return value if value.is_finite() and value > 0 else Decimal(0)
+
+
+def _refuse_strip_out_of_cut(shown: str, value: Decimal, cut: Decimal | None, other: Decimal) -> None:
+    """TC-02 (обход 21.12): a strip is more than nothing and leaves insulation between the ends — under the cut length
+    minus the other end's strip. 0 or 300 on a 255,5 mm wire never makes a revision."""
+    top = (cut - other - _SIZE_STEP) if cut is not None else _SIZE_LIMIT - _SIZE_STEP
+    if value > 0 and value <= top:
+        return
+    if cut is None:
+        raise HTTPException(status_code=422, detail=f"{shown}: число от 0,01 до 999,99 мм")
+    if top < _SIZE_STEP:
+        raise HTTPException(status_code=422, detail=f"{shown}: провод длиной {_shown_length(cut)} мм не оставляет места "
+                                                     f"под зачистку — другой конец зачищается на {_shown_length(other)} мм")
+    rest = f", другой конец — {_shown_length(other)} мм" if other > 0 else ""
+    raise HTTPException(status_code=422, detail=f"{shown}: от 0,01 до {_shown_mm(top)} мм — длина реза "
+                                                 f"{_shown_length(cut)} мм{rest}")
+
+
+def _shown_length(value: Decimal) -> str:
+    """«255,5», «260» — a length as the ETK writes it, with a decimal comma."""
+    text = format(value.normalize(), "f")
+    return text.replace(".", ",")
+
+
 # `:path`: an operation key may hold slashes (`PRS_HKИ/НВИ/РПИ::…`) and the server sees a `%2F` already decoded. The
 # PUT above takes any tail, so a longer sibling route of another method keeps its own suffix (this one does).
 # `techcards` view on top: the router opens to template / generator readers too, and they never edit a project ETK.
@@ -1173,21 +1268,29 @@ def edit_project_etk_sizes(
     if operation.get("type") not in _WIRE_CUTS or not isinstance(strip, dict):
         raise HTTPException(status_code=422, detail="Размеры правятся только у резки провода с разделкой")
     strip, changes = dict(strip), []
+    values: dict[str, tuple[Decimal, str]] = {}
     for key, text in sizes.items():
         side, label = ETK_SIZE_SIDES[key]
         shown = f"{label.capitalize()} ({_SIZE_SIDE_NAMES[side]})"
-        value = _size_mm(shown, text)
+        values[side] = (_size_mm(shown, text), shown)
         if not strip.get(side):
             raise HTTPException(status_code=422, detail=f"{shown}: эта сторона провода не разделывается")
+    cut = _cut_length_mm((operation.get("fields") or {}).get("lengthKd"))
+    for side, (value, shown) in values.items():
+        _refuse_strip_out_of_cut(shown, value, cut, _other_strip_mm(strip, values, side))
+    for side, (value, _shown) in values.items():
+        label = ETK_SIZE_SIDES["strip_front_mm" if side == "a" else "strip_back_mm"][1]
         old = str(strip.get("len" + side.upper()) or "")
         try:
-            unchanged = Decimal(old.replace(",", ".") or "0") == value
+            before: Decimal | None = Decimal(old.replace(",", ".")) if old.strip() else None
         except InvalidOperation:
-            unchanged = False
-        if unchanged:
+            before = None
+        if (before if before is not None else Decimal(0)) == value:
             continue
         strip["len" + side.upper()] = format(value.normalize(), "f")
-        changes.append(f"{label} {old or '—'} → {_shown_mm(value)} мм")
+        # TC-10 (обход 21.12): прежнее значение — тем же видом, что новое («5,50 → 6,00 мм»), не сырой строкой «5.5».
+        was = _shown_mm(before) if before is not None and before.is_finite() else (old or "—")
+        changes.append(f"{label} {was} → {_shown_mm(value)} мм")
     if not changes:
         return etk.one(card)
     edited = {**operation, "fields": {**operation["fields"], "strip": strip}}

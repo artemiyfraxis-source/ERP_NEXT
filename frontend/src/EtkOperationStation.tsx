@@ -7,6 +7,7 @@ import { etkCardSourceNote, type EtkCardSourceFields } from "./etkCardSource";
 import { EtkFold } from "./etkFold";
 import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
+import { etkEditedAt, etkOperationTitle } from "./etkOpHead";
 import { etkGroupColumns, etkGroupEnds, etkGroupTitleTail, type GroupEndRow } from "./etkFigOps";
 import { etkCheckRows, etkHandoff, etkOpKind, etkOpLabel, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
 import {
@@ -223,7 +224,8 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   /** Карта операции в архиве (#1501): рядом с номером — «операция в архиве». */ archived?: boolean;
 }) {
   const config = obj(document?.build_config);
-  const label = etkOpLabel(operation, allOps, config);
+  // Одно название операции на все виды (TC-18): то же дают «Полный по СТО» и строки «Проверки» / окна выпуска.
+  const label = etkOperationTitle(operation, { operations: allOps, build_config: config });
   const card = operation.card ? obj(operation.card) : null;
   const safety = str(card?.safety).trim().replace(SAFETY_HEAD, "").trim();
   const generator = etkConfigOp(document)(operation);
@@ -246,7 +248,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
           <span>операция {number} из {total}</span>
           {pf && <span>{pf}</span>}
           {time.missing ? <span>время: <span className="etk-st-gap">{ETK_GAP}</span></span> : <b>{time.text}</b>}
-          {edited.at ? <b className="tr-edited">правлена {str(edited.at)}{edited.by ? ` · ${str(edited.by)}` : ""}</b> : null}
+          {edited.at ? <b className="tr-edited">правлена {etkEditedAt(edited.at)}{edited.by ? ` · ${str(edited.by)}` : ""}</b> : null}
           {archived && <b className="etk-op-archived" title="Операция из справочника ушла в архив: в этой ЭТК она остаётся со своим временем, в новые ЭТК не попадает">{ARCHIVED_OPERATION_MARK}</b>}
           {source && <span className="etk-card-source">{source}</span>}
         </p>

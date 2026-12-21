@@ -71,7 +71,7 @@ def test_the_setter_corrects_a_strip_a_new_revision_and_the_technologist_is_told
         other = stored.document["operations"][1]
         assert {key: other[key] for key in CRIMP} == CRIMP, "the other operation stays"
         [revision] = [item for item in repository.revisions(card.id) if item.revision == 2]
-        assert revision.reason == "правка наладчика: зачистка начала 5 → 5,50 мм"
+        assert revision.reason == "правка наладчика: зачистка начала 5,00 → 5,50 мм"  # TC-10: both sides alike
         notice = session.scalar(select(OutboxMessageRow).where(OutboxMessageRow.topic == "notification.requested"))
         assert notice.payload["recipient_audiences"] == "technologist"
         assert notice.payload["title"] == "Правка ЭТК наладчиком"
@@ -135,3 +135,50 @@ def test_the_whole_operation_edit_stays_the_technologists(etk_api):
     response = client.put(f"/api/techcards/projects/{card.id}/operations/{operation_key(CUT)}",
                           json={"version": 1, "operation": CUT})
     assert response.status_code == 403
+
+
+# ── TC-02 (walkthrough 21.12.2026): a strip is more than nothing and shorter than the wire ──
+
+def _issued_with(sessions, cut: dict):
+    card = ProjectTechcard(
+        id=uuid4(), version=1, project="713К.", item_index="КБ1", product_name="Жгут", source_calculation="",
+        deadline=None, status=TechcardStatus.ISSUED, revision=1, document={"operations": [cut]},
+        manual_operation_keys=(), created_at=NOW, updated_at=NOW, issued_at=NOW)
+    with sessions.begin() as session:
+        SqlAlchemyTechcardRepository(session).save(card)
+    return card
+
+
+LONG = {**CUT, "fields": {"lengthKd": "255.5мм", "strip": {"a": True, "b": True, "lenA": "5", "lenB": "4"}}}
+
+
+@pytest.mark.parametrize("body,detail", [
+    ({"version": 1, "strip_front_mm": "0"}, "Зачистка начала (сторона А): от 0,01 до 251,49 мм — длина реза 255,5 мм, другой конец — 4 мм"),
+    ({"version": 1, "strip_front_mm": "300"}, "Зачистка начала (сторона А): от 0,01 до 251,49 мм — длина реза 255,5 мм, другой конец — 4 мм"),
+    ({"version": 1, "strip_front_mm": "251,5"}, "до 251,49 мм"),
+    # both ends at once: each against the other's new size
+    ({"version": 1, "strip_front_mm": "200", "strip_back_mm": "60"}, "Зачистка начала (сторона А): от 0,01 до 195,49 мм"),
+])
+def test_a_strip_outside_the_cut_length_is_refused_with_the_range(etk_api, body, detail):
+    client, sessions, _card = etk_api
+    card = _issued_with(sessions, LONG)
+    _as({"techcards": "view", "etksizes": "edit"})
+    response = client.patch(_url(card, LONG), json=body)
+    assert response.status_code == 422 and detail in response.json()["detail"], response.text
+    with sessions() as session:
+        assert SqlAlchemyTechcardRepository(session).get(card.id).revision == 1  # no revision, no notice
+
+
+def test_a_strip_inside_the_cut_length_is_written(etk_api):
+    client, sessions, _card = etk_api
+    card = _issued_with(sessions, LONG)
+    _as({"techcards": "view", "etksizes": "edit"})
+    response = client.patch(_url(card, LONG), json={"version": 1, "strip_front_mm": "251,49"})
+    assert response.status_code == 200 and response.json()["revision"] == 2, response.text
+
+
+def test_zero_is_refused_without_a_cut_length_too(etk_api):
+    client, _sessions, card = etk_api
+    _as({"techcards": "view", "etksizes": "edit"})
+    response = client.patch(_url(card), json={"version": 1, "strip_front_mm": "0"})
+    assert response.status_code == 422 and response.json()["detail"] == "Зачистка начала (сторона А): число от 0,01 до 999,99 мм"

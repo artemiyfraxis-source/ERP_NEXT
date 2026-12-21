@@ -6344,13 +6344,56 @@ def _unprinted_marks_warning(config: Mapping[str, Any], operations: Sequence[Map
             "их не печатает и не наклеивает — выберите материал меток в генераторе и пересохраните вход.")
 
 
+# The generator screen's own warnings (L07, 21.12.2026): what only the form can check — a wire outside its contact's
+# range, an operation the form leaves out for want of a card — sent with the config under this key and written into
+# `document.warnings` as they are, so «Выпустить ЭТК» of the sheet and `/issue` demand the same decisions as the
+# generator's «Проверка». The key lives in the stored generator input (`inputs`), so an automatic rebuild
+# (`etk_derive`) gives the same list; `build_config` does not keep it. A config without the key (every card built
+# before) builds exactly as before.
+FORM_WARNINGS_KEY = "formWarnings"
+FORM_WARNINGS_LIMIT = 200
+FORM_WARNING_CHARS = 1000
+# An operation the generator leaves out of the ETK because it has no card (L07): never accepted «как есть» — the ETK
+# would lose the whole operation; the wording is shared with `frontend/src/tcGenCheck.ts` (`opWithoutCardWarning`).
+OPERATION_WITHOUT_CARD = "Операция без карточки"
+
+
+def _form_warnings(config: Mapping[str, Any]) -> list[str]:
+    raw = config.get(FORM_WARNINGS_KEY)
+    if not isinstance(raw, list):
+        return []
+    found: list[str] = []
+    for item in raw[:FORM_WARNINGS_LIMIT]:
+        text = str(item).strip()[:FORM_WARNING_CHARS] if isinstance(item, str) else ""
+        if text and text not in found:
+            found.append(text)
+    return found
+
+
 def build_etk(
     config: Mapping[str, Any], cards: Sequence[OperationCardTemplate], *,
     operation_library_commit: str = "",
     technology_source: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return an immutable document snapshot suitable for ProjectTechcard.rebuild. `operation_library_commit` — only a
-    provenance label in `source` (documents built from the SUPPLYMAP library carry its commit); empty — none."""
+    provenance label in `source` (documents built from the SUPPLYMAP library carry its commit); empty — none. The
+    generator screen's warnings (`FORM_WARNINGS_KEY`) are appended to `warnings` after the builder's own."""
+    if FORM_WARNINGS_KEY not in config:
+        return _build_etk(config, cards, operation_library_commit=operation_library_commit,
+                          technology_source=technology_source)
+    form = _form_warnings(config)
+    document = _build_etk({key: value for key, value in config.items() if key != FORM_WARNINGS_KEY}, cards,
+                          operation_library_commit=operation_library_commit, technology_source=technology_source)
+    own = [str(item) for item in document.get("warnings") or []]
+    document["warnings"] = [*own, *(text for text in form if text not in own)]
+    return document
+
+
+def _build_etk(
+    config: Mapping[str, Any], cards: Sequence[OperationCardTemplate], *,
+    operation_library_commit: str = "",
+    technology_source: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     config = _coax_finishing_config(_coax_quantity_config(config))
     if _coax(config).get("lengthBasis") == "finished":
         coax = dict(_coax(config))
