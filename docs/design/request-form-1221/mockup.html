@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Оформить заявку — макет 21.12</title>
+<style>
+:root{--background:#f7fafa;--foreground:#001a18;--card:#fff;--primary:#00b09b;--accent:#f0f1f5;--muted:#5f6b85;--border:#e2e4ea;--danger:#b91c1c;--bad-bg:#fde8e8;--ok-bg:#e3f5f1;font-family:"Open Sans",-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:var(--foreground);background:var(--background)}
+*{box-sizing:border-box}body{margin:0;display:grid;grid-template-columns:240px 1fr;min-height:100vh}
+aside{background:var(--card);border-right:1px solid var(--border);padding:16px 12px;font-size:13px}aside b{font-size:18px;letter-spacing:.06em}aside p{margin:6px 8px}aside .on{background:#e3f5f1;border-radius:6px;padding:4px 8px;color:#00806f;font-weight:600}
+main{padding:24px 34px;min-width:0}h1{font-size:22px;margin:8px 0 16px;font-weight:600}
+.banner{padding:10px 14px;border-radius:8px;background:var(--ok-bg);font-size:13px;margin-bottom:12px}
+.panel{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 20px}
+.panel h2{font-size:15px;margin:0 0 12px;font-weight:600;display:flex;justify-content:space-between}.panel h2 span{font-size:12px;color:var(--muted);font-weight:400}
+.seg{display:inline-flex;background:#e9eeee;border-radius:10px;padding:3px;margin-bottom:12px;font-size:13px}.seg span{padding:6px 14px;border-radius:8px}.seg .on{background:#fff;color:#00806f;font-weight:600}
+.common{border:1px solid var(--border);border-radius:10px;padding:10px 12px}.common-title{font-size:13px;font-weight:700;margin-bottom:6px}.common-title span{font-weight:400;color:var(--muted)}
+.cgrid{display:grid;grid-template-columns:minmax(200px,1.5fr) minmax(180px,1.3fr) 140px 140px 104px auto;gap:4px 12px;align-items:start;font-size:12px;color:#3d4a5c}
+.cgrid label{display:grid;gap:3px}.f{height:32px;border:1px solid #cfd6d5;border-radius:6px;padding:0 9px;display:flex;align-items:center;font-size:13px;color:var(--foreground);background:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.f.ph{color:var(--muted)}.f.bad{border-color:var(--danger)}small{font-size:11px;color:var(--muted)}small.err{color:var(--danger)}
+.btn{height:32px;border:1px solid var(--border);border-radius:8px;background:#fff;padding:0 12px;font-size:13px;font-weight:600;display:inline-flex;align-items:center;white-space:nowrap;margin-top:17px}
+.hint{font-size:12px;color:var(--muted);margin:8px 0}
+.scroll{border:1px solid var(--border);border-radius:10px;background:#fff;overflow:auto}
+table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:13px}
+th{position:sticky;top:0;background:#f3f6f6;color:#3d4a5c;font-size:11px;font-weight:600;text-align:left;padding:6px;border-bottom:1px solid var(--border);line-height:1.2;vertical-align:bottom}
+td{border-bottom:1px solid var(--border);border-right:1px solid var(--border);padding:0 6px;height:30px;vertical-align:top;line-height:1.3}
+td>div{padding:6px 0}tbody tr:nth-child(even){background:#f8f9fb}
+td.num{text-align:right;font-variant-numeric:tabular-nums}td.dim{color:var(--muted)}
+td.bad{background:var(--bad-bg);box-shadow:inset 0 0 0 1px var(--danger);color:var(--danger)}
+td.no{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums;padding:0 4px 0 2px;white-space:nowrap}
+td.no .ic{display:inline-flex;width:20px;height:20px;align-items:center;justify-content:center;border-radius:4px;color:#8a95a8;margin-top:5px}
+td.no .n{display:inline-block;min-width:22px;margin-top:6px}
+tr.rowbad td.no .n{color:var(--danger);font-weight:700}
+td.name div{overflow-wrap:anywhere}
+.bar{display:flex;align-items:center;gap:16px;margin-top:8px;padding:9px 12px;border:1px solid var(--border);border-radius:10px;background:#fff;font-size:13px}
+.bar .err{color:var(--danger);font-weight:600}.bar .msg{color:var(--danger)}.sp{flex:1}
+.primary{height:34px;border:0;border-radius:8px;background:var(--primary);color:#fff;padding:0 16px;font-weight:600;font-size:13px}
+.select:after{content:"▾";float:right;color:#8a95a8}
+body.touch td{height:40px}body.touch td>div{padding:11px 0}body.touch .f{height:40px}
+</style></head>
+<body>
+<aside><b>FRAXIS</b><p style="margin-top:24px">Главная</p><p style="color:#5f6b85;font-size:11px;margin-top:18px">СНАБЖЕНИЕ</p><p class="on">Оформить заявку</p><p>Сегодня</p><p>Заявки</p><p>Запросы КП</p><p>Закупка</p></aside>
+<main>
+<h1>Оформить заявку</h1>
+<div id="banner"></div>
+<div class="panel"><h2>Новая заявка <span>* — обязательное поле</span></h2>
+<div class="seg"><span class="on">Вручную</span><span>Вставить из Excel</span><span>Из расчёта</span></div>
+<div class="common"><div class="common-title">Общее для всех позиций <span>— по умолчанию для строк; своё значение в строке главнее</span></div>
+<div class="cgrid" id="cgrid"></div></div>
+<p class="hint">Ctrl+V из Excel или Таблиц в любую ячейку · Enter — вниз, Tab — вправо · пустые «Док. качества» и «План. дата» берутся из шапки · до 100 позиций</p>
+<div class="scroll" id="scroll"><table><colgroup id="cols"></colgroup><thead><tr id="head"></tr></thead><tbody id="body"></tbody></table></div>
+<div class="bar" id="bar"></div>
+</div></main>
+<script>
+const q=new URLSearchParams(location.search);const state=q.get("state")||"empty";if(q.get("touch"))document.body.classList.add("touch");
+const COLS=[["no","№",68],["name","Наименование *",null],["type","Тип",112],["art","Артикул КД",96],["qty","Кол-во *",68],["unit","Ед. *",56],["qd","Док.<br>качества",88],["pd","План. дата",108],["link","Ссылка",76],["price","Цена",86],["vat","Цена<br>с НДС",86],["note","Примечание",112]];
+cols.innerHTML=COLS.map(c=>`<col${c[2]?` style="width:${c[2]}px"`:""}>`).join("");head.innerHTML=COLS.map(c=>`<th style="${["qty","price","vat"].includes(c[0])?"text-align:right":""}">${c[1]}</th>`).join("");
+const header={empty:["","","","","Нет"],excel:["621К.2","ЦАР — г. Москва, ул. 6-я Радиальная, д. 17","28.12.2026","","Нет"],hundred:["621К.2","ЦАР — г. Москва, ул. 6-я Радиальная, д. 17","28.12.2026","15.01.2027","Нет"],errors:["","","","","Нет"]}[state];
+const ph=["Номер проекта заказчика или внутренний","Выберите склад","дд.мм.гггг","дд.мм.гггг",""];
+const lab=["Проект *","Склад (куда доставить) *","Срок закупки","План. дата","Док. качества"];
+const sub=[header[0]?"Назначение: Коммерческий проект (заказ клиента)":"",header[1]?"":"",header[2]?"":"по умолчанию +7 дней, не раньше сегодня",header[3]?"":"по умолчанию +14 дней",""];
+const err=state==="errors"?["Выберите проект: заказчика или внутренний","Выберите склад","","",""]:["","","","",""];
+cgrid.innerHTML=lab.map((l,i)=>`<label>${l}<span class="f ${header[i]?"":"ph"} ${err[i]?"bad":""} ${i==1||i==4?"select":""}">${header[i]||ph[i]}</span>${err[i]?`<small class="err">${err[i]}</small>`:sub[i]?`<small>${sub[i]}</small>`:""}</label>`).join("")+`<span class="btn">Применить ко всем строкам</span>`;
+const N=["Разъём Molex Micro-Fit 3.0 вилка 2×6 конт. на кабель","Провод МГТФ 0,35 мм² белый","Кабель КСПВГ 4×0,5 экранированный","Трубка термоусадочная ТУТ 2:1 6/3 мм чёрная","Контакт обжимной Micro-Fit 3.0 гнездо 20–24 AWG, лужёный, на ленте","Стяжка нейлоновая 200×3,6 мм","Наконечник НШВИ 0,5–8","Хомут-липучка 12 мм × 5 м","Разъём FAKRA C (синий) гнездо на кабель RG174","Лента полиимидная 10 мм × 33 м"];
+let rows=[];const R=(o)=>Object.assign({name:"",type:"",art:"",qty:"",unit:"",qd:"",pd:"",link:"",price:"",vat:"",note:"",bad:{}},o);
+if(state==="empty")rows=[R({})];
+if(state==="errors")rows=[R({name:"Кабель КСПВГ 4×0,5 экранированный",bad:{qty:"Укажите количество",unit:"Укажите единицу"}})];
+if(state==="excel")rows=[R({name:"Excel А паяльник",qty:"1",unit:"шт",price:"120,50"}),R({name:"Excel А перчатки",qty:"2",unit:"шт"}),R({name:"Провод МГТФ 0,35 мм² белый",qty:"2,5",unit:"м",price:"1 200,50"}),R({name:"Разъём DB-9 вилка на кабель с кожухом",qty:"10",unit:"шт",price:"12 $",bad:{price:"«12 $» — не цена в рублях, нужна вида 120,50"}}),R({name:"Термоусадочная трубка 6/3 чёрная",qty:"много",bad:{qty:"«много» — не число, нужно вида 2,5",unit:"Укажите единицу"}}),R({name:"Кабель"+"ЭкранированныйМногожильныйСпециальногоИсполнения".repeat(3),qty:"1 000",unit:"м",price:"31,00",note:"по ТУ 16.К99-008"})];
+if(state==="hundred")rows=Array.from({length:100},(_,i)=>R({name:N[i%10],qty:`${i%7+1}${i%3?"":",5"}`,unit:i%3?"шт":"м",price:`${(i*37%900)+12},${String(i%100).padStart(2,"0")}`,note:i%4?"":"Срочно к сборке КБ"+(i%9+1),pd:i%5?"":"20.01.2027"}));
+const show=(r,k)=>r[k]||(k==="type"&&r.name?"<span style='color:#8a95a8'>Комплектующие</span>":k==="qd"&&r.name?"<span style='color:#8a95a8;white-space:nowrap'>Нет (шапка)</span>":"");
+body.innerHTML=rows.map((r,i)=>`<tr class="${Object.keys(r.bad).length?"rowbad":""}">${COLS.map(([k])=>{if(k==="no")return `<td class="no"><span class="ic" title="Копия строки">⎘</span><span class="ic" title="Убрать строку">✕</span><span class="n">${i+1}</span></td>`;
+const cls=[["qty","price","vat"].includes(k)?"num":"",k==="name"?"name":"",r.bad[k]?"bad":""].join(" ");return `<td class="${cls}" title="${r.bad[k]||""}"><div>${show(r,k)}</div></td>`}).join("")}</tr>`).join("");
+const bad=rows.map((r,i)=>[i,r]).filter(([,r])=>Object.keys(r.bad).length);
+const sendN=rows.filter(r=>r.name).length;
+const first=bad[0];const fk=first&&Object.keys(first[1].bad)[0];const lbl={qty:"Кол-во",unit:"Ед.",price:"Цена"};
+bar.innerHTML=`<span>Позиций: <b>${rows.length}</b> из 100</span>`+(bad.length?`<span class="err">${bad.length===1?"1 позиция":bad.length+" позиции"} с ошибкой</span><span class="msg">строка ${first[0]+1}, ${lbl[fk]}: ${first[1].bad[fk]}</span><span style="color:var(--danger);font-weight:600">К первой</span>`:"")+`<span class="sp"></span><span class="btn" style="margin:0">+ Добавить строку</span><button class="primary">${sendN?`Оформить ${sendN} ${sendN===1?"позицию":sendN<5?"позиции":"позиций"}`:"Оформить"}</button>`;
+if(state==="excel")banner.innerHTML=`<div class="banner">Вставлено позиций: 6. Не перенесены — задаются в шапке: Назначение, Цель, Точка отгрузки, Срок закупки, Категория. В «Кол-во» единица отделена: «2,5м», «10 шт».</div>`;
+const sc=document.getElementById("scroll");sc.style.maxHeight=`calc(100vh - ${sc.getBoundingClientRect().top+70}px)`;
+</script></body></html>

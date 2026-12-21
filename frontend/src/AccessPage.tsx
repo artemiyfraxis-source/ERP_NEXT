@@ -5,6 +5,7 @@ import { accessApi, type AccessLevel, type AccessMode, type AccessOverview, type
 import { useLeaveAsk, useUnsavedGuard } from "./EditSection";
 import { BLOCKS, NAV } from "./navigation";
 import { useCollapsedGroups } from "./useCollapsedGroups";
+import "./AccessPage.css";
 
 /** NAV-ACCESS «Доступы» (SUPPLYMAP Portal.gs portalAccessGet/portalAccessSave, PortalApp.html openAccessHub and the
  *  per-person «Доступ» of «Сотрудники»): the level × section matrix and personal exceptions that are stronger than the
@@ -30,7 +31,9 @@ const ACCESS_TAB_LABELS: Record<string, string> = {
   erpref: "База данных — справочники",
   erptctpl: "База данных — шаблоны техкарт",
   tcgen: "Генератор техкарт в проектах",
-  shipping_goods: "Приёмка с производства — складские действия",
+  // Два права отгрузки читались по названию экрана «Приёмка с производства» (проход 21.12, ADM-10): имя права, как в журнале.
+  shipping: "Отгрузка — данные отправок (менеджер)",
+  shipping_goods: "Отгрузка — складские действия",
   // Два права на одном экране «Комплектация и выдача» и два экрана «Оборудование» — по названию экрана их не отличить
   // (проход по администрированию 08.12, ADMIN-09): имя права, а не экрана.
   fulfillment: "Комплектация — набор (резерв)",
@@ -39,9 +42,21 @@ const ACCESS_TAB_LABELS: Record<string, string> = {
   production: "Планирование и производственный план",
 };
 
+/** «Печать документов» and «Сканирование документов» (owner 02.11 took them out of the regular matrix, 21.12 gave them a
+ *  block of their own): the same stored rights the server checks, shown apart so a narrowing is never an accident. */
+const DOCUMENT_KEYS = ["print", "scan"];
+const DOCUMENTS_TITLE = "Документы: печать и сканирование";
+const DOCUMENTS_HINT = "Печать чертежей, документов и маркировки (этикетки на проводе), задания сканеру. Сохраняется вместе с матрицей, права те же, что проверяет сервер.";
+/** `print` also gates the marking-label print (Godex, workflows/marking_labels.py): the row says so. */
+const DOCUMENT_LABELS: Record<string, string> = { print: "Печать документов и маркировки" };
+
+function documentSections(sections: AccessOverview["sections"]): Section[] {
+  return sections.filter(({ key }) => DOCUMENT_KEYS.includes(key)).sort((a, b) => DOCUMENT_KEYS.indexOf(a.key) - DOCUMENT_KEYS.indexOf(b.key)).map((section) => ({ ...section, label: DOCUMENT_LABELS[section.key] ?? section.label, group: DOCUMENTS_TITLE, apiLabel: section.label }));
+}
+
 /** Presentation only: keys and complete stored rows remain untouched when permissions are saved. */
 function sectionsForDisplay(sections: AccessOverview["sections"]): Section[] {
-  return uniqueLabels(sections.filter(({ key }) => key !== "print" && key !== "scan").map((section) => {
+  return uniqueLabels(sections.filter(({ key }) => !DOCUMENT_KEYS.includes(key)).map((section) => {
     const parent = PARENT_SECTIONS[section.key];
     const owner = parent ?? section.key;
     const screens = NAV.filter((item) => !item.fullAccessOnly
@@ -224,6 +239,7 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
     matrixCell(matrix[level], section) !== matrixCell(data?.matrix[level], section);
   const matrixDirty = data !== null && editable.some((level) => data.sections.some((section) => cellChanged(level.key, section.key)));
   const sections = sectionsForDisplay(data?.sections ?? []);
+  const documents = documentSections(data?.sections ?? []);
   const personalDirty = !!person && !sameAccess(personal, person.access);
   // Leaving with unsaved cells (another section of the menu, closing the tab) or switching person asks first.
   useUnsavedGuard(matrixDirty || personalDirty, "Доступы", ACCESS_SCOPE);
@@ -302,6 +318,11 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
             return changed > 0 ? <> · <span className="access-dirty-note">{changed} не сохранено</span></> : null;
           }} emptyText="Разделов нет" />
       </div>
+      {documents.length > 0 && <div className="access-docs">
+        <h2>{DOCUMENTS_TITLE}</h2>
+        <p className="page-sub">{DOCUMENTS_HINT}</p>
+        <DataTable label="Печать и сканирование документов" rows={documents} rowKey={(section) => section.key} columns={matrixColumns} compactBelow={10} emptyText="Разделов нет" />
+      </div>}
       <div className={matrixDirty ? "form-actions access-savebar dirty" : "form-actions access-savebar"}>
         <button className="primary small" disabled={busy || !matrixDirty} onClick={() => void saveLevels()}>Сохранить доступы уровней</button>
         <button className="secondary small" disabled={busy || !matrixDirty} onClick={() => setMatrix(data.matrix)}>Отменить правки</button>
@@ -328,6 +349,10 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
       </div>
       {person && personLevel ? <>
         <DataTable label={`Исключения: ${person.name}`} rows={sections} rowKey={(section) => section.key} columns={personColumns(personLevel)} groupBy={(section) => section.group} />
+        {documents.length > 0 && <div className="access-docs">
+          <h2>{DOCUMENTS_TITLE}</h2>
+          <DataTable label={`Исключения, документы: ${person.name}`} rows={documents} rowKey={(section) => section.key} columns={personColumns(personLevel)} compactBelow={10} emptyText="Разделов нет" />
+        </div>}
       </> : <p className="page-sub">Исключения нужны, чтобы дать человеку раздел, закрытый его уровню, или отнять открытый.</p>}
     </article>}
   </section>;
