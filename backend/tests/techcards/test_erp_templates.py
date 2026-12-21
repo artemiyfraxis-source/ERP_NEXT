@@ -143,7 +143,7 @@ def test_seed_updates_its_own_template_but_keeps_one_a_person_saved(operation_li
     draft = operation_library_api.post("/api/techcards/template-sheets/drafts", json={"template_id": "erp-card"}).json()
     rows = changed["rows"]
     rows[10] = ["Операция", "1", "Правка технолога", "", "", "", "КД"]
-    operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": rows})
+    operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": rows, "base_updated_at": draft["updatedAt"]})
     saved = operation_library_api.post(f"/api/techcards/template-sheets/drafts/{draft['id']}/save",
                                        json={"title": "ERP_CARD | Операция"})
     assert saved.status_code == 200, saved.text
