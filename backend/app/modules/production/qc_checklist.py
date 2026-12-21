@@ -34,6 +34,11 @@ _OTK_OWN = re.compile(r"(?<![А-ЯЁа-яё])ОТК(?![А-ЯЁа-яё])|[Пп]р
 _LABEL = re.compile(r"^\s*([А-ЯЁ][А-ЯЁ\- ]{0,60}?)\s*(?:\([^)]{0,80}\))?\s*:")
 _LABEL_VISUAL = re.compile(r"ВИЗУАЛЬН")
 _LABEL_DIMENSIONS = re.compile(r"ИНСТРУМЕНТАЛЬН|ИЗМЕРИТЕЛЬН")
+# Пункт «размеров» ЭТК про надпись/этикетку/печать — это проверка маркировки, числом его не измерить.
+# Слова целиком: «печатная плата», «отпечаток» маркировкой не считаются. В маркировку уходит только пункт БЕЗ допуска.
+_MARKING_POINT = re.compile(r"(?<![а-яё])(?:печат(?:ь|и|ью|ей)|этикет\w*|маркиров\w*|надпис\w*|текст(?:ы|ов|а)?|шрифт\w*|читаем\w*)(?![а-яё])",
+                            re.IGNORECASE)
+_TITLE_LIMIT = 90
 _MAGNIFIER = re.compile(r"^лупа(?:\s+изм\.?)?(?:\s*(\d+)\s*[×xх])?\s*(?:\(.*\))?$", re.IGNORECASE)
 
 
@@ -79,6 +84,20 @@ def _operations(items: Sequence[Mapping[str, Any]]) -> str:
         if match and match[1] not in numbers:
             numbers.append(match[1])
     return f"ЭТК оп. {', '.join(numbers)}" if numbers else ""
+
+
+def _title(text: str, taken: set[str]) -> str:
+    """Название строки одного размера — шаг ЭТК без допуска, впереди «Размер:»; одинаковые различаются номером."""
+    text = " ".join(text.split())
+    if len(text) > _TITLE_LIMIT:
+        text = text[:_TITLE_LIMIT].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    title = f"Размер: {text}" if text else "Размер"
+    candidate, number = title, 1
+    while candidate in taken:
+        number += 1
+        candidate = f"{title} ({number})"
+    taken.add(candidate)
+    return candidate
 
 
 def _source(*parts: str) -> str:
@@ -195,7 +214,10 @@ def checklist_points(facts: ChecklistFacts, stored: Sequence[str] = ()) -> Check
     остаются прежними, и то, что среди них есть, во «Контроле исполнителя» не повторяется."""
     rows, executor = _rows(facts)
     executor = [point for point in executor if not any(point in text for text in stored)]
-    return ChecklistPoints({row["kind"]: list(row.get("points") or [row["criterion"]]) for row in rows}, executor)
+    several = {kind for kind in {row["kind"] for row in rows} if sum(1 for row in rows if row["kind"] == kind) > 1}
+    # У вида с несколькими строками (по строке на размер) пункты — у самой строки: критерий строки и есть её пункт.
+    return ChecklistPoints({row["kind"]: list(row.get("points") or [row["criterion"]]) for row in rows
+                            if row["kind"] not in several}, executor)
 
 
 def _rows(facts: ChecklistFacts) -> tuple[list[dict[str, Any]], list[str]]:
@@ -221,31 +243,42 @@ def _rows(facts: ChecklistFacts) -> tuple[list[dict[str, Any]], list[str]]:
                          tools=", ".join(instruments(visual.get("tools") or ())) or "—", required=True))
 
     items = otk_items(dimension_steps)
+    marking_points = [item for item in items if not str(item.get("tolerance") or "").strip()
+                      and not _LABEL_DIMENSIONS.search(_control_label(item))
+                      and _MARKING_POINT.search(str(item.get("text") or ""))]
+    items = [item for item in items if item not in marking_points]
     # «Измерить» без допуска в тексте, но с меткой «ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ», — тоже измеряемый пункт; проверка не теряется.
     measured = [item for item in items if str(item.get("tolerance") or "").strip()
                 or _LABEL_DIMENSIONS.search(_control_label(item))]
     # План размеров без шагов ЭТК вовсе или с шагами без допуска — строка «норма не установлена» (порог не придумывается);
-    # а если все его шаги ушли в осмотр или к исполнителю, строки без нормы нет.
-    unnormed = dimensions is not None and (bool(items) or not (dimensions.get("items") or ()))
-    if measured or facts.length_mm or unnormed:
-        if measured:
-            points = _points(measured)
-        elif facts.length_mm:
-            points = [f"длина {number_text(facts.length_mm, 0)} мм, допуск по КД"]
-        else:
-            points = [NO_NORM]
+    # а если все его шаги ушли в осмотр, к исполнителю или в маркировку, строки без нормы нет.
+    unnormed = dimensions is not None and (bool(items) or not (dimensions.get("items") or ()) and not marking_points)
+    dimension_tools = ", ".join(instruments((dimensions or {}).get("tools") or ())) or "рулетка, линейка, штангенциркуль"
+    dimension_source = _source("КД", _operations(items), str((dimensions or {}).get("method") or ""))
+    if measured:
+        # Один допуск — одна строка и одно измеренное число: «мм» одного поля на 9 пунктов не говорит, что измерено.
+        titles: set[str] = set()
+        by_point: dict[str, Mapping[str, Any]] = {}
+        for item in measured:
+            if _item_text(item):
+                by_point.setdefault(_item_text(item), item)
+        for point, item in by_point.items():
+            shown = point.replace("; ", ", ")
+            rows.append(dict(kind="dimensions", title=_title(str(item.get("text") or ""), titles), criterion=shown,
+                             points=[shown], source=dimension_source, tools=dimension_tools, required=True))
+    elif facts.length_mm or unnormed:
+        points = [f"длина {number_text(facts.length_mm, 0)} мм, допуск по КД"] if facts.length_mm else [NO_NORM]
         rows.append(dict(kind="dimensions", title="Размеры", criterion="; ".join(points), points=points,
-                         source=_source("КД", _operations(items), str((dimensions or {}).get("method") or "")),
-                         tools=", ".join(instruments((dimensions or {}).get("tools") or ())) or "рулетка, линейка, штангенциркуль",
-                         required=True))
+                         source=dimension_source, tools=dimension_tools, required=True))
 
-    if facts.marks or facts.factory_number:
+    if facts.marks or facts.factory_number or marking_points:
         texts = [str(mark.get("text") or "").strip() for mark in facts.marks if str(mark.get("text") or "").strip()]
         parts = ([f"заводской номер {facts.factory_number} на этикетке, читается"] if facts.factory_number else [])
         parts += [f"надпись «{text}» по ЭТК, читается" for text in dict.fromkeys(texts) if "{№" not in text]
+        parts += _points(marking_points)
         parts = parts or ["метки по ЭТК, читаются"]
         rows.append(dict(kind="marking", title="Маркировка", criterion="; ".join(parts), points=parts,
-                         source=_operations(facts.marks) or "ЭТК",
+                         source=_operations([*facts.marks, *marking_points]) or "ЭТК",
                          tools="скан QR этикетки" if facts.factory_number else "—", required=True))
 
     vswr = _vswr_row(facts, plans.get("vswr"))
