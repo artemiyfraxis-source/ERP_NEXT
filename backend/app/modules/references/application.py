@@ -60,6 +60,9 @@ class TechOperationRepository(Protocol):
     def get(self, record_id: UUID) -> TechOperationRecord | None: ...
     def save(self, record: TechOperationRecord) -> None: ...
     def delete(self, record_id: UUID) -> None: ...
+    def deleted_event(self, event_id: UUID) -> dict | None: ...
+    def was_restored(self, event_id: UUID) -> bool: ...
+    def deleted_events(self, limit: int) -> list: ...
     def deleted_mirror_records(self, records: tuple[TechOperationRecord, ...]) -> tuple[TechOperationRecord, ...]: ...
     def lock_identity(self, scope: str, key: str) -> None: ...  # held until the transaction ends (REFA-01)
     def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset()) -> dict[str, int]: ...
@@ -1621,20 +1624,42 @@ def delete_equipment(record_id: UUID, actor: Actor, now: datetime, uow: UnitOfWo
     return delete_record(record_id, actor, now, uow, equipment_only=True)
 
 
-def usage_keys(record: TechOperationRecord, siblings: int = 0) -> tuple[list[str], list[str]]:
-    """What other modules read the record by: (article / mark, name). A монтажный wire is read by its mark, shared by the
-    colours of the mark — while other colours stay, the mark is theirs and only the colour row's own text is the key."""
+_ARTICLE_CELL = re.compile(r"артикул|article|part.?n(?:o|um)|партномер", re.IGNORECASE)
+
+
+def usage_keys(record: TechOperationRecord, holders: int = 0) -> tuple[list[str], list[str]]:
+    """What other modules read the record by: (articles / mark, names). EVERY identifying article of the row counts — a
+    cell named like an article (reel, bag, maker, supplier…) — and the mark of a cable. While another row holds the same
+    mark (another colour, another base) the mark is theirs too: only the row's own text is its key then."""
     fields = record.fields
-    if record.tab in TERMINAL_TABS:
-        return [str(fields.get("terArticle") or "")], []
-    if record.tab == TechOperationTab.COAX:
-        return [str(fields.get("coaxArticle") or fields.get("Артикул") or "")], []
+    articles = [str(value) for name, value in fields.items() if _ARTICLE_CELL.search(str(name)) and str(value or "").strip()]
     if record.tab in CABLE_TABS:
         mark = cable_mark(record)
-        return ([] if siblings else [mark]), ([record.display_text] if siblings else [])
+        return ([*articles] if holders else [mark, *articles]), ([record.display_text] if holders else [])
     if record.tab in MATERIAL_TABS:
-        return [str(fields.get("Артикул") or "")], [str(fields.get("Наименование") or "")]
-    return [], []
+        return articles, [str(fields.get("Наименование") or "")]
+    return articles, []
+
+
+def _mark_holders(record: TechOperationRecord, uow: UnitOfWork) -> list[TechOperationRecord]:
+    """The other rows of the record's mark in ANY cable base (the structure of a mark is shared across them)."""
+    key = cable_key(cable_mark(record))
+    if record.tab not in CABLE_TABS or not key:
+        return []
+    return [other for other in uow.tech_operations.list(tab=CABLE_TABS, query="", limit=100_000)
+            if other.id != record.id and cable_key(cable_mark(other)) == key]
+
+
+def _deleted_details(record: TechOperationRecord, reason: str) -> dict:
+    """Everything `restore_record` needs to bring the row back exactly (same id, cells, journal columns)."""
+    return {
+        "record_id": str(record.id), "tab": record.tab.value, "display_text": record.display_text,
+        "normalized_search": record.normalized_search, "sort_key": record.sort_key, "source_sheet": record.source_sheet,
+        "mirror_key": record.mirror_key, "edited_in_erp": record.edited_in_erp, "fields": dict(record.fields),
+        "equipment_model_id": str(record.equipment_model_id) if record.equipment_model_id else None,
+        "material_group": record.material_group, "classification_status": record.classification_status,
+        "cable_kind": record.cable_kind, "ter_kind": record.ter_kind, "reason": reason,
+    }
 
 
 def delete_record(record_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork, reason: str = "",
@@ -1642,14 +1667,14 @@ def delete_record(record_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork,
                   find_usages: Callable[[TechOperationRecord, list[str], list[str]], list[str]] | None = None) -> TechOperationRecord:
     """Удаляет строку таблицы «Базы данных» (владелец 20.10.2026: слитые дубли БД.КОАКС не должны висеть на экране).
     Всё в одной транзакции: строка уходит, а в журнал пишется `references.record_deleted` с её полной старой записью —
-    по нему строку можно восстановить. Ссылки по имени (партии, комплекты, техкарты) здесь не проверяются — это дело
-    вызывающего: он решает, можно ли удалять.
+    по нему `restore_record` возвращает строку. Ссылки по имени (партии, комплекты, техкарты) здесь не проверяются — это
+    дело вызывающего: он решает, можно ли удалять. Файлов хранилища удаление не трогает.
 
     `user_delete` — удаление человеком с экрана (владелец 21.12.2026: ошибочную запись можно удалить, только если её
     нигде не используют): только таблицы `USER_DELETABLE_TABS`, а `find_usages(запись, артикулы, названия)` обязателен и
     отвечает словами, где запись используется; используемая запись не удаляется. Структура монтажного провода, у
-    которого не осталось других цветов, уходит вместе с последней строкой (её значения — в журнале); у коаксиального
-    кабеля с карточкой запись остаётся — карточку вместе с ней не удаляют."""
+    которого не осталось других строк марки ни в одной кабельной базе, уходит вместе с последней строкой (её значения и
+    данные сечения — в журнале); у коаксиального кабеля с карточкой запись остаётся — карточку вместе с ней не удаляют."""
     if user_delete and find_usages is None:
         raise RuntimeError("Удаление с экрана без проверки, где запись используется, не допускается")
     with uow:
@@ -1660,34 +1685,94 @@ def delete_record(record_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork,
         if user_delete:
             if record.tab not in USER_DELETABLE_TABS:
                 raise ReferenceValidationError("В этой таблице записи не удаляются")
-            siblings = len(wire_siblings(record, uow))
-            ids, names = usage_keys(record, siblings)
+            holders = _mark_holders(record, uow)
+            ids, names = usage_keys(record, len(holders))
             places = list(find_usages(record, ids, names))
-            wire = None
-            if record.tab == TechOperationTab.CAB_COAX and cable_key(cable_mark(record)):
-                card, exact = card_for(cable_key(cable_mark(record)), {item.name_key: item for item in uow.cable_structure.cards()})
+            mark = cable_mark(record)
+            if holders and mark:
+                of_mark = list(find_usages(record, [mark], []))
+                if any(place.startswith("склад: партии") for place in of_mark):
+                    places.append(f"на складе есть партии марки «{mark}» — цвет по партии определить нельзя")
+                places += [place for place in of_mark if not place.startswith("склад: партии")
+                           and place not in places]
+                if of_mark and not any("цвет" in place for place in places):
+                    places.append(f"марка «{mark}» используется, а цвет по месту использования определить нельзя")
+            if record.tab == TechOperationTab.CAB_COAX and cable_key(mark):
+                card, exact = card_for(cable_key(mark), {item.name_key: item for item in uow.cable_structure.cards()})
                 if card is not None and exact:
                     places.append(f"карточка коаксиального кабеля «{card.name}»")
             if places:
                 raise ReferenceValidationError(
                     "Запись используется, удалить её нельзя: " + "; ".join(places)
                     + ". Сначала уберите её оттуда или исправьте саму запись")
-            if record.tab == TechOperationTab.WIRE and not siblings and cable_key(cable_mark(record)):
-                wire = uow.cable_structure.hookup(normalized_cable_key(cable_mark(record)))
+            wire = None
+            if record.tab in CABLE_TABS and not holders and cable_key(mark):
+                wire = uow.cable_structure.hookup(normalized_cable_key(mark))
             if wire is not None:
+                gauge = next((item for item in uow.cable_structure.gauges() if item.id == wire.gauge_id), None)
                 structure = {"hookup_wire": {
-                    "id": str(wire.id), "mark": wire.mark, "series": wire.series, "gauge_id": str(wire.gauge_id),
-                    "insulation": wire.insulation, "outer_d_mm": str(wire.outer_d_mm), "voltage_v": wire.voltage_v,
+                    "id": str(wire.id), "mark": wire.mark, "mark_key": wire.mark_key, "series": wire.series,
+                    "gauge_id": str(wire.gauge_id), "insulation": wire.insulation,
+                    "outer_d_mm": None if wire.outer_d_mm is None else str(wire.outer_d_mm), "voltage_v": wire.voltage_v,
                     "temp_min_c": wire.temp_min_c, "temp_max_c": wire.temp_max_c,
                     "conductor_material": wire.conductor_material,
-                    "insulation_thickness_mm": str(wire.insulation_thickness_mm)}}
+                    "insulation_thickness_mm": None if wire.insulation_thickness_mm is None else str(wire.insulation_thickness_mm),
+                    "gauge": None if gauge is None else {
+                        "awg": gauge.awg, "section_mm2": str(gauge.section_mm2),
+                        "conductor_d_mm": None if gauge.conductor_d_mm is None else str(gauge.conductor_d_mm)}}}
                 uow.cable_structure.delete_hookup(wire.id)
         uow.tech_operations.delete(record_id)
-        _audit("references.record_deleted", actor, now, {
-            "record_id": str(record.id), "tab": record.tab.value, "display_text": record.display_text,
-            "sort_key": record.sort_key, "source_sheet": record.source_sheet, "mirror_key": record.mirror_key,
-            "edited_in_erp": record.edited_in_erp, "fields": dict(record.fields), "reason": reason, **structure,
-        }, uow)
+        _audit("references.record_deleted", actor, now, {**_deleted_details(record, reason), **structure}, uow)
+        uow.commit()
+    return record
+
+
+def restore_record(event_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork) -> TechOperationRecord:
+    """«Вернуть запись»: создаёт удалённую строку заново по событию `references.record_deleted` — тот же id, те же ячейки,
+    структура провода с сечением. Строка, уже стоящая на месте (или запись с таким же артикулом), и второй возврат того же
+    события — отказ словами. Пишет `references.record_restored`; зеркало видит живую строку (она сильнее надгробия)."""
+    with uow:
+        found = uow.tech_operations.deleted_event(event_id)
+        if found is None:
+            raise LookupError("Событие удаления не найдено")
+        details = found
+        if uow.tech_operations.was_restored(event_id):
+            raise ReferenceValidationError("Эту запись уже вернули")
+        try:
+            tab = TechOperationTab(details["tab"])
+        except (KeyError, ValueError):
+            raise ReferenceValidationError("Это удаление не относится к записям базы данных") from None
+        record_id = UUID(details["record_id"])
+        if uow.tech_operations.get(record_id) is not None:
+            raise ReferenceValidationError("Запись с этим номером уже есть в базе")
+        record = TechOperationRecord(
+            id=record_id, tab=tab, display_text=details["display_text"], normalized_search=details.get("normalized_search", ""),
+            source_sheet=details["source_sheet"], sort_key=details["sort_key"], fields=dict(details["fields"]),
+            mirror_key=details.get("mirror_key", ""), edited_in_erp=True,
+            equipment_model_id=UUID(details["equipment_model_id"]) if details.get("equipment_model_id") else None,
+            material_group=details.get("material_group", ""), classification_status=details.get("classification_status", ""))
+        if not record.normalized_search:
+            record = replace(record, normalized_search=_search_text(record))
+        _check_unique(tab, record.fields, uow)
+        uow.tech_operations.save(record)
+        wire = details.get("hookup_wire")
+        if wire and uow.cable_structure.hookup(wire["mark_key"]) is None:
+            gauges = uow.cable_structure.gauges()
+            gauge_id = UUID(wire["gauge_id"])
+            if not any(item.id == gauge_id for item in gauges):
+                old = wire.get("gauge") or {}
+                uow.cable_structure.save_gauge(WireGauge.create(
+                    id=gauge_id, awg=old.get("awg") or "", section_mm2=old.get("section_mm2"),
+                    conductor_d_mm=old.get("conductor_d_mm") or "", position=len(gauges)))
+            uow.cable_structure.save_hookup(HookupWire.create(
+                id=UUID(wire["id"]), mark=wire["mark"], series=wire["series"], gauge_id=gauge_id,
+                insulation=wire.get("insulation", ""), outer_d_mm=wire.get("outer_d_mm"), voltage_v=wire.get("voltage_v"),
+                temp_min_c=wire.get("temp_min_c"), temp_max_c=wire.get("temp_max_c"),
+                conductor_material=wire.get("conductor_material", ""),
+                insulation_thickness_mm=wire.get("insulation_thickness_mm")), now)
+        _audit("references.record_restored", actor, now, {
+            "deleted_event_id": str(event_id), "record_id": str(record_id), "tab": tab.value,
+            "display_text": record.display_text}, uow)
         uow.commit()
     return record
 

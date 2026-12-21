@@ -760,6 +760,28 @@ it("«Удалить запись…» of a terminal window confirms, deletes an
   expect(await screen.findByText(/удалена/)).toBeInTheDocument();
 });
 
+it("«Удалённые записи» lists the deletions and «Вернуть запись» brings one back", async () => {
+  let listed = [{ event_id: "e1", occurred_at: "2026-12-21T10:00:00", actor: "Артемий", tab: "ter", display_text: "AUD-TEST-001", reason: "" }];
+  const restored: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path === "/api/references/tech-operations/deleted") return json({ items: listed });
+    if (path === "/api/references/tech-operations/restore" && init?.method === "POST") {
+      restored.push(JSON.parse(String(init.body)).event_id); listed = []; return json({ id: "t1", tab: "ter" });
+    }
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, records: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Удалённые записи" }));
+  expect(await screen.findByText("AUD-TEST-001")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть запись" }));
+  await waitFor(() => expect(restored).toEqual(["e1"]));
+  expect(await screen.findByText("Удалённых записей нет.")).toBeInTheDocument();
+});
+
 it("«Тип контакта» in the window is a choice of the list's words and stores the sheet's value", async () => {
   const patched: unknown[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {

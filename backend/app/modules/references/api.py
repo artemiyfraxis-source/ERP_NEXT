@@ -1170,6 +1170,36 @@ def delete_material_record(
     return {"id": str(record.id)}
 
 
+class RestoreRecordBody(BaseModel):
+    event_id: UUID
+
+
+@router.get("/tech-operations/deleted")
+def deleted_records(
+    _principal: Annotated[Principal, Depends(references_edit_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+) -> dict:
+    """Удалённые записи, которые ещё можно вернуть (последние 200)."""
+    with uow_factory() as uow:
+        events = uow.tech_operations.deleted_events(200)
+    return {"items": [{"event_id": str(event_id), "occurred_at": when.isoformat() if when else None, "actor": actor,
+                       "tab": details["tab"], "display_text": details.get("display_text", ""), "reason": details.get("reason", "")}
+                      for event_id, when, actor, details in events]}
+
+
+@router.post("/tech-operations/restore", dependencies=[Depends(refuse_api_tokens("Токен API не возвращает строки справочника."))])
+def restore_deleted_record(
+    body: RestoreRecordBody,
+    principal: Annotated[Principal, Depends(references_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+) -> dict:
+    """«Вернуть запись» из журнала удаления: строка встаёт заново с тем же номером и ячейками."""
+    from .application import restore_record
+    record = _run_edit(lambda: restore_record(body.event_id, principal.actor, now, uow_factory()))
+    return {"id": str(record.id), "tab": record.tab.value}
+
+
 @router.get("/tech-operations/crimp-codes")
 def crimp_code_list(
     _principal: Annotated[Principal, Depends(references_view_principal)],

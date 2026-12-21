@@ -23,7 +23,7 @@ import { COAX_CARD_ONLY, CoaxConnectors } from "./CoaxConnectors";
 import { StockLinksJournal } from "./StockLinksJournal";
 import { useReferenceRoundtrip } from "./ReferenceRoundtrip";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
-import { RecordDeleteWindow } from "./RecordDelete";
+import { DeletedRecordsWindow, RecordDeleteWindow } from "./RecordDelete";
 import { clearedInCopy, groupRecordFields } from "./recordFields";
 import { countLabel } from "./format";
 import { ReferenceTabsHeader } from "./ReferenceFrame";
@@ -179,6 +179,10 @@ function savedTab(): string {
 }
 
 /** Вкладки, где ошибочную запись можно удалить, если её нигде не используют (владелец 21.12.2026); сервер проверяет сам. */
+const TAB_TITLES: Record<string, string> = {
+  ter: "Терминалы", lug: "Наконечники", coax: "Коаксиальные разъёмы", prov: "Монтажные провода", cab_coax: "Коаксиальные кабели",
+  cab_multi: "Многожильные кабели", cab_lan: "Кабели Ethernet", mat: "Расходники", heat_shrink: "Термоусадка", cov: "Оболочки",
+};
 const DELETABLE_TABS = new Set<string>(["ter", "lug", "coax", "mat", "heat_shrink", "cov"]);
 
 export function ReferencesPage(props: { principal: Principal; initialTab?: DbTab }) {
@@ -251,6 +255,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const [notice, setNotice] = useState("");
   const [stockLog, setStockLog] = useState(false);
   // `moveTo` — база строки в окне правки («Перенести в …»: «Терминалы» ↔ «Наконечники»): смена переносит строку.
+  const [deletedOpen, setDeletedOpen] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const [editing, setEditing] = useState<{ id: string | null; values: Record<string, string>; moveTo?: TechOperationTab; copy?: number } | null>(null);
   const matTab = isMaterialTab(tab) ? tab : null;
@@ -753,6 +758,11 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       />;
     })()}
 
+    {canEdit && (DELETABLE_TABS.has(tab) || isCableTab(tab)) && <div className="db-deleted-link">
+      <button type="button" className="link-button" onClick={() => setDeletedOpen(true)}>Удалённые записи</button>
+    </div>}
+    {deletedOpen && <DeletedRecordsWindow tabTitle={(value) => TAB_TITLES[value] ?? value} close={() => setDeletedOpen(false)}
+      onRestored={async (message) => { setNotice(message); if (techTab) await loadTech(techTab); loadBases(); }} />}
     {techTab && <>
       {canEdit && editing && !isEquipmentTab(techTab) && (() => {
         // The record as the server has it now (read again after a refusal — the window merges it); a new one — blank.

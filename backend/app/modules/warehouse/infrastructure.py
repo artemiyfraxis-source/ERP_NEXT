@@ -1,6 +1,7 @@
 """SQLAlchemy adapters for warehouse stock lots."""
 
 from __future__ import annotations
+from app.shared.text_key import lock_text_keys
 
 from collections.abc import Callable
 from decimal import Decimal
@@ -932,6 +933,8 @@ class SqlAlchemyWarehouseRepository:
         return [(row.event_type, dict(row.details or {})) for row in rows]
 
     def add(self, lot: StockLot) -> None:
+        # a lot names a «База данных» record by text: serialised with that record's delete (app/shared/text_key.py)
+        lock_text_keys(self.session, (lot.article, lot.name, lot.maker_article, lot.supplier_article))
         incoming = _row(lot)
         stored = self.session.get(StockLotRow, lot.id)
         if stored is None:

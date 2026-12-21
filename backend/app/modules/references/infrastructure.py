@@ -805,6 +805,33 @@ class SqlAlchemyTechOperationRepository:
         self.session.flush()
         identity.prune_models(self.session)
 
+    def deleted_event(self, event_id):
+        row = self.session.get(AuditEventRow, event_id)
+        if row is None or row.event_type != "references.record_deleted" or not isinstance(row.details, dict) \
+                or row.details.get("tab") not in _TAB_VALUES:
+            return None
+        return dict(row.details)
+
+    def deleted_events(self, limit):
+        """The newest deletions of a record of the bases, not yet brought back: (event id, when, who, details)."""
+        restored = {details.get("deleted_event_id") for details in self.session.scalars(select(AuditEventRow.details).where(
+            AuditEventRow.event_type == "references.record_restored")) if isinstance(details, dict)}
+        found = []
+        for row in self.session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "references.record_deleted")
+                                        .order_by(AuditEventRow.occurred_at.desc(), AuditEventRow.id)):
+            if isinstance(row.details, dict) and row.details.get("tab") in _TAB_VALUES and str(row.id) not in restored:
+                found.append((row.id, row.occurred_at, row.actor_name, dict(row.details)))
+                if len(found) >= limit:
+                    break
+        return found
+
+    def was_restored(self, event_id):
+        for details in self.session.scalars(select(AuditEventRow.details).where(
+                AuditEventRow.event_type == "references.record_restored")):
+            if isinstance(details, dict) and details.get("deleted_event_id") == str(event_id):
+                return True
+        return False
+
     def deleted_mirror_records(self, records):
         """Deletion audit survives physical deletion and the equipment catalog cutover.
 

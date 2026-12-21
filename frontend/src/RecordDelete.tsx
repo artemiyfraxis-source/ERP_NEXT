@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { failureText, referencesApi } from "./api";
 import { PageWindow } from "./PageWindow";
 
@@ -71,5 +71,43 @@ export function RecordDeleteWindow({ id, name, onDeleted, close }: {
       <button type="button" className="primary danger" disabled={busy} onClick={() => void remove()}>{busy ? "Удаляю…" : "Удалить запись"}</button>
       <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
     </div>
+  </div></PageWindow>;
+}
+
+type DeletedItem = { event_id: string; occurred_at: string | null; actor: string; tab: string; display_text: string; reason: string };
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
+
+/** «Удалённые записи»: что удаляли, кто и когда; «Вернуть запись» ставит строку на место с тем же номером и ячейками. */
+export function DeletedRecordsWindow({ tabTitle, onRestored, close }: {
+  tabTitle: (tab: string) => string;
+  onRestored: (message: string) => Promise<void> | void;
+  close: () => void;
+}) {
+  const [items, setItems] = useState<DeletedItem[] | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+  const load = () => referencesApi.deletedRecords().then((result) => setItems(result.items), (reason) => { setItems([]); setError(failureText(reason, "Список удалённых записей не прочитан")); });
+  useEffect(() => { void load(); }, []);
+  async function restore(item: DeletedItem) {
+    if (busy) return;
+    setBusy(item.event_id); setError("");
+    try {
+      await referencesApi.restoreRecord(item.event_id);
+      await load();
+      await onRestored(`Запись «${item.display_text}» возвращена`);
+    } catch (reason) { setError(failureText(reason, "Запись не возвращена")); }
+    finally { setBusy(""); }
+  }
+  return <PageWindow label="Удалённые записи" size="m" close={close}><div className="panel">
+    <div className="manual-stock-head"><h2>Удалённые записи</h2>
+      <button type="button" className="rw-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></div>
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    {items === null ? <div className="empty" role="status">Загрузка…</div>
+      : items.length === 0 ? <div className="empty">Удалённых записей нет.</div>
+      : <table className="data-table" aria-label="Удалённые записи"><thead><tr><th>Запись</th><th>Таблица</th><th>Когда</th><th>Кто</th><th /></tr></thead>
+        <tbody>{items.map((item) => <tr key={item.event_id}>
+          <td><strong>{item.display_text || "—"}</strong></td><td>{tabTitle(item.tab)}</td><td>{when(item.occurred_at)}</td><td>{item.actor}</td>
+          <td><button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => void restore(item)}>Вернуть запись</button></td>
+        </tr>)}</tbody></table>}
   </div></PageWindow>;
 }
