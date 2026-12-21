@@ -694,7 +694,8 @@ def create_employee_route(
     except _STAFF_ERRORS as error:
         raise _staff_errors(error) from error
     # The PIN is shown once so the administrator can hand it over (owner: «все пины мне … заводить новых сам»).
-    return {"user": _employee(created.user, pin_set=True), "pin": created.pin}
+    # A password generated for a blank field is returned here once and nowhere else; a typed one is never echoed.
+    return {"user": _employee(created.user, pin_set=True), "pin": created.pin, "generated_password": created.password or None}
 
 
 @router.put("/staff/{user_id}")
