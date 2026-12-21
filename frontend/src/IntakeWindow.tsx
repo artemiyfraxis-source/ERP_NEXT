@@ -51,13 +51,17 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
   const confirmedKeys = useRef<Set<string>>(new Set());
   const total = round2(rows.reduce((sum, row) => sum + (parseDecimal(qty[keyOf(row)]) ?? 0), 0));
   const single = rows.length === 1;
+  // Число на кнопке — только когда все строки верны: «1.5 шт» / «-3 шт» на кнопке не показываем.
+  const allValid = rows.every((row) => !isQuantityError(checkQuantity(qty[keyOf(row)], { unit: row.unit, max: num(row.remaining) })));
+  const units = [...new Set(rows.map((row) => row.unit).filter(Boolean))];
+  const totalText = allValid ? ` · ${formatNumber(total)}${units.length === 1 ? ` ${units[0]}` : ""}` : "";
 
   function submit() {
     if (busy) return;
     const bad: Record<string, string> = {};
     for (const row of rows) {
       const checked = checkQuantity(qty[keyOf(row)], { unit: row.unit, max: num(row.remaining) });
-      if (isQuantityError(checked)) bad[keyOf(row)] = checked.error.startsWith("больше допустимого") ? `больше сданного: можно ${row.remaining}` : checked.error;
+      if (isQuantityError(checked)) bad[keyOf(row)] = checked.error.startsWith("больше допустимого") ? `больше остатка заказа: можно ${formatNumber(num(row.remaining))}` : checked.error;
     }
     setProblems(bad);
     if (Object.keys(bad).length) return;
@@ -119,7 +123,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
             <td className="num" title="Сдано цехом по заданиям и ещё не принято">{handedOf(row)}</td><td className="num">{leftOf(row)}</td>
             <td className="num"><input className={problems[key] ? "ship-qty invalid" : "ship-qty"} type="text" inputMode="decimal" autoComplete="off"
               aria-label={`Сколько принять ${row.project} ${row.item_index}`} aria-invalid={problems[key] ? true : undefined}
-              value={qty[key] ?? ""} onChange={(event) => setQty({ ...qty, [key]: event.target.value })} />
+              value={qty[key] ?? ""} onChange={(event) => { setQty({ ...qty, [key]: event.target.value }); if (problems[key]) setProblems((current) => Object.fromEntries(Object.entries(current).filter(([name]) => name !== key))); }} />
               {problems[key] && <small className="tone-danger ship-row-error" role="alert">{problems[key]}</small>}</td>
             <td><input className="intake-place" type="text" autoComplete="off" maxLength={255} aria-label={`Место хранения ${row.project} ${row.item_index}`}
               placeholder={row.location || "ячейка"} value={places[key] ?? ""} onChange={(event) => setPlaces({ ...places, [key]: event.target.value })} /></td>
@@ -128,7 +132,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
       </table>
       <div className="intake-window-actions">
         <label className="ship-inline">Дата приёмки<input type="date" aria-label="Дата приёмки" value={day} max={isoDay(new Date())} onChange={(event) => setDay(event.target.value)} /></label>
-        <button type="button" className="primary" disabled={busy} onClick={submit}>{busy ? "Принимаем…" : `Принять на склад · ${total} шт`}</button>
+        <button type="button" className="primary" disabled={busy} onClick={submit}>{busy ? "Принимаем…" : `Принять на склад${totalText}`}</button>
       </div>
     </section>
     {confirming && <BeyondConfirm items={confirming} total={total} cancel={() => setConfirming(null)}
