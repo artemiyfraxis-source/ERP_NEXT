@@ -98,10 +98,13 @@ def test_dry_run_writes_nothing_and_yes_reissues_under_the_new_code(env, capsys)
         "approver": {"name": "Костромин Василий", "position": ""},
         "agreed_vp": OLD_PEOPLE["agreed_vp"],
     }
-    printed = {item: client.get(f"/api/techcards/td-issues/{issue['id']}/print").json()
-               for item, issue in (("old", old), ("new", new))}
-    assert printed["new"]["card"] == printed["old"]["card"]  # тот же снимок
-    assert [row["change_no"] for row in printed["new"]["changes"]] == [0, 1]  # лист регистрации изменений
+    # Аннулированный прежний выпуск не печатается (обход 21.12, TC-05); снимок у нового тот же.
+    assert client.get(f"/api/techcards/td-issues/{old['id']}/print").status_code == 409
+    printed = client.get(f"/api/techcards/td-issues/{new['id']}/print").json()
+    with sessions() as session:
+        snapshots = {str(row.id): row.snapshot for row in session.scalars(select(TdIssueRow))}
+    assert snapshots[new["id"]] == snapshots[old["id"]]  # тот же снимок
+    assert [row["change_no"] for row in printed["changes"]] == [0, 1]  # лист регистрации изменений
     for item in ("02", "03", "04"):  # пропущенные и уже ЮТНВ не тронуты
         assert [(issue["org_code"], issue["status"]) for issue in _issues(client, cards[item]) if issue["status"] == "active"] == [
             ("ЮТНВ" if item == "04" else "ФРАК", "active")]

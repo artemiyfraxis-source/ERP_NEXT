@@ -262,8 +262,12 @@ export function TdIssuesPanel({ cardId, canEdit, revision }: { cardId: string; c
         </>}
         {mutable && selected.status === "active" && <button type="button" className="danger small" disabled={busy} onClick={() => setAnnulling(selected)}>Аннулировать</button>}
         <span className="td-spacer" />
-        {canPrint && <button type="button" className="secondary small" disabled={busy} onClick={() => void printWith(openTdKitPrint)}>Печать комплекта ТД</button>}
-        {canPrint && <button type="button" className="secondary small" disabled={busy} onClick={() => setRouteSheet(true)}>Сопроводительный лист</button>}
+        {/* Аннулированный выпуск не печатается: на печати он выглядел бы действующим (обход 21.12, TC-05). */}
+        {canPrint && selected.status === "annulled" && <span className="muted td-no-print" role="note">Выпуск аннулирован — не печатается</span>}
+        {canPrint && selected.status !== "annulled" && <>
+          <button type="button" className="secondary small" disabled={busy} onClick={() => void printWith(openTdKitPrint)}>Печать комплекта ТД (ЕСТД)</button>
+          <button type="button" className="secondary small" disabled={busy} onClick={() => setRouteSheet(true)}>Сопроводительный лист</button>
+        </>}
       </div>
     </div>}
     {form && <TdIssueWindow cardId={cardId} issue={form.issue} previous={issues?.[0] ?? null} isFirst={!issues?.length}

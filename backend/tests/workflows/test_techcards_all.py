@@ -232,6 +232,27 @@ def test_refresh_rebuilds_issued_etks_of_an_older_builder(state):
     assert refresh(state, actor=ACTOR, now=NOW, apply=True).done == []
 
 
+def test_refresh_keeps_the_generator_screen_warnings_and_the_wording_edition_of_the_input(state):
+    """L07: `formWarnings` / `etkWording` live in the card's input, not in `build_config` — the rebuild of an older ETK keeps them."""
+    generate(state, lambda payload: {"items": [
+        {"key": item["key"], "config": CONFIG, "error": "", "warnings": []} for item in payload["items"]
+    ]}, None, actor=ACTOR, now=NOW, apply=True)
+    stale = _cards(state)[("710К.1", "КБ1")]
+    screen = "• «Провод X» (0.5 мм²) вне диапазона терминала A «Контакт Y» (0.08–0.35 мм²)"
+    with state.techcards_uow_factory() as uow:
+        uow.techcards.save(replace(stale, document={**stale.document, "schema_version": 1},
+                                   inputs={**(stale.inputs or CONFIG), "formWarnings": [screen], "etkWording": 1}))
+        uow.commit()
+
+    report = refresh(state, actor=ACTOR, now=NOW, apply=True)
+
+    assert report.failed == [] and report.done == ["710К.1 КБ1 — ревизия 2"]
+    rebuilt = _cards(state)[("710К.1", "КБ1")]
+    assert screen in rebuilt.document["warnings"]
+    assert rebuilt.inputs["formWarnings"] == [screen] and rebuilt.inputs["etkWording"] == 1
+    assert "formWarnings" not in rebuilt.document["build_config"] and "etkWording" not in rebuilt.document["build_config"]
+
+
 def test_refresh_makes_no_revision_for_a_version_2_etk_its_route_is_derived_on_read(state):
     """ЭТК версии 3 отличается только схемой полуфабрикатов (route): выданные версии 2 не пересобираются."""
     generate(state, lambda payload: {"items": [
