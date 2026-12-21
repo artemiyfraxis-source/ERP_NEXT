@@ -111,9 +111,13 @@ def _label(op: Mapping[str, Any]) -> str:
     named = f"Операция {position}" if position else "Операция"
     if title:
         named += f" «{title}»"
-    if connector and not connector.split(" · ")[-1].isdigit() and connector not in title:
+    if (connector and not connector.split(" · ")[-1].isdigit() and connector not in title
+            and connector.upper() not in _SIDE_MARKS):
         named += f" — {connector}"
     return named
+
+
+_SIDE_MARKS = frozenset({"A", "B", "А", "В", "Б"})  # a side as the connector: the title already says «(А)»
 
 
 def derive(

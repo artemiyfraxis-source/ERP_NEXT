@@ -809,7 +809,10 @@ def enrich_operation_norms(config: Mapping[str, Any], refs: Refs) -> dict[str, A
     so a second run gives the same config. Not touched: a card without the form snapshot, the «Ручная сборка» tab, a time
     typed by hand, an archived code, a code БД.ОП no longer has, an empty stored time, an empty reference norm, a
     number equal to the stored one written otherwise («6.00» / «6»)."""
-    enriched = _without_norm_updates(deepcopy(dict(config)))
+    enriched = deepcopy(dict(config))
+    # A re-run keeps the notes of the norms it already brought (the operation holds the reference's norm): idempotent.
+    earlier = {(item.get("index"), item.get("field")): item for item in enriched.pop(NORM_UPDATES_KEY, None) or []
+               if isinstance(item, Mapping)}
     if not norms_checkable(enriched):
         return enriched
     own = manual_times(enriched) or {}
@@ -829,6 +832,9 @@ def enrich_operation_norms(config: Mapping[str, Any], refs: Refs) -> dict[str, A
             stored, given = op.get(name), generator_number(row.get(name))
             before, after = _number_of(stored), _number_of(given)
             if before is None or after is None or before == after:
+                note = earlier.get((index, name))
+                if note is not None and before is not None and before == after == _number_of(note.get("new")):
+                    updates.append(dict(note))
                 continue
             op[name] = given
             edit = (refs.norm_edits.get(str(row["record_id"])) or {}).get(name) or {}

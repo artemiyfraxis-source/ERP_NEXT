@@ -242,3 +242,75 @@ def test_the_713k4_config_is_stable_on_a_second_pass(factory):
     refs = load_refs(make)
     once, _ = with_technology(config, refs=refs)
     assert with_technology(once, refs=refs)[0] == once
+
+
+# ── БД.ОП time norms in issued ETKs (walkthrough 21.12.2026, TC-03) ──
+
+from types import MappingProxyType  # noqa: E402
+
+from app.modules.techcards.etk_derive import NORM_UPDATES_KEY  # noqa: E402
+from app.workflows.techcard_build import enrich_operation_norms, generator_number  # noqa: E402
+
+
+def _norm_refs(**rows: dict[str, str]) -> Refs:
+    norms = tuple(MappingProxyType({"key": code.casefold(), "code": code, "name": "Пайка", "record_id": f"id-{code}",
+                                    "tPrep": "", "tOp": "", "tMachine": "", **fields}) for code, fields in rows.items())
+    return Refs(snapshot=None, operation_norms=norms, archived_operations=("ins_tut_long",),
+                norm_edits=MappingProxyType({"id-SDR_X": {"tPrep": {"at": "2026-12-21T10:00:00", "by": "Иванов И."}}}))
+
+
+def _norm_config(*ops: dict, times: dict | None = None) -> dict:
+    return {"mode": "", "ops": [dict(op) for op in ops], "gen_state": {"v": 1, "S": {"times": times or {}}}}
+
+
+def test_reference_norms_replace_untouched_stored_ones_as_the_form_writes_them():
+    config = _norm_config({"opKey": "a", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "25.00", "tMachine": "3"})
+    refs = _norm_refs(SDR_X={"tPrep": "1 500", "tOp": "25,00", "tMachine": "3,5"})
+
+    enriched = enrich_operation_norms(config, refs)
+
+    op = enriched["ops"][0]
+    assert (op["tPrep"], op["tOp"], op["tMachine"]) == ("1500", "25.00", "3.5")  # «25,00» = 25.00: as stored
+    assert [(item["field"], item["old"], item["new"], item["by"]) for item in enriched[NORM_UPDATES_KEY]] == [
+        ("tPrep", "120", "1500", "Иванов И."), ("tMachine", "3", "3.5", "")]
+    assert enrich_operation_norms(enriched, refs) == enriched  # refreshing: a re-run is the same config
+    assert config["ops"][0]["tPrep"] == "120"  # the inputs are not touched
+
+
+@pytest.mark.parametrize("value, written", [("6,00", "6.00"), ("1 800", "1800"), ("1800", "1800"), ("10.50", "10.50"),
+                                            ("", ""), ("1,5,0", "1.5,0")])
+def test_a_reference_norm_is_written_as_the_generator_form_writes_it(value, written):
+    """`opRow` (`nt`: the first comma → point) and `canonNumber_`: a card built today and one refreshed today agree."""
+    assert generator_number(value) == written
+
+
+def test_empty_values_archived_and_unknown_codes_and_the_manual_tab_keep_stored_times():
+    config = _norm_config(
+        {"opKey": "tube", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": ""},  # no norm per piece (noNorm)
+        {"opKey": "long", "templateId": "t", "opNum": "INS_TUT_long", "tPrep": "120", "tOp": "5"},  # archived
+        {"opKey": "gone", "templateId": "t", "opNum": "SDR_MR30", "tPrep": "120", "tOp": "5"},  # merged away
+        {"opKey": "blank", "templateId": "t", "opNum": "SDR_Y", "tPrep": "120", "tOp": "5"},  # reference norm empty
+    )
+    refs = _norm_refs(SDR_X={"tPrep": "150", "tOp": "9"}, INS_TUT_long={"tPrep": "1", "tOp": "1"}, SDR_Y={})
+
+    enriched = enrich_operation_norms(config, refs)
+
+    assert [(op["tPrep"], op["tOp"]) for op in enriched["ops"]] == [("150", ""), ("120", "5"), ("120", "5"), ("120", "5")]
+    assert enrich_operation_norms({**config, "mode": "manual"}, refs)["ops"] == config["ops"]
+    without_snapshot = {key: value for key, value in config.items() if key != "gen_state"}
+    assert enrich_operation_norms(without_snapshot, refs) == without_snapshot
+
+
+def test_the_technologists_times_stay_own_and_borrowed():
+    config = _norm_config(
+        {"opKey": "own", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "40"},
+        {"opKey": "borrow", "templateId": "t2", "opNum": "SDR_X", "tPrep": "200", "tOp": "33"},
+        {"opKey": "free", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "25"},
+        times={"own": {"tmpl": "t", "tPrep": "120", "tOp": "40", "tMachine": "", "fp": "x"},
+               "sideA": {"tmpl": "t2", "tPrep": "200", "tOp": "33,0", "tMachine": ""}})  # `tmplFrom`: no operation of its own
+    refs = _norm_refs(SDR_X={"tPrep": "150", "tOp": "30"})
+
+    enriched = enrich_operation_norms(config, refs)
+
+    assert [(op["tPrep"], op["tOp"]) for op in enriched["ops"]] == [("120", "40"), ("200", "33"), ("150", "30")]
+    assert {item["opKey"] for item in enriched[NORM_UPDATES_KEY]} == {"free"}

@@ -221,3 +221,100 @@ def test_hashes_are_stable_and_follow_every_part():
     changed = deepcopy(CONFIG_713)
     changed["partQty"] = 1
     assert derived_hash(changed, {}, {"v": 1}, {"t": "1"}, builder_hash()) != derived_hash(*args)
+
+
+# ── The journal reads in Russian (walkthrough 21.12.2026, TC-07): what is compared did not change, how it reads did ──
+
+from app.modules.techcards.etk_derive import (  # noqa: E402
+    NORM_UPDATES_KEY, comparable_document, issued_document_changes, seconds_text,
+)
+
+
+def _coax_pair():
+    document, conflicts = run(CONFIG_COAX)
+    assert conflicts == []
+    return document, deepcopy(document)
+
+
+def _shown(change: dict[str, str]) -> str:
+    return " ".join(change[name] for name in ("label", "field", "old", "new"))
+
+
+def test_an_operation_is_named_by_number_and_title_never_by_code():
+    old, new = _coax_pair()
+    new["operations"][0]["fields"]["lengthKd"] = "290мм"
+
+    changes = document_diff(old, new)
+
+    assert changes == [{"operation_key": operation_key(old["operations"][0]), "label": "Операция 1 «Резка с разделкой»",
+                        "field": "Параметры операции: длина по КД", "old": "285мм", "new": "290мм"}]
+    assert "CUT_COAX" not in _shown(changes[0])
+
+
+def test_parameters_by_russian_names_values_without_keys():
+    old, new = _coax_pair()
+    new["operations"][0]["fields"]["machine"] = {**new["operations"][0]["fields"]["machine"], "inventory": "ОБ.095"}
+    new["operations"][0]["fields"]["futureKey"] = {"x": "7"}
+
+    changes = {item["field"]: item for item in document_diff(old, new)}
+
+    machine = changes["Параметры операции: станок"]
+    assert "инв. № ОБ.094" in machine["old"] and "инв. № ОБ.095" in machine["new"]
+    other = changes["Параметры операции: прочие параметры"]
+    assert (other["old"], other["new"]) == ("нет", "7")
+    for item in changes.values():
+        assert "{" not in _shown(item) and "inventory" not in _shown(item) and "futureKey" not in _shown(item)
+
+
+def test_a_long_text_shows_only_the_changed_steps():
+    old, new = _coax_pair()
+    steps = new["operations"][0]["card"]["steps"]
+    steps[2] = {**steps[2], "text": "Новый текст третьего шага"}
+    steps.insert(5, {"text": "Вставленный шаг"})
+
+    (change,) = document_diff(old, new)
+
+    assert change["field"] == "Ход операции"
+    assert change["old"].splitlines() == [f"Шаг 3: {old['operations'][0]['card']['steps'][2]['text']}", "Шаг 6: нет"]
+    assert change["new"].splitlines() == ["Шаг 3: Новый текст третьего шага", "Шаг 6: Вставленный шаг"]
+
+
+def test_a_removed_step_says_so():
+    old, new = _coax_pair()
+    del new["operations"][0]["card"]["steps"][-1]
+
+    (change,) = document_diff(old, new)
+
+    assert change["new"] == f"Шаг {len(old['operations'][0]['card']['steps'])}: убран"
+
+
+def test_the_time_norm_reads_in_units_and_a_setup_alone_is_a_change():
+    old, new = _coax_pair()
+    new["operations"][0]["times"] = {**new["operations"][0]["times"], "setup_seconds": "1500"}
+
+    (change,) = document_diff(old, new)
+
+    assert change["field"] == "Норма времени"
+    assert change["old"].startswith("подготовка 20 мин; на шт. 10,5 с; машинное 10,5 с; на партию ")
+    assert change["new"].startswith("подготовка 25 мин; ")
+    # The same number written otherwise, or a side without the value (an older document), is no change.
+    new["operations"][0]["times"] = {**old["operations"][0]["times"], "setup_seconds": "1200.00", "operation_seconds": "10.5"}
+    assert document_diff(old, new) == []
+    new["operations"][0]["times"] = {"operation_seconds": "10.50"}
+    assert document_diff(old, new) == []
+
+
+@pytest.mark.parametrize("value, shown", [
+    ("3.5", "3,5 с"), ("10.50", "10,5 с"), ("0", "0 с"), ("60", "1 мин"), ("90", "1 мин 30 с"), ("1800", "30 мин"),
+    ("15190.2", "4 ч 13 мин 10 с"), ("", "не задано"), ("abc", "abc"),
+])
+def test_seconds_in_russian_units(value, shown):
+    assert seconds_text(value) == shown
+
+
+def test_the_generator_ignores_the_refresh_note_of_reference_norms():
+    old, new = _coax_pair()
+    new["build_config"] = {**new["build_config"], NORM_UPDATES_KEY: [{"opKey": "coaxPinA", "field": "tPrep"}]}
+
+    assert comparable_document(new) == comparable_document(old)
+    assert issued_document_changes(old, new) == []
