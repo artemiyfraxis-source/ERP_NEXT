@@ -16,7 +16,7 @@ const COLUMNS: DataColumn<AuditItem>[] = [
   { key: "at", title: "Время", value: (event) => event.occurred_at, render: (event) => formatDate(event.occurred_at) },
   {
     // Код события не выводится на экран: он в подсказке, в скрытом столбце «Объект» и в Excel.
-    key: "event", title: "Событие", value: (event) => `${eventName(event)} ${event.event_type}`,
+    key: "event", title: "Событие", wrap: true, minWidth: 200, value: (event) => `${eventName(event)} ${event.event_type}`,
     render: (event) => <span className="operations-event" title={event.event_type}>{eventName(event)}</span>,
   },
   { key: "module", title: "Раздел", value: (event) => auditModule(event.event_type), filter: true },
