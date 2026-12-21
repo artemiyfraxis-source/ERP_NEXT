@@ -29,8 +29,8 @@ from app.modules.techcards.td_sto import section_designation, sto_defects, sto_r
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, production_overview_principal
 
-from .otk_sample import OtkState, otk_state
-from .coax_vswr_api import NO_ETK_REASON, CoaxRefs, _norm_result, _num, _task, _task_etk, coax_config, etk_control, loss_norm_result, task_measured, task_norm, undefined_norm
+from .otk_sample import ETK_UNREAD_TEXT, OtkState, otk_state, read_task_etk
+from .coax_vswr_api import NO_ETK_REASON, CoaxRefs, _norm_result, _num, _task, coax_config, etk_control, loss_norm_result, task_measured, task_norm, undefined_norm
 
 router = APIRouter(prefix="/api/production/qc", tags=["production"])
 
@@ -193,8 +193,10 @@ def qc_plan(
 
 def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory) -> tuple[dict, dict[str, Any]]:
     """(план ОТК задания, что ещё знает ЭТК для чек-листа изделия — `qc_items_api`: документ закреплённой ревизии,
-    «Контроль КСВН» с флагом паспорта и основание нормы)."""
-    document, etk, current = _task_etk(techcards_factory, task)
+    «Контроль КСВН» с флагом паспорта и основание нормы). ЭТК читает `otk_sample.read_task_etk` (`context["etk_read"]`):
+    не прочитана — план без проверок ЭТК и `etk.unread` с текстом для экрана, приёмка и паспорт — отказ (`EtkUnread`)."""
+    read = read_task_etk(techcards_factory, task)
+    document, etk, current = read.document, read.etk, read.current
     operations = [operation for operation in document.get("operations") or () if isinstance(operation, Mapping)]
     defects = sto_defects([str(operation.get("code") or "") for operation in operations])
     steps = _control_steps(operations)
@@ -202,7 +204,7 @@ def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory
     vswr = None
     otk = otk_state(uow_factory, task, document)
     context: dict[str, Any] = {"document": document, "etk": etk, "coax": coax, "control": None, "otk": otk,
-                               "measured": task_measured(uow_factory, task.id)}
+                               "measured": task_measured(uow_factory, task.id), "etk_read": read}
     if coax:
         norm = (task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), now,
                           measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
@@ -279,7 +281,10 @@ def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory
         "task": {"id": str(task.id), "number": task.number, "project": task.project, "item": task.item,
                  "name": task.name, "quantity": task.quantity},
         "etk": {"item_index": etk["item_index"], "product_name": etk["product_name"], "revision": etk["revision"],
-                "current_revision": etk["current_revision"]},
+                "current_revision": etk["current_revision"],
+                # Что ЭТК говорит о замере КСВН (`EtkCase`: ETK_VSWR / ETK_NO_VSWR / ETK_UNREAD / ETK_NO_CARD) и текст
+                # «не прочитана» для окна ОТК и кнопки паспорта.
+                "case": read.code, "unread": ETK_UNREAD_TEXT if read.unread else ""},
         "checks": checks,
         "instruments": picked,
         "missing_instruments": missing,

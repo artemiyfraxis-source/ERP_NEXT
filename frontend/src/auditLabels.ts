@@ -314,6 +314,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.qc_item_accepted_by_sample": "Изделие принято ОТК по выборке",
   "production.qc_item_checked": "Изделие проверено ОТК",
   "production.qc_item_decided": "Решение ОТК по изделию",
+  "production.qc_auto_accept_skipped": "Автоприёмка по замеру не выполнена: ЭТК не прочитана",
   "production.qc_item_disposed": "Изделие списано по решению ОТК",
   "production.qc_item_rework_done": "Доработка по ОТК выполнена",
   "production.qc_norm_refreshed": "Норма ОТК обновлена",
@@ -798,6 +799,7 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       `было: ${shown(details.old) || "—"} → стало: ${shown(details.new) || "—"}`, source && `источник: ${source}`].filter(Boolean) as string[];
   }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
+  if (eventType === "production.qc_auto_accept_skipped") return ["годный замер есть — примите изделие вручную, когда ЭТК задания прочитается"];
   return undefined;
 }
 

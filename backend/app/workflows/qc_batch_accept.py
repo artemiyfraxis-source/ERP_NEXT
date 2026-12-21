@@ -59,7 +59,7 @@ from app.shared.http_auth import Principal, production_overview_principal, produ
 
 from .batch_passport import print_batch_when_complete
 from .coax_vswr_api import _task
-from .otk_sample import OtkState, context_vswr_rule, vswr_requirement
+from .otk_sample import ETK_UNREAD_REFUSAL, OtkState, context_vswr_rule, etk_unread, vswr_requirement
 from .qc_plan_api import ELECTRIC_SECTION, build_plan
 
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
@@ -172,7 +172,7 @@ def _prepared(task_id: UUID, now: datetime, factory, techcards, refs):
         reviews = list(uow.qc_reviews.for_task(task.id))
         boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
         measurements = list(uow.vswr.list_for_task(task.id))
-    if not items_mode(context["document"], serials, bool(reviews)):
+    if not etk_unread(context) and not items_mode(context["document"], serials, bool(reviews)):   # (в) — по изделиям
         raise HTTPException(status_code=422, detail=BOX_MODE)
     return task, plan, context, serials, reviews, boxes, measurements, (lambda serial: _checklist(plan, context, serial))
 
@@ -247,7 +247,9 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
         "control_text": _control_text(plan, context, otk),
         "not_handed": not_handed(serials, queue),
         # Текст отказа POST (409), если принять как есть (отсеяны только `blocked`); None — «Принять можно».
-        "accept_refusal": vswr_gaps_message(gaps) if gaps else None,
+        "accept_refusal": ETK_UNREAD_REFUSAL if etk_unread(context) else vswr_gaps_message(gaps) if gaps else None,
+        # ЭТК задания не прочитана: окно открывается, брак и доработку отсеять можно, принять — нет (POST — 409).
+        "etk_unread": ETK_UNREAD_REFUSAL if etk_unread(context) else "",
         "columns": columns,
         "items": items,
         "defects": catalogue_view(catalogue, quick),
