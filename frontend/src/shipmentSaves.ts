@@ -61,8 +61,8 @@ export function headPatch(shipment: Shipment, draft: ShipmentDraft): Record<stri
     const terms = termsFor(patch.carrier ?? "");
     if (terms && terms !== shipment.terms) patch.terms = terms;
   }
-  if (patch.terms === "САМОВЫВОЗ" && !("carrier" in patch) && shipment.carrier.trim() !== PICKUP_CARRIER) patch.carrier = PICKUP_CARRIER;
-  if (patch.terms === "ДОСТАВКА ТК" && !("carrier" in patch) && shipment.carrier.trim() === PICKUP_CARRIER) patch.carrier = "";
+  if (patch.terms === "САМОВЫВОЗ" && !("carrier" in patch) && (shipment.carrier ?? "").trim() !== PICKUP_CARRIER) patch.carrier = PICKUP_CARRIER;
+  if (patch.terms === "ДОСТАВКА ТК" && !("carrier" in patch) && (shipment.carrier ?? "").trim() === PICKUP_CARRIER) patch.carrier = "";
   return patch;
 }
 
