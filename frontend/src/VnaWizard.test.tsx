@@ -429,14 +429,15 @@ it("shows the adapter by its number, article, factory number and ГРН with the
     adapter_choices: { port1: [{ ...full }, second], port2: [] } });
   render(<VnaBench canEdit />);
   const chain = await screen.findByRole("group", { name: "Цепочка подключения" });
-  const link = Array.from(chain.querySelectorAll<HTMLElement>(".vna-chain-box")).find((node) => node.textContent?.includes("Переход") && node.textContent?.includes("ВО.901"))!;
-  expect(link.querySelector(".vna-chain-number > b")).toHaveTextContent("ВО.901");
+  await waitFor(() => expect(chain).toHaveTextContent("ВО.901"));   // the stand is drawn at once; the adapters come with the plan
+  const link = Array.from(chain.querySelectorAll<HTMLElement>(".vna-stand-cell")).find((node) => node.textContent?.includes("Переход к изделию") && node.textContent?.includes("ВО.901"))!;
+  expect(link.querySelector(".vna-stand-number > b")).toHaveTextContent("ВО.901");
   expect(within(link).getByText("· ADP1A-35F-35F")).toBeInTheDocument();
   expect(within(link).getByText("зав. № ZZ-0001 · ГРН TST.26.000001")).toBeInTheDocument();
-  expect(link.querySelector(".vna-chain-text")).toHaveTextContent("3,5 мм розетка – 3,5 мм розетка");
+  expect(link.querySelector(".vna-stand-text")).toHaveTextContent("3,5 мм розетка – 3,5 мм розетка");
   // A link with only an inventory number: no article, no «зав. №», no «ГРН», no dashes.
-  const box = Array.from(chain.querySelectorAll<HTMLElement>(".vna-chain-box")).find((node) => node.textContent?.includes("ВО.903"))!;
-  expect(box.textContent).toBe("ПереходВО.903SMA вилка – N вилкаподобран по разъёмам");
+  const box = Array.from(chain.querySelectorAll<HTMLElement>(".vna-stand-cell")).find((node) => node.textContent?.includes("ВО.903"))!;
+  expect(box.textContent).toBe("Переход к изделиюВО.903SMA вилка – N вилкаподобран по разъёмам");
   fireEvent.click(within(chain).getAllByText("заменить ▾")[0]);
   const list = within(chain).getByRole("group", { name: "Заменить ВО.901" });
   expect(within(list).getAllByText("ADP1A-35F-35F")).toHaveLength(2);

@@ -1,0 +1,123 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { BenchChain } from "./VnaBench";
+import { RecentMeasures, VnaStandChain } from "./VnaStand";
+import { VnaStatusStrip } from "./VnaStatusStrip";
+import { buildStandChain } from "./vnaStandModel";
+import { vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget, type VnaHistoryRow } from "./vnaBenchApi";
+
+afterEach(() => vi.restoreAllMocks());
+
+/* Данные выдуманные: номера, зав. №, ГРН — не настоящие. */
+const part = (number: string) => ({ number, name: `Переход ${number}`, text: "3,5 мм вилка – 3,5 мм розетка", article: "ADP1A-35M-35F",
+  serial_number: `S${number.slice(-3)}`, grn: `FRX.26.000${number.slice(-3)}` });
+const session = { id: "s1", version: 1, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-21T10:00:00+03:00", operator: "Оператор",
+  steps: [], command: null, items: [], checks: [], ports: {},
+  cables: [{ port: 1, cable: part("СИ.100"), adapter: part("СИ.106") }, { port: 2, cable: part("СИ.101"), adapter: part("СИ.107") }] } as unknown as VnaBenchSession;
+const state = (extra: Partial<VnaBenchState> = {}) => ({
+  device: { pc_name: "ПК", agent_online: true, vna_online: true, instrument_number: "СИ.900", model: "Planar", warmup_min: 90, refusal: null },
+  calibration: { valid: true, calibrated_at: "2026-12-21T10:00:00+03:00", valid_until: "2026-12-21T14:00:00+03:00", reason: null },
+  due: [], session, ...extra }) as unknown as VnaBenchState;
+
+/** Номера звеньев в порядке чтения; закрытые списки «заменить ▾» не считаются. */
+const numbers = (root: HTMLElement) => {
+  const copy = root.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll(".vna-replace-menu").forEach((menu) => menu.remove());
+  return (copy.textContent ?? "").match(/(?:СИ|ВО|ИО)\.\d{3}/g) ?? [];
+};
+const noop = () => undefined;
+
+/** Те же звенья в том же порядке, что рисует прежний `BenchChain`. */
+function parity(target: VnaBenchTarget, plan: VnaBenchPlan, title: string, extra: { suggested?: never; fixtures?: never } = {}) {
+  const { container: old } = render(<BenchChain session={session} target={target} plan={plan} fixtures={null} suggested={null} locked={false}
+    onSide={noop} onPorts={noop} {...extra} />);
+  const { container: next } = render(<VnaStandChain chain={buildStandChain({ state: state(), session, target, itemTitle: title, plan, fixtures: null,
+    suggested: null, locked: false, onSide: noop, onPorts: noop })} />);
+  return [numbers(old), numbers(next)];
+}
+
+const adapters = [
+  { end: "A", instrument_id: "a1", number: "СИ.008", name: "n", text: "3,5 мм розетка – розетка", characterized: true, article: "ADP1A-35F-35F", serial_number: "A8", grn: "G8" },
+  { end: "A", instrument_id: "a2", number: "СИ.012", name: "n", text: "SMA вилка – 3,5 мм розетка", characterized: true },
+  { end: "B", instrument_id: "b1", number: "СИ.009", name: "n", text: "розетка – 3,5 мм розетка", characterized: true },
+];
+
+it("BenchChain parity: the same links in the same order for a КБ with adapters on both sides", () => {
+  const plan = { adapters, adapter_choices: { port1: [], port2: [] } } as unknown as VnaBenchPlan;
+  const kb: VnaBenchTarget = { kind: "assembly", task_id: "t", task_number: "ПЗ-1", position: 1, serial: "FRX.1", name: "Кабель", item: "КБ1", operation_id: "o" };
+  const [before, after] = parity(kb, plan, "FRX.1 · Кабель");
+  expect(before).toEqual(["СИ.100", "СИ.106", "СИ.008", "СИ.012", "СИ.009", "СИ.101", "СИ.107"]);
+  expect(after).toEqual(before);
+});
+
+it("BenchChain parity: a plain item (СИ) with its own fixtures on the left and the right", () => {
+  const target: VnaBenchTarget = { kind: "instrument", instrument_id: "i1", number: "СИ.035", name: "Переход", serial_number: "N1",
+    left: [{ instrument_id: "f1", reversed: false }], right: [{ instrument_id: "f2", reversed: false }] };
+  const choice = (id: string, number: string) => ({ instrument_id: id, number, name: "n", text: "t", reversed: false, measured: true });
+  const suggested = { ids: new Set(["f1"]), choices: { left: [choice("f1", "СИ.041")], right: [choice("f2", "СИ.042")] } };
+  const plan = {} as VnaBenchPlan;
+  const { container: old } = render(<BenchChain session={session} target={target} plan={plan} fixtures={null} suggested={suggested} locked={false} onSide={noop} onPorts={noop} />);
+  const { container: next } = render(<VnaStandChain chain={buildStandChain({ state: state(), session, target, itemTitle: "СИ.035 · Переход", plan, fixtures: null,
+    suggested, locked: false, onSide: noop, onPorts: noop })} />);
+  expect(numbers(old)).toEqual(["СИ.100", "СИ.106", "СИ.041", "СИ.035", "СИ.042", "СИ.101", "СИ.107"]);
+  expect(numbers(next)).toEqual(numbers(old));
+});
+
+it("draws the empty stand with the cables from the card and «Сканируйте изделие или СИ» in the middle", () => {
+  const skeleton = state({ session: null, stand: { source: "card", ports: [
+    { port: 1, cables: [part("СИ.100")], permanent: [part("СИ.106")] }, { port: 2, cables: [part("СИ.101")], permanent: [] }] } });
+  render(<VnaStandChain chain={buildStandChain({ state: skeleton, session: null, target: null, itemTitle: "", plan: null, fixtures: null, suggested: null,
+    locked: false, onSide: noop, onPorts: noop })} />);
+  const chain = screen.getByRole("group", { name: "Цепочка подключения" });
+  expect(within(chain).getByRole("heading", { name: "Сканируйте изделие или СИ" })).toBeInTheDocument();
+  expect(chain).toHaveTextContent("зав. № S106 · ГРН FRX.26.000106");
+  expect(chain).toHaveTextContent("ADP1A-35M-35F");
+  expect(chain).toHaveTextContent("3,5 мм вилка – 3,5 мм розетка");   // the real series, not «SMA»
+  expect(chain.textContent).not.toMatch(/\bSMA\b/);
+  expect(within(chain).getAllByText("в калибровке")).toHaveLength(2);   // both port blocks say it
+  expect(chain.querySelectorAll(".vna-stand-plane")).toHaveLength(2);
+});
+
+it("a stand without any data (old server) draws the plain ports and does not fail", () => {
+  render(<VnaStandChain chain={buildStandChain({ state: state({ session: null }), session: null, target: null, itemTitle: "", plan: null, fixtures: null,
+    suggested: null, locked: false, onSide: noop, onPorts: noop })} />);
+  expect(screen.getByText("Порт 1")).toBeInTheDocument();
+  expect(screen.getByText("Порт 2")).toBeInTheDocument();
+});
+
+const row = (extra: Partial<VnaHistoryRow>): VnaHistoryRow => ({ id: "r1", measured_at: "2026-12-21T14:12:00+03:00", factory_number: "FRX.1.КБ2.2", serial_number: "x", product: "КБ2",
+  item: "i", project: "p", task_number: "ПЗ-1", position: 2, attempt: 1, verdict: "pass", max_vswr: 1.19, max_vswr_mhz: 4820, norm_vswr_max: 1.35, operator: "О", ...extra });
+
+it("«Последние замеры» lists the journal rows with the verdict, and says so when the journal is empty or unreachable", async () => {
+  const history = vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [row({}), row({ id: "r2", factory_number: null, serial_number: "FRX.9", verdict: "fail", max_vswr: 1.6 })], truncated: false });
+  const { rerender } = render(<RecentMeasures refresh="a" />);
+  expect(await screen.findByText("FRX.1.КБ2.2")).toBeInTheDocument();
+  expect(screen.getByText("Годен")).toBeInTheDocument();
+  expect(screen.getByText("Не годен")).toBeInTheDocument();
+  expect(screen.getByText("1,19")).toBeInTheDocument();
+  history.mockResolvedValue({ rows: [], truncated: false });
+  rerender(<RecentMeasures refresh="b" />);
+  expect(await screen.findByText(/Замеров на этом приборе пока нет/)).toBeInTheDocument();
+  history.mockRejectedValue(new Error("boom"));
+  rerender(<RecentMeasures refresh="c" />);
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("boom"));
+  expect(history).toHaveBeenCalledTimes(3);
+});
+
+it("the status line is one role=status line with the sentence, the link and the calibration window", () => {
+  render(<VnaStatusStrip status={{ tone: "ok", text: "Готов к замеру" }} state={state()} now={Date.parse("2026-12-21T12:00:00+03:00")} />);
+  const strip = screen.getByRole("status");
+  expect(strip).toHaveAttribute("data-tone", "ok");
+  expect(strip).toHaveTextContent("Готов к замеру");
+  expect(strip).toHaveTextContent("ВАЦ на связи");
+  expect(strip).toHaveTextContent(/Калибровка АКМ .* до 14:00/);
+  expect((strip.querySelector(".vna-strip-bar i") as HTMLElement).style.width).toBe("50%");
+});
+
+it("the status line says «не на связи» and «Калибровки нет» honestly", () => {
+  const down = state({ session: null, calibration: { valid: false, calibrated_at: null, valid_until: null, reason: null } as never,
+    device: { ...state().device, agent_online: false } });
+  render(<VnaStatusStrip status={{ tone: "danger", text: "x" }} state={down} />);
+  expect(screen.getByRole("status")).toHaveTextContent("ВАЦ не на связи");
+  expect(screen.getByRole("status")).toHaveTextContent("Калибровки нет");
+});
