@@ -61,6 +61,22 @@ export const requestsListApi = {
     }),
 };
 
+/** The chips of the rows at hand, by the server's rules (`requests/stages.py`) — only for an answer without `counts`. */
+export function countPresets(rows: RequestListRow[]): Record<RequestPreset, number> {
+  const counts = Object.fromEntries(REQUEST_PRESETS.map((item) => [item.key, 0])) as Record<RequestPreset, number>;
+  for (const row of rows) {
+    const parts = String(row.stage || row.status || "").split(" / ").map((part) => part.trim()).filter(Boolean);
+    const closed = parts.length > 0 && parts.every((part) => part === "Готово" || part === "Отменено");
+    if (row.status === "Новый") counts.new += 1;
+    if (row.status === "В работе" && !closed) counts.in_work += 1;
+    if (parts.includes("Жду счет")) counts.awaiting_invoice += 1;
+    if (parts.includes("В оплату")) counts.to_pay += 1;
+    if (closed && parts.includes("Готово")) counts.done += 1;
+    if (closed && !parts.includes("Готово")) counts.cancelled += 1;
+  }
+  return counts;
+}
+
 /** «1 200,50» → «1200.50»: spaces (incl. non-breaking) out, decimal comma to a point. */
 export function plainNumber(value: string): string {
   return value.replace(/[\s\u00a0\u202f]/g, "").replace(",", ".");
