@@ -318,6 +318,22 @@ it("RD9: выданная ЭТК без права выпуска — ни «с�
   expect(screen.queryByRole("button", { name: /Выпустить|Сохранить черновик ЭТК/ })).not.toBeInTheDocument();
 });
 
+/** Принятое из списка генератора — без проверок экрана (`form`: их ЭТК пишет в `document.warnings`, обход 21.12 TC-01). */
+const notForm = (entries: unknown) => (Array.isArray(entries) ? entries.filter((entry) => !(entry as { form?: true }).form) : entries);
+const formOnly = (entries: unknown) => (Array.isArray(entries) ? entries.filter((entry) => (entry as { form?: true }).form) : entries);
+/** Проверки экрана формы «Жгут XHP 150мм» этого файла — уходят в сборку непринятыми (`reason` пустой), ЭТК пишет их в `warnings`. */
+const formEntry = (key: string, text: string) => ({ key, text, reason: "", form: true });
+const XH_FORM = [
+  formEntry("Операция без карточки: «Монтаж в разъём А1 — XHP-2» не войдёт в ЭТК — заведите карточку операции (принятием не снимается)",
+    "Операция без карточки. 3 «Монтаж в разъём А1 — XHP-2» не войдёт в ЭТК — заведите карточку операции. Принять как есть нельзя."),
+  formEntry("Операция без карточки: «Монтаж в разъём В1 — XHP-2» не войдёт в ЭТК — заведите карточку операции (принятием не снимается)",
+    "Операция без карточки. 5 «Монтаж в разъём В1 — XHP-2» не войдёт в ЭТК — заведите карточку операции. Принять как есть нельзя."),
+  formEntry("Нет распиновки — разъём А1 (XHP-2): провода без номеров гнёзд (1 из 1)", "Предупреждение формы. Нет распиновки — разъём А1 (XHP-2): провода без номеров гнёзд (1 из 1)"),
+  formEntry("Нет распиновки — разъём В1 (XHP-2): провода без номеров гнёзд (1 из 1)", "Предупреждение формы. Нет распиновки — разъём В1 (XHP-2): провода без номеров гнёзд (1 из 1)"),
+  formEntry("В справочнике нет операции INS_TUT_long (карта и строка БД.ОП) — правила 6 недоступны: карта собрана по правилам 3",
+    "Предупреждение формы. В справочнике нет операции INS_TUT_long (карта и строка БД.ОП) — правила 6 недоступны: карта собрана по правилам 3"),
+];
+
 it("RD9: принятое в выданной ЭТК — «Принято: причина — кто, когда»; принятие уходит в предпросмотр (у выданной это изменение)", async () => {
   mockApi();
   const accepted = { key: "Нет схемы ПФ", text: "Нет схемы ПФ. Собранная ЭТК без схемы", reason: "старая", by: "Анна Петрова", at: "2026-12-10T14:30:00+03:00" };
@@ -329,8 +345,9 @@ it("RD9: принятое в выданной ЭТК — «Принято: пр�
   await screen.findByRole("button", { name: "Проверить ЭТК" });
   toCheck();
   // Принятое уходит, когда его строка есть в «Проверке» — так же, как при выпуске (подпись — из строки).
-  await waitFor(() => expect(buildPreview.mock.calls.at(-1)?.[1]).toEqual([
+  await waitFor(() => expect(notForm(buildPreview.mock.calls.at(-1)?.[1])).toEqual([
     { key: "Нет схемы ПФ", text: expect.stringMatching(/^Нет схемы ПФ\. Собранная ЭТК без схемы/), reason: "старая" }]));
+  expect(formOnly(buildPreview.mock.calls.at(-1)?.[1])).toEqual(XH_FORM);
   const row = (await screen.findByText("Нет схемы ПФ.")).closest("li")!;
   expect(row).toHaveTextContent(/Принято: старая — Анна Петрова, 10\.12 \d\d:\d\d/);
   fireEvent.click(within(row).getByRole("button", { name: "Вернуть" }));
@@ -359,7 +376,8 @@ it("RD9: предпросмотр шлёт принятое как выпуск 
   fireEvent.click(within(row).getByRole("button", { name: "Принять" }));
   await waitFor(() => expect(buildPreview.mock.calls.some((call) => (call[1] ?? []).some((item) => item.key === norm))).toBe(true));
   // Ответ без предупреждения: строки нет — следующий предпросмотр принятое по ней не шлёт.
-  await waitFor(() => expect(buildPreview.mock.calls.at(-1)![1]).toEqual([]));
+  await waitFor(() => expect(notForm(buildPreview.mock.calls.at(-1)![1])).toEqual([]));
+  expect(formOnly(buildPreview.mock.calls.at(-1)![1])).toEqual(XH_FORM);
   expect(screen.queryByText("Нет нормы обжима.")).toBeNull();
 });
 
