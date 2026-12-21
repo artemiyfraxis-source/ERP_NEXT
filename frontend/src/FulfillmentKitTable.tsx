@@ -270,6 +270,19 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   // Строка, чья раскладка по КБ видна под таблицей: последняя взятая или та, где кладовщик сейчас (фокус, щелчок).
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
+  // Блоки под строкой («Выбрать…», «Несколько ГРН…») ложатся в ВИДИМУЮ ширину рамки таблицы, а не в её прокручиваемую:
+  // иначе «Доступно» и кнопки уезжают за край окна, когда КБ-столбцов много.
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = wrap.current;
+    if (!box) return;
+    const sync = () => box.style.setProperty("--kit-detail-width", `${box.clientWidth}px`);
+    sync();
+    if (typeof ResizeObserver === "undefined") { window.addEventListener("resize", sync); return () => window.removeEventListener("resize", sync); }
+    const observer = new ResizeObserver(sync);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
   const scanning = useRef(false);
   const queue = useRef<string[]>([]);
 
@@ -416,7 +429,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     {scanNote && <div className={scanNote.tone === "ok" ? "fb-scan-res" : "fb-scan-err"} role={scanNote.tone === "ok" ? "status" : "alert"}>
       <span>{scanNote.text}</span>
       {scanNote.scan?.scan_id && <button type="button" className="link-button" disabled={busy} onClick={() => void undoScan()}>отменить</button>}</div>}
-    <div className="table-wrap"><table className="grid kit-grid">
+    <div className="table-wrap" ref={wrap}><table className="grid kit-grid">
       <thead><tr>
         <th className="chk">{canEdit && <label className="kit-hit"><input type="checkbox" aria-label="Отметить все найденные" checked={allOn} disabled={!takeable.length}
           onChange={(event) => setChecked(event.target.checked ? new Set(takeable.map((row) => row.item.key)) : new Set())} /></label>}</th>
@@ -490,14 +503,14 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                 })()}
               </td>
             </tr>
-            {picker?.key === key && anchor && <tr className="detail"><td colSpan={cols}>
+            {picker?.key === key && anchor && <tr className="detail"><td colSpan={cols}><div className="kit-detail">
               {picker.kind === "lot"
                 ? <LotPicker line={anchor.line} lots={lots} busy={busy} suggested={row.item.group === "picked" ? [] : row.item.lots}
                   reason={row.item.group === "similar" ? row.state : ""}
                   onPick={(lotId) => { setPicker(null); send([asItem(row, lotId, true)], key); }} />
                 : <BulkLotsPanel project={project} position={bulkOf(row)} versionKey={stamp} suggested={asCandidates(row.item.lots)}
                   busy={busy} run={(operation) => { setFocusKey(key); run(operation); }} onClose={() => setPicker(null)} />}
-            </td></tr>}
+            </div></td></tr>}
           </FragmentRow>;
         })}
         {!shown.length && <tr><td colSpan={cols} className="empty">{rows.length ? "По запросу ничего нет — сотрите слова." : "Позиций нет."}</td></tr>}

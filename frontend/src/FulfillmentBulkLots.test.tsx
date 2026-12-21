@@ -26,6 +26,23 @@ it("a lot in another unit is marked «другая единица» and cannot b
   expect(screen.getByRole("checkbox", { name: "ГРН PPM.26.000016" })).toBeEnabled();  // «пог. м» is «м»
 });
 
+it("candidates table: «Доступно» stands right after «ГРН» and shows each quantity with its unit in Russian format", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input).startsWith("/api/issues/lots")) return json({ lots: [lot("a", "PPM.26.000015", "м", "100"), lot("b", "PPM.26.000016", "м", "2500"), lot("c", "PPM.26.000017", "м", "12.5")] });
+    throw new Error(`Unexpected request: ${String(input)}`);
+  });
+  const position: BulkPosition = { article: "НВ4 0,5", name: "Провод НВ4 0,5 мм²", unit: "м", kbs: [] };
+  render(<BulkLotsPanel project="713К.4" position={position} versionKey="1" busy={false} run={() => {}} onClose={() => {}} />);
+  await screen.findByRole("checkbox", { name: "ГРН PPM.26.000015" });
+  const heads = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
+  expect(heads.slice(0, 4)).toEqual(["", "Наименование", "ГРН", "Доступно"]);
+  const cell = (grn: string) => screen.getByRole("checkbox", { name: `ГРН ${grn}` }).closest("tr")!.querySelector("td.lot-avail")!.textContent;
+  expect(cell("PPM.26.000015")).toBe("100\u00a0м");
+  expect(cell("PPM.26.000016")).toBe("2\u202f500\u00a0м");
+  expect(cell("PPM.26.000017")).toBe("12,5\u00a0м");
+  expect(screen.getAllByRole("table")[0]).toHaveClass("lot-grid");
+});
+
 /* «Есть, не заведено…» → «Сколько есть?» (обход 12.12): окошко поверх окна, фокус в поле, Esc и Enter. */
 function Host({ onConfirm, onCancel, onClose }: { onConfirm: (quantity: string | null) => void; onCancel: () => void; onClose: () => void }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);

@@ -1138,7 +1138,7 @@ export function LotPicker({ line, lots, busy, onPick, suggested = [], reason = "
     {reason && <p className="page-sub">{reason}</p>}
     <input className="search" type="search" aria-label={`Поиск партии для ${line.name}`} placeholder="поиск: вилка usb · 3B4 · ГРН-2026 …" value={query} onChange={(event) => setQuery(event.target.value)} />
     {!found.length && <div className="empty">{lots.length ? `По запросу ничего нет. Сотри слова — покажется весь склад (${lots.length} строк).` : "На складе нет ни одной строки с остатком."}</div>}
-    {found.length > 0 && <table className="grid wide"><thead><tr><th>Наименование</th><th>ГРН</th><th className="num">Доступно</th><th /></tr></thead><tbody>
+    {found.length > 0 && <table className="grid lot-grid"><thead><tr><th>Наименование</th><th>ГРН</th><th className="num">Доступно</th><th /></tr></thead><tbody>
       {found.slice(0, 300).map((lot) => {
         const low = need > 0 && Number(lot.available) < need;
         const other = unitConflict(lot.unit, line.unit);  // known before choosing, not refused after
@@ -1147,7 +1147,7 @@ export function LotPicker({ line, lots, busy, onPick, suggested = [], reason = "
           <td className="text"><strong>{lot.article || "—"}</strong> <span>{lot.name}</span><small>{lot.storage_location || "без места"}</small>
             {hint && <small className="cand-tag">найдено для строки · {matchLabelText(hint.match) || "похоже"}</small>}</td>
           <td>{lot.grn}<small>{lot.warehouse}{lot.package ? ` · пакет ${lot.package}` : ""}</small></td>
-          <td className="num">{lot.available} {lot.unit}{other ? <small>другая единица</small> : low && <small>меньше нужного</small>}</td>
+          <td className="num lot-avail">{formatQty(lot.available, lot.unit)}{other ? <small>другая единица</small> : low && <small>меньше нужного</small>}</td>
           <td><button className="secondary small" disabled={busy || other} title={other ? `Партия в ${lot.unit}, потребность в ${line.unit}` : undefined} aria-label={`Выбрать ${lot.grn}`} onClick={() => onPick(lot.id)}>Выбрать</button></td>
         </tr>;
       })}

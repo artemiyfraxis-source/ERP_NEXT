@@ -757,6 +757,9 @@ td small { margin-top: 3px; color: var(--muted-foreground); font-size: 12px; lin
 .lot-picker { display: grid; gap: 8px; }
 .lot-picker .lot-held td { color: var(--muted-foreground); }
 .lot-picker .status { margin-left: 6px; }
+/* Таблица партий в выборе ГРН: по содержимому, без растяжки — «Доступно» сразу после «ГРН», а не у дальнего края. */
+.lot-grid { width: auto; max-width: 100%; }
+.lot-grid td.lot-avail { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .danger-link { color: var(--fg-red-2); }
 .return-form { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 16px; }
 .return-form h3 { margin: 0 0 5px; font-size: 15px; font-weight: 600; }
