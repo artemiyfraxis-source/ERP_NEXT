@@ -1682,7 +1682,8 @@ def _state(uow, principal, now, vna=None, row=None):
     return dict(device=_device(uow, vna, row, commands, now,
                              can_transfer=principal.full_access and not principal.service and principal.viewer is None),
                 calibration=_calibration(row, now),
-                due=_due(uow, vna, row, now), session=session, restore_fence=_restore_fence(uow, principal, vna))
+                due=_due(uow, vna, row, now), session=session, restore_fence=_restore_fence(uow, principal, vna),
+                stand=_stand(uow, vna, row))
 
 
 def _vna_wait(uow, row, commands, now) -> str | None:
@@ -3711,24 +3712,51 @@ def _fixture_suggestion(uow, row, target: Target) -> dict | None:
     return dict(left=chain["left"], right=chain["right"], choices=choices)
 
 
+def _stand_view(uow, registry, instrument_id, number=None):
+    """One stand block as the screen draws it: number, name, real faces, article, factory number and ГРН."""
+    if not instrument_id:
+        return None
+    card_ = uow.session.get(ProductionInstrumentRow, UUID(str(instrument_id)))
+    faces = [_face(p) for p in ((registry.get(card_.id) if card_ else None) or RfDetails()).interfaces]
+    return dict(number=(card_.inventory_number if card_ else number) or "", name=card_.name if card_ else "",
+                **_ident(card_),
+                text=" – ".join(_face_text(f) for f in faces if f[0]))
+
+
 def _bench_cables(uow, row) -> list[dict]:
     """The stand as the screen draws it (owner 04.12.2026): per port its cable and the permanent port adapter, with
     the registry faces; read-only."""
     registry = RfRepository(uow.session)
     out = []
     for index, cable in enumerate(row.snapshot.get("cables") or ()):
-        def view(instrument_id, number=None):
-            if not instrument_id:
-                return None
-            card_ = uow.session.get(ProductionInstrumentRow, UUID(str(instrument_id)))
-            faces = [_face(p) for p in ((registry.get(card_.id) if card_ else None) or RfDetails()).interfaces]
-            return dict(number=(card_.inventory_number if card_ else number) or "", name=card_.name if card_ else "",
-                        **_ident(card_),
-                        text=" – ".join(_face_text(f) for f in faces if f[0]))
         adapter = cable.get("port_adapter") or {}
-        out.append(dict(port=index + 1, cable=view(cable.get("instrument_id"), cable.get("inventory_number")),
-                        adapter=view(adapter.get("instrument_id"), adapter.get("inventory_number"))))
+        out.append(dict(port=index + 1, cable=_stand_view(uow, registry, cable.get("instrument_id"), cable.get("inventory_number")),
+                        adapter=_stand_view(uow, registry, adapter.get("instrument_id"), adapter.get("inventory_number"))))
     return out
+
+
+def _stand(uow, vna, row) -> dict:
+    """`state.stand` (VNA-T1): the cable skeleton of the stand — per port the cables and the permanent adapters that stay
+    inside the calibration. An open session: its snapshot («session»); none: what the VNA card holds, the very choice a
+    new session would make («card»). Links (the changeable adapters) are not here: they belong to the plan."""
+    if row is not None:
+        ports = [dict(port=c["port"], cables=[c["cable"]] if c["cable"] else [], permanent=[c["adapter"]] if c["adapter"] else [])
+                 for c in _bench_cables(uow, row)]
+        return dict(source="session", ports=ports)
+    if vna is None:
+        return dict(source="card", ports=[])
+    cables = _accessories(uow, vna.id, "test_cable")
+    if len(cables) != 2:
+        return dict(source="card", ports=[])
+    try:
+        permanent = _find_port_adapters(uow, vna.id, [c.id for c in cables])
+    except Refusal:   # a half-set of adapters: the screen shows the cables, «Открыть сеанс» says why it cannot
+        permanent = [None, None]
+    registry = RfRepository(uow.session)
+    return dict(source="card", ports=[
+        dict(port=index + 1, cables=[_stand_view(uow, registry, cable.id)],
+             permanent=[_stand_view(uow, registry, adapter["instrument_id"])] if adapter else [])
+        for index, (cable, adapter) in enumerate(zip(cables, permanent))])
 
 
 def _gates(uow, row, now, kind):
