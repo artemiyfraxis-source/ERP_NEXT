@@ -777,6 +777,19 @@ def restore_operation_endpoint(
     return _archive_run(lambda: set_archived(command, NewOperationUnitOfWork(uow_factory())))
 
 
+@router.get("/techcards/operations/archived", dependencies=[Depends(techcards_view_principal)])
+def archived_operation_codes_endpoint(
+    references_factory: Annotated[
+        Callable[[], ReferencesUnitOfWork] | None,
+        Depends(optional_references_uow_factory),
+    ],
+) -> dict:
+    """The codes of the operations now in the archive («В архив»), as one key each (`archive_key`): the ETK sheet and its
+    print mark an operation of an issued card whose code is here «операция в архиве». Only the codes — the sheet reader
+    may see no reference or template list."""
+    return {"codes": sorted(_archived_operations(references_factory))}
+
+
 @router.get("/techcards/operations/archive-usage")
 def archive_usage_endpoint(
     code: Annotated[str, Query(max_length=255)],

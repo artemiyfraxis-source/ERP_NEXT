@@ -49,9 +49,9 @@ const solders = (cfg: Cfg) => cfg.ops.filter((o) => o.type === "solderConn");
 type Row = { label: string; wire: string; pin: string; other?: string };
 
 describe("листы G5 — правила 5", () => {
-  it("версия правил — 5; от прежних правил листы не меняются", () => {
+  it("листы — с правил 5 (последние правила — 6, подбор операций); от прежних правил листы не меняются", () => {
     expect(GEN_RULES_SHEETS_).toBe(5);
-    expect(GEN_RULES_).toBe(5);
+    expect(GEN_RULES_).toBe(6);
   });
 
   it("таблица концов называет другой конец провода; у карты правил 4 — без него", () => {

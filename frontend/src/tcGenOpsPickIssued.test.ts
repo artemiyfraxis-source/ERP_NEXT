@@ -1,4 +1,5 @@
 // @vitest-environment node
+// @ts-ignore — типы node в проекте не подключены, эталон читается и (намеренно) пишется напрямую
 import { readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { harness663, harness663Wrap, harness708k5, harnessKb14, D663 } from "./tcGenComplex663.fixture";
@@ -60,6 +61,7 @@ function snapshot(ref: Ref): Record<string, { codes: string; digest: string }> {
 
 describe("выданные карты (правила 5 и ниже) собираются, как до правил 6", () => {
   const now = snapshot(REF_NOW);
+  // @ts-ignore — process без типов node
   if (process.env.OPS_PICK_WRITE_GOLDEN) writeFileSync(GOLDEN, JSON.stringify(now, null, 1) + "\n");
   const golden = JSON.parse(readFileSync(GOLDEN, "utf-8")) as Record<string, { codes: string; digest: string }>;
 

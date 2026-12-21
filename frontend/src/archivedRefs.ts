@@ -5,7 +5,8 @@
    код без учёта регистра, без «КОД | », без пометки стороны (один ключ и у архива, и у ЭТК). Операция без кода и id собрана без
    карточки: архивная ей не нужна, остаётся предупреждение. Общие случаи — `archiveKeepCases.json` (их же гоняет pytest). */
 
-export type ArchivedSet = { templateIds: string[]; codes: string[] };
+/** `names` — код шаблона по его id (у архивных шаблонов): предупреждение формы называет карту, которой в выборе уже нет. */
+export type ArchivedSet = { templateIds: string[]; codes: string[]; names?: Record<string, string> };
 export type Kept = { codes: string[]; ids: string[]; undecided: boolean };
 export const NO_ARCHIVED: ArchivedSet = { templateIds: [], codes: [] };
 export const NOTHING_KEPT: Kept = { codes: [], ids: [], undecided: false };
@@ -28,6 +29,7 @@ export function archivedSetOf(templates: Array<{ id: string; code?: string; arch
   const found = templates.filter((item) => item.archived);
   return {
     templateIds: found.map((item) => item.id),
+    names: Object.fromEntries(found.map((item) => [item.id, item.code || ""])),
     codes: [...new Set([...found.map((item) => item.code || ""), ...ops.filter((row) => row.archived).map((row) => row.fields.opNumber || row.fields["Номер"] || "")]
       .map(codeKey).filter(Boolean))],
   };
@@ -80,3 +82,11 @@ export function keptArchivedCodes(archived: ArchivedSet, kept: Kept, names: (cod
   const set = new Set(kept.codes);
   return archived.codes.filter((code) => set.has(code)).map(names);
 }
+
+/** Операция листа ЭТК, чья карта сейчас в архиве (`codes` — ключи `codeKey` из GET /techcards/operations/archived): лист и
+ *  печать пишут рядом «операция в архиве», а не показывают её обычной строкой. Сравнение — по коду, как у сервера. */
+export function isArchivedOperation(operation: { code?: unknown } | Record<string, unknown>, codes: ReadonlySet<string>): boolean {
+  const key = codeKey((operation as { code?: unknown }).code);
+  return !!key && codes.has(key);
+}
+export const ARCHIVED_OPERATION_MARK = "операция в архиве";

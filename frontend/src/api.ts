@@ -5583,6 +5583,8 @@ export const techcardsApi = {
   restoreOperation: (code: string) =>
     api<{ code: string; archived: boolean; reason: string }>("/api/techcards/operations/restore", { method: "POST", body: JSON.stringify({ code }) }),
   archiveUsage: (code: string) => api<OperationArchiveUsage>(`/api/techcards/operations/archive-usage?${new URLSearchParams({ code })}`),
+  /** Коды операций в архиве (ключ `codeKey`): лист ЭТК пишет «операция в архиве» у операции с таким кодом. */
+  archivedOperationCodes: () => visitRead<{ codes: string[] }>("/api/techcards/operations/archived"),
   template: (templateId: string) =>
     api<OperationCardDetail>(`/api/techcards/templates/${encodeURIComponent(templateId)}`),
   saveTemplate: (templateId: string, record: OperationRecordEdit) =>
