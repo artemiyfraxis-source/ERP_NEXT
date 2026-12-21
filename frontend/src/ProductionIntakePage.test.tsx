@@ -460,15 +460,15 @@ describe("доска по стадиям", () => {
     await load(warehouse);
     const win = await screen.findByRole("dialog", { name: /^Карточка / });
     expect(within(win).getByRole("button", { name: /Позиции \(1\)/ })).toHaveTextContent("недобор 994 шт");
-    fireEvent.click(within(win).getByRole("button", { name: "Набрать 10\u00a0шт" }));
+    fireEvent.click(within(win).getByRole("button", { name: "Набрать до 10\u00a0шт" }));
     await waitFor(() => expect(writes()).toEqual([{ url: "/api/shipping/shipments/s1/pick", method: "POST", body: { version: 3 } }]));
     const after = await screen.findByRole("dialog", { name: /^Карточка / });
     await waitFor(() => expect(within(after).getByRole("button", { name: /Позиции \(1\)/ })).toHaveTextContent("недобор 984 шт"));
     const kb = within(after).getByRole("cell", { name: "КБ1" }).closest("tr")!;
     expect(within(kb).getByText("15 шт")).toBeInTheDocument();
     expect(within(kb).getByText("984 шт")).toHaveClass("tone-warn");
-    expect(within(after).getByRole("status")).toHaveTextContent("Заявка набрана из доступного остатка");
-    expect(within(after).queryByRole("button", { name: /^Набрать \d/ })).toBeNull();
+    expect(within(after).getByRole("status")).toHaveTextContent("Набрано 10 шт из 10 шт");
+    expect(within(after).queryByRole("button", { name: /^Набрать до/ })).toBeNull();
   });
 
   it("ни прогноза, ни срока: ни на карточках «Производства», ни в окне карточки", async () => {
