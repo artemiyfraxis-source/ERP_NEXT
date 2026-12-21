@@ -454,16 +454,18 @@ it("marks overload and lists the day's operations with ПЗ, hours and deadline 
   }
 });
 
-it("«Только занятые» hides free people", async () => {
+it("«Только занятые» is on by default and hides free people until it is unticked", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 8, 22, 10));
   try {
     mockLoad([loadTask([loadOperation("o1", 1, "Резка", ["a"], "2026-09-22T09:00:00", "2026-09-22T12:00:00")])],
       [{ id: "a", name: "Алексеева А.", site: "" }, { id: "b", name: "Борисов Б.", site: "" }]);
     render(<ProductionPlanPage principal={principal} />);
-    await screen.findByText("Борисов Б.");
-    fireEvent.click(screen.getByLabelText("Только занятые"));
+    await screen.findByText("Алексеева А.");
+    expect(screen.getByLabelText("Только занятые")).toBeChecked();
     expect(screen.queryByText("Борисов Б.")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Только занятые"));
+    expect(screen.getByText("Борисов Б.")).toBeInTheDocument();
     expect(screen.getByText("Алексеева А.")).toBeInTheDocument();
   } finally {
     vi.useRealTimers();
@@ -704,4 +706,21 @@ it("a foreman keeps the sheet but cannot close a project, and a refused deadline
   const pop = await screen.findByRole("dialog", { name: "Правка: 709К.1" });
   expect(await within(pop).findByRole("alert")).toHaveTextContent("убирать нечего");
   expect(document.querySelectorAll(".page-head ~ .error-banner")).toHaveLength(0);
+});
+
+it("two clicks in the same tick on a sheet flag send one request, not two (PP-01)", async () => {
+  const payloads: Record<string, unknown>[] = [];
+  mockFetch(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/production/plan/events") { payloads.push(JSON.parse(String(init?.body))); return json({ event: plan.rows[0].events[0] }, 201); }
+    return json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  const flag = sheetRow("708К.4").querySelector<HTMLElement>(".zg-col-in_plan .zg-flag")!;
+  fireEvent.click(flag);
+  fireEvent.click(flag);
+  await waitFor(() => expect(payloads.length).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(payloads.length).toBe(1);
 });
