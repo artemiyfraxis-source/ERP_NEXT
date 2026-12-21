@@ -287,23 +287,31 @@ def test_an_unreadable_etk_holds_every_item_of_the_task_harness_and_boxed_ones_t
     assert again[1]["passport_state"] == "ready" and rows("КБ2")[2]["passport_state"] == "ready"
 
 
-def test_a_programming_error_while_reading_the_etk_is_a_request_error_not_unread(production_api, monkeypatch):  # noqa: F811
-    """`except` узкий (`otk_sample.UNREADABLE_ERRORS` и `EtkUnreadable`): ошибка программы — ошибка запроса."""
+def test_a_programming_error_while_reading_the_etk_marks_the_task_on_a_page_and_fails_a_single_item(production_api, monkeypatch):  # noqa: F811
+    """Ошибка программы при чтении ЭТК — не «документ не разбирается»: на странице многих заданий (карточка КБ) это
+    задание «ЭТК не прочитана» с видом «ошибка программы», страница отвечает (ревью #1530, третье, п. 2); окно одного
+    изделия — ошибка запроса."""
     import pytest
 
     from app.workflows import coax_vswr_api
+    from app.workflows.otk_sample import PROGRAM_ERROR
+    from tests.production.test_qc_items import _card
 
     client, _ = production_api
     task = _harness(client, quantity=2)
     _decide_accepted(task, 2)
     project = _registry(client)["groups"][0]["project"]
+    ids = {entry["position"]: entry["id"] for entry in client.get(f"/api/production/tasks/{task['id']}/serials").json()["serials"]}
 
     def bug(*_args):
         raise TypeError("ошибка в программе")
 
     monkeypatch.setattr(coax_vswr_api, "_task_etk", bug)
+    card = _kb(client, project, item="КБ2")
+    assert card["etk_unread_kinds"] == [PROGRAM_ERROR]
+    assert {row["position"]: row["passport_reason"] for row in card["rows"]}[2] == "ETK_UNREAD"
     with pytest.raises(TypeError):
-        _kb(client, project, item="КБ2")
+        _card(client, ids[2])
 
 
 def test_a_bug_in_the_rule_or_an_unreadable_task_is_a_request_error_not_a_quiet_state(production_api, monkeypatch):  # noqa: F811
