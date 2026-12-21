@@ -860,20 +860,51 @@ def discard_project_techcard_draft(command: ChangeProjectTechcardCommand, uow: U
         return updated
 
 
-def _card_holds(uow: UnitOfWork, card: ProjectTechcard) -> list[str]:
-    """Why a card cannot be deleted: its own state, its children, and the neighbour modules that point at it."""
+def _card_holds(uow: UnitOfWork, card: ProjectTechcard, now: datetime) -> tuple[list[str], list[str]]:
+    """(why a card cannot be deleted, old drafts that would go with it): its own state, its children, the neighbour
+    modules that point at it, and the generator / assembly drafts of its КБ touched in the last 24 hours."""
     holds: list[str] = []
     if card.status is TechcardStatus.ISSUED or card.issued_at is not None or card.revision > 0:
         holds.append("она выдавалась")
     if card.document is not None:
         holds.append("у неё есть собранная ЭТК — сначала удалите черновик ЭТК")
     holds.extend(uow.techcards.own_holds(card))
+    old: list[str] = []
     session = getattr(uow, "session", None)
     if session is not None:
-        from app.workflows.techcard_holds import neighbour_holds  # lazy: the port reads the neighbours' tables
+        from app.workflows.techcard_holds import draft_state, neighbour_holds  # lazy: the port reads the neighbours' tables
 
         holds.extend(neighbour_holds(session, card))
-    return holds
+        fresh, old = draft_state(session, card, now)
+        holds.extend(fresh)
+    return holds, old
+
+
+def _lost_with_card(card: ProjectTechcard) -> list[str]:
+    """What the card itself carries that goes with it (a card without a document keeps only these)."""
+    lost: list[str] = []
+    if card.inputs:
+        lost.append("ввод генератора")
+    if card.overrides:
+        lost.append("правки операций")
+    if card.manual_operation_keys:
+        lost.append("ручные операции")
+    if card.review_note:
+        lost.append("заметка проверки")
+    if card.deadline:
+        lost.append(f"срок {card.deadline.strftime('%d.%m.%Y')}")
+    return lost
+
+
+def preview_project_techcard_delete(card_id: UUID, now: datetime, uow: UnitOfWork) -> dict[str, Any]:
+    """What «Удалить карточку ТК» would do now, for its confirm window: the refusals, what is lost with the card and the
+    old drafts that go with it. Informational — `delete_project_techcard` decides again under the lock."""
+    with uow:
+        card = uow.techcards.get(card_id)
+        if card is None:
+            raise KeyError(f"Project techcard not found: {card_id}")
+        holds, old = _card_holds(uow, card, now)
+        return {"holds": holds, "lost": _lost_with_card(card), "drafts": old}
 
 
 def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
@@ -885,7 +916,7 @@ def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWo
             raise KeyError(f"Project techcard not found: {command.card_id}")
         if current.version != command.expected_version:
             raise TechcardValidationError(_changed_meanwhile(current, _last_revision(uow, current)))
-        holds = _card_holds(uow, current)
+        holds, old_drafts = _card_holds(uow, current, command.now)
         if holds:
             raise TechcardValidationError(
                 f"Карточку ТК {current.project} · {current.item_index} удалить нельзя: " + "; ".join(holds))
@@ -906,6 +937,7 @@ def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWo
             details={"project": current.project, "item_index": current.item_index,
                      "черновики генератора": str(removed["generator_drafts"]),
                      "черновики сборки": str(removed["assembly_drafts"]),
+                     "ушли черновики": "; ".join(old_drafts),
                      "было": json.dumps(old, ensure_ascii=False, default=str)},
         ))
         uow.commit()

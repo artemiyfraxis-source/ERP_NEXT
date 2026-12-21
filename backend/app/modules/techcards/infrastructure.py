@@ -197,10 +197,11 @@ def _sketch(row: OperationSketchRow) -> OperationSketch:
 class SqlAlchemyTechcardRepository:
     def __init__(self, session: Session):
         self.session = session
-        # The session's identity map holds rows weakly. A card read for an edit (`get`, one card per unit of work; the
-        # bound keeps a loop over many cards from pinning them all) stays referenced until the unit of work ends, so its
+        # The session's identity map holds rows weakly. A card read for an edit (`get`) stays referenced until the unit of work ends, so its
         # save is an UPDATE guarded by the row version — never an INSERT of a card deleted meanwhile
-        # (test_a_build_that_read_the_card_before_the_delete_cannot_bring_it_back fails without it).
+        # (test_a_build_that_read_the_card_before_the_delete_cannot_bring_it_back fails without it). Only the FIRST 16 rows
+        # of a unit of work are pinned: a loop over many cards must keep one unit of work per card (as
+        # `etk_refresh._refresh_one` does); past the bound `save` behaves as before.
         self._read: dict[UUID, ProjectTechcardRow] = {}
 
     @staticmethod

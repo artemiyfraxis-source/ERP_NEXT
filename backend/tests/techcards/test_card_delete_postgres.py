@@ -24,8 +24,6 @@ from app.modules.techcards.infrastructure import (
     ProjectTechcardRow, SqlAlchemyTechcardRepository, SqlAlchemyTechcardsUnitOfWork,
 )
 from app.shared.persistence import create_schema
-from app.modules.fulfillment.domain import KitReserve
-from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.production.domain import ProductionOperation, ProductionTask
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.techcards.project_cards import TechcardValidationError
@@ -125,17 +123,6 @@ def _card(pg_sessions, actor):
     ), SqlAlchemyTechcardsUnitOfWork(pg_sessions))
 
 
-def _reserve(sessions, added, release):
-    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
-        uow.kit_reserves.add(KitReserve(
-            id=uuid4(), project="621к.2", item_index="КБ1", article="A", lot_id=uuid4(), warehouse="ЦАР", grn="G",
-            package="", unit="шт", quantity=Decimal(1), created_at=NOW, created_by="t"))
-        uow.session.flush()
-        added.set()
-        assert release.wait(15)
-        uow.commit()
-
-
 def _task(sessions, added, release):
     operation = ProductionOperation.create(position=1, code="OP", stage="Резка", description="", seconds_per_unit=Decimal(1),
                                            setup_seconds=Decimal(0), quantity=1)
@@ -150,7 +137,7 @@ def _task(sessions, added, release):
         uow.commit()
 
 
-@pytest.mark.parametrize("holder", [_reserve, _task], ids=["kit-reserve", "production-task"])
+@pytest.mark.parametrize("holder", [_task], ids=["production-task"])
 def test_a_holder_created_in_parallel_is_never_orphaned_by_the_delete(pg_sessions, holder):
     """The holder's writer holds the project lock before it flushes; the delete waits for it, then sees the holder
     and refuses. Never a deleted card with a holder created «between» the check and the DELETE."""

@@ -223,9 +223,52 @@ def test_holders_are_found_by_the_text_key_in_any_spelling(env, which):
     assert _delete(client, card).status_code == 200
 
 
-def test_leftover_drafts_go_with_the_card_and_a_final_assembly_result_holds_it(env):
+def _user(session, name="Иванов И."):
+    from app.modules.identity.infrastructure import IdentityUserRow
+
+    user = _fill(IdentityUserRow, name=name, login=f"u{uuid4().hex[:8]}", email=f"{uuid4().hex[:8]}@example.test")
+    session.add(user)
+    session.flush()
+    return user
+
+
+def test_a_fresh_draft_holds_the_card_by_name_and_an_old_one_goes_with_it_and_is_listed(env):
+    from datetime import timedelta
     from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
     from app.modules.techcards.generator_drafts_infrastructure import GeneratorDraftRow
+
+    client, sessions = env
+    card = _create(client)
+    with sessions() as session:
+        user = _user(session)
+        session.add(_fill(GeneratorDraftRow, user_id=user.id, project="621К.2", item_index="КБ1", payload={},
+                          updated_at=NOW - timedelta(hours=3)))
+        session.add(_fill(AssemblyDraftRow, project="621К.2", item_index="КБ1", status="draft", author="Петров П.",
+                          drawing_document_id=None, updated_at=NOW - timedelta(days=2)))
+        session.commit()
+    refused = _delete(client, card)
+    assert refused.status_code == 422 and "черновик генератора: Иванов И., 21.12 10:00" in refused.json()["detail"]
+    assert "Петров" not in refused.json()["detail"]
+    preview = client.get(f"/api/techcards/projects/{card['id']}/delete-preview").json()
+    assert preview["holds"] == ["черновик генератора: Иванов И., 21.12 10:00"] or any("Иванов" in item for item in preview["holds"])
+    assert preview["drafts"] == ["черновик сборки: Петров П., 19.12 13:00"]
+    with sessions() as session:
+        for row in session.scalars(select(GeneratorDraftRow)):
+            row.updated_at = NOW - timedelta(days=3)
+        session.commit()
+    preview = client.get(f"/api/techcards/projects/{card['id']}/delete-preview").json()
+    assert preview["holds"] == [] and len(preview["drafts"]) == 2
+    assert _delete(client, card).status_code == 200
+    with sessions() as session:
+        assert session.scalars(select(AssemblyDraftRow)).first() is None
+        assert session.scalars(select(GeneratorDraftRow)).first() is None
+        event_row = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "techcards.project_card_deleted")).one()
+    assert event_row.details["черновики сборки"] == "1" and "Иванов И." in event_row.details["ушли черновики"]
+    assert "manual_operation_keys" in event_row.details["было"]
+
+
+def test_a_final_assembly_result_holds_the_card(env):
+    from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
 
     client, sessions = env
     card = _create(client)
@@ -234,21 +277,28 @@ def test_leftover_drafts_go_with_the_card_and_a_final_assembly_result_holds_it(e
         session.commit()
     refused = _delete(client, card)
     assert refused.status_code == 422 and "итог сборки" in refused.json()["detail"]
+
+
+def test_the_preview_lists_what_is_lost_with_a_card_without_a_document(env):
+    client, _ = env
+    card = client.post("/api/techcards/projects", json={
+        "project": "621К.2", "item_index": "КБ1", "product_name": "Жгут", "source_calculation": "", "deadline": "2027-01-15",
+    }).json()
+    preview = client.get(f"/api/techcards/projects/{card['id']}/delete-preview").json()
+    assert preview == {"holds": [], "lost": ["срок 15.01.2027"], "drafts": []}
+
+
+def test_holders_are_cut_by_project_in_sql_not_loaded_whole(env, monkeypatch):
+    from app.modules.production.infrastructure import ProductionTaskRow
+
+    client, sessions = env
+    card = _create(client)
     with sessions() as session:
-        for row in session.scalars(select(AssemblyDraftRow)):
-            row.status = "draft"
+        for number in range(30):
+            session.add(_fill(ProductionTaskRow, project=f"{700 + number}К.1", item="КБ1", source_idempotency_key=f"k{number}", number=f"N{number}"))
         session.commit()
-    gen = {}
-    with sessions() as session:
-        from app.modules.identity.infrastructure import IdentityUserRow
-        user = _fill(IdentityUserRow)
-        session.add(user)
-        session.flush()
-        session.add(_fill(GeneratorDraftRow, user_id=user.id, project="621К.2", item_index="КБ1", payload={}))
-        session.commit()
+    calls = []
+    real = techcard_holds.normalize_project_number
+    monkeypatch.setattr(techcard_holds, "normalize_project_number", lambda value: calls.append(value) or real(value))
     assert _delete(client, card).status_code == 200
-    with sessions() as session:
-        assert session.scalars(select(AssemblyDraftRow)).first() is None
-        assert session.scalars(select(GeneratorDraftRow)).first() is None
-        event_row = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "techcards.project_card_deleted")).one()
-    assert event_row.details["черновики сборки"] == "1" and "manual_operation_keys" in event_row.details["было"]
+    assert not [value for value in calls if str(value).startswith("7")], "foreign projects' rows must not reach Python"

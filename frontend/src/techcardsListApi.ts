@@ -24,6 +24,8 @@ export interface TechcardRow {
 
 export const techcardsListApi = {
   list: () => api<{ items: TechcardRow[] }>("/api/techcards/projects"),
+  /** Окно подтверждения: что держит карточку, что пропадёт вместе с ней, какие старые черновики уйдут. */
+  deletePreview: (id: string) => api<{ holds?: string[]; lost?: string[]; drafts?: string[] }>(`/api/techcards/projects/${id}/delete-preview`),
   /** «Удалить карточку ТК»: сервер удаляет только карточку, на которую ничего не опирается, иначе называет, что держит. */
   remove: (id: string, version: number) =>
     api<{ id: string; project: string; item_index: string }>(`/api/techcards/projects/${id}`, { method: "DELETE", body: JSON.stringify({ version }) }),

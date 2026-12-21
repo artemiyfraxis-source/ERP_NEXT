@@ -68,6 +68,7 @@ from .application import (
     create_template_for_operation,
     delete_project_techcard,
     discard_project_techcard_draft,
+    preview_project_techcard_delete,
     edit_project_operation,
     issue_project_techcard,
     rebuild_project_techcard,
@@ -1126,6 +1127,17 @@ def discard_project_etk_draft(
         now=now,
     ), uow_factory()))
     return etk.one(card)
+
+
+@router.get("/techcards/projects/{card_id}/delete-preview")
+def project_techcard_delete_preview(
+    card_id: UUID,
+    principal: Annotated[Principal, Depends(techcards_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """Окно подтверждения «Удалить карточку ТК»: что держит, что пропадёт вместе с карточкой, какие старые черновики уйдут."""
+    return _run(lambda: preview_project_techcard_delete(card_id, now, uow_factory()))
 
 
 @router.delete("/techcards/projects/{card_id}")

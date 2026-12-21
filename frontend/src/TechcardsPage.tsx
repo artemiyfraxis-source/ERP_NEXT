@@ -470,6 +470,17 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
   const [removing, setRemoving] = useState<TechcardRow | null>(null);
   const [removeError, setRemoveError] = useState("");
   const [removeBusy, setRemoveBusy] = useState(false);
+  const [removePreview, setRemovePreview] = useState<{ holds: string[]; lost: string[]; drafts: string[] } | null>(null);
+  useEffect(() => {
+    setRemovePreview(null);
+    if (!removing) return;
+    let live = true;
+    techcardsListApi.deletePreview(removing.id).then(
+      (view) => { if (live) setRemovePreview({ holds: view.holds ?? [], lost: view.lost ?? [], drafts: view.drafts ?? [] }); },
+      (reason) => { if (live) setRemoveError(failureText(reason, "Не удалось проверить, можно ли удалить карточку ТК")); },
+    );
+    return () => { live = false; };
+  }, [removing]);
   const shownCards = useMemo(() => {
     const project = projectFilter.trim().toLocaleUpperCase("ru-RU");
     const rows = cards ?? [];
@@ -715,10 +726,14 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
     {removing && <PageWindow label="Удалить карточку ТК" size="confirm" close={() => { if (!removeBusy) setRemoving(null); }}><div className="panel">
       <h2>Удалить карточку ТК {removing.project} · {removing.item_index}?</h2>
       <p>ЭТК по ней не собиралась. Карточка исчезнет из списка. Если КБ остаётся в составе проекта, она появится снова при открытии генератора. Запись об удалении останется в журнале.</p>
+      {removePreview === null && !removeError && <p className="empty" role="status">Проверяю, что держит карточку…</p>}
+      {removePreview && removePreview.holds.length > 0 && <div className="error-banner" role="alert">Удалить нельзя: {removePreview.holds.join("; ")}</div>}
+      {removePreview && removePreview.holds.length === 0 && removePreview.lost.length > 0 && <p>Будут удалены: {removePreview.lost.join(", ")}.</p>}
+      {removePreview && removePreview.holds.length === 0 && removePreview.drafts.length > 0 && <p>Вместе с карточкой уйдут старые черновики: {removePreview.drafts.join("; ")}.</p>}
       {removeError && <div className="error-banner" role="alert">{removeError}</div>}
       <div className="form-actions">
         <button type="button" className="secondary" disabled={removeBusy} onClick={() => setRemoving(null)}>Отмена</button>
-        <button type="button" className="primary danger" disabled={removeBusy} onClick={() => void removeCard()}>Удалить карточку ТК</button>
+        <button type="button" className="primary danger" disabled={removeBusy || removePreview === null || removePreview.holds.length > 0} onClick={() => void removeCard()}>Удалить карточку ТК</button>
       </div>
     </div></PageWindow>}
     {openId && <TechcardWindow key={openId} row={openRow} opened={opened.id === openId ? opened : { id: openId, card: null, error: "" }} principal={principal}
