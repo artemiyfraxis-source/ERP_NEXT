@@ -337,6 +337,8 @@ interface Layout { columns: Column[]; widths: number[]; lefts: number[]; width: 
 const CORE_FROZEN: ColumnKey[] = ["project", "customer", "status"];
 /** Остальные закреплённые колонки занимают не больше этой доли ширины листа — иначе календарь уезжает за них. */
 export const FROZEN_SHARE = 0.55;
+/** Меньше стольких дней календаря рядом с закреплённой частью не оставляем: иначе закреплён один «Проект». */
+export const MIN_CALENDAR_DAYS = 7;
 
 /** Закреплена ли колонка с индексом `index`: нет — она прокручивается вместе с календарём. */
 function isFrozen(layout: Pick<Layout, "frozenCount">, index: number) {
@@ -346,7 +348,7 @@ function isFrozen(layout: Pick<Layout, "frozenCount">, index: number) {
 /** Показанные колонки по порядку; закрепляется начало ряда: «Проект», «Заказчик», «Статус» и подряд идущие колонки,
  *  пока они помещаются в долю `FROZEN_SHARE` листа шириной `available` (0 — ширина неизвестна, закреплены все). Остальные
  *  идут перед календарём и прокручиваются с ним: сохранённый выбор «все колонки» не закрывает календарь на малом экране. */
-export function sheetLayout(hidden: ColumnKey[], order: ColumnKey[], coarse: boolean, statusWidth: number, available = 0): Layout {
+export function sheetLayout(hidden: ColumnKey[], order: ColumnKey[], coarse: boolean, statusWidth: number, available = 0, dayWidth = 0): Layout {
   const columns = order.map((key) => COLUMNS.find((column) => column.key === key)!).filter((column) => !hidden.includes(column.key));
   const lefts: number[] = [];
   const widths: number[] = [];
@@ -363,6 +365,10 @@ export function sheetLayout(hidden: ColumnKey[], order: ColumnKey[], coarse: boo
     while (fit < columns.length && lefts[fit] + widths[fit] <= limit) fit += 1;
     const core = columns.reduce((last, column, index) => CORE_FROZEN.includes(column.key) ? index + 1 : last, 0);
     frozenCount = Math.max(fit, core);
+    // Лист так узок, что рядом с «Проектом», «Заказчиком» и «Статусом» не уместить и недели календаря: закреплён только «Проект».
+    if (available - lefts[Math.min(frozenCount, columns.length) - 1] - widths[Math.min(frozenCount, columns.length) - 1] < MIN_CALENDAR_DAYS * (dayWidth || 16)) {
+      frozenCount = Math.max(1, columns.findIndex((column) => column.key === "project") + 1);
+    }
   }
   return { columns, widths, lefts, width, hidden: new Set(hidden), frozenCount, frozenWidth: frozenCount < columns.length ? lefts[frozenCount] : width };
 }
@@ -374,6 +380,13 @@ export function columnsOutOfView(layout: Pick<Layout, "columns" | "lefts" | "fro
   for (let index = layout.frozenCount; index < layout.columns.length; index += 1) if (layout.lefts[index] < edge - 1) count += 1;
   return count;
 }
+
+/** Где стоят метки: в полосе над листом, от края закреплённой части, но целиком в видимой ширине листа. */
+export function hintsLeft(frozenWidth: number, available: number) {
+  const wanted = frozenWidth + 8;
+  return available > 0 ? Math.max(8, Math.min(wanted, available - HINTS_WIDTH)) : wanted;
+}
+const HINTS_WIDTH = 190;
 
 /** «1 колонка», «2 колонки», «5 колонок». */
 export function columnsWord(count: number) {
@@ -443,7 +456,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     statusWidth = statusColumnWidth(rows, marksOf(hidden));
     if (statusWidth !== bare) hidden = autoHiddenColumns(space.available, space.day, coarse, statusWidth, minVisible);
   }
-  const layout = useMemo(() => sheetLayout(hidden, columns.order, coarse, statusWidth, space.available), [hidden.join(","), columns.order, coarse, statusWidth, space.available]); // eslint-disable-line react-hooks/exhaustive-deps
+  const layout = useMemo(() => sheetLayout(hidden, columns.order, coarse, statusWidth, space.available, space.day), [hidden.join(","), columns.order, coarse, statusWidth, space.available, space.day]); // eslint-disable-line react-hooks/exhaustive-deps
   const units = scale === "week" ? weeks.length : days.length;
 
   useEffect(() => {
@@ -518,6 +531,15 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     const cell = opener.current;
     opener.current = null;
     if (cell?.isConnected) cell.focus({ preventScroll: true });
+  }
+  const popRef = useRef<HTMLDivElement>(null);
+  /** «Вернуться» в вопросе о несохранённом: фокус — в поле окна, каретка в конце набранного. */
+  function returnToEditor() {
+    setAsking(false);
+    const field = popRef.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>("textarea, input:not([type=checkbox])");
+    if (!field) return;
+    field.focus();
+    if (field.type !== "date") field.setSelectionRange(field.value.length, field.value.length);
   }
   function leaveEditor() {
     if (!dirty.current) { closeEditor(); return; }
@@ -642,12 +664,12 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         onDrop={moveColumn} onReset={() => choose(defaultColumns())} resetLabel="По ширине экрана" />
     </div>
     <div className="zg-wrap-box">
-    {shown > 0 && (hints.columns > 0 || hints.calendar) && <div className="zg-hints" style={{ left: layout.frozenWidth + 112 }}>
+    {shown > 0 && layout.frozenCount < layout.columns.length && <div className="zg-hints-row"><div className="zg-hints" style={{ left: hintsLeft(layout.frozenWidth, space.available) }}>
       {hints.columns > 0 && <button type="button" className="zg-hint" title={`Левее скрыто: ${columnsWord(hints.columns)} листа — нажмите, чтобы показать`}
         onClick={() => { if (wrapRef.current) wrapRef.current.scrollLeft = 0; }}>‹ {columnsWord(hints.columns)}</button>}
       {hints.calendar && <button type="button" className="zg-hint" title="Календарь правее — нажмите, чтобы вернуть сегодняшний день"
         onClick={() => { if (wrapRef.current) wrapRef.current.scrollLeft = todayScroll(); }}>календарь ›</button>}
-    </div>}
+    </div></div>}
     <div ref={wrapRef} onScroll={measureHints} className={`zg-wrap${shown ? "" : " zg-wrap-empty"}`}>
       <table className={`zg-table${scale === "week" ? " zg-weeks" : ""}`} aria-label="Загрузка цеха по проектам"
         style={{ width: `calc(${layout.width}px + ${units} * var(${scale === "week" ? "--zg-week" : "--zg-day"}))`, "--zg-frozen": `${layout.frozenWidth}px` } as CSSProperties}>
@@ -689,7 +711,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     </div>
     {editing && row && <>
       <div className="zg-scrim" onClick={leaveEditor} />
-      <div className="zg-pop" role="dialog" aria-label={`Правка: ${editing.project}`} style={{ top: editing.top, left: editing.left }}>
+      <div ref={popRef} className="zg-pop" role="dialog" aria-label={`Правка: ${editing.project}`} style={{ top: editing.top, left: editing.left }}>
         <SheetEditor key={`${editing.project}:${editing.field}`} row={row} field={editing.field} busy={busy} today={today} arrivalValues={arrivalValues}
           save={(field, value, text = "") => saveFromEditor(() => onMark({ project: row.project, field, value, text }, true))}
           saveDeadline={(value) => saveFromEditor(() => onDeadline(row.project, value, true))}
@@ -702,7 +724,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         {asking && <div className="zg-pop-ask" role="alert">
           <span>{UNSAVED_QUESTION}</span>
           <span className="zg-pop-acts">
-            <button type="button" className="secondary small" autoFocus onClick={() => setAsking(false)}>Вернуться</button>
+            <button type="button" className="secondary small" autoFocus onClick={returnToEditor}>Вернуться</button>
             <button type="button" className="danger small" onClick={closeEditor}>Закрыть без сохранения</button>
           </span>
         </div>}

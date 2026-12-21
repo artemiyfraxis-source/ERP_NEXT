@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { identityApi, type ProductionPlanRow } from "./api";
-import { PlanLoadSheet, columnsOutOfView, columnsWord, readyError, sheetLayout, statusColumnWidth, type ColumnKey } from "./PlanLoadSheet";
+import { PlanLoadSheet, columnsOutOfView, columnsWord, hintsLeft, readyError, sheetLayout, statusColumnWidth, type ColumnKey } from "./PlanLoadSheet";
 import { forgetPersonalViews, SAVE_DELAY, setPersonalViewsUser } from "./personalViews";
 
 const view = "production-plan.load";
@@ -495,4 +495,34 @@ it("counts the chosen columns scrolled under the frozen part and words them in R
   expect(columnsOutOfView(layout, layout.width - layout.frozenWidth)).toBe(hidden);
   expect(columnsOutOfView(layout, layout.lefts[layout.frozenCount + 1] - layout.frozenWidth + 5)).toBe(2);
   expect([1, 2, 5, 8, 11, 21].map(columnsWord)).toEqual(["1 колонка", "2 колонки", "5 колонок", "8 колонок", "11 колонок", "21 колонка"]);
+});
+
+it("on a sheet too narrow for the core and seven calendar days only «Проект» stays frozen; the markers stay inside the sheet", () => {
+  const all = ["project", "customer", "status", "ready", "in_plan", "customer_supplied", "zkp", "kit_arrival", "kit_present", "kit_checked", "tc_ready", "kit_picked", "test_sb", "deadline", "days_left", "comment"] as ColumnKey[];
+  const narrow = sheetLayout([], all, false, 150, 420, 16);
+  expect(narrow.frozenCount).toBe(1);
+  expect(narrow.frozenWidth).toBe(80);
+  // 7 days of 16 px = 112 px stay beside the frozen part.
+  const roomy = sheetLayout([], all, false, 150, 1000, 16);
+  expect(roomy.frozenCount).toBeGreaterThanOrEqual(3);
+  expect(1000 - roomy.frozenWidth).toBeGreaterThanOrEqual(7 * 16);
+  expect(hintsLeft(600, 420)).toBe(230);
+  expect(hintsLeft(80, 420)).toBe(88);
+  expect(hintsLeft(80, 100)).toBe(8);
+  expect(hintsLeft(300, 0)).toBe(308);
+});
+
+it("«Вернуться» in the unsaved-text question puts the focus back into the field with the caret at the end", async () => {
+  render(<PlanLoadSheet {...props} />);
+  await settle();
+  fireEvent.click(cellOf("comment"));
+  const field = screen.getByLabelText("Комментарий") as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: "новый текст" } });
+  fireEvent.keyDown(window, { key: "Escape" });
+  const back = screen.getByRole("button", { name: "Вернуться" });
+  back.focus();
+  fireEvent.click(back);
+  expect(document.activeElement).toBe(field);
+  expect(field.selectionStart).toBe("новый текст".length);
+  expect(field.selectionEnd).toBe("новый текст".length);
 });
