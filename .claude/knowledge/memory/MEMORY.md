@@ -98,7 +98,7 @@
 - [Portion issue](portion-issue-1to1.md) — N pieces 1:1 by norm; over-report warns
 - [Like intake = one screen](like-intake-means-one-screen.md) — Copy the model screen's structure, not just style
 - [DB lists windowed](reference-lists-windowing.md) — Preload data, keep big lists windowed; measure on prod
-- [Coordinator on Fable](coordinator-on-fable.md) — Strongest model coordinates; save limit on the fleet
+- [Coordinator on Fable](coordinator-on-fable.md) — Coordinator picks model, effort, workflows itself; redesigns on Opus; watch the limit
 - [Walkthrough = usability](walkthrough-means-usability.md) — Press everything, judge layout and steps, propose redesign + principle
 - [Print documents](print-documents-from-laptop.md) — ERP document print on warehouse Pantum; drawings on A4; Canon paths failed
 - [Power loss](power-loss-recovery.md) — Laptop on battery kills night runs; repo repair after hard power-off
