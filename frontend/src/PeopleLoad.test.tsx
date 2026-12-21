@@ -129,10 +129,28 @@ it("«Только занятые» включено по умолчанию, с
   expect(screen.getByText("Иванов Иван")).toBeTruthy();
 });
 
-it("никто не назначен — одна строка с числом операций без исполнителя вместо рядов «свободен» (PP-19)", () => {
-  const open = { ...task, operations: [{ ...task.operations[0], operator_ids: [], shares: [] }, { ...task.operations[0], id: "op2", operator_ids: [], shares: [] }] } as unknown as ProductionTask;
-  render(<PeopleLoadGrid operators={[busy, idle]} tasks={[open]} absences={[]} holidays={[]} shift={shift} week={0} onWeekChange={() => {}} />);
-  expect(screen.getByText(/никто не назначен — 2 операции без исполнителя/)).toBeTruthy();
+const noShares = (extra: object = {}) => ({ ...task, operations: [
+  { ...task.operations[0], operator_ids: [], shares: [], planned_start: null, planned_finish: null },
+  { ...task.operations[0], id: "op2", operator_ids: [], shares: [], planned_start: null, planned_finish: null, ...extra },
+] }) as unknown as ProductionTask;
+const grid = (tasks: ProductionTask[], absences: ProductionAbsence[] = []) =>
+  render(<PeopleLoadGrid operators={[busy, idle]} tasks={tasks} absences={absences} holidays={[]} shift={shift} week={0} onWeekChange={() => {}} />);
+
+it("никто не назначен — одна строка; операции без плана названы отдельно от операций периода (PP-19)", () => {
+  grid([noShares({ planned_start: "2026-10-07T09:00:00", planned_finish: "2026-10-07T12:00:00" })]);
+  expect(screen.getByText(/никто не назначен — 1 операция без исполнителя в этом периоде, 1 операция без исполнителя ещё не запланированы/)).toBeTruthy();
   expect(screen.queryByText("Петров Пётр")).toBeNull();
   expect(screen.getByRole("button", { name: /Ресурсном планировании/ })).toBeTruthy();
+});
+
+it("операция без исполнителя вне периода в период не считается", () => {
+  grid([noShares({ planned_start: "2027-03-01T09:00:00", planned_finish: "2027-03-01T12:00:00" })]);
+  expect(screen.getByText(/никто не назначен — 1 операция без исполнителя ещё не запланированы\./)).toBeTruthy();
+});
+
+it("отпуск в периоде оставляет сетку: «Только занятые» не прячет отсутствующего, строка «никто» не заменяет сетку", () => {
+  grid([noShares()], [{ operator_id: "o2", from_date: "2026-10-05", to_date: "2026-10-09", kind: "Отпуск" }]);
+  expect(screen.queryByText(/никто не назначен/)).toBeNull();
+  expect(screen.getByText("Петров Пётр")).toBeTruthy();
+  expect(screen.getByTitle("Петров Пётр, 05.10: Отпуск").textContent).toBe("отпуск");
 });

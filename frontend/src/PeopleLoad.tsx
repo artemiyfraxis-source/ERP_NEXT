@@ -227,13 +227,33 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
   const today = isoOf(new Date());
   const people = useMemo(() => peopleLoad(operators, tasks, days, workShift, { now: Date.now(), holidays, absences }),
     [operators, tasks, days, workShift, holidays, absences]);
-  const shown = onlyBusy ? people.filter((person) => person.total > 0.05) : people;
+  // Отсутствие в периоде (отпуск, больничный) — тоже нагрузка на плане: такого человека сетка не прячет (отпуск виден в ячейках).
+  const absentIds = useMemo(() => new Set(absences.filter((item) => item.from_date <= days[days.length - 1] && item.to_date >= days[0])
+    .map((item) => item.operator_id)), [absences, days]);
+  const shown = onlyBusy ? people.filter((person) => person.total > 0.05 || absentIds.has(person.operator.id)) : people;
   const period = `${dayMonth(days[0])}–${dayMonth(days[days.length - 1])}`;
   const weeks = Math.round(days.length / 7);
   // Никто в периоде не назначен: сетка из одних «свободен» ничего не говорит (PP-19) — одна строка и ход к назначению.
-  const nobody = people.every((person) => person.total <= 0.05);
-  const unassignedOps = useMemo(() => tasks.filter((item) => item.status === "Запущено")
-    .reduce((sum, item) => sum + item.operations.filter((op) => op.operator_ids.length === 0 && op.state !== "выполнена").length, 0), [tasks]);
+  const nobody = people.every((person) => person.total <= 0.05 && !absentIds.has(person.operator.id));
+  // Операции без исполнителя: с плановым окном в периоде — отдельно от тех, у которых плана ещё нет.
+  const { inPeriod, unplanned } = useMemo(() => {
+    const first = days[0];
+    const last = days[days.length - 1];
+    let planned = 0;
+    let none = 0;
+    for (const task of tasks) {
+      if (task.status !== "Запущено" || task.handed_to) continue;
+      for (const op of task.operations) {
+        if (op.operator_ids.length > 0 || op.state === "выполнена") continue;
+        if (!op.planned_start) none += 1;
+        else if (op.planned_start.slice(0, 10) <= last && (op.planned_finish ?? op.planned_start).slice(0, 10) >= first) planned += 1;
+      }
+    }
+    return { inPeriod: planned, unplanned: none };
+  }, [tasks, days]);
+  const opsWord = (count: number) => `${count} ${plural(count, ["операция", "операции", "операций"])}`;
+  const unassignedText = [inPeriod > 0 ? `${opsWord(inPeriod)} без исполнителя в этом периоде` : "", unplanned > 0 ? `${opsWord(unplanned)} без исполнителя ещё не запланированы` : ""]
+    .filter(Boolean).join(", ");
   const detail = open ? people.find((person) => person.operator.id === open.id) : undefined;
 
   if (!operators.length) return <div className="empty">Сотрудников цеха пока нет.</div>;
@@ -248,8 +268,7 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
         <button className="secondary small" onClick={() => onWeekChange(week + 1)}>неделя →</button>
       </div>
     </div>
-    {nobody ? <div className="empty pl-nobody">На {period} никто не назначен{unassignedOps > 0
-        ? ` — ${unassignedOps} ${plural(unassignedOps, ["операция", "операции", "операций"])} без исполнителя` : ""}. <button type="button" className="link-button"
+    {nobody ? <div className="empty pl-nobody">На {period} никто не назначен{unassignedText ? ` — ${unassignedText}` : ""}. <button type="button" className="link-button"
         onClick={() => openPlace("production")}>Назначить в «Ресурсном планировании» →</button></div> : <>
     <table className="mb-week pl-table">
       <thead><tr>

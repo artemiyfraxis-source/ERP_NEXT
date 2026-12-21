@@ -135,22 +135,22 @@ it("marks incomplete norms next to «не успевает» for a past deadline
   expect(row).toHaveTextContent("нормы неполные");
 });
 
-it("shows hours next to the percent, and the rows add up to the shop row (PP strip)", async () => {
+it("shows hours next to the percent, and the rows add up to the shop row exactly", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({
     ...DATA,
     weeks: [{ start: "2026-10-26", end: "2026-11-01", sites: {
-      "ЦАР": { capacity: 140, demand: 40, planned: 40, kinds: {} },
-      "ЖУК": { capacity: 70, demand: 100, planned: 70, kinds: {} },
-      "Не распределено": { capacity: 30, demand: 20, planned: 20, kinds: {} },
-      "Весь цех": { capacity: 210, demand: 160, planned: 130, kinds: {} },
+      "ЦАР": { capacity: 140, demand: 40.4, planned: 40, kinds: {} },
+      "ЖУК": { capacity: 70, demand: 59.4, planned: 70, kinds: {} },
+      "Не распределено": { capacity: 30, demand: 0.4, planned: 0.4, kinds: {} },
+      "Весь цех": { capacity: 210, demand: 100.2, planned: 110, kinds: {} },
     } }],
   }));
   render(<ShopWorkloadView />);
   await screen.findByText("713К.4");
   const cells = Array.from(document.querySelectorAll(".wl-strip tbody tr")).map((row) => row.querySelector(".wl-pct")!.textContent!);
-  expect(cells).toEqual(["160/210 ч · 76 %", "40/140 ч · 29 %", "100/70 ч · 143 %", "20/100 ч · 20 %"]);
-  const demand = cells.map((text) => Number(text.split("/")[0]));
-  expect(demand[1] + demand[2] + demand[3]).toBe(demand[0]);
+  expect(cells).toEqual(["100,2/210 ч · 48 %", "40,4/140 ч · 29 %", "59,4/70 ч · 85 %", "0,4/110 ч · 0 %"]);
+  const demand = cells.map((text) => Number(text.split("/")[0].replace(",", ".")));
+  expect(demand[1] + demand[2] + demand[3]).toBeCloseTo(demand[0], 5);
 });
 
 it("explains the late projects when the week strip has no overload (F12)", () => {
