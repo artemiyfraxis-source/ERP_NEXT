@@ -24,7 +24,7 @@ import { VnaCapture, VnaSettings, captureRefusals } from "./vnaCapture";
    прибора, норма — из ЭТК задания на сервере. Общего журнала замеров в ОТК больше нет: он — в карточке ВАЦ «Оборудования».
    Здесь же — общие подписи нормы, контроля и вердикта КСВН для экранов ОТК.  */
 
-export const FILE_ACCEPT = ".s1p,.csv,.txt";
+export const FILE_ACCEPT = ".s1p,.s2p,.csv,.txt";
 const num = (value: number | null | undefined, digits = 2) => (value === null || value === undefined ? "" : formatNumber(value, { digits }));
 /** КСВН замера — всегда два знака и запятая, как в паспорте и на приборе: «1,30», а не «1,3». */
 export const vswr2 = (value: number | null | undefined) => (value === null || value === undefined ? "" : formatNumber(value, { digits: 2, minDigits: 2 }));
@@ -156,6 +156,10 @@ const parseMhz = (text: string) => (text.trim() === "" ? null : Number(text.repl
 /** Пока файла нет, это подсказка, а не ошибка: красным показываем только настоящие замечания к заполненному. */
 const FILE_HINT = "Приложите файл замера";
 
+/** В норме ЭТК полосы нет (или задана не полностью): контролёр указывает её сам, сервер без неё замер не принимает. */
+const BAND_HINT = "Укажите полосу замера: в норме ЭТК её нет";
+const bandRequired = (norm: VswrNorm) => norm.band_mhz !== undefined && (!norm.band_mhz || norm.band_mhz.some((bound) => bound === null));
+
 /** Ошибки заполнения формы замера; пустой список — форму можно отправлять. */
 export function uploadProblems(input: { instrumentId: string; file: File | null; bandFrom: string; bandTo: string; norm: VswrNorm; verdict: string; reason: string;
   /** Изделие уже измерено: повторный замер — только с причиной (СТО ФРАК-002 п. 12.4.1, 0258). */
@@ -167,6 +171,7 @@ export function uploadProblems(input: { instrumentId: string; file: File | null;
   const to = parseMhz(input.bandTo);
   if ((from !== null && !Number.isFinite(from)) || (to !== null && !Number.isFinite(to))) problems.push("Полоса — числа в МГц");
   else if (from !== null && to !== null && from >= to) problems.push("Полоса «от» должна быть меньше «до»");
+  if (bandRequired(input.norm) && (from === null || to === null)) problems.push(BAND_HINT);
   if (input.norm.status !== "ok") {
     if (!input.verdict) problems.push("Норма не определена — выберите вердикт");
     if (!input.reason.trim()) problems.push("Норма не определена — укажите причину вердикта");
@@ -233,6 +238,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
   const problems = uploadProblems({ instrumentId, file, bandFrom, bandTo, norm, verdict, reason, remeasure, remeasureReason });
   const undefinedNorm = norm.status !== "ok";
   const customer = norm.status === "ok" && norm.source === "customer";
+  const bandNeeded = bandRequired(norm);
 
   async function submit() {
     if (!file || busy || capturing || problems.length || refusals.length) return;
@@ -298,8 +304,8 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
           {file && <small role="status">Выбран файл: {file.name}</small>}
         </div>
         {/* Норма заказчика: полоса — её, вердикт сервер выносит только по её точкам. */}
-        <label>Полоса от, МГц<input inputMode="decimal" value={bandFrom} readOnly={customer} title={customer ? "Полоса нормы заказчика" : undefined} onChange={(event) => setBandFrom(event.target.value)} /></label>
-        <label>Полоса до, МГц<input inputMode="decimal" value={bandTo} readOnly={customer} title={customer ? "Полоса нормы заказчика" : undefined} onChange={(event) => setBandTo(event.target.value)} /></label>
+        <label>Полоса от, МГц<input inputMode="decimal" required={bandNeeded} value={bandFrom} readOnly={customer} title={customer ? "Полоса нормы заказчика" : undefined} onChange={(event) => setBandFrom(event.target.value)} /></label>
+        <label>Полоса до, МГц<input inputMode="decimal" required={bandNeeded} value={bandTo} readOnly={customer} title={customer ? "Полоса нормы заказчика" : undefined} onChange={(event) => setBandTo(event.target.value)} /></label>
         {undefinedNorm && <>
           <label>Вердикт
             <select value={verdict} onChange={(event) => setVerdict(event.target.value)}>
