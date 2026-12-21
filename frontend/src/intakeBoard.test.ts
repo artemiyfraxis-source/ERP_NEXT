@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptable, buildBoard, distinctKbNames, foldedByDefault, handedCount, refindCard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, todoView, type BoardRights } from "./intakeBoard";
+import { acceptable, buildBoard, distinctKbNames, foldedByDefault, handedCount, refindCard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, stageGapWords, todoView, type BoardRights } from "./intakeBoard";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 
 const warehouse: BoardRights = { canManage: false, canWarehouse: true, canDispatch: true };
@@ -317,9 +317,9 @@ describe("shipmentGapCells — один источник пробелов для
 
 describe("INT-04: имена КБ на карточке — различающаяся часть", () => {
   it("общее начало обозначения до точки срезается, чтобы различие не обрезало многоточие", () => {
-    const names = ["Жгут БЦТС.002.01.03400.22.203.00", "Жгут БЦТС.002.01.03400.22.208.00"];
+    const names = ["Жгут ЛКФТ.301.07.02500.18.203.00", "Жгут ЛКФТ.301.07.02500.18.208.00"];
     expect(distinctKbNames(names)).toEqual(["…203.00", "…208.00"]);
-    expect(distinctKbNames(["БЦТС.002.01.03400.22.203.00 СБ", "БЦТС.002.01.03400.22.208.00 СБ"])).toEqual(["…203.00 СБ", "…208.00 СБ"]);
+    expect(distinctKbNames(["ЛКФТ.301.07.02500.18.203.00 СБ", "ЛКФТ.301.07.02500.18.208.00 СБ"])).toEqual(["…203.00 СБ", "…208.00 СБ"]);
   });
   it("одно имя, одинаковые имена и короткие общие начала остаются как есть", () => {
     expect(distinctKbNames(["Жгут"])).toEqual(["Жгут"]);
@@ -339,12 +339,19 @@ describe("INT-07: недобор заявки на карточке доски",
 });
 
 describe("отправка с null вместо строк (самовывоз, старые отправки)", () => {
-  it("carrier, shipping_point и track_number = null не роняют доску и не дают падающих .trim()", () => {
+  it("carrier, shipping_point и track_number = null: доска строится, карточка отправки несёт ожидаемые значения", () => {
     const nulls = { carrier: null, shipping_point: null, track_number: null, terms: "ДОСТАВКА ТК", status: "Упакована", ready_to_ship: false } as unknown as Partial<DispatchShipment>;
     for (const rights of [warehouse, manager, both, nobody]) {
-      expect(() => buildBoard({ rows: [], shipments: [ship(nulls), ship({ ...nulls, terms: "САМОВЫВОЗ", status: "Отгружена", shipped_at: "2026-11-08" } as Partial<DispatchShipment>)], addressees: [], rights, now })).not.toThrow();
+      expect(() => buildBoard({ rows: [], shipments: [ship(nulls)], addressees: [], rights, now })).not.toThrow();
     }
-    expect(() => shipmentGapCells(ship(nulls))).not.toThrow();
-    expect(() => shipmentBlocker(ship(nulls))).not.toThrow();
+    const [card] = buildBoard({ rows: [], shipments: [ship(nulls)], addressees: [], rights: both, now });
+    expect(card.column).toBe("packed");
+    expect(card.shipment?.track_number).toBeNull();
+    expect(card.kbRows.map((kb) => [kb.index, kb.qty])).toEqual([["КБ3", "1\u00a0шт"]]);
+    expect(card.blocker).toEqual(shipmentBlocker(ship(nulls)));
+    expect(shipmentGapCells(ship(nulls)).map((cell) => cell.word)).toEqual(stageGapWords(ship(nulls)));
+    const [picked] = buildBoard({ rows: [], shipments: [ship({ ...nulls, terms: "САМОВЫВОЗ", status: "Отгружена", shipped_at: "2026-11-08" } as Partial<DispatchShipment>)], addressees: [], rights: both, now });
+    expect(picked.column).toBe("shipped");
+    expect(picked.brief).toBe("отгружено 08.11");
   });
 });

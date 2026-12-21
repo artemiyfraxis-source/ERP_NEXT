@@ -114,9 +114,10 @@ it("INT-06: over the remainder with nothing handed over says «больше ос
   expect(screen.getByRole("button", { name: "Принять на склад · 7 шт" })).toBeTruthy();
 });
 
-it("INT-06: when something was handed over the limit is still «больше сданного»", () => {
-  render(<IntakeWindow rows={[row({ remaining: "30", delivered: "30" })]} close={vi.fn()} onDone={vi.fn()} />);
+it("INT-06: the limit is the order remainder even when the shop handed something over (handed 10, remainder 30, typed 31)", () => {
+  render(<IntakeWindow rows={[row({ remaining: "30", delivered: "10" })]} close={vi.fn()} onDone={vi.fn()} />);
   type("31");
   accept();
-  expect(screen.getByText("больше сданного: можно 30")).toBeTruthy();
+  expect(screen.getByText("больше остатка заказа: можно 30")).toBeTruthy();
+  expect(screen.queryByText(/больше сданного/)).toBeNull();
 });

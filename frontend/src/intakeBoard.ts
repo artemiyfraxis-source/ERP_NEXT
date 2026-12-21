@@ -125,7 +125,7 @@ export function distinctKbNames(names: string[]): string[] {
   return cutCommonDesignation(cut ? rest : names.map((name) => name.trim()), cut);
 }
 
-/** Обозначения вида «БЦТС.002.01.03400.22.203.00» / «…22.208.00» различаются в хвосте, который обрезает многоточие карточки:
+/** Обозначения вида «ЛКФТ.301.07.02500.18.203.00» / «…18.208.00» различаются в хвосте, который обрезает многоточие карточки:
  *  общее начало первого слова (до «.» или «-», не меньше 4 знаков и с точкой — это обозначение, а не «1225-01») заменяется на «…». */
 function cutCommonDesignation(texts: string[], already: boolean): string[] {
   const first = texts.map((text) => text.split(/\s+/)[0]);

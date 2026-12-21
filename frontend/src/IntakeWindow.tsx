@@ -61,7 +61,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
     const bad: Record<string, string> = {};
     for (const row of rows) {
       const checked = checkQuantity(qty[keyOf(row)], { unit: row.unit, max: num(row.remaining) });
-      if (isQuantityError(checked)) bad[keyOf(row)] = checked.error.startsWith("больше допустимого") ? `${handedOf(row) > 0 ? "больше сданного" : "больше остатка заказа"}: можно ${formatNumber(num(row.remaining))}` : checked.error;
+      if (isQuantityError(checked)) bad[keyOf(row)] = checked.error.startsWith("больше допустимого") ? `больше остатка заказа: можно ${formatNumber(num(row.remaining))}` : checked.error;
     }
     setProblems(bad);
     if (Object.keys(bad).length) return;
@@ -123,7 +123,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
             <td className="num" title="Сдано цехом по заданиям и ещё не принято">{handedOf(row)}</td><td className="num">{leftOf(row)}</td>
             <td className="num"><input className={problems[key] ? "ship-qty invalid" : "ship-qty"} type="text" inputMode="decimal" autoComplete="off"
               aria-label={`Сколько принять ${row.project} ${row.item_index}`} aria-invalid={problems[key] ? true : undefined}
-              value={qty[key] ?? ""} onChange={(event) => { setQty({ ...qty, [key]: event.target.value }); if (problems[key]) setProblems(({ [key]: _gone, ...rest }) => rest); }} />
+              value={qty[key] ?? ""} onChange={(event) => { setQty({ ...qty, [key]: event.target.value }); if (problems[key]) setProblems((current) => Object.fromEntries(Object.entries(current).filter(([name]) => name !== key))); }} />
               {problems[key] && <small className="tone-danger ship-row-error" role="alert">{problems[key]}</small>}</td>
             <td><input className="intake-place" type="text" autoComplete="off" maxLength={255} aria-label={`Место хранения ${row.project} ${row.item_index}`}
               placeholder={row.location || "ячейка"} value={places[key] ?? ""} onChange={(event) => setPlaces({ ...places, [key]: event.target.value })} /></td>
