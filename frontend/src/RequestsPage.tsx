@@ -24,6 +24,7 @@ import { RequestWindow, quantityText } from "./RequestWindow";
 import { pointLabel } from "./requestFormV2Logic";
 import {
   REQUEST_PRESETS,
+  countPresets,
   isCustomerProject,
   plainNumber,
   pointCode,
@@ -259,11 +260,15 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     setCalcPoint((current) => current || point);
   }
 
-  function showListPage(result: RequestListPage, offset: number) {
-    setRows((current) => (offset === 0 ? result.requests : [...current, ...result.requests]));
-    // An older answer (no page fields) is still a list: its rows count, the chips show «—».
-    const total = result.total ?? result.requests.length;
-    setListPage({ total, all: result.all ?? total, counts: result.counts });
+  function showListPage(result: Partial<RequestListPage> & Pick<RequestListPage, "requests">, offset: number) {
+    const shown = offset === 0 ? result.requests : [...rows, ...result.requests];
+    setRows(shown);
+    // An answer without the totals (an older API during a release, a cached answer): count the rows at hand.
+    setListPage({
+      total: result.total ?? shown.length,
+      all: result.all ?? result.total ?? shown.length,
+      counts: result.counts ?? countPresets(shown),
+    });
     setListLoading(false);
   }
 
@@ -694,7 +699,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
       {REQUEST_PRESETS.map((item) => (
         <button type="button" key={item.key} className={`calendar-chip${listPreset === item.key ? " active" : ""}`} aria-pressed={listPreset === item.key}
           onClick={() => choosePreset(listPreset === item.key ? "" : item.key)}>
-          {item.label} · {listPage?.counts && !loadError ? listPage.counts[item.key] : "—"}
+          {item.label} · {listPage && !loadError ? listPage.counts[item.key] ?? 0 : "—"}
         </button>
       ))}
     </>

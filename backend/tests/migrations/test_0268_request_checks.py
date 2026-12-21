@@ -207,7 +207,10 @@ def test_postgresql_keeps_old_rows_moving_and_refuses_new_ones():
             assert repository.list_page("Провод", "", 10, 0, staged)[:2] == ([old], 1)
             assert repository.list_page("Провод", "in_work", 10, 0, staged)[1] == 1
             assert repository.list_page("нет такого", "", 10, 0, staged)[3] == 0
-            assert repository.pending_procurement_transfers([old, uuid4()]) == {old: 1}
+            pending = repository.pending_procurement_transfers([old, uuid4()])
+            assert list(pending) == [old] and [item.dead for item in pending[old]] == [False]
+            assert repository.list_page("Провод", "", 10, 5, staged) == ([], 1, {"new": 0, "in_work": 1,
+                "awaiting_invoice": 0, "to_pay": 0, "done": 0, "cancelled": 0}, 1)  # a page past the end
             assert [item.legacy_id for item in repository.by_ids([old])] == ["SM-OLD"]
 
     finally:

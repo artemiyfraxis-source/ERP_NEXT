@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Шаблоны-листы — макет 21.12.2026</title>
+<!-- Макет полосы L06: каталог шаблонов-листов, окно листа (просмотр), окно правки сетки, вопрос о несохранённом, сбой загрузки.
+     Состояние — по #hash: #catalogue, #sheet, #sheet-long, #editor, #editor-ask, #error. Данные — демо-библиотека стенда (data.js). -->
+<script src="data.js"></script>
+<style>
+:root { --background:#f7fafa; --foreground:#001a18; --card:#fff; --primary:#00b09b; --accent:#f0f1f5; --muted-foreground:#5f6b85;
+  --border:#e2e4ea; --table-head:#f3f6f6; --table-head-fg:#3d4a5c; --table-zebra:#f3f6f7; --tone-danger:#b91c1c; --tone-warn:#a16207;
+  --warn-soft:#fff7e6; --warn-border:#f0b44c; --danger-soft:#fdecea; --sheet-line:#e7ebee; --font-mono:ui-monospace,Consolas,monospace;
+  font-family:"Open Sans",-apple-system,"Segoe UI",Roboto,Arial,sans-serif; color:var(--foreground); font-size:14px; }
+body { margin:0; background:var(--background); }
+.shell { display:grid; grid-template-columns:240px 1fr; min-height:100vh; }
+.side { background:#fff; border-right:1px solid var(--border); padding:16px; color:var(--muted-foreground); font-size:13px; }
+.side b { color:var(--foreground); letter-spacing:.12em; }
+main { padding:24px 32px; min-width:0; }
+.tabs { display:flex; gap:16px; align-items:center; margin-bottom:16px; }
+.tabs h1 { font-size:22px; margin:0 16px 0 0; } .tabs span.on { color:var(--primary); border-bottom:2px solid var(--primary); padding-bottom:6px; font-weight:600; }
+.panel { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; }
+.head { display:flex; align-items:center; gap:12px; margin-bottom:12px; }
+.head h2 { margin:0; font-size:16px; } .count { color:var(--muted-foreground); font-variant-numeric:tabular-nums; }
+button { font:inherit; font-size:13px; border-radius:8px; padding:6px 12px; border:1px solid var(--border); background:#fff; color:var(--foreground); cursor:pointer; min-height:32px; }
+button.primary { background:var(--primary); border-color:var(--primary); color:#fff; font-weight:600; }
+button.danger { color:var(--tone-danger); border-color:#f0c4c4; } button.primary.danger { background:var(--tone-danger); color:#fff; border-color:var(--tone-danger); }
+button.small { padding:4px 10px; min-height:28px; font-size:12px; }
+.toolbar { display:flex; gap:8px; align-items:center; margin-bottom:8px; }
+.toolbar input { flex:0 1 360px; height:32px; border:1px solid var(--border); border-radius:8px; padding:0 10px; font:inherit; font-size:13px; }
+.toolbar .end { margin-left:auto; display:flex; gap:8px; }
+table.dt { width:100%; border-collapse:collapse; font-size:13px; }
+.dt th { position:sticky; top:0; background:var(--table-head); color:var(--table-head-fg); font-size:12px; font-weight:500; text-align:left; padding:6px 10px; border-bottom:1px solid var(--border); white-space:nowrap; }
+.dt th.num, .dt td.num { text-align:right; font-variant-numeric:tabular-nums; }
+.dt td { padding:4px 10px; height:22px; border-bottom:1px solid var(--sheet-line); white-space:nowrap; }
+.dt tbody tr:nth-child(even) td { background:var(--table-zebra); }
+.dt tbody tr:hover td { background:#e9f6f3; cursor:pointer; }
+.dt td.key { font-weight:600; } .code { color:var(--muted-foreground); font-family:var(--font-mono); font-size:12px; }
+.dt tr.arch td { color:var(--muted-foreground); } .dt tr.arch td.key { font-weight:500; }
+.chip { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; background:var(--accent); color:var(--muted-foreground); }
+.chip.warn { background:var(--warn-soft); color:var(--tone-warn); }
+.acts { display:flex; gap:6px; } .muted { color:var(--muted-foreground); } .empty { color:var(--muted-foreground); padding:16px; }
+.scroll { max-height:calc(100vh - 290px); overflow:auto; border:1px solid var(--border); border-radius:8px; }
+.drafts { margin-bottom:12px; border:1px solid var(--warn-border); background:var(--warn-soft); border-radius:8px; padding:8px 12px; }
+.drafts h3 { margin:0 0 4px; font-size:13px; } .drafts table { border-collapse:collapse; font-size:13px; }
+.drafts td { padding:4px 12px 4px 0; } .drafts td.num { font-variant-numeric:tabular-nums; }
+.error-banner { display:flex; align-items:center; gap:12px; border:1px solid #f3c1bd; background:#fdf1f0; color:var(--tone-danger); border-radius:8px; padding:8px 12px; margin-bottom:12px; }
+/* окна */
+.overlay { position:fixed; inset:0; background:rgba(0,26,24,.32); display:flex; align-items:flex-start; justify-content:center; padding-top:4vh; }
+.win { background:var(--card); border-radius:12px; width:min(96vw, max(72rem, 66vw)); max-height:90vh; display:flex; flex-direction:column; box-shadow:0 12px 40px rgba(0,0,0,.18); }
+.win > header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--border); }
+.win > header h2 { margin:0; font-size:16px; } .win > header .x { margin-left:auto; min-width:32px; padding:0; }
+.wbody { padding:16px; overflow:auto; display:grid; gap:16px; }
+.wfoot { display:flex; align-items:center; gap:8px; padding:12px 16px; border-top:1px solid var(--border); }
+.wfoot .end { margin-left:auto; display:flex; gap:8px; align-items:center; } .wfoot.ask { background:var(--danger-soft); }
+.meta { display:flex; flex-wrap:wrap; gap:8px 24px; font-size:13px; } .meta span b { font-weight:500; color:var(--muted-foreground); margin-right:6px; }
+.warning-inline { border:1px solid var(--warn-border); background:var(--warn-soft); border-radius:8px; padding:8px 12px; font-size:13px; }
+section h3 { margin:0 0 8px; font-size:13px; font-weight:600; }
+table.pw { width:100%; border-collapse:collapse; font-size:13px; }
+.pw th { text-align:left; font-size:12px; font-weight:500; color:var(--muted-foreground); padding:4px 8px; border-bottom:1px solid var(--border); white-space:nowrap; }
+.pw td { padding:6px 8px; border-bottom:1px solid var(--sheet-line); vertical-align:top; }
+.pw td.n { width:32px; text-align:right; font-variant-numeric:tabular-nums; color:var(--muted-foreground); }
+.pw td.text { white-space:pre-wrap; line-height:1.45; } .pw td.tol { white-space:pre-wrap; width:180px; }
+.pw tr.ctl td { background:#f0f8f6; } .kind { font-size:12px; color:var(--muted-foreground); white-space:nowrap; }
+.pw tr.ctl .kind { color:#0b7a6b; font-weight:600; }
+.prose { white-space:pre-wrap; font-size:13px; line-height:1.45; margin:0; }
+.cols2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+/* сетка листа */
+.fields { display:grid; grid-template-columns:2fr 1fr 2fr; gap:12px; }
+.fields label { display:grid; gap:4px; font-size:13px; color:var(--muted-foreground); }
+.fields input { height:32px; border:1px solid var(--border); border-radius:8px; padding:0 10px; font:inherit; font-size:13px; color:var(--foreground); }
+.gridwrap { overflow:auto; max-height:56vh; border:1px solid var(--border); border-radius:8px; }
+table.grid { border-collapse:collapse; font-size:13px; table-layout:fixed; }
+.grid th { position:sticky; top:0; background:var(--table-head); color:var(--table-head-fg); font-weight:500; font-size:12px; padding:4px 6px; border:1px solid var(--sheet-line); z-index:1; }
+.grid th.rn, .grid td.rn { position:sticky; left:0; background:var(--table-head); color:var(--muted-foreground); width:36px; text-align:right; font-size:12px; padding:0 6px; z-index:2; }
+.grid td { border:1px solid var(--sheet-line); padding:0; vertical-align:top; }
+.grid textarea { display:block; width:100%; box-sizing:border-box; border:0; resize:none; font:inherit; font-size:13px; padding:4px 6px; line-height:1.4; min-height:28px; background:transparent; field-sizing:content; }
+.grid td.dirty { background:#e3f5f1; }
+.grid textarea:focus { outline:2px solid var(--primary); outline-offset:-2px; background:#fff; }
+.c0 { width:120px; } .c1 { width:48px; } .c2 { width:440px; } .cx { width:130px; }
+@media (pointer:coarse) { button { min-height:40px; } }
+</style>
+</head>
+<body>
+<div class="shell"><aside class="side"><b>FRAXIS</b> ERP<br><br>Главная<br>Сотрудники<br><br>СПРАВОЧНИКИ<br>База данных</aside>
+<main id="app"></main></div>
+<div id="layer"></div>
+<script>
+const T = window.TPL;
+const state = (location.hash || "#catalogue").slice(1);
+const cap = (s) => s ? s[0].toLocaleUpperCase("ru") + s.slice(1) : "";
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const arch = new Set(["SEAL", "MOLD_hand"]);
+const when = (i) => i % 7 === 0 ? ["18.12.2026", "Технолог 1"] : i % 5 === 0 ? ["03.12.2026", "Технолог 2"] : ["21.12.2026", "Загрузка библиотеки"];
+function catalogue() {
+  const rows = T.rows.map((r, i) => {
+    const a = arch.has(r.code); const [d, who] = when(i);
+    return `<tr class="${a ? "arch" : ""}"><td class="key">${esc(r.name)}</td><td class="code">${esc(r.code)}</td><td>${esc(cap(r.category))}</td>
+      <td>${a ? '<span class="chip">в архиве</span>' : '<span class="muted">—</span>'}</td><td class="num">${r.steps}</td><td class="num">${d}</td><td>${who}</td>
+      <td>${a ? "" : '<div class="acts"><button class="small">Править</button><button class="small danger">Удалить</button></div>'}</td></tr>`;
+  }).join("");
+  return `<div class="tabs"><h1>База данных</h1><span>Техкарты</span><span class="on">Операции 169</span><span>Ещё 6</span></div>
+  <div class="panel">
+    <div class="head"><button class="small">← Назад</button><h2>Шаблоны-листы</h2><span class="count">${T.rows.length}</span></div>
+    ${state === "error" ? '<div class="error-banner" role="alert"><span>Не удалось загрузить шаблоны-листы: сервер ответил 500.</span><button class="small">Повторить</button></div>' : `
+    <div class="drafts"><h3>Открытые черновики</h3><table><tr><td><b>Литьё пластика</b> <span class="code">PLASM</span></td><td class="num">открыт 20.12.2026 14:05</td><td>Технолог 1</td><td><button class="small">Открыть</button> <button class="small danger">Удалить</button></td></tr></table></div>`}
+    <div class="toolbar"><input placeholder="Операция, код или категория"><button class="small">Фильтры</button>
+      <div class="end"><button class="small primary">Новый шаблон</button><button class="small">Колонки</button><button class="small">Excel</button></div></div>
+    <div class="scroll"><table class="dt"><thead><tr><th>Операция</th><th>Код</th><th>Категория</th><th>Архив</th><th class="num">Шагов</th><th class="num">Изменено</th><th>Кто изменил</th><th></th></tr></thead>
+    <tbody>${state === "error" ? '<tr><td colspan="8" class="empty">Список не загрузился — нажмите «Повторить».</td></tr>' : rows}</tbody></table></div>
+  </div>`;
+}
+function sheetWindow(doc, name, code, category, archived) {
+  const steps = doc.steps.map((s) => `<tr class="${s.kind === "Контроль" ? "ctl" : ""}"><td class="n">${esc(s.number)}</td><td class="kind">${esc(s.kind)}</td><td class="text">${esc(s.text)}</td><td class="tol">${esc(s.tolerance === "-" ? "—" : s.tolerance)}</td></tr>`).join("");
+  const tools = (doc.tooling || []).map((t) => `<tr><td class="kind">${esc(t.section)}</td><td class="n">${esc(t.number)}</td><td>${esc(t.name)}</td><td>${esc(t.inventory_number || "—")}</td><td>${esc(t.program || t.parameters || "—")}</td><td class="num">${esc(t.norm || "—")}</td><td>${esc(t.unit || "")}</td></tr>`).join("");
+  return `<div class="overlay"><div class="win" role="dialog">
+    <header><h2>${esc(name)}</h2><span class="code">${esc(code)}</span>${archived ? '<span class="chip">в архиве</span>' : ""}<button class="x" aria-label="Закрыть окно">×</button></header>
+    <div class="wbody">
+      <div class="meta"><span><b>Категория</b>${esc(cap(category))}</span><span><b>Шагов</b>${doc.steps.length}</span><span><b>Изменено</b>18.12.2026 15:40, Технолог 1</span></div>
+      ${archived ? '<div class="warning-inline">Операция в архиве: лист только для просмотра.</div>' : ""}
+      ${tools ? `<section><h3>Оснастка</h3><table class="pw"><thead><tr><th>Раздел</th><th>№</th><th>Наименование</th><th>Инв. №</th><th>Программа / параметры</th><th>Норма</th><th>Ед.</th></tr></thead><tbody>${tools}</tbody></table></section>` : ""}
+      <section><h3>Ход операции</h3><table class="pw"><thead><tr><th>№</th><th>Вид</th><th>Содержание</th><th>Допуск</th></tr></thead><tbody>${steps}</tbody></table></section>
+      ${doc.safety || doc.defects ? `<div class="cols2"><section><h3>Требование безопасности</h3><p class="prose">${esc((doc.safety || "—").replace(/^ВАЖНО!\s*ТРЕБОВАНИЕ БЕЗОПАСНОСТИ:?\s*/i, ""))}</p></section>
+      <section><h3>Типовые дефекты</h3><p class="prose">${esc((doc.defects || "—").replace(/^ТИПОВЫЕ ДЕФЕКТЫ[^\n]*\n/i, ""))}</p></section></div>` : ""}
+    </div>
+    <footer class="wfoot">${archived ? "" : '<button class="danger">Удалить шаблон</button>'}<span class="end"><button>Закрыть</button>${archived ? "" : '<button>Править лист</button><button class="primary">Править в карточке</button>'}</span></footer>
+  </div></div>`;
+}
+function editor(ask) {
+  const grid = T.sdrGrid.map((r) => r.slice());
+  const width = Math.max(7, ...grid.map((r) => r.length));
+  const dirtyAt = [19, 2];
+  grid[19][2] = grid[19][2] + " Проверить уровень припоя в тигле.";
+  const head = ["Раздел", "№", "Содержание / наименование"].concat(Array.from({ length: width - 3 }, (_, i) => String(i + 4)));
+  const cls = (c) => c === 0 ? "c0" : c === 1 ? "c1" : c === 2 ? "c2" : "cx";
+  const body = grid.map((r, i) => `<tr><td class="rn">${i + 1}</td>${Array.from({ length: width }, (_, c) => `<td class="${cls(c)}${i === dirtyAt[0] && c === dirtyAt[1] ? " dirty" : ""}"><textarea rows="1">${esc(r[c] ?? "")}</textarea></td>`).join("")}</tr>`).join("");
+  return `<div class="overlay"><div class="win" role="dialog">
+    <header><h2>Правка листа «Лужение»</h2><span class="code">SDR_tin</span><button class="x" aria-label="Закрыть окно">×</button></header>
+    <div class="wbody">
+      <div class="fields"><label>Название<input value="SDR_tin | Лужение"></label><label>Категория<input value="Лужение"></label><label>Описание<input value=""></label></div>
+      <div class="toolbar"><button class="small">+ Строка</button><button class="small">+ Столбец</button></div>
+      <div class="gridwrap"><table class="grid"><thead><tr><th class="rn"></th>${head.map((h, c) => `<th class="${cls(c)}">${h}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>
+    </div>
+    ${ask ? '<footer class="wfoot ask" role="alert"><span>Закрыть без сохранения? Введённое пропадёт.</span><span class="end"><button>Вернуться к правке</button><button class="danger">Закрыть без сохранения</button></span></footer>'
+      : '<footer class="wfoot"><button>Сохранить черновик</button><span class="end"><button>Отмена</button><button class="primary">Сохранить шаблон</button></span></footer>'}
+  </div></div>`;
+}
+document.getElementById("app").innerHTML = catalogue();
+const layer = document.getElementById("layer");
+if (state === "sheet") layer.innerHTML = sheetWindow(T.sdr.document, T.sdr.name, T.sdr.code, T.sdr.category, false);
+if (state === "sheet-long") layer.innerHTML = sheetWindow({ steps: T.long.steps, tooling: [], safety: "", defects: "" }, T.long.name, T.long.code, T.long.category, false);
+if (state === "sheet-archived") layer.innerHTML = sheetWindow(T.sdr.document, "Герметизация", "SEAL", "Герметизация", true);
+if (state === "editor") layer.innerHTML = editor(false);
+if (state === "editor-ask") layer.innerHTML = editor(true);
+</script>
+</body>
+</html>

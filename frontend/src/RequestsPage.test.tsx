@@ -191,6 +191,21 @@ describe("RequestsPage", () => {
     expect(screen.getByRole("button", { name: "Показать ещё" })).toBeInTheDocument();
   });
 
+  it("an answer without the totals (older API, cached answer) does not crash: the chips count the rows at hand", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/requests/schema") return json(schema);
+      return json({ requests: [row, { ...row, id: "w", legacy_id: "REQ-2", status: "В работе", stage: "Жду счет" }] });
+    });
+
+    render(<RequestsPage principal={principal} />);
+    expect(await screen.findByText("REQ-2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Все · 2" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ждут переноса · 1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ждут счёт · 1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Показать ещё" })).not.toBeInTheDocument();
+  });
+
   it("a failed load of «Мои заявки» shows the error, not «Ваших заявок пока нет» and a zero (RQ-11)", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ detail: "Сервер недоступен" }, 500));
 
