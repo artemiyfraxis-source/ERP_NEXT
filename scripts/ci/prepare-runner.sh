@@ -11,12 +11,14 @@
 #   bin/        shellcheck (test/deploy/run.sh: as on the hosted image) and the PostgreSQL 16 client for restore-drill
 #               (psql, pg_dump, pg_restore … taken out of the postgres:16 image with their libraries).
 #   hooks/      job-started hook: wipes this runner's TMPDIR and Python user site, removes stale containers.
-#   per runner  .env / .path: LANG and TZ as on hosted runners, own TMPDIR, pip into an own user site (the tool-cache
+#   per runner  .env / .path: PATH with bin/ first, LANG and TZ as on hosted runners, own TMPDIR, pip into an own user site (the tool-cache
 #               Python is read-only — jobs never install into each other's interpreter), ERP_TEST_WORKERS for pytest.
 #   systemd     erp-ci-prune.timer: weekly docker/cache/log prune (hooks/prune.sh weekly).
 set -euo pipefail
 
 CI=${ERP_CI_HOME:-$HOME/ci}
+# Job temp files (pytest tmp_path SQLite databases, vitest, pip builds) on tmpfs: the disk is the shared bottleneck.
+TMP_ROOT=${ERP_CI_TMP:-/tmp/erp-ci-$(id -un)}
 PYTEST_WORKERS=${ERP_CI_PYTEST_WORKERS:-3}
 PY_VERSION=3.12.16
 PY_BUILD=20261215
@@ -37,7 +39,8 @@ fetch() {  # url sha256 file
   mv "$3.part" "$3"
 }
 
-mkdir -p "$CI/toolcache" "$CI/bin" "$CI/dl" "$CI/tmp" "$CI/pyuser" "$CI/hooks"
+mkdir -p "$CI/toolcache" "$CI/bin" "$CI/dl" "$CI/pyuser" "$CI/hooks"
+mkdir -p -m 700 "$TMP_ROOT"
 
 # --- Python 3.12 in the setup-python tool-cache layout: toolcache/Python/<version>/x64 + x64.complete -------------------
 py_dir=$CI/toolcache/Python/$PY_VERSION/x64
@@ -127,7 +130,7 @@ cat > "$CI/hooks/job-started.sh" <<'EOS'
 # runner's own TMPDIR (but the .NET runner's own pipes) and Python user site, then stale docker leftovers. Never fails.
 for dir in "${TMPDIR:-}" "${PYTHONUSERBASE:-}"; do
   case "$dir" in
-    "$HOME"/ci/tmp/runner-* | "$HOME"/ci/pyuser/runner-*)
+    /tmp/erp-ci-*/runner-* | "$HOME"/ci/pyuser/runner-*)
       mkdir -p "$dir"
       find "$dir" -mindepth 1 -maxdepth 1 ! -name 'dotnet-diagnostic-*' ! -name 'clr-debug-pipe-*' -exec rm -rf {} + ;;
   esac
@@ -142,19 +145,21 @@ for runner in "$HOME"/runner-*; do
   [ -f "$runner/.runner" ] || continue
   name=$(basename "$runner")
   log "$name"
-  mkdir -p "$runner/_work" "$CI/tmp/$name" "$CI/pyuser/$name"
+  mkdir -p "$runner/_work" "$TMP_ROOT/$name" "$CI/pyuser/$name"
   if [ ! -L "$runner/_work/_tool" ]; then rm -rf "$runner/_work/_tool"; ln -s "$CI/toolcache" "$runner/_work/_tool"; fi
-  keys='^(LANG|LC_ALL|TZ|TMPDIR|PIP_USER|PYTHONUSERBASE|ERP_TEST_WORKERS|ACTIONS_RUNNER_HOOK_JOB_STARTED)='
+  keys='^(PATH|LANG|LC_ALL|TZ|TMPDIR|PIP_USER|PYTHONUSERBASE|ERP_TEST_WORKERS|ACTIONS_RUNNER_HOOK_JOB_STARTED)='
+  path=$CI/bin:$CI/pyuser/$name/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   { [ -f "$runner/.env" ] && grep -vE "$keys" "$runner/.env" || true
+    echo "PATH=$path"   # jobs take PATH from here (.path is only written at configure time)
     echo "LANG=C.UTF-8"
     echo "TZ=Etc/UTC"
-    echo "TMPDIR=$CI/tmp/$name"
+    echo "TMPDIR=$TMP_ROOT/$name"
     echo "PIP_USER=1"
     echo "PYTHONUSERBASE=$CI/pyuser/$name"
     echo "ERP_TEST_WORKERS=$PYTEST_WORKERS"
     echo "ACTIONS_RUNNER_HOOK_JOB_STARTED=$CI/hooks/job-started.sh"
   } > "$runner/.env.new" && mv "$runner/.env.new" "$runner/.env"
-  echo "$CI/bin:$CI/pyuser/$name/bin:/usr/local/bin:/usr/bin:/bin" > "$runner/.path"
+  echo "$path" > "$runner/.path"
 done
 
 # --- docker: pull through Google's Docker Hub mirror (no anonymous pull limit) — read on the next daemon start ---------
@@ -166,6 +171,12 @@ if [ ! -f "$daemon" ]; then
 fi
 
 # --- weekly prune timer --------------------------------------------------------------------------------------------------
+# tmpfs is empty after a reboot: the user manager recreates the runners' TMPDIRs before it starts them.
+mkdir -p "$HOME/.config/user-tmpfiles.d"
+{ echo "d $TMP_ROOT 0700 - - -"
+  for runner in "$HOME"/runner-*; do [ -f "$runner/.runner" ] && echo "d $TMP_ROOT/$(basename "$runner") 0700 - - -"; done
+} > "$HOME/.config/user-tmpfiles.d/erp-ci.conf"
+
 units=$HOME/.config/systemd/user
 mkdir -p "$units"
 cat > "$units/erp-ci-prune.service" <<EOS
@@ -196,11 +207,17 @@ if [ "$restart" = 1 ]; then
   for runner in "$HOME"/runner-*; do
     [ -f "$runner/.runner" ] || continue
     n=${runner##*-}
-    if pgrep -f "$runner/bin/Runner.Worker" >/dev/null; then
-      log "runner-$n busy — restart it later: systemctl --user restart gh-runner@$n"
-    else
-      systemctl --user restart "gh-runner@$n" && log "runner-$n restarted"
+    if pgrep -f "$runner/bin/Runner\.Worker" >/dev/null; then
+      log "runner-$n busy (a job is running) — run this again with --restart later"
+      continue
     fi
+    # The units use KillMode=process: `stop` ends run.sh only, the old Runner.Listener would keep its session and keep
+    # taking jobs with the old environment. End the listener as well (TERM lets it drop its session), then start.
+    systemctl --user stop "gh-runner@$n"
+    pkill -TERM -f "$runner/bin/Runner\.Listener" || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$runner/bin/Runner\.Listener" >/dev/null || break; sleep 1; done
+    pkill -KILL -f "$runner/(bin/Runner\.Listener|run-helper\.sh)" || true
+    systemctl --user start "gh-runner@$n" && log "runner-$n restarted"
   done
 fi
 log "done"
