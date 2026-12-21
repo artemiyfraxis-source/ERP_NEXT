@@ -43,6 +43,14 @@ describe("ReferenceTabsHeader", () => {
     expect(pick).toHaveBeenCalledWith("ter");
   });
 
+  it("REF-14: a journal open from a tab keeps that tab's group, with no tab pressed", () => {
+    render(<ReferenceTabsHeader groups={groups} tab={null} groupOf="gauges" count={count} onPick={() => undefined} />);
+    const row = screen.getByRole("navigation", { name: "Вкладки группы" });
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Домен → поставщик32", "Сечения AWG ↔ мм²24"]);
+    expect(within(row).getAllByRole("button").every((button) => button.getAttribute("aria-pressed") === "false")).toBe(true);
+    expect(screen.getByRole("button", { name: "Группа вкладок: Соответствия" })).toBeInTheDocument();
+  });
+
   it("a person with one tab (ОТК: «Средства измерений») gets no group menu", () => {
     render(<ReferenceTabsHeader groups={[{ title: "Техкарты", tabs: [{ id: "ob_measuring", label: "Средства измерений" }] }]} tab="ob_measuring" count={() => 14} onPick={() => undefined} />);
     expect(screen.queryByRole("button", { name: /^Группа вкладок/ })).toBeNull();

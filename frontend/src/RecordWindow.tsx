@@ -4,6 +4,7 @@ import { countLabel } from "./format";
 import { PageWindow } from "./PageWindow";
 import { recordWindowSize, refusedFields, wideField } from "./recordFields";
 import "./recordWindow.css";
+import "./referenceChecks.css";
 
 /* Окно записи «Базы данных» по стандарту окна (PRINCIPLES §3, макет frame/02; RD8 10.12.2026): шапка — что за запись и
    где она, ×; поля группами, как колонки списка; ошибка — под полем; внизу закреплено: слева «Удалить запись…» (если
@@ -15,7 +16,7 @@ import "./recordWindow.css";
 export type RecordEdit = { field: string; old: string; value: string };
 export type RecordFieldGroup = { title: string; fields: string[] };
 
-export function RecordWindow({ label, title, crumb, values: current, isNew, groups, fieldTitle, hint, locked, required, onSave, onStale, close, extra, note, danger, onCopy, pending = 0, pendingLabel, disabled = false, options }: {
+export function RecordWindow({ label, title, crumb, values: current, isNew, groups, fieldTitle, hint, locked, required, requiredOneOf, onSave, onStale, close, extra, note, danger, onCopy, pending = 0, pendingLabel, disabled = false, options }: {
   /** Имя окна для чтения с экрана. */
   label: string;
   title: ReactNode;
@@ -31,6 +32,8 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
   locked?: (field: string) => boolean;
   /** Поле, без которого новая запись не сохраняется (ключ записи: артикул, наименование). */
   required?: (field: string) => boolean;
+  /** Поля, из которых новой записи нужно хотя бы одно (артикул катушки или пакета): помечены «*», пустые все — ошибка под каждым. */
+  requiredOneOf?: { test: (field: string) => boolean; message: string };
   /** Записывает правки; отказ — исключение с текстом сервера (по нему окно ставит ошибки под поля). */
   onSave: (edits: RecordEdit[], values: Record<string, string>) => Promise<void>;
   /** Запись поменяли, пока шла правка: экран перечитывает её (новые `values` придут сами). */
@@ -119,8 +122,11 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
     event.preventDefault();
     if (!count || saving || disabled) return;
     const missing = isNew && required ? fields.filter((field) => required(field) && !(values[field] ?? "").trim()) : [];
-    if (missing.length) {
-      setErrors(Object.fromEntries(missing.map((field) => [field, "Обязательное поле: по нему запись ищут и узнают."])));
+    const either = isNew && requiredOneOf ? fields.filter((field) => requiredOneOf.test(field)) : [];
+    const noneOf = either.length > 0 && either.every((field) => !(values[field] ?? "").trim()) ? either : [];
+    if (missing.length || noneOf.length) {
+      setErrors(Object.fromEntries([...missing.map((field) => [field, "Обязательное поле: по нему запись ищут и узнают."]),
+        ...noneOf.map((field) => [field, requiredOneOf?.message ?? ""])]));
       return;
     }
     const edits = Object.keys(changed).filter((field) => !isNew || field in values).map((field) => ({ field, old: base[field] ?? "", value: values[field] ?? "" }));
@@ -170,6 +176,7 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
             <p>{open.length ? `Ваши правки остались в форме. В ${countLabel(open.length, ["поле", "полях", "полях"])} ваше значение стоит поверх значения коллеги — выберите под полем или сохраните поверх.`
               : "Ваши правки остались в форме — проверьте и сохраните."}</p>
           </div>}
+          {isNew && (required || requiredOneOf) && <p className="rw-legend">* — обязательно{requiredOneOf ? `; ${requiredOneOf.message.charAt(0).toLowerCase()}${requiredOneOf.message.slice(1)}` : ""}</p>}
           {groups.map((group) => <section key={group.title} className="rw-group" aria-label={group.title}>
             <h3>{group.title}</h3>
             <div className="rw-grid">{group.fields.map((field) => {
@@ -181,17 +188,18 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
               const edited = !isNew && (values[field] ?? "").trim() !== (base[field] ?? "").trim();
               const readOnly = locked?.(field) ?? false;
               const own = options?.(field);
+              const star = isNew && (required?.(field) || requiredOneOf?.test(field));
               // a stored value outside the words stays selectable as it is, so opening the window never rewrites it
               const choices = own && (own.some((choice) => choice.value === (values[field] ?? "")) ? own : [{ value: values[field] ?? "", label: values[field] ?? "" }, ...own]);
               return <div key={field} className={["rw-field", wideField(caption) ? "wide" : "", error ? "invalid" : "", theirs !== undefined ? "conflict" : "", edited ? "changed" : ""].filter(Boolean).join(" ")}>
-                <span className="rw-label"><label htmlFor={fieldId} title={meaning}>{caption}{isNew && required?.(field) ? <span className="rw-required" aria-hidden="true"> *</span> : null}</label>
+                <span className="rw-label"><label htmlFor={fieldId} title={meaning}>{caption}{star ? <span className="rw-required" aria-hidden="true">{"\u00a0*"}</span> : null}</label>
                   {/^https?:\/\/\S+$/i.test((values[field] ?? "").trim()) && <a href={(values[field] ?? "").trim()} target="_blank" rel="noreferrer"
                     aria-label={`Открыть: ${caption}`}>открыть ↗</a>}</span>
                 {choices && !readOnly ? <select id={fieldId} value={values[field] ?? ""} aria-invalid={error ? true : undefined}
                   onChange={(event) => set(field, event.target.value)}>
                   {choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
                 </select> : <input id={fieldId} value={values[field] ?? ""} readOnly={readOnly} autoComplete="off" spellCheck={false}
-                  aria-required={isNew && required?.(field) ? true : undefined}
+                  aria-required={star && required?.(field) ? true : undefined}
                   title={readOnly ? "Переименовывать может только редактор справочника" : undefined}
                   aria-invalid={error ? true : undefined}
                   aria-describedby={[error ? `${fieldId}-error` : "", theirs !== undefined ? `${fieldId}-conflict` : ""].filter(Boolean).join(" ") || undefined}

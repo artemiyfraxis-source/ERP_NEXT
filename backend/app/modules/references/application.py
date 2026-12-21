@@ -33,6 +33,7 @@ from .domain import (
 from .domain import WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, wire_color_rows, wire_identity
 from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, StaleRecordError, TechOperationRecord, TechOperationTab, validate_entries
 from .domain import StockArticle, StockLinkChange, StockLinkEntry, StockLinkEvent
+from .domain import checked_values, shown_title
 from .lugs import ter_kind_of
 from .core_colors import CORE_COLORS_FIELD, CORES_FIELD as CORES_COUNT_FIELD, core_colors_problem
 from .equipment import (
@@ -354,8 +355,10 @@ def _check_numbers(tab: TechOperationTab, before: Mapping[str, str], after: Mapp
     one is empty or a number of its field's kind («abc», «-5», «два» refused, the field named); returns `after` with
     the changed numbers stored the sheets' way, with a decimal comma («2.5» → «2,5»)."""
     fields, problems = checked_numbers(tab.value, before, after)
-    if problems:
-        raise ReferenceValidationError("; ".join(problems))
+    # REF-01 / REF-15: crimp heights, forces, current, impedance, frequency, yes/no cells
+    fields, more = checked_values(tab, before, fields, terminal_field_twins(fields) if tab in TERMINAL_TABS else None)
+    if problems or more:
+        raise ReferenceValidationError("; ".join([*problems, *more]))
     return fields
 
 
@@ -764,7 +767,8 @@ def _taken_names(tab: TechOperationTab, records: Sequence[TechOperationRecord], 
     if tab == TechOperationTab.COAX:
         from .importers import TECH_TABLES
         names |= set(TECH_TABLES["coax"].card_columns)
-    return {_folded(name) for name in names}
+    # REF-03: and the titles the list shows for them («Series» is «Серия» on screen, `domain.shown_title`)
+    return {_folded(name) for name in names} | {_folded(shown_title(name)) for name in names}
 
 
 @dataclass(frozen=True)
@@ -819,7 +823,8 @@ def add_column(command: ColumnCommand, uow: UnitOfWork) -> int:
             raise ReferenceValidationError(f"Столбец «{name}» убран из таблицы (владелец 25.10.2026) — его значения "
                                            "остаются в записях и видны в карточке записи")
         removed = removed_columns(tab, uow)
-        if _folded(name) in _taken_names(tab, records, uow) and name not in removed:
+        taken = _taken_names(tab, records, uow)
+        if (_folded(name) in taken or _folded(shown_title(name)) in taken) and name not in removed:
             raise ReferenceValidationError(f"Столбец «{name}» уже есть в таблице")
         if not records and tab not in (*EQUIPMENT_TABS, *MATERIAL_CATALOG_TABS):
             raise ReferenceValidationError("В таблице нет записей — столбцу негде жить")
