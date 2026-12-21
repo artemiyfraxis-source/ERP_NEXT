@@ -1,16 +1,18 @@
-// «Реестр изделий» → «Карточка КБ» (вынесена из ProductionRegistry.tsx без изменения поведения, 21.12.2026): что и как
-// мерится (чек-лист ОТК из ЭТК), изделия КБ с колонками её плана, склад готовой продукции. Колонки изделия (номер,
-// задание, статус, паспорт, дата) берёт и плоский список «По изделиям» реестра.
+// «Реестр изделий» → «Карточка КБ» (вынесена из ProductionRegistry.tsx 21.12.2026; REG-CARD 21.12.2026 — карточка служит
+// изделиям): шапка одной полосой — факты КБ и склад готовой продукции; вкладки «Изделия» (сразу) и «План ОТК»; одна
+// прокрутка — окна; поиск и статус карточки ищет сервер по всем изделиям КБ, следующие изделия подгружаются при прокрутке.
+// Колонки изделия (номер, задание, статус, паспорт, дата) берёт и плоский список «По изделиям» реестра.
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDay, formatNumber } from "./format";
+import { LoadMore } from "./LoadMore";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 import {
-  CANCELLED_STATUS, CHECK_NAMES, KB_PAGE,
-  type CheckKind, type KbCard, type KbPlan, type KbPlanCheck, type RegistryGoods, type RegistryGroup, type RegistryItem, type RegistryStatus,
+  CANCELLED_STATUS, CHECK_NAMES, REGISTRY_STATUSES, counter,
+  type CheckKind, type KbCard, type KbPlan, type KbPlanCheck, type KbQuery, type RegistryGoods, type RegistryGroup, type RegistryItem, type RegistryStatus,
 } from "./productionRegistryApi";
 import "./productionRegistry.css";
 
@@ -32,6 +34,8 @@ const DOC_NAME = { "sto-001": "СТО ФРАК-001-2026", "sto-002": "СТО Ф�
 const VSWR_MODE = { all: "каждое изделие", sample: "выборка", none: "не проверять" } as const;
 
 const num = (value: number | null | undefined, digits = 2) => (value == null ? "" : formatNumber(value, { digits }));
+/** КСВН — всегда два знака: «1,20» рядом с «1,16», а не «1,2». */
+const vswrNum = (value: number | null | undefined) => (value == null ? "" : formatNumber(value, { digits: 2, minDigits: 2 }));
 /** Дробное число для Excel — с запятой, без разрядов (Excel читает «1,22» как число). */
 const excelNumber = (value: number | null | undefined) => (value == null ? "" : String(value).replace(".", ","));
 const stop = (event: MouseEvent) => event.stopPropagation();
@@ -55,20 +59,28 @@ function resultCell(check: RegistryItem["checks"][CheckKind]): ReactNode {
     {resultText(check)}</span>;
 }
 
-const statusText = (row: RegistryItem) => row.no_qc ? "Отгружено · без ОТК" : row.status;
-const passportText = (row: RegistryItem) => row.passport
-  ? `выдан ${formatDay(row.passport.issued_at)}${row.passport.version > 1 ? ` · вер. ${row.passport.version}` : ""}` : "";
+/** «Сдано на ГП · без ОТК» / «Отгружено · без ОТК»: склад взял изделие без решения ОТК — принятым оно не считается. */
+const statusText = (row: RegistryItem) => row.no_qc ? `${row.status} · без ОТК` : row.status;
+/** Паспорт изделия словами — по состоянию с сервера (одно правило с окном изделия ОТК, здесь не выводится заново). */
+export function passportText(row: RegistryItem): string {
+  if (row.passport) return `выдан ${formatDay(row.passport.issued_at)}${row.passport.version > 1 ? ` · вер. ${row.passport.version}` : ""}`;
+  if (row.passport_state === "waiting") return "ждёт замера КСВН";
+  if (row.passport_state === "ready") return "можно выпустить";
+  return "";
+}
 
-/** Общие колонки изделия: номер, задание, статус — у раскрытой строки и у карточки КБ. */
+const taskColumn: DataColumn<RegistryItem> = { key: "task", title: "Задание", value: (row) => row.archive ? "присвоен в ERP" : row.task_number,
+  render: (row) => row.archive ? <span className="muted" title="Номер присвоен в ERP после отгрузки, на изделии не нанесён">присвоен в ERP</span> : <span className="reg-task">{row.task_number}</span> };
+
+/** Общие колонки изделия: номер, задание, статус — у карточки КБ и плоского списка «По изделиям». */
 export function itemHead(): DataColumn<RegistryItem>[] {
   return [
     { key: "factory_number", title: "Заводской №", value: (row) => row.factory_number ?? "",
       exportValue: (row) => row.factory_number ?? `№ ${row.position} · номер не выдан`,
       render: (row) => row.factory_number ? <b className="reg-fn">{row.factory_number}</b> : <span className="muted">№ {row.position} · номер не выдан</span> },
-    { key: "task", title: "Задание", value: (row) => row.archive ? "присвоен в ERP" : row.task_number,
-      render: (row) => row.archive ? <span className="muted" title="Номер присвоен в ERP после отгрузки, на изделии не нанесён">присвоен в ERP</span> : <span className="reg-task">{row.task_number}</span> },
+    taskColumn,
     { key: "status", title: "Статус", value: (row) => row.status, exportValue: statusText, render: (row) => row.no_qc
-        ? <span title="Склад ГП отгрузил КБ, решения ОТК по этому изделию в реестре нет"><StatusChip status="Отгружено · без ОТК" tone="warning" /></span>
+        ? <span title="Склад ГП взял изделие, решения ОТК по нему в реестре нет — принятым ОТК оно не считается"><StatusChip status={statusText(row)} tone="warning" /></span>
         : <span title={row.derived ? `Выведено из склада ГП; записано: ${row.stored_status}` : undefined}><StatusChip status={row.status} tone={STATUS_TONE[row.status]} /></span> },
   ];
 }
@@ -80,7 +92,7 @@ function vswrColumns(plan: KbPlan | null, withLoss: boolean): DataColumn<Registr
   return [
     { key: "vswr", title: norm != null ? `КСВН ≤ ${num(norm)}` : "КСВН", hint: "Наибольший КСВН последнего замера", value: (row) => row.vswr?.max_vswr ?? "", numeric: true,
       exportValue: (row) => excelNumber(row.vswr?.max_vswr),
-      render: (row) => row.vswr?.max_vswr != null ? <span title={row.vswr.max_vswr_mhz != null ? `при ${num(row.vswr.max_vswr_mhz, 0)} МГц, норма замера ≤ ${num(row.vswr.norm)}` : undefined}>{num(row.vswr.max_vswr)}</span> : empty },
+      render: (row) => row.vswr?.max_vswr != null ? <span title={row.vswr.max_vswr_mhz != null ? `при ${num(row.vswr.max_vswr_mhz, 0)} МГц, норма замера ≤ ${num(row.vswr.norm)}` : undefined}>{vswrNum(row.vswr.max_vswr)}</span> : empty },
     { key: "verdict", title: "Вердикт КСВН", value: (row) => row.vswr?.verdict_name ?? "",
       render: (row) => row.vswr ? <StatusChip status={row.vswr.verdict_name} tone={VERDICT_TONE[row.vswr.verdict] ?? "neutral"} /> : empty },
     ...(withLoss ? [{ key: "loss", title: loss != null ? `Затухание ≤ ${num(loss, 1)} дБ` : "Затухание, дБ", hint: "Наибольшее затухание последнего замера",
@@ -90,27 +102,31 @@ function vswrColumns(plan: KbPlan | null, withLoss: boolean): DataColumn<Registr
   ];
 }
 
-export const passportColumn: DataColumn<RegistryItem> = { key: "passport", title: "Паспорт", value: (row) => row.passport ? row.passport.version : "", exportValue: passportText,
+export const passportColumn: DataColumn<RegistryItem> = { key: "passport", title: "Паспорт", hint: "Паспорт выдаётся только по годному замеру КСВН, которого требует ЭТК",
+  value: (row) => row.passport ? row.passport.version : passportText(row), exportValue: passportText,
   render: (row) => row.passport
     ? <span className="reg-passport">
       <a className="link-button" href={row.passport.pdf_url} target="_blank" rel="noopener" onClick={stop}>PDF</a>
       {row.passport.public_url && <a className="link-button" href={row.passport.public_url} target="_blank" rel="noopener noreferrer" onClick={stop}>Открыть</a>}
       {row.passport.version > 1 && <span className="muted">вер. {row.passport.version}</span>}
     </span>
-    : empty };
+    : row.passport_state === "waiting" ? <span className="tone-warn" title={row.vswr_gap || undefined}>ждёт замера КСВН</span>
+      : row.passport_state === "ready" ? <span className="muted" title="ОТК приняло изделие; паспорт печатается из окна изделия">можно выпустить</span>
+        : empty };
 export const dateColumn: DataColumn<RegistryItem> = { key: "date", title: "Дата", hint: "Решение ОТК, без него — последний замер, без него — запуск задания",
   value: (row) => row.date, exportValue: (row) => formatDay(row.date), render: (row) => <span className="tnum">{formatDay(row.date)}</span> };
 const inspectorColumn: DataColumn<RegistryItem> = { key: "inspector", title: "Контролёр", value: (row) => row.qc?.inspector ?? "", render: (row) => row.qc?.inspector || empty };
 
-/** Колонки изделий КБ: общие + проверки плана ОТК её ЭТК (`columns`), КСВН и затухание — только если КСВН в плане. */
-export function itemColumns(kinds: CheckKind[], plan: KbPlan | null): DataColumn<RegistryItem>[] {
+/** Колонки изделий КБ: общие + проверки плана ОТК её ЭТК (`columns`), КСВН и затухание — только если КСВН в плане. Ревизия
+ *  ЭТК — колонкой, только когда у изделий КБ она разная (одна на всех — в шапке, `withEtk`). */
+export function itemColumns(kinds: CheckKind[], plan: KbPlan | null, withEtk = true): DataColumn<RegistryItem>[] {
   const [number, task, status] = itemHead();
   const etk: DataColumn<RegistryItem> = { key: "etk", title: "ЭТК", hint: "Ревизия ЭТК, по которой ОТК судит изделие", value: (row) => row.etk_revision ?? "", numeric: true,
     exportValue: (row) => row.etk_revision != null ? `ред. ${row.etk_revision}` : "", render: (row) => row.etk_revision != null ? `ред. ${row.etk_revision}` : empty };
   const checks: DataColumn<RegistryItem>[] = kinds.filter((kind) => kind !== "passport").flatMap((kind): DataColumn<RegistryItem>[] => kind === "vswr"
     ? vswrColumns(plan, true)
     : [{ key: `check-${kind}`, title: CHECK_NAMES[kind], value: (row) => row.checks[kind]?.result ?? "", exportValue: (row) => resultText(row.checks[kind]), render: (row) => resultCell(row.checks[kind]) }]);
-  // Склад ГП — у КБ целиком (штуки, не изделия): он один раз в «Склад готовой продукции» карточки, не колонкой у каждого изделия.
+  // Склад ГП — у КБ целиком (штуки, не изделия): он один раз в шапке карточки, не колонкой у каждого изделия.
   const tail: DataColumn<RegistryItem>[] = [
     { key: "qc_date", title: "Дата ОТК", value: (row) => row.qc?.decided_at ?? "", exportValue: (row) => formatDay(row.qc?.decided_at),
       render: (row) => row.qc?.decided_at ? <span className="tnum">{formatDay(row.qc.decided_at)}</span> : empty },
@@ -119,15 +135,28 @@ export function itemColumns(kinds: CheckKind[], plan: KbPlan | null): DataColumn
     { key: "box", title: "Коробка", value: (row) => row.box?.code || row.box?.number || "", render: (row) => row.box ? (row.box.code || row.box.number || "без номера") : empty },
     dateColumn,
   ];
-  return [number, task, etk, status, ...checks, ...tail];
+  return [number, task, ...(withEtk ? [etk] : []), status, ...checks, ...tail];
 }
 
-/** Критерий строки плана: пункты ЭТК (`points`, сервер) — списком, один — строкой. Текст по «; » не режется: «; » бывает
- *  внутри пункта («…по утверждённым критериям; типовую глубину не применять»). */
-function Criterion({ check }: { check: KbPlanCheck }) {
-  // Один и тот же шаг «Контроль» стоит в нескольких операциях ЭТК — в плане он один раз.
+/** Номера, присвоенные в ERP после отгрузки: «Заводской №», «Статус», «Дата» — задание («присвоен в ERP») общее для
+ *  всех строк и сказано один раз над таблицей. */
+export function archiveColumns(): DataColumn<RegistryItem>[] {
+  const [number, , status] = itemHead();
+  return [number, status, dateColumn];
+}
+
+/** Критерий строки плана: пункты ЭТК (`points`, сервер). Коротко — первый пункт одной строкой (все — в подсказке), полный
+ *  текст — списком. Текст по «; » не режется: «; » бывает внутри пункта («…по утверждённым критериям; типовую глубину не
+ *  применять»). Один и тот же шаг «Контроль» стоит в нескольких операциях ЭТК — в плане он один раз. */
+export function criterionPoints(check: KbPlanCheck): string[] {
   const parts = [...new Set((check.points ?? []).map((part) => part.trim()).filter(Boolean))];
-  return parts.length > 1 ? <ul className="reg-criteria">{parts.map((part, index) => <li key={index}>{part}</li>)}</ul> : <>{parts[0] ?? check.criterion}</>;
+  return parts.length ? parts : [check.criterion];
+}
+
+function Criterion({ check, full }: { check: KbPlanCheck; full: boolean }) {
+  const parts = criterionPoints(check);
+  if (full && parts.length > 1) return <ul className="reg-criteria">{parts.map((part, index) => <li key={index}>{part}</li>)}</ul>;
+  return <span className={full ? undefined : "reg-cut"} title={full ? undefined : parts.join("\n")}>{parts[0]}</span>;
 }
 
 /** «каждое изделие · норма ≤ 1,30 · 1 000–3 000 МГц» / «… · норма не задана (причина)» — полоса только с обеими границами. */
@@ -149,34 +178,6 @@ export function normSource(vswr: NonNullable<KbPlan["vswr"]>): string {
 /** Открыть изделие в окне ОТК: строка реестра и ГРН склада ГП (у изделия своего ГРН нет, когда статус выведен из КБ). */
 export type OpenItem = (serialId: string, row?: RegistryItem, grn?: string) => void;
 
-/** Изделия КБ с колонками её плана ОТК. */
-export function KbItemsTable({ card, openItem }: { card: KbCard; openItem: OpenItem }) {
-  // У архивного номера нет изделия в ОТК: клик ничего не открывает (CSS `.reg-archive` снимает курсор и подсветку).
-  return <DataTable label={`Изделия КБ ${card.item}`} rows={card.rows}
-    // Только архивные номера: проверок, ЭТК, паспортов и коробок у них нет — номер, «присвоен в ERP», статус и дата.
-    columns={archiveOnly(card) ? [...itemHead(), dateColumn] : itemColumns(card.columns, card.plan)}
-    rowKey={(row) => row.serial_id}
-    storageKey={`production-registry-items-${card.columns.join("-")}`}
-    exportName={`Реестр изделий ${card.project} ${card.item} (текущая страница)`}
-    compactBelow={0}
-    onRowClick={(row) => { if (!row.archive) openItem(row.serial_id, row, row.goods?.grn || card.goods?.grn || ""); }}
-    rowClassName={(row) => row.archive ? "reg-archive" : ""}
-    rowTitle={(row) => row.archive ? "" : `Карточка ОТК изделия ${row.factory_number ?? `№ ${row.position}`}`}
-    phoneCards={false} emptyText="По отбору списка изделий КБ нет" />;
-}
-
-/** «Показано 200 из 350 000» и «Показать ещё 200»: карточка КБ грузится страницами, Excel выгружает показанное. */
-export function KbPager({ card, more }: { card: KbCard; more: KbMore }) {
-  const left = card.shown - card.rows.length;
-  if (left <= 0) return null;
-  return <div className="reg-pager" role="group" aria-label="Страницы изделий КБ">
-    <span className="tnum" role="status">Показано {formatNumber(card.rows.length)} из {formatNumber(card.shown)}</span>
-    <button type="button" className="secondary small" disabled={more.busy} onClick={more.load}>{more.busy ? "Загружаем…" : `Показать ещё ${formatNumber(Math.min(KB_PAGE, left))}`}</button>
-    <span className="muted">Excel выгружает только показанные строки (текущую страницу)</span>
-    {more.error && <span className="tone-danger" role="alert">{more.error}</span>}
-  </div>;
-}
-
 /** Почему у КБ нет плана ОТК: заданий нет (только номера из архива склада), план не собрался или ЭТК не выпущена. */
 export function noPlanText(card: Pick<KbCard, "tasks" | "plan_error">): string {
   if (!card.tasks.length) return "Задание не запущено";
@@ -192,119 +193,224 @@ export function planLine(card: Pick<KbCard, "plan" | "tasks" | "plan_error">): s
   return [`ЭТК ред. ${plan.etk.revision ?? "—"}`, ...checks].join(" · ");
 }
 
-/** Склад ГП по КБ: принято, упаковано, отгружено (штуки КБ), дата отгрузки и ГРН. */
-export function GoodsFacts({ goods }: { goods: RegistryGoods | null }) {
-  if (!goods) return <p className="empty">Склад готовой продукции эту КБ не вёл.</p>;
-  return <dl className="reg-card-facts reg-goods">
-    <div><dt>Заказано</dt><dd className="tnum">{formatNumber(goods.ordered)} шт</dd></div>
-    <div><dt>Принято складом</dt><dd className="tnum">{formatNumber(goods.accepted)} шт</dd></div>
-    <div><dt>Упаковано</dt><dd className="tnum">{formatNumber(goods.packed)} шт</dd></div>
-    <div><dt>Отгружено</dt><dd className="tnum">{formatNumber(goods.sent)} шт{goods.sent ? ` · ${goods.shipped_at ? formatDay(goods.shipped_at) : "даты отгрузки нет"}` : ""}</dd></div>
-    <div><dt>ГРН</dt><dd className="tnum">{goods.grn || "—"}</dd></div>
-    <div><dt>Состояние</dt><dd>{goods.state}</dd></div>
-  </dl>;
-}
-
 export const NO_SERIALS_TEXT = "Изделия этой КБ сделаны без заводских номеров";
 
-/** Загрузка страницы карточки КБ: один запрос на КБ, отбор и смещение — его делят раскрытая строка и окно «Карточка». */
-export type KbLoader = (group: RegistryGroup, offset?: number) => Promise<KbCard>;
+/** Загрузка страницы карточки КБ: один запрос на КБ, отбор карточки (поиск, статус) и смещение. */
+export type KbLoader = (group: RegistryGroup, query: KbQuery, offset?: number) => Promise<KbCard>;
 
 export interface KbMore { busy: boolean; error: string; load: () => void }
 
-/** Первая страница карточки и «Показать ещё»: следующие страницы дописываются к строкам; смена отбора — снова с первой. */
-export function useKb(group: RegistryGroup, loadKb: KbLoader) {
+/** Карточка КБ страницами: первая страница по отбору карточки, следующие дописываются к строкам (подгрузка при прокрутке);
+ *  новый отбор — снова с первой, шапка КБ (вся КБ, без отбора) остаётся на месте, пока идёт ответ. */
+export function useKb(group: RegistryGroup, loadKb: KbLoader, initial: KbQuery) {
+  const [query, setQuery] = useState<KbQuery>(initial);
   const [card, setCard] = useState<KbCard | null>(null);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [moreError, setMoreError] = useState("");
   const ticket = useRef(0);
   useEffect(() => {
     const mine = ++ticket.current;
-    setCard(null); setError(""); setBusy(false); setMoreError("");
-    loadKb(group, 0)
+    setError(""); setLoading(true); setBusy(false); setMoreError("");
+    loadKb(group, query, 0)
       .then((loaded) => { if (mine === ticket.current) setCard(loaded); })
-      .catch((reason) => { if (mine === ticket.current) setError(failureText(reason, "Изделия КБ не загрузились")); });
+      .catch((reason) => { if (mine === ticket.current) setError(failureText(reason, "Изделия КБ не загрузились")); })
+      .finally(() => { if (mine === ticket.current) setLoading(false); });
     return () => { ticket.current++; };
-  }, [group.project, group.item, loadKb]);
+  }, [group.project, group.item, loadKb, query.q, query.status]); // eslint-disable-line react-hooks/exhaustive-deps
   function load() {
-    if (!card || busy) return;
+    if (!card || busy || loading) return;
     const mine = ticket.current;
     setBusy(true); setMoreError("");
-    loadKb(group, card.rows.length)
+    loadKb(group, query, card.rows.length)
       .then((loaded) => { if (mine === ticket.current) setCard((current) => current && ({ ...loaded, rows: [...current.rows, ...loaded.rows] })); })
       .catch((reason) => { if (mine === ticket.current) setMoreError(failureText(reason, "Следующие изделия не загрузились")); })
       .finally(() => { if (mine === ticket.current) setBusy(false); });
   }
-  return { card, error, more: { busy, error: moreError, load } satisfies KbMore };
+  return { card, error, loading, query, setQuery, more: { busy, error: moreError, load } satisfies KbMore };
 }
-
-/** «Изделия по отбору: 3 из 8» — когда раскрытая КБ показывает не все свои изделия. */
-export const shownText = (card: KbCard) => card.shown < card.items ? `Изделия по отбору: ${formatNumber(card.shown)} из ${formatNumber(card.items)}` : `Все изделия КБ: ${formatNumber(card.items)}`;
 
 /** КБ знает только архивные номера (заданий нет): ОТК по ним не проводился — плана и «Проверено» нет. */
 export const archiveOnly = (card: Pick<KbCard, "tasks" | "archive" | "no_serials">) => !card.no_serials && !card.tasks.length && card.archive > 0;
 export const ARCHIVE_TEXT = "Номера присвоены в ERP после отгрузки, на изделиях не нанесены; ОТК по ним не проводился";
 
+/** «Показано 200 из 1 150» / «Найдено 3 из 1 150» — один счётчик под изделиями карточки: строки на экране из строк по
+ *  отбору сервера (`shown`), отбор — из всей КБ (`items`). */
+export function itemsCountText(card: Pick<KbCard, "rows" | "shown" | "items">, filtered: boolean): string {
+  const found = filtered ? `Найдено ${counter(card.shown)} из ${counter(card.items)}` : `Изделий ${counter(card.shown)}`;
+  return card.rows.length < card.shown ? `${found} · показано ${counter(card.rows.length)}` : found;
+}
 
-/** Карточка КБ: что и как мерится (чек-лист ОТК из ЭТК) и изделия с результатами. */
-export function KbCardWindow({ group, loadKb, close, openItem }: { group: RegistryGroup; loadKb: KbLoader; close: () => void; openItem: OpenItem }) {
-  const { card, error, more } = useKb(group, loadKb);
-  const plan = card?.plan ?? null;
+function Fact({ term, children, title }: { term: string; children: ReactNode; title?: string }) {
+  return <div className="reg-fact" title={title}><dt>{term}</dt><dd>{children}</dd></div>;
+}
+
+/** Шапка карточки одной полосой: факты КБ (задания, ЭТК, изделия, решение ОТК, паспорта) и склад готовой продукции. «Принято
+ *  ОТК» — только решением ОТК (сервер, `accepted_qc`); то, что склад взял без решения ОТК, — отдельно, «Сдано без ОТК». */
+export function KbFacts({ card }: { card: KbCard }) {
+  const archived = archiveOnly(card);
+  const goods = card.goods;
+  const tasks = card.tasks.map((task) => `${task.number}${task.cancelled ? " (отменено)" : ""}`).join(", ");
+  const taskTitle = card.tasks.map((task) => `${task.number} · ${formatNumber(task.quantity)} шт${task.cancelled ? " · отменено" : ""}`).join("\n");
+  const plan = card.plan;
+  const etk = plan ? `ред. ${plan.etk.revision ?? "—"}${plan.etk.current_revision && plan.etk.current_revision !== plan.etk.revision ? ` (выдана ред. ${plan.etk.current_revision})` : ""}` : "";
+  const accepted = card.accepted_qc ?? card.passed;
+  const withoutQc = card.handed_without_qc ?? card.no_qc;
+  return <dl className="reg-facts">
+    <div className="reg-facts-group" aria-label="КБ">
+      <Fact term="Задания" title={taskTitle || undefined}><span className="reg-facts-tasks">{tasks || empty}</span></Fact>
+      {card.tasks.length > 0 && <Fact term="Штук по заданиям"><span className="tnum">{counter(card.quantity)}</span></Fact>}
+      {!card.no_serials && !archived && <Fact term="ЭТК">{etk || noPlanText(card)}</Fact>}
+      {card.no_serials ? <Fact term="Изделий">без номеров</Fact> : <Fact term="Изделий"><span className="tnum">{counter(card.items)}</span></Fact>}
+      {card.archive > 0 && <Fact term="Архивных №" title={ARCHIVE_TEXT}><span className="tnum">{counter(card.archive)}</span></Fact>}
+      {!card.no_serials && !archived && <>
+        <Fact term="Принято ОТК" title="Решением ОТК: попытка «Годен» или приёмка коробкой ОТК"><span className="tnum">{counter(accepted)}</span></Fact>
+        <Fact term="Сдано без ОТК" title="Склад ГП взял изделия без решения ОТК — принятыми ОТК они не считаются">
+          <span className={withoutQc ? "tnum tone-warn" : "tnum"}>{counter(withoutQc)}</span></Fact>
+        {(card.awaiting_vswr ?? 0) > 0 && <Fact term="Ждут замера КСВН" title="ОТК приняло, но годного замера КСВН, которого требует ЭТК, нет: паспорта нет">
+          <span className="tnum tone-warn">{counter(card.awaiting_vswr ?? 0)}</span></Fact>}
+        <Fact term="Паспортов"><span className="tnum">{counter(card.passports)}</span></Fact>
+      </>}
+    </div>
+    <GoodsFacts goods={goods} />
+  </dl>;
+}
+
+/** Склад ГП по КБ в той же полосе: ГРН, заказано, принято, упаковано, отгружено (штуки КБ), последняя отгрузка, состояние. */
+export function GoodsFacts({ goods }: { goods: RegistryGoods | null }) {
+  return <div className="reg-facts-group" aria-label="Склад готовой продукции">
+    <span className="reg-facts-title">Склад ГП</span>
+    {goods ? <>
+      <Fact term="ГРН"><span className="tnum">{goods.grn || "—"}</span></Fact>
+      <Fact term="Заказано"><span className="tnum">{counter(goods.ordered)}</span></Fact>
+      <Fact term="Принято складом"><span className="tnum">{counter(goods.accepted)}</span></Fact>
+      <Fact term="Упаковано"><span className="tnum">{counter(goods.packed)}</span></Fact>
+      <Fact term="Отгружено"><span className="tnum">{counter(goods.sent)}</span></Fact>
+      {goods.sent > 0 && <Fact term="Последняя отгрузка"><span className="tnum">{goods.shipped_at ? formatDay(goods.shipped_at) : "даты нет"}</span></Fact>}
+      <Fact term="Состояние">{goods.state}</Fact>
+    </> : <span className="muted">эту КБ не вёл</span>}
+  </div>;
+}
+
+/** Вкладки статуса изделий карточки: штуки — по всей КБ (шапка), пустые статусы не показываются. */
+function StatusTabs({ card, value, pick }: { card: KbCard; value: KbQuery["status"]; pick: (status: KbQuery["status"]) => void }) {
+  const names = ([...REGISTRY_STATUSES, CANCELLED_STATUS] as RegistryStatus[]).filter((status) => (card.counts[status] ?? 0) > 0 || status === value);
+  const all = Object.values(card.counts).reduce((sum, value) => sum + value, 0);
+  return <div className="seg-tabs reg-card-statuses" role="tablist" aria-label="Статус изделия КБ">
+    <button type="button" role="tab" aria-selected={!value} className={!value ? "on" : undefined} onClick={() => pick("")}>
+      Все <span className="ship-tab-count">{counter(all)}</span></button>
+    {names.map((status) => <button key={status} type="button" role="tab" aria-selected={value === status}
+      className={value === status ? "on" : undefined} onClick={() => pick(status)}>
+      {status} <span className="ship-tab-count">{counter(card.counts[status] ?? 0)}</span></button>)}
+  </div>;
+}
+
+/** Вкладка «Изделия»: поиск и статус — запросом к серверу по всем изделиям КБ; следующие изделия — при прокрутке окна. */
+function KbItems({ card, loading, query, setQuery, more, openItem, period }: {
+  card: KbCard; loading: boolean; query: KbQuery; setQuery: (query: KbQuery) => void; more: KbMore; openItem: OpenItem; period: string;
+}) {
+  const archived = archiveOnly(card);
+  const revisions = new Set(card.rows.map((row) => row.etk_revision).filter((value) => value != null));
+  const rows = loading ? [] : card.rows;
+  const filtered = Boolean(query.q || query.status || period);
+  return <>
+    <DataTable label={`Изделия КБ ${card.item}`} rows={rows}
+      columns={archived ? archiveColumns() : itemColumns(card.columns, card.plan, revisions.size > 1)}
+      rowKey={(row) => row.serial_id}
+      storageKey={`production-registry-items-${archived ? "archive" : card.columns.join("-")}`}
+      exportName={`Реестр изделий ${card.project} ${card.item} (показанные строки)`}
+      compactBelow={0} renderAll loading={loading}
+      onSearch={(q) => setQuery({ ...query, q })} searchedQuery={query.q} initialQuery={query.q} searchMaxLength={200}
+      searchLabel="Поиск изделий КБ" searchPlaceholder="Заводской № или его часть, задание"
+      toolbar={archived ? undefined : <StatusTabs card={card} value={query.status} pick={(status) => setQuery({ ...query, status })} />}
+      countText={() => itemsCountText(loading ? { ...card, rows: [] } : card, filtered)}
+      onRowClick={(row) => { if (!row.archive) openItem(row.serial_id, row, row.goods?.grn || card.goods?.grn || ""); }}
+      rowClassName={(row) => row.archive ? "reg-archive" : ""}
+      rowTitle={(row) => row.archive ? "" : `Карточка ОТК изделия ${row.factory_number ?? `№ ${row.position}`}`}
+      phoneCards={false} emptyText={filtered ? "По отбору изделий КБ нет — сбросьте поиск или статус" : "У КБ нет изделий"} />
+    {more.error && <div className="error-banner" role="alert">{more.error}</div>}
+    {!loading && card.rows.length < card.shown && !more.error && <LoadMore busy={more.busy} token={card.rows.length} onMore={more.load} />}
+  </>;
+}
+
+/** Вкладка «План ОТК»: строка на вид проверки — критерий коротко (первый пункт ЭТК, все пункты — по «Полный текст ЭТК»),
+ *  основание, чем, методика; режим и норма КСВН, затухание; средства измерений. */
+function KbPlanTab({ card }: { card: KbCard }) {
+  const [full, setFull] = useState(false);
+  const plan = card.plan;
+  return <div className="reg-plan-tab">
+    {card.plan_error && <div className="warning-inline" role="status">{card.plan_error}</div>}
+    {!plan ? <p className="empty">{noPlanText(card)}</p> : <>
+      <div className="reg-plan-bar">
+        <span className="muted">План ОТК задания {plan.task_number} · ЭТК ред. {plan.etk.revision ?? "—"}</span>
+        <div className="seg-tabs reg-plan-mode" role="group" aria-label="Текст критериев">
+          <button type="button" aria-pressed={!full} className={!full ? "on" : undefined} onClick={() => setFull(false)}>Коротко</button>
+          <button type="button" aria-pressed={full} className={full ? "on" : undefined} onClick={() => setFull(true)}>Полный текст ЭТК</button>
+        </div>
+      </div>
+      <div className="table-wrap"><table className={full ? "grid reg-plan full" : "grid reg-plan"}>
+        <thead><tr><th scope="col">Проверка</th><th scope="col" className="num">Пунктов</th><th scope="col">Критерий ЭТК</th><th scope="col">Основание</th><th scope="col">Чем</th><th scope="col">Методика</th></tr></thead>
+        <tbody>{plan.checks.map((check) => <tr key={check.kind} className={check.required ? undefined : "muted"}>
+          <td><b>{check.title}</b>{!check.required && <span className="muted"> · не обязательно</span>}</td>
+          <td className="num tnum">{criterionPoints(check).length}</td>
+          <td className="reg-plan-text"><Criterion check={check} full={full} /></td>
+          <td className="reg-plan-text"><span className={full ? undefined : "reg-cut"} title={full ? undefined : check.source}>{check.source || empty}</span></td>
+          <td className="reg-plan-text"><span className={full ? undefined : "reg-cut"} title={full ? undefined : check.tools}>{check.tools || empty}</span></td>
+          <td className="reg-plan-docs">{methodDocs(check).map((doc, index) => <span key={doc}>{index > 0 && ", "}<a className="link-button" href={`?section=quality&tab=methods&doc=${doc}`} target="_blank" rel="noopener">{DOC_NAME[doc]}</a></span>)}</td>
+        </tr>)}</tbody>
+      </table></div>
+      {plan.vswr && <dl className="reg-facts reg-plan-vswr">
+        <div className="reg-facts-group">
+          <Fact term="КСВН"><span className="reg-nowrap">{vswrPlanText(plan.vswr)}</span></Fact>
+          {plan.vswr.norm != null && <Fact term="Основание нормы">{normSource(plan.vswr)}</Fact>}
+          <Fact term="Затухание">{plan.vswr.loss_norm_db != null ? `≤ ${num(plan.vswr.loss_norm_db, 1)} дБ` : `норма не задана${plan.vswr.loss_reason ? ` (${plan.vswr.loss_reason})` : ""}`}</Fact>
+        </div>
+      </dl>}
+      {(plan.instruments.length > 0 || plan.missing_instruments.length > 0) && <p className="reg-card-tools">
+        <b>Средства измерений:</b> {plan.instruments.map((entry) => `${entry.number} ${entry.name} (${entry.purpose})`).join("; ") || "—"}
+        {plan.missing_instruments.length > 0 && <span className="tone-warn"> · нет действующих: {plan.missing_instruments.map((entry) => `${entry.tool} (${entry.purpose})`).join("; ")}</span>}
+      </p>}
+    </>}
+  </div>;
+}
+
+type Tab = "items" | "plan";
+
+/** Карточка КБ: шапка (факты КБ и склад ГП), вкладки «Изделия» и «План ОТК»; одна прокрутка — окна (шапка таблицы
+ *  изделий липнет к верху окна). */
+export function KbCardWindow({ group, loadKb, close, openItem, initial = { q: "", status: "" }, period = "" }: {
+  group: RegistryGroup; loadKb: KbLoader; close: () => void; openItem: OpenItem;
+  /** Отбор списка, с которым карточку открыли: поиск и статус — в поле и вкладках карточки, их можно сбросить. */
+  initial?: KbQuery;
+  /** Период списка словами («01.11.2026 — 30.11.2026»), если он задан: изделия карточки — за этот период. */
+  period?: string;
+}) {
+  const { card, error, loading, query, setQuery, more } = useKb(group, loadKb, initial);
+  const [tab, setTab] = useState<Tab>("items");
+  const archived = card ? archiveOnly(card) : false;
   return <PageWindow label={`КБ ${group.item} · ${group.project}`} size="table" dismissable close={close}>
     <section className="panel reg-card">
       <div className="reg-card-head">
-        <h2>{group.project} · {group.item}{group.name && <span className="muted"> · {group.name}</span>}</h2>
+        <h2 title={group.name || undefined}>{group.project} · {group.item}{group.name && <span className="muted"> · {group.name}</span>}</h2>
         <button type="button" className="secondary" onClick={close}>Закрыть</button>
       </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {!error && !card && <p className="empty">Загрузка…</p>}
       {card && <>
-        {card.no_serials ? <>
-          <p className="empty">{NO_SERIALS_TEXT}: склад принял и отгрузил её по штукам, заданий и ОТК по номерам в ERP нет.</p>
-          <h3>Склад готовой продукции</h3>
-          <GoodsFacts goods={card.goods} />
-        </> : archiveOnly(card) ? <>
-        <dl className="reg-card-facts">
-          <div><dt>Задания</dt><dd>{empty}</dd></div>
-          <div><dt>Изделий</dt><dd className="tnum">{formatNumber(card.items)} · номера в ERP</dd></div>
-        </dl>
-        <p className="reg-card-note">{ARCHIVE_TEXT}.</p>
-        <h3>Изделия <span className="muted">· {shownText(card)}</span></h3>
-        <KbItemsTable card={card} openItem={openItem} />
-        <KbPager card={card} more={more} />
-        <h3>Склад готовой продукции</h3>
-        <GoodsFacts goods={card.goods} />
-        </> : <>
-        <dl className="reg-card-facts">
-          <div><dt>Задания</dt><dd>{card.tasks.map((task) => `${task.number} · ${formatNumber(task.quantity)} шт${task.cancelled ? " (отменено)" : ""}`).join("; ")}</dd></div>
-          <div><dt>ЭТК</dt><dd>{plan ? `ред. ${plan.etk.revision ?? "—"}${plan.etk.current_revision && plan.etk.current_revision !== plan.etk.revision ? ` (выдана ред. ${plan.etk.current_revision})` : ""} · задание ${plan.task_number}` : noPlanText(card)}</dd></div>
-          {plan?.vswr && <div><dt>КСВН</dt><dd>{vswrPlanText(plan.vswr)}</dd></div>}
-          {plan?.vswr && plan.vswr.norm != null && <div><dt>Основание нормы</dt><dd>{normSource(plan.vswr)}</dd></div>}
-          {plan?.vswr && <div><dt>Затухание</dt><dd>{plan.vswr.loss_norm_db != null ? `≤ ${num(plan.vswr.loss_norm_db, 1)} дБ` : `норма не задана${plan.vswr.loss_reason ? ` (${plan.vswr.loss_reason})` : ""}`}</dd></div>}
-          <div><dt>Изделий</dt><dd className="tnum">{formatNumber(card.items)} · принято {formatNumber(card.passed)} · паспортов {formatNumber(card.passports)}{card.archive > 0 ? ` · номера в ERP ${formatNumber(card.archive)}` : ""}</dd></div>
-        </dl>
-        <h3>Что и как мерится</h3>
-        {card.plan_error && <div className="warning-inline" role="status">{card.plan_error}</div>}
-        {plan ? <div className="table-wrap"><table className="grid reg-plan">
-          <thead><tr><th scope="col">Проверка</th><th scope="col">Что и норма</th><th scope="col">Основание</th><th scope="col">Чем</th><th scope="col">Методика</th></tr></thead>
-          <tbody>{plan.checks.map((check) => <tr key={check.kind} className={check.required ? undefined : "muted"}>
-            <td><b>{check.title}</b>{!check.required && <span className="muted"> · не обязательно</span>}</td>
-            <td><Criterion check={check} /></td>
-            <td>{check.source || empty}</td>
-            <td>{check.tools || empty}</td>
-            <td>{methodDocs(check).length ? methodDocs(check).map((doc, index) => <span key={doc}>{index > 0 && ", "}<a className="link-button" href={`?section=quality&tab=methods&doc=${doc}`} target="_blank" rel="noopener">{DOC_NAME[doc]}</a></span>) : empty}</td>
-          </tr>)}</tbody>
-        </table></div> : <p className="empty">{card ? noPlanText(card) : ""}</p>}
-        {plan && (plan.instruments.length > 0 || plan.missing_instruments.length > 0) && <p className="reg-card-tools">
-          <b>Средства измерений:</b> {plan.instruments.map((entry) => `${entry.number} ${entry.name} (${entry.purpose})`).join("; ") || "—"}
-          {plan.missing_instruments.length > 0 && <span className="tone-warn"> · нет действующих: {plan.missing_instruments.map((entry) => `${entry.tool} (${entry.purpose})`).join("; ")}</span>}
-        </p>}
-        <h3>Изделия <span className="muted">· {shownText(card)}</span></h3>
-        <KbItemsTable card={card} openItem={openItem} />
-        <KbPager card={card} more={more} />
-        <h3>Склад готовой продукции</h3>
-        <GoodsFacts goods={card.goods} />
+        <KbFacts card={card} />
+        {card.no_serials ? <p className="empty">{NO_SERIALS_TEXT}: склад принял и отгрузил её по штукам, заданий и ОТК по номерам в ERP нет.</p> : <>
+          {archived ? <p className="reg-card-note">{ARCHIVE_TEXT}.</p> : <div className="reg-card-tabs">
+            <div className="seg-tabs" role="tablist" aria-label="Карточка КБ">
+              <button type="button" role="tab" aria-selected={tab === "items"} className={tab === "items" ? "on" : undefined} onClick={() => setTab("items")}>
+                Изделия <span className="ship-tab-count">{counter(card.items)}</span></button>
+              <button type="button" role="tab" aria-selected={tab === "plan"} className={tab === "plan" ? "on" : undefined} onClick={() => setTab("plan")}>
+                План ОТК {card.plan ? <span className="ship-tab-count">{card.plan.checks.length}</span> : <span className="ship-tab-count is-zero">нет</span>}</button>
+            </div>
+            {period && tab === "items" && <span className="muted">Период списка: {period}</span>}
+          </div>}
+          {tab === "plan" && !archived ? <KbPlanTab card={card} />
+            : <KbItems card={card} loading={loading} query={query} setQuery={setQuery} more={more} openItem={openItem} period={period} />}
         </>}
       </>}
     </section>

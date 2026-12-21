@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { formatNumber } from "./format";
 
 /* «Производство» → «Реестр изделий» (`workflows/production_registry_api.py`, владелец 02.12.2026; v2 — группы «заказ →
    КБ», колонки по типу сборки, карточка КБ, без отменённых заданий). Только чтение. */
@@ -175,6 +176,13 @@ export const REGISTRY_PAGE = 100;
 /** Строк карточки КБ за один запрос (сервер: 1–500). */
 export const KB_PAGE = 200;
 
+/** Счётчики реестра и карточки КБ (заголовок, вкладки, «Показано …»): разряды неразрывным пробелом. Узкий пробел
+ *  `format.ts` в мелких счётчиках почти не виден («380074»); общий формат приложения здесь не меняется. */
+export const counter = (value: number) => formatNumber(value).replace(/\u202f/g, "\u00a0");
+
+/** Отбор изделий карточки КБ: свой поиск и статус карточки (сервер ищет по всем изделиям КБ, не по загруженной странице). */
+export interface KbQuery { q: string; status: "" | RegistryStatus }
+
 export function registryQuery(filters: RegistryFilters, offset = 0, limit = REGISTRY_PAGE): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
@@ -188,7 +196,8 @@ export function registryQuery(filters: RegistryFilters, offset = 0, limit = REGI
 
 export const registryApi = {
   page: (filters: RegistryFilters, offset = 0) => api<RegistryPage>(`/api/production/registry?${registryQuery(filters, offset)}`),
-  /** Карточка КБ; изделия — по тому же отбору, что у списка (кроме проекта: КБ уже названа). */
+  /** Карточка КБ; изделия — по отбору (период и «Отменённые задания» — списка, поиск и статус — свои у карточки; проект
+   *  не нужен: КБ уже названа). */
   kb: (project: string, item: string, filters: RegistryFilters, offset = 0, limit = KB_PAGE) => {
     const params = new URLSearchParams({ project, item, limit: String(limit) });
     if (offset) params.set("offset", String(offset));

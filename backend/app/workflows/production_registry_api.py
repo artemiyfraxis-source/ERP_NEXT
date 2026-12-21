@@ -1041,6 +1041,24 @@ def _passport_state(row: dict[str, Any], withheld: dict[UUID, str]) -> tuple[str
     return ("waiting", reason) if reason is not None else ("ready", "")
 
 
+def _set_passport_states(rows: list[dict[str, Any]], uow_factory, techcards, reasons: dict[UUID, str],
+                         checked: frozenset[UUID], read_tasks: frozenset[UUID]) -> None:
+    """Паспорт строк страницы (`passport_state`, `vswr_gap`) — по правилу окна изделия (удержанные замером КСВН — «ждёт»).
+    Ответ нужен только строкам с решением ОТК без паспорта (не брак, не доработка, не отменённое): у заданий, чью ЭТК уже
+    прочитал `_held_reasons` (`read_tasks`, проверены все их изделия с решением без паспорта — `checked`), он есть; ЭТК
+    остальных заданий страницы читается один раз. Одно правило для карточки КБ и списка «По изделиям»."""
+    from app.workflows.qc_items_api import withheld_serials
+
+    rest = [row for row in rows if _needs_withheld(row)
+            and UUID(row["serial_id"]) not in checked and UUID(row["task_id"]) not in read_tasks]
+    withheld = dict(reasons)
+    if rest:
+        withheld.update(withheld_serials(uow_factory, techcards, {UUID(row["task_id"]) for row in rest},
+                                         {UUID(row["serial_id"]) for row in rest}))
+    for row in rows:
+        row["passport_state"], row["vswr_gap"] = _passport_state(row, withheld)
+
+
 def _items(session, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
     """Изделия страницы карточки со всем, что о них известно (не больше `MAX_LIMIT` строк, чтение кусками по IN)."""
     if not ids:
@@ -1242,7 +1260,9 @@ def production_registry_kb(
     (поиск, статус, период), с результатами этих проверок — страницей: изделия заданий, затем архивные. Шапка — группа
     КБ без отбора; архив и штуки без номеров — у той же группы, что в списке (`_owner`)."""
     raw, key = (project, item), kit_stage_key(project, item)
-    held = _held(uow_factory, techcards, project=project, item=item)
+    # Удержанные замером КСВН и заодно ответ «ждёт ли паспорт» по всем изделиям КБ с решением ОТК без паспорта: ЭТК задания
+    # читается один раз на запрос (не на каждое задание КБ заново для паспорта страницы).
+    held, reasons, checked, read_tasks = _held_reasons(uow_factory, techcards, project=project, item=item, with_box=True)
     with uow_factory() as uow:
         session = uow.session
         goods = _goods_by_kb(session)
@@ -1309,13 +1329,8 @@ def production_registry_kb(
     extra, conflict = _settle_extra(found.extra if found is not None else {}, whole, whole_parts, entry)
     header = _group(project, item, list(own.values()), dict(whole), entry, extra, "", whole_parts or None,
                     quantity=int(entry["row"].ordered or 0) if not own and entry is not None else None, conflict=conflict)
-    from app.workflows.qc_items_api import withheld_serials
-
     # Паспорт строк страницы — по правилу окна изделия; читаются только изделия страницы (в КБ их может быть 50 000).
-    page_ids = {UUID(row["serial_id"]) for row in rows if row.get("serial_id")}
-    withheld = withheld_serials(uow_factory, techcards, set(own), page_ids) if page_ids else {}
-    for row in rows:
-        row["passport_state"], row["vswr_gap"] = _passport_state(row, withheld)
+    _set_passport_states(rows, uow_factory, techcards, reasons, checked, read_tasks)
     return {**header, "shown": shown, "plan": plan, "plan_error": plan_error, "columns": columns, "rows": rows,
             "offset": offset, "limit": limit}
 
@@ -1479,20 +1494,6 @@ def production_registry_items(
         result.append({**details[row.serial_id], "status": row.status, "derived": bool(row.derived), "no_qc": bool(row.no_qc),
                        "accepted_by": "review" if row.by_review else "box" if row.qc_ok else None,
                        "awaiting_vswr": bool(row.awaiting_vswr)})
-    from app.workflows.qc_items_api import withheld_serials
-
-    # Паспорт строк страницы — по правилу окна изделия (удержанные замером КСВН — «ждёт»). Ответ нужен только строкам с
-    # решением ОТК без паспорта (не брак, не доработка, не отменённое); у заданий, чью ЭТК уже прочитал `_held_reasons`,
-    # он есть; ЭТК остальных заданий страницы читается один раз.
-    asking = [row for row in result if _needs_withheld(row)]
-    # Задания, чью ЭТК `_held_reasons` уже прочитал, проверили все свои изделия с решением ОТК без паспорта (`checked`):
-    # их ЭТК второй раз не читается.
-    rest = [row for row in asking if UUID(row["serial_id"]) not in checked and UUID(row["task_id"]) not in read_tasks]
-    withheld = dict(reasons)
-    if rest:
-        withheld.update(withheld_serials(uow_factory, techcards, {UUID(row["task_id"]) for row in rest},
-                                         {UUID(row["serial_id"]) for row in rest}))
-    for row in result:
-        row["passport_state"], row["vswr_gap"] = _passport_state(row, withheld)
+    _set_passport_states(result, uow_factory, techcards, reasons, checked, read_tasks)
     return {"rows": result, "total": total, "counts": counts, "offset": offset, "limit": limit,
             "exact": hit is not None and hit.key is not None}
