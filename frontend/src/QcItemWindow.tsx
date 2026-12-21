@@ -384,7 +384,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
         {!outside && <div className="table-wrap"><table className="grid qc-item-checks qci-checks" aria-label="Чек-лист ОТК изделия">
           <thead><tr><th scope="col" className="num">№</th><th scope="col">Проверка</th><th scope="col">Что смотрит ОТК на готовом изделии</th>
             <th scope="col">Чем</th><th scope="col">Результат</th></tr></thead>
-          <tbody>{tableChecks.map((check) => { const tools = toolsFor(check); return <tr key={check.position} className={check.required ? undefined : "qc-optional"}>
+          <tbody>{tableChecks.map((check) => { const tools = toolsFor(check); return <tr key={check.position} className={[check.required ? "" : "qc-optional", check.result === "ok" ? "qci-row-ok" : check.result === "fail" ? "qci-row-fail" : ""].filter(Boolean).join(" ") || undefined}>
             <td className="num">{check.position}</td>
             <th scope="row">{check.title}{!check.required && <small className="muted"> · не требуется</small>}</th>
             <td><ol className="qci-points">{checkPoints(check).map((point, index) => <li key={index}>{point}</li>)}</ol>

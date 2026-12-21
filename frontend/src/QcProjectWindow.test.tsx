@@ -64,9 +64,11 @@ it("shows the head, the facts line, the КБ list and a per-serial table without
   const kbs = within(dialog).getByRole("navigation", { name: "КБ проекта" });
   expect(within(kbs).getByRole("button", { pressed: true })).toHaveTextContent("Контроль: КСВН каждое · норма КСВН ≤ 1,50");
   const grid = await table();
-  expect(within(grid).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Зав. номер", "Состояние", "КСВН", "Проверил", "Когда", "Замечание"]);
-  const accepted = within(grid).getByRole("row", { name: /FRX\.831К\.КБ4\.1/ });
-  expect(within(accepted).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["FRX.831К.КБ4.1", "годен", "1,31", "Соколова Е.", "07.12 09:40", ""]);
+  expect(within(grid).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Номер", "Состояние", "КСВН"]);
+  const accepted = within(grid).getByRole("row", { name: /КБ4\.1/ });
+  expect(within(accepted).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["КБ4.1", "годен", "1,31"]);
+  // Полный заводской номер — в подсказке строки; кто, когда и замечание — над карточкой изделия, а не колонками списка.
+  expect(within(accepted).getByText("КБ4.1")).toHaveAttribute("title", "FRX.831К.КБ4.1");
   expect(within(grid).queryAllByRole("button")).toHaveLength(0);
 });
 
@@ -78,7 +80,21 @@ it("marks a measured value over the norm in red and keeps the rejected row strip
   expect(within(rejected).getByText("2,10").closest("td")).toHaveClass("tone-danger");
   expect(within(rejected).getByText("2,10").tagName).toBe("B");
   expect(within(rowOf(1)).getByText("1,31").closest("td")).not.toHaveClass("tone-danger");
-  expect(rejected).toHaveTextContent("КСВН вне нормы");
+  expect(rejected).not.toHaveTextContent("КСВН вне нормы");
+  fireEvent.click(rejected);
+  const decision = screen.getByLabelText("Решение по изделию");
+  expect(decision).toHaveTextContent("Проверил Соколова Е.");
+  expect(decision).toHaveTextContent("07.12 10:02");
+  expect(decision).toHaveTextContent("Замечание: КСВН вне нормы");
+});
+
+it("hides the КСВН column while no item of the КБ has a measurement, and keeps the list to number and state", async () => {
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card([row(1, "waiting"), row(2, "waiting")]));
+  show();
+  const grid = await table();
+  expect(within(grid).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Номер", "Состояние"]);
+  // У ждущего изделия решения ещё нет — строки решения над карточкой тоже нет.
+  expect(screen.queryByLabelText("Решение по изделию")).not.toBeInTheDocument();
 });
 
 it("has no VSWR column for a КБ without VSWR control", async () => {
@@ -129,7 +145,8 @@ it("marks the sample of a «1 из N» КБ in its row instead of a different bu
 it("shows «принят по образцу» for an item accepted by the sample", async () => {
   vi.spyOn(qualityApi, "task").mockResolvedValue(card([row(1, "accepted", { accepted_by_sample: true, sample_of: "FRX.831К.КБ4.1", in_sample: false }), row(2, "accepted")]));
   show();
-  expect(await screen.findByText("принят по образцу FRX.831К.КБ4.1")).toBeInTheDocument();
+  const tag = await screen.findAllByText("по образцу");
+  expect(tag[0]).toHaveAttribute("title", "принят по образцу FRX.831К.КБ4.1");
 });
 
 it("says «ещё не сдано» only when every item is idle, and does not load it", () => {
@@ -170,13 +187,11 @@ it("lists boxes of a batch КБ and decides the waiting box on the right, an acc
   const boxPane = vi.fn((group: QcBoard["groups"][number]) => <form aria-label={`Коробка ${group.box?.code}`}>решение</form>);
   const { onOpenTask } = show({ project: project([kb({ batch: true, vswr_mode: "none" })]), board: board({ groups: [waitingBox], batch_history: boxHistory }), boxPane });
   const grid = await screen.findByRole("table", { name: "Коробки КБ4" });
-  expect(within(grid).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Коробка", "Шт", "Состояние", "Сдано", "Принято", "Проверил", "Замечание"]);
+  expect(within(grid).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Коробка", "Шт", "Состояние", "Сдано"]);
   const rows = within(grid).getAllByRole("row").slice(1);
   expect(rows.map((entry) => entry.querySelector("td")?.textContent)).toEqual(["К-118", "К-109", "К-104"]);
   expect(rows[1]).toHaveTextContent("принята");
-  expect(rows[1]).toHaveTextContent("брак 1 шт");
   expect(rows[0]).toHaveTextContent("06.12 15:05");
-  expect(rows[2]).toHaveTextContent("05.12 10:00");
   expect(rows[2]).toHaveTextContent("04.12 17:20");
   // Ждущая коробка выбрана сразу — решение справа, без окна поверх.
   expect(await screen.findByRole("form", { name: "Коробка К-118" })).toBeInTheDocument();
@@ -184,8 +199,14 @@ it("lists boxes of a batch КБ and decides the waiting box on the right, an acc
   fireEvent.click(rows[1]);
   const pane = screen.getByRole("complementary", { name: "Выбранное" });
   expect(pane).toHaveTextContent("Коробка К-109");
+  expect(pane).toHaveTextContent("Принята06.12 10:00");
+  expect(pane).toHaveTextContent("ПроверилСоколова Е.");
   expect(pane).toHaveTextContent("Годных19 шт");
-  fireEvent.click(within(pane).getByRole("button", { name: "Карточка задания" }));
+  expect(pane).toHaveTextContent("Брак1 шт");
+  expect(pane).toHaveTextContent("Замечаниебрак 1 шт");
+  // «Карточка задания» одна — в строке КБ над списком и панелью.
+  expect(screen.getAllByRole("button", { name: /Карточка задания/ })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Карточка задания КБ4" }));
   expect(onOpenTask).toHaveBeenCalledWith("t4");
   expect(qualityApi.task).not.toHaveBeenCalled();
 });
@@ -325,7 +346,7 @@ it("opens the batch measurement files of a VSWR КБ and the task card of the ch
   // Закрыли — рабочее место снова здесь, выбор КБ тот же, фокус на кнопке, которая открыла замеры.
   expect(screen.getByRole("navigation", { name: "КБ проекта" })).toBeInTheDocument();
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Загрузить замеры…" }));
-  fireEvent.click(within(screen.getByRole("navigation", { name: "КБ проекта" })).getByRole("button", { name: "Карточка задания КБ4" }));
+  fireEvent.click(screen.getByRole("button", { name: "Карточка задания КБ4" }));
   expect(onOpenTask).toHaveBeenCalledWith("t4");
 });
 
@@ -374,7 +395,7 @@ it("does not open the batch files of a КБ whose ETK norm is not set or has no 
   await table();
   const button = screen.getByRole("button", { name: "Загрузить замеры…" });
   expect(button).toBeDisabled();
-  expect(button).toHaveAccessibleDescription("Замеры файлами не загружаются: норма КСВН в ЭТК не установлена (у 59K13o-1M4A4 нет КСВ в БД.КОАКС). Открыть ЭТК КБ4");
+  expect(button).toHaveAccessibleDescription("Замеры файлами партии не загружаются: норма КСВН в ЭТК не установлена (у 59K13o-1M4A4 нет КСВ в БД.КОАКС). Замер одного изделия — «Загрузить файл замера» в его карточке справа, решение за контролёром. Открыть ЭТК КБ4");
   expect(screen.getByRole("link", { name: "Открыть ЭТК КБ4" })).toHaveAttribute("href", "?section=techcards&project=831%D0%9A.");
   fireEvent.click(button);
   expect(task).not.toHaveBeenCalled();

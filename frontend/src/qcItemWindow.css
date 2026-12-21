@@ -8,3 +8,74 @@
 /* «Проверка» — ячейка строки, фон строки (не белый на подкрашенной строке). */
 .table-wrap .qc-item-checks tbody th[scope="row"] { background: transparent; }
 .table-wrap .qc-item-checks tbody tr:nth-child(even) > th { background: var(--table-zebra); }
+
+/* ── Окно проекта ОТК (обход 21.12.2026, Q13): слева КБ, в середине узкий список «номер + состояние», справа — чек-лист на всю
+ *  ширину. Действия КБ (скан, «Загрузить замеры…», «Принять партию», «Карточка задания») — одной строкой над списком и панелью. ── */
+.page-window .qcwp .qcwp-grid { grid-template-columns: 192px minmax(0, 1fr); }
+.qcwp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.qcwp-main .qcwp-bar .nm { min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); }
+.qcwp-main .qcwp-bar .link-button { white-space: nowrap; }
+.qcwp-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 336px minmax(0, 1fr); }
+.qcwp-split.qcwp-boxes { grid-template-columns: 440px minmax(0, 1fr); }
+.qcwp-split > .qcwp-list { border-right: 1px solid var(--border); }
+.qcwp-split > .qcwp-pane { border-left: 0; }
+.page-window .qcwp .qcp-table.qcwp-table col.c-serial { width: 148px; }
+.page-window .qcwp .qcp-table.qcwp-table col.c-state { width: 124px; }
+.page-window .qcwp .qcp-table.qcwp-table col.c-vswr { width: 56px; }
+.page-window .qcwp .qcp-table.qcwp-table col.c-box { width: 172px; }
+.page-window .qcwp .qcp-table.qcwp-table col.c-qty { width: 44px; }
+.page-window .qcwp .qcp-table.qcwp-table col.c-time { width: 100px; }
+/* Решение по выбранному изделию (кто, когда, замечание) — над его карточкой: в списке этих колонок больше нет. */
+.qcwp-decision { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--panel-soft); font-size: 13px; }
+.qcwp-decision .tone-danger, .qcwp-decision .tone-warn { font-weight: 600; }
+
+/* Изделие справа: компактная полоса замера, чек-лист строками — «проверка · СИ · результат» в одной строке, критерий под ней. */
+.qcwp-pane > .qci.qci-pane { padding: 10px 0 0; gap: 8px; }
+.qcwp-pane .qci-pane > :not(.qci-foot) { margin-left: 14px; margin-right: 14px; }
+.qcwp-pane .qci-pane .qci-strip { display: flex; flex-wrap: wrap; gap: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.qcwp-pane .qci-pane .qci-tile, .qcwp-pane .qci-pane .qci-vna { border: 0; border-radius: 0; padding: 6px 12px; gap: 0; justify-content: flex-start; }
+.qcwp-pane .qci-pane .qci-tile { flex: 1 1 200px; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 10px; }
+.qcwp-pane .qci-pane .qci-tile .qci-label { grid-column: 1; }
+.qcwp-pane .qci-pane .qci-tile .qci-value { grid-column: 2; font-size: 18px; white-space: nowrap; }
+.qcwp-pane .qci-pane .qci-tile .qci-note { grid-column: 1 / -1; font-size: 12px; }
+.qcwp-pane .qci-pane .qci-vna { flex: 0 1 auto; min-width: 0; border-left: 1px solid var(--border); gap: 4px; }
+.qcwp-pane .qci-pane .qci-tile + .qci-tile { border-left: 1px solid var(--border); }
+.qcwp-pane .qci-pane .qci-vna .qci-note { font-size: 12px; }
+.qcwp-pane .qci-pane .table-wrap { margin-top: 0; }
+.qcwp-pane .qci-pane .warning-inline, .qcwp-pane .qci-pane .error-banner, .qcwp-pane .qci-pane .success-banner { margin-top: 0; margin-bottom: 0; }
+.qcwp-pane .qci-pane .qci-checks, .qcwp-pane .qci-pane .qci-checks tbody { display: block; width: 100%; }
+.qcwp-pane .qci-pane .qci-checks thead { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.qcwp-pane .qci-pane .qci-checks tr { display: grid; grid-template-columns: 28px minmax(0, 1fr) minmax(190px, 260px) minmax(228px, auto);
+  grid-template-areas: "num title tools result" "num points points result"; column-gap: 12px; row-gap: 4px; align-items: start;
+  margin: 0; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--sheet-line); border-radius: 0; }
+.qcwp-pane .qci-pane .qci-checks tr:nth-child(even) { background: var(--table-zebra); }
+.qcwp-pane .qci-pane .qci-checks tr.qci-row-ok { box-shadow: inset 3px 0 var(--tone-ok); }
+.qcwp-pane .qci-pane .qci-checks tr.qci-row-fail { box-shadow: inset 3px 0 var(--tone-danger); }
+.qcwp-pane .qci-pane .qci-checks tr > * { width: auto; min-width: 0; height: auto; padding: 0; border: 0; background: none !important; white-space: normal; }
+.qcwp-pane .qci-pane .qci-checks td.num { display: block; grid-area: num; text-align: left; color: var(--muted-foreground); font-variant-numeric: tabular-nums; padding-top: 2px; }
+.qcwp-pane .qci-pane .qci-checks th[scope="row"] { grid-area: title; font-size: 14px; align-self: center; }
+.qcwp-pane .qci-pane .qci-checks tr > td:nth-child(3) { grid-area: points; }
+.qcwp-pane .qci-pane .qci-checks tr > td:nth-child(4) { grid-area: tools; }
+.qcwp-pane .qci-pane .qci-checks tr > td.qc-result { grid-area: result; }
+.qcwp-pane .qci-pane .qci-points { font-size: 13px; color: var(--foreground); }
+.qcwp-pane .qci-pane .qci-basis { margin-top: 4px; }
+.qcwp-pane .qci-pane .qci-checks select { width: 100%; height: 32px; }
+.qcwp-pane .qci-pane .qc-result-actions { flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.qcwp-pane .qci-pane .qci-seg button { min-height: 36px; padding: 0 16px; }
+.qcwp-pane .qci-pane .qc-result-actions input { height: 36px; }
+@media (pointer: coarse) {
+  .qcwp-pane .qci-pane .qci-seg button, .qcwp-pane .qci-pane .qc-result-actions input, .qcwp-pane .qci-pane .qci-checks select { min-height: 44px; }
+  .qcwp-pane .qci-pane .qci-vna-actions .link-button { min-height: 44px; display: inline-flex; align-items: center; }
+  .qcwp-pane .qci-pane .qci-vna-actions .small { min-height: 44px; }
+}
+@media (max-width: 1500px) {
+  .qcwp-pane .qci-pane .qci-checks tr { grid-template-columns: 24px minmax(0, 1fr) minmax(170px, 220px) minmax(212px, auto); column-gap: 10px; }
+}
+@media (max-width: 1180px) {
+  .page-window .qcwp .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .qcwp-split { grid-template-columns: 280px minmax(0, 1fr); }
+  .page-window .qcwp .qcp-table.qcwp-table col.c-serial { width: 124px; }
+  .page-window .qcwp .qcp-table.qcwp-table col.c-state { width: 100px; }
+  .qcwp-pane .qci-pane .qci-checks tr { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "points" "tools" "result"; }
+  .qcwp-pane .qci-pane .qci-checks td.num { display: none; }
+}

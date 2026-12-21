@@ -72,6 +72,18 @@ it("shows the checklist with OTK points, the measurement strip and the VNA actio
   expect(within(dialog).queryByRole("button", { name: "Печать паспорта" })).toBeNull();
 });
 
+it("puts one compact measurement strip right over the checklist, whose rows carry their own result buttons", async () => {
+  open(card());
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  const strip = dialog.querySelector(".qci-strip") as HTMLElement;
+  const table = within(dialog).getByRole("table", { name: "Чек-лист ОТК изделия" });
+  // Полоса одна (КСВН, затухание, ВАЦ — её клетки), сразу над чек-листом; «Годно / Не годно» — в ячейке своей строки.
+  expect(strip.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(dialog.querySelectorAll(".qci-strip")).toHaveLength(1);
+  expect(within(table).getByRole("button", { name: "Годно: Внешний осмотр" }).closest("tr")).toBe(within(table).getByRole("row", { name: /Внешний осмотр/ }));
+  expect(table.querySelectorAll("tr.qci-row-ok, tr.qci-row-fail")).toHaveLength(0);
+});
+
 it("moves between the items of the task with the header arrows", async () => {
   vi.spyOn(qualityApi, "item").mockResolvedValue(card({ nav: { prev: { serial_id: "s2", short: ".КБ1.2" }, next: null, index: 3, total: 3, next_waiting: null } }));
   render(<QcItemWindow serialId="s3" canQuality instruments={[]} close={() => {}} onChanged={vi.fn()} />);
