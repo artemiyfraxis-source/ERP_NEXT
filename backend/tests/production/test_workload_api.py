@@ -245,3 +245,15 @@ def test_shipping_forecast_is_closed_without_shipping_rights(production_api):  #
     _as({"viewer"}, {"production": "view"})
 
     assert client.get("/api/shipping/forecast").status_code == 403
+
+
+@pytest.mark.parametrize("deadline,status", [(date(2026, 9, 1), "не успевает"), (date(2026, 12, 1), "неполные нормы")])
+def test_past_deadline_wins_over_incomplete_norms(production_api, deadline, status):  # noqa: F811
+    """PP-13: проект с прошедшим сроком — «не успевает» при любых нормах; неполные нормы — отдельный признак."""
+    client, _operator = production_api
+    issue_card("812К.1", "КБ1", [("CUT_WIRE", "Резка", 900, 0), ("INS_x", "Монтаж", None, 0)])
+    with app.state.production_uow_factory() as uow:
+        uow.plan_projects.replace((PlanProjectSnapshot("812К.1", status="Новый", deadline=deadline, imported_at=NOW),))
+        uow.commit()
+    [row] = client.get("/api/production/workload").json()["projects"]
+    assert row["status"] == status and row["norms_incomplete"] is True and row["ready"] is None

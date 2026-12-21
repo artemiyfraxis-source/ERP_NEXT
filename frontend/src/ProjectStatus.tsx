@@ -55,7 +55,8 @@ export const kitsetStatusApi: ProjectStatusApi = {
 export const planStatusApi: ProjectStatusApi = {
   stagePreview: (project, value) => productionPlanApi.stagePreview(project, value),
   setStatus: async (project, payload) => {
-    if (payload.action === "marker") await kitsetsApi.setMarker(project, payload.field, payload.value);
+    // Отметка — запись плана «Отметка», как колонки «Техкарта выдана» / «Комплект набран»: карточка набора нужна не всякому проекту.
+    if (payload.action === "marker") await productionPlanApi.addEvent({ project, kind: "mark", blocker: "", text: "", deadline: null, field: payload.field, value: payload.value });
     else if (payload.action === "block") await productionPlanApi.addEvent({ project, kind: "block", blocker: payload.value, text: payload.text });
     else if (payload.action === "unblock") await productionPlanApi.addEvent({ project, kind: "unblock", text: payload.text ?? "" });
     // Закрытие — с причиной из окна подтверждения (сервер без неё отвечает 422).
@@ -164,8 +165,11 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
     return () => { window.removeEventListener("resize", resize); window.removeEventListener("scroll", scroll, true); };
   }, [floating, open]);
 
+  const running = useRef(false);
   async function run(payload: ProjectStatusAction) {
-    if (busy) return;
+    // Ссылка: второй щелчок в том же такте ещё видит `busy` = false.
+    if (busy || running.current) return;
+    running.current = true;
     setBusy(true); setError("");
     try {
       const card = await api.setStatus(project, payload);
@@ -174,7 +178,7 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
     } catch (reason) {
       const text = reason instanceof Error ? reason.message : "Статус не изменён";
       setError(text); onError?.(text);
-    } finally { setBusy(false); }
+    } finally { running.current = false; setBusy(false); }
   }
 
   /** Этап проекта — через окно подтверждения с предпросмотром (пропущенные этапы, предупреждения, причина назад). */
