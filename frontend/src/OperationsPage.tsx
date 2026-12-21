@@ -10,16 +10,20 @@ import type { Tone } from "./statusTone";
 
 const EMPTY_HEALTH: OutboxHealth = { total: 0, published: 0, pending: 0, dead: 0, failures: [] };
 
+const eventName = (event: AuditItem) => auditEventName(event.event_type, event.details);
+
 const COLUMNS: DataColumn<AuditItem>[] = [
   { key: "at", title: "Время", value: (event) => event.occurred_at, render: (event) => formatDate(event.occurred_at) },
   {
-    key: "event", title: "Событие", value: (event) => `${auditEventName(event.event_type)} ${event.event_type}`,
-    render: (event) => <span className="audit-event" title={event.event_type}><strong>{auditEventName(event.event_type)}</strong><small className="audit-code">{event.event_type}</small></span>,
+    // Код события не выводится на экран: он в подсказке, в скрытом столбце «Объект» и в Excel.
+    key: "event", title: "Событие", value: (event) => `${eventName(event)} ${event.event_type}`,
+    render: (event) => <span className="operations-event" title={event.event_type}>{eventName(event)}</span>,
   },
   { key: "module", title: "Раздел", value: (event) => auditModule(event.event_type), filter: true },
-  { key: "actor", title: "Сотрудник", value: (event) => auditActorName(event.actor), filter: true, render: (event) => <span className="audit-event">{auditActorName(event.actor)}{event.department && <small className="audit-code">{auditDepartmentName(event.department)}</small>}</span> },
-  { key: "details", title: "Подробности", value: (event) => auditDetails(event.details) || "—", wrap: true, grow: true, minWidth: 220 },
-  { key: "object", title: "Объект", value: (event) => event.aggregate_id, hidden: true },
+  { key: "actor", title: "Сотрудник", value: (event) => auditActorName(event.actor), filter: true },
+  { key: "department", title: "Отдел", value: (event) => auditDepartmentName(event.department), filter: true, hidden: true },
+  { key: "details", title: "Подробности", value: (event) => auditDetails(event.details, event.event_type) || "—", wrap: true, grow: true, minWidth: 220 },
+  { key: "object", title: "Объект", value: (event) => `${event.event_type} ${event.aggregate_id}`, hidden: true },
 ];
 
 const STATUS: Record<BackgroundStatus, [label: string, tone: Tone]> = {
@@ -223,15 +227,15 @@ export function OperationsPage() {
     </div>
     {loaded && <DataTable label="Системный журнал" rows={events} columns={COLUMNS} rowKey={(event) => event.id} storageKey="operations-audit"
       exportName="Системный журнал" emptyText="Событий за этот период и отбор нет." pageSize={100000}
+      countText={(count) => `Показано ${countLabel(count, EVENTS)} из ${total}${filters.from || filters.to ? " за период" : ""}`}
       searchPlaceholder="Событие, сотрудник или подробности за весь период" searchedQuery={filters.q} initialQuery={filters.q}
       onSearch={(text) => set({ q: text })} />}
     {loaded && (nameSearch.tooShort || nameSearch.truncated) && <div className="warning-inline" role="note">
       {nameSearch.tooShort ? "Введите от 3 символов для поиска по названию события: короткое слово ищется только в подробностях." : "Показаны не все совпадения по названию события: уточните слова поиска."}
     </div>}
     {!loaded && <div className="empty">Загрузка…</div>}
-    {loaded && <div className="operations-more">
-      <span>Показано {countLabel(events.length, EVENTS)} из {total}{filters.from || filters.to ? " за период" : ""}</span>
-      {next && <button type="button" className="secondary" disabled={more} onClick={() => void loadMore()}>{more ? "Загрузка…" : `Показать ещё ${Math.min(PAGE, total - events.length)}`}</button>}
+    {loaded && next && <div className="operations-more">
+      <button type="button" className="secondary" disabled={more} onClick={() => void loadMore()}>{more ? "Загрузка…" : `Показать ещё ${Math.min(PAGE, total - events.length)}`}</button>
     </div>}
   </section>;
 }

@@ -9,3 +9,6 @@
 .operations-fail-text summary { cursor: pointer; }
 .operations-fail-text pre { max-height: 160px; margin: 4px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
 @media (max-width: 1100px) { .operations-fail-row { grid-template-columns: 1fr; } .operations-failures .operations-bg-head { display: none; } }
+/* Системный журнал: название события переносится по словам и не вытесняет «Подробности» (раньше .audit-event был nowrap). */
+.operations-event { display: inline-block; max-width: 28ch; white-space: normal; overflow-wrap: anywhere; font-weight: 500; }
+.operations-more { margin-top: 0; }
