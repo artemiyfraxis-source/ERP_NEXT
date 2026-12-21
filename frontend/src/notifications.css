@@ -1,17 +1,22 @@
 /* Уведомления: страница и колокольчик поверх экрана (SHELL-10, 11, 19; PRINCIPLES.md §5). */
 
-/* Тело — строками, как его написал модуль (сводка — три строки); старая длинная сводка — первые три, целиком в подсказке. */
-.notifications-page td .notification-body {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-  white-space: pre-line;
-}
+/* SH-14: одна строка на уведомление (≈30 px, 22+ строк на 16″). Заголовок и тело — в одной строке с «…»: width 0 +
+   min-width 100% не дают длинному тексту раздвинуть таблицу вбок, ячейка берёт место колонки «Событие». */
+.notifications-page td .notif-line { display: block; width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notifications-page td .notification-title { font-weight: 400; }
+.notifications-page tr.notif-unread td .notification-title { font-weight: 600; }
+.notifications-page td .notification-body { margin-left: 8px; color: var(--muted-foreground); }
+.notifications-page td .notification-body::before { content: "— "; }
 .notifications-page tr.notif-linked { cursor: pointer; }
 .notifications-page .notifications-actions { display: flex; align-items: center; gap: 16px; }
-.notifications-page td .notification-body.open { display: block; -webkit-line-clamp: unset; overflow: visible; }
-.notifications-page td .notif-more { display: block; margin-top: 4px; font-size: 12px; }
+.notifications-page td .link-button.notif-place { padding: 0; white-space: nowrap; }
+/* «Весь текст»: тело строками, как его написал модуль; длинное прокручивается внутри окна. */
+.panel.notifications-text { padding: 20px 24px; }
+.panel.notifications-text > h2:first-child { padding: 0; margin: 0 0 8px; font-size: 16px; }
+.notifications-text-meta { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
+.notifications-text .notification-body-full { margin: 0 0 16px; max-height: 50vh; overflow: auto; font-size: 14px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.notifications-text .form-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.notifications-text .form-actions .danger-link { margin-right: auto; padding: 0; }
 /* The window's panel: title, text and buttons on one left edge (`.panel > h2:first-child` pads the title alone). */
 .panel.notifications-confirm { padding: 20px 24px; }
 .panel.notifications-confirm > h2:first-child { padding: 0; margin: 0 0 8px; }
@@ -81,6 +86,6 @@
 @media (pointer: coarse) {
   .notif-dropdown-item { min-height: 44px; }
   .notif-dropdown-foot .link-button, .notif-dropdown-head .link-button { min-height: 44px; }
+  .notifications-page td .link-button.notif-place { min-height: 40px; }
+  .notifications-text .form-actions button { min-height: 40px; }
 }
-.notifications-page td .link-button.notif-place { white-space: normal; text-align: left; max-width: 200px; }
-.notifications-page td .link-button.notif-place > span { display: block; }
