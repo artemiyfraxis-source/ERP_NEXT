@@ -36,11 +36,12 @@ const EMPTY_COUNTS: QcCounts = { items: 0, idle: 0, waiting: 0, rework: 0, rejec
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 
 interface DecisionRow {
-  key: string; source: "цех" | "ОТК"; number: string; project: string; kb: string; amount: string; character: string;
+  key: string; source: "цех" | "ОТК"; number: string; project: string; kb: string; product: string; amount: string; character: string;
   description: string; who: string; at: string | null; group: QcBoardGroup; item?: QcBoardItem;
 }
 
-/** Строки «Брак — решение»: брак цеха, брак ОТК коробок и изделия в состоянии «брак» — по одной строке на каждое. */
+/** Строки «Брак — решение»: брак цеха, брак ОТК коробок и изделия в состоянии «брак» — по одной строке на каждое.
+ *  «Номер» — номер брака Б-…, изделие (зав. номер) или коробка — в своей колонке (обход 21.12 Q10). */
 export function decisionRows(groups: QcBoardGroup[]): DecisionRow[] {
   const rows: DecisionRow[] = [];
   for (const group of groups) {
@@ -48,15 +49,15 @@ export function decisionRows(groups: QcBoardGroup[]): DecisionRow[] {
     const kb = group.task ? kbName(group.task.item) : "";
     if (group.kind === "defect" && group.defect) {
       const defect = group.defect;
-      rows.push({ key: group.key, source: "цех", number: defect.number, project, kb, amount: `${defect.quantity} шт`, character: defect.character,
+      rows.push({ key: group.key, source: "цех", number: defect.number, project, kb, product: "", amount: `${defect.quantity} шт`, character: defect.character,
         description: defect.description, who: defect.operator, at: group.handed_at, group });
     } else if (group.kind === "box_reject" && group.rejection) {
       const rejection = group.rejection;
-      rows.push({ key: group.key, source: "ОТК", number: rejection.defect_number ?? rejection.box, project, kb, amount: `${rejection.rejected} шт`,
-        character: rejection.character, description: rejection.description, who: "", at: group.handed_at, group });
+      rows.push({ key: group.key, source: "ОТК", number: rejection.defect_number ?? "", project, kb, product: rejection.box ? `коробка ${rejection.box}` : "",
+        amount: `${rejection.rejected} шт`, character: rejection.character, description: rejection.description, who: rejection.inspector ?? "", at: group.handed_at, group });
     } else if (group.kind === "items") {
       for (const item of group.items.filter((entry) => entry.state === "rejected")) {
-        rows.push({ key: `${group.key}:${item.serial_id}`, source: "ОТК", number: item.factory_number || item.short, project, kb, amount: "1 изделие",
+        rows.push({ key: `${group.key}:${item.serial_id}`, source: "ОТК", number: item.defect_number ?? "", project, kb, product: item.factory_number || item.short, amount: "1 изделие",
           character: item.defect_character + (item.defects && item.defects.length > 1 ? ` +${item.defects.length - 1}` : ""), description: item.defect_description || item.reason, who: item.inspector, at: item.decided_at, group, item });
       }
     }
@@ -229,7 +230,8 @@ export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = fa
           <td className="num tabular">{project.counts.items}</td>
           <td className="num tabular"><Count value={project.counts.waiting} /></td>
           <td className="num tabular"><Count value={project.counts.rework} tone="tone-warn" /></td>
-          <td className="num tabular"><Count value={project.counts.rejected} tone="tone-danger" /></td>
+          <td className="num tabular" title={project.shop ? `в т.ч. брак цеха ${project.shop} шт — ждёт решения` : undefined}>
+            <Count value={project.counts.rejected} tone="tone-danger" />{project.shop ? <small className="muted"> в т.ч. цех {project.shop}</small> : null}</td>
           <td className="num tabular"><Count value={project.counts.accepted} tone="tone-ok" /></td>
           <td className="tabular">{formatMoment(project.last_handed_at) || "—"}</td>
           <td className="act"><button type="button" className="primary small" onClick={(event) => { event.stopPropagation(); open(); }}>Открыть</button></td>
@@ -239,16 +241,16 @@ export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = fa
     </table></div>}
 
     {tab === "decisions" && <div className="qcb-table"><table aria-label="Брак — решение">
-      <thead><tr><th>Откуда</th><th>Номер</th><th>Проект</th><th>КБ</th><th>Сколько</th><th>Характер брака</th><th>Описание</th><th>Кто зафиксировал</th><th>Когда</th><th /></tr></thead>
-      <tbody>{decisions.length ? decisions.map((row) => <tr key={row.key} className="hot" aria-label={`Брак ${row.number}`}>
+      <thead><tr><th>Откуда</th><th>Номер</th><th>Проект</th><th>КБ</th><th>Изделие</th><th>Сколько</th><th>Характер брака</th><th>Описание</th><th>Кто зафиксировал</th><th>Когда</th><th /></tr></thead>
+      <tbody>{decisions.length ? decisions.map((row) => <tr key={row.key} className="hot" aria-label={`Брак ${row.number || row.product}`}>
         <td><span className={`qcb-tag ${row.source === "цех" ? "shop" : "bad"}`}>{row.source}</span></td>
-        <td className="key tabular">{row.number}</td>
-        <td>{projectLabel(row.project)}</td><td>{row.kb}</td><td>{row.amount}</td>
+        <td className="key tabular">{row.number || "—"}</td>
+        <td>{projectLabel(row.project)}</td><td>{row.kb}</td><td className="tabular">{row.product || "—"}</td><td>{row.amount}</td>
         <td className="tone-danger">{row.character || "—"}</td>
         <td className="name" title={row.description}>{row.description || "—"}</td>
         <td>{row.who || "—"}</td><td className="tabular">{formatMoment(row.at) || "—"}</td>
         <td className="act">{canDecide && <button type="button" className="primary small" onClick={() => onDecide(row.group, row.item)}>Решение…</button>}</td>
-      </tr>) : <tr className="qcb-empty"><td colSpan={10}><b>Брака на решение нет</b></td></tr>}</tbody>
+      </tr>) : <tr className="qcb-empty"><td colSpan={11}><b>Брака на решение нет</b></td></tr>}</tbody>
     </table></div>}
 
     {tab === "accepted" && <div className="qcb-table qcb-accepted"><table aria-label="Принято за 7 дней">

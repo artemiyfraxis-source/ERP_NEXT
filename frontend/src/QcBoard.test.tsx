@@ -31,9 +31,9 @@ const itemsGroup = (items: QcBoardItem[]): QcBoardGroup => ({ key: "t1:rejected"
 const defectGroup: QcBoardGroup = { key: "defect:d1", column: "rejected", kind: "defect", task: harness, control: "", handed_at: "2026-12-07T09:05:00+03:00", items: [], vswr: null,
   defect: { id: "d1", number: "Б-0412", version: 1, quantity: 2, character: "Повреждение", description: "Пережат кабель", operator: "Петров И." } };
 const rejectGroup: QcBoardGroup = { key: "inspection:r1", column: "rejected", kind: "box_reject", task: harness, control: "", handed_at: "2026-12-07T11:00:00+03:00", items: [], vswr: null,
-  rejection: { id: "r1", defect_number: "Б-0413", rejected: 1, character: "Обрыв цепи", description: "Нет прозвонки", box: "К-109" } };
+  rejection: { id: "r1", defect_number: "Б-0413", rejected: 1, character: "Обрыв цепи", description: "Нет прозвонки", inspector: "Соколова Е.", box: "К-109" } };
 const board: QcBoard = {
-  groups: [itemsGroup([item(3, "rejected", { defect_character: "Несоответствие КСВН", defect_description: "КСВН 2,10 при норме ≤ 1,50" }), item(5, "waiting")]), defectGroup, rejectGroup],
+  groups: [itemsGroup([item(3, "rejected", { defect_number: "Б-0414", defect_character: "Несоответствие КСВН", defect_description: "КСВН 2,10 при норме ≤ 1,50" }), item(5, "waiting")]), defectGroup, rejectGroup],
   workshop_defects: 1, expired_instruments: 3, accepted_days: 30, projects: [hot, calm, doneRecent], today: { checked: 11, rejected: 1 }, batch_history: [],
 };
 
@@ -109,18 +109,22 @@ it("lists rejects to decide with the origin and gives the decision button only t
   fireEvent.click(screen.getByRole("tab", { name: /Брак — решение/ }));
   const table = screen.getByRole("table", { name: "Брак — решение" });
   expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(
-    ["Откуда", "Номер", "Проект", "КБ", "Сколько", "Характер брака", "Описание", "Кто зафиксировал", "Когда", ""]);
+    ["Откуда", "Номер", "Проект", "КБ", "Изделие", "Сколько", "Характер брака", "Описание", "Кто зафиксировал", "Когда", ""]);
   const shop = within(table).getByRole("row", { name: "Брак Б-0412" });
   expect(within(shop).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(
-    ["цех", "Б-0412", "713К.4", "КБ3", "2 шт", "Повреждение", "Пережат кабель", "Петров И.", "07.12 09:05", "Решение…"]);
+    ["цех", "Б-0412", "713К.4", "КБ3", "—", "2 шт", "Повреждение", "Пережат кабель", "Петров И.", "07.12 09:05", "Решение…"]);
   fireEvent.click(within(shop).getByRole("button", { name: "Решение…" }));
   expect(handlers.onDecide).toHaveBeenCalledWith(defectGroup, undefined);
-  const itemRow = within(table).getByRole("row", { name: "Брак FRX.831К.КБ4.3" });
-  expect(itemRow).toHaveTextContent("ОТК");
+  // Обход 21.12 Q10: «Номер» — номер брака, зав. номер — в «Изделие»; кто зафиксировал — контролёр.
+  const itemRow = within(table).getByRole("row", { name: "Брак Б-0414" });
+  expect(within(itemRow).getAllByRole("cell").slice(0, 5).map((cell) => cell.textContent)).toEqual(["ОТК", "Б-0414", "831К.", "КБ4", "FRX.831К.КБ4.3"]);
+  expect(itemRow).toHaveTextContent("Соколова Е.");
   expect(itemRow).toHaveTextContent("КСВН 2,10 при норме ≤ 1,50");
   fireEvent.click(within(itemRow).getByRole("button", { name: "Решение…" }));
   expect(handlers.onDecide).toHaveBeenLastCalledWith(board.groups[0], board.groups[0].items[0]);
-  expect(within(table).getByRole("row", { name: "Брак Б-0413" })).toHaveTextContent("1 шт");
+  const box = within(table).getByRole("row", { name: "Брак Б-0413" });
+  expect(within(box).getAllByRole("cell").map((cell) => cell.textContent).slice(4, 10)).toEqual(
+    ["коробка К-109", "1 шт", "Обрыв цепи", "Нет прозвонки", "Соколова Е.", "07.12 11:00"]);
 });
 
 it("hides decision buttons without the master's right", () => {
@@ -212,4 +216,12 @@ it("the old VSWR link switches the checkbox on at once", async () => {
   show({ initialShowVswr: true });
   expect(screen.getByLabelText("Показать задания КСВН, ещё не сданные в ОТК")).toBeChecked();
   await waitFor(() => expect(productionApi.vswrTasks).toHaveBeenCalled());
+});
+
+it("counts pending shop rejects into «Брак» and says so", () => {
+  show({ board: { ...board, projects: [{ ...calm, counts: counts({ items: 6, waiting: 4, rejected: 2 }), shop: 2 }] } });
+  const row = screen.getByRole("row", { name: "713К.4" });
+  const cell = within(row).getAllByRole("cell")[7];
+  expect(cell).toHaveTextContent("2 в т.ч. цех 2");
+  expect(cell).toHaveAttribute("title", "в т.ч. брак цеха 2 шт — ждёт решения");
 });

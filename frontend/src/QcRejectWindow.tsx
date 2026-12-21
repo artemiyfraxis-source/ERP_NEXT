@@ -10,6 +10,31 @@ const DISPOSITION_HINTS: Record<QcDisposition, string> = {
   "Использовать как есть": "изделие принято, в паспорте — «допущено решением», норма не меняется",
 };
 
+/** Брак коробки и цеха — штуками, не изделием (обход 21.12 Q5: подсказки и у них). */
+const BATCH_HINTS: Record<QcDisposition, string> = {
+  "Доработка": "штуки — монтажнику, после доработки снова в ОТК; КБ не закрыт, пока они не вернулись",
+  "Списание": "штуки списаны и уходят из тиража КБ",
+  "Использовать как есть": "штуки приняты решением, норма не меняется",
+};
+const MINOR_CLASS = "Малозначительный";
+const USE_AS_IS_CLAUSE = "СТО ФРАК-001-2026 п. 5.3.7: допускается только малозначительный дефект раздела 4";
+const STO_CODE = /(?<![\d.])(\d+\.\d+(?:\.\d+)+)(?![\d.])/;
+
+/** Почему «Использовать как есть» нельзя — то же правило, что у сервера (`defect_class_refusal`, `box_use_as_is_refusal`);
+ *  "" — можно или решает сервер. Изделие: каждый дефект с кодом и классом «Малозначительный». Коробка: класс берётся
+ *  по коду СТО в тексте брака — кода нет, класс не определён. Брак цеха правила нет. */
+export function useAsIsRefusal(group: QcBoardGroup, item?: QcBoardItem): string {
+  if (item) {
+    const heavy = (item.defects ?? []).filter((defect) => !defect.code || (defect.class ?? "").trim() !== MINOR_CLASS);
+    if (!heavy.length) return "";
+    return `нельзя: ${heavy.slice(0, 3).map((defect) => `${defectLabel(defect)} — ${(defect.class || "класс не указан").toLocaleLowerCase("ru")}`).join("; ")} (${USE_AS_IS_CLAUSE})`;
+  }
+  if (group.rejection && !STO_CODE.test(`${group.rejection.character} ${group.rejection.description}`)) {
+    return `нельзя: брак записан без кода дефекта СТО — класс не определён (${USE_AS_IS_CLAUSE})`;
+  }
+  return "";
+}
+
 type PlanDefectRow = { code: string; section: string; designation?: string };
 
 /** Код типового дефекта «КСВН вне нормы»: строка плана раздела 5.8 (СТО-003; раньше 4.8.16 в СТО-001); плана нет — 5.8.1. */
@@ -97,7 +122,8 @@ export function QcDecisionWindow({ group, item, busy, error, close, submit }: {
     : `${item.defect_character} — ${item.defect_description}`)
     : group.defect ? `${group.defect.quantity} шт · ${group.defect.character} — ${group.defect.description}`
       : `${group.rejection?.rejected ?? 0} шт · ${group.rejection?.character ?? ""} — ${group.rejection?.description ?? ""}`;
-  const ready = Boolean(disposition && act.trim());
+  const refusal = useAsIsRefusal(group, item);
+  const ready = Boolean(disposition && act.trim()) && !(disposition === "Использовать как есть" && refusal);
   return <PageWindow label={`Решение по браку ${number}`} size="m" close={close} replace>
     <form className="panel qc-reject" onSubmit={(event) => { event.preventDefault(); if (ready && !busy) submit(disposition as QcDisposition, act.trim()); }}>
       <div className="manual-stock-head"><h2>Решение по браку · <span className="tabular">{number}</span></h2><span className="qc-window-head">{subject}</span></div>
@@ -105,10 +131,13 @@ export function QcDecisionWindow({ group, item, busy, error, close, submit }: {
       <p className="qc-reject-what">{what}</p>
       <fieldset className="qc-dispositions">
         <legend>Решение</legend>
-        {DISPOSITIONS.map((value) => <label key={value}>
-          <input type="radio" name="disposition" value={value} checked={disposition === value} disabled={busy} onChange={() => setDisposition(value)} />
-          <span><b>{value}</b> <small className="muted">{item ? DISPOSITION_HINTS[value] : ""}</small></span>
-        </label>)}
+        {DISPOSITIONS.map((value) => {
+          const refused = value === "Использовать как есть" ? refusal : "";
+          return <label key={value}>
+            <input type="radio" name="disposition" value={value} checked={disposition === value} disabled={busy || Boolean(refused)} onChange={() => setDisposition(value)} />
+            <span><b>{value}</b> <small className={refused ? "tone-danger" : "muted"}>{refused || (item ? DISPOSITION_HINTS : BATCH_HINTS)[value]}</small></span>
+          </label>;
+        })}
       </fieldset>
       <label>Акт / основание<input name="act" autoComplete="off" aria-label={`Акт для ${number}`} disabled={busy} value={act} onChange={(event) => setAct(event.target.value)} /></label>
       <div className="form-actions">

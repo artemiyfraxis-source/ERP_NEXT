@@ -62,7 +62,8 @@ export interface QcBoardGroup {
   items: QcBoardItem[];
   box?: ProductionBox;
   defect?: { id: string; number: string; version: number; quantity: number; character: string; description: string; operator: string };
-  rejection?: { id: string; defect_number: string | null; rejected: number; character: string; description: string; box: string };
+  /** `inspector` — контролёр приёмки коробки («Кто зафиксировал»). */
+  rejection?: { id: string; defect_number: string | null; rejected: number; character: string; description: string; inspector?: string; box: string };
 }
 
 /** Счётчики изделий (или штук партии) КБ и проекта на доске ОТК. rejected — брак, ждущий решения; scrapped — списано. */
@@ -73,12 +74,16 @@ export interface QcProjectKb {
   task_id: string; task_number: string; kb: string; item: string; name: string; quantity: number;
   handed_at: string | null; control: string; escalated: boolean; vswr_mode: "all" | "sample" | "none" | "unread"; vswr_norm: number | null;
   batch: boolean; counts: QcCounts; last_accepted_at: string | null; done: boolean;
+  /** Брак цеха, ждущий решения, — уже в `counts.rejected` («в т.ч. цех»); старый сервер не шлёт. */
+  shop?: number;
 }
 
 /** Проект на доске ОТК: строка таблицы «Проекты в ОТК» и содержимое карточки проекта. */
 export interface QcProject {
   /** Нормализованный номер проекта (как на сервере): по нему ищут проект по коду из скана и ссылки; "" — без проекта. */
   key: string; project: string; customer: string; deadline: string | null; last_handed_at: string | null; active: boolean; counts: QcCounts; kbs: QcProjectKb[];
+  /** Брак цеха, ждущий решения, — уже в `counts.rejected`. */
+  shop?: number;
 }
 
 /** Приёмка коробки партией (последние `accepted_days` дней). */
@@ -219,8 +224,10 @@ export interface QcBatchAcceptItem {
   /** Не null — изделие принять нельзя (негодный последний замер): оно отсеяно заранее. */
   blocked: string | null;
   suggest: { code: string; location: string } | null;
-  /** Ключи колонок, чей замер ЭТК требует от этого изделия, а его нет: принять можно (владелец 07.12.2026), окно предупреждает. */
+  /** Ключи колонок, чей замер ЭТК требует от этого изделия, а его нет: окно предупреждает (КСВН — см. `vswr_gap`). */
   missing: string[];
+  /** Почему изделие не принять по КСВН (нет годного замера, которого требует ЭТК); null — можно. Измерить или отсеять. */
+  vswr_gap?: string | null;
 }
 export interface QcBatchAcceptDefect { code: string; name: string; class: string; action: string; decision: "rework" | "reject"; quick: boolean }
 export interface QcBatchAcceptCard {

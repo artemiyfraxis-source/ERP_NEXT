@@ -393,7 +393,12 @@ it("validates quantities, takes the reject reason from the STO list and sends it
   fireEvent.change(reason, { target: { value: "5.8.1" } });
   // Выбранная причина видна целиком над списком (на планшете название в самом списке обрезалось).
   expect(dialog.querySelector(".qc-reason-shown")).toHaveTextContent(/^5\.8\.1 КСВН вне нормы · /);
-  expect(within(dialog).getByLabelText("Описание брака")).toHaveValue("КСВН сборки больше нормы КД");
+  // Обход 21.12 Q6: причина не пишет описание за контролёра — критерий СТО подсказкой, описание пустое и обязательное.
+  expect(within(dialog).getByLabelText("Описание брака")).toHaveValue("");
+  expect(within(dialog).getByLabelText("Описание брака")).toHaveAttribute("placeholder", "где и что именно");
+  expect(within(dialog).getByText("Критерий СТО: КСВН сборки больше нормы КД")).toBeInTheDocument();
+  expect(within(dialog).getByText(/Опишите брак/)).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Принять … шт" })).toBeDisabled();
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Изделие 0005: КСВН 1,42" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт · брак 1" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 4, rejected: 1, defect_character: "5.8.1 КСВН вне нормы", defect_description: "Изделие 0005: КСВН 1,42" }));
@@ -542,6 +547,11 @@ it("lets the master decide a QC box reject and a shop defect from the «Брак
   expect(requested).not.toContain("/api/production/instruments");
   fireEvent.click(within(within(column).getByRole("row", { name: "Брак Б-000001-7" })).getByRole("button", { name: "Решение…" }));
   let dialog = await screen.findByRole("dialog", { name: "Решение по браку Б-000001-7" });
+  // Брак коробки без кода СТО: «как есть» нельзя (класс не определён) — вариант недоступен и сказано почему; у брака
+  // штуками — свои подсказки.
+  expect(within(dialog).getByRole("radio", { name: /Использовать как есть/ })).toBeDisabled();
+  expect(within(dialog).getByText(/брак записан без кода дефекта СТО — класс не определён/)).toHaveClass("tone-danger");
+  expect(within(dialog).getByText(/штуки списаны и уходят из тиража КБ/)).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("radio", { name: /Доработка/ }));
   fireEvent.change(within(dialog).getByLabelText("Акт для Б-000001-7"), { target: { value: "Акт НС-12" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять решение" }));
@@ -549,6 +559,8 @@ it("lets the master decide a QC box reject and a shop defect from the «Брак
     path: "/api/production/qc/rejections/73000000-0000-0000-0000-000000000001/decide",
     body: { disposition: "Доработка", act_reference: "Акт НС-12" },
   }));
+  // Строка уходит из списка — итог словами (обход 21.12 Q5).
+  expect(await screen.findByText("Решение по Б-000001-7 записано: Доработка")).toBeInTheDocument();
 
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   fireEvent.click(within(within(column).getByRole("row", { name: "Брак Б-000009-1" })).getByRole("button", { name: "Решение…" }));

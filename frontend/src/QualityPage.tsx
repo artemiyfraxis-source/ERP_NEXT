@@ -148,7 +148,12 @@ export function QualityPage({ principal }: { principal: Principal }) {
       if (group.defect) return productionApi.decideDefect(group.defect.id, group.defect.version, disposition, act);
       return productionApi.decideQcRejection(group.rejection!.id, disposition, act);
     });
-    if (done) setDeciding(null);
+    if (done) {
+      setDeciding(null);
+      // Строка ушла из «Брак — решение» — итог говорим словами (обход 21.12 Q5); предупреждения сервера — следом.
+      const number = item?.defect_number ?? group.defect?.number ?? group.rejection?.defect_number ?? "";
+      setNotice((warnings) => [`Решение по ${number || "браку"} записано: ${disposition}`, warnings].filter(Boolean).join(". "));
+    }
   }
 
   const batchBox = batch?.box;
@@ -412,11 +417,10 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   const rejected = qty(draft.rejected);
   const accepted = qty(draft.accepted);
 
+  /** Причина — только «характер»; описание брака пишет контролёр сам (обход 21.12 Q6): критерий СТО — подсказкой под полем. */
   function pickReason(code: string) {
     const row = plan?.defects.find((item) => item.code === code);
-    const previous = plan?.defects.find((item) => item.code === draft.reason);
-    const keep = draft.description.trim() && draft.description !== previous?.criterion;
-    setDraft({ reason: code, character: row ? `${row.code} ${row.defect}` : "", ...(row && !keep ? { description: row.criterion } : {}) });
+    setDraft({ reason: code, character: row ? `${row.code} ${row.defect}` : "" });
   }
 
   async function accept() {
@@ -487,7 +491,9 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
             </span>
           </label>
           {draft.reason === OTHER_REASON && <label className="qc-reason">Характер брака<input name="character" autoComplete="off" disabled={busy} value={draft.character} onChange={(event) => setDraft({ character: event.target.value })} /></label>}
-          <label className="qc-description">Описание брака<textarea name="description" disabled={busy} value={draft.description} onChange={(event) => setDraft({ description: event.target.value })} /></label>
+          <label className="qc-description">Описание брака<textarea name="description" disabled={busy} value={draft.description} placeholder="где и что именно"
+            aria-describedby={reasonRow?.criterion ? `qc-criterion-${box.id}` : undefined} onChange={(event) => setDraft({ description: event.target.value })} /></label>
+          {reasonRow?.criterion && <small id={`qc-criterion-${box.id}`} className="muted qc-criterion">Критерий СТО: {reasonRow.criterion}</small>}
         </div>}
         <div className="qcw-tools">
           <span className="qcw-label">Чем проверяли</span>
