@@ -3,13 +3,15 @@
 /* SH-14: одна строка на уведомление (≈30 px, 22+ строк на 16″). Заголовок и тело — в одной строке с «…»: width 0 +
    min-width 100% не дают длинному тексту раздвинуть таблицу вбок, ячейка берёт место колонки «Событие». */
 .notifications-page td .notif-line { display: block; width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.notifications-page td .notification-title { font-weight: 400; }
+.notifications-page td .notification-title { display: inline; font-weight: 400; }
 .notifications-page tr.notif-unread td .notification-title { font-weight: 600; }
-.notifications-page td .notification-body { margin-left: 8px; color: var(--muted-foreground); }
+.notifications-page td .notification-body { display: inline; margin-left: 8px; color: var(--muted-foreground); }
 .notifications-page td .notification-body::before { content: "— "; }
 .notifications-page tr.notif-linked { cursor: pointer; }
 .notifications-page .notifications-actions { display: flex; align-items: center; gap: 16px; }
 .notifications-page td .link-button.notif-place { padding: 0; white-space: nowrap; }
+/* «⋯» не выше строки текста: строка остаётся ≈31 px (на касании — 40 px, ниже). */
+.notifications-page td .row-action-open { height: 20px; line-height: 20px; }
 /* «Весь текст»: тело строками, как его написал модуль; длинное прокручивается внутри окна. */
 .panel.notifications-text { padding: 20px 24px; }
 .panel.notifications-text > h2:first-child { padding: 0; margin: 0 0 8px; font-size: 16px; }
@@ -87,5 +89,6 @@
   .notif-dropdown-item { min-height: 44px; }
   .notif-dropdown-foot .link-button, .notif-dropdown-head .link-button { min-height: 44px; }
   .notifications-page td .link-button.notif-place { min-height: 40px; }
+  .notifications-page td .row-action-open { height: 40px; min-width: 40px; }
   .notifications-text .form-actions button { min-height: 40px; }
 }
