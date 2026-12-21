@@ -337,7 +337,7 @@ def test_passports_tab_lists_projects_and_items_without_task_numbers(production_
     [row] = listed.json()["projects"]
     assert row.pop("numbers")   # заводские номера — для поиска во вкладке, не для показа
     assert [row] == [{"project": "591K.3", "customer": "ООО «Ромашка»", "items": 3, "passports": 1,
-                      "issued": 1, "last_date": "2026-09-22"}]
+                      "issued": 1, "last_issued": "2026-09-22"}]
     card = client.get("/api/production/passports/project", params={"project": "591K.3"})
     assert card.status_code == 200, card.text
     body = card.json()
@@ -861,3 +861,47 @@ def test_an_item_outside_the_sample_states_the_stand_limit_of_its_sample():
     view = public_item_passport(passport)
     assert view["stand_note"] == note and view["decision"].startswith("Годно по выборке партии")
     assert note in public_item_passport_html(view, pdf_path="/p/x.pdf")
+
+
+def _register_item(**fields):
+    from datetime import datetime
+    from uuid import uuid4
+
+    from app.modules.production.passport_documents import RegisterItem
+
+    base = dict(task_id=uuid4(), project="716К.1", item="КБ1", name="", techcard_id=None, techcard_revision=None, position=1,
+                factory_number="FRX.716К.1.КБ1.2", verdict=None, measured_at=None, document=None)
+    return RegisterItem(**{**base, **fields})
+
+
+def test_a_rejected_or_reworked_item_shows_the_otk_decision_not_unmeasured():
+    """Q9: брак и «На доработке» — решение ОТК, а не «не измерено»; выданный паспорт остаётся «Выдан»."""
+    from types import SimpleNamespace
+
+    from app.modules.production.qc_items import VswrWitness
+    from app.workflows import coax_passports_api as api
+
+    unmeasured = VswrWitness(1, "FRX.716К.1.КБ1.2", True, None, False, False)
+    assert api._status(_register_item(status="Брак"), unmeasured) == "rejected"
+    assert api._status(_register_item(status="Брак"), None) == "rejected"
+    assert api._status(_register_item(status="На доработке"), unmeasured) == "rework"
+    assert api._status(_register_item(status="На доработке"), None) == "rework"
+    assert api.REASONS["rework"] != "не измерено" and api.REASONS["rejected"] == "не принято ОТК"
+    assert api._status(_register_item(status="В работе"), unmeasured) == "unmeasured"
+    document = SimpleNamespace(issued_at=None)
+    assert api._status(_register_item(status="Брак", document=document), unmeasured) == "issued"
+    assert api._status(_register_item(status="Принято ОТК", item_accepted=True), None) == "ready"
+    assert api._status(_register_item(status="Принято ОТК", factory_number=None), None) == "no_number"
+
+
+def test_the_last_date_of_a_project_is_the_last_issue_only():
+    """Q9: «Последняя выдача» — `issued_at` архива; замер без выдачи даты не даёт."""
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from app.workflows import coax_passports_api as api
+
+    measured = _register_item(measured_at=datetime(2026, 12, 21, 10, 0), position=1)
+    issued = _register_item(document=SimpleNamespace(issued_at=datetime(2026, 12, 3, 9, 0)), position=2)
+    assert api._last([(measured, "unmeasured", None)]) is None
+    assert api._last([(measured, "unmeasured", None), (issued, "issued", None)]) == "2026-12-03"
