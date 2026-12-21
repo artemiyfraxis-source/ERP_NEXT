@@ -9,7 +9,7 @@
 
 .etk-tabbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .etk-tabbar .seg-tabs { margin: 0; }
-.etk-tab-n { color: var(--muted-foreground); font-weight: 400; font-variant-numeric: tabular-nums; }
+.etk-tab-n { margin-left: 4px; color: var(--muted-foreground); font-weight: 400; font-variant-numeric: tabular-nums; }
 .seg-tabs button.on .etk-tab-n { color: var(--primary); }
 .etk-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
 .etk-seg { margin: 0; }
