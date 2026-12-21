@@ -180,6 +180,8 @@ export interface DataTableProps<T> {
   searchText?: (row: T) => CellValue[];
   searchLabel?: string;
   searchPlaceholder?: string;
+  /** Наибольшая длина строки поиска (сервер больше не примет: «Реестр изделий» — 200 знаков). */
+  searchMaxLength?: number;
   /** Слово в строке поиска при открытии (ссылка из общего поиска: `&q=`). */
   initialQuery?: string;
   /** Пока строк меньше — без строки поиска/фильтров/колонок и без «Показано N из N»: маленькой таблице они
@@ -540,6 +542,7 @@ export function DataTable<T>({
   searchText,
   searchLabel,
   searchPlaceholder,
+  searchMaxLength,
   initialQuery,
   compactBelow = 0,
   hideSearch = false,
@@ -1740,7 +1743,7 @@ export function DataTable<T>({
       });
     }}>{allOpen ? (frame ? "Свернуть все блоки" : "Свернуть все") : (frame ? "Развернуть все блоки" : "Развернуть все")}</button> : null;
   const searchForm = !hideSearch && <form className="table-search" role="search" onSubmit={(event) => { event.preventDefault(); onSearch?.(query.trim()); }}>
-    <input ref={searchInput} className="search" type="search" aria-label={searchLabel ?? `Поиск: ${label}`} placeholder={searchPlaceholder ?? searchHint(visible)} value={query}
+    <input ref={searchInput} className="search" type="search" aria-label={searchLabel ?? `Поиск: ${label}`} placeholder={searchPlaceholder ?? searchHint(visible)} value={query} maxLength={searchMaxLength}
       data-scan-target={frame ? "" : undefined} autoComplete="off" spellCheck={false} onChange={(event) => { setQuery(event.target.value); setLimit(pageSize); }} />
     {onSearch && <button type="submit" className="secondary small">{searchButton}</button>}
   </form>;

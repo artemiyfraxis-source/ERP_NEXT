@@ -147,3 +147,27 @@ it("opening the stage menu focuses the first item and arrows, Home and End walk 
   fireEvent.keyDown(items[0], { key: "End" });
   expect(document.activeElement).toBe(items[items.length - 1]);
 });
+
+it("writes the menu marker through the plan journal as a mark event, with no kitset call (PP-04)", async () => {
+  const { productionPlanApi, kitsetsApi } = await import("./api");
+  const { planStatusApi } = await import("./ProjectStatus");
+  const add = vi.spyOn(productionPlanApi, "addEvent").mockResolvedValue({ event: {} } as never);
+  const kit = vi.spyOn(kitsetsApi, "setMarker");
+  const onChanged = vi.fn();
+  render(<ProjectStatus project="614К.1" status="В работе" blocker="" canEdit api={planStatusApi} onChanged={onChanged} />);
+  fireEvent.click(screen.getByRole("button", { name: /Статус проекта 614К.1/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "КБ: да" }));
+  await waitFor(() => expect(add).toHaveBeenCalledWith({ project: "614К.1", kind: "mark", blocker: "", text: "", deadline: null, field: "kit_picked", value: "да" }));
+  expect(kit).not.toHaveBeenCalled();
+  expect(onChanged).toHaveBeenCalledWith(null);
+});
+
+it("two clicks on a marker in the same tick write once", async () => {
+  const run = vi.fn(() => new Promise<null>(() => {}));
+  render(<ProjectStatus project="614К.1" status="В работе" blocker="" canEdit api={{ stagePreview: vi.fn(), setStatus: run }} onChanged={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: /Статус проекта 614К.1/ }));
+  const item = screen.getByRole("menuitemradio", { name: "ТК: да" });
+  fireEvent.click(item);
+  fireEvent.click(item);
+  expect(run).toHaveBeenCalledTimes(1);
+});
