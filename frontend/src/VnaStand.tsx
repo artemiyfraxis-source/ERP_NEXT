@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { failureText } from "./api";
 import { formatMoment, formatNumber } from "./format";
-import { vnaBenchApi, type VnaBenchIdent, type VnaBenchPlan, type VnaHistoryRow } from "./vnaBenchApi";
+import { formatServerClock } from "./serverTime";
+import { vnaBenchApi, type VnaBenchIdent, type VnaHistoryRow } from "./vnaBenchApi";
 import { identText, type ReplaceSpec, type StandChain, type StandLink, type StandPart, type StandPort } from "./vnaStandModel";
 import "./VnaStand.css";
 
@@ -58,14 +59,14 @@ function PortBlock({ port, source }: { port: StandPort; source: StandChain["sour
 
 function LinkCell({ link }: { link: StandLink }) {
   return <div className="vna-stand-cell vna-stand-link" data-auto={link.auto || undefined}>
-    <span className="vna-stand-label"><span>Переход к изделию</span>{replaceControl(link.replace)}</span>
+    <span className="vna-stand-label"><span>Переход</span>{replaceControl(link.replace)}</span>
     <PartLines part={link} />
     {link.auto && <span className="vna-chip" data-tone="ok">подобран по разъёмам</span>}
   </div>;
 }
 
 /** Схема стенда. Изделия нет — в середине «Сканируйте изделие или СИ»; сеанса нет — кабели берутся из карточки ВАЦ. */
-export function VnaStandChain({ chain, normText }: { chain: StandChain; normText?: ReactNode }) {
+export function VnaStandChain({ chain }: { chain: StandChain }) {
   const cells: ReactNode[] = [];
   const arrow = (direction: "→" | "←", key: string) => <span key={`a-${key}`} className="vna-stand-arrow" aria-hidden="true">{direction}</span>;
   const push = (node: ReactNode, direction: "→" | "←", key: string) => { if (node) cells.push(arrow(direction, key), <div className="vna-stand-slot" key={key}>{node}</div>); };
@@ -87,8 +88,7 @@ export function VnaStandChain({ chain, normText }: { chain: StandChain; normText
   if (!chain.right.length && chain.direct.right) push(<div className="vna-stand-cell vna-stand-direct"><span className="vna-stand-label">Без перехода</span>{replaceControl(chain.direct.right)}</div>, "←", "dr");
   cells.push(arrow("←", "p2"));
   return <section className="vna-stand" aria-label="Стенд">
-    <div className="vna-stand-head"><b>Стенд</b><span className="machine-muted">что стоит на портах и что меряем</span>
-      {normText && <span className="vna-stand-norm">{normText}</span>}</div>
+    <div className="vna-stand-head"><b>Стенд</b><span className="machine-muted">что стоит на портах и что меряем</span></div>
     <div className="vna-stand-chain" role="group" aria-label="Цепочка подключения">
       <PortBlock port={chain.ports[0]} source={chain.source} />
       <span className="vna-stand-plane" aria-hidden="true"><i>плоскость калибровки</i></span>
@@ -98,6 +98,12 @@ export function VnaStandChain({ chain, normText }: { chain: StandChain; normText
     </div>
   </section>;
 }
+
+/** Сегодняшний замер — «14:12», прежний — «20.12 14:12». */
+const whenText = (moment: string): string => {
+  const full = formatMoment(moment);
+  return full.slice(0, 5) === formatMoment(new Date().toISOString()).slice(0, 5) ? formatServerClock(moment) : full;
+};
 
 const VERDICT_WORD: Record<string, { word: string; tone: string }> = {
   pass: { word: "Годен", tone: "ok" }, fail: { word: "Не годен", tone: "danger" }, border: { word: "На границе", tone: "warn" },
@@ -123,7 +129,7 @@ export function RecentMeasures({ refresh, limit = 8 }: { refresh: string; limit?
             <tbody>{rows.slice(0, limit).map((row) => {
               const word = VERDICT_WORD[row.verdict] ?? { word: "—", tone: "neutral" };
               return <tr key={row.id}>
-                <td className="num">{formatMoment(row.measured_at)}</td>
+                <td className="num">{whenText(row.measured_at)}</td>
                 <td className="vna-recent-name" title={[row.product, row.item].filter(Boolean).join(" · ")}>{row.factory_number || row.serial_number || row.product || "—"}</td>
                 <td className="num">{row.max_vswr != null ? formatNumber(row.max_vswr, { digits: 2 }) : "—"}</td>
                 <td className={`tone-${word.tone}`}>{word.word}</td>
@@ -131,7 +137,3 @@ export function RecentMeasures({ refresh, limit = 8 }: { refresh: string; limit?
             })}</tbody></table>}
   </section>;
 }
-
-/** «норма КСВН ≤ 1,35 до 6 ГГц» для правого края шапки схемы. */
-export const standNorm = (plan: VnaBenchPlan | null | undefined, title: string): string | null => plan && !plan.refusal && plan.norm_vswr !== null
-  ? `${title}: КСВН ≤ ${formatNumber(plan.norm_vswr, { digits: 2 })} до ${formatNumber(plan.band_mhz[1] / 1000, { digits: 1 })} ГГц` : null;

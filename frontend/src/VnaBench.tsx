@@ -10,7 +10,7 @@ import { VnaMethodWindow } from "./VnaMethod";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { ViewSwitch, VnaScreensEditor, lossTitle, screenFor, useActiveScreens } from "./VnaScreensEditor";
 import { PageWindow } from "./PageWindow";
-import { RecentMeasures, ReplaceMenu, VnaStandChain, standNorm } from "./VnaStand";
+import { RecentMeasures, ReplaceMenu, VnaStandChain } from "./VnaStand";
 import { VnaStatusStrip } from "./VnaStatusStrip";
 import { buildStandChain, deriveStandStatus } from "./vnaStandModel";
 import { qualityApi, type PassportQueue } from "./qualityApi";
@@ -1462,6 +1462,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     suggested: suggested?.instrumentId === (target?.kind === "instrument" ? target.instrument_id : "") ? suggested : null,
     locked: Boolean(busy) || inProgress, onSide: replaceSide, onPorts: (ports) => void setPorts(ports) });
   const recentKey = `${item?.id ?? ""}:${verdict?.code ?? ""}:${verdict?.final ?? ""}:${session?.id ?? ""}`;
+  const configurator = session && chooserOpen ? <VnaConfigurator mode={choice} onMode={changeMode} target={kitMode && !target ? null : target} plan={plan}
+    locked={inProgress || busy && running} sessionId={sessionId} query={query} looking={looking}
+    kitLabel={kitMode ? `Набор мер ${kitView?.kit.number ?? kitTarget?.number ?? ""} SMA-MF06 — характеристика мер` : undefined}
+    refresh={`${item?.id ?? ""}:${verdict?.code ?? ""}:${item?.connections.length ?? 0}:${verdict?.final ?? ""}`}
+    onPick={(picked) => void pick(picked)} onPorts={(ports) => void setPorts(ports)} onOverview={setOverview} scan={null}
+    adhocNumber={adhocNumber} onAdhocNumber={setAdhocNumber} /> : null;
   return <>{header(<VnaStatusStrip status={standStatus} state={state} />)}
   <div className="vna-bench-body" hidden={!visible}>
     {session && <section className="vna-object" aria-label="Объект замера">
@@ -1472,7 +1478,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       </form>
       <div className="vna-object-chosen">
         {kitMode ? <h2>Набор мер {kitView?.kit.number ?? kitTarget?.number ?? ""} SMA-MF06 — характеристика мер</h2>
-          : target ? null : <h2 className="machine-muted">Отсканируйте этикетку СИ или изделия</h2>}
+          : null}
         <p>
           {target?.kind === "instrument" && target.serial_number && !kitMode && <>Зав. № <b>{target.serial_number}</b> · </>}
           {target?.kind === "assembly" && <>{target.item ? `${target.item} · ` : ""}задание {target.task_number}, позиция {target.position} · </>}
@@ -1484,12 +1490,14 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         </p>
       </div>
     </section>}
-    {session && chooserOpen && <VnaConfigurator mode={choice} onMode={changeMode} target={kitMode && !target ? null : target} plan={plan}
-      locked={inProgress || busy && running} sessionId={sessionId} query={query} looking={looking}
-      kitLabel={kitMode ? `Набор мер ${kitView?.kit.number ?? kitTarget?.number ?? ""} SMA-MF06 — характеристика мер` : undefined}
-      refresh={`${item?.id ?? ""}:${verdict?.code ?? ""}:${item?.connections.length ?? 0}:${verdict?.final ?? ""}`}
-      onPick={(picked) => void pick(picked)} onPorts={(ports) => void setPorts(ports)} onOverview={setOverview} scan={null}
-      adhocNumber={adhocNumber} onAdhocNumber={setAdhocNumber} />}
+    {!kitMode && <VnaStandChain chain={standChain} />}
+    {session && target && !kitMode && plan && !wrongCalibration && <>
+      <AdapterChips target={target} plan={plan} fixtures={fixtures} names={suggested?.choices} measureFirst={(adapter) => {
+        void pick({ kind: "instrument", instrument_id: adapter.instrument_id, number: adapter.number, name: adapter.name,
+          serial_number: null });
+      }} onChain={canEdit && !busy && !inProgress ? setChain : undefined} />
+      {target.kind === "adhoc" && plan.chain && <ManualChain chain={plan.chain} locked={!canEdit || Boolean(busy) || inProgress} onChain={setChain} />}
+    </>}
     {candidates && candidates.length === 0 && (missing
       ? <p className="warning-inline" role="alert">Изделие с заводским номером «{missing}» не найдено — проверьте номер в карточке ОТК или выберите изделие без скана.</p>
       : <p className="muted-text">Ничего не найдено — проверьте номер СИ, заводской номер или задание и позицию.</p>)}
@@ -1498,14 +1506,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         <button type="button" className="secondary small" onClick={() => void pick(candidate)}>{targetTitle(candidate)}</button>
       </li>)}
     </ul>}
-    {!kitMode && <VnaStandChain chain={standChain} normText={standNorm(shownPlan, standTitle)} />}
-    {session && target && !kitMode && plan && !wrongCalibration && <>
-      <AdapterChips target={target} plan={plan} fixtures={fixtures} names={suggested?.choices} measureFirst={(adapter) => {
-        void pick({ kind: "instrument", instrument_id: adapter.instrument_id, number: adapter.number, name: adapter.name,
-          serial_number: null });
-      }} onChain={canEdit && !busy && !inProgress ? setChain : undefined} />
-      {target.kind === "adhoc" && plan.chain && <ManualChain chain={plan.chain} locked={!canEdit || Boolean(busy) || inProgress} onChain={setChain} />}
-    </>}
+    {configurator}
     {!finalShown && <section className="vna-act" aria-label="Действие">
       {primary()}
       {(whyText || actionReason) && <div className="vna-act-why">
