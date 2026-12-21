@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RequestsPage } from "./RequestsPage";
 import type { Principal, RequestRow, RequestSchema } from "./api";
@@ -201,15 +201,16 @@ describe("RequestsPage", () => {
     expect(screen.getByText("—")).toBeInTheDocument();
   });
 
-  it("«Мои заявки» show «Срок закупки» next to the priority (RQ-08)", async () => {
+  it("«Мои заявки» show «Срок закупки»; the priority that follows it is in the request window (RQ-08, RQ-14)", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({
       requests: [{ ...row, priority: "Очень срочно", procurement_deadline: "2026-12-21" }], total: 1,
     }));
 
     render(<RequestsPage principal={principal} view="mine" />);
     expect(await screen.findByText("21.12.2026")).toBeInTheDocument();
-    expect(screen.getAllByText("Очень срочно").length).toBeGreaterThan(0);
     expect(screen.getByRole("columnheader", { name: /Срок закупки/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Разъём"));
+    expect(within(await screen.findByRole("dialog")).getByText("Очень срочно")).toBeInTheDocument();
   });
 
   it("keeps view-only users read-only and hides the hand-off to procurement", async () => {
@@ -379,7 +380,7 @@ describe("RequestsPage", () => {
     render(<RequestsPage principal={principal} view="create" />);
     await screen.findByRole("button", { name: "Оформить" });
     fireEvent.click(screen.getByRole("button", { name: "Вставить из Excel" }));
-    fireEvent.change(screen.getByPlaceholderText(/Вставь сюда диапазон из Excel/), {
+    fireEvent.change(screen.getByPlaceholderText(/Вставьте сюда диапазон из Excel/), {
       target: { value: "Наименование\tЦвет\nРазъём\tкрасный" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Распознать" }));
@@ -577,7 +578,7 @@ describe("RequestsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Скачать шаблон (.csv)" }));
     expect(click).toHaveBeenCalled();
 
-    fireEvent.change(screen.getByPlaceholderText(/Вставь сюда диапазон из Excel/), {
+    fireEvent.change(screen.getByPlaceholderText(/Вставьте сюда диапазон из Excel/), {
       target: { value: "НАИМЕНОВАНИЕ *\tКОЛ-ВО *\tАРТИКУЛ КД\tССЫЛКА\tЦЕНА\tПЛАН. ДАТА\nРазъём\t3\tАБВ.1\thttps://x.test\t10\t05.11.2026" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Распознать" }));
@@ -592,7 +593,7 @@ describe("RequestsPage", () => {
       const path = String(input);
       if (path.startsWith("/api/requests/mine")) {
         return json({
-          requests: [{ ...row, stage: "В пути", buyer: "Петров", supplier: "ООО Ромашка", order_number: "З-17", expected_arrival: "2026-10-03", procurement_sum: "1500.00" }],
+          requests: [{ ...row, status: "В работе", stage: "В пути", buyer: "Петров", supplier: "ООО Ромашка", order_number: "З-17", expected_arrival: "2026-10-03", procurement_sum: "1500.00" }],
           total: 1,
           limit: 50,
           offset: 0,
@@ -603,11 +604,17 @@ describe("RequestsPage", () => {
 
     render(<RequestsPage principal={principal} view="mine" />);
 
+    // RQ-14: the list keeps the buyer and the expected date; supplier, order and sum are in the request window.
     expect(await screen.findByText("Петров")).toBeInTheDocument();
-    expect(screen.getByText("ООО Ромашка")).toBeInTheDocument();
-    expect(screen.getByText("З-17")).toBeInTheDocument();
     expect(screen.getByText("03.10.2026")).toBeInTheDocument();
-    expect(screen.getByText("1\u202f500", { normalizer: (text) => text })).toBeInTheDocument(); // числовая колонка DataTable — по-русски: разряды, без «.00»
+    fireEvent.click(screen.getByText("Разъём"));
+    const window = await screen.findByRole("dialog", { name: "Заявка REQ-1" });
+    expect(within(window).getByText("ООО Ромашка")).toBeInTheDocument();
+    expect(within(window).getByText("З-17")).toBeInTheDocument();
+    expect(within(window).getByText("1\u202f500,00 ₽", { normalizer: (text) => text })).toBeInTheDocument();
+    expect(within(window).getByText(/исправить или отозвать её нельзя/)).toBeInTheDocument();
+    expect(within(window).queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
+    fireEvent.click(within(window).getByRole("button", { name: "Закрыть окно" }));
 
     fireEvent.change(screen.getByLabelText("Искать во всех моих заявках"), { target: { value: "кабель" } });
     fireEvent.click(screen.getByRole("button", { name: "Найти" }));

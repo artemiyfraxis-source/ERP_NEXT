@@ -8,7 +8,6 @@ import {
   requestsApi,
   type CalcImportPreview,
   type Principal,
-  type RequestRow,
   type RequestSchema,
 } from "./api";
 import { canAct } from "./navigation";
@@ -20,10 +19,14 @@ import { projectFromDesignation } from "./projectNumber";
 import { usePurposeLabel } from "./purposeLabels";
 import { StatusChip } from "./StatusChip";
 import { ComboBox } from "./ComboBox";
+import { formatDay as formatDate, formatNumber } from "./format";
+import { RequestWindow, quantityText } from "./RequestWindow";
+import { pointLabel } from "./requestFormV2Logic";
 import {
   REQUEST_PRESETS,
   isCustomerProject,
   plainNumber,
+  pointCode,
   requestsListApi,
   type RequestListPage,
   type RequestListRow,
@@ -45,11 +48,8 @@ import {
 
 const TITLES = { all: "Заявки", create: "Оформить заявку", mine: "Мои заявки" };
 
-function formatDate(value: string | null | undefined): string {
-  if (!value) return "";
-  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  return match ? `${match[3]}.${match[2]}.${match[1]}` : value;
-}
+/** Excel gets the number with a decimal comma («1,5»), as it shows on screen. */
+const commaValue = (value: string | null | undefined) => String(value ?? "").replace(".", ",");
 
 const MINE_PAGE_SIZE = 50;
 const LIST_PAGE_SIZE = 100;
@@ -58,7 +58,7 @@ const COMMERCIAL_PURPOSE = "Коммерческий проект";
 /* RQ-03: the confirmation names what purchasing already holds and how much goes again. */
 function retransferQuestion(row: RequestListRow): string {
   return [
-    `Повторно в закупку: ${row.legacy_id} «${row.name}», заявка на ${row.quantity.replace(".", ",")} ${row.unit}.`,
+    `Повторно в закупку: ${row.legacy_id} «${row.name}», заявка на ${quantityText(row.quantity)} ${row.unit}.`,
     `Сейчас в закупке: ${row.procurement_lines || "строк нет"}.`,
     ...(row.retransfer_failed ? [`Внимание: ${row.retransfer_failed}.`] : []),
     `Новой строкой уйдёт: ${row.retransfer_quantity} ${row.unit}. Продолжить?`,
@@ -199,7 +199,9 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
   useInternalProjects(); // «ВП-001 · Название» in the «Цель» / «Проект» column
   const [formSeed, setFormSeed] = useState<{ id: number; text: string } | null>(null);
 
-  const [mineRows, setMineRows] = useState<RequestRow[]>([]);
+  const [mineRows, setMineRows] = useState<RequestListRow[]>([]);
+  // RQ-10: the request whose window is open (a row click or Enter).
+  const [openRow, setOpenRow] = useState<RequestListRow | null>(null);
   const [mineTotal, setMineTotal] = useState(0);
   const [mineLoading, setMineLoading] = useState(false);
 
@@ -259,7 +261,9 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
 
   function showListPage(result: RequestListPage, offset: number) {
     setRows((current) => (offset === 0 ? result.requests : [...current, ...result.requests]));
-    setListPage({ total: result.total, all: result.all, counts: result.counts });
+    // An older answer (no page fields) is still a list: its rows count, the chips show «—».
+    const total = result.total ?? result.requests.length;
+    setListPage({ total, all: result.all ?? total, counts: result.counts });
     setListLoading(false);
   }
 
@@ -311,6 +315,8 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
   useEffect(() => {
     if (view === "mine") {
       void loadMine(0);
+      // RQ-10: the request window's lists (units, warehouses); without them it still offers the request's own values.
+      requestsApi.schema().then(setSchema).catch(() => undefined);
       return;
     }
     reload().catch(loadFailed);
@@ -363,8 +369,8 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     const ok = await copyText(TEMPLATE_HEADERS.join("\t"));
     setTemplateNote(
       ok
-        ? "Заголовки скопированы (обязательные — со звёздочкой) — вставь в Excel в строку 1, заполни строки под ними."
-        : "Не удалось скопировать автоматически — выдели заголовки вручную.",
+        ? "Заголовки скопированы (обязательные — со звёздочкой) — вставьте их в Excel в строку 1 и заполните строки под ними."
+        : "Не удалось скопировать автоматически — выделите заголовки вручную.",
     );
   }
 
@@ -375,7 +381,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    setTemplateNote("Шаблон скачан — открой в Excel, заполни строки под шапкой, скопируй диапазон и вставь ниже.");
+    setTemplateNote("Шаблон скачан — откройте его в Excel, заполните строки под шапкой, скопируйте диапазон и вставьте ниже.");
   }
 
   function recognizeExcel() {
@@ -386,7 +392,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
       return;
     }
     if (!parsed.rows.length) {
-      setExcelError("Не нашёл строк с данными.");
+      setExcelError("Строк с данными не найдено.");
       return;
     }
     setFormSeed({ id: Date.now(), text: excelText });
@@ -565,7 +571,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
       );
       batchKey.current = crypto.randomUUID();
       const warningText = result.warnings.length ? ` Предупреждение: ${result.warnings.join("; ")}` : "";
-      setNotice(`Создано заявок из расчёта: ${result.requests.length}.${warningText}`);
+      setNotice(`Создано заявок из расчёта: ${result.requests.length}. Закупщик увидит их после «В закупку» — в «Мои заявки».${warningText}`);
       setCalcText("");
       setCalcUrl("");
       setCalcWarnings([]);
@@ -581,69 +587,88 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     }
   }
 
-  /* ── Tables (shared DataTable): «Мои заявки» with the purchase columns, «Заявки» with every request column. ── */
-  const baseColumns: DataColumn<RequestRow>[] = [
-    {
-      key: "legacy_id",
-      title: "ID",
-      value: (row) => row.legacy_id,
-      render: (row) => <><strong>{row.legacy_id}</strong><small>{row.designation}</small></>,
-    },
+  /* ── Tables (shared DataTable): «Мои заявки» with the purchase columns, «Заявки» with every request column.
+     RQ-14 (21.12.2026): one value per cell — Назначение, Тип, Ед. are columns of their own; numbers in Russian.
+     The default set fits 1536 px; everything else is under «Колонки» and in the request window (RQ-10). ── */
+  const mine = view === "mine";
+  const handoffButton = (row: RequestListRow) => (
+    <button type="button" className="secondary small" disabled={busy}
+      onClick={(event) => { event.stopPropagation(); void handoff([row.id]).catch(() => undefined); }}>В закупку</button>
+  );
+  const baseColumns: DataColumn<RequestListRow>[] = [
+    { key: "legacy_id", title: "ID", value: (row) => row.legacy_id, render: (row) => <strong>{row.legacy_id}</strong> },
     { key: "stage", title: "Статус", value: (row) => row.stage, render: (row) => <span className="procurement-stages">{stageParts(row.stage).map((part, index) => <StatusChip key={`${part}-${index}`} status={part} />)}</span> },
     { key: "designation", title: "Назначение", value: (row) => row.designation, filter: true, hidden: true },
-    { key: "created_at", title: "Дата запроса", value: (row) => formatDate(row.created_at), hidden: view === "mine" },
-    { key: "initiator", title: "Инициатор", value: (row) => row.initiator, filter: true, hidden: view === "mine" },
-    { key: "name", title: "Наименование", value: (row) => row.name, render: (row) => <>{row.name}<small>{row.item_type}</small></>, wrap: true },
+    { key: "created_at", title: "Дата запроса", value: (row) => formatDate(row.created_at), hidden: mine },
+    { key: "initiator", title: "Инициатор", value: (row) => row.initiator, filter: true, hidden: mine },
+    { key: "name", title: "Наименование", value: (row) => row.name, wrap: true, grow: true, minWidth: 220 },
     { key: "item_type", title: "Тип", value: (row) => row.item_type, filter: true, hidden: true },
-    { key: "design_article", title: "Артикул КД", value: (row) => row.design_article ?? "", hidden: view === "mine" },
+    { key: "design_article", title: "Артикул КД", value: (row) => row.design_article ?? "", hidden: true },
     { key: "purpose", title: "Назначение (база)", value: (row) => row.purpose, hidden: true },
     // No «Цель» (owner, 16.10: «Убери „Цель закупки“») — the project, or the one the
     // designation starts with; the purpose stays in the hidden «Назначение (база)».
     { key: "project_reference", title: "Проект", value: (row) => projectLabel(row.project_reference || projectFromDesignation(row.designation)), filter: true },
-    { key: "quantity", title: "Кол-во", value: (row) => `${row.quantity} ${row.unit}`, numeric: true },
-    { key: "delivery_point", title: "Склад", value: (row) => row.delivery_point, filter: true, hidden: true },
-    { key: "category", title: "Категория", value: (row) => row.category, filter: true, hidden: view === "mine" },
+    {
+      key: "quantity", title: "Кол-во", value: (row) => Number(row.quantity), render: (row) => quantityText(row.quantity),
+      exportValue: (row) => commaValue(row.quantity), numeric: true,
+    },
+    { key: "unit", title: "Ед.", value: (row) => row.unit, filter: true },
+    // «Склад» visible by its short code (ЦАР / ЖУК); the address is in the tooltip, the window and «Склад (адрес)».
+    {
+      key: "delivery_point", title: "Склад", value: (row) => pointCode(row.delivery_point), filter: true,
+      render: (row) => <span title={row.delivery_point}>{pointCode(row.delivery_point)}</span>,
+    },
+    { key: "delivery_address", title: "Склад (адрес)", value: (row) => pointLabel(row.delivery_point ?? ""), hidden: true },
+    { key: "category", title: "Категория", value: (row) => row.category, filter: true, hidden: true },
     { key: "quality_document", title: "Док. качества", value: (row) => row.quality_document ?? "", hidden: true },
-    // RQ-08: «Мои заявки» show the deadline next to the priority that follows it.
+    // RQ-08: the priority follows the deadline. To fit 1536 px with «В закупку» in the row (RQ-13) it is under «Колонки»
+    // and in the request window; the deadline it follows stays in the list.
     { key: "procurement_deadline", title: "Срок закупки", value: (row) => formatDate(row.procurement_deadline) },
-    { key: "planned_date", title: "План. дата", value: (row) => formatDate(row.planned_date), hidden: view === "mine" },
-    { key: "priority", title: "Приоритет", value: (row) => row.priority, filter: true, hidden: view !== "mine" },
-    { key: "link", title: "Ссылка", value: (row) => row.link ?? "", render: (row) => (row.link ? <a href={row.link} target="_blank" rel="noreferrer">ссылка</a> : ""), hidden: true },
-    { key: "price_with_vat", title: "Цена с НДС", value: (row) => row.price_with_vat ?? "", numeric: true, hidden: true },
-    { key: "line_sum", title: "Сумма заявки", value: (row) => row.line_sum ?? "", numeric: true, hidden: true },
+    { key: "planned_date", title: "План. дата", value: (row) => formatDate(row.planned_date), hidden: true },
+    { key: "priority", title: "Приоритет", value: (row) => row.priority, filter: true, hidden: true },
+    { key: "link", title: "Ссылка", value: (row) => row.link ?? "", render: (row) => (row.link ? <a href={row.link} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>ссылка</a> : ""), hidden: true },
+    { key: "price_with_vat", title: "Цена с НДС", value: (row) => row.price_with_vat ?? "", render: (row) => formatNumber(row.price_with_vat, { digits: 2, minDigits: 2 }), exportValue: (row) => commaValue(row.price_with_vat), numeric: true, hidden: true },
+    { key: "line_sum", title: "Сумма заявки", value: (row) => row.line_sum ?? "", render: (row) => formatNumber(row.line_sum, { digits: 2, minDigits: 2 }), exportValue: (row) => commaValue(row.line_sum), numeric: true, hidden: true },
     { key: "comment", title: "Комментарий", value: (row) => row.comment ?? "", wrap: true, hidden: true },
   ];
-  const mineColumns: DataColumn<RequestRow>[] = [
+  const mineColumns: DataColumn<RequestListRow>[] = [
     ...baseColumns,
     { key: "buyer", title: "Закупщик", value: (row) => row.buyer ?? "" },
-    { key: "supplier", title: "Поставщик", value: (row) => row.supplier ?? "", wrap: true },
-    { key: "order_number", title: "№ заказа", value: (row) => row.order_number ?? "" },
+    { key: "supplier", title: "Поставщик", value: (row) => row.supplier ?? "", wrap: true, hidden: true },
+    { key: "order_number", title: "№ заказа", value: (row) => row.order_number ?? "", hidden: true },
     { key: "expected_arrival", title: "Ожид. дата", value: (row) => formatDate(row.expected_arrival) },
-    { key: "procurement_sum", title: "Сумма", value: (row) => row.procurement_sum ?? "", numeric: true },
-    {
-      key: "actions",
-      title: "",
-      value: () => "",
-      render: (row) => row.status === "Новый"
-        ? <button className="secondary small row-action" disabled={busy} onClick={() => void handoff([row.id]).catch(() => undefined)}>В закупку</button>
-        : null,
-    },
+    { key: "procurement_sum", title: "Сумма", value: (row) => row.procurement_sum ?? "", render: (row) => formatNumber(row.procurement_sum, { digits: 2, minDigits: 2 }), exportValue: (row) => commaValue(row.procurement_sum), numeric: true, hidden: true },
+    // RQ-13: «В закупку» always visible in the row of a new request, not only under the mouse.
+    { key: "actions", title: "", value: () => "", export: false, render: (row) => (row.status === "Новый" ? handoffButton(row) : null) },
   ];
   const allColumns: DataColumn<RequestListRow>[] = [
-    ...(baseColumns as DataColumn<RequestListRow>[]),
+    ...baseColumns,
     {
       key: "actions",
       title: "",
       value: () => "",
+      export: false,
       render: (row) => (
         <>
-          {row.status === "Новый" && canHandoff && <button className="secondary small row-action" disabled={busy} onClick={() => void handoff([row.id]).catch(() => undefined)}>В закупку</button>}
+          {row.status === "Новый" && canHandoff && handoffButton(row)}
           {/* RQ-03: only where something is left to buy — the server says how much. */}
-          {row.status === "В работе" && canRetransfer && row.retransfer_quantity && <button className="secondary small row-action" disabled={busy} title={`В закупке: ${row.procurement_lines || "строк нет"}`} onClick={() => void handoff([row.id], true, row).catch(() => undefined)}>Повторно в закупку</button>}
+          {row.status === "В работе" && canRetransfer && row.retransfer_quantity && <button type="button" className="secondary small" disabled={busy} title={`В закупке: ${row.procurement_lines || "строк нет"}`} onClick={(event) => { event.stopPropagation(); void handoff([row.id], true, row).catch(() => undefined); }}>Повторно в закупку</button>}
         </>
       ),
     },
   ];
+
+  /* RQ-10: the window may fix or withdraw a request of one's own, or any with «Заявки» on edit (the server checks). */
+  const canChange = (row: RequestListRow) => mine || canAct(principal, "requests")
+    || (Boolean(row.initiator_id) && row.initiator_id === principal.user.id);
+  function requestChanged(changed: RequestListRow, message: string) {
+    setNotice(message);
+    setError("");
+    if (mine) setMineRows((current) => current.map((item) => (item.id === changed.id ? { ...item, ...changed } : item)));
+    else reload().catch(loadFailed); // the chips count it under another preset now
+  }
+  // RQ-13: what is still to be done with the new requests on screen.
+  const waiting = (mine ? mineRows : []).filter((row) => row.status === "Новый").length;
 
   /* One search box: typing filters the rows on screen, «Найти»/Enter searches every request on the server. */
   const serverSearch = {
@@ -669,7 +694,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
       {REQUEST_PRESETS.map((item) => (
         <button type="button" key={item.key} className={`calendar-chip${listPreset === item.key ? " active" : ""}`} aria-pressed={listPreset === item.key}
           onClick={() => choosePreset(listPreset === item.key ? "" : item.key)}>
-          {item.label} · {listPage && !loadError ? listPage.counts[item.key] : "—"}
+          {item.label} · {listPage?.counts && !loadError ? listPage.counts[item.key] : "—"}
         </button>
       ))}
     </>
@@ -702,7 +727,10 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
                 onError={setError}
                 onNotice={setNotice}
                 onCreated={async (ids) => {
-                  setNotice(ids.length === 1 ? `Создана заявка ${ids[0]}` : `Создано заявок: ${ids.length} (${ids.join(", ")})`);
+                  // RQ-13: a new request still has to be handed over — say where.
+                  setNotice(ids.length === 1
+                    ? `Создана заявка ${ids[0]}. Закупщик увидит её после «В закупку» — в «Мои заявки».`
+                    : `Создано заявок: ${ids.length} (${ids.join(", ")}). Закупщик увидит их после «В закупку» — в «Мои заявки».`);
                   try {
                     await reload();
                   } catch (reason) {
@@ -731,7 +759,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
                 <textarea
                   className="rc-tsv"
                   rows={4}
-                  placeholder="Вставь сюда диапазон из Excel (со строкой заголовков)…"
+                  placeholder="Вставьте сюда диапазон из Excel (со строкой заголовков)…"
                   value={excelText}
                   onChange={(e) => setExcelText(e.target.value)}
                 />
@@ -753,7 +781,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
                       : <select value={calcPurpose} onChange={(e) => setCalcPurpose(e.target.value)}>{schema?.purposes.map((item) => <option key={item} value={item}>{purposeText(item)}</option>)}</select>}
                   </label>
                   <label>Срок закупки (на всю пачку) *<input type="date" value={calcDeadline} onChange={(e) => setCalcDeadline(e.target.value)} /></label>
-                  <label className="wide">Склад (куда доставить, на всю пачку) *<select value={calcPoint} onChange={(e) => setCalcPoint(e.target.value)}><option value="">— выберите адрес —</option>{schema?.delivery_points.map((item) => <option key={item}>{item}</option>)}</select></label>
+                  <label className="wide">Склад (куда доставить, на всю пачку) *<select value={calcPoint} onChange={(e) => setCalcPoint(e.target.value)}><option value="">Выберите склад</option>{schema?.delivery_points.map((item) => <option key={item} value={item}>{pointLabel(item)}</option>)}</select></label>
                 </div>
                 <div className="form-actions">
                   <button type="button" className="secondary" disabled={calcLoading} onClick={() => loadCalc()}>{calcLoading ? "Читаю…" : "Загрузить"}</button>
@@ -824,21 +852,30 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
               {canEdit && <button type="button" className="primary small" onClick={openCreate}>Оформить первую заявку</button>}
             </div>
           ) : view === "mine" ? (
+            <>
+            {waiting > 0 && <div className="warning-inline" role="status">
+              {waiting === 1 ? "1 новая заявка ещё не в закупке" : `Новых заявок не в закупке: ${waiting}`} — закупщик увидит их после «В закупку».
+            </div>}
             <DataTable
               rows={mineRows}
               columns={mineColumns}
               rowKey={(row) => row.id}
+              onRowClick={setOpenRow}
+              rowTitle={(row) => (row.status === "Новый" ? "Открыть заявку — исправить или отозвать" : "Открыть заявку")}
               storageKey="requests-mine"
               label="Мои заявки"
               exportName="Мои заявки"
               {...serverSearch}
               emptyText={mineLoading ? "Загружаю…" : loadError ? "Список не загружен — нажмите «Повторить»." : "Ваших заявок пока нет."}
             />
+            </>
           ) : (
             <DataTable
               rows={rows}
               columns={allColumns}
               rowKey={(row) => row.id}
+              onRowClick={setOpenRow}
+              rowTitle={() => "Открыть заявку"}
               storageKey="requests-all"
               label="Заявки"
               exportName="Заявки"
@@ -862,6 +899,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
           )}
         </div>}
       </div>
+      {openRow && <RequestWindow row={openRow} schema={schema} canChange={canChange(openRow)} close={() => setOpenRow(null)} onChanged={requestChanged} />}
     </section>
   );
 }

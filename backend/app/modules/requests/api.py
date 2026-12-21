@@ -335,6 +335,7 @@ def _request_result(request, stage: str | None = None, today: date | None = None
         "stage": stage if stage is not None else request.status.value,
         "created_at": request.created_at.isoformat(),
         "initiator": request.actor.name,
+        "initiator_id": str(request.actor.id),  # RQ-10: the window offers «Сохранить»/«Отозвать» on one's own request
         "department": request.actor.department,
         "purpose": request.purpose,
         "project_reference": request.project_reference,

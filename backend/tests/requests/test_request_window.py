@@ -81,7 +81,7 @@ def audit_types(sessions, request_id: str) -> list[str]:
 def test_the_initiator_fixes_a_new_request_and_the_journal_says_what_changed(window_api):
     client, sessions = window_api
     row = create(client)
-    assert row["version"] == 1
+    assert row["version"] == 1 and row["initiator_id"] == str(OWNER.id)
 
     saved = client.put(f"/api/requests/{row['id']}", json=window_payload(
         row, quantity="15", comment="нужно 15 м, не 1,5", delivery_point="г. Раменское, ул. 100-й Свирской Дивизии, д. 52"))
