@@ -1628,3 +1628,79 @@ def test_an_adhoc_fail_through_an_unconfirmed_adapter_is_never_held(env, monkeyp
     assert item["verdict"]["code"] == "fail" and item["verdict"]["final"] and not item["verdict"]["confirmation_needed"]
     assert _confirm(env, item, "годен", expect=409)["detail"]["code"] == "not_final"
     assert _adhoc_passport(env, item).status_code == 409   # владелец 17.12.2026: паспорт только годной сборке
+
+
+# ---- the adapter chain is the same as before the display fix (PR «3,5 мм показан как 3,5 мм») ---------------------------
+# EXPECTED_CHAINS were captured by running this very registry through `_adapter_chain` of `origin/main` (before the
+# `_Face` change) in a throwaway script; they are constants here, not recomputed.
+
+CHAIN_ROWS = (
+    {"coaxArticle": "TST-SMA-M", "coaxType": "SMA-male"}, {"coaxArticle": "TST-SMA-F", "coaxType": "SMA-female"},
+    {"coaxArticle": "TST-N-M", "coaxType": "N-male"}, {"coaxArticle": "TST-N-F", "coaxType": "N-female"})
+CHAIN_SCENARIOS = {
+    "sma_on_3_5_plane": (True, "TST-SMA-M", "TST-SMA-F"),
+    "n_item_on_3_5_plane": (True, "TST-N-M", "TST-N-F"),
+    "item_mates_the_cable": (False, "TST-SMA-M", "TST-SMA-M"),
+}
+EXPECTED_CHAINS = {
+    "sma_on_3_5_plane": dict(chain=[("left", 0, "TST.911", False, "TST.911.s2p"), ("left", 1, "СИ.009", False, None)],
+                             refused=True, first="СИ.009"),
+    "n_item_on_3_5_plane": dict(chain=[("left", 0, "TST.911", False, "TST.911.s2p"), ("left", 1, "TST.913", False, "TST.913.s2p")],
+                                refused=True, first=None),
+    "item_mates_the_cable": dict(chain=[], refused=False, first=None),
+}
+
+
+def _chain_registry(env, port_adapters):
+    if port_adapters:
+        _port_adapters(env)
+    faces = {"35ff": ((("3.5mm", False), ("3.5mm", False))), "35ff2": ((("3.5mm", False), ("3.5mm", False))),
+             "sma_n": ((("SMA", True), ("N", False))), "sma_ff": ((("SMA", False), ("SMA", False)))}
+    for number, key in (("TST.911", "35ff"), ("TST.912", "35ff2"), ("TST.913", "sma_n"), ("TST.914", "sma_ff")):
+        details = RfDetails(tuple(port(series, male) for series, male in faces[key]), "adapter", True, "Паспорт",
+                            norm_id="adp1a-35" if key.startswith("35") else "")
+        _stand_card(env, number, f"Переход {number}", details, thru_file=key != "35ff2")
+
+
+@pytest.mark.parametrize("scenario", sorted(CHAIN_SCENARIOS))
+def test_the_adapter_chain_is_what_origin_main_built_for_the_same_registry(env, scenario):
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.workflows.vna_bench_api import _adapter_chain
+
+    port_adapters, article_a, article_b = CHAIN_SCENARIOS[scenario]
+    _chain_registry(env, port_adapters)
+    calibrate(env)
+    with SqlAlchemyProductionUnitOfWork(env["sessions"]) as uow:
+        row = uow.session.scalar(select(VnaSessionRow))
+        chain, refusal, first = _adapter_chain(uow, row, [("A", article_a), ("B", article_b)], CHAIN_ROWS)
+        numbers = {c.id: c.inventory_number for c in uow.session.scalars(select(ProductionInstrumentRow))}
+        names = {f.id: f.file_name for f in uow.session.scalars(select(ProductionInstrumentFileRow))}
+        got = dict(
+            chain=[(c["side"], c["order"], c["number"], c["reversed"],
+                    (names.get(UUID(c["file_id"])) or "").rsplit(", ", 1)[-1] if c["file_id"] else None) for c in chain],
+            refused=bool(refusal), first=first["number"] if first else None)
+    assert got == EXPECTED_CHAINS[scenario]
+
+
+def test_a_face_survives_deepcopy_pickle_and_a_json_round_trip():
+    import copy
+    import json
+    import pickle
+
+    from app.workflows.vna_bench_api import _face, _face_text, _mates
+
+    face = _face(port("3.5mm", male=False))
+    for clone in (copy.deepcopy(face), copy.copy(face), pickle.loads(pickle.dumps(face))):
+        assert clone == face == ("SMA", "розетка") and _face_text(clone) == "3,5 мм розетка"
+        assert _mates(clone, _face(port("SMA")))
+    assert tuple(json.loads(json.dumps(face))) == ("SMA", "розетка")   # the JSON form is the plain pair
+
+
+def test_the_article_fallback_never_prints_a_serial_number_or_a_size():
+    from app.workflows.vna_bench_api import _adapter_model
+
+    assert _adapter_model("Переход ZZ-0001 ADP1A-35F-35F", "ZZ-0001") == "ADP1A-35F-35F"      # the serial is skipped
+    assert _adapter_model("Переход ZZ-0001", "zz-0001") == ""                                    # nothing else → empty
+    assert _adapter_model("Переход 2.92mm 3.5mm 6GHz", "") == ""                                    # sizes are not articles
+    assert _adapter_model("Переход 2.92mm ADP2-29F") == "ADP2-29F"
+    assert _adapter_model("Переход N8B035", "N8B035") == ""
