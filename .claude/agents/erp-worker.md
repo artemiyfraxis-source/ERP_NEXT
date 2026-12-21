@@ -44,6 +44,25 @@ the brief, and do not ask for it.
   the scratchpad.
 - UI text, commit subjects and PR text in Russian; agent notes in English.
 
+## Before you report — the misses that cost a review round or a red CI (21.12.2026, eleven lanes)
+Go through each line; a line that does not apply → say «n/a» in the report, do not skip silently.
+- Importers: run the tests of every file that imports or renders what you changed (`git grep -l <Name>` → their
+  `*.test.tsx` / `test_*.py`), plus the tests that scan the sources: audit event names, notification kinds, Russian
+  labels, stylesheet classes, architecture, single Alembic head.
+- Old shapes: a screen tolerates an answer without your new fields (old API or cached answer during a release), a
+  reader tolerates rows and JSON written before your change. Test it with the old shape.
+- Off means identical: with your flag off, key absent or nothing to do, stored data and outputs are byte-identical to
+  `main` — no restamp, no version bump, no rewritten value. Prove it with a test; an unchanged save writes nothing.
+- The server decides: every refusal the screen shows is enforced by the server for a request that skips the screen.
+- Compare-then-write is atomic (row lock or conditional UPDATE) and has a two-writer test; for PostgreSQL-only tests
+  you could not run, re-read them line by line against the code and name them under «not proven».
+- Renamed or removed field, key or text: `git grep` every consumer (frontend, exports, print, tests, other modules)
+  and list them in the PR body.
+- Automatic paths (night ETK refresh, outbox worker, bulk generate, importers, `update.sh`) never hit your new refusal
+  and never fan out unbounded writes; a change of prod counts or states comes with a read-only counting script outside
+  the repo for the coordinator.
+- Screens: a «было → где теперь» table for every action the old screen had; you looked at every after-shot.
+
 ## Commit, push, draft PR
 - Stage explicit paths only (`git -C <wt> add backend/app/modules/<m> frontend/src/<file> …`); never `git add -A` or
   `.` — it picks up stray untracked files (e.g. a root `demo.db`, scratch logs). Never `git add -f` under `.claude/plans/`.
@@ -60,12 +79,13 @@ the brief, and do not ask for it.
 - Never merge, never `gh pr ready`, never run `update-server.yml`, never force-push. Do not wait for CI — the
   coordinator readies the PR and reads it.
 
-## Report (your final message, ≤ 25 lines)
+## Report (your final message, ≤ 30 lines)
 ```
 PR: #<N> (draft) <url>   branch: <name>   head: <sha>
 commits: <sha subject>…
 tests: <files run> — <pass/fail/skip counts>; not proven: <live/UI/PG checks>
 migration: none | <revision> (down_revision <id>)
 decided: <choice — why>            (the coordinator copies these to RUNLOG «решено агентом — проверить»)
+self-check: <each «Before you report» line — done / n/a / not done and why>
 stuck / not done: <what and why>
 ```

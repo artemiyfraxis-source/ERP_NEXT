@@ -86,6 +86,11 @@ order you will merge them, and no push per commit.
 3. Release = one batch; a migration preferably alone; the server free of rehearsals; no active `update-server.yml`
    run → `gh workflow run update-server.yml`, wait in the background, then a read-only check of the changed screen on
    prod (memory `prod-screen-check`). Broken → tell the owner at once.
+   Prod-copy rehearsals run in PARALLEL, each in its own compose project (the server has 24 cores and 61 GB, load
+   under 1 at night); only a release and a prod data write are exclusive. A rehearsal script takes no stdin (one that
+   reads credentials hangs silently) and never needs a per-PR copy — pass branch and SHAs as arguments. One-screen
+   state before every report: `bash ../erp-coord-1208/status.sh`. Dependent lanes start from the READY head of the PR
+   they follow (stacked), not after its merge; they merge fresh `main` before the final push.
 4. Production DATA fixes — you approve one when it runs through the application's own journaled commands and passed
    the live-data protocol of RULES.md: a fresh backup named, a dry run, apply AND revert rehearsed on a prod copy with
    before/after counts, a fresh dry run right before the apply. The session reports «ready to apply» with the numbers;
