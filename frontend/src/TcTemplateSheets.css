@@ -12,7 +12,7 @@ button.secondary.tps-danger, .tps-danger { color: var(--tone-danger); }
 
 .tps-drafts { padding: 8px 12px; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-soft); }
 .tps-drafts h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
-.tps-drafts table { border-collapse: collapse; font-size: 13px; }
+.tps-drafts table { width: auto; border-collapse: collapse; font-size: 13px; }
 .tps-drafts td { padding: 4px 16px 4px 0; vertical-align: middle; }
 .tps-draft-name { font-weight: 600; }
 
@@ -27,7 +27,7 @@ button.secondary.tps-danger, .tps-danger { color: var(--tone-danger); }
 .tps-table td.tps-text, .tps-table td.tps-tol { white-space: pre-wrap; }
 .tps-kind { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
 .tps-text { white-space: pre-wrap; line-height: 1.45; min-width: 320px; }
-.tps-tol { white-space: pre-wrap; width: 180px; }
+.tps-tol { white-space: pre-wrap; min-width: 200px; }
 .tps-control td { background: var(--sheet-selected); }
 .tps-control .tps-kind { color: var(--tone-ok); font-weight: 600; }
 .tps-notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
