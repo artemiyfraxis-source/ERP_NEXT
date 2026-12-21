@@ -15,11 +15,15 @@ import { LEGACY_BORDER, capitalized } from "./vswrLegacyBorder";
    `vswrLegacyBorder` по состоянию серии с сервера (`border_state`: новый замер или решение контролёра), причина рядом
    не повторяется. */
 const STATUS_TEXT: Record<PassportItem["status"], string> = {
-  issued: "Выдан", ready: "Готов к выдаче", rejected: "Не принято ОТК", border: capitalized(LEGACY_BORDER.open.word), unmeasured: "Не измерено", no_number: "Номер не выдан", not_accepted: "Не принято ОТК", accepted_open_box: "Принято, коробка не закрыта", held: "Ждёт подтверждения контролёра",
+  issued: "Выдан", ready: "Готов к выдаче", rejected: "Не принято ОТК", rework: "На доработке", border: capitalized(LEGACY_BORDER.open.word), unmeasured: "Не измерено", no_number: "Номер не выдан", not_accepted: "Не принято ОТК", accepted_open_box: "Принято, коробка не закрыта", held: "Ждёт подтверждения контролёра",
+  etk_unread: "ЭТК не прочитана",
 };
 const STATUS_TONE: Record<PassportItem["status"], "success" | "info" | "danger" | "neutral" | "warning"> = {
-  issued: "success", ready: "info", rejected: "danger", border: "warning", unmeasured: "neutral", no_number: "warning", not_accepted: "neutral", accepted_open_box: "info", held: "warning",
+  issued: "success", ready: "info", rejected: "danger", rework: "warning", border: "warning", unmeasured: "neutral", no_number: "warning", not_accepted: "neutral", accepted_open_box: "info", held: "warning", etk_unread: "warning",
 };
+
+/** Причина, повторяющая подпись статуса («не принято ОТК» рядом с «Не принято ОТК»), показывается один раз. */
+const sameText = (a: string, b: string) => a.trim().toLocaleLowerCase("ru") === b.trim().toLocaleLowerCase("ru");
 
 type Reissue = (item: { pdf_url: string }, name: string) => Promise<void>;
 
@@ -33,7 +37,7 @@ const projectColumns: DataColumn<PassportProject>[] = [
   { key: "passports", title: "Паспортов", value: (row) => row.passports, numeric: true,
     render: (row) => <span>{row.passports} <span className="muted">из {row.items}</span></span> },
   { key: "issued", title: "Выдано", value: (row) => row.issued, numeric: true },
-  { key: "last", title: "Последняя дата", value: (row) => row.last_date ?? "", render: (row) => formatDay(row.last_date) },
+  { key: "last", title: "Последняя выдача", value: (row) => row.last_issued ?? "", render: (row) => formatDay(row.last_issued) },
 ];
 
 export function ProductionPassports() {
@@ -168,7 +172,7 @@ function PassportProjectBody({ card, print, reissue }: { card: PassportProjectCa
             <a className="link-button" href={item.pdf_url} target="_blank" rel="noopener">PDF</a>
             <button type="button" className="link-button" onClick={() => print(item)}>Печать</button>
             {item.reissuable && <button type="button" className="link-button" aria-label={`Перевыпустить ${item.factory_number ?? ""}`} onClick={() => void reissue(item, item.factory_number ?? "")}>Перевыпустить</button>}
-          </span> : <span className="muted">{item.status === "border" ? "" : item.reason}</span>}</td>
+          </span> : <span className="muted">{item.status === "border" || sameText(item.reason, STATUS_TEXT[item.status]) ? "" : item.reason}</span>}</td>
         </tr>)}</tbody>
       </table>}
     </section>)}
