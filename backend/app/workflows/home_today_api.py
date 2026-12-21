@@ -83,6 +83,16 @@ def _first(values: Iterable[str], limit: int = HINTS) -> str:
     return f"{shown} и ещё {len(seen) - limit}" if len(seen) > limit else shown
 
 
+def _place(filter_key: str, projects: Iterable[Any], single: dict[str, str] | None = None) -> dict[str, str]:
+    """Адрес дела на экране: одно дело — параметр, что открывает его само (`single`); несколько дел одного проекта —
+    фильтр экрана по проекту; дела разных проектов — без параметров (раздел открывается целиком)."""
+    items = list(projects)
+    if len(items) == 1 and single:
+        return single
+    names = {str(value or "").strip() for value in items}
+    return {filter_key: next(iter(names))} if len(names) == 1 and "" not in names else {}
+
+
 def _earliest(values: Iterable[date | None]) -> date | None:
     return min((value for value in values if value is not None), default=None)
 
@@ -154,12 +164,14 @@ def _kitting(principal: Principal, session: Session, today: date) -> list[dict]:
         pick = [row for row in rows if row.status in _TO_PICK]
         found.append(_row("kit_pick", G_KITTING, "Набрать комплект", REQUESTS, "kitting", "Набрать", count=len(pick),
                           date_value=_earliest(row.deadline for row in pick), date_label="срок",
-                          hint=_first(_kit_label(row) for row in pick), today=today))
+                          hint=_first(_kit_label(row) for row in pick), today=today,
+                          params=_place("q", (row.project_key for row in pick), {"q": pick[0].number} if pick else None)))
     if _may(principal, "handout"):
         issue = [row for row in rows if row.status in _TO_ISSUE]
         found.append(_row("kit_issue", G_KITTING, "Выдать в цех", REQUESTS, "kitting", "Выдать", count=len(issue),
                           date_value=_earliest(row.deadline for row in issue), date_label="срок",
-                          hint=_first(_kit_label(row) for row in issue), today=today))
+                          hint=_first(_kit_label(row) for row in issue), today=today,
+                          params=_place("q", (row.project_key for row in issue), {"q": issue[0].number} if issue else None)))
     return found
 
 
@@ -213,14 +225,18 @@ def _shipping(principal: Principal, session: Session, today: date) -> list[dict]
         found.append(_row("ship_out", G_SHIPPING, "Собрать и отгрузить", SHIPMENTS, "intake", "Отгрузить",
                           count=len(ready), date_value=_earliest(item.deadline for item in ready), date_label="срок",
                           hint=_first(_project_of(item) for item in ready), today=today,
-                          extra=f"на сегодня {due}" if due else ""))
+                          extra=f"на сегодня {due}" if due else "",
+                          params=_place("q", (_project_of(item) for item in ready),
+                                        {"shipment": str(ready[0].id)} if ready else None)))
     if _may(principal, "shipping"):
         waiting = [item for item in shipments if manager_gaps(item)]
         gaps = _first(gap for item in waiting for gap in manager_gaps(item))
         found.append(_row("ship_data", G_SHIPPING, "Внести данные отправки", SHIPMENTS, "intake", "Внести",
                           count=len(waiting), date_value=_earliest(item.deadline for item in waiting),
                           date_label="срок", hint=_first(_project_of(item) for item in waiting), today=today,
-                          extra=f"нет: {gaps}" if gaps else ""))
+                          extra=f"нет: {gaps}" if gaps else "",
+                          params={"view": "data", **_place("q", (_project_of(item) for item in waiting),
+                                                           {"shipment": str(waiting[0].id)} if waiting else None)}))
     return found
 
 
@@ -333,7 +349,8 @@ def _techcards(projects: list[_Project], cards: list, today: date) -> list[dict]
     return [
         _row("etk_draft", G_TECHCARDS, "Выпустить ЭТК", CARDS, "techcards", "Выпустить", count=len(drafts),
              date_value=_earliest(card.deadline for card in drafts), date_label="срок",
-             hint=_first(f"{card.project} · {card.item_index}" for card in drafts), today=today),
+             hint=_first(f"{card.project} · {card.item_index}" for card in drafts), today=today,
+             params=_place("project", (card.project for card in drafts), {"card": str(drafts[0].id)} if drafts else None)),
         _row("no_techcard", G_TECHCARDS, "Собрать ЭТК проекта", PROJECTS, "projects", "Собрать", count=len(without),
              date_value=_earliest(item.deadline for item in without), date_label="дедлайн",
              hint=_first(item.project for item in without), today=today,
