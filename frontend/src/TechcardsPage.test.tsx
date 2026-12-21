@@ -862,7 +862,7 @@ it("TC-ETK: the operation edit replaces the ETK window's body; after «Отме�
   const dialog = await screen.findByRole("dialog", { name: "ЭТК P-100 · 01" });
   fireEvent.click(await within(dialog).findByRole("button", { name: /Править/ }));
   // the edit is the window's body: no window head, no second window; only a question may sit on top
-  const edit = within(dialog).getByRole("region", { name: /^Правка операции 1/ });
+  const edit = await within(dialog).findByRole("region", { name: /^Правка операции 1/ });
   expect(within(dialog).queryByRole("button", { name: "Закрыть" })).toBeNull();
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
@@ -870,15 +870,15 @@ it("TC-ETK: the operation edit replaces the ETK window's body; after «Отме�
   fireEvent.change(within(edit).getByLabelText("Шаг 1"), { target: { value: "Отрезать провод по КД" } });
   fireEvent.click(within(edit).getByRole("button", { name: "Отмена" }));
   fireEvent.click(within(await screen.findByRole("dialog", { name: "Несохранённая правка операции" })).getByRole("button", { name: "Выйти без сохранения" }));
-  expect(within(dialog).queryByRole("region", { name: /^Правка операции/ })).toBeNull();
+  await waitFor(() => expect(within(dialog).queryByRole("region", { name: /^Правка операции/ })).toBeNull());
 
   // a change the server finds none: «Изменений нет», and × still closes at once
-  fireEvent.click(within(dialog).getByRole("button", { name: /Править/ }));
-  fireEvent.change(within(dialog).getByLabelText("Шаг 1"), { target: { value: "Отрезать провод." } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить ревизию 2" }));
+  fireEvent.click(await within(dialog).findByRole("button", { name: /Править/ }));
+  fireEvent.change(await within(dialog).findByLabelText("Шаг 1"), { target: { value: "Отрезать провод." } });
+  fireEvent.click(await within(dialog).findByRole("button", { name: "Сохранить ревизию 2" }));
   expect(await within(dialog).findByText("Изменений нет — ревизия не создана")).toBeInTheDocument();
   await waitFor(() => expect(within(dialog).queryByRole("region", { name: /^Правка операции/ })).toBeNull());
-  fireEvent.click(within(dialog).getAllByRole("button", { name: "Закрыть" })[0]);
+  fireEvent.click((await within(dialog).findAllByRole("button", { name: "Закрыть" }))[0]);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(window.location.search).toBe("?section=techcards");
 });
