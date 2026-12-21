@@ -850,3 +850,24 @@ it("exports the whole «По изделиям» selection to Excel page by page,
   expect(await screen.findByText(/Excel выгружает не больше 20\s000: сузьте отбор/)).toBeInTheDocument();
   expect(clicked).toHaveBeenCalledTimes(1);
 });
+
+it("says «можно выпустить» in «По изделиям» only for an item with a QC decision and a passing measurement, never for one handed over without QC", async () => {
+  const ready: RegistryItem = { ...ITEM, serial_id: "r1", factory_number: "FRX.591К.3.КБ1.11", passport: null, passport_state: "ready", accepted_by: "review" };
+  const waiting: RegistryItem = { ...ITEM, serial_id: "r2", factory_number: "FRX.591К.3.КБ1.12", passport: null, passport_state: "waiting", vswr_gap: "нет годного замера КСВН",
+    status: "В работе", vswr: null, awaiting_vswr: true };
+  const handed: RegistryItem = { ...ITEM, serial_id: "r3", factory_number: "FRX.591К.3.КБ1.13", passport: null, passport_state: null, status: "Сдано на ГП",
+    stored_status: "В работе", derived: true, no_qc: true, accepted_by: null, qc: null, vswr: null };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).startsWith("/api/production/registry/items")
+    ? json({ rows: [ready, waiting, handed], total: 3, offset: 0, limit: 100, counts: counts({ "Принято ОТК": 1, "В работе": 1, "Сдано на ГП": 1 }) })
+    : json(page([COAX])));
+  render(<ProductionRegistry />);
+  await screen.findByText("Кабель ВЧ RG-316, SMA–SMA");
+  fireEvent.click(screen.getByRole("button", { name: "По изделиям" }));
+  const row = async (number: string) => (await screen.findByText(number)).closest("tr")!;
+  expect(await row("FRX.591К.3.КБ1.11")).toHaveTextContent("можно выпустить");
+  expect(within(await row("FRX.591К.3.КБ1.12")).getByText("ждёт замера КСВН")).toHaveAttribute("title", "нет годного замера КСВН");
+  const handedRow = await row("FRX.591К.3.КБ1.13");
+  expect(handedRow).toHaveTextContent("Сдано на ГП · без ОТК");
+  expect(handedRow).not.toHaveTextContent("можно выпустить");
+  expect(screen.getAllByText("можно выпустить")).toHaveLength(1);
+});

@@ -170,3 +170,42 @@ it("words the counter and shows the ETK column only when revisions differ", () =
   expect(itemColumns(["vswr"], PLAN, false).map((column) => column.key)).not.toContain("etk");
   expect(itemColumns(["vswr"], PLAN).map((column) => column.key)).toContain("etk");
 });
+
+it("exports the whole current selection of the КБ to Excel page by page, with progress, cancel and a cap — not the 200 shown", async () => {
+  let shown = 1150;
+  const loadKb = vi.fn<KbLoader>(async (_group, query, offset = 0, limit = 200) =>
+    card(Array.from({ length: Math.max(Math.min(limit, shown - offset), 0) }, (_, index) => item(offset + index + 1)), { shown, offset, limit }));
+  const blobs: Blob[] = [];
+  vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => { blobs.push(blob as Blob); return "blob:x"; });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  const clicked = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+  const names: string[] = [];
+  const { dialog } = open(loadKb, { q: "КБ7", status: "" });
+  await dialog.findByText(/^Найдено 1\s150 из 1\s150 · показано 200$/);
+  fireEvent.click(dialog.getByRole("button", { name: "Excel" }));
+  await waitFor(() => expect(clicked).toHaveBeenCalledTimes(1));
+  // Тот же запрос карточки (её поиск), страницами по 500 — 0, 500, 1000.
+  expect(loadKb.mock.calls.filter((call) => call[3] === 500).map((call) => [call[1], call[2]])).toEqual(
+    [[{ q: "КБ7", status: "" }, 0], [{ q: "КБ7", status: "" }, 500], [{ q: "КБ7", status: "" }, 1000]]);
+  const text = new TextDecoder("utf-16le").decode(new Uint8Array(await blobs[0].arrayBuffer()).slice(2));
+  expect(text.trim().split("\r\n")).toHaveLength(1 + 1150);
+  expect(names[0]).toBe("Реестр изделий ЛКФТ.301 КБ7 (отбор).xls");
+  // Ход на кнопке и отмена: ответ после отмены файла не даёт.
+  let release: () => void = () => undefined;
+  loadKb.mockImplementation((_group, _query, offset = 0, limit = 200) => new Promise<KbCard>((done) => {
+    release = () => done(card([item(offset + 1)], { shown, offset, limit }));
+  }));
+  fireEvent.click(dialog.getByRole("button", { name: "Excel" }));
+  fireEvent.click(await dialog.findByRole("button", { name: /^Excel: 0 из 1\s150 · Отменить$/ }));
+  release();
+  await waitFor(() => expect(dialog.getByRole("button", { name: "Excel" })).toBeEnabled());
+  expect(clicked).toHaveBeenCalledTimes(1);
+  // Больше потолка — не выгружается, карточка говорит, что сузить.
+  shown = 20_001;
+  loadKb.mockImplementation(async (_group, _query, offset = 0, limit = 200) => card([item(1)], { shown, offset, limit }));
+  fireEvent.click(dialog.getByRole("tab", { name: /^Брак/ }));
+  await dialog.findByText(/^Найдено 20\s001 из 1\s150 · показано 1$/);
+  fireEvent.click(dialog.getByRole("button", { name: "Excel" }));
+  expect(await dialog.findByText(/Excel выгружает не больше 20\s000: сузьте отбор/)).toBeInTheDocument();
+  expect(clicked).toHaveBeenCalledTimes(1);
+});

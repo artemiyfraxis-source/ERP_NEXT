@@ -4,14 +4,14 @@
 // Колонки изделия (номер, задание, статус, паспорт, дата) берёт и плоский список «По изделиям» реестра.
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { failureText } from "./api";
-import { DataTable, type DataColumn } from "./DataTable";
+import { DataTable, tableText, type DataColumn } from "./DataTable";
 import { formatDay, formatNumber } from "./format";
 import { LoadMore } from "./LoadMore";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 import {
-  CANCELLED_STATUS, CHECK_NAMES, REGISTRY_STATUSES, counter,
+  CANCELLED_STATUS, CHECK_NAMES, EXPORT_CAP, EXPORT_PAGE, REGISTRY_STATUSES, counter, mergeRows, utf16,
   type CheckKind, type KbCard, type KbPlan, type KbPlanCheck, type KbQuery, type RegistryGoods, type RegistryGroup, type RegistryItem, type RegistryStatus,
 } from "./productionRegistryApi";
 import "./productionRegistry.css";
@@ -195,8 +195,9 @@ export function planLine(card: Pick<KbCard, "plan" | "tasks" | "plan_error">): s
 
 export const NO_SERIALS_TEXT = "Изделия этой КБ сделаны без заводских номеров";
 
-/** Загрузка страницы карточки КБ: один запрос на КБ, отбор карточки (поиск, статус) и смещение. */
-export type KbLoader = (group: RegistryGroup, query: KbQuery, offset?: number) => Promise<KbCard>;
+/** Загрузка страницы карточки КБ: один запрос на КБ, отбор карточки (поиск, статус), смещение и размер страницы
+ *  (по умолчанию `KB_PAGE`; выгрузка Excel всей выборки читает по `EXPORT_PAGE`). */
+export type KbLoader = (group: RegistryGroup, query: KbQuery, offset?: number, limit?: number) => Promise<KbCard>;
 
 export interface KbMore { busy: boolean; error: string; load: () => void }
 
@@ -307,24 +308,86 @@ function StatusTabs({ card, value, pick }: { card: KbCard; value: KbQuery["statu
   </div>;
 }
 
+/** Колонки изделий карточки: архивная КБ — номер, статус, дата; иначе — по плану ОТК (ЭТК — только при разных ревизиях). */
+function cardColumns(card: KbCard, rows: RegistryItem[] = card.rows): DataColumn<RegistryItem>[] {
+  if (archiveOnly(card)) return archiveColumns();
+  const revisions = new Set(rows.map((row) => row.etk_revision).filter((value) => value != null));
+  return itemColumns(card.columns, card.plan, revisions.size > 1);
+}
+
+/** Excel карточки — вся текущая выборка КБ (поиск, статус, период), а не загруженные 200: страницами того же запроса по
+ *  `EXPORT_PAGE`, ход на кнопке, отмена; больше `EXPORT_CAP` строк не выгружается — сказать, а не выгрузить часть. */
+export function useKbExport(group: RegistryGroup, loadKb: KbLoader, query: KbQuery) {
+  const [exporting, setExporting] = useState<{ done: number; total: number } | null>(null);
+  const [note, setNote] = useState("");
+  const ticket = useRef(0);
+  async function run(card: KbCard) {
+    const mine = ++ticket.current;
+    setNote("");
+    if (card.shown > EXPORT_CAP) {
+      setNote(`В выборке ${counter(card.shown)} изделий — Excel выгружает не больше ${counter(EXPORT_CAP)}: сузьте отбор (поиск, статус)`);
+      return;
+    }
+    setExporting({ done: 0, total: card.shown });
+    try {
+      let rows: RegistryItem[] = [];
+      let total = card.shown;
+      while (rows.length < total) {
+        const page = await loadKb(group, query, rows.length, EXPORT_PAGE);
+        if (mine !== ticket.current) return;
+        total = page.shown;
+        if (total > EXPORT_CAP) {
+          setNote(`В выборке ${counter(total)} изделий — Excel выгружает не больше ${counter(EXPORT_CAP)}: сузьте отбор (поиск, статус)`);
+          return;
+        }
+        const before = rows.length;
+        rows = mergeRows(rows, page.rows);
+        setExporting({ done: rows.length, total });
+        if (rows.length === before) break;   // сервер больше не отдаёт — выгружаем то, что есть
+      }
+      const blob = new Blob([utf16(tableText(rows, cardColumns(card, rows)))], { type: "text/tab-separated-values" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `Реестр изделий ${card.project} ${card.item}${query.q || query.status ? " (отбор)" : ""}.xls`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (reason) {
+      if (mine === ticket.current) setNote(failureText(reason, "Excel не выгрузился"));
+    } finally {
+      if (mine === ticket.current) setExporting(null);
+    }
+  }
+  function cancel() {
+    ticket.current++;
+    setExporting(null);
+  }
+  return { exporting, note, run, cancel };
+}
+
 /** Вкладка «Изделия»: поиск и статус — запросом к серверу по всем изделиям КБ; следующие изделия — при прокрутке окна. */
-function KbItems({ card, loading, query, setQuery, more, openItem, period }: {
+function KbItems({ card, loading, query, setQuery, more, openItem, period, excel }: {
   card: KbCard; loading: boolean; query: KbQuery; setQuery: (query: KbQuery) => void; more: KbMore; openItem: OpenItem; period: string;
+  excel: ReturnType<typeof useKbExport>;
 }) {
   const archived = archiveOnly(card);
-  const revisions = new Set(card.rows.map((row) => row.etk_revision).filter((value) => value != null));
   const rows = loading ? [] : card.rows;
   const filtered = Boolean(query.q || query.status || period);
+  const excelButton = excel.exporting
+    ? <button type="button" className="secondary small" onClick={excel.cancel} title="Остановить выгрузку">
+      Excel: {counter(excel.exporting.done)} из {counter(excel.exporting.total)} · Отменить</button>
+    : <button type="button" className="secondary small" disabled={loading || !card.shown} onClick={() => void excel.run(card)}
+      title="Вся выборка КБ (поиск, статус), не только показанные строки">Excel</button>;
   return <>
+    {excel.note && <div className="warning-inline" role="status">{excel.note}</div>}
     <DataTable label={`Изделия КБ ${card.item}`} rows={rows}
-      columns={archived ? archiveColumns() : itemColumns(card.columns, card.plan, revisions.size > 1)}
+      columns={cardColumns(card)}
       rowKey={(row) => row.serial_id}
       storageKey={`production-registry-items-${archived ? "archive" : card.columns.join("-")}`}
-      exportName={`Реестр изделий ${card.project} ${card.item} (показанные строки)`}
       compactBelow={0} renderAll loading={loading}
       onSearch={(q) => setQuery({ ...query, q })} searchedQuery={query.q} initialQuery={query.q} searchMaxLength={200}
       searchLabel="Поиск изделий КБ" searchPlaceholder="Заводской № или его часть, задание"
-      toolbar={archived ? undefined : <StatusTabs card={card} value={query.status} pick={(status) => setQuery({ ...query, status })} />}
+      toolbar={<>{!archived && <StatusTabs card={card} value={query.status} pick={(status) => setQuery({ ...query, status })} />}{excelButton}</>}
       countText={() => itemsCountText(loading ? { ...card, rows: [] } : card, filtered)}
       onRowClick={(row) => { if (!row.archive) openItem(row.serial_id, row, row.goods?.grn || card.goods?.grn || ""); }}
       rowClassName={(row) => row.archive ? "reg-archive" : ""}
@@ -388,6 +451,7 @@ export function KbCardWindow({ group, loadKb, close, openItem, initial = { q: ""
   period?: string;
 }) {
   const { card, error, loading, query, setQuery, more } = useKb(group, loadKb, initial);
+  const excel = useKbExport(group, loadKb, query);
   const [tab, setTab] = useState<Tab>("items");
   const archived = card ? archiveOnly(card) : false;
   return <PageWindow label={`КБ ${group.item} · ${group.project}`} size="table" dismissable close={close}>
@@ -411,7 +475,7 @@ export function KbCardWindow({ group, loadKb, close, openItem, initial = { q: ""
             {period && tab === "items" && <span className="muted">Период списка: {period}</span>}
           </div>}
           {tab === "plan" && !archived ? <KbPlanTab card={card} />
-            : <KbItems card={card} loading={loading} query={query} setQuery={setQuery} more={more} openItem={openItem} period={period} />}
+            : <KbItems card={card} loading={loading} query={query} setQuery={setQuery} more={more} openItem={openItem} period={period} excel={excel} />}
         </>}
       </>}
     </section>

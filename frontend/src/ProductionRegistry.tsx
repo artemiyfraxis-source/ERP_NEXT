@@ -14,7 +14,7 @@ import { setUrlParam, urlParam } from "./navigation";
 import { QcItemWindow } from "./QcItemWindow";
 import type { Tone } from "./statusTone";
 import {
-  CANCELLED_STATUS, CHECK_NAMES, REGISTRY_STATUSES, counter, registryApi, registryQuery,
+  CANCELLED_STATUS, CHECK_NAMES, EXPORT_CAP, EXPORT_PAGE, KB_PAGE, REGISTRY_STATUSES, counter, mergeRows, registryApi, registryQuery, utf16,
   type KbCard, type RegistryFilters, type RegistryGroup, type RegistryItem, type RegistryPage, type RegistryStatus,
 } from "./productionRegistryApi";
 import { KbCardWindow, dateColumn, itemHead, passportColumn, type KbLoader, type OpenItem } from "./RegistryKbCard";
@@ -220,28 +220,8 @@ export interface RegistryItemsPage { rows: RegistryItem[]; total: number; counts
 export const FLAT_PAGE = 100;
 export const registryItems = (filters: RegistryFilters, offset = 0, limit = FLAT_PAGE) =>
   api<RegistryItemsPage>(`/api/production/registry/items?${registryQuery(filters, offset, limit)}`);
-/** Excel «По изделиям» — вся выборка страницами сервера по 500; больше 20 000 строк не выгружается (сузьте отбор). */
-export const EXPORT_PAGE = 500;
-export const EXPORT_CAP = 20_000;
-
-/** Строки новой страницы — к загруженным без повторов по изделию (данные могли сдвинуться между страницами). */
-export function mergeRows(current: RegistryItem[], more: RegistryItem[]): RegistryItem[] {
-  const seen = new Set(current.map((row) => row.serial_id));
-  return [...current, ...more.filter((row) => !seen.has(row.serial_id) && seen.add(row.serial_id))];
-}
-
-/** UTF-16LE с BOM — как Excel списков (`DataTable`): кириллица открывается без мастера импорта. */
-function utf16(text: string) {
-  const bytes = new Uint8Array(2 + text.length * 2);
-  bytes[0] = 0xff;
-  bytes[1] = 0xfe;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    bytes[2 + index * 2] = code & 0xff;
-    bytes[3 + index * 2] = code >> 8;
-  }
-  return bytes;
-}
+/** Excel — вся выборка страницами сервера (общие с карточкой КБ: `productionRegistryApi.ts`). */
+export { EXPORT_CAP, EXPORT_PAGE, mergeRows };
 
 interface Flat { rows: RegistryItem[]; total: number; counts?: Record<RegistryStatus, number>; busy: boolean; error: string; loaded: boolean }
 const FLAT_START: Flat = { rows: [], total: 0, busy: false, error: "", loaded: false };
@@ -363,8 +343,10 @@ export function ProductionRegistry() {
   // Новый отбор списка — новая загрузчик-функция: открытые карточки КБ начинают с первой страницы.
   const [epoch, setEpoch] = useState(0);
   // Поиск и статус у карточки свои (`query`): сервер ищет по всем изделиям КБ; период и «Отменённые задания» — списка.
-  const loadKb = useCallback<KbLoader>((group, query, offset = 0) => {
+  // Страницы другого размера (выгрузка Excel всей КБ по 500) в кэш не идут: это разовое чтение.
+  const loadKb = useCallback<KbLoader>((group, query, offset = 0, limit = KB_PAGE) => {
     const filters = { ...applied.current, ...query };
+    if (limit !== KB_PAGE) return registryApi.kb(group.project, group.item, filters, offset, limit);
     const key = JSON.stringify([group.project, group.item, filters.cancelled, filters.q, filters.status, filters.date_from, filters.date_to, offset]);
     let found = kbCache.current.get(key);
     if (!found) {

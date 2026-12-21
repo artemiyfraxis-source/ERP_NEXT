@@ -24,6 +24,7 @@ from app.modules.production.infrastructure import (
 )
 from app.modules.production.traceability import SerialStatus, otk_accepted_status
 from app.workflows import production_registry_api as registry
+from app.modules.techcards.etk_builder import vswr_in_sample
 from app.workflows import qc_items_api
 from tests.workflows.test_production_registry_postgres import BARE_PROJECT, NOW, PROJECT, _task, engine, seed  # noqa: F401
 
@@ -337,3 +338,113 @@ def test_kb_card_reads_each_etk_once_and_answers_the_passport_like_the_item_list
     found = api.card("КБ9", q="КБ9.129", limit=5)
     assert [row["factory_number"] for row in found["rows"]] == ["FRX.831К.1.КБ9.129"] and found["shown"] == 1
     assert found["items"] == 42   # шапка — вся КБ
+
+
+def _fail(session, serial_id, inspector, attempt=1):
+    """Негодный замер КСВН: пик 1,8 при норме 1,5 (вердикт сходится с числами — `ck_production_vswr_auto_verdict`)."""
+    instrument = session.scalar(select(ProductionVswrMeasurementRow.instrument_id).limit(1))
+    session.add(ProductionVswrMeasurementRow(
+        id=uuid4(), serial_id=serial_id, attempt=attempt, instrument_id=instrument, band_from_mhz=Decimal(100),
+        band_to_mhz=Decimal(1000), max_vswr=Decimal("1.8"), max_vswr_mhz=Decimal(500), norm={}, norm_vswr_max=Decimal("1.5"),
+        verdict="fail", verdict_manual=False, verdict_reason="", inspector_id=inspector, inspector_name="Контролёр",
+        measured_at=DECIDED, file_name="s11.s2p", content=b"x", points=2, file_meta={}, trace=[], loss_verdict="undefined",
+        remeasure_reason="повторный замер" if attempt > 1 else None))
+
+
+def _progress_by_position(factory, task, control):
+    """Прежний `_vswr_progress` (до REG-CARD): изделие задания — запросом на каждую позицию. Эталон для сравнения."""
+    from app.modules.production.vswr import VswrVerdict, list_vswr_for_task, verdict_name
+    from app.workflows.coax_vswr_api import _num
+
+    latest = {item.serial_id: item for item in list_vswr_for_task(task.id, factory())}
+    required = [position for position in range(1, task.quantity + 1) if vswr_in_sample(control, position)]
+    units, measured = [], 0
+    with factory() as uow:
+        for position in range(1, task.quantity + 1):
+            serial = uow.serials.by_position(task.id, position)
+            item = latest.get(serial.id) if serial is not None else None
+            if item is None:
+                continue
+            measured += position in required
+            units.append({"position": position, "serial_number": serial.serial_number, "factory_number": serial.factory_number,
+                          "verdict": item.outcome.value, "verdict_name": verdict_name(item), "max_vswr": _num(item.max_vswr),
+                          "instrument_id": str(item.instrument_id)})
+    return {"total": len(required), "measured": measured, "units": units,
+            "failed": sum(unit["verdict"] == VswrVerdict.FAIL.value for unit in units)}
+
+
+@pytest.mark.parametrize("control", [{"mode": "all"}, {"mode": "sample", "every": 3}])
+def test_vswr_progress_reads_the_task_items_in_one_query_with_the_same_result(api, control):
+    """План ОТК (`qc_plan_api._vswr_progress` — экран «План ОТК», окно изделия ОТК, выборка ОТК, приёмка коробкой, печать
+    паспортов, карточка КБ реестра) читал изделие задания запросом на каждую позицию: задание на 1 000 шт — 1 000 запросов.
+    Теперь — одним запросом: результат тот же (годный, негодный, удержанный без замера, не мерянный, изделие отменённого
+    задания), число запросов не растёт с размером задания."""
+    from types import SimpleNamespace
+
+    from app.workflows import qc_plan_api
+
+    factory = lambda: SqlAlchemyProductionReadUnitOfWork(sessionmaker(api.db, expire_on_commit=False))  # noqa: E731
+
+    def made(number, statuses, status="Запущено"):
+        with Session(api.db) as session:
+            inspector = _inspector(session)
+            ids = _task(session, number, f"КБ{number[-2:]}", status, statuses)
+            _measure(session, ids[0], inspector)                 # годный замер
+            _fail(session, ids[1], inspector)                    # негодный
+            _accept(session, ids[2], inspector)                  # принят ОТК без замера — удержан
+            if len(ids) > 4:
+                _measure(session, ids[4], inspector)
+                _fail(session, ids[4], inspector, attempt=2)     # повторный замер — берётся последняя попытка
+            task_id = session.scalar(select(ProductionSerialRow.task_id).where(ProductionSerialRow.id == ids[0]))
+            session.commit()
+        return SimpleNamespace(id=task_id, quantity=len(statuses))
+
+    small = made("ПЗ-0811", ["В работе"] * 6)                       # 4-я и 6-я позиции не мерились
+    cancelled = made("ПЗ-0812", ["В работе"] * 4, status="Отменено")
+    big = made("ПЗ-0813", ["В работе"] * 60)
+    for task in (small, cancelled, big):
+        new = qc_plan_api._vswr_progress(factory, task, control, {}, None)
+        old = _progress_by_position(factory, task, control)
+        assert {key: new[key] for key in ("total", "measured", "failed", "units")} == old, task
+    assert [unit["verdict"] for unit in qc_plan_api._vswr_progress(factory, small, control, {}, None)["units"]] == ["pass", "fail", "fail"]
+    api.statements.clear()
+    qc_plan_api._vswr_progress(factory, small, control, {}, None)
+    few = len(api.statements)
+    api.statements.clear()
+    qc_plan_api._vswr_progress(factory, big, control, {}, None)
+    # Замеры задания — один SQL, изделия с замером — один SQL (плюс служебные PRAGMA сессий чтения на SQLite).
+    assert len(api.statements) == few <= 6, api.statements
+
+
+def test_passport_can_be_issued_only_after_a_qc_decision_and_never_without_a_passing_measurement_when_the_task_measures(api):
+    """«можно выпустить» («По изделиям» и карточка КБ, общий `passportColumn`) — `passport_state == "ready"` с сервера, то же
+    правило, что у окна изделия (`qc_items_api.passport_ready` + `withheld_serials`). Владелец: паспорта без годного
+    замера нет. Проверка на всех изделиях стенда: «ready» — только с решением ОТК; у задания, которое мерят КСВН, — только с
+    годным последним замером (без него — «waiting» с причиной); сданное складу без решения ОТК — никогда."""
+    with Session(api.db) as session:
+        inspector = _inspector(session)
+        ids = _task(session, "ПЗ-0821", "КБ21", "Запущено", ["В работе"] * 4)
+        _accept(session, ids[0], inspector)
+        _measure(session, ids[0], inspector)                     # решение ОТК + годный замер — можно выпустить
+        _accept(session, ids[1], inspector)
+        _fail(session, ids[1], inspector)                        # решение ОТК, замер негодный — ждёт
+        _measure(session, ids[2], inspector)                     # годный замер без решения ОТК — паспорта нет
+        session.commit()
+    rows = {row["factory_number"]: row for row in api.items(limit=500, cancelled=True)["rows"]}
+    measured_tasks = {row["task_id"] for row in rows.values() if row["vswr"] is not None}
+    ready = [row for row in rows.values() if row["passport_state"] == "ready"]
+    assert ready
+    for row in ready:
+        assert row.get("accepted_by") is not None and not row["no_qc"], row["factory_number"]
+        if row["task_id"] in measured_tasks:
+            assert row["vswr"] is not None and row["vswr"]["verdict"] == "pass", row["factory_number"]
+    for row in rows.values():
+        if row["no_qc"] or row.get("accepted_by") is None and (row["qc"] or {}).get("state") != "accepted":
+            assert row["passport_state"] in (None, "issued"), row["factory_number"]
+    assert rows["FRX.831К.1.КБ21.1"]["passport_state"] == "ready"
+    assert rows["FRX.831К.1.КБ21.2"]["passport_state"] == "waiting" and rows["FRX.831К.1.КБ21.2"]["vswr_gap"]
+    assert rows["FRX.831К.1.КБ21.3"]["passport_state"] is None
+    assert rows["FRX.831К.1.КБ2.1"]["no_qc"] and rows["FRX.831К.1.КБ2.1"]["passport_state"] is None   # сдано без ОТК
+    # Карточка КБ отвечает так же.
+    card = {row["factory_number"]: row["passport_state"] for row in api.card("КБ21")["rows"]}
+    assert card == {number: row["passport_state"] for number, row in rows.items() if row["item"] == "КБ21"}

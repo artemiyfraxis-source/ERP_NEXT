@@ -180,6 +180,29 @@ export const KB_PAGE = 200;
  *  `format.ts` в мелких счётчиках почти не виден («380074»); общий формат приложения здесь не меняется. */
 export const counter = (value: number) => formatNumber(value).replace(/\u202f/g, "\u00a0");
 
+/** Excel «По изделиям» и карточки КБ — вся выборка страницами сервера по 500; больше 20 000 строк не выгружается (сузьте отбор). */
+export const EXPORT_PAGE = 500;
+export const EXPORT_CAP = 20_000;
+
+/** Строки новой страницы — к загруженным без повторов по изделию (данные могли сдвинуться между страницами). */
+export function mergeRows(current: RegistryItem[], more: RegistryItem[]): RegistryItem[] {
+  const seen = new Set(current.map((row) => row.serial_id));
+  return [...current, ...more.filter((row) => !seen.has(row.serial_id) && seen.add(row.serial_id))];
+}
+
+/** UTF-16LE с BOM — как Excel списков (`DataTable`): кириллица открывается без мастера импорта. */
+export function utf16(text: string) {
+  const bytes = new Uint8Array(2 + text.length * 2);
+  bytes[0] = 0xff;
+  bytes[1] = 0xfe;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    bytes[2 + index * 2] = code & 0xff;
+    bytes[3 + index * 2] = code >> 8;
+  }
+  return bytes;
+}
+
 /** Отбор изделий карточки КБ: свой поиск и статус карточки (сервер ищет по всем изделиям КБ, не по загруженной странице). */
 export interface KbQuery { q: string; status: "" | RegistryStatus }
 
