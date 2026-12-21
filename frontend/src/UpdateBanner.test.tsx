@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UpdateBanner, UpdateFailure } from "./UpdateBanner";
+import { DraftProvider, DraftStore } from "./formDrafts";
 
 function serve(versions: Array<object | null>) {
   const queue = [...versions];
@@ -82,6 +83,22 @@ describe("UpdateBanner", () => {
     expect(reload).not.toHaveBeenCalled();
     expect(screen.getByRole("status")).toHaveTextContent("когда вы прервётесь на 2 минуты");
     await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it("waits while a form holds an unsent draft and reloads once it is empty", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    serve([{ version: "v1", news: [] }, { version: "v2", news: [] }]);
+    const store = new DraftStore();
+    store.set("u1", "requests:form-v2", { creationKey: "k", header: {}, lines: [{ name: "Несохранённая позиция" }] });
+    render(<DraftProvider store={store} userId="u1"><UpdateBanner pollMs={1000} idleMs={3000} /></DraftProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("когда вы закончите ввод");
+    store.delete("u1", "requests:form-v2");
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
     expect(reload).toHaveBeenCalled();
   });
 

@@ -48,27 +48,38 @@ export function usageSaveNote(state: UsageState): string {
   return `Сохранение — в библиотеку. ${usageEffect(state.data)}`;
 }
 
+type UsageCard = OperationUsage["cards"][number];
+/** «Правка шаблона» строки ЭТК: что с ней сделает сохранение шаблона. */
+function followText(card: UsageCard): { text: string; muted: boolean } {
+  if (card.hand_built) return { text: "собрана вручную — не пересобирается", muted: true };
+  if (card.follows) return { text: card.status === "Выдана" ? "новая ревизия" : "черновик обновится", muted: false };
+  return { text: "правлена вручную — останется", muted: true };
+}
+
 /** Блок «Где используется»: ЭТК и проекты, чьи операции берут этот шаблон; строка открывает ЭТК (в новой вкладке —
  *  карточка операции остаётся открытой). */
 export function OperationUsageBlock({ state }: { state: UsageState }) {
   const { data, error, loading } = state;
+  // Одно и то же во всех строках («новая ревизия» у каждой ЭТК) — одной строкой над таблицей, без своего столбца.
+  const follows = (data?.cards ?? []).map(followText);
+  const shared = follows.length > 1 && follows.every((item) => item.text === follows[0].text) ? follows[0].text : "";
   return <section className="tr-block op-usage" aria-label="Где используется">
     <h4>Где используется {data && <span>{data.cards_count ?? data.cards.length}</span>}</h4>
     {loading && <p className="empty">Загрузка…</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {data && <p className={`op-usage-effect${data.issued_follow ? " is-reach" : ""}`} role="status">{usageEffect(data)}</p>}
     {data?.restricted && <p className="muted">Список ЭТК виден тем, у кого открыт раздел «Техкарты проектов».</p>}
+    {shared && <p className="op-usage-shared">Правка шаблона во всех ЭТК: <b>{shared}</b></p>}
     {data && data.cards.length > 0 && <div className="op-usage-wrap"><table className="op-usage-table">
-      <thead><tr><th>Проект</th><th>КБ</th><th>Изделие</th><th>Статус</th><th className="num">Ревизия</th><th>Операции</th><th>Правка шаблона</th><th aria-label="Открыть ЭТК" /></tr></thead>
-      <tbody>{data.cards.map((card) => <tr key={card.card_id}>
+      <thead><tr><th>Проект</th><th>КБ</th><th>Изделие</th><th>Статус</th><th className="num">Ревизия</th><th>Операции</th>{!shared && <th>Правка шаблона</th>}<th aria-label="Открыть ЭТК" /></tr></thead>
+      <tbody>{data.cards.map((card, index) => <tr key={card.card_id}>
         <td className="key">{card.project}</td>
         <td>{card.item_index}</td>
         <td className="op-usage-name" title={card.product_name}>{card.product_name}</td>
         <td><StatusChip status={card.status} /></td>
         <td className="num">{card.revision || "—"}</td>
         <td title={card.operations.map((op) => `${op.position} ${op.label}`).join("\n")}>{card.operations.map((op) => `оп. ${op.position}`).join(", ")}</td>
-        <td>{card.hand_built ? <span className="muted">собрана вручную — не пересобирается</span> : card.follows ? (card.status === "Выдана" ? "новая ревизия" : "черновик обновится")
-          : <span className="muted">правлена вручную — останется</span>}</td>
+        {!shared && <td>{follows[index].muted ? <span className="muted">{follows[index].text}</span> : follows[index].text}</td>}
         <td><a className="op-usage-open" href={`?section=techcards&card=${encodeURIComponent(card.card_id)}`} target="_blank" rel="noopener"
           title="Откроется в новой вкладке">Открыть ЭТК</a></td>
       </tr>)}</tbody>
