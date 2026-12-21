@@ -456,16 +456,18 @@ it("marks overload and lists the day's operations with ПЗ, hours and deadline 
   }
 });
 
-it("«Только занятые» hides free people", async () => {
+it("«Только занятые» is on by default and hides free people until it is unticked", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 8, 22, 10));
   try {
     mockLoad([loadTask([loadOperation("o1", 1, "Резка", ["a"], "2026-09-22T09:00:00", "2026-09-22T12:00:00")])],
       [{ id: "a", name: "Алексеева А.", site: "" }, { id: "b", name: "Борисов Б.", site: "" }]);
     render(<ProductionPlanPage principal={principal} />);
-    await screen.findByText("Борисов Б.");
-    fireEvent.click(screen.getByLabelText("Только занятые"));
+    await screen.findByText("Алексеева А.");
+    expect(screen.getByLabelText("Только занятые")).toBeChecked();
     expect(screen.queryByText("Борисов Б.")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Только занятые"));
+    expect(screen.getByText("Борисов Б.")).toBeInTheDocument();
     expect(screen.getByText("Алексеева А.")).toBeInTheDocument();
   } finally {
     vi.useRealTimers();
