@@ -122,6 +122,9 @@ export interface DataTableProps<T> {
   /** Счётчики чипов — по строкам, прошедшим поиск и фильтры колонок (без самого чипа), как issFilterRender_ в
       SUPPLYMAP. По умолчанию — по всем строкам. */
   presetCountsFollowSearch?: boolean;
+  /** Сортировка по убыванию тоже держит пустые ячейки внизу (как сортировка внутри групп). По умолчанию выключено:
+      без группировки убывание переворачивает и пустые наверх, как было. */
+  emptiesLast?: boolean;
   groupBy?: (row: T) => string;
   /** Подпись заголовка группы (по умолчанию — её имя); например, заказ и поставщик. */
   /** Третий аргумент — все строки после поиска и фильтров, до разбиения на страницы. */
@@ -509,6 +512,7 @@ export function DataTable<T>({
   presets = [],
   defaultPreset = "",
   presetCountsFollowSearch = false,
+  emptiesLast = false,
   groupBy,
   groupLabel,
   groupNote,
@@ -787,7 +791,9 @@ export function DataTable<T>({
     const result = searched.filter((row) => !activePreset || activePreset.test(row));
     const column = sort ? columns.find((item) => item.key === sort.key) : undefined;
     if (!sort || !column) return result;
-    if (!groupSort) return result.sort((a, b) => sort.direction * compareCells(column.value(a), column.value(b), column.numeric));
+    if (!groupSort) return result.sort((a, b) => (emptiesLast
+      ? directed(column.value(a), column.value(b), sort.direction, column.numeric)
+      : sort.direction * compareCells(column.value(a), column.value(b), column.numeric)));
     if (!grouping) return result;
     // A sort inside groups: the groups stay in the screen's order (of their first row), the rows sort inside each —
     // before the page is cut, so a list shown in pages is sorted as a whole.
@@ -799,7 +805,7 @@ export function DataTable<T>({
     }).sort((a, b) => a.group - b.group || directed(column.value(a.row), column.value(b.row), sort.direction, column.numeric) || a.index - b.index)
       .map((item) => item.row);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `grouping` is `groupBy`, or the list's one block
-  }, [searched, columns, sort, activePreset, groupSort, groupBy, groupParent, blocks, label]);
+  }, [searched, columns, sort, activePreset, groupSort, groupBy, groupParent, blocks, label, emptiesLast]);
 
   // A narrowed list (search, filter or chip) shows a column that the sparse rule hid by default when one of the found rows
   // has a value in it: the match must not sit in a column nobody sees.
