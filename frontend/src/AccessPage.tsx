@@ -49,7 +49,7 @@ const DOCUMENTS_TITLE = "Документы: печать и сканирова�
 const DOCUMENTS_HINT = "Печать чертежей и документов, задания сканеру. Сохраняется вместе с матрицей, права те же, что проверяет сервер.";
 
 function documentSections(sections: AccessOverview["sections"]): Section[] {
-  return sections.filter(({ key }) => DOCUMENT_KEYS.includes(key)).map((section) => ({ ...section, group: DOCUMENTS_TITLE, apiLabel: section.label }));
+  return sections.filter(({ key }) => DOCUMENT_KEYS.includes(key)).sort((a, b) => DOCUMENT_KEYS.indexOf(a.key) - DOCUMENT_KEYS.indexOf(b.key)).map((section) => ({ ...section, group: DOCUMENTS_TITLE, apiLabel: section.label }));
 }
 
 /** Presentation only: keys and complete stored rows remain untouched when permissions are saved. */
@@ -319,7 +319,7 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
       {documents.length > 0 && <div className="access-docs">
         <h2>{DOCUMENTS_TITLE}</h2>
         <p className="page-sub">{DOCUMENTS_HINT}</p>
-        <DataTable label="Печать и сканирование документов" rows={documents} rowKey={(section) => section.key} columns={matrixColumns} emptyText="Разделов нет" />
+        <DataTable label="Печать и сканирование документов" rows={documents} rowKey={(section) => section.key} columns={matrixColumns} compactBelow={10} emptyText="Разделов нет" />
       </div>}
       <div className={matrixDirty ? "form-actions access-savebar dirty" : "form-actions access-savebar"}>
         <button className="primary small" disabled={busy || !matrixDirty} onClick={() => void saveLevels()}>Сохранить доступы уровней</button>
@@ -349,7 +349,7 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
         <DataTable label={`Исключения: ${person.name}`} rows={sections} rowKey={(section) => section.key} columns={personColumns(personLevel)} groupBy={(section) => section.group} />
         {documents.length > 0 && <div className="access-docs">
           <h2>{DOCUMENTS_TITLE}</h2>
-          <DataTable label={`Исключения, документы: ${person.name}`} rows={documents} rowKey={(section) => section.key} columns={personColumns(personLevel)} emptyText="Разделов нет" />
+          <DataTable label={`Исключения, документы: ${person.name}`} rows={documents} rowKey={(section) => section.key} columns={personColumns(personLevel)} compactBelow={10} emptyText="Разделов нет" />
         </div>}
       </> : <p className="page-sub">Исключения нужны, чтобы дать человеку раздел, закрытый его уровню, или отнять открытый.</p>}
     </article>}
