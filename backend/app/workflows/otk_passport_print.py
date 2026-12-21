@@ -245,13 +245,20 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
     # Ошибка базы при чтении ЭТК не ловится: воркер повторит сообщение (5 попыток с паузой).
     checklist, revision, rule = _checklist(serial, task, now, factory, techcards, refs)
     if rule.refusal:   # ЭТК не прочитана: отметка на изделии вместо приёмки — человек примет вручную
+        from sqlalchemy import select
+
         from app.shared.events import AuditEvent
+        from app.shared.persistence import AuditEventRow
 
         with factory() as uow:
-            uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=serial.id, event_type=AUTO_ACCEPT_SKIPPED, actor=actor,
-                                     occurred_at=now, details={"measurement_id": str(measurement_id),
-                                                               "reason": AUTO_ACCEPT_SKIPPED_TEXT}))
-            uow.commit()
+            # Одна отметка на замер: повтор сообщения воркером её не дублирует.
+            marked = [row.details.get("measurement_id") for row in uow.session.scalars(select(AuditEventRow).where(
+                AuditEventRow.aggregate_id == serial.id, AuditEventRow.event_type == AUTO_ACCEPT_SKIPPED))]
+            if str(measurement_id) not in marked:
+                uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=serial.id, event_type=AUTO_ACCEPT_SKIPPED, actor=actor,
+                                         occurred_at=now, details={"measurement_id": str(measurement_id),
+                                                                   "reason": AUTO_ACCEPT_SKIPPED_TEXT}))
+                uow.commit()
         log.info("ОТК %s: %s", serial.serial_number, AUTO_ACCEPT_SKIPPED_TEXT)
         return "etk_unread"
     # Контролёр — «автоматически (стенд ВАЦ)»; id — мерявшего (решение ОТК ссылается на пользователя), он сам — в журнале.

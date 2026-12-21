@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import JSON, event, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, Uuid, and_, case, delete, func, or_, select, text, update, false
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, Session, aliased, mapped_column, object_session, relationship, sessionmaker, validates
+from sqlalchemy.orm import Mapped, Session, aliased, mapped_column, relationship, sessionmaker, validates
 
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.fulfillment.domain import FulfillmentStatus
@@ -3345,11 +3345,6 @@ class SqlAlchemyQcReviewRepository:
         row.state = review.state.value
         row.disposition = review.disposition.value if review.disposition else None
         existing = {item.position: item for item in row.checks}
-        kept = {check.position for check in review.checks}
-        for position, item in existing.items():
-            if position not in kept:   # открытая попытка пересобрана по ЭТК сейчас (`qc_items._refreshed`)
-                row.checks.remove(item)
-                object_session(row).delete(item)
         for check in review.checks:
             item = existing.get(check.position)
             if item is None:

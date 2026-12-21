@@ -18,6 +18,8 @@ from enum import Enum
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.exc import DBAPIError
+
 from app.modules.production.qc_items import (
     NO_VSWR,
     NOT_ESCALATED,
@@ -323,6 +325,29 @@ def _unread(task, cause: str, etk: Mapping[str, Any] | None = None, *, kind: str
     empty = {"techcard_id": None, "item_index": "", "product_name": "", "revision": None, "current_revision": None,
              "fallback": None}
     return TaskEtk(EtkCase.UNREAD, {}, {**empty, **(etk or {})}, None, cause, kind)
+
+
+PROGRAM_ERROR = "ошибка программы"
+
+
+def contained(read: Callable[[], Any], task, logged: dict, fallback: Callable[[TaskEtk], Any] | None = None):
+    """Чтение ЭТК одного задания внутри страницы многих заданий (реестр, карточка КБ, доска ОТК): ошибка программы — это
+    задание «ЭТК не прочитана» с видом `PROGRAM_ERROR` (страница отвечает, остальные задания как обычно), в журнал —
+    `log.exception` один раз на запрос (`logged`); ошибка базы (`DBAPIError`) падает ошибкой запроса. `fallback(etk)` —
+    что вернуть вместо прочитанного (по умолчанию сам `TaskEtk`)."""
+    try:
+        return read()
+    except DBAPIError:
+        raise
+    except Exception as error:  # noqa: BLE001 — одно задание не роняет страницу; база — выше
+        if not logged.get("done"):
+            logged["done"] = True
+            log.exception("ОТК: ЭТК задания %s не разобрана — ошибка программы; задание показано «ЭТК не прочитана»",
+                          getattr(task, "number", None) or getattr(task, "id", ""))
+        empty = {"techcard_id": None, "item_index": "", "product_name": "", "revision": None, "current_revision": None,
+                 "fallback": None}
+        broken = TaskEtk(EtkCase.UNREAD, {}, empty, None, f"{type(error).__name__}: {error}", PROGRAM_ERROR)
+        return fallback(broken) if fallback is not None else broken
 
 
 def etk_unread(context: Mapping[str, Any]) -> bool:

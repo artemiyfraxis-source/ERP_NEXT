@@ -27,7 +27,6 @@ from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, checklist_points, number_text
 from app.modules.production.qc_items import (
     STATE_NAMES,
-    _refreshed,
     DecideItemCommand,
     DisposeItemCommand,
     QcReview,
@@ -81,7 +80,7 @@ from .coax_vswr_api import _task, coax_config, etk_control, loss_norm_result
 from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import AUTO_ACCEPT_SKIPPED_TEXT, auto_accept_skipped, print_after_accept
 from .otk_sample import (ETK_UNREAD, ETK_UNREAD_REFUSAL, ETK_UNREAD_TEXT, UNREAD_REASON, OtkState, TaskEtk, accept_covered, context_vswr_rule, etk_unread, otk_state,
-                         read_task_etk)
+                         contained, read_task_etk)
 from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
@@ -360,7 +359,8 @@ def _read_once(techcards, task, cache: dict[tuple, Any]) -> TaskEtk:
     тоже запоминается (и пишется в журнал один раз). Ошибка программы не запоминается — она падает ошибкой запроса."""
     key = _etk_key(task)
     if key not in cache:
-        cache[key] = read_task_etk(techcards, task)
+        # Ошибка программы на одном документе — это задание «не прочитана», страница отвечает (`otk_sample.contained`).
+        cache[key] = contained(lambda: read_task_etk(techcards, task), task, cache.setdefault(("__logged__",), {}))
     return cache[key]
 
 
@@ -445,6 +445,7 @@ def _withheld_by_task(factory, techcards, task_ids, only: set[UUID] | None = Non
     """Прежнее чтение `withheld_serials` — задание за заданием (все изделия задания, `only is None`); эталон для теста
     `_withheld_batch`."""
     held: dict[UUID, str] = {}
+    etk_cache: dict[tuple, Any] = {}
     for task_id in task_ids:
         with factory() as uow:
             # Задание — колонками (id, ЭТК, проект, КБ): целиком (`uow.production.get`) оно тянет таблицы исполнителей операций.
@@ -456,7 +457,7 @@ def _withheld_by_task(factory, techcards, task_ids, only: set[UUID] | None = Non
             serials = _light_serials(uow, task.id, only)
             reviews = list(uow.qc_reviews.for_task(task.id))
             outcomes = list(uow.vswr.outcomes(task_id=task.id))
-        read = read_task_etk(techcards, task)
+        read = _read_once(techcards, task, etk_cache)
         if read.unread:
             held.update({serial.id: UNREAD_REASON for serial in serials if only is None or serial.id in only})
             continue
@@ -565,18 +566,28 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
 
     etk_seen: dict[UUID, tuple[Any, OtkState]] = {}
     unread_tasks: dict[UUID, str] = {}   # задание → вид причины «ЭТК не прочитана»
+    logged: dict = {}   # ошибка программы на доске — в журнал один раз
 
     def etk_of(task) -> tuple[Any, OtkState]:
         """Документ ЭТК и состояние ОТК задания — один раз на запрос (группы и проекты доски берут одно и то же). ЭТК —
         `read_task_etk`, как у реестра и окна: не прочитана — задание в `unread_tasks`, доска говорит об этом."""
         if task.id not in etk_seen:
-            read = read_task_etk(techcards, task)
+            def board_facts():
+                read = read_task_etk(techcards, task)
+                otk = otk_state(factory, task, read.document)
+                if not read.unread:   # разбор доски — здесь же: упадёт — задание «ошибка программы», а не вся доска
+                    board_control(read.document)
+                    vswr_progress(read.document, [], {}, otk)
+                    items_mode(read.document, [])
+                return read, otk
+
+            read, otk = contained(board_facts, task, logged, lambda broken: (broken, None))
             if read.unread:
                 unread_tasks[task.id] = read.kind
             # (в): документа нет — вместо пустого документа метка с видом причины (`board_control`, `board_items_mode`
             # читают её и для групп, и для проектов доски).
             document = {UNREAD_MARK: read.kind} if read.unread else read.document
-            etk_seen[task.id] = (document, otk_state(factory, task, read.document))
+            etk_seen[task.id] = (document, otk if otk is not None else otk_state(factory, task, {}))
         return etk_seen[task.id]
 
     groups: list[dict[str, Any]] = []
@@ -818,10 +829,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     latest = latest_reviews(reviews).get(serial.id)
     item = _item(serial, latest, task.project, sifted_defects)
     open_review = latest if latest is not None and latest.state is ReviewState.OPEN else None
-    # Открытая попытка — строками ЭТК сейчас (`qc_items._refreshed`: собрана по другой ЭТК — пересобирается так же, как
-    # при записи и решении).
-    checks = (_refreshed(open_review, checklist, plan["etk"]["revision"]).checks if open_review else
-              latest.checks if latest is not None and item["state"] != "waiting" else checklist)
+    checks = open_review.checks if open_review else (latest.checks if latest is not None and item["state"] != "waiting" else checklist)
     attempt = item["attempt"]
     vswr = current_vswr(measurements[-1] if measurements else None, vswr_since(reviews, attempt)) if item["state"] in ("waiting", "open") else None
     in_queue = any(unit.id == serial.id for unit in (*queue.reviewed, *queue.waiting))

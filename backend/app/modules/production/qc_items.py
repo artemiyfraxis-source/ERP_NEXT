@@ -278,6 +278,7 @@ class VswrRule:
 # Пометка решения ОТК, принятого, когда ЭТК задания не прочитана (журнал `production.qc_item_decided`, поле `etk`):
 # не строка чек-листа — строк по непрочитанной ЭТК нет.
 ETK_UNREAD_NOTE = "ЭТК не прочитана на момент решения"
+EMPTY_CHECKLIST = "«Годен» нельзя: чек-лист изделия пуст — откройте изделие заново"
 
 
 # Явно «КСВН не проверяется» (не коаксиальная сборка, «не проверять»): команды ОТК требуют правило всегда — забытое
@@ -498,40 +499,22 @@ def _check_norm_revision(task: ProductionTask, etk_revision: int | None) -> None
         raise ConcurrentProductionUpdate("Норма ОТК задания обновлена — обновите карточку изделия")
 
 
-def _check_key(item: ReviewCheck) -> tuple:
-    return (item.kind, item.title.strip(), item.criterion.strip(), bool(item.required))
-
-
-def _refreshed(review: QcReview, checklist: Sequence[ReviewCheck], etk_revision: int | None) -> QcReview:
-    """Открытая попытка судится чек-листом ЭТК, прочитанной сейчас (QC-ETK-UNREAD, ревью #1530): строки попытки
-    сверяются со свежим чек-листом (вид, название, критерий, обязательность); отличаются — попытка собрана по другой ЭТК
-    (прежняя ревизия, пустой чек-лист) и строки собираются заново, результаты совпавших строк переносятся. Свежего
-    чек-листа нет (ЭТК не прочитана) — попытка как есть."""
-    if not checklist or [_check_key(item) for item in review.checks] == [
-            _check_key(item) for item in sorted(checklist, key=lambda row: row.position)]:
-        return review
-    done = {_check_key(item): item for item in review.checks if item.result is not None}
-    rebuilt = []
-    for item in _validated_checklist(checklist):
-        kept = done.get(_check_key(item))
-        rebuilt.append(replace(item, result=kept.result, value=kept.value, instrument_id=kept.instrument_id,
-                               vswr_measurement_id=kept.vswr_measurement_id, checked_by=kept.checked_by,
-                               checked_at=kept.checked_at) if kept is not None else item)
-    return replace(review, checks=tuple(rebuilt), etk_revision=etk_revision)
-
-
 def _open_review(uow, serial: SerialUnit, task: ProductionTask, expected_version: int,
                  checklist: Sequence[ReviewCheck], etk_revision: int | None, now: datetime, *,
                  unread: bool = False) -> QcReview:
-    """Открытая попытка изделия (строки — по ЭТК сейчас, `_refreshed`); нет — открыть новую (первую или после
-    доработки), если изделие сдано в ОТК. `unread` — ЭТК задания не прочитана: новая попытка — без строк чек-листа (их
-    нет), только для решения «Брак» / «На доработку», которое записывается тут же; открытой она не остаётся."""
+    """Открытая попытка изделия; нет — открыть новую (первую или после доработки), если изделие сдано в ОТК. `unread` —
+    ЭТК задания не прочитана: новая попытка — без строк чек-листа (их нет), только для решения «Брак» / «На доработку»,
+    которое записывается тут же; открытой она не остаётся. Открытая попытка БЕЗ строк, а ЭТК сейчас даёт чек-лист, —
+    строки собираются из ЭТК сейчас (результатов у такой попытки нет — терять нечего); строки открытой попытки не
+    переписываются никогда."""
     reviews = list(uow.qc_reviews.for_serial(serial.id))
     latest = max(reviews, key=lambda item: item.attempt, default=None)
     if latest is not None and latest.state is ReviewState.OPEN:
         if latest.version != expected_version:
             raise ConcurrentProductionUpdate("Изделие уже проверяет другой контролёр — обновите карточку")
-        return _refreshed(latest, checklist, etk_revision)
+        if not latest.checks and checklist:
+            return replace(latest, checks=_validated_checklist(checklist), etk_revision=etk_revision)
+        return latest
     if expected_version != 0:
         raise ConcurrentProductionUpdate("Попытка ОТК изделия изменилась — обновите карточку")
     _check_norm_revision(task, etk_revision)
@@ -679,6 +662,11 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
         raise VswrMissing(command.vswr.refusal)
     with uow:
         serial, task = _locked_serial(uow, command.serial_id)
+        if command.decision == "accept" and command.checklist:
+            stored = max(uow.qc_reviews.for_serial(serial.id), key=lambda item: item.attempt, default=None)
+            if stored is not None and stored.state is ReviewState.OPEN and not stored.checks:
+                # Попытка без строк, а ЭТК сейчас даёт чек-лист: «Годен» по ней нельзя (строки соберёт запись проверки).
+                raise ProductionValidationError(EMPTY_CHECKLIST)
         review = _open_review(uow, serial, task, command.expected_version, command.checklist,
                               command.etk_revision, command.now, unread=unread)
         decided = dict(inspector_id=command.actor.id, inspector_name=command.actor.name, decided_at=command.now,
