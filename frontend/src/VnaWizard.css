@@ -264,15 +264,16 @@
 .vna-replace { position: relative; }
 .vna-replace > summary { list-style: none; cursor: pointer; font-size: 12px; color: var(--primary); text-decoration: underline; white-space: nowrap; }
 .vna-replace > summary::-webkit-details-marker { display: none; }
-.vna-replace-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 6; display: grid; gap: 2px; width: max-content; max-width: min(820px, 90vw); padding: 6px;
+.vna-replace-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 6; display: grid; gap: 2px; width: max-content; max-width: min(900px, 92vw); padding: 6px;
   border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 8px 24px rgba(0, 0, 0, .12); }
-.vna-replace-menu > button { display: grid; grid-template-columns: 64px 150px 110px 150px minmax(120px, 1fr) auto; align-items: baseline; gap: 8px; min-height: 40px;
+.vna-replace-menu > button { display: grid; grid-template-columns: 64px 140px 104px 150px minmax(230px, 1fr) auto; align-items: baseline; gap: 8px; min-height: 40px;
   padding: 6px 10px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 13px; color: var(--foreground); cursor: pointer; }
 .vna-replace-menu > button:hover, .vna-replace-menu > button:focus-visible, .vna-replace-menu > button.on { background: var(--bg-green-3); }
 .vna-replace-menu > button .machine-muted { font-size: 12px; }
 .vna-replace-cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vna-chain-article { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.vna-chain-ident { font-size: 12px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vna-chain-ident { font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.vna-chain-labelrow { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 
 .vna-act-view { margin-left: auto; }
 .vna-view-switch { display: grid; justify-items: end; gap: 4px; }

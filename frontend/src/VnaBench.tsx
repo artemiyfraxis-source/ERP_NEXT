@@ -1602,8 +1602,8 @@ function BenchChain({ session, target, targetCard, plan, fixtures, suggested, lo
     </div>;
   };
   const adapterBox = (box: ChainBox, count: number) => <div className="vna-chain-box" key={`${box.side}-${box.id}-${box.index}`}>
-    <span className="vna-chain-label">Переход</span>
-    <IdentHead number={box.number} ident={box}>{replace(box, count)}</IdentHead>
+    <span className="vna-chain-label vna-chain-labelrow">Переход{replace(box, count)}</span>
+    <IdentHead number={box.number} ident={box} />
     {identLine(box) && <span className="vna-chain-ident">{identLine(box)}</span>}
     <span className="vna-chain-text">{box.text}</span>
     {box.auto && <span className="vna-chip" data-tone="ok">подобран по разъёмам</span>}
@@ -1614,6 +1614,10 @@ function BenchChain({ session, target, targetCard, plan, fixtures, suggested, lo
   };
   const arrow = (direction: "→" | "←") => <span className="vna-chain-arrow" aria-hidden="true">{direction}</span>;
   const itemTitle = target.kind === "instrument" ? `${target.number} · ${target.name}` : target.kind === "adhoc" ? adhocName(target) : `${unitName(target)} · ${target.name}`;
+  // Зав. № СИ уже в шапке карточки — здесь только артикул и ГРН (из ответа сервера, до замера — из реестра СИ).
+  const itemCard = target.kind === "instrument" ? fixtures?.find((card) => card.id === target.instrument_id) : undefined;
+  const itemIdent = target.kind === "instrument"
+    ? { article: targetCard?.article || itemCard?.article || "", grn: targetCard?.grn || itemCard?.warehouse_grn || "" } : null;
   const parts: ReactNode[] = [<div className="vna-chain-port" key="p1"><b>Порт 1</b><span>ВАЦ</span></div>];
   const push = (node: ReactNode, direction: "→" | "←", key: string) => { if (node) parts.push(<span key={`a-${key}`} className="vna-chain-step">{arrow(direction)}{node}</span>); };
   push(cable(1), "→", "c1");
@@ -1621,9 +1625,7 @@ function BenchChain({ session, target, targetCard, plan, fixtures, suggested, lo
   push(<div className="vna-chain-box vna-chain-item">
     <span className="vna-chain-label">Изделие · {target.kind === "instrument" ? "сторона 1 ↔ сторона 2" : "сторона А ↔ сторона Б"}</span>
     <b>{itemTitle}</b>
-    {target.kind === "instrument" && (targetCard?.article || target.serial_number || targetCard?.grn)
-      && <span className="vna-chain-ident">{[targetCard?.article, identLine({ serial_number: target.serial_number, grn: targetCard?.grn })]
-        .filter(Boolean).join(" · ")}</span>}
+    {(itemIdent?.article || itemIdent?.grn) && <span className="vna-chain-ident">{[itemIdent.article, itemIdent.grn ? `ГРН ${itemIdent.grn}` : ""].filter(Boolean).join(" · ")}</span>}
   </div>, "→", "item");
   const rightShown = [...right].reverse();
   if (rightShown.length) rightShown.forEach((box) => push(adapterBox(box, right.length), "←", `r${box.index}`)); else push(empty("right"), "←", "r");
