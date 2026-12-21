@@ -232,7 +232,8 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const short = etkShortSteps(operation, generator);
   const checks = etkCheckRows(operation, undefined, generator);
   const handoff = etkHandoff(operation, document);
-  const time = etkStationTime(operation);
+  // Экран «У станка» — точное время резки («3,5 с») и «на отрез» / «на партию (по скорости станка)»; печать листа — как была (L17).
+  const time = etkStationTime(operation, { exact: true });
   const pf = etkOperationPf(document, operation, number);
   const edited = obj(operation.edited);
   const source = etkCardSourceNote(operation as EtkCardSourceFields);
