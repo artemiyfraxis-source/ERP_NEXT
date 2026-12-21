@@ -61,10 +61,12 @@ function resultCell(check: RegistryItem["checks"][CheckKind]): ReactNode {
 
 /** «Сдано на ГП · без ОТК» / «Отгружено · без ОТК»: склад взял изделие без решения ОТК — принятым оно не считается. */
 const statusText = (row: RegistryItem) => row.no_qc ? `${row.status} · без ОТК` : row.status;
+/** ЭТК задания не прочитана: паспорт не выпускается (сервер, `passport_reason`), полный текст — в подсказке и окне изделия. */
+const ETK_UNREAD_SHORT = "ждёт: ЭТК не прочитана";
 /** Паспорт изделия словами — по состоянию с сервера (одно правило с окном изделия ОТК, здесь не выводится заново). */
 export function passportText(row: RegistryItem): string {
   if (row.passport) return `выдан ${formatDay(row.passport.issued_at)}${row.passport.version > 1 ? ` · вер. ${row.passport.version}` : ""}`;
-  if (row.passport_state === "waiting") return "ждёт замера КСВН";
+  if (row.passport_state === "waiting") return row.passport_reason === "ETK_UNREAD" ? ETK_UNREAD_SHORT : "ждёт замера КСВН";
   if (row.passport_state === "ready") return "можно выпустить";
   return "";
 }
@@ -110,7 +112,7 @@ export const passportColumn: DataColumn<RegistryItem> = { key: "passport", title
       {row.passport.public_url && <a className="link-button" href={row.passport.public_url} target="_blank" rel="noopener noreferrer" onClick={stop}>Открыть</a>}
       {row.passport.version > 1 && <span className="muted">вер. {row.passport.version}</span>}
     </span>
-    : row.passport_state === "waiting" ? <span className="tone-warn" title={row.vswr_gap || undefined}>ждёт замера КСВН</span>
+    : row.passport_state === "waiting" ? <span className="tone-warn" title={row.vswr_gap || undefined}>{passportText(row)}</span>
       : row.passport_state === "ready" ? <span className="muted" title="ОТК приняло изделие; паспорт печатается из окна изделия">можно выпустить</span>
         : empty };
 export const dateColumn: DataColumn<RegistryItem> = { key: "date", title: "Дата", hint: "Решение ОТК, без него — последний замер, без него — запуск задания",

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { KbCardWindow, excelName, itemColumns, itemsCountText, type KbLoader } from "./RegistryKbCard";
+import { KbCardWindow, excelName, itemColumns, itemsCountText, passportText, type KbLoader } from "./RegistryKbCard";
 import type { KbCard, KbPlan, KbQuery, RegistryGroup, RegistryItem } from "./productionRegistryApi";
 
 afterEach(() => {
@@ -230,4 +230,10 @@ it("names the Excel file by КБ, period and selection, and refuses a file when 
   fireEvent.click(dialog.getByRole("button", { name: "Excel" }));
   expect(await dialog.findByText("Данные менялись во время выгрузки — повторите")).toBeInTheDocument();
   expect(clicked).not.toHaveBeenCalled();
+});
+
+it("a passport waiting for an unread ETK says so in the row, not «ждёт замера КСВН»", () => {
+  const row = { passport: null, passport_state: "waiting", passport_reason: "ETK_UNREAD", vswr_gap: "ЭТК задания не прочитана" } as unknown as RegistryItem;
+  expect(passportText(row)).toBe("ждёт: ЭТК не прочитана");
+  expect(passportText({ ...row, passport_reason: "VSWR" })).toBe("ждёт замера КСВН");
 });

@@ -532,3 +532,53 @@ def test_withheld_in_one_batch_answers_like_task_by_task(api, only_page):
         assert set(unread) == only and set(unread.values()) == {qc_items_api.ETK_UNREAD}
     finally:
         coax_vswr_api._task_etk = original
+
+
+def _etk_reader(case):
+    """Подмена `coax_vswr_api._task_etk` для случаев (а)–(г) `otk_sample.read_task_etk` без техкарт в базе."""
+    from sqlalchemy.exc import OperationalError
+
+    from tests.production.test_qc_items import COAX
+    from tests.workflows.test_coax_vswr_api import NORM
+
+    card = {"techcard_id": str(uuid4()), "item_index": "КБ33", "product_name": "Кабель ВЧ", "revision": 1,
+            "current_revision": 1, "fallback": None}
+    none = {"techcard_id": None, "item_index": "", "product_name": "", "revision": None, "current_revision": None, "fallback": None}
+    coax = {"operations": [{"code": "CUT_COAX"}], "build_config": {"coax": COAX["coax"]}, "coaxVswrNorm": NORM}
+    harness = {"operations": [{"code": "CUT"}], "build_config": {"ops": []}}
+
+    def read(_techcards, task):
+        if case == "unread":
+            raise OperationalError("SELECT techcards", {}, Exception("база техкарт не отвечает"))
+        if case == "no_card":
+            return {}, none, None
+        return (coax if case == "vswr" else harness), card, None
+    return read
+
+
+@pytest.mark.parametrize("case", ["vswr", "no_vswr", "unread", "no_card"])
+def test_each_etk_case_answers_the_same_in_one_batch_and_task_by_task(api, monkeypatch, case):
+    """QC-ETK-UNREAD на PostgreSQL: случаи (а)–(г) `read_task_etk` — пакет (`_withheld_batch`) равен чтению задание за
+    заданием; (в) держит каждое изделие с `ETK_UNREAD`, остальные случаи эту причину не дают никогда."""
+    from app.workflows.otk_sample import read_task_etk
+
+    with Session(api.db) as session:
+        _big_kb(session, "КБ34", 2, 20, 3400)
+        ids = set(session.scalars(select(ProductionSerialRow.id).join(ProductionTaskRow, ProductionTaskRow.id == ProductionSerialRow.task_id)
+                                  .where(ProductionTaskRow.item.in_(("КБ34", "КБ4")))))
+        task_ids = set(session.scalars(select(ProductionTaskRow.id).where(ProductionTaskRow.item.in_(("КБ34", "КБ4")))))
+        some = session.get(ProductionTaskRow, next(iter(task_ids)))
+        assert some.techcard_id is None   # задания строками, без карточки: (г) — «нет карточки», а не «не прочитана»
+    factory = lambda: SqlAlchemyProductionReadUnitOfWork(sessionmaker(api.db, expire_on_commit=False))  # noqa: E731
+    techcards = lambda: None  # noqa: E731 — подменённое чтение ЭТК базу техкарт не открывает
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", _etk_reader(case))
+    expected = {"vswr": "ETK_VSWR", "no_vswr": "ETK_NO_VSWR", "unread": "ETK_UNREAD", "no_card": "ETK_NO_CARD"}[case]
+    assert read_task_etk(techcards, some).code == expected
+    batch = qc_items_api.withheld_serials(factory, techcards, task_ids, ids)
+    assert batch == qc_items_api._withheld_by_task(factory, techcards, task_ids, ids), case
+    if case == "unread":
+        assert set(batch) == ids and set(batch.values()) == {qc_items_api.ETK_UNREAD}
+    else:
+        assert qc_items_api.ETK_UNREAD not in batch.values()
+    if case in ("vswr", "no_card"):
+        assert batch   # задания мерят: принятые без своего годного замера держатся

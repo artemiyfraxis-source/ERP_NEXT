@@ -126,7 +126,7 @@ export interface QcItemLink { serial_id: string; short: string }
 export interface QcItemCard {
   item: QcBoardItem & {
     task: QcTaskRef;
-    etk: { item_index: string; product_name: string; revision: number | null; current_revision: number | null };
+    etk: { item_index: string; product_name: string; revision: number | null; current_revision: number | null; case?: string; unread?: string };
     handed_at: string | null;
     status: string;
     can_check: boolean;
@@ -136,6 +136,8 @@ export interface QcItemCard {
     passport_issued_at?: string | null;
     /** ОТК решило, но паспорта нет: замер КСВН, которого требует ЭТК, не годен или не сделан — причина текстом; "" — нет причины. */
     vswr_gap?: string;
+    /** ЭТК задания не прочитана: текст для окна (паспорта нет, «Годно» сервер не примет); "" — прочитана. */
+    etk_unread?: string;
     blocked: string;
     state_label: string;
     /** Образец выборки ОТК (его проверяют); остальные изделия партии принимаются по образцу. */
