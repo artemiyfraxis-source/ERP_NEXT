@@ -404,7 +404,10 @@ def stand_state(uow, row, now: datetime) -> dict:
 
     today, top, model = _context(row, now)
     ids = [one.instrument_id for links in stand["ports"].values() for one in links]
-    adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top, model=model)
+    try:
+        adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top, model=model)
+    except Exception:   # noqa: BLE001 — the screen polls every 2 s: a file that cannot be judged never breaks it
+        adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), files=False)
     sides = [PortSide(port=p, plane=None, item=None, declared=stand["ports"][p]) for p in (1, 2)]
     problems: dict[tuple[int, int], list[str]] = {}
     for refusal in validate_declared(sides, list(adapters.values())):
