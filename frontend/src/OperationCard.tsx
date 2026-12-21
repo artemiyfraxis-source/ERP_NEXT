@@ -97,8 +97,9 @@ function ParamRow({ field, draft, onChange, equipment, error }: { field: OpField
 
 function ParamGroup({ group, draft, onChange, equipment, errors, children }: { group: OpGroup; draft?: Fields; onChange?: (key: string, value: string) => void; equipment?: EquipmentOptions; errors?: Record<string, string>; children?: ReactNode }) {
   const main = ["ident", "equip", "norms"].includes(group.id);
-  // Код операции — в шапке карточки под названием: в просмотре второй раз не повторяется.
-  const rows = draft ? group.fields : group.fields.filter((field) => field.label !== "Код" && (main || field.keep || hasValue(field.value)));
+  // Код операции — в шапке карточки (и в шапке правки) под названием: в параметрах второй раз не повторяется (он не правится).
+  const fields = group.fields.filter((field) => field.label !== "Код");
+  const rows = draft ? fields : fields.filter((field) => main || field.keep || hasValue(field.value));
   if (!rows.length) return null;
   return <div className="op-group" role={group.title ? "group" : undefined} aria-label={group.title || undefined}>{group.title && <h5>{group.title}</h5>}<dl>{rows.map((field) => <ParamRow key={field.key} field={field} draft={draft} onChange={onChange} equipment={equipment} error={errors?.[field.label]} />)}</dl>
     {children}
