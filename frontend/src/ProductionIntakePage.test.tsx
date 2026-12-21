@@ -419,6 +419,26 @@ describe("доска по стадиям", () => {
     expect(button).toHaveFocus();
   });
 
+  it("INT-12/INT-10: у отгруженной нет «Действия…» — редкие действия в «⋯» окна; «Уже отгружена…» стало «Отметить отгруженной без данных…»", async () => {
+    const admin = { ...base, roles: ["admin"], access_level: "admin", permissions: { shipping: "edit" as const, shipping_goods: "edit" as const } };
+    shipments = SHIPMENTS();
+    await load(admin as Principal);
+    const shipped = cardsIn("Отгружено").find((item) => item.textContent!.includes("533К.11"))!;
+    const shippedMenu = within(shipped).queryByRole("button", { name: /^Ещё действия/ });
+    if (shippedMenu) { fireEvent.click(shippedMenu); expect(within(shipped).queryByRole("menuitem", { name: "Действия…" })).toBeNull(); }
+    const packed = cardsIn("Упаковано").find((item) => item.textContent!.includes("828К."))!;
+    fireEvent.click(within(packed).getByRole("button", { name: /^Ещё действия/ }));
+    expect(within(packed).queryByRole("menuitem", { name: "Уже отгружена…" })).toBeNull();
+    fireEvent.click(within(packed).getByRole("menuitem", { name: "Отметить отгруженной без данных…" }));
+    expect(await screen.findByRole("heading", { name: /^Отметить отгруженной без данных · / })).toBeInTheDocument();
+    cleanup(); stub(); shipments = SHIPMENTS();
+    await load(admin as Principal);
+    fireEvent.click(cardsIn("Отгружено").find((item) => item.textContent!.includes("533К.11"))!);
+    const win = await screen.findByRole("dialog", { name: /^Карточка / });
+    fireEvent.click(within(win).getByRole("button", { name: /^Ещё действия/ }));
+    expect(within(win).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Печать PL", "Печать DN", "Печать этикеток коробов", "Исправить историю…", "Откатить отгрузку…"]);
+  });
+
   it("ни прогноза, ни срока: ни на карточках «Производства», ни в окне карточки", async () => {
     forecast = { "591К.3": { ready: "2026-11-20", status: "не успевает", slack_days: -8 } };
     await load();

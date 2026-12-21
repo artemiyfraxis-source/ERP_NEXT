@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { shippingApi } from "./api";
 import { QualityChip } from "./GrnFields";
-import { GrnLink } from "./IntakeBoardView";
+import { CardMenu, GrnLink, type MenuItem } from "./IntakeBoardView";
+import { Banners, BoxesEditor, NoUpdWindow, onlyUpdBlocks, readyToShip, ShipWithoutDataWindow, useMutate, useShipmentPrint } from "./ShipmentCard";
 import { IntakeProjectBlocks, type DeliveryGroup } from "./IntakeProjectBlocks";
 import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
 import { updLabel } from "./ShipmentData";
@@ -34,7 +36,48 @@ export function focusOf(action: CardAction, shipment: DispatchShipment | undefin
   return FOCUS_OF[action.id] ?? (action.id === "fill" && shipment ? firstGapField(shipment) : null);
 }
 
+/** `canRollback` — руководитель: откат приёмки, откат отгрузки и «Отметить отгруженной без данных» (один гейт). */
 export interface WindowRights { canEdit: boolean; canHistory: boolean; canWarehouse: boolean; canRollback: boolean }
+
+/** Редкие действия отправки, открытые из «⋯» окна: перевыпуск и откат — на месте тела окна, остальные — своим окном. */
+type Rare = "reissue" | "rollback" | "bare" | "noupd";
+const SHIPPABLE = ["Собрана", "Упакована"];
+const SHIPPED = ["Отгружена", "Закрыта"];
+
+/** «⋯» окна отправки (INT-12): печать, перевыпуск, без УПД / без данных, история, откат — каждое по явному клику. */
+function ShipmentMenu({ shipment, rights, title, open, onHistory, onPrintError }: {
+  shipment: DispatchShipment; rights: WindowRights; title: string; open: (rare: Rare) => void; onHistory: () => void; onPrintError: (text: string) => void;
+}) {
+  const { print, printLabels, printError, canPrintDocs, dnGaps } = useShipmentPrint(shipment);
+  useEffect(() => { if (printError) onPrintError(printError); }, [printError]); // eslint-disable-line react-hooks/exhaustive-deps
+  const got = shipment.lines.some((line) => num(line.picked) > 0);
+  const shipped = SHIPPED.includes(shipment.status);
+  const items: MenuItem[] = [];
+  if (got && canPrintDocs && shipment.pl_number) items.push({ label: "Печать PL", run: () => void print("pl") });
+  if (got && canPrintDocs && shipment.dn_number) items.push({ label: dnGaps.length ? `Печать DN — не хватает: ${dnGaps.join(", ")}` : "Печать DN", disabled: dnGaps.length > 0, run: () => void print("dn") });
+  if (got && shipment.pl_number) items.push({ label: "Печать этикеток коробов", run: () => void printLabels() });
+  if (rights.canEdit && got && shipment.pl_number && (["Новая", ...SHIPPABLE].includes(shipment.status) || shipment.status === "Отгружена")) items.push({ label: "Перевыпустить PL/DN…", run: () => open("reissue") });
+  if (rights.canWarehouse && onlyUpdBlocks(shipment)) items.push({ label: "Разрешить отгрузку без УПД…", run: () => open("noupd") });
+  if (rights.canRollback && got && SHIPPABLE.includes(shipment.status) && !readyToShip(shipment) && shipment.missing_ship.length > 0) items.push({ label: "Отметить отгруженной без данных…", run: () => open("bare") });
+  if (rights.canHistory && shipped) items.push({ label: "Исправить историю…", run: onHistory });
+  if (rights.canRollback && shipped) items.push({ label: "Откатить отгрузку…", run: () => open("rollback") });
+  return <CardMenu items={items} label={title} />;
+}
+
+/** Откат отгрузки: причина обязательна, без неё кнопка недоступна (как было в «Действия…»). */
+function RollbackForm({ shipment, title, busy, mutate, done }: { shipment: DispatchShipment; title: string; busy: boolean; mutate: ReturnType<typeof useMutate>["mutate"]; done: () => void }) {
+  const [reason, setReason] = useState("");
+  const send = () => {
+    if (!reason.trim()) return;
+    void mutate(`unship:${shipment.id}`, () => shippingApi.unship(shipment.id, shipment.version, reason.trim()), `Отгрузка откатена: ${title} снова на складе, упакована`)
+      .then((saved) => { if (saved) done(); });
+  };
+  return <div className="ship-rollback" role="group" aria-label={`Откат отгрузки ${title}`}>
+    <label>Причина отката<input aria-label={`Причина отката ${title}`} maxLength={2000} placeholder="например: нажали «Отгрузить» по ошибке, груз на складе" value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+    <button type="button" className="danger" disabled={busy || !reason.trim()} onClick={send}>Откатить в «Упакована»</button>
+    <button type="button" className="secondary" onClick={done}>Не откатывать</button>
+  </div>;
+}
 
 function Step({ index, title, done, value, button }: { index: number; title: string; done: boolean; value?: ReactNode; button?: ReactNode }) {
   return <li className={`board-step${done ? " is-done" : ""}`} data-step={title}>
@@ -73,6 +116,9 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const [editing, setEditing] = useState<{ kind: "delivery"; items: string[] } | { kind: "plan" } | null>(null);
   const startDelivery = (items: string[]) => setEditing(deliveryItems.some((item) => items.includes(item.item_index)) ? { kind: "delivery", items } : { kind: "plan" });
   const [positionsOpen, setPositionsOpen] = useState(true);
+  const [rare, setRare] = useState<Rare | null>(null);
+  // Свои баннеры: окно лежит поверх страницы, её сообщений не видно.
+  const { busy: rareBusy, error: rareError, notice: rareNotice, mutate, setError: setRareError } = useMutate(onReload ?? (() => undefined));
   const takeable = card.column === "production" && card.group !== "waiting" && rights.canWarehouse ? card.started.filter((kb) => piecesReady(kb) > 0 || num(kb.remaining) > 0) : [];
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(takeable.filter((kb) => piecesReady(kb) > 0).map((kb) => kb.item_index)));
   const toggle = (index: string) => setChosen((current) => { const next = new Set(current); if (!next.delete(index)) next.add(index); return next; });
@@ -108,6 +154,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     <div><h2>{title}</h2></div>
     <div className="board-window-actions">
       {shipment && <StatusChip status={shipment.status} />}
+      {shipment && <ShipmentMenu shipment={shipment} rights={rights} title={title} open={setRare} onHistory={() => onHistory(shipment)} onPrintError={setRareError} />}
       <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={guardedClose}>×</button>
     </div>
   </header>;
@@ -164,15 +211,32 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
 
   const gaps = shipmentGaps(shipment);
   const picked = shipment.lines.filter((line) => num(line.picked) > 0);
+  // Строка без набранного, но с недобором — тоже позиция: заказали, а не набрали ни штуки.
+  const lines = shipment.lines.filter((line) => num(line.picked) > 0 || num(line.shortage) > 0);
   const active = ["Собрана", "Упакована"].includes(shipment.status) && rights.canEdit;
   const updMissing = Boolean(updGapAction(shipment)) || gaps.some((gap) => UPD_WORDS.includes(gap));
   const updAction = updGapAction(shipment);
   const items = [...new Map(picked.map((line) => [line.item_index, line])).values()];
   const track = (shipment.track_number ?? "").trim();
   const trackNeeded = needsTrack(shipment);
+  // INT-07: недобор виден в окне — «заказано · набрано · недобор» по строкам и итог в заголовке позиций.
+  const shortage = [...shipment.lines.reduce((totals, line) => num(line.shortage) > 0 ? totals.set(line.unit, (totals.get(line.unit) ?? 0) + num(line.shortage)) : totals, new Map<string, number>())]
+    .map(([unit, quantity]) => `${formatNumber(Math.round(quantity * 100) / 100)}${NBSP}${unit}`).join(" · ");
+  const closeRare = () => setRare(null);
+  const allBusy = busy || Boolean(rareBusy);
+  if (rare === "reissue" || rare === "rollback") return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
+    {head}
+    <Banners error={rareError} notice={rareNotice} />
+    {rare === "reissue"
+      ? <BoxesEditor shipment={shipment} busy={rareBusy || (busy ? "page" : "")} mutate={mutate} onDone={closeRare} />
+      : <RollbackForm shipment={shipment} title={title} busy={allBusy} mutate={mutate} done={closeRare} />}
+  </section></div></PageWindow>;
   return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
     {head}
     {leaveWindow}
+    <Banners error={rareError} notice={rareNotice} />
+    {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship} mutate={mutate} close={closeRare} />}
+    {rare === "noupd" && <NoUpdWindow shipment={shipment} mutate={mutate} close={closeRare} />}
     <ol className="board-steps" aria-label="Документы по порядку">
       <Step index={1} title="PL" done={Boolean(shipment.pl_number)} value={docLink(shipment, "pl")}
         button={active ? <button type="button" className="secondary small" disabled={busy} onClick={() => onAction(card, { id: "make-pl", label: "Сформировать PL" })}>Сформировать PL</button> : undefined} />
@@ -187,11 +251,14 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     </ol>
     <div className="board-positions">
       <button type="button" className="intake-fold" aria-expanded={positionsOpen} onClick={() => setPositionsOpen(!positionsOpen)}>
-        <span aria-hidden="true">{positionsOpen ? "▾" : "▸"}</span> Позиции ({picked.length})</button>
+        <span aria-hidden="true">{positionsOpen ? "▾" : "▸"}</span> Позиции ({lines.length}){shortage && <span className="tone-warn"> · недобор {shortage}</span>}</button>
       {positionsOpen && <div className="board-table-wrap"><table className="board-table">
-        <thead><tr><th>КБ</th><th>Наименование</th><th>ГРН</th><th className="num">Количество</th></tr></thead>
-        <tbody>{picked.map((line) => <tr key={line.id}><td className="bt-kb">{card.project.includes("+") ? `${line.project} ` : ""}{line.item_index}</td><td className="bt-name">{line.name}</td>
-          <td data-label="ГРН">{lineGrns(line).length ? lineGrns(line).map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}{print(grn)}</Fragment>) : dash}</td><td className="num" data-label="Количество">{formatNumber(num(line.picked))}{NBSP}{line.unit}</td></tr>)}</tbody>
+        <thead><tr><th>КБ</th><th>Наименование</th><th>ГРН</th><th className="num">Заказано</th><th className="num">Набрано</th><th className="num">Недобор</th></tr></thead>
+        <tbody>{lines.map((line) => <tr key={line.id}><td className="bt-kb">{card.project.includes("+") ? `${line.project} ` : ""}{line.item_index}</td><td className="bt-name">{line.name}</td>
+          <td data-label="ГРН">{lineGrns(line).length ? lineGrns(line).map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}{print(grn)}</Fragment>) : dash}</td>
+          <td className="num" data-label="Заказано">{num(line.requested) > 0 ? `${formatNumber(num(line.requested))}${NBSP}${line.unit}` : dash}</td>
+          <td className="num" data-label="Набрано">{num(line.picked) > 0 ? `${formatNumber(num(line.picked))}${NBSP}${line.unit}` : dash}</td>
+          <td className={num(line.shortage) > 0 ? "num tone-warn" : "num"} data-label="Недобор">{num(line.shortage) > 0 ? `${formatNumber(num(line.shortage))}${NBSP}${line.unit}` : dash}</td></tr>)}</tbody>
       </table></div>}
     </div>
     <IntakeShipmentInfo shipment={shipment} gaps={gaps} rights={{ canEdit: rights.canEdit, canHistory: rights.canHistory }}
