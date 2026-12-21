@@ -14,3 +14,5 @@
 .rf-row-repeated td { background: var(--warn-soft); }
 .rf-row-repeated td:first-child { box-shadow: inset 3px 0 0 var(--warn-border); }
 .rw-legend { margin: 0 0 8px; color: var(--muted-foreground); font-size: 12px; }
+/* the star stays on the caption line: a form label is a grid in styles.css, here it is one line of text (REF-05) */
+.rw-label > label { display: block; }
