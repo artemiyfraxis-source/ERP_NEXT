@@ -242,7 +242,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   const sourceReady = !hasSource || Boolean(incoming);
   const otkHandled = useRef("");
   /** Ссылка на ВАЦ (`tab=vna` / `otk_serial`), а прибора в реестре нет: страница говорит об этом, а не молча уходит в список. */
-  const [noAnalyser, setNoAnalyser] = useState(false);
+  const [analyserLink, setAnalyserLink] = useState(false);
   const wantsBench = useRef(urlParam("tab") === "vna" || Boolean(urlParam("otk_serial").trim()));
   const [chosen, setView] = useState<View | null>(initialView ?? (wantsBench.current ? "equipment" : null));
   useEffect(() => {
@@ -299,12 +299,14 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
     if (freshLink) otkHandled.current = otkSerial!;
     const row = rows.find((item) => drivesBench(item, benchNumber)) ?? rows.find((item) => item.vna === "s2vna");
     setOpen(row ?? (benchNumber ? "bench" : null));
-    setNoAnalyser(!row && !benchNumber);
+    setAnalyserLink(true);
   }, [data, benchNumber, rows, otkSerial]);
   // Открытая карточка Planar держит `&tab=vna` в адресе — её можно сохранить закладкой.
   const opened = equipment ? (sourceReady ? rows.find((row) => row.equipment_id === equipment) ?? null : null)
     : hasSource ? null : open === "bench" ? null : open && (rows.find((row) => row.key === open.key) ?? open);
   const benchOpen = open === "bench" || opened?.vna === "s2vna";
+  // Ни одного анализатора (ни S2VNA, ни Arinst) агенты не видят и рабочее место ВАЦ не отвечает; пропадает, когда прибор появился.
+  const noAnalyser = analyserLink && !opened && !benchNumber && !rows.some((row) => row.vna);
   useEffect(() => {
     const url = new URL(window.location.href);
     if ((url.searchParams.get("tab") === "vna") === benchOpen) return;
@@ -341,7 +343,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   return <section className="page machines-page">
     <header className="page-head"><h1>Оборудование</h1></header>
     {routeError && <div className="error-banner" role="alert">{routeError}</div>}
-    {noAnalyser && !opened && <p className="warning-inline" role="status">Анализатор не подключён: в реестре СИ нет действующего ВАЦ с программой — заведите его в «Средствах измерений» или загрузите замер файлом.</p>}
+    {noAnalyser && <p className="warning-inline" role="status">Анализатор не подключён: в реестре СИ нет действующего ВАЦ с программой — заведите его в «Средствах измерений» или загрузите замер файлом.</p>}
     {hasSource && resolved?.route !== route && <p className="empty">Проверка задания…</p>}
     {equipment && sourceReady && data && !opened && <p className="error-banner" role="alert">Станок из ссылки не найден — откройте инструкцию заново</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}

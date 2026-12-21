@@ -563,3 +563,12 @@ it("the old «ОТК → ВАЦ» link without an analyser in the registry says 
   render(<MachinesPage canQuality />);
   expect(await screen.findByText(/Анализатор не подключён: в реестре СИ нет действующего ВАЦ с программой/)).toBeTruthy();
 });
+
+it("the «no analyser» banner is not shown when an Arinst analyser is known, and goes away when one appears", async () => {
+  window.history.replaceState({}, "", "/?section=machines&tab=vna");
+  const ARINST: MachineRow = { ...PLANAR, key: "device:arinst", inventory: "СИ.001", vna: "arinst" };
+  machines([], [OB019, ARINST]);
+  render(<MachinesPage canQuality />);
+  await screen.findByText("СИ.001");
+  expect(screen.queryByText(/Анализатор не подключён: в реестре СИ/)).toBeNull();
+});

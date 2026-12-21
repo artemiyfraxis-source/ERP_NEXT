@@ -548,3 +548,69 @@ def test_a_sample_measured_only_after_its_rework_asks_to_measure_the_item(produc
     assert refused.status_code == 409, refused.text
     assert (f"образец выборки {first['factory_number']}: замер первой попытки отсутствует, измерьте изделие"
             in refused.json()["detail"])
+
+
+# --- вкладка «Паспорта»: решение ОТК по изделию (Q9), по настоящему реестру `passport_register` ------------------------
+
+
+def _set_serial_status(serial_id, status):
+    from app.modules.production.infrastructure import ProductionSerialRow
+
+    with app.state.production_uow_factory() as uow:
+        uow.session.get(ProductionSerialRow, UUID(serial_id)).status = status
+        uow.commit()
+
+
+def test_the_passports_tab_follows_reject_rework_and_acceptance_again(production_api):  # noqa: F811
+    """«На доработку» — «На доработке» (не «не измерено»); после доработки, нового годного замера и «Годен» — паспорт
+    готов; «Допускается» («как есть») с годным замером — паспорт, не «брак»; выданный паспорт «Брак» не отнимает (второй тест)."""
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ61"), key="tab-rework", quantity=2)
+    _hand(task, 2)
+    caliper, analyser = _caliper(client), _instrument(client)
+    first, second = (_item(_task_card(client, task), position) for position in (1, 2))
+    assert _upload(client, task, analyser, BAD, 1, "sn1.csv").status_code == 200
+    reworked = _decide(client, first["serial_id"], _card(client, first["serial_id"])["item"]["version"], "rework", reason="перепаять разъём")
+    assert reworked.status_code == 200, reworked.text
+    shown = _tab(client, first["factory_number"])   # изделие у монтажника до «Сдать после доработки»
+    assert shown["status"] == "rework" and shown["pdf_url"] == "" and shown["reason"] != "не измерено"
+    _at(1)
+    _as({"myops": "edit", "production": "edit"}, name="Мастер")
+    assert client.post(f"/api/production/my/serials/{first['serial_id']}/rework-done").status_code == 200
+    _as(QUALITY)
+    _at(2)
+    assert _upload(client, task, analyser, GOOD, 1, "sn1-after.csv").status_code == 200
+    done = _accept(client, first["serial_id"], caliper)
+    assert done.status_code == 200, done.text
+    accepted = _tab(client, first["factory_number"])
+    assert accepted["status"] in ("ready", "accepted_open_box") and accepted["pdf_url"]
+    # Второе изделие: брак без выданного паспорта — «Не принято ОТК», не «не измерено».
+    _set_serial_status(second["serial_id"], "Брак")
+    refused = _tab(client, second["factory_number"])
+    assert refused["status"] == "rejected" and refused["pdf_url"] == ""
+
+
+def test_a_conceded_item_keeps_its_passport_on_the_tab(production_api):  # noqa: F811
+    """«Допускается» («Использовать как есть») после годного замера — паспорт (не «брак»); выдача — «Выдан»."""
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ62"), key="tab-conceded", quantity=1)
+    _hand(task, 1)
+    caliper, analyser = _caliper(client), _instrument(client)
+    item = _item(_task_card(client, task), 1)
+    serial_id = item["serial_id"]
+    rejected = _decide(client, serial_id, _checked(client, serial_id, caliper), "reject",
+                       defect_character="Трубка-маркер", defect_description="вмятины от роликов")
+    assert rejected.status_code == 200, rejected.text
+    _minor_defect(serial_id)
+    assert _upload(client, task, analyser, GOOD, 1, "sn1.csv").status_code == 200
+    assert _tab(client, item["factory_number"])["status"] == "rejected"   # брак, замер есть — «Не принято ОТК»
+    assert _dispose(client, serial_id, "Акт 09.12-2").status_code == 200
+    conceded = _tab(client, item["factory_number"])
+    assert conceded["status"] in ("ready", "accepted_open_box", "issued") and conceded["pdf_url"]
+    assert _pdf(client, task, 1).status_code == 200   # первая выдача PDF кладёт паспорт в архив
+    assert _tab(client, item["factory_number"])["status"] == "issued"
+    # Выданный паспорт остаётся «Выдан», даже если изделие потом помечено браком (архив не теряется).
+    _set_serial_status(serial_id, "Брак")
+    assert _tab(client, item["factory_number"])["status"] == "issued"

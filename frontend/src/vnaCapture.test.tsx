@@ -621,3 +621,10 @@ it("does not take an accessory with «ВАЦ» in its name for an analyser, but 
   expect(within(select).queryByText(/Кабель/)).not.toBeInTheDocument();
   expect(within(select).getByText(/СИ\.020/)).toBeInTheDocument();
 });
+
+it("in the flow opens the capture window when the instrument registry arrives after mount", async () => {
+  const { rerender } = render(<VnaCapture instruments={[]} onFile={vi.fn()} onBusy={vi.fn()} autoOpen />);
+  expect(screen.queryByRole("dialog", { name: "Снять с ВАЦ" })).toBeNull();
+  rerender(<VnaCapture instruments={[instruments[1]]} onFile={vi.fn()} onBusy={vi.fn()} autoOpen />);
+  expect(await screen.findByLabelText("Средство измерений")).toHaveValue("planar");
+});

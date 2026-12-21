@@ -28,7 +28,7 @@ const CARD: PassportProjectCard = {
       public_url: "", pdf_url: "/api/production/vswr/tasks/t1/serials/2/passport.pdf" },
     { factory_number: "FRX.591К.3.КБ1.3", status: "rejected", reason: "не принято ОТК", issued_at: null, version: null,
       measured_on: "2026-12-01", public_url: "", pdf_url: "" },
-    { factory_number: "FRX.591К.3.КБ1.9", status: "rework", reason: "ждёт сдачи после доработки", issued_at: null, version: null,
+    { factory_number: "FRX.591К.3.КБ1.9", status: "rework", reason: "после доработки — снова в ОТК", issued_at: null, version: null,
       measured_on: null, public_url: "", pdf_url: "" },
     { factory_number: "FRX.591К.3.КБ1.4", status: "unmeasured", reason: "не измерено", issued_at: null, version: null,
       measured_on: null, public_url: "", pdf_url: "" },
@@ -78,7 +78,7 @@ it("opens the project card: КБ, items by factory number, passport state, open 
   expect(within(dialog).getByText("FRX.591К.3.КБ1.5").closest("tr")).toHaveTextContent("Принято, коробка не закрыта");
   const rework = within(dialog).getByText("FRX.591К.3.КБ1.9").closest("tr")!;
   expect(rework).toHaveTextContent("На доработке");
-  expect(rework).toHaveTextContent("ждёт сдачи после доработки");
+  expect(rework).toHaveTextContent("после доработки — снова в ОТК");
   // Причина, повторяющая подпись статуса, не показывается второй раз.
   expect(within(dialog).getByText("FRX.591К.3.КБ1.3").closest("tr")!.textContent!.match(/не принято ОТК/gi)).toHaveLength(1);
   expect(dialog.textContent).not.toContain("ПЗ-");

@@ -147,8 +147,15 @@ function UserVnaCapture({ instruments, onFile, onBusy, disabled = false, childre
   // и окно, смонтированное в том же проходе, лежало бы под родителем (QUALITY-08: «ВАЦ не в сети» было не видно).
   const [opened, setOpened] = useState(false);
   // Нет ВАЦ с программой — окно съёма не открываем (в нём не на что нажать): контролёр загружает замер файлом.
-  useEffect(() => { if (autoOpen && !disabled && configured.length) setOpened(true); }, []);
   const [instrumentId, setInstrumentId] = useState(() => (autoOpen ? preset() : ""));
+  // Реестр приборов мог прийти после монтирования: окно открывается, когда ВАЦ с программой появился (один раз).
+  const autoOpened = useRef(false);
+  useEffect(() => {
+    if (!autoOpen || disabled || !configured.length || autoOpened.current) return;
+    autoOpened.current = true;
+    setInstrumentId((current) => current || preset());
+    setOpened(true);
+  }, [autoOpen, disabled, configured.length]);
   const instrument = configured.find((item) => item.id === instrumentId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

@@ -52,7 +52,7 @@ PASSPORT_STATUSES = (ISSUED, READY, ACCEPTED_OPEN_BOX)
 BORDER_OPEN, BORDER_AWAITING = "open", "awaiting_controller"
 BORDER_REASONS = {BORDER_OPEN: "старый замер «на границе» (до 04.12.2026) — нужен новый замер",
                   BORDER_AWAITING: "старый замер «на границе» (до 04.12.2026), перемер тоже на границе — ждёт решения контролёра"}
-REASONS = {REWORK: "ждёт сдачи после доработки", REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", ACCEPTED_OPEN_BOX: "Принято, коробка не закрыта", BORDER: "на границе — требуется перемер", HELD: HELD_NAME, UNMEASURED: "не измерено",
+REASONS = {REWORK: "после доработки — снова в ОТК", REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", ACCEPTED_OPEN_BOX: "Принято, коробка не закрыта", BORDER: "на границе — требуется перемер", HELD: HELD_NAME, UNMEASURED: "не измерено",
            NO_NUMBER: "номер не выдан", ETK_UNREAD: ETK_UNREAD_TEXT}
 
 
@@ -108,12 +108,12 @@ def _status(item: RegisterItem, witness: VswrWitness | None) -> str:
         return NO_NUMBER
     if item.document is not None:
         return ISSUED
-    # Решение ОТК по изделию — раньше замера: брак и доработка не «не измерено» (паспорт без годного замера не выдаётся).
-    if not (item.conceded and item.item_accepted):
-        if item.status == SerialStatus.DEFECT.value:
-            return REJECTED
-        if item.status == SerialStatus.REWORK.value:
-            return REWORK
+    # Решение ОТК по изделию — раньше замера: брак и доработка не «не измерено». «Допускается» (conceded) и принятое
+    # после доработки уже не «Брак» / «На доработке» в статусе изделия, так что отдельной проверки им не нужно.
+    if item.status == SerialStatus.DEFECT.value:
+        return REJECTED
+    if item.status == SerialStatus.REWORK.value:
+        return REWORK
     if witness is not None and not witness.passes:
         if witness.outcome is None:
             return UNMEASURED
