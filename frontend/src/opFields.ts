@@ -9,14 +9,16 @@ export const OP_SCHEMA_KEYS = new Set(["opNumber", "opName", "tOp", "tPrep", "tM
 export type OpGroupId = "ident" | "equip" | "norms" | "nodes" | "other" | "raw";
 export type OpField = {
   key: string; label: string; value: string; readOnly?: boolean; unit?: string; opType?: boolean; hint?: string;
+  /** Подсказка при наведении на подпись поля (не строка текста в карточке). */
+  tip?: string;
   /** Показывать и пустым (узлы станка «Погонной» операции). */
   keep?: boolean;
 };
-export type OpGroup = { id: OpGroupId; title: string; fields: OpField[]; note?: string };
+export type OpGroup = { id: OpGroupId; title: string; fields: OpField[] };
 
 export const OP_GROUP_TITLES: Record<OpGroupId, string> = {
   ident: "Идентификация", equip: "Оборудование и оснастка", norms: "Нормы времени", nodes: "Узлы станка и ручные работы",
-  other: "Прочее", raw: "Исходные данные расчёта (ERP не использует)",
+  other: "Прочее", raw: "Исходные данные расчёта",
 };
 const ORDER: OpGroupId[] = ["ident", "equip", "norms", "nodes", "other", "raw"];
 const LABEL_ORDER = [
@@ -33,8 +35,8 @@ export const OP_TYPES: Array<{ value: string; hint: string }> = [
 ];
 export const opTypeHint = (type: string) => OP_TYPES.find((item) => item.value === type.trim())?.hint ?? "";
 
-const ROLL_HINT = "Подача провода: время подачи = длина / скорость. В листе подписано «сек/м», считается как м/с.";
-export const NODES_NOTE = "Время — большее из ручных работ (взять + работы + снять ПФ) и машины (ход инструмента × ходов; у погонной ещё длина / прокат).";
+// Пояснения расчёта — подсказкой при наведении, не текстом карточки (walk 21.12, TCT-18).
+const ROLL_TIP = "Подача провода: время подачи = длина / скорость. В листе подписано «сек/м», считается как м/с.";
 
 // Колонки, которые не заполнены ни в одной строке или не несут смысла (владелец 14.10): на экране скрыты.
 const DEAD_EXACT = new Set(["программа", "провод", "разъем", "разъём", "инструкция", "отказы", "полуфабрикат"]);
@@ -62,7 +64,7 @@ function spec(key: string): Spec | null | undefined {
   if (name.startsWith("время операции")) return { group: "norms", label: "Время операции", basisUnit: true };
   if (name.startsWith("время подготовки")) return { group: "norms", label: "Время подготовки", unit: "с" };
   if (name.startsWith("время машины")) return { group: "norms", label: "Время машины", basisUnit: true };
-  if (name.startsWith(NODE_PREFIX.roll)) return { group: "nodes", label: "Скорость проката", unit: "м/с (подача)", hint: ROLL_HINT };
+  if (name.startsWith(NODE_PREFIX.roll)) return { group: "nodes", label: "Скорость проката", unit: "м/с (подача)", tip: ROLL_TIP };
   if (name.startsWith(NODE_PREFIX.tool)) return { group: "nodes", label: "Скорость работы инструмента", unit: "с на ход" };
   if (name.startsWith(NODE_PREFIX.toolOps)) return { group: "nodes", label: "Кол-во операций инструмента", unit: "ходов на шт" };
   if (name.startsWith("время ручных работ для взятия")) return { group: "nodes", label: "Ручные работы: взять ПФ", unit: "с" };
@@ -160,6 +162,14 @@ export function withCycleTimes(fields: Record<string, string>): Record<string, s
   return next;
 }
 
+/** «Время операции» строки, как его видит лист после правки: из циклограммы (`withCycleTimes`), иначе колонка листа или
+ *  `tOp`. Пусто — нормы нет. */
+export function operationSeconds(fields: Record<string, string>): string {
+  const current = withCycleTimes(fields);
+  const key = Object.keys(current).find((item) => !OP_SCHEMA_KEYS.has(item) && norm(item).startsWith("время операции"));
+  return String((key ? current[key] : "") || current.tOp || "").trim();
+}
+
 /** Поля строки по группам. Скрытые (мёртвые колонки, дубли схемы) не возвращаются; пустые группы тоже. */
 export function groupOpFields(fields: Record<string, string>): OpGroup[] {
   const type = Object.entries(fields).find(([key]) => spec(key)?.opType)?.[1] ?? "";
@@ -174,7 +184,7 @@ export function groupOpFields(fields: Record<string, string>): OpGroup[] {
     const group: OpGroupId = found?.group ?? "other";
     const label = found?.label ?? headerLabel(key);
     const field: OpField = {
-      key, value: String(raw ?? ""), label, readOnly: found?.readOnly || (fromCycle && ["Время операции", "Время машины"].includes(label)), opType: found?.opType, hint: found?.hint,
+      key, value: String(raw ?? ""), label, readOnly: found?.readOnly || (fromCycle && ["Время операции", "Время машины"].includes(label)), opType: found?.opType, hint: found?.hint, tip: found?.tip,
       unit: found?.basisUnit ? timeUnit(type) : found?.unit,
       keep: linear && group === "nodes" && !label.startsWith("Ручные") && label !== "Расход на настройку",
     };
@@ -184,7 +194,6 @@ export function groupOpFields(fields: Record<string, string>): OpGroup[] {
   const rank = (field: OpField) => { const at = LABEL_ORDER.indexOf(field.label); return at < 0 ? LABEL_ORDER.length : at; };
   return ORDER.filter((id) => groups.get(id)?.length).map((id) => ({
     id, title: OP_GROUP_TITLES[id], fields: id === "other" || id === "raw" ? groups.get(id)! : [...groups.get(id)!].sort((a, b) => rank(a) - rank(b)),
-    ...(id === "nodes" && groups.get(id)!.some((field) => field.label.startsWith("Ручные")) ? { note: NODES_NOTE } : {}),
   }));
 }
 

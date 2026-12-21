@@ -24,3 +24,22 @@
 .tc-window-views .seg-tabs { margin: 0; }
 .tc-window-pending { color: var(--tone-warn); font-size: 13px; font-weight: 600; }
 .tc-window-pending .link-button { padding: 0; font-size: inherit; }
+
+/* Карточка операции (walk 21.12, L08): шапка — название крупно, код мелко под ним; время и подготовка справа. */
+.tr-head.op-head { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
+.tr-head.op-head.with-act { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+.tr-head.op-head .op-head-title { min-width: 0; }
+.tr-head.op-head .op-head-title h2 { margin: 0; font-size: 18px; line-height: 1.25; overflow-wrap: anywhere; }
+.tr-head.op-head .op-head-title .tr-code { font-size: 12px; }
+.tr-head.op-head b { font-variant-numeric: tabular-nums; }
+@media (max-width: 1048px) { .tr-head.op-head.with-act, .tr-head.op-head { grid-template-columns: 1fr; } }
+/* Отказ сервера по полю параметров — под полем, поле в красной рамке. */
+.op-row.is-invalid input { border-color: var(--tone-danger); }
+.op-row > .op-field-error { grid-column: 1 / -1; margin: -4px 0 6px; color: var(--tone-danger); font-size: 12px; }
+/* Кнопки строки «Сохранить» не переносятся, длинный отказ сжимается рядом с ними. */
+.tc-op-window .tc-bar > button { flex-shrink: 0; white-space: nowrap; }
+.tc-op-window .tc-bar > .tc-error { flex: 1 1 auto; min-width: 0; }
+/* «Где используется»: одно значение для всех ЭТК — строкой над таблицей. */
+.op-usage .op-usage-shared { margin: 0 0 8px; font-size: 13px; }
+/* «Шаг | Контроль» на планшете — 40 px под палец (styles.css даёт 36). */
+@media (pointer: coarse) { .tc-edit .tc-step .tc-kind button, .tc-edit .tc-kind button { min-height: 40px; } }
