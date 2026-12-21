@@ -102,12 +102,6 @@ export const dateColumn: DataColumn<RegistryItem> = { key: "date", title: "Да�
   value: (row) => row.date, exportValue: (row) => formatDay(row.date), render: (row) => <span className="tnum">{formatDay(row.date)}</span> };
 const inspectorColumn: DataColumn<RegistryItem> = { key: "inspector", title: "Контролёр", value: (row) => row.qc?.inspector ?? "", render: (row) => row.qc?.inspector || empty };
 
-/** Раскрытая строка списка — коротко: номер, задание, статус, КСВН (если в плане), контролёр, паспорт, дата. Остальное
- *  (проверки по видам, ЭТК, коробка) — в карточке КБ. */
-export function compactItemColumns(kinds: CheckKind[], plan: KbPlan | null): DataColumn<RegistryItem>[] {
-  return [...itemHead(), ...(kinds.includes("vswr") ? vswrColumns(plan, false) : []), inspectorColumn, passportColumn, dateColumn];
-}
-
 /** Колонки изделий КБ: общие + проверки плана ОТК её ЭТК (`columns`), КСВН и затухание — только если КСВН в плане. */
 export function itemColumns(kinds: CheckKind[], plan: KbPlan | null): DataColumn<RegistryItem>[] {
   const [number, task, status] = itemHead();
@@ -155,16 +149,16 @@ export function normSource(vswr: NonNullable<KbPlan["vswr"]>): string {
 /** Открыть изделие в окне ОТК: строка реестра и ГРН склада ГП (у изделия своего ГРН нет, когда статус выведен из КБ). */
 export type OpenItem = (serialId: string, row?: RegistryItem, grn?: string) => void;
 
-/** Изделия КБ с колонками её плана ОТК; `compact` — раскрытая строка списка: короткие колонки, без своей панели. */
-export function KbItemsTable({ card, openItem, compact = false }: { card: KbCard; openItem: OpenItem; compact?: boolean }) {
+/** Изделия КБ с колонками её плана ОТК. */
+export function KbItemsTable({ card, openItem }: { card: KbCard; openItem: OpenItem }) {
   // У архивного номера нет изделия в ОТК: клик ничего не открывает (CSS `.reg-archive` снимает курсор и подсветку).
   return <DataTable label={`Изделия КБ ${card.item}`} rows={card.rows}
     // Только архивные номера: проверок, ЭТК, паспортов и коробок у них нет — номер, «присвоен в ERP», статус и дата.
-    columns={archiveOnly(card) ? [...itemHead(), dateColumn] : compact ? compactItemColumns(card.columns, card.plan) : itemColumns(card.columns, card.plan)}
+    columns={archiveOnly(card) ? [...itemHead(), dateColumn] : itemColumns(card.columns, card.plan)}
     rowKey={(row) => row.serial_id}
-    storageKey={compact ? undefined : `production-registry-items-${card.columns.join("-")}`}
-    exportName={compact ? undefined : `Реестр изделий ${card.project} ${card.item} (текущая страница)`}
-    compactBelow={compact ? Number.MAX_SAFE_INTEGER : 0}
+    storageKey={`production-registry-items-${card.columns.join("-")}`}
+    exportName={`Реестр изделий ${card.project} ${card.item} (текущая страница)`}
+    compactBelow={0}
     onRowClick={(row) => { if (!row.archive) openItem(row.serial_id, row, row.goods?.grn || card.goods?.grn || ""); }}
     rowClassName={(row) => row.archive ? "reg-archive" : ""}
     rowTitle={(row) => row.archive ? "" : `Карточка ОТК изделия ${row.factory_number ?? `№ ${row.position}`}`}
