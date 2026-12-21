@@ -405,6 +405,8 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
   ] : [];
   const unlinkedCount = report ? new Set([...report.roles_unconfirmed, ...report.models_without_units, ...report.models_units_disagree].map((info) => info.id)).size : 0;
   const unlinkedCells = report ? report.operations.length + report.tools.length + report.templates.length : 0;
+  // Never «0» while something waits: the unresolved cells (no model behind them) are named next to the models.
+  const unlinkedText = unlinkedCells ? `${countLabel(unlinkedCount, ["модель", "модели", "моделей"])} · ${countLabel(unlinkedCells, ["ячейка", "ячейки", "ячеек"])}` : String(unlinkedCount);
   const shownReport = report && problemKind ? { ...report, operations: problemKind === "operations" ? report.operations : [],
     tools: problemKind === "tools" ? report.tools : [], templates: problemKind === "templates" ? report.templates : [],
     roles_unconfirmed: problemKind === "roles_unconfirmed" ? report.roles_unconfirmed : [],
@@ -441,12 +443,12 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
       {/* «Без привязки» — отбор-чип в строке инструментов списка; открыт — тот же чип над разбором, чтобы вернуться. */}
       {view === "unlinked" && <div className="calendar-chips" role="group" aria-label="Быстрый отбор">
         <button type="button" className="calendar-chip" aria-pressed={false} onClick={() => { setView("all"); setProblemKind(""); }}>Все · {models.length}</button>
-        <button type="button" className={problemKind ? "calendar-chip" : "calendar-chip active"} aria-pressed={!problemKind} title={`Моделей с проблемой: ${unlinkedCount}; ещё ячеек и карт без модели: ${unlinkedCells}`} onClick={() => setProblemKind("")}>Требуют разбора · {unlinkedCount}</button>
+        <button type="button" className={problemKind ? "calendar-chip" : "calendar-chip active"} aria-pressed={!problemKind} title={`Моделей с проблемой: ${unlinkedCount}; ещё ячеек и карт без модели: ${unlinkedCells}`} onClick={() => setProblemKind("")}>Требуют разбора · {unlinkedText}</button>
         {problemKinds.map((kind) => <button key={kind.key} type="button" className={problemKind === kind.key ? "calendar-chip active eq-kind-chip" : "calendar-chip eq-kind-chip"}
           aria-pressed={problemKind === kind.key} disabled={kind.count === 0 && problemKind !== kind.key} onClick={() => setProblemKind(problemKind === kind.key ? "" : kind.key)}>{kind.label} · {kind.count}</button>)}
       </div>}
       {view === "unlinked" && reportError && <div className="error-banner" role="alert">{reportError}</div>}
-      {view === "unlinked" ? <EquipmentUnlinked report={shownReport} canEdit={canEdit} busy={busy} records={familyRecords}
+      {view === "unlinked" ? <EquipmentUnlinked report={shownReport} filtered={Boolean(problemKind)} canEdit={canEdit} busy={busy} records={familyRecords}
         confirm={(info) => guarded(() => referencesApi.setEquipmentRole(info.id, info.role), `${info.display || info.name}: вид подтверждён`)}
         openModel={(info) => { const unit = info.unit_ids[0]; if (unit) { setView("all"); select(unit); } }} /> : <DataTable
         rows={models}
@@ -463,7 +465,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
         primary={primary}
         columnTools={columnTools}
         footNote={`${countLabel(models.length, ["модель", "модели", "моделей"])} · ${records.length} шт.`}
-        chips={tab === "ob" ? <button type="button" className="calendar-chip" aria-pressed={false} title={`Моделей с проблемой: ${unlinkedCount}; ещё ячеек и карт без модели: ${unlinkedCells}`} onClick={() => setView("unlinked")}>Требуют разбора · {unlinkedCount}</button> : undefined}
+        chips={tab === "ob" ? <button type="button" className="calendar-chip" aria-pressed={false} title={`Моделей с проблемой: ${unlinkedCount}; ещё ячеек и карт без модели: ${unlinkedCells}`} onClick={() => setView("unlinked")}>Требуют разбора · {unlinkedText}</button> : undefined}
         emptyText={records.length ? "Ничего не найдено." : canEdit ? "Записей нет — добавьте новую запись." : "Записей нет."}
       />}
     </div>

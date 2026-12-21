@@ -250,7 +250,7 @@ it("counts models with a problem once and names the six kinds as sub-chips", asy
   const record = { id: "unit", tab: "ob", display_text: "Станок", source_sheet: "", fields: { Тип: "Оборудование", "Инв. номер": "ОБ.019", Наменование: "Станок" } } as TechOperationRecord;
   render(<EquipmentCards records={[record]} operations={[]} canEdit onEdit={vi.fn()} onCreate={vi.fn()}
     onChanged={vi.fn()} onNotice={vi.fn()} onError={vi.fn()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Требуют разбора · 3" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Требуют разбора · 3\s+модели · 1\s+ячейка$/ }));
   for (const label of ["Ячейки операций без модели · 1", "Инструмент без единицы · 0", "Карты без модели · 0", "Вид не подтверждён · 2", "Модели без единиц · 2", "Единицы расходятся · 1"]) {
     expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
   }
@@ -258,4 +258,18 @@ it("counts models with a problem once and names the six kinds as sub-chips", asy
   fireEvent.click(screen.getByRole("button", { name: "Модели без единиц · 2" }));
   expect(screen.getByRole("heading", { name: /Модели без единиц/ })).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: /Вид не подтверждён/ })).toBeNull();
+});
+
+it("never shows 0 for the chip while unlinked cells wait", async () => {
+  vi.spyOn(referencesApi, "crimpCodes").mockResolvedValue({ owners: {}, missing: [] });
+  vi.spyOn(referencesApi, "equipmentModels").mockResolvedValue({ models: [] });
+  vi.spyOn(referencesApi, "equipmentLinksReport").mockResolvedValue({
+    counts: {}, operations: [{ operation_id: "o", number: "1", column: "Машина", position: 0, text: "х", reason: "unmatched", candidates: [] }],
+    tools: [], templates: [], models_without_units: [], models_units_disagree: [], roles_unconfirmed: [],
+  });
+  const record = { id: "unit", tab: "ob", display_text: "Станок", source_sheet: "", fields: { Тип: "Оборудование", "Инв. номер": "ОБ.019", Наменование: "Станок" } } as TechOperationRecord;
+  render(<EquipmentCards records={[record]} operations={[]} canEdit onEdit={vi.fn()} onCreate={vi.fn()}
+    onChanged={vi.fn()} onNotice={vi.fn()} onError={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Требуют разбора · 0\s+моделей · 1\s+ячейка$/ }));
+  expect(screen.getByRole("heading", { name: /Ячейки операций без модели/ })).toBeInTheDocument();
 });

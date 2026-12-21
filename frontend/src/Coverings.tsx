@@ -244,6 +244,8 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       setNotice(saved.tab === tab ? "Запись сохранена" : `Запись перенесена в «${COVERING_LABELS[saved.tab as CoveringTab] ?? "Материалы"}»`);
       await changed();
     } catch (reason) {
+      // The original error keeps its status and text, so the window recognises a stale record (409) and a refused field (422).
+      if (reason instanceof Error && !(reason instanceof TypeError)) throw reason;
       throw new Error(failureText(reason, "Запись не сохранена"));
     }
   }

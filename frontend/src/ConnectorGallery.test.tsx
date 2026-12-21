@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConnectorGallery, countsText, wireText } from "./ConnectorGallery";
-import type { ConnectorSeries } from "./api";
+import { BareCrimp, ConnectorGallery, countsText, wireText } from "./ConnectorGallery";
+import type { ConnectorSeries, ConnectorTerminal } from "./api";
 import { connectorModel, hasModel } from "./connectorModel";
 import { blockLines, listHeads } from "./test/blocks";
 
@@ -407,5 +407,20 @@ describe("ConnectorGallery — терминалы правятся в табли
     fireEvent.click(cellOf("Артикул контакта"));
     fireEvent.keyDown(cellOf("Артикул контакта"), { key: "Enter" });
     expect(within(cellOf("Артикул контакта")).queryByRole("textbox")).toBeNull();
+  });
+});
+
+describe("BareCrimp — the AWG label is dropped only where the sections line up under «по жиле»", () => {
+  const term = (crimp: string, ins: string, pull: string) => ({ crimp_height: crimp, ins_crimp_height: ins, pull_force: pull }) as ConnectorTerminal;
+  const bare = (t: ConnectorTerminal, only: "insulation" | "pull") => render(<BareCrimp t={t} only={only} />).container.querySelector(".crimp-bare");
+  it("drops it when the sections are the same rows", () => {
+    expect(bare(term("26 AWG: 0,62; 28 AWG: 0,70", "26 AWG: 1,4", "26 AWG: 15; 28 AWG: 12"), "pull")).not.toBeNull();
+    expect(bare(term("26 AWG: 0,62; 28 AWG: 0,70", "26 AWG: 1,4", "26 AWG: 15"), "insulation")).not.toBeNull();
+  });
+  it("keeps it for [28] under [26, 28]", () => {
+    expect(bare(term("26 AWG: 0,62; 28 AWG: 0,70", "28 AWG: 1,4", ""), "insulation")).toBeNull();
+  });
+  it("keeps it for [26, 28] under [26]", () => {
+    expect(bare(term("26 AWG: 0,62", "", "26 AWG: 15; 28 AWG: 12"), "pull")).toBeNull();
   });
 });

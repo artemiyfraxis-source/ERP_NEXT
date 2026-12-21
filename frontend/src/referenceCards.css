@@ -1,8 +1,9 @@
 /* База данных: карточки разъёмов и оборудования (L19). */
 
 /* Карточка серии: сечение (AWG) подписано один раз — в «Обжим по жиле»; «по изоляции» и «отрыв» идут строка в строку под ним. */
-.conn-series-view .crimp-bare .crimp-awg { display: none; }
-.conn-series-view .crimp-bare .crimp-row.crimp-one { grid-template-columns: 11ch; }
+/* Только пока колонка «Обжим по жиле» в строке видна («Колонки» её может скрыть): иначе подпись сечения остаётся. */
+.conn-series-view tr:has(td[data-label="Обжим по жиле, мм"]) .crimp-bare .crimp-awg { display: none; }
+.conn-series-view tr:has(td[data-label="Обжим по жиле, мм"]) .crimp-bare .crimp-row.crimp-one { grid-template-columns: 11ch; }
 
 /* Операции модели: русское название, код — мелким серым второй строкой. */
 .eq-ops li .eq-op-line { display: grid; gap: 0; min-width: 0; line-height: 1.3; }

@@ -1,3 +1,4 @@
+import { EquipmentUnlinked } from "./EquipmentLinks";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ReferencesPage } from "./ReferencesPage";
@@ -105,4 +106,13 @@ it("БД.ОБ: «Требуют разбора» lists the unresolved cells and 
   expect(screen.getByText("нет такой модели")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /Подтвердить «обеспечивающее»/ }));
   await waitFor(() => expect(calls).toContainEqual({ path: "/api/references/equipment-models/m2/role", method: "PUT", body: { role: "supporting" } }));
+});
+
+it("«Требуют разбора»: an emptied chosen kind says there is nothing to sort, not that everything is linked", () => {
+  const props = { canEdit: false, busy: false, records: [], confirm: async () => undefined, openModel: () => undefined };
+  const view = render(<EquipmentUnlinked report={emptyReport} filtered {...props} />);
+  expect(screen.getByText("По этому виду разбирать нечего.")).toBeInTheDocument();
+  view.unmount();
+  render(<EquipmentUnlinked report={emptyReport} {...props} />);
+  expect(screen.getByText(/^Всё привязано/)).toBeInTheDocument();
 });

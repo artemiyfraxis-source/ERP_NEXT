@@ -49,14 +49,17 @@ export function ServesEditor({ model, records, canEdit, busy, save }: {
 }
 
 /** «Без привязки»: what the report could not link by id, and the roles nobody confirmed. */
-export function EquipmentUnlinked({ report, canEdit, busy, records, confirm, openModel }: {
+export function EquipmentUnlinked({ report, canEdit, busy, records, confirm, openModel, filtered = false }: {
   report: EquipmentLinksReport | null; canEdit: boolean; busy: boolean; records: TechOperationRecord[];
   confirm: (info: EquipmentModelInfo) => Promise<void>; openModel: (info: EquipmentModelInfo) => void;
+  /** Один вид проблемы выбран подчипом: пустой список — «разбирать нечего», а не «всё привязано». */
+  filtered?: boolean;
 }) {
   if (!report) return <div className="empty">Отчёт о связях недоступен.</div>;
   const unitOf = (id: string) => records.find((record) => record.id === id);
   const total = report.operations.length + report.tools.length + report.templates.length + report.models_without_units.length
     + report.models_units_disagree.length + report.roles_unconfirmed.length;
+  if (!total && filtered) return <div className="empty">По этому виду разбирать нечего.</div>;
   if (!total) return <div className="empty">Всё привязано: непривязанных ячеек и неподтверждённых видов нет.</div>;
   const modelRow = (info: EquipmentModelInfo, withConfirm: boolean) => <tr key={info.id} className={info.unit_ids.length ? "clickable" : undefined}
     onClick={() => openModel(info)}>

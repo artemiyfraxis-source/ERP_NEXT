@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CoveringsTable, rangeText, shrinkTemperatureText, tempText } from "./Coverings";
-import { referencesApi, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord } from "./api";
+import { ApiError, referencesApi, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord } from "./api";
 import { blockLines, blockTables } from "./test/blocks";
 import { ColumnViewsProvider } from "./ColumnViews";
 import { inColumns } from "./test/dbTabs";
@@ -456,4 +456,28 @@ it("a new heat-shrink record is the same window and sends only the filled fields
   fireEvent.change(within(card).getByLabelText("От, °C"), { target: { value: "90" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
   await waitFor(() => expect(create).toHaveBeenCalledWith("heat_shrink", { Наименование: "ТУТ 8/4", "Температура усадки от, °C": "90" }));
+});
+
+async function openEdit(failure: Error) {
+  mockCoverings({ ...DATA, rows: [DATA.rows[0]] });
+  const original = { ...rawRecord(DATA.rows[0]), fields: { Наименование: DATA.rows[0].name, Цвет: "черный" } };
+  vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, columns: ["Наименование", "Цвет"], records: [original] });
+  const edit = vi.spyOn(referencesApi, "editRecord").mockRejectedValue(failure);
+  render(<CoveringsTable tab="heat_shrink" canEdit />);
+  fireEvent.click(await screen.findByText(original.display_text));
+  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
+  fireEvent.change(await screen.findByLabelText("Цвет"), { target: { value: "белый" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
+  return edit;
+}
+
+it("a 409 on save re-reads the record (the window sees the status)", async () => {
+  await openEdit(new ApiError("Запись изменили", 409));
+  await waitFor(() => expect(screen.getByRole("dialog", { name: /^Запись: / })).toHaveTextContent("читаем её заново"));
+  await waitFor(() => expect(vi.mocked(referencesApi.techOperations).mock.calls.length).toBeGreaterThan(1));
+});
+
+it("a 422 from the server-side value checks shows its text under the field", async () => {
+  await openEdit(new ApiError("Цвет: допустимы только слова из списка", 422));
+  expect(await screen.findByText(/Цвет: допустимы только слова из списка|допустимы только слова/)).toBeInTheDocument();
 });
