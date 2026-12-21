@@ -109,5 +109,7 @@ def test_registry_lists_pages_and_finds_a_350k_order(tmp_path, monkeypatch):
     # на занятом раннере CI): ловят построчный обход в Python (секунды и десятки секунд), а не шум раннера. Главная
     # защита от чтения строк в Python — потолок памяти ниже, он от нагрузки не зависит.
     assert part_time < 3 and part_card_time < 3
-    assert list_time < 6 and page_time < 3 and serial_page_time < 3 and search_time < 1.5 and serial_search_time < 3
+    # Страница изделий задания на занятом раннере CI доходила до 4,0 с (21.12.2026, два прогона подряд): порог 8 с
+    # по-прежнему ловит построчный обход (десятки секунд), но не падает от шума раннера.
+    assert list_time < 6 and page_time < 3 and serial_page_time < 8 and search_time < 1.5 and serial_search_time < 3
     assert peak < 32 * 2**20   # строки изделий в Python не читаются
