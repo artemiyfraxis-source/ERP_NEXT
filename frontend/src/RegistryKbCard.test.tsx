@@ -237,3 +237,10 @@ it("a passport waiting for an unread ETK says so in the row, not «ждёт за
   expect(passportText(row)).toBe("ждёт: ЭТК не прочитана");
   expect(passportText({ ...row, passport_reason: "VSWR" })).toBe("ждёт замера КСВН");
 });
+
+it("the KB header counts items of tasks with an unread ETK apart from the VSWR wait", async () => {
+  const { dialog } = open(async () => card([item(2, {})], { awaiting_vswr: 0, etk_unread: 3 }));
+  await dialog.findByText("FRX.ЛКФТ.301.КБ7.2");
+  expect(dialog.getByText("ЭТК не прочитана").nextElementSibling).toHaveTextContent(/^3$/);
+  expect(dialog.queryByText("Ждут замера КСВН")).toBeNull();
+});

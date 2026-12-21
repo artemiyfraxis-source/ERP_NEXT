@@ -185,8 +185,6 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
     задания с решением по умолчанию и быстрыми кнопками."""
     task, plan, context, serials, reviews, boxes, measurements, checklist_of = _prepared(
         task_id, now, factory, techcards, refs)
-    if etk_unread(context):   # ЭТК не прочитана: партию не принять (POST — тот же отказ, `EtkUnread`)
-        raise HTTPException(status_code=409, detail=ETK_UNREAD_REFUSAL)
     queue = task_queue(boxes, serials, reviews)
     candidates = batch_candidates(queue)
     handed = _handed(boxes, (*queue.reviewed, *queue.waiting))
@@ -249,7 +247,9 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
         "control_text": _control_text(plan, context, otk),
         "not_handed": not_handed(serials, queue),
         # Текст отказа POST (409), если принять как есть (отсеяны только `blocked`); None — «Принять можно».
-        "accept_refusal": vswr_gaps_message(gaps) if gaps else None,
+        "accept_refusal": ETK_UNREAD_REFUSAL if etk_unread(context) else vswr_gaps_message(gaps) if gaps else None,
+        # ЭТК задания не прочитана: окно открывается, брак и доработку отсеять можно, принять — нет (POST — 409).
+        "etk_unread": ETK_UNREAD_REFUSAL if etk_unread(context) else "",
         "columns": columns,
         "items": items,
         "defects": catalogue_view(catalogue, quick),

@@ -92,9 +92,9 @@ def test_each_etk_case_answers_the_same_in_the_rule_the_batch_the_registry_and_t
     assert batch == each == whole, case
     assert {position: WAITING if ids[position] in batch else READY for position in states} == states
     if case == "unread":
-        assert set(batch.values()) == {qc_items_api.ETK_UNREAD}
+        assert set(batch.values()) == {qc_items_api.ETK_UNREAD_TEXT}
     else:
-        assert qc_items_api.ETK_UNREAD not in batch.values()
+        assert qc_items_api.ETK_UNREAD_TEXT not in batch.values()
 
     # Реестр: состояние паспорта строки — то же; причина «ЭТК не прочитана» — кодом и текстом.
     project = _registry(client)["groups"][0]["project"]
@@ -105,7 +105,7 @@ def test_each_etk_case_answers_the_same_in_the_rule_the_batch_the_registry_and_t
         assert _passport_state(row, batch) == (state, batch.get(ids[position], ""))
         expected_reason = "" if state == READY else "ETK_UNREAD" if case == "unread" else "VSWR"
         assert row["passport_reason"] == expected_reason, (case, position)
-        assert (row["vswr_gap"] == qc_items_api.ETK_UNREAD) is (case == "unread"), (case, position)
+        assert (row["vswr_gap"] == qc_items_api.ETK_UNREAD_TEXT) is (case == "unread"), (case, position)
 
     # Окно изделия ОТК: паспорт — по тому же правилу; «ЭТК не прочитана» — отдельной строкой на экране.
     for position, state in states.items():
@@ -114,7 +114,7 @@ def test_each_etk_case_answers_the_same_in_the_rule_the_batch_the_registry_and_t
         assert window["etk"]["case"] == code
         assert bool(window["etk_unread"]) is (case == "unread")
         if case == "unread":
-            assert window["vswr_gap"] == qc_items_api.ETK_UNREAD and window["etk"]["unread"] == qc_items_api.ETK_UNREAD
+            assert window["vswr_gap"] == qc_items_api.ETK_UNREAD_TEXT and window["etk"]["unread"] == qc_items_api.ETK_UNREAD_TEXT
 
 
 def test_an_unread_etk_refuses_printing_acceptance_and_the_box_on_the_server(production_api, monkeypatch):  # noqa: F811
@@ -140,20 +140,60 @@ def test_an_unread_etk_refuses_printing_acceptance_and_the_box_on_the_server(pro
     assert whole.value.status_code == 409 and whole.value.detail == ETK_UNREAD_TEXT
     reissue = client.post(f"/api/production/vswr/tasks/{task['id']}/serials/{PASSED}/passport/reissue", json={"reason": "проверка"})
     assert reissue.status_code == 409 and reissue.json()["detail"] == ETK_UNREAD_TEXT
-    # Решение ОТК по изделию и «Принять партию»: правила нет — отказ, ничего не записано.
+    assert ids[NO_MEASURE]
+
+
+def test_an_unread_etk_refuses_only_acceptance_defects_rework_and_scrap_are_recorded(production_api, monkeypatch):  # noqa: F811
+    """Ревью #1530, п. 1: правило КСВН нужно только чтобы ПРИНЯТЬ. ЭТК не прочитана — «Годен», «использовать как есть»
+    и «Принять партию» с принимаемыми изделиями — 409 с текстом; «Брак», «На доработку», «Списание» и отсев партии с
+    дефектами записываются; принятое в коробку ОТК не идёт."""
     from types import SimpleNamespace
 
-    other = _launch(client, SimpleNamespace(id=task["techcard_id"]), key="etk-unread-fresh", quantity=1)
-    _hand(other, 1, minutes=5)
-    [serial_id] = _ids(client, other).values()
-    decided = client.post(f"/api/production/qc/items/{serial_id}/decision", json={"version": 0, "decision": "accept"})
-    assert decided.status_code == 409 and decided.json()["detail"] == ETK_UNREAD_REFUSAL
-    assert _card(client, str(serial_id))["item"]["state"] != "accepted"
-    assert ids[NO_MEASURE]
-    window = client.get(f"/api/production/qc/tasks/{task['id']}/batch-accept")
-    assert window.status_code in (404, 409, 422), window.text
-    if window.status_code == 409:
-        assert window.json()["detail"] == ETK_UNREAD_REFUSAL
+    from tests.production.test_qc_items import _decide
+    from app.workflows.otk_sample import ETK_UNREAD_REFUSAL
+
+    client, _ = production_api
+    task = _prepared(client, monkeypatch, "unread")
+    other = _launch(client, SimpleNamespace(id=task["techcard_id"]), key="etk-unread-fresh", quantity=6)
+    _hand(other, 6, minutes=5)
+    ids = _ids(client, other)
+    decided = _decide(client, str(ids[1]), 0, "accept")
+    assert decided.status_code == 409 and decided.json()["detail"] == ETK_UNREAD_REFUSAL, decided.text
+    window = _card(client, str(ids[1]))
+    assert window["item"]["state"] != "accepted" and window["item"]["etk_unread"]
+    assert [check["title"] for check in window["checks"]] == ["Осмотр — ЭТК не прочитана"]
+    rejected = _decide(client, str(ids[2]), 0, "reject", defect_character="Повреждение оболочки",
+                       defect_description="надрез 3 мм")
+    assert rejected.status_code == 200 and rejected.json()["state"] == "rejected", rejected.text
+    rework = _decide(client, str(ids[3]), 0, "rework", reason="перепаять конец А")
+    assert rework.status_code == 200 and rework.json()["state"] == "rework", rework.text
+    scrapped = client.post(f"/api/production/qc/items/{ids[2]}/disposition", json={
+        "version": _card(client, str(ids[2]))["item"]["review_version"], "disposition": "Списание", "act_reference": "Акт 21.12-01"})
+    assert scrapped.status_code == 200, scrapped.text
+    other_reject = _decide(client, str(ids[4]), 0, "reject", defect_character="Повреждение оболочки",
+                           defect_description="надрез 5 мм")
+    assert other_reject.status_code == 200, other_reject.text
+    as_is = client.post(f"/api/production/qc/items/{ids[4]}/disposition", json={
+        "version": _card(client, str(ids[4]))["item"]["review_version"], "disposition": "Использовать как есть",
+        "act_reference": "Решение 21.12-02"})
+    assert as_is.status_code == 409 and as_is.json()["detail"] == ETK_UNREAD_REFUSAL, as_is.text
+
+    # «Принять партию»: окно открывается с причиной; принять нельзя, отсеять всё с дефектом — можно.
+    batch = client.get(f"/api/production/qc/tasks/{other['id']}/batch-accept")
+    assert batch.status_code == 200, batch.text
+    body = batch.json()
+    assert body["etk_unread"] == ETK_UNREAD_REFUSAL and body["accept_refusal"] == ETK_UNREAD_REFUSAL
+    rest = [item for item in body["items"]]
+    assert {item["position"] for item in rest} >= {5, 6}
+    url = f"/api/production/qc/tasks/{other['id']}/batch-accept"
+    every = [item["serial_id"] for item in rest]
+    refused = client.post(url, json={"version": body["task"]["version"], "sifted": [], "items": every})
+    assert refused.status_code == 409 and refused.json()["detail"]["message"] == ETK_UNREAD_REFUSAL, refused.text
+    code = body["defects"][0]["code"]
+    sifted = client.post(url, json={"version": body["task"]["version"], "items": every, "sifted": [
+        {"serial_id": item["serial_id"], "decision": "reject", "defects": [{"code": code, "location": "конец А"}]}
+        for item in rest]})
+    assert sifted.status_code == 200 and sifted.json()["accepted"] == 0 and sifted.json()["rejected"] == len(rest), sifted.text
 
 
 def test_a_box_of_a_task_with_an_unread_etk_is_not_accepted(production_api, monkeypatch):  # noqa: F811
@@ -192,7 +232,7 @@ def test_an_etk_without_operations_is_unread_and_a_harness_without_a_card_stays_
     assert read.case is EtkCase.UNREAD and "нет операций" in read.cause
     project = _registry(client)["groups"][0]["project"]
     row = {row["position"]: row for row in _kb(client, project)["rows"]}[1]
-    assert row["passport_state"] == WAITING and row["vswr_gap"] == qc_items_api.ETK_UNREAD
+    assert row["passport_state"] == WAITING and row["vswr_gap"] == qc_items_api.ETK_UNREAD_TEXT
 
     harness = _harness(client, quantity=2)
     _decide_accepted(harness, 2)
@@ -207,3 +247,186 @@ def test_an_etk_without_operations_is_unread_and_a_harness_without_a_card_stays_
     assert read_task_etk(app.state.techcards_uow_factory, loaded).case is EtkCase.NO_CARD
     plain = {row["position"]: row for row in _kb(client, project, item="КБ2")["rows"]}[2]
     assert plain["passport_state"] == READY and plain["passport_reason"] == ""
+
+
+def test_a_database_error_while_reading_the_etk_fails_the_request_and_is_not_unread(production_api, monkeypatch):  # noqa: F811
+    """Ревью #1530, п. 3: сбой базы — не «ЭТК не прочитана»: запрос падает (5xx), воркер повторит сообщение."""
+    from sqlalchemy.exc import OperationalError
+
+    from app.workflows import coax_vswr_api
+    from tests.workflows.test_production_registry_api import _harness
+
+    client, _ = production_api
+    task = _harness(client, quantity=2)
+    _decide_accepted(task, 2)
+    project = _registry(client)["groups"][0]["project"]
+
+    def down(*_args):
+        raise OperationalError("SELECT techcards", {}, Exception("база техкарт не отвечает"))
+
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", down)
+    with pytest.raises(OperationalError):
+        _kb(client, project, item="КБ2")
+
+
+def test_a_malformed_dict_document_is_classified_and_a_parser_error_is_unread_with_its_cause(production_api, monkeypatch):  # noqa: F811
+    """Ревью #1530, п. 3: документ-словарь странной формы не роняет реестр: модуль техкарт его не разобрал
+    (`coax_vswr_api.ETK_PARSE_ERRORS`) или правило КСВН упало на нём (`otk_sample.PARSE_ERRORS`) — (в) с причиной."""
+    from app.workflows import otk_sample
+    from app.workflows.otk_sample import EtkCase, read_task_etk
+
+    client, _ = production_api
+    task = _coax_task(client, "etk-odd", quantity=1)
+    _decide_accepted(task, 1)
+    with app.state.production_uow_factory() as uow:
+        loaded = uow.production.get(UUID(task["id"]))
+    project = _registry(client)["groups"][0]["project"]
+    assert read_task_etk(app.state.techcards_uow_factory, loaded).case is EtkCase.VSWR
+
+    def broken_rule(_document, _otk=None):
+        raise ValueError("«Контроль КСВН»: every='много'")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(otk_sample, "document_vswr_rule", broken_rule)
+        read = read_task_etk(app.state.techcards_uow_factory, loaded)
+        assert read.case is EtkCase.UNREAD and "не разобран" in read.cause and "ValueError" in read.cause
+        row = _kb(client, project)["rows"][0]
+        assert row["passport_state"] == WAITING and row["passport_reason"] == "ETK_UNREAD"
+
+    odd = {"operations": [{"code": 7}, "мусор"], "build_config": "мусор", "coaxVswrNorm": ["не словарь"], "kit": None}
+    with app.state.techcards_uow_factory() as uow:
+        uow.session.execute(update(ProjectTechcardRow).where(ProjectTechcardRow.id == UUID(task["techcard_id"]))
+                            .values(document=odd))
+        uow.commit()
+    read = read_task_etk(app.state.techcards_uow_factory, loaded)
+    assert read.case is EtkCase.UNREAD and "не разобран" in read.cause, read.cause
+    row = _kb(client, project)["rows"][0]
+    assert row["passport_state"] == WAITING and row["passport_reason"] == "ETK_UNREAD"
+
+
+def test_an_issued_item_passport_stays_issued_and_opens_from_the_archive_and_the_public_link(production_api, monkeypatch):  # noqa: F811
+    """Ревью #1530, п. 2 и 7: выданный паспорт — контролируемый документ: при непрочитанной ЭТК реестр показывает
+    «Выдан», «PDF» и ссылка заказчика отдают архив; нового паспорта (перевыпуск) нет."""
+    from app.shared.http_auth import authenticated_principal
+    from app.shared.public_url import item_passport_path, public_settings
+    from app.workflows import coax_vswr_api
+    from app.workflows.otk_sample import ETK_UNREAD_TEXT
+    from tests.workflows.test_coax_passport_pdf import TEST_SECRET
+    from tests.workflows.test_item_passport import _harness_card
+
+    monkeypatch.setenv("ERP_PASSPORT_SECRET", TEST_SECRET)
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _harness_card(marks=False, index="КБ6"), key="etk-issued-item", quantity=1)
+    box = _hand(task, 1)
+    assert client.post(f"/api/production/boxes/{box.id}/qc", json={
+        "version": 1, "accepted": 1, "rejected": 0, "defect_character": "", "defect_description": "",
+        "instrument_ids": []}).status_code == 200
+    url = f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf"
+    issued = client.get(url)
+    assert issued.status_code == 200
+    factory = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()["product"]["factory_number"]
+
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", _broken)
+    again = client.get(url)
+    assert again.status_code == 200 and again.content == issued.content   # тот же документ из архива
+    reissue = client.post(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport/reissue", json={"reason": "проверка"})
+    assert reissue.status_code == 409 and reissue.json()["detail"] == ETK_UNREAD_TEXT
+    project = _registry(client)["groups"][0]["project"]
+    row = _kb(client, project, item="КБ6")["rows"][0]
+    assert row["passport"] is not None and row["passport_state"] == "issued" and row["passport_reason"] == ""
+    app.dependency_overrides.pop(authenticated_principal, None)
+    page = client.get(item_passport_path(factory, public_settings()))
+    assert page.status_code == 200 and "Скачать PDF" in page.text
+    public_pdf = client.get(item_passport_path(factory, public_settings(), pdf=True))
+    assert public_pdf.status_code == 200 and public_pdf.content == issued.content
+    _as(QUALITY)
+
+
+def test_an_unread_etk_without_an_issued_passport_issues_nothing_and_the_public_link_has_no_pdf(production_api, monkeypatch):  # noqa: F811
+    from app.shared.http_auth import authenticated_principal
+    from app.shared.public_url import item_passport_path, public_settings
+    from app.workflows import coax_vswr_api
+    from tests.workflows.test_coax_passport_pdf import TEST_SECRET
+    from tests.workflows.test_item_passport import _harness_card
+
+    monkeypatch.setenv("ERP_PASSPORT_SECRET", TEST_SECRET)
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _harness_card(marks=False, index="КБ6"), key="etk-unissued-item", quantity=1)
+    box = _hand(task, 1)
+    assert client.post(f"/api/production/boxes/{box.id}/qc", json={
+        "version": 1, "accepted": 1, "rejected": 0, "defect_character": "", "defect_description": "",
+        "instrument_ids": []}).status_code == 200
+    factory = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()["product"]["factory_number"]
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", _broken)
+    assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").status_code == 409
+    app.dependency_overrides.pop(authenticated_principal, None)
+    page = client.get(item_passport_path(factory, public_settings()))
+    assert page.status_code == 200 and "Скачать PDF" not in page.text
+    assert client.get(item_passport_path(factory, public_settings(), pdf=True)).status_code == 404
+    _as(QUALITY)
+
+
+def test_an_issued_batch_passport_opens_from_the_archive_when_the_etk_is_unread(production_api, monkeypatch):  # noqa: F811
+    """Ревью #1530, п. 2: паспорт на партию, выданный раньше, открывается («PDF» задания и изделия партии); новой
+    выдачи (печать, перевыпуск) нет."""
+    from app.workflows import coax_vswr_api
+    from app.workflows.otk_sample import ETK_UNREAD_TEXT
+    from tests.production.test_qc_items import _caliper
+    from tests.workflows.test_item_passport import _multimeter
+    from tests.workflows.test_otk_sample import _accept, _harness as _sample_harness, _item, _task_card
+
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _sample_harness({"mode": "batch"}), key="etk-issued-batch", quantity=2)
+    _hand(task, 2)
+    tools = (_caliper(client), _multimeter(client))
+    _accept(client, _item(_task_card(client, task), 1), tools)
+    issued = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport.pdf")
+    assert issued.status_code == 200, issued.text
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", _broken)
+    again = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport.pdf")
+    assert again.status_code == 200 and again.content == issued.content
+    item_pdf = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf")
+    assert item_pdf.status_code == 200 and item_pdf.content == issued.content
+    reissue = client.post(f"/api/production/qc/tasks/{task['id']}/batch-passport/reissue", json={"reason": "проверка"})
+    assert reissue.status_code == 409 and reissue.json()["detail"] == ETK_UNREAD_TEXT
+
+
+def test_the_kb_header_counts_unread_etk_apart_from_the_vswr_wait(production_api, monkeypatch):  # noqa: F811
+    """Ревью #1530, п. 5: «Ждут замера КСВН» — только настоящее ожидание замера; изделия заданий с непрочитанной ЭТК —
+    свой счётчик «ЭТК не прочитана» (в любом статусе)."""
+    from app.workflows import coax_vswr_api
+
+    client, _ = production_api
+    task = _prepared(client, monkeypatch, "vswr")
+    project = _registry(client)["groups"][0]["project"]
+    card = _kb(client, project)
+    assert card["awaiting_vswr"] == 2 and card["etk_unread"] == 0   # №1 без замера, №2 негодный — ждут замера
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", _broken)
+    card = _kb(client, project)
+    assert card["awaiting_vswr"] == 0 and card["etk_unread"] == 4
+    assert task
+
+
+def test_a_card_reopened_as_draft_is_read_and_a_rebuilt_document_without_operations_is_unread(production_api):  # noqa: F811
+    """Ревью #1530, п. 7: задание на карточке, которая уже не «Выдана» (черновик) — ЭТК закреплённой ревизии читается
+    как прежде; документ без операций (карточка в пересборке) — (в)."""
+    from app.modules.techcards.project_cards import TechcardStatus
+    from app.workflows.otk_sample import EtkCase, read_task_etk
+
+    client, _ = production_api
+    task = _coax_task(client, "etk-draft", quantity=1)
+    with app.state.techcards_uow_factory() as uow:
+        uow.session.execute(update(ProjectTechcardRow).where(ProjectTechcardRow.id == UUID(task["techcard_id"]))
+                            .values(status=TechcardStatus.DRAFT.value))
+        uow.commit()
+    with app.state.production_uow_factory() as uow:
+        loaded = uow.production.get(UUID(task["id"]))
+    assert read_task_etk(app.state.techcards_uow_factory, loaded).case is EtkCase.VSWR
+    with app.state.techcards_uow_factory() as uow:
+        uow.session.execute(update(ProjectTechcardRow).where(ProjectTechcardRow.id == UUID(task["techcard_id"]))
+                            .values(document={"build_config": {"coax": COAX["coax"]}}))
+        uow.commit()
+    assert read_task_etk(app.state.techcards_uow_factory, loaded).case is EtkCase.UNREAD

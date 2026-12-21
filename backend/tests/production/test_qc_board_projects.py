@@ -334,8 +334,10 @@ def test_board_reads_each_task_etk_once_and_sibling_kbs_cost_a_bounded_number_of
     first = _task(client, "711К.1", "КБ1", quantity=2)
     _hand(first, 1)
     calls = []
-    real = qc_items_api._task_etk
-    monkeypatch.setattr(qc_items_api, "_task_etk", lambda factory, task: calls.append(task.id) or real(factory, task))
+    from app.workflows import coax_vswr_api
+
+    real = coax_vswr_api._task_etk   # доска читает ЭТК через `otk_sample.read_task_etk`, как реестр и окно
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", lambda factory, task: calls.append(task.id) or real(factory, task))
     base = _statements(client, "/api/production/qc/board")
     assert calls == [UUID(first["id"])]  # задание доски: ЭТК читается один раз — группами и проектами
     for number in range(2, 5):

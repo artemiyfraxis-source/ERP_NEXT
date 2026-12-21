@@ -225,6 +225,8 @@ export interface QcBatchAcceptCard {
   task: { id: string; number: string; version: number; project: string; kb: string; name: string };
   control_text: string;
   not_handed: number;
+  /** ЭТК задания не прочитана: принять нельзя (сервер отвечает 409), отсеять брак и доработку — можно; "" — прочитана. */
+  etk_unread?: string;
   columns: Array<{ key: string; title: string }>;
   items: QcBatchAcceptItem[];
   defects: QcBatchAcceptDefect[];

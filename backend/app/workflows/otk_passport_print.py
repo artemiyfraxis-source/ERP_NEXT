@@ -242,11 +242,9 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
     if _accepted(serial) or (review is not None and review.state is ReviewState.ACCEPTED):
         return "already_accepted"
     version = review.version if review is not None and review.state is ReviewState.OPEN else 0
-    try:
-        checklist, revision, rule = _checklist(serial, task, now, factory, techcards, refs)
-    except QcRefused as error:   # `EtkUnread`: ЭТК задания не прочитана — ни автоприёмки, ни паспорта
-        log.info("ОТК %s: без автоматической приёмки — %s", serial.serial_number, error)
-        return "not_accepted"
+    # ЭТК не прочитана — правило `UNREAD_RULE`: «Годен» ниже откажет (`VswrMissing`) → «not_accepted». Ошибка базы при
+    # чтении ЭТК не ловится: воркер повторит сообщение.
+    checklist, revision, rule = _checklist(serial, task, now, factory, techcards, refs)
     # Контролёр — «автоматически (стенд ВАЦ)»; id — мерявшего (решение ОТК ссылается на пользователя), он сам — в журнале.
     automatic = Actor(id=actor.id, name=AUTOMATIC_INSPECTOR, department="ОТК")
     try:

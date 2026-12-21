@@ -283,6 +283,8 @@ export function KbFacts({ card, query = { q: "", status: "" } }: { card: KbCard;
           <span className={withoutQc ? "tnum tone-warn" : "tnum"}>{counter(withoutQc)}</span></Fact>
         {(card.awaiting_vswr ?? 0) > 0 && <Fact term="Ждут замера КСВН" title="ОТК приняло, но годного замера КСВН, которого требует ЭТК, нет: паспорта нет">
           <span className="tnum tone-warn">{counter(card.awaiting_vswr ?? 0)}</span></Fact>}
+        {(card.etk_unread ?? 0) > 0 && <Fact term="ЭТК не прочитана" title="ЭТК заданий не прочитана: новых паспортов нет, ОТК не принимает (брак записывается); откройте техкарту задания">
+          <span className="tnum tone-warn">{counter(card.etk_unread ?? 0)}</span></Fact>}
         <Fact term="Паспортов"><span className="tnum">{counter(card.passports)}</span></Fact>
       </>}
     </div>

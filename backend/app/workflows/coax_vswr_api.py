@@ -299,6 +299,11 @@ def acceptance_revision(task) -> int | None:
     return override if override is not None else task.techcard_revision
 
 
+# Ошибки разбора сохранённого документа ЭТК модулем техкарт (`ProjectTechcard` из строки базы) — только вокруг чтения
+# карточки в `_task_etk`; база и программа в остальном коде падают ошибкой запроса.
+ETK_PARSE_ERRORS: tuple[type[BaseException], ...] = (TypeError, ValueError, AttributeError, KeyError)
+
+
 class EtkUnreadable(Exception):
     """Документ ЭТК задания есть, но прочитать его нельзя (не словарь): «не прочитана», а не «КСВН не требуется»
     (`otk_sample.read_task_etk`)."""
@@ -315,12 +320,17 @@ def _task_etk(
     if techcards_factory is None:
         return {}, empty, None
     with techcards_factory() as techcards:
-        card = techcards.techcards.get(task.techcard_id) if task.techcard_id else None
-        if card is None:
-            card = issued_card_for_item(techcards, task.project, task.item)
-        if card is None:
-            return {}, empty, None
-        shown, info = pinned_card(techcards, card, acceptance_revision(task))
+        try:
+            card = techcards.techcards.get(task.techcard_id) if task.techcard_id else None
+            if card is None:
+                card = issued_card_for_item(techcards, task.project, task.item)
+            if card is None:
+                return {}, empty, None
+            shown, info = pinned_card(techcards, card, acceptance_revision(task))
+        except ETK_PARSE_ERRORS as error:
+            # Модуль ЭТК не разобрал сохранённый документ (форма не та: `build_config` не словарь и т. п.) — «не
+            # прочитана», а не ошибка запроса; ошибки базы сюда не попадают.
+            raise EtkUnreadable(f"документ ЭТК не разобран — {type(error).__name__}: {error}") from error
     if shown.document is not None and not isinstance(shown.document, Mapping):
         raise EtkUnreadable(f"документ ЭТК {card.item_index} (ревизия {info['pinned']}) — не словарь, а "
                             f"{type(shown.document).__name__}")
@@ -581,10 +591,13 @@ def _record_command(payload: RecordVswrPayload, principal: Principal, now: datet
                     refs_factory) -> RecordVswrCommand:
     """Команда записи замера из файла: норма — из закреплённой ревизии ЭТК задания (старая ЭТК — расчёт по справочникам;
     норма заказчика текущей ревизии перекрывает — `task_norm`), предел стенда, поздний замер. Одна на запись и проверку."""
+    from .otk_sample import read_task_etk
+
     task = _task(uow_factory, payload.task_id)
-    document, etk, current = _task_etk(techcards_factory, task)
+    read = read_task_etk(techcards_factory, task)   # одно правило ЭТК с реестром, окном и паспортом
+    document, etk, current = read.document, read.etk, read.current
     norm = (task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), now,
-                      measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
+                      measured=task_measured(uow_factory, task.id)) if etk["techcard_id"] and not read.unread
             else undefined_norm(NO_ETK_REASON))
     files = tuple(_file_input(file, payload.instrument_id, principal.actor.id, uow_factory) for file in payload.files or ())
     legacy = None if files else _file_input(payload, payload.instrument_id, principal.actor.id, uow_factory)
@@ -599,7 +612,7 @@ def _record_command(payload: RecordVswrPayload, principal: Principal, now: datet
                       else measured_loss_norm(norm, payload.band_to_mhz)),
         stand_top_mhz=top,
         verdict=payload.verdict, reason=payload.reason, remeasure_reason=payload.remeasure_reason,
-        vswr_gap=late_vswr_gap(document, etk),
+        vswr_gap=late_vswr_gap(document, etk, read=read),
         capture_settings=legacy.capture_settings if legacy else None,
         capture_verified=legacy.capture_verified if legacy else False, port_mapping=payload.port_mapping,
         evidence_id=legacy.evidence_id if legacy else None, files=files,
@@ -910,8 +923,8 @@ def serial_passport_reissue(
     if serial is None:
         raise HTTPException(status_code=404, detail="Изделия с таким номером нет")
     passport = passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
-    withheld = ((passport.get("item") or {}).get("withheld") if passport.get("kind") == "batch"
-                else passport.get("withheld"))
+    withheld = passport.get("etk_unread") or ((passport.get("item") or {}).get("withheld") if passport.get("kind") == "batch"
+                                              else passport.get("withheld"))
     if withheld:
         # Сегодня паспорта нет (правило свидетеля КСВН) — перевыпуска тоже (ревью #1289, п. 3).
         from .item_passport import refusal_of

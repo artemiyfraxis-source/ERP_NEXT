@@ -447,14 +447,14 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           </>}
           <span className="qci-spacer" />
           {!accepted && editable && !outside && problems.length > 0 && <small className="muted qci-hint" role="status">{remainingText(card)}</small>}
-          {!accepted && editable && !outside && <button type="button" className="primary" disabled={busy || problems.length > 0 || Boolean(item.etk_unread)} onClick={() => void accept()}>
+          {!accepted && editable && !outside && <button type="button" className="primary" disabled={busy || problems.length > 0 || Boolean(item.etk_unread)} title={item.etk_unread || undefined} onClick={() => void accept()}>
             {nextShort ? `Годно → ${nextShort}` : "Годно"}</button>}
           {passportShown && !(vswrCheck && !outside) && passportActions}
           {passportBlocked}
         </div> : <div className="form-actions qci-foot">
           {accepted ? <span className="qci-hint">Изделие принято {formatMoment(item.decided_at)}{item.inspector ? ` · ${item.inspector}` : ""}</span> : <>
             {/* Вне выборки «Годно» нет (примет образец); «На доработку» и «Брак» остаются — они переводят партию на сплошной контроль. */}
-            {editable && !outside && <button type="button" className="primary small" disabled={busy || problems.length > 0 || Boolean(item.etk_unread)} onClick={() => void accept()}>Годно — следующее изделие</button>}
+            {editable && !outside && <button type="button" className="primary small" disabled={busy || problems.length > 0 || Boolean(item.etk_unread)} title={item.etk_unread || undefined} onClick={() => void accept()}>Годно — следующее изделие</button>}
             {editable && <button type="button" className="secondary small" disabled={busy} onClick={() => setReturning(true)}>На доработку…</button>}
             {editable && <button type="button" className="secondary small danger-text" disabled={busy} onClick={() => setRejecting(true)}>Брак…</button>}
             {editable && !outside && <small className="muted qci-hint" role="status">{problems.length > 0 ? remainingText(card) : "все проверки годны"}</small>}

@@ -815,8 +815,14 @@ def batch_passport(task_id: UUID, _principal: Annotated[Principal, Depends(passp
 @router.get("/tasks/{task_id}/batch-passport.pdf")
 def batch_passport_pdf_route(task_id: UUID, principal: Annotated[Principal, Depends(passport_print_principal)], now: Now,
                              factory: Factory, techcards: Techcards, refs: Refs, download: bool = False) -> Response:
-    """PDF паспорта на партию: первая выдача кладёт его в архив (0236), дальше — те же байты до нового основания."""
+    """PDF паспорта на партию: первая выдача кладёт его в архив (0236), дальше — те же байты до нового основания. ЭТК
+    задания не прочитана — выданный паспорт открывается из архива (контролируемый документ), нового нет (409)."""
     task = _task(factory, task_id)
+    if read_task_etk(techcards, task).unread:
+        archived = archived_batch_pdf(factory, task)
+        if archived is None:
+            raise HTTPException(status_code=409, detail=ETK_UNREAD_TEXT)
+        return file_response(archived[0], archived[1].file_name, download=download)
     if not has_batch_passport(factory, techcards, task):
         raise HTTPException(status_code=404, detail="ЭТК задания: «Контроль ОТК» — каждое изделие, паспорт — на изделие")
     content, name, _document = batch_pdf_of(factory, techcards, refs, task, issued_by=principal.actor.name, now=now)
@@ -838,6 +844,8 @@ def batch_passport_reissue(task_id: UUID, payload: ReissueInput,
     from .coax_passport_archive import REASON_REQUIRED, ReissueRefused, reissue_pdf
 
     task = _task(factory, task_id)
+    if read_task_etk(techcards, task).unread:   # перевыпуск — новый документ: по непрочитанной ЭТК его нет
+        raise HTTPException(status_code=409, detail=ETK_UNREAD_TEXT)
     if not has_batch_passport(factory, techcards, task):
         raise HTTPException(status_code=404, detail="ЭТК задания: «Контроль ОТК» — каждое изделие, паспорт — на изделие")
     passport = batch_passport_data(factory, techcards, refs, task, now)
@@ -852,6 +860,8 @@ def batch_passport_print(task_id: UUID, payload: PrintInput, principal: Printer,
                          techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
     """«Печать паспорта на партию» — на принтер паспортов ОТК (право — как у печати паспорта изделия)."""
     task = _task(factory, task_id)
+    if read_task_etk(techcards, task).unread:   # печать — выдача: по непрочитанной ЭТК паспорта нет
+        raise HTTPException(status_code=409, detail=ETK_UNREAD_TEXT)
     if not has_batch_passport(factory, techcards, task):
         raise HTTPException(status_code=404, detail="ЭТК задания: «Контроль ОТК» — каждое изделие, паспорт — на изделие")
     content, name, _document = batch_pdf_of(factory, techcards, refs, task, issued_by=principal.actor.name, now=now)

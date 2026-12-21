@@ -18,8 +18,6 @@ from enum import Enum
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy.exc import DataError, OperationalError
-
 from app.modules.production.qc_items import (
     NO_VSWR,
     NOT_ESCALATED,
@@ -203,19 +201,45 @@ class EtkCase(str, Enum):
     NO_CARD = "ETK_NO_CARD"    # (г) карточки ЭТК у задания нет вовсе — правило прежнее (`_no_card_rule`), решает владелец
 
 
+ETK_UNREAD = EtkCase.UNREAD.value   # код причины «ждёт» (реестр `passport_reason`, вкладка «Паспорта»)
 ETK_UNREAD_TEXT = "ЭТК задания не прочитана — паспорт не выпускается; откройте техкарту задания и проверьте её"
-ETK_UNREAD_REFUSAL = ("ЭТК задания не прочитана — ОТК не принимает изделия и паспорт не выпускается, пока техкарта "
-                      "задания не откроется; откройте её и проверьте")
+ETK_UNREAD_REFUSAL = ("ЭТК задания не прочитана — ОТК не принимает изделия и новый паспорт не выпускается, пока техкарта "
+                      "задания не откроется; брак и доработку записать можно")
+VSWR_GAP = "VSWR"   # код причины «ждёт»: нет годного замера КСВН, которого требует ЭТК
+
+
+class HeldReason(str):
+    """Почему паспорт изделия ждёт: текст для экрана (сама строка) и стабильный код (`code`: `ETK_UNREAD` | `VSWR`)."""
+    code: str
+
+    def __new__(cls, text: str, code: str) -> "HeldReason":
+        made = super().__new__(cls, text)
+        made.code = code
+        return made
+
+
+UNREAD_REASON = HeldReason(ETK_UNREAD_TEXT, ETK_UNREAD)
+
+
+def reason_code(reason: str | None) -> str:
+    """Код причины «ждёт» (`HeldReason.code`); простая строка — пробел свидетеля КСВН (`VSWR`); нет причины — ""."""
+    if reason is None:
+        return ""
+    return getattr(reason, "code", VSWR_GAP)
 
 
 class EtkUnread(VswrMissing):
-    """Приёмка ОТК или паспорт по заданию, чью ЭТК не прочитать (`EtkCase.UNREAD`): 409 с понятным текстом там же, где
-    отказ «нет годного замера КСВН» (`_execution`, «Принять партию», коробка ОТК)."""
+    """Приёмка коробки ОТК по заданию, чью ЭТК не прочитать (`EtkCase.UNREAD`): 409 с понятным текстом там же, где
+    отказ «нет годного замера КСВН»."""
 
 
-# Чтение ЭТК не удалось: документ не словарь (`coax_vswr_api.EtkUnreadable`), база техкарт не ответила или отдала
-# испорченные данные. Любая другая ошибка — ошибка программы: она падает ошибкой запроса, а не тихим состоянием.
-UNREADABLE_ERRORS: tuple[type[BaseException], ...] = (OperationalError, DataError)
+# Документ ЭТК — словарь, но его разбор правилом КСВН упал (форма не та): «не прочитана», причина — в журнал. Только
+# вокруг разбора документа; ошибки базы (`OperationalError` и др.) и программы в остальном коде падают ошибкой запроса
+# (5xx; сообщение воркера повторяется), а не «ЭТК не прочитана».
+PARSE_ERRORS: tuple[type[BaseException], ...] = (TypeError, ValueError, AttributeError, KeyError)
+
+# Правила нет: принять ничего нельзя (отказ с текстом), брак/доработка/списание записываются (`VswrRule.refusal`).
+UNREAD_RULE = VswrRule(refusal=ETK_UNREAD_REFUSAL)
 
 
 @dataclass(frozen=True)
@@ -237,25 +261,26 @@ class TaskEtk:
         return self.case.value
 
     def rule(self, measured: Callable[[], bool] | bool, otk: OtkState | None = None) -> VswrRule:
-        """Правило свидетеля КСВН (`vswr_rule`): (а)/(б) — по документу ЭТК, (г) — `_no_card_rule`; (в) — правила нет:
-        `EtkUnread` (409), приёмка и паспорт не выполняются."""
+        """Правило свидетеля КСВН (`vswr_rule`): (а)/(б) — по документу ЭТК, (г) — `_no_card_rule`; (в) — `UNREAD_RULE`:
+        принять нельзя ничего, брак записывается."""
         if self.case is EtkCase.UNREAD:
-            raise EtkUnread(ETK_UNREAD_REFUSAL)
+            return UNREAD_RULE
         if self.case is EtkCase.NO_CARD:
             return _no_card_rule(measured)
         return document_vswr_rule(self.document, otk)
 
 
 def read_task_etk(techcards_factory: Callable[[], Any] | None, task) -> TaskEtk:
-    """Прочитать ЭТК задания (`coax_vswr_api._task_etk`) и сказать, что она требует (`EtkCase`). Не прочитана (в): документ
-    не словарь, база техкарт не ответила (`UNREADABLE_ERRORS`), карточка, с которой задание запущено, не находится, в
-    документе нет операций. Без подключённых техкарт (`techcards_factory` None — только тестовые и частичные сборки
-    приложения; в работе они подключены всегда) — как (г). Причина пишется в журнал один раз на чтение."""
+    """Прочитать ЭТК задания (`coax_vswr_api._task_etk`) и сказать, что она требует (`EtkCase`). Не прочитана (в):
+    документ не словарь (`EtkUnreadable`), карточка, с которой задание запущено, не находится, в документе нет операций,
+    разбор документа правилом КСВН упал (`PARSE_ERRORS`). Ошибка базы — не (в): она падает ошибкой запроса. Без
+    подключённых техкарт (`techcards_factory` None — только тестовые и частичные сборки приложения) — как (г). Причина
+    пишется в журнал один раз на чтение."""
     from . import coax_vswr_api
 
     try:
         document, etk, current = coax_vswr_api._task_etk(techcards_factory, task)
-    except (coax_vswr_api.EtkUnreadable, *UNREADABLE_ERRORS) as error:
+    except coax_vswr_api.EtkUnreadable as error:
         return _unread(task, f"{type(error).__name__}: {error}")
     if techcards_factory is None:
         return TaskEtk(EtkCase.NO_CARD, document, etk, current, "техкарты не подключены")
@@ -265,18 +290,29 @@ def read_task_etk(techcards_factory: Callable[[], Any] | None, task) -> TaskEtk:
         return TaskEtk(EtkCase.NO_CARD, document, etk, current)
     operations = document.get("operations")
     if not isinstance(operations, list) or not any(isinstance(item, Mapping) for item in operations):
-        return _unread(task, f"в документе ЭТК {etk.get('item_index')} (ревизия {etk.get('revision')}) нет операций")
-    case = EtkCase.NO_VSWR if document_vswr_rule(document) is NO_VSWR else EtkCase.VSWR
-    return TaskEtk(case, document, etk, current)
+        return _unread(task, f"в документе ЭТК {etk.get('item_index')} (ревизия {etk.get('revision')}) нет операций", etk)
+    try:
+        rule = document_vswr_rule(document)
+        rule.planned(_FIRST)   # разбор ленивый: первое изделие проверяет форму «Контроля КСВН» и «Контроля ОТК»
+    except PARSE_ERRORS as error:
+        return _unread(task, f"документ ЭТК {etk.get('item_index')} не разобран — {type(error).__name__}: {error}", etk)
+    return TaskEtk(EtkCase.NO_VSWR if rule is NO_VSWR else EtkCase.VSWR, document, etk, current)
 
 
-def _unread(task, cause: str) -> TaskEtk:
+class _First:
+    position = 1
+
+
+_FIRST = _First()
+
+
+def _unread(task, cause: str, etk: Mapping[str, Any] | None = None) -> TaskEtk:
     log.warning("ОТК: ЭТК задания %s (%s %s) не прочитана — %s; паспорт не выпускается",
                 getattr(task, "number", None) or getattr(task, "id", ""), getattr(task, "project", ""),
                 getattr(task, "item", ""), cause)
     empty = {"techcard_id": None, "item_index": "", "product_name": "", "revision": None, "current_revision": None,
              "fallback": None}
-    return TaskEtk(EtkCase.UNREAD, {}, empty, None, cause)
+    return TaskEtk(EtkCase.UNREAD, {}, {**empty, **(etk or {})}, None, cause)
 
 
 def etk_unread(context: Mapping[str, Any]) -> bool:
@@ -287,7 +323,7 @@ def etk_unread(context: Mapping[str, Any]) -> bool:
 
 def context_vswr_rule(context: Mapping[str, Any]) -> VswrRule:
     """`vswr_rule` по контексту `qc_plan_api.build_plan` (контроль КСВН, состояние ОТК задания); ЭТК не прочитана —
-    `EtkUnread` (409); без карточки ЭТК — `_no_card_rule`."""
+    `UNREAD_RULE` (принять нельзя, брак записывается); без карточки ЭТК — `_no_card_rule`."""
     read: TaskEtk | None = context.get("etk_read")
     if read is not None and read.case in (EtkCase.UNREAD, EtkCase.NO_CARD):
         return read.rule(context.get("measured") or False)
@@ -297,19 +333,24 @@ def context_vswr_rule(context: Mapping[str, Any]) -> VswrRule:
     return vswr_rule(context.get("control") if context["coax"] else None, context["otk"])
 
 
-def late_vswr_gap(document: Mapping[str, Any] | None,
-                  etk: Mapping[str, Any] | None = None) -> Callable[[Any, SerialUnit, Any], str | None]:
+def late_vswr_gap(document: Mapping[str, Any] | None, etk: Mapping[str, Any] | None = None, *,
+                  read: "TaskEtk | None" = None) -> Callable[[Any, SerialUnit, Any], str | None]:
     """Для `vswr.RecordVswrCommand.vswr_gap` — поздний замер изделия, уже принятого ОТК (ревью #1289, п. 2, 6): можно,
     только если годного замера, которого требует ЭТК, нет и СВОЕГО замера у изделия нет (непокрыто — нет замера или
     образец группы не годен) → текст пробела. Свой замер есть и не годен — решение ОТК принято по нему: отказ с причиной.
     Принятое «как есть» — ещё и класс дефектов (`defect_class_refusal`, СТО-001 п. 5.3.7): старое «как есть» по
     критическому или значительному дефекту поздним замером паспорт не получает. Покрыто — None (после решения не мерят).
     `etk` — ссылка на ЭТК (`_task_etk`): правило замера то же, что у окна и реестра (`etk_vswr_rule`), в том числе без карточки
-    ЭТК, но с замерами задания — иначе изделие, принятое без замера, ждало бы замера, который нельзя записать."""
+    ЭТК, но с замерами задания — иначе изделие, принятое без замера, ждало бы замера, который нельзя записать. `read` —
+    ЭТК из `read_task_etk` (одно правило со всеми): не прочитана — замер записывается как факт (причина — «ЭТК не
+    прочитана»), паспорта и приёмки по нему всё равно нет, пока ЭТК не прочитается."""
 
     def gap(uow, serial: SerialUnit, review) -> str | None:
-        planned = (document_vswr_rule(document) if etk is None else etk_vswr_rule(
-            document, etk, lambda: bool(list(uow.vswr.outcomes(task_id=serial.task_id))))).planned
+        if read is not None and read.unread:
+            return ETK_UNREAD_TEXT
+        measured = lambda: bool(list(uow.vswr.outcomes(task_id=serial.task_id)))  # noqa: E731
+        planned = (read.rule(measured) if read is not None else document_vswr_rule(document) if etk is None
+                   else etk_vswr_rule(document, etk, measured)).planned
         found = item_witness(uow, serial, review, planned)
         if found is None or found.passes:
             return None
@@ -373,6 +414,8 @@ def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit
         if not serials:
             return
         read = read_task_etk(techcards_factory, task)
+        if read.unread:
+            raise EtkUnread(ETK_UNREAD_REFUSAL)
         rule = read.rule(lambda: bool(list(uow.vswr.outcomes(task_id=task.id))),
                          otk_state_in(uow, task.id, read.document))
         reviews = getattr(uow, "qc_reviews", None)

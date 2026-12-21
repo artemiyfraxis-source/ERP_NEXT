@@ -266,6 +266,10 @@ class VswrRule:
     witness: Callable[[SerialUnit], int | None] = lambda _serial: None
     planned: Callable[[SerialUnit], int | None] = lambda _serial: None
     refresh: Callable[[object, UUID], "VswrRule"] | None = None
+    # Правила нет (ЭТК задания не прочитана, `otk_sample.read_task_etk`): ПРИНЯТЬ нельзя ничего — «Годен», «как есть»,
+    # партия, выборка — отказ с этим текстом; брак, доработка и списание записываются; принятое раньше в коробку ОТК не
+    # идёт (`finalize_task_boxes`). "" — правило есть.
+    refusal: str = ""
 
     def locked(self, uow, task_id: UUID) -> "VswrRule":
         return self.refresh(uow, task_id) if self.refresh is not None else self
@@ -648,6 +652,8 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
                        version=review.version + 1)
         details: dict = {"attempt": review.attempt, "decision": command.decision}
         if command.decision == "accept":
+            if command.vswr.refusal:   # правила нет (ЭТК не прочитана) — «Годен» нельзя, что бы ни было в чек-листе
+                raise VswrMissing(command.vswr.refusal)
             reviews = list(uow.qc_reviews.for_serial(serial.id))
             vswr = current_vswr(uow.vswr.latest_for_serial(serial.id), vswr_since(reviews, review.attempt))
             problems = acceptance_problems(review, vswr)
@@ -751,6 +757,8 @@ def dispose_item(command: DisposeItemCommand, uow) -> QcReview:
             raise ProductionValidationError("Решение по браку изделия уже принято")
         if review.version != command.expected_version:
             raise ConcurrentProductionUpdate("Брак изделия изменился — обновите данные")
+        if command.disposition is DefectDisposition.USE_AS_IS and command.vswr.refusal:
+            raise QcRefused(command.vswr.refusal)
         if command.disposition is DefectDisposition.USE_AS_IS:
             refusal = use_as_is_refusal(review, uow.qc_reviews.defects([review.id]).get(review.id, ()),
                                         current_vswr(uow.vswr.latest_for_serial(serial.id),
@@ -1015,6 +1023,10 @@ def accept_by_sample(command: AcceptBySampleCommand, uow) -> list[UUID]:
             raise ProductionValidationError(f"{escalated.reason} — каждое изделие проверяется по чек-листу")
         covered = coverable(command.mode, command.every, _queue(uow, task), serials, escalated,
                             failed_latest(measurements))
+        if command.vswr.refusal:
+            if command.strict:
+                raise VswrMissing(command.vswr.refusal)
+            return []
         if not covered:
             if command.strict:
                 raise ProductionValidationError("Принимать по выборке нечего: нет сданных изделий с годным образцом")
@@ -1110,6 +1122,8 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime, 
                  else {})
 
     def held(review: QcReview) -> bool:
+        if vswr.refusal:   # правила нет — принятое в коробку не идёт, «Принято ОТК» не ставится
+            return review.accepted_outcome
         found = witnesses.get(review.serial_id)
         return review.accepted_outcome and found is not None and not found.passes
 
@@ -1465,6 +1479,8 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             raise QcRefused(
                 "Принять нельзя — " + "; ".join(f"{_number(serial)}: {block.reason}" for serial, block in blocked[:5])
                 + (f" и ещё {len(blocked) - 5}" if len(blocked) > 5 else "") + ". Отсейте их с дефектом")
+        if command.vswr.refusal and any(serial.id not in sifted for serial in candidates):
+            raise VswrMissing(command.vswr.refusal)   # отсеять с дефектом можно, принять — нет
         witnesses = vswr_witnesses(list(serials.values()), reviews, measurements,
                                    command.vswr.locked(uow, task.id).witness)
         gaps = vswr_gaps([serial for serial in candidates if serial.id not in sifted], witnesses)

@@ -233,9 +233,9 @@ def _no_card(*_args):
 
 
 def _broken(*_args):
-    from sqlalchemy.exc import OperationalError
+    from app.workflows.coax_vswr_api import EtkUnreadable
 
-    raise OperationalError("SELECT techcards", {}, Exception("база техкарт не отвечает"))
+    raise EtkUnreadable("документ ЭТК — не словарь, а list")
 
 
 def _no_techcard(task):
@@ -271,18 +271,19 @@ def test_an_unreadable_etk_holds_every_item_of_the_task_harness_and_boxed_ones_t
         patch.setattr(coax_vswr_api, "_task_etk", _broken)
         # Жгут без замеров: раньше «можно выпустить» — теперь ждёт, причина на экране.
         plain = rows("КБ2")[2]
-        assert plain["status"] == "В работе" and plain["awaiting_vswr"] is True and plain["passport_state"] == "waiting"
-        assert plain["vswr_gap"] == qc_items_api.ETK_UNREAD and plain["passport_reason"] == "ETK_UNREAD"
+        # Удержан непрочитанной ЭТК — не «ждёт замера КСВН» (у шапки КБ свой счётчик «ЭТК не прочитана»).
+        assert plain["status"] == "В работе" and plain["awaiting_vswr"] is False and plain["passport_state"] == "waiting"
+        assert plain["vswr_gap"] == qc_items_api.ETK_UNREAD_TEXT and plain["passport_reason"] == "ETK_UNREAD"
         held = rows("КБ7")
-        assert held[3]["status"] == "В работе" and held[3]["awaiting_vswr"] is True and held[3]["accepted_by"] is None
-        assert held[3]["passport_state"] == "waiting" and held[3]["vswr_gap"] == qc_items_api.ETK_UNREAD
+        assert held[3]["status"] == "В работе" and held[3]["awaiting_vswr"] is False and held[3]["accepted_by"] is None
+        assert held[3]["passport_state"] == "waiting" and held[3]["vswr_gap"] == qc_items_api.ETK_UNREAD_TEXT
         # Свой годный замер не спасает: ЭТК, по которой строится паспорт, не прочитана.
         assert held[1]["passport_state"] == "waiting" and held[1]["passport_reason"] == "ETK_UNREAD"
         boxed = held[2]   # принято коробкой: статус — факт приёмки, паспорт ждёт
-        assert boxed["status"] == "Принято ОТК" and boxed["passport_state"] == "waiting" and boxed["vswr_gap"] == qc_items_api.ETK_UNREAD
+        assert boxed["status"] == "Принято ОТК" and boxed["passport_state"] == "waiting" and boxed["vswr_gap"] == qc_items_api.ETK_UNREAD_TEXT
         assert not hasattr(qc_items_api, "ETK_UNCHECKED")
     again = rows("КБ7")   # следующее удачное чтение: причина — уже по ЭТК, а не «не прочитана»
-    assert again[3]["status"] == "В работе" and again[3]["vswr_gap"] and again[3]["vswr_gap"] != qc_items_api.ETK_UNREAD
+    assert again[3]["status"] == "В работе" and again[3]["vswr_gap"] and again[3]["vswr_gap"] != qc_items_api.ETK_UNREAD_TEXT
     assert again[1]["passport_state"] == "ready" and rows("КБ2")[2]["passport_state"] == "ready"
 
 
@@ -338,7 +339,7 @@ def test_an_item_accepted_without_a_measurement_can_be_measured_late_when_the_ca
     project = _registry(client)["groups"][0]["project"]
     assert {row["position"]: row for row in _kb(client, project)["rows"]}[3]["status"] == "В работе"   # ждёт замера
     original = otk_sample.late_vswr_gap
-    monkeypatch.setattr(otk_sample, "late_vswr_gap", lambda document, etk=None: original({}, {"techcard_id": None}))
+    monkeypatch.setattr(otk_sample, "late_vswr_gap", lambda document, etk=None, **_: original({}, {"techcard_id": None}))
     # без карточки правило — «каждое изделие мерится само»: поздний замер записывается, а не «после решения не меряют»
     analyser = next(item for item in client.get("/api/production/instruments").json()["instruments"] if item["inventory_number"] == "ВАЦ-01")
     recorded = client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=3))

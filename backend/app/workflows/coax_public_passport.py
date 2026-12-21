@@ -39,7 +39,7 @@ from app.workflows.coax_passport_pdf import (
     day, decision_date, document_designation, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
     measured_band, sample_stand_note, vswr_series,
 )
-from app.workflows.item_passport import passport_available, serial_passport
+from app.workflows.item_passport import issued_passport_pdf, passport_available, serial_passport
 from app.workflows.passport_sheet import short_norm
 
 router = APIRouter(tags=["public-passports"])
@@ -430,6 +430,17 @@ def _view(locator: str, request: Request) -> Response:
             passport = serial_passport(factory, techcards if callable(techcards) else None,
                                        refs if callable(refs) else None, task, serial.position, now)
             view = public_item_passport(passport)
+            # ЭТК задания сегодня не прочитана: выданный паспорт (архив) по ссылке заказчика открывается как есть — это
+            # контролируемый документ (координатор 21.12.2026); нового паспорта нет.
+            issued = (issued_passport_pdf(factory, task, passport, serial.id)
+                      if passport.get("etk_unread") else None)
+            if passport.get("etk_unread"):
+                view.update(downloadable=issued is not None)
+                if issued is None:
+                    view.update(decision="", passed=False, date="")
+            if pdf and issued is not None:
+                return Response(issued[0], media_type="application/pdf", headers={
+                    **PUBLIC_HEADERS, "Content-Disposition": 'attachment; filename="passport.pdf"'})
             if pdf:
                 if not view["downloadable"]:
                     return _missing()

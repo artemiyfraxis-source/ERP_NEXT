@@ -251,6 +251,17 @@ def _allocation(session, goods: dict[str, dict[str, Any]], task_ids: set[UUID] |
     return cuts, served
 
 
+class Held(frozenset):
+    """Удержанные изделия (статус «Принято ОТК» не получают) и среди них `unread` — удержанные потому, что ЭТК задания не
+    прочитана: они не «ждут замера КСВН» (у шапки КБ — свой счётчик «ЭТК не прочитана»)."""
+    unread: frozenset
+
+    def __new__(cls, items=(), unread=()):
+        made = super().__new__(cls, items)
+        made.unread = frozenset(unread)
+        return made
+
+
 def _held(uow_factory, techcards, *, project: str | None = None, item: str | None = None) -> frozenset[UUID]:
     return _held_reasons(uow_factory, techcards, project=project, item=item)[0]
 
@@ -286,11 +297,28 @@ def _held_reasons(uow_factory, techcards, *, project: str | None = None, item: s
             ~select(ProductionPassportDocumentRow.serial_id).where(ProductionPassportDocumentRow.serial_id == serial.id)
             .exists())).all()] if with_box and task_ids else []
     if not pending:
-        return frozenset(), {}, frozenset(), frozenset()
+        return Held(), {}, frozenset(), frozenset()
+    from app.workflows.otk_sample import ETK_UNREAD, reason_code
+
     checked = {serial_id for serial_id, _task_id in pending} | set(boxed)
     withheld = withheld_serials(uow_factory, techcards, task_ids, checked, etk_cache)
     pending_ids = {serial_id for serial_id, _task_id in pending}
-    return frozenset(key for key in withheld if key in pending_ids), withheld, frozenset(checked), frozenset(task_ids)
+    held = [key for key in withheld if key in pending_ids]
+    return (Held(held, (key for key in held if reason_code(withheld[key]) == ETK_UNREAD)), withheld, frozenset(checked),
+            frozenset(task_ids))
+
+
+def _unread_tasks(uow_factory, techcards, task_ids: list[UUID], etk_cache: dict[tuple, Any]) -> set[UUID]:
+    """Задания, чью ЭТК не прочитать (`EtkCase.UNREAD`): задания — одним запросом, ЭТК — раз на ЭТК (`etk_cache`)."""
+    from types import SimpleNamespace
+
+    from app.workflows.qc_items_api import _read_once
+
+    task = ProductionTaskRow
+    with uow_factory() as uow:
+        rows = uow.session.execute(select(task.id, task.number, task.project, task.item, task.techcard_id,
+                                          task.techcard_revision, task.qc_norm_revision).where(task.id.in_(task_ids))).all()
+    return {row.id for row in rows if _read_once(techcards, SimpleNamespace(**row._asdict()), etk_cache).unread}
 
 
 def _ranked(cuts: dict[tuple[UUID, str], tuple[int, int]], *, cancelled: bool, project: str | None = None,
@@ -316,7 +344,9 @@ def _ranked(cuts: dict[tuple[UUID, str], tuple[int, int]], *, cancelled: bool, p
     decided = and_(serial.status.not_in(DEFECTIVE), review.c.state == ReviewState.ACCEPTED.value)
     # Принятая попытка без замера, которого требует ЭТК, — не «принято»: коробка такое изделие не принимает (`finalize_task_boxes`).
     accepted_review = and_(decided, serial.id.not_in(list(held))) if held else decided
-    waiting_vswr = and_(decided, serial.status == "В работе", serial.id.in_(list(held))) if held else false()
+    # «Ждёт замера КСВН» — только удержанные замером; удержанные непрочитанной ЭТК (`Held.unread`) — свой счётчик КБ.
+    vswr_held = list(held - getattr(held, "unread", frozenset()))
+    waiting_vswr = and_(decided, serial.status == "В работе", serial.id.in_(vswr_held)) if vswr_held else false()
     effective = case((and_(task.status == CANCELLED_TASK, serial.status.in_(("В работе", "На доработке"))), CANCELLED_STATUS),
                      (and_(serial.status == "В работе", accepted_review), "Принято ОТК"),
                      else_=serial.status)
@@ -1028,7 +1058,7 @@ def _passport_state(row: dict[str, Any], withheld: dict[UUID, str]) -> tuple[str
     """(паспорт, почему ждёт) строки реестра — то же правило, что в окне изделия ОТК (`qc_items_api.passport_ready`):
     «issued» — документ паспорта есть; «ready» — принято ОТК, документа ещё нет (печатается из окна изделия); «waiting» —
     ОТК решило, но годного замера КСВН, которого требует ЭТК (с выборкой группы, `withheld_serials`), нет, или ЭТК задания
-    не прочитана (`qc_items_api.ETK_UNREAD` — принятое коробкой тоже ждёт) — причина текстом; иначе None."""
+    не прочитана (`otk_sample.UNREAD_REASON` — принятое коробкой тоже ждёт) — причина текстом; иначе None."""
     if row.get("passport") is not None:
         return "issued", ""
     decided = row.get("accepted_by") or row.get("awaiting_vswr") or (row.get("qc") or {}).get("state") == "accepted"
@@ -1041,11 +1071,9 @@ def _passport_state(row: dict[str, Any], withheld: dict[UUID, str]) -> tuple[str
 def passport_reason(state: str | None, gap: str) -> str:
     """Код причины «паспорт ждёт» для экрана: `ETK_UNREAD` — ЭТК задания не прочитана, `VSWR` — нет годного замера КСВН,
     которого требует ЭТК; не ждёт — ""."""
-    from app.workflows.qc_items_api import ETK_UNREAD
+    from app.workflows.otk_sample import reason_code
 
-    if state != "waiting":
-        return ""
-    return "ETK_UNREAD" if gap == ETK_UNREAD else "VSWR"
+    return reason_code(gap) if state == "waiting" else ""
 
 
 def _set_passport_states(rows: list[dict[str, Any]], uow_factory, techcards, reasons: dict[UUID, str],
@@ -1297,8 +1325,9 @@ def production_registry_kb(
                         "offset": offset, "limit": limit}
             raise HTTPException(status_code=404, detail=f"У КБ {item} проекта {project} нет изделий")
         whole: dict[str, _Agg] = defaultdict(_Agg)
-        for by_status in (_task_stats(session, cuts, cancelled=cancelled, date_from=None, date_to=None,
-                                      project=project, item=item, held=held) if own else {}).values():
+        task_stats = (_task_stats(session, cuts, cancelled=cancelled, date_from=None, date_to=None,
+                                  project=project, item=item, held=held) if own else {})
+        for by_status in task_stats.values():
             for name, part in by_status.items():
                 whole[name].add(part)
         shown, rows = 0, []
@@ -1342,6 +1371,11 @@ def production_registry_kb(
                     quantity=int(entry["row"].ordered or 0) if not own and entry is not None else None, conflict=conflict)
     # Паспорт строк страницы — по правилу окна изделия; читаются только изделия страницы (в КБ их может быть 50 000).
     _set_passport_states(rows, uow_factory, techcards, reasons, checked, frozenset(), etk_cache)
+    # «ЭТК не прочитана» — изделия заданий КБ, чью ЭТК не прочитать (`otk_sample.read_task_etk`), в любом статусе: ЭТК —
+    # раз на ЭТК за запрос (`etk_cache`), задания — одним запросом.
+    unread = _unread_tasks(uow_factory, techcards, list(own), etk_cache) if own else set()
+    header["etk_unread"] = sum(part.items for task_id, by_status in task_stats.items() if task_id in unread
+                               for part in by_status.values())
     return {**header, "shown": shown, "plan": plan, "plan_error": plan_error, "columns": columns, "rows": rows,
             "offset": offset, "limit": limit}
 
