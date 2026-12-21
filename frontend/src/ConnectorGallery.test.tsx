@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectorGallery, countsText, wireText } from "./ConnectorGallery";
 import type { ConnectorSeries } from "./api";
 import { connectorModel, hasModel } from "./connectorModel";
@@ -96,7 +96,8 @@ function mockApi(series = [GH, MINIFIT, MQS]) {
   return paths;
 }
 
-afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
+beforeEach(() => { window.history.replaceState(null, "", "/"); });
+afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); window.history.replaceState(null, "", "/"); });
 
 // The series list is a table in blocks by type (25.10.2026): a row per series, a click opens it.
 const rowOf = (title: string) => screen.getByText(title, { selector: "td.key strong" }).closest("tr") as HTMLElement;
@@ -215,7 +216,7 @@ describe("ConnectorGallery — разъёмы по сериям", () => {
     expect(screen.getByRole("link", { name: "Чертёж производителя (PDF)" })).toHaveAttribute("href", GH.datasheet);
     expect(screen.getByText("провод AWG 30–26 · 0,05–0,12 мм²")).toBeInTheDocument();
     expect(screen.getByText("SSHL-002T-P0.2")).toBeInTheDocument();
-    for (const title of ["Обжим по жиле, мм", "Обжим по изоляции, мм", "Отрыв, Н"]) expect(screen.getByText(title)).toBeInTheDocument();
+    for (const title of ["Обжим по жиле, мм", "По изоляции, мм", "Отрыв, Н"]) expect(screen.getByText(title)).toBeInTheDocument();
     const rows = Array.from(document.querySelectorAll(".crimp-row")).map((row) => row.textContent);
     expect(rows).toEqual(["26 AWG0,62", "28 AWG0,70", "26 AWG1,35–1,50", "26 AWG15 Н", "28 AWG12 Н"]);
     expect(screen.getAllByRole("img", { name: /^Вид сверху GHR/ })).toHaveLength(3);
@@ -231,6 +232,26 @@ describe("ConnectorGallery — разъёмы по сериям", () => {
     expect(within(card).getByRole("img", { name: "Вид сверху 39012080" })).toBeInTheDocument();
     expect(within(card).getByRole("img", { name: "Вид со стороны проводов" })).toBeInTheDocument();
     expect(screen.getByText("В «Терминалы» нет контактов этой серии.")).toBeInTheDocument();
+  });
+
+  it("keeps the opened series in the address: reload reopens it, going back to the list clears it", async () => {
+    mockApi();
+    const view = render(<ConnectorGallery />);
+    fireEvent.click(await seriesRow("JST GH"));
+    expect(new URLSearchParams(window.location.search).get("series")).toBe(GH.id);
+    view.unmount();
+    render(<ConnectorGallery />);
+    expect(await screen.findByRole("heading", { name: "JST GH", level: 2 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "← Все серии" }));
+    expect(window.location.search).toBe("");
+  });
+
+  it("writes the AWG label once: «по изоляции» and «отрыв» drop it where they sit row by row under «по жиле»", async () => {
+    mockApi();
+    render(<ConnectorGallery />);
+    fireEvent.click(await seriesRow("JST GH"));
+    // insulation «26 AWG» is the first of the conductor's «26 AWG, 28 AWG»; pull «26 AWG, 28 AWG» matches both
+    expect(document.querySelectorAll(".crimp-bare")).toHaveLength(2);
   });
 
   it("«Проверить артикул» opens the series and marks the housing", async () => {

@@ -1,0 +1,13 @@
+/* База данных: карточки разъёмов и оборудования (L19). */
+
+/* Карточка серии: сечение (AWG) подписано один раз — в «Обжим по жиле»; «по изоляции» и «отрыв» идут строка в строку под ним. */
+.conn-series-view .crimp-bare .crimp-awg { display: none; }
+.conn-series-view .crimp-bare .crimp-row.crimp-one { grid-template-columns: 11ch; }
+
+/* Операции модели: русское название, код — мелким серым второй строкой. */
+.eq-ops li .eq-op-line { display: grid; gap: 0; min-width: 0; line-height: 1.3; }
+.eq-ops li .eq-op-code { color: var(--muted-foreground); font-size: 11px; overflow-wrap: anywhere; }
+
+/* Виды проблем под чипом «Требуют разбора». */
+.calendar-chip.eq-kind-chip { font-size: 12px; }
+.calendar-chip.eq-kind-chip:disabled { opacity: 0.5; cursor: default; }

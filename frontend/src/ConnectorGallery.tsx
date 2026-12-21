@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { urlParam } from "./navigation";
-import { CrimpCell } from "./CrimpCell";
+import { CrimpCell, parseCrimp } from "./CrimpCell";
 import { cellFailure } from "./CustomColumn";
 import { DataTable, type DataColumn } from "./DataTable";
 import { countLabel } from "./format";
@@ -12,6 +12,7 @@ import { connectorFace, connectorFaceUnits, connectorPicture, connectorSummary, 
 import { connectorModel } from "./connectorModel";
 import { connectorTopView } from "./connectorTopView";
 import { rfBodySection } from "./rfBodySection";
+import "./referenceCards.css";
 
 /* «База данных → Разъёмы» по сериям (владелец, 10.10.2026: «идти по сериям: серия GHR, внутри все доступные разъёмы
    и их модели»). Список серий → серия: все корпуса по каталогу производителя (модель + вид со стороны проводов),
@@ -124,6 +125,16 @@ function HousingCard({ item, hit, wide = false }: { item: ConnectorSeriesHousing
 
 const contactGender = (text: string) => (/^(female|гнезд)/i.test(text) ? "Female" : /^(male|штыр)/i.test(text) ? "Male" : "");
 const terminalCrimp = (t: ConnectorTerminal) => ({ conductor: t.crimp_height, insulation: t.ins_crimp_height, pull: t.pull_force });
+const awgKeys = (text: string | undefined) => [...parseCrimp(text ?? "").keys()].filter(Boolean);
+
+/** «По изоляции» и «отрыв» идут строка в строку под «по жиле», где сечение уже подписано: свою подпись AWG они не повторяют.
+    Если сечения у величины иные (нет строки или другое сечение), подпись остаётся — ряд не читается по соседней колонке. */
+export function BareCrimp({ t, only }: { t: ConnectorTerminal; only: "insulation" | "pull" }) {
+  const own = awgKeys(only === "pull" ? t.pull_force : t.ins_crimp_height);
+  const lead = awgKeys(t.crimp_height);
+  const aligned = own.length > 0 && own.every((key, index) => key === lead[index]);
+  return aligned ? <span className="crimp-bare"><CrimpCell values={terminalCrimp(t)} only={only} /></span> : <CrimpCell values={terminalCrimp(t)} only={only} />;
+}
 
 const range = (from: string, to: string) => (from && to && from !== to ? `${from}–${to}` : from || to);
 const splitRange = (text: string): [string, string] => {
@@ -158,9 +169,9 @@ function terminalColumns(save?: (t: ConnectorTerminal, edits: Array<{ field: str
     { key: "strip", title: "Зачистка, мм", value: (t) => t.strip, numeric: true, edit: cell((_t, text) => [{ field: "terStrip", value: text }], (t) => t.strip) },
     { key: "conductor", title: "Обжим по жиле, мм", value: (t) => t.crimp_height, render: (t) => <CrimpCell values={terminalCrimp(t)} only="conductor" />,
       edit: cell((_t, text) => [{ field: "terCrimpHeight", value: text }], (t) => t.crimp_height) },
-    { key: "insulation", title: "Обжим по изоляции, мм", value: (t) => t.ins_crimp_height ?? "", render: (t) => <CrimpCell values={terminalCrimp(t)} only="insulation" />,
+    { key: "insulation", title: "По изоляции, мм", value: (t) => t.ins_crimp_height ?? "", render: (t) => <BareCrimp t={t} only="insulation" />,
       edit: cell((_t, text) => [{ field: "terInsCrimpHeight", value: text }], (t) => t.ins_crimp_height ?? "") },
-    { key: "pull", title: "Отрыв, Н", value: (t) => t.pull_force, render: (t) => <CrimpCell values={terminalCrimp(t)} only="pull" />,
+    { key: "pull", title: "Отрыв, Н", value: (t) => t.pull_force, render: (t) => <BareCrimp t={t} only="pull" />,
       edit: cell((t, text) => [{ field: "terPullForceMin", value: text }, ...(t.raw?.terPullForceMax ? [{ field: "terPullForceMax", value: "" }] : [])], (t) => t.pull_force) },
     { key: "applicator", title: "Аппликатор", value: (t) => t.applicator, edit: cell((_t, text) => [{ field: "terApplicator", value: text }], (t) => t.applicator) },
   ];
@@ -296,7 +307,16 @@ const seriesSearch = (item: ConnectorSeries) => [
 export function ConnectorGallery({ canEdit = false }: { canEdit?: boolean }) {
   const [series, setSeries] = useState<ConnectorSeries[] | null>(() => techcardsApi.peekConnectorSeries()?.series ?? null);
   const [error, setError] = useState("");
-  const [openId, setOpenId] = useState<string | null>(() => urlParam("series") || null);
+  const [openId, setOpenIdState] = useState<string | null>(() => urlParam("series") || null);
+  // The opened series stays in the address (`?series=`, replaceState like `?equipment=`): reload reopens it, Back leaves the tab.
+  const setOpenId = useCallback((id: string | null) => {
+    setOpenIdState(id);
+    try {
+      const url = new URL(window.location.href);
+      if (id) url.searchParams.set("series", id); else url.searchParams.delete("series");
+      window.history.replaceState(window.history.state, "", url);
+    } catch { /* address is not writable */ }
+  }, []);
   const [match, setMatch] = useState<ConnectorSeriesMatch | null>(null);
   const [unknown, setUnknown] = useState<{ article: string; housing: ConnectorFamily["housing"] | null } | null>(null);
 

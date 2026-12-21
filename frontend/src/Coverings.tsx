@@ -3,6 +3,8 @@ import { dropJunkColumns } from "./junkColumns";
 import { DataTable, type CellValue, type DataCellEdit, type DataColumn, type DataPreset } from "./DataTable";
 import { AddColumnButton, fieldCellEdit, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
 import { PageWindow } from "./PageWindow";
+import { RecordWindow, type RecordEdit } from "./RecordWindow";
+import { groupRecordFields } from "./recordFields";
 import { fieldTitle } from "./referenceLabels";
 import { failureText, referencesApi, type CoveringGroup, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord, type TechOperationResult } from "./api";
 
@@ -189,17 +191,8 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
   const [notice, setNotice] = useState("");
   const [editing, setEditing] = useState<{ original: TechOperationRecord | null; values: Record<string, string> } | null>(null);
   const [editError, setEditError] = useState("");
-  const [discard, setDiscard] = useState(false);
   const [deleting, setDeleting] = useState<TechOperationRecord | null>(null);
   const request = useRef(0);
-  const dirty = editing !== null && Object.entries(editing.values).some(([field, value]) => value !== (editing.original?.fields[field] ?? ""));
-
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
 
   async function load() {
     const current = ++request.current;
@@ -241,28 +234,18 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
     } });
   }
 
-  function closeEditor() {
-    if (busy) return;
-    if (dirty) setDiscard(true); else setEditing(null);
-  }
-
-  async function saveRecord() {
-    if (!editing || busy) return;
-    setBusy(true); setEditError("");
+  async function saveRecord(edits: RecordEdit[]) {
     try {
-      const original = editing.original;
-      const edits = Object.entries(editing.values).filter(([field, value]) => value !== (original?.fields[field] ?? ""))
-        .map(([field, value]) => ({ field, old: original?.fields[field] ?? "", value }));
+      const original = editing?.original ?? null;
       const saved = original
-        ? edits.length ? await referencesApi.editRecord(original.id, edits) : original
-        : await referencesApi.createRecord(tab, Object.fromEntries(Object.entries(editing.values)
-          .filter(([field, value]) => !SHRINK_FIELDS.includes(field) || value !== "")));
+        ? edits.length ? await referencesApi.editRecord(original.id, edits.map(({ field, old, value }) => ({ field, old, value }))) : original
+        : await referencesApi.createRecord(tab, Object.fromEntries(edits.map((edit) => [edit.field, edit.value])));
       setEditing(null);
       setNotice(saved.tab === tab ? "Запись сохранена" : `Запись перенесена в «${COVERING_LABELS[saved.tab as CoveringTab] ?? "Материалы"}»`);
       await changed();
     } catch (reason) {
-      setEditError(failureText(reason, "Запись не сохранена"));
-    } finally { setBusy(false); }
+      throw new Error(failureText(reason, "Запись не сохранена"));
+    }
   }
 
   async function deleteRecord() {
@@ -381,49 +364,31 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       primary={canEdit ? <button type="button" className="primary small" onClick={() => startEdit(null)}>+ Запись</button> : undefined}
     />
     {removal.dialog}
-    {editing && <PageWindow label={editing.original ? "Правка записи" : "Новая запись"} size="l" close={closeEditor}>
-      <form className="panel db-edit" onSubmit={(event) => { event.preventDefault(); void saveRecord(); }}>
-        <div className="manual-stock-head"><h2>{editing.original ? `Правка: ${editing.original.display_text}` : `Новая запись · ${label}`}</h2></div>
-        {editError && <div className="error-banner" role="alert">{editError}</div>}
-        {editingParsed && cardParameters.length > 0 && <div className="reference-fields">{cardParameters.map((column) => <div key={column.key}>
-          <small>{column.title}</small><div>{column.render ? column.render(editingParsed) : String(column.value(editingParsed))}</div>
-        </div>)}</div>}
-        <div className="reference-fields db-form">{Object.entries(editing.values).filter(([field]) => !SHRINK_FIELDS.includes(field)).map(([field, value]) => <label key={field}>
-          <small>{tab === "heat_shrink" && field.startsWith("Темп.") ? field.replace("Темп.", "Рабочая температура") : fieldTitle(field)}</small>
-          {field === "Раздел оболочек"
-            ? <select name={field} aria-label={`Поле ${field}`} value={value} onChange={(event) => setEditing({ ...editing, values: { ...editing.values, [field]: event.target.value } })}>
-              {CHOICES.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-            </select>
-            : <input name={field} autoComplete="off" aria-label={`Поле ${field}`} value={value} onChange={(event) => setEditing({ ...editing, values: { ...editing.values, [field]: event.target.value } })} />}
-        </label>)}</div>
-        {tab === "heat_shrink" && <>
-          <h3>Температура усадки, °C</h3>
-          <div className="cable-form">{SHRINK_FIELDS.map((field, index) => {
-            const value = editing.values[field] ?? "";
-            const update = (next: string) => setEditing({ ...editing, values: { ...editing.values, [field]: next } });
-            return <label key={field} className={index === 4 ? "wide" : undefined} style={index === 7 ? { gridColumn: "1 / -1" } : undefined}>
-              <small>{SHRINK_LABELS[index]}</small>
-              {index === 2 ? <select name={field} aria-label={field} value={value} onChange={(event) => update(event.target.value)}>
-                {value && !SHRINK_KINDS.includes(value) && <option value={value}>{value} — проверить</option>}
-                <option value="">Не задан</option>{SHRINK_KINDS.map((kind) => <option key={kind} value={kind}>{kind}</option>)}
-              </select> : index === 7 ? <textarea name={field} aria-label={field} autoComplete="off" rows={3} value={value} onChange={(event) => update(event.target.value)} />
-                : <input name={field} aria-label={field} autoComplete="off" type="text"
-                  inputMode={index === 4 ? "url" : [0, 1, 3].includes(index) ? "decimal" : undefined} value={value} onChange={(event) => update(event.target.value)} />}
-            </label>;
-          })}</div>
-        </>}
-        <div className="form-actions">
-          <button type="submit" className="primary" disabled={busy}>{busy ? "Сохраняю…" : "Сохранить запись"}</button>
-          <button type="button" className="secondary" disabled={busy} onClick={closeEditor}>Отмена</button>
-          {editing.original && <button type="button" className="secondary danger-link" disabled={busy} onClick={() => { setEditError(""); setDeleting(editing.original); }}>Удалить запись</button>}
-        </div>
-      </form>
-    </PageWindow>}
-    {discard && <PageWindow label="Несохранённые изменения" size="confirm" close={() => setDiscard(false)}><div className="panel">
-      <h2>Закрыть без сохранения?</h2><p>Изменения в карточке будут потеряны.</p>
-      <div className="form-actions"><button type="button" className="primary" onClick={() => { setDiscard(false); setEditing(null); }}>Закрыть без сохранения</button>
-        <button type="button" className="secondary" onClick={() => setDiscard(false)}>Продолжить правку</button></div>
-    </div></PageWindow>}
+    {editing && (() => {
+      const original = editing.original ? records.get(editing.original.id) ?? editing.original : null;
+      const values = original ? { ...editing.values, ...original.fields } : editing.values;
+      const keys = Object.keys(values).filter((field) => !SHRINK_FIELDS.includes(field));
+      const title = (field: string) => {
+        const at = SHRINK_FIELDS.indexOf(field);
+        return at >= 0 ? SHRINK_LABELS[at] : tab === "heat_shrink" && field.startsWith("Темп.") ? field.replace("Темп.", "Рабочая температура") : fieldTitle(field);
+      };
+      const plain = groupRecordFields(keys, fieldTitle, new Set(ownColumns)).map((group) => ({ title: group.title as string, fields: group.fields }));
+      const last = plain.at(-1)?.title === "Прочее" ? 1 : 0;
+      const groups = tab === "heat_shrink" ? [...plain.slice(0, plain.length - last), { title: "Температура усадки, °C", fields: SHRINK_FIELDS }, ...plain.slice(plain.length - last)] : plain;
+      const name = original?.display_text ?? "";
+      return <RecordWindow key={original?.id ?? "new"}
+        label={original ? `Запись: ${name}` : `Новая запись: ${label}`}
+        title={original ? name || "Запись" : `Новая запись · ${label}`}
+        crumb={["База данных", label, editingParsed ? data.titles[editingParsed.group] : ""].filter(Boolean).join(" · ")}
+        values={values} isNew={!original} groups={groups} fieldTitle={title}
+        required={(field) => field === "Наименование"}
+        options={(field) => field === "Раздел оболочек" ? CHOICES : field === SHRINK_FIELDS[2] ? [{ value: "", label: "Не задан" }, ...SHRINK_KINDS.map((kind) => ({ value: kind, label: kind }))] : undefined}
+        onSave={saveRecord} onStale={load} close={() => setEditing(null)}
+        danger={original ? { label: "Удалить запись…", run: () => { setEditError(""); setDeleting(original); } } : undefined}
+        extra={cardParameters.length > 0 ? <div className="reference-fields" aria-label="Считано из названия">{cardParameters.map((column) => <div key={column.key}>
+          <small>{column.title}</small><div>{column.render ? column.render(editingParsed!) : String(column.value(editingParsed!))}</div>
+        </div>)}</div> : undefined} />;
+    })()}
     {deleting && <PageWindow label="Удалить запись" size="confirm" close={() => { if (!busy) setDeleting(null); }}><div className="panel">
       <h2>Удалить запись?</h2><p>{deleting.display_text}</p>
       {editError && <div className="error-banner" role="alert">{editError}</div>}

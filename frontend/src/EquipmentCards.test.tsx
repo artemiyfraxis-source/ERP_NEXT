@@ -220,3 +220,42 @@ it("sets the screen group of a model from its card and shows it in the model lis
   await waitFor(() => expect(puts[1]).toEqual({ path: "/api/references/equipment-models/m1/screen-group", body: { group: null } }));
   expect(await screen.findByText("Авто — группа по названию и операциям.")).toBeInTheDocument();
 });
+
+it("shows the operations of a model by their Russian name first, the code as a small second line", async () => {
+  vi.spyOn(referencesApi, "crimpCodes").mockResolvedValue({ owners: {}, missing: [] });
+  vi.spyOn(referencesApi, "equipmentModels").mockResolvedValue({ models: [{ id: "m1", role: "operational" } as never] });
+  vi.spyOn(referencesApi, "equipmentLinksReport").mockRejectedValue(new Error("unavailable"));
+  const record = { id: "unit", tab: "ob", display_text: "Станок", source_sheet: "", equipment_model_id: "m1", fields: {
+    Тип: "Оборудование", "Инв. номер": "ОБ.019", Наменование: "Станок",
+  } } as TechOperationRecord;
+  const operation = { id: "op1", tab: "op", display_text: "", source_sheet: "", equipment_links: [{ model_id: "m1" }],
+    fields: { Номер: "CUT_WIRE+2strip+2mark", Название: "Резка с разделкой + маркировка" } } as unknown as TechOperationRecord;
+  render(<EquipmentCards records={[record]} operations={[operation]} canEdit focusId="unit" onEdit={vi.fn()} onCreate={vi.fn()}
+    onChanged={vi.fn()} onNotice={vi.fn()} onError={vi.fn()} />);
+  const name = await screen.findByText("Резка с разделкой + маркировка");
+  const line = name.closest(".eq-op-line") as HTMLElement;
+  expect(line.firstElementChild).toBe(name);
+  expect(within(line).getByText("CUT_WIRE+2strip+2mark")).toHaveClass("eq-op-code");
+});
+
+it("counts models with a problem once and names the six kinds as sub-chips", async () => {
+  vi.spyOn(referencesApi, "crimpCodes").mockResolvedValue({ owners: {}, missing: [] });
+  const info = (id: string) => ({ id, name: id, article: "", maker: "", role: "operational", role_confirmed: false, display: `Модель ${id}`,
+    unit_ids: [], inventory_numbers: [], operations: 1 }) as never;
+  vi.spyOn(referencesApi, "equipmentModels").mockResolvedValue({ models: [] });
+  vi.spyOn(referencesApi, "equipmentLinksReport").mockResolvedValue({
+    counts: {}, operations: [{ operation_id: "o", number: "1", column: "Машина", position: 0, text: "х", reason: "unmatched", candidates: [] }],
+    tools: [], templates: [], models_without_units: [info("a"), info("b")], models_units_disagree: [info("b")], roles_unconfirmed: [info("a"), info("c")],
+  });
+  const record = { id: "unit", tab: "ob", display_text: "Станок", source_sheet: "", fields: { Тип: "Оборудование", "Инв. номер": "ОБ.019", Наменование: "Станок" } } as TechOperationRecord;
+  render(<EquipmentCards records={[record]} operations={[]} canEdit onEdit={vi.fn()} onCreate={vi.fn()}
+    onChanged={vi.fn()} onNotice={vi.fn()} onError={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Требуют разбора · 3" }));
+  for (const label of ["Ячейки операций без модели · 1", "Инструмент без единицы · 0", "Карты без модели · 0", "Вид не подтверждён · 2", "Модели без единиц · 2", "Единицы расходятся · 1"]) {
+    expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
+  }
+  expect(screen.queryByText(/Без привязки/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Модели без единиц · 2" }));
+  expect(screen.getByRole("heading", { name: /Модели без единиц/ })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: /Вид не подтверждён/ })).toBeNull();
+});

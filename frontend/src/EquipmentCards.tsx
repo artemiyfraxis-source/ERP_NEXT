@@ -12,6 +12,7 @@ import {
   type EquipmentModel,
 } from "./equipmentModel";
 import "./equipmentPanel.css";
+import "./referenceCards.css";
 import { headerLabel, valueLabel } from "./referenceLabels";
 import { EquipmentUnlinked, ServesEditor } from "./EquipmentLinks";
 import { countLabel, formatDay } from "./format";
@@ -148,6 +149,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
   const [report, setReport] = useState<EquipmentLinksReport | null>(null);
   const [reportError, setReportError] = useState("");
   const [view, setView] = useState<"all" | "unlinked">("all");
+  const [problemKind, setProblemKind] = useState("");
   const [deleteId, setDeleteId] = useState("");
   const removal = useColumnRemoval(tab, canEdit, (name) => filledIn(records, name), () => onChanged());
   // The picked machine stays in the address, so a reload reopens its card (same as «Проекты» → `?project=`).
@@ -347,7 +349,8 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
 
         {model.role !== "supporting" && <div className="tr-block"><h4>Операции <span>{linked.length}</span></h4>
           {linked.length ? <ul className="eq-ops">{linked.map((op) => <li key={op.id}>
-            <span><b className="tnum">{opNumber(op)}</b>{opName(op) && <> — {opName(op)}</>}{op.archived && <> <span className="muted">· в архиве</span></>}</span></li>)}</ul>
+            <span className="eq-op-line"><b>{opName(op) || opNumber(op)}</b>{op.archived && <> <span className="muted">· в архиве</span></>}
+              {opName(op) && opNumber(op) && <small className="eq-op-code tnum">{opNumber(op)}</small>}</span></li>)}</ul>
             : <div className="empty">{operations.length ? "Операций с этой моделью нет." : "БД.ОП не загружена."}</div>}
           <p className="eq-hint">Привязка — в таблице операций (ячейка «Машина») и в карточке операции; связь держится за моделью, а не за названием.</p>
         </div>}
@@ -391,8 +394,22 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
           : targetsError ? "Не загружено" : !targets ? "Загрузка…" : "—";
       } },
   ];
-  const unlinkedCount = report ? report.counts.operations_unresolved + report.counts.tools_unresolved + report.counts.templates_unresolved
-    + report.counts.models_without_units + report.counts.models_units_disagree + report.counts.roles_unconfirmed : 0;
+  // «Требуют разбора»: модели хотя бы с одной проблемой (каждая — один раз); ячейки без модели считаются отдельными чипами.
+  const problemKinds = report ? [
+    { key: "operations", label: "Ячейки операций без модели", count: report.operations.length },
+    { key: "tools", label: "Инструмент без единицы", count: report.tools.length },
+    { key: "templates", label: "Карты без модели", count: report.templates.length },
+    { key: "roles_unconfirmed", label: "Вид не подтверждён", count: report.roles_unconfirmed.length },
+    { key: "models_without_units", label: "Модели без единиц", count: report.models_without_units.length },
+    { key: "models_units_disagree", label: "Единицы расходятся", count: report.models_units_disagree.length },
+  ] : [];
+  const unlinkedCount = report ? new Set([...report.roles_unconfirmed, ...report.models_without_units, ...report.models_units_disagree].map((info) => info.id)).size : 0;
+  const unlinkedCells = report ? report.operations.length + report.tools.length + report.templates.length : 0;
+  const shownReport = report && problemKind ? { ...report, operations: problemKind === "operations" ? report.operations : [],
+    tools: problemKind === "tools" ? report.tools : [], templates: problemKind === "templates" ? report.templates : [],
+    roles_unconfirmed: problemKind === "roles_unconfirmed" ? report.roles_unconfirmed : [],
+    models_without_units: problemKind === "models_without_units" ? report.models_without_units : [],
+    models_units_disagree: problemKind === "models_units_disagree" ? report.models_units_disagree : [] } : report;
   const allowed = new Set(["inv", "name", "count", "maker", "place", ...(tab === "ob_applicators" ? [] : ["article"]),
     ...(withTargets ? [TARGETS_KEY] : []),
     ...(tab === "ob_applicators" ? ["kind"] : []), ...(tab === "ob" ? ["ops", "screenGroup", ...(shownIds ? ["shown"] : []), ...(technicianIds ? ["setupBy"] : [])] : []),
@@ -423,11 +440,13 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
       </details>}
       {/* «Без привязки» — отбор-чип в строке инструментов списка; открыт — тот же чип над разбором, чтобы вернуться. */}
       {view === "unlinked" && <div className="calendar-chips" role="group" aria-label="Быстрый отбор">
-        <button type="button" className="calendar-chip" aria-pressed={false} onClick={() => setView("all")}>Все · {models.length}</button>
-        <button type="button" className="calendar-chip active" aria-pressed onClick={() => setView("all")}>Без привязки · {unlinkedCount}</button>
+        <button type="button" className="calendar-chip" aria-pressed={false} onClick={() => { setView("all"); setProblemKind(""); }}>Все · {models.length}</button>
+        <button type="button" className={problemKind ? "calendar-chip" : "calendar-chip active"} aria-pressed={!problemKind} title={`Моделей с проблемой: ${unlinkedCount}; ещё ячеек и карт без модели: ${unlinkedCells}`} onClick={() => setProblemKind("")}>Требуют разбора · {unlinkedCount}</button>
+        {problemKinds.map((kind) => <button key={kind.key} type="button" className={problemKind === kind.key ? "calendar-chip active eq-kind-chip" : "calendar-chip eq-kind-chip"}
+          aria-pressed={problemKind === kind.key} disabled={kind.count === 0 && problemKind !== kind.key} onClick={() => setProblemKind(problemKind === kind.key ? "" : kind.key)}>{kind.label} · {kind.count}</button>)}
       </div>}
       {view === "unlinked" && reportError && <div className="error-banner" role="alert">{reportError}</div>}
-      {view === "unlinked" ? <EquipmentUnlinked report={report} canEdit={canEdit} busy={busy} records={familyRecords}
+      {view === "unlinked" ? <EquipmentUnlinked report={shownReport} canEdit={canEdit} busy={busy} records={familyRecords}
         confirm={(info) => guarded(() => referencesApi.setEquipmentRole(info.id, info.role), `${info.display || info.name}: вид подтверждён`)}
         openModel={(info) => { const unit = info.unit_ids[0]; if (unit) { setView("all"); select(unit); } }} /> : <DataTable
         rows={models}
@@ -444,7 +463,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
         primary={primary}
         columnTools={columnTools}
         footNote={`${countLabel(models.length, ["модель", "модели", "моделей"])} · ${records.length} шт.`}
-        chips={tab === "ob" ? <button type="button" className="calendar-chip" aria-pressed={false} onClick={() => setView("unlinked")}>Без привязки · {unlinkedCount}</button> : undefined}
+        chips={tab === "ob" ? <button type="button" className="calendar-chip" aria-pressed={false} title={`Моделей с проблемой: ${unlinkedCount}; ещё ячеек и карт без модели: ${unlinkedCells}`} onClick={() => setView("unlinked")}>Требуют разбора · {unlinkedCount}</button> : undefined}
         emptyText={records.length ? "Ничего не найдено." : canEdit ? "Записей нет — добавьте новую запись." : "Записей нет."}
       />}
     </div>
