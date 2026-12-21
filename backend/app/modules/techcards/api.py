@@ -777,7 +777,18 @@ def restore_operation_endpoint(
     return _archive_run(lambda: set_archived(command, NewOperationUnitOfWork(uow_factory())))
 
 
-@router.get("/techcards/operations/archived", dependencies=[Depends(techcards_view_principal)])
+# Who may read an ETK may read the archived codes its sheet marks: «Техкарты проектов», the fitter's own task ETK («Задания»,
+# `production/api.py` operation_etk) and the machine card's job ETK (`equipment_setup_model.setup_model_etk`: production,
+# myops, quality, warehouse). Codes only — nothing else of the reference leaves.
+archived_codes_principal = require_section(("techcards", "myops", "production", "quality", "warehouse"), "view",
+                                           detail="Раздел «Техкарты проектов» вам не открыт.")
+
+
+# Its own router: the techcards router gate (`techcards_router_principal`) admits only the techcards sections.
+archived_codes_router = APIRouter(prefix="/api", tags=["Генератор"])
+
+
+@archived_codes_router.get("/techcards/operations/archived", dependencies=[Depends(archived_codes_principal)])
 def archived_operation_codes_endpoint(
     references_factory: Annotated[
         Callable[[], ReferencesUnitOfWork] | None,
@@ -786,7 +797,7 @@ def archived_operation_codes_endpoint(
 ) -> dict:
     """The codes of the operations now in the archive («В архив»), as one key each (`archive_key`): the ETK sheet and its
     print mark an operation of an issued card whose code is here «операция в архиве». Only the codes — the sheet reader
-    may see no reference or template list."""
+    (a fitter from his task, too) may see no reference or template list."""
     return {"codes": sorted(_archived_operations(references_factory))}
 
 

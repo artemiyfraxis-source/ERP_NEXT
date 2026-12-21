@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
-  FINE_PITCH_MAX_MM_, GEN_RULES_, GEN_RULES_OPS_, makeGen, MERGED_OPS_, PITCH_TOLERANCE_MM_, pitchMm_, samePitch_, terminalCodeForPitch_,
+  FINE_PITCH_MAX_MM_, GEN_RULES_, opFromFields, GEN_RULES_OPS_, makeGen, MERGED_OPS_, PITCH_TOLERANCE_MM_, pitchMm_, samePitch_, terminalCodeForPitch_,
   terminalCodeRange_, updateEndpoint, type GenData, type GenState,
 } from "./tcGenLogic";
+import { isNotAcceptable } from "./tcGenCheck";
 import { ARCHIVED_CODES, pickData, pickHarness, REF_AFTER, REF_NOW, tmplIdOf } from "./tcGenOpsPick.fixture";
 
 /*
@@ -192,5 +193,72 @@ describe("архивная карта в черновике формы (#1501)",
     const D = pickData(REF_NOW, { archived: archivedGx12 });
     const S = pickHarness(D, { rules: 5 });
     expect(makeGen(D, S).validate().warnings.filter((w) => /в архиве/.test(w))).toEqual([]);
+  });
+});
+
+describe("ревью #1523", () => {
+  it("записи шага из БД.ТЕР: отрицательный, ноль, пусто, тире — шага нет; 1,2049 и 1,205 — до 1,2 мм; «1,25 / 1», «2,54 мм» — от 1,25", () => {
+    for (const text of ["-1,0", "0", "", "—"]) expect(pitchMm_(text), text).toBeNull();
+    const card = (text: string) => terminalCodeForPitch_(pitchMm_(text));
+    expect(card("1,2049")).toBe("INS_terminal_1.00");
+    expect(card("1,205")).toBe("INS_terminal_1.00");
+    expect(card("1,25 / 1")).toBe("INS_terminal_2,54-6,3");
+    expect(card("2,54 мм")).toBe("INS_terminal_2,54-6,3");
+    expect(card("-1,0")).toBe("INS_terminal_2,54-6,3");   // шага нет — строка от 1,25
+  });
+
+  it("шага нет и строки от 1,25 мм в библиотеке нет — прежний ход: первая карта категории «Монтаж терминалов» (cands[0])", () => {
+    const D = pickData(without(REF_NOW, "INS_terminal_2,54-6,3"));
+    const ops = build(D, pickHarness(D, { rules: 6 })).ops;
+    // КТ-000 без шага; первая карта категории в библиотеке — INS_terminal_1.00.
+    expect(D.templates.find((t) => t.category === "Монтаж терминалов")?.title).toMatch(/^INS_terminal_1\.00 /);
+    expect(code(ops, "insTermB6")).toBe("INS_terminal_1.00");
+  });
+
+  it("нет INS_TUT_long: правила 6 недоступны — сборка целиком и метка версии по правилам 3, строка «Проверки» говорит об этом", () => {
+    const D = pickData(without(REF_NOW, "INS_TUT_long", "HEAT_TYT_long"));
+    const at = (rules: number) => build(D, pickHarness(D, { rules }));
+    const six = at(6), three = at(3);
+    expect(six.genRules).toBe(3);
+    expect(JSON.stringify(six)).toBe(JSON.stringify(three));                       // операции и метка не расходятся
+    expect(JSON.stringify(build(D, pickHarness(D, { rules: six.genRules! })))).toBe(JSON.stringify(six));   // пересборка по метке — та же
+    expect(code(six.ops, "insTermB4")).toBe("INS_terminal_1.25");                  // правила 6 не включились
+    const warnings = makeGen(D, pickHarness(D, { rules: 6 })).validate().warnings;
+    expect(warnings).toContain("В справочнике нет операции INS_TUT_long (карта и строка БД.ОП) — правила 6 недоступны: карта собрана по правилам 3");
+    expect(makeGen(D, pickHarness(D, { rules: 3 })).validate().warnings.filter((w) => /INS_TUT_long/.test(w))).toEqual([]);
+    // INS_TUT_long есть — правила 6 и метка 6.
+    expect(build(pickData(), pickHarness(pickData(), { rules: 6 })).genRules).toBe(6);
+  });
+
+  it("строка про архив и строка про недоступные правила — предупреждения, принимаемые с причиной; сборку карты правил 5 не меняют", () => {
+    const archived = { templateIds: [tmplIdOf("SDR_GX12")], codes: ["sdr_gx12"], names: { [tmplIdOf("SDR_GX12")]: "SDR_GX12" } };
+    const D = pickData(REF_AFTER, { archived }), plain = pickData(REF_AFTER);
+    const S0 = pickHarness(D, { rules: 5 });
+    const S = { ...S0, selectedTemplates: { ...S0.selectedTemplates, solderConnA1: tmplIdOf("SDR_GX12") } };
+    const g = makeGen(D, S), v = g.validate();
+    expect(v.error).toBe("");
+    const lines = v.warnings.filter((w) => /в архиве|недоступны/.test(w));
+    expect(lines.length).toBeGreaterThan(0);
+    lines.forEach((w) => expect(isNotAcceptable(w), w).toBe(false));
+    expect(JSON.stringify(g.buildConfig())).toBe(JSON.stringify(makeGen(plain, S).buildConfig()));
+  });
+
+  it("INS_tape на ленте вручную, а в строке БД.ОП — станок: строка «проверьте станок и время», выбор тот же", () => {
+    const machineRow = (ref: typeof REF_NOW) => ({ templates: ref.templates, ops: ref.ops.map((o) => (o.opNumber === "INS_tape" ? { ...o, machine: "/Машина бандажная для кабельных жгутов" } : o)) });
+    const D = pickData(machineRow(REF_NOW)), g = makeGen(D, pickHarness(D, { rules: 6 }));
+    expect(code((g.buildConfig() as { ops: Op[] }).ops, "insWrap")).toBe("INS_tape");
+    expect(g.validate().warnings.filter((w) => /станок/.test(w))).toEqual([
+      "Лента вручную — INS_tape, а в строке БД.ОП станок «Машина бандажная для кабельных жгутов»: проверьте станок и время INS_tape"]);
+    // Станка в строке нет, лента самозаворачивающаяся (INS_WRAP) или правила 5 — строки нет.
+    const none = (data: GenData, rules = 6) => makeGen(data, pickHarness(data, { rules })).validate().warnings.filter((w) => /станок «/.test(w));
+    expect(none(pickData())).toEqual([]);
+    expect(none(D, 5)).toEqual([]);
+    const wrap = pickData(machineRow(REF_NOW), { components: pickData().components.map((c) => (c.id === "l0" ? { ...c, art: "Лента самозаворачивающаяся 19 мм", name: "Лента самозаворачивающаяся 19 мм" } : c)) });
+    expect(none(wrap)).toEqual([]);
+  });
+
+  it("строка БД.ОП несёт «Машину» в форму; пустая — поля нет", () => {
+    expect(opFromFields({ opNumber: "INS_tape", "Машина": "/Машина бандажная" }).machine).toBe("/Машина бандажная");
+    expect("machine" in opFromFields({ opNumber: "INS_TUT" })).toBe(false);
   });
 });

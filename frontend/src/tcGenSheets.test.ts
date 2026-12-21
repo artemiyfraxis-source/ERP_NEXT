@@ -28,7 +28,7 @@ const data = (kit: Comp[] = KIT, templates: Tmpl[] = TEMPLATES): GenData => ({
 });
 
 /** Форма: 6 штекеров на А и 6 на В, провод n — сторона А → сторона В, пайка. `same` — обозначения сторон одинаковые. */
-function form(D: GenData, rules: number = GEN_RULES_, same = false): GenState {
+function form(D: GenData, rules: number = GEN_RULES_SHEETS_, same = false): GenState {
   let S = complexByHand(initState(D));
   S = { ...S, markRows: [], mark: false, hs: { ...S.hs, enabled: false }, wrap: { ...S.wrap, enabled: false }, seal: { enabled: false, mat: "", places: "" } };
   while (S.endpoints.filter((e) => e.side === "A").length < 6) S = addEndpoint(S, "A");
@@ -56,7 +56,7 @@ describe("листы G5 — правила 5", () => {
 
   it("таблица концов называет другой конец провода; у карты правил 4 — без него", () => {
     const D = data();
-    const [a, b] = solders(build(D, form(D, GEN_RULES_, false)));
+    const [a, b] = solders(build(D, form(D, GEN_RULES_SHEETS_, false)));
     // Провод n идёт с разъёма А-n на В-n: X1…X6 ↔ X7…X12, контакт у штекера — 1.
     expect((a.groupEnds as Row[]).map((r) => r.other)).toEqual(["X7:1", "X8:1", "X9:1", "X10:1", "X11:1", "X12:1"]);
     expect((b.groupEnds as Row[]).map((r) => r.other)).toEqual(["X1:1", "X2:1", "X3:1", "X4:1", "X5:1", "X6:1"]);
@@ -65,7 +65,7 @@ describe("листы G5 — правила 5", () => {
   });
 
   it("обозначение одинаково на обеих сторонах: названия — обозначение и сторона, другой конец — со стороной, предупреждения о повторе нет", () => {
-    const D = data(), S = form(D, GEN_RULES_, true);
+    const D = data(), S = form(D, GEN_RULES_SHEETS_, true);
     const cfg = build(D, S);
     const [a, b] = solders(cfg);
     expect(a.label).toBe("Пайка разъёма X1…X6 × 6 (сторона А) — Штекер Ш-4 banana");
@@ -82,7 +82,7 @@ describe("листы G5 — правила 5", () => {
 
   it("повтор обозначения на одной стороне по-прежнему не даёт обозначение имени", () => {
     const D = data();
-    let S = form(D, GEN_RULES_, true);
+    let S = form(D, GEN_RULES_SHEETS_, true);
     const first = S.endpoints.filter((e) => e.side === "A");
     S = updateEndpoint(D, S, first[1].id, { label: "X1" });
     expect(makeGen(D, S).validate().warnings.some((w) => /Обозначение X1 у 2 разъёмов/.test(w))).toBe(true);
@@ -182,7 +182,7 @@ describe("пробные образцы и запас материала", () =>
   const warn = (D: GenData, rules: number) => makeGen(D, form(D, rules)).validate().warnings.filter((w) => /^Пробные образцы/.test(w));
   it("запаса меньше двух отрезков — предупреждение на проверке, карта резки не трогается; у прежних правил его нет", () => {
     const tight = data(KIT.map((c) => (c.id === "k1" ? { ...c, qty: 12, unit: "м" } : c)));
-    const found = warn(tight, GEN_RULES_);
+    const found = warn(tight, GEN_RULES_SHEETS_);
     expect(found).toHaveLength(1);
     expect(found[0]).toContain("запаса материала не хватает — «МПО 0,5»");
     expect(warn(tight, 4)).toEqual([]);
@@ -190,12 +190,12 @@ describe("пробные образцы и запас материала", () =>
   it("пробные образцы — один раз на партию: запас на изделие считается на всю партию", () => {
     const kit = KIT.map((c) => (c.id === "k1" ? { ...c, qty: 13, unit: "м" } : c));
     const run = (n: string) => ({ ...data(kit), assemblyInfo: { "Индекс": "КБ9", "Наименование": "Пример", "Кол-во": n } });
-    expect(warn(run("2"), GEN_RULES_)).toHaveLength(1); // запас партии 2 м < двух отрезков по 2 м
-    expect(warn(run("10"), GEN_RULES_)).toEqual([]); // 10 м ≥ 4 м
+    expect(warn(run("2"), GEN_RULES_SHEETS_)).toHaveLength(1); // запас партии 2 м < двух отрезков по 2 м
+    expect(warn(run("10"), GEN_RULES_SHEETS_)).toEqual([]); // 10 м ≥ 4 м
   });
   it("запаса хватает — молчит; материал не в метрах — молчит", () => {
-    expect(warn(data(KIT.map((c) => (c.id === "k1" ? { ...c, qty: 20, unit: "м" } : c))), GEN_RULES_)).toEqual([]);
-    expect(warn(data(KIT.map((c) => (c.id === "k1" ? { ...c, qty: 6, unit: "шт" } : c))), GEN_RULES_)).toEqual([]); // не метры — расчёта нет
+    expect(warn(data(KIT.map((c) => (c.id === "k1" ? { ...c, qty: 20, unit: "м" } : c))), GEN_RULES_SHEETS_)).toEqual([]);
+    expect(warn(data(KIT.map((c) => (c.id === "k1" ? { ...c, qty: 6, unit: "шт" } : c))), GEN_RULES_SHEETS_)).toEqual([]); // не метры — расчёта нет
   });
 });
 
@@ -215,7 +215,7 @@ describe("рукав на ствол: отступы торцов", () => {
     };
     const D = data(KIT.concat(C("k3", "Др", "ТВ-40 12мм", 1.4, "м")));
     const mk = (rules: number) => build(D, { ...withGap(rules), lace: { ...laceDefault_(), on: false } }).ops.find((o) => o.opKey === "trunk");
-    expect(mk(GEN_RULES_)?.trunkGap).toEqual({ A: "400", B: "200" });
+    expect(mk(GEN_RULES_SHEETS_)?.trunkGap).toEqual({ A: "400", B: "200" });
     expect(mk(4)?.trunkGap).toBeUndefined();
   });
 });
@@ -223,7 +223,7 @@ describe("рукав на ствол: отступы торцов", () => {
 describe("пробные образцы: число изделий не задано — предупреждения нет", () => {
   const tight = KIT.map((c) => (c.id === "k1" ? { ...c, qty: 12, unit: "м" } : c));
   const withRun = (n: string | null): GenData => ({ ...data(tight), assemblyInfo: { "Индекс": "КБ9", "Наименование": "Пример", ...(n === null ? {} : { "Кол-во": n }) } });
-  const warn = (D: GenData) => makeGen(D, form(D, GEN_RULES_)).validate().warnings.filter((w) => /^Пробные образцы/.test(w));
+  const warn = (D: GenData) => makeGen(D, form(D, GEN_RULES_SHEETS_)).validate().warnings.filter((w) => /^Пробные образцы/.test(w));
   it("нет числа — молчит (не «1»); партия 1 с нехваткой — предупреждает", () => {
     expect(warn(withRun(null))).toEqual([]);
     expect(warn(withRun("1"))).toHaveLength(1);

@@ -45,7 +45,7 @@ export type CoaxRec = {
   /** Number of coax channels in the complete connector, from reference data. */
   channels?: number;
 };
-export type OpRec = { opNumber: string; opName: string; tOp: string; tPrep: string; tMachine: string };
+export type OpRec = { opNumber: string; opName: string; tOp: string; tPrep: string; tMachine: string; /** «Машина» строки БД.ОП (станок). */ machine?: string };
 export type Tmpl = { id: string; title: string; category: string };
 export type WireDiaRow = Record<string, number>;
 export type WireDia = {
@@ -1152,9 +1152,9 @@ export const GEN_RULES_1217_ = 2;
 /** Допуск сравнения шагов, мм: записи «2,54», «2.54», «2.540» — одно число; 2,54 и 2,5 — разные шаги. */
 export const PITCH_TOLERANCE_MM_ = 0.005;
 /** Шаг терминала из записи БД.ТЕР числом: запятая или точка, лишние нули и «мм» не важны; из «1,25 / 1» и «3,96 (5,08)» —
- *  первое число. Нет числа или не больше нуля — null. */
+ *  первое число. Нет числа или не больше нуля («0», «-1,0») — null. */
 export function pitchMm_(text: unknown): number | null {
-  const m = /\d+(?:[.,]\d+)?/.exec(String(text ?? ""));
+  const m = /-?\d+(?:[.,]\d+)?/.exec(String(text ?? ""));  // «-1,0» — отрицательный, не шаг
   const value = m ? Number(m[0].replace(",", ".")) : NaN;
   return Number.isFinite(value) && value > 0 ? value : null;
 }
@@ -1192,6 +1192,8 @@ const SELF_WRAP_RE_ = /самозаворач|самосворач|self[\s-]*wra
 /** Опрессовка провода, зачищенного до обжима (резкой или своей зачисткой), — станок без зачистки. */
 export const PRS_PRESS_CODE_ = "PRS_TERMINAL_press";
 export const PRS_AUTO_CODE_ = "PRS_TERMINAL_auto";
+/** Строка «Проверки» о недоступных правилах (нет INS_TUT_long): окно «Перевести» её не показывает — перевод её не вызывает. */
+const UNAVAILABLE_RULES_RE_ = /^В справочнике нет операции \S+ \(карта и строка БД\.ОП\) — правила \d+ недоступны/;
 /** Строка окна «Перевести на новые правила»: что (по-русски, с операцией и разъёмом), было, станет; `path` — место в build_config. */
 export type RulesChange = { what: string; before: string; after: string; path: string;
   /** Строки одной операции, где артикул и название меняются одинаково, — одной строкой: все места в build_config. */
@@ -1673,13 +1675,27 @@ export function makeGen(D: GenData, S: GenState) {
   }
   const endKey_ = (ep: Endpoint) => sideRu_(ep.side) + endpointOrdinal_(ep);
   /** Правила генератора с 17.12 (версия 2 и выше) или прежние — снимок выданной карты без правок. */
-  const newRules_ = () => (S.genRules || 0) >= GEN_RULES_1217_;
+  /** Правила, по которым форма собирается на деле. Правила 6 без операции INS_TUT_long (карта и строка БД.ОП) в справочнике
+   *  недоступны: сборка целиком идёт по правилам 3 — с той же меткой 3, что пишет buildConfig (операции и метка не
+   *  расходятся; «Проверка» говорит об этом строкой `rulesUnavailableWarnings_`). Правила 4 и 5 — как были (выданные карты
+   *  не меняются): операции по своим правилам, метка 3. */
+  function rules_(): number {
+    const chosen = S.genRules || 0;
+    return chosen >= GEN_RULES_OPS_ && !libHasOperation_(TUT_LONG_CODE_) ? GEN_RULES_GROUPS_ : chosen;
+  }
+  /** Карта и строка БД.ОП с этим кодом есть (как `hasOperation_`; объявлена функцией — правила спрашивают её раньше). */
+  function libHasOperation_(code: string): boolean {
+    const key = code.toLowerCase();
+    return (D.templates || []).some((t) => String(t.title || "").split("|")[0].trim().toLowerCase() === key)
+      && (D.ops || []).some((op) => (op.opNumber || "").trim().toLowerCase() === key);
+  }
+  const newRules_ = () => rules_() >= GEN_RULES_1217_;
   /** Правила G3 (версия 3): одинаковые концы «× N», заливка компаундом. */
-  const groupRules_ = () => (S.genRules || 0) >= GEN_RULES_GROUPS_;
+  const groupRules_ = () => rules_() >= GEN_RULES_GROUPS_;
   /** Правила 5 (G5): листы называют другой конец провода, сторону и конец трубки. */
-  const sheetRules_ = () => (S.genRules || 0) >= GEN_RULES_SHEETS_;
+  const sheetRules_ = () => rules_() >= GEN_RULES_SHEETS_;
   /** Правила 4: длинная трубка — своей картой, если и карта, и строка БД.ОП с её нормой есть в библиотеке (иначе — INS_TUT). */
-  const tutLong_ = () => (S.genRules || 0) >= GEN_RULES_TUT_LONG_ && hasOperation_(TUT_LONG_CODE_);
+  const tutLong_ = () => rules_() >= GEN_RULES_TUT_LONG_ && hasOperation_(TUT_LONG_CODE_);
   /** Карта надевания рукава: трубка ПВХ длиной на ствол или ветвь — INS_TUT_long (правила 4), остальные рукава — как были. */
   const sleeveOnCard_ = (kind: SleeveKind) => (kind === "tube" && tutLong_() ? TUT_LONG_CODE_ : SLEEVE_KINDS_[kind].on);
   /** Карта усадки слоя ТУТ на ветви или стволе: длинная (HEAT_TYT_long / HEAT_TTK_long) по правилам 4, если она есть. */
@@ -1688,7 +1704,7 @@ export function makeGen(D: GenData, S: GenState) {
     return tutLong_() && hasOperation_(long) ? long : glue ? "HEAT_TTK_short" : "HEAT_TYT_short";
   };
   /** Правила 6: подбор операции по справочнику (шаг числом, слитые и общие строки, лента, зачищенные провода). */
-  const opsRules_ = () => (S.genRules || 0) >= GEN_RULES_OPS_;
+  const opsRules_ = () => rules_() >= GEN_RULES_OPS_;
   /** Правила 6: код, оставшийся после слияния строк (MERGED_OPS_), если его карта есть в библиотеке; иначе — тот же код. */
   const survivor_ = (code: string) => {
     const to = opsRules_() ? MERGED_OPS_[code.trim()] : undefined;
@@ -5843,6 +5859,23 @@ export function makeGen(D: GenData, S: GenState) {
         : `«${name}»: карта ${old} в архиве, замены в библиотеке нет${merged ? ` (строка слита в ${merged})` : ""} — выберите карту, иначе операции не будет в ЭТК.`];
     });
   }
+  /** Выбранные правила недоступны (нет INS_TUT_long): сборка — по правилам 3, строка «Проверки» говорит об этом. Предупреждение,
+   *  а не стоп: операции и метка версии сходятся; выпуск — с причиной, как у любого предупреждения. */
+  function rulesUnavailableWarnings_(): string[] {
+    const chosen = S.genRules || 0;
+    return chosen > rules_()
+      ? [`В справочнике нет операции ${TUT_LONG_CODE_} (карта и строка БД.ОП) — правила ${chosen} недоступны: карта собрана по правилам ${rules_()}`] : [];
+  }
+  /** Правила 6: INS_tape выбрана для ленты, которую мотают вручную, а в строке БД.ОП стоит станок (ревизия 17.12, § 4: строка —
+   *  «Машина бандажная», карта — ручная обмотка). Выбор не меняется — технологу проверить станок и время. */
+  function tapeMachineWarnings_(): string[] {
+    if (!opsRules_()) return [];
+    const row = (D.ops || []).find((op) => (op.opNumber || "").trim().toLowerCase() === TAPE_HAND_CODE_.toLowerCase());
+    const machine = (row?.machine || "").trim();
+    if (!machine || !/[^\s/]/.test(machine.replace(/^\//, ""))) return [];
+    const used = getActiveOps().some((spec) => spec.type === "insWrap" && templateCode_(templateIdFor(spec)).toLowerCase() === TAPE_HAND_CODE_.toLowerCase());
+    return used ? [`Лента вручную — ${TAPE_HAND_CODE_}, а в строке БД.ОП станок «${machine.replace(/^\//, "")}»: проверьте станок и время ${TAPE_HAND_CODE_}`] : [];
+  }
   function markPhaseConflicts_(): string[] {
     return getActiveOps().flatMap((spec) => {
       const code = templateCode_(templateIdFor(spec));
@@ -6033,6 +6066,7 @@ export function makeGen(D: GenData, S: GenState) {
     // сборка). Нет поля — правила до 17.12; у выданных карт его нет, и пересборка без перевода его не добавляет.
     // Правила 4 в сборке пишутся, только если карта INS_TUT_long была в библиотеке: иначе сборка шла по правилам 3, и позже
     // (когда карту добавят) окно «Перевести» должно её предложить, а не считать карту уже новой.
+    // Правила 6 без INS_TUT_long: метка 3, и операции по правилам 3 (rules_). Правила 4–5 — прежняя метка 3 (как до правил 6).
     const stamped = S.genRules && S.genRules >= GEN_RULES_TUT_LONG_ && !hasOperation_(TUT_LONG_CODE_) ? GEN_RULES_GROUPS_ : S.genRules;
     const cfg = stamped ? { ...cfg0, genRules: stamped } : cfg0;
     const otk = otkControl_(S);
@@ -6620,7 +6654,7 @@ export function makeGen(D: GenData, S: GenState) {
       .map((o) => ({ what: "Название операции", before: names.get(o.opKey) || "", after: o.label, path: "" }));
     let unusedBefore: string[] = [];
     try { const v = validate(); warnBefore = v.error ? [] : v.warnings; unusedBefore = v.unusedOther || []; } catch { /* предупреждения не посчитались */ }
-    try { const v = next.validate(); warnAfter = v.error ? [] : v.warnings; unused = v.unusedOther || []; } catch { /* то же */ }
+    try { const v = next.validate(); warnAfter = v.error ? [] : v.warnings.filter((w) => !UNAVAILABLE_RULES_RE_.test(w)); unused = v.unusedOther || []; } catch { /* то же */ }
     // Одни названия операций в листе (G4) — не повод предлагать перевод: сборка и ЭТК иначе те же.
     if (cfgRows.every((row) => row.what === LABEL_ROW) && !renamed.length && warnAfter.every((w) => warnBefore.includes(w))
       && warnBefore.every((w) => warnAfter.includes(w)) && unused.every((line) => unusedBefore.includes(line)) && unusedBefore.every((line) => unused.includes(line))) return [];
@@ -6683,7 +6717,7 @@ export function makeGen(D: GenData, S: GenState) {
     if (potStop) return { cfg, error: potStop, warnings: [] };
     const finalCfg = { ...cfg, ops };
     return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), unusedOther: unusedOtherRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
-      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_(), trunkWarnings(), sampleReserveWarnings_(), housingWarnings_(), potWarnings_(), archivedDraftWarnings_(), borrowedSolderWarnings_()) };
+      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_(), solderTutWarnings_(), designationWarnings_(), trunkWarnings(), sampleReserveWarnings_(), housingWarnings_(), potWarnings_(), archivedDraftWarnings_(), borrowedSolderWarnings_(), rulesUnavailableWarnings_(), tapeMachineWarnings_()) };
   }
 
   return {
@@ -7329,7 +7363,7 @@ export function coaxRecordFields(p: Omit<CoaxRec, "article">): Record<string, st
   return Object.fromEntries(Object.entries(fields).filter(([, v]) => String(v || "").trim()));
 }
 export function opFromFields(f: Record<string, string>): OpRec {
-  return { opNumber: f.opNumber || "", opName: f.opName || "", tOp: f.tOp || "", tPrep: f.tPrep || "", tMachine: f.tMachine || "" };
+  return { opNumber: f.opNumber || "", opName: f.opName || "", tOp: f.tOp || "", tPrep: f.tPrep || "", tMachine: f.tMachine || "", ...(f["Машина"] ? { machine: f["Машина"] } : {}) };
 }
 /** parseWireDia_ над строками «Ø изоляции по маркам» (ключи полей = шапка по порядку: AWG · ГОСТ · Ø жилы · марки).
  *  Строки — GET /api/references/wire-dia (база монтажных проводов, 12 серий), раньше — СПР.КАБ · AWG. Размер только

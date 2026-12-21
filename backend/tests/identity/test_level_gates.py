@@ -79,6 +79,9 @@ DEPENDENCIES = {
     # edit), the ETK strip sizes (`techcards` or `etksizes` on edit), «Наладка оборудования» (`eqsetup`).
     "references_add": references_add_principal,
     "etk_sizes": techcards_api.etk_sizes_principal,
+    # Коды операций в архиве (OPS-PICK, 21.12.2026): пометку «операция в архиве» видит каждый, кто читает ЭТК, — «Техкарты
+    # проектов», «Задания» (ЭТК своего задания), карточка станка (Производство, ОТК, Склад). Только коды.
+    "archived_codes": techcards_api.archived_codes_principal,
     "eqsetup_view": equipment_setup_api.eqsetup_view_principal,
     "eqsetup_edit": equipment_setup_api.eqsetup_edit_principal,
 }

@@ -367,3 +367,19 @@ def test_the_sheet_reads_the_archived_codes_with_the_card_view_right_only(operat
     assert response.json() == {"codes": ["cut_wire"]}
     _as({"erpref": "view"})
     assert operation_library_api.get(ARCHIVED).status_code == 403
+
+
+def test_a_fitter_reading_his_task_etk_gets_the_archived_codes_too(operation_library_api):
+    """A fitter opens the ETK from his task («Задания» only, no «Техкарты проектов»): the mark must reach him as well;
+    the machine card readers (ОТК, склад, план) likewise. Anyone else — 403."""
+    _seed(operation_library_api, [_template("cut-wire", "CUT_WIRE")], [CUT_ROW])
+    assert _archive(operation_library_api, "CUT_WIRE", "дубль").status_code == 200
+
+    for permissions in ({"myops": "view"}, {"myops": "edit"}, {"production": "view"}, {"quality": "view"}, {"warehouse": "view"}):
+        _as(permissions)
+        response = operation_library_api.get(ARCHIVED)
+        assert response.status_code == 200, permissions
+        assert response.json() == {"codes": ["cut_wire"]}, permissions
+    for permissions in ({}, {"erpref": "edit"}, {"erptctpl": "view"}, {"procurement": "view"}):
+        _as(permissions)
+        assert operation_library_api.get(ARCHIVED).status_code == 403, permissions
