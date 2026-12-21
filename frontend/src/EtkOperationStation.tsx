@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { ARCHIVED_OPERATION_MARK } from "./archivedRefs";
 import { coreBackground } from "./CableCoreColors";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { ETK_NOT_SET, etkFigure } from "./etkDraw";
@@ -217,8 +218,9 @@ export function EtkStationTop({ operation, allOps, document, pfArt, sketch }: {
   </>;
 }
 
-export function EtkOperationStation({ operation, allOps, document, number, total, slots = {} }: {
+export function EtkOperationStation({ operation, allOps, document, number, total, slots = {}, archived = false }: {
   operation: Row; allOps: Row[]; document?: Row | null; number: number; total: number; slots?: EtkStationSlots;
+  /** Карта операции в архиве (#1501): рядом с номером — «операция в архиве». */ archived?: boolean;
 }) {
   const config = obj(document?.build_config);
   const label = etkOpLabel(operation, allOps, config);
@@ -245,6 +247,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
           {pf && <span>{pf}</span>}
           {time.missing ? <span>время: <span className="etk-st-gap">{ETK_GAP}</span></span> : <b>{time.text}</b>}
           {edited.at ? <b className="tr-edited">правлена {str(edited.at)}{edited.by ? ` · ${str(edited.by)}` : ""}</b> : null}
+          {archived && <b className="etk-op-archived" title="Операция из справочника ушла в архив: в этой ЭТК она остаётся со своим временем, в новые ЭТК не попадает">{ARCHIVED_OPERATION_MARK}</b>}
           {source && <span className="etk-card-source">{source}</span>}
         </p>
       </div>

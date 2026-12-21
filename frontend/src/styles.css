@@ -1330,6 +1330,7 @@ table.ship-lines td:first-child { width: 1%; }
 .etk-kicker button { margin-left: auto; }
 .etk-nav { display: flex; justify-content: space-between; gap: 10px; }
 .tr-edited { color: var(--fg-orange-9); }
+.etk-op-archived { color: var(--tone-warn); }
 .tr-chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 14px; }
 .tr-chips button { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--foreground); font-size: 12.5px; }
 .tr-chips button.on { background: var(--primary); border-color: var(--primary); color: var(--on-accent); }

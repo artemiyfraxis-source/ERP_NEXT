@@ -18,6 +18,7 @@ import { formatDateTime, formatNumber, unitLabel } from "./format";
 import { etkCardSourceNote } from "./etkCardSource";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { etkTitle } from "./etkDocOps";
+import { ARCHIVED_OPERATION_MARK, isArchivedOperation } from "./archivedRefs";
 import { etkConnectorName, etkConnectorText } from "./etkEndpoint";
 import { etkPartSource, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, etkRouteOf, etkSemiSource, formatTimeBasis, opNumber, type EtkPfRow } from "./etkRoute";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
@@ -205,7 +206,9 @@ export function printKit(card: ProjectTechcard): Row {
 }
 
 export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision[], sketches: Record<string, string> = {},
-  serial?: MarkSerialRange | null, figures?: EtkPrintFigures | null, units?: EtkSetupUnit[] | null): PrintPage[] {
+  serial?: MarkSerialRange | null, figures?: EtkPrintFigures | null, units?: EtkSetupUnit[] | null,
+  /** Коды операций в архиве (`codeKey`): «операция в архиве» в маршруте и на листе операции. */ archived: ReadonlySet<string> = new Set()): PrintPage[] {
+  const archivedMark = (operation: Row) => (isArchivedOperation(operation, archived) ? ` (${ARCHIVED_OPERATION_MARK})` : "");
   const document = object(card.document);
   // Разъём операции — обозначением и артикулом; служебный перечень концов сборщика в печать не идёт.
   const connectorOf = (operation: Row) => (text(operation.connector_article).trim() ? etkConnectorName(document, operation) : etkConnectorText(operation));
@@ -241,7 +244,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
           const times = object(operation.times);
           return [
             text(operation.position || index + 1), etkDocumentDesignation(kit, Number(operation.position) || index + 1),
-            etkOperationTitle(operation) + (operation.edited ? " (правлена)" : ""), connectorOf(operation),
+            etkOperationTitle(operation) + (operation.edited ? " (правлена)" : "") + archivedMark(operation), connectorOf(operation),
             secondsText(text(times.operation_seconds)) || "—", secondsText(text(times.setup_seconds)) || "—",
           ];
         }),
@@ -297,7 +300,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
     const result = numbered(labelResult ? [labelResult] : rows(operation.result), (item) => [text(item.name), text(item.norm), "", unitLabel(text(item.unit))]);
     const time = numbered(etkTimeRows(operation), (item) => [labelResult && rows(operation.result).some((row) => row.name === item.name) ? labelResult.name : text(item.name), timeNorm(item.norm), ""]);
     return {
-      title: `Операция ${text(operation.position || index + 1)}. ${etkOperationTitle(operation)}${connectorOf(operation) ? ` — ${connectorOf(operation)}` : ""}`,
+      title: `Операция ${text(operation.position || index + 1)}. ${etkOperationTitle(operation)}${connectorOf(operation) ? ` — ${connectorOf(operation)}` : ""}${archivedMark(operation)}`,
       subtitle: etkCardSourceNote({ card_source: text(operation.card_source), card_changed_at: text(operation.card_changed_at) }),
       blocks: [
         ...head(kit, revision, Number(operation.position) || index + 1),

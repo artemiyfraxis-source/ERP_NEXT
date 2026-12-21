@@ -8,6 +8,7 @@
 .etk-st-sub { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
 .etk-st-sub b { color: var(--foreground); font-weight: 600; }
 .etk-st-sub .tr-edited { color: var(--tone-warn); }
+.etk-st-sub .etk-op-archived { color: var(--tone-warn); }
 .etk-st-actions { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: 8px; }
 
 .etk-st-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }

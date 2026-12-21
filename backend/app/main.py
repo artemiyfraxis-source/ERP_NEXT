@@ -185,6 +185,8 @@ app.include_router(
 )
 # Рисунки стандартов читает любой вошедший (карточки дефектов в «Заданиях»), поэтому без входа в техкарты.
 app.include_router(std_figures_api.router)
+# Коды операций в архиве читает и монтажник из своего задания (пометка «операция в архиве» на листе ЭТК) — без входа в техкарты.
+app.include_router(techcards_api.archived_codes_router)
 app.include_router(harness_catalog_api.router)
 app.include_router(identity_api.router)
 app.include_router(requests_api.router)
