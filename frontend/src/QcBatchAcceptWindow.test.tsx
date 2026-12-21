@@ -184,3 +184,11 @@ it("shortens a list of factory numbers after the first one", async () => {
   expect(shortNumbers(["A.1", "A.2", "A.3"], 2)).toBe("A.1, .2 и ещё 1");
   expect(shortNumbers([])).toBe("");
 });
+
+it("with an unread ETK the window opens, says why nothing can be accepted and still lets everything be sifted", async () => {
+  const reason = "ЭТК задания не прочитана — ОТК не принимает изделия и новый паспорт не выпускается, пока техкарта задания не откроется; брак и доработку записать можно";
+  show(makeCard({ etk_unread: reason }));
+  await screen.findByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.3" });
+  expect(screen.getByText(reason)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Принять 2 шт/ })).toBeDisabled();
+});

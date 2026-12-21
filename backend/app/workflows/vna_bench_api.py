@@ -107,6 +107,7 @@ from app.shared.stored_files import file_response
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from .coax_vswr_api import CoaxRefs, _instrument_result, _norm_result, _task_etk, task_norm
+from .otk_sample import ETK_UNREAD_REFUSAL, read_task_etk
 from .techcard_build import load_coax_refs
 from .vna_capture_instrument import arinst_station, capture_instrument
 from .vna_measurement_api import Factory, Now, Person, _expire
@@ -3861,7 +3862,10 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
         if meta["kind"] == "assembly" and row.snapshot.get("assembly"):
             assembly = row.snapshot["assembly"]
             task = uow.production.get(UUID(assembly["task_id"]))
-            document, etk, current = _task_etk(techcards_factory, task)
+            read = read_task_etk(techcards_factory, task, reader=_task_etk)   # QC-ETK-UNREAD: одно правило ЭТК
+            if read.unread:
+                raise Refusal("etk_unread", ETK_UNREAD_REFUSAL)
+            document, etk, current = read.document, read.etk, read.current
             if task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), row.created_at) != assembly["norm"]:
                 raise Refusal("other_calibration", "Норма КСВН изменилась после начала сеанса — откройте новый сеанс")
         if meta["kind"] == "assembly":
