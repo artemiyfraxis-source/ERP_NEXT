@@ -57,6 +57,8 @@ def test_nothing_holds_a_project_without_a_next_step():
     ({"status": "неполные нормы", "ready": None, "unknown_operations": 2}, False, "Новый",
      ("нет прогноза", None, "нормы времени не заданы: 2 оп.")),
     ({"status": "не успевает", "ready": None}, False, "В работе", ("не успевает", None, "не помещается в год вперёд")),
+    ({"status": "не успевает", "ready": None, "norms_incomplete": True, "unknown_operations": 2}, False, "В работе",
+     ("не успевает", None, "нормы времени не заданы: 2 оп.")),
     ({"status": "нет часов", "ready": None}, False, "В работе", ("нет прогноза", None, "часов работы нет")),
     (None, True, "Новый", ("нет прогноза", None, "ЭТК не выдана — часов работы нет")),
     (None, False, "ОТК", ("нет прогноза", None, "работа цеха сделана")),

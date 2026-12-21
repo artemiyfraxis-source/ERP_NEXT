@@ -7,7 +7,7 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
 
 function project(overrides: Partial<WorkloadProject>): WorkloadProject {
   return {
@@ -43,7 +43,7 @@ it("shows the projects with their remaining hours, forecast and status, the late
   expect(screen.getAllByText("не успевает").length).toBeGreaterThan(0);
   expect(screen.getByText(/не успевают: 1/)).toBeInTheDocument();
   // the week strip: ЖУК is overloaded (300 h needed against 70 h)
-  expect(screen.getByText("429 %")).toBeInTheDocument();
+  expect(screen.getByText("300/70 ч · 429 %")).toBeInTheDocument();
   expect(screen.getByText(/Узкие места/)).toBeInTheDocument();
 });
 
@@ -102,7 +102,7 @@ it("counts the summary and the week strip by the picked site (F12)", async () =>
   const strip = () => Array.from(document.querySelectorAll(".wl-strip tbody th")).map((head) => head.textContent);
   expect(summary()).toHaveTextContent("осталось 340 ч в 2 проектах");
   expect(summary()).toHaveTextContent("не успевают: 1");
-  expect(strip()).toEqual(["Весь цех", "ЦАР · 4 чел.", "ЖУК · 2 чел."]);
+  expect(strip()).toEqual(["Весь цех", "ЦАР · 4 чел.", "ЖУК · 2 чел.", "Не распределено · свободная мощность цеха"]);
 
   fireEvent.click(screen.getByRole("radio", { name: "ЦАР" }));
   expect(summary()).toHaveTextContent("ЦАР: на 29.10.2026 · осталось 40 ч в 1 проекте");
@@ -114,7 +114,43 @@ it("counts the summary and the week strip by the picked site (F12)", async () =>
   // ЦАР 140 − 40 = 100 ч свободно, ЖУК перегружен (300 при 70) — свободного нет; 20 ч из 100 — 20 %.
   fireEvent.click(screen.getByRole("radio", { name: "Не распределено" }));
   expect(strip()).toEqual(["Не распределено · свободная мощность цеха"]);
-  expect(screen.getByLabelText(/^не распределено, неделя/)).toHaveTextContent("20 %");
+  expect(screen.getByLabelText(/^не распределено, неделя/)).toHaveTextContent("20/100 ч · 20 %");
+});
+
+it("an empty chip filter says so and does not claim the work is done (PP-15)", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(DATA));
+  render(<ShopWorkloadView />);
+  await screen.findByText("713К.4");
+  fireEvent.click(screen.getByRole("button", { name: /^Без срока/ }));
+  expect(screen.getByText(/В этом отборе проектов нет/)).toBeInTheDocument();
+  expect(screen.queryByText(/Работы по выданным ЭТК не осталось/)).toBeNull();
+});
+
+it("marks incomplete norms next to «не успевает» for a past deadline (PP-13)", async () => {
+  const late = project({ project: "708К.1", deadline: "2026-11-04", hours: 5, unknown_operations: 2, ready: null, status: "не успевает" });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...DATA, projects: [late] }));
+  render(<ShopWorkloadView />);
+  const row = (await screen.findAllByRole("row")).find((item) => item.textContent?.includes("708К.1"))!;
+  expect(row).toHaveTextContent("не успевает");
+  expect(row).toHaveTextContent("нормы неполные");
+});
+
+it("shows hours next to the percent, and the rows add up to the shop row exactly", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({
+    ...DATA,
+    weeks: [{ start: "2026-10-26", end: "2026-11-01", sites: {
+      "ЦАР": { capacity: 140, demand: 40.4, planned: 40, kinds: {} },
+      "ЖУК": { capacity: 70, demand: 59.4, planned: 70, kinds: {} },
+      "Не распределено": { capacity: 30, demand: 0.4, planned: 0.4, kinds: {} },
+      "Весь цех": { capacity: 210, demand: 100.2, planned: 110, kinds: {} },
+    } }],
+  }));
+  render(<ShopWorkloadView />);
+  await screen.findByText("713К.4");
+  const cells = Array.from(document.querySelectorAll(".wl-strip tbody tr")).map((row) => row.querySelector(".wl-pct")!.textContent!);
+  expect(cells).toEqual(["100,2/210 ч · 48 %", "40,4/140 ч · 29 %", "59,4/70 ч · 85 %", "0,4/110 ч · 0 %"]);
+  const demand = cells.map((text) => Number(text.split("/")[0].replace(",", ".")));
+  expect(demand[1] + demand[2] + demand[3]).toBeCloseTo(demand[0], 5);
 });
 
 it("explains the late projects when the week strip has no overload (F12)", () => {

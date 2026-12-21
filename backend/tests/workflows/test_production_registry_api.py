@@ -102,6 +102,23 @@ def test_registry_is_closed_without_production_or_quality(production_api):  # no
     _as({"warehouse": "view"})
     assert client.get("/api/production/registry").status_code == 403
     assert client.get("/api/production/registry/kb", params={"project": "1", "item": "КБ1"}).status_code == 403
+    assert client.get("/api/production/registry/items").status_code == 403
+
+
+def test_flat_item_list_over_http_with_exact_number_and_paging(production_api):  # noqa: F811
+    client, _ = production_api
+    _task, passport, _pdf, _instrument = _measured(client)
+    _harness(client)
+    _as({"quality": "view"})
+    body = client.get("/api/production/registry/items", params={"limit": 2})
+    assert body.status_code == 200, body.text
+    page = body.json()
+    assert page["total"] == 5 and len(page["rows"]) == 2 and page["counts"]["Принято ОТК"] == 1
+    number = passport["product"]["factory_number"]
+    exact = client.get("/api/production/registry/items", params={"q": number}).json()
+    assert exact["exact"] is True and [row["factory_number"] for row in exact["rows"]] == [number]
+    assert exact["rows"][0]["passport"]["version"] == 1
+    assert client.get("/api/production/registry/items", params={"q": "x" * 201}).status_code == 422
 
 
 def test_kb_card_survives_a_broken_etk_plan_with_recorded_columns(production_api, monkeypatch):  # noqa: F811
