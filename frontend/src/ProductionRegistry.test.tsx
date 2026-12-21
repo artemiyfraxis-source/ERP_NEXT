@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { tableText } from "./DataTable";
-import { ProductionRegistry, compactItemColumns, groupColumns, itemColumns, normSource, periodText, planLine, span, vswrModeText, vswrPlanText } from "./ProductionRegistry";
+import { ProductionRegistry, groupColumns, periodText, span } from "./ProductionRegistry";
+import { compactItemColumns, itemColumns, normSource, planLine, vswrModeText, vswrPlanText } from "./RegistryKbCard";
 import type { KbCard, KbPlan, RegistryGroup, RegistryItem, RegistryPage } from "./productionRegistryApi";
 
 function json(body: unknown, status = 200) {
