@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { VSWR_TONES, uploadProblems, vswrTone } from "./VswrSection";
+import { FILE_ACCEPT, VSWR_TONES, uploadProblems, vswrTone } from "./VswrSection";
 
 it("the border verdict tells the assembly to turn the connector by 120° (one re-measure, then ОТК decides)", () => {
   expect(VSWR_TONES.edge.hint).toBe("в пределах погрешности ВАЦ от нормы — перемер: поверните разъём на 120° и подключите снова");
@@ -24,4 +24,18 @@ it("asks for the re-measure reason when the item already has a measurement", () 
 it("the missing-file reminder is a neutral hint, not a red error", () => {
   expect(uploadProblems({ instrumentId: "i1", file: null, bandFrom: "", bandTo: "", verdict: "", reason: "",
     norm: { status: "ok", reason: "", vswr_max: 1.45 } as unknown as Parameters<typeof uploadProblems>[0]["norm"] })).toEqual(["Приложите файл замера"]);
+});
+
+it("offers .s2p in the file dialog, the server needs S11 and S22", () => {
+  expect(FILE_ACCEPT.split(",")).toContain(".s2p");
+});
+
+it("a norm without a band asks for the band before sending, a norm with a band does not", () => {
+  const input = { instrumentId: "planar", file: new File(["x"], "a.s2p"), bandFrom: "", bandTo: "", verdict: "", reason: "" };
+  const noBand = { status: "ok", reason: "", vswr_max: 1.45, band_mhz: [null, null] } as unknown as Parameters<typeof uploadProblems>[0]["norm"];
+  const withBand = { ...noBand, band_mhz: [10, 6000] } as unknown as Parameters<typeof uploadProblems>[0]["norm"];
+  expect(uploadProblems({ ...input, norm: noBand })).toEqual(["Укажите полосу замера: в норме ЭТК её нет"]);
+  expect(uploadProblems({ ...input, norm: noBand, bandFrom: "10" })).toEqual(["Укажите полосу замера: в норме ЭТК её нет"]);
+  expect(uploadProblems({ ...input, norm: noBand, bandFrom: "10", bandTo: "6000" })).toEqual([]);
+  expect(uploadProblems({ ...input, norm: withBand, bandFrom: "10", bandTo: "6000" })).toEqual([]);
 });

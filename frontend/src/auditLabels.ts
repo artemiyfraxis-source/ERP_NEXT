@@ -396,6 +396,7 @@ const EVENT_NAMES: Record<string, string> = {
   "techcards.kitset_partner_changed": "Партнёр проекта изменён",
   "techcards.kitset_run_changed": "Тираж проекта изменён",
   "techcards.operation_created": "Операция ТК создана",
+  "techcards.operation_template_created": "Шаблон ТК создан для операции справочника",
   "references.operation_archived": "Операция перенесена в архив",
   "references.operation_restored": "Операция возвращена из архива",
   "techcards.project_auto_revised": "ТК автоматически переиздана",
