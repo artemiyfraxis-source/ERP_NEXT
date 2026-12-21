@@ -25,7 +25,7 @@ from app.modules.production.infrastructure import (
 from app.modules.production.traceability import SerialStatus, otk_accepted_status
 from app.workflows import production_registry_api as registry
 from app.modules.techcards.etk_builder import vswr_in_sample
-from app.workflows import qc_items_api
+from app.workflows import coax_vswr_api, qc_items_api
 from tests.workflows.test_production_registry_postgres import BARE_PROJECT, NOW, PROJECT, _task, engine, seed  # noqa: F401
 
 DECIDED = datetime(2026, 12, 3, 10, tzinfo=UTC)
@@ -284,8 +284,8 @@ def test_a_page_of_100_items_of_100_tasks_reads_each_etk_once_and_a_bounded_numb
                 _accept(session, serial_id, inspector)
         session.commit()
     reads: Counter = Counter()
-    original = qc_items_api._task_etk
-    monkeypatch.setattr(qc_items_api, "_task_etk", lambda techcards, task: (reads.update([task.id]), original(techcards, task))[1])
+    original = coax_vswr_api._task_etk
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", lambda techcards, task: (reads.update([task.id]), original(techcards, task))[1])
     api.statements.clear()
     started = time.perf_counter()
     body = api.items(q="ПЗ-1", limit=100)
@@ -312,8 +312,8 @@ def test_kb_card_reads_each_etk_once_and_answers_the_passport_like_the_item_list
         _measure(session, tasks[1][1], inspector)  # принят и замер годен: паспорт можно выпустить
         session.commit()
     reads: Counter = Counter()
-    original = qc_items_api._task_etk
-    monkeypatch.setattr(qc_items_api, "_task_etk", lambda techcards, task: (reads.update([task.id]), original(techcards, task))[1])
+    original = coax_vswr_api._task_etk
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", lambda techcards, task: (reads.update([task.id]), original(techcards, task))[1])
     api.statements.clear()
     card = api.card("КБ9", limit=200)
     statements = len(api.statements)
@@ -522,10 +522,61 @@ def test_withheld_in_one_batch_answers_like_task_by_task(api, only_page):
     assert batch == each and batch
 
     def broken(_techcards, _task):
-        raise RuntimeError("ЭТК недоступна")
-    original = qc_items_api._task_etk
-    qc_items_api._task_etk = broken
+        raise coax_vswr_api.EtkUnreadable("ЭТК недоступна")
+    original = coax_vswr_api._task_etk
+    coax_vswr_api._task_etk = broken
     try:
-        assert qc_items_api.withheld_serials(factory, None, task_ids, only) == qc_items_api._withheld_by_task(factory, None, task_ids, only)
+        unread = qc_items_api.withheld_serials(factory, None, task_ids, only)
+        assert unread == qc_items_api._withheld_by_task(factory, None, task_ids, only)
+        # ЭТК не прочитана — держится каждое нужное изделие, причина одна.
+        assert set(unread) == only and set(unread.values()) == {qc_items_api.ETK_UNREAD_TEXT}
     finally:
-        qc_items_api._task_etk = original
+        coax_vswr_api._task_etk = original
+
+
+def _etk_reader(case):
+    """Подмена `coax_vswr_api._task_etk` для случаев (а)–(г) `otk_sample.read_task_etk` без техкарт в базе."""
+    from tests.production.test_qc_items import COAX
+    from tests.workflows.test_coax_vswr_api import NORM
+
+    card = {"techcard_id": str(uuid4()), "item_index": "КБ33", "product_name": "Кабель ВЧ", "revision": 1,
+            "current_revision": 1, "fallback": None}
+    none = {"techcard_id": None, "item_index": "", "product_name": "", "revision": None, "current_revision": None, "fallback": None}
+    coax = {"operations": [{"code": "CUT_COAX"}], "build_config": {"coax": COAX["coax"]}, "coaxVswrNorm": NORM}
+    harness = {"operations": [{"code": "CUT"}], "build_config": {"ops": []}}
+
+    def read(_techcards, task):
+        if case == "unread":
+            raise coax_vswr_api.EtkUnreadable("документ ЭТК — не словарь")
+        if case == "no_card":
+            return {}, none, None
+        return (coax if case == "vswr" else harness), card, None
+    return read
+
+
+@pytest.mark.parametrize("case", ["vswr", "no_vswr", "unread", "no_card"])
+def test_each_etk_case_answers_the_same_in_one_batch_and_task_by_task(api, monkeypatch, case):
+    """QC-ETK-UNREAD на PostgreSQL: случаи (а)–(г) `read_task_etk` — пакет (`_withheld_batch`) равен чтению задание за
+    заданием; (в) держит каждое изделие с `ETK_UNREAD`, остальные случаи эту причину не дают никогда."""
+    from app.workflows.otk_sample import read_task_etk
+
+    with Session(api.db) as session:
+        _big_kb(session, "КБ34", 2, 20, 3400)
+        ids = set(session.scalars(select(ProductionSerialRow.id).join(ProductionTaskRow, ProductionTaskRow.id == ProductionSerialRow.task_id)
+                                  .where(ProductionTaskRow.item.in_(("КБ34", "КБ4")))))
+        task_ids = set(session.scalars(select(ProductionTaskRow.id).where(ProductionTaskRow.item.in_(("КБ34", "КБ4")))))
+        some = session.get(ProductionTaskRow, next(iter(task_ids)))
+        assert some.techcard_id is None   # задания строками, без карточки: (г) — «нет карточки», а не «не прочитана»
+    factory = lambda: SqlAlchemyProductionReadUnitOfWork(sessionmaker(api.db, expire_on_commit=False))  # noqa: E731
+    techcards = lambda: None  # noqa: E731 — подменённое чтение ЭТК базу техкарт не открывает
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", _etk_reader(case))
+    expected = {"vswr": "ETK_VSWR", "no_vswr": "ETK_NO_VSWR", "unread": "ETK_UNREAD", "no_card": "ETK_NO_CARD"}[case]
+    assert read_task_etk(techcards, some).code == expected
+    batch = qc_items_api.withheld_serials(factory, techcards, task_ids, ids)
+    assert batch == qc_items_api._withheld_by_task(factory, techcards, task_ids, ids), case
+    if case == "unread":
+        assert set(batch) == ids and set(batch.values()) == {qc_items_api.ETK_UNREAD_TEXT}
+    else:
+        assert qc_items_api.ETK_UNREAD_TEXT not in batch.values()
+    if case in ("vswr", "no_card"):
+        assert batch   # задания мерят: принятые без своего годного замера держатся
