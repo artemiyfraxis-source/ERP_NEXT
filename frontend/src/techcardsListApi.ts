@@ -24,7 +24,15 @@ export interface TechcardRow {
 
 export const techcardsListApi = {
   list: () => api<{ items: TechcardRow[] }>("/api/techcards/projects"),
+  /** «Удалить карточку ТК»: сервер удаляет только карточку, на которую ничего не опирается, иначе называет, что держит. */
+  remove: (id: string, version: number) =>
+    api<{ id: string; project: string; item_index: string }>(`/api/techcards/projects/${id}`, { method: "DELETE", body: JSON.stringify({ version }) }),
 };
+
+/** Карточка, ЭТК которой ещё не собирали (или собранный черновик удалили): не «Черновик», а «Не собрана». */
+export const NOT_BUILT = "Не собрана";
+export const statusOf = (card: Pick<TechcardRow, "status" | "has_document">): string =>
+  card.status === "Черновик" && !card.has_document ? NOT_BUILT : card.status;
 
 const natural = new Intl.Collator("ru", { numeric: true, sensitivity: "base" });
 

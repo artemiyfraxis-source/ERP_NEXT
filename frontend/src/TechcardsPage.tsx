@@ -26,7 +26,7 @@ import {
 } from "./api";
 import { PageWindow } from "./PageWindow";
 import { hasUnsaved } from "./EditSection";
-import { deadlineText, techcardOrder, techcardsListApi, type TechcardRow } from "./techcardsListApi";
+import { deadlineText, NOT_BUILT, statusOf, techcardOrder, techcardsListApi, type TechcardRow } from "./techcardsListApi";
 import "./techcards.css";
 import { TcTemplateSheets } from "./TcTemplateSheets";
 import { AddColumnButton, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
@@ -466,6 +466,10 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
   // ID-3: the matrix alone decides — «Техкарты проектов» edit for cards, «Генератор техкарт» (tcgen) for the builder.
   const canEditTemplates = principal.permissions.erptctpl === "edit";
   const canGenerate = Boolean(principal.permissions.tcgen);
+  const canEditCards = principal.permissions.techcards === "edit";
+  const [removing, setRemoving] = useState<TechcardRow | null>(null);
+  const [removeError, setRemoveError] = useState("");
+  const [removeBusy, setRemoveBusy] = useState(false);
   const shownCards = useMemo(() => {
     const project = projectFilter.trim().toLocaleUpperCase("ru-RU");
     const rows = cards ?? [];
@@ -474,8 +478,9 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
   const anyDeadline = shownCards.some((card) => card.deadline);
   const cardColumns: DataColumn<TechcardRow>[] = [
     { key: "project", title: "Проект", value: (card) => card.project },
-    { key: "item", title: "Изделие", value: (card) => `${card.item_index} · ${card.product_name}`, grow: true },
-    { key: "status", title: "Статус", value: (card) => card.status, render: (card) => <StatusChip status={card.status} /> },
+    { key: "kb", title: "КБ", value: (card) => card.item_index },
+    { key: "item", title: "Изделие", value: (card) => card.product_name, grow: true },
+    { key: "status", title: "Статус", value: statusOf, render: (card) => <StatusChip status={statusOf(card)} /> },
     { key: "revision", title: "Ревизия", value: (card) => card.revision || "", numeric: true },
     { key: "operations", title: "Операций", value: (card) => card.operations || "", numeric: true },
     // ЭТК со схемой «по ПФ на операцию» — технолог проходит их в «Править ПФ» (владелец 13.10).
@@ -484,6 +489,12 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
     // «Срок» карточки; на проде у карточек его нет — пустой столбец не показываем (правило: колонки с данными).
     ...(anyDeadline ? [{ key: "deadline", title: "Срок", value: (card: TechcardRow) => card.deadline ?? "",
       render: (card: TechcardRow) => (card.deadline ? deadlineText(card.deadline) : <span className="cell-empty">—</span>) }] : []),
+    // Действие строки — в её последней ячейке, видно при наведении (на планшете всегда); только карточке без ЭТК.
+    ...(canEditCards ? [{ key: "__delete", title: "", value: () => "", export: false, width: 150,
+      render: (card: TechcardRow) => (statusOf(card) === NOT_BUILT
+        ? <button type="button" className="tc-row-x" aria-label={`Удалить карточку ТК ${card.project} · ${card.item_index}`}
+            onClick={(event) => { event.stopPropagation(); setRemoving(card); setRemoveError(""); }}>Удалить карточку ТК</button>
+        : null) }] : []),
   ];
   // Одна запись на код операции — один шаблон (миграция 0192).
   const records = templates;
@@ -652,6 +663,22 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
     setCards((current) => current && current.map((card) => (card.id === updated.id ? rowOf(updated) : card)));
   }
 
+  async function removeCard() {
+    if (!removing) return;
+    setRemoveBusy(true);
+    setRemoveError("");
+    try {
+      await techcardsListApi.remove(removing.id, removing.version);
+      setCards((current) => current && current.filter((card) => card.id !== removing.id));
+      setNotice(`Карточка ТК ${removing.project} · ${removing.item_index} удалена`);
+      setRemoving(null);
+    } catch (reason) {
+      setRemoveError(failureText(reason, "Не удалось удалить карточку ТК"));
+    } finally {
+      setRemoveBusy(false);
+    }
+  }
+
   const openRow = cards?.find((card) => card.id === openId);
   const listEmpty = projectFilter ? `Карточек проекта ${projectFilter} нет.` : cards?.length ? "Ничего не найдено." : "Техкарт пока нет: их заводит «Генератор» в карточке проекта.";
 
@@ -673,7 +700,8 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
       label="Техкарты проектов"
       exportName="Техкарты проектов"
       presets={[
-        { label: "Черновики", test: (card) => card.status === "Черновик" },
+        { label: "Черновики", test: (card) => statusOf(card) === "Черновик" },
+        { label: NOT_BUILT, test: (card) => statusOf(card) === NOT_BUILT },
         { label: "Выданные", test: (card) => card.status === "Выдана" },
         // Тот же признак, что в столбце «ПФ» (и у черновика).
         { label: "ПФ не настроены", test: (card) => card.pf_pending },
@@ -684,6 +712,15 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
       loading={cards === null && !listError}
       emptyText={cards === null ? (listError ? "Список не загрузился — нажмите «Повторить»." : "Загрузка…") : listEmpty}
     />
+    {removing && <PageWindow label="Удалить карточку ТК" size="confirm" close={() => { if (!removeBusy) setRemoving(null); }}><div className="panel">
+      <h2>Удалить карточку ТК {removing.project} · {removing.item_index}?</h2>
+      <p>ЭТК по ней не собиралась. Карточка исчезнет из списка; запись об удалении останется в журнале.</p>
+      {removeError && <div className="error-banner" role="alert">{removeError}</div>}
+      <div className="form-actions">
+        <button type="button" className="secondary" disabled={removeBusy} onClick={() => setRemoving(null)}>Отмена</button>
+        <button type="button" className="primary danger" disabled={removeBusy} onClick={() => void removeCard()}>Удалить карточку ТК</button>
+      </div>
+    </div></PageWindow>}
     {openId && <TechcardWindow key={openId} row={openRow} opened={opened.id === openId ? opened : { id: openId, card: null, error: "" }} principal={principal}
       canGenerate={canGenerate} onChange={replaceCard} close={closeCard} />}
     </> : <>
