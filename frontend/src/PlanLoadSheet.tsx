@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { ProductionPlanRow, ProductionPlanSheetCell, ProductionPlanSheetField } from "./api";
 import { AutoTextarea } from "./AutoTextarea";
 import { matchesWords } from "./DataTable";
@@ -185,21 +186,51 @@ function chipTextWidth(text: string) {
 
 export const STATUS_WIDTH = { min: 84, max: 400, caret: 14 };
 
+type MarkRow = Partial<Pick<ProductionPlanRow, "tc_ready" | "kit_picked" | "tc_manual" | "kit_manual">>;
+/** Какие колонки отметок не показаны (скрыл человек или «По ширине экрана»). */
+export interface HiddenMarks { tc: boolean; kit: boolean }
+/** Отметка ТК / КБ, которой нет на экране: колонка скрыта, а отметка требует внимания — не готово или поставлено вручную. */
+export interface StatusMark { key: "tc_ready" | "kit_picked"; label: "ТК" | "КБ"; name: string; value: boolean; manual: boolean }
+
+/** Отметки строки для «Статуса»: только те, чья колонка скрыта и чьё значение требует внимания (нет или вручную) —
+ *  сведения не зависят от ширины экрана (ревью #1526), а готовое по фактам не шумит. */
+export function statusMarks(row: MarkRow, hidden: HiddenMarks): StatusMark[] {
+  const marks: StatusMark[] = [];
+  const add = (key: StatusMark["key"], label: StatusMark["label"], name: string, value: boolean | undefined, manual: unknown) => {
+    if (value === undefined || (value && !manual)) return;
+    marks.push({ key, label, name, value, manual: Boolean(manual) });
+  };
+  if (hidden.tc) add("tc_ready", "ТК", "Техкарта выдана", row.tc_ready, row.tc_manual);
+  if (hidden.kit) add("kit_picked", "КБ", "Комплект набран", row.kit_picked, row.kit_manual);
+  return marks;
+}
+
+/** Подсказка знака отметки: «Комплект набран: да — вручную (колонка скрыта)». */
+export function statusMarkTitle(mark: StatusMark) {
+  return `${mark.name}: ${mark.value ? "да" : "нет"}${mark.manual ? " — вручную" : ""} (колонка скрыта)`;
+}
+
+/** Знак отметки в «Статусе»: 20 px и зазор 3 px. */
+const MARK_SIGN_WIDTH = 23;
+
 /** Ширина колонки «Статус» по самому длинному этапу (чип со стрелкой меню): слово не обрезается. В «Статусе» — один этап
  *  (проверка 17.12, PP-16): блокер стоит своей узкой колонкой, отметки ТК / КБ — в «Техкарта выдана» и «Комплект набран».
- *  `withBlocker` — колонку «Блокер» скрыли: чип блокера возвращается рядом с этапом, и колонка шире на него. */
-export function statusColumnWidth(rows: Array<Pick<ProductionPlanRow, "stage" | "blocker">>, withBlocker = false) {
+ *  `withBlocker` — колонку «Блокер» скрыли: чип блокера возвращается рядом с этапом, и колонка шире на него.
+ *  `marks` — колонки отметок скрыты: рядом с этапом встают знаки «ТК» / «КБ» (`statusMarks`), колонка шире на них. */
+export function statusColumnWidth(rows: Array<Pick<ProductionPlanRow, "stage" | "blocker"> & MarkRow>, withBlocker = false,
+  marks: HiddenMarks = { tc: false, kit: false }) {
   let widest = 0;
   for (const row of rows) {
     const stage = chipTextWidth(statusLabel(row.stage)) + 16 + STATUS_WIDTH.caret;
     const blocker = withBlocker && row.blocker ? chipTextWidth(statusLabel(row.blocker.type)) + 16 + 6 : 0;
-    widest = Math.max(widest, Math.ceil(stage + blocker + 10));
+    const signs = statusMarks(row, marks).length * MARK_SIGN_WIDTH;
+    widest = Math.max(widest, Math.ceil(stage + blocker + signs + 10));
   }
   return Math.min(STATUS_WIDTH.max, Math.max(STATUS_WIDTH.min, widest));
 }
 
-/** Значок блокера в его колонке: знак и тон по виду, полное слово и причина — в подсказке. */
-const BLOCKER_SIGNS: Record<string, string> = { "СТОП": "■", "ХОЛД": "■", "ПАУЗА": "‖", "ОЖИД ИНФ": "?", "ОЖИД КОМПЛ": "К" };
+/** Значок блокера в его колонке: знак и тон по виду, полное слово и причина — в подсказке и в окошке по нажатию. */
+const BLOCKER_SIGNS: Record<string, string> = { "СТОП": "■", "ОЖИД ИНФ": "?", "ОЖИД КОМПЛ": "К" };
 export function blockerSign(type: string) {
   return BLOCKER_SIGNS[statusLabel(type).toUpperCase()] ?? "!";
 }
@@ -208,10 +239,23 @@ export function blockerSign(type: string) {
  *  с первых букв различались компании; «Научно-производственное предприятие / объединение» — НПП / НПО. Полное имя — в подсказке. */
 export function sheetCustomer(name: string) {
   return shortOrgName(name)
-    .replace(/^(ООО|АО|ПАО|ЗАО|ИП)\s+(?=\S)/, "")
+    .replace(/^(ООО|АО|ОАО|ПАО|ЗАО|ИП)\s+(?=\S)/, "")
     .replace(/^[«"„“]([^«»"„“”]*)[»"“”]$/, "$1")
     .replace(/^научно-производственное\s+предприятие(?=\s)/i, "НПП")
     .replace(/^научно-производственное\s+объединение(?=\s)/i, "НПО");
+}
+
+/** Имена заказчиков для ячеек листа: разные компании, у которых без формы имя совпало («ООО «Ромашка»» и «АО «Ромашка»»),
+ *  сохраняют короткую форму — иначе строки не различить. Ключ — полное имя. */
+export function sheetCustomers(names: string[]): Map<string, string> {
+  const full = new Map<string, Set<string>>();
+  for (const name of new Set(names)) {
+    const short = sheetCustomer(name);
+    full.set(short, (full.get(short) ?? new Set()).add(name));
+  }
+  const result = new Map<string, string>();
+  for (const [short, owners] of full) for (const name of owners) result.set(name, owners.size > 1 ? shortOrgName(name) : short);
+  return result;
 }
 
 /** Количество запуска переезжает с выходного на первый рабочий день той же полосы работ: на сером его не видно. */
@@ -474,9 +518,18 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   // «Статус» — по самому длинному этапу; скрытый вручную «Блокер» возвращает свой чип в «Статус». «По ширине экрана»
   // скрывает реже нужные колонки, пока календарь не покажет пять недель (на планшете — четыре).
   const minVisible = scale === "week" ? MIN_VISIBLE_WEEKS : coarse ? MIN_VISIBLE_DAYS_TOUCH : MIN_VISIBLE_DAYS;
+  // Скрытая колонка отметки ТК / КБ даёт знак рядом с этапом, если отметка требует внимания: «Статус» шире на него, и
+  // «По ширине экрана» пересчитывается ещё раз с этой шириной (как было до PP-16 с чипами отметок).
+  const widthFor = (keys: ColumnKey[]) => statusColumnWidth(rows, keys.includes("blocker"), { tc: keys.includes("tc_ready"), kit: keys.includes("kit_picked") });
   const statusBare = statusColumnWidth(rows);
-  const hidden = columns.autoFit ? autoHiddenColumns(space.available, space.day, coarse, statusBare, minVisible) : columns.hidden;
-  const statusWidth = hidden.includes("blocker") ? statusColumnWidth(rows, true) : statusBare;
+  let hidden = columns.autoFit ? autoHiddenColumns(space.available, space.day, coarse, statusBare, minVisible) : columns.hidden;
+  let statusWidth = widthFor(hidden);
+  if (columns.autoFit && statusWidth !== statusBare) {
+    hidden = autoHiddenColumns(space.available, space.day, coarse, statusWidth, minVisible);
+    statusWidth = widthFor(hidden);
+  }
+  const customers = useMemo(() => sheetCustomers(rows.map((row) => row.customer ?? "")), [rows]);
+  const signsShown = rows.some((row) => statusMarks(row, { tc: hidden.includes("tc_ready"), kit: hidden.includes("kit_picked") }).length > 0);
   const layout = useMemo(() => sheetLayout(hidden, columns.order, coarse, statusWidth, space.available, space.day), [hidden.join(","), columns.order, coarse, statusWidth, space.available, space.day]); // eslint-disable-line react-hooks/exhaustive-deps
   const units = scale === "week" ? weeks.length : days.length;
 
@@ -671,6 +724,8 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         <span role="listitem" title={scale === "day" ? "Сегодняшний день" : "Текущая неделя"}><i className="zg-key-today" />{scale === "day" ? "сегодня" : "эта неделя"}</span>
         {!layout.hidden.has("blocker") && <span role="listitem" title="Колонка «Блокер»: ■ — СТОП, ? — ОЖИД ИНФ (ждём информацию), К — ОЖИД КОМПЛ (ждём комплектующие); причина — в подсказке к значку">
           <i className="zg-block zg-key-block" data-tone="danger">■</i><i className="zg-block zg-key-block" data-tone="warning">?</i><i className="zg-block zg-key-block" data-tone="warning">К</i>блокер</span>}
+        {signsShown && <span role="listitem" title="Колонки «Техкарта выдана» / «Комплект набран» скрыты: знак у этапа — отметка «нет» (серый) или поставленная вручную (уголок); подробности — в подсказке к знаку">
+          <i className="zg-mark zg-key-mark">ТК</i><i className="zg-mark zg-key-mark">КБ</i>нет или вручную</span>}
         <span role="listitem" title="Значение поставлено вручную поверх расчёта ERP"><i className="zg-key-manual" />вручную</span>
         {layout.hidden.has("comment") && <span role="listitem" title="У проекта есть комментарий — текст в подсказке к №"><i className="zg-key-note" />комментарий</span>}
       </span>
@@ -724,7 +779,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
           {visible.map((group) => <SheetGroupRows key={group.key} group={group} showSpan={!group.closed && group.key !== lastStage}
             folded={collapsed.includes(group.key)} onToggle={() => toggleGroup(group.key)}
             layout={layout} days={days} weeks={scale === "week" ? weeks : null} units={units} today={today} canEdit={canEdit} canClose={canCloseProjects} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged}
-            open={open} mark={mark} onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} />)}
+            open={open} mark={mark} onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} customers={customers} />)}
           {!shown && <tr className="zg-empty-row"><td colSpan={span} className="zg-empty">
             <span className="zg-empty-text">{query ? "Под этот поиск проектов нет." : "Проектов в плане нет — заведите проект в «Проектах»."}</span>
           </td></tr>}
@@ -773,7 +828,9 @@ function dayClass(day: SheetDay, today: string, base: string) {
   return [base, day.off && "zg-off", day.iso === today && "zg-today", day.monthStart && "zg-month"].filter(Boolean).join(" ");
 }
 
-function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks, units, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal }: {
+function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks, units, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal, customers }: {
+  /** Имя заказчика в ячейке по полному имени (`sheetCustomers`). */
+  customers: Map<string, string>;
   group: SheetGroupData;
   /** Полоса плановых работ нужна только открытым проектам не на последнем этапе. */
   showSpan: boolean;
@@ -803,7 +860,7 @@ function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks
       style={{ "--zg-color": `var(--zg-c${projectColor(row.project)})` } as CSSProperties}>
       {layout.columns.map((column, index) => <SheetCellView key={column.key} column={column} index={index} layout={layout} row={row} today={today}
         canEdit={canEdit} canClose={canClose} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged} open={open} mark={mark}
-        onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} />)}
+        onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} customers={customers} />)}
       {weeks ? <WeekCells row={row} weeks={weeks} today={today} showSpan={showSpan} /> : <CalendarCells row={row} days={days} today={today} showSpan={showSpan} canEdit={canEdit} open={open} />}
     </tr>)}
   </>;
@@ -826,11 +883,13 @@ const MARK_SOURCE_HINT = "по ручной отметке «Комплект н
 const KIT_PICKED_WORD = "Набран";
 const KIT_PARTIAL_PREFIX = "Набран частично";
 
-/** «Набран частично · ждём 6» в ячейке — «частично · 6» в одну строку обычным размером (PP-17); полный текст — в подсказке. */
-export function arrivalShort(value: string) {
+/** «Набран частично · ждём 6» в ячейке — «частично · 6» в одну строку обычным размером (PP-17); полный текст — в подсказке.
+ *  Число берётся из поля ответа `kit_supply.open`; без него — из текста сервера (`KIT_ARRIVAL_PARTIAL` в
+ *  `backend/app/modules/production/plan_sheet.py`, формулировку сверяет тест). */
+export function arrivalShort(value: string, open?: number | null) {
   if (!value.startsWith(KIT_PARTIAL_PREFIX)) return value;
-  const open = value.match(/\d+/)?.[0];
-  return open ? `частично · ${open}` : "частично";
+  const count = open && open > 0 ? String(open) : value.match(/\d+/)?.[0];
+  return count ? `частично · ${count}` : "частично";
 }
 
 function arrivalTone(value: string, late: boolean) {
@@ -863,7 +922,8 @@ export function kitSupplyNote(row: Pick<ProductionPlanRow, "kit_supply" | "suppl
   return "";
 }
 
-function SheetCellView({ column, index, layout, row, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal }: {
+function SheetCellView({ column, index, layout, row, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal, customers }: {
+  customers: Map<string, string>;
   column: Column;
   index: number;
   layout: Layout;
@@ -921,13 +981,13 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     const card = hasCard(row) && Boolean(onOpenProject);
     const where = card ? "карточка проекта" : hasCard(row) ? "журнал проекта" : NO_CARD_TITLE;
     return td(<button className="zg-link" title={row.customer && card ? `${row.customer} — ${where}` : row.customer ? `${row.customer} — ${where[0].toLowerCase()}${where.slice(1)}` : where[0].toUpperCase() + where.slice(1)}
-      onClick={() => (card && onOpenProject ? onOpenProject(row) : onOpenJournal(row))}>{sheetCustomer(row.customer) || "—"}</button>);
+      onClick={() => (card && onOpenProject ? onOpenProject(row) : onOpenJournal(row))}>{(customers.get(row.customer ?? "") ?? sheetCustomer(row.customer ?? "")) || "—"}</button>);
   }
   if (key === "blocker") {
     const blocker = row.blocker;
     if (!blocker) return td(dash, "zg-center", { title: "Блокера нет" });
     const words = `${statusLabel(blocker.type)}${blocker.text ? `: ${blocker.text}` : ""}`;
-    return td(<span className="zg-block" data-tone={statusTone(blocker.type)} role="img" aria-label={`Блокер ${words}`}>{blockerSign(blocker.type)}</span>,
+    return td(<BlockerSign project={row.project} blocker={blocker} />,
       "zg-center", { title: `Блокер ${words}${blocker.who ? ` · ${blocker.who}` : ""}${blocker.since ? ` · с ${formatDate(blocker.since.slice(0, 10))}` : ""}` });
   }
   if (key === "days_left") {
@@ -971,9 +1031,13 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     const words = orderStatuses(value).map(statusLabel).join(", ");
     // Один этап (PP-16): отметки ТК / КБ — только в своих колонках, блокер — своей колонкой (скрыта — чип рядом с этапом).
     // Меню чипа по-прежнему ставит и снимает блокер и отметки.
-    return td(<ProjectStatus project={row.project} status={row.stage} blocker={row.blocker?.type ?? ""} canEdit={canEdit && !busy} canClose={canClose}
+    // Колонка отметки скрыта (человеком или по ширине) — отметка «нет» или ручная видна знаком «ТК» / «КБ» у этапа.
+    const signs = statusMarks(row, { tc: layout.hidden.has("tc_ready"), kit: layout.hidden.has("kit_picked") });
+    return td(<span className="zg-status-line"><ProjectStatus project={row.project} status={row.stage} blocker={row.blocker?.type ?? ""} canEdit={canEdit && !busy} canClose={canClose}
       tcManual={row.tc_manual} kitManual={row.kit_manual} showBlocker={layout.hidden.has("blocker")}
-      api={planStatusApi} floating onChanged={onStatusChanged} />,
+      api={planStatusApi} floating onChanged={onStatusChanged} />
+      {signs.map((sign) => <i key={sign.key} className={`zg-mark${sign.value ? " on" : ""}${sign.manual ? " manual" : ""}`} role="img"
+        aria-label={statusMarkTitle(sign)} title={statusMarkTitle(sign)}>{sign.label}</i>)}</span>,
     "", { title: [words, row.stage_manual ? "Этап поставлен вручную" : "", row.blocker ? `${row.blocker.type}: ${row.blocker.text}` : ""].filter(Boolean).join(" — ") || undefined });
   }
   if (key === "ready") {
@@ -996,13 +1060,63 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     const partlyLate = !cell?.manual && value.startsWith(KIT_PARTIAL_PREFIX) && Boolean(row.kit_supply?.overdue);
     const supplyNote = cell?.manual ? "" : [fromMark ? `Комплект ${MARK_SOURCE_HINT}` : "", kitSupplyNote(row)].filter(Boolean).join(". ");
     const partial = value.startsWith(KIT_PARTIAL_PREFIX);
-    return td(date ? formatDayMonth(value) : arrivalShort(value) || dash,
+    return td(date ? formatDayMonth(value) : arrivalShort(value, cell?.manual ? null : row.kit_supply?.open) || dash,
       `zg-center ${arrivalTone(value, late || overdue || partlyLate)} ${editable}`, {
       title: [partial ? value : "", reason, supplyNote, manualNote].filter(Boolean).join(". ") || (date ? `Приход комплектующих ${formatDate(value)}` : columnTitle(column)), ...click,
     });
   }
   // comment
   return td(<span className="zg-ellipsis">{value}</span>, editable, { title: value || undefined, ...click });
+}
+
+/** Значок блокера — кнопка: на планшете подсказки нет, поэтому нажатие (и Enter с клавиатуры) открывает окошко со словом,
+ *  причиной, кем и с какого числа (ревью #1526). Esc, щелчок мимо или прокрутка закрывают его, фокус — обратно на значок. */
+function BlockerSign({ project, blocker }: { project: string; blocker: NonNullable<ProductionPlanRow["blocker"]> }) {
+  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  const word = statusLabel(blocker.type);
+  useEffect(() => {
+    if (!place) return;
+    const close = (focus: boolean) => { setPlace(null); if (focus) button.current?.focus({ preventScroll: true }); };
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); close(true); } };
+    const outside = (event: Event) => {
+      const target = event.target as Node;
+      if (!pop.current?.contains(target) && !button.current?.contains(target)) close(false);
+    };
+    const scroll = (event: Event) => { if (!pop.current?.contains(event.target as Node)) close(false); };
+    document.addEventListener("keydown", key, true);
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("touchstart", outside);
+    window.addEventListener("scroll", scroll, true);
+    const resize = () => close(false);
+    window.addEventListener("resize", resize);
+    return () => {
+      document.removeEventListener("keydown", key, true);
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("touchstart", outside);
+      window.removeEventListener("scroll", scroll, true);
+      window.removeEventListener("resize", resize);
+    };
+  }, [place]);
+  function toggle() {
+    if (place) { setPlace(null); return; }
+    const rect = button.current?.getBoundingClientRect();
+    setPlace({ top: Math.min((rect?.bottom ?? 0) + 4, window.innerHeight - 140), left: Math.max(8, Math.min(rect?.left ?? 0, window.innerWidth - 296)) });
+  }
+  return <>
+    <button ref={button} type="button" className="zg-block-btn" aria-haspopup="dialog" aria-expanded={Boolean(place)}
+      aria-label={`Блокер ${word}${blocker.text ? `: ${blocker.text}` : ""}`} onClick={toggle}>
+      <span className="zg-block" data-tone={statusTone(blocker.type)} aria-hidden="true">{blockerSign(blocker.type)}</span>
+    </button>
+    {/* Окошко — в body: внутри закреплённой ячейки его перекрыли бы соседние закреплённые ячейки ниже. */}
+    {place && createPortal(<div ref={pop} className="zg-block-pop" role="dialog" aria-label={`Блокер проекта ${project}`} style={place}>
+      <b>{word}</b>
+      <span>{blocker.text || "Причина не указана"}</span>
+      {(blocker.who || blocker.since) && <span className="zg-block-pop-who">
+        {[blocker.who, blocker.since ? `с ${formatDate(blocker.since.slice(0, 10))}` : ""].filter(Boolean).join(" · ")}</span>}
+    </div>, document.body)}
+  </>;
 }
 
 const CALENDAR_STEPS: Record<string, [number, number]> = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };

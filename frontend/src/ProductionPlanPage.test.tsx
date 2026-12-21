@@ -238,7 +238,7 @@ it("groups the sheet by stage in the plan order, overdue first, closed last on d
   ]);
   expect(document.querySelector(".page-count")?.textContent).toBe("4");
   // The blocked project keeps its stage group and its chip.
-  expect(within(sheetRow("703К.1")).getByRole("img", { name: /^Блокер СТОП/ })).toBeInTheDocument();
+  expect(within(sheetRow("703К.1")).getByRole("button", { name: /^Блокер СТОП/ })).toBeInTheDocument();
   // A collapsed stage hides its rows and stays collapsed after a remount.
   fireEvent.click(screen.getByRole("button", { name: "В работе · 3" }));
   expect(projects()).toEqual(["703К.1"]);

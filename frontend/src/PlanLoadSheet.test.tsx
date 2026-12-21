@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { identityApi, type ProductionPlanRow } from "./api";
-import { MIN_VISIBLE_DAYS, MIN_VISIBLE_DAYS_TOUCH, PlanLoadSheet, arrivalShort, autoHiddenColumns, blockerSign, columnsOutOfView, columnsWord, hintsLeft, readyError, sheetCustomer, sheetLayout, statusColumnWidth, type ColumnKey } from "./PlanLoadSheet";
+import { MIN_VISIBLE_DAYS, MIN_VISIBLE_DAYS_TOUCH, PlanLoadSheet, arrivalShort, autoHiddenColumns, blockerSign, columnsOutOfView, columnsWord, hintsLeft, readyError, sheetCustomer, sheetCustomers, sheetLayout, statusColumnWidth, statusMarks, type ColumnKey } from "./PlanLoadSheet";
 import { forgetPersonalViews, SAVE_DELAY, setPersonalViewsUser } from "./personalViews";
 
 const view = "production-plan.load";
@@ -379,12 +379,49 @@ it("reaches the calendar from the keyboard: one Tab stop per row on today, arrow
   expect(document.activeElement).toBe(days[1]);
 });
 
-it("«Статус» holds the stage only: ТК / КБ marks stay in their columns, even when those are hidden (PP-16)", async () => {
-  window.localStorage.setItem(storageKey(), JSON.stringify({ order: [], hidden: ["tc_ready", "kit_picked"], autoFit: false }));
-  render(<PlanLoadSheet {...props} rows={[{ ...row, tc_ready: true, kit_picked: false }]} />);
+it("«Статус» holds the stage only while the ТК / КБ columns are shown; a hidden column puts a sign there when the mark needs attention", async () => {
+  // Колонки отметок видны — в «Статусе» один этап.
+  const mounted = render(<PlanLoadSheet {...props} rows={[{ ...row, tc_ready: false, kit_picked: true, kit_manual: "да" }]} />);
   await settle();
   expect(cellOf("status").textContent).toBe("В работе▾");
   expect(statusColumnWidth([{ stage: "В работе", blocker: null }])).toBe(statusColumnWidth([{ stage: "В работе", blocker: { type: "СТОП", text: "", since: "", who: "" } }]));
+  mounted.unmount();
+
+  // Человек скрыл обе колонки («По ширине экрана» выключено): «ТК» — нет, «КБ» — да вручную; готовое по фактам не шумит.
+  window.localStorage.setItem(storageKey(), JSON.stringify({ order: [], hidden: ["tc_ready", "kit_picked"], autoFit: false }));
+  const second = render(<PlanLoadSheet {...props} rows={[{ ...row, tc_ready: false, kit_picked: true, kit_manual: "да" }]} />);
+  await settle();
+  const signs = Array.from(cellOf("status").querySelectorAll<HTMLElement>(".zg-mark"));
+  expect(signs.map((sign) => [sign.textContent, sign.title, sign.className])).toEqual([
+    ["ТК", "Техкарта выдана: нет (колонка скрыта)", "zg-mark"],
+    ["КБ", "Комплект набран: да — вручную (колонка скрыта)", "zg-mark on manual"],
+  ]);
+  expect(screen.getByRole("list", { name: "Обозначения" })).toHaveTextContent("ТККБнет или вручную");
+  second.unmount();
+  render(<PlanLoadSheet {...props} rows={[{ ...row, tc_ready: true, kit_picked: true }]} />);
+  await settle();
+  expect(cellOf("status").querySelectorAll(".zg-mark")).toHaveLength(0);
+  expect(statusMarks({ tc_ready: true, kit_picked: false, kit_manual: null }, { tc: true, kit: true }).map((mark) => mark.label)).toEqual(["КБ"]);
+  expect(statusMarks({ tc_ready: false }, { tc: false, kit: true })).toEqual([]);
+});
+
+it("keeps a manual «КБ: да» on screen at 16″ and at 27″ with «По ширине экрана» (column or sign, never neither)", async () => {
+  const manual = { ...row, stage: "Принято складом", tc_ready: true, tc_manual: "да" as const, kit_picked: true, kit_manual: "да" as const };
+  for (const [sheet, day] of [[1192, 16], [2216, 24]]) {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(sheet);
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: day, height: 20, top: 0, left: 0, right: day, bottom: 20, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+    const mounted = render(<PlanLoadSheet {...props} rows={[manual]} />);
+    await settle();
+    const signs = Array.from(cellOf("status").querySelectorAll(".zg-mark")).map((sign) => sign.textContent);
+    for (const [name, label] of [["Техкарта выдана", "ТК"], ["Комплект набран", "КБ"]]) {
+      expect(headers().includes(name) !== signs.includes(label)).toBe(true);
+    }
+    if (sheet === 1192) expect(signs).toContain("КБ");
+    else expect(signs).toEqual([]);
+    mounted.unmount();
+    width.mockRestore();
+    rect.mockRestore();
+  }
 });
 
 it("shows the blocker as a sign in its own narrow column, the word and reason in the hint; hidden column puts the chip back in «Статус»", async () => {
@@ -392,9 +429,19 @@ it("shows the blocker as a sign in its own narrow column, the word and reason in
   const mounted = render(<PlanLoadSheet {...props} rows={[held]} />);
   await settle();
   expect(headers().slice(0, 4)).toEqual(["Проект", "Заказчик", "Статус", "Блокер"]);
-  const sign = within(cellOf("blocker")).getByRole("img", { name: "Блокер ОЖИД КОМПЛ: Нет вилок DB-25" });
+  const sign = within(cellOf("blocker")).getByRole("button", { name: "Блокер ОЖИД КОМПЛ: Нет вилок DB-25" });
   expect(sign).toHaveTextContent("К");
-  expect(sign).toHaveAttribute("data-tone", "warning");
+  expect(sign.querySelector(".zg-block")).toHaveAttribute("data-tone", "warning");
+  // На планшете подсказки нет: нажатие открывает окошко со словом, причиной, кем и с какого числа; Esc — фокус обратно.
+  fireEvent.click(sign);
+  expect(sign).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("dialog", { name: "Блокер проекта 708К.4" })).toHaveTextContent("ОЖИД КОМПЛНет вилок DB-25Мастер · с 01.11.2026");
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Блокер проекта 708К.4" })).toBeNull();
+  expect(sign).toHaveFocus();
+  fireEvent.click(sign);
+  fireEvent.mouseDown(document.body);
+  expect(screen.queryByRole("dialog", { name: "Блокер проекта 708К.4" })).toBeNull();
   expect(cellOf("blocker")).toHaveAttribute("title", "Блокер ОЖИД КОМПЛ: Нет вилок DB-25 · Мастер · с 01.11.2026");
   expect(cellOf("status").querySelectorAll(".status-chip")).toHaveLength(1);
   expect(screen.getByRole("list", { name: "Обозначения" })).toHaveTextContent("■?Кблокер");
@@ -408,6 +455,7 @@ it("shows the blocker as a sign in its own narrow column, the word and reason in
   expect(blockerSign("СТОП")).toBe("■");
   expect(blockerSign("ОЖИД ИНФ")).toBe("?");
   expect(blockerSign("Новый вид")).toBe("!");
+  expect(blockerSign("ХОЛД")).toBe("!");
 });
 
 it("a saved column order without «Блокер» gets it right after «Статус», the rest of the order kept", async () => {
@@ -419,7 +467,7 @@ it("a saved column order without «Блокер» gets it right after «Стат
   expect(headers()).toHaveLength(17);
 });
 
-it("names the customer without the legal form and quotes so companies differ from the first letters", () => {
+it("names the customer without the legal form and quotes so companies differ from the first letters", async () => {
   expect(sheetCustomer("ООО «Радиоэлектронные системы»")).toBe("Радиоэлектронные системы");
   expect(sheetCustomer("Общество с ограниченной ответственностью «Научно-производственное предприятие Северный Прибор»")).toBe("НПП Северный Прибор");
   expect(sheetCustomer("АО «Завод «Вектор»")).toBe("«Завод «Вектор»");
@@ -427,7 +475,19 @@ it("names the customer without the legal form and quotes so companies differ fro
   expect(sheetCustomer("Контроллер")).toBe("Контроллер");
   expect(sheetCustomer("")).toBe("");
   expect(arrivalShort("Набран частично · ждём 12")).toBe("частично · 12");
+  expect(arrivalShort("Набран частично · ждём 12", 5)).toBe("частично · 5");
   expect(arrivalShort("Склад")).toBe("Склад");
+  // Без поля ответа число берётся из текста сервера: формулировка — константа KIT_ARRIVAL_PARTIAL в plan_sheet.py.
+  // Текст сервера читается из самого plan_sheet.py (тесты идут под Node из frontend/), чтобы проверка шла по его формулировке.
+  const fs = await import(/* @vite-ignore */ ["node", "fs"].join(":")) as { readFileSync: (path: string, encoding: string) => string };
+  const node = globalThis as unknown as { process: { cwd: () => string } };
+  const planSheetPy = fs.readFileSync(`${node.process.cwd()}/../backend/app/modules/production/plan_sheet.py`, "utf8");
+  const template = planSheetPy.match(/^KIT_ARRIVAL_PARTIAL = "(.+)"$/m)?.[1];
+  expect(template).toBe("Набран частично · ждём {open}");
+  expect(arrivalShort(template!.replace("{open}", "7"))).toBe("частично · 7");
+  // Совпавшие без формы имена разных компаний сохраняют короткую форму.
+  const names = sheetCustomers(["ООО «Ромашка»", "АО «Ромашка»", "Открытое акционерное общество «Вектор»", "ООО «Техносвязь»"]);
+  expect([...names.values()]).toEqual(["ООО «Ромашка»", "АО «Ромашка»", "Вектор", "Техносвязь"]);
 });
 
 // Ширины колонок по умолчанию на прод-подобных данных: этап «Принято складом» — самый длинный.
