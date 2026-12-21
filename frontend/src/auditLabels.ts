@@ -32,6 +32,7 @@ const EVENT_NAMES: Record<string, string> = {
   "request.cancelled": "Заявка отменена",
   "request.sent_to_procurement": "Заявка передана в закупку",
   "request.resent_to_procurement": "Заявка повторно передана в закупку",
+  "request.failed_transfer_replaced": "Несостоявшаяся передача в закупку закрыта повтором",
   "requests.reorder_requested": "Запрошена дозакупка",
 
   "procurement.created": "Позиция в листе закупки",
@@ -574,7 +575,7 @@ const DETAIL_LABELS: Record<string, string> = {
   actual_arrival: "факт. дата",
   number: "№", factory_number: "заводской №", assembly: "сборка", project: "проект", item_index: "КБ", quantity: "кол-во", grn: "ГРН", from: "откуда", to: "куда",
   storage_location: "место", code: "код", reason: "причина", revision: "ревизия", operations: "операций", warnings: "предупреждений",
-  from_status: "было", to_status: "стало", legacy_id: "ID", package: "пакет", kind: "вид", inherited: "из проекта",
+  from_status: "было", to_status: "стало", legacy_id: "ID", outbox_message_id: "фоновое задание", package: "пакет", kind: "вид", inherited: "из проекта",
   good: "годных", defect: "брак", accepted: "принято", rejected: "отклонено", disposition: "решение",
   act_reference: "акт", reserved: "резерв", shortfall: "недобор", lines: "строк", handout_location: "место выдачи",
   finished_good: "ГП", ordered: "заказано", verdict: "вердикт", inventory_number: "инв. №", operator: "монтажник",

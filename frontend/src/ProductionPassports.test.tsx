@@ -28,6 +28,8 @@ const CARD: PassportProjectCard = {
       public_url: "", pdf_url: "/api/production/vswr/tasks/t1/serials/2/passport.pdf" },
     { factory_number: "FRX.591К.3.КБ1.3", status: "rejected", reason: "не принято ОТК", issued_at: null, version: null,
       measured_on: "2026-12-01", public_url: "", pdf_url: "" },
+    { factory_number: "FRX.591К.3.КБ1.9", status: "rework", reason: "после доработки — снова в ОТК", issued_at: null, version: null,
+      measured_on: null, public_url: "", pdf_url: "" },
     { factory_number: "FRX.591К.3.КБ1.4", status: "unmeasured", reason: "не измерено", issued_at: null, version: null,
       measured_on: null, public_url: "", pdf_url: "" },
     { factory_number: "FRX.591К.3.КБ1.5", status: "accepted_open_box", reason: "Принято, коробка не закрыта", issued_at: null,
@@ -38,18 +40,19 @@ const CARD: PassportProjectCard = {
 function answer(path: string) {
   if (path.startsWith("/api/production/passports/project")) return json(CARD);
   if (path === "/api/production/passports") {
-    return json({ projects: [{ project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 2, issued: 1, last_date: "2026-12-01", numbers: ["FRX.591К.3.КБ1.1", "FRX.591К.3.КБ1.2"] }] });
+    return json({ projects: [{ project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 2, issued: 1, last_issued: "2026-12-01", numbers: ["FRX.591К.3.КБ1.1", "FRX.591К.3.КБ1.2"] }] });
   }
   return json({ detail: "нет" }, 404);
 }
 
-it("lists one row per project with the customer, passports of items and the last date", async () => {
+it("lists one row per project with the customer, passports of items and the last issue", async () => {
   serve(answer);
   render(<ProductionPassports />);
   const row = (await screen.findByText("591К.3")).closest("tr")!;
   expect(row).toHaveTextContent("ООО «Ромашка»");
   expect(row).toHaveTextContent("2 из 4");
   expect(row).toHaveTextContent("01.12.2026");
+  expect(screen.getByText("Последняя выдача")).toBeTruthy();
 });
 
 it("opens the project card: КБ, items by factory number, passport state, open / PDF / print, reasons, no ПЗ numbers", async () => {
@@ -68,11 +71,16 @@ it("opens the project card: КБ, items by factory number, passport state, open 
   const ready = within(dialog).getByText("FRX.591К.3.КБ1.2").closest("tr")!;
   expect(ready).toHaveTextContent("Готов к выдаче");
   expect(within(ready).queryByRole("link", { name: "Открыть" })).toBeNull();
-  expect(within(dialog).getByText("FRX.591К.3.КБ1.3").closest("tr")).toHaveTextContent("не принято ОТК");
+  expect(within(dialog).getByText("FRX.591К.3.КБ1.3").closest("tr")).toHaveTextContent("Не принято ОТК");
   const unmeasured = within(dialog).getByText("FRX.591К.3.КБ1.4").closest("tr")!;
-  expect(unmeasured).toHaveTextContent("не измерено");
+  expect(unmeasured).toHaveTextContent("Не измерено");
   expect(within(unmeasured).queryByRole("button", { name: "Печать" })).toBeNull();
   expect(within(dialog).getByText("FRX.591К.3.КБ1.5").closest("tr")).toHaveTextContent("Принято, коробка не закрыта");
+  const rework = within(dialog).getByText("FRX.591К.3.КБ1.9").closest("tr")!;
+  expect(rework).toHaveTextContent("На доработке");
+  expect(rework).toHaveTextContent("после доработки — снова в ОТК");
+  // Причина, повторяющая подпись статуса, не показывается второй раз.
+  expect(within(dialog).getByText("FRX.591К.3.КБ1.3").closest("tr")!.textContent!.match(/не принято ОТК/gi)).toHaveLength(1);
   expect(dialog.textContent).not.toContain("ПЗ-");
 });
 
