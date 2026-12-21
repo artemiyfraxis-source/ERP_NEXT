@@ -131,7 +131,8 @@ it("tells the header counter how many rows the table shows in both switch positi
   await within(dialog).findByText("P-1");
   fireEvent.click(within(dialog).getByRole("button", { name: "В архив" }));
   await waitFor(() => expect(screen.queryByText("OLD_OP")).toBeNull());
-  expect(counts.at(-1)).toBe(1);
+  // Счётчик шапки приходит отдельным проходом после перерисовки таблицы: ждём его, а не читаем сразу.
+  await waitFor(() => expect(counts.at(-1)).toBe(1));
   fireEvent.click(screen.getByLabelText("Показать архив"));
   await screen.findByText("OLD_OP");
   await waitFor(() => expect(counts.at(-1)).toBe(2));
