@@ -256,7 +256,8 @@
 .kb-list td.nm { flex: 1 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--foreground); }
 .kb-list td.nm::before { content: "· "; color: var(--muted-foreground); }
 .board-card-kb .kb-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.kb-list td.n { text-align: right; }
+/* Количество переносится только между частями «принято 80 из 90 · осталось 10» (внутри частей — неразрывные пробелы), не вылезает за карточку. */
+.kb-list td.n { text-align: left; white-space: normal; min-width: 0; }
 .kb-list td.st { margin-left: auto; text-align: right; }
 .board-group-text { min-width: 0; text-align: left; line-height: 1.35; }
 .kb-more, .todo-wait { font-size: 12px; color: var(--muted-foreground); }
