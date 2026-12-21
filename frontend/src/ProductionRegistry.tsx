@@ -7,7 +7,7 @@
 // странице, места не занимают. Изделия отменённых заданий скрыты, пока не включить «Отменённые задания». Только чтение.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { api, failureText } from "./api";
-import { DataTable, type DataColumn } from "./DataTable";
+import { DataTable, tableText, type DataColumn } from "./DataTable";
 import { formatDay, formatDayMonth, formatNumber } from "./format";
 import { LoadMore } from "./LoadMore";
 import { setUrlParam, urlParam } from "./navigation";
@@ -67,10 +67,10 @@ export function sparseColumns(groups: RegistryGroup[], cancelledShown = false): 
   };
 }
 
-/** Обозначение в наименовании («БЦТС.002.02.00000.201.00», «ЖДТ.413.00.00»): слово с цифрами через точки. */
+/** Обозначение в наименовании («ЛКФТ.301.07.02500.18.201.00», «ЖДТ.413.00.00»): слово с цифрами через точки. */
 const DESIGNATION = /(^|\s)([A-Za-zА-ЯЁа-яё]{2,}[\w-]*(?:\.[\w-]*\d[\w-]*){2,})(?=\s|,|$)/u;
 
-/** «Кабельная сборка БЦТС.002…» → обозначение и остальное наименование; без обозначения — null. */
+/** «Кабельная сборка ЛКФТ.301…» → обозначение и остальное наименование; без обозначения — null. */
 export function splitDesignation(name: string): { designation: string; rest: string } | null {
   const found = DESIGNATION.exec(name);
   if (!found) return null;
@@ -110,6 +110,14 @@ export function NameCell({ name }: { name: string }) {
     {swap && parts ? <><span className="reg-designation">{parts.designation}</span> {parts.rest}</> : name}</span>;
 }
 
+/** Редкая колонка, раз показанная, до конца сеанса экрана не пропадает (следующие страницы и отборы колонки только
+ *  добавляют — таблица не «прыгает»); «Отменено» — пока включены «Отменённые задания». */
+export function stickyColumns(before: ShownColumns | null, now: ShownColumns, cancelledShown: boolean): ShownColumns {
+  if (!before) return now;
+  const merged = Object.fromEntries(Object.entries(now).map(([key, on]) => [key, on || before[key as keyof ShownColumns]])) as unknown as ShownColumns;
+  return { ...merged, cancelled: cancelledShown && merged.cancelled };
+}
+
 type Column = DataColumn<RegistryGroup>;
 const statusColumn = (key: string, title: string, status: RegistryStatus, tone?: Tone, hint?: string): Column =>
   ({ key, title, hint, value: (row) => row.counts[status] ?? 0, numeric: true, render: (row) => count(row.counts[status] ?? 0, tone) });
@@ -147,7 +155,9 @@ export function groupColumns(show: ShownColumns = ALL_COLUMNS, exact = false): C
     // — по «Колонки», в Excel всегда: на 16" список с ней не входил без прокрутки вбок.
     { key: "unnumbered", title: "Без №", hint: "Штук склада ГП сверх изделий КБ, без заводских номеров (они в статусах)",
       value: (row) => row.no_serials ? 0 : row.unnumbered, numeric: true, hidden: true, export: true, render: (row) => count(row.no_serials ? 0 : row.unnumbered) },
-    ...when(show.noQc, { key: "no_qc", title: "Без ОТК", hint: "Сдано или отгружено без решения ОТК в реестре", value: (row) => row.no_qc, numeric: true,
+    // Ключ новый: прежняя скрытая колонка Excel «no_qc» лежит в сохранённых «скрытых» у пользователей — под ней колонка
+    // осталась бы скрытой навсегда; новая колонка показывается по своему умолчанию (DataTable `known`).
+    ...when(show.noQc, { key: "without_qc", title: "Без ОТК", hint: "Сдано или отгружено без решения ОТК в реестре", value: (row) => row.no_qc, numeric: true,
       render: (row) => count(row.no_qc, "warning") }),
     { key: "archive", title: "Архив", hint: "Архивные номера: присвоены в ERP после отгрузки, на изделиях не нанесены",
       value: (row) => row.archive, numeric: true, hidden: true, export: true, render: (row) => count(row.archive) },
@@ -166,15 +176,27 @@ export function groupColumns(show: ShownColumns = ALL_COLUMNS, exact = false): C
   ];
 }
 
-/** Шапка заказа: что она считает — «3 КБ · заказано 180 шт · в статусах 120 · отгружено 40 · не учтено 60». */
-export function orderNote(rows: RegistryGroup[]): string {
+/** Шапка заказа — что она считает. Для каждой КБ без отбора (статус, период, поиск) сервер держит тождество
+ *    заказано = в статусах (без отменённых) − сверх заказа + не учтено,
+ *  где «в статусах» — штуки всех статусов, кроме «Задание отменено» (отменённые — не заказ: `quantity` их не считает),
+ *  «не учтено» = max(заказано − в статусах, 0) (`unaccounted`), «сверх заказа» = max(в статусах − заказано, 0) — его
+ *  сервер обрезает нулём, экран показывает. Отменённые — отдельно («отменено N»), когда включены. Под отбором статуса
+ *  «не учтено» не считается: шапка говорит «отбор по статусу». */
+export function orderNote(rows: RegistryGroup[], { cancelledShown = false, status = "" }: { cancelledShown?: boolean; status?: string } = {}): string {
   const sum = (value: (row: RegistryGroup) => number) => rows.reduce((total, row) => total + value(row), 0);
-  // В статусах — те же штуки, что в колонках строк (изделия, архивные номера и штуки склада без номеров).
-  const pieces = sum((row) => Object.values(row.counts).reduce((total, value) => total + value, 0));
+  const inStatuses = (row: RegistryGroup) => Object.entries(row.counts)
+    .reduce((total, [name, value]) => total + (name === CANCELLED_STATUS ? 0 : value), 0);
+  const pieces = sum(inStatuses);
   const shipped = sum((row) => row.counts["Отгружено"]);
-  const lost = sum((row) => row.unaccounted ?? 0);
-  return ` КБ · заказано ${formatNumber(sum((row) => row.quantity))} шт · в статусах ${formatNumber(pieces)}`
-    + `${shipped ? ` · отгружено ${formatNumber(shipped)}` : ""}${lost ? ` · не учтено ${formatNumber(lost)}` : ""}`;
+  const cancelled = sum((row) => row.counts[CANCELLED_STATUS] ?? 0);
+  // «Не учтено» и «сверх заказа» — только у КБ с полными счётчиками (сервер дал `unaccounted`, не null).
+  const complete = rows.filter((row) => row.unaccounted != null);
+  const lost = complete.reduce((total, row) => total + (row.unaccounted ?? 0), 0);
+  const excess = complete.reduce((total, row) => total + Math.max(inStatuses(row) - row.quantity, 0), 0);
+  return ` КБ · заказано ${formatNumber(sum((row) => row.quantity))} шт · в статусах ${formatNumber(pieces)}${cancelledShown ? " (без отменённых)" : ""}`
+    + (shipped ? ` · отгружено ${formatNumber(shipped)}` : "")
+    + (status ? " · отбор по статусу" : (lost ? ` · не учтено ${formatNumber(lost)}` : "") + (excess ? ` · сверх заказа +${formatNumber(excess)}` : ""))
+    + (cancelledShown && cancelled ? ` · отменено ${formatNumber(cancelled)}` : "");
 }
 
 /** Плоский список «По изделиям»: номер, заказ, КБ, изделие, задание, статус, решение ОТК, паспорт, дата. */
@@ -197,8 +219,30 @@ export function flatColumns(): DataColumn<RegistryItem>[] {
 export interface RegistryItemsPage { rows: RegistryItem[]; total: number; counts: Record<RegistryStatus, number>; offset: number; limit: number; exact?: boolean }
 /** Изделий за одну страницу плоского списка. */
 export const FLAT_PAGE = 100;
-export const registryItems = (filters: RegistryFilters, offset = 0) =>
-  api<RegistryItemsPage>(`/api/production/registry/items?${registryQuery(filters, offset, FLAT_PAGE)}`);
+export const registryItems = (filters: RegistryFilters, offset = 0, limit = FLAT_PAGE) =>
+  api<RegistryItemsPage>(`/api/production/registry/items?${registryQuery(filters, offset, limit)}`);
+/** Excel «По изделиям» — вся выборка страницами сервера по 500; больше 20 000 строк не выгружается (сузьте отбор). */
+export const EXPORT_PAGE = 500;
+export const EXPORT_CAP = 20_000;
+
+/** Строки новой страницы — к загруженным без повторов по изделию (данные могли сдвинуться между страницами). */
+export function mergeRows(current: RegistryItem[], more: RegistryItem[]): RegistryItem[] {
+  const seen = new Set(current.map((row) => row.serial_id));
+  return [...current, ...more.filter((row) => !seen.has(row.serial_id) && seen.add(row.serial_id))];
+}
+
+/** UTF-16LE с BOM — как Excel списков (`DataTable`): кириллица открывается без мастера импорта. */
+function utf16(text: string) {
+  const bytes = new Uint8Array(2 + text.length * 2);
+  bytes[0] = 0xff;
+  bytes[1] = 0xfe;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    bytes[2 + index * 2] = code & 0xff;
+    bytes[3 + index * 2] = code >> 8;
+  }
+  return bytes;
+}
 
 interface Flat { rows: RegistryItem[]; total: number; counts?: Record<RegistryStatus, number>; busy: boolean; error: string; loaded: boolean }
 const FLAT_START: Flat = { rows: [], total: 0, busy: false, error: "", loaded: false };
@@ -211,7 +255,14 @@ const VIEW_KEY = "view";
 type View = "kb" | "items";
 /** Последний отбор вкладки браузера: вернулся в реестр из другого раздела (адрес без отбора) — отбор тот же. */
 const SAVED_FILTERS = "production-registry-filters";
-const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : "";
+/** ISO-день, который бывает в календаре («2026-13-45», «2026-02-30» — нет): иначе пусто, запрос с ним не уходит. */
+export const isDay = (value: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(2000, month - 1, day));
+  date.setUTCFullYear(year);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? value : "";
+};
 /** Полная дата, которую можно отбирать: год из четырёх цифр не раньше 2000 (пока год набирается — «0002», «0020» — нет). */
 export const fullDay = (value: string) => Boolean(isDay(value)) && Number(value.slice(0, 4)) >= 2000;
 const SEARCH_MAX = 200;
@@ -309,6 +360,7 @@ export function ProductionRegistry() {
   const applied = useRef<RegistryFilters>(EMPTY_FILTERS);
   // Точный номер открывает окно изделия один раз на набранный номер: смена вкладки статуса с тем же номером окно не повторяет.
   const exactOpened = useRef("");
+  const [archiveHit, setArchiveHit] = useState("");
   // Новый отбор списка — новая загрузчик-функция: открытые карточки КБ начинают с первой страницы.
   const [epoch, setEpoch] = useState(0);
   const loadKb = useCallback<KbLoader>((group, offset = 0) => {
@@ -358,7 +410,10 @@ export function ProductionRegistry() {
     try {
       const found = await registryApi.kb(group.project, group.item, next, 0, 1);
       const row = found.rows[0];
-      if (row && !row.archive && applied.current === next) setItem(row.serial_id, row, row.goods?.grn || found.goods?.grn || "");
+      if (!row || applied.current !== next) return;
+      // Архивный номер (присвоен в ERP после отгрузки): изделия в ОТК нет — сказать, а не молча показать строку КБ.
+      if (row.archive) setArchiveHit(row.factory_number ?? next.q);
+      else setItem(row.serial_id, row, row.goods?.grn || found.goods?.grn || "");
     } catch { /* окно не открылось — КБ найденного номера и так в списке */ }
   }
 
@@ -385,6 +440,7 @@ export function ProductionRegistry() {
     const current = latest.current;
     const next = orderedPeriod({ ...current, ...patch, q: (patch.q ?? current.q).slice(0, SEARCH_MAX) });
     if (patch.cancelled === false && next.status === CANCELLED_STATUS) next.status = "";
+    if (next.q !== current.q) setArchiveHit("");
     latest.current = next;
     saveFilters(next);
     setFilters(next);
@@ -408,13 +464,60 @@ export function ProductionRegistry() {
     try {
       const result = await registryItems(asked, offset);
       if (mine !== flatTicket.current) return;
-      setFlat((current) => ({ rows: offset ? [...current.rows, ...result.rows] : result.rows, total: result.total, counts: result.counts,
+      setFlat((current) => ({ rows: offset ? mergeRows(current.rows, result.rows) : result.rows, total: result.total, counts: result.counts,
         busy: false, error: "", loaded: true }));
     } catch (reason) {
       if (mine === flatTicket.current) setFlat((current) => ({ ...current, busy: false, loaded: true, error: failureText(reason, "Изделия не загрузились") }));
     }
   }
   useEffect(() => { if (view === "items") void loadFlat(0); }, [view, filterKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Excel «По изделиям» — вся текущая выборка (не только загруженные 100): страницами сервера, с ходом на кнопке и отменой.
+  const [exporting, setExporting] = useState<{ done: number; total: number } | null>(null);
+  const [exportNote, setExportNote] = useState("");
+  const exportTicket = useRef(0);
+  async function exportFlat() {
+    const mine = ++exportTicket.current;
+    const asked = latest.current;
+    setExportNote("");
+    setExporting({ done: 0, total: flat.total });
+    try {
+      let rows: RegistryItem[] = [];
+      let total = Infinity;
+      while (rows.length < total) {
+        const result = await registryItems(asked, rows.length, EXPORT_PAGE);
+        if (mine !== exportTicket.current) return;
+        total = result.total;
+        if (total > EXPORT_CAP) {
+          setExportNote(`В выборке ${counter(total)} изделий — Excel выгружает не больше ${counter(EXPORT_CAP)}: сузьте отбор (статус, проект, период)`);
+          return;
+        }
+        const before = rows.length;
+        rows = mergeRows(rows, result.rows);
+        setExporting({ done: rows.length, total });
+        if (rows.length === before) break;   // сервер больше не отдаёт — выгружаем то, что есть
+      }
+      const blob = new Blob([utf16(tableText(rows, flatColumns()))], { type: "text/tab-separated-values" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "Реестр изделий по изделиям.xls";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (reason) {
+      if (mine === exportTicket.current) setExportNote(failureText(reason, "Excel не выгрузился"));
+    } finally {
+      if (mine === exportTicket.current) setExporting(null);
+    }
+  }
+  function cancelExport() {
+    exportTicket.current++;
+    setExporting(null);
+  }
+
+  const sticky = useRef<ShownColumns | null>(null);
+  const shownColumns = stickyColumns(sticky.current, sparseColumns(groups, filters.cancelled), filters.cancelled);
+  sticky.current = shownColumns;
 
   // Вкладки и счётчик в шапке — по виду: «По изделиям» считает изделия (без штук склада без номеров), «По КБ» — штуки.
   const counts = view === "items" && flat.counts ? flat.counts : page?.counts;
@@ -442,6 +545,11 @@ export function ProductionRegistry() {
     {/* Кнопка стоит всегда (без периода — неактивна): панель не перескакивает на вторую строку после «30 дней». */}
     <button type="button" className="secondary small" disabled={!period} onClick={() => apply({ date_from: "", date_to: "" })}>Всё время</button>
     <label className="reg-check"><input type="checkbox" checked={filters.cancelled} onChange={(event) => apply({ cancelled: event.target.checked })} /> Отменённые задания</label>
+    {view === "items" && (exporting
+      ? <button type="button" className="secondary small" onClick={cancelExport} title="Остановить выгрузку">
+        Excel: {counter(exporting.done)} из {counter(exporting.total)} · Отменить</button>
+      : <button type="button" className="secondary small" disabled={!flat.total} onClick={() => void exportFlat()}
+        title="Вся выборка, не только показанные строки">Excel</button>)}
   </div>;
   const search = {
     // Набранный поиск («Найти», Enter) — точный номер снова открывает окно изделия, даже тот же номер.
@@ -468,6 +576,8 @@ export function ProductionRegistry() {
       <span className="reg-period">Период: <b>{periodText(filters.date_from, filters.date_to)}</b></span>
     </header>
     {error && <div className="error-banner" role="alert">{error}</div>}
+    {archiveHit && <div className="warning-inline" role="status">{archiveHit} — архивный номер: карточки изделия нет (номер присвоен в ERP после отгрузки)</div>}
+    {exportNote && <div className="warning-inline" role="status">{exportNote}</div>}
     <div className="seg-tabs reg-statuses" role="tablist" aria-label="Статус изделия">
       <button type="button" role="tab" aria-selected={!filters.status} className={!filters.status ? "on" : undefined} onClick={() => apply({ status: "" })}>
         Все <span className="ship-tab-count">{counter(all)}</span></button>
@@ -480,11 +590,11 @@ export function ProductionRegistry() {
         <DataTable
           label="Реестр изделий по КБ"
           rows={groups}
-          columns={groupColumns(sparseColumns(groups, filters.cancelled), Boolean(page?.exact))}
+          columns={groupColumns(shownColumns, Boolean(page?.exact))}
           rowKey={(row) => row.key}
           groupBy={(row) => row.project}
           groupLabel={(name) => `Заказ ${name}`}
-          groupNote={(_name, rows) => <span className="muted">{orderNote(rows)}</span>}
+          groupNote={(_name, rows) => <span className="muted">{orderNote(rows, { cancelledShown: filters.cancelled, status: filters.status })}</span>}
           collapsibleGroups
           onRowClick={setCard}
           rowTitle={(row) => `Карточка КБ ${row.project} · ${row.item}`}
@@ -505,7 +615,6 @@ export function ProductionRegistry() {
           rowClassName={(row) => row.archive ? "reg-archive" : ""}
           rowTitle={(row) => row.archive ? "" : `Карточка ОТК изделия ${row.factory_number ?? `№ ${row.position}`}`}
           storageKey="production-registry-flat"
-          exportName="Реестр изделий по изделиям (загруженные строки)"
           loading={!flat.loaded || (!flat.rows.length && flat.busy)}
           countText={(shown) => `Показано ${counter(shown)} из ${counter(flat.total)} изделий`}
           {...search}

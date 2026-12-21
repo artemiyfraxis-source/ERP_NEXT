@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { tableText } from "./DataTable";
-import { ProductionRegistry, counter, flatColumns, fullDay, groupColumns, orderNote, orderedPeriod, periodText, span, sparseColumns } from "./ProductionRegistry";
+import { tableText, writeSaved } from "./DataTable";
+import { EXPORT_CAP, ProductionRegistry, counter, flatColumns, fullDay, groupColumns, isDay, mergeRows, orderNote, orderedPeriod, periodText, span, sparseColumns, stickyColumns } from "./ProductionRegistry";
 import { itemColumns, normSource, planLine, vswrModeText, vswrPlanText } from "./RegistryKbCard";
 import type { KbCard, KbPlan, RegistryGroup, RegistryItem, RegistryPage } from "./productionRegistryApi";
 
@@ -524,9 +524,20 @@ it("says what the order header counts: ordered, in statuses, shipped and not acc
   // «Без №» — редкость: по «Колонки» и в Excel, не в строке.
   expect(screen.queryByRole("columnheader", { name: /Без №/ })).not.toBeInTheDocument();
   expect(row).not.toHaveTextContent("без №");
-  expect(screen.getByText(/КБ · заказано 40 шт · в статусах 41 · отгружено 20$/)).toBeInTheDocument();
+  // Склад принял на штуку больше заказа: «в статусах 41» при «заказано 40» — «сверх заказа +1», а не молча.
+  expect(screen.getByText(/КБ · заказано 40 шт · в статусах 41 · отгружено 20 · сверх заказа \+1$/)).toBeInTheDocument();
   expect(screen.getByText("Показано 1 КБ из 5")).toBeInTheDocument();
-  expect(orderNote([{ ...extra, unaccounted: 19 }, { ...extra, unaccounted: null }])).toBe(" КБ · заказано 80 шт · в статусах 82 · отгружено 40 · не учтено 19");
+  // Тождество по КБ без отбора: заказано = в статусах (без отменённых) − сверх заказа + не учтено.
+  const short = { ...extra, quantity: 60, unaccounted: 19, counts: counts({ "Сдано на ГП": 21, "Отгружено": 20 }) };
+  const cancelled = { ...extra, quantity: 0, unaccounted: 0, counts: counts({ "Задание отменено": 40 }) };
+  expect(orderNote([short, cancelled])).toBe(" КБ · заказано 60 шт · в статусах 41 · отгружено 20 · не учтено 19");
+  expect(orderNote([short, cancelled], { cancelledShown: true })).toBe(" КБ · заказано 60 шт · в статусах 41 (без отменённых) · отгружено 20 · не учтено 19 · отменено 40");
+  for (const rows of [[short], [extra]]) {
+    const inStatuses = Object.values(rows[0].counts).reduce((sum, value) => sum + value, 0);
+    expect(rows[0].quantity).toBe(inStatuses - Math.max(inStatuses - rows[0].quantity, 0) + (rows[0].unaccounted ?? 0));
+  }
+  // Под отбором статуса сервер «не учтено» не считает — шапка так и говорит.
+  expect(orderNote([{ ...short, unaccounted: null }], { status: "Отгружено" })).toBe(" КБ · заказано 60 шт · в статусах 41 · отгружено 20 · отбор по статусу");
 });
 it("pages the «По изделиям» list from the server: one request per page, a new filter starts over", async () => {
   const calls: string[] = [];
@@ -712,11 +723,11 @@ it("shows cancelled items in «Отменено» and no «Проверено N 
 
 it("puts the designation first in a one-line «Изделие» only when the whole name does not fit", async () => {
   const { splitDesignation, NameCell } = await import("./ProductionRegistry");
-  expect(splitDesignation("Кабельная сборка БЦТС.002.02.00000.201.00")).toEqual({ designation: "БЦТС.002.02.00000.201.00", rest: "Кабельная сборка" });
+  expect(splitDesignation("Кабельная сборка ЛКФТ.301.07.02500.18.201.00")).toEqual({ designation: "ЛКФТ.301.07.02500.18.201.00", rest: "Кабельная сборка" });
   expect(splitDesignation("Жгут датчиков ЖДТ.413.00.00 с термоусадкой")).toEqual({ designation: "ЖДТ.413.00.00", rest: "Жгут датчиков с термоусадкой" });
   expect(splitDesignation("Кабель питания контроллера")).toBeNull();
   expect(splitDesignation("Кабельная сборка RG-316 SMA–SMA, L=500 мм")).toBeNull();
-  const name = "Кабельная сборка БЦТС.002.02.00000.201.00";
+  const name = "Кабельная сборка ЛКФТ.301.07.02500.18.201.00";
   const { container, unmount } = render(<NameCell name={name} />);
   const cell = container.querySelector(".reg-name")!;
   expect(cell).toHaveAttribute("title", name);
@@ -725,6 +736,100 @@ it("puts the designation first in a one-line «Изделие» only when the wh
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ font: "", measureText: () => ({ width: 500 }) } as never);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
   const narrow = render(<NameCell name={name} />);
-  expect(narrow.container.querySelector(".reg-designation")).toHaveTextContent("БЦТС.002.02.00000.201.00");
-  expect(narrow.container.querySelector(".reg-name")!.textContent).toBe("БЦТС.002.02.00000.201.00 Кабельная сборка");
+  expect(narrow.container.querySelector(".reg-designation")).toHaveTextContent("ЛКФТ.301.07.02500.18.201.00");
+  expect(narrow.container.querySelector(".reg-name")!.textContent).toBe("ЛКФТ.301.07.02500.18.201.00 Кабельная сборка");
+});
+
+it("pages «По изделиям» without duplicate rows and checks impossible dates before asking", () => {
+  const a = { ...ITEM, serial_id: "a" };
+  const b = { ...ITEM, serial_id: "b" };
+  expect(mergeRows([a, b], [{ ...b }, { ...ITEM, serial_id: "c" }]).map((row) => row.serial_id)).toEqual(["a", "b", "c"]);
+  expect([isDay("2026-12-01"), isDay("2026-13-45"), isDay("2026-02-30"), isDay("2028-02-29"), isDay("1.12.2026")]).toEqual(["2026-12-01", "", "", "2028-02-29", ""]);
+});
+
+it("ignores an impossible date in the address instead of sending it", async () => {
+  window.history.replaceState({}, "", "/?section=registry&from=2026-13-45&to=2026-12-20");
+  const calls = serve();
+  render(<ProductionRegistry />);
+  await waitFor(() => expect(calls[0]).toBeDefined());
+  expect(calls[0]).not.toContain("2026-13-45");
+  expect(calls[0]).toContain("date_to=2026-12-20");
+});
+
+it("keeps a rare column once shown while later pages and filters have nothing in it", async () => {
+  const none = sparseColumns([COAX]);
+  const scrap = sparseColumns([{ ...COAX, counts: counts({ "Брак": 1 }) }]);
+  expect(stickyColumns(scrap, none, false).scrap).toBe(true);
+  expect(stickyColumns({ ...scrap, cancelled: true }, none, false).cancelled).toBe(false);
+  let withScrap = true;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(page([withScrap ? { ...COAX, counts: counts({ "Брак": 1, "В работе": 2 }) } : COAX])));
+  render(<ProductionRegistry />);
+  expect(await screen.findByRole("columnheader", { name: /Брак/ })).toBeInTheDocument();
+  withScrap = false;
+  fireEvent.click(screen.getByRole("tab", { name: /В работе/ }));
+  await waitFor(() => expect(screen.getByRole("tab", { name: /В работе/ })).toHaveAttribute("aria-selected", "true"));
+  expect(screen.getByRole("columnheader", { name: /Брак/ })).toBeInTheDocument();
+});
+
+it("shows the new columns «Отменено», «Не учтено», «Без ОТК» to a user with a column set saved before them", async () => {
+  // Набор, сохранённый прежней версией: «Без ОТК» была скрытой колонкой Excel «no_qc».
+  writeSaved("production-registry-groups", { hidden: ["project", "tasks", "found", "unnumbered", "no_qc"],
+    known: ["project", "item", "name", "tasks", "found", "quantity", "unnumbered", "work", "accepted", "goods", "shipped", "no_qc", "measured", "passports", "controls", "period"] });
+  const cancelled = { ...HARNESS, cancelled: true, quantity: 0, counts: counts({ "Задание отменено": 2 }) };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(page([{ ...COAX, no_qc: 2, unaccounted: 5 }, cancelled])));
+  window.history.replaceState({}, "", "/?section=registry&cancelled=1");
+  render(<ProductionRegistry />);
+  for (const name of [/^Отменено/, /^Не учтено/, /^Без ОТК/]) expect(await screen.findByRole("columnheader", { name })).toBeInTheDocument();
+  window.localStorage.clear();
+});
+
+it("says an exact archive number has no item window instead of silently showing its КБ", async () => {
+  const archived = { ...ITEM, serial_id: "a9", factory_number: "FRX.591К.3.КБ1.9", archive: true, task_id: "", task_number: "" };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = decodeURIComponent(String(input));
+    if (path.startsWith("/api/production/registry/kb")) return json({ ...COAX, shown: 1, offset: 0, limit: 1, plan: null, plan_error: "", columns: [], rows: [archived] } satisfies KbCard);
+    return json({ ...page([{ ...COAX, items: 1 }]), exact: path.includes("q=FRX") });
+  });
+  render(<ProductionRegistry />);
+  await screen.findByText("Кабель ВЧ RG-316, SMA–SMA");
+  fireEvent.change(screen.getByRole("searchbox", { name: "Поиск" }), { target: { value: "FRX.591К.3.КБ1.9" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  expect(await screen.findByText("FRX.591К.3.КБ1.9 — архивный номер: карточки изделия нет (номер присвоен в ERP после отгрузки)")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("exports the whole «По изделиям» selection to Excel page by page, with progress and a cap", async () => {
+  const many = (from: number, n: number) => Array.from({ length: n }, (_, index) => ({ ...ITEM, serial_id: `p${from + index}`, factory_number: `FRX.591К.3.КБ1.${from + index}` }));
+  let total = 1200;
+  const calls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = decodeURIComponent(String(input));
+    calls.push(path);
+    if (path.startsWith("/api/production/registry/items")) {
+      const params = new URL(path, "http://x").searchParams;
+      const offset = Number(params.get("offset") ?? 0);
+      const limit = Number(params.get("limit"));
+      return json({ rows: many(offset + 1, Math.max(Math.min(limit, total - offset), 0)), total, offset, limit, counts: counts({ "В работе": total }) });
+    }
+    return json(page([COAX]));
+  });
+  const blobs: Blob[] = [];
+  vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => { blobs.push(blob as Blob); return "blob:x"; });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  const clicked = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  render(<ProductionRegistry />);
+  await screen.findByText("Кабель ВЧ RG-316, SMA–SMA");
+  fireEvent.click(screen.getByRole("button", { name: "По изделиям" }));
+  await screen.findByText(/Показано 100 из 1\s200 изделий/);
+  fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+  await waitFor(() => expect(clicked).toHaveBeenCalledTimes(1));
+  const pages = calls.filter((path) => path.includes("limit=500"));
+  expect(pages.map((path) => new URL(path, "http://x").searchParams.get("offset") ?? "0")).toEqual(["0", "500", "1000"]);
+  const text = new TextDecoder("utf-16le").decode(new Uint8Array(await blobs[0].arrayBuffer()).slice(2));
+  expect(text.trim().split("\r\n")).toHaveLength(1 + 1200);
+  // Больше потолка — не выгружается, экран говорит, что сузить.
+  total = EXPORT_CAP + 1;
+  fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+  expect(await screen.findByText(/Excel выгружает не больше 20\s000: сузьте отбор/)).toBeInTheDocument();
+  expect(clicked).toHaveBeenCalledTimes(1);
 });

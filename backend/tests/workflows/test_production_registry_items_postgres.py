@@ -1,30 +1,104 @@
 """«Реестр изделий» → «По изделиям» (`/api/production/registry/items`, REG-LIST): плоский список изделий заданий и архивных
-номеров тем же отбором и правилами, что список КБ и карточка КБ — на SQLite, а в CI (job migrations-pg) на PostgreSQL 16.
-Данные — те же, что у `test_production_registry_postgres.py` (отменённое задание, решение ОТК, КСВН, паспорт, склад ГП с
-отгрузками, архивные номера КБ без заданий, КБ только штуками склада). Число SQL-запросов на страницу не растёт с
-числом строк."""
+номеров тем же отбором и правилами, что список КБ и карточка КБ — на SQLite, а в CI (job migrations-pg, где
+`ERP_TEST_POSTGRES_URL` обязателен) на PostgreSQL 16. Данные — те же, что у `test_production_registry_postgres.py`
+(отменённое задание, решение ОТК, КСВН, паспорт, склад ГП с отгрузками, архивные номера КБ без заданий, КБ только штуками
+склада), плюс КБ с изделием, принятым ОТК без замера КСВН (удержано), и изделия в коробке ОТК по всем статусам."""
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, date, datetime
+from decimal import Decimal
+import os
+import time
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import event, select
+from sqlalchemy.orm import Session, sessionmaker
 
-from app.modules.production.infrastructure import SqlAlchemyProductionReadUnitOfWork
+from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.production.infrastructure import (
+    ProductionBoxRow, ProductionOperationRow, ProductionQcReviewRow, ProductionSerialRow, ProductionVswrMeasurementRow,
+    SqlAlchemyProductionReadUnitOfWork,
+)
+from app.modules.production.traceability import SerialStatus, otk_accepted_status
 from app.workflows import production_registry_api as registry
-from tests.workflows.test_production_registry_postgres import BARE_PROJECT, PROJECT, engine, seed  # noqa: F401
+from app.workflows import qc_items_api
+from tests.workflows.test_production_registry_postgres import BARE_PROJECT, NOW, PROJECT, _task, engine, seed  # noqa: F401
+
+DECIDED = datetime(2026, 12, 3, 10, tzinfo=UTC)
+
+
+def _inspector(session):
+    return session.scalar(select(IdentityUserRow.id).where(IdentityUserRow.login == "otk"))
+
+
+def _accept(session, serial_id, inspector):
+    session.add(ProductionQcReviewRow(
+        id=uuid4(), serial_id=serial_id, attempt=1, state="accepted", version=1, etk_revision=1, opened_at=NOW,
+        inspector_id=inspector, inspector_name="Контролёр", decided_at=DECIDED))
+
+
+def _measure(session, serial_id, inspector, verdict="pass"):
+    instrument = session.scalar(select(ProductionVswrMeasurementRow.instrument_id).limit(1))
+    session.add(ProductionVswrMeasurementRow(
+        id=uuid4(), serial_id=serial_id, attempt=1, instrument_id=instrument, band_from_mhz=Decimal(100),
+        band_to_mhz=Decimal(1000), max_vswr=Decimal("1.2"), max_vswr_mhz=Decimal(500), norm={}, norm_vswr_max=Decimal("1.5"),
+        verdict=verdict, verdict_manual=False, verdict_reason="", inspector_id=inspector, inspector_name="Контролёр",
+        measured_at=DECIDED, file_name="s11.s2p", content=b"x", points=2, file_meta={}, trace=[], loss_verdict="undefined"))
+
+
+def _box(session, task_id, inspector):
+    """Коробка ОТК задания (операция — минимальная строка: коробка ссылается на неё внешним ключом)."""
+    operation = uuid4()
+    session.add(ProductionOperationRow(
+        id=operation, task_id=task_id, position=1, code="ОТК", stage="ОТК", description="", seconds_per_unit=Decimal(0),
+        setup_seconds=Decimal(0), norm_seconds=0))
+    session.flush()
+    box = uuid4()
+    session.add(ProductionBoxRow(
+        id=box, number=None, version=1, task_id=task_id, operation_id=operation, item="КБ8", operation_position=1,
+        operator_id=inspector, quantity=Decimal(1), consumed=Decimal(0), reserved=Decimal(0), status="Закрыта",
+        created_at=NOW, return_reason=""))
+    session.flush()
+    return box
+
+
+def extra(engine):  # noqa: F811
+    """КБ4: два изделия, оба приняты ОТК попыткой; у первого годный замер КСВН, у второго замера нет — задание с
+    замерами требует замера (ЭТК не читается: техкарт нет), второе удержано. КБ8: изделия всех записанных статусов —
+    в коробке ОТК и без неё (правило «принято коробкой» SQL против Python)."""
+    with Session(engine) as session:
+        inspector = _inspector(session)
+        measured, withheld = _task(session, "ПЗ-0004", "КБ4", "Запущено", ["В работе", "В работе"])
+        _accept(session, measured, inspector)
+        _accept(session, withheld, inspector)
+        _measure(session, measured, inspector)
+        statuses = [status.value for status in SerialStatus]
+        boxed = _task(session, "ПЗ-0008", "КБ8", "Запущено", statuses * 2)
+        task_id = session.scalar(select(ProductionSerialRow.task_id).where(ProductionSerialRow.id == boxed[0]))
+        box = _box(session, task_id, inspector)
+        for serial_id in boxed[:len(statuses)]:
+            session.get(ProductionSerialRow, serial_id).current_box_id = box
+        session.commit()
+    return {"measured": measured, "withheld": withheld, "boxed": boxed, "box": box}
 
 
 @pytest.fixture
 def api(engine, monkeypatch):  # noqa: F811
+    if os.environ.get("ERP_TEST_POSTGRES_URL"):
+        # CI job migrations-pg: эти тесты обязаны идти на PostgreSQL, а не тихо на SQLite.
+        assert engine.dialect.name == "postgresql"
     seed(engine)
+    made = extra(engine)
     monkeypatch.setattr(registry, "_plan", lambda *_args: None)
     factory = lambda: SqlAlchemyProductionReadUnitOfWork(sessionmaker(engine, expire_on_commit=False))  # noqa: E731
 
     class Api:
         statements: list[str] = []
+        ids = made
+        db = engine
 
         @staticmethod
         def items(**params):
@@ -39,6 +113,14 @@ def api(engine, monkeypatch):  # noqa: F811
             return registry.production_registry_kb(None, factory, None, None, datetime(2026, 12, 8, 9, tzinfo=UTC),
                                                    project=project, item=item, **params)
 
+        @staticmethod
+        def ranked(**params):
+            with factory() as uow:
+                rows = registry._ranked({}, cancelled=True, **params)
+                return {row.serial_id: row for row in uow.session.execute(
+                    registry.select(rows.c.serial_id, rows.c.qc_ok, rows.c.by_review)).all()}
+
+    Api.statements = []
     event.listen(engine, "before_cursor_execute", lambda *args: Api.statements.append(args[2]))
     return Api
 
@@ -47,51 +129,61 @@ def _numbers(body):
     return [row["factory_number"] for row in body["rows"]]
 
 
+ALL_KB = {"КБ1": 4, "КБ2": 2, "КБ3": 10, "КБ4": 2, "КБ8": 10}
+
+
 def test_flat_list_has_every_numbered_item_with_the_kb_view_statuses_and_counts(api):
-    body = api.items()
-    # КБ1: 4 изделия (отменённое задание скрыто), КБ2: 2, КБ3: 10 архивных; КБ7 — только штуки склада, без номеров.
-    assert body["total"] == 16 and len(body["rows"]) == 16
-    # Склад КБ3 отгрузил 8 и принял 12: архиву (10 номеров) — 8 «Отгружено» и 2 «Сдано на ГП»; КБ1 — 3 отгружено, 1 брак.
-    assert body["counts"]["Отгружено"] == 3 + 8 and body["counts"]["Сдано на ГП"] == 2 + 2 and body["counts"]["Брак"] == 1
-    # Изделия заданий — раньше архива; архив — по номеру.
-    assert [row["archive"] for row in body["rows"]] == [False] * 6 + [True] * 10
-    assert [row["position"] for row in body["rows"][6:]] == list(range(1, 11))
-    # Статусы — те же, что в карточке КБ (склад ГП выводит «Отгружено» сначала принятым ОТК).
+    body = api.items(limit=500)
+    # КБ1: 4 изделия (отменённое задание скрыто), КБ2: 2, КБ3: 10 архивных, КБ4: 2, КБ8: 10; КБ7 — только штуки склада.
+    assert body["total"] == sum(ALL_KB.values()) and len(body["rows"]) == body["total"]
+    assert Counter(row["item"] for row in body["rows"]) == ALL_KB
+    # Изделия заданий — раньше архива; номера одной архивной КБ — подряд, по k.
+    archive = [row for row in body["rows"] if row["archive"]]
+    assert body["rows"][-len(archive):] == archive and [row["position"] for row in archive] == list(range(1, 11))
+    # Склад КБ3 отгрузил 8 и принял 12: архиву (10 номеров) — 8 «Отгружено» и 2 «Сдано на ГП».
+    assert Counter(row["status"] for row in archive) == {"Отгружено": 8, "Сдано на ГП": 2}
     card = {row["factory_number"]: row["status"] for row in api.card("КБ1")["rows"]}
     flat = {row["factory_number"]: row["status"] for row in body["rows"] if row["item"] == "КБ1"}
     assert flat == card
     first = next(row for row in body["rows"] if row["factory_number"] == "FRX.831К.1.КБ1.1")
-    assert first["qc"]["state_name"] and first["passport"]["version"] == 1 and first["accepted_by"] == "review"
+    assert first["qc"]["state"] == "accepted" and first["passport"]["version"] == 1 and first["accepted_by"] == "review"
     assert first["passport_state"] == "issued" and first["task_number"] == "ПЗ-0001"
-    # Счётчики вкладок — те же штуки изделий, что у списка КБ (без штук склада без номеров).
-    listing = api.listing()
-    assert body["counts"]["Брак"] == listing["counts"]["Брак"]
+    assert sum(body["counts"].values()) == body["total"]
 
 
-def test_status_project_period_and_cancelled_filters(api):
-    shipped = api.items(status="Отгружено")
-    assert shipped["total"] == 11 and {row["status"] for row in shipped["rows"]} == {"Отгружено"}
-    # Вкладки — без отбора статуса: все статусы видны.
-    assert shipped["counts"]["Сдано на ГП"] == 4
+def test_status_project_period_cancelled_and_paging_edges(api):
+    shipped = api.items(status="Отгружено", limit=500)
+    assert {row["status"] for row in shipped["rows"]} == {"Отгружено"} and shipped["total"] == len(shipped["rows"])
+    # Вкладки — без отбора статуса: остальные статусы видны.
+    assert shipped["counts"]["Сдано на ГП"] > 0 and shipped["counts"]["Брак"] > 0
     assert api.items(project=BARE_PROJECT)["total"] == 0
-    assert api.items(project=PROJECT.upper())["total"] == 16
+    assert api.items(project=PROJECT.upper())["total"] == sum(ALL_KB.values())
     october = api.items(date_from=date(2026, 10, 1), date_to=date(2026, 10, 31))
     assert {row["item"] for row in october["rows"]} == {"КБ3"} and october["total"] == 10
     assert api.items(date_from=date(2026, 10, 8), date_to=date(2026, 10, 10))["total"] == 8   # отгрузка архива 09.10
-    cancelled = api.items(cancelled=True)
-    assert cancelled["total"] == 18 and cancelled["counts"]["Задание отменено"] == 2
+    cancelled = api.items(cancelled=True, limit=500)
+    assert cancelled["total"] == sum(ALL_KB.values()) + 2 and cancelled["counts"]["Задание отменено"] == 2
     assert {row["status"] for row in api.items(cancelled=True, status="Задание отменено")["rows"]} == {"Задание отменено"}
+    # Смещение за концом — пустая страница с тем же итогом; пустой отбор статуса — ноль строк и честные вкладки.
+    beyond = api.items(offset=1000)
+    assert beyond["rows"] == [] and beyond["total"] == sum(ALL_KB.values())
+    empty = api.items(project=BARE_PROJECT, status="Брак")
+    assert empty["rows"] == [] and empty["total"] == 0 and sum(empty["counts"].values()) == 0
+    none_cancelled = api.items(status="Задание отменено")
+    assert none_cancelled["rows"] == [] and none_cancelled["total"] == 0 and none_cancelled["counts"]["В работе"] > 0
 
 
 def test_search_exact_number_words_and_fragment_with_like_wildcards_escaped(api):
     exact = api.items(q="frx.831k.1.кб1.1")
     assert exact["exact"] is True and _numbers(exact) == ["FRX.831К.1.КБ1.1"] and exact["total"] == 1
     archived = api.items(q="FRX.831К.1.КБ3.9")
-    assert exact["exact"] and [(row["archive"], row["position"]) for row in archived["rows"]] == [(True, 9)]
+    assert archived["exact"] is True and [(row["archive"], row["position"]) for row in archived["rows"]] == [(True, 9)]
     assert archived["rows"][0]["status"] == "Сдано на ГП"
-    assert api.items(q="FRX.831К.1.КБ3.99")["total"] == 0
-    assert sorted(_numbers(api.items(q="кб3.1"))) == ["FRX.831К.1.КБ3.001", "FRX.831К.1.КБ3.010"] or \
-        sorted(row["position"] for row in api.items(q="кб3.1")["rows"]) == [1, 10]
+    missing = api.items(q="FRX.831К.1.КБ3.99")
+    assert missing["total"] == 0 and missing["exact"] is False
+    # Часть номера «кб3.1» — архивные k 1 и 10 КБ3 (номера архива хранят k как есть, без нулей).
+    assert sorted(row["position"] for row in api.items(q="кб3.1")["rows"]) == [1, 10]
+    assert {row["item"] for row in api.items(q="кб3.1")["rows"]} == {"КБ3"}
     assert _numbers(api.items(q="КБ1.1")) == ["FRX.831К.1.КБ1.1"]
     assert {row["item"] for row in api.items(q="сборка кб2")["rows"]} == {"КБ2"}
     assert {row["item"] for row in api.items(q="шлейф")["rows"]} == {"КБ3"}
@@ -101,18 +193,105 @@ def test_search_exact_number_words_and_fragment_with_like_wildcards_escaped(api)
     assert api.items(q="_1")["total"] == 0
 
 
-def test_paging_and_a_fixed_number_of_statements_per_page(api):
+def test_box_acceptance_rule_in_sql_matches_the_python_rule(api):
+    """«Принято коробкой» записано дважды: SQL реестра (`_ranked`, `box_accepted`) и Python (`otk_accepted_status`: окно
+    изделия, паспорта, доска). На одних и тех же изделиях — все записанные статусы, в коробке и без — ответы совпадают."""
+    boxed = api.ids["boxed"]
+    with Session(api.db) as session:
+        stored = {row.id: (row.status, row.current_box_id is not None) for row in session.execute(
+            select(ProductionSerialRow.id, ProductionSerialRow.status, ProductionSerialRow.current_box_id)
+            .where(ProductionSerialRow.id.in_(boxed))).all()}
+    ranked = api.ranked(item="КБ8")
+    assert len(stored) == len(boxed) == 10
+    for serial_id, (status, in_box) in stored.items():
+        assert bool(ranked[serial_id].qc_ok) is otk_accepted_status(status, in_box), (status, in_box)
+        assert ranked[serial_id].by_review == 0
+    assert {(status, in_box) for status, in_box in stored.values() if otk_accepted_status(status, in_box)} == {
+        ("Принято ОТК", True), ("Принято ОТК", False), ("Сдано на ГП", True)}
+
+
+def _same(item_row, card_row):
+    keys = ("status", "derived", "no_qc", "accepted_by", "awaiting_vswr", "passport_state", "vswr_gap")
+    assert {key: item_row[key] for key in keys} == {key: card_row[key] for key in keys}
+    assert (item_row["qc"] or {}).get("state") == (card_row["qc"] or {}).get("state")
+    assert (item_row["passport"] is None) == (card_row["passport"] is None)
+
+
+@pytest.mark.parametrize("case", ["handed_without_qc", "withheld", "cancelled_task"])
+def test_one_item_reads_the_same_in_list_counts_kb_card_and_item_list(api, case):
+    """Одно изделие — один статус, решение ОТК и паспорт: в счётчиках списка КБ (поиск точным номером — счётчики по нему
+    одному), в карточке КБ и в «По изделиям». Три трудных случая: сдано на склад без решения ОТК; принято ОТК, но замер КСВН
+    удержал; изделие отменённого задания."""
+    number, item, params = {
+        "handed_without_qc": ("FRX.831К.1.КБ2.1", "КБ2", {}),
+        "withheld": ("FRX.831К.1.КБ4.2", "КБ4", {}),
+        "cancelled_task": ("FRX.831К.1.КБ1.5", "КБ1", {"cancelled": True}),
+    }[case]
+    flat = api.items(q=number, **params)
+    assert _numbers(flat) == [number]
+    row = flat["rows"][0]
+    card = api.card(item, q=number, **params)
+    assert [entry["factory_number"] for entry in card["rows"]] == [number]
+    _same(row, card["rows"][0])
+    listing = api.listing(q=number, **params)
+    assert {name: count for name, count in listing["counts"].items() if count} == {row["status"]: 1}
+    assert {name: count for name, count in flat["counts"].items() if count} == {row["status"]: 1}
+    expected = {
+        "handed_without_qc": ("Сдано на ГП", True, None, None),
+        # Удержанная попытка «принятой» не считается (как в карточке и в окне изделия): паспорт ждёт замера.
+        "withheld": ("В работе", False, None, "waiting"),
+        "cancelled_task": ("Задание отменено", False, None, None),
+    }[case]
+    assert (row["status"], row["no_qc"], row["accepted_by"], row["passport_state"]) == expected
+    if case == "withheld":
+        assert row["awaiting_vswr"] is True and row["vswr_gap"]
+        # Соседнее изделие с годным замером — «Принято ОТК», паспорт готов к печати.
+        measured = api.items(q="FRX.831К.1.КБ4.1")["rows"][0]
+        assert (measured["status"], measured["passport_state"]) == ("Принято ОТК", "ready")
+
+
+def test_paging_and_a_fixed_number_of_statements_per_page(api, monkeypatch):
     first = api.items(limit=5)
     second = api.items(limit=5, offset=5)
-    assert first["total"] == second["total"] == 16 and len(first["rows"]) == len(second["rows"]) == 5
+    assert first["total"] == second["total"] and len(first["rows"]) == len(second["rows"]) == 5
     assert not set(_numbers(first)) & set(_numbers(second))
+    reads: list = []
+    original = qc_items_api.withheld_serials
+    monkeypatch.setattr(qc_items_api, "withheld_serials", lambda factory, techcards, task_ids, only=None: (
+        reads.append(len(task_ids)), original(factory, techcards, task_ids, only))[1])
     api.statements.clear()
-    api.items(limit=6)   # все изделия заданий (3 задания), без архива
-    few = len(api.statements)
+    api.items(limit=4)
+    few, few_tasks = len(api.statements), sum(reads)
     api.statements.clear()
-    api.items(limit=16)  # те же задания и 10 архивных номеров
+    reads.clear()
+    api.items(limit=500)
     # Строк больше — запросов не больше (+1 — чтение архивных строк страницы): строки — один SQL, счётчики — один SQL,
-    # подробности — кусками по IN; растёт только с числом заданий страницы (правило удержания КСВН читает ЭТК задания).
-    assert len(api.statements) <= few + 1, api.statements
-    rows = [sql for sql in api.statements if "registry_items" in sql]
-    assert len(rows) == 2, rows   # страница и счётчики вкладок
+    # подробности — кусками по IN. Растёт только правило замера КСВН — на задание с решением ОТК без паспорта (≤ 9 SQL).
+    assert len(api.statements) <= few + 1 + 9 * (sum(reads) - few_tasks), api.statements
+    assert len([sql for sql in api.statements if "registry_items" in sql]) == 2   # страница и счётчики вкладок
+
+
+def test_a_page_of_100_items_of_100_tasks_reads_each_etk_once_and_a_bounded_number_of_statements(api, monkeypatch):
+    """100 изделий 100 заданий на странице: половина принята ОТК попыткой без паспорта (паспорту нужен ответ по замеру),
+    половина — в работе без решения. ЭТК задания читается не больше раза за запрос; запросов — не больше, чем у той же
+    страницы на 10 заданий, плюс постоянная часть на задание с решением ОТК (правило замера читает задание)."""
+    with Session(api.db) as session:
+        inspector = _inspector(session)
+        for n in range(100):
+            [serial_id] = _task(session, f"ПЗ-1{n:03d}", f"КБ{100 + n}", "Запущено", ["В работе"])
+            if n % 2:
+                _accept(session, serial_id, inspector)
+        session.commit()
+    reads: Counter = Counter()
+    original = qc_items_api._task_etk
+    monkeypatch.setattr(qc_items_api, "_task_etk", lambda techcards, task: (reads.update([task.id]), original(techcards, task))[1])
+    api.statements.clear()
+    started = time.perf_counter()
+    body = api.items(q="ПЗ-1", limit=100)
+    spent = time.perf_counter() - started
+    assert len(body["rows"]) == 100 and len({row["task_id"] for row in body["rows"]}) == 100
+    assert max(reads.values()) == 1 and len(reads) == 50 + 1   # 50 заданий с решением ОТК + ПЗ-0004 (общий `_held`)
+    statements = len(api.statements)
+    print(f"\n/registry/items: 100 items of 100 tasks — {statements} SQL statements, {spent * 1000:.0f} ms ({api.db.dialect.name})")
+    # Постоянная часть + не больше 9 запросов на задание, чью ЭТК читает правило удержания (`withheld_serials`, по заданию).
+    assert statements <= 40 + 9 * len(reads), statements
