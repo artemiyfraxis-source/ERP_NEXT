@@ -22,7 +22,7 @@
 .etk-wrap.etk-wrap-shell, .etk-sheet .etk-wrap.etk-wrap-shell { grid-template-columns: minmax(220px, 260px) minmax(0, 1fr); gap: 18px; }
 .etk-sheet .etk-wrap.etk-wrap-shell:has(> .etk-toc-select) { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .etk-toc { position: sticky; top: 0; align-self: start; max-height: calc(100vh - 96px); overflow: auto; padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); font-size: 13px; }
-.etk-toc-pf { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 12px 8px 4px; font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+.etk-toc-pf { overflow-wrap: anywhere; margin: 12px 8px 4px; font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
 .etk-toc-group:first-child .etk-toc-pf { margin-top: 6px; }
 .etk-toc-op { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); text-align: left; font-size: 13px; }
 .etk-toc-op:hover { background: var(--accent); }
