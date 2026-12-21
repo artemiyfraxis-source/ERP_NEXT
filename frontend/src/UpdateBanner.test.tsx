@@ -92,12 +92,12 @@ describe("UpdateBanner", () => {
     vi.stubGlobal("location", { ...window.location, reload });
     serve([{ version: "v1", news: [] }, { version: "v2", news: [] }]);
     const store = new DraftStore();
-    store.set("u1", "requests:create", { rows: [{ name: "Несохранённая позиция" }] });
+    store.set("u1", "requests:form-v2", { creationKey: "k", header: {}, lines: [{ name: "Несохранённая позиция" }] });
     render(<DraftProvider store={store} userId="u1"><UpdateBanner pollMs={1000} idleMs={3000} /></DraftProvider>);
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(reload).not.toHaveBeenCalled();
     expect(screen.getByRole("status")).toHaveTextContent("когда вы закончите ввод");
-    store.delete("u1", "requests:create");
+    store.delete("u1", "requests:form-v2");
     await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
     expect(reload).toHaveBeenCalled();
   });
