@@ -509,10 +509,10 @@ def closes(erp):
         ]
 
 
-def finish(erp, job):
+def finish(erp, job, when=at(28)):
     with erp.sessions() as session:
         row = session.get(ProductionTaskRow, job.id)
-        row.status, row.finished_at, row.finished_by, row.finish_basis = "Выполнено", at(28), "Мастер", "stages"
+        row.status, row.finished_at, row.finished_by, row.finish_basis = "Выполнено", when, "Мастер", "stages"
         session.commit()
 
 
@@ -563,7 +563,7 @@ def test_a_second_kit_while_another_kits_job_runs_keeps_its_launch_task(erp):
 
 def test_a_finished_kitless_job_before_the_kit_does_not_close_the_launch_task(erp):
     job = launch(erp, kit=None, now=at(21))
-    finish(erp, job)
+    finish(erp, job, when=at(21, 15))  # выполнено до выдачи комплекта — комплект на вторую партию
     issue_kit(erp, now=at(22))
     run(erp)
 

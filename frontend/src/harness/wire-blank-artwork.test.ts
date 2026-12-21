@@ -24,3 +24,19 @@ describe("рисунок оконцовки провода (профиль C1)",
     expect(artworkJacketAnchor).toBe(222);
   });
 });
+
+describe("рисунок провода и CSP (style-src 'self')", () => {
+  it("не содержит style= и несёт цвет в заливке тела и оконцовки", () => {
+    for (const end of ["cut", "copper", "tin", "terminal", "sealed", "sealed-pin"]) {
+      const svg = renderWireSvg({ left: end, right: end, color: "#6b7c86" });
+      expect(svg).not.toMatch(/\sstyle=/);
+      expect(svg).not.toContain("var(--wire-color");
+    }
+    expect(renderWireSvg({ left: "cut", right: "cut", color: "#6b7c86" })).toMatch(/data-part="body"><rect[^>]*fill="#6b7c86"/);
+    expect(renderWireSvg({ left: "terminal", right: "cut", color: "#6b7c86" })).toMatch(/data-part="terminal-insulation"><path[^>]*fill="#6b7c86"/);
+  });
+
+  it("неверный цвет заменяется безопасным", () => {
+    expect(renderWireSvg({ left: "cut", right: "cut", color: "red;x" })).toContain('fill="#26609e"');
+  });
+});
