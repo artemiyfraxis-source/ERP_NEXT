@@ -309,7 +309,8 @@ def _light_serials(uow, task_id: UUID, ids: set[UUID] | None = None, positions: 
     return list(found.values())
 
 
-def withheld_serials(factory, techcards, task_ids, only: set[UUID] | None = None) -> dict[UUID, str]:
+def withheld_serials(factory, techcards, task_ids, only: set[UUID] | None = None,
+                     etk_cache: dict[tuple, Any] | None = None) -> dict[UUID, str]:
     """{изделие: почему}: изделиям заданий нужен годный замер КСВН (ЭТК по плану — свидетель `witness_of`), а его нет — паспорта
     нет, коробка их не принимает (`finalize_task_boxes`, «Принято ОТК» без замера не ставится). Правило замера — то же,
     что в окне изделия и у коробки ОТК (`otk_sample.etk_vswr_rule`: ЭТК есть / нет карточки, но замеры есть / ни того ни
@@ -318,6 +319,121 @@ def withheld_serials(factory, techcards, task_ids, only: set[UUID] | None = None
     же), у задания без замеров (жгут) ничего не меняется; следующее удачное чтение снимает всё само. Ошибка чтения заданий
     и изделий и ошибка самого правила — ошибка запроса, а не тихое состояние. `only` — только эти изделия (реестр читает
     нужные, а не все 50 000 изделий задания)."""
+    if only is not None:
+        return _withheld_batch(factory, techcards, task_ids, only, {} if etk_cache is None else etk_cache)
+    return _withheld_by_task(factory, techcards, task_ids, only)
+
+
+def _etk_key(task) -> tuple:
+    """Чем определена ЭТК задания для `_task_etk`: карточка (или КБ, если карточки нет) и ревизии задания."""
+    return (task.techcard_id, task.project, task.item, task.techcard_revision, task.qc_norm_revision)
+
+
+def _task_etk_once(techcards, task, cache: dict[tuple, Any]):
+    """`_task_etk` с памятью на запрос: задания одной ЭТК (все задания КБ обычно) читают её один раз. Ошибка чтения
+    запоминается так же — следующее задание той же ЭТК не читает её снова и получает ту же ошибку."""
+    key = _etk_key(task)
+    if key not in cache:
+        try:
+            cache[key] = _task_etk(techcards, task)
+        except Exception as error:  # noqa: BLE001 — решает вызывающий (как без памяти)
+            cache[key] = error
+    found = cache[key]
+    if isinstance(found, Exception):
+        raise found
+    return found
+
+
+def _withheld_batch(factory, techcards, task_ids, only: set[UUID], etk_cache: dict[tuple, Any]) -> dict[UUID, str]:
+    """`withheld_serials` для нужных изделий (`only`) многих заданий — числом запросов, не растущим с заданиями: задания,
+    изделия, «у задания есть замеры», образцы групп, попытки ОТК и замеры — по одному запросу на всё (куски по 500 id), ЭТК —
+    раз на ЭТК (`etk_cache`). Правило и ответ — те же, что у `_withheld_by_task` (тест сравнивает)."""
+    from app.modules.production.infrastructure import ProductionQcReviewRow, ProductionVswrMeasurementRow
+
+    task_ids = list(dict.fromkeys(task_ids))
+    wanted = list(only)
+    if not task_ids or not wanted:
+        return {}
+    serial_row, measure_row = ProductionSerialRow, ProductionVswrMeasurementRow
+    columns = (serial_row.id, serial_row.position, serial_row.factory_number, serial_row.serial_number, serial_row.status,
+               serial_row.current_box_id, serial_row.task_id)
+    held: dict[UUID, str] = {}
+    with factory() as uow:
+        session = uow.session
+        tasks = {row.id: SimpleNamespace(**row._asdict()) for row in session.execute(select(
+            ProductionTaskRow.id, ProductionTaskRow.number, ProductionTaskRow.project, ProductionTaskRow.item,
+            ProductionTaskRow.techcard_id, ProductionTaskRow.techcard_revision, ProductionTaskRow.qc_norm_revision,
+        ).where(ProductionTaskRow.id.in_(task_ids))).all()}
+        missing = set(task_ids) - set(tasks)
+        if missing:   # как `.one()` у задания по одному: нет задания — ошибка запроса, не тихий ответ
+            raise LookupError(f"задания нет: {sorted(map(str, missing))}")
+        by_task: dict[UUID, dict[UUID, SimpleNamespace]] = defaultdict(dict)
+        for begin in range(0, len(wanted), 500):
+            for row in session.execute(select(*columns).where(
+                    serial_row.task_id.in_(task_ids), serial_row.id.in_(wanted[begin:begin + 500]))):
+                by_task[row.task_id][row.id] = SimpleNamespace(**row._asdict())
+        measured_tasks = set(session.scalars(select(serial_row.task_id).join(
+            measure_row, measure_row.serial_id == serial_row.id).where(serial_row.task_id.in_(task_ids)).distinct()))
+        rules: dict[UUID, Any] = {}
+        unread: set[UUID] = set()
+        for task_id, task in tasks.items():
+            try:
+                document, etk, _current = _task_etk_once(techcards, task, etk_cache)
+            except Exception:  # noqa: BLE001 — читается только ЭТК; остальное падает ошибкой запроса
+                log.exception("ОТК: ЭТК задания %s не прочитана — замер КСВН не проверен", task_id)
+                unread.add(task_id)
+                continue
+            rules[task_id] = etk_vswr_rule(document, etk, task_id in measured_tasks)
+        # Образцы групп (выборка): изделия на позициях свидетелей, которых среди нужных нет, — одним запросом.
+        positions: dict[UUID, set[int]] = {}
+        for task_id, rule in rules.items():
+            have = {serial.position for serial in by_task[task_id].values()}
+            extra = {at for serial in by_task[task_id].values() if (at := rule.planned(serial)) is not None} - have
+            if extra:
+                positions[task_id] = extra
+        if positions:
+            from sqlalchemy import and_, or_
+
+            for row in session.execute(select(*columns).where(or_(*(
+                    and_(serial_row.task_id == task_id, serial_row.position.in_(sorted(found)))
+                    for task_id, found in positions.items())))):
+                by_task[row.task_id].setdefault(row.id, SimpleNamespace(**row._asdict()))
+        every = [serial_id for serials in by_task.values() for serial_id in serials]
+        reviews_by: dict[UUID, list] = defaultdict(list)
+        outcomes_by: dict[UUID, list] = defaultdict(list)
+        task_of = {serial_id: task_id for task_id, serials in by_task.items() for serial_id in serials}
+        repository = uow.qc_reviews
+        for begin in range(0, len(every), 500):
+            chunk = every[begin:begin + 500]
+            # Попытки ОТК этих изделий — тем же чтением, что `for_task` репозитория (его выборка и сборка), по id изделий.
+            for row in session.scalars(repository._select().where(ProductionQcReviewRow.serial_id.in_(chunk))
+                                       .order_by(ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt)):
+                review = repository._domain(row)
+                reviews_by[task_of[review.serial_id]].append(review)
+            for outcome in uow.vswr.outcomes(serial_ids=chunk):
+                outcomes_by[task_of[outcome.serial_id]].append(outcome)
+    for task_id in tasks:
+        serials = [serial for serial in by_task[task_id].values() if serial.id in only]
+        if task_id in unread:
+            if task_id not in measured_tasks:
+                continue
+            latest_outcome: dict[UUID, Any] = {}
+            for item in outcomes_by[task_id]:
+                if item.serial_id not in latest_outcome or item.attempt > latest_outcome[item.serial_id].attempt:
+                    latest_outcome[item.serial_id] = item
+            passing = {serial_id for serial_id, item in latest_outcome.items() if item.outcome == VswrVerdict.PASS}
+            held.update({serial.id: (ETK_UNCHECKED if otk_accepted_status(serial.status, serial.current_box_id is not None) else ETK_UNREAD)
+                         for serial in serials if serial.id not in passing})
+            continue
+        found = vswr_witnesses(list(by_task[task_id].values()), reviews_by[task_id], outcomes_by[task_id], rules[task_id].planned)
+        held.update({serial_id: item.gap or "" for serial_id, item in found.items()
+                     if item is not None and not item.passes and serial_id in only})
+    return held
+
+
+def _withheld_by_task(factory, techcards, task_ids, only: set[UUID] | None = None) -> dict[UUID, str]:
+    """Прежнее чтение `withheld_serials` — задание за заданием (все изделия задания, `only is None`); эталон для теста
+    `_withheld_batch`."""
     held: dict[UUID, str] = {}
     for task_id in task_ids:
         with factory() as uow:

@@ -36,15 +36,14 @@
 /* «Кол-во» не рвётся по дефису на «Кол- / во». */
 .registry-page .data-table table.grid.wide > thead > tr > th.fit[data-col="quantity"] .sort-head { white-space: nowrap; }
 .registry-page .data-table table.grid.wide > thead > tr > th.fit .sort-head { white-space: normal; text-align: inherit; }
-.reg-card-note { margin: 12px 0 0; font-size: 13px; color: var(--muted-foreground); }
+.reg-card-note { margin: 0 0 8px; font-size: 13px; color: var(--muted-foreground); }
 /* Планшет: «Отменённые задания» и вид списка — цели касания не меньше 40 px, флажок крупнее (REG-1217-19). */
 @media (pointer: coarse) {
   .reg-check { min-height: 40px; gap: 8px; }
   .reg-check input { width: 20px; height: 20px; }
   .registry-page .page-head .reg-view button { min-height: 40px; }
 }
-.reg-goods { margin-top: 0; }
-.reg-passport { display: inline-flex; gap: 8px; align-items: baseline; white-space: nowrap; }
+.reg-passport { display: inline-flex; gap: 8px; align-items: center; white-space: nowrap; }
 .reg-passport .link-button { padding: 0; }
 
 /* Методики ОТК: список документов слева, текст с оглавлением справа. */
@@ -85,22 +84,52 @@
 /* v2: группы «заказ → КБ», карточка КБ. */
 .reg-check { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap; }
 .reg-check input { width: auto; margin: 0; }
+/* Карточка КБ (REG-CARD, 21.12.2026): шапка одной полосой, вкладки «Изделия» / «План ОТК», одна прокрутка — окна. */
 .reg-card { padding: 16px 24px 24px; }
-.reg-card-head { display: flex; align-items: center; gap: 8px; }
-.reg-card-head h2 { margin: 0 auto 0 0; font-size: 18px; }
-.reg-card h3 { margin: 16px 0 8px; font-size: 15px; font-weight: 600; }
-.reg-card-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 16px; margin: 12px 0 0; }
-.reg-card-facts div { display: grid; gap: 2px; }
-.reg-card-facts dt { font-size: 12px; color: var(--muted-foreground); }
-.reg-card-facts dd { margin: 0; font-size: 14px; }
-.reg-plan td { vertical-align: top; white-space: normal; }
-.reg-plan td:first-child { white-space: nowrap; }
-.reg-card-tools { margin: 8px 0 0; font-size: 13px; }
-.reg-plan td:last-child { white-space: nowrap; }
+.reg-card-head { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+.reg-card-head h2 { min-width: 0; margin: 0 auto 0 0; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Факты КБ и склад ГП: «подпись над числом», группы через черту; на узком окне группа уходит на вторую строку целиком. */
+.reg-facts { display: flex; flex-wrap: wrap; gap: 8px 0; margin: 0 0 12px; padding: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.reg-facts-group { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; padding: 0 16px; }
+.reg-facts-group:first-child { padding-left: 0; }
+.reg-facts-group + .reg-facts-group { border-left: 1px solid var(--border); }
+.reg-facts-title { align-self: center; font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+.reg-fact { display: grid; gap: 2px; min-width: 0; }
+.reg-fact dt { font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.reg-fact dd { margin: 0; font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.reg-facts-tasks { display: block; max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+.reg-card-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 8px; font-size: 13px; }
+.reg-card-tabs .seg-tabs { margin: 0; }
+/* Статусы изделий — в строке инструментов таблицы, мельче вкладок карточки. */
+.reg-card .reg-card-statuses { margin: 0; padding: 2px; }
+.reg-card .reg-card-statuses button { padding: 4px 10px; }
+.reg-card .table-search { flex-basis: 320px; }
+/* Одна прокрутка: таблица изделий не прокручивается сама (`overflow: clip` — не контейнер прокрутки), прокручивается окно,
+   шапка таблицы липнет к его верху. */
+.reg-card .data-table .table-wrap { max-height: none; overflow: clip; }
+.reg-card .data-table thead th { top: 0; }
+/* План ОТК: коротко — строка на проверку без переносов (полный текст — в подсказке и по «Полный текст ЭТК»). */
+.reg-plan-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 8px; font-size: 13px; }
+.reg-plan-bar .seg-tabs { margin: 0 0 0 auto; padding: 2px; }
+.reg-plan-bar .seg-tabs button { padding: 4px 10px; }
+.reg-card .reg-plan td { vertical-align: top; white-space: nowrap; }
+.reg-card .reg-plan td.reg-plan-text { white-space: normal; }
+.reg-card .reg-plan-docs a { white-space: nowrap; }
+.reg-plan .reg-cut { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reg-plan td:nth-child(3) { max-width: 400px; }
+.reg-plan td:nth-child(4) { max-width: 240px; }
+.reg-plan td:nth-child(5) { max-width: 200px; }
+.reg-plan.full td:nth-child(3) { min-width: 420px; }
 .reg-criteria { margin: 0; padding-left: 16px; display: grid; gap: 2px; }
+.reg-plan-vswr { margin: 12px 0 0; }
+.reg-nowrap { white-space: nowrap; }
+.reg-card-tools { margin: 8px 0 0; font-size: 13px; }
+@media (pointer: coarse) {
+  .reg-card .reg-card-statuses button, .reg-plan-bar .seg-tabs button { min-height: 40px; }
+  /* «PDF» / «Открыть» паспорта — цель касания 40 px, текст по центру строки. */
+  .reg-passport .link-button { display: inline-flex; align-items: center; min-height: 40px; }
+}
 
-/* Карточка КБ страницами: «Показано N из M» и «Показать ещё». */
-.reg-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; font-size: 13px; }
 /* Архивный номер: изделия в ОТК нет, строка ничего не открывает. */
 .data-table tr.reg-archive.clickable { cursor: default; }
 .data-table tr.reg-archive.clickable:hover td { background: transparent; }

@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { formatNumber } from "./format";
 
 /* «Производство» → «Реестр изделий» (`workflows/production_registry_api.py`, владелец 02.12.2026; v2 — группы «заказ →
    КБ», колонки по типу сборки, карточка КБ, без отменённых заданий). Только чтение. */
@@ -175,6 +176,40 @@ export const REGISTRY_PAGE = 100;
 /** Строк карточки КБ за один запрос (сервер: 1–500). */
 export const KB_PAGE = 200;
 
+/** Счётчики реестра и карточки КБ (заголовок, вкладки, «Показано …»): разряды неразрывным пробелом. Узкий пробел
+ *  `format.ts` в мелких счётчиках почти не виден («380074»); общий формат приложения здесь не меняется. */
+export const counter = (value: number) => formatNumber(value).replace(/\u202f/g, "\u00a0");
+
+/** Excel «По изделиям» и карточки КБ — вся выборка страницами сервера по 500; больше 20 000 строк не выгружается (сузьте отбор). */
+export const EXPORT_PAGE = 500;
+export const EXPORT_CAP = 20_000;
+
+/** Строки новой страницы — к загруженным без повторов по изделию (данные могли сдвинуться между страницами). */
+export function mergeRows(current: RegistryItem[], more: RegistryItem[]): RegistryItem[] {
+  const seen = new Set(current.map((row) => row.serial_id));
+  return [...current, ...more.filter((row) => !seen.has(row.serial_id) && seen.add(row.serial_id))];
+}
+
+/** UTF-16LE с BOM — как Excel списков (`DataTable`): кириллица открывается без мастера импорта. */
+export function utf16(text: string) {
+  const bytes = new Uint8Array(2 + text.length * 2);
+  bytes[0] = 0xff;
+  bytes[1] = 0xfe;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    bytes[2 + index * 2] = code & 0xff;
+    bytes[3 + index * 2] = code >> 8;
+  }
+  return bytes;
+}
+
+/** Отбор изделий карточки КБ: свой поиск и статус карточки (сервер ищет по всем изделиям КБ, не по загруженной странице);
+ *  период и «Отменённые задания» — снимок отбора списка в момент открытия карточки (список под ней их уже не меняет). */
+export interface KbQuery {
+  q: string; status: "" | RegistryStatus;
+  date_from?: string; date_to?: string; cancelled?: boolean;
+}
+
 export function registryQuery(filters: RegistryFilters, offset = 0, limit = REGISTRY_PAGE): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
@@ -188,7 +223,8 @@ export function registryQuery(filters: RegistryFilters, offset = 0, limit = REGI
 
 export const registryApi = {
   page: (filters: RegistryFilters, offset = 0) => api<RegistryPage>(`/api/production/registry?${registryQuery(filters, offset)}`),
-  /** Карточка КБ; изделия — по тому же отбору, что у списка (кроме проекта: КБ уже названа). */
+  /** Карточка КБ; изделия — по отбору (период и «Отменённые задания» — списка, поиск и статус — свои у карточки; проект
+   *  не нужен: КБ уже названа). */
   kb: (project: string, item: string, filters: RegistryFilters, offset = 0, limit = KB_PAGE) => {
     const params = new URLSearchParams({ project, item, limit: String(limit) });
     if (offset) params.set("offset", String(offset));

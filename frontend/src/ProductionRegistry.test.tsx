@@ -140,6 +140,9 @@ it("opens the КБ card with what is measured and how, the norm source and the m
   render(<ProductionRegistry />);
   fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
   const card = await screen.findByRole("dialog", { name: "КБ КБ1 · 591К.3" });
+  // Изделия — сразу; план ОТК — своя вкладка.
+  expect(await within(card).findByRole("region", { name: "Изделия КБ КБ1" })).toBeInTheDocument();
+  fireEvent.click(within(card).getByRole("tab", { name: /План ОТК/ }));
   expect(await within(card).findByText("≤ 1,30 в полосе 1000–3000 МГц")).toBeInTheDocument();
   expect(within(card).getByText((_, element) => element?.tagName === "DD" && /^каждое изделие · норма ≤ 1,3 · 1\s?000–3\s?000 МГц$/.test(element.textContent ?? ""))).toBeInTheDocument();
   expect(within(card).getByText("≤ 2,4 дБ")).toBeInTheDocument();
@@ -148,7 +151,7 @@ it("opens the КБ card with what is measured and how, the norm source and the m
   // Коаксиальный осмотр — по СТО-003, не по СТО-001; КСВН — метод СТО-002 и критерии СТО-003.
   expect(within(card).queryByRole("link", { name: "СТО ФРАК-001-2026" })).toBeNull();
   expect(within(card).getByText(/СИ\.034 Анализатор цепей S50180/)).toBeInTheDocument();
-  expect(within(card).getByRole("region", { name: "Изделия КБ КБ1" })).toBeInTheDocument();
+  expect(within(card).queryByRole("region", { name: "Изделия КБ КБ1" })).not.toBeInTheDocument();
 });
 
 it("hides cancelled tasks until asked and then offers their status", async () => {
@@ -236,7 +239,9 @@ it("loads the КБ card with the list filters and exports its items", async () =
   await waitFor(() => expect(calls.at(-1)).toContain("status=Принято+ОТК"));
   fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
   const card = await screen.findByRole("dialog", { name: "КБ КБ1 · 591К.3" });
-  expect(await within(card).findByText(/Изделия по отбору: 1 из 3/)).toBeInTheDocument();
+  // Статус списка — вкладкой карточки (её можно сбросить), один счётчик под изделиями.
+  expect(await within(card).findByText(/^Найдено 1 из 3$/)).toBeInTheDocument();
+  expect(within(card).getByRole("tab", { name: /Принято ОТК/ })).toHaveAttribute("aria-selected", "true");
   expect(within(within(card).getByRole("region", { name: "Изделия КБ КБ1" })).getByRole("button", { name: "Excel" })).toBeInTheDocument();
   const kb = calls.filter((path) => path.startsWith("/api/production/registry/kb"));
   expect(kb).toHaveLength(1);
@@ -254,7 +259,10 @@ it("shows the КБ without a plan when the ETK plan could not be built", async (
   render(<ProductionRegistry />);
   fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
   const card = within(await screen.findByRole("dialog"));
+  expect(await card.findByText("План ОТК не собран")).toBeInTheDocument();   // шапка: ЭТК
+  fireEvent.click(card.getByRole("tab", { name: /План ОТК/ }));
   expect(await card.findByText(/справочник недоступен/)).toBeInTheDocument();
+  fireEvent.click(card.getByRole("tab", { name: /Изделия/ }));
   expect(card.getAllByText(/План ОТК не собран/).length).toBeGreaterThan(0);
   expect(within(card.getByRole("region", { name: "Изделия КБ КБ1" })).getByRole("columnheader", { name: /^КСВН/ })).toBeInTheDocument();
 });
@@ -319,7 +327,9 @@ it("opens the card of a КБ without serials with the warehouse figures instead 
   fireEvent.click(await screen.findByText("Шлейф без номеров"));
   const card = await screen.findByRole("dialog", { name: "КБ КБ1 · 228К.21" });
   expect(await within(card).findByText(/Изделия этой КБ сделаны без заводских номеров/)).toBeInTheDocument();
-  expect(within(card).getByText(/^1\s500 шт · 09\.10\.2026$/)).toBeInTheDocument();
+  const goods = within(within(card).getByLabelText("Склад готовой продукции"));
+  expect(goods.getByText("Отгружено").nextElementSibling).toHaveTextContent(/^1\s500$/);
+  expect(goods.getByText("Последняя отгрузка").nextElementSibling).toHaveTextContent("09.10.2026");
   expect(within(card).getByText("ГРН-000007")).toBeInTheDocument();
   expect(within(card).queryByRole("region", { name: "Изделия КБ КБ1" })).not.toBeInTheDocument();
 });
@@ -391,7 +401,7 @@ it("shows an archive row with its number and status, «присвоен в ERP»
   expect(within(items).getByText("FRX.591К.3.КБ1.1").closest("tr")).toHaveAttribute("title", expect.stringContaining("Карточка ОТК изделия"));
 });
 
-it("pages a big КБ card: shows «Показано … из …», appends the next page and caches by offset", async () => {
+it("pages a big КБ card: one counter, the next page on scroll (a button without IntersectionObserver), fresh again on reopen", async () => {
   const calls: string[] = [];
   const many = (from: number, n: number) => Array.from({ length: n }, (_, index) => ({ ...ITEM, serial_id: `p${from + index}`, factory_number: `FRX.591К.3.КБ1.${from + index}`, position: from + index }));
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -406,22 +416,26 @@ it("pages a big КБ card: shows «Показано … из …», appends the 
   render(<ProductionRegistry />);
   fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
   let card = within(await screen.findByRole("dialog", { name: "КБ КБ1 · 591К.3" }));
-  expect(await card.findByText(/Показано 200 из 350\s?000/)).toBeInTheDocument();
-  fireEvent.click(card.getByRole("button", { name: "Показать ещё 200" }));
-  expect(await card.findByText(/Показано 400 из 350\s?000/)).toBeInTheDocument();
-  expect(card.getByText(/текущая страница|текущую страницу/)).toBeInTheDocument();
-  // Окно открыто снова — обе страницы из кэша: первая — тот же запрос, вторая — со смещением 200.
+  expect(await card.findByText(/^Изделий 350\s000 · показано 200$/)).toBeInTheDocument();
+  fireEvent.click(card.getByRole("button", { name: "Показать ещё" }));
+  expect(await card.findByText(/^Изделий 350\s000 · показано 400$/)).toBeInTheDocument();
+  // Один счётчик: у таблицы нет второго «Показано … из …», кнопки страниц с числом нет.
+  expect(card.queryByText(/Показано \d/)).not.toBeInTheDocument();
+  expect(card.queryByText(/текущая страница|текущую страницу/)).not.toBeInTheDocument();
+  // Окно открыто снова — страницы читаются заново (паспорт и замер могли смениться), не из кэша.
   fireEvent.click(card.getAllByRole("button", { name: "Закрыть" })[0]);
   fireEvent.click(screen.getByText("Кабель ВЧ RG-316, SMA–SMA"));
   card = within(await screen.findByRole("dialog", { name: "КБ КБ1 · 591К.3" }));
-  await card.findByText(/Показано 200 из 350\s?000/);
-  fireEvent.click(card.getByRole("button", { name: "Показать ещё 200" }));
-  await card.findByText(/Показано 400 из 350\s?000/);
+  await card.findByText(/^Изделий 350\s000 · показано 200$/);
+  fireEvent.click(card.getByRole("button", { name: "Показать ещё" }));
+  await card.findByText(/^Изделий 350\s000 · показано 400$/);
   const kb = calls.filter((path) => path.startsWith("/api/production/registry/kb"));
-  expect(kb).toHaveLength(2);
+  expect(kb).toHaveLength(4);
   expect(kb[0]).toContain("limit=200");
   expect(kb[0]).not.toContain("offset=");
   expect(kb[1]).toContain("offset=200");
+  expect(kb[2]).not.toContain("offset=");
+  expect(kb[3]).toContain("offset=200");
 });
 const QC_ITEM = {
   item: { serial_id: "s1", position: 1, serial_number: "ПЗ-000123-0001", factory_number: "FRX.591К.3.КБ1.1", short: ".КБ1.1", state: "accepted",
@@ -578,6 +592,11 @@ it("words the VSWR plan without a half band and hides the norm source without a 
   render(<ProductionRegistry />);
   fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
   const card = within(await screen.findByRole("dialog", { name: "КБ КБ1 · 591К.3" }));
+  fireEvent.click(await card.findByRole("tab", { name: /План ОТК/ }));
+  // Коротко — первый пункт одной строкой, все пункты — в подсказке; «Полный текст ЭТК» — списком.
+  expect(card.getByText("Проверить положение контакта; типовую глубину не применять")).toHaveAttribute("title",
+    "Проверить положение контакта; типовую глубину не применять\nВторой пункт");
+  fireEvent.click(card.getByRole("button", { name: "Полный текст ЭТК" }));
   const points = (await card.findByText("Второй пункт")).closest("ul")!;
   expect(within(points).getAllByRole("listitem").map((item) => item.textContent)).toEqual(
     ["Проверить положение контакта; типовую глубину не применять", "Второй пункт"]);
@@ -832,4 +851,84 @@ it("exports the whole «По изделиям» selection to Excel page by page,
   fireEvent.click(screen.getByRole("button", { name: "Excel" }));
   expect(await screen.findByText(/Excel выгружает не больше 20\s000: сузьте отбор/)).toBeInTheDocument();
   expect(clicked).toHaveBeenCalledTimes(1);
+});
+
+it("says «можно выпустить» in «По изделиям» only for an item with a QC decision and a passing measurement, never for one handed over without QC", async () => {
+  const ready: RegistryItem = { ...ITEM, serial_id: "r1", factory_number: "FRX.591К.3.КБ1.11", passport: null, passport_state: "ready", accepted_by: "review" };
+  const waiting: RegistryItem = { ...ITEM, serial_id: "r2", factory_number: "FRX.591К.3.КБ1.12", passport: null, passport_state: "waiting", vswr_gap: "нет годного замера КСВН",
+    status: "В работе", vswr: null, awaiting_vswr: true };
+  const handed: RegistryItem = { ...ITEM, serial_id: "r3", factory_number: "FRX.591К.3.КБ1.13", passport: null, passport_state: null, status: "Сдано на ГП",
+    stored_status: "В работе", derived: true, no_qc: true, accepted_by: null, qc: null, vswr: null };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).startsWith("/api/production/registry/items")
+    ? json({ rows: [ready, waiting, handed], total: 3, offset: 0, limit: 100, counts: counts({ "Принято ОТК": 1, "В работе": 1, "Сдано на ГП": 1 }) })
+    : json(page([COAX])));
+  render(<ProductionRegistry />);
+  await screen.findByText("Кабель ВЧ RG-316, SMA–SMA");
+  fireEvent.click(screen.getByRole("button", { name: "По изделиям" }));
+  const row = async (number: string) => (await screen.findByText(number)).closest("tr")!;
+  expect(await row("FRX.591К.3.КБ1.11")).toHaveTextContent("можно выпустить");
+  expect(within(await row("FRX.591К.3.КБ1.12")).getByText("ждёт замера КСВН")).toHaveAttribute("title", "нет годного замера КСВН");
+  const handedRow = await row("FRX.591К.3.КБ1.13");
+  expect(handedRow).toHaveTextContent("Сдано на ГП · без ОТК");
+  expect(handedRow).not.toHaveTextContent("можно выпустить");
+  expect(screen.getAllByText("можно выпустить")).toHaveLength(1);
+});
+
+it("rereads the open КБ card after its item window closes: a stale «можно выпустить» does not stay", async () => {
+  const calls: string[] = [];
+  let state: RegistryItem["passport_state"] = "ready";
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = decodeURIComponent(String(input));
+    calls.push(path);
+    if (path.startsWith("/api/production/registry/kb")) {
+      return json({ ...COAX, shown: 1, offset: 0, limit: 200, plan: COAX_PLAN, plan_error: "", columns: ["visual", "vswr"],
+        rows: [{ ...ITEM, passport: state === "issued" ? ITEM.passport : null, passport_state: state }] } satisfies KbCard);
+    }
+    return json(page([COAX]));
+  });
+  const { qualityApi } = await import("./qualityApi");
+  vi.spyOn(qualityApi, "item").mockResolvedValue(QC_ITEM);
+  render(<ProductionRegistry />);
+  fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
+  const card = within(await screen.findByRole("dialog", { name: "КБ КБ1 · 591К.3" }));
+  expect(await card.findByText("можно выпустить")).toBeInTheDocument();
+  // Паспорт выпустили в окне изделия (или где-то ещё) — окно закрыли: карточка перечитана, «можно выпустить» нет.
+  state = "issued";
+  fireEvent.click(card.getByText("FRX.591К.3.КБ1.1"));
+  const itemWindow = await screen.findByRole("dialog", { name: "ОТК · FRX.591К.3.КБ1.1" });
+  await within(itemWindow).findByRole("table", { name: "Чек-лист ОТК изделия" });
+  fireEvent.click(within(itemWindow).getAllByRole("button", { name: "Закрыть" })[0]);
+  await waitFor(() => expect(card.queryByText("можно выпустить")).not.toBeInTheDocument());
+  expect(card.getByRole("link", { name: "PDF" })).toBeInTheDocument();
+  expect(calls.filter((path) => path.startsWith("/api/production/registry/kb"))).toHaveLength(2);
+});
+
+it("fixes the list period and «Отменённые задания» when the card opens, shows them and keeps them for the card's own search", async () => {
+  window.history.replaceState({}, "", "/?section=registry&from=2026-11-01&to=2026-11-30&cancelled=1");
+  const calls = serve();
+  render(<ProductionRegistry />);
+  fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
+  const card = within(await screen.findByRole("dialog", { name: "КБ КБ1 · 591К.3" }));
+  expect(await card.findByText("Период: 01.11.2026 — 30.11.2026 · с отменёнными")).toBeInTheDocument();
+  const kb = () => calls.filter((path) => path.startsWith("/api/production/registry/kb"));
+  expect(kb()[0]).toContain("date_from=2026-11-01");
+  expect(kb()[0]).toContain("date_to=2026-11-30");
+  expect(kb()[0]).toContain("cancelled=true");
+  // Поиск карточки — с тем же снимком отбора.
+  fireEvent.change(card.getByRole("searchbox", { name: "Поиск изделий КБ" }), { target: { value: "КБ1.1" } });
+  fireEvent.click(card.getByRole("button", { name: "Найти" }));
+  await waitFor(() => expect(kb().at(-1)).toContain("q=КБ1.1"));
+  expect(kb().at(-1)).toContain("date_from=2026-11-01");
+  expect(kb().at(-1)).toContain("cancelled=true");
+});
+
+it("opens the card without a list period or «Отменённые задания» with the defaults: the whole КБ, no cancelled tasks", async () => {
+  const calls = serve();
+  render(<ProductionRegistry />);
+  fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
+  const card = within(await screen.findByRole("dialog", { name: "КБ КБ1 · 591К.3" }));
+  await card.findByRole("region", { name: "Изделия КБ КБ1" });
+  const kb = calls.filter((path) => path.startsWith("/api/production/registry/kb"));
+  expect(kb[0]).not.toMatch(/date_from|date_to|cancelled/);
+  expect(card.queryByText("Отбор списка")).not.toBeInTheDocument();
 });

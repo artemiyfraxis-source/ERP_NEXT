@@ -15,10 +15,12 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import select
 
 from app.modules.production.api import production_uow_factory, techcards_uow_factory
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
+from app.modules.production.infrastructure import ProductionSerialRow, ProductionVswrMeasurementRow
 from app.modules.production.launchable import stage_name
 from app.modules.production.traceability import InstrumentKind
 from app.modules.production.vswr import VswrMeasurement, VswrVerdict, list_vswr_for_task, verdict_name
@@ -123,10 +125,19 @@ def _vswr_progress(uow_factory, task, control: Mapping[str, Any], norm: Mapping[
     # Мерить — по «Контролю КСВН» и «Контролю ОТК» (образцы выборки; сплошной контроль — все по КСВН).
     required = [position for position in range(1, task.quantity + 1)
                 if (otk.measured(control, position) if otk is not None else vswr_in_sample(control, position))]
+    # Изделия задания с замером — одним запросом (а не запросом на каждую позицию: задание на 1 000 шт — 1 000 запросов;
+    # REG-CARD 21.12.2026), по позиции, только позиции 1…количество задания — как раньше.
+    serial_row, measure_row = ProductionSerialRow, ProductionVswrMeasurementRow
     with uow_factory() as uow:
-        for position in range(1, task.quantity + 1):
-            serial = uow.serials.by_position(task.id, position)
-            item = latest.get(serial.id) if serial is not None else None
+        serials = uow.session.execute(select(
+            serial_row.id, serial_row.position, serial_row.serial_number, serial_row.factory_number,
+        ).where(
+            serial_row.task_id == task.id, serial_row.position >= 1, serial_row.position <= task.quantity,
+            select(measure_row.serial_id).where(measure_row.serial_id == serial_row.id).exists(),
+        ).order_by(serial_row.position)).all() if latest else []
+        for serial in serials:   # позиция в задании одна на изделие (`ux_production_serial_task_position`)
+            position = serial.position
+            item = latest.get(serial.id)
             if item is None:
                 continue
             measured += position in required

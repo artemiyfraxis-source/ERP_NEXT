@@ -14,17 +14,17 @@ import { setUrlParam, urlParam } from "./navigation";
 import { QcItemWindow } from "./QcItemWindow";
 import type { Tone } from "./statusTone";
 import {
-  CANCELLED_STATUS, CHECK_NAMES, REGISTRY_STATUSES, registryApi, registryQuery,
+  CANCELLED_STATUS, CHECK_NAMES, EXPORT_CAP, EXPORT_PAGE, KB_PAGE, REGISTRY_STATUSES, counter, mergeRows, registryApi, registryQuery, utf16,
   type KbCard, type RegistryFilters, type RegistryGroup, type RegistryItem, type RegistryPage, type RegistryStatus,
 } from "./productionRegistryApi";
 import { KbCardWindow, dateColumn, itemHead, passportColumn, type KbLoader, type OpenItem } from "./RegistryKbCard";
+import type { KbQuery } from "./productionRegistryApi";
 import "./productionRegistry.css";
 
 const empty = <span className="muted">—</span>;
 
-/** Счётчики экрана (заголовок, вкладки, «Показано …»): разряды неразрывным пробелом. Узкий пробел `format.ts` в мелких
- *  счётчиках почти не виден («380074»); общий формат приложения здесь не меняется. */
-export const counter = (value: number) => formatNumber(value).replace(/\u202f/g, "\u00a0");
+/** Счётчики экрана — общие с карточкой КБ (`productionRegistryApi.ts`). */
+export { counter };
 
 /** «за всё время» / «с 01.11.2026» / «01.11.2026 — 30.11.2026» — период отбора словами. */
 export function periodText(from: string, to: string): string {
@@ -221,28 +221,8 @@ export interface RegistryItemsPage { rows: RegistryItem[]; total: number; counts
 export const FLAT_PAGE = 100;
 export const registryItems = (filters: RegistryFilters, offset = 0, limit = FLAT_PAGE) =>
   api<RegistryItemsPage>(`/api/production/registry/items?${registryQuery(filters, offset, limit)}`);
-/** Excel «По изделиям» — вся выборка страницами сервера по 500; больше 20 000 строк не выгружается (сузьте отбор). */
-export const EXPORT_PAGE = 500;
-export const EXPORT_CAP = 20_000;
-
-/** Строки новой страницы — к загруженным без повторов по изделию (данные могли сдвинуться между страницами). */
-export function mergeRows(current: RegistryItem[], more: RegistryItem[]): RegistryItem[] {
-  const seen = new Set(current.map((row) => row.serial_id));
-  return [...current, ...more.filter((row) => !seen.has(row.serial_id) && seen.add(row.serial_id))];
-}
-
-/** UTF-16LE с BOM — как Excel списков (`DataTable`): кириллица открывается без мастера импорта. */
-function utf16(text: string) {
-  const bytes = new Uint8Array(2 + text.length * 2);
-  bytes[0] = 0xff;
-  bytes[1] = 0xfe;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    bytes[2 + index * 2] = code & 0xff;
-    bytes[3 + index * 2] = code >> 8;
-  }
-  return bytes;
-}
+/** Excel — вся выборка страницами сервера (общие с карточкой КБ: `productionRegistryApi.ts`). */
+export { EXPORT_CAP, EXPORT_PAGE, mergeRows };
 
 interface Flat { rows: RegistryItem[]; total: number; counts?: Record<RegistryStatus, number>; busy: boolean; error: string; loaded: boolean }
 const FLAT_START: Flat = { rows: [], total: 0, busy: false, error: "", loaded: false };
@@ -354,17 +334,42 @@ export function ProductionRegistry() {
   const [itemRow, setItemRow] = useState<{ row?: RegistryItem; grn: string }>({ grn: "" });
   const setItem: OpenItem = (id, row, grn = "") => { setItemId(id); setItemRow({ row, grn: row?.goods?.grn || grn }); };
   const [card, setCard] = useState<RegistryGroup | null>(null);
+  // Снимок отбора списка для карточки (поиск, статус, период, отменённые) — в момент открытия.
+  const [cardQuery, setCardQuery] = useState<KbQuery>({ q: "", status: "" });
+  // Перечитать открытую карточку (закрыли окно изделия: замер или паспорт могли смениться).
+  const [cardStamp, setCardStamp] = useState(0);
   const request = useRef(0);
   // Один запрос страницы карточки КБ на КБ и отбор: окно «Карточка» и список «По изделиям» берут его отсюда; новый отбор — заново.
   const kbCache = useRef(new Map<string, Promise<KbCard>>());
   const applied = useRef<RegistryFilters>(EMPTY_FILTERS);
+  /** Страницы карточки этой КБ — из кэша вон: состояние паспорта и замера в них могло устареть. */
+  function dropKb(group: RegistryGroup) {
+    const prefix = JSON.stringify([group.project, group.item]).slice(0, -1) + ",";
+    for (const key of [...kbCache.current.keys()]) if (key.startsWith(prefix)) kbCache.current.delete(key);
+  }
+  /** Карточка КБ открывается всегда свежей (кэш её страниц сброшен) и с отбором списка на этот момент. */
+  function openCard(group: RegistryGroup) {
+    const now = applied.current;
+    dropKb(group);
+    setCardQuery({ q: now.q, status: now.status, date_from: now.date_from, date_to: now.date_to, cancelled: now.cancelled });
+    setCard(group);
+  }
+  /** Окно изделия закрыли — открытая карточка КБ перечитывается (замер, решение ОТК или паспорт могли смениться). */
+  function closeItem() {
+    setItem("");
+    if (card) { dropKb(card); setCardStamp((value) => value + 1); }
+  }
   // Точный номер открывает окно изделия один раз на набранный номер: смена вкладки статуса с тем же номером окно не повторяет.
   const exactOpened = useRef("");
   const [archiveHit, setArchiveHit] = useState("");
   // Новый отбор списка — новая загрузчик-функция: открытые карточки КБ начинают с первой страницы.
   const [epoch, setEpoch] = useState(0);
-  const loadKb = useCallback<KbLoader>((group, offset = 0) => {
-    const filters = applied.current;
+  // Отбор карточки — весь в `query` (поиск и статус карточки, период и «Отменённые задания» — снимок списка при открытии):
+  // отбор списка в момент запроса не подмешивается. Страницы другого размера (выгрузка Excel всей КБ по 500) в кэш не
+  // идут: это разовое чтение.
+  const loadKb = useCallback<KbLoader>((group, query, offset = 0, limit = KB_PAGE) => {
+    const filters: RegistryFilters = { ...EMPTY_FILTERS, ...query, cancelled: Boolean(query.cancelled) };
+    if (limit !== KB_PAGE) return registryApi.kb(group.project, group.item, filters, offset, limit);
     const key = JSON.stringify([group.project, group.item, filters.cancelled, filters.q, filters.status, filters.date_from, filters.date_to, offset]);
     let found = kbCache.current.get(key);
     if (!found) {
@@ -596,7 +601,7 @@ export function ProductionRegistry() {
           groupLabel={(name) => `Заказ ${name}`}
           groupNote={(_name, rows) => <span className="muted">{orderNote(rows, { cancelledShown: filters.cancelled, status: filters.status })}</span>}
           collapsibleGroups
-          onRowClick={setCard}
+          onRowClick={openCard}
           rowTitle={(row) => `Карточка КБ ${row.project} · ${row.item}`}
           rowClassName={(row) => row.cancelled ? "reg-cancelled" : ""}
           storageKey="production-registry-groups"
@@ -623,7 +628,7 @@ export function ProductionRegistry() {
         {flat.rows.length > 0 && flat.rows.length < flat.total && !flat.error && <LoadMore busy={flat.busy} token={flat.rows.length} onMore={() => void loadFlat(flat.rows.length)} />}
       </>}
     </section>
-    {card && <KbCardWindow group={card} loadKb={loadKb} close={() => setCard(null)} openItem={setItem} />}
-    {item && <QcItemWindow serialId={item} regRow={itemRow.row ? { status: itemRow.row.status, date: itemRow.row.date, grn: itemRow.grn, noQc: itemRow.row.no_qc } : undefined} canQuality={false} instruments={[]} close={() => setItem("")} onChanged={() => void load(filters)} />}
+    {card && <KbCardWindow group={card} loadKb={loadKb} close={() => setCard(null)} openItem={setItem} initial={cardQuery} stamp={cardStamp} />}
+    {item && <QcItemWindow serialId={item} regRow={itemRow.row ? { status: itemRow.row.status, date: itemRow.row.date, grn: itemRow.grn, noQc: itemRow.row.no_qc } : undefined} canQuality={false} instruments={[]} close={closeItem} onChanged={() => void load(filters)} />}
   </section>;
 }
