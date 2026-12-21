@@ -45,3 +45,11 @@ describe("трек", () => {
   });
   it("normalizeTrack: непонятное не трогает", () => expect(normalizeTrack("0000")).toBe("0000"));
 });
+
+it("трек из одной повторяющейся цифры — предупреждение, как короткий", () => {
+  expect(trackWarning("000000")).toContain("Одни и те же цифры");
+  expect(trackWarning("1111111111")).toContain("Одни и те же цифры");
+  expect(trackWarning("0000")).toContain("6+ знаков");
+  expect(trackWarning("120000")).toBe("");
+  expect(trackWarning("AAAAAAA")).toBe("");
+});

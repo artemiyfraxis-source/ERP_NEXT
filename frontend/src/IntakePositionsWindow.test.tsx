@@ -43,7 +43,7 @@ describe("«Все позиции»", () => {
     expect(dialog.getByText("PL711К.3-1")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/ОТГ-\d/);
     // Колонки бывших двух экранов: этап, срок, прогноз, доставка, УПД, документы; «Excel» есть.
-    for (const title of ["Этап позиции", "Срок", "Прогноз готовности", "Способ доставки", "№ УПД", "PL", "DN"]) {
+    for (const title of ["Этап", "Срок", "Прогноз готовности", "Доставка", "№ УПД", "PL"]) {
       expect(dialog.getAllByText(title).length).toBeGreaterThan(0);
     }
     expect(dialog.getByRole("button", { name: /Excel/ })).toBeInTheDocument();
@@ -56,7 +56,7 @@ describe("«Все позиции»", () => {
 
   it("«Только с пробелами» оставляет строки, которым чего-то не хватает", () => {
     render(<IntakePositionsWindow {...props()} />);
-    fireEvent.click(screen.getByRole("checkbox", { name: "Только с пробелами" }));
+    fireEvent.click(screen.getByRole("button", { name: "Только с пробелами" }));
     expect(screen.getByRole("button", { name: "Открыть 600К.1 КБ1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Открыть 711К.3 КБ1" })).toBeNull();
@@ -107,5 +107,23 @@ describe("«Все позиции» → Excel", () => {
       "Файл УПД": new URL("/api/shipping/files/f1", window.location.origin).href })) {
       expect(record[header.indexOf(title)], title).toBe(value);
     }
+  });
+});
+
+describe("показ в «Все позиции»", () => {
+  it("прогноз цеха не показывается у упакованного и отгруженного; у самовывоза ТК — «—»", () => {
+    const packed = shipment({ id: "s9", status: "Упакована", terms: "САМОВЫВОЗ", carrier: "", pl_number: "PL600К.1-1", lines: [{ id: "l9", good_id: "g9", project: "600К.1", item_index: "КБ2", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: "" }] });
+    render(<IntakePositionsWindow {...props({ shipments: [packed], intake: [] })} />);
+    expect(screen.queryByText("30.12.2026")).toBeNull();
+    const row = screen.getByRole("button", { name: "Открыть 600К.1 КБ2" }).closest("tr")!;
+    expect(within(row).getByText("Самовывоз")).toBeInTheDocument();
+    expect(row.textContent).not.toMatch(/СДЭК/);
+  });
+  it("«Только с пробелами» — переключатель-чип", () => {
+    render(<IntakePositionsWindow {...props()} />);
+    const chip = screen.getByRole("button", { name: "Только с пробелами" });
+    expect(chip).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(chip);
+    expect(chip).toHaveAttribute("aria-pressed", "true");
   });
 });

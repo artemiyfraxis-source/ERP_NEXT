@@ -3283,14 +3283,19 @@ const VALIDATION_TEXT: Record<string, (ctx: Record<string, unknown>) => string> 
   date_parsing: () => "неверная дата",
 };
 
-/** 422 Pydantic ({loc, msg, type}[]) словами: «Сервер не принял запрос: поле «target.left» — не заполнено». */
-export function validationText(detail: unknown): string {
+/** Имена полей отправки, как их видит человек: «поле «Получатель» — не длиннее 255 знаков». */
+export const VALIDATION_FIELD_LABELS: Record<string, string> = {
+  receiver: "Организация", contact: "Получатель", phone: "Телефон", shipping_point: "Адрес", carrier: "ТК", track_number: "Трек-номер", upd_number: "№ УПД",
+};
+
+/** 422 Pydantic ({loc, msg, type}[]) словами: «Сервер не принял запрос: поле «target.left» — не заполнено». `labels` дополняют имена полей. */
+export function validationText(detail: unknown, labels: Record<string, string> = {}): string {
   if (!Array.isArray(detail)) return "";
   const parts = detail.map((entry) => {
     const item = (entry ?? {}) as { loc?: unknown[]; msg?: unknown; type?: unknown; ctx?: Record<string, unknown> };
     const own = typeof item.msg === "string" && item.msg.startsWith("Value error, ") ? item.msg.slice("Value error, ".length) : "";
     const reason = own || (typeof item.type === "string" && VALIDATION_TEXT[item.type]?.(item.ctx ?? {})) || "недопустимое значение";
-    const field = (item.loc ?? []).filter((part) => part !== "body" && part !== "query" && part !== "path" && typeof part === "string").join(".");
+    const field = (item.loc ?? []).filter((part) => part !== "body" && part !== "query" && part !== "path" && typeof part === "string").map((part) => labels[part as string] ?? VALIDATION_FIELD_LABELS[part as string] ?? part).join(".");
     return field ? `поле «${field}» — ${reason}` : reason;
   });
   return parts.length ? `Сервер не принял запрос: ${[...new Set(parts)].join("; ")}` : "";

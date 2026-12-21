@@ -36,7 +36,7 @@ const cellOf = (name: string) => screen.getByRole("button", { name: new RegExp(`
 it("columns follow the mock, no «Срок»; empty required cells are «внести» / «загрузить»", () => {
   render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
   const heads = screen.getAllByRole("columnheader").map((head) => head.textContent);
-  expect(heads).toEqual(["Проект", "PL", "Стадия", "Организация", "Получатель", "Телефон", "Адрес", "Доставка", "ТК", "Тип УПД", "Файл УПД", "№ УПД", "Дата УПД", "Трек"]);
+  expect(heads).toEqual(["Проект", "PL", "Стадия", "Организация", "Получатель", "Телефон", "Адрес", "Доставка", "ТК", "Тип УПД", "№ УПД", "Дата УПД", "Трек", "Файл УПД"]);
   // Короткая шапка — полное имя поля в подсказке; «Проект» и «PL» закреплены слева при прокрутке вбок.
   expect(screen.getByRole("columnheader", { name: "Адрес" })).toHaveAttribute("title", "Адрес доставки");
   expect(screen.getByRole("columnheader", { name: "Проект" })).toHaveClass("sd-pin");
@@ -141,4 +141,37 @@ it("legacy «-» shows as a muted «—»; a non-gap empty cell is a plain «—
   expect(screen.queryByText("-")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Внести: Получатель/ })).toHaveTextContent("—");
   expect(document.querySelectorAll("td.gap-cell")).toHaveLength(1);
+});
+
+it("самовывоз с пустой строкой или null в ТК и адресе не ломает вкладку: ТК и адрес — «—»", () => {
+  for (const value of ["", null]) {
+    const pickup = ship({ terms: "САМОВЫВОЗ", carrier: value, shipping_point: value, track_number: null, missing_ship: [] } as unknown as Partial<DispatchShipment>);
+    render(<ShipmentDataTable shipments={[pickup]} rights={manager} reload={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+    const row = screen.getAllByRole("row")[1];
+    expect(within(row).getByText("Самовывоз")).toBeInTheDocument();
+    for (const key of ["carrier", "shipping_point"]) expect(row.querySelector(`td[data-key="${key}"]`)).toHaveTextContent("—");
+    expect(row.querySelector('td[data-key="track_number"]')).toHaveTextContent("не нужен");
+    cleanup();
+  }
+});
+
+it("прежний «Самовывоз» в ТК у отправки с условиями ДОСТАВКА ТК тоже показывается как «—»", () => {
+  render(<ShipmentDataTable shipments={[ship({ carrier: "Самовывоз", terms: "ДОСТАВКА ТК" })]} rights={manager} reload={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+  expect(screen.getAllByRole("row")[1].querySelector('td[data-key="carrier"]')).toHaveTextContent("—");
+});
+
+it("трек 0000 — предупреждение под полем при вводе и у внесённого значения; поле не длиннее 40 знаков", () => {
+  const warehouseRights = { canManage: false, canWarehouse: true };
+  render(<ShipmentDataTable shipments={[ship({ track_number: "", missing_ship: ["трек-номер"] })]} rights={warehouseRights} reload={vi.fn()} />);
+  fireEvent.click(cellOf("внести: Трек-номер"));
+  const input = screen.getByRole("textbox", { name: /^Трек-номер/ });
+  expect(input).toHaveAttribute("maxlength", "40");
+  fireEvent.change(input, { target: { value: "0000" } });
+  expect(screen.getByRole("status")).toHaveTextContent("Короткий трек");
+  cleanup();
+  render(<ShipmentDataTable shipments={[ship({ track_number: "000000", missing_ship: [] })]} rights={manager} reload={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+  expect(screen.getByText("проверьте трек")).toBeInTheDocument();
 });

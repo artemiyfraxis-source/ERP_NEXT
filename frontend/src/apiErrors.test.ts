@@ -12,3 +12,9 @@ it("words a Pydantic 422 by field and type; the server's own «Value error» tex
   expect(validationText("строка")).toBe("");
   expect(validationText([])).toBe("");
 });
+
+it("names shipment fields in Russian; extra labels override", () => {
+  const item = { loc: ["body", "contact"], type: "string_too_long", msg: "x", ctx: { max_length: 255 } };
+  expect(validationText([item])).toBe("Сервер не принял запрос: поле «Получатель» — не длиннее 255 знаков");
+  expect(validationText([item], { contact: "Контакт" })).toContain("«Контакт»");
+});

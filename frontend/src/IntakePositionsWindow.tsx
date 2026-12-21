@@ -3,7 +3,7 @@ import { failureText, shippingApi, type ItemAddressee, type ProjectAddressee, ty
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
 import { stageLabel, type DispatchStage } from "./dispatchStage";
 import { actShares, dataRows, type DataRow } from "./dispatchPositionRows";
-import { isPickup, needsTrack, termsText } from "./carriers";
+import { isPickupShipment, needsTrack, shipmentCarrierText, termsText } from "./carriers";
 import { formatDay, formatNumber, NBSP } from "./format";
 import { kbKey, num } from "./intakeStages";
 import { PageWindow } from "./PageWindow";
@@ -77,7 +77,7 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
     const data = row.shipment ?? { ...cards.get(row.project), ...itemOf(row)?.effective };
     return { ...data, receiver: contact(data.receiver), phone: contact(data.phone), shipping_point: contact(data.shipping_point) };
   };
-  const pickupOf = (row: DataRow) => isPickup(deliveryOf(row).carrier ?? "") || deliveryOf(row).terms === "САМОВЫВОЗ";
+  const pickupOf = (row: DataRow) => isPickupShipment(deliveryOf(row));
   const gapsOf = (row: DataRow) => {
     if (row.shipment) return dataGaps(row.shipment);
     if (!itemOf(row)) return stageGaps(row.stage, cards.get(row.project)?.dispatch_gaps);
@@ -123,7 +123,8 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
   const needsUpdDocument = (row: DataRow) => updRequired(row) && deliveryOf(row).upd_type !== "БЕЗ УПД";
   const qty = (row: DataRow) => row.quantity > 0 || row.shipment ? `${formatNumber(row.quantity)}${NBSP}${row.unit}` : "—";
   const deadlineOf = (row: DataRow) => row.shipment?.deadline ?? sourceOf(row)?.deadline ?? "";
-  const forecastOf = (row: DataRow) => readiness([row.project], forecasts, deadlineOf(row) || null, row.shipment?.status ?? "Новая");
+  // Принятое, упакованное и отгруженное уже не ждёт цеха: прогноз проекта к нему не относится.
+  const forecastOf = (row: DataRow) => row.stage && ["accepted", "packed", "to_ship", "shipped"].includes(row.stage) ? null : readiness([row.project], forecasts, deadlineOf(row) || null, row.shipment?.status ?? "Новая");
   const trackGaps = (row: DataRow) => {
     if (!row.shipment && gapsOf(row) === undefined) return "Данные проекта не загружены";
     const gaps = row.shipment ? [...row.shipment.missing_data, ...row.shipment.missing_ship] : gapsOf(row) ?? [];
@@ -132,36 +133,46 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
   };
   const link = (row: DataRow) => `${row.project} ${row.item_index}`;
   const ALL: DataColumn<DataRow>[] = [
+    { key: "action", title: "Действие", value: () => "", width: 104,
+      render: (row) => <button type="button" className="secondary small" aria-label={`Открыть ${link(row)}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          // Строка без отправки показывает доставку этой КБ — «Изменить» правит её, а не карточку проекта.
+          const item = !row.shipment && canEdit ? itemOf(row) : undefined;
+          if (item) onEditDelivery(row.project, [item]); else onOpen(row);
+        }}>{canEdit ? "Изменить" : "Открыть"}</button> },
     { key: "project", title: "Проект", value: (row) => row.project, width: 112 },
-    { key: "customer", title: "Заказчик", value: (row) => row.customer, filter: true, width: 160, wrap: true, maxWidth: 200 },
-    { key: "kb", title: "КБ", value: (row) => row.item_index, width: 80 },
-    { key: "name", title: "Наименование", value: (row) => row.name, grow: true, minWidth: 180, maxWidth: 280, wrap: true,
+    { key: "customer", title: "Заказчик", value: (row) => row.customer, filter: true, width: 120, wrap: true, maxWidth: 140 },
+    { key: "kb", title: "КБ", value: (row) => row.item_index, width: 56 },
+    { key: "name", title: "Наименование", value: (row) => row.name, grow: true, minWidth: 128, maxWidth: 176, wrap: true,
       render: (row) => <span title={row.name}>{row.name}</span> },
-    { key: "status", title: "Этап позиции", value: rowStageLabel, filter: true, width: 112,
+    { key: "status", title: "Этап", hint: "Этап позиции", value: rowStageLabel, filter: true, width: 100,
       render: (row) => <StatusChip tone={row.stage ? STAGE_TONE[row.stage] : "neutral"}>{rowStageLabel(row)}</StatusChip> },
-    { key: "quantity", title: "Количество", value: (row) => row.quantity, numeric: true, width: 96, render: qty },
-    { key: "term", title: "Срок", value: deadlineOf, width: 96, render: (row) => formatDay(deadlineOf(row)) || "—", exportValue: (row) => serverDay(deadlineOf(row)) },
-    { key: "forecast", title: "Прогноз готовности", value: (row) => forecastOf(row)?.ready, width: 128, exportValue: (row) => serverDay(forecastOf(row)?.ready),
+    { key: "quantity", title: "Кол-во", value: (row) => row.quantity, numeric: true, width: 80, render: qty },
+    { key: "term", title: "Срок", value: deadlineOf, width: 88, render: (row) => formatDay(deadlineOf(row)) || "—", exportValue: (row) => serverDay(deadlineOf(row)) },
+    { key: "forecast", title: "Прогноз готовности", value: (row) => forecastOf(row)?.ready, width: 96, exportValue: (row) => serverDay(forecastOf(row)?.ready),
       render: (row) => { const forecast = forecastOf(row);
-        return forecast ? <span className={forecast.late ? "tone-danger" : undefined}>{formatDay(forecast.ready)}</span> : null; } },
-    { key: "terms", title: "Способ доставки", value: (row) => pickupOf(row) ? "Самовывоз" : termsText(deliveryOf(row).terms), width: 136,
+        return forecast ? <span className={forecast.late ? "tone-danger" : undefined}>{formatDay(forecast.ready)}</span> : empty; } },
+    { key: "terms", title: "Доставка", hint: "Способ доставки", value: (row) => pickupOf(row) ? "Самовывоз" : termsText(deliveryOf(row).terms), width: 92,
       render: (row) => field(pickupOf(row) ? "Самовывоз" : termsText(deliveryOf(row).terms)) },
-    { key: "carrier", title: "ТК", value: (row) => deliveryOf(row).carrier, width: 104, render: (row) => pickupOf(row) ? empty : field(deliveryOf(row).carrier) },
-    { key: "track", title: "Трек", value: (row) => row.shipment?.track_number, width: 128,
+    { key: "carrier", title: "ТК", value: (row) => shipmentCarrierText(deliveryOf(row)), width: 104, render: (row) => pickupOf(row) ? empty : field(deliveryOf(row).carrier) },
+    { key: "track", title: "Трек", value: (row) => row.shipment?.track_number, width: 112,
       render: (row) => field(row.shipment?.track_number, Boolean(row.shipment && needsTrack(row.shipment))) },
-    { key: "receiver", title: "Организация", value: (row) => deliveryOf(row).receiver, width: 160, wrap: true, maxWidth: 220, render: (row) => field(deliveryOf(row).receiver) },
+    { key: "receiver", title: "Организация", value: (row) => deliveryOf(row).receiver, width: 120,
+      render: (row) => { const data = deliveryOf(row); const full = [data.receiver, data.contact, pickupOf(row) ? "самовывоз" : data.shipping_point].filter(Boolean).join(" · ");
+        return <span className="pos-clip" title={full || undefined}>{field(data.receiver)}</span>; } },
     { key: "contact", title: "Получатель", value: (row) => deliveryOf(row).contact, width: 160, wrap: true, maxWidth: 220, render: (row) => field(deliveryOf(row).contact, false) },
     { key: "phone", title: "Телефон", value: (row) => deliveryOf(row).phone, width: 136, render: (row) => field(deliveryOf(row).phone) },
     { key: "address", title: "Адрес", value: (row) => deliveryOf(row).shipping_point, width: 200, wrap: true, maxWidth: 280,
       render: (row) => pickupOf(row) ? empty : field(deliveryOf(row).shipping_point) },
     { key: "upd", title: "УПД", value: (row) => updLabel(deliveryOf(row).upd_type), filter: true, width: 96, render: (row) => field(updLabel(deliveryOf(row).upd_type), updRequired(row)) },
-    { key: "updNumber", title: "№ УПД", value: (row) => deliveryOf(row).upd_number, width: 104, render: (row) => needsUpdDocument(row) ? field(deliveryOf(row).upd_number) : empty },
+    { key: "updNumber", title: "№ УПД", value: (row) => deliveryOf(row).upd_number, width: 96, render: (row) => needsUpdDocument(row) ? field(deliveryOf(row).upd_number) : empty },
     { key: "updDate", title: "Дата УПД", value: (row) => deliveryOf(row).upd_date, width: 104, render: (row) => formatDay(deliveryOf(row).upd_date) || "—",
       exportValue: (row) => serverDay(deliveryOf(row).upd_date) },
     { key: "updFile", title: "Файл УПД", value: (row) => deliveryOf(row).upd_url, width: 104, exportValue: (row) => fileLink(deliveryOf(row).upd_url),
       render: (row) => deliveryOf(row).upd_url ? <a href={deliveryOf(row).upd_url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>файл</a>
         : needsUpdDocument(row) ? <span className="tone-warn">без файла</span> : empty },
-    { key: "pl", title: "PL", value: (row) => row.shipment?.pl_number, width: 128, render: (row) => documentCell(row.shipment, "pl") },
+    { key: "pl", title: "PL", value: (row) => row.shipment?.pl_number, width: 112, render: (row) => documentCell(row.shipment, "pl") },
     { key: "dn", title: "DN", value: (row) => row.shipment?.dn_number, width: 128, render: (row) => documentCell(row.shipment, "dn") },
     { key: "sequence", title: "Отгрузка", value: (row) => sequence.get(shipmentGroupKey(row)) ?? "", width: 88 },
     { key: "shipmentStatus", title: "Статус отправки", value: (row) => row.shipment?.status ?? "Не создана", filter: true, width: 120 },
@@ -178,16 +189,8 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
       exportValue: (row) => serverDay(row.shipment?.shipped_at) },
     { key: "trackGaps", title: "Ждём для трека", value: trackGaps, width: 200, wrap: true, maxWidth: 280,
       render: (row) => trackGaps(row) ? <span className="tone-warn">{trackGaps(row)}</span> : null },
-    { key: "action", title: "Действие", value: () => "", width: 104,
-      render: (row) => <button type="button" className="secondary small" aria-label={`Открыть ${link(row)}`}
-        onClick={(event) => {
-          event.stopPropagation();
-          // Строка без отправки показывает доставку этой КБ — «Изменить» правит её, а не карточку проекта.
-          const item = !row.shipment && canEdit ? itemOf(row) : undefined;
-          if (item) onEditDelivery(row.project, [item]); else onOpen(row);
-        }}>{canEdit ? "Изменить" : "Открыть"}</button> },
   ];
-  const HIDDEN = new Set(["contact", "updDate", "updFile", "sequence", "shipmentStatus", "ordered", "launched", "rest", "grn", "createdAt", "shippedAt", "trackGaps"]);
+  const HIDDEN = new Set(["customer", "address", "dn", "phone", "upd", "contact", "updDate", "updFile", "sequence", "shipmentStatus", "ordered", "launched", "rest", "grn", "createdAt", "shippedAt", "trackGaps"]);
   // «Действие» — кнопка, не данные: в Excel её нет и когда она видна.
   const columns = ALL.map((column) => ({ ...column, hidden: HIDDEN.has(column.key), export: column.key !== "action",
     render: column.render ?? ((row: DataRow) => cellContent(column, column.value(row))) }));
@@ -195,7 +198,7 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
   return <PageWindow label="Все позиции" close={close} size="table" dismissable>
     <section className="panel intake-journal intake-positions">
       <header className="page-head"><h2>Все позиции</h2>
-        <label className="inline-check"><input type="checkbox" checked={onlyGaps} onChange={(event) => setOnlyGaps(event.target.checked)} /> Только с пробелами</label>
+        <button type="button" className={onlyGaps ? "board-chip on" : "board-chip"} aria-pressed={onlyGaps} onClick={() => setOnlyGaps(!onlyGaps)}>Только с пробелами</button>
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {shipments.length >= 200 && <p className="muted">Загружены последние 200 отправок</p>}
