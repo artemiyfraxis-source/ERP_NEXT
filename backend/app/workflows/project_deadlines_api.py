@@ -159,6 +159,9 @@ def forecast_of(row: dict | None, *, no_etk: bool, stage: str, zero: int = 0) ->
     if status == "нет часов":
         return NO_FORECAST, None, "часов работы нет"
     if status == "не успевает" and not row["ready"]:
+        # Срок прошёл, а нормы неполные: даты нет из-за норм, а не потому, что работа «не помещается в год».
+        if row.get("norms_incomplete"):
+            return status, None, f"нормы времени не заданы: {row.get('unknown_operations', 0)} оп."
         return status, None, "не помещается в год вперёд"
     return status, row["ready"], ""
 

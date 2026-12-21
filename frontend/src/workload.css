@@ -1,10 +1,18 @@
 /* «Загрузка» (ShopWorkload): таблица проектов и недельная полоса «нужно к срокам / мощность». Цвета — токены :root. */
 
 .wl { display: grid; gap: 12px; padding: 16px; }
+/* Широкая полоса недель и таблица прокручиваются внутри своих блоков, а не раздвигают страницу (планшет 1400). */
+.wl, .wl > * { min-width: 0; }
 .wl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .wl-summary { font-size: 13px; color: var(--muted-foreground); }
 .wl-summary b { color: var(--foreground); }
 .wl-kinds { font-size: 12px; color: var(--muted-foreground); }
+/* PP-18: колонка видов не обрезается молча — многоточие, полный текст в подсказке; слово цвета внутри фразы без полей. */
+.wl-kinds { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl .danger-text, .wl .warning-text { padding: 0; margin: 0; }
+.wl .danger-text { color: var(--tone-danger); }
+.pl-nobody { padding: 16px 0; }
+.pl-nobody .link-button { padding: 0; }
 .wl-source { font-size: 12px; color: var(--muted-foreground); }
 .wl-off { font-size: 12px; color: var(--chip-warning-fg); white-space: nowrap; }
 .wl-how { font-size: 13px; color: var(--muted-foreground); max-width: 960px; }
@@ -24,7 +32,7 @@
 .wl-strip thead th { font-weight: 600; color: var(--muted-foreground); }
 .wl-strip th[scope="row"] { font-weight: 600; }
 .wl-strip th small { font-weight: 400; color: var(--muted-foreground); }
-.wl-strip td { min-width: 84px; }
+.wl-strip td { min-width: 112px; }
 .wl-track { display: block; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
 .wl-track i { display: block; height: 100%; background: var(--primary); }
 .wl-strip td.over .wl-track i { background: var(--tone-danger); }

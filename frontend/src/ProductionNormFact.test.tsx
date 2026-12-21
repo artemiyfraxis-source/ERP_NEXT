@@ -92,6 +92,9 @@ it("shows two tables with colored ratios, few-data marker and suggestions with l
   expect(heads).toContain("Без нормы");
   expect(cells[heads.indexOf("Предложение")]).toHaveTextContent("мало данных — нужно 5 фактов");
 
+  // PP-14: в шапке факты делятся на «с нормой» и «без нормы» — число в шапке совпадает с итогом строк.
+  expect(screen.getByText("Фактов", { selector: "dt" }).nextElementSibling).toHaveTextContent(/^с нормой \d+ · без нормы \d+$/);
+
   const fitters = screen.getByRole("region", { name: "По монтажникам" });
   const elina = within(fitters).getAllByRole("row").find((row) => row.textContent?.includes("Элина"))!;
   expect(elina).toHaveTextContent("0,50");
