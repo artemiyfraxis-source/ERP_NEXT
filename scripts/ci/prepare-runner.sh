@@ -19,7 +19,7 @@ set -euo pipefail
 CI=${ERP_CI_HOME:-$HOME/ci}
 # Job temp files (pytest tmp_path SQLite databases, vitest, pip builds) on tmpfs: the disk is the shared bottleneck.
 TMP_ROOT=${ERP_CI_TMP:-/tmp/erp-ci-$(id -un)}
-PYTEST_WORKERS=${ERP_CI_PYTEST_WORKERS:-3}
+PYTEST_WORKERS=${ERP_CI_PYTEST_WORKERS:-4}
 PY_VERSION=3.12.16
 PY_BUILD=20261215
 PY_SHA256=bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f4166687b9093
