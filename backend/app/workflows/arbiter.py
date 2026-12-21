@@ -14,6 +14,8 @@
    отгрузку»). Дело уже сделано к моменту обработки (задание запущено раньше) — задачи нет.
 3. `close_followed_up` (таймер воркера) закрывает открытые задачи, дело по которым сделано: задание цеха запущено →
    «Поставить в план» и «Задание можно запускать»; отправка с этой позицией ГП оформлена → «Оформить отгрузку».
+   Дело закрыто и тогда, когда делать уже нечего (SH-10, 18.12.2026: в карточке висело 114 задач): КБ принята на склад
+   ГП целиком → план и запуск; вся принятая ГП КБ уже набрана в отправки или ждёт набора в открытой заявке → отгрузка.
    Каждое закрытие пишет событие журнала с правилом и заданием. Остальное закрывают руками
    (POST /api/project-tasks/{id}/close); ошибочное закрытие плана/запуска администратор отменяет (…/reopen).
 
@@ -30,6 +32,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -52,7 +55,12 @@ from app.modules.production.launchable import route_from_document, stage_name
 from app.modules.production.plan import kit_key_from_purpose, normalize_project_number
 from app.modules.production.traceability import TAKEABLE_BOX, BoxStatus
 from app.modules.shipping.domain import ShipmentStatus
-from app.modules.shipping.infrastructure import ShipmentLineRow, ShipmentRow, SqlAlchemyFinishedGoodsRepository
+from app.modules.shipping.infrastructure import (
+    FinishedGoodRow,
+    ShipmentLineRow,
+    ShipmentRow,
+    SqlAlchemyFinishedGoodsRepository,
+)
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import MOSCOW
@@ -186,6 +194,7 @@ class _Launched:
     card: UUID | None  # техкарта, по которой запущено
     running: bool  # «Запущено» (не выполнено и не отменено)
     at: datetime  # `_wall`
+    finished: datetime | None = None  # «Выполнено» — когда (`_wall`); у незакрытого None
 
 
 def _production_tasks(session: Session, tasks: Sequence[ProjectTask], *earlier: Any) -> list[_Launched]:
@@ -195,11 +204,12 @@ def _production_tasks(session: Session, tasks: Sequence[ProjectTask], *earlier: 
     subjects = [task.subject_id for task in tasks if task.subject_id is not None]
     return [
         _Launched(job_id, number, normalize_project_number(project), item, kit, card,
-                  status == ProductionStatus.RUNNING.value, _wall(created_at))
-        for job_id, number, project, item, kit, card, status, created_at in session.execute(
+                  status == ProductionStatus.RUNNING.value, _wall(created_at),
+                  _wall(finished_at) if finished_at is not None else None)
+        for job_id, number, project, item, kit, card, status, created_at, finished_at in session.execute(
             select(ProductionTaskRow.id, ProductionTaskRow.number, ProductionTaskRow.project, ProductionTaskRow.item,
                    ProductionTaskRow.fulfillment_request_id, ProductionTaskRow.techcard_id, ProductionTaskRow.status,
-                   ProductionTaskRow.created_at)
+                   ProductionTaskRow.created_at, ProductionTaskRow.finished_at)
             .where(
                 ProductionTaskRow.status != ProductionStatus.CANCELLED.value,
                 or_(ProductionTaskRow.fulfillment_request_id.in_(subjects), ProductionTaskRow.techcard_id.in_(subjects),
@@ -233,6 +243,61 @@ def _first(
     return done
 
 
+@dataclass(frozen=True)
+class _Kb:
+    """Позиция склада ГП по КБ: заказано, принято, набрано в отправки (`shipped`)."""
+
+    ordered: Decimal
+    accepted: Decimal
+    picked: Decimal
+
+
+def _kb_goods(session: Session, tasks: Sequence[ProjectTask]) -> dict[tuple[str, str], _Kb]:
+    """Позиции ГП по (проект, КБ) задач — одна на КБ (`ux_finished_goods_project_item`); проект сравнивается
+    нормализованным, КБ — без регистра и пробелов по краям."""
+    wanted = {(task.project, _item(task.item_index)) for task in tasks if task.item_index}
+    if not wanted:
+        return {}
+    found: dict[tuple[str, str], _Kb] = {}
+    for project, item_index, ordered, accepted, picked in session.execute(
+        select(FinishedGoodRow.project, FinishedGoodRow.item_index, FinishedGoodRow.ordered, FinishedGoodRow.accepted,
+               FinishedGoodRow.shipped)
+        .where(FinishedGoodRow.item_index.in_({item for _project, item in wanted}
+                                              | {item.lower() for _project, item in wanted}))
+    ):
+        key = (normalize_project_number(project), _item(item_index))
+        if key in wanted:
+            found[key] = _Kb(Decimal(ordered), Decimal(accepted), Decimal(picked))
+    return found
+
+
+def _kb_made(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
+    """КБ принята на склад ГП целиком (принято не меньше заказанного): планировать и запускать по ней нечего.
+    Довыдача или новая ревизия техкарты после этого задачу не держат; дозаказ (растёт «заказано») — снова держит."""
+    goods = _kb_goods(session, tasks)
+    done: dict[UUID, Followup] = {}
+    for task in tasks:
+        kb = goods.get((task.project, _item(task.item_index)))
+        if kb is not None and kb.ordered > 0 and kb.accepted >= kb.ordered:
+            done[task.id] = Followup(
+                "kb_made", f"КБ принята на склад ГП целиком: {_count(kb.accepted)} из {_count(kb.ordered)}")
+    return done
+
+
+def _with(*checks: Callable[[Session, Sequence[ProjectTask]], dict[UUID, Followup]]):
+    """Несколько признаков «дело сделано» по порядку: у задачи — первый сработавший."""
+    def done(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
+        found: dict[UUID, Followup] = {}
+        left = list(tasks)
+        for check in checks:
+            if not left:
+                break
+            found.update(check(session, left))
+            left = [task for task in left if task.id not in found]
+        return found
+    return done
+
+
 def _launched_for_item(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
     """«Поставить в план»: запущено задание цеха по этой техкарте (когда угодно) — или по проекту и КБ после её выдачи.
 
@@ -246,14 +311,23 @@ def _launched_for_item(session: Session, tasks: Sequence[ProjectTask]) -> dict[U
     ))
 
 
+def _ran_at_issue(row: _Launched, task: ProjectTask) -> bool:
+    """Задание без комплекта по КБ, запущенное до выдачи и выполненное уже после неё: при выдаче оно шло."""
+    return (row.kit is None and not row.running and row.finished is not None
+            and row.finished >= _wall(task.created_at) and _same_kb(row, task))
+
+
 def _launched_for_kit(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
     """«Задание можно запускать»: задание запущено по этому комплекту — или по проекту и КБ после выдачи комплекта —
-    или ещё идёт задание по проекту и КБ, запущенное ДО выдачи без комплекта (владелец: запустили, не дожидаясь
-    комплекта, комплект выдали следом). Задание другого комплекта, запущенное раньше, не считается: второй комплект —
-    вторая партия (ветка arbiter-close-1210)."""
+    или задание по проекту и КБ, запущенное ДО выдачи без комплекта, шло при выдаче (ещё идёт или выполнено после неё;
+    владелец: запустили, не дожидаясь комплекта, комплект выдали следом). Задание без комплекта, выполненное ещё до
+    выдачи, и задание другого комплекта не считаются: второй комплект — вторая партия (ветка arbiter-close-1210).
+    SH-10: раньше правило требовало «ещё идёт», и задача, чьё задание успели закрыть до прохода арбитра, висела всегда."""
+    since = min((task.created_at for task in tasks), key=_wall)
     rows = _production_tasks(
         session, tasks,
-        and_(ProductionTaskRow.status == ProductionStatus.RUNNING.value, ProductionTaskRow.fulfillment_request_id.is_(None)),
+        and_(ProductionTaskRow.fulfillment_request_id.is_(None),
+             or_(ProductionTaskRow.status == ProductionStatus.RUNNING.value, ProductionTaskRow.finished_at >= since)),
     )
     return _first(tasks, rows, (
         ("kit_job", "запущено по этому комплекту",
@@ -261,6 +335,7 @@ def _launched_for_kit(session: Session, tasks: Sequence[ProjectTask]) -> dict[UU
         ("job_after", "по КБ запущено после выдачи комплекта", _launched_after),
         ("running_without_kit", "по КБ запущено без комплекта до его выдачи и ещё идёт",
          lambda row, task: row.kit is None and row.running and _same_kb(row, task)),
+        ("done_without_kit", "по КБ запущено без комплекта до его выдачи и выполнено после неё", _ran_at_issue),
     ))
 
 
@@ -329,6 +404,38 @@ def _shipment_drawn_up(session: Session, tasks: Sequence[ProjectTask]) -> dict[U
     }
 
 
+_OPEN_SHIPMENT = (ShipmentStatus.NEW.value, ShipmentStatus.ASSEMBLED.value, ShipmentStatus.PACKED.value)
+
+
+def _nothing_to_ship(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
+    """«Оформить отгрузку» без дела (SH-10): вся принятая ГП этой позиции уже набрана в отправки (в том числе набором
+    в отправку, заведённую до задачи, и отгрузкой целиком) — или открытая заявка на отгрузку с этой позицией ждёт
+    набора (менеджер оформил её заранее, набирает склад)."""
+    goods = [task.subject_id for task in tasks if task.subject_id is not None]
+    if not goods:
+        return {}
+    picked_all = {
+        good_id for good_id, accepted, shipped in session.execute(
+            select(FinishedGoodRow.id, FinishedGoodRow.accepted, FinishedGoodRow.shipped)
+            .where(FinishedGoodRow.id.in_(goods))
+        ) if Decimal(accepted) > 0 and Decimal(shipped) >= Decimal(accepted)
+    }
+    waiting = dict(session.execute(
+        select(ShipmentLineRow.finished_good_id, ShipmentRow.number)
+        .join(ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id)
+        .where(ShipmentLineRow.finished_good_id.in_(goods), ShipmentLineRow.requested > ShipmentLineRow.picked,
+               ShipmentRow.status.in_(_OPEN_SHIPMENT))
+        .order_by(ShipmentRow.created_at)
+    ).all())
+    done: dict[UUID, Followup] = {}
+    for task in tasks:
+        if task.subject_id in picked_all:
+            done[task.id] = Followup("all_picked", "Вся принятая ГП этой позиции уже в отправках")
+        elif task.subject_id in waiting:
+            done[task.id] = Followup("awaiting_pick", f"Заявка на отгрузку {waiting[task.subject_id]} ждёт набора этой позиции")
+    return done
+
+
 # ── Правила ──────────────────────────────────────────────────────────────
 
 
@@ -350,9 +457,9 @@ class Rule:
     subject: Callable[[Session, Trigger], Subject | None]
 
 
-PLAN = TaskKind("plan_item", "production", "Поставить в план", _launched_for_item)
-LAUNCH = TaskKind("launch_task", "production", "Задание можно запускать", _launched_for_kit)
-SHIP = TaskKind("ship_goods", "shipping", "Оформить отгрузку", _shipment_drawn_up)
+PLAN = TaskKind("plan_item", "production", "Поставить в план", _with(_launched_for_item, _kb_made))
+LAUNCH = TaskKind("launch_task", "production", "Задание можно запускать", _with(_launched_for_kit, _kb_made))
+SHIP = TaskKind("ship_goods", "shipping", "Оформить отгрузку", _with(_shipment_drawn_up, _nothing_to_ship))
 KINDS: dict[str, TaskKind] = {kind.key: kind for kind in (PLAN, LAUNCH, SHIP)}
 
 RULES: tuple[Rule, ...] = (
@@ -594,3 +701,59 @@ def close_followed_up(now: datetime, sessions: sessionmaker[Session]) -> int:
         if closed:
             session.commit()
         return closed
+
+
+# ── Команда: что арбитр закроет (прогон на копии базы перед выпуском) ─────
+
+
+def preview(sessions: sessionmaker[Session]) -> str:
+    """Открытые задачи, которые закроет следующий проход арбитра, с правилом — текст отчёта (только чтение)."""
+    with sessions() as session:
+        found = followed_up(session)
+    lines = [f"Закроет арбитр: {len(found)}"]
+    by_rule: dict[tuple[str, str], int] = {}
+    for task, why in found:
+        by_rule[(task.kind, why.rule)] = by_rule.get((task.kind, why.rule), 0) + 1
+    lines += [f"  {kind} · {rule}: {count}" for (kind, rule), count in sorted(by_rule.items())]
+    lines += [
+        f"{task.id} | {task.created_at:%d.%m.%Y} | {task.title} | {why.rule} | {why.reason}"
+        for task, why in sorted(found, key=lambda pair: (_wall(pair[0].created_at), str(pair[0].id)))
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`python -m app.workflows.arbiter --dry-run` — список задач, которые арбитр закроет; `--apply` — закрыть их сейчас
+    (то же, что проход воркера: событие журнала на каждую, открыть заново может администратор)."""
+    import argparse
+    import os
+    import sys
+
+    from app.shared.clock import moscow_now
+
+    parser = argparse.ArgumentParser(description="Закрыть задачи, дело по которым сделано. Сначала --dry-run.")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true", help="только показать, что будет закрыто")
+    mode.add_argument("--apply", action="store_true", help="закрыть (с событием журнала на каждую задачу)")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    url = os.getenv("ERP_DATABASE_URL", "").strip()
+    if not url:
+        print("Задайте ERP_DATABASE_URL (та же база, что у приложения)", file=sys.stderr)
+        return 2
+    from app.database import build_engine
+
+    engine = build_engine(url)
+    try:
+        sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+        print(preview(sessions))
+        if args.apply:
+            print(f"Закрыто: {close_followed_up(moscow_now(), sessions)}")
+    finally:
+        engine.dispose()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
