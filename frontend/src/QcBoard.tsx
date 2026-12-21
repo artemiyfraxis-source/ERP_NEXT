@@ -231,7 +231,7 @@ export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = fa
           <td className="num tabular"><Count value={project.counts.waiting} /></td>
           <td className="num tabular"><Count value={project.counts.rework} tone="tone-warn" /></td>
           <td className="num tabular" title={project.shop ? `в т.ч. брак цеха ${project.shop} шт — ждёт решения` : undefined}>
-            <Count value={project.counts.rejected} tone="tone-danger" />{project.shop ? <small className="muted"> в т.ч. цех {project.shop}</small> : null}</td>
+            <Count value={project.counts.rejected} tone="tone-danger" /></td>
           <td className="num tabular"><Count value={project.counts.accepted} tone="tone-ok" /></td>
           <td className="tabular">{formatMoment(project.last_handed_at) || "—"}</td>
           <td className="act"><button type="button" className="primary small" onClick={(event) => { event.stopPropagation(); open(); }}>Открыть</button></td>

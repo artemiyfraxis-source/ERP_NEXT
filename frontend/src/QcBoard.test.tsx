@@ -222,6 +222,6 @@ it("counts pending shop rejects into «Брак» and says so", () => {
   show({ board: { ...board, projects: [{ ...calm, counts: counts({ items: 6, waiting: 4, rejected: 2 }), shop: 2 }] } });
   const row = screen.getByRole("row", { name: "713К.4" });
   const cell = within(row).getAllByRole("cell")[7];
-  expect(cell).toHaveTextContent("2 в т.ч. цех 2");
+  expect(cell).toHaveTextContent(/^2$/);   // одно число в ячейке, «в т.ч. цех» — подсказкой
   expect(cell).toHaveAttribute("title", "в т.ч. брак цеха 2 шт — ждёт решения");
 });
