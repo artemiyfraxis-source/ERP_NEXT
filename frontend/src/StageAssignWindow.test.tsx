@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProductionOperation, ProductionOperator, ProductionTask } from "./api";
 import { StageAssignWindow, weekLoadSeconds } from "./StageAssignWindow";
 
@@ -36,7 +36,10 @@ function open(mutate = vi.fn(async (_key: string, run: () => Promise<unknown>) =
   return { mutate, close };
 }
 
-afterEach(() => { assign.mockReset(); });
+// Окно считает «эту неделю» от текущей даты, а данные теста лежат в неделе 14–20.12.2026: часы закреплены,
+// подменяется только Date — таймеры остаются настоящими, иначе findBy* не дождётся.
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-12-16T10:00:00+03:00")); });
+afterEach(() => { assign.mockReset(); vi.useRealTimers(); });
 
 it("opens as a window named after the stage with every person on one line next to their checkbox", async () => {
   assign.mockResolvedValue(plan());
