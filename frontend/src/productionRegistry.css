@@ -43,7 +43,7 @@
   .reg-check input { width: 20px; height: 20px; }
   .registry-page .page-head .reg-view button { min-height: 40px; }
 }
-.reg-passport { display: inline-flex; gap: 8px; align-items: baseline; white-space: nowrap; }
+.reg-passport { display: inline-flex; gap: 8px; align-items: center; white-space: nowrap; }
 .reg-passport .link-button { padding: 0; }
 
 /* Методики ОТК: список документов слева, текст с оглавлением справа. */
@@ -112,12 +112,13 @@
 .reg-plan-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 8px; font-size: 13px; }
 .reg-plan-bar .seg-tabs { margin: 0 0 0 auto; padding: 2px; }
 .reg-plan-bar .seg-tabs button { padding: 4px 10px; }
-.reg-plan td { vertical-align: top; white-space: nowrap; }
-.reg-plan td.reg-plan-text { white-space: normal; }
+.reg-card .reg-plan td { vertical-align: top; white-space: nowrap; }
+.reg-card .reg-plan td.reg-plan-text { white-space: normal; }
+.reg-card .reg-plan-docs a { white-space: nowrap; }
 .reg-plan .reg-cut { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reg-plan td:nth-child(3) { max-width: 520px; }
-.reg-plan td:nth-child(4) { max-width: 320px; }
-.reg-plan td:nth-child(5) { max-width: 280px; }
+.reg-plan td:nth-child(3) { max-width: 400px; }
+.reg-plan td:nth-child(4) { max-width: 240px; }
+.reg-plan td:nth-child(5) { max-width: 200px; }
 .reg-plan.full td:nth-child(3) { min-width: 420px; }
 .reg-criteria { margin: 0; padding-left: 16px; display: grid; gap: 2px; }
 .reg-plan-vswr { margin: 12px 0 0; }
@@ -125,6 +126,8 @@
 .reg-card-tools { margin: 8px 0 0; font-size: 13px; }
 @media (pointer: coarse) {
   .reg-card .reg-card-statuses button, .reg-plan-bar .seg-tabs button { min-height: 40px; }
+  /* «PDF» / «Открыть» паспорта — цель касания 40 px, текст по центру строки. */
+  .reg-passport .link-button { display: inline-flex; align-items: center; min-height: 40px; }
 }
 
 /* Архивный номер: изделия в ОТК нет, строка ничего не открывает. */

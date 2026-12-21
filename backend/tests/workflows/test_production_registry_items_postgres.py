@@ -295,3 +295,45 @@ def test_a_page_of_100_items_of_100_tasks_reads_each_etk_once_and_a_bounded_numb
     print(f"\n/registry/items: 100 items of 100 tasks — {statements} SQL statements, {spent * 1000:.0f} ms ({api.db.dialect.name})")
     # Постоянная часть + не больше 9 запросов на задание, чью ЭТК читает правило удержания (`withheld_serials`, по заданию).
     assert statements <= 40 + 9 * len(reads), statements
+
+
+def test_kb_card_reads_each_etk_once_and_answers_the_passport_like_the_item_list(api, monkeypatch):
+    """Карточка КБ на несколько заданий (REG-CARD): ЭТК задания читается не больше раза за запрос и только у заданий, чьим
+    изделиям страницы нужен ответ «ждёт ли паспорт» (решение ОТК без паспорта), — не у каждого задания КБ; состояние паспорта
+    и статус строк — те же, что у списка «По изделиям» (одно правило, `_set_passport_states`). Поиск карточки — по всем
+    изделиям КБ на сервере."""
+    with Session(api.db) as session:
+        inspector = _inspector(session)
+        tasks = [_task(session, f"ПЗ-09{n}", "КБ9", "Запущено", ["В работе"] * 3, first_k=1 + 3 * n) for n in range(4)]
+        _accept(session, tasks[0][0], inspector)   # принят ОТК, своего замера нет, а задание мерят: ждёт замера
+        _measure(session, tasks[0][1], inspector)
+        _accept(session, tasks[1][1], inspector)
+        _measure(session, tasks[1][1], inspector)  # принят и замер годен: паспорт можно выпустить
+        session.commit()
+    reads: Counter = Counter()
+    original = qc_items_api._task_etk
+    monkeypatch.setattr(qc_items_api, "_task_etk", lambda techcards, task: (reads.update([task.id]), original(techcards, task))[1])
+    api.statements.clear()
+    card = api.card("КБ9", limit=200)
+    statements = len(api.statements)
+    assert len(card["rows"]) == card["shown"] == 12
+    assert max(reads.values()) == 1 and len(reads) <= 2, reads   # задания с решением ОТК; без решения ЭТК не читается
+    by_number = {row["factory_number"]: row for row in card["rows"]}
+    assert (by_number["FRX.831К.1.КБ9.1"]["passport_state"], bool(by_number["FRX.831К.1.КБ9.1"]["vswr_gap"])) == ("waiting", True)
+    assert by_number["FRX.831К.1.КБ9.5"]["passport_state"] == "ready"
+    assert {row["passport_state"] for number, row in by_number.items() if number not in ("FRX.831К.1.КБ9.1", "FRX.831К.1.КБ9.5")} == {None}
+    flat = {row["factory_number"]: row for row in api.items(q="ПЗ-09", limit=100)["rows"]}
+    assert set(flat) == set(by_number)
+    for number, row in by_number.items():
+        _same(flat[number], row)
+    # Строк больше на задание — запросов столько же: подробности строк кусками по IN.
+    with Session(api.db) as session:
+        _task(session, "ПЗ-0950", "КБ9", "Запущено", ["В работе"] * 30, first_k=100)
+        session.commit()
+    api.statements.clear()
+    assert len(api.card("КБ9", limit=200)["rows"]) == 42
+    assert len(api.statements) <= statements + 2, (statements, len(api.statements))
+    # Поиск карточки — по всем изделиям КБ (номер со второй страницы), не по загруженным строкам.
+    found = api.card("КБ9", q="КБ9.129", limit=5)
+    assert [row["factory_number"] for row in found["rows"]] == ["FRX.831К.1.КБ9.129"] and found["shown"] == 1
+    assert found["items"] == 42   # шапка — вся КБ

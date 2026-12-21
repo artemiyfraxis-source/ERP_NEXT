@@ -287,7 +287,8 @@ export function GoodsFacts({ goods }: { goods: RegistryGoods | null }) {
       <Fact term="Принято складом"><span className="tnum">{counter(goods.accepted)}</span></Fact>
       <Fact term="Упаковано"><span className="tnum">{counter(goods.packed)}</span></Fact>
       <Fact term="Отгружено"><span className="tnum">{counter(goods.sent)}</span></Fact>
-      {goods.sent > 0 && <Fact term="Последняя отгрузка"><span className="tnum">{goods.shipped_at ? formatDay(goods.shipped_at) : "даты нет"}</span></Fact>}
+      {goods.sent > 0 && <Fact term="Последняя отгрузка" title={goods.shipped_at ? undefined : "Даты отгрузки в журнале склада нет"}>
+        {goods.shipped_at ? <span className="tnum">{formatDay(goods.shipped_at)}</span> : empty}</Fact>}
       <Fact term="Состояние">{goods.state}</Fact>
     </> : <span className="muted">эту КБ не вёл</span>}
   </div>;
