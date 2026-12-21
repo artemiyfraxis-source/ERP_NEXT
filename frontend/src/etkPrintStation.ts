@@ -5,6 +5,7 @@
 // монохромном лазерном принтере: цвет проводов — словом рядом с образцом, измеряемые нормы — жирным и рамкой, шрифт не
 // светлее 55 % чёрного.
 import type { ProjectTechcard, TechcardRevision } from "./api";
+import { ARCHIVED_OPERATION_MARK, isArchivedOperation } from "./archivedRefs";
 import { coreBackground } from "./CableCoreColors";
 import { etkFigure } from "./etkDraw";
 import { etkGroupColumns, etkGroupEnds, etkGroupTitleTail } from "./etkFigOps";
@@ -30,6 +31,8 @@ export type EtkStationPrintOptions = {
   pfArt?: (position: number) => string;
   /** Только эти номера операций (позиции в карте); нет — все. */
   positions?: number[];
+  /** Коды операций в архиве (`codeKey`): лист такой операции говорит «операция в архиве». */
+  archived?: ReadonlySet<string>;
 };
 
 function esc(value: unknown): string {
@@ -209,7 +212,7 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
   const foot = `<div class="foot"><span>${esc(etkDocumentDesignation(kit, number))} · полный текст по СТО, дефекты и ссылки на нормы — в комплекте ТД</span>` +
     `<span>${date ? `ред. ${esc(revision)} от ${esc(date)} · ` : ""}напечатано ${esc(printedOn)}</span></div>`;
   const body = `<h1>${number}. ${esc(label)}</h1>` +
-    `<p class="meta"><span>операция ${number} из ${operations.length}</span>${pf ? `<span>${esc(pf)}</span>` : ""}${time.missing ? `<span>время: ${GAP}</span>` : `<b>${esc(time.text)}</b>`}</p>` +
+    `<p class="meta"><span>операция ${number} из ${operations.length}</span>${options.archived && isArchivedOperation(operation, options.archived) ? `<b>${ARCHIVED_OPERATION_MARK}</b>` : ""}${pf ? `<span>${esc(pf)}</span>` : ""}${time.missing ? `<span>время: ${GAP}</span>` : `<b>${esc(time.text)}</b>`}</p>` +
     (figure || own ? `<div class="fig">${figure}${own}</div>` : "") +
     (numbers || pins ? `<div class="pair${numbers && pins ? "" : " one"}">${numbers}${pins}</div>` : "") +
     groupHtml(operation) +

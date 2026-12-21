@@ -1488,11 +1488,15 @@ class Shipment:
         )
 
     def set_requested(self, line_id: UUID, quantity: Decimal) -> Shipment:
-        """`shipItemSetQty_`: менеджер передумал — «Заказано» не ниже уже набранного, в любом статусе.
+        """`shipItemSetQty_`: менеджер передумал — «Заказано» не ниже уже набранного, пока отправка не уехала.
 
-        Как в SUPPLYMAP, статус не проверяется: «Заказано» не двигает склад ГП (его двигает только набор),
-        поэтому правка закрытой или отменённой отправки регистр остатка не ломает.
+        Уехавшая, закрытая и отменённая отправка — история: «Заказано» в ней не меняется (INT-CARD, 21.12.2026; раньше
+        запрет держал только экран). Выше заказа клиента «Заказано» по-прежнему не проверяется — отдельная задача.
         """
+        if self.status in {ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED}:
+            raise ShippingValidationError("Отправка уже отгружена — «Заказано» не меняется")
+        if self.status == ShipmentStatus.CANCELLED:
+            raise ShippingValidationError("Отправка отменена — «Заказано» не меняется")
         amount = _round2(Decimal(quantity))
         if not amount.is_finite() or amount <= 0:
             raise ShippingValidationError("Количество должно быть больше нуля")

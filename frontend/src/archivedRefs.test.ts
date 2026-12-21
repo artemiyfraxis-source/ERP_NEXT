@@ -11,7 +11,7 @@ const refs = () => ({
 
 it("reads archived templates and rows into one set", () => {
   const set = archivedSetOf([{ id: "t2", code: "OLD_OP", archived: true }], [{ archived: true, fields: { opNumber: "ROW_ONLY" } }, { fields: { opNumber: "LIVE" } }]);
-  expect(set).toEqual({ templateIds: ["t2"], codes: ["old_op", "row_only"] });
+  expect(set).toEqual({ templateIds: ["t2"], names: { t2: "OLD_OP" }, codes: ["old_op", "row_only"] });
 });
 
 it("a new build never picks an archived operation", () => {

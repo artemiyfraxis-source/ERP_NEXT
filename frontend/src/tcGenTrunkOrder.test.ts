@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { addEndpoint, complexByHand, GEN_RULES_, GEN_RULES_TUT_LONG_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type Tmpl } from "./tcGenLogic";
+import { addEndpoint, complexByHand, GEN_RULES_SHEETS_, GEN_RULES_TUT_LONG_, initState, makeGen, updateEndpoint, type Comp, type GenData, type GenState, type Tmpl } from "./tcGenLogic";
 import { assignPinJoined } from "./tcGenSplices";
 import { laceDefault_ } from "./tcGenTrunk";
 
@@ -47,7 +47,7 @@ function form(v: Variant = {}): GenState {
   if (v.bHousing) S = updateEndpoint(D, S, bs[0].id, { housingParts: [{ art: "Корпус РШ-К", role: "housing", end: "" }] } as never);
   S = { ...S, wrap: { enabled: true, slots: S.wrap.slots.map((slot, i) => (i === 0 ? { mat: "k3", kind: "braid" as const, len: v.trunkLen ?? "1600", where: "trunk" as const } : { ...slot, mat: "" })) } };
   S = { ...S, lace: { ...laceDefault_(), end: "sideB", places: "1" } };
-  return { ...S, genRules: GEN_RULES_ };
+  return { ...S, genRules: GEN_RULES_SHEETS_ };  // правила 5 (листы G5); справочник без INS_TUT_long — правила 6 сюда не нужны
 }
 const keys = (S: GenState) => makeGen(D, S).getActiveOps().map((o) => o.opKey);
 const at = (list: string[], re: RegExp) => list.findIndex((k) => re.test(k));

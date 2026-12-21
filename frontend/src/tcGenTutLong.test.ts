@@ -64,7 +64,7 @@ const byKey = (ops: Op[], key: string) => ops.find((o) => o.opKey === key)!;
 
 describe("правила 4: длинная трубка — своя карта", () => {
   it("версии: правила 4 включают правила 3", () => {
-    expect([GEN_RULES_, GEN_RULES_GROUPS_, GEN_RULES_TUT_LONG_]).toEqual([5, 3, 4]);
+    expect([GEN_RULES_, GEN_RULES_GROUPS_, GEN_RULES_TUT_LONG_]).toEqual([6, 3, 4]);
   });
 
   it("трубка ПВХ на ствол: INS_TUT_long, время не «не задано» — считает ЭТК по длине трубки", () => {

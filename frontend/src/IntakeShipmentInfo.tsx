@@ -2,7 +2,9 @@ import { useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, shippingApi, shippingFailureText } from "./api";
 import { CARRIERS, isPickupShipment, needsTrack, termsText } from "./carriers";
 import { EditSection } from "./EditSection";
-import { formatDay } from "./format";
+import { formatDay, formatNumber } from "./format";
+import { daysUntil } from "./productionGraph";
+import { overdue } from "./ShipmentCard";
 import { InlineField } from "./InlineField";
 import type { DispatchShipment } from "./productionIntakeApi";
 import { DASH, UPD_TYPES, attachUpdFile, gapCodes, updLabel } from "./ShipmentData";
@@ -17,6 +19,21 @@ import { editableKeys, PartialSaveError, saveShipment, storedValue, type DraftKe
    После отгрузки шапка — только «Исправить историю…» (руководитель), документы — дополнить. */
 
 const dash = <span className="muted">—</span>;
+
+/** Срок с пометкой (прежняя шапка «Действия…», INT-CARD): «24.12.2026 · просрочено на 3 дн.»; срок раньше заведения
+ *  отправки — «проверьте дату» (похоже на опечатку). Просрочено — пока отправка не уехала. */
+function DeadlineText({ shipment }: { shipment: DispatchShipment }) {
+  const day = shipment.deadline;
+  if (!day) return null;
+  const late = overdue(shipment);
+  const behind = late ? Math.max(1, -daysUntil(day)) : 0;
+  const since = String(shipment.created_at ?? "").slice(0, 10);
+  const odd = late && Boolean(since) && day < since;
+  return <>{formatDay(day)}{late && <span className="tone-danger" title={odd ? `Срок раньше даты заведения ${formatDay(since)} — похоже на опечатку в дате` : undefined}>
+    {odd ? " · проверьте дату" : ` · просрочено на ${behind} дн.`}</span>}</>;
+}
+const readOnly = (label: string, value: ReactNode) => <div className="intake-field"><span className="intake-field-label">{label}</span>
+  <span className="intake-field-value" data-label={label}>{value}</span></div>;
 const TERMS_OPTIONS: Array<readonly [string, string]> = [["", "не выбран"], ["САМОВЫВОЗ", "Самовывоз"], ["ДОСТАВКА ТК", "Доставка ТК"]];
 const CARRIER_OPTIONS: Array<readonly [string, string]> = [["", "не выбран"], ...CARRIERS.map((name) => [name, name] as const)];
 
@@ -58,6 +75,7 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
   const [fileError, setFileError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const historical = ["Отгружена", "Закрыта"].includes(shipment.status);
+  const places = shipment.places || shipment.boxes?.length || 0;
   const pickup = isPickupShipment(shipment);
   const noUpd = shipment.upd_type === "БЕЗ УПД";
 
@@ -169,6 +187,9 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
           {field("track_number", "Трек-номер", { wide: true, dataLabel: "Трек", display: trackDisplay, editable: can("track_number") && (needsTrack(shipment) || Boolean(track)),
             maxLength: 40,
             after: track ? <>{trackWarn && <small className="tone-warn" role="status" title={trackWarn}>проверьте трек</small>}<CopyButton text={track} label="трек-номер" /></> : null })}
+          {/* Места и вес (прежняя шапка «Действия…»): считаются при упаковке, здесь — только для чтения. */}
+          {places > 0 && readOnly("Мест", formatNumber(places))}
+          {places > 0 && readOnly("Вес брутто, кг", (shipment.weight ?? "").trim() || dash)}
         </div>
       </EditSection>
       <EditSection scope={shipment.id} title="Получатель" editable={any(recipientKeys)} values={values(recipientKeys)} onSave={save} extra={historyButton}>
@@ -181,7 +202,8 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
       </EditSection>
     <EditSection scope={shipment.id} title="Срок и комментарии" className="intake-panel intake-strip-section" editable={any(stripKeys)} values={values(stripKeys)} onSave={save}>
       <div className="intake-strip">
-        {field("deadline", "Срок", { kind: "date", display: shipment.deadline ? formatDay(shipment.deadline) : undefined })}
+        {field("deadline", "Срок", { kind: "date", display: shipment.deadline ? <DeadlineText shipment={shipment} /> : undefined })}
+        {shipment.packed_at && readOnly("Упакована", formatDay(shipment.packed_at))}
         {historical && <div className="intake-field"><span className="intake-field-label">Отгружена</span><span className="intake-field-value" data-label="Отгружена">
           {shipment.shipped_at ? formatDay(shipment.shipped_at) : dash}</span></div>}
         {field("note", "Комментарий для склада", { kind: "textarea", maxLength: 5000, dataLabel: "Комментарий для склада" })}

@@ -37,7 +37,8 @@ from app.workflows.project_registry import PlanSnapshotProjectRegistry
 
 # Как и у трека проекта: у модулей нет выборки «по человеку», фильтр идёт после чтения (limit=10_000 у `kitset_facts`).
 _LIMIT = 10_000
-# Сколько записей показывает список в карточке; всего записей — в `count`.
+# Сколько заявок показывает список в карточке; всего записей — в `count`. Задачи — все (SH-10): их видно окном
+# «Все задачи» и закрывают отмеченными.
 LIST_LIMIT = 10
 
 ROLE_EXECUTOR = "Исполнитель"
@@ -221,10 +222,11 @@ def _read_requests(uow, user_id: UUID) -> _Own:
 
 
 def _read_tasks(uow, sections: frozenset[str], closed: frozenset[str] = frozenset()) -> dict[str, Any]:
-    """Открытые задачи модулям, новые сверху (SHELL-14: первые десять — то, что пришло последним, а не очередь с
-    октября). Задача адресована модулю, а не человеку, поэтому в карточке те, чей раздел человек правит; задачи
-    проектов, закрытых в реестре, не показываются — по ним делать нечего. Закрыть задачу руками
-    (POST /api/project-tasks/{id}/close) может тот, кто правит её раздел, — в своей карточке это все её задачи."""
+    """Открытые задачи модулям, новые сверху (SHELL-14), все (SH-10: «Показаны последние 10 из 114» прятали
+    остальные — карточка показывает первые, окно «Все задачи» — все). Задача адресована модулю, а не человеку, поэтому
+    в карточке те, чей раздел человек правит; задачи проектов, закрытых в реестре, не показываются — по ним делать
+    нечего. Закрыть задачу руками (POST /api/project-tasks/{id}/close) может тот, кто правит её раздел, — в своей
+    карточке это все её задачи."""
     mine = [
         task for task in uow.project_tasks.list(status="open", limit=_LIMIT)
         if task.module in sections and normalize_project_number(task.project) not in closed
@@ -234,7 +236,7 @@ def _read_tasks(uow, sections: frozenset[str], closed: frozenset[str] = frozense
         "id": str(task.id), "project": task.project, "item_index": _text(task.item_index), "module": task.module,
         "module_label": task_module_label(task.module), "kind": task.kind, "title": task.title,
         "created_at": task.created_at.isoformat(),
-    } for task in mine[:LIST_LIMIT]]}
+    } for task in mine]}
 
 
 # ── Сборка ───────────────────────────────────────────────────────────────

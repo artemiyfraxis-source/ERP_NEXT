@@ -419,6 +419,58 @@ describe("доска по стадиям", () => {
     expect(button).toHaveFocus();
   });
 
+  it("INT-12/INT-10: у отгруженной нет «Действия…» — редкие действия в «⋯» окна; «Уже отгружена…» стало «Отметить отгруженной без данных…»", async () => {
+    const admin = { ...base, roles: ["admin"], access_level: "admin", permissions: { shipping: "edit" as const, shipping_goods: "edit" as const } };
+    shipments = SHIPMENTS();
+    await load(admin as Principal);
+    const shipped = cardsIn("Отгружено").find((item) => item.textContent!.includes("533К.11"))!;
+    const shippedMenu = within(shipped).queryByRole("button", { name: /^Ещё действия/ });
+    if (shippedMenu) { fireEvent.click(shippedMenu); expect(within(shipped).queryByRole("menuitem", { name: "Действия…" })).toBeNull(); }
+    const packed = cardsIn("Упаковано").find((item) => item.textContent!.includes("828К."))!;
+    fireEvent.click(within(packed).getByRole("button", { name: /^Ещё действия/ }));
+    expect(within(packed).queryByRole("menuitem", { name: "Уже отгружена…" })).toBeNull();
+    fireEvent.click(within(packed).getByRole("menuitem", { name: "Отметить отгруженной без данных…" }));
+    expect(await screen.findByRole("heading", { name: /^Отметить отгруженной без данных · / })).toBeInTheDocument();
+    cleanup(); stub(); shipments = SHIPMENTS();
+    await load(admin as Principal);
+    fireEvent.click(cardsIn("Отгружено").find((item) => item.textContent!.includes("533К.11"))!);
+    const win = await screen.findByRole("dialog", { name: /^Карточка / });
+    fireEvent.click(within(win).getByRole("button", { name: /^Ещё действия/ }));
+    expect(within(win).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Печать PL", "Печать DN", "Печать этикеток коробов…", "Откатить отгрузку…"]);
+  });
+
+  it("недобор 994, пришло ещё 10 штук: «Набрать 10 шт» в окне — тот же /pick, «Набрано» растёт до 15, недобор 984", async () => {
+    const before = shipment({ status: "Собрана", pl_number: "", dn_number: "", missing_ship: [], missing_data: [],
+      lines: [line({ project: "591К.3", item_index: "КБ1", name: "Жгут", requested: "999", picked: "5", shortage: "994" })] });
+    shipments = [before];
+    // На складе по КБ1: принято 15, в отправки взято 5 — свободно 10.
+    intakeRows = [row({ accepted: "15", packed: "5", pack_permission_remaining: "0" })];
+    stub();
+    const base = (globalThis.fetch as unknown as { getMockImplementation: () => (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> }).getMockImplementation();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/pick")) {
+        calls.push({ url: String(input), method: "POST", body: JSON.parse(String(init?.body)) });
+        shipments = [{ ...before, version: 4, lines: [line({ project: "591К.3", item_index: "КБ1", name: "Жгут", requested: "999", picked: "15", shortage: "984" })] }];
+        intakeRows = [row({ accepted: "15", packed: "15", pack_permission_remaining: "0" })];
+        return json({ shipment: shipments[0] });
+      }
+      return base(input, init);
+    }));
+    window.history.replaceState({}, "", "/?shipment=s1");
+    await load(warehouse);
+    const win = await screen.findByRole("dialog", { name: /^Карточка / });
+    expect(within(win).getByRole("button", { name: /Позиции \(1\)/ })).toHaveTextContent("недобор 994 шт");
+    fireEvent.click(within(win).getByRole("button", { name: "Набрать до 10\u00a0шт" }));
+    await waitFor(() => expect(writes()).toEqual([{ url: "/api/shipping/shipments/s1/pick", method: "POST", body: { version: 3 } }]));
+    const after = await screen.findByRole("dialog", { name: /^Карточка / });
+    await waitFor(() => expect(within(after).getByRole("button", { name: /Позиции \(1\)/ })).toHaveTextContent("недобор 984 шт"));
+    const kb = within(after).getByRole("cell", { name: "КБ1" }).closest("tr")!;
+    expect(within(kb).getByText("15 шт")).toBeInTheDocument();
+    expect(within(kb).getByText("984 шт")).toHaveClass("tone-warn");
+    expect(within(after).getByRole("status")).toHaveTextContent("Набрано 10 шт из 10 шт");
+    expect(within(after).queryByRole("button", { name: /^Набрать до/ })).toBeNull();
+  });
+
   it("ни прогноза, ни срока: ни на карточках «Производства», ни в окне карточки", async () => {
     forecast = { "591К.3": { ready: "2026-11-20", status: "не успевает", slack_days: -8 } };
     await load();

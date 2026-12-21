@@ -14,7 +14,11 @@
    отгрузку»). Дело уже сделано к моменту обработки (задание запущено раньше) — задачи нет.
 3. `close_followed_up` (таймер воркера) закрывает открытые задачи, дело по которым сделано: задание цеха запущено →
    «Поставить в план» и «Задание можно запускать»; отправка с этой позицией ГП оформлена → «Оформить отгрузку».
-   Каждое закрытие пишет событие журнала с правилом и заданием. Остальное закрывают руками
+   Дело закрыто и тогда, когда делать уже нечего (SH-10, 18.12.2026: в карточке висело 114 задач): КБ принята на склад
+   ГП целиком → план и запуск; вся принятая ГП КБ уже набрана в отправки или весь остаток ждёт набора в открытых
+   заявках → отгрузка. Эти правила обратимы без нового события (отмена заявки, откат приёмки или отгрузки, дозаказ):
+   закрытую ими задачу проход открывает заново, когда условие пропало (`reopen_candidates`, своё событие журнала —
+   не «открыто человеком», от автозакрытия не защищает). Каждое закрытие пишет событие журнала с правилом и заданием. Остальное закрывают руками
    (POST /api/project-tasks/{id}/close); ошибочное закрытие плана/запуска администратор отменяет (…/reopen).
 
 Цеховые уведомления (`NOTICES`) идут тем же ходом, но вместо задачи кладут в outbox `notification.requested` по одному
@@ -28,8 +32,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid5
 
@@ -38,8 +43,15 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.modules.fulfillment.domain import project_of
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository
-from app.modules.operations.domain import ARBITER_NAME, TASK_CLOSED_EVENT, TASK_REOPENED_EVENT, ProjectTask
-from app.modules.operations.infrastructure import SqlAlchemyProjectTaskRepository
+from app.modules.operations.domain import (
+    ARBITER_NAME,
+    TASK_CLOSED_EVENT,
+    TASK_REOPENED_EVENT,
+    ProjectTask,
+    ProjectTaskError,
+    ProjectTaskStatus,
+)
+from app.modules.operations.infrastructure import ProjectTaskRow, SqlAlchemyProjectTaskRepository
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import (
     ProductionBoxRow,
@@ -52,7 +64,12 @@ from app.modules.production.launchable import route_from_document, stage_name
 from app.modules.production.plan import kit_key_from_purpose, normalize_project_number
 from app.modules.production.traceability import TAKEABLE_BOX, BoxStatus
 from app.modules.shipping.domain import ShipmentStatus
-from app.modules.shipping.infrastructure import ShipmentLineRow, ShipmentRow, SqlAlchemyFinishedGoodsRepository
+from app.modules.shipping.infrastructure import (
+    FinishedGoodRow,
+    ShipmentLineRow,
+    ShipmentRow,
+    SqlAlchemyFinishedGoodsRepository,
+)
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import MOSCOW
@@ -186,6 +203,7 @@ class _Launched:
     card: UUID | None  # техкарта, по которой запущено
     running: bool  # «Запущено» (не выполнено и не отменено)
     at: datetime  # `_wall`
+    finished: datetime | None = None  # «Выполнено» — когда (`_wall`); у незакрытого None
 
 
 def _production_tasks(session: Session, tasks: Sequence[ProjectTask], *earlier: Any) -> list[_Launched]:
@@ -195,11 +213,12 @@ def _production_tasks(session: Session, tasks: Sequence[ProjectTask], *earlier: 
     subjects = [task.subject_id for task in tasks if task.subject_id is not None]
     return [
         _Launched(job_id, number, normalize_project_number(project), item, kit, card,
-                  status == ProductionStatus.RUNNING.value, _wall(created_at))
-        for job_id, number, project, item, kit, card, status, created_at in session.execute(
+                  status == ProductionStatus.RUNNING.value, _wall(created_at),
+                  _wall(finished_at) if finished_at is not None else None)
+        for job_id, number, project, item, kit, card, status, created_at, finished_at in session.execute(
             select(ProductionTaskRow.id, ProductionTaskRow.number, ProductionTaskRow.project, ProductionTaskRow.item,
                    ProductionTaskRow.fulfillment_request_id, ProductionTaskRow.techcard_id, ProductionTaskRow.status,
-                   ProductionTaskRow.created_at)
+                   ProductionTaskRow.created_at, ProductionTaskRow.finished_at)
             .where(
                 ProductionTaskRow.status != ProductionStatus.CANCELLED.value,
                 or_(ProductionTaskRow.fulfillment_request_id.in_(subjects), ProductionTaskRow.techcard_id.in_(subjects),
@@ -233,6 +252,63 @@ def _first(
     return done
 
 
+@dataclass(frozen=True)
+class _Kb:
+    """Позиция склада ГП по КБ: заказано, принято, набрано в отправки (`shipped`)."""
+
+    ordered: Decimal
+    accepted: Decimal
+    picked: Decimal
+
+
+def _kb_goods(session: Session, tasks: Sequence[ProjectTask]) -> dict[tuple[str, str], _Kb]:
+    """Позиции ГП по (проект, КБ) задач — одна на КБ (`ux_finished_goods_project_item`). Проект с обеих сторон —
+    `normalize_project_number` (у позиции — её `project_key`, у строк мимо ORM без ключа — по `project`), КБ — `_item`:
+    «708K.4 кб1» в задаче и «708К.4 КБ1» у позиции — одна КБ, а не тихий пропуск."""
+    wanted = {(normalize_project_number(task.project), _item(task.item_index)) for task in tasks if task.item_index}
+    if not wanted:
+        return {}
+    found: dict[tuple[str, str], _Kb] = {}
+    for project, item_index, ordered, accepted, picked in session.execute(
+        select(FinishedGoodRow.project, FinishedGoodRow.item_index, FinishedGoodRow.ordered, FinishedGoodRow.accepted,
+               FinishedGoodRow.shipped)
+        .where(or_(FinishedGoodRow.project_key.in_(sorted({project for project, _item_index in wanted})),
+                   FinishedGoodRow.project_key.is_(None)))
+    ):
+        key = (normalize_project_number(project), _item(item_index))
+        if key in wanted:
+            found[key] = _Kb(Decimal(ordered), Decimal(accepted), Decimal(picked))
+    return found
+
+
+def _kb_made(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
+    """КБ принята на склад ГП целиком (принято не меньше заказанного): планировать и запускать по ней нечего. Правило
+    стоит только у «Поставить в план» и «Задание можно запускать» (других видов задач у арбитра нет); дозаказ (растёт
+    «заказано») или откат приёмки делают его ложным — закрытую им задачу арбитр открывает заново (`reopen_candidates`)."""
+    goods = _kb_goods(session, tasks)
+    done: dict[UUID, Followup] = {}
+    for task in tasks:
+        kb = goods.get((normalize_project_number(task.project), _item(task.item_index)))
+        if kb is not None and kb.ordered > 0 and kb.accepted >= kb.ordered:
+            done[task.id] = Followup(
+                "kb_made", f"КБ принята на склад ГП целиком: {_count(kb.accepted)} из {_count(kb.ordered)}")
+    return done
+
+
+def _with(*checks: Callable[[Session, Sequence[ProjectTask]], dict[UUID, Followup]]):
+    """Несколько признаков «дело сделано» по порядку: у задачи — первый сработавший."""
+    def done(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
+        found: dict[UUID, Followup] = {}
+        left = list(tasks)
+        for check in checks:
+            if not left:
+                break
+            found.update(check(session, left))
+            left = [task for task in left if task.id not in found]
+        return found
+    return done
+
+
 def _launched_for_item(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
     """«Поставить в план»: запущено задание цеха по этой техкарте (когда угодно) — или по проекту и КБ после её выдачи.
 
@@ -246,14 +322,27 @@ def _launched_for_item(session: Session, tasks: Sequence[ProjectTask]) -> dict[U
     ))
 
 
+def _ran_at_issue(row: _Launched, task: ProjectTask) -> bool:
+    """Задание без комплекта по КБ, запущенное до выдачи и выполненное уже после неё: при выдаче оно шло.
+
+    Связи «задача → задание» в данных нет: задача запуска знает только комплект (`subject_id`), а у задания без
+    комплекта его нет. Поэтому правило берёт задание той же КБ, которое шло в момент выдачи, — другая партия той же
+    КБ, шедшая в тот же момент, тоже подойдёт (сказано в PR)."""
+    return (row.kit is None and not row.running and row.finished is not None
+            and row.finished >= _wall(task.created_at) and _same_kb(row, task))
+
+
 def _launched_for_kit(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
     """«Задание можно запускать»: задание запущено по этому комплекту — или по проекту и КБ после выдачи комплекта —
-    или ещё идёт задание по проекту и КБ, запущенное ДО выдачи без комплекта (владелец: запустили, не дожидаясь
-    комплекта, комплект выдали следом). Задание другого комплекта, запущенное раньше, не считается: второй комплект —
-    вторая партия (ветка arbiter-close-1210)."""
+    или задание по проекту и КБ, запущенное ДО выдачи без комплекта, шло при выдаче (ещё идёт или выполнено после неё;
+    владелец: запустили, не дожидаясь комплекта, комплект выдали следом). Задание без комплекта, выполненное ещё до
+    выдачи, и задание другого комплекта не считаются: второй комплект — вторая партия (ветка arbiter-close-1210).
+    SH-10: раньше правило требовало «ещё идёт», и задача, чьё задание успели закрыть до прохода арбитра, висела всегда."""
+    since = min((task.created_at for task in tasks), key=_wall)
     rows = _production_tasks(
         session, tasks,
-        and_(ProductionTaskRow.status == ProductionStatus.RUNNING.value, ProductionTaskRow.fulfillment_request_id.is_(None)),
+        and_(ProductionTaskRow.fulfillment_request_id.is_(None),
+             or_(ProductionTaskRow.status == ProductionStatus.RUNNING.value, ProductionTaskRow.finished_at >= since)),
     )
     return _first(tasks, rows, (
         ("kit_job", "запущено по этому комплекту",
@@ -261,6 +350,7 @@ def _launched_for_kit(session: Session, tasks: Sequence[ProjectTask]) -> dict[UU
         ("job_after", "по КБ запущено после выдачи комплекта", _launched_after),
         ("running_without_kit", "по КБ запущено без комплекта до его выдачи и ещё идёт",
          lambda row, task: row.kit is None and row.running and _same_kb(row, task)),
+        ("done_without_kit", "по КБ запущено без комплекта до его выдачи и выполнено после неё", _ran_at_issue),
     ))
 
 
@@ -329,6 +419,53 @@ def _shipment_drawn_up(session: Session, tasks: Sequence[ProjectTask]) -> dict[U
     }
 
 
+_OPEN_SHIPMENT = (ShipmentStatus.NEW.value, ShipmentStatus.ASSEMBLED.value, ShipmentStatus.PACKED.value)
+
+
+def _nothing_to_ship(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
+    """«Оформить отгрузку» без дела (SH-10). Остаток позиции на складе ГП — принято минус набрано в отправки
+    (`accepted − shipped`):
+    - остатка нет — вся принятая ГП уже в отправках (`all_picked`), в том числе набором в отправку, заведённую до задачи;
+    - остаток целиком покрыт открытыми заявками (Новая/Собрана/Упакована) этой позиции, ждущими набора:
+      `accepted − shipped ≤ Σ(requested − picked)` (`awaiting_pick`) — менеджер всё оформил, набирает склад. Заявка на
+      2 при остатке 8 не закрывает: 6 штук никто не оформил. Отменённые и отгруженные заявки не считаются.
+    В причине — номера ждущих заявок в порядке заведения (время, затем номер)."""
+    goods = [task.subject_id for task in tasks if task.subject_id is not None]
+    if not goods:
+        return {}
+    stock = {
+        good_id: (Decimal(accepted), Decimal(shipped)) for good_id, accepted, shipped in session.execute(
+            select(FinishedGoodRow.id, FinishedGoodRow.accepted, FinishedGoodRow.shipped).where(FinishedGoodRow.id.in_(goods))
+        )
+    }
+    waiting: dict[UUID, Decimal] = {}
+    numbers: dict[UUID, list[str]] = {}
+    for good_id, number, requested, picked in session.execute(
+        select(ShipmentLineRow.finished_good_id, ShipmentRow.number, ShipmentLineRow.requested, ShipmentLineRow.picked)
+        .join(ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id)
+        .where(ShipmentLineRow.finished_good_id.in_(goods), ShipmentRow.status.in_(_OPEN_SHIPMENT))
+        .order_by(ShipmentRow.created_at, ShipmentRow.number, ShipmentLineRow.id)
+    ):
+        left = Decimal(requested) - Decimal(picked)
+        if left > 0:
+            waiting[good_id] = waiting.get(good_id, Decimal("0")) + left
+            if number not in numbers.setdefault(good_id, []):
+                numbers[good_id].append(number)
+    done: dict[UUID, Followup] = {}
+    for task in tasks:
+        accepted, shipped = stock.get(task.subject_id, (Decimal("0"), Decimal("0")))
+        if accepted <= 0:
+            continue
+        rest = accepted - shipped
+        if rest <= 0:
+            done[task.id] = Followup("all_picked", "Вся принятая ГП этой позиции уже в отправках")
+        elif waiting.get(task.subject_id, Decimal("0")) >= rest:
+            done[task.id] = Followup(
+                "awaiting_pick",
+                f"Остаток {_count(rest)} ждёт набора в открытых заявках: {', '.join(numbers[task.subject_id])}")
+    return done
+
+
 # ── Правила ──────────────────────────────────────────────────────────────
 
 
@@ -350,9 +487,9 @@ class Rule:
     subject: Callable[[Session, Trigger], Subject | None]
 
 
-PLAN = TaskKind("plan_item", "production", "Поставить в план", _launched_for_item)
-LAUNCH = TaskKind("launch_task", "production", "Задание можно запускать", _launched_for_kit)
-SHIP = TaskKind("ship_goods", "shipping", "Оформить отгрузку", _shipment_drawn_up)
+PLAN = TaskKind("plan_item", "production", "Поставить в план", _with(_launched_for_item, _kb_made))
+LAUNCH = TaskKind("launch_task", "production", "Задание можно запускать", _with(_launched_for_kit, _kb_made))
+SHIP = TaskKind("ship_goods", "shipping", "Оформить отгрузку", _with(_shipment_drawn_up, _nothing_to_ship))
 KINDS: dict[str, TaskKind] = {kind.key: kind for kind in (PLAN, LAUNCH, SHIP)}
 
 RULES: tuple[Rule, ...] = (
@@ -549,9 +686,10 @@ def dispatch_next_trigger(now: datetime, sessions: sessionmaker[Session]) -> Dis
         return Dispatched(message.id, task)
 
 
-def followed_up(session: Session) -> list[tuple[ProjectTask, Followup]]:
-    """Открытые задачи, дело по которым уже сделано, и почему (только чтение). Задачу, которую администратор открыл
-    заново после закрытия арбитром (событие журнала), арбитр больше не закрывает — её закрывают руками."""
+def followed_up(session: Session, only_rule: str | None = None) -> list[tuple[ProjectTask, Followup]]:
+    """Открытые задачи, дело по которым уже сделано, и почему (только чтение). Задачу, которую ЧЕЛОВЕК открыл заново
+    после закрытия арбитром (`TASK_REOPENED_EVENT`), арбитр больше не закрывает — её закрывают руками; открытие самим
+    арбитром (`REOPENED_BY_RULE_EVENT`) такой защиты не даёт. `only_rule` — только задачи этого правила."""
     by_kind: dict[str, list[ProjectTask]] = {}
     for task in SqlAlchemyProjectTaskRepository(session).open_of_kinds(tuple(KINDS)):
         by_kind.setdefault(task.kind, []).append(task)
@@ -567,30 +705,238 @@ def followed_up(session: Session) -> list[tuple[ProjectTask, Followup]]:
         if live:
             done = KINDS[key].done(session, live)
             found.extend((task, done[task.id]) for task in live if task.id in done)
+    return [(task, why) for task, why in found if only_rule is None or why.rule == only_rule]
+
+
+# Правила «делать нечего», которые могут стать ложными без нового события (отмена заявки или отправки, откат
+# отгрузки или приёмки, дозаказ): закрытую ими задачу арбитр сам открывает заново, когда условие пропало.
+REVERSIBLE_RULES = frozenset({"all_picked", "awaiting_pick", "kb_made"})
+REOPENED_BY_RULE_EVENT = "operations.project_task_reopened_by_rule"
+
+
+def reopen_candidates(session: Session, only_rule: str | None = None) -> list[tuple[ProjectTask, str]]:
+    """Закрытые арбитром по обратимому правилу задачи, у которых условие правила (и любого другого правила их вида)
+    больше не выполняется, — с правилом, которым их закрыли (только чтение).
+
+    Скан ограничен: задачи «закрыта арбитром» своих видов → последнее закрытие журнала по правилу из
+    `REVERSIBLE_RULES` → у «Оформить отгрузку» позиция ещё не уехала целиком (отгружено < заказано или набрано < принято)."""
+    ids = list(session.scalars(select(ProjectTaskRow.id).where(
+        ProjectTaskRow.status == ProjectTaskStatus.DONE.value, ProjectTaskRow.closed_by == AUTO_CLOSER,
+        ProjectTaskRow.kind.in_(tuple(KINDS)),
+    )))
+    if not ids:
+        return []
+    last: dict[UUID, tuple[datetime, str]] = {}
+    for task_id, occurred_at, details in session.execute(
+        select(AuditEventRow.aggregate_id, AuditEventRow.occurred_at, AuditEventRow.details).where(
+            AuditEventRow.event_type == TASK_CLOSED_EVENT, AuditEventRow.actor_name == AUTO_CLOSER,
+            AuditEventRow.aggregate_id.in_(ids),
+        )
+    ):
+        rule = str((details or {}).get("rule") or "")
+        if task_id not in last or _wall(occurred_at) >= _wall(last[task_id][0]):
+            last[task_id] = (occurred_at, rule)
+    rules = {task_id: rule for task_id, (_at, rule) in last.items()
+             if rule in REVERSIBLE_RULES and (only_rule is None or rule == only_rule)}
+    if not rules:
+        return []
+    repository = SqlAlchemyProjectTaskRepository(session)
+    tasks = [task for task_id in rules if (task := repository.get(task_id)) is not None]
+    gone = set(session.scalars(select(FinishedGoodRow.id).where(
+        FinishedGoodRow.id.in_([task.subject_id for task in tasks if task.kind == SHIP.key and task.subject_id]),
+        FinishedGoodRow.ordered > 0, FinishedGoodRow.sent >= FinishedGoodRow.ordered,
+        FinishedGoodRow.shipped >= FinishedGoodRow.accepted,
+    )))
+    by_kind: dict[str, list[ProjectTask]] = {}
+    for task in tasks:
+        if not (task.kind == SHIP.key and task.subject_id in gone):
+            by_kind.setdefault(task.kind, []).append(task)
+    found: list[tuple[ProjectTask, str]] = []
+    for key, group in by_kind.items():
+        done = KINDS[key].done(session, group)
+        found.extend((task, rules[task.id]) for task in group if task.id not in done)
     return found
 
 
+@dataclass(frozen=True)
+class PassPlan:
+    """Что сделает проход арбитра: закрыть (задача, почему) и открыть заново (задача, правило закрытия)."""
+
+    close: list[tuple[ProjectTask, Followup]]
+    reopen: list[tuple[ProjectTask, str]]
+
+
+def plan_pass(session: Session, only_rule: str | None = None) -> PassPlan:
+    return PassPlan(followed_up(session, only_rule), reopen_candidates(session, only_rule))
+
+
+def _event_counts(session: Session, event_type: str, ids: list[UUID]) -> dict[UUID, int]:
+    counts: dict[UUID, int] = {}
+    if ids:
+        for task_id in session.scalars(select(AuditEventRow.aggregate_id).where(
+            AuditEventRow.event_type == event_type, AuditEventRow.aggregate_id.in_(ids),
+        )):
+            counts[task_id] = counts.get(task_id, 0) + 1
+    return counts
+
+
+def apply_pass(session: Session, plan: PassPlan, now: datetime) -> tuple[int, int]:
+    """Выполняет ровно этот план в сессии (без фиксации): (закрыто, открыто заново). Id событий — от id задачи и номера
+    круга: первое закрытие — `arbiter-close` (как раньше), после k открытий правилом — `arbiter-close:k`; открытие —
+    `arbiter-reopen:k`. Гонка двух проходов упрётся в первичный ключ журнала."""
+    repository = SqlAlchemyProjectTaskRepository(session)
+    audit = SqlAlchemyAuditRepository(session)
+    rounds = _event_counts(session, REOPENED_BY_RULE_EVENT, [task.id for task, _why in plan.close]
+                           + [task.id for task, _rule in plan.reopen])
+    for task, why in plan.close:
+        k = rounds.get(task.id, 0)
+        repository.save(task.close(now, AUTO_CLOSER))
+        audit.add(AuditEvent(
+            id=uuid5(task.id, "arbiter-close" if k == 0 else f"arbiter-close:{k}"), aggregate_id=task.id,
+            event_type=TASK_CLOSED_EVENT, actor=ARBITER, occurred_at=now,
+            details={
+                "kind": task.kind, "project": task.project, "item_index": task.item_index,
+                "rule": why.rule, "reason": why.reason,
+                **({"job": why.job, "job_id": str(why.job_id)} if why.job_id is not None else {}),
+            },
+        ))
+    for task, rule in plan.reopen:
+        if task.closed_by != AUTO_CLOSER or task.is_open:
+            raise ProjectTaskError(f"Задачу {task.id} арбитр не закрывал — открыть заново нельзя")
+        repository.save(replace(task, status=ProjectTaskStatus.OPEN, closed_at=None, closed_by=""))
+        audit.add(AuditEvent(
+            id=uuid5(task.id, f"arbiter-reopen:{rounds.get(task.id, 0)}"), aggregate_id=task.id,
+            event_type=REOPENED_BY_RULE_EVENT, actor=ARBITER, occurred_at=now,
+            details={
+                "kind": task.kind, "project": task.project, "item_index": task.item_index, "rule": rule,
+                "reason": f"Условие правила {rule} больше не выполняется: дело снова не сделано",
+            },
+        ))
+    return len(plan.close), len(plan.reopen)
+
+
 def close_followed_up(now: datetime, sessions: sessionmaker[Session]) -> int:
-    """Открытые задачи, дело по которым уже сделано, закрывает арбитр; сколько закрыто. Каждое закрытие — событие
-    журнала: кто (арбитр), по какому правилу и какое задание цеха (отправка) его выполнило. Id события — от id задачи:
-    задача закрывается арбитром не больше одного раза (открытую заново он не трогает), гонка двух проходов упрётся в
-    первичный ключ журнала."""
+    """Проход арбитра (таймер воркера): закрывает задачи, дело по которым сделано, и открывает заново закрытые им по
+    обратимому правилу, если условие пропало; сколько изменено. Каждое действие — событие журнала с правилом."""
     with sessions() as session:
-        repository = SqlAlchemyProjectTaskRepository(session)
-        audit = SqlAlchemyAuditRepository(session)
-        closed = 0
-        for task, why in followed_up(session):
-            repository.save(task.close(now, AUTO_CLOSER))
-            audit.add(AuditEvent(
-                id=uuid5(task.id, "arbiter-close"), aggregate_id=task.id, event_type=TASK_CLOSED_EVENT,
-                actor=ARBITER, occurred_at=now,
-                details={
-                    "kind": task.kind, "project": task.project, "item_index": task.item_index,
-                    "rule": why.rule, "reason": why.reason,
-                    **({"job": why.job, "job_id": str(why.job_id)} if why.job_id is not None else {}),
-                },
-            ))
-            closed += 1
-        if closed:
+        closed, reopened = apply_pass(session, plan_pass(session), now)
+        if closed or reopened:
             session.commit()
-        return closed
+        return closed + reopened
+
+
+# ── Команда: что арбитр сделает (прогон на копии базы перед выпуском) ────
+
+
+def _rows(plan: PassPlan) -> list[dict[str, str]]:
+    rows = [
+        {"action": "close", "task_id": str(task.id), "project": task.project, "item_index": task.item_index,
+         "kind": task.kind, "title": task.title, "rule": why.rule, "reason": why.reason,
+         "created": f"{_wall(task.created_at):%d.%m.%Y}"}
+        for task, why in plan.close
+    ] + [
+        {"action": "reopen", "task_id": str(task.id), "project": task.project, "item_index": task.item_index,
+         "kind": task.kind, "title": task.title, "rule": rule, "reason": "условие правила больше не выполняется",
+         "created": f"{_wall(task.created_at):%d.%m.%Y}"}
+        for task, rule in plan.reopen
+    ]
+    return sorted(rows, key=lambda row: (row["action"], row["kind"], row["rule"], row["project"], row["item_index"], row["task_id"]))
+
+
+def report(plan: PassPlan) -> str:
+    """Текст отчёта: итоги, разбивка «вид · правило · сколько», строка на задачу."""
+    rows = _rows(plan)
+    lines = [f"Закроет арбитр: {len(plan.close)}", f"Откроет заново: {len(plan.reopen)}"]
+    counts: dict[tuple[str, str, str], int] = {}
+    for row in rows:
+        key = (row["action"], row["kind"], row["rule"])
+        counts[key] = counts.get(key, 0) + 1
+    lines += [f"  {'закрыть' if action == 'close' else 'открыть'} · {kind} · {rule}: {count}"
+              for (action, kind, rule), count in sorted(counts.items())]
+    lines += [
+        f"{'закрыть' if row['action'] == 'close' else 'открыть'} | {row['project']} | {row['item_index'] or '—'} | "
+        f"{row['kind']} | {row['rule']} | {row['reason']} | {row['created']}"
+        for row in rows
+    ]
+    return "\n".join(lines)
+
+
+def preview(sessions: sessionmaker[Session], only_rule: str | None = None) -> str:
+    """Отчёт о следующем проходе (только чтение)."""
+    with sessions() as session:
+        return report(plan_pass(session, only_rule))
+
+
+def run_command(sessions: sessionmaker[Session], *, apply: bool, now: datetime, only_rule: str | None = None,
+                json_path: str | None = None) -> tuple[str, int]:
+    """Посчитать план один раз; при `apply` — выполнить ровно его в той же транзакции и сверить, что закрыто и открыто
+    столько, сколько показано (иначе откат и код 1). `json_path` — план списком строк в файл."""
+    import json
+
+    with sessions() as session:
+        plan = plan_pass(session, only_rule)
+        text = report(plan)
+        if json_path:
+            with open(json_path, "w", encoding="utf-8", newline="") as file:
+                json.dump(_rows(plan), file, ensure_ascii=False, indent=1)
+        if not apply:
+            session.rollback()
+            return text, 0
+        closed, reopened = apply_pass(session, plan, now)
+        session.flush()
+        statuses = dict(session.execute(select(ProjectTaskRow.id, ProjectTaskRow.status).where(
+            ProjectTaskRow.id.in_([task.id for task, _why in plan.close] + [task.id for task, _rule in plan.reopen]),
+        )).all())
+        really_closed = sum(statuses.get(task.id) == ProjectTaskStatus.DONE.value for task, _why in plan.close)
+        really_opened = sum(statuses.get(task.id) == ProjectTaskStatus.OPEN.value for task, _rule in plan.reopen)
+        if (really_closed, really_opened) != (len(plan.close), len(plan.reopen)) or (closed, reopened) != (really_closed, really_opened):
+            session.rollback()
+            return (text + f"\nОШИБКА: показано закрыть {len(plan.close)} / открыть {len(plan.reopen)}, "
+                    f"вышло {really_closed} / {really_opened} — ничего не записано"), 1
+        session.commit()
+        return text + f"\nЗакрыто: {closed}\nОткрыто заново: {reopened}", 0
+
+
+ALL_RULES = ("card_job", "job_after", "kit_job", "running_without_kit", "done_without_kit", "kb_made", "shipment",
+             "all_picked", "awaiting_pick")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`python -m app.workflows.arbiter --dry-run [--only-rule R] [--json plan.json]` — что сделает проход арбитра;
+    `--apply` — выполнить ровно показанное одной транзакцией (то же, что проход воркера: событие журнала на каждую)."""
+    import argparse
+    import os
+    import sys
+
+    from app.shared.clock import moscow_now
+
+    parser = argparse.ArgumentParser(description="Закрыть задачи, дело по которым сделано, и открыть заново закрытые "
+                                                 "по пропавшему условию. Сначала --dry-run.")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true", help="только показать, ничего не пишет")
+    mode.add_argument("--apply", action="store_true", help="выполнить показанное (событие журнала на каждую задачу)")
+    parser.add_argument("--only-rule", choices=ALL_RULES, help="только задачи этого правила")
+    parser.add_argument("--json", dest="json_path", help="записать план списком в этот файл")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    url = os.getenv("ERP_DATABASE_URL", "").strip()
+    if not url:
+        print("Задайте ERP_DATABASE_URL (та же база, что у приложения)", file=sys.stderr)
+        return 2
+    from app.database import build_engine
+
+    engine = build_engine(url)
+    try:
+        text, code = run_command(
+            sessionmaker(bind=engine, expire_on_commit=False, class_=Session), apply=args.apply, now=moscow_now(),
+            only_rule=args.only_rule, json_path=args.json_path,
+        )
+    finally:
+        engine.dispose()
+    print(text, file=sys.stderr if code else sys.stdout)
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

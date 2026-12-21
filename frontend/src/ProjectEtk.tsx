@@ -22,6 +22,7 @@ import { DataTable } from "./DataTable";
 import { ETK_CONNECTION_COLUMNS, ETK_TUBE_COLUMNS, ETK_NOT_SET, etkDocumentConnectionRows, etkPhysicalConfig, etkTubePlacementRows, etkContactSpecs, etkDrawHarness, etkDrawTubeCut, etkFigure, etkParams, type EtkParam, type EtkParams, type EtkTopologyData } from "./etkDraw";
 import { poolSetupParts, setupUnitLabel } from "./equipmentPool";
 import { etkMarkLabelsPage, etkPrintPages, operationKeyOf } from "./etkPrint";
+import { ARCHIVED_OPERATION_MARK, isArchivedOperation } from "./archivedRefs";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
 import { etkPartSource, etkPfGroups, etkRouteDiagram, etkRouteOf, etkSemiSource, etkSourceLines, formatDuration, pfSourceText, type EtkPfGroup } from "./etkRoute";
 import { etkConfigOp, etkPfArt, etkPfOpsShown, type PfArt } from "./etkPfArt";
@@ -383,6 +384,8 @@ function StepRow({ step, index }: { step: EtkStep; index: number }) {
 }
 
 /** Номера изделий задания для «№ изделия» в надписях и печать их списка; вне задания — нет (номер «по партии»). */
+/** Коды операций в архиве (`codeKey`): операция листа с таким кодом помечена «операция в архиве» (#1501, OPS-PICK). */
+const ArchivedOpsContext = createContext<ReadonlySet<string>>(new Set());
 const MarkSerialContext = createContext<{ range: MarkSerialRange; print?: () => void } | null>(null);
 
 /** Without a task, retain the template and its project quantity instead of inventing serial numbers. */
@@ -434,6 +437,7 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
 }) {
   const raw = operation as Record<string, unknown>;
   const serial = useContext(MarkSerialContext);
+  const archived = isArchivedOperation(raw, useContext(ArchivedOpsContext));
   const labelResult = etkLabelResult(raw, serial?.range);
   // Эскизы — SVG-строки etkDraw (как в печати); монтаж в разъём — торец серии с номерами контактов всегда, даже без
   // распиновки в генераторе (тогда под ним список проводов «по КД»). `sketch` — своя картинка технолога и кнопки.
@@ -456,7 +460,8 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
       <div>
         <h3>{etkTitle(operation)}{operation.connector && !/^\d+$/.test(operation.connector) && <span className="etk-conn"> — {operation.connector}</span>}</h3>
         <small><span title={showCode && opCode(operation) ? opCode(operation) : undefined}>операция {number} из {total}</span>
-          {operation.edited && <b className="tr-edited"> · правлена {operation.edited.at}{operation.edited.by ? ` · ${operation.edited.by}` : ""}</b>}</small>
+          {operation.edited && <b className="tr-edited"> · правлена {operation.edited.at}{operation.edited.by ? ` · ${operation.edited.by}` : ""}</b>}
+          {archived && <b className="etk-op-archived" title="Операция из справочника ушла в архив: в этой ЭТК она остаётся со своим временем, в новые ЭТК не попадает"> · {ARCHIVED_OPERATION_MARK}</b>}</small>
         {etkCardSourceNote(operation) && <small className="etk-card-source">{etkCardSourceNote(operation)}</small>}
       </div>
       {actions}
@@ -946,6 +951,7 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
   /** Окно задания на планшете и телефоне: режим и печать — в «⋯» шапки окна (`host`), операции задания — вкладками. */
   headMenu?: { host: HTMLElement | null; phone: boolean; info: string; items: Array<{ label: string; run: () => void }>; extra?: ReactNode };
 }) {
+  const archivedCodes = useContext(ArchivedOpsContext);
   const list = operations(card.document);
   // «У станка» — и на листе с вкладками, и в задании монтажника, и у стола; «Полный по СТО» — прежняя карточка операции.
   const { mode } = useEtkSheetMode();
@@ -1055,7 +1061,7 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
           const itemSketch = <OperationSketchView cardId={card.id} operationKey={etkOperationKey(item)} canEdit={false} url={sketchUrl}
             sketch={sketches.find((sketch) => sketch.operation_key === etkOperationKey(item))} onChanged={onSketches} />;
           return mode === "station"
-            ? <EtkOperationStation operation={item as Record<string, unknown>} allOps={list as Array<Record<string, unknown>>}
+            ? <EtkOperationStation operation={item as Record<string, unknown>} allOps={list as Array<Record<string, unknown>>} archived={isArchivedOperation(item as Record<string, unknown>, archivedCodes)}
               document={card.document as Record<string, unknown> | null} number={item.position || position} total={list.length}
               slots={{ ...stationSlots({ operation: item, number: item.position || position, batch, route, units, setupUnits }, serial),
                 sketch: itemSketch, print: onPrintSheet ? () => onPrintSheet(item.position || position) : undefined }} />
@@ -1132,7 +1138,7 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
     </nav>}
     <div className="etk-main" ref={main}>
       {mode === "station"
-        ? <EtkOperationStation operation={operation as Record<string, unknown>} allOps={list as Array<Record<string, unknown>>}
+        ? <EtkOperationStation operation={operation as Record<string, unknown>} allOps={list as Array<Record<string, unknown>>} archived={isArchivedOperation(operation as Record<string, unknown>, archivedCodes)}
           document={card.document as Record<string, unknown> | null} number={operation.position || index + 1} total={list.length}
           slots={{ ...stationSlots({ operation, number: operation.position || index + 1, batch, route, units, setupUnits }, serial),
             actions: opActions, sketch: opSketch, pfArt: pfArtOf(operation),
@@ -1331,6 +1337,14 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
   const sketchLinks = () => Object.fromEntries(sketches.map((item) =>
     [item.operation_key, window.location.origin + source.url(item.operation_key, item.uploaded_at)]));
   const canPrint = useCanPrint();
+  // Коды операций в архиве — для пометки «операция в архиве» на листе и в печати. Нет прав или связи — без пометки.
+  const [archivedCodes, setArchivedCodes] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve().then(() => techcardsApi.archivedOperationCodes())
+      .then((result) => { if (alive && Array.isArray(result?.codes)) setArchivedCodes(new Set(result.codes)); }, () => undefined);
+    return () => { alive = false; };
+  }, [card.id]);
   const labelsPage = serial ? etkMarkLabelsPage(card, serial) : null;
   // Лист операции для стола: рисунок, числа, шаги, проверки. Эскиз ПФ и своя картинка — абсолютными ссылками (печать в iframe).
   const printSheets = (positions?: number[]) => {
@@ -1339,7 +1353,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
       return found ? window.location.origin + source.url(etkOperationKey(item), found.uploaded_at) : "";
     };
     printStationSheets(`Листы операций ${card.project} ${card.item_index}`, card, {
-      revisions, sketches: sketchLinks(), positions,
+      revisions, sketches: sketchLinks(), positions, archived: archivedCodes,
       pfArt: (position) => { const found = stationPfArt(card, list, position, image); return found ? renderToStaticMarkup(<PfArtView art={found.art} />) : ""; },
     });
   };
@@ -1355,7 +1369,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
 
   const [position, setPosition] = useState(1);
   const printFullSet = () => openPrintDocument(`ТК ${card.project} ${card.item_index}`, etkPrintPages(card, revisions, sketchLinks(), serial,
-    stdFigures ? { index: stdFigures, base: window.location.origin } : null, units));
+    stdFigures ? { index: stdFigures, base: window.location.origin } : null, units, archivedCodes));
   const actions = <>
       {headActions}
       {canPrint && list.length > 0 && (!task && !bench
@@ -1425,7 +1439,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
         </div>;
       });
 
-  return <MarkSerialContext.Provider value={serialContext}><EtkFoldScope user={principal.user.id}><EtkSheetModeProvider user={principal.user.id}><EtkSheetRoot shell={shellOn}>
+  return <ArchivedOpsContext.Provider value={archivedCodes}><MarkSerialContext.Provider value={serialContext}><EtkFoldScope user={principal.user.id}><EtkSheetModeProvider user={principal.user.id}><EtkSheetRoot shell={shellOn}>
     <div className="etk-part" hidden={editing}>
     {shellOn ? (!compactHead && <EtkSheetHead card={card} batch={batchText} revisionText={revisionLine}>{actions}</EtkSheetHead>)
       : headTools ? null : <div className="etk-top">
@@ -1487,7 +1501,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
     {footerActions}
     {markingOpen && <MarkingPrintWindow source={markingSource} storageKey={`etk:${taskId}:${focus?.position ?? focus?.positions?.[0] ?? focus?.code ?? ""}`}
       title={`${card.project} · ${card.item_index}${serial?.task ? ` · ${serial.task}` : ""}`} close={() => setMarkingOpen(false)} />}
-  </EtkSheetRoot></EtkSheetModeProvider></EtkFoldScope></MarkSerialContext.Provider>;
+  </EtkSheetRoot></EtkSheetModeProvider></EtkFoldScope></MarkSerialContext.Provider></ArchivedOpsContext.Provider>;
 }
 
 /** «Что изменилось» в ревизии — в её строке журнала, раскрыто на месте (только чтение): по операциям — поле, было → стало. */
