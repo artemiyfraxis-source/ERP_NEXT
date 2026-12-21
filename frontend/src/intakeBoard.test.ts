@@ -337,3 +337,14 @@ describe("INT-07: недобор заявки на карточке доски",
     expect(card?.kbRows[0].short).toBe("недобор 994");
   });
 });
+
+describe("отправка с null вместо строк (самовывоз, старые отправки)", () => {
+  it("carrier, shipping_point и track_number = null не роняют доску и не дают падающих .trim()", () => {
+    const nulls = { carrier: null, shipping_point: null, track_number: null, terms: "ДОСТАВКА ТК", status: "Упакована", ready_to_ship: false } as unknown as Partial<DispatchShipment>;
+    for (const rights of [warehouse, manager, both, nobody]) {
+      expect(() => buildBoard({ rows: [], shipments: [ship(nulls), ship({ ...nulls, terms: "САМОВЫВОЗ", status: "Отгружена", shipped_at: "2026-11-08" } as Partial<DispatchShipment>)], addressees: [], rights, now })).not.toThrow();
+    }
+    expect(() => shipmentGapCells(ship(nulls))).not.toThrow();
+    expect(() => shipmentBlocker(ship(nulls))).not.toThrow();
+  });
+});

@@ -123,7 +123,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
             <td className="num" title="Сдано цехом по заданиям и ещё не принято">{handedOf(row)}</td><td className="num">{leftOf(row)}</td>
             <td className="num"><input className={problems[key] ? "ship-qty invalid" : "ship-qty"} type="text" inputMode="decimal" autoComplete="off"
               aria-label={`Сколько принять ${row.project} ${row.item_index}`} aria-invalid={problems[key] ? true : undefined}
-              value={qty[key] ?? ""} onChange={(event) => setQty({ ...qty, [key]: event.target.value })} />
+              value={qty[key] ?? ""} onChange={(event) => { setQty({ ...qty, [key]: event.target.value }); if (problems[key]) setProblems(({ [key]: _gone, ...rest }) => rest); }} />
               {problems[key] && <small className="tone-danger ship-row-error" role="alert">{problems[key]}</small>}</td>
             <td><input className="intake-place" type="text" autoComplete="off" maxLength={255} aria-label={`Место хранения ${row.project} ${row.item_index}`}
               placeholder={row.location || "ячейка"} value={places[key] ?? ""} onChange={(event) => setPlaces({ ...places, [key]: event.target.value })} /></td>

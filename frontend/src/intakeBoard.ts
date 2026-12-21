@@ -163,6 +163,8 @@ export function kbCompact(items: Array<{ item_index: string }>): string {
   return parts.length === 1 || unique.length < 3 ? shown : `${shown} · ${unique.length} КБ`;
 }
 
+/** `carrier` и `track_number` с сервера бывают null (самовывоз, старые отправки): `needsTrack` и `.trim()` их не любят. */
+const trackNeeded = (shipment: DispatchShipment) => needsTrack({ ...shipment, carrier: shipment.carrier ?? "" });
 function deliveryText(source: { terms?: string | null; carrier?: string | null } | undefined): string {
   if (!source) return "доставка не выбрана";
   if (isPickup(source.carrier ?? "") || source.terms === "САМОВЫВОЗ") return "самовывоз";
@@ -207,7 +209,7 @@ export function closingGaps(shipment: DispatchShipment): string[] {
   const gaps: string[] = [];
   if (!shipment.upd_number.trim()) gaps.push("№ УПД");
   if (!shipment.upd_url) gaps.push("файл УПД");
-  if (needsTrack(shipment) && !shipment.track_number.trim()) gaps.push("трек-номер");
+  if (trackNeeded(shipment) && !(shipment.track_number ?? "").trim()) gaps.push("трек-номер");
   if (!shipment.shipped_at) gaps.push("дата отгрузки");
   return gaps;
 }
@@ -403,7 +405,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
       else if (!shipment.dn_number) candidates.push(["warehouse", { id: "make-dn", label: "Сформировать DN" }]);
       if (dataGap) candidates.push(["manager", { id: "fill", label: "Внести данные…" }]);
       else if (upd) candidates.push(["manager", upd]);
-      if (needsTrack(shipment) && !shipment.track_number.trim() && readyForTrack(shipment)) candidates.push(["warehouse", { id: "enter-track", label: "Вписать трек…" }]);
+      if (trackNeeded(shipment) && !(shipment.track_number ?? "").trim() && readyForTrack(shipment)) candidates.push(["warehouse", { id: "enter-track", label: "Вписать трек…" }]);
       action = mine(candidates);
     } else if (column === "to_ship") {
       shipReady = true;
