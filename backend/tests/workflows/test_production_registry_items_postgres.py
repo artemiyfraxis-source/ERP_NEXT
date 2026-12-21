@@ -25,7 +25,7 @@ from app.modules.production.infrastructure import (
 from app.modules.production.traceability import SerialStatus, otk_accepted_status
 from app.workflows import production_registry_api as registry
 from app.modules.techcards.etk_builder import vswr_in_sample
-from app.workflows import qc_items_api
+from app.workflows import coax_vswr_api, qc_items_api
 from tests.workflows.test_production_registry_postgres import BARE_PROJECT, NOW, PROJECT, _task, engine, seed  # noqa: F401
 
 DECIDED = datetime(2026, 12, 3, 10, tzinfo=UTC)
@@ -284,8 +284,8 @@ def test_a_page_of_100_items_of_100_tasks_reads_each_etk_once_and_a_bounded_numb
                 _accept(session, serial_id, inspector)
         session.commit()
     reads: Counter = Counter()
-    original = qc_items_api._task_etk
-    monkeypatch.setattr(qc_items_api, "_task_etk", lambda techcards, task: (reads.update([task.id]), original(techcards, task))[1])
+    original = coax_vswr_api._task_etk
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", lambda techcards, task: (reads.update([task.id]), original(techcards, task))[1])
     api.statements.clear()
     started = time.perf_counter()
     body = api.items(q="ПЗ-1", limit=100)
@@ -312,8 +312,8 @@ def test_kb_card_reads_each_etk_once_and_answers_the_passport_like_the_item_list
         _measure(session, tasks[1][1], inspector)  # принят и замер годен: паспорт можно выпустить
         session.commit()
     reads: Counter = Counter()
-    original = qc_items_api._task_etk
-    monkeypatch.setattr(qc_items_api, "_task_etk", lambda techcards, task: (reads.update([task.id]), original(techcards, task))[1])
+    original = coax_vswr_api._task_etk
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", lambda techcards, task: (reads.update([task.id]), original(techcards, task))[1])
     api.statements.clear()
     card = api.card("КБ9", limit=200)
     statements = len(api.statements)
@@ -522,10 +522,13 @@ def test_withheld_in_one_batch_answers_like_task_by_task(api, only_page):
     assert batch == each and batch
 
     def broken(_techcards, _task):
-        raise RuntimeError("ЭТК недоступна")
-    original = qc_items_api._task_etk
-    qc_items_api._task_etk = broken
+        raise coax_vswr_api.EtkUnreadable("ЭТК недоступна")
+    original = coax_vswr_api._task_etk
+    coax_vswr_api._task_etk = broken
     try:
-        assert qc_items_api.withheld_serials(factory, None, task_ids, only) == qc_items_api._withheld_by_task(factory, None, task_ids, only)
+        unread = qc_items_api.withheld_serials(factory, None, task_ids, only)
+        assert unread == qc_items_api._withheld_by_task(factory, None, task_ids, only)
+        # ЭТК не прочитана — держится каждое нужное изделие, причина одна.
+        assert set(unread) == only and set(unread.values()) == {qc_items_api.ETK_UNREAD}
     finally:
-        qc_items_api._task_etk = original
+        coax_vswr_api._task_etk = original

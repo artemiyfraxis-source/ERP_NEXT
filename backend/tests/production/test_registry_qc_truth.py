@@ -233,11 +233,25 @@ def _no_card(*_args):
 
 
 def _broken(*_args):
-    raise ValueError("справочник недоступен")
+    from sqlalchemy.exc import OperationalError
+
+    raise OperationalError("SELECT techcards", {}, Exception("база техкарт не отвечает"))
 
 
-def test_an_unreadable_etk_never_drops_a_task_without_measurements_and_holds_one_with_them(production_api, monkeypatch):  # noqa: F811
-    from app.workflows import qc_items_api
+def _no_techcard(task):
+    """Задание без карточки ЭТК вовсе (случай (г)): `techcard_id` пуст."""
+    from app.modules.production.infrastructure import ProductionTaskRow
+
+    with app.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == UUID(task["id"])).values(techcard_id=None))
+        uow.commit()
+
+
+def test_an_unreadable_etk_holds_every_item_of_the_task_harness_and_boxed_ones_too(production_api, monkeypatch):  # noqa: F811
+    """QC-ETK-UNREAD (координатор 21.12.2026): «ЭТК не прочитана» — не «КСВН не требуется». Изделие задания, чью ЭТК не
+    прочитать, паспорт не получает: жгут без замеров, принятое коробкой и даже со своим годным замером — «ждёт» с
+    причиной `ETK_UNREAD` на экране; следующее удачное чтение снимает всё само."""
+    from app.workflows import coax_vswr_api, qc_items_api
 
     client, _ = production_api
     harness = _harness(client, quantity=3)
@@ -252,19 +266,43 @@ def test_an_unreadable_etk_never_drops_a_task_without_measurements_and_holds_one
         return {row["position"]: row for row in _kb(client, project, item=item)["rows"]}
 
     assert rows("КБ7")[3]["status"] == "В работе" and rows("КБ2")[2]["status"] == "Принято ОТК"   # ЭТК читается: замера нет
+    assert rows("КБ2")[2]["passport_state"] == "ready" and rows("КБ7")[1]["passport_state"] == "ready"
     with monkeypatch.context() as patch:
-        patch.setattr(qc_items_api, "_task_etk", _broken)
-        # Жгут без замеров: временный отказ чтения его не роняет.
+        patch.setattr(coax_vswr_api, "_task_etk", _broken)
+        # Жгут без замеров: раньше «можно выпустить» — теперь ждёт, причина на экране.
         plain = rows("КБ2")[2]
-        assert plain["status"] == "Принято ОТК" and plain["awaiting_vswr"] is False and plain["passport_state"] == "ready"
+        assert plain["status"] == "В работе" and plain["awaiting_vswr"] is True and plain["passport_state"] == "waiting"
+        assert plain["vswr_gap"] == qc_items_api.ETK_UNREAD and plain["passport_reason"] == "ETK_UNREAD"
         held = rows("КБ7")
         assert held[3]["status"] == "В работе" and held[3]["awaiting_vswr"] is True and held[3]["accepted_by"] is None
         assert held[3]["passport_state"] == "waiting" and held[3]["vswr_gap"] == qc_items_api.ETK_UNREAD
-        assert held[1]["status"] == "Принято ОТК" and held[1]["passport_state"] == "ready"   # свой годный замер
-        boxed = held[2]   # принято коробкой: состояние то же, мерило — «не проверено»
-        assert boxed["status"] == "Принято ОТК" and boxed["passport_state"] == "ready" and boxed["vswr_gap"] == qc_items_api.ETK_UNCHECKED
-    again = rows("КБ7")[3]   # следующее удачное чтение: причина — уже по ЭТК, а не «не прочитана»
-    assert again["status"] == "В работе" and again["vswr_gap"] and again["vswr_gap"] != qc_items_api.ETK_UNREAD
+        # Свой годный замер не спасает: ЭТК, по которой строится паспорт, не прочитана.
+        assert held[1]["passport_state"] == "waiting" and held[1]["passport_reason"] == "ETK_UNREAD"
+        boxed = held[2]   # принято коробкой: статус — факт приёмки, паспорт ждёт
+        assert boxed["status"] == "Принято ОТК" and boxed["passport_state"] == "waiting" and boxed["vswr_gap"] == qc_items_api.ETK_UNREAD
+        assert not hasattr(qc_items_api, "ETK_UNCHECKED")
+    again = rows("КБ7")   # следующее удачное чтение: причина — уже по ЭТК, а не «не прочитана»
+    assert again[3]["status"] == "В работе" and again[3]["vswr_gap"] and again[3]["vswr_gap"] != qc_items_api.ETK_UNREAD
+    assert again[1]["passport_state"] == "ready" and rows("КБ2")[2]["passport_state"] == "ready"
+
+
+def test_a_programming_error_while_reading_the_etk_is_a_request_error_not_unread(production_api, monkeypatch):  # noqa: F811
+    """`except` узкий (`otk_sample.UNREADABLE_ERRORS` и `EtkUnreadable`): ошибка программы — ошибка запроса."""
+    import pytest
+
+    from app.workflows import coax_vswr_api
+
+    client, _ = production_api
+    task = _harness(client, quantity=2)
+    _decide_accepted(task, 2)
+    project = _registry(client)["groups"][0]["project"]
+
+    def bug(*_args):
+        raise TypeError("ошибка в программе")
+
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", bug)
+    with pytest.raises(TypeError):
+        _kb(client, project, item="КБ2")
 
 
 def test_a_bug_in_the_rule_or_an_unreadable_task_is_a_request_error_not_a_quiet_state(production_api, monkeypatch):  # noqa: F811
@@ -310,7 +348,8 @@ def test_an_item_accepted_without_a_measurement_can_be_measured_late_when_the_ca
 
 
 def test_without_an_etk_card_a_task_with_measurements_is_held_and_one_without_is_not(production_api, monkeypatch):  # noqa: F811
-    from app.workflows import qc_items_api, qc_plan_api
+    """Случай (г): у задания карточки ЭТК нет вовсе — правило прежнее (решает владелец), код причины свой."""
+    from app.workflows import coax_vswr_api
 
     client, _ = production_api
     coax = _coax_task(client, "reg-qc-nocard", quantity=3)
@@ -319,8 +358,9 @@ def test_without_an_etk_card_a_task_with_measurements_is_held_and_one_without_is
     harness = _harness(client, quantity=2)
     _decide_accepted(harness, 2)       # жгут без замеров
     project = _registry(client)["groups"][0]["project"]
-    monkeypatch.setattr(qc_items_api, "_task_etk", _no_card)
-    monkeypatch.setattr(qc_plan_api, "_task_etk", _no_card)
+    _no_techcard(coax)
+    _no_techcard(harness)
+    monkeypatch.setattr(coax_vswr_api, "_task_etk", _no_card)
 
     rows = {row["position"]: row for row in _kb(client, project)["rows"]}
     assert rows[1]["status"] == "Принято ОТК" and rows[1]["passport_state"] == "ready"

@@ -37,7 +37,6 @@ from app.workflows.coax_vswr_api import (
     NO_MEASUREMENT,
     NORM_KEY,
     _customer,
-    _task_etk,
     coax_config,
     otk_head,
     passport_data,
@@ -271,15 +270,18 @@ def technical_groups(document: Mapping[str, Any], name: str, *, serial_on_item: 
 
 def item_passport_data(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime, *,
                        coax: Mapping[str, Any] | None = None,
-                       acceptance: dict[str, Any] | None = None) -> dict[str, Any]:
-    """JSON паспорта любого изделия задания по позиции (`kind: "item"`) — общий для экрана, PDF и электронного паспорта."""
+                       acceptance: dict[str, Any] | None = None, read=None) -> dict[str, Any]:
+    """JSON паспорта любого изделия задания по позиции (`kind: "item"`) — общий для экрана, PDF и электронного паспорта.
+    `read` — уже прочитанная ЭТК (`otk_sample.read_task_etk`), иначе читается здесь."""
+    from .otk_sample import read_task_etk
     from .qc_items_api import _serial_on_item
 
     if not 1 <= position <= task.quantity:
         raise HTTPException(status_code=404, detail=f"В задании {task.number} изделия с 1 по {task.quantity}")
     with uow_factory() as uow:
         serial = uow.serials.by_position(task.id, position)
-    document, etk, _current = _task_etk(techcards_factory, task)
+    read = read if read is not None else read_task_etk(techcards_factory, task)
+    document, etk = read.document, read.etk
     if acceptance is None:  # диспетчер мог уже посчитать приёмку (чек-лист партии строится дорого) — второй раз не считаем
         acceptance = acceptance_of(uow_factory, techcards_factory, refs_factory, task, serial, now)
     checklist = list((acceptance or {}).pop("checklist", ()) or ())
@@ -329,27 +331,35 @@ def _sample_measured(passport: Mapping[str, Any]) -> bool:
 
 def serial_passport(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime) -> dict[str, Any]:
     """Диспетчер паспорта изделия задания: коаксиальная сборка с замером (или выборкой партии) и ещё не принятая
-    сборка — паспорт сборки (`kind: "coax"`, с чек-листом ОТК); всё остальное — паспорт изделия (`kind: "item"`)."""
-    document, etk, _current = _task_etk(techcards_factory, task)
+    сборка — паспорт сборки (`kind: "coax"`, с чек-листом ОТК); всё остальное — паспорт изделия (`kind: "item"`). ЭТК
+    задания не прочитана (`otk_sample.EtkCase.UNREAD`) — паспорт изделия с `etk_unread`: не выдаётся (`passport_available`,
+    409 у PDF, печати, автопечати и перевыпуска), выданный раньше — только история."""
+    from .otk_sample import ETK_UNREAD_TEXT, read_task_etk
+
+    read = read_task_etk(techcards_factory, task)
+    if read.unread:
+        passport = item_passport_data(uow_factory, techcards_factory, refs_factory, task, position, now, read=read)
+        passport.update(etk_unread=ETK_UNREAD_TEXT, withheld=ETK_UNREAD_TEXT)
+        return passport
+    document, etk = read.document, read.etk
     if otk_control(document)["mode"] in SAMPLE_MODES:
         # «Контроль ОТК» 1 шт. на партию / 1 из N / без проверки — паспорт на партию (владелец 03.12.2026).
         return batch_passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
-    from .otk_sample import etk_vswr_rule
 
     with uow_factory() as uow:
         serial = uow.serials.by_position(task.id, position)
         measured = serial is not None and uow.vswr.latest_for_serial(serial.id) is not None
         latest = latest_reviews(list(uow.qc_reviews.for_serial(serial.id))).get(serial.id) if serial is not None else None
         # Правило свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК) — одно с приёмкой, паспортом на партию и «Паспортами».
-        witness = (item_witness(uow, serial, latest, etk_vswr_rule(
-            document, etk, lambda: bool(list(uow.vswr.outcomes(task_id=task.id)))).planned)
+        witness = (item_witness(uow, serial, latest, read.rule(
+            lambda: bool(list(uow.vswr.outcomes(task_id=task.id)))).planned)
                    if serial is not None else None)
     if accepted_by_batch(latest):
         # Принято «партией ОТК» (владелец 07.12.2026) — паспорт на партию принятых партией, как у выборки: замера у
         # изделия может не быть, в паспорте только выполненные замеры.
         return batch_passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
     if not (measured or is_coax(document)):
-        return item_passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
+        return item_passport_data(uow_factory, techcards_factory, refs_factory, task, position, now, read=read)
     passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
     acceptance = acceptance_of(uow_factory, techcards_factory, refs_factory, task, serial, now)
     passport["vswr_witness"] = witness.as_json() if witness is not None else None
@@ -366,7 +376,7 @@ def serial_passport(uow_factory, techcards_factory, refs_factory, task, position
         return passport
     # Сборка принята ОТК без замера («Контроль КСВН: не проверять», приёмка партией) — паспорт изделия с данными сборки.
     return item_passport_data(uow_factory, techcards_factory, refs_factory, task, position, now, coax=passport,
-                              acceptance=acceptance)
+                              acceptance=acceptance, read=read)
 
 
 def withheld(witness: VswrWitness | None) -> str:
@@ -400,7 +410,9 @@ def batch_passport_of(uow_factory, techcards_factory, refs_factory, task, positi
 def passport_available(passport: Mapping[str, Any]) -> bool:
     """Выдаётся ли PDF паспорта: только принятому ОТК (QUALITY-22, координатор 08.12.2026: лист «ОТК подтверждает
     соответствие» до решения ОТК — неправда; до приёмки — 409); сборке — ещё и с замером или выборкой партии и без
-    задержки по КСВН; паспорт на партию — когда принято хоть одно изделие партии."""
+    задержки по КСВН; паспорт на партию — когда принято хоть одно изделие партии. ЭТК задания не прочитана — нет."""
+    if passport.get("etk_unread"):
+        return False
     if passport.get("kind") == BATCH:
         # Отказ паспорта на партию (`batch_passport.refusal_of`): изделия партии без годного замера КСВН (QUALITY-06).
         return (bool(passport.get("quantity")) and not (passport.get("item") or {}).get("withheld")
@@ -433,7 +445,10 @@ def archived_pdf(uow_factory, serial_id: UUID | None) -> tuple[bytes, str] | Non
 
 
 def refusal_of(passport: Mapping[str, Any]) -> str:
-    """Почему паспорт сегодня не выдаётся (текст 409): нет годного замера КСВН (`withheld`), не принято ОТК."""
+    """Почему паспорт сегодня не выдаётся (текст 409): ЭТК задания не прочитана, нет годного замера КСВН (`withheld`),
+    не принято ОТК."""
+    if passport.get("etk_unread"):
+        return str(passport["etk_unread"])
     if passport.get("kind") == BATCH:
         from .batch_passport import NOT_AVAILABLE, refused_of
 

@@ -79,7 +79,8 @@ from .coax_passport_archive import otk_accepted_status
 from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm_result
 from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import print_after_accept
-from .otk_sample import OtkState, accept_covered, context_vswr_rule, etk_vswr_rule, otk_state
+from .otk_sample import (ETK_UNREAD_TEXT, OtkState, TaskEtk, accept_covered, context_vswr_rule, etk_unread, otk_state,
+                         read_task_etk)
 from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
@@ -286,8 +287,9 @@ def passport_ready(serial: SerialUnit, review: QcReview | None, withheld: bool =
     return accepted and not withheld
 
 
-ETK_UNREAD = "ЭТК не прочитана — замер не проверен"
-ETK_UNCHECKED = "не проверено: ЭТК не прочитана"   # изделие уже принято коробкой ОТК — состояние не меняется
+# ЭТК задания не прочитана (`otk_sample.EtkCase.UNREAD`): паспорта нет ни у одного изделия задания, принятого как угодно
+# (попыткой, коробкой) — причина на экране реестра и окна изделия. «Не прочитана» ≠ «КСВН не требуется».
+ETK_UNREAD = ETK_UNREAD_TEXT
 
 
 def _light_serials(uow, task_id: UUID, ids: set[UUID] | None = None, positions: set[int] | None = None) -> list[SimpleNamespace]:
@@ -312,36 +314,29 @@ def _light_serials(uow, task_id: UUID, ids: set[UUID] | None = None, positions: 
 def withheld_serials(factory, techcards, task_ids, only: set[UUID] | None = None,
                      etk_cache: dict[tuple, Any] | None = None) -> dict[UUID, str]:
     """{изделие: почему}: изделиям заданий нужен годный замер КСВН (ЭТК по плану — свидетель `witness_of`), а его нет — паспорта
-    нет, коробка их не принимает (`finalize_task_boxes`, «Принято ОТК» без замера не ставится). Правило замера — то же,
-    что в окне изделия и у коробки ОТК (`otk_sample.etk_vswr_rule`: ЭТК есть / нет карточки, но замеры есть / ни того ни
-    другого). Читается только ЭТК (`_task_etk`): не прочиталась — как «нет карточки»: у задания с замерами каждое изделие
-    без своего годного замера держится с `ETK_UNREAD` (уже принятое коробкой — только пометка `ETK_UNCHECKED`, состояние то
-    же), у задания без замеров (жгут) ничего не меняется; следующее удачное чтение снимает всё само. Ошибка чтения заданий
-    и изделий и ошибка самого правила — ошибка запроса, а не тихое состояние. `only` — только эти изделия (реестр читает
-    нужные, а не все 50 000 изделий задания)."""
+    нет, коробка их не принимает (`finalize_task_boxes`, «Принято ОТК» без замера не ставится). ЭТК и правило замера —
+    `otk_sample.read_task_etk` (одно место для окна изделия, коробки ОТК, реестра и паспортов): (а)/(б) — по документу
+    ЭТК, (г) нет карточки — прежнее правило (`_no_card_rule`); (в) ЭТК не прочитана — держится КАЖДОЕ изделие задания с
+    `ETK_UNREAD`, принятое коробкой и со своим годным замером тоже: паспорта нет, пока ЭТК не прочитается (следующее
+    удачное чтение снимает всё само). Ошибка чтения заданий и изделий и ошибка самого правила или программы — ошибка
+    запроса, а не тихое состояние. `only` — только эти изделия (реестр читает нужные, а не все 50 000 изделий задания)."""
     if only is not None:
         return _withheld_batch(factory, techcards, task_ids, only, {} if etk_cache is None else etk_cache)
     return _withheld_by_task(factory, techcards, task_ids, only)
 
 
 def _etk_key(task) -> tuple:
-    """Чем определена ЭТК задания для `_task_etk`: карточка (или КБ, если карточки нет) и ревизии задания."""
+    """Чем определена ЭТК задания для `read_task_etk`: карточка (или КБ, если карточки нет) и ревизии задания."""
     return (task.techcard_id, task.project, task.item, task.techcard_revision, task.qc_norm_revision)
 
 
-def _task_etk_once(techcards, task, cache: dict[tuple, Any]):
-    """`_task_etk` с памятью на запрос: задания одной ЭТК (все задания КБ обычно) читают её один раз. Ошибка чтения
-    запоминается так же — следующее задание той же ЭТК не читает её снова и получает ту же ошибку."""
+def _read_once(techcards, task, cache: dict[tuple, Any]) -> TaskEtk:
+    """`read_task_etk` с памятью на запрос: задания одной ЭТК (все задания КБ обычно) читают её один раз, «не прочитана»
+    тоже запоминается (и пишется в журнал один раз). Ошибка программы не запоминается — она падает ошибкой запроса."""
     key = _etk_key(task)
     if key not in cache:
-        try:
-            cache[key] = _task_etk(techcards, task)
-        except Exception as error:  # noqa: BLE001 — решает вызывающий (как без памяти)
-            cache[key] = error
-    found = cache[key]
-    if isinstance(found, Exception):
-        raise found
-    return found
+        cache[key] = read_task_etk(techcards, task)
+    return cache[key]
 
 
 def _withheld_batch(factory, techcards, task_ids, only: set[UUID], etk_cache: dict[tuple, Any]) -> dict[UUID, str]:
@@ -377,13 +372,11 @@ def _withheld_batch(factory, techcards, task_ids, only: set[UUID], etk_cache: di
         rules: dict[UUID, Any] = {}
         unread: set[UUID] = set()
         for task_id, task in tasks.items():
-            try:
-                document, etk, _current = _task_etk_once(techcards, task, etk_cache)
-            except Exception:  # noqa: BLE001 — читается только ЭТК; остальное падает ошибкой запроса
-                log.exception("ОТК: ЭТК задания %s не прочитана — замер КСВН не проверен", task_id)
+            read = _read_once(techcards, task, etk_cache)
+            if read.unread:
                 unread.add(task_id)
                 continue
-            rules[task_id] = etk_vswr_rule(document, etk, task_id in measured_tasks)
+            rules[task_id] = read.rule(task_id in measured_tasks)
         # Образцы групп (выборка): изделия на позициях свидетелей, которых среди нужных нет, — одним запросом.
         positions: dict[UUID, set[int]] = {}
         for task_id, rule in rules.items():
@@ -415,15 +408,7 @@ def _withheld_batch(factory, techcards, task_ids, only: set[UUID], etk_cache: di
     for task_id in tasks:
         serials = [serial for serial in by_task[task_id].values() if serial.id in only]
         if task_id in unread:
-            if task_id not in measured_tasks:
-                continue
-            latest_outcome: dict[UUID, Any] = {}
-            for item in outcomes_by[task_id]:
-                if item.serial_id not in latest_outcome or item.attempt > latest_outcome[item.serial_id].attempt:
-                    latest_outcome[item.serial_id] = item
-            passing = {serial_id for serial_id, item in latest_outcome.items() if item.outcome == VswrVerdict.PASS}
-            held.update({serial.id: (ETK_UNCHECKED if otk_accepted_status(serial.status, serial.current_box_id is not None) else ETK_UNREAD)
-                         for serial in serials if serial.id not in passing})
+            held.update({serial.id: ETK_UNREAD for serial in serials})
             continue
         found = vswr_witnesses(list(by_task[task_id].values()), reviews_by[task_id], outcomes_by[task_id], rules[task_id].planned)
         held.update({serial_id: item.gap or "" for serial_id, item in found.items()
@@ -446,21 +431,11 @@ def _withheld_by_task(factory, techcards, task_ids, only: set[UUID] | None = Non
             serials = _light_serials(uow, task.id, only)
             reviews = list(uow.qc_reviews.for_task(task.id))
             outcomes = list(uow.vswr.outcomes(task_id=task.id))
-        try:
-            document, etk, _current = _task_etk(techcards, task)
-        except Exception:  # noqa: BLE001 — читается только ЭТК; остальное падает ошибкой запроса
-            log.exception("ОТК: ЭТК задания %s не прочитана — замер КСВН не проверен", task_id)
-            if not outcomes:
-                continue
-            latest_outcome: dict[UUID, Any] = {}
-            for item in outcomes:
-                if item.serial_id not in latest_outcome or item.attempt > latest_outcome[item.serial_id].attempt:
-                    latest_outcome[item.serial_id] = item
-            passing = {serial_id for serial_id, item in latest_outcome.items() if item.outcome == VswrVerdict.PASS}
-            held.update({serial.id: (ETK_UNCHECKED if otk_accepted_status(serial.status, serial.current_box_id is not None) else ETK_UNREAD)
-                         for serial in serials if serial.id not in passing})
+        read = read_task_etk(techcards, task)
+        if read.unread:
+            held.update({serial.id: ETK_UNREAD for serial in serials if only is None or serial.id in only})
             continue
-        rule = etk_vswr_rule(document, etk, bool(outcomes))
+        rule = read.rule(bool(outcomes))
         if only is not None:   # образцы групп — изделия на позициях свидетелей
             with factory() as uow:
                 serials = _light_serials(uow, task.id, only, {at for serial in serials if (at := rule.planned(serial)) is not None})
@@ -659,7 +634,9 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         queue = task_queue(boxes, serials, reviews)
         control = context.get("control") if context["coax"] else None
         # Паспорт — по правилу свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК): то же, что у паспорта и «Паспортов».
-        withheld = vswr_withheld(serials, reviews, measurements, context_vswr_rule(context).planned)
+        # ЭТК не прочитана — паспорта нет ни у одного изделия задания (`withheld_serials`).
+        withheld = ({serial.id for serial in serials} if etk_unread(context)
+                    else vswr_withheld(serials, reviews, measurements, context_vswr_rule(context).planned))
         # «Контроль ОТК» каждое изделие — паспорт на партию только у принятых «партией ОТК» (если такие есть).
         by_batch = not otk.sampled and any(accepted_by_batch(review) for review in queue.latest.values())
         batch = (batch_summary(uow, task, serials, queue.latest, withheld, by_batch=by_batch)
@@ -816,10 +793,12 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     otk: OtkState = context["otk"]
     # ЭТК велит мерить изделие (само или образец его группы), а годного замера нет — карточка просит замер
     # (`qc_items.witness_of`, как паспорт); `vswr_witness` — чей замер покрывает изделие.
+    unread = etk_unread(context)
     with factory() as uow:
-        witness = item_witness(uow, serial, latest, context_vswr_rule(context).planned)
+        # ЭТК не прочитана — свидетеля нет: паспорта нет, причина — «ЭТК не прочитана» (`withheld_serials`).
+        witness = None if unread else item_witness(uow, serial, latest, context_vswr_rule(context).planned)
         rf_roles = {item_id: details.role for item_id, details in RfRepository(uow.session).list().items()}
-    missing = witness is not None and not witness.passes
+    missing = unread or (witness is not None and not witness.passes)
     item.update(otk_sample=otk.sampled and otk.in_sample(serial.position), accepted_by_sample=accepted_by_sample(latest),
                 otk_control=otk.as_json(), vswr_missing=missing,
                 vswr_witness=witness.as_json() if witness is not None else None)
@@ -834,7 +813,9 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                  # «Выпущен» — только когда документ паспорта есть; иначе паспорт лишь «готов к печати» (одно правило с реестром).
                  "passport_issued_at": passport_issued_at,
                  # Почему паспорта нет, хотя ОТК решило: нужен замер КСВН (текст правила свидетеля).
-                 "vswr_gap": (witness.gap or "") if missing and witness is not None else "",
+                 "vswr_gap": ETK_UNREAD if unread else (witness.gap or "") if missing and witness is not None else "",
+                 # ЭТК задания не прочитана: текст на экране (шапка окна, кнопка паспорта), печать — отказ сервера (409).
+                 "etk_unread": ETK_UNREAD if unread else "",
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,

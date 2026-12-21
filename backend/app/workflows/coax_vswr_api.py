@@ -299,12 +299,17 @@ def acceptance_revision(task) -> int | None:
     return override if override is not None else task.techcard_revision
 
 
+class EtkUnreadable(Exception):
+    """Документ ЭТК задания есть, но прочитать его нельзя (не словарь): «не прочитана», а не «КСВН не требуется»
+    (`otk_sample.read_task_etk`)."""
+
+
 def _task_etk(
     techcards_factory: Callable[[], Any] | None, task,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
     """(документ ревизии ЭТК, по которой ОТК судит задание — закреплённой или «нормы ОТК» (`acceptance_revision`),
     ссылка на неё, документ текущей выданной ревизии — когда она другая). Нет ЭТК — пустой документ, пустая ссылка и
-    None."""
+    None. Документ ЭТК не словарь — `EtkUnreadable`."""
     empty = {"techcard_id": None, "item_index": "", "product_name": "", "revision": acceptance_revision(task),
              "current_revision": None, "fallback": None}
     if techcards_factory is None:
@@ -316,6 +321,9 @@ def _task_etk(
         if card is None:
             return {}, empty, None
         shown, info = pinned_card(techcards, card, acceptance_revision(task))
+    if shown.document is not None and not isinstance(shown.document, Mapping):
+        raise EtkUnreadable(f"документ ЭТК {card.item_index} (ревизия {info['pinned']}) — не словарь, а "
+                            f"{type(shown.document).__name__}")
     document = dict(shown.document or {})
     if getattr(task, "qc_norm_revision", None) is not None and isinstance(document.get(NORM_KEY), Mapping):
         # Норма из «Обновить нормы ОТК»: замер хранит в снимке нормы её ревизию — паспорт и карточка ОТК называют

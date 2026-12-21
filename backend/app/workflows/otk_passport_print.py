@@ -173,8 +173,11 @@ def print_task_passports(task_id: UUID, payload: PrintInput, principal: Printer,
     """«Печать паспортов задания»: паспорта всех принятых ОТК изделий задания — одним PDF (по 50 листов); задание с
     паспортом на партию — один паспорт на партию."""
     from .batch_passport import batch_pdf_of, is_batch_task
+    from .otk_sample import ETK_UNREAD_TEXT, read_task_etk
 
     task = _task(factory, task_id)
+    if read_task_etk(techcards, task).unread:   # ЭТК задания не прочитана — паспортов нет ни у одного изделия
+        raise HTTPException(status_code=409, detail=ETK_UNREAD_TEXT)
     if is_batch_task(techcards, task):
         content, name, _document = batch_pdf_of(factory, techcards, refs, task, issued_by=principal.actor.name, now=now)
         job = _queue(warehouse, content, name, principal.actor, now, f"passports:{payload.idempotency_key}:1")
@@ -239,7 +242,11 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
     if _accepted(serial) or (review is not None and review.state is ReviewState.ACCEPTED):
         return "already_accepted"
     version = review.version if review is not None and review.state is ReviewState.OPEN else 0
-    checklist, revision, rule = _checklist(serial, task, now, factory, techcards, refs)
+    try:
+        checklist, revision, rule = _checklist(serial, task, now, factory, techcards, refs)
+    except QcRefused as error:   # `EtkUnread`: ЭТК задания не прочитана — ни автоприёмки, ни паспорта
+        log.info("ОТК %s: без автоматической приёмки — %s", serial.serial_number, error)
+        return "not_accepted"
     # Контролёр — «автоматически (стенд ВАЦ)»; id — мерявшего (решение ОТК ссылается на пользователя), он сам — в журнале.
     automatic = Actor(id=actor.id, name=AUTOMATIC_INSPECTOR, department="ОТК")
     try:

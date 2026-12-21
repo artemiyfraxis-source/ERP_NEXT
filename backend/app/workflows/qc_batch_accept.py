@@ -59,7 +59,7 @@ from app.shared.http_auth import Principal, production_overview_principal, produ
 
 from .batch_passport import print_batch_when_complete
 from .coax_vswr_api import _task
-from .otk_sample import OtkState, context_vswr_rule, vswr_requirement
+from .otk_sample import ETK_UNREAD_REFUSAL, OtkState, context_vswr_rule, etk_unread, vswr_requirement
 from .qc_plan_api import ELECTRIC_SECTION, build_plan
 
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
@@ -185,6 +185,8 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
     задания с решением по умолчанию и быстрыми кнопками."""
     task, plan, context, serials, reviews, boxes, measurements, checklist_of = _prepared(
         task_id, now, factory, techcards, refs)
+    if etk_unread(context):   # ЭТК не прочитана: партию не принять (POST — тот же отказ, `EtkUnread`)
+        raise HTTPException(status_code=409, detail=ETK_UNREAD_REFUSAL)
     queue = task_queue(boxes, serials, reviews)
     candidates = batch_candidates(queue)
     handed = _handed(boxes, (*queue.reviewed, *queue.waiting))

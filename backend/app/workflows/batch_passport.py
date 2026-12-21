@@ -77,7 +77,7 @@ from .coax_passport_pdf import (
 from .coax_vswr_api import _customer, _task, _task_etk, otk_head, passport_print_principal
 from .item_passport import RESULTS, _local, concession_facts, instrument_tool, is_coax, technical_groups
 from .otk_passport_print import Printer, PrintInput, Warehouse, _queue
-from .otk_sample import OtkState, coax_vswr_control, etk_vswr_rule, otk_state
+from .otk_sample import ETK_UNREAD_TEXT, OtkState, coax_vswr_control, otk_state, read_task_etk
 from .passport_sheet import (
     DASH,
     ITEM_RESOURCES,
@@ -372,7 +372,8 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
     from .coax_vswr_api import passport_data
     from .qc_items_api import _serial_on_item
 
-    document, etk, _current = _task_etk(techcards_factory, task)
+    read = read_task_etk(techcards_factory, task)
+    document, etk = read.document, read.etk
     state = otk_state(uow_factory, task, document)
     with uow_factory() as uow:
         serials = sorted(uow.serials.list_for_task(task.id), key=lambda serial: serial.position)
@@ -384,9 +385,12 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         head = otk_head(uow)
         archived = uow.batch_passport_documents.versions(task.id)
         # Одно правило #1289: свидетель КСВН каждого изделия по плану ЭТК; не годен — изделие не в партии.
-        witnesses = vswr_witnesses(serials, list(uow.qc_reviews.for_task(task.id)), uow.vswr.outcomes(task_id=task.id),
-                                   etk_vswr_rule(document, etk, lambda: bool(list(uow.vswr.outcomes(task_id=task.id)))).planned)
-        withheld = {serial_id for serial_id, witness in witnesses.items() if witness is not None and not witness.passes}
+        # ЭТК не прочитана (`EtkCase.UNREAD`): ни одно изделие не в партии, отказ — «ЭТК не прочитана».
+        witnesses = ({} if read.unread else vswr_witnesses(
+            serials, list(uow.qc_reviews.for_task(task.id)), uow.vswr.outcomes(task_id=task.id),
+            read.rule(lambda: bool(list(uow.vswr.outcomes(task_id=task.id)))).planned))
+        withheld = ({serial.id for serial in serials} if read.unread else
+                    {serial_id for serial_id, witness in witnesses.items() if witness is not None and not witness.passes})
         withheld_numbers = [serial.factory_number or f"№ {serial.position}" for serial in serials
                             if serial.id in withheld and _accepted(serial, latest.get(serial.id))]
         accepted = [(serial, latest.get(serial.id)) for serial in serials
@@ -396,7 +400,7 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         first_number = (first.factory_number if first is not None else "") or ""
         number_text = task_number(uow, task, archived, first_number)
     vswr_control = coax_vswr_control(document)
-    refused = refusal_of(accepted, witnesses)
+    refused = {"text": ETK_UNREAD_TEXT, "numbers": []} if read.unread else refusal_of(accepted, witnesses)
     numbers = [serial.factory_number for serial, _review in accepted if serial.factory_number]
     used: dict[UUID, VswrMeasurement] = {}
     rows: list[dict[str, Any]] = []

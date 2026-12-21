@@ -10,11 +10,15 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 from typing import Any
 from uuid import UUID
+
+from sqlalchemy.exc import DataError, OperationalError
 
 from app.modules.production.qc_items import (
     NO_VSWR,
@@ -43,6 +47,8 @@ from app.modules.techcards.etk_builder import (
     vswr_required,
 )
 from app.shared.identity import Actor
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -167,20 +173,124 @@ def document_vswr_rule(document: Mapping[str, Any] | None, otk: OtkState | None 
 MEASURE_OWN = VswrRule(witness=lambda serial: serial.position, planned=lambda serial: serial.position)
 
 
-def etk_vswr_rule(document: Mapping[str, Any] | None, etk: Mapping[str, Any], measured: Callable[[], bool] | bool,
-                  otk: OtkState | None = None) -> VswrRule:
-    """Правило замера КСВН задания по найденной ЭТК — три ветки, одни для окна изделия, коробки ОТК, реестра и паспортов
-    (владелец 18.12.2026: нет «принято» и паспорта без годного замера, где ЭТК его требует): карточка ЭТК есть — по её
-    документу (`document_vswr_rule`); карточки нет, но у задания уже есть замер КСВН (сборка явно коаксиальная) — каждое
-    изделие мерится само (`MEASURE_OWN`); карточки нет и замеров нет — замер не требуется (жгут без ЭТК)."""
-    if etk.get("techcard_id"):
-        return document_vswr_rule(document, otk)
+def _no_card_rule(measured: Callable[[], bool] | bool) -> VswrRule:
+    """Карточки ЭТК нет (случай (г), правило до решения владельца прежнее): у задания уже есть замер КСВН (сборка явно
+    коаксиальная) — каждое изделие мерится само (`MEASURE_OWN`); замеров нет — замер не требуется (жгут без ЭТК)."""
     return MEASURE_OWN if (measured() if callable(measured) else measured) else NO_VSWR
 
 
+def etk_vswr_rule(document: Mapping[str, Any] | None, etk: Mapping[str, Any], measured: Callable[[], bool] | bool,
+                  otk: OtkState | None = None) -> VswrRule:
+    """Правило замера КСВН по уже прочитанной ЭТК (`read_task_etk` — там же «не прочитана»): карточка есть — по её
+    документу (`document_vswr_rule`), карточки нет — `_no_card_rule`."""
+    if etk.get("techcard_id"):
+        return document_vswr_rule(document, otk)
+    return _no_card_rule(measured)
+
+
+# --- Что ЭТК задания говорит о замере КСВН: одно место для всех (QC-ETK-UNREAD, координатор 21.12.2026) ---------------
+#
+# Владелец: паспорта нет без годного замера там, где ЭТК его требует. «ЭТК не прочиталась» — не «КСВН не требуется»:
+# такое изделие паспорт не получает и ОТК его не принимает, пока ЭТК не прочитается (уже выданные паспорта и записи
+# журнала не трогаются — правило вперёд).
+
+
+class EtkCase(str, Enum):
+    """Четыре ответа `read_task_etk` (значение — код причины для экранов и счёта)."""
+    VSWR = "ETK_VSWR"          # (а) ЭТК прочитана и требует замер КСВН
+    NO_VSWR = "ETK_NO_VSWR"    # (б) ЭТК прочитана, КСВН не требуется: жгут, «Контроль КСВН: не проверять» (708К.)
+    UNREAD = "ETK_UNREAD"      # (в) ЭТК задания есть, но не прочитана: изделие ждёт, паспорта нет
+    NO_CARD = "ETK_NO_CARD"    # (г) карточки ЭТК у задания нет вовсе — правило прежнее (`_no_card_rule`), решает владелец
+
+
+ETK_UNREAD_TEXT = "ЭТК задания не прочитана — паспорт не выпускается; откройте техкарту задания и проверьте её"
+ETK_UNREAD_REFUSAL = ("ЭТК задания не прочитана — ОТК не принимает изделия и паспорт не выпускается, пока техкарта "
+                      "задания не откроется; откройте её и проверьте")
+
+
+class EtkUnread(VswrMissing):
+    """Приёмка ОТК или паспорт по заданию, чью ЭТК не прочитать (`EtkCase.UNREAD`): 409 с понятным текстом там же, где
+    отказ «нет годного замера КСВН» (`_execution`, «Принять партию», коробка ОТК)."""
+
+
+# Чтение ЭТК не удалось: документ не словарь (`coax_vswr_api.EtkUnreadable`), база техкарт не ответила или отдала
+# испорченные данные. Любая другая ошибка — ошибка программы: она падает ошибкой запроса, а не тихим состоянием.
+UNREADABLE_ERRORS: tuple[type[BaseException], ...] = (OperationalError, DataError)
+
+
+@dataclass(frozen=True)
+class TaskEtk:
+    """ЭТК задания глазами ОТК: случай (`EtkCase`), документ, ссылка и текущая ревизия (как у `_task_etk`), почему не
+    прочитана (`cause`, для журнала)."""
+    case: EtkCase
+    document: dict[str, Any]
+    etk: dict[str, Any]
+    current: dict[str, Any] | None = None
+    cause: str = ""
+
+    @property
+    def unread(self) -> bool:
+        return self.case is EtkCase.UNREAD
+
+    @property
+    def code(self) -> str:
+        return self.case.value
+
+    def rule(self, measured: Callable[[], bool] | bool, otk: OtkState | None = None) -> VswrRule:
+        """Правило свидетеля КСВН (`vswr_rule`): (а)/(б) — по документу ЭТК, (г) — `_no_card_rule`; (в) — правила нет:
+        `EtkUnread` (409), приёмка и паспорт не выполняются."""
+        if self.case is EtkCase.UNREAD:
+            raise EtkUnread(ETK_UNREAD_REFUSAL)
+        if self.case is EtkCase.NO_CARD:
+            return _no_card_rule(measured)
+        return document_vswr_rule(self.document, otk)
+
+
+def read_task_etk(techcards_factory: Callable[[], Any] | None, task) -> TaskEtk:
+    """Прочитать ЭТК задания (`coax_vswr_api._task_etk`) и сказать, что она требует (`EtkCase`). Не прочитана (в): документ
+    не словарь, база техкарт не ответила (`UNREADABLE_ERRORS`), карточка, с которой задание запущено, не находится, в
+    документе нет операций. Без подключённых техкарт (`techcards_factory` None — только тестовые и частичные сборки
+    приложения; в работе они подключены всегда) — как (г). Причина пишется в журнал один раз на чтение."""
+    from . import coax_vswr_api
+
+    try:
+        document, etk, current = coax_vswr_api._task_etk(techcards_factory, task)
+    except (coax_vswr_api.EtkUnreadable, *UNREADABLE_ERRORS) as error:
+        return _unread(task, f"{type(error).__name__}: {error}")
+    if techcards_factory is None:
+        return TaskEtk(EtkCase.NO_CARD, document, etk, current, "техкарты не подключены")
+    if not etk.get("techcard_id"):
+        if getattr(task, "techcard_id", None):
+            return _unread(task, f"карточка ЭТК {task.techcard_id}, с которой запущено задание, не найдена")
+        return TaskEtk(EtkCase.NO_CARD, document, etk, current)
+    operations = document.get("operations")
+    if not isinstance(operations, list) or not any(isinstance(item, Mapping) for item in operations):
+        return _unread(task, f"в документе ЭТК {etk.get('item_index')} (ревизия {etk.get('revision')}) нет операций")
+    case = EtkCase.NO_VSWR if document_vswr_rule(document) is NO_VSWR else EtkCase.VSWR
+    return TaskEtk(case, document, etk, current)
+
+
+def _unread(task, cause: str) -> TaskEtk:
+    log.warning("ОТК: ЭТК задания %s (%s %s) не прочитана — %s; паспорт не выпускается",
+                getattr(task, "number", None) or getattr(task, "id", ""), getattr(task, "project", ""),
+                getattr(task, "item", ""), cause)
+    empty = {"techcard_id": None, "item_index": "", "product_name": "", "revision": None, "current_revision": None,
+             "fallback": None}
+    return TaskEtk(EtkCase.UNREAD, {}, empty, None, cause)
+
+
+def etk_unread(context: Mapping[str, Any]) -> bool:
+    """ЭТК задания в контексте `build_plan` не прочитана (`EtkCase.UNREAD`)."""
+    read = context.get("etk_read")
+    return read is not None and read.unread
+
+
 def context_vswr_rule(context: Mapping[str, Any]) -> VswrRule:
-    """`vswr_rule` по контексту `qc_plan_api.build_plan` (контроль КСВН, состояние ОТК задания); без карточки ЭТК —
-    `etk_vswr_rule`."""
+    """`vswr_rule` по контексту `qc_plan_api.build_plan` (контроль КСВН, состояние ОТК задания); ЭТК не прочитана —
+    `EtkUnread` (409); без карточки ЭТК — `_no_card_rule`."""
+    read: TaskEtk | None = context.get("etk_read")
+    if read is not None and read.case in (EtkCase.UNREAD, EtkCase.NO_CARD):
+        return read.rule(context.get("measured") or False)
     etk = context.get("etk")
     if etk is not None and not etk.get("techcard_id"):
         return etk_vswr_rule(None, etk, context.get("measured") or False)
@@ -242,6 +352,8 @@ def accept_covered(task, actor: Actor, now: datetime, factory, techcards, refs, 
 
     plan, context = build_plan(task, now, factory, techcards, refs)
     state: OtkState = context["otk"]
+    if etk_unread(context) and not strict:   # ЭТК не прочитана: тихо ничего (кнопка — `EtkUnread`, 409)
+        return []
     if not state.sampled and not strict:
         return []
     return accept_by_sample(AcceptBySampleCommand(
@@ -254,15 +366,15 @@ def accept_covered(task, actor: Actor, now: datetime, factory, techcards, refs, 
 def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit]], None]:
     """Проверка приёмки коробки ОТК партией (`InspectBoxCommand.accepted_guard`, владелец через координатора
     03.12.2026): изделие без годного замера КСВН, которого требует ЭТК (свидетель `witness_of` с учётом сплошного
-    контроля), коробкой не принять — `VswrMissing` (409) с номерами, ничего не принимается."""
-    from .coax_vswr_api import _task_etk
+    контроля), коробкой не принять — `VswrMissing` (409) с номерами, ничего не принимается. ЭТК не прочитана —
+    `EtkUnread` (409): коробку не принять."""
 
     def guard(uow, task, serials: Sequence[SerialUnit]) -> None:
         if not serials:
             return
-        document, etk, _current = _task_etk(techcards_factory, task)
-        rule = etk_vswr_rule(document, etk, lambda: bool(list(uow.vswr.outcomes(task_id=task.id))),
-                             otk_state_in(uow, task.id, document))
+        read = read_task_etk(techcards_factory, task)
+        rule = read.rule(lambda: bool(list(uow.vswr.outcomes(task_id=task.id))),
+                         otk_state_in(uow, task.id, read.document))
         reviews = getattr(uow, "qc_reviews", None)
         task_reviews = list(reviews.for_task(task.id)) if reviews is not None else []
         everyone = list(uow.serials.list_for_task(task.id))

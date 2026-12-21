@@ -1027,19 +1027,25 @@ def _needs_withheld(row: dict[str, Any]) -> bool:
 def _passport_state(row: dict[str, Any], withheld: dict[UUID, str]) -> tuple[str | None, str]:
     """(паспорт, почему ждёт) строки реестра — то же правило, что в окне изделия ОТК (`qc_items_api.passport_ready`):
     «issued» — документ паспорта есть; «ready» — принято ОТК, документа ещё нет (печатается из окна изделия); «waiting» —
-    ОТК решило, но годного замера КСВН, которого требует ЭТК (с выборкой группы, `withheld_serials`), нет — причина текстом;
-    иначе None."""
+    ОТК решило, но годного замера КСВН, которого требует ЭТК (с выборкой группы, `withheld_serials`), нет, или ЭТК задания
+    не прочитана (`qc_items_api.ETK_UNREAD` — принятое коробкой тоже ждёт) — причина текстом; иначе None."""
     if row.get("passport") is not None:
         return "issued", ""
     decided = row.get("accepted_by") or row.get("awaiting_vswr") or (row.get("qc") or {}).get("state") == "accepted"
     if not decided or row.get("status") in ("Брак", "На доработке", CANCELLED_STATUS):
         return None, ""
     reason = withheld.get(UUID(row["serial_id"])) if row.get("serial_id") else None
-    from app.workflows.qc_items_api import ETK_UNCHECKED
-
-    if reason == ETK_UNCHECKED:   # принято коробкой, ЭТК не прочиталась: состояние то же, мерило — «не проверено»
-        return "ready", reason
     return ("waiting", reason) if reason is not None else ("ready", "")
+
+
+def passport_reason(state: str | None, gap: str) -> str:
+    """Код причины «паспорт ждёт» для экрана: `ETK_UNREAD` — ЭТК задания не прочитана, `VSWR` — нет годного замера КСВН,
+    которого требует ЭТК; не ждёт — ""."""
+    from app.workflows.qc_items_api import ETK_UNREAD
+
+    if state != "waiting":
+        return ""
+    return "ETK_UNREAD" if gap == ETK_UNREAD else "VSWR"
 
 
 def _set_passport_states(rows: list[dict[str, Any]], uow_factory, techcards, reasons: dict[UUID, str],
@@ -1059,6 +1065,7 @@ def _set_passport_states(rows: list[dict[str, Any]], uow_factory, techcards, rea
                                          {UUID(row["serial_id"]) for row in rest}, etk_cache))
     for row in rows:
         row["passport_state"], row["vswr_gap"] = _passport_state(row, withheld)
+        row["passport_reason"] = passport_reason(row["passport_state"], row["vswr_gap"])
 
 
 def _items(session, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
