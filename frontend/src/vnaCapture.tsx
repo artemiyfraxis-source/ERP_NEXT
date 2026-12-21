@@ -146,7 +146,8 @@ function UserVnaCapture({ instruments, onFile, onBusy, disabled = false, childre
   // Окно «Снять с ВАЦ» монтируется ПОСЛЕ окна, в котором стоит кнопка: порталы окон кладутся в body по порядку монтирования,
   // и окно, смонтированное в том же проходе, лежало бы под родителем (QUALITY-08: «ВАЦ не в сети» было не видно).
   const [opened, setOpened] = useState(false);
-  useEffect(() => { if (autoOpen && !disabled) setOpened(true); }, []);
+  // Нет ВАЦ с программой — окно съёма не открываем (в нём не на что нажать): контролёр загружает замер файлом.
+  useEffect(() => { if (autoOpen && !disabled && configured.length) setOpened(true); }, []);
   const [instrumentId, setInstrumentId] = useState(() => (autoOpen ? preset() : ""));
   const instrument = configured.find((item) => item.id === instrumentId);
   const [busy, setBusy] = useState(false);
@@ -279,12 +280,13 @@ function UserVnaCapture({ instruments, onFile, onBusy, disabled = false, childre
   return <div className="vna-capture">
     <div className="form-actions">
       {children}
-      <button type="button" className="secondary" disabled={disabled || busy} onClick={() => {
+      <button type="button" className="secondary" disabled={disabled || busy || !configured.length} onClick={() => {
         const chosen = preset();
         const arinst = configured.find((item) => item.id === chosen)?.vna_app === "Arinst VL";
         setInstrumentId(chosen); setAgentId(arinst ? remembered?.id ?? "" : ""); setAgents(null); setError(""); setGuide(false); setPc(arinst ? remembered?.pc ?? "" : ""); setTransfer(null); setNotice(""); setOpened(true);
       }}>Снять с ВАЦ</button>
     </div>
+    {!configured.length && <p className="warning-inline" role="status">Анализатор не подключён: в реестре СИ нет действующего ВАЦ с программой. Загрузите замер файлом или заведите прибор в «Средствах измерений».</p>}
     {opened && <PageWindow label="Снять с ВАЦ" size="m" close={close}><div className="panel">
       <h2>Снять с ВАЦ</h2>
       {configured.length ? <label>Средство измерений<select name="vna_instrument_id" value={instrumentId} disabled={busy || transferring} onChange={(event) => {

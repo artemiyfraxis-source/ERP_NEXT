@@ -300,9 +300,15 @@ it("shows persisted settings and actual-file coverage warnings after saving", as
 
 it("handles an empty configured-instrument registry with a useful action", () => {
   render(<VnaCapture instruments={[]} onFile={() => {}} onBusy={() => {}} />);
-  fireEvent.click(screen.getByRole("button", { name: "Снять с ВАЦ" }));
-  expect(screen.getByText(/Укажите «Программу ВАЦ»/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Снять трассу" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Снять с ВАЦ" })).toBeDisabled();
+  expect(screen.getByText(/Анализатор не подключён: в реестре СИ нет действующего ВАЦ с программой/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Снять трассу" })).toBeNull();
+});
+
+it("in the flow without a configured analyser no dead capture window opens", () => {
+  render(<VnaCapture instruments={[]} onFile={() => {}} onBusy={() => {}} autoOpen autoStart />);
+  expect(screen.queryByRole("dialog", { name: "Снять с ВАЦ" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Снять трассу" })).toBeNull();
 });
 
 it("requires explicit PC selection on the first capture even for a single candidate", async () => {

@@ -556,3 +556,10 @@ it("shortens cutting capabilities to «Резка + …», drops duplicates and 
   expect(shortOperations(["Резка линейных материалов", "Плазменная зачистка"])).toBe("Резка линейных материалов, Плазменная зачистка");
   expect(shortOperations([])).toBe("");
 });
+
+it("the old «ОТК → ВАЦ» link without an analyser in the registry says so instead of landing silently", async () => {
+  window.history.replaceState({}, "", "/?section=machines&tab=vna");
+  machines([], [OB019, TSC]);
+  render(<MachinesPage canQuality />);
+  expect(await screen.findByText(/Анализатор не подключён: в реестре СИ нет действующего ВАЦ с программой/)).toBeTruthy();
+});
