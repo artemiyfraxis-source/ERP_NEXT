@@ -195,7 +195,7 @@ describe("«Заявки» без «Цели» (owner, 16.10: «Убери „Ц
       const path = decodeURIComponent(String(input));
       if (path === "/api/purchasing/internal-projects") return json({ projects: [project()] });
       if (path === "/api/requests/schema") return json(schema);
-      if (path === "/api/requests") return json({ requests: rows });
+      if (path.split("?")[0] === "/api/requests") return json({ requests: rows });
       return json({ lines: [], buyers: [], stages: [], statuses: [], next_cursor: null, requests: [] });
     });
   }
