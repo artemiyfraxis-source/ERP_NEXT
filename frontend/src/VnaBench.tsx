@@ -37,6 +37,7 @@ import {
   type VnaBenchFixtureChoice,
   fixtureChain,
   MAX_FIXTURES_PER_SIDE,
+  type VnaBenchIdent,
   type VnaBenchItem,
   type VnaBenchAdapter,
   type VnaBenchPlan,
@@ -1435,7 +1436,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       </li>)}
     </ul>}
     {session && target && !kitMode && plan && !wrongCalibration && <>
-      <BenchChain session={session} target={target} plan={plan} fixtures={fixtures} suggested={suggested?.instrumentId === (target.kind === "instrument" ? target.instrument_id : "") ? suggested : null}
+      <BenchChain session={session} target={target} targetCard={item?.target_card} plan={plan} fixtures={fixtures} suggested={suggested?.instrumentId === (target.kind === "instrument" ? target.instrument_id : "") ? suggested : null}
         locked={busy || inProgress} onSide={replaceSide} onPorts={(ports) => void setPorts(ports)} />
       <AdapterChips target={target} plan={plan} fixtures={fixtures} names={suggested?.choices} measureFirst={(adapter) => {
         void pick({ kind: "instrument", instrument_id: adapter.instrument_id, number: adapter.number, name: adapter.name,
@@ -1524,13 +1525,23 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 
 const bandMhz = (low: number, high: number) => `${formatNumber(low, { digits: 0 })}–${formatNumber(high, { digits: 0 })} МГц`;
 
-type ChainBox = { id: string; number: string; text: string; auto: boolean; side: "left" | "right"; index: number };
+type ChainBox = VnaBenchIdent & { id: string; number: string; text: string; auto: boolean; side: "left" | "right"; index: number };
+
+/** «зав. № N8B139 · ГРН FRX.26.000123»: пустое поле не показываем (ни прочерка, ни «нет»). */
+export const identLine = (ident: VnaBenchIdent | null | undefined): string => [
+  ident?.serial_number ? `зав. № ${ident.serial_number}` : "", ident?.grn ? `ГРН ${ident.grn}` : ""].filter(Boolean).join(" · ");
+
+/** Номер · артикул одной строкой (номер жирным), длинное — с многоточием и полным текстом в подсказке. */
+function IdentHead({ number, ident, children }: { number: string; ident: VnaBenchIdent | null | undefined; children?: ReactNode }) {
+  return <span className="vna-chain-number"><b>{number}</b>
+    {ident?.article && <span className="vna-chain-article" title={ident.article}>· {ident.article}</span>}{children}</span>;
+}
 
 /** Цепочка подключения прямоугольниками (владелец 04.12.2026): Порт 1 → кабель порта → переход(ы) → ИЗДЕЛИЕ ← переход(ы) ←
  *  кабель порта ← Порт 2. Переходы — из плана (КБ, своя сборка) или из цепочки оснастки СИ; у перехода «заменить ▾» со
  *  списком подходящих по разъёмам (снятые первыми). */
-function BenchChain({ session, target, plan, fixtures, suggested, locked, onSide, onPorts }: {
-  session: VnaBenchSession; target: VnaBenchTarget; plan: VnaBenchPlan; fixtures: ProductionInstrument[] | null;
+function BenchChain({ session, target, targetCard, plan, fixtures, suggested, locked, onSide, onPorts }: {
+  session: VnaBenchSession; target: VnaBenchTarget; targetCard?: VnaBenchIdent | null; plan: VnaBenchPlan; fixtures: ProductionInstrument[] | null;
   suggested: { ids: Set<string>; choices: Record<"left" | "right", VnaBenchFixtureChoice[]> } | null; locked: boolean;
   onSide: (side: "left" | "right", value: VnaBenchFixture[] | null) => void;
   onPorts: (ports: { port1?: string | null; port2?: string | null }) => void;
@@ -1538,9 +1549,10 @@ function BenchChain({ session, target, plan, fixtures, suggested, locked, onSide
   const instrument = target.kind === "instrument";
   const nameOf = (id: string) => {
     const choice = [...(suggested?.choices.left ?? []), ...(suggested?.choices.right ?? [])].find((item) => item.instrument_id === id);
-    if (choice) return { number: choice.number, text: choice.text };
+    if (choice) return { number: choice.number, text: choice.text, article: choice.article, serial_number: choice.serial_number, grn: choice.grn };
     const card = fixtures?.find((item) => item.id === id);
-    return { number: card?.inventory_number ?? "…", text: card?.name ?? "" };
+    return { number: card?.inventory_number ?? "…", text: card?.name ?? "", article: card?.article, serial_number: card?.serial_number,
+      grn: card?.warehouse_grn };
   };
   const chosenPorts = { port1: target.kind !== "instrument" ? target.port1 ?? session.ports?.port1 : null,
     port2: target.kind !== "instrument" ? target.port2 ?? session.ports?.port2 : null };
@@ -1551,6 +1563,7 @@ function BenchChain({ session, target, plan, fixtures, suggested, locked, onSide
     }
     return (plan.adapters ?? []).filter((adapter) => adapter.end === (side === "left" ? "A" : "B")).map((adapter, index) => ({
       id: adapter.instrument_id, number: adapter.number, text: adapter.text || adapter.name, side, index,
+      article: adapter.article, serial_number: adapter.serial_number, grn: adapter.grn,
       auto: !chosenPorts[side === "left" ? "port1" : "port2"] && !plan.chain?.manual }));
   };
   const left = boxes("left"), right = boxes("right");
@@ -1562,7 +1575,7 @@ function BenchChain({ session, target, plan, fixtures, suggested, locked, onSide
       if (!options.length || count > 1) return null;
       return <ReplaceMenu label={box.id ? `Заменить ${nameOf(box.id).number}` : `Переход ${box.side === "left" ? "слева" : "справа"}`}
         summary={box.id ? "заменить" : "добавить переход"} items={[
-          ...options.map((option) => ({ key: option.instrument_id, number: option.number, text: option.text, on: option.instrument_id === box.id,
+          ...options.map((option) => ({ key: option.instrument_id, number: option.number, text: option.text, ident: option, on: option.instrument_id === box.id,
             note: option.measured ? "снят — поправка учтётся" : "померить сначала",
             pick: () => onSide(box.side, [{ instrument_id: option.instrument_id, reversed: option.reversed }]) })),
           { key: "", number: "напрямую", text: "без перехода", on: !box.id, note: "", pick: () => onSide(box.side, null) },
@@ -1573,7 +1586,7 @@ function BenchChain({ session, target, plan, fixtures, suggested, locked, onSide
     if (options.length < 2 || !box.id) return null;
     const port1 = planned("A"), port2 = planned("B");
     return <ReplaceMenu label={`Заменить ${box.id ? options.find((option) => option.instrument_id === box.id)?.number ?? "" : "переход"}`} summary="заменить"
-      items={options.map((option) => ({ key: option.instrument_id, number: option.number, text: option.text, on: option.instrument_id === box.id, note: "",
+      items={options.map((option) => ({ key: option.instrument_id, number: option.number, text: option.text, ident: option, on: option.instrument_id === box.id, note: "",
         pick: () => onPorts(port === "port1" ? { port1: option.instrument_id, port2 } : { port1, port2: option.instrument_id }) }))} />;
   }
   const cable = (port: 1 | 2) => {
@@ -1581,14 +1594,17 @@ function BenchChain({ session, target, plan, fixtures, suggested, locked, onSide
     if (!view?.cable && !view?.adapter) return null;
     return <div className="vna-chain-box">
       <span className="vna-chain-label">Кабель порта {port}</span>
-      <b>{view.cable?.number ?? "—"}</b>
+      <IdentHead number={view.cable?.number ?? "—"} ident={view.cable} />
+      {identLine(view.cable) && <span className="vna-chain-ident">{identLine(view.cable)}</span>}
       <span className="vna-chain-text">{view.cable?.text || view.cable?.name || ""}</span>
-      {view.adapter && <span className="vna-chain-text">+ {view.adapter.number} — постоянно, в калибровке</span>}
+      {view.adapter && <span className="vna-chain-text vna-chain-permanent" title={[view.adapter.article, identLine(view.adapter)].filter(Boolean).join(" · ")}>
+        + {view.adapter.number}{view.adapter.article ? ` · ${view.adapter.article}` : ""} — постоянно, в калибровке{identLine(view.adapter) ? ` · ${identLine(view.adapter)}` : ""}</span>}
     </div>;
   };
   const adapterBox = (box: ChainBox, count: number) => <div className="vna-chain-box" key={`${box.side}-${box.id}-${box.index}`}>
     <span className="vna-chain-label">Переход</span>
-    <span className="vna-chain-number"><b>{box.number}</b>{replace(box, count)}</span>
+    <IdentHead number={box.number} ident={box}>{replace(box, count)}</IdentHead>
+    {identLine(box) && <span className="vna-chain-ident">{identLine(box)}</span>}
     <span className="vna-chain-text">{box.text}</span>
     {box.auto && <span className="vna-chip" data-tone="ok">подобран по разъёмам</span>}
   </div>;
@@ -1605,7 +1621,9 @@ function BenchChain({ session, target, plan, fixtures, suggested, locked, onSide
   push(<div className="vna-chain-box vna-chain-item">
     <span className="vna-chain-label">Изделие · {target.kind === "instrument" ? "сторона 1 ↔ сторона 2" : "сторона А ↔ сторона Б"}</span>
     <b>{itemTitle}</b>
-    {target.kind === "instrument" && target.serial_number && <span className="vna-chain-text">зав. № {target.serial_number}</span>}
+    {target.kind === "instrument" && (targetCard?.article || target.serial_number || targetCard?.grn)
+      && <span className="vna-chain-ident">{[targetCard?.article, identLine({ serial_number: target.serial_number, grn: targetCard?.grn })]
+        .filter(Boolean).join(" · ")}</span>}
   </div>, "→", "item");
   const rightShown = [...right].reverse();
   if (rightShown.length) rightShown.forEach((box) => push(adapterBox(box, right.length), "←", `r${box.index}`)); else push(empty("right"), "←", "r");
@@ -1642,7 +1660,7 @@ export function validLists(chain: VnaChain, lists: [string[], string[]]): [strin
   return [first, fixed];
 }
 
-const optionNote = (option: VnaChainOption) => `${option.serial_number ? `зав. № ${option.serial_number} · ` : ""}${option.usable
+const optionNote = (option: VnaChainOption) => `${option.usable
   ? "измерен" : option.characterized ? "файл не годен" : "без файла"}${option.fits === false ? " · дальше не стыкуется" : ""}`;
 
 /** Цепочка переходов своей сборки по портам (владелец 17.12.2026, «нужна функция ручной смены и исключения»): у каждого
@@ -1667,12 +1685,12 @@ function ManualChain({ chain, locked, onChain }: { chain: VnaChain; locked: bool
             <span aria-hidden="true">→</span>
             <span className="vna-manual-adapter" data-tone={adapter.corrected ? undefined : "warn"}>
               <b>{adapter.number}</b>
-              <span className="vna-manual-text">{adapter.text}{adapter.serial_number ? ` · зав. № ${adapter.serial_number}` : ""}</span>
+              <span className="vna-manual-text">{[adapter.article, adapter.text, identLine(adapter)].filter(Boolean).join(" · ")}</span>
               <span className="vna-chip" data-tone={adapter.corrected ? "ok" : "warn"}>{adapter.corrected ? "поправка учтена"
                 : adapter.usable ? "без поправки — ближе к порту переход без поправки" : adapter.characterized ? "файл не годен — без поправки" : "без файла — без поправки"}</span>
               {!locked && <span className="vna-manual-actions">
                 <ReplaceMenu label={`Сменить ${adapter.number}`} summary="Сменить…" items={adapter.options.map((option) => ({
-                  key: option.instrument_id, number: option.number, text: option.text, note: optionNote(option),
+                  key: option.instrument_id, number: option.number, text: option.text, ident: option, note: optionNote(option),
                   on: option.instrument_id === adapter.instrument_id,
                   pick: () => change(port.port, ids.map((id, at) => at === index ? option.instrument_id : id)) }))} />
                 <button type="button" className="link-button" onClick={() => change(port.port, adapter.exclude ?? ids.filter((_, at) => at !== index))}>Исключить</button>
@@ -1682,7 +1700,7 @@ function ManualChain({ chain, locked, onChain }: { chain: VnaChain; locked: bool
           <span aria-hidden="true">→</span><span className="vna-manual-item">{port.item}</span>
         </div>
         {!locked && port.add_options.length > 0 ? <ReplaceMenu label={`Добавить переход на порт ${port.port}`} summary="Добавить переход"
-          items={port.add_options.map((option) => ({ key: option.instrument_id, number: option.number, text: option.text,
+          items={port.add_options.map((option) => ({ key: option.instrument_id, number: option.number, text: option.text, ident: option,
             note: optionNote(option), on: false, pick: () => change(port.port, [...ids, option.instrument_id]) }))} /> : <span />}
       </div>;
     })}
@@ -1704,7 +1722,7 @@ function StuckAdapter({ chain, id, onChain }: { chain: VnaChain; id: string; onC
   const ids = lists[port.port - 1];
   return <span className="vna-stuck-actions">
     <ReplaceMenu label={`Сменить ${adapter.number}`} summary={`Сменить ${adapter.number}…`} items={adapter.options.map((option) => ({
-      key: option.instrument_id, number: option.number, text: option.text, note: optionNote(option), on: option.instrument_id === id,
+      key: option.instrument_id, number: option.number, text: option.text, ident: option, note: optionNote(option), on: option.instrument_id === id,
       pick: () => set(ids.map((one, at) => at === index ? option.instrument_id : one)) }))} />
     <button type="button" className="secondary" onClick={() => set(adapter.exclude ?? ids.filter((_, at) => at !== index))}>Исключить {adapter.number}</button>
     <button type="button" className="secondary" onClick={() => onChain(validLists(chain, lists))}>Мерить без поправки на {adapter.number}</button>
@@ -1713,14 +1731,19 @@ function StuckAdapter({ chain, id, onChain }: { chain: VnaChain; id: string; onC
 
 /** «заменить ▾»: короткий список под кнопкой, выбранный отмечен; клик выбирает и закрывает. */
 function ReplaceMenu({ label, summary, items }: {
-  label: string; summary: string; items: { key: string; number: string; text: string; note: string; on: boolean; pick: () => void }[];
+  label: string; summary: string;
+  items: { key: string; number: string; text: string; note: string; on: boolean; pick: () => void; ident?: VnaBenchIdent }[];
 }) {
   return <details className="vna-replace">
     <summary aria-label={label}>{summary} ▾</summary>
     <div className="vna-replace-menu" role="group" aria-label={label}>
       {items.map((entry) => <button key={entry.key || "direct"} type="button" aria-pressed={entry.on} className={entry.on ? "on" : ""}
         onClick={(event) => { (event.currentTarget.closest("details") as HTMLDetailsElement | null)?.removeAttribute("open"); if (!entry.on) entry.pick(); }}>
-        <b>{entry.number}</b> <span>{entry.text}</span>{entry.note && <span className="machine-muted">{entry.note}</span>}
+        <b>{entry.number}</b><span className="vna-replace-cell" title={entry.ident?.article}>{entry.ident?.article ?? ""}</span>
+        <span className="vna-replace-cell machine-muted">{entry.ident?.serial_number ? `зав. № ${entry.ident.serial_number}` : ""}</span>
+        <span className="vna-replace-cell machine-muted">{entry.ident?.grn ? `ГРН ${entry.ident.grn}` : ""}</span>
+        <span className="vna-replace-cell" title={entry.text}>{entry.text}</span>
+        <span className="machine-muted">{entry.note}</span>
       </button>)}
     </div>
   </details>;

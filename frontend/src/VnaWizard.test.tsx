@@ -417,6 +417,34 @@ it("says the adapter correction is taken into account when every adapter has its
   expect(within(screen.getByRole("group", { name: "Цепочка подключения" })).getByText("SMA розетка – SMA розетка")).toBeInTheDocument();
 });
 
+it("shows the adapter by its number, article, factory number and ГРН with the real 3,5 мм series; the replace list has the same columns", async () => {
+  const full = { end: "A", instrument_id: "vo-003", number: "ВО.003", name: "Переход коаксиальный", article: "ADP1A-35F-35F", serial_number: "N8B139",
+    grn: "FRX.26.000123", text: "3,5 мм розетка – 3,5 мм розетка", characterized: true };
+  const bare = { end: "B", instrument_id: "vo-009", number: "ВО.009", name: "Переход", text: "SMA вилка – N вилка", characterized: true };
+  const adhoc: VnaBenchTarget = { kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG-316", length_mm: 100, name: "Сборка A – B" };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem(adhoc)] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  const second = { instrument_id: "vo-004", number: "ВО.004", name: "Переход", article: "ADP1A-35F-35F", serial_number: "N8B140", text: "3,5 мм розетка – 3,5 мм розетка" };
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [full, bare],
+    adapter_choices: { port1: [{ ...full }, second], port2: [] } });
+  render(<VnaBench canEdit />);
+  const chain = await screen.findByRole("group", { name: "Цепочка подключения" });
+  const link = Array.from(chain.querySelectorAll<HTMLElement>(".vna-chain-box")).find((node) => node.textContent?.includes("Переход") && node.textContent?.includes("ВО.003"))!;
+  expect(link.querySelector(".vna-chain-number > b")).toHaveTextContent("ВО.003");
+  expect(within(link).getByText("· ADP1A-35F-35F")).toBeInTheDocument();
+  expect(within(link).getByText("зав. № N8B139 · ГРН FRX.26.000123")).toBeInTheDocument();
+  expect(link.querySelector(".vna-chain-text")).toHaveTextContent("3,5 мм розетка – 3,5 мм розетка");
+  // A link with only an inventory number: no article, no «зав. №», no «ГРН», no dashes.
+  const box = Array.from(chain.querySelectorAll<HTMLElement>(".vna-chain-box")).find((node) => node.textContent?.includes("ВО.009"))!;
+  expect(box.textContent).toBe("ПереходВО.009SMA вилка – N вилкаподобран по разъёмам");
+  fireEvent.click(within(chain).getAllByText("заменить ▾")[0]);
+  const list = within(chain).getByRole("group", { name: "Заменить ВО.003" });
+  expect(within(list).getAllByText("ADP1A-35F-35F")).toHaveLength(2);
+  expect(within(list).getByText("зав. № N8B140")).toBeInTheDocument();
+  expect(within(list).getByText("ГРН FRX.26.000123")).toBeInTheDocument();
+  expect(within(list).getAllByText("3,5 мм розетка – 3,5 мм розетка")).toHaveLength(2);
+});
+
 it("explains a plan refusal from the registry in plain words next to the main button", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kb] });

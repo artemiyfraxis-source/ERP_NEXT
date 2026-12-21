@@ -766,6 +766,27 @@ def _series_key(series: str) -> str:
     return "SMA" if key in ("3.5MM", "3,5 ММ", "3.5 ММ") else key
 
 
+_SERIES_LABELS = {"3.5MM": "3,5 мм", "3,5 ММ": "3,5 мм", "3.5 ММ": "3,5 мм", "2.92MM": "2,92 мм", "2,92 ММ": "2,92 мм",
+                  "2.92 ММ": "2,92 мм", "ТИП III": "тип III"}
+
+
+def _series_label(series: str) -> str:
+    """The series as the person reads it («3,5 мм», «SMA»): the registry's own series, never the mating key."""
+    key = " ".join(str(series or "").upper().split())
+    return _SERIES_LABELS.get(key, " ".join(str(series or "").split()))
+
+
+class _Face(tuple):
+    """(mating key, body) — compares and sorts as that pair; `shown` is the series for the screen (3,5 мм mates SMA, but
+    a person must read «3,5 мм»)."""
+    shown: str
+
+    def __new__(cls, key: str, body: str, shown: str = ""):
+        face = super().__new__(cls, (key, body))
+        face.shown = shown or key
+        return face
+
+
 def _coax_interface(rows, article: str) -> tuple[str, str] | None:
     """(series, «вилка»/«розетка») of a БД.КОАКС connector from its «Тип/Серия» («SMA-male R/A», «N-female»)."""
     key = " ".join(str(article or "").casefold().split())
@@ -774,7 +795,8 @@ def _coax_interface(rows, article: str) -> tuple[str, str] | None:
             continue
         found = _COAX_TYPE.match(str(fields.get("coaxType") or fields.get("Тип/Серия") or ""))
         if found:
-            return _series_key(found.group(1)), "вилка" if found.group(2).lower() in ("male", "plug") else "розетка"
+            return _Face(_series_key(found.group(1)), "вилка" if found.group(2).lower() in ("male", "plug") else "розетка",
+                         _series_label(found.group(1)))
     return None
 
 
@@ -783,11 +805,41 @@ def _mates(a: tuple[str, str] | None, b: tuple[str, str] | None) -> bool:
 
 
 def _face(interface) -> tuple[str, str]:
-    return _series_key(interface.series), interface.body
+    return _Face(_series_key(interface.series), interface.body, _series_label(interface.series))
 
 
 def _face_text(face: tuple[str, str]) -> str:
-    return f"{face[0]} {face[1]}"
+    """What a person reads for a face: the real series, not the mating key."""
+    return f"{getattr(face, 'shown', face[0])} {face[1]}"
+
+
+_MODEL = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Za-z0-9.-]*\d[A-Za-z0-9.-]*")
+
+
+def _article(card) -> str:
+    """The card's «Артикул»; empty → the model inside its name; nothing when neither exists."""
+    return (getattr(card, "article", "") or "").strip() or _adapter_model(card.name)
+
+
+_IDENT = ("article", "serial_number", "grn")
+
+
+def _ident(card) -> dict:
+    """What the person looks for on the instrument, each as its own field (empty = not set): its «Артикул»
+    (else the model of its name), the factory number and our ГРН."""
+    if card is None:
+        return dict(article="", serial_number="", grn="")
+    return dict(article=_article(card), serial_number=(card.serial_number or "").strip(),
+                grn=(getattr(card, "warehouse_grn", "") or "").strip())
+
+
+def _adapter_model(name: str) -> str:
+    """The model inside a card name («Переход коаксиальный ADP1A-35F-35F (3,5 мм розетка – …)» → «ADP1A-35F-35F»):
+    the first Latin token with a digit, outside the brackets; empty when the name carries none."""
+    for found in _MODEL.finditer(re.sub(r"\([^)]*\)", " ", str(name or ""))):
+        if any(ch.isdigit() for ch in found.group(0)):
+            return found.group(0)
+    return ""
 
 
 def _end_face(rf: RfDetails | None, end: str) -> tuple[str, str] | None:
@@ -871,6 +923,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
                 file, problem = cached
             found.append(dict(problem=problem, side="left" if index == 0 else "right", end=ends[index][0],
                               instrument_id=str(instrument_id), number=card.inventory_number, name=card.name,
+                              **_ident(card),
                               # СТО ФРАК-002 (#1151): maker data not confirmed — the «Годно» is held for the controller.
                               unconfirmed=rf_data_unconfirmed(details[instrument_id]),
                               reversed=reversed_, order=order, text=" – ".join(_face_text(f) for f in faces),
@@ -923,7 +976,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
                            "исправьте запись разъёма"), None
         if not port_adapter and _mates(cable_end, item):
             continue
-        item_plug = (item[0], "розетка" if item[1] == "вилка" else "вилка")
+        item_plug = _Face(item[0], "розетка" if item[1] == "вилка" else "вилка", getattr(item, "shown", item[0]))
         if port_adapter:
             # The item never mates the 3.5 mm plane directly: a 3.5 mm F–F first, then (if needed) a simple SMA adapter.
             first = stage(index, cable_end, None, 0, strict_35=True)
@@ -932,7 +985,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
                                f"({port_adapter['inventory_number']} → сторона {'А' if side == 'A' else 'Б'}, {article})"), None
             if choices is not None:
                 choices[port_side] = [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"],
-                                           text=c["text"]) for c in first]
+                                           **{key: c[key] for key in _IDENT}, text=c["text"]) for c in first]
             picked, explicit = pick(first, port_side, staged=True)
             if picked is None:
                 return chain, (f"Выбранный переход не подходит к порту {index + 1}: нужен переход 3,5 мм розетка – "
@@ -947,7 +1000,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
                                    f"{_face_text(item_plug)} для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
                 if choices is not None:
                     choices[port_side] += [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"],
-                                                text=c["text"]) for c in second]
+                                                **{key: c[key] for key in _IDENT}, text=c["text"]) for c in second]
                 chain.append(picked)
                 second_pick, _ = pick(second, port_side, staged=True)
                 chain.pop()
@@ -970,7 +1023,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             return chain, (f"В реестре нет перехода {_face_text(cable_end)} – {_face_text(item_plug)} "
                            f"для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
         if choices is not None:
-            choices[port_side] = [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"], text=c["text"])
+            choices[port_side] = [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"], **{key: c[key] for key in _IDENT}, text=c["text"])
                                   for c in candidates]
         picked, explicit = pick(candidates, port_side)
         if picked is None:
@@ -1006,9 +1059,8 @@ def _active_adapter(card) -> bool:
 
 def _chain_option(card, rf, file_ok: bool, has_file: bool) -> dict:
     faces = [_face(p) for p in rf.interfaces] if rf is not None else []
-    return dict(instrument_id=str(card.id), number=card.inventory_number, name=card.name,
-                text=" – ".join(_face_text(f) for f in faces), serial_number=card.serial_number or None,
-                characterized=has_file, usable=file_ok)
+    return dict(instrument_id=str(card.id), number=card.inventory_number, name=card.name, **_ident(card),
+                text=" – ".join(_face_text(f) for f in faces), characterized=has_file, usable=file_ok)
 
 
 def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_hz: float,
@@ -1137,7 +1189,8 @@ def _manual_chain(uow, row, ends: list[tuple[str, str]], rows, today: date, top_
                                 "его отражение войдёт в результат")
             corrected = correction
             entry = dict(problem=file_problem, side=port_side, end=side, instrument_id=instrument_id,
-                         number=card.inventory_number, name=card.name, unconfirmed=rf_data_unconfirmed(rf),
+                         number=card.inventory_number, name=card.name, **_ident(card),
+                         unconfirmed=rf_data_unconfirmed(rf),
                          reversed=reversed_, order=order, text=" – ".join(_face_text(f) for f in faces),
                          file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
                          sha256=hashlib.sha256(file.content).hexdigest() if file else None,
@@ -1198,7 +1251,7 @@ def _recheck_adapters(uow, row, desc: dict, now) -> None:
 
 
 def _chain_view(chain: list[dict]) -> list[dict]:
-    return [dict(end=c["end"], instrument_id=c["instrument_id"], number=c["number"], name=c["name"], text=c["text"],
+    return [dict(end=c["end"], instrument_id=c["instrument_id"], number=c["number"], name=c["name"], **{key: c[key] for key in _IDENT}, text=c["text"],
                  characterized=bool(c["file_id"]), corrected=c.get("correction", True)) for c in chain]
 
 
@@ -1385,6 +1438,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
     run_rows = [it for it in items if str(it.run_id) == run["run_id"]]
     # СИ: the latest series (a recalibration starts a new one); КБ: every attempt, linked by the VSWR rule.
     rows = _last_group(run_rows) if run["kind"] in ("instrument", "adhoc") else run_rows
+    target_card = None   # the СИ's own identity for the screen (its own key: `target` is echoed back by clients)
     busy = any(c.status in ("pending", "claimed") for c in commands
                if (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"]
                if c.expected_step < len(row.steps))
@@ -1395,6 +1449,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                       ports=ports_text(rows[-1].result.get("ports") if rows else bench_ports(run)))
         if pair := run.get("pair"):   # T6: the partner B of a split pair
             target.update(pair_with=pair["instrument_id"], pair_number=pair["number"])
+        card_ = uow.session.get(ProductionInstrumentRow, UUID(str(run["instrument_id"])))
+        target_card = _ident(card_)
         border = bool(rows) and rows[0].verdict == "border"
         total = bench.REPEATS if border else 1
     elif run["kind"] == "adhoc":
@@ -1491,7 +1547,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
         # Заводской № своей сборки (17.12.2026): паспорт выдан — номер закреплён; тот же номер у других замеров — предупреждение.
         extra = dict(passport_issued=dict(at=issued["at"], by=issued["by"], printed=issued.get("printed")) if issued else None,
                      same_number=(run_rows[-1].result or {}).get("same_number") or [] if run_rows else [])
-    return dict(**extra, id=run["run_id"], version=row.version, target=target, plan=run.get("plan"), connections_total=total,
+    return dict(**extra, id=run["run_id"], version=row.version, target=target, target_card=target_card, plan=run.get("plan"), connections_total=total,
                 connections=connections, trace=trace, verdict=verdict, refusal=refusal,
                 # «Измерить заново» (12.4.1, 0258): причина контролёра, с которой этот объект измерен повторно.
                 remeasure_reason=run.get("remeasure_reason") or None,
@@ -3122,7 +3178,7 @@ def _pair_choices(uow, row, item, rf: RfDetails) -> list[dict] | None:
         return []
     cards = uow.session.scalars(select(ProductionInstrumentRow).where(ProductionInstrumentRow.id.in_(ids))
                                 .order_by(ProductionInstrumentRow.inventory_number))
-    return [dict(instrument_id=str(c.id), number=c.inventory_number, name=c.name,
+    return [dict(instrument_id=str(c.id), number=c.inventory_number, name=c.name, **_ident(c),
                  text=" – ".join(_face_text(_face(p)) for p in details[c.id].interfaces)) for c in cards]
 
 
@@ -3393,8 +3449,11 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             plan["connection_hint"] += ". " + assembly["band_note"]
         # The adapter line of the screen (#1076): which stand adapters, corrected or why not (СТО 12.5, изм. 1).
         adapters = assembly.get("adapters") or []
+        def article_of(instrument_id):
+            return _ident(uow.session.get(ProductionInstrumentRow, UUID(str(instrument_id))))
         plan["adapters"] = [dict(end="A" if a["side"] == "left" else "B", instrument_id=a["instrument_id"],
-                                 number=a["inventory_number"], name="", text=a.get("file_name") or "",
+                                 number=a["inventory_number"], name="", **article_of(a["instrument_id"]),
+                                 text=a.get("file_name") or "",
                                  characterized=bool(a.get("correction", True))) for a in adapters]
         notes = [_adapter_note(a) for a in adapters if not a.get("correction", True)]
         plan["adapter_note"] = "; ".join(notes) or None
@@ -3460,6 +3519,7 @@ def _assembly_port_choices(uow, adapters: list[dict], permanent: set | frozenset
         if len(kind) != 2:
             continue
         result[side] = [dict(instrument_id=str(i), number=card.inventory_number, name=card.name,
+                             **_ident(card),
                              text=" – ".join(_face_text(f) for f in _adapter_faces(details, i)))
                         for i, card in sorted(cards.items(), key=lambda pair: pair[1].inventory_number)
                         if sorted(_adapter_faces(details, i)) == kind and str(i) not in permanent
@@ -3631,6 +3691,7 @@ def _fixture_suggestion(uow, row, target: Target) -> dict | None:
                 else:
                     continue
                 found.append(dict(instrument_id=str(instrument_id), number=card_.inventory_number, name=card_.name,
+                                  **_ident(card_),
                                   text=" – ".join(_face_text(f) for f in faces), reversed=reversed_,
                                   measured=instrument_id in measured))
             found.sort(key=lambda c: (not c["measured"], c["number"]))
@@ -3653,6 +3714,7 @@ def _bench_cables(uow, row) -> list[dict]:
             card_ = uow.session.get(ProductionInstrumentRow, UUID(str(instrument_id)))
             faces = [_face(p) for p in ((registry.get(card_.id) if card_ else None) or RfDetails()).interfaces]
             return dict(number=(card_.inventory_number if card_ else number) or "", name=card_.name if card_ else "",
+                        **_ident(card_),
                         text=" – ".join(_face_text(f) for f in faces if f[0]))
         adapter = cable.get("port_adapter") or {}
         out.append(dict(port=index + 1, cable=view(cable.get("instrument_id"), cable.get("inventory_number")),

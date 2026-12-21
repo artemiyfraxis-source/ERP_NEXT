@@ -27,7 +27,7 @@ def test_a_side_that_does_not_mate_gets_the_measured_adapter_first_and_a_mating_
     assert [(c["number"], c["measured"], c["reversed"]) for c in suggestion["choices"]["right"]] == [
         ("СИ.061", True, False), ("СИ.060", False, False)]
     assert suggestion["choices"]["right"][1]["instrument_id"] == str(unmeasured)
-    assert suggestion["choices"]["right"][0]["text"] == "SMA вилка – SMA вилка"
+    assert suggestion["choices"]["right"][0]["text"] == "3,5 мм вилка – 3,5 мм вилка"
 
 
 def test_no_suggestion_once_the_operator_chose_a_chain_or_a_pair(env):
@@ -71,4 +71,4 @@ def test_the_session_view_draws_the_port_cables_and_port_adapters(env):
     cables = state(env)["session"]["cables"]
     assert [(c["port"], c["cable"]["number"], c["adapter"]["number"]) for c in cables] == [
         (1, "СИ.100", "СИ.006"), (2, "СИ.101", "СИ.007")]
-    assert cables[0]["cable"]["text"] == "N вилка – SMA розетка"
+    assert cables[0]["cable"]["text"] == "N вилка – 3,5 мм розетка"
