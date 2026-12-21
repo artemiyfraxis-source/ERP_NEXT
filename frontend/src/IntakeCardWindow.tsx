@@ -65,7 +65,7 @@ export function pickState(shipment: DispatchShipment, canWarehouse: boolean, fre
   const left = new Map<string, number>();
   let free: number | null = 0;
   for (const line of short) {
-    const key = `${line.project.trim().toUpperCase()}|${line.item_index}`;
+    const key = `${(line.project ?? "").trim().toUpperCase()}|${line.item_index}`;
     if (!left.has(key)) { const known = freeOf?.(line) ?? null; if (known === null) { free = null; break; } left.set(key, Math.max(0, known)); }
     const take = Math.min(num(line.shortage), left.get(key)!);
     left.set(key, left.get(key)! - take);
@@ -130,7 +130,8 @@ function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintErro
   useEffect(() => { if (printError) onPrintError(printError); }, [printError]); // eslint-disable-line react-hooks/exhaustive-deps
   const got = shipment.lines.some((line) => num(line.picked) > 0);
   const shipped = SHIPPED.includes(shipment.status);
-  const places = shipment.places || shipment.boxes.length;
+  // Старые отправки и неполные ответы приходят без `boxes` / `places` (как null в релизе 92): окно не должно падать.
+  const places = shipment.places || (shipment.boxes ?? []).length;
   const prints: MenuItem[] = [], reprints: MenuItem[] = [], moves: MenuItem[] = [], undo: MenuItem[] = [];
   if (got && canPrintDocs && shipment.pl_number) prints.push({ label: "Печать PL", run: () => void print("pl") });
   if (got && canPrintDocs && shipment.dn_number) prints.push({ label: dnGaps.length ? `Печать DN — не хватает: ${dnGaps.join(", ")}` : "Печать DN", disabled: dnGaps.length > 0, run: () => void print("dn") });
@@ -148,7 +149,7 @@ function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintErro
   if (rights.canEdit && !rights.viewing && ACTIVE.includes(shipment.status) && shipment.delivery_snapshot_at) moves.push({ label: "Взять данные КБ", run: () => void mutate(
     `head:${shipment.id}:refresh`, () => shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true }), "Доставка обновлена. Перепечатайте этикетки и документы.") });
   if (rights.canWarehouse && onlyUpdBlocks(shipment)) moves.push({ label: "Разрешить отгрузку без УПД…", run: () => open("noupd") });
-  if (rights.canRollback && got && SHIPPABLE.includes(shipment.status) && !readyToShip(shipment) && shipment.missing_ship.length > 0) moves.push({ label: "Отметить отгруженной без данных…", run: () => open("bare") });
+  if (rights.canRollback && got && SHIPPABLE.includes(shipment.status) && !readyToShip(shipment) && (shipment.missing_ship ?? []).length > 0) moves.push({ label: "Отметить отгруженной без данных…", run: () => open("bare") });
   if (rights.canManage && ACTIVE.includes(shipment.status)) undo.push({ label: "Отменить заявку…", run: () => {
     if (window.confirm(`Отменить заявку ${title}? Набранное вернётся на склад.`)) void mutate(`cancel:${shipment.id}`, () => shippingApi.action(shipment.id, "cancel", shipment.version), "Заявка отменена, набранное вернулось на склад");
   } });
@@ -381,7 +382,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     {head}
     {leaveWindow}
     <Banners error={rareError} notice={rareNotice} />
-    {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship} mutate={mutate} close={closeRare} />}
+    {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship ?? []} mutate={mutate} close={closeRare} />}
     {rare === "noupd" && <NoUpdWindow shipment={shipment} mutate={mutate} close={closeRare} />}
     {rare === "rollback" && <RollbackForm shipment={shipment} title={title} busy={allBusy} mutate={mutate} done={closeRare} />}
     <ol className="board-steps" aria-label="Документы по порядку">

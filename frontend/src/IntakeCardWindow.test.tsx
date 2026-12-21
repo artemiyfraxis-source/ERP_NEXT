@@ -376,3 +376,14 @@ it("окно возвращает шапку «Действия…»: срок �
   expect(within(delivery.getByText("Мест").closest(".intake-field") as HTMLElement).getByText("3")).toBeInTheDocument();
   expect(within(delivery.getByText("Вес брутто, кг").closest(".intake-field") as HTMLElement).getByText("14,2")).toBeInTheDocument();
 });
+
+it("старая отправка без boxes, places, weight, missing_ship, missing_data, created_at и снимка доставки: окно, «⋯» и перевыпуск не падают", () => {
+  const old: Record<string, unknown> = shipment({ status: "Упакована", shipped_at: null, track_number: "", missing_ship: ["трек-номер"] });
+  for (const key of ["boxes", "places", "weight", "missing_ship", "missing_data", "missing_ship_codes", "missing_data_codes", "created_at", "delivery_snapshot_at", "ready_to_ship", "ready_for_track", "no_upd_offered"]) delete old[key];
+  render(<ShipHost value={old} />);
+  openMenu();
+  expect(menuItems()).toContain("Печать этикеток коробов…");
+  expect(menuItems()).toContain("Перевыпустить PL/DN…");
+  fireEvent.click(screen.getByRole("menuitem", { name: "Перевыпустить PL/DN…" }));
+  expect(screen.getByRole("button", { name: "Перевыпустить" })).toBeInTheDocument();
+});

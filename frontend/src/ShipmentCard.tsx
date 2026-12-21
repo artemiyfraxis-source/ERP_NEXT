@@ -75,10 +75,10 @@ const picked = (shipment: Shipment) => shipment.lines.some((line) => num(line.pi
 
 /** Отгрузить можно: слово сервера `ready_to_ship` (собрана или упакована, что-то набрано, всего хватает). */
 export const readyToShip = (shipment: DispatchShipment) =>
-  shipment.ready_to_ship ?? (SHIPPABLE.includes(shipment.status) && picked(shipment) && shipment.missing_ship.length === 0);
+  shipment.ready_to_ship ?? (SHIPPABLE.includes(shipment.status) && picked(shipment) && (shipment.missing_ship ?? []).length === 0);
 /** Трек вписать можно: слово сервера `ready_for_track`; без него — не хватает только трека. */
 export const readyForTrack = (shipment: DispatchShipment) =>
-  shipment.ready_for_track ?? (shipment.missing_ship.length > 0 && shipment.missing_ship.every((gap) => gap === "трек-номер"));
+  shipment.ready_for_track ?? ((shipment.missing_ship ?? []).length > 0 && (shipment.missing_ship ?? []).every((gap) => gap === "трек-номер"));
 /** Самого УПД нет: тип не выбран, «Без УПД» или бумажная без номера и файла (запасной путь для старого ответа без
  *  `no_upd_offered`; сервер с 20.11 предлагает «Без УПД…» и ЭДО без №). */
 export function updAbsent(shipment: Shipment) {
@@ -91,7 +91,7 @@ export function updAbsent(shipment: Shipment) {
 export function onlyUpdBlocks(shipment: DispatchShipment) {
   if (shipment.no_upd_offered !== undefined) return shipment.no_upd_offered && !shipment.no_upd_approved_by;
   if (!SHIPPABLE.includes(shipment.status) || !picked(shipment) || readyToShip(shipment) || shipment.no_upd_approved_by || !updAbsent(shipment)) return false;
-  const gaps = shipment.missing_ship;
+  const gaps = shipment.missing_ship ?? [];
   return gaps.some((gap) => UPD_GAPS.includes(gap)) && gaps.every((gap) => UPD_GAPS.includes(gap) || gap === "трек-номер");
 }
 
@@ -100,7 +100,7 @@ export function onlyUpdBlocks(shipment: DispatchShipment) {
 export function useShipmentPrint(shipment: Shipment) {
   const [printError, setPrintError] = useState("");
   const canPrintDocs = useCanPrint();
-  const dnGaps = ACTIVE.includes(shipment.status) ? shipment.missing_data : [];
+  const dnGaps = ACTIVE.includes(shipment.status) ? shipment.missing_data ?? [] : [];
   const print = async (document: "pl" | "dn") => {
     setPrintError("");
     try { openShippingForms((await shippingApi.print(shipment.id, document)).forms); }
@@ -216,7 +216,7 @@ export function BoxesEditor({ shipment, busy, mutate, onDone }: { shipment: Ship
     return order;
   }, [shipment]);
   const blank = (): BoxDraft => ({ kind: "Короб", dims: "", net: "", gross: "", seal: "", q: {} });
-  const [boxes, setBoxes] = useState<BoxDraft[]>(() => shipment.boxes.length
+  const [boxes, setBoxes] = useState<BoxDraft[]>(() => (shipment.boxes ?? []).length
     ? shipment.boxes.map((box) => ({ kind: box.kind, dims: box.dims, net: box.net, gross: box.gross, seal: box.seal, q: Object.fromEntries(box.items.map((item) => [item.item_index, item.quantity])) }))
     : [{ ...blank(), q: Object.fromEntries(packed.map((item) => [item.index, String(item.qty)])) }]);
   const [tkNote, setTkNote] = useState(shipment.tk_note);
