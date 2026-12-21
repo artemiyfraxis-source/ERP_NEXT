@@ -921,7 +921,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
         """Candidates putting `face_in` onto `wanted_face` (None: any onward face), orientation as measured."""
         found = []
         for instrument_id, card in sorted(cards.items(), key=lambda pair: pair[1].inventory_number):
-            if str(instrument_id) in permanent_ids or _is_sma_ff(details[instrument_id]) or not _active_adapter(card):
+            if str(instrument_id) in permanent_ids or _is_sma_ff(details[instrument_id]) or not _offered(card):
                 continue
             if strict_35 and not _is_35_ff(details[instrument_id]):
                 continue
@@ -1085,6 +1085,12 @@ PRECISION = "3.5mm"
 
 def _active_adapter(card) -> bool:
     return str(getattr(card.status, "value", card.status)) != "Не используется" and (card.quantity or 0) >= 1
+
+
+def _offered(card) -> bool:
+    """T4b: a «Не используется» card or one with none in stock is never offered by the selection; a plain record without
+    those fields (the oracle of `vna_stand` tests) is."""
+    return not hasattr(card, "status") or _active_adapter(card)
 
 
 def _chain_option(card, rf, file_ok: bool, has_file: bool) -> dict:
