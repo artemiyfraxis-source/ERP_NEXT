@@ -77,21 +77,42 @@ export function resultValue(value: string): string {
 
 const SHORT_TITLE: Record<string, string> = { visual: "осмотр", dimensions: "размеры", marking: "маркировка", vswr: "КСВН", continuity: "прозвонка", insulation: "изоляция" };
 
-/** «осталось: осмотр, размеры, КСВН» — подсказка у недоступной кнопки «Годно»; пусто, когда принять можно. */
+/** Падежи для «осталось: 5 размеров»: у видов, у которых строк бывает много (по размеру на строку). */
+const PLURAL: Record<string, [string, string, string]> = { dimensions: ["размер", "размера", "размеров"], visual: ["осмотр", "осмотра", "осмотров"],
+  marking: ["маркировка", "маркировки", "маркировок"], continuity: ["прозвонка", "прозвонки", "прозвонок"], insulation: ["изоляция", "изоляции", "изоляций"] };
+function plural(count: number, forms: [string, string, string]): string {
+  const tail = count % 100;
+  if (tail >= 11 && tail <= 14) return forms[2];
+  const last = count % 10;
+  return last === 1 ? forms[0] : last >= 2 && last <= 4 ? forms[1] : forms[2];
+}
+
+/** «осталось: 5 размеров, маркировка, КСВН» — подсказка у недоступной кнопки «Годно»; пусто, когда принять можно. Строки одного вида
+ *  (по размеру на строку чек-листа) собраны в одну запись со счётом: одно слово «размеры» пять раз читать нельзя. */
 export function remainingText(card: Pick<QcItemCard, "checks" | "vswr">): string {
-  const left: string[] = [];
+  const left: Array<{ kind: string; name: string; count: number }> = [];
+  const add = (kind: string, name: string) => {
+    const same = left.find((entry) => entry.kind === kind && entry.name === name);
+    if (same) same.count += 1; else left.push({ kind, name, count: 1 });
+  };
   for (const check of card.checks) {
     if (!check.required || check.kind === "passport") continue;
     const name = SHORT_TITLE[check.kind] ?? check.title.toLocaleLowerCase("ru");
     if (check.kind === "vswr") {
       const verdict = card.vswr?.verdict;
-      if (!card.vswr) left.push(name);
-      else if (verdict === "held") left.push(`${name} (ждёт подтверждения)`);
-      else if (verdict === "border") left.push(`${name} (старый замер — перемерить)`);
-      else if (verdict !== "pass") left.push(`${name} (не годен)`);
-    } else if (check.result !== "ok") left.push(check.result === "fail" ? `${name} (не годно)` : name);
+      if (!card.vswr) add(check.kind, name);
+      else if (verdict === "held") add(check.kind, `${name} (ждёт подтверждения)`);
+      else if (verdict === "border") add(check.kind, `${name} (старый замер — перемерить)`);
+      else if (verdict !== "pass") add(check.kind, `${name} (не годен)`);
+    } else if (check.result !== "ok") add(check.kind, check.result === "fail" ? `${name} (не годно)` : name);
   }
-  return left.length ? `осталось: ${left.join(", ")}` : "";
+  const words = left.map((entry) => {
+    if (entry.count === 1) return entry.name;
+    const suffix = entry.name.includes(" (") ? entry.name.slice(entry.name.indexOf(" (")) : "";
+    const forms = PLURAL[entry.kind];
+    return forms ? `${entry.count} ${plural(entry.count, forms)}${suffix}` : `${entry.name} ×${entry.count}`;
+  });
+  return words.length ? `осталось: ${words.join(", ")}` : "";
 }
 
 /** Пункты строки для ОТК: свежие с сервера, у записанных раньше — критерий по «; » без повторов. */
@@ -418,6 +439,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
                 </span>
               </span>}
               <ResultText check={check} pressed={editable} />
+              {(check as QcItemCheck & { out_of_tolerance?: boolean | null }).out_of_tolerance === true
+                && <small className="tone-warn qci-oot" role="status">вне допуска — проверьте замер</small>}
               {!editable && !check.result && <span className="muted">—</span>}
             </td>
           </tr>; })}</tbody>

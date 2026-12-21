@@ -585,3 +585,22 @@ it("an unread ETK is said on the screen once and «Годно» is not offered a
   expect(screen.queryByText(/^Паспорта нет:/)).toBeNull();
   expect(screen.getByRole("button", { name: "Годно — следующее изделие" })).toBeDisabled();
 });
+
+it("groups repeated rows in the «осталось» line and warns beside a value out of tolerance without blocking", () => {
+  const dims = [1, 2, 3, 4, 5].map((n) => ({ position: n, kind: "dimensions", title: `Размер: шаг ${n}`, required: true, result: n === 5 ? "ok" : null }));
+  const checks = [...dims, { position: 6, kind: "marking", title: "Маркировка", required: true, result: null }, { position: 7, kind: "vswr", title: "КСВН", required: true, result: null }];
+  expect(remainingText({ checks, vswr: null } as never)).toBe("осталось: 4 размера, маркировка, КСВН");
+  const many = [...dims.map((check) => ({ ...check, result: null })), { position: 6, kind: "dimensions", title: "Размер: шаг 6", required: true, result: null }];
+  expect(remainingText({ checks: many, vswr: null } as never)).toBe("осталось: 6 размеров");
+  expect(remainingText({ checks: [dims[0]], vswr: null } as never)).toBe("осталось: размеры");
+});
+
+it("shows «вне допуска» beside a dimension value, leaves «Годно» pressable, and tolerates the field being absent", async () => {
+  const base = card();
+  open({ ...base, checks: base.checks.map((entry) => entry.kind === "dimensions" ? ({ ...entry, result: "ok", value: "505,6", out_of_tolerance: true } as typeof entry)
+    : entry.kind === "marking" ? ({ ...entry, result: "ok", value: "" } as typeof entry) : entry) });
+  const table = await screen.findByRole("table", { name: "Чек-лист ОТК изделия" });
+  expect(within(table).getAllByText(/вне допуска/)).toHaveLength(1);
+  expect(within(within(table).getByRole("row", { name: /Размеры/ })).getByText(/вне допуска/)).toBeInTheDocument();
+  expect(within(table).getByRole("button", { name: "Годно: Размеры" })).toBeEnabled();
+});

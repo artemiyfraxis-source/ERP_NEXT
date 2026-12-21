@@ -79,3 +79,5 @@
   .qcwp-pane .qci-pane .qci-checks tr { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "points" "tools" "result"; }
   .qcwp-pane .qci-pane .qci-checks td.num { display: none; }
 }
+/* «вне допуска» — спокойное предупреждение рядом со значением: предупреждает, не блокирует. */
+.qci-oot { display: block; font-weight: 600; }
