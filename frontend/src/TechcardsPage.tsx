@@ -30,11 +30,20 @@ import { deadlineText, techcardOrder, techcardsListApi, type TechcardRow } from 
 import "./techcards.css";
 import { TcTemplateSheets } from "./TcTemplateSheets";
 import { AddColumnButton, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
-import { groupModels, operationField } from "./equipmentModel";
+import { baseLabel, groupModels, operationField } from "./equipmentModel";
 import { CYCLE_COLUMNS, changedFields, cycleTimes, OP_TYPES, opFieldKey, timeByLength, withCycleTimes } from "./opFields";
 
 /** Раздел строки операций: «Раздел» её шаблона, без него — по префиксу кода. */
 const entryCategory = (entry: { code: string; template?: { category?: string } }) => recordCategory(entry.code, entry.template?.category ?? "");
+
+/** Порядок строк по умолчанию: разделы как в чипах (`categoryOrder`), внутри — по названию (walk 21.12, TCT-14). */
+export function sortOperationEntries<T extends { code: string; name: string; template?: { category?: string } }>(entries: T[]): T[] {
+  const order = categoryOrder(entries.map(entryCategory));
+  const rank = new Map(order.map((name, index) => [name, index]));
+  const title = (entry: T) => entry.name || entry.code;
+  return [...entries].sort((a, b) => (rank.get(entryCategory(a)) ?? order.length) - (rank.get(entryCategory(b)) ?? order.length)
+    || title(a).localeCompare(title(b), "ru", { numeric: true, sensitivity: "base" }) || a.code.localeCompare(b.code, "ru"));
+}
 
 
 function opCode(fields: Record<string, string>) { return (fields.opNumber || fields["Номер"] || "").trim(); }
@@ -122,18 +131,34 @@ function equipmentChoices(equipment: TechOperationRecord[], column: string) {
   };
 }
 
+/** Варианты «Машина» таблицы: значение — хранимое «артикул/наименование» (ключ связи с БД.ОБ), подпись — «Наименование
+    (артикул)» без пустой части, по алфавиту подписи. */
+function machineOptions(choices: (entry: OperationEntry) => DataCellOption[]) {
+  return (entry: OperationEntry): DataCellOption[] => {
+    const [none, ...rest] = choices(entry);
+    const missing = (option: DataCellOption) => option.label.endsWith(" (нет в БД.ОБ)");
+    const known = rest.filter((option) => !missing(option)).map((option) => ({ ...option, label: baseLabel(option.value) }))
+      .sort((a, b) => a.label.localeCompare(b.label, "ru"));
+    // Стоящее значение, которого нет в БД.ОБ, — последним, как было.
+    return [none, ...known, ...rest.filter(missing).map((option) => ({ ...option, label: `${baseLabel(option.value)} (нет в БД.ОБ)` }))];
+  };
+}
+
 /** Операции таблицей (аудит БД-2: 139 карточек — это 6 500 px прокрутки, справочник читается строками): шаблоны ТК +
     операции БД.ОП без шаблона; категории — чипы с числом, строка целиком открывает карточку операции. */
-function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = false, showArchive = false, onArchive }: { entries: OperationEntry[]; onOpen: (entry: OperationEntry) => void; toolbar?: ReactNode; own?: OwnColumns; editing?: OpEditing; loading?: boolean; showArchive?: boolean; onArchive?: (entry: OperationEntry) => void }) {
+function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = false, loadError = false, showArchive = false, onArchive }: { entries: OperationEntry[]; onOpen: (entry: OperationEntry) => void; toolbar?: ReactNode; own?: OwnColumns; editing?: OpEditing; loading?: boolean; /** Список не пришёл — таблица пуста, текст ведёт к «Повторить». */ loadError?: boolean; showArchive?: boolean; onArchive?: (entry: OperationEntry) => void }) {
   // Время — из строки БД.ОП (её правят в ячейке), у шаблона без строки — из его норм.
   const seconds = (entry: OperationEntry) => entry.op?.tOp || entry.template?.norms?.operation_seconds || "";
+  // Время пусто и не «по длине» — нормы нет (у строки БД.ОП с пустым временем тоже); справочник не загружен — не знаем.
+  const noNorms = (entry: OperationEntry) => !String(seconds(entry)).trim() && !(entry.op && timeByLength(entry.op))
+    && !(!entry.op && entry.template?.norms_known === false);
   const can = Boolean(editing?.canEdit);
   const equipment = editing?.equipment ?? [];
   // «Инструмент» и «Апликаторы / модули» в таблице не показываем (владелец, 18.10: пустые) — привязка в карточке операции.
-  const machineChoices = useMemo(() => equipmentChoices(equipment, "Машина"), [equipment]);
+  const machineChoices = useMemo(() => machineOptions(equipmentChoices(equipment, "Машина")), [equipment]);
   const machineColumn: DataColumn<OperationEntry> = {
-    key: "machine", title: "Машина", value: (entry) => entry.op?.["Машина"]?.trim() ?? "",
-    render: (entry) => entry.op?.["Машина"]?.trim() ? <span className="db-clip" title={entry.op["Машина"]}>{entry.op["Машина"].trim()}</span> : <span className="cell-empty">—</span>,
+    key: "machine", title: "Машина", value: (entry) => baseLabel(entry.op?.["Машина"] ?? ""),
+    render: (entry) => entry.op?.["Машина"]?.trim() ? <span className="db-clip" title={baseLabel(entry.op["Машина"])}>{baseLabel(entry.op["Машина"])}</span> : <span className="cell-empty">—</span>,
     edit: can ? opCell((fields) => ("Машина" in fields ? "Машина" : undefined), machineChoices) : undefined,
   };
   const columns: DataColumn<OperationEntry>[] = [
@@ -179,8 +204,7 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
           return <b className="danger-text" title={`По циклограмме ${cycleSeconds(cycle.operation)} с — поправьте ячейку циклограммы`}>{stored || "—"}</b>;
         }
         if (entry.op && timeByLength(entry.op)) return <span className="muted" title="В ЭТК — по длине: большее из ручных работ и (длина / прокат + ход × ходов)">по длине</span>;
-        return stored ? stored
-          : entry.template && entry.template.norms_known && !entry.template.norms ? <b className="danger-text">нет норм</b> : <span className="cell-empty">—</span>;
+        return stored ? stored : noNorms(entry) ? <b className="danger-text">нет норм</b> : <span className="cell-empty">—</span>;
       },
       // Есть циклограмма — время только из неё (как формула листа); нет — вводится руками.
       edit: can ? { ...opCell(TIME_KEY), enabled: (entry) => Boolean(entry.record && TIME_KEY(entry.record.fields) && !cycleTimes(entry.record.fields)) } : undefined },
@@ -192,7 +216,8 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
     { key: "text", title: "Текст шагов", hidden: true, value: (entry) => [entry.template?.first_step, entry.template?.step_text, ...Object.values(entry.op ?? {})].filter(Boolean).join(" ") },
   ];
   const presets = useMemo(() => {
-    return categoryOrder(entries.map(entryCategory)).map((name) => ({ label: name, test: (entry: OperationEntry) => entryCategory(entry) === name }));
+    return [...categoryOrder(entries.map(entryCategory)).map((name) => ({ label: name, test: (entry: OperationEntry) => entryCategory(entry) === name })),
+      { label: "Нет норм", test: noNorms }];
   }, [entries]);
   return <DataTable
     rows={entries}
@@ -203,6 +228,8 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
     exportName="Операции"
     presets={presets}
     presetCountsFollowSearch
+    // «Время, с» по убыванию: операции без нормы — внизу, как по возрастанию.
+    emptiesLast
     // Одна операция выбрана — одно окно «В архив» / «Вернуть из архива» со списком ЭТК, где она используется.
     bulkActions={onArchive ? [
       { label: "В архив", run: (rows) => onArchive(rows[0]), hidden: (rows) => rows.some(entryArchived),
@@ -217,7 +244,7 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
     onEdited={own?.onEdited}
     toolbar={toolbar}
     loading={loading}
-    emptyText="Ничего не найдено."
+    emptyText={loadError ? "Список операций не загрузился — нажмите «Повторить»." : "Ничего не найдено."}
   />;
 }
 
@@ -264,11 +291,13 @@ const reportsDirty = (target: EventTarget | null) => target instanceof Element &
     - `dirty()` — что сообщили формы окна сами (источник правды для них); ввод в окне (`input` / `change`) с открытия или
       с последнего сохранения — только в формах, которые не сообщают; открытая строка «Сохранить» (`.tc-bar`) или блок
       с несохранённым — и ×, Esc, «Карточка проекта» сначала спрашивают окном ERP. */
-function useWindowGuard(box: RefObject<HTMLElement | null>, dirty: () => boolean = () => false) {
+function useWindowGuard(box: RefObject<HTMLElement | null>, dirty: () => boolean = () => false, { barIsDirty = true }: {
+  /** Открытая строка «Сохранить» (`.tc-bar`) считается несохранённым; карточка операции сообщает о правке сама — false. */
+  barIsDirty?: boolean } = {}) {
   const touched = useRef(false);
   const [pending, setPending] = useState<(() => void) | null>(null);
   const guard = (proceed: () => void) => {
-    if (touched.current || dirty() || box.current?.querySelector(".tc-bar") || hasUnsaved()) setPending(() => proceed);
+    if (touched.current || dirty() || (barIsDirty && box.current?.querySelector(".tc-bar")) || hasUnsaved()) setPending(() => proceed);
     else proceed();
   };
   const dialog = pending && <PageWindow label="Несохранённые правки" size="confirm" close={() => setPending(null)}><div className="panel">
@@ -374,13 +403,14 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
   </PageWindow>;
 }
 
-/** Карточка операции окном поверх таблицы (таблица с поиском остаётся под ним, `?op=` помнит код). */
-function OperationWindow({ code, close, children }: { code: string; close: () => void; children: ReactNode }) {
+/** Карточка операции окном поверх таблицы (таблица с поиском остаётся под ним, `?op=` помнит код). Несохранённое
+    карточка сообщает сама (`dirty`: правка шаблона или параметров) — открытая без правки закрывается без вопроса. */
+function OperationWindow({ code, close, dirty, children }: { code: string; close: () => void; dirty: () => boolean; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
-  const { guard, dialog: ask, fieldProps } = useWindowGuard(box);
+  const { guard, dialog: ask, fieldProps } = useWindowGuard(box, dirty, { barIsDirty: false });
   const guardedClose = () => guard(close);
   return <PageWindow label={`Операция ${code}`} size="table" close={guardedClose}>
-    <div ref={box} className="tc-op-window" {...fieldProps}>
+    <div ref={box} className="tc-op-window" data-reports-dirty="" {...fieldProps}>
       {/* Название и код — в листе карточки ниже; шапка окна — что это за окно и × */}
       <WindowHead close={guardedClose} title="Карточка операции" />
       {children}
@@ -406,7 +436,13 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
   const [opsReady, setOpsReady] = useState(false);
   const [selectedOpCode, setSelectedOpCode] = useState("");
   const [templateDetail, setTemplateDetail] = useState<VersionedOperationCard | null>(null);
-  const [sheetsOpen, setSheetsOpen] = useState(false);
+  // «Шаблоны-листы» помнит адрес (`?sheets=1`): перезагрузка открывает их же.
+  const [sheetsOpen, setSheetsShown] = useState(() => view !== "projects" && urlParam("sheets") === "1");
+  const setSheetsOpen = (open: boolean) => { setSheetsShown(open); setUrlParam("sheets", open ? "1" : ""); };
+  // Не пришёл список шаблонов или строк БД.ОП — таблица не строится из половины данных: ошибка и «Повторить».
+  const [libraryError, setLibraryError] = useState("");
+  const [opsError, setOpsError] = useState("");
+  const opDirty = useRef(false);
   const [newOpOpen, setNewOpOpen] = useState(false);
   // «Показать архив»: списки операций и шаблонов читаются с `include_archived`; без него архивных операций нет нигде в выборе.
   const [showArchive, setShowArchive] = useState(false);
@@ -463,9 +499,10 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
     opByCode.forEach((record, code) => {
       if (!known.has(code)) entries.push({ key: `op:${code}`, code, name: record.fields.opName || record.fields["Название"] || "", op: record.fields, record });
     });
-    return entries;
+    return sortOperationEntries(entries);
   }, [records, opByCode]);
-  useEffect(() => { if (onCount && libraryReady && opsReady) onCount(operationEntries.length); }, [onCount, libraryReady, opsReady, operationEntries.length]);
+  const loadError = [libraryError, opsError].filter(Boolean).join(" · ");
+  useEffect(() => { if (onCount && libraryReady && opsReady && !loadError) onCount(operationEntries.length); }, [onCount, libraryReady, opsReady, loadError, operationEntries.length]);
   const selectedOp = selectedOpCode ? opByCode.get(selectedOpCode) : undefined;
   const canEditOps = principal.permissions.erpref === "edit";
   const canCreateOp = canEditTemplates && canEditOps;
@@ -479,9 +516,14 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
   // Щелчок по строке у технолога открывает шаблон сразу в правке (владелец 17.10: «по нажатию — правка техкарты сразу»).
   const [editOnOpen, setEditOnOpen] = useState(false);
   async function loadOps() {
-    const result = await referencesApi.techOperations("op", "", 5000, false, archiveRef.current);
-    setOpRows(result.records);
-    setOpOwn(result.custom_columns ?? []);
+    try {
+      const result = await referencesApi.techOperations("op", "", 5000, false, archiveRef.current);
+      setOpRows(result.records);
+      setOpOwn(result.custom_columns ?? []);
+      setOpsError("");
+    } catch (reason) {
+      setOpsError(failureText(reason, "Не удалось загрузить строки операций (БД.ОП)"));
+    }
   }
   const opRemoval = useColumnRemoval("op", canEditOps, (name) => filledIn(opRows, name), async (name) => {
     await loadOps().catch(() => undefined);
@@ -520,20 +562,22 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
   /** Карточка операции — окно поверх таблицы; `?op=<код>` помнит её для перезагрузки и ссылки. */
   function openOperation(entry: OperationEntry, edit: boolean) {
     setNotice("");
+    opDirty.current = false;
     setUrlParam("op", entry.code);
     if (entry.template) { setSelectedOpCode(""); setEditOnOpen(edit); setSelectedTemplateId(entry.template.id); } else setSelectedOpCode(entry.code);
   }
   function closeOperation() {
+    opDirty.current = false;
     setSelectedOpCode(""); setSelectedTemplateId(""); setFreshCode(""); setEditOnOpen(false); setUrlParam("op", "");
   }
   // ?op=<код> при открытии раздела: карточка открывается, когда пришли шаблоны и строки БД.ОП (только просмотр).
   const [wantedOp, setWantedOp] = useState(() => (showLibrary ? urlParam("op") : ""));
   useEffect(() => {
-    if (!wantedOp || !libraryReady || !opsReady) return;
+    if (!wantedOp || !libraryReady || !opsReady || loadError) return;
     const entry = operationEntries.find((item) => item.code === wantedOp);
     setWantedOp("");
     if (entry) openOperation(entry, false); else setUrlParam("op", "");
-  }, [wantedOp, libraryReady, opsReady, operationEntries]);
+  }, [wantedOp, libraryReady, opsReady, operationEntries, loadError]);
 
   /** Список — сводки без ЭТК; саму ЭТК окно читает по id. */
   async function loadCards() {
@@ -549,8 +593,9 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
   async function loadLibrary() {
     try {
       setTemplates((await readLibrary()).items);
+      setLibraryError("");
     } catch (reason) {
-      setError(failureText(reason, "Не удалось загрузить шаблоны техкарт"));
+      setLibraryError(failureText(reason, "Не удалось загрузить шаблоны техкарт"));
     } finally {
       setLibraryReady(true);
     }
@@ -583,7 +628,7 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
   }
   useEffect(() => {
     if (!showLibrary || !principal.permissions.erpref) { setOpsReady(true); return; }
-    void loadOps().catch(() => undefined).finally(() => setOpsReady(true));
+    void loadOps().finally(() => setOpsReady(true));
   }, [showLibrary, principal.permissions.erpref]);
   useEffect(() => {
     if (!selectedTemplateId) { setTemplateDetail(null); return; }
@@ -651,21 +696,23 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
     {sheetsOpen ? <TcTemplateSheets canEdit={canEditTemplates} onBack={() => { setSheetsOpen(false); setNotice(""); }} onChanged={() => {
       void readLibrary().then((library) => setTemplates(library.items)).catch(() => undefined);
     }} /> : <>
-    <OperationsTable entries={operationEntries} loading={!libraryReady || !opsReady} showArchive={showArchive}
+    {loadError && <div className="error-banner tc-retry" role="alert"><span>{loadError}</span>
+      <button type="button" className="secondary small" onClick={() => { if (libraryError) void loadLibrary(); if (opsError) void loadOps(); }}>Повторить</button></div>}
+    <OperationsTable entries={loadError ? [] : operationEntries} loading={!libraryReady || !opsReady} loadError={Boolean(loadError)} showArchive={showArchive}
       onArchive={canArchive ? (entry) => setArchiveFor({ code: entry.code, name: entry.name, archived: entryArchived(entry) }) : undefined}
       own={{ names: opOwn, canEdit: canEditOps, onEdited: () => loadOps().catch(() => undefined), removeOf: opRemoval.removeOf }}
       editing={{ canEdit: canEditOps, equipment }}
       toolbar={<>{canCreateOp && <button type="button" className="primary small" onClick={() => setNewOpOpen(true)}>Новая операция</button>}<button type="button" className="secondary small" title="Каталог листов БД.ТК, из которого собирает генератор" onClick={() => { setNotice(""); setError(""); setSheetsOpen(true); }}>Шаблоны-листы</button>
         {canEditOps && <label className="oa-switch"><input type="checkbox" checked={showArchive} onChange={(event) => toggleArchive(event.target.checked)} />Показать архив</label>}
-        {canEditOps && opRows.length > 0 && <AddColumnButton tab="op" onAdded={async (name) => { await loadOps().catch(() => undefined); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}</>} onOpen={(entry) => openOperation(entry, canEditTemplates)} />
-    {selectedOp ? <OperationWindow code={opCode(selectedOp.fields)} close={closeOperation}><OperationCard code={opCode(selectedOp.fields)} name={selectedOp.fields.opName || selectedOp.fields["Название"] || ""} op={selectedOp}
+        {canEditOps && opRows.length > 0 && <AddColumnButton tab="op" onAdded={async (name) => { await loadOps().catch(() => undefined); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}</>} onOpen={(entry) => openOperation(entry, canEditTemplates && !entryArchived(entry))} />
+    {selectedOp ? <OperationWindow code={opCode(selectedOp.fields)} close={closeOperation} dirty={() => opDirty.current}><OperationCard code={opCode(selectedOp.fields)} name={selectedOp.fields.opName || selectedOp.fields["Название"] || ""} op={selectedOp}
       canEditTemplate={false} canEditOp={canEditOps} initialEdit={freshCode === selectedOpCode} onBack={closeOperation} onSaveTemplate={async () => undefined} onOpSaved={replaceOp}
-      onSaved={cardSaved} equipment={equipment}
+      onSaved={cardSaved} equipment={equipment} onDirtyChange={(dirty) => { opDirty.current = dirty; }}
       archive={{ archived: Boolean(selectedOp.archived), reason: selectedOp.archive_reason ?? "", by: selectedOp.archive_by, at: selectedOp.archive_at, canEdit: canArchive,
         onOpen: () => setArchiveFor({ code: opCode(selectedOp.fields), name: selectedOp.fields.opName || selectedOp.fields["Название"] || "", archived: Boolean(selectedOp.archived) }) }}
-    /></OperationWindow> : templateDetail && selectedTemplateId ? <OperationWindow code={templateDetail.code} close={closeOperation}><OperationCard code={templateDetail.code} name={templateDetail.name} template={templateDetail} op={opByCode.get(templateDetail.code)}
+    /></OperationWindow> : templateDetail && selectedTemplateId ? <OperationWindow code={templateDetail.code} close={closeOperation} dirty={() => opDirty.current}><OperationCard code={templateDetail.code} name={templateDetail.name} template={templateDetail} op={opByCode.get(templateDetail.code)}
       canEditTemplate={canEditTemplates} canEditOp={canEditOps} initialEdit={editOnOpen || freshCode === templateDetail.code} onBack={closeOperation} onSaveTemplate={saveTemplate} onOpSaved={replaceOp}
-      onSaved={cardSaved} equipment={equipment}
+      onSaved={cardSaved} equipment={equipment} onDirtyChange={(dirty) => { opDirty.current = dirty; }}
       archive={{ archived: Boolean(templateDetail.archived), reason: templateDetail.archive_reason ?? "", by: templateDetail.archive_by, at: templateDetail.archive_at, canEdit: canArchive,
         onOpen: () => setArchiveFor({ code: templateDetail.code, name: templateDetail.name, archived: Boolean(templateDetail.archived) }) }}
     /></OperationWindow> : null}
