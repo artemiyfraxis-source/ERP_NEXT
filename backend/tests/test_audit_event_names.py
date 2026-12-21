@@ -36,6 +36,13 @@ UNRESOLVED_FAMILIES: dict[str, tuple[str, ...]] = {
 }
 
 
+# События, которые пишут скрипты сопровождения ВНЕ backend/app (кода приложения их не видно). Название такого события
+# заводят в EVENT_NAMES файла frontend/src/auditLabels.ts, а тип добавляют сюда — тогда контракт следит и за ним.
+EXTERNAL_EVENT_TYPES: tuple[str, ...] = (
+    "references.tech_record_value_corrected",  # исправление значения справочника по документу изготовителя
+)
+
+
 def _known_names() -> set[str]:
     text = LABELS.read_text(encoding="utf-8").split("const DETAIL_LABELS")[0]
     return set(re.findall(r'^\s*"([a-z_]+\.[a-z0-9_]+)":', text, re.M))
@@ -157,6 +164,7 @@ def collect() -> tuple[set[str], list[str]]:
                 if not complete and not listed:
                     unresolved.append(f"{path.relative_to(APP.parent)}: f\"{head}{{…}}\"")
                 events.update(f"{head}{value}" for value in [*values, *listed])
+    events.update(EXTERNAL_EVENT_TYPES)
     return events, sorted(set(unresolved))
 
 

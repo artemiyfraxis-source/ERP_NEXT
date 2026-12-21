@@ -559,6 +559,8 @@ const EVENT_NAMES: Record<string, string> = {
   "warehouse.lot_label_requested": "Этикетка партии запрошена",
   "warehouse.misreceipt": "Ошибочный приход отмечен",
   "warehouse.receipt_closed": "Приход закрыт",
+  // Пишет скрипт сопровождения вне backend/app (EXTERNAL_EVENT_TYPES в backend/tests/test_audit_event_names.py).
+  "references.tech_record_value_corrected": "Значение справочника исправлено по документу производителя",
   // Имена событий, которые запишут следующие правки (названия заданы заранее, чтобы не трогать словарь снова).
   "techcards.project_card_deleted": "Карточка ТК удалена",
   "requests.request_updated": "Заявка исправлена",
@@ -788,6 +790,11 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       .map((item) => TOKEN_SCOPES[item] ?? item).join(", ");
     const until = typeof details.expires_at === "string" && details.expires_at ? formatDay(viewerDay(details.expires_at)) : "";
     return [`токен: ${shown(details.name)}`, scopes && `области: ${scopes}`, until && `до ${until}`].filter(Boolean) as string[];
+  }
+  if (eventType === "references.tech_record_value_corrected") {
+    const source = shown(details.source ?? details.reason);
+    return [`артикул: ${shown(details.article)}`, `поле: ${shown(details.field)}`,
+      `было: ${shown(details.old) || "—"} → стало: ${shown(details.new) || "—"}`, source && `источник: ${source}`].filter(Boolean) as string[];
   }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
   return undefined;

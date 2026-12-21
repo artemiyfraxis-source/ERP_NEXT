@@ -200,3 +200,10 @@ it("names the events of the later lanes in advance and the shipping sections as 
   expect(auditDetails({ changes: JSON.stringify({ shipping: ["none", "view"], shipping_goods: ["", "edit"] }) }, "identity.level_access_saved"))
     .toBe("изменения: Отгрузка — данные отправок (менеджер): закрыт → просмотр; Отгрузка — складские действия: закрыт → полный");
 });
+
+it("reads the reference value correction from a maintenance script", () => {
+  expect(auditEventName("references.tech_record_value_corrected")).toBe("Значение справочника исправлено по документу производителя");
+  expect(auditModule("references.tech_record_value_corrected")).toBe("Справочники");
+  expect(auditDetails({ record_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", tab: "ter", article: "0436450200", field: "terMaxWire", old: "0.5", new: "0.35", reason: "Каталог Molex, стр. 12" }, "references.tech_record_value_corrected"))
+    .toBe("артикул: 0436450200 · поле: terMaxWire · было: 0,5 → стало: 0,35 · источник: Каталог Molex, стр. 12");
+});
