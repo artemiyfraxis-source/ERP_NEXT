@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { identityApi, type ProductionPlanRow } from "./api";
-import { PlanLoadSheet, readyError, sheetLayout, statusColumnWidth, type ColumnKey } from "./PlanLoadSheet";
+import { PlanLoadSheet, columnsOutOfView, columnsWord, readyError, sheetLayout, statusColumnWidth, type ColumnKey } from "./PlanLoadSheet";
 import { forgetPersonalViews, SAVE_DELAY, setPersonalViewsUser } from "./personalViews";
 
 const view = "production-plan.load";
@@ -485,4 +485,14 @@ it("with every column on, the frozen part stays within 55 % of the sheet and the
   expect(layout.frozenCount).toBeLessThan(16);
   expect(1192 - layout.frozenWidth).toBeGreaterThan(24);
   expect(sheetLayout([], all, false, 150, 0).frozenCount).toBe(16);
+});
+
+it("counts the chosen columns scrolled under the frozen part and words them in Russian (marker at the frozen edge)", () => {
+  const all = ["project", "customer", "status", "ready", "in_plan", "customer_supplied", "zkp", "kit_arrival", "kit_present", "kit_checked", "tc_ready", "kit_picked", "test_sb", "deadline", "days_left", "comment"] as ColumnKey[];
+  const layout = sheetLayout([], all, false, 150, 1192);
+  const hidden = layout.columns.length - layout.frozenCount;
+  expect(columnsOutOfView(layout, 0)).toBe(0);
+  expect(columnsOutOfView(layout, layout.width - layout.frozenWidth)).toBe(hidden);
+  expect(columnsOutOfView(layout, layout.lefts[layout.frozenCount + 1] - layout.frozenWidth + 5)).toBe(2);
+  expect([1, 2, 5, 8, 11, 21].map(columnsWord)).toEqual(["1 колонка", "2 колонки", "5 колонок", "8 колонок", "11 колонок", "21 колонка"]);
 });

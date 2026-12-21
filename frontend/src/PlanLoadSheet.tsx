@@ -367,6 +367,21 @@ export function sheetLayout(hidden: ColumnKey[], order: ColumnKey[], coarse: boo
   return { columns, widths, lefts, width, hidden: new Set(hidden), frozenCount, frozenWidth: frozenCount < columns.length ? lefts[frozenCount] : width };
 }
 
+/** Сколько не закреплённых колонок целиком или частично ушло под закреплённую часть при сдвиге листа `scrollLeft`. */
+export function columnsOutOfView(layout: Pick<Layout, "columns" | "lefts" | "frozenCount" | "frozenWidth">, scrollLeft: number) {
+  const edge = scrollLeft + layout.frozenWidth;
+  let count = 0;
+  for (let index = layout.frozenCount; index < layout.columns.length; index += 1) if (layout.lefts[index] < edge - 1) count += 1;
+  return count;
+}
+
+/** «1 колонка», «2 колонки», «5 колонок». */
+export function columnsWord(count: number) {
+  const last = count % 10;
+  const word = count % 100 >= 11 && count % 100 <= 14 ? "колонок" : last === 1 ? "колонка" : last >= 2 && last <= 4 ? "колонки" : "колонок";
+  return `${count} ${word}`;
+}
+
 type Editing = { project: string; field: string; top: number; left: number };
 
 export function PlanLoadSheet(props: PlanLoadSheetProps) {
@@ -460,17 +475,36 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     return () => observer.disconnect();
   }, [scale]);
 
+  // Сдвиг листа, при котором сегодня — третья колонка справа от закреплённых (неделя — вторая). Не закреплённые
+  // колонки лежат между закреплёнными и календарём: сдвиг начинается после них.
+  function todayScroll() {
+    const width = wrapRef.current?.querySelector<HTMLElement>("th.zg-day-head")?.getBoundingClientRect().width ?? 0;
+    return layout.width - layout.frozenWidth + (scale === "week"
+      ? todayScrollLeft(weeks.map((week) => ({ iso: week.days.some((day) => day.iso === today) ? today : week.iso })), today, width, 1)
+      : todayScrollLeft(days, today, width));
+  }
+
+  // Что скрыто за краем закреплённой части: колонки слева и календарь справа — метки у края напоминают, что они есть.
+  const [hints, setHints] = useState({ columns: 0, calendar: false });
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  function measureHints() {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const now = layoutRef.current;
+    const columns = columnsOutOfView(now, wrap.scrollLeft);
+    const calendar = now.frozenCount < now.columns.length && now.width + 24 > wrap.scrollLeft + wrap.clientWidth;
+    setHints((current) => current.columns === columns && current.calendar === calendar ? current : { columns, calendar });
+  }
+
   // При открытии календарь стоит на сегодня: оно третьей колонкой справа от закреплённых (неделя — второй).
   useLayoutEffect(() => {
     const wrap = wrapRef.current;
-    const width = wrap?.querySelector<HTMLElement>("th.zg-day-head")?.getBoundingClientRect().width ?? 0;
     if (!wrap) return;
-    // Не закреплённые колонки лежат между закреплёнными и календарём: сдвиг начинается после них.
-    const scrolled = layout.width - layout.frozenWidth;
-    wrap.scrollLeft = scrolled + (scale === "week"
-      ? todayScrollLeft(weeks.map((week) => ({ iso: week.days.some((day) => day.iso === today) ? today : week.iso })), today, width, 1)
-      : todayScrollLeft(days, today, width));
+    wrap.scrollLeft = todayScroll();
+    measureHints();
   }, [from, to, today, scale, space.available > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(measureHints, [layout, units]); // eslint-disable-line react-hooks/exhaustive-deps // eslint-disable-line react-hooks/exhaustive-deps
 
   // Ячейка, открывшая окно правки: закрыли окно (Esc, ✕, щелчок мимо, запись) — фокус возвращается на неё, а не на страницу.
   const opener = useRef<HTMLElement | null>(null);
@@ -607,7 +641,14 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         onMove={(key, step) => { const target = columns.order[columns.order.indexOf(key) + step]; if (target) moveColumn(key, target); }}
         onDrop={moveColumn} onReset={() => choose(defaultColumns())} resetLabel="По ширине экрана" />
     </div>
-    <div ref={wrapRef} className={`zg-wrap${shown ? "" : " zg-wrap-empty"}`}>
+    <div className="zg-wrap-box">
+    {shown > 0 && (hints.columns > 0 || hints.calendar) && <div className="zg-hints" style={{ left: layout.frozenWidth + 112 }}>
+      {hints.columns > 0 && <button type="button" className="zg-hint" title={`Левее скрыто: ${columnsWord(hints.columns)} листа — нажмите, чтобы показать`}
+        onClick={() => { if (wrapRef.current) wrapRef.current.scrollLeft = 0; }}>‹ {columnsWord(hints.columns)}</button>}
+      {hints.calendar && <button type="button" className="zg-hint" title="Календарь правее — нажмите, чтобы вернуть сегодняшний день"
+        onClick={() => { if (wrapRef.current) wrapRef.current.scrollLeft = todayScroll(); }}>календарь ›</button>}
+    </div>}
+    <div ref={wrapRef} onScroll={measureHints} className={`zg-wrap${shown ? "" : " zg-wrap-empty"}`}>
       <table className={`zg-table${scale === "week" ? " zg-weeks" : ""}`} aria-label="Загрузка цеха по проектам"
         style={{ width: `calc(${layout.width}px + ${units} * var(${scale === "week" ? "--zg-week" : "--zg-day"}))`, "--zg-frozen": `${layout.frozenWidth}px` } as CSSProperties}>
         <colgroup>
@@ -644,6 +685,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
           </td></tr>}
         </tbody>
       </table>
+    </div>
     </div>
     {editing && row && <>
       <div className="zg-scrim" onClick={leaveEditor} />
@@ -926,7 +968,7 @@ export function calendarKey(event: ReactKeyboardEvent<HTMLElement>, edit: () => 
 /** Подсказка просрочки: на сколько и что именно — задание, этап, плановые даты. */
 export function overdueTitle(late: ReturnType<typeof overdueWork>) {
   const worst = Math.max(...late.map((item) => item.days_late));
-  return [lateWords(worst), ...late.map((item) => `${item.task}${item.stage ? ` · ${item.stage}` : ""}: план ${formatDate(item.planned_start)} – ${formatDate(item.planned_finish)}, опоздание ${item.days_late} дн`)].join("; ");
+  return [lateWords(worst), ...late.map((item) => `${item.task}${item.stage ? ` · ${item.stage}` : ""}: план ${formatDate(item.planned_start.slice(0, 10))} – ${formatDate(item.planned_finish.slice(0, 10))}, опоздание ${item.days_late} дн`)].join("; ");
 }
 
 function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
