@@ -52,7 +52,7 @@ from app.modules.techcards.application import (
     create_project_techcard,
     issue_project_techcard,
 )
-from app.modules.techcards.etk_builder import ETK_REBUILD_VERSION
+from app.modules.techcards.etk_builder import ETK_REBUILD_VERSION, FORM_WARNINGS_KEY, WORDING_KEY
 from app.modules.techcards.etk_derive import open_warnings
 from app.modules.techcards.kitsets import KitAssembly, Kitset, item_id, project_key
 from app.modules.techcards.partner_feed import CALC_SOURCE_PREFIX
@@ -346,6 +346,9 @@ def refresh(state: Any, *, actor: Actor, now: datetime, apply: bool) -> Report:
         if not apply:
             report.done.append(label)
             continue
+        # The generator's screen warnings and the sheet's wording edition live in the stored input only (L07): kept.
+        stored = card.inputs if isinstance(card.inputs, dict) else {}
+        config = {**config, **{key: stored[key] for key in (FORM_WARNINGS_KEY, WORDING_KEY) if key in stored}}
         try:
             built_config, technology_source = with_technology(config, getattr(state, "references_uow_factory", None))
             built = auto_build_project_techcard(AutoBuildProjectTechcardCommand(
