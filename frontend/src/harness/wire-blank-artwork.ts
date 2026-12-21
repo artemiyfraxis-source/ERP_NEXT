@@ -17,7 +17,7 @@ function defs(): string {
 }
 
 export function bodyPart(color = "#26609e"): string {
-  return `<g data-part="body"><rect x="220" y="109.08" width="760" height="21.84" fill="var(--wire-color,${safeWireColor(color)})" stroke="${palette.outline}" stroke-width="1.2"/></g>`;
+  return `<g data-part="body"><rect x="220" y="109.08" width="760" height="21.84" fill="${safeWireColor(color)}" stroke="${palette.outline}" stroke-width="1.2"/></g>`;
 }
 
 function conductor(tinned: boolean): string {
@@ -32,7 +32,7 @@ function cut(): string {
 
 function terminalInsulation(color: string): string {
   // Jacket enters the rear crimp; the exposed strands remain between crimps.
-  return `<g data-part="terminal-insulation"><path d="M456 62.5H519.05V114.5H456Z" fill="var(--wire-color,${safeWireColor(color)})" stroke="${palette.outline}" stroke-width="2"/></g>`;
+  return `<g data-part="terminal-insulation"><path d="M456 62.5H519.05V114.5H456Z" fill="${safeWireColor(color)}" stroke="${palette.outline}" stroke-width="2"/></g>`;
 }
 
 function seal(): string {
@@ -82,7 +82,7 @@ function escapeXml(value: string): string {
 export function renderWireSvg({ left, right, color = "#26609e", title = "Подготовленный провод" }: { left: string; right: string; color?: string; title?: string }): string {
   if (!artworkEnds.includes(left) || !artworkEnds.includes(right)) throw new Error("Unknown wire configuration");
   const safeColor = safeWireColor(color);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="240" viewBox="${artworkViewBox}" role="img" aria-labelledby="title" style="--wire-color:${safeColor}"><title id="title">${escapeXml(title)}</title>${defs()}${bodyPart(safeColor)}${endPart(left, safeColor)}<g transform="translate(1200 0) scale(-1 1)">${endPart(right, safeColor)}</g></svg>\n`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="240" viewBox="${artworkViewBox}" role="img" aria-labelledby="title"><title id="title">${escapeXml(title)}</title>${defs()}${bodyPart(safeColor)}${endPart(left, safeColor)}<g transform="translate(1200 0) scale(-1 1)">${endPart(right, safeColor)}</g></svg>\n`;
 }
 
 export function renderPartSvg(part: string, color = "#26609e"): string {

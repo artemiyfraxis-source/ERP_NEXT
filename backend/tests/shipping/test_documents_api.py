@@ -1,11 +1,18 @@
 """PL/DN, короба, «Заказано», «Отгружено» с авто-закрытием и «Упаковать» из карточки проекта."""
 
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
+import pytest
+
 from app.main import app
+from app.modules.shipping.domain import ShipmentStatus, ShippingValidationError
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.factories import Actor
 from tests.shipping.test_api import permit_fixture_goods, decide_pack, shipping_api  # noqa: F401 — fixture
+from tests.shipping.test_domain import good as domain_good, shipment as domain_shipment
 
 
 def _stocked(client, *, item_index="КБ1", ordered="40", accepted="6", project="591К.3"):
@@ -44,7 +51,7 @@ def test_requested_quantity_changes_after_creation_but_never_below_picked(shippi
     assert changed.json()["shipment"]["lines"][0]["shortage"] == "2"
 
 
-def test_requested_quantity_changes_on_cancelled_shipment_without_moving_stock(shipping_api):
+def test_requested_quantity_is_refused_on_cancelled_shipment_and_stock_stays(shipping_api):
     client = shipping_api
     good = _stocked(client)
     shipment = _shipment(client, [{"good_id": good["id"], "quantity": "4"}], no_docs=True)
@@ -53,10 +60,9 @@ def test_requested_quantity_changes_on_cancelled_shipment_without_moving_stock(s
     changed = client.put(f"/api/shipping/shipments/{shipment['id']}/lines/{line['id']}", json={"version": cancelled["version"], "quantity": "9"})
     goods = client.get("/api/shipping/goods").json()["goods"]
 
-    # shipItemSetQty_ не смотрит на статус; склад ГП от «Заказано» не зависит.
-    assert changed.status_code == 200
-    assert changed.json()["shipment"]["status"] == "Отменена"
-    assert changed.json()["shipment"]["lines"][0]["requested"] == "9"
+    # INT-CARD (21.12.2026): уехавшая, закрытая и отменённая отправка — история, «Заказано» в ней не меняется.
+    assert changed.status_code == 422
+    assert changed.json()["detail"] == "Отправка отменена — «Заказано» не меняется"
     assert goods[0]["remaining"] == "6"
 
 
@@ -270,3 +276,14 @@ def test_joint_shipment_of_two_projects_gets_pl_dn_tail_without_the_internal_num
     packed = assembled if assembled["pl_number"] else client.post(url, json={"version": assembled["version"], "document": "pl"}).json()["shipment"]
     assert packed["pl_number"] == "PL828К.+533К.11-1" and "ОТГ" not in packed["pl_number"]
     assert packed["dn_number"] in ("", "DN828К.+533К.11-1")
+
+
+@pytest.mark.parametrize("status", [ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED])
+def test_requested_quantity_is_refused_after_shipping(status):
+    item = domain_good().accept(Decimal("10"), date(2026, 12, 1), "ГП.26.0000001")
+    base = domain_shipment(item)
+    gone = replace(base, status=status)
+    with pytest.raises(ShippingValidationError, match="^Отправка уже отгружена — «Заказано» не меняется$"):
+        gone.set_requested(base.lines[0].id, Decimal("3"))
+    # До отгрузки — как раньше.
+    assert replace(base, status=ShipmentStatus.PACKED).set_requested(base.lines[0].id, Decimal("3")).lines[0].requested == Decimal("3")

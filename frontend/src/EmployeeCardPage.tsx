@@ -4,14 +4,13 @@ import {
   failureText,
   documentsApi,
   leaveApi,
-  projectTasksApi,
   type Employee,
   type EmployeeCard,
   type EmployeeCardAbsence,
   type EmployeeCardSkill,
   type Principal,
 } from "./api";
-import { formatDate, formatDay } from "./format";
+import { formatDate, formatDayMonth } from "./format";
 import { hasFullAccess, useUrlChoice } from "./navigation";
 import { LeaveRequests } from "./LeaveRequests";
 import { EmployeeDocuments } from "./EmployeeDocuments";
@@ -20,17 +19,24 @@ import { StatusChip } from "./StatusChip";
 import { WorkTime } from "./WorkTime";
 import { ViewAsPicker } from "./ViewAs";
 import { ApprovalPin, ApprovalPinAdmin, ChangePassword } from "./ProfilePanel";
+import { EmployeeTasksWindow } from "./EmployeeTasksWindow";
+import { taskKind } from "./employeeCardApi";
+import "./employeeCard.css";
 
 /** «Личная карточка» сотрудника (концепт владельца, 04.10): одна страница про человека из данных всех модулей, только
- *  чтение. Вкладка «Обзор» — карточки в порядке концепта: Основные данные · Подчинённость · Проекты · Отпуска · Рабочее
- *  время · Компетенции · Мои заявки на покупку · Задачи. Нет данных — «нет данных», а не ноль. Своя карточка — ещё вкладка
- *  «Отпуска и заявления» (заявления, входящие на согласование, журнал кадров) со счётчиком ждущих решения. */
+ *  чтение. Обзор (SH-CARD, 18.12.2026: «пустое место должно оправдывать себя»): заполненные кадровые факты — полосой в
+ *  шапке; всё пустое — одной строкой «Нет данных: …»; задачи — таблицей в основной колонке, все — окном «Все задачи» с
+ *  «Закрыть отмеченные»; разделы с данными (Подчинённость · Проекты · Отпуска · Рабочее время · Компетенции · Заявки) —
+ *  карточками под задачами; вход и разрешительный ПИН — сбоку. Своя карточка — ещё вкладка «Отпуска и заявления»
+ *  (заявления, входящие на согласование, журнал кадров) со счётчиком ждущих решения. */
 
 type Tab = "overview" | "leave" | "documents" | "skills" | "worktime";
 const OWN_TABS: Tab[] = ["leave", "documents", "skills", "worktime"];
 const OWN_ONLY: Tab[] = ["leave", "documents"];
 const NO_DATA = "нет данных";
 const SKILLS_SHOWN = 8;
+/** Сколько задач видно на обзоре; остальные — в окне «Все задачи». */
+const TASKS_SHOWN = 8;
 
 type Props = {
   principal: Principal;
@@ -60,8 +66,7 @@ export function EmployeeCardPage({ principal, userId, openProject, openMyRequest
   const [waiting, setWaiting] = useState(0);
   const [unread, setUnread] = useState(0);
   const [picking, setPicking] = useState(false);
-  const [closingTask, setClosingTask] = useState("");
-  const [taskError, setTaskError] = useState("");
+  const [allTasks, setAllTasks] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -96,18 +101,9 @@ export function EmployeeCardPage({ principal, userId, openProject, openMyRequest
   // сервере), в чужой — у администратора; в режиме «Смотреть как сотрудник» — только просмотр.
   const canCloseTasks = !principal.viewing && (own || hasFullAccess(principal));
 
-  async function closeTask(id: string) {
-    setTaskError("");
-    setClosingTask(id);
-    try {
-      await projectTasksApi.close(id);
-      const loaded = await (own ? employeeCardApi.me() : employeeCardApi.byId(userId as string));
-      setCard(loaded);
-    } catch (reason) {
-      setTaskError(failureText(reason, "Задача не закрыта"));
-    } finally {
-      setClosingTask("");
-    }
+  async function reload() {
+    const loaded = await (own ? employeeCardApi.me() : employeeCardApi.byId(userId as string));
+    setCard(loaded);
   }
 
   if (error) return <section className="page ec-page"><div className="error-banner" role="alert">{error}</div></section>;
@@ -119,7 +115,52 @@ export function EmployeeCardPage({ principal, userId, openProject, openMyRequest
   const position = personnel?.position?.trim() ?? "";
   const site = header.site ? `${header.site} · ${header.site_label ?? ""}`.replace(/ · $/, "") : "все площадки";
 
-  return <section className="page ec-page">
+  // Кадровые факты полосой в шапке: заполненные — «подпись значение», пустые — в строку «Нет данных».
+  const facts: { label: string; empty: string; value: string | null }[] = [
+    ...(personnel ? [{ label: "Таб. №", empty: "табельный номер", value: personnel.tab_number?.trim() || null }] : []),
+    { label: "Площадка", empty: "площадка", value: site },
+    ...(personnel ? [{ label: "Руководитель", empty: "руководитель", value: personnel.manager_name?.trim() || null }] : []),
+    { label: "Доступ", empty: "доступ", value: roleLabels || null },
+    ...(personnel ? [
+      { label: "Категория", empty: "категория", value: personnel.category?.trim() || null },
+      { label: "В должности с", empty: "в должности с", value: personnel.since ? formatDate(personnel.since) : null },
+    ] : []),
+  ];
+  const hours = card.hours_this_month;
+  const hasHours = hours.hours !== null;
+  const hasVacations = Boolean(card.absences.next_vacation) || card.absences.upcoming.length > 0;
+  const blocks = {
+    subordinates: card.subordinates.length > 0,
+    projects: card.projects.length > 0,
+    vacations: hasVacations,
+    hours: hasHours,
+    skills: card.skills.length > 0,
+    requests: (card.requests.count ?? 0) > 0,
+  };
+  const empty = [
+    ...facts.filter((fact) => !fact.value).map((fact) => fact.empty),
+    ...(blocks.subordinates ? [] : ["подчинённость"]),
+    ...(blocks.projects ? [] : ["проекты"]),
+    ...(blocks.vacations ? [] : ["отпуска"]),
+    ...(blocks.hours ? [] : [`рабочее время за ${hours.label}`]),
+    ...(blocks.skills ? [] : ["компетенции"]),
+    ...(card.requests.count === null ? ["заявки на покупку"] : []),
+    ...(card.tasks.count === null ? ["задачи"] : []),
+  ];
+  const requestsTitle = own ? "Мои заявки на покупку" : "Заявки на покупку";
+  const tasksCount = card.tasks.count ?? 0;
+  const side = [
+    own && !principal.viewing && <Card key="password" title="Вход и пароль"><ChangePassword /></Card>,
+    own && !principal.viewing && <Card key="pin" title="Разрешительный ПИН"><ApprovalPin /></Card>,
+    !own && hasFullAccess(principal) && userId && card.approval_pin_set !== undefined
+      && <Card key="pin-admin" title="Разрешительный ПИН">
+        <ApprovalPinAdmin userId={userId} name={card.header.name} isSet={card.approval_pin_set} setAt={card.approval_pin_set_at ?? null}
+          onReset={() => setCard((current) => current && { ...current, approval_pin_set: false, approval_pin_set_at: null })} />
+      </Card>,
+  ].filter(Boolean);
+  const hasMain = tasksCount > 0 || Object.values(blocks).some(Boolean);
+
+  return <section className="page ec-page ecx">
     {!own && openStaff && <button className="link-button back-link" onClick={openStaff}>← Сотрудники</button>}
     <header className="panel ec-head">
       <span className="ec-avatar" aria-hidden="true">{initials(header.name)}</span>
@@ -129,16 +170,15 @@ export function EmployeeCardPage({ principal, userId, openProject, openMyRequest
           {position || <span className="ec-nodata">должность не указана</span>}
           {header.department ? ` · ${header.department}` : ""}
         </p>
-        {roleLabels && <p className="ec-access">доступ: {roleLabels}</p>}
-        <p className="ec-meta">
-          {personnel?.category && <span>Категория: <strong>{personnel.category}</strong></span>}
-          {personnel?.since && <span>В должности с <strong>{formatDate(personnel.since)}</strong></span>}
-          <span>{site}</span>
-        </p>
+        {facts.some((fact) => fact.value) && <dl className="ecx-strip" aria-label="Кадровые данные">
+          {facts.filter((fact) => fact.value).map((fact) => <div key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}
+        </dl>}
       </div>
-      <span className={header.active ? "ec-badge on" : "ec-badge"}>{header.active ? "Карточка активна" : "Не работает"}</span>
-      {canEdit && <button className="secondary" onClick={() => openStaffEdit?.(header.id)}>Редактировать</button>}
-      {canViewAs && <button className="secondary" onClick={() => setPicking(true)}>Смотреть как сотрудник</button>}
+      <div className="ecx-head-actions">
+        <span className={header.active ? "ec-badge on" : "ec-badge"}>{header.active ? "Карточка активна" : "Не работает"}</span>
+        {canEdit && <button className="secondary" onClick={() => openStaffEdit?.(header.id)}>Редактировать</button>}
+        {canViewAs && <button className="secondary" onClick={() => setPicking(true)}>Смотреть как сотрудник</button>}
+      </div>
     </header>
     {picking && startViewAs && <ViewAsPicker selfId={principal.user.id} onPick={startViewAs} onClose={() => setPicking(false)} />}
     <div className="ec-tabs">
@@ -160,121 +200,98 @@ export function EmployeeCardPage({ principal, userId, openProject, openMyRequest
       : tab === "documents" && own ? <EmployeeDocuments onPending={setUnread} />
       : tab === "skills" ? <EmployeeSkills skills={card.skills} personnel={personnel} />
       : tab === "worktime" ? <WorkTime userId={own ? undefined : userId ?? undefined} />
-      : <div className="ec-grid">
-      <Card title="Основные данные">
-        <dl className="ec-facts">
-          {personnel && <Fact label="Табельный номер" value={personnel.tab_number} />}
-          {personnel && <Fact label="Должность" value={personnel.position} />}
-          <Fact label="Отдел" value={header.department} />
-          <Fact label="Роль доступа" value={roleLabels} />
-          <Fact label="Площадка" value={site} />
-          {personnel && <Fact label="Категория" value={personnel.category} />}
-          {personnel && <Fact label="В должности с" value={personnel.since ? formatDate(personnel.since) : null} />}
-          {personnel && <Fact label="Руководитель" value={personnel.manager_name} />}
-        </dl>
-      </Card>
-
-      <Card title="Подчинённость" count={card.subordinates.length || undefined}>
-        {card.subordinates.length > 0 ? <>
-          <ul className="ec-list">
-            {card.subordinates.map((item) => <li key={item.id} className="ec-row">
-              <span className="ec-main">
-                {canOpenOthers && openCard
-                  ? <button className="link-button" onClick={() => openCard(item.id)}>{item.name}</button>
-                  : <strong>{item.name}</strong>}
-              </span>
-              <span className="ec-note">{[item.site, item.department].filter(Boolean).join(" · ") || NO_DATA}</span>
-            </li>)}
-          </ul>
-        </> : <NoData />}
-      </Card>
-
-      <Card title="Проекты" count={card.projects.length || undefined}>
-        {card.projects.length > 0 ? <ul className="ec-list">
-          {card.projects.map((item) => <li key={item.project} className="ec-row ec-project">
-            <span className="ec-main">
-              {openProject
-                ? <button className="link-button" aria-label={`Карточка проекта ${item.project}`} onClick={() => openProject(item.project)}>{item.project}</button>
-                : <strong>{item.project}</strong>}
-            </span>
-            <span className="ec-note">{item.roles.join(" · ")}</span>
-            <span className={item.deadline && item.deadline < card.as_of ? "ec-date tone-danger" : "ec-date"}>
-              {item.deadline ? <>срок {formatDate(item.deadline)}</> : <>срок: <NoData /></>}
-            </span>
-          </li>)}
-        </ul> : <NoData />}
-      </Card>
-
-      <Card title="Отпуска">
-        <Vacations absences={card.absences} asOf={card.as_of} />
-      </Card>
-
-      <Card title="Рабочее время">
-        {card.hours_this_month.hours === null
-          ? <><NoData /><p className="ec-note">за {card.hours_this_month.label}</p></>
-          : card.hours_this_month.hours === 0 && (card.hours_this_month.sessions ?? 0) > 0
-            ? <>
-              <p className="ec-big"><NoData /></p>
-              <p className="ec-note">за {card.hours_this_month.label} · рабочих сессий: {card.hours_this_month.sessions}, учтённых часов нет</p>
-            </>
-            : <>
-              <p className="ec-big">{hoursText(card.hours_this_month.hours)} <span>ч</span></p>
-              <p className="ec-note">за {card.hours_this_month.label} · рабочих сессий: {card.hours_this_month.sessions ?? 0}</p>
-            </>}
-      </Card>
-
-      <Card title="Компетенции" count={card.skills.length || undefined}>
-        <Skills skills={card.skills} />
-      </Card>
-
-      <Card title={own ? "Мои заявки на покупку" : "Заявки на покупку"} count={card.requests.count || undefined}>
-        {card.requests.count === null ? <NoData />
-          : card.requests.count === 0 ? <p className="ec-note">Открытых заявок нет</p>
-          : <>
-            <ul className="ec-list">
-              {card.requests.items.map((item) => <li key={item.id} className="ec-row">
-                <span className="ec-main"><strong>{item.number}</strong> {item.name}</span>
-                <StatusChip status={item.status} />
-              </li>)}
-            </ul>
-            {card.requests.count > card.requests.items.length && <p className="ec-note">Показаны первые {card.requests.items.length} из {card.requests.count}</p>}
-          </>}
-        {own && openMyRequests && card.requests.count !== null && <button className="link-button" onClick={openMyRequests}>Открыть «Мои заявки»</button>}
-      </Card>
-
-      <Card title="Задачи" count={card.tasks.count || undefined}>
-        {taskError && <p className="error-banner" role="alert">{taskError}</p>}
-        {card.tasks.count === null ? <NoData />
-          : card.tasks.count === 0 ? <p className="ec-note">Открытых задач нет</p>
-          : <>
-            <ul className="ec-list">
-              {card.tasks.items.map((item) => <li key={item.id} className="ec-row ec-task">
-                <span className="ec-main">{item.title}</span>
-                <span className="ec-note">{item.module_label}</span>
-                <span className="ec-date">
-                  {openProject
-                    ? <button className="link-button" aria-label={`Карточка проекта ${item.project}`} onClick={() => openProject(item.project)}>{item.project}</button>
-                    : item.project}
-                  {" · "}{formatDay(item.created_at).slice(0, 5)}
-                </span>
-                {canCloseTasks && <button type="button" className="secondary small" disabled={closingTask === item.id}
-                  aria-label={`Закрыть задачу «${item.title}»`} onClick={() => void closeTask(item.id)}>
-                  {closingTask === item.id ? "Закрываем…" : "Закрыть"}
-                </button>}
-              </li>)}
-            </ul>
-            {card.tasks.count > card.tasks.items.length && <p className="ec-note">Показаны последние {card.tasks.items.length} из {card.tasks.count}</p>}
-          </>}
-      </Card>
-
-      {own && !principal.viewing && <Card title="Вход и пароль"><ChangePassword /></Card>}
-      {own && !principal.viewing && <Card title="Разрешительный ПИН"><ApprovalPin /></Card>}
-      {!own && hasFullAccess(principal) && userId && card.approval_pin_set !== undefined
-        && <Card title="Разрешительный ПИН">
-          <ApprovalPinAdmin userId={userId} name={card.header.name} isSet={card.approval_pin_set} setAt={card.approval_pin_set_at ?? null}
-            onReset={() => setCard((current) => current && { ...current, approval_pin_set: false, approval_pin_set_at: null })} />
-        </Card>}
-    </div>}
+      : <>
+        {(empty.length > 0 || card.tasks.count === 0 || card.requests.count === 0) && <p className="ecx-empty">
+          {empty.length > 0 && <>Нет данных: {empty.join(", ")}. </>}
+          {card.tasks.count === 0 && <strong>Открытых задач нет. </strong>}
+          {card.requests.count === 0 && <>Открытых заявок на покупку нет{own && openMyRequests ? <> — <button className="link-button" onClick={openMyRequests}>Мои заявки</button></> : "."}</>}
+        </p>}
+        <div className={hasMain ? "ecx-layout" : "ecx-layout only-side"}>
+          {hasMain && <div className="ecx-main">
+            {tasksCount > 0 && <section className="panel ec-card" aria-label="Задачи">
+              <div className="ecx-head-row">
+                <h2>Задачи <span className="page-count">{tasksCount}</span></h2>
+                <button type="button" className="secondary small" onClick={() => setAllTasks(true)}>Все задачи ({tasksCount})</button>
+              </div>
+              <table className="ecx-tasks">
+                <colgroup><col className="c-date" /><col className="c-project" /><col className="c-kb" /><col /><col className="c-module" /></colgroup>
+                <thead><tr><th>Дата</th><th>Проект</th><th>КБ</th><th>Задача</th><th>Раздел</th></tr></thead>
+                <tbody>
+                  {card.tasks.items.slice(0, TASKS_SHOWN).map((item) => <tr key={item.id}>
+                    <td className="num">{formatDayMonth(item.created_at)}</td>
+                    <td className="key">{openProject
+                      ? <button className="link-button" aria-label={`Карточка проекта ${item.project}`} onClick={() => openProject(item.project)}>{item.project}</button>
+                      : item.project}</td>
+                    <td>{item.item_index ?? "—"}</td>
+                    <td title={item.title}>{taskKind(item)}</td>
+                    <td>{item.module_label}</td>
+                  </tr>)}
+                </tbody>
+              </table>
+              <p className="ecx-more">
+                Новые сверху{tasksCount > TASKS_SHOWN ? ` · ещё ${tasksCount - TASKS_SHOWN} — в окне «Все задачи»` : ""}
+                {canCloseTasks ? " · там же «Закрыть отмеченные»" : ""}
+              </p>
+            </section>}
+            {Object.values(blocks).some(Boolean) && <div className="ecx-cards">
+              {blocks.subordinates && <Card title="Подчинённость" count={card.subordinates.length}>
+                <ul className="ec-list">
+                  {card.subordinates.map((item) => <li key={item.id} className="ec-row">
+                    <span className="ec-main">
+                      {canOpenOthers && openCard
+                        ? <button className="link-button" onClick={() => openCard(item.id)}>{item.name}</button>
+                        : <strong>{item.name}</strong>}
+                    </span>
+                    <span className="ec-note">{[item.site, item.department].filter(Boolean).join(" · ") || "—"}</span>
+                  </li>)}
+                </ul>
+              </Card>}
+              {blocks.projects && <Card title="Проекты" count={card.projects.length}>
+                <table className="ecx-skills">
+                  <tbody>
+                    {card.projects.map((item) => <tr key={item.project}>
+                      <td>{openProject
+                        ? <button className="link-button" aria-label={`Карточка проекта ${item.project}`} onClick={() => openProject(item.project)}>{item.project}</button>
+                        : <strong>{item.project}</strong>}</td>
+                      <td className="ec-note">{item.roles.join(", ")}</td>
+                      <td className={item.deadline && item.deadline < card.as_of ? "tone-danger" : undefined}>
+                        {item.deadline ? `срок ${formatDate(item.deadline)}` : <span className="ec-nodata">срок не задан</span>}
+                      </td>
+                    </tr>)}
+                  </tbody>
+                </table>
+              </Card>}
+              {blocks.vacations && <Card title="Отпуска">
+                <Vacations absences={card.absences} asOf={card.as_of} />
+              </Card>}
+              {blocks.hours && <Card title="Рабочее время">
+                {hours.hours === 0 && (hours.sessions ?? 0) > 0
+                  ? <p className="ec-note">за {hours.label} · рабочих сессий: {hours.sessions}, учтённых часов нет</p>
+                  : <>
+                    <p className="ec-big">{hoursText(hours.hours ?? 0)} <span>ч</span></p>
+                    <p className="ec-note">за {hours.label} · рабочих сессий: {hours.sessions ?? 0}</p>
+                  </>}
+              </Card>}
+              {blocks.skills && <Card title="Компетенции" count={card.skills.length}>
+                <Skills skills={card.skills} />
+              </Card>}
+              {blocks.requests && <Card title={requestsTitle} count={card.requests.count ?? undefined}>
+                <ul className="ec-list">
+                  {card.requests.items.map((item) => <li key={item.id} className="ec-row">
+                    <span className="ec-main"><strong>{item.number}</strong> {item.name}</span>
+                    <StatusChip status={item.status} />
+                  </li>)}
+                </ul>
+                {(card.requests.count ?? 0) > card.requests.items.length && <p className="ec-note">Показаны первые {card.requests.items.length} из {card.requests.count}</p>}
+                {own && openMyRequests && <button className="link-button" onClick={openMyRequests}>Открыть «Мои заявки»</button>}
+              </Card>}
+            </div>}
+          </div>}
+          {side.length > 0 && <aside className="ecx-side">{side}</aside>}
+        </div>
+        {allTasks && <EmployeeTasksWindow tasks={card.tasks.items} canClose={canCloseTasks} openProject={openProject}
+          onClosed={reload} close={() => setAllTasks(false)} />}
+      </>}
   </section>;
 }
 
@@ -287,10 +304,6 @@ function Card({ title, count, children }: { title: string; count?: number; child
 
 function NoData() {
   return <span className="ec-nodata">{NO_DATA}</span>;
-}
-
-function Fact({ label, value }: { label: string; value: string | null | undefined }) {
-  return <div className="ec-fact"><dt>{label}</dt><dd>{value?.trim() ? value : <NoData />}</dd></div>;
 }
 
 function Vacations({ absences, asOf }: { absences: EmployeeCard["absences"]; asOf: string }) {
@@ -323,18 +336,24 @@ function Skills({ skills }: { skills: EmployeeCardSkill[] }) {
   if (skills.length === 0) return <NoData />;
   const shown = all ? sorted : sorted.slice(0, SKILLS_SHOWN);
   return <>
-    <ul className="ec-list">
-      {shown.map((item) => {
-        const name = item.name?.trim();
-        const coefficient = Number(item.coefficient);
-        return <li key={item.operation} className="ec-row ec-skill">
-          <span className="ec-main">{name ? <>{name}<small className="ec-code">{item.operation}</small></> : <span title={item.operation}>операция без названия</span>}</span>
-          {item.allowed
-            ? <span className="ec-date"><span className="ec-stars" aria-label={`${item.stars} из 5`}>{"★".repeat(item.stars) || "—"}</span>{coefficient !== 1 && Number.isFinite(coefficient) ? ` ×${item.coefficient.replace(".", ",")}` : ""}</span>
-            : <span className="ec-date tone-danger">нет допуска</span>}
-        </li>;
-      })}
-    </ul>
+    <table className="ecx-skills">
+      <tbody>
+        {shown.map((item) => {
+          const name = item.name?.trim();
+          const coefficient = Number(item.coefficient);
+          // SH-11: код операции — только подсказкой; название уже может его содержать (справочник операций).
+          return <tr key={item.operation} title={item.operation}>
+            <td>{name || "операция без названия"}</td>
+            {item.allowed
+              ? <>
+                <td><span className="ec-stars" aria-label={`${item.stars} из 5`}>{"★".repeat(item.stars) || "—"}</span></td>
+                <td>{Number.isFinite(coefficient) ? `×${item.coefficient.replace(".", ",")}` : "—"}</td>
+              </>
+              : <td colSpan={2} className="tone-danger">нет допуска</td>}
+          </tr>;
+        })}
+      </tbody>
+    </table>
     <p className="ec-note ec-legend"><span className="ec-stars" aria-hidden="true">★</span> — уровень владения операцией, от 1 до 5</p>
     {sorted.length > SKILLS_SHOWN && <button className="link-button" onClick={() => setAll((open) => !open)}>
       {all ? "Свернуть" : `Показать все (${sorted.length})`}
