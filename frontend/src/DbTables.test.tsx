@@ -115,7 +115,8 @@ it("Терминалы: plain cells are edited in place with the old value; the 
 
 it("Терминалы: grouped by connector series (catalogue, else the row's «Series»), chips «Без высоты обжима» and «Без аппликатора»", async () => {
   mockDb();
-  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  // the catalogue's series are the templates' list: read with that right only (REF-22, walk 21.12.2026)
+  render(<ReferencesPage principal={{ ...admin, permissions: { ...admin.permissions, erptctpl: "view" } }} initialTab="ter" />);
   await screen.findByText("39000038");
   const groups = blockLines();
   expect(groups).toEqual(["Molex Micro-Fit 3.0 · 1", "Molex Mini-Fit Jr. · 1", "КВТ НВИ · 1"]);
