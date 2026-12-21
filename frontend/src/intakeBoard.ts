@@ -1,6 +1,6 @@
 import type { ProjectAddressee } from "./api";
 import { isPickup, needsTrack } from "./carriers";
-import { shipmentDispatchStage } from "./dispatchStage";
+import { projectDispatchStage, shipmentDispatchStage, stageRank } from "./dispatchStage";
 import { actShares, lineGrns } from "./dispatchPositionRows";
 import { formatDayMonth, formatNumber, NBSP } from "./format";
 import { dispatchBoard, handedOf, kbKey, leftOf, num, packable, permittedPack, recentShipment, round2 } from "./intakeStages";
@@ -297,14 +297,16 @@ const qtyText = (value: number, unit: string) => `${formatNumber(value)}${NBSP}$
 
 /** Строка КБ, где цех сдал по заданиям, а склад ещё не принял. */
 export const WAITING_PILL: Pill = { text: "ждёт приёмки", tone: "info" };
-/** Остаток заказа, который цех по заданиям не сдавал (КБ на этапе «Готово», ОТК…): склад может принять его досрочно. */
+/** Остаток заказа КБ на этапе «Готово» / «ОТК» / «ОТК пройден»: цех закончил, по заданиям не сдавал — принять можно, ничего не досрочно. */
+export const OPEN_PILL: Pill = { text: "можно принять", tone: "wait" };
+/** Остаток заказа КБ до «Готово»: цех ещё работает и ничего не сдал — склад может принять досрочно. */
 export const EARLY_PILL: Pill = { text: "можно принять досрочно", tone: "wait" };
 
 /** Количество строки КБ колонки «Производство» — те же числа, что в окне карточки: «Сдано цехом» (сдано и не принято),
  *  «Принято» из «Заказано», «Остаток» (заказано − принято). Остаток заказа под словом «сдал» не показывается (владелец 21.12:
  *  «сдали же 80, а пишет сдал 10»). `ready` — сколько можно принять сейчас по доске: показывается, только когда ни
  *  сданного, ни остатка заказа нет (принято из запаса без заказа, сдано сверх заказа). */
-export function acceptRowText(kb: Pick<IntakeRow, "needed" | "accepted" | "delivered">, ready: number): { qty: string; pill: Pill } {
+export function acceptRowText(kb: Pick<IntakeRow, "needed" | "accepted" | "delivered" | "stage" | "project_stage">, ready: number): { qty: string; pill: Pill } {
   const ordered = num(kb.needed); const accepted = num(kb.accepted); const handed = handedOf(kb); const left = leftOf(kb);
   const parts: string[] = [];
   if (handed > 0) parts.push(`сдано цехом ${formatNumber(handed)}`);
@@ -314,7 +316,11 @@ export function acceptRowText(kb: Pick<IntakeRow, "needed" | "accepted" | "deliv
   if (left > 0 && left !== handed && left !== ordered) parts.push(`осталось ${formatNumber(left)}`);
   else if (handed <= 0 && left <= 0 && ready > 0) parts.push(`можно принять ${formatNumber(round2(ready))}`);
   // Внутри части пробелы неразрывные: узкая колонка переносит строку только между частями, не «из» / «1 000».
-  return { qty: parts.map((part) => part.replace(/ /g, NBSP)).join(" · "), pill: handed > 0 ? WAITING_PILL : EARLY_PILL };
+  return { qty: parts.map((part) => part.replace(/ /g, NBSP)).join(" · "), pill: handed > 0 ? WAITING_PILL : finished(kb) ? OPEN_PILL : EARLY_PILL };
+}
+/** КБ на этапе «Готово» и дальше (ОТК, ОТК пройден): цех работу закончил. */
+function finished(kb: Pick<IntakeRow, "stage" | "project_stage">): boolean {
+  return stageRank(projectDispatchStage((kb.stage || kb.project_stage || "").trim())) >= stageRank("ready");
 }
 
 /** Все карточки доски. Порядок внутри колонки: по сроку, «Отгружено» — по дате отгрузки, новые сверху. */

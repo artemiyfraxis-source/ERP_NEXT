@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptable, buildBoard, distinctKbNames, foldedByDefault, handedCount, refindCard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, stageGapWords, todoView, type BoardRights } from "./intakeBoard";
+import { acceptRowText, acceptable, buildBoard, distinctKbNames, foldedByDefault, handedCount, refindCard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, stageGapWords, todoView, type BoardRights } from "./intakeBoard";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 import { formatNumber, formatNumber as formatNumberRaw } from "./format";
 import { handedOf, leftOf } from "./IntakeWindow";
@@ -128,7 +128,7 @@ describe("группы колонки «Производство» — наши 
     const [otk] = board([row({ ...stage("ОТК"), item_index: "КБ1" }), row({ item_index: "КБ2", ...stage("ОТК") })]);
     expect(otk.stage).toBe("ОТК");
     expect(otk.action).toEqual({ id: "accept", label: "Принять 2 КБ…" });
-    expect(otk.kbRows.map((kb) => [plain(kb.qty), kb.pill?.text])).toEqual([["заказано 40", "можно принять досрочно"], ["заказано 40", "можно принять досрочно"]]);
+    expect(otk.kbRows.map((kb) => [plain(kb.qty), kb.pill?.text])).toEqual([["заказано 40", "можно принять"], ["заказано 40", "можно принять"]]);
     expect(board([row({ ...stage("Готово") })], manager)[0].action).toBeNull();
   });
 
@@ -381,11 +381,22 @@ describe("строка КБ «Производства» = числа окна �
     const kb = row({ ...done, needed, launched: "0", delivered: "0", accepted, remaining: left });
     const { card, row: line } = only(kb);
     expect(plain(line.qty)).toBe(plain(`принято ${formatNumber(num(accepted))} из ${formatNumber(num(needed))} · осталось ${formatNumber(num(left))}`));
-    expect(line.pill).toEqual({ text: "можно принять досрочно", tone: "wait" });
+    expect(line.pill).toEqual({ text: "можно принять", tone: "wait" });
     sameAsWindow(plain(line.qty), kb);
     expect(card.stage).toBe("Готово");
     expect(card.action).toEqual({ id: "accept", label: "Принять КБ1…" });
     expect(handedCount([card])).toBe(0);
+  });
+
+  it("пометка остатка по этапу КБ: «Готово» / «ОТК» / «ОТК пройден» — «можно принять», до «Готово» — «можно принять досрочно»", () => {
+    const rest = { needed: "90", accepted: "80", delivered: "0" };
+    for (const word of ["Готово", "ОТК", "ОТК пройден"]) expect(acceptRowText({ ...rest, stage: word, project_stage: word }, 10).pill.text).toBe("можно принять");
+    for (const word of ["В работе", "Новый", ""]) expect(acceptRowText({ ...rest, stage: word, project_stage: word }, 10).pill.text).toBe("можно принять досрочно");
+    // Этап КБ пуст — по этапу проекта.
+    expect(acceptRowText({ ...rest, stage: "", project_stage: "ОТК пройден" }, 10).pill.text).toBe("можно принять");
+    // Сданное цехом — «ждёт приёмки» на любом этапе.
+    expect(acceptRowText({ ...rest, delivered: "85", stage: "В работе", project_stage: "В работе" }, 5).pill.text).toBe("ждёт приёмки");
+    expect(acceptRowText({ ...rest, delivered: "85", stage: "Готово", project_stage: "Готово" }, 10).pill.text).toBe("ждёт приёмки");
   });
 
   it("переносится только между частями: внутри части пробелы неразрывные", () => {
@@ -414,7 +425,7 @@ describe("строка КБ «Производства» = числа окна �
   it("КБ разных состояний на одной карточке: свёрнутый заголовок считает только сданное", () => {
     const [card] = board([row({ ...done, delivered: "0", accepted: "30", remaining: "10" }), row({ ...done, item_index: "КБ2", delivered: "40", accepted: "10", remaining: "30" })]);
     expect(card.kbRows.map((line) => [line.index, plain(line.qty), line.pill?.text])).toEqual([
-      ["КБ1", "принято 30 из 40 · осталось 10", "можно принять досрочно"], ["КБ2", "сдано цехом 30 · принято 10 из 40", "ждёт приёмки"]]);
+      ["КБ1", "принято 30 из 40 · осталось 10", "можно принять"], ["КБ2", "сдано цехом 30 · принято 10 из 40", "ждёт приёмки"]]);
     expect(handedCount([card])).toBe(1);
   });
 
@@ -445,6 +456,6 @@ describe("строка КБ «Производства» = числа окна �
     const old = row({ ...done, remaining: "40" }) as unknown as Record<string, unknown>;
     delete old.delivered; delete old.accepted;
     const { row: line } = only(old as unknown as IntakeRow);
-    expect([plain(line.qty), line.pill?.text]).toEqual(["заказано 40", "можно принять досрочно"]);
+    expect([plain(line.qty), line.pill?.text]).toEqual(["заказано 40", "можно принять"]);
   });
 });

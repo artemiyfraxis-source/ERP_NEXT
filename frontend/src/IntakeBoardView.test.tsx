@@ -54,15 +54,15 @@ describe("«Производство»: сдано цехом и остаток 
     project, customer: "ООО «Пример»", deadline: null, item_index: "КБ1", name: "Жгут", unit: "шт", stage: "Готово", project_stage: "Готово",
     needed: "0", launched: "0", delivered: "0", accepted: "0", packed: "0", sent: "0", remaining: "0", good_id: "g", good_version: 1, grn: null, location: "", tasks: [], ...over,
   }) as IntakeRow;
-  it("принятое — «принято N из M · осталось K», а «ждёт приёмки» — только у сданного цехом", () => {
+  it("принятое — «принято N из M · осталось K» с «можно принять» на «Готово», а «ждёт приёмки» — только у сданного цехом", () => {
     const rows = [kb("901К.1", { needed: "90", accepted: "80", remaining: "10" }), kb("902К.1", { needed: "70", accepted: "50", remaining: "20" }),
       kb("903К.1", { needed: "1000", accepted: "300", remaining: "700" }), kb("904К.1", { stage: "В работе", project_stage: "В работе", needed: "70", launched: "70", delivered: "70", accepted: "50", remaining: "20" })];
     board(buildBoard({ rows, shipments: [], addressees: [], rights: both, now: new Date(2026, 11, 21, 12) }));
     const column = screen.getByRole("region", { name: "Производство" });
     const text = (project: string) => within(column).getByRole("button", { name: new RegExp(`^Открыть ${project}`) }).closest("article")!.querySelector(".kb-list")!.textContent!.replace(/\u00a0/g, " ");
-    expect(text("901К.1")).toBe("КБ1Жгутпринято 80 из 90 · осталось 10можно принять досрочно");
-    expect(text("902К.1")).toBe("КБ1Жгутпринято 50 из 70 · осталось 20можно принять досрочно");
-    expect(text("903К.1")).toBe(`КБ1Жгутпринято 300 из ${formatNumber(1000).replace(/\u00a0/g, " ")} · осталось 700можно принять досрочно`);
+    expect(text("901К.1")).toBe("КБ1Жгутпринято 80 из 90 · осталось 10можно принять");
+    expect(text("902К.1")).toBe("КБ1Жгутпринято 50 из 70 · осталось 20можно принять");
+    expect(text("903К.1")).toBe(`КБ1Жгутпринято 300 из ${formatNumber(1000).replace(/\u00a0/g, " ")} · осталось 700можно принять`);
     expect(text("904К.1")).toBe("КБ1Жгутсдано цехом 20 · принято 50 из 70ждёт приёмки");
     expect(column.textContent).not.toMatch(/сдал/);
     expect(within(column).getAllByRole("button", { name: /^Принять КБ1/ })).toHaveLength(4);
