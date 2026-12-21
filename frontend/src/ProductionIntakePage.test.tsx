@@ -79,7 +79,7 @@ describe("доска по стадиям", () => {
     const production = cardsIn("Производство");
     expect(production).toHaveLength(1);
     expect(production[0].textContent).toContain("591К.3");
-    expect(production[0].querySelector(".kb-list")!.textContent).toContain("сдано цехом 20 · принято 6 из 40 · осталось 34");
+    expect(production[0].querySelector(".kb-list")!.textContent!.replace(/\u00a0/g, " ")).toContain("сдано цехом 20 · принято 6 из 40 · осталось 34");
     expect(production[0].textContent).not.toMatch(/срок|прогноз/);
     // Группы — наши этапы: «В работе» открыта (там КБ, сданная цехом), «Новый» свёрнут — только счётчик.
     expect(within(column("Производство")).getByRole("button", { name: /В работе · 1 проект · 1 КБ/ })).toHaveAttribute("aria-expanded", "true");

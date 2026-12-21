@@ -313,7 +313,8 @@ export function acceptRowText(kb: Pick<IntakeRow, "needed" | "accepted" | "deliv
   // Остаток виден, когда он не равен ни сданному (тогда сдано — это и есть остаток), ни заказу (ничего не принято — «заказано N»).
   if (left > 0 && left !== handed && left !== ordered) parts.push(`осталось ${formatNumber(left)}`);
   else if (handed <= 0 && left <= 0 && ready > 0) parts.push(`можно принять ${formatNumber(round2(ready))}`);
-  return { qty: parts.join(" · "), pill: handed > 0 ? WAITING_PILL : EARLY_PILL };
+  // Внутри части пробелы неразрывные: узкая колонка переносит строку только между частями, не «из» / «1 000».
+  return { qty: parts.map((part) => part.replace(/ /g, NBSP)).join(" · "), pill: handed > 0 ? WAITING_PILL : EARLY_PILL };
 }
 
 /** Все карточки доски. Порядок внутри колонки: по сроку, «Отгружено» — по дате отгрузки, новые сверху. */
