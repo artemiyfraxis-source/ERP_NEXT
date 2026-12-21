@@ -726,6 +726,10 @@ describe("etkLengthKdText (обход 08.12, techcards1:TC-20)", () => {
     expect(etkLengthKdText("20 мм (центральные); 30 мм (концевые)")).toBe("20 мм (центральные); 30 мм (концевые)");
     expect(etkLengthKdText("")).toBe("");
   });
+  it("TC-10 (обход 21.12): десятичная точка хранимой длины — запятой на экране", () => {
+    expect(etkLengthKdText("255.5мм")).toBe("255,5 мм");
+    expect(etkLengthKdText("180.5 мм ×3, 200 мм ×1")).toBe("180,5 мм ×3, 200 мм ×1");
+  });
 });
 
 describe("десятичный знак на рисунке резки", () => {

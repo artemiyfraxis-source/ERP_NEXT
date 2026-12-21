@@ -38,6 +38,7 @@ from app.modules.production.qc_items import (
     dispose_item,
     final_boxes,
     latest_reviews,
+    out_of_tolerance,
     record_check,
     NotTaskMember,
     VswrMissing,
@@ -887,7 +888,8 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
             # Пункты ОТК: свежие из ЭТК (kind есть и в записанной попытке); у записанных раньше — по «; » из сохранённого критерия.
             "points": _check_points(check, fresh.by_kind, judged_note),
             "source": check.source, "tools": check.tools, "required": check.required, "result": check.result,
-            "value": check.value, "instrument_id": str(check.instrument_id) if check.instrument_id else None,
+            "value": check.value, "out_of_tolerance": out_of_tolerance(check),
+            "instrument_id": str(check.instrument_id) if check.instrument_id else None,
             "suggested_instrument_id": suggested.get({"dimensions": "Размеры", "continuity": "Прозвонка"}.get(check.kind, "")),
             "checked_by": check.checked_by, "checked_at": _iso(check.checked_at),
         } for check in checks],

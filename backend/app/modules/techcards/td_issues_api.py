@@ -217,8 +217,11 @@ def td_issue_print(
     issue_id: UUID,
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict[str, Any]:
-    """TdPrintModel: всё для печати из замороженного снимка выпуска."""
+    """TdPrintModel: всё для печати из замороженного снимка выпуска. Аннулированный выпуск не печатается (обход 21.12,
+    TC-05): на листах нет отметки статуса — он вышел бы действующим; смотреть его в окне можно."""
     issue = _issue(uow_factory, issue_id)
+    if issue.status == "annulled":
+        raise HTTPException(status_code=409, detail="Комплект аннулирован — печать закрыта")
     with uow_factory() as uow:
         card = uow.techcards.get(issue.project_card_id)
         issues = uow.td_issues.for_card(issue.project_card_id)

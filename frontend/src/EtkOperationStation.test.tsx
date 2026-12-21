@@ -183,7 +183,8 @@ describe("числа этого изделия", () => {
 
   it("время — в заголовке, а не строкой чисел; «Длина по КД» читается «Длина реза»", () => {
     const { container } = station(wireOps[0], wireDoc, wireOps);
-    expect(container.querySelector(".etk-st-sub")).toHaveTextContent(/4\s+с на шт\. · подготовка 1\s+ч/);
+    // Резка у станка — «на отрез» и «на партию (по скорости станка)» (L17, точное время до 10 с).
+    expect(container.querySelector(".etk-st-sub")).toHaveTextContent(/4\s+с на отрез · подготовка 1\s+ч · на партию \(по скорости станка\)/);
     const table = container.querySelector(".etk-st-numbers") as HTMLElement;
     expect(within(table).queryByRole("rowheader", { name: "Время" })).toBeNull();
     expect(within(table).getByRole("rowheader", { name: "Длина реза" })).toBeInTheDocument();
@@ -542,5 +543,18 @@ describe("«У станка»: операции 389К.3", () => {
     const { container } = stationOf(operation);
     expect(container.textContent).toContain("чашка ≥ 75 %");
     expect(container.textContent).not.toMatch(/\(\s*[,;]?\s*\)/);
+  });
+});
+
+describe("время резки в шапке «У станка» (L17 → L07)", () => {
+  it("точное время отреза «3,5 с на отрез» и партия «по скорости станка»; прочие операции — «на шт.»", () => {
+    const cut = op("cutWire", { wires: [{ name: "НВ4 0,5", art: "НВ4 0,5" }] }, { times: { operation_seconds: "3.5", setup_seconds: "180" } });
+    const { container } = station(cut);
+    const head = container.querySelector(".etk-st-sub")!.textContent ?? "";
+    expect(head).toMatch(/3,5\s*с на отрез/);
+    expect(head).not.toMatch(/4\s*с на/);
+    cleanup();
+    const crimp = station(op("prsTerm", { crimp: [crimpEnd()] }));
+    expect(crimp.container.querySelector(".etk-st-sub")!.textContent).toMatch(/6\s*с на шт\./);
   });
 });
