@@ -155,8 +155,8 @@ export function EtkTabs({ prefix, tabs, value, onChange }: { prefix: string; tab
   }
   return <div className="seg-tabs etk-tabs" role="tablist" aria-label="Разделы листа ТК" onKeyDown={key}>
     {tabs.map((tab) => <button key={tab.id} type="button" role="tab" id={`${prefix}-tab-${tab.id}`} aria-controls={`${prefix}-panel-${tab.id}`}
-      aria-selected={tab.id === value} tabIndex={tab.id === value ? 0 : -1} className={tab.id === value ? "on" : ""} onClick={() => onChange(tab.id)}>
-      {tab.label}{tab.count !== undefined && <>{" "}<span className="etk-tab-n">{tab.count}</span></>}
+      aria-label={tab.count !== undefined ? `${tab.label} ${tab.count}` : undefined} aria-selected={tab.id === value} tabIndex={tab.id === value ? 0 : -1} className={tab.id === value ? "on" : ""} onClick={() => onChange(tab.id)}>
+      {tab.label}{tab.count !== undefined && <span className="etk-tab-n">{tab.count}</span>}
     </button>)}
   </div>;
 }
@@ -179,18 +179,44 @@ export function EtkModeSwitch({ labelled = true }: { labelled?: boolean }) {
 export interface EtkTocItem { index: number; number: number; title: string; sub?: string; full?: string }
 export interface EtkTocGroup { key: string; heading: string; items: EtkTocItem[]; /** Полный заголовок, если в оглавлении он сокращён. */ headingFull?: string }
 
-/** Заголовок ПФ в оглавлении: название до двоеточия, «;» или « — » («Сторона А собрана: провода вставлены в разъём…» → «Сторона А собрана»). */
+/** Первое предложение куска названия: до двоеточия или « — » («Провода нарезаны — 1 шт по» → «Провода нарезаны»). */
+function pfHead(part: string): string {
+  const head = (part.split(/:|\s[—–]\s/)[0] ?? part).replace(/\s+/g, " ").trim();
+  return head ? head.charAt(0).toLocaleUpperCase("ru-RU") + head.slice(1) : "";
+}
+
+/** Заголовок ПФ в оглавлении. Название ПФ накопительное: «Провода нарезаны — 1 шт по ; трубка надета на провода» — звенья
+ *  через «;», каждое добавляет шаг; в заголовок идёт последнее звено (что добавлено на этом ПФ), а не одинаковое для всех
+ *  начало. Если «;» стоит в перечне после «:» («Провода нарезаны: ПВАМ белый; ПВАМ чёрный») — это один шаг, берётся его начало. */
 export function etkPfShortName(name: string): string {
-  return (name.split(/[:;]|\s[—–]\s/)[0] ?? name).replace(/\s+/g, " ").trim() || name.trim();
+  const parts = name.split(";").map((part) => part.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const chain = parts.length > 1 && !parts[0].includes(":");
+  return pfHead(chain ? parts[parts.length - 1] : parts[0] ?? name) || name.trim();
+}
+
+const PF_OBJECT_MAX = 44;
+/** Чем название ПФ отличается от соседей с тем же коротким заголовком: последнее звено цепочки или перечня, иначе предмет
+ *  после « — » (без количества «1 шт по»). Пусто — различать нечем. */
+function etkPfDistinct(name: string, short: string): string {
+  const parts = name.split(";").map((part) => part.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const candidates = [parts.length > 1 ? parts[parts.length - 1] : "", parts[0]?.includes(":") ? parts[0].split(":").slice(1).join(":").trim() : "", etkLabelObject(name)];
+  const pick = candidates.map((text) => text.trim()).find((text) => text && !/^\d+\s*шт/i.test(text) && pfHead(text) !== short && text !== short) ?? "";
+  return pick.length > PF_OBJECT_MAX ? `${pick.slice(0, PF_OBJECT_MAX - 1).trimEnd()}…` : pick;
 }
 
 /** Оглавление операций: по ПФ схемы (заголовок как на схеме: «ПФ 2 · Трубки»), без схемы — одним списком. Операции вне
  *  блоков схемы не теряются — в конце, без заголовка. */
-export function etkTocGroups<T extends { position?: number }>(route: Parameters<typeof etkPfGroups>[0], list: T[],
+export function etkTocGroups<T extends { position?: number; side?: unknown }>(route: Parameters<typeof etkPfGroups>[0], list: T[],
   title: (item: T, index: number) => string, sub?: (item: T) => string, full?: (item: T, index: number) => string): EtkTocGroup[] {
+  const titles = list.map((entry, index) => title(entry, index));
+  // Две операции с одним названием («Пайка разъёма X1…X10 — TS-1» ×2) различает сторона, если она есть в данных операции.
+  const sideTitle = (index: number) => {
+    const side = list[index].side === "A" ? "А" : list[index].side === "B" ? "В" : "";
+    return side && !/сторон/i.test(titles[index]) && titles.filter((other) => other === titles[index]).length > 1 ? `${titles[index]} (сторона ${side})` : titles[index];
+  };
   const item = (index: number): EtkTocItem => ({
     index, number: list[index].position || index + 1,
-    title: title(list[index], index), sub: sub?.(list[index]) || undefined, full: full?.(list[index], index),
+    title: sideTitle(index), sub: sub?.(list[index]) || undefined, full: full?.(list[index], index),
   });
   const groups = etkPfGroups(route, list as unknown as EtkPfOperation[]);
   if (!groups.length) return [{ key: "all", heading: "", items: list.map((_, index) => item(index)) }];
@@ -201,7 +227,7 @@ export function etkTocGroups<T extends { position?: number }>(route: Parameters<
     const items = group.ops.filter((position) => position >= 1 && position <= list.length && !placed.has(position))
       .map((position) => { placed.add(position); return item(position - 1); });
     const full = `ПФ ${group.label}${group.name ? ` · ${group.name}` : ""}`.trim();
-    const object = group.name && shorts.filter((short) => short === shorts[at]).length > 1 ? etkLabelObject(group.name) : "";
+    const object = group.name && shorts.filter((short) => short === shorts[at]).length > 1 ? etkPfDistinct(group.name, shorts[at]) : "";
     const heading = `ПФ ${group.label}${group.name ? ` · ${shorts[at]}${object ? ` — ${object}` : ""}` : ""}`.trim();
     return { key: group.key, heading, headingFull: heading === full ? undefined : full, items };
   }).filter((group) => group.items.length);
