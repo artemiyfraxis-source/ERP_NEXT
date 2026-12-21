@@ -612,8 +612,10 @@ class SqlAlchemyOperationCardRepository:
             select(OperationCardDraftRow).order_by(OperationCardDraftRow.created_at, OperationCardDraftRow.name)
         )]
 
-    def draft(self, draft_id: UUID) -> TemplateDraft | None:
-        row = self.session.get(OperationCardDraftRow, draft_id)
+    def draft(self, draft_id: UUID, *, for_update: bool = False) -> TemplateDraft | None:
+        """`for_update` — the row stays locked until the commit (PostgreSQL): a compare-then-write on the draft (its
+        «Изменён», the save into the template) cannot interleave with another window's write."""
+        row = self.session.get(OperationCardDraftRow, draft_id, with_for_update=True if for_update else None)
         return self._draft(row) if row is not None else None
 
     def draft_by_name(self, name: str) -> TemplateDraft | None:
