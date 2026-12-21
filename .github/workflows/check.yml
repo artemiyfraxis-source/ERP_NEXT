@@ -178,7 +178,7 @@ jobs:
               for name in ('erp_fresh', 'erp_seeded', 'erp_stock_test'):
                   connection.execute(text(f'CREATE DATABASE {name}'))
           "
-      - name: PostgreSQL stock-cover transactions, concurrent HTTP commands, advisory locks of several API processes, read-only production reads
+      - name: PostgreSQL stock-cover transactions, concurrent HTTP commands, advisory locks of several API processes, read-only production reads, arbiter task rules
         run: |
           : "${ERP_TEST_POSTGRES_URL:?PostgreSQL stock tests require ERP_TEST_POSTGRES_URL}"
           python -m pytest tests/procurement/test_stock_cover_postgres.py tests/procurement/test_stock_versions_postgres.py \
@@ -186,6 +186,7 @@ jobs:
             tests/warehouse/test_grn_allocator.py tests/production/test_factory_number_postgres.py \
             tests/production/test_read_uow_postgres.py tests/workflows/test_production_registry_postgres.py \
             tests/migrations/test_0265_kit_exclusions.py tests/production/test_plan_events_postgres.py \
+            tests/workflows/test_arbiter_close.py \
             -q --junitxml="$SNAPSHOTS/stock-pg.xml"
       - name: Empty database up to head
         run: |

@@ -121,6 +121,7 @@ it("shows the own card: facts in the header, data blocks, the tasks table and th
   const password = screen.getByRole("region", { name: "Вход и пароль" });
   for (const label of ["Текущий пароль", "Новый пароль", "Повтор нового пароля"]) {
     expect(within(password).getByLabelText(label)).not.toHaveAttribute("placeholder");
+    expect(within(password).getByLabelText(label)).toHaveAttribute("maxlength", "128"); // как на сервере
   }
   expect(within(password).getByLabelText("Новый пароль")).toHaveAccessibleDescription("Не короче 8 символов.");
 });
@@ -422,54 +423,118 @@ it("shows the newest tasks on the overview and all of them in the «Все за�
   expect(within(dialog).getByText("09.10.2026")).toBeInTheDocument();
 });
 
-it("closes the marked tasks from the window and shows the list the server gives back (SHELL-14, SH-10)", async () => {
+function serveTasks(card: EmployeeCard, refuse: Record<string, string> = {}) {
   const calls: string[] = [];
   const closed = new Set<string>();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     calls.push(`${init?.method ?? "GET"} ${path}`);
     const close = path.match(/^\/api\/project-tasks\/(t\d+)\/close$/);
-    if (close) { closed.add(close[1]); return json({ task: { id: close[1] } }); }
+    if (close) {
+      if (refuse[close[1]]) return json({ detail: refuse[close[1]] }, 409);
+      closed.add(close[1]);
+      return json({ task: { id: close[1] } });
+    }
     if (path === "/api/employee-card/me") {
-      const items = MANY.tasks.items.filter((item) => !closed.has(item.id));
-      return json({ ...MANY, tasks: { count: items.length, items } });
+      const items = card.tasks.items.filter((item) => !closed.has(item.id));
+      return json({ ...card, tasks: { count: items.length, items } });
     }
     return json({ count: 0 });
   });
+  return calls;
+}
+
+async function openAllTasks(count: number) {
+  fireEvent.click(await screen.findByRole("button", { name: `Все задачи (${count})` }));
+  return screen.findByRole("dialog", { name: "Все задачи" });
+}
+
+const mark = (dialog: HTMLElement, title: string) =>
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: `Выбрать: ${title}` }));
+
+it("asks before closing several marked tasks, with the count per kind, and closes them (SHELL-14, SH-10)", async () => {
+  const many: EmployeeCard = { ...MANY, tasks: { count: 12, items: MANY.tasks.items.map((item, index) => index === 2
+    ? { ...item, kind: "launch_task", title: "Задание можно запускать: 708К.4 КБ3" } : item) } };
+  const calls = serveTasks(many);
   render(<EmployeeCardPage principal={principal()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Все задачи (12)" }));
-  const dialog = await screen.findByRole("dialog", { name: "Все задачи" });
+  const dialog = await openAllTasks(12);
 
-  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Выбрать: Оформить отгрузку: 708К.4 КБ1" }));
-  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Выбрать: Оформить отгрузку: 663К.2 КБ2" }));
-  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть отмеченные (2)" }));
+  mark(dialog, "Оформить отгрузку: 708К.4 КБ1");
+  mark(dialog, "Оформить отгрузку: 663К.2 КБ2");
+  mark(dialog, "Задание можно запускать: 708К.4 КБ3");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть отмеченные (3)" }));
 
-  expect(await within(dialog).findByText("Закрыто задач: 2")).toBeInTheDocument();
-  expect(calls).toEqual(expect.arrayContaining(["POST /api/project-tasks/t1/close", "POST /api/project-tasks/t2/close"]));
+  const ask = await screen.findByRole("dialog", { name: "Закрыть задачи" });
+  expect(within(ask).getByRole("heading")).toHaveTextContent("Закрыть 3 задачи? Работа по ним считается сделанной.");
+  expect(within(ask).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Оформить отгрузку — 2", "Задание можно запускать — 1"]);
+  expect(calls.filter((call) => call.startsWith("POST"))).toEqual([]);
+  fireEvent.click(within(ask).getByRole("button", { name: "Закрыть 3 задачи" }));
+
+  expect(await within(dialog).findByText("Закрыто задач: 3")).toBeInTheDocument();
+  expect(calls).toEqual(expect.arrayContaining(["POST /api/project-tasks/t1/close", "POST /api/project-tasks/t2/close", "POST /api/project-tasks/t3/close"]));
   await waitFor(() => expect(within(dialog).queryByText("КБ1")).toBeNull());
-  expect(screen.getByRole("region", { name: "Задачи" })).toHaveTextContent(/^Задачи\s*10\s*Все задачи \(10\)/);
+  expect(screen.getByRole("region", { name: "Задачи" })).toHaveTextContent(/^Задачи\s*9\s*Все задачи \(9\)/);
 });
 
-it("shows the refusal when a task is not closed and offers no closing while viewing as someone", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const path = String(input);
-    if (path === "/api/project-tasks/t1/close") return json({ detail: "Задача уже закрыта" }, 409);
-    if (path === "/api/employee-card/me") return json(FULL);
-    return json({ count: 0 });
-  });
+it("closes nothing and keeps the marks when the question is cancelled", async () => {
+  const calls = serveTasks(MANY);
+  render(<EmployeeCardPage principal={principal()} />);
+  const dialog = await openAllTasks(12);
+  mark(dialog, "Оформить отгрузку: 708К.4 КБ1");
+  mark(dialog, "Оформить отгрузку: 663К.2 КБ2");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть отмеченные (2)" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть задачи" })).getByRole("button", { name: "Отмена" }));
+
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Закрыть задачи" })).toBeNull());
+  expect(calls.filter((call) => call.startsWith("POST"))).toEqual([]);
+  expect(within(dialog).getByRole("checkbox", { name: "Выбрать: Оформить отгрузку: 708К.4 КБ1" })).toBeChecked();
+  expect(within(dialog).getByRole("button", { name: "Закрыть отмеченные (2)" })).toBeInTheDocument();
+});
+
+it("keeps the tasks that were not closed marked and says how many closed and why the rest did not", async () => {
+  serveTasks(MANY, { t2: "Задача уже закрыта" });
+  render(<EmployeeCardPage principal={principal()} />);
+  const dialog = await openAllTasks(12);
+  mark(dialog, "Оформить отгрузку: 708К.4 КБ1");
+  mark(dialog, "Оформить отгрузку: 663К.2 КБ2");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть отмеченные (2)" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть задачи" })).getByRole("button", { name: "Закрыть 2 задачи" }));
+
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert).toHaveTextContent("Закрыто 1, не закрыто 1");
+  expect(alert).toHaveTextContent("Оформить отгрузку: 663К.2 КБ2: Задача уже закрыта");
+  await waitFor(() => expect(within(dialog).queryByText("КБ1")).toBeNull());
+  expect(within(dialog).getByRole("checkbox", { name: "Выбрать: Оформить отгрузку: 663К.2 КБ2" })).toBeChecked();
+  expect(within(dialog).getByRole("button", { name: "Закрыть отмеченные (1)" })).toBeInTheDocument();
+});
+
+it("closes one marked task without a question; a refusal shows; nothing to close while viewing as someone", async () => {
+  serveTasks(FULL, { t1: "Задача уже закрыта" });
   const view = render(<EmployeeCardPage principal={principal()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Все задачи (1)" }));
-  let dialog = await screen.findByRole("dialog", { name: "Все задачи" });
-  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Выбрать: Согласовать замену терминала" }));
+  let dialog = await openAllTasks(1);
+  mark(dialog, "Согласовать замену терминала");
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть отмеченные (1)" }));
-  await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("Не закрыто: 1. Задача уже закрыта"));
+  await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("Закрыто 0, не закрыто 1"));
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Согласовать замену терминала: Задача уже закрыта");
+  expect(screen.queryByRole("dialog", { name: "Закрыть задачи" })).toBeNull();
   view.unmount();
 
   const viewing = { ...principal({}, "admin"), viewing: { viewer: { id: OTHER, name: "Админ" } } } as unknown as Principal;
   render(<EmployeeCardPage principal={viewing} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Все задачи (1)" }));
-  dialog = await screen.findByRole("dialog", { name: "Все задачи" });
+  dialog = await openAllTasks(1);
   expect(within(dialog).getAllByText("Согласовать замену терминала").length).toBeGreaterThan(0);
   expect(within(dialog).queryByRole("checkbox")).toBeNull();
   expect(within(dialog).queryByRole("button", { name: /Закрыть отмеченные/ })).toBeNull();
+});
+
+it("closes the «Все задачи» window by Esc and returns the focus to its button", async () => {
+  serveTasks(MANY);
+  render(<EmployeeCardPage principal={principal()} />);
+  const opener = await screen.findByRole("button", { name: "Все задачи (12)" });
+  opener.focus();
+  fireEvent.click(opener);
+  await screen.findByRole("dialog", { name: "Все задачи" });
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Все задачи" })).toBeNull());
+  expect(screen.getByRole("button", { name: "Все задачи (12)" })).toHaveFocus();
 });

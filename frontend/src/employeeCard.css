@@ -67,3 +67,7 @@
 .ecx-window { display: grid; gap: 8px; min-width: min(1100px, 90vw); }
 .ecx-window .ecx-head-row { padding: 0; }
 .ecx-window .link-button { padding: 0; font-size: 13px; font-weight: 600; }
+.ecx-failures { margin: 4px 0 0; padding-left: 18px; }
+.ecx-confirm { padding: 16px; }
+.ecx-confirm h2 { margin: 0 0 8px; font-size: 16px; }
+.ecx-confirm ul { margin: 0 0 12px; padding-left: 18px; font-size: 14px; }
