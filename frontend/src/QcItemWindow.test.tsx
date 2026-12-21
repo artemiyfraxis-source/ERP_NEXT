@@ -604,3 +604,19 @@ it("shows «вне допуска» beside a dimension value, leaves «Годн�
   expect(within(within(table).getByRole("row", { name: /Размеры/ })).getByText(/вне допуска/)).toBeInTheDocument();
   expect(within(table).getByRole("button", { name: "Годно: Размеры" })).toBeEnabled();
 });
+
+it("uses a proper plural for 11, 12 and 21 rows and a dash fallback for a kind without a form", () => {
+  const rows = (count: number, kind: string) => Array.from({ length: count }, (_, index) => ({ position: index + 1, kind, title: `Размер: шаг ${index + 1}`, required: true, result: null }));
+  expect(remainingText({ checks: rows(11, "dimensions"), vswr: null } as never)).toBe("осталось: 11 размеров");
+  expect(remainingText({ checks: rows(12, "dimensions"), vswr: null } as never)).toBe("осталось: 12 размеров");
+  expect(remainingText({ checks: rows(21, "dimensions"), vswr: null } as never)).toBe("осталось: 21 размер");
+  expect(remainingText({ checks: rows(2, "vswr"), vswr: null } as never)).toBe("осталось: 2 КСВН");
+  expect(remainingText({ checks: rows(2, "unknown_kind").map((entry) => ({ ...entry, title: "Герметичность" })), vswr: null } as never)).toBe("осталось: герметичность — 2");
+});
+
+it("renders an old answer (no etk_unread, passport_reason, out_of_tolerance) without «undefined»", async () => {
+  open(card());
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  expect(dialog.textContent).not.toMatch(/undefined|null|NaN/);
+  expect(within(dialog).queryByText(/вне допуска/)).toBeNull();
+});

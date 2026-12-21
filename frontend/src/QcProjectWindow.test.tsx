@@ -64,9 +64,9 @@ it("shows the head, the facts line, the КБ list and a per-serial table without
   const kbs = within(dialog).getByRole("navigation", { name: "КБ проекта" });
   expect(within(kbs).getByRole("button", { pressed: true })).toHaveTextContent("Контроль: КСВН каждое · норма КСВН ≤ 1,50");
   const grid = await table();
-  expect(within(grid).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Номер", "Состояние", "КСВН"]);
+  expect(within(grid).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Номер", "Состояние", "КСВН", "Проверил", "Когда"]);
   const accepted = within(grid).getByRole("row", { name: /КБ4\.1/ });
-  expect(within(accepted).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["КБ4.1", "годен", "1,31"]);
+  expect(within(accepted).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["КБ4.1", "годен", "1,31", "Соколова Е.", "07.12 09:40"]);
   // Полный заводской номер — в подсказке строки; кто, когда и замечание — над карточкой изделия, а не колонками списка.
   expect(within(accepted).getByText("КБ4.1")).toHaveAttribute("title", "FRX.831К.КБ4.1");
   expect(within(grid).queryAllByRole("button")).toHaveLength(0);
@@ -409,4 +409,21 @@ it("names the missing band of a set norm instead of asking for a field", async (
   expect(screen.getByRole("button", { name: "Загрузить замеры…" })).toBeDisabled();
   expect(screen.getByText(/в норме КСВН ЭТК нет полосы замера/)).toBeInTheDocument();
   expect(screen.queryByText(/Укажите полосу/)).not.toBeInTheDocument();
+});
+
+// Ревью #1556: на планшете нет наведения — строки не должны путаться, когда в окне два задания с одним КБ или нет «КБ» в коротком номере.
+it("tells the rows of two tasks with the same КБ apart and names the КБ when the short number has none", async () => {
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card([row(1, "waiting", { short: "№ 1", factory_number: null }), row(2, "waiting")]));
+  show({ project: project([kb(), kb({ task_id: "t9", task_number: "ПЗ-0999" })]) });
+  const grid = await table();
+  expect(within(grid).getAllByRole("row")[1]).toHaveTextContent("КБ4 · № 1 (ПЗ-0412)");
+  expect(within(grid).getAllByRole("row")[2]).toHaveTextContent("КБ4.2 (ПЗ-0412)");
+});
+
+// Старый ответ API: ни `etk_unread`, ни `passport_reason`, ни `out_of_tolerance` — окно проекта не пишет «undefined».
+it("renders an old answer without the newer fields and prints no «undefined»", async () => {
+  show();
+  await table();
+  const dialog = screen.getByRole("dialog", { name: "ОТК · проект 831К." });
+  expect(dialog.textContent).not.toMatch(/undefined|null|NaN/);
 });

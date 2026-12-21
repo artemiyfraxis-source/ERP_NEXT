@@ -79,7 +79,8 @@ const SHORT_TITLE: Record<string, string> = { visual: "осмотр", dimensions
 
 /** Падежи для «осталось: 5 размеров»: у видов, у которых строк бывает много (по размеру на строку). */
 const PLURAL: Record<string, [string, string, string]> = { dimensions: ["размер", "размера", "размеров"], visual: ["осмотр", "осмотра", "осмотров"],
-  marking: ["маркировка", "маркировки", "маркировок"], continuity: ["прозвонка", "прозвонки", "прозвонок"], insulation: ["изоляция", "изоляции", "изоляций"] };
+  marking: ["маркировка", "маркировки", "маркировок"], continuity: ["прозвонка", "прозвонки", "прозвонок"], insulation: ["изоляция", "изоляции", "изоляций"],
+  vswr: ["КСВН", "КСВН", "КСВН"] };
 function plural(count: number, forms: [string, string, string]): string {
   const tail = count % 100;
   if (tail >= 11 && tail <= 14) return forms[2];
@@ -110,7 +111,7 @@ export function remainingText(card: Pick<QcItemCard, "checks" | "vswr">): string
     if (entry.count === 1) return entry.name;
     const suffix = entry.name.includes(" (") ? entry.name.slice(entry.name.indexOf(" (")) : "";
     const forms = PLURAL[entry.kind];
-    return forms ? `${entry.count} ${plural(entry.count, forms)}${suffix}` : `${entry.name} ×${entry.count}`;
+    return forms ? `${entry.count} ${plural(entry.count, forms)}${suffix}` : `${entry.name} — ${entry.count}`;
   });
   return words.length ? `осталось: ${words.join(", ")}` : "";
 }
