@@ -14,10 +14,12 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from decimal import Decimal
 from enum import Enum
-from typing import Callable, Collection, Mapping, Protocol, Sequence
+from typing import Any, Callable, Collection, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.clock import MOSCOW
@@ -54,6 +56,66 @@ CHECK_KINDS = ("visual", "dimensions", "marking", "vswr", "continuity", "insulat
 MEASURED_KINDS = frozenset({"dimensions", "continuity", "insulation"})
 # Результат этих строк пишет не контролёр кнопкой: КСВН — из замера на ВАЦ, паспорт — при «Годен» (ОТК-3).
 AUTOMATIC_KINDS = frozenset({"vswr", "passport"})
+DIMENSION_REFUSAL = "Размер — положительное число, например 12,5"
+_DIMENSION = re.compile(r"[0-9]{1,6}(?:[.,][0-9]{1,4})?")
+_NUM = r"(?<![0-9.,])([0-9]{1,3}(?: [0-9]{3})+(?:[.,][0-9]+)?|[0-9]+(?:[.,][0-9]+)?)"
+_SIGNED = r"([0-9]+(?:[.,][0-9]+)?)"
+_PLUS_MINUS = re.compile(_NUM + r"\s*±\s*" + _SIGNED + r"(\s*%)?")
+_PLUS_AND_MINUS = re.compile(_NUM + r"\s*\+\s*" + _SIGNED + r"\s*/\s*[-−–]\s*" + _SIGNED + r"(?![0-9,.]|\s*%)")
+_FROM_TO = re.compile(r"(?<![0-9.,-])от\s+" + _SIGNED + r"\s+до\s+" + _SIGNED + r"(?:\s*мм)?\s*$")
+_RANGE = re.compile(r"(?<![0-9A-Za-zА-Яа-я.,\-–−])" + _SIGNED + r"\s*[-–−]\s*" + _SIGNED + r"\s*мм\s*$")
+
+
+def dimension_value(text: Any, stored: str = "") -> str:
+    """Измеренный размер, мм: положительное число с запятой или точкой; хранится как набран, только с десятичной запятой
+    («1,20» остаётся «1,20», «12.50» → «12,50»): разрешение прибора — часть записи ОТК. Пусто — не записано; значение,
+    которое уже записано в строке (окно шлёт его обратно с «годно»), не перепроверяется; иное — отказ."""
+    raw = str(text or "").strip()
+    if not raw or (stored and raw == stored.strip()):
+        return raw
+    if _DIMENSION.fullmatch(raw) is None or Decimal(raw.replace(",", ".")) <= 0:
+        raise ProductionValidationError(DIMENSION_REFUSAL)
+    return raw.replace(".", ",")
+
+
+def _to_float(text: str) -> float:
+    return float(text.replace(" ", "").replace(",", "."))
+
+
+def tolerance_range(criterion: str) -> tuple[float, float] | None:
+    """Поле допуска из критерия строки — только однозначные записи: «N ±d [мм]», «N +a/-b», «от a до b», «a – b мм» в
+    конце. Всё прочее (проценты, «+0,2 -0,5», номера документов, несколько допусков, строка из нескольких пунктов) — None:
+    неверный вердикт хуже отсутствующего."""
+    if "; " in criterion:
+        return None
+    found: set[tuple[float, float]] = set()
+    for match in _PLUS_MINUS.finditer(criterion):
+        if match[3]:
+            return None
+        nominal, delta = _to_float(match[1]), _to_float(match[2])
+        found.add((nominal - delta, nominal + delta))
+    for match in _PLUS_AND_MINUS.finditer(criterion):
+        nominal = _to_float(match[1])
+        found.add((nominal - _to_float(match[3]), nominal + _to_float(match[2])))
+    for pattern in (_FROM_TO, _RANGE):
+        for match in pattern.finditer(criterion):
+            low, high = _to_float(match[1]), _to_float(match[2])
+            if low <= high:
+                found.add((low, high))
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def out_of_tolerance(check: ReviewCheck) -> bool | None:
+    """Записанный размер вне допуска критерия строки; None — размера нет или допуск не разобрать."""
+    if check.kind != "dimensions" or not check.value:
+        return None
+    limits = tolerance_range(check.criterion)
+    if limits is None or _DIMENSION.fullmatch(check.value.strip()) is None:
+        return None
+    measured = _to_float(check.value.strip())
+    return not (limits[0] - 1e-9 <= measured <= limits[1] + 1e-9)
+
+
 FINAL_DISPOSITIONS = frozenset({DefectDisposition.SCRAP, DefectDisposition.USE_AS_IS})
 
 
@@ -553,7 +615,7 @@ def record_check(command: RecordCheckCommand, uow) -> QcReview:
         check = review.check(command.position)
         if check.kind in AUTOMATIC_KINDS:
             raise ProductionValidationError(f"«{check.title}» записывается сам: КСВН — замером на ВАЦ, паспорт — при «Годен»")
-        value = str(command.value or "").strip()[:500]
+        value = dimension_value(command.value, check.value) if check.kind == "dimensions" else str(command.value or "").strip()[:500]
         result = command.result
         if check.kind == "marking" and value:
             result = _marking_result(serial, value)
@@ -574,6 +636,7 @@ def record_check(command: RecordCheckCommand, uow) -> QcReview:
         uow.qc_reviews.save(updated, review.version)
         _audit(uow, serial.id, "production.qc_item_checked", command.actor, command.now, {
             "attempt": review.attempt, "position": check.position, "kind": check.kind, "result": result, "value": value,
+            "out_of_tolerance": out_of_tolerance(replace(check, value=value)),
             "instrument_id": str(instrument_id) if instrument_id else None,
             "without_verification": bool(instrument_id and instrument.kind is InstrumentKind.CONTROL)})
         uow.commit()
