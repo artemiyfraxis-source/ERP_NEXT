@@ -24,6 +24,7 @@ from app.modules.references.coax_vswr import cable_card, components_of, customer
 from app.shared.clock import MOSCOW, as_utc, moscow_now
 from app.shared.http_auth import Principal, production_overview_principal
 from .coax_vswr_api import CoaxRefs, _task_etk, coax_config, task_norm
+from .otk_sample import ETK_UNREAD_REFUSAL, read_task_etk
 
 router = APIRouter(prefix="/api/production", tags=["production"])
 
@@ -136,7 +137,10 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
             characterized_band = characterization_band(content)
             if characterized_band:
                 characterizations[item_id] = (file_id, characterized_band)
-    document, etk, current = _task_etk(techcards_factory, task)
+    read = read_task_etk(techcards_factory, task, reader=_task_etk)
+    if read.unread:   # ЭТК не прочитана — нормы нет, плана замера нет
+        raise HTTPException(409, ETK_UNREAD_REFUSAL)
+    document, etk, current = read.document, read.etk, read.current
     refs = CoaxRefs(refs_factory)
     norm = task_norm(document, current, etk.get("current_revision"), refs, now)
     coax = coax_config(document) or {}
