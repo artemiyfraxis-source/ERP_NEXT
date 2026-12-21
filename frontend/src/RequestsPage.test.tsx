@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RequestsPage } from "./RequestsPage";
 import type { Principal, RequestRow, RequestSchema } from "./api";
+import type { RequestListRow } from "./requestsApi";
 
 const principal: Principal = {
   user: {
@@ -53,7 +54,7 @@ function json(body: unknown, status = 200) {
 
 /* RQ-09: «Заявки» are a server page with chip counts over every request. */
 const counts = { new: 0, in_work: 0, awaiting_invoice: 0, to_pay: 0, done: 0, cancelled: 0 };
-function page(requests: RequestRow[], extra: Record<string, unknown> = {}) {
+function page(requests: RequestListRow[], extra: Record<string, unknown> = {}) {
   return json({ requests, total: requests.length, all: requests.length, counts: { ...counts, new: requests.length }, limit: 100, offset: 0, ...extra });
 }
 const isList = (path: string) => path.startsWith("/api/requests?");

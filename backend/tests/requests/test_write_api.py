@@ -31,8 +31,9 @@ def request_payload(name: str = "Разъём") -> dict:
         "quantity": "2",
         "unit": "шт",
         "quality_document": "Нет",
-        "procurement_deadline": "2026-09-18",
-        "planned_date": "2026-09-25",
+        # Not in the past for any test clock that files it (09.2026 here, 06.10.2026 in purchasing; RQ-16 checks it).
+        "procurement_deadline": "2026-10-20",
+        "planned_date": "2026-10-27",
     }
 
 
