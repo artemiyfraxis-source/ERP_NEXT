@@ -229,19 +229,20 @@ def retire_stale_digests(session: Session, now: datetime) -> int:
 
 
 def daily_overdue_digest(now: datetime, sessions: sessionmaker[Session]) -> bool:
-    """dailyOverdueDigest_: the day is marked BEFORE the digest, so a failure does not repeat it. The day's first run
-    also retires the previous unread digests (`retire_stale_digests`) in the same commit as the day mark."""
+    """dailyOverdueDigest_, once a day. The parts are computed first; then the day mark, retiring the earlier digests
+    (`retire_stale_digests`) and publishing today's go in ONE commit (SH-08 review): if computing or publishing fails,
+    nothing is written — the old digests stay unread (their warning is still the latest one) and, the day not being
+    marked, the next run of the same day tries again. SUPPLYMAP marked the day before sending so that a failure was not
+    repeated; here a repeat is harmless (one notification per part and day: the outbox key carries the date), and losing
+    the day's digest is not."""
     today = now.date()
     with sessions() as session:
         marks = SqlAlchemyJobMarks(session)
         if marks.get(_DIGEST_GATE) == today.isoformat():
             return False
+        parts = digest_parts(session, today)
         marks.put(_DIGEST_GATE, today.isoformat(), now)
         retire_stale_digests(session, now)
-        session.commit()
-        parts = digest_parts(session, today)
-        if not parts:
-            return False
         outbox = SqlAlchemyOutboxRepository(session)
         published = [publish_notification(outbox, notification_requested(
             key=f"digest:{today.isoformat()}:{part.key}",

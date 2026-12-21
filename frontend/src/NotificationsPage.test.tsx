@@ -30,7 +30,8 @@ function rowAction(title: string, action: string) {
 
 /** Подменяет ERP: список уведомлений и ответы на удаление; все запросы остаются в `calls`. */
 /** `read` — прочитанных во всём ящике (сервер); по умолчанию — среди переданных строк. */
-function mockInbox(items: unknown[], answers: Record<string, () => Response> = {}, read?: number) {
+function mockInbox(items: unknown[], answers: Record<string, () => Response | Promise<Response>> = {}, read?: number,
+  viewing: unknown = null) {
   const calls: Call[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
@@ -38,6 +39,7 @@ function mockInbox(items: unknown[], answers: Record<string, () => Response> = {
     calls.push({ method, path });
     const answer = answers[`${method} ${path}`];
     if (answer) return answer();
+    if (method === "GET" && path === "/api/auth/me") return json({ user: { id: "u1", name: "Артемий" }, viewing });
     if (method === "GET" && path === "/api/notifications") {
       return json({ notifications: items, unread: 1, read: read ?? items.filter((item) => (item as { read: boolean }).read).length });
     }
@@ -244,4 +246,65 @@ it("the place column is one short line, the full place in its name and hint", as
   const place = await screen.findByRole("button", { name: "Открыть 591К.3 в «Приёмке с производства»" });
   expect(place).toHaveTextContent(/^в «Приёмке с производства» →$/);
   expect(place).toHaveAttribute("title", "Открыть 591К.3 в «Приёмке с производства»");
+});
+
+it("«Весь текст» opened while another action runs marks read after it ends, not never", async () => {
+  let finish: (value: Response) => void = () => undefined;
+  const calls = mockInbox([DIGEST, STATUS], {
+    [`DELETE /api/notifications/${STATUS.id}`]: () => new Promise<Response>((resolve) => { finish = resolve; }),
+    "POST /api/notifications/read": () => json({ unread: 0 }),
+  });
+
+  render(<NotificationsPage />);
+  await screen.findByText(DIGEST.title);
+  rowAction(STATUS.title, "Удалить"); // read: goes at once and hangs — the page is busy
+  await waitFor(() => expect(calls).toContainEqual({ method: "DELETE", path: `/api/notifications/${STATUS.id}` }));
+  rowAction(DIGEST.title, "Весь текст");
+  expect(screen.getByRole("dialog", { name: DIGEST.title })).toBeInTheDocument();
+  expect(calls.some((call) => call.method === "POST")).toBe(false);
+
+  finish(json({ unread: 1 }));
+  await waitFor(() => expect(calls).toContainEqual({ method: "POST", path: "/api/notifications/read" }));
+});
+
+it("a failure to mark read shows in the «Весь текст» window itself", async () => {
+  mockInbox([DIGEST], { "POST /api/notifications/read": () => json({ detail: "Сервер недоступен" }, 500) });
+
+  render(<NotificationsPage />);
+  await screen.findByText(DIGEST.title);
+  rowAction(DIGEST.title, "Весь текст");
+  const shown = screen.getByRole("dialog", { name: DIGEST.title });
+  expect(await within(shown).findByRole("alert")).toHaveTextContent("Не удалось отметить прочитанным");
+});
+
+it("Esc closes the «Весь текст» window and gives the focus back to the row's «⋯»", async () => {
+  mockInbox([STATUS]);
+
+  render(<NotificationsPage />);
+  await screen.findByText(STATUS.title);
+  const opener = screen.getByRole("button", { name: `Действия: ${STATUS.title}` });
+  opener.focus();
+  rowAction(STATUS.title, "Весь текст");
+  const shown = screen.getByRole("dialog", { name: STATUS.title });
+  fireEvent.keyDown(shown, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: STATUS.title })).not.toBeInTheDocument());
+  await waitFor(() => expect(opener).toHaveFocus());
+});
+
+it("«Смотреть как сотрудник»: write buttons are off up front, reading the text writes nothing", async () => {
+  const calls = mockInbox([DIGEST, STATUS], {}, undefined, { viewer: { id: "boss", name: "Владелец" }, until: null });
+
+  render(<NotificationsPage />);
+  await screen.findByText(DIGEST.title);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Прочитать все" })).toBeDisabled());
+  expect(screen.getByRole("button", { name: "Удалить прочитанные (1)" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: `Действия: ${DIGEST.title}` }));
+  expect(screen.getByRole("menuitem", { name: "Прочитано" })).toBeDisabled();
+  expect(screen.getByRole("menuitem", { name: "Удалить" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Весь текст" }));
+  const shown = screen.getByRole("dialog", { name: DIGEST.title });
+  expect(within(shown).getByRole("button", { name: "Удалить" })).toBeDisabled();
+  fireEvent.click(screen.getByText(STATUS.title).closest("tr")!); // the row still leads nowhere without a link, writes nothing
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
 });

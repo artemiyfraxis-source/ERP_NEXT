@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { operationsApi } from "./api";
+import { identityApi, operationsApi } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { countLabel, formatDate } from "./format";
 import { NOTIFICATIONS_CHANGED } from "./NotificationBell";
@@ -39,6 +39,11 @@ export function NotificationsPage() {
   const [readTotal, setReadTotal] = useState(0);
   // Уведомление, открытое целиком в окне «Весь текст».
   const [reading, setReading] = useState<NotificationItem | null>(null);
+  // Отметка «прочитано» окна «Весь текст», которая ждёт конца идущего действия, и её ошибка — в самом окне.
+  const pendingRead = useRef<string | null>(null);
+  const [readingError, setReadingError] = useState("");
+  // «Смотреть как сотрудник»: сервер отказывает любой записи (403) — кнопки записи выключены заранее, чтение не пишет.
+  const [viewing, setViewing] = useState(false);
   // Своё событие NOTIFICATIONS_CHANGED страница не перечитывает; чужое (колокольчик поверх страницы) — перечитывает.
   const announcing = useRef(false);
   const [loaded, setLoaded] = useState(false);
@@ -64,6 +69,7 @@ export function NotificationsPage() {
 
   useEffect(() => {
     void load();
+    identityApi.me().then((principal) => setViewing(Boolean(principal.viewing)), () => undefined);
     const changed = () => { if (!announcing.current) void load(); };
     window.addEventListener(NOTIFICATIONS_CHANGED, changed);
     return () => window.removeEventListener(NOTIFICATIONS_CHANGED, changed);
@@ -132,16 +138,25 @@ export function NotificationsPage() {
     setAsking({ selector, count: rows.length, unread: rows.filter((item) => !item.read).length });
   }
 
-  /** Весь текст — в окне; прочитал — значит прочитано. */
+  /** Весь текст — в окне; прочитал — значит прочитано. Идёт другое действие — отметка ждёт его конца (эффект ниже). */
   function readAll(item: NotificationItem) {
     setReading(item);
-    if (!item.read) quietly(markRead([item.id]));
+    setReadingError("");
+    pendingRead.current = item.read || viewing ? null : item.id;
   }
+
+  useEffect(() => {
+    const id = pendingRead.current;
+    if (!id || busy) return;
+    pendingRead.current = null;
+    markRead([id]).catch((reason: unknown) => setReadingError(
+      `Не удалось отметить прочитанным: ${reason instanceof Error ? reason.message : "нет ответа ERP"}`));
+  }, [busy, reading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Строка ведёт к делу: открыть его экран, уведомление — прочитано. */
   function follow(item: NotificationItem) {
     if (!item.link) return;
-    if (!item.read) quietly(markRead([item.id]));
+    if (!item.read && !viewing) quietly(markRead([item.id]));
     openNotificationPlace(item.link);
   }
 
@@ -172,20 +187,21 @@ export function NotificationsPage() {
     },
     {
       key: "actions", title: "", width: 44, value: () => "", export: false,
-      render: (item) => <RowActionMenu label={`Действия: ${item.title}`} disabled={busy} items={[
+      // «Весь текст» открывается и во время другого действия (отметка подождёт); запись — нет.
+      render: (item) => <RowActionMenu label={`Действия: ${item.title}`} items={[
         { label: "Весь текст", run: () => readAll(item) },
-        ...(item.read ? [] : [{ label: "Прочитано", run: () => quietly(markRead([item.id])) }]),
-        { label: "Удалить", danger: true, run: () => askDelete([item], { one: item.id }) },
+        ...(item.read ? [] : [{ label: "Прочитано", disabled: busy || viewing, run: () => quietly(markRead([item.id])) }]),
+        { label: "Удалить", danger: true, disabled: busy || viewing, run: () => askDelete([item], { one: item.id }) },
       ]} />,
     },
-  ], [busy, readTotal]); // eslint-disable-line react-hooks/exhaustive-deps
+  ], [busy, readTotal, viewing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return <section className="page notifications-page">
     <header className="page-head"><h1>Уведомления</h1><span className="page-count">{unread > 0 ? `${unread} непрочитанных` : "всё прочитано"}</span>
       {items.length > 0 && <div className="page-actions notifications-actions">
-        {readTotal > 0 && <button type="button" className="link-button danger-link" disabled={busy}
+        {readTotal > 0 && <button type="button" className="link-button danger-link" disabled={busy || viewing}
           onClick={() => askDelete([], { scope: "read" })}>Удалить прочитанные ({readTotal})</button>}
-        {unread > 0 && <button type="button" className="secondary" disabled={busy} onClick={() => quietly(markRead())}>Прочитать все</button>}
+        {unread > 0 && <button type="button" className="secondary" disabled={busy || viewing} onClick={() => quietly(markRead())}>Прочитать все</button>}
       </div>}
     </header>
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -198,8 +214,8 @@ export function NotificationsPage() {
       onRowClick={follow}
       presets={[{ label: "Непрочитанные", test: (item) => !item.read }]}
       bulkActions={[
-        { label: "Прочитано", disabled: (rows) => rows.every((item) => item.read), run: (rows) => markRead(rows.map((item) => item.id)) },
-        { label: "Удалить отмеченные", run: async (rows) => askDelete(rows, { ids: rows.map((item) => item.id) }) },
+        { label: "Прочитано", disabled: (rows) => viewing || rows.every((item) => item.read), run: (rows) => markRead(rows.map((item) => item.id)) },
+        { label: "Удалить отмеченные", disabled: () => viewing, run: async (rows) => askDelete(rows, { ids: rows.map((item) => item.id) }) },
       ]}
     />}
     {!loaded && !error && <div className="empty">Загрузка…</div>}
@@ -211,8 +227,9 @@ export function NotificationsPage() {
           <span>{formatDate(reading.created_at)}</span>
         </p>
         {reading.body ? <p className="notification-body-full">{reading.body}</p> : <p className="muted">Текста нет.</p>}
+        {readingError && <div className="error-banner" role="alert">{readingError}</div>}
         <div className="form-actions">
-          <button type="button" className="link-button danger-link" disabled={busy}
+          <button type="button" className="link-button danger-link" disabled={busy || viewing}
             onClick={() => { const item = items.find((row) => row.id === reading.id) ?? reading; setReading(null); askDelete([item], { one: item.id }); }}>Удалить</button>
           <button type="button" className="secondary" onClick={() => setReading(null)}>Закрыть</button>
           {reading.link && <button type="button" className="primary"

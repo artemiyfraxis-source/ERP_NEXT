@@ -7,13 +7,16 @@ recipient; what was already read stays read with its own time; other kinds of no
 
 from datetime import timedelta
 
+import pytest
 from sqlalchemy import select
 
 from app.modules.operations.application import dispatch_next_notification
 from app.modules.operations.domain import Notification
-from app.modules.operations.infrastructure import NotificationRow, SqlAlchemyOperationsUnitOfWork
+from app.modules.operations.infrastructure import NotificationRow, SqlAlchemyJobMarks, SqlAlchemyOperationsUnitOfWork
 from app.modules.receiving.infrastructure import ReceivingLineRow
 from app.modules.requests.infrastructure import RequestRow
+from app.shared.persistence import OutboxMessageRow
+from app.workflows import owner_alerts
 from app.workflows.owner_alerts import daily_overdue_digest, retire_stale_digests
 from tests.operations.test_owner_alerts import NOW, TODAY, _add, _receiving, _request, _user, sessions  # noqa: F401
 
@@ -132,3 +135,31 @@ def test_other_notifications_and_later_digests_are_not_touched(sessions):
         ("disposal", NOW - timedelta(days=1)),
         ("status", NOW - timedelta(days=3)),
     ]
+
+
+def test_a_failed_publish_retires_nothing_and_the_same_day_tries_again(sessions, monkeypatch):
+    """Review of SH-08: the day mark, retiring and publishing are one commit — a failure leaves yesterday's warning
+    unread and no new one, and the day is not closed: the next run of the same day sends it."""
+    _burning(sessions)
+    daily_overdue_digest(NOW, sessions)
+    _deliver(sessions, NOW)
+    day2 = NOW + timedelta(days=1)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("outbox down")
+
+    monkeypatch.setattr(owner_alerts, "publish_notification", broken)
+    with pytest.raises(RuntimeError):
+        daily_overdue_digest(day2, sessions)
+    assert _unread(sessions, OWNER) == 2
+    assert all(row.read_at is None for row in _digests(sessions, OWNER))
+    with sessions() as session:
+        assert len(list(session.scalars(select(OutboxMessageRow)))) == 2  # day 1's two parts only
+        assert SqlAlchemyJobMarks(session).get("last_overdue_digest") == TODAY.isoformat()  # day 2 not closed
+
+    monkeypatch.undo()
+    assert daily_overdue_digest(day2 + timedelta(minutes=1), sessions) is True  # the next tick of the same day
+    _deliver(sessions, day2 + timedelta(minutes=1))
+    assert _unread(sessions, OWNER) == 2
+    assert sum(row.read_at is None for row in _digests(sessions, OWNER)) == 2
+    assert all(row.read_at is not None for row in _digests(sessions, OWNER) if row.created_at == NOW)
