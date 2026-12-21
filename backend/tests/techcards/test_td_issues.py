@@ -147,6 +147,9 @@ def test_after_annulling_the_only_issue_a_new_change_opens(td):
 
     kit = client.get(f"/api/techcards/projects/{card['id']}/td-kit").json()
     assert [item["status"] for item in kit["issues"]] == ["annulled"]
+    # TC-05 (обход 21.12): аннулированный комплект не печатается как действующий; в окне он виден.
+    printed = client.get(f"/api/techcards/td-issues/{active['id']}/print")
+    assert printed.status_code == 409 and printed.json()["detail"] == "Комплект аннулирован — печать закрыта"
     assert _open(client, card).status_code == 422  # изменение 1 — по извещению
     reopened = _open(client, card, notice_no="ИИ-00001-1", reason="Перевыпуск после аннулирования")
     assert reopened.status_code == 201, reopened.text
