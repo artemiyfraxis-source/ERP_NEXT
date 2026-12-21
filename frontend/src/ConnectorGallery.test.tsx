@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectorGallery, countsText, strictSections, terminalRows, wireText } from "./ConnectorGallery";
-import type { ConnectorSeries, ConnectorTerminal } from "./api";
+import { ApiError, referencesApi, type ConnectorSeries, type ConnectorTerminal } from "./api";
 import { connectorModel, hasModel } from "./connectorModel";
 import { blockLines, listHeads } from "./test/blocks";
 
@@ -399,6 +399,17 @@ describe("ConnectorGallery — терминалы правятся в табли
     fireEvent.change(screen.getByLabelText("Отрыв, Н"), { target: { value: "26 AWG: 16; 28 AWG: 12" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ edits: [{ field: "terPullForceMin", old: "26 AWG: 15; 28 AWG: 12", value: "26 AWG: 16; 28 AWG: 12" }] }));
+  });
+  it("shows a refusal of the server (403) as a readable message in the crimp window and keeps the typed text", async () => {
+    setup();
+    vi.spyOn(referencesApi, "editRecord").mockRejectedValue(new ApiError("Нет права править справочники", 403));
+    render(<ConnectorGallery canEdit />);
+    fireEvent.click(await seriesRow("JST GH"));
+    fireEvent.click(await screen.findByRole("button", { name: "Править обжим SSHL-002T-P0.2" }));
+    fireEvent.change(screen.getByLabelText("Отрыв, Н"), { target: { value: "26 AWG: 16" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Нет права править справочники");
+    expect(screen.getByLabelText("Отрыв, Н")).toHaveValue("26 AWG: 16");
   });
   it("leaves the per-section cells read-only", async () => {
     setup();

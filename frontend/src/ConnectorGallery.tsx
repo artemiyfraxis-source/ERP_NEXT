@@ -6,7 +6,7 @@ import { cellFailure } from "./CustomColumn";
 import { DataTable, type DataColumn } from "./DataTable";
 import { countLabel } from "./format";
 import {
-  failureText, referencesApi, techcardsApi,
+  ApiError, failureText, referencesApi, techcardsApi,
   type ConnectorFamily, type ConnectorSeries, type ConnectorSeriesHousing, type ConnectorSeriesMatch, type ConnectorTerminal,
 } from "./api";
 import { connectorFace, connectorFaceUnits, connectorPicture, connectorSummary, type ConnectorHousing } from "./connectorArt";
@@ -205,7 +205,10 @@ function CrimpTextWindow({ t, close, save }: { t: ConnectorTerminal; close: () =
     event.preventDefault();
     if (!edits.length || busy) return;
     setBusy(true); setError("");
-    try { await save(edits); close(); } catch (reason) { setError(failureText(reason, "Запись не сохранена")); setBusy(false); }
+    try { await save(edits); close(); } catch (reason) {
+      setError(reason instanceof ApiError && reason.status === 409 ? "Запись уже поменяли — закройте окно и откройте его заново." : failureText(reason, "Запись не сохранена"));
+      setBusy(false);
+    }
   }
   return <PageWindow label={`Обжим ${t.article}`} size="m" close={() => { if (!busy) close(); }}>
     <form className="panel conn-crimp-edit" onSubmit={(event) => void submit(event)}>
@@ -233,7 +236,7 @@ function terminalColumns(rows: TerminalRow[], save?: (t: ConnectorTerminal, edit
     : undefined;
   const once = (show: (r: TerminalRow) => ReactNode) => (r: TerminalRow) => r.first ? show(r) : null;
   const crimp = (key: string, title: string, part: keyof ReturnType<typeof crimpSource>): DataColumn<TerminalRow> => ({
-    key, title, value: (r) => crimpOf(r, part), ...(rows.some((r) => r.plain) ? { wrap: true, maxWidth: 220 } : { numeric: true }),
+    key, title, value: (r) => crimpOf(r, part), ...(rows.some((r) => r.plain) ? { wrap: true, maxWidth: 120 } : { numeric: true }),
     render: (r) => {
       const text = crimpOf(r, part);
       if (r.plain) return text ? <span className="conn-crimp-plain" title={text}>{text}</span> : blank;
@@ -249,8 +252,8 @@ function terminalColumns(rows: TerminalRow[], save?: (t: ConnectorTerminal, edit
           const own = r.t.raw?.terType ?? "";
           return own && !GENDERS.some((g) => g.value === own) ? [{ value: own, label: r.t.kind }, ...GENDERS] : GENDERS;
         } }) },
-    { key: "product", title: "Серия", value: (r) => r.t.product, render: once((r) => r.t.product) },
-    { key: "series", title: "Корпуса", value: (r) => r.t.series, render: once((r) => r.t.series) },
+    { key: "product", title: "Серия", wrap: true, maxWidth: 80, value: (r) => r.t.product, render: once((r) => r.t.product) },
+    { key: "series", title: "Корпуса", wrap: true, maxWidth: 90, value: (r) => r.t.series, render: once((r) => r.t.series) },
     { key: "wire", title: "Провод, AWG", value: (r) => range(r.t.awg_from, r.t.awg_to), render: once((r) => range(r.t.awg_from, r.t.awg_to)),
       edit: cell((_r, text) => { const [from, to] = splitRange(text); return [{ field: "awgFrom", value: from }, { field: "awgTo", value: to }]; },
         (r) => range(raw(r.t, "awgFrom", r.t.awg_from), raw(r.t, "awgTo", r.t.awg_to))) },
@@ -258,7 +261,7 @@ function terminalColumns(rows: TerminalRow[], save?: (t: ConnectorTerminal, edit
       edit: cell((_r, text) => { const [from, to] = splitRange(text); return [{ field: "mm2From", value: from }, { field: "mm2To", value: to }]; },
         (r) => range(raw(r.t, "mm2From", r.t.mm2_from), raw(r.t, "mm2To", r.t.mm2_to))) },
     { key: "strip", title: "Зачистка, мм", value: (r) => r.t.strip, numeric: true, render: once((r) => r.t.strip), edit: cell((_r, text) => [{ field: "terStrip", value: text }], (r) => raw(r.t, "terStrip", r.t.strip)) },
-    { key: "awg", title: "AWG", value: (r) => r.plain ? "не разобрано по сечениям" : r.awg.replace(/\s*AWG$/, ""),
+    { key: "awg", title: "AWG", ...(rows.some((r) => r.plain) ? { wrap: true, maxWidth: 80 } : {}), value: (r) => r.plain ? "не разобрано по сечениям" : r.awg.replace(/\s*AWG$/, ""),
       render: (r) => r.plain ? <small className="muted" title="Текст обжима нельзя однозначно разделить по сечениям — показан как записан">не разобрано по сечениям</small>
         : r.awg ? r.awg.replace(/\s*AWG$/, "") : blank },
     crimp("conductor", "Обжим по жиле, мм", "conductor"),
@@ -266,7 +269,7 @@ function terminalColumns(rows: TerminalRow[], save?: (t: ConnectorTerminal, edit
     crimp("pull", "Отрыв, Н", "pull"),
     { key: "applicator", title: "Аппликатор", value: (r) => r.t.applicator, render: once((r) => r.t.applicator), edit: cell((_r, text) => [{ field: "terApplicator", value: text }], (r) => raw(r.t, "terApplicator", r.t.applicator)) },
   ];
-  if (editCrimp) columns.push({ key: "crimpEdit", title: "Обжим", value: () => "", render: once((r) => r.t.id
+  if (editCrimp) columns.splice(1, 0, { key: "crimpEdit", title: "Правка", width: 84, value: () => "", render: once((r) => r.t.id
     ? <button type="button" className="secondary small" aria-label={`Править обжим ${r.t.article}`} onClick={(event) => { event.stopPropagation(); editCrimp(r.t); }}>Править</button> : null) });
   // A column empty in every row is not shown by default («Колонки» brings it back).
   return columns.map((column) => column.key === "crimpEdit" || rows.some((r) => String(column.value(r) ?? "").trim() !== "") ? column : { ...column, hidden: true });
@@ -286,12 +289,14 @@ function SeriesView({ series, match, onBack, canEdit, onSaved }: {
   const rows = useMemo(() => terminalRows(series.terminals), [series.terminals]);
   const [crimpOf, setCrimpOf] = useState<ConnectorTerminal | null>(null);
   const write = useCallback(async (t: ConnectorTerminal, edits: Array<{ field: string; old: string; value: string }>) => {
-    try { await referencesApi.editRecord(t.id ?? "", edits); } catch (reason) { throw cellFailure(reason); }
+    await referencesApi.editRecord(t.id ?? "", edits);
     await onSaved();
   }, [onSaved]);
   const columns = useMemo(() => terminalColumns(rows, canEdit ? async (t, edits) => {
     const raw = t.raw ?? {};
-    await write(t, edits.filter((edit) => edit.value !== (raw[edit.field] ?? "")).map((edit) => ({ field: edit.field, old: raw[edit.field] ?? "", value: edit.value })));
+    try {
+      await write(t, edits.filter((edit) => edit.value !== (raw[edit.field] ?? "")).map((edit) => ({ field: edit.field, old: raw[edit.field] ?? "", value: edit.value })));
+    } catch (reason) { throw cellFailure(reason); }
   } : undefined, canEdit ? setCrimpOf : undefined), [rows, canEdit, write]);
   const hit = match?.series === series.id ? match.article : null;
   const range = countsText(series.counts);
