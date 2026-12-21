@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { STALE_BUILD_EVENT } from "./ErrorBoundary";
+import { hasUnsentDrafts } from "./formDrafts";
 
 // /version.json lies next to the built site: the server image writes it (frontend/scripts/write-version.mjs, `news`
 // empty), the local auto-update (scripts/update-local.ps1) adds the PRs merged since the previous update. Open tabs
@@ -55,10 +56,10 @@ function countWrites(): () => void {
 
 type Waiting = "window" | "input" | "idle";
 // What keeps a pending reload from happening now: an open window (a form inside, maybe half typed — owner's
-// operators read a paper between fields), a focused field, a write on its way; otherwise just not idle yet.
+// operators read a paper between fields), a focused field, an unsent form draft, a write on its way; otherwise just not idle yet.
 function reloadBlocker(): Exclude<Waiting, "idle"> | null {
   if (document.querySelector("[data-page-window]")) return "window";
-  if (isEditing() || writesInFlight > 0) return "input";
+  if (isEditing() || writesInFlight > 0 || hasUnsentDrafts()) return "input";
   return null;
 }
 const WAITING_TEXT: Record<Waiting, string> = {

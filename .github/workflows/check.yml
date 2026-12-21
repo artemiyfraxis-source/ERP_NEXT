@@ -186,6 +186,7 @@ jobs:
             tests/warehouse/test_grn_allocator.py tests/production/test_factory_number_postgres.py \
             tests/production/test_read_uow_postgres.py tests/workflows/test_production_registry_postgres.py \
             tests/workflows/test_production_registry_items_postgres.py \
+            tests/workflows/test_vna_queue_postgres.py \
             tests/migrations/test_0265_kit_exclusions.py tests/production/test_plan_events_postgres.py \
             tests/workflows/test_arbiter_close.py tests/workflows/test_etk_norm_edits_postgres.py \
             -q --junitxml="$SNAPSHOTS/stock-pg.xml"

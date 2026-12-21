@@ -45,7 +45,17 @@ export const typeOf = (record: TechOperationRecord) => {
 };
 export const nameOf = (record: TechOperationRecord) => pick(record.fields, ...NAME_KEYS, "baseValue");
 export const baseOf = (record: TechOperationRecord) => pick(record.fields, "Для базы", "baseValue");
-export const invOf = (record: TechOperationRecord) => typeOf(record) === APPLICATOR_TYPE
+/** «Для базы» for the screen: the stored value is «артикул/наименование» (a match key — never rewritten), the label reads
+    «Наименование (артикул)», an empty part dropped («/Станок намоточный» → «Станок намоточный»). */
+export function baseLabel(base: string): string {
+  const text = String(base ?? "").trim();
+  const at = text.indexOf("/");
+  if (at < 0) return text;
+  const article = text.slice(0, at).trim();
+  const name = text.slice(at + 1).trim();
+  return article && name ? `${name} (${article})` : name || article;
+}
+export const invOf =(record: TechOperationRecord) => typeOf(record) === APPLICATOR_TYPE
   ? pick(record.fields, CODE_KEY).replace(/\s+/g, "").toUpperCase() : pick(record.fields, INV_KEY);
 export const articleOf = (record: TechOperationRecord) => pick(record.fields, "Артикул");
 export const makerOf = (record: TechOperationRecord) => pick(record.fields, "Производитель").replace(/^-+$/, "");

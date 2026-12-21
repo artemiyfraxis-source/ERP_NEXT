@@ -56,7 +56,6 @@ it("tct-07/08: a «Погонная» card says «по длине», hides the s
 
 it("tct-12/06: «Машина» is chosen from БД.ОБ; «Отмена» with changed parameters asks; a params-only save is announced", async () => {
   const saved: string[] = [];
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     if (String(input).startsWith("/api/references/tech-operations/o1") && init?.method === "PATCH") {
       return json({ ...sdrRow, fields: { ...sdrRow.fields, "Машина": "CT-60" } });
@@ -72,7 +71,10 @@ it("tct-12/06: «Машина» is chosen from БД.ОБ; «Отмена» with 
   fireEvent.change(machine, { target: { value: "CT-60" } });
 
   fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
-  expect(confirm).toHaveBeenCalledWith("Выйти без сохранения? Изменённые параметры операции пропадут.");
+  // Вопрос — окном ERP, не window.confirm (walk 21.12, TCT-12).
+  const ask = screen.getByRole("dialog", { name: "Несохранённые параметры операции" });
+  expect(ask).toHaveTextContent("Изменённые параметры операции пропадут.");
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуться к правке" }));
   expect(screen.getByLabelText("Машина")).toHaveValue("CT-60"); // declined — the edit stays
 
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));

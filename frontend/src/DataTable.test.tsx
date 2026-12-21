@@ -102,6 +102,24 @@ it("sorts numbers as numbers, text in Russian order, empties last", () => {
   expect(compareCells("1,5", "10", true)).toBeLessThan(0);
 });
 
+it("`emptiesLast`: a descending header sort keeps empty cells at the bottom; without it the order stays as before", () => {
+  type Timed = { id: string; name: string; time: string };
+  const timed: Timed[] = [{ id: "a", name: "Резка", time: "4" }, { id: "b", name: "Пайка", time: "" }, { id: "c", name: "Обжим", time: "12" }];
+  const cols: DataColumn<Timed>[] = [{ key: "name", title: "Операция", value: (row) => row.name }, { key: "time", title: "Время", value: (row) => row.time, numeric: true }];
+  const first = () => screen.getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell")[0].textContent);
+  const { unmount } = render(<DataTable rows={timed} columns={cols} rowKey={(row) => row.id} storageKey="empties-on" emptiesLast />);
+  fireEvent.click(screen.getByRole("button", { name: /Время/ }));
+  expect(first()).toEqual(["Резка", "Обжим", "Пайка"]);
+  fireEvent.click(screen.getByRole("button", { name: /Время/ }));
+  expect(first()).toEqual(["Обжим", "Резка", "Пайка"]);
+  unmount();
+  // Off by default: other ungrouped tables keep the old descending order (empties first).
+  render(<DataTable rows={timed} columns={cols} rowKey={(row) => row.id} storageKey="empties-off" />);
+  fireEvent.click(screen.getByRole("button", { name: /Время/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Время/ }));
+  expect(first()).toEqual(["Пайка", "Обжим", "Резка"]);
+});
+
 it("exports the shown columns as a tab table", () => {
   expect(tableText(rows.slice(0, 1), columns.slice(0, 2))).toBe("Наименование\tПоставщик\r\nРазъём JST XH\tЧип и Дип\r\n");
 });

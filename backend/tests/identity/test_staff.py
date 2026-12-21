@@ -56,9 +56,10 @@ ADMIN2_ID = UUID("30000000-0000-0000-0000-000000000004")  # an administrator (no
 def test_department_list_is_union_without_roles_duplicates_and_blanks():
     saved = ["Цех", "  Склад ", "", "Кладовщик"]
     in_use = ["цех", "Администратор", "Ёлочный", "Снабжение", "admin"]
-    # The saved list keeps its order; departments only people have go to the end, alphabetically.
-    assert department_list(saved, in_use) == ["Цех", "Склад", "Ёлочный", "Снабжение"]
-    assert department_list([], in_use) == ["Ёлочный", "Снабжение", "цех"]  # nothing saved yet: alphabetical
+    # The saved list keeps its order (role-like entries typed there are dropped); departments only people have go to
+    # the end, alphabetically — and a held one stays even when it is spelled like an old role label (ADM-09).
+    assert department_list(saved, in_use) == ["Цех", "Склад", "admin", "Администратор", "Ёлочный", "Снабжение"]
+    assert department_list([], in_use) == ["admin", "Администратор", "Ёлочный", "Снабжение", "цех"]  # nothing saved yet: alphabetical
 
 
 @pytest.mark.parametrize("value", ["Технолог", "технолог", "receiver", "Приёмка/склад", "Закупщик", "Сотрудник"])
@@ -846,3 +847,80 @@ def test_personnel_fields_migration_keeps_users_with_empty_fields_and_downgrades
         assert connection.execute("SELECT count(*) FROM identity_users").fetchone() == (2,)
         assert not {"personnel_number", "job_title", "qualification", "job_since", "manager_id"} & columns
         assert "head_user_id" not in {row[1] for row in connection.execute("PRAGMA table_info(identity_departments)")}
+
+
+def test_held_department_spelled_like_a_role_label_is_listed_and_gets_a_head(staff_api):
+    # ADM-09: «ОТК» is an old role label, but somebody holds it: it stays in the list, takes a head and is renamed.
+    assert department_list([], ["ОТК", "Склад"]) == ["ОТК", "Склад"]
+    assert department_list(["ОТК"], []) == []  # typed or saved into the list: still refused
+    with staff_api() as session:
+        provision_user(session, _user(ADMIN2_ID, "lebedeva", "staff", "ОТК"), hash_password("lebedeva-password"))
+        session.commit()
+    admin = _client("admin", "admin-password")
+    assert "ОТК" in admin.get("/api/auth/staff").json()["departments"]
+    response = _head(admin, "ОТК", ADMIN2_ID)
+    assert response.status_code == 200, response.text
+    assert response.json()["department_heads"] == {"ОТК": str(ADMIN2_ID)}
+    assert _head(_client("receiver", "recv-password"), "ОТК", None).status_code == 403  # rights stay server-side
+    renamed = admin.post("/api/auth/departments/rename", json={"source": "ОТК", "target": "Контроль качества"})
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["users"] == 1
+
+
+def test_create_without_a_password_generates_one_that_logs_in_and_is_returned_once(staff_api):
+    admin = _client("admin", "admin-password")
+    body = {"email": "novichok2@example.test", "name": "Новичок Второй", "department": "Цех", "access_level": "operator"}
+    response = admin.post("/api/auth/staff", json=body)
+
+    assert response.status_code == 201, response.text
+    password = response.json()["generated_password"]
+    assert len(password) == 12 and not set(password) & set("0O1lI")
+    assert TestClient(app).post("/api/auth/login", json={"login": "novichok2@example.test", "password": password}).status_code == 200
+    # Never again: not in a later read, not in the journal (it says only that the password was set automatically).
+    assert password not in admin.get("/api/auth/staff").text
+    [event] = _events(staff_api, "identity.user_created")
+    assert password not in json.dumps(event.details, ensure_ascii=False)
+    assert event.details["пароль"] == "задан автоматически"
+    assert "password" not in event.details
+
+
+def test_create_with_a_typed_password_returns_no_generated_one(staff_api):
+    response = _client("admin", "admin-password").post("/api/auth/staff", json=NEW)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["generated_password"] is None
+    assert "first-password" not in response.text
+    [event] = _events(staff_api, "identity.user_created")
+    assert "пароль" not in event.details
+
+
+def test_generated_password_is_refused_to_non_admin_and_in_view_as(staff_api):
+    body = {"email": "novichok3@example.test", "name": "Новичок Третий", "access_level": "operator"}
+    assert _client("receiver", "recv-password").post("/api/auth/staff", json=body).status_code == 403
+    assert _client("buyer", "buyer-password").post("/api/auth/staff", json=body).status_code == 403
+    admin = _client("admin", "admin-password")
+    assert admin.post("/api/auth/view-as", json={"user_id": str(BUYER_ID)}).status_code == 200
+    assert admin.post("/api/auth/staff", json=body).status_code == 403  # a viewing session writes nothing
+    assert admin.delete("/api/auth/view-as").status_code == 200
+    with staff_api() as session:
+        assert session.scalar(select(IdentityUserRow).where(IdentityUserRow.login == "novichok3@example.test")) is None
+
+
+def test_switching_a_login_on_again_is_refused_to_non_admin_and_for_a_full_level_row(staff_api):
+    boss = _client("admin", "admin-password")
+    off = {"name": "Buyer", "department": "Снабжение", "access_level": "tech_lead", "site": "", "active": False}
+    assert boss.put(f"/api/auth/staff/{BUYER_ID}", json=off).status_code == 200
+    on = {**off, "active": True}
+    assert _client("receiver", "recv-password").put(f"/api/auth/staff/{BUYER_ID}", json=on).status_code == 403
+    assert boss.put(f"/api/auth/staff/{BUYER_ID}", json=on).status_code == 200
+    # A switched-off full-level row: an administrator below superadmin cannot switch it back on, the superadmin can.
+    _add_admin(staff_api)
+    other = UUID("30000000-0000-0000-0000-000000000009")
+    with staff_api() as session:
+        provision_user(session, replace(_user(other, "admin3", "admin", ""), access_level="superadmin", active=False),
+                       hash_password("admin3-password"))
+        session.commit()
+    row = {"name": "Admin3", "access_level": "superadmin", "site": "", "active": True}
+    refused = _client("admin2", "admin2-password").put(f"/api/auth/staff/{other}", json=row)
+    assert refused.status_code == 403, refused.text
+    assert boss.put(f"/api/auth/staff/{other}", json=row).status_code == 200
