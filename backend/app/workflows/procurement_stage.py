@@ -13,8 +13,12 @@ from collections.abc import Callable, Sequence
 from decimal import Decimal
 from uuid import UUID
 
+from sqlalchemy import case, func, select
+
 from app.modules.procurement.application import UnitOfWork as ProcurementUnitOfWork
+from app.modules.procurement.infrastructure import ProcurementLineRow
 from app.modules.requests.application import ProcurementDetails
+from app.modules.requests.retransfer import ProcurementCover, line_kind
 
 
 def _joined(values: list[str | None]) -> str | None:
@@ -70,3 +74,34 @@ class ProcurementLineStageLookup:
             if line.status.value not in values:
                 values.append(line.status.value)
         return {request_id: " / ".join(values) for request_id, values in stages.items()}
+
+    def covers_for(self, request_ids: Sequence[UUID]) -> dict[UUID, list[ProcurementCover]]:
+        """«Повторно в закупку» (RQ-03): every line of the requests with its КОЛ-ВО (Расчет), cancelled ones too."""
+        covers: dict[UUID, list[ProcurementCover]] = {}
+        for line in self._lines(request_ids):
+            covers.setdefault(line.source_request_id, []).append(ProcurementCover(
+                status=line.status.value,
+                quantity=line.calculated_quantity,
+                unit=line.calculated_unit,
+                kind=line_kind(line.source_request_id, line.source_idempotency_key),
+                legacy_id=line.legacy_id,
+            ))
+        return covers
+
+    def stage_aggregate(self):
+        """The «Заявки» chips (RQ-09): per request — how many lines, how many «Жду счет» / «В оплату» / still open /
+        «Готово». A SQL selectable the Requests list joins and counts in the database (no rows come to Python)."""
+        line = ProcurementLineRow
+        status = line.status
+
+        def number(condition):
+            return func.sum(case((condition, 1), else_=0))
+
+        return select(
+            line.source_request_id.label("request_id"),
+            func.count().label("lines"),
+            number(status == "Жду счет").label("invoice"),
+            number(status == "В оплату").label("pay"),
+            number(status.not_in(("Готово", "Отменено"))).label("open"),
+            number(status == "Готово").label("done"),
+        ).group_by(line.source_request_id).subquery("procurement_stages")
