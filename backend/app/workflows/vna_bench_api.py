@@ -917,12 +917,14 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
         ProductionInstrumentRow.id.in_([i for i, d in details.items() if d.role == "adapter"])))}
     chain = []
     far = {}   # the face of a candidate that looks away from the plane, by instrument id
+    skipped: list = []   # the fitting cards of the last stage left out as «Не используется» / quantity 0 (T4b)
 
     def stage(index, face_in, wanted_face, order, strict_35=False):
         """Candidates putting `face_in` onto `wanted_face` (None: any onward face), orientation as measured."""
         found = []
+        skipped.clear()
         for instrument_id, card in sorted(cards.items(), key=lambda pair: pair[1].inventory_number):
-            if str(instrument_id) in permanent_ids or _is_sma_ff(details[instrument_id]) or not _offered(card):
+            if str(instrument_id) in permanent_ids or _is_sma_ff(details[instrument_id]):
                 continue
             if strict_35 and not _is_35_ff(details[instrument_id]):
                 continue
@@ -937,6 +939,9 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             elif _mates(face_in, away) and (wanted_face is None or _mates(toward, wanted_face)):
                 reversed_ = True
             else:
+                continue
+            if not _offered(card):
+                skipped.append(card)
                 continue
             cached = files.get(str(instrument_id)) if files is not None and today is not None else None
             if cached is None:
@@ -1012,6 +1017,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             # The item never mates the 3.5 mm plane directly: a 3.5 mm F–F first, then (if needed) a simple SMA adapter.
             first = stage(index, cable_end, None, 0, strict_35=True)
             if not first:
+                if skipped:
+                    return chain, _not_offered_text(skipped), None
                 return chain, (f"В реестре нет перехода 3,5 мм розетка – розетка для порта {index + 1} "
                                f"({port_adapter['inventory_number']} → сторона {'А' if side == 'A' else 'Б'}, {article})"), None
             if choices is not None:
@@ -1027,6 +1034,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             if item[0] == "SMA" or not _mates(far[picked["instrument_id"]], item):
                 second = stage(index, far[picked["instrument_id"]], item, 1)
                 if not second:
+                    if skipped:
+                        return chain, _not_offered_text(skipped), None
                     return chain, (f"В реестре нет простого SMA-перехода {_face_text(far[picked['instrument_id']])} – "
                                    f"{_face_text(item_plug)} для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
                 if choices is not None:
@@ -1051,6 +1060,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             continue
         candidates = stage(index, cable_end, item, 0)
         if not candidates:
+            if skipped:
+                return chain, _not_offered_text(skipped), None
             return chain, (f"В реестре нет перехода {_face_text(cable_end)} – {_face_text(item_plug)} "
                            f"для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
         if choices is not None:
@@ -1089,9 +1100,21 @@ def _active_adapter(card) -> bool:
 
 
 def _offered(card) -> bool:
-    """T4b: a «Не используется» card or one with none in stock is never offered by the selection; a plain record without
-    those fields (the oracle of `vna_stand` tests) is."""
-    return not hasattr(card, "status") or _active_adapter(card)
+    """T4b: a «Не используется» card or one with an explicit quantity 0 is never offered by the selection; an empty
+    quantity counts as in stock (review #1548), and a plain record without those fields (the oracle of `vna_stand` tests)
+    is offered."""
+    status = getattr(card, "status", None)
+    quantity = getattr(card, "quantity", None)
+    return str(getattr(status, "value", status)) != "Не используется" and (quantity is None or quantity >= 1)
+
+
+def _not_offered_text(cards) -> str:
+    """The real reason when the only fitting adapters are left out (review #1548), not «В реестре нет перехода»."""
+    def why(card):
+        status = getattr(card, "status", None)
+        return ("отмечен «Не используется»" if str(getattr(status, "value", status)) == "Не используется"
+                else "его количество 0")
+    return "; ".join(f"Переход {card.inventory_number} подходит, но {why(card)}" for card in cards)
 
 
 def _chain_option(card, rf, file_ok: bool, has_file: bool) -> dict:
@@ -3345,7 +3368,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             declared = (stand_api.kept_ids(uow, row, [stand_api.item_face(_coax_interface(coax_rows, article))
                                                       for coax_rows in (refs()[0],) for _, article in ends],
                                            today=today, top_hz=top)
-                        if any(stand_api.stored_links(row.snapshot).values()) else {})
+                        if any(stand_api.selectable_links(row.snapshot).values()) else {})
             chain, problem, first = _adapter_chain(uow, row, ends, refs()[0], today, top,
                                                    chosen={"left": target.port1, "right": target.port2}, choices=choices,
                                                    mounted=_mounted(row), files=files, declared=declared)
@@ -3479,7 +3502,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         mounted = _mounted(row)
         # T4b: the stand's one mounted link of the plan's kind, when it differs from the planner's pick.
         stand = (stand_api.assembly_wanted(uow, row, assembly, now)
-                 if any(stand_api.stored_links(row.snapshot).values()) else {})
+                 if any(stand_api.selectable_links(row.snapshot).values()) else {})
         mounted = ({side: value for side, value in mounted.items() if side not in stand}
                    | {side: UUID(i) for side, i in stand.items() if i})
         wanted = {key: getattr(target, key) or (mounted.get(side) if any(
@@ -3574,7 +3597,7 @@ def _assembly_port_choices(uow, adapters: list[dict], permanent: set | frozenset
                              text=" – ".join(_face_text(f) for f in _adapter_faces(details, i)))
                         for i, card in sorted(cards.items(), key=lambda pair: pair[1].inventory_number)
                         if sorted(_adapter_faces(details, i)) == kind and str(i) not in permanent
-                        and not _is_sma_ff(details[i]) and (_active_adapter(card) or str(i) == planned[0]["instrument_id"])]
+                        and not _is_sma_ff(details[i]) and (_offered(card) or str(i) == planned[0]["instrument_id"])]
     return result
 
 
@@ -3730,7 +3753,7 @@ def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -
                    item_rf.interfaces if item_rf is not None and len(item_rf.interfaces) == 2 else (None, None))],
                                   today=as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date(),
                                   top_hz=_profile(row).stop_hz)
-               if any(stand_api.stored_links(row.snapshot).values()) else {})
+               if any(stand_api.selectable_links(row.snapshot).values()) else {})
     for index, side in enumerate(("left", "right")):
         cables = row.snapshot.get("cables") or ()
         plane_end = _plane_end(cables[index]) if len(cables) > index else None
@@ -3739,7 +3762,7 @@ def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -
         found = []
         if plane and face and not _mates(plane, face):
             for instrument_id, card_ in cards.items():
-                if not _active_adapter(card_):   # «Не используется» is never offered (T4b)
+                if not _offered(card_):   # «Не используется» / quantity 0 is never offered (T4b)
                     continue
                 faces = [_face(p) for p in details[instrument_id].interfaces]
                 # Not reversed: the left fixture's side 1 (А) faces port 1, the right one's side 2 (Б) faces port 2.
@@ -3841,6 +3864,9 @@ def set_ports(session_id: UUID, payload: PortsInput, principal: Person, now: Now
         if ports.get("port1") and ports.get("port1") == ports.get("port2"):
             raise ValueError("Один переход не может стоять на обоих портах — выберите для одного из них другой")
         repository.set_ports(row, ports, now)
+        # Review #1548: with a stand of its own the session follows the operator's command there too.
+        if (stand := stand_api.from_ports(row, ports, now)) is not None:
+            repository.set_stand(row, stand, now)
     return _act(factory, session_id, principal, now, action)
 
 

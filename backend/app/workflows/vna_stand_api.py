@@ -128,6 +128,17 @@ def stored_links(snapshot: dict) -> dict[int, tuple[Link, ...]]:
     return stand["ports"] if stand["stored"] else {1: (), 2: ()}
 
 
+def unconfirmed(links) -> bool:
+    """A port still holding links «из прошлого раза» that nobody confirmed (review #1548: yesterday's adapter may have
+    been taken off by hand) — shown, never used by the selection until one declaration confirms the whole port."""
+    return any(one.source == CARRIED and not one.confirmed for one in links)
+
+
+def selectable_links(snapshot: dict) -> dict[int, tuple[Link, ...]]:
+    """`stored_links` without the ports that wait for a confirmation of carried-over links."""
+    return {port: () if unconfirmed(links) else links for port, links in stored_links(snapshot).items()}
+
+
 def permanent_ids(snapshot: dict) -> set[str]:
     return {c["port_adapter"]["instrument_id"] for c in (snapshot or {}).get("cables") or () if c.get("port_adapter")}
 
@@ -135,7 +146,8 @@ def permanent_ids(snapshot: dict) -> set[str]:
 def carried_stand(session, vna_id: UUID, permanent: set[str], now: datetime) -> dict | None:
     """The stand of a new session: the links of the latest earlier session of THIS VNA that kept a stand, each marked
     «из прошлого раза» (`carried-over`, not confirmed) with its own «стоит с»; a link that is now a permanent port adapter
-    is dropped. None — nothing to carry (no earlier stand, or it is empty or unreadable)."""
+    is dropped. An earlier stand the operator cleared is carried as an explicit EMPTY stand (review #1548), so an older
+    one is never resurrected. Per VNA, whoever opened the earlier session. None — no earlier stand, or it is unreadable."""
     rows = session.scalars(select(VnaSessionRow).where(VnaSessionRow.instrument_id == vna_id,
                                                        VnaSessionRow.purpose == "bench")
                            .order_by(VnaSessionRow.created_at.desc()).limit(CARRY_LOOKBACK))
@@ -150,8 +162,6 @@ def carried_stand(session, vna_id: UUID, permanent: set[str], now: datetime) -> 
                                   source=CARRIED, confirmed=False)
                              for one in links if one.instrument_id not in permanent)
                  for port, links in stand["ports"].items()}
-        if not any(ports.values()):
-            return None
         return stand_json(stand["mode"], ports, now, carried_from=str(row.id))
     return None
 
@@ -181,7 +191,8 @@ def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz:
             model: str = "", files: bool = True) -> dict[str, Adapter]:
     """`vna_stand.Adapter` per card id: faces, status, frequency limit (the lowest interface f_max and the series cap)
     and, with `files`, the characterization file and why it does not hold (`adapter_file_problem`), the periodic
-    control by the file's day and matings (`ControlDue`) and the mating resource. An id without a card is absent."""
+    control by the file's day and matings (`ControlDue`) and the mating resource. An id without a card is absent.
+    An empty quantity counts as in stock (review #1548): only an explicit 0 or «Не используется» refuses."""
     keys = list(dict.fromkeys(str(i) for i in ids))
     if not keys:
         return {}
@@ -197,7 +208,7 @@ def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz:
         caps = [p.f_max_ghz for p in rf.interfaces if p.f_max_ghz] + (
             [cap] if (cap := series_cap_ghz(tuple(p.series for p in rf.interfaces))) else [])
         values = dict(instrument_id=key, number=card.inventory_number, faces=tuple(face_of(p) for p in rf.interfaces),
-                      name=card.name, status=str(getattr(card.status, "value", card.status)), quantity=card.quantity or 0,
+                      name=card.name, status=str(getattr(card.status, "value", card.status)), quantity=1 if card.quantity is None else card.quantity,
                       role=rf.role, permanent=key in permanent, f_max_ghz=min(caps) if caps else None,
                       rf_unconfirmed=rf_data_unconfirmed(rf))
         if files and today is not None:
@@ -248,13 +259,20 @@ def _context(row, now: datetime | None) -> tuple[date, float, str]:
 
 # ---- link selection -----------------------------------------------------------------------------------------------
 
-def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float) -> dict[int, PortResult]:
-    """Per port with declared links in the session's stand: `vna_stand.combine_port` from its plane to the item face
-    (`items[0]` side А → port 1, `items[1]` side Б → port 2). A port without declared links, without a described plane
-    or without an item face is absent — its engine picks as before."""
-    declared = stored_links(row.snapshot)
+def _file_reason(adapter: Adapter) -> str:
+    if not adapter.has_file:
+        return "файла снятия нет"
+    return f"файл снятия не годится: {adapter.file_problem}" if adapter.file_problem else ""
+
+
+def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float
+            ) -> tuple[dict[int, PortResult], dict[str, Adapter]]:
+    """Per port with SELECTABLE declared links (confirmed — `selectable_links`): `vna_stand.combine_port` from its plane
+    to the item face (`items[0]` side А → port 1, `items[1]` side Б → port 2), and the registry records it judged. A port
+    without such links, without a described plane or without an item face is absent — its engine picks as on main."""
+    declared = selectable_links(row.snapshot)
     if not any(declared.values()):
-        return {}
+        return {}, {}
     ids = [one.instrument_id for links in declared.values() for one in links]
     adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top_hz,
                        model=(row.snapshot or {}).get("vna_model") or bench.VNA_MODEL)
@@ -266,14 +284,17 @@ def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float) -
         other = {one.instrument_id: 3 - port for one in declared[3 - port]}
         side = PortSide(port=port, plane=plane, item=item, declared=declared[port], plane_name=name)
         out[port] = combine_port(side, list(adapters.values()), top_hz, today, other)
-    return out
+    return out, adapters
 
 
-def kept(result: PortResult | None) -> list[LinkResult]:
-    """The declared links that fit, from the plane up to the first one that does not."""
+def kept(result: PortResult | None, adapters: dict[str, Adapter]) -> list[LinkResult]:
+    """The declared links that fit, from the plane up to the first one that does not: `vna_stand` keeps it (registry,
+    frequency, resource, control, mating) and its own characterization file holds (review #1548 — a link without a
+    usable file is not taken: the program picks one that has it)."""
     out = []
     for one in (result.links if result is not None else ()):
-        if one.state != "kept":
+        adapter = adapters.get(one.instrument_id)
+        if one.state != "kept" or adapter is None or _file_reason(adapter):
             break
         out.append(one)
     return out
@@ -281,23 +302,23 @@ def kept(result: PortResult | None) -> list[LinkResult]:
 
 def kept_ids(uow, row, items: list[Face | None], *, today: date, top_hz: float) -> dict[str, list[str]]:
     """{"left": ids, "right": ids} — the fitting declared links per side, for `_adapter_chain(declared=…)`."""
-    results = combine(uow, row, items, today=today, top_hz=top_hz)
-    return {side: [one.instrument_id for one in kept(results.get(port))] for port, side in ((1, "left"), (2, "right"))
-            if kept(results.get(port))}
+    results, adapters = combine(uow, row, items, today=today, top_hz=top_hz)
+    out = {}
+    for port, side in ((1, "left"), (2, "right")):
+        if links := kept(results.get(port), adapters):
+            out[side] = [one.instrument_id for one in links]
+    return out
 
 
 def reaching(uow, row, items: list[Face | None], *, today: date, top_hz: float) -> dict[str, list[dict]]:
-    """СИ (`_fixture_suggestion`): per side the declared links when ALL of them fit and the last one mates the item face —
-    [{instrument_id, reversed}] as a fixture chain; a side whose declared links do not reach the item is absent."""
-    results = combine(uow, row, items, today=today, top_hz=top_hz)
-    if not results:
-        return {}
-    declared = stored_links(row.snapshot)
-    adapters = records(uow, [one.instrument_id for links in declared.values() for one in links],
-                       permanent=permanent_ids(row.snapshot), files=False)
+    """СИ (`_fixture_suggestion`): per side the declared links when ALL of them fit (each with a characterization file
+    that holds, as the measured fixtures of main) and the last one mates the item face — [{instrument_id, reversed}] as
+    a fixture chain; a side whose declared links do not reach the item is absent."""
+    results, adapters = combine(uow, row, items, today=today, top_hz=top_hz)
+    declared = selectable_links(row.snapshot)
     out = {}
     for port, side in ((1, "left"), (2, "right")):
-        links = kept(results.get(port))
+        links = kept(results.get(port), adapters)
         if not links or len(links) != len(declared[port]):
             continue
         last = adapters[links[-1].instrument_id]
@@ -306,6 +327,42 @@ def reaching(uow, row, items: list[Face | None], *, today: date, top_hz: float) 
         if mates(onward, items[port - 1]):
             out[side] = [dict(instrument_id=one.instrument_id, reversed=one.reversed) for one in links]
     return out
+
+
+NOT_USED_LINE = "стенд не используется для замера: {}, программа подберёт сама"
+NOWHERE = Face("—", "—")   # an item face nothing mates: judges the declared links alone, proposes nothing
+
+
+def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: float) -> dict[int, str | None]:
+    """Per port the plain line for the screen when its declared links will not steer the measurement (review #1548):
+    links «из прошлого раза» not confirmed, or a link refused by the registry, the frequency, the resource, the control,
+    mating from the plane, or its file. None — the declared links are used (or there are none)."""
+    stored = stored_links(row.snapshot)
+    lines: dict[int, str | None] = {}
+    for port, (plane, name) in enumerate(planes(uow, row.snapshot), start=1):
+        links = stored[port]
+        if not links:
+            lines[port] = None
+            continue
+        if unconfirmed(links):
+            lines[port] = NOT_USED_LINE.format("переходы из прошлого раза не подтверждены")
+            continue
+        if plane is None:
+            lines[port] = NOT_USED_LINE.format("у порта не описан разъём плоскости калибровки в реестре СИ")
+            continue
+        other = {one.instrument_id: 3 - port for one in stored[3 - port]}
+        side = PortSide(port=port, plane=plane, item=NOWHERE, declared=links, plane_name=name)
+        result = combine_port(side, list(adapters.values()), top_hz, today, other)
+        parts = []
+        for one in result.links:
+            if one.state == "proposed":
+                continue
+            adapter = adapters.get(one.instrument_id)
+            reasons = list(one.reasons) + ([why] if adapter is not None and (why := _file_reason(adapter)) else [])
+            if reasons:
+                parts.append(f"{one.number}: {'; '.join(reasons)}")
+        lines[port] = NOT_USED_LINE.format("; ".join(parts)) if parts else None
+    return lines
 
 
 def assembly_items(uow, row, assembly: dict) -> list[Face | None]:
@@ -334,11 +391,11 @@ def assembly_wanted(uow, row, assembly: dict, now) -> dict[str, str]:
     (nothing changes, and the session's old `/ports` choice does not override the stand). Other sides are absent."""
     today, _, _ = _context(row, now)
     top = float(assembly["band_mhz"][1]) * 1e6
-    results = combine(uow, row, assembly_items(uow, row, assembly), today=today, top_hz=top)
+    results, adapters = combine(uow, row, assembly_items(uow, row, assembly), today=today, top_hz=top)
     out: dict[str, str | None] = {}
     for port, side in ((1, "left"), (2, "right")):
         planned = [a for a in assembly.get("adapters") or () if a["side"] == side]
-        links = kept(results.get(port))
+        links = kept(results.get(port), adapters)
         if len(planned) == 1 and len(links) == 1:
             out[side] = links[0].instrument_id if links[0].instrument_id != planned[0]["instrument_id"] else None
     return out
@@ -387,32 +444,66 @@ def _when(moment: datetime | None) -> str | None:
     return moment.isoformat() if moment else None
 
 
+_STATE_CACHE: dict[tuple, dict] = {}
+_STATE_CACHE_SIZE = 32
+
+
+def _state_key(uow, row, ids: list[str], today: date, top: float) -> tuple:
+    """What `stand_state` depends on (review #1548: the screen polls every 2 s): the session and its version (every
+    command and declaration bumps it — matings of the bench too), the day, the band top, and per declared card its row
+    version, its RF row version and its newest characterization file."""
+    uuids = [UUID(i) for i in dict.fromkeys(ids)]
+    cards = tuple(sorted((str(i), v) for i, v in uow.session.execute(select(
+        ProductionInstrumentRow.id, ProductionInstrumentRow.version).where(ProductionInstrumentRow.id.in_(uuids)))))
+    registry = RfRepository(uow.session)
+    rf = tuple(sorted((str(i), d.version) for i, d in registry.list().items() if str(i) in set(ids))) if ids else ()
+    files = tuple(sorted((str(i), str(f)) for i, f in registry.latest_characterization_file_ids(uuids))) if ids else ()
+    return (str(row.id), row.version, today, top, cards, rf, files)
+
+
 def stand_state(uow, row, now: datetime) -> dict:
     """`state.stand` keys of T4b (T1 adds `source` and `ports` — the cable skeleton): the declared links per port with
-    each link's status (`vna_stand.link_status`: frequency, resource, control, file) and its registry refusal, the mode,
-    the session version the next `POST …/stand` must send, and whether links still wait for «из прошлого раза» to be
-    confirmed."""
-    empty = dict(links=[dict(port=1, links=[]), dict(port=2, links=[])], mode="two_port", version=None,
-                 carried_over=False, carried_from=None, stored=False, problem=None)
+    each link's status (`vna_stand.link_status`: frequency, resource, control, file) and its registry refusal; per port
+    `unused` — the plain line when the stand will not steer the measurement (`port_lines`); the mode, the session version
+    the next `POST …/stand` must send, and whether links still wait for «из прошлого раза» to be confirmed. Cached per
+    `_state_key`."""
+    empty = dict(links=[dict(port=1, links=[], unused=None), dict(port=2, links=[], unused=None)], mode="two_port",
+                 version=None, carried_over=False, carried_from=None, stored=False, problem=None)
     if row is None:
         return empty
     try:
         stand = read_stand(row.snapshot)
     except StandReadError as error:
         return {**empty, "version": row.version, "problem": f"Состояние стенда не читается: {error}"}
-    from .vna_bench_api import _face, _face_text, _ident   # the screen's own texts (avoids a circular import)
-
     today, top, model = _context(row, now)
     ids = [one.instrument_id for links in stand["ports"].values() for one in links]
+    key = _state_key(uow, row, ids, today, top)
+    if key not in _STATE_CACHE:
+        while len(_STATE_CACHE) >= _STATE_CACHE_SIZE:
+            _STATE_CACHE.pop(next(iter(_STATE_CACHE)))
+        _STATE_CACHE[key] = _stand_view(uow, row, stand, ids, today, top, model)
+    return _STATE_CACHE[key]
+
+
+def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, model: str) -> dict:
+    from .vna_bench_api import _face, _face_text, _ident   # the screen's own texts (avoids a circular import)
+
+    problem = None
     try:
         adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top, model=model)
-    except Exception:   # noqa: BLE001 — the screen polls every 2 s: a file that cannot be judged never breaks it
+    except Exception as error:   # noqa: BLE001 — the 2 s poll never breaks; the screen says what was not read
         adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), files=False)
+        problem = f"Файлы снятия переходов не прочитаны — статус файла и контроля неизвестен: {error}"
     sides = [PortSide(port=p, plane=None, item=None, declared=stand["ports"][p]) for p in (1, 2)]
     problems: dict[tuple[int, int], list[str]] = {}
     for refusal in validate_declared(sides, list(adapters.values())):
         if refusal.index is not None:
             problems.setdefault((refusal.port, refusal.index), []).append(refusal.reason)
+    lines = (port_lines(uow, row, adapters, today=today, top_hz=top) if stand["stored"] and top
+             else {1: None, 2: None})
+    if problem:
+        lines = {port: NOT_USED_LINE.format("файлы снятия не прочитаны") if stand["ports"][port] else None
+                 for port in (1, 2)}
     cards = {str(c.id): c for c in uow.session.scalars(select(ProductionInstrumentRow).where(
         ProductionInstrumentRow.id.in_([UUID(i) for i in ids])))} if ids else {}
     registry = RfRepository(uow.session)
@@ -427,14 +518,37 @@ def stand_state(uow, row, now: datetime) -> dict:
                               **_ident(card), text=" – ".join(_face_text(f) for f in faces if f[0]),
                               reversed=link.reversed, source=link.source, set_at=_when(link.set_at),
                               confirmed=link.confirmed, carried_over=link.source == CARRIED and not link.confirmed,
-                              status=asdict(link_status(adapter, top, today)) if adapter is not None and top else None,
+                              status=(asdict(link_status(adapter, top, today))
+                                      if adapter is not None and top and problem is None else None),
                               problem="; ".join(problems.get((port, order), [])) or None))
-        ports.append(dict(port=port, links=views))
+        ports.append(dict(port=port, links=views, unused=lines.get(port)))
     return dict(links=ports, mode=stand["mode"], version=row.version,
                 carried_over=any(v["carried_over"] for p in ports for v in p["links"]),
-                carried_from=stand.get("carried_from"), stored=stand["stored"], problem=None)
+                carried_from=stand.get("carried_from"), stored=stand["stored"], problem=problem)
+
+
+def from_ports(row, ports: dict, now: datetime) -> dict | None:
+    """`/ports` after a stand exists (review #1548): each given port becomes a confirmed declaration of that one link
+    (it keeps «стоит с» when it already stood there first), so the operator's command always has an effect. None — the
+    session has no stand of its own (the old `ports` path)."""
+    try:
+        stand = read_stand(row.snapshot)
+    except StandReadError:
+        return None
+    if not stand["stored"]:
+        return None
+    result = dict(stand["ports"])
+    for port in (1, 2):
+        value = ports.get(f"port{port}")
+        if value is None:
+            continue
+        old = next(iter(result.get(port) or ()), None)
+        set_at = old.set_at if old is not None and old.instrument_id == str(value) and old.set_at else now
+        result[port] = (Link(instrument_id=str(value), set_at=set_at, source="picked", confirmed=True),)
+    return stand_json(stand["mode"], result, now, carried_from=stand.get("carried_from"))
 
 
 __all__ = ["CARRIED", "KEY", "MODES", "StandReadError", "assembly_items", "assembly_wanted", "carried_stand", "combine",
            "declare", "face_of", "item_face", "kept", "kept_ids", "mate_of", "planes", "reaching", "read_stand", "records",
-           "stand_json", "stand_state", "stored_links"]
+           "from_ports", "port_lines", "selectable_links", "stand_json", "stand_state", "stored_links",
+           "unconfirmed"]
