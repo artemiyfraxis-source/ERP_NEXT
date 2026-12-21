@@ -54,9 +54,9 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import Integer, String, Uuid, and_, case, column, false, func, or_, select, values
+from sqlalchemy import Integer, String, Uuid, and_, case, cast, column, false, func, literal, null, or_, select, union_all, values
 
-from app.modules.production.api import production_uow_factory, techcards_uow_factory
+from app.modules.production.api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
 from app.modules.production.archive_numbers import stored_number_candidates
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionStatus
@@ -102,6 +102,8 @@ _KB_TYPED = re.compile(r"КВ(?=\d)")
 CHUNK = 500
 
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
+# Новые экраны чтения — на единице работы только для чтения (не ждут писателя за блокировкой ресурсов).
+ReadFactory = Annotated[Callable[[], Any], Depends(production_read_uow_factory)]
 StatusFilter = Annotated[Literal["", "В работе", "Принято ОТК", "Сдано на ГП", "Отгружено", "Брак", "На доработке",
                                  "Задание отменено"],
                          Query()]
@@ -250,6 +252,14 @@ def _allocation(session, goods: dict[str, dict[str, Any]], task_ids: set[UUID] |
 
 
 def _held(uow_factory, techcards, *, project: str | None = None, item: str | None = None) -> frozenset[UUID]:
+    return _held_reasons(uow_factory, techcards, project=project, item=item)[0]
+
+
+def _held_reasons(uow_factory, techcards, *, project: str | None = None, item: str | None = None,
+                  with_box: bool = False) -> tuple[frozenset[UUID], dict[UUID, str], frozenset[UUID], frozenset[UUID]]:
+    """(удержанные — статус «Принято ОТК» не получают; {изделие: почему} по всем проверенным; проверенные изделия;
+    задания, чью ЭТК прочитали). `with_box` — заодно проверить у тех же заданий принятые коробкой изделия без паспорта
+    (их паспорт «ждёт» по тому же правилу): ЭТК задания читается один раз на запрос."""
     """Изделия, принятые попыткой ОТК, но без годного замера КСВН, которого требует ЭТК (`qc_items_api.withheld_serials` — то
     же правило, что в окне изделия и у коробки ОТК): «Принято ОТК» они не получают. Смотрятся только принятое «В работе»
     без коробки — изделий мало, ЭТК читается лишь у их заданий (`project`/`item` — задания одной КБ)."""
@@ -265,11 +275,21 @@ def _held(uow_factory, techcards, *, project: str | None = None, item: str | Non
         query = query.where(task.project == project, task.item == item)
     with uow_factory() as uow:
         pending = [(row.id, row.task_id) for row in uow.session.execute(query).all()]
+        task_ids = {task_id for _serial_id, task_id in pending}
+        boxed = [row.id for row in uow.session.execute(select(serial.id).where(
+            serial.task_id.in_(task_ids), serial.id.not_in({serial_id for serial_id, _task_id in pending}),
+            serial.status.not_in(DEFECTIVE),
+            # Решение ОТК есть: приёмка коробкой или принятая попытка (паспорту строки нужен ответ, `_needs_withheld`).
+            or_(serial.status == "Принято ОТК", and_(serial.status == HANDED, serial.current_box_id.is_not(None)),
+                select(review.serial_id).where(review.serial_id == serial.id, review.state == ReviewState.ACCEPTED.value).exists()),
+            ~select(ProductionPassportDocumentRow.serial_id).where(ProductionPassportDocumentRow.serial_id == serial.id)
+            .exists())).all()] if with_box and task_ids else []
     if not pending:
-        return frozenset()
-    withheld = withheld_serials(uow_factory, techcards, {task_id for _serial_id, task_id in pending},
-                                {serial_id for serial_id, _task_id in pending})
-    return frozenset(withheld)
+        return frozenset(), {}, frozenset(), frozenset()
+    checked = {serial_id for serial_id, _task_id in pending} | set(boxed)
+    withheld = withheld_serials(uow_factory, techcards, task_ids, checked)
+    pending_ids = {serial_id for serial_id, _task_id in pending}
+    return frozenset(key for key in withheld if key in pending_ids), withheld, frozenset(checked), frozenset(task_ids)
 
 
 def _ranked(cuts: dict[tuple[UUID, str], tuple[int, int]], *, cancelled: bool, project: str | None = None,
@@ -465,10 +485,12 @@ class _Archive:
             return HANDED, True
         return stored, False
 
-    def status_sql(self):
+    def status_sql(self, k_ship=None, k_hand=None):
+        """Выведенный статус архивного изделия в SQL — одно правило для карточки (границы этой КБ) и списка изделий
+        (`k_ship`/`k_hand` — колонки VALUES-CTE границ всех архивных КБ)."""
         archive = ProductionArchiveItemRow
-        return case((archive.item_serial <= self.k_ship, SHIPPED), (archive.item_serial <= self.k_hand, HANDED),
-                    else_=archive.status)
+        return case((archive.item_serial <= (self.k_ship if k_ship is None else k_ship), SHIPPED),
+                    (archive.item_serial <= (self.k_hand if k_hand is None else k_hand), HANDED), else_=archive.status)
 
 
 def _k_at(session, good_id: UUID, rank: int) -> int:
@@ -761,9 +783,8 @@ def _number_parts(session, found: list[_Archive], search: _Search, date_from: da
     by_good = {entry.entry["row"].id: entry for entry in found}
     bounds = (values(column("good_id", Uuid()), column("k_ship", Integer), column("k_hand", Integer), name="bounds")
               .data([(good_id, *entry.bounds(session)) for good_id, entry in by_good.items()]).cte("bounds"))
-    derived = (select(archive.finished_good_id.label("good_id"), case(
-        (archive.item_serial <= bounds.c.k_ship, SHIPPED), (archive.item_serial <= bounds.c.k_hand, HANDED),
-        else_=archive.status).label("derived")).join(bounds, bounds.c.good_id == archive.finished_good_id)
+    derived = (select(archive.finished_good_id.label("good_id"), found[0].status_sql(bounds.c.k_ship, bounds.c.k_hand)
+                      .label("derived")).join(bounds, bounds.c.good_id == archive.finished_good_id)
         .where(or_(*search.numbers(archive.factory_number))).subquery())
     result: dict[UUID, dict[str, tuple[int, datetime | None]]] = defaultdict(dict)
     for good_id, name, count in session.execute(select(derived.c.good_id, derived.c.derived, func.count())
@@ -991,6 +1012,15 @@ def _plans(tasks: list[dict[str, Any]], factory, techcards, refs, now: datetime)
         kinds.update(check["kind"] for check in plan["checks"]
                      if not (check["kind"] == "vswr" and plan["vswr"] is not None and plan["vswr"]["mode"] == "none"))
     return primary, [kind for kind in CHECK_ORDER if kind in kinds], "; ".join(errors)
+
+
+def _needs_withheld(row: dict[str, Any]) -> bool:
+    """Строке нужен ответ «удержано ли замером КСВН» (`_passport_state`): изделие задания с решением ОТК без паспорта,
+    не брак, не доработка, не отменённое задание."""
+    if row.get("archive") or row.get("passport") is not None:
+        return False
+    decided = row.get("accepted_by") or row.get("awaiting_vswr") or (row.get("qc") or {}).get("state") == "accepted"
+    return bool(decided) and row.get("status") not in ("Брак", "На доработке", CANCELLED_STATUS)
 
 
 def _passport_state(row: dict[str, Any], withheld: dict[UUID, str]) -> tuple[str | None, str]:
@@ -1288,3 +1318,181 @@ def production_registry_kb(
         row["passport_state"], row["vswr_gap"] = _passport_state(row, withheld)
     return {**header, "shown": shown, "plan": plan, "plan_error": plan_error, "columns": columns, "rows": rows,
             "offset": offset, "limit": limit}
+
+
+def _bounds_all(session, founds: list[_Archive]) -> None:
+    """Границы k «Отгружено» / «Сдано на ГП» всех архивных КБ одним SQL (ROW_NUMBER по КБ, места — VALUES-CTE), а не
+    двумя поисками на КБ (`_Archive.bounds`): список изделий видит все архивные КБ на каждой странице."""
+    archive = ProductionArchiveItemRow
+    wanted: list[tuple[UUID, int]] = []
+    for found in founds:
+        for rank in (found.shipped, found.shipped + found.handed):
+            if 0 < rank < found.total:
+                wanted.append((found.entry["row"].id, rank))
+    known: dict[tuple[UUID, int], int] = {}
+    if wanted:
+        places = values(column("good_id", Uuid()), column("rank", Integer), name="archive_places").data(
+            list(dict.fromkeys(wanted))).cte("archive_places")
+        numbered = select(archive.finished_good_id.label("good_id"), archive.item_serial.label("k"), func.row_number().over(
+            partition_by=archive.finished_good_id, order_by=archive.item_serial).label("rank")).where(
+            archive.finished_good_id.in_({good_id for good_id, _rank in wanted})).subquery("archive_numbered")
+        known = {(row.good_id, int(row.rank)): int(row.k) for row in session.execute(
+            select(numbered.c.good_id, numbered.c.rank, numbered.c.k).join(
+                places, and_(places.c.good_id == numbered.c.good_id, places.c.rank == numbered.c.rank))).all()}
+
+    def at(found: _Archive, rank: int) -> int:
+        if rank <= 0:
+            return 0
+        return ALL_POSITIONS if rank >= found.total else known[(found.entry["row"].id, rank)]
+
+    for found in founds:
+        found.k_ship = at(found, found.shipped)
+        found.k_hand = at(found, found.shipped + found.handed)
+
+
+def _archive_bounds(session, archives: dict[str, _Archive], keep: Callable[[_Archive], bool]):
+    """Архивные КБ под отбором списка изделий — VALUES-CTE (КБ склада, граница k «Отгружено» и «Сдано на ГП»): статус
+    архивного изделия выводится в том же SQL, что и у изделия задания (`_Archive.status_sql`). Границы всех КБ — одним
+    SQL (`_bounds_all`), строки архива не читаются."""
+    wanted = [found for found in archives.values() if found.total and keep(found)]
+    if not wanted:
+        return None, {}
+    by_good = {found.entry["row"].id: found for found in wanted}
+    _bounds_all(session, wanted)
+    bounds = (values(column("good_id", Uuid()), column("k_ship", Integer), column("k_hand", Integer), name="archive_bounds")
+              .data([(good_id, found.k_ship, found.k_hand) for good_id, found in by_good.items()]).cte("archive_bounds"))
+    return bounds, by_good
+
+
+@router.get("/items")
+def production_registry_items(
+    _principal: Annotated[Principal, Depends(registry_principal)],
+    uow_factory: ReadFactory,
+    techcards: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)] = None,
+    q: Annotated[str, Query(max_length=200)] = "",
+    project: Annotated[str, Query(max_length=255)] = "",
+    status: StatusFilter = "",
+    date_from: date | None = None,
+    date_to: date | None = None,
+    cancelled: bool = False,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 100,
+) -> dict:
+    """«Реестр изделий» → «По изделиям» (REG-LIST): плоский список изделий заданий и архивных номеров по тому же отбору и
+    тем же правилам, что список КБ и карточка КБ (статус из склада ГП — `_allocation`/`_ranked`, «Принято ОТК» только
+    решением ОТК и без удержанных замером КСВН — `_held`, поиск — `_search`: точный номер, слова, часть номера через
+    instr/strpos, без LIKE-шаблонов). Одним заходом: один SQL — страница строк (изделия заданий и архив UNION ALL, новые
+    первыми), один SQL — штуки по статусам для вкладок (без отбора статуса); подробности строк страницы — `_items`
+    кусками по IN. `total` — строк под отбором со статусом."""
+    wanted_project = _fold(project.strip())
+    held, reasons, checked, read_tasks = _held_reasons(uow_factory, techcards, with_box=True)
+    with uow_factory() as uow:
+        session = uow.session
+        goods = _goods_by_kb(session)
+        tasks = _tasks(session, cancelled=cancelled)
+        search = _search(uow, q, cancelled=cancelled)
+        hit = search.hit
+        cuts, served = _allocation(session, goods)
+        task_keys = {kit_stage_key(task["project"], task["item"]) for task in tasks.values()}
+        ranked = _ranked(cuts, cancelled=cancelled, held=held)
+        # Изделия заданий: проект, период, поиск.
+        own = [*_period_where(ranked, date_from, date_to)]
+        if wanted_project:
+            projects = sorted({task["project"] for task in tasks.values() if _fold(task["project"]) == wanted_project})
+            own.append(ranked.c.project.in_(projects) if projects else false())
+        if hit is not None:
+            own.append(ranked.c.serial_id == hit.serial_id if hit.serial_id is not None else false())
+        else:
+            matched = [task_id for task_id, task in tasks.items() if _task_matches(task, search.words)]
+            own += _serial_where(ranked, search, None if len(matched) == len(tasks) else matched)
+        task_rows = select(
+            ranked.c.serial_id, ranked.c.status, ranked.c.derived, ranked.c.no_qc, ranked.c.qc_ok, ranked.c.by_review,
+            ranked.c.awaiting_vswr, ranked.c.activity, ranked.c.project, ranked.c.item, ranked.c.factory_number,
+            ranked.c.task_number, ranked.c.position, literal(0, Integer).label("archive"),
+        ).where(*own)
+        # Архивные номера: их КБ — к той же группе, что в списке (`_owner`), отбор проекта — по ней; поиск — как в карточке.
+        archives = _archives(session, goods, served, task_keys)
+        spellings: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        for task in tasks.values():
+            spellings[kit_stage_key(task["project"], task["item"])].add((task["project"], task["item"]))
+
+        def archive_kept(found: _Archive) -> bool:
+            owner = _owner(spellings.get(kit_stage_key(found.entry["row"].project, found.entry["row"].item_index), ()),
+                           found.entry)
+            if wanted_project and (owner is None or _fold(owner[0]) != wanted_project):
+                return False
+            if hit is not None:
+                return hit.archive is not None and hit.archive.finished_good_id == found.entry["row"].id
+            return _archive_match(found, search) != "none"
+
+        bounds, by_good = _archive_bounds(session, archives, archive_kept)
+        statements = [task_rows]
+        if bounds is not None:
+            archive = ProductionArchiveItemRow
+            derived = next(iter(by_good.values())).status_sql(bounds.c.k_ship, bounds.c.k_hand)
+            loose = case((archive.item_serial <= bounds.c.k_hand, 1), else_=0)
+            where: list[Any] = []
+            if hit is not None:
+                where.append(archive.id == hit.archive.id)
+            else:
+                by_numbers = [good_id for good_id, found in by_good.items() if _archive_match(found, search) == "numbers"]
+                if by_numbers:
+                    where.append(or_(archive.finished_good_id.not_in(by_numbers), *search.numbers(archive.factory_number)))
+            # Период архивного изделия — по дате его статуса (`_Archive.moment`): статусы, чья дата в периоде, по КБ.
+            if date_from or date_to:
+                passing = [and_(archive.finished_good_id == good_id, derived.in_(names)) for good_id, found in by_good.items()
+                           if (names := [name for name in (SHIPPED, HANDED, *found.tail)
+                                         if _in_period(found.moment(name), date_from, date_to)])]
+                where.append(or_(*passing) if passing else false())
+            statements.append(select(
+                archive.id.label("serial_id"), derived.label("status"), loose.label("derived"), literal(0, Integer).label("no_qc"),
+                literal(0, Integer).label("qc_ok"), literal(0, Integer).label("by_review"), literal(0, Integer).label("awaiting_vswr"),
+                cast(null(), ranked.c.activity.type).label("activity"), archive.project.label("project"),
+                archive.item_index.label("item"), archive.factory_number,
+                cast(null(), ranked.c.task_number.type).label("task_number"), archive.item_serial.label("position"),
+                literal(1, Integer).label("archive"),
+            ).select_from(archive).join(bounds, bounds.c.good_id == archive.finished_good_id).where(*where))
+        rows = (statements[0] if len(statements) == 1 else union_all(*statements)).subquery("registry_items")
+        # Вкладки — штуки по статусам под всем отбором, кроме самого статуса: один SQL.
+        counts = _zero_counts()
+        for name, count in session.execute(select(rows.c.status, func.count()).group_by(rows.c.status)).all():
+            counts[name] = counts.get(name, 0) + int(count)
+        total = counts.get(status, 0) if status else sum(counts.values())
+        # Страница: изделия заданий — новые первыми (внутри одной даты — по проекту, КБ, заданию и месту), затем архивные
+        # номера — по проекту и КБ, внутри КБ по k (номера одной КБ — подряд); `serial_id` — однозначный хвост порядка.
+        page = session.execute(select(rows).where(*([rows.c.status == status] if status else []))
+                               .order_by(rows.c.archive, rows.c.activity.desc(), rows.c.project, rows.c.item, rows.c.task_number,
+                                         rows.c.position, rows.c.serial_id)
+                               .offset(offset).limit(limit)).all()
+        details = _items(session, [row.serial_id for row in page if not row.archive])
+        archive_ids = [row.serial_id for row in page if row.archive]
+        status_of = {row.serial_id: row.status for row in page}
+        derived_of = {row.serial_id: bool(row.derived) for row in page}
+        archived = {item.id: _archive_row(item, by_good[item.finished_good_id], status_of[item.id], derived_of[item.id])
+                    for item in session.scalars(select(ProductionArchiveItemRow).where(
+                        ProductionArchiveItemRow.id.in_(archive_ids)))} if archive_ids else {}
+    result = []
+    for row in page:
+        if row.archive:
+            result.append(archived[row.serial_id])
+            continue
+        result.append({**details[row.serial_id], "status": row.status, "derived": bool(row.derived), "no_qc": bool(row.no_qc),
+                       "accepted_by": "review" if row.by_review else "box" if row.qc_ok else None,
+                       "awaiting_vswr": bool(row.awaiting_vswr)})
+    from app.workflows.qc_items_api import withheld_serials
+
+    # Паспорт строк страницы — по правилу окна изделия (удержанные замером КСВН — «ждёт»). Ответ нужен только строкам с
+    # решением ОТК без паспорта (не брак, не доработка, не отменённое); у заданий, чью ЭТК уже прочитал `_held_reasons`,
+    # он есть; ЭТК остальных заданий страницы читается один раз.
+    asking = [row for row in result if _needs_withheld(row)]
+    # Задания, чью ЭТК `_held_reasons` уже прочитал, проверили все свои изделия с решением ОТК без паспорта (`checked`):
+    # их ЭТК второй раз не читается.
+    rest = [row for row in asking if UUID(row["serial_id"]) not in checked and UUID(row["task_id"]) not in read_tasks]
+    withheld = dict(reasons)
+    if rest:
+        withheld.update(withheld_serials(uow_factory, techcards, {UUID(row["task_id"]) for row in rest},
+                                         {UUID(row["serial_id"]) for row in rest}))
+    for row in result:
+        row["passport_state"], row["vswr_gap"] = _passport_state(row, withheld)
+    return {"rows": result, "total": total, "counts": counts, "offset": offset, "limit": limit,
+            "exact": hit is not None and hit.key is not None}
