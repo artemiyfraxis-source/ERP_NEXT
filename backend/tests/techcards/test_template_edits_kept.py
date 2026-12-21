@@ -165,7 +165,7 @@ def test_a_sheet_edit_after_a_card_edit_is_what_the_card_and_the_api_return(oper
 
     step = next(index for index, row in enumerate(grid) if row and row[0] == "Операция")
     grid[step][2] = "ИЗМЕНЕНО В ЛИСТЕ"
-    assert client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid}).status_code == 200
+    assert client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid, "base_updated_at": draft["updatedAt"]}).status_code == 200
     _at(T3)
     saved = _save(client, draft)
     assert saved.status_code == 200, saved.text
@@ -214,7 +214,7 @@ def test_pencil_on_an_open_draft_reopens_it_with_its_saved_edits(operation_libra
     draft = _open(client)
     grid = draft["rows"]
     grid[8][2] = "ЧЕРНОВАЯ ПРАВКА"
-    assert client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid}).status_code == 200
+    assert client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid, "base_updated_at": draft["updatedAt"]}).status_code == 200
     # «Закрыть» writes nothing; the draft stays under «Открытые черновики».
 
     again = _open(client)
@@ -234,7 +234,7 @@ def test_a_draft_opened_before_a_card_edit_is_not_saved_over_it(operation_librar
     draft = _open(client)
     grid = draft["rows"]
     grid[10][2] = "Правка листа"
-    client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid})
+    client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid, "base_updated_at": draft["updatedAt"]})
     _at(T2)
     _as("Петров", 1)
     assert put_card(client, CARD, _record("Монтаж", "Правка карточки")).status_code == 200
@@ -380,7 +380,7 @@ def test_an_old_screen_draft_is_refused_even_when_its_steps_were_then_changed(op
     grid = client.get(f"{SHEETS}/drafts/{draft['id']}").json()["rows"]
     grid[10][2] = "Шаг, поправленный в листе"
     # Walk 21.12 (TCT-16): «Сохранить черновик» already refuses it, not only the final save.
-    kept = client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid})
+    kept = client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid, "base_updated_at": draft["updatedAt"]})
     assert kept.status_code == 409 and "без правки из карточки" in kept.json()["detail"]
 
     _at(T3)
@@ -586,7 +586,7 @@ def test_one_changed_cell_is_saved_and_edge_spaces_alone_are_no_change(operation
     draft = _open(client)
     grid = draft["rows"]
     grid[10][2] = "Новый текст шага"
-    assert client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid}).status_code == 200
+    assert client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid, "base_updated_at": draft["updatedAt"]}).status_code == 200
     _at(T2)
     saved = _save(client, draft)
 
@@ -615,3 +615,43 @@ def test_a_draft_grid_is_refused_once_the_template_changed_in_the_card(operation
     assert "изменили после того, как открыли черновик" in refused.json()["detail"] and "Петров" in refused.json()["detail"]
     assert client.get(f"{SHEETS}/drafts/{draft['id']}").json()["rows"][10][2] == "Выполнить операцию"
     assert _steps(client) == ["Правка карточки"]
+
+
+def test_a_grid_write_without_the_drafts_mark_is_refused_and_writes_nothing(operation_library_api):
+    client = operation_library_api
+    _seed(client, [_ins_cap()])
+    draft = _open(client)
+    grid = draft["rows"]
+    grid[10][2] = "Без отметки"
+
+    blind = client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid})
+
+    assert blind.status_code == 422 and "Сетка не записана" in blind.json()["detail"]
+    assert client.get(f"{SHEETS}/drafts/{draft['id']}").json()["rows"][10][2] == "Выполнить операцию"
+
+
+def test_a_window_whose_draft_was_saved_unchanged_elsewhere_keeps_its_input_in_a_new_draft(operation_library_api):
+    """A has the sheet open and types; B opens the same draft and saves it without edits — the draft is closed. A's
+    «Сохранить черновик» gets 404 (nothing overwritten), and the window's way out — open the sheet again and write A's
+    grid into the new draft — keeps A's input."""
+    client = operation_library_api
+    _seed(client, [_ins_cap()])
+    _at(T1)
+    a = _open(client)
+    _as("Петров", 1)
+    b = _open(client)
+    assert b["id"] == a["id"]
+    _at(T2)
+    assert _save(client, b).json()["action"] == "unchanged"
+
+    _as("Орлова", 2)
+    grid = a["rows"]
+    grid[10][2] = "Ввод A"
+    gone = client.put(f"{SHEETS}/drafts/{a['id']}", json={"rows": grid, "base_updated_at": a["updatedAt"]})
+    assert gone.status_code == 404
+
+    _at(T3)
+    again = _open(client)
+    kept = client.put(f"{SHEETS}/drafts/{again['id']}", json={"rows": grid, "base_updated_at": again["updatedAt"]})
+    assert kept.status_code == 200 and kept.json()["rows"][10][2] == "Ввод A"
+    assert _save(client, again).json()["action"] == "updated" and _steps(client) == ["Ввод A"]

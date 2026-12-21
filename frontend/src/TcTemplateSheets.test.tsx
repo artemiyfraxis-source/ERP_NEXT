@@ -217,11 +217,67 @@ it("TCT-16: «Сохранить черновик» on a stale draft shows the s
   expect(within(editor).getByLabelText("Ячейка 2:3")).toHaveValue("Моя правка");
   expect(within(editor).getByLabelText("Ячейка 2:3")).toHaveAttribute("readonly");
   expect(within(editor).queryByRole("button", { name: "Сохранить шаблон" })).toBeNull();
+  expect(within(editor).queryByRole("button", { name: "Сохранить черновик" })).toBeNull();
+  fireEvent.click(within(editor).getByRole("button", { name: "Закрыть окно" }));
+  expect(within(editor).getByText(UNSAVED_QUESTION)).toBeInTheDocument(); // the kept input is still asked about
+  fireEvent.click(within(editor).getByRole("button", { name: "Вернуться к правке" }));
 
   fireEvent.click(within(editor).getByRole("button", { name: "Открыть лист заново" }));
   expect(calls.some((call) => call.method === "DELETE")).toBe(false);
   fireEvent.click(within(editor).getByRole("button", { name: "Удалить черновик и открыть лист" }));
   expect(await screen.findByDisplayValue("Шаг из карточки")).not.toHaveAttribute("readonly");
+});
+
+it("TCT-1: a draft stale at open says so at once: the grid is read-only, «Сохранить шаблон» and «Сохранить черновик» are hidden", async () => {
+  const calls = mockApi((path, method) => (path === "/api/techcards/template-sheets/drafts" && method === "POST"
+    ? json({ ...sdrDraft, reopened: true, stale: true }, 201) : undefined));
+  renderSheets();
+  fireEvent.click(within(await screen.findByRole("table")).getByText("Лужение"));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Лист Лужение" })).getByRole("button", { name: "Править лист" }));
+  const editor = await screen.findByRole("dialog", { name: "Правка листа" });
+  expect(within(editor).getByText(/Черновик открыт до изменения шаблона и не может быть сохранён/)).toBeInTheDocument();
+  expect(within(editor).getByLabelText("Ячейка 2:3")).toHaveAttribute("readonly");
+  expect(within(editor).getByLabelText("Ячейка 2:3")).toHaveValue("Нанести флюс");
+  expect(within(editor).queryByRole("button", { name: "Сохранить шаблон" })).toBeNull();
+  expect(within(editor).queryByRole("button", { name: "Сохранить черновик" })).toBeNull();
+  expect(within(editor).queryByRole("button", { name: "+ Строка" })).toBeNull();
+  expect(within(editor).queryByText(/Открыт ваш черновик/)).toBeNull();
+  expect(calls.some((call) => call.method === "PUT")).toBe(false);
+});
+
+it("a draft closed from another window (saved unchanged there) keeps the typed grid and writes it into a new draft", async () => {
+  const fresh = { ...sdrDraft, id: "d7", updatedAt: "2026-12-21T10:20:00+03:00" };
+  let opened = 0;
+  const calls = mockApi((path, method, body) => {
+    if (path === "/api/techcards/template-sheets/drafts" && method === "POST") return json(opened++ === 0 ? sdrDraft : fresh, 201);
+    if (path === "/api/techcards/template-sheets/drafts/d1" && method === "PUT") return json("Черновик не найден (уже сохранён или удалён?).", 404);
+    if (path === "/api/techcards/template-sheets/drafts/d7" && method === "PUT") return json({ ...fresh, rows: (body as { rows: string[][] }).rows, updatedAt: "2026-12-21T10:21:00+03:00" });
+    return undefined;
+  });
+  renderSheets();
+  fireEvent.click(within(await screen.findByRole("table")).getByText("Лужение"));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Лист Лужение" })).getByRole("button", { name: "Править лист" }));
+  const editor = await screen.findByRole("dialog", { name: "Правка листа" });
+  fireEvent.change(within(editor).getByLabelText("Ячейка 2:3"), { target: { value: "Ввод, который нельзя терять" } });
+  fireEvent.click(within(editor).getByRole("button", { name: "Сохранить черновик" }));
+
+  expect(await within(editor).findByText(/Черновик закрыли из другого окна/)).toBeInTheDocument();
+  expect(within(editor).getByLabelText("Ячейка 2:3")).toHaveValue("Ввод, который нельзя терять");
+  expect(within(editor).queryByText("Черновик сохранён")).toBeNull();
+  expect(within(editor).queryByRole("button", { name: "Сохранить шаблон" })).toBeNull();
+  fireEvent.click(within(editor).getByRole("button", { name: "Закрыть окно" }));
+  expect(within(editor).getByText(UNSAVED_QUESTION)).toBeInTheDocument();
+  fireEvent.click(within(editor).getByRole("button", { name: "Вернуться к правке" }));
+
+  fireEvent.click(within(editor).getByRole("button", { name: "Сохранить ввод в новый черновик" }));
+  await waitFor(() => expect(screen.queryByText(/Черновик закрыли из другого окна/)).toBeNull(), { timeout: 4000 });
+  const next = screen.getByRole("dialog", { name: "Правка листа" });
+  expect(within(next).getByLabelText("Ячейка 2:3")).not.toHaveAttribute("readonly");
+  expect(within(next).getByLabelText("Ячейка 2:3")).toHaveValue("Ввод, который нельзя терять");
+  const put = calls.find((call) => call.method === "PUT" && call.path.endsWith("/d7"))?.body as { rows: string[][]; base_updated_at: string };
+  expect(put.base_updated_at).toBe("2026-12-21T10:20:00+03:00");
+  expect(put.rows[1][2]).toBe("Ввод, который нельзя терять");
+  expect(new URLSearchParams(window.location.search).get("draft")).toBe("d7");
 });
 
 it("TCT-1: a reopened draft says whose it is and stays editable", async () => {

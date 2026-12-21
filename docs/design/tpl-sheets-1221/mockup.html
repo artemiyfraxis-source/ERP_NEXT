@@ -90,7 +90,7 @@ const state = (location.hash || "#catalogue").slice(1);
 const cap = (s) => s ? s[0].toLocaleUpperCase("ru") + s.slice(1) : "";
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const arch = new Set(["SEAL", "MOLD_hand"]);
-const when = (i) => i % 7 === 0 ? ["18.12.2026", "Орлова"] : i % 5 === 0 ? ["03.12.2026", "Петров"] : ["21.12.2026", "Загрузка библиотеки"];
+const when = (i) => i % 7 === 0 ? ["18.12.2026", "Технолог 1"] : i % 5 === 0 ? ["03.12.2026", "Технолог 2"] : ["21.12.2026", "Загрузка библиотеки"];
 function catalogue() {
   const rows = T.rows.map((r, i) => {
     const a = arch.has(r.code); const [d, who] = when(i);
@@ -102,7 +102,7 @@ function catalogue() {
   <div class="panel">
     <div class="head"><button class="small">← Назад</button><h2>Шаблоны-листы</h2><span class="count">${T.rows.length}</span></div>
     ${state === "error" ? '<div class="error-banner" role="alert"><span>Не удалось загрузить шаблоны-листы: сервер ответил 500.</span><button class="small">Повторить</button></div>' : `
-    <div class="drafts"><h3>Открытые черновики</h3><table><tr><td><b>Литьё пластика</b> <span class="code">PLASM</span></td><td class="num">открыт 20.12.2026 14:05</td><td>Орлова</td><td><button class="small">Открыть</button> <button class="small danger">Удалить</button></td></tr></table></div>`}
+    <div class="drafts"><h3>Открытые черновики</h3><table><tr><td><b>Литьё пластика</b> <span class="code">PLASM</span></td><td class="num">открыт 20.12.2026 14:05</td><td>Технолог 1</td><td><button class="small">Открыть</button> <button class="small danger">Удалить</button></td></tr></table></div>`}
     <div class="toolbar"><input placeholder="Операция, код или категория"><button class="small">Фильтры</button>
       <div class="end"><button class="small primary">Новый шаблон</button><button class="small">Колонки</button><button class="small">Excel</button></div></div>
     <div class="scroll"><table class="dt"><thead><tr><th>Операция</th><th>Код</th><th>Категория</th><th>Архив</th><th class="num">Шагов</th><th class="num">Изменено</th><th>Кто изменил</th><th></th></tr></thead>
@@ -115,7 +115,7 @@ function sheetWindow(doc, name, code, category, archived) {
   return `<div class="overlay"><div class="win" role="dialog">
     <header><h2>${esc(name)}</h2><span class="code">${esc(code)}</span>${archived ? '<span class="chip">в архиве</span>' : ""}<button class="x" aria-label="Закрыть окно">×</button></header>
     <div class="wbody">
-      <div class="meta"><span><b>Категория</b>${esc(cap(category))}</span><span><b>Шагов</b>${doc.steps.length}</span><span><b>Изменено</b>18.12.2026 15:40, Орлова</span></div>
+      <div class="meta"><span><b>Категория</b>${esc(cap(category))}</span><span><b>Шагов</b>${doc.steps.length}</span><span><b>Изменено</b>18.12.2026 15:40, Технолог 1</span></div>
       ${archived ? '<div class="warning-inline">Операция в архиве: лист только для просмотра.</div>' : ""}
       ${tools ? `<section><h3>Оснастка</h3><table class="pw"><thead><tr><th>Раздел</th><th>№</th><th>Наименование</th><th>Инв. №</th><th>Программа / параметры</th><th>Норма</th><th>Ед.</th></tr></thead><tbody>${tools}</tbody></table></section>` : ""}
       <section><h3>Ход операции</h3><table class="pw"><thead><tr><th>№</th><th>Вид</th><th>Содержание</th><th>Допуск</th></tr></thead><tbody>${steps}</tbody></table></section>

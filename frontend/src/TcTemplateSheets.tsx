@@ -51,6 +51,7 @@ function newSheet(title: string): string[][] {
  *  открытия, сохранить его нельзя. */
 type OpenedDraft = TemplateSheetDraft & { reopened?: boolean; stale?: boolean };
 
+const CLOSED_TEXT = "Черновик закрыли из другого окна (шаблон сохранили или черновик удалили). Ваш ввод не записан — он остаётся здесь.";
 const STALE_TEXT = "Черновик открыт до изменения шаблона и не может быть сохранён. Откройте лист заново; этот черновик остаётся для сверки.";
 
 /** Строка каталога: лист БД.ТК и его операция из библиотеки (название, код, архив). */
@@ -189,13 +190,17 @@ function GridWindow({ draft, catalog, onClose, onSaved, onReplaced }: {
   const [form, setForm] = useState(initialForm);
   const [savedForm, setSavedForm] = useState(initialForm);
   const [stale, setStale] = useState(Boolean(draft.stale));
+  // The draft is gone (404): another window saved it — e.g. unchanged — or dropped it. The input stays on screen.
+  const [closed, setClosed] = useState(false);
+  const locked = stale || closed;
   const [reopen, setReopen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const categories = useMemo(() => [...new Set(catalog.map((item) => item.sheet.category).filter(Boolean))], [catalog]);
   const gridDirty = filled(rows) !== stored;
-  const dirty = !stale && (gridDirty || JSON.stringify(form) !== JSON.stringify(savedForm));
+  // Stale or closed drafts keep what was typed for reference: closing the window still asks before it is lost.
+  const dirty = gridDirty || JSON.stringify(form) !== JSON.stringify(savedForm);
   useUnsavedGuard(dirty, "Правка листа");
   const widths = useMemo(() => columnWidths(rows), [rows]);
 
@@ -204,7 +209,8 @@ function GridWindow({ draft, catalog, onClose, onSaved, onReplaced }: {
   }
 
   /** Сетка уходит в черновик, только если в ней что-то поменяли с последней записи. 409 — шаблон изменили или черновик
-   *  записали из другого окна: черновик становится «для сверки», набранное остаётся на экране. */
+   *  записали из другого окна: черновик становится «для сверки»; 404 — черновик закрыли из другого окна. Набранное
+   *  в обоих случаях остаётся на экране. */
   async function storeRows(): Promise<boolean> {
     if (!gridDirty) return true;
     try {
@@ -213,9 +219,9 @@ function GridWindow({ draft, catalog, onClose, onSaved, onReplaced }: {
       setStored(filled(rows));
       return true;
     } catch (reason) {
-      const text = failureText(reason, "Не удалось сохранить черновик");
+      if (reason instanceof ApiError && reason.status === 404) { setClosed(true); return false; }
       if (reason instanceof ApiError && reason.status === 409) setStale(true);
-      setError(text);
+      setError(failureText(reason, "Не удалось сохранить черновик"));
       return false;
     }
   }
@@ -234,9 +240,28 @@ function GridWindow({ draft, catalog, onClose, onSaved, onReplaced }: {
       const action = result.action as string;
       onSaved(action === "unchanged" ? `Шаблон без изменений: ${result.title}` : `${action === "updated" ? "Шаблон обновлён" : "Шаблон создан"}: ${result.title}`);
     } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 404) { setClosed(true); return; }
       if (reason instanceof ApiError && reason.status === 409) setStale(true);
       setError(failureText(reason, "Не удалось сохранить шаблон"));
     } finally { setBusy(false); }
+  }
+
+  /** «Сохранить ввод в новый черновик»: черновик закрыли из другого окна — лист открывается заново, и набранное здесь
+   *  записывается в новый черновик. Лист уже открыт в чужом черновике — туда не пишем, ввод остаётся на экране. */
+  async function keepInput() {
+    setBusy(true); setError("");
+    try {
+      const fresh: OpenedDraft = await techcardsApi.openTemplateDraft(draft.existingTemplateId, draft.existingTemplateId ? "" : base);
+      if (fresh.reopened || fresh.stale) {
+        setError("Лист уже открыт в другом черновике — ваш ввод туда не записан. Перенесите нужное вручную.");
+        setBusy(false);
+        return;
+      }
+      const saved = await techcardsApi.editTemplateDraft(fresh.id, rows, fresh.updatedAt);
+      onReplaced({ ...saved, reopened: false, stale: false });
+    } catch (reason) {
+      setError(failureText(reason, "Не удалось сохранить ввод в новый черновик")); setBusy(false);
+    }
   }
 
   /** «Открыть лист заново»: устаревший черновик удаляется, лист открывается из шаблона, каким он действует. */
@@ -253,8 +278,8 @@ function GridWindow({ draft, catalog, onClose, onSaved, onReplaced }: {
   const title = existing ? `Правка листа «${existing.name}»` : `Новый шаблон «${base}»`;
   return <ProjectWindow title={<>{title}{existing?.code && <span className="tps-code">{existing.code}</span>}</>} label="Правка листа" size="table"
     dirty={dirty} busy={busy} close={onClose} onSubmit={() => void saveTemplate()}
-    primary={stale ? undefined : { label: "Сохранить шаблон", disabled: !form.title.trim(), hint: "Укажите название" }}
-    danger={stale ? undefined : <button type="button" className="secondary" disabled={busy} onClick={() => void saveDraft()}>Сохранить черновик</button>}
+    primary={locked ? undefined : { label: "Сохранить шаблон", disabled: !form.title.trim(), hint: "Укажите название" }}
+    danger={locked ? undefined : <button type="button" className="secondary" disabled={busy} onClick={() => void saveDraft()}>Сохранить черновик</button>}
     confirming={reopen ? { text: "Черновик будет удалён, лист откроется из шаблона, каким он действует сейчас. Набранное в черновике пропадёт.",
       verb: busy ? "Открываю…" : "Удалить черновик и открыть лист", run: () => void openAgain(), back: () => setReopen(false) } : null}>
     {draft.reopened && !stale && <p className="warning-inline" role="status">Открыт ваш черновик от {formatServerDateTime(draft.createdAt)}{draft.createdBy ? ` (${draft.createdBy})` : ""} — правки в нём сохранены.</p>}
@@ -262,14 +287,18 @@ function GridWindow({ draft, catalog, onClose, onSaved, onReplaced }: {
       <p>{STALE_TEXT}</p>
       <button type="button" className="primary small" disabled={busy || !draft.existingTemplateId} onClick={() => setReopen(true)}>Открыть лист заново</button>
     </div>}
+    {closed && <div className="warning-inline tps-stale" role="alert">
+      <p>{CLOSED_TEXT}</p>
+      <button type="button" className="primary small" disabled={busy} onClick={() => void keepInput()}>Сохранить ввод в новый черновик</button>
+    </div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
     <div className="tps-fields">
-      <label>Название<input aria-label="Название шаблона" value={form.title} readOnly={stale} onChange={(event) => setForm({ ...form, title: event.target.value })} /></label>
-      <label>Категория<SuggestInput aria-label="Категория шаблона" options={categories} value={form.category} onChange={(category) => { if (!stale) setForm({ ...form, category }); }} /></label>
-      <label>Описание<input aria-label="Описание шаблона" value={form.description} readOnly={stale} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
+      <label>Название<input aria-label="Название шаблона" value={form.title} readOnly={locked} onChange={(event) => setForm({ ...form, title: event.target.value })} /></label>
+      <label>Категория<SuggestInput aria-label="Категория шаблона" options={categories} value={form.category} onChange={(category) => { if (!locked) setForm({ ...form, category }); }} /></label>
+      <label>Описание<input aria-label="Описание шаблона" value={form.description} readOnly={locked} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
     </div>
-    {!stale && <div className="tps-grid-actions">
+    {!locked && <div className="tps-grid-actions">
       <button type="button" className="secondary small" onClick={() => setRows((current) => [...current, current[0].map(() => "")])}>+ Строка</button>
       <button type="button" className="secondary small" onClick={() => setRows((current) => current.map((cells) => [...cells, ""]))}>+ Столбец</button>
     </div>}
@@ -280,7 +309,7 @@ function GridWindow({ draft, catalog, onClose, onSaved, onReplaced }: {
         <tbody>{rows.map((cells, row) => <tr key={row}>
           <th scope="row" className="tps-rn">{row + 1}</th>
           {cells.map((cell, column) => <td key={column}>
-            <textarea aria-label={`Ячейка ${row + 1}:${column + 1}`} rows={1} value={cell} readOnly={stale}
+            <textarea aria-label={`Ячейка ${row + 1}:${column + 1}`} rows={1} value={cell} readOnly={locked}
               onChange={(event) => setCell(row, column, event.target.value)} />
           </td>)}
         </tr>)}</tbody>

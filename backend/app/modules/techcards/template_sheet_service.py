@@ -389,17 +389,22 @@ def edit_template_draft(
     uow, draft_id: UUID, *, rows: Sequence[Sequence[Any]], now: datetime, base_updated_at: str | None = None,
 ) -> TemplateDraft:
     """Правка сетки черновика — то, что в SUPPLYMAP инженер делает в листе «Черновик — …». `base_updated_at` —
-    «Изменён» черновика, который правили на экране: черновик с тех пор сохранили из другого окна — 409, сетка
-    не затирается."""
+    «Изменён» черновика, который правили на экране (обязателен): черновик с тех пор сохранили из другого окна — 409,
+    сетка не затирается. Сверка и запись идут под блокировкой строки черновика (`for_update`): две записи с одной
+    отметкой не проходят обе."""
+    if not normalize_text(base_updated_at):
+        raise TechcardValidationError(
+            "Сетка не записана: не передано, с какой записи черновика начата правка. Обновите страницу и откройте "
+            "черновик заново.")
     try:
         grid = normalize_grid(rows)
     except ValueError as error:
         raise TechcardValidationError(str(error)) from error
     with uow:
-        draft = uow.operation_cards.draft(draft_id)
+        draft = uow.operation_cards.draft(draft_id, for_update=True)
         if draft is None:
             raise TemplateSheetNotFound("Черновик не найден (уже сохранён или удалён?).")
-        if base_updated_at and _instant(_parsed_time(base_updated_at)) != _instant(draft.updated_at):
+        if _instant(_parsed_time(base_updated_at)) != _instant(draft.updated_at):
             raise TemplateDraftConflict(
                 "Черновик сохранили из другого окна после того, как вы его открыли. Ваша сетка не записана — "
                 "откройте черновик заново и перенесите правку.")
@@ -460,7 +465,9 @@ def save_template_draft(
         raise TechcardValidationError("Укажите название шаблона.")
     with uow:
         repo = uow.operation_cards
-        draft = repo.draft(draft_id)
+        # Locked until the commit: a grid write from another window waits and then finds the draft saved (404), it is
+        # never lost between this read and the delete below.
+        draft = repo.draft(draft_id, for_update=True)
         if draft is None:
             raise TemplateSheetNotFound("Черновик не найден (уже сохранён или удалён?).")
         try:
