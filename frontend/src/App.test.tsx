@@ -443,16 +443,14 @@ it("RD5a: home is «Мои дела» — one row per waiting thing, its date an
   expect(document.querySelector(".block-tile")).toBeNull();
   // Rows grouped, the group with the earliest date first; the overdue date in red; empty kinds in one line.
   const groups = [...deeds.querySelectorAll(".home-group th")].map((cell) => cell.textContent);
-  expect(groups).toEqual(["Комплектация и выдача · 1", "Приёмка · 2"]);
+  expect(groups).toEqual(["Комплектация и выдача · 1\u00a0дело", "Приёмка · 1\u00a0дело"]);
   expect(within(deeds).getByText("2 позиции")).toBeInTheDocument();
   expect(within(deeds).getByText("срок 09.12")).toHaveClass("tone-danger");
   expect(within(deeds).getByText("ЧипДип, Компэл")).toBeInTheDocument();
   expect(within(deeds).getByText("Пусто: решить по карантину.")).toBeInTheDocument();
   expect(await screen.findByText("Разрешения упаковки: 614К.1")).toBeInTheDocument();
-  // «Быстрый переход» — the storekeeper's own screens.
-  const quick = screen.getByRole("region", { name: "Быстрый переход" });
-  expect(within(quick).getAllByRole("button").map((button) => button.querySelector("span")?.textContent))
-    .toEqual(["Приёмка", "Склад", "Комплектация и выдача", "Приёмка с производства"]);
+  // «Быстрый переход» is gone: the «Моя работа» menu already lists the same screens.
+  expect(screen.queryByRole("region", { name: "Быстрый переход" })).toBeNull();
 
   fireEvent.click(within(deeds).getByRole("button", { name: "Принять" }));
   expect(await screen.findByRole("heading", { name: "Приёмка", level: 1 })).toBeInTheDocument();

@@ -676,7 +676,7 @@ export function App() {
         <SectionErrorBoundary resetKey={`${activeSection}:${activeBlock?.id ?? ""}:${visit}`}>
         {activeSection === "cabinet" && !activeBlock && denied && <div className="warning-inline shell-denied" role="alert">{denied}</div>}
         {/* Главная «Сегодня» (RD5a): дела сотрудника по его правам вместо плиток блоков; `?block=` открывает блок, как раньше. */}
-        {activeSection === "cabinet" && !activeBlock && <HomeToday principal={principal} workItems={myWorkItems} capabilities={homeCapabilities} open={openItem} showNotifications={seesNotifications} today={today} />}
+        {activeSection === "cabinet" && !activeBlock && <HomeToday principal={principal} workItems={myWorkItems} capabilities={homeCapabilities} showNotifications={seesNotifications} today={today} />}
         {activeBlock && <BlockPage principal={principal} block={activeBlock} open={openItem} home={() => goAsk({ section: "cabinet", block: null })} />}
         {activeSection === "projects" && <ProjectsPage key={visit} principal={principal} />}
         {activeSection === "techcards" && <TechcardsPage key={visit} principal={principal} view="projects" />}

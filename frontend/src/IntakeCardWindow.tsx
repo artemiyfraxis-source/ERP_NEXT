@@ -168,7 +168,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const updMissing = Boolean(updGapAction(shipment)) || gaps.some((gap) => UPD_WORDS.includes(gap));
   const updAction = updGapAction(shipment);
   const items = [...new Map(picked.map((line) => [line.item_index, line])).values()];
-  const track = shipment.track_number.trim();
+  const track = (shipment.track_number ?? "").trim();
   const trackNeeded = needsTrack(shipment);
   return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
     {head}

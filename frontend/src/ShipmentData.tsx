@@ -145,11 +145,11 @@ export function readinessItems(source: ReadinessSource, withTrack = false): Read
   const pickup = source.terms === "САМОВЫВОЗ" || isPickup(source.carrier);
   const way = source.terms || source.carrier ? [source.terms === "ДОСТАВКА ТК" ? "Доставка ТК" : pickup ? "Самовывоз" : "", !pickup ? source.carrier : ""].filter(Boolean).join(" · ") : "";
   const items: ReadinessItem[] = [
-    source.receiver.trim() ? { label: "Организация", ok: true } : { label: "нет организации", ok: false },
+    (source.receiver ?? "").trim() ? { label: "Организация", ok: true } : { label: "нет организации", ok: false },
     way ? { label: way, ok: true } : { label: "нет условий доставки", ok: false },
   ];
-  if (!pickup) items.push(source.shipping_point.trim() ? { label: "Адрес", ok: true } : { label: "нет адреса", ok: false });
-  items.push(source.phone.trim() ? { label: "Телефон", ok: true } : { label: "нет телефона", ok: false });
+  if (!pickup) items.push((source.shipping_point ?? "").trim() ? { label: "Адрес", ok: true } : { label: "нет адреса", ok: false });
+  items.push((source.phone ?? "").trim() ? { label: "Телефон", ok: true } : { label: "нет телефона", ok: false });
   if (!source.upd_type) items.push({ label: "тип УПД не выбран", ok: false });
   else if (source.upd_type === "БЕЗ УПД") items.push({ label: "Без УПД", ok: true });
   else {
@@ -199,11 +199,11 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   // Скан или файл УПД сразу кладёт документ в отправку (версия растёт), поэтому окно ведёт свою копию отправки.
   const [shipment, setShipment] = useState<Shipment>(opened);
   const [delivery, setDelivery] = useState<string>(shipment.terms ?? (isPickup(shipment.carrier) ? "САМОВЫВОЗ" : ""));
-  const [carrier, setCarrier] = useState(isPickup(shipment.carrier) ? "" : shipment.carrier);
-  const [point, setPoint] = useState(shipment.shipping_point);
-  const [receiver, setReceiver] = useState(shipment.receiver);
-  const [contact, setContact] = useState(shipment.contact);
-  const [phone, setPhone] = useState(shipment.phone);
+  const [carrier, setCarrier] = useState(isPickup(shipment.carrier) ? "" : shipment.carrier ?? "");
+  const [point, setPoint] = useState(shipment.shipping_point ?? "");
+  const [receiver, setReceiver] = useState(shipment.receiver ?? "");
+  const [contact, setContact] = useState(shipment.contact ?? "");
+  const [phone, setPhone] = useState(shipment.phone ?? "");
   const [warehouseNote, setWarehouseNote] = useState(shipment.note);
   const [updType, setUpdType] = useState<string>(shipment.upd_type ?? "");
   const [updNumber, setUpdNumber] = useState(shipment.upd_number);
@@ -271,15 +271,15 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
     try {
       let current = shipment;
       const head: Record<string, unknown> = {};
-      const wantedCarrier = pickup ? PICKUP_CARRIER : carrier.trim();
+      const wantedCarrier = pickup ? PICKUP_CARRIER : (carrier ?? "").trim();
       if (canEditHead) {
-        if (receiver.trim() !== shipment.receiver.trim()) head.receiver = receiver.trim();
-        if (contact.trim() !== shipment.contact.trim()) head.contact = contact.trim();
-        if (phone.trim() !== shipment.phone.trim()) head.phone = phone.trim();
+        if (receiver.trim() !== (shipment.receiver ?? "").trim()) head.receiver = receiver.trim();
+        if (contact.trim() !== (shipment.contact ?? "").trim()) head.contact = contact.trim();
+        if (phone.trim() !== (shipment.phone ?? "").trim()) head.phone = phone.trim();
         if (warehouseNote.trim() !== shipment.note.trim()) head.note = warehouseNote.trim();
         if (delivery && delivery !== shipment.terms) head.terms = delivery;
-        if (delivery && wantedCarrier !== shipment.carrier.trim()) head.carrier = wantedCarrier;
-        if (!shipped && !pickup && point.trim() !== shipment.shipping_point.trim()) head.shipping_point = point.trim();
+        if (delivery && wantedCarrier !== (shipment.carrier ?? "").trim()) head.carrier = wantedCarrier;
+        if (!shipped && !pickup && (point ?? "").trim() !== (shipment.shipping_point ?? "").trim()) head.shipping_point = point.trim();
       }
       let warnings: string[] = [];
       if (Object.keys(head).length) { const answer = await shippingApi.head(shipment.id, { version: current.version, ...head }); current = answer.shipment; warnings = answer.warnings ?? []; }
@@ -377,8 +377,8 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
           setSaving(true); setError(""); setDeliveryNotice("");
           try {
             const { shipment: refreshed } = await shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true });
-            setShipment(refreshed); setReceiver(refreshed.receiver); setContact(refreshed.contact); setPhone(refreshed.phone); setPoint(refreshed.shipping_point);
-            setDelivery(refreshed.terms ?? ""); setCarrier(isPickup(refreshed.carrier) ? "" : refreshed.carrier); setUpdType(refreshed.upd_type ?? "");
+            setShipment(refreshed); setReceiver(refreshed.receiver ?? ""); setContact(refreshed.contact ?? ""); setPhone(refreshed.phone ?? ""); setPoint(refreshed.shipping_point ?? "");
+            setDelivery(refreshed.terms ?? ""); setCarrier(isPickup(refreshed.carrier) ? "" : refreshed.carrier ?? ""); setUpdType(refreshed.upd_type ?? "");
             setDeliveryNotice("Доставка обновлена. Перепечатайте этикетки и документы.");
             await onSaved();
           } catch (reason) { setError(failureText(reason, "Не удалось обновить доставку КБ")); }

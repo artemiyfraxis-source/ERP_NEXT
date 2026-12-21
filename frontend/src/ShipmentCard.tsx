@@ -179,7 +179,7 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
   shipment: DispatchShipment; rights: CardRights; busy: string; mutate: Mutate; openData: () => void;
 }) {
   const { canManage, canWarehouse, canEdit, canUnship } = rights;
-  const [documents, setDocuments] = useState({ upd_type: shipment.inherited.includes("upd_type") ? "" : shipment.upd_type ?? "", upd_number: shipment.upd_number, upd_date: shipment.upd_date ?? "", track_number: shipment.track_number });
+  const [documents, setDocuments] = useState({ upd_type: shipment.inherited.includes("upd_type") ? "" : shipment.upd_type ?? "", upd_number: shipment.upd_number, upd_date: shipment.upd_date ?? "", track_number: shipment.track_number ?? "" });
   const [requested, setRequested] = useState<Record<string, string>>({});
   const [requestedProblems, setRequestedProblems] = useState<Record<string, string>>({});
   const [layout, setLayout] = useState(false);
@@ -233,12 +233,12 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
   const documentsActions = (canEdit && open) || (canWarehouse && onlyUpdBlocks(shipment));
   const extraActions = (canEdit && got && (active || Boolean(shipment.pl_number && shipment.status === "Отгружена"))) || (canEdit && open) || (canUnship && shipped) || (canManage && active);
   const trackOpen = readyForTrack(shipment) || Boolean(shipment.track_number);
-  const trackError = documents.track_number.trim() && documents.track_number.trim() !== shipment.track_number ? trackProblem(documents.track_number) : "";
+  const trackError = documents.track_number.trim() && documents.track_number.trim() !== (shipment.track_number ?? "") ? trackProblem(documents.track_number) : "";
   return <article className={`ship-card${shipment.status === "Отменена" ? " cancelled" : ""}`} aria-label={`Отправка ${shipmentTitle(shipment)}`}>
     <div className="ship-card-head">
       <strong>{shipmentTitle(shipment)}</strong><ShipStatus status={shipment.status} />
       <span>{formatDay(shipmentDay(shipment))} · {shipmentDateKind(shipment)}</span>
-      <span>{shipment.shipping_point.trim() ? destination({ ...shipment, receiver: shipment.receiver || shipment.customer })
+      <span>{(shipment.shipping_point ?? "").trim() ? destination({ ...shipment, receiver: shipment.receiver || shipment.customer })
         : <><span className={["Новая", "Собрана"].includes(shipment.status) ? "muted" : "tone-danger"}>адрес не указан</span>{` · ${shipment.receiver || shipment.customer}`}</>}</span>
       {shipment.deadline && <span>срок <Due day={shipment.deadline} late={overdue(shipment)} since={shipment.created_at} /></span>}
       {shipment.pl_number && <span className="muted">{shipment.pl_number} · {shipment.dn_number}</span>}
@@ -277,7 +277,7 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
           <label>Трек-номер<input aria-label={`Трек-номер ${shipmentTitle(shipment)}`} disabled={!trackOpen} title={trackOpen ? undefined : "Трек вносится, когда есть УПД и ТК"} value={documents.track_number} aria-invalid={trackError ? true : undefined}
             onChange={(event) => setDocuments({ ...documents, track_number: event.target.value })} onBlur={() => setDocuments({ ...documents, track_number: canonicalTrack(documents.track_number) ?? documents.track_number.trim() })} />
             {trackError && <span className="field-error tone-danger" role="alert">{trackError}</span>}
-            {!trackError && documents.track_number.trim() !== shipment.track_number && trackWarning(documents.track_number) && <span className="field-error tone-warn" role="status">{trackWarning(documents.track_number)}</span>}</label>
+            {!trackError && documents.track_number.trim() !== (shipment.track_number ?? "") && trackWarning(documents.track_number) && <span className="field-error tone-warn" role="status">{trackWarning(documents.track_number)}</span>}</label>
         </div>}
         <div className="ship-actions">
           {canEdit && open && !withoutUpd(shipment) && <label className="secondary file-button">Загрузить УПД<input type="file" accept=".pdf,image/*" aria-label={`Загрузить УПД ${shipmentTitle(shipment)}`} hidden onChange={(event) => { uploadUpd(event.target.files?.[0]); event.target.value = ""; }} /></label>}
@@ -425,7 +425,7 @@ export function ShipmentHead({ shipment, busy, mutate }: {
   };
   // ТК выбирается из списка, условия выводятся из него и уходят в той же правке (владелец 22.10).
   const changeCarrier = (carrier: string) => {
-    if (carrier === shipment.carrier.trim()) return;
+    if (carrier === (shipment.carrier ?? "").trim()) return;
     const terms = termsFor(carrier);
     void mutate(`head:${shipment.id}:carrier`, () => shippingApi.head(shipment.id, { version: shipment.version, carrier, ...(terms && terms !== shipment.terms ? { terms } : {}) }), "Отправка сохранена");
   };

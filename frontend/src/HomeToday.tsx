@@ -13,7 +13,7 @@ import "./homeToday.css";
 /* Главная «Сегодня» (RD5a, макеты 01-home-today, 01b-…-operator-tablet, 05-home-proposal прохода 09.12.2026): вместо
    плиток блоков — «Мои дела»: строка на то, что ждёт этого человека (сколько, ближайшая дата, что именно, действие),
    строки — от `GET /api/today` по правам; у монтажника сверху его операции на сегодня (`GET /api/production/my`).
-   Справа — последние уведомления и «Быстрый переход» на экраны своей работы. */
+   Справа — последние уведомления; «Быстрый переход» убран (09.12/21.12: повторял меню «Моя работа»). */
 
 export interface TodayRow {
   key: string;
@@ -48,7 +48,10 @@ export function todayLine(serverDay: string): string {
   return `${WEEKDAYS[day.getDay()]}, ${String(day.getDate()).padStart(2, "0")}.${String(day.getMonth() + 1).padStart(2, "0")}.${day.getFullYear()}`;
 }
 
+/** `count` — сколько дел (строк) в группе: заявки, ЭТК и проекты — разные единицы, их числа не складываются. */
 export interface DeedGroup { title: string; count: number; rows: TodayRow[] }
+
+export const DEEDS = (count: number) => countLabel(count, ["дело", "дела", "дел"]);
 
 /** Дела с работой — по группам, группы по ближайшей дате (без даты — в конце, порядок сервера); пустые — отдельно. */
 export function deedGroups(rows: TodayRow[]): { groups: DeedGroup[]; empty: string[] } {
@@ -56,7 +59,7 @@ export function deedGroups(rows: TodayRow[]): { groups: DeedGroup[]; empty: stri
   for (const row of rows) {
     if (row.count <= 0) continue;
     const group = groups.get(row.group) ?? { title: row.group, count: 0, rows: [] };
-    group.count += row.count;
+    group.count += 1;
     group.rows.push(row);
     groups.set(row.group, group);
   }
@@ -186,21 +189,31 @@ export function planWindow(start: string, finish: string | null | undefined): st
   return from.slice(0, 5) === to.slice(0, 5) ? `${from}–${formatServerClock(finish)}` : `${from} – ${to}`;
 }
 
-function OperationCard({ item, openEtk }: { item: MyOperation; openEtk: () => void }) {
+/** На сколько дней просрочен план: конец плана раньше начала дня цеха (`serverDay`); 0 — не просрочен. */
+export function overdueDays(finish: string | null | undefined, serverDay: string): number {
+  const end = parseServerTime(finish);
+  if (!end) return 0;
+  const dayStart = moscowDayEnd(serverDay).getTime() - 86_400_000;
+  return end.getTime() >= dayStart ? 0 : Math.ceil((dayStart - end.getTime()) / 86_400_000);
+}
+
+function OperationCard({ item, openEtk, serverDay }: { item: MyOperation; openEtk: () => void; serverDay: string }) {
   const { task, operation } = item;
   const running = operation.state === "в работе";
   const readiness = operation.readiness;
   const ready = running || readiness?.state === "ready" || readiness?.state === "assembly" || (!readiness && operation.first);
   const start = planStart(item), finish = planFinish(item);
   const plan = start ? `план ${planWindow(start, finish)}` : "без плана";
+  const late = overdueDays(finish ?? start, serverDay);
   const where = [task.project, task.item ? `КБ${task.item.replace(/^КБ/i, "")}` : "", task.name, task.number, plan].filter(Boolean).join(" · ");
   const waits = readiness?.state === "waiting_stage" ? `Ждёт этап ${readiness.source_position ?? ""}`.trim()
     : readiness?.state === "waiting_master" ? "Ждёт мастера" : "Ждёт входа";
   return <article className={ready ? "home-op" : "home-op waiting"}>
     <div className="home-op-text">
       <h3>{operation.stage}</h3>
-      <p className="home-op-where">{where}</p>
-      {readiness?.text && <p className="home-op-state">{readiness.text}</p>}
+      <p className="home-op-where">{where}{late > 0 && <> · <span className="tone-danger">просрочено на {countLabel(late, ["день", "дня", "дней"])}</span></>}</p>
+      {/* Ожидание названо кнопкой, работа уже идёт — подсказки «можно начинать» там не нужно. */}
+      {readiness?.text && !running && readiness.state !== "waiting_stage" && <p className="home-op-state">{readiness.text}</p>}
     </div>
     <div className="home-op-actions">
       <button type="button" className="secondary" onClick={openEtk}>ЭТК</button>
@@ -229,7 +242,7 @@ function MyOperations({ principal, own, serverDay }: { principal: Principal; own
     {load.state === "loading" && <div className="empty">Загрузка операций…</div>}
     {load.state === "error" && <div className="error-banner" role="status">{load.error}</div>}
     {today && !today.open.length && <div className="panel home-ops-empty">На сегодня операций нет — следующие назначит мастер.</div>}
-    {today?.open.map((item) => <OperationCard key={`${item.task.id}:${item.operation.id}`} item={item} openEtk={() => setEtk(item)} />)}
+    {today?.open.map((item) => <OperationCard key={`${item.task.id}:${item.operation.id}`} item={item} openEtk={() => setEtk(item)} serverDay={serverDay} />)}
     {today && <p className="home-ops-foot">
       {today.done ? `Выполнено: ${today.done} · ` : ""}
       <button type="button" className="link-button" onClick={() => openPlace("myops")}>все мои операции — в «Задания» →</button>
@@ -252,7 +265,7 @@ function DeedRows({ groups, urgent }: { groups: DeedGroup[]; urgent?: string }) 
   return <table className="home-deeds-table">
     <thead><tr><th scope="col">Что сделать</th><th scope="col" className="num">Сколько</th><th scope="col">Срок</th><th scope="col">Что именно</th><th scope="col"><span className="visually-hidden-text">Действие</span></th></tr></thead>
     {groups.map((group) => <tbody key={group.title}>
-      <tr className="home-group"><th scope="rowgroup" colSpan={5}>{group.title} · {group.count}</th></tr>
+      <tr className="home-group"><th scope="rowgroup" colSpan={5}>{group.title} · {DEEDS(group.count)}</th></tr>
       {group.rows.map((row) => <tr key={row.key} className="home-deed" onClick={() => openRow(row)}>
         <td className="home-deed-label">{row.label}</td>
         <td className="num">{countLabel(row.count, row.forms)}</td>
@@ -272,7 +285,7 @@ function Deeds({ load, help, pending, laterError }: { load: Load<TodayRow[]>; he
   const urgent = view?.groups[0]?.rows[0]?.key;
   return <section className="panel home-deeds" aria-labelledby="home-deeds-title">
     <header className="home-panel-head">
-      <h2 id="home-deeds-title">Мои дела {view && total > 0 && <span className="home-count">{total}</span>}</h2>
+      <h2 id="home-deeds-title">Мои дела {view && total > 0 && <span className="home-count">{DEEDS(total)}</span>}</h2>
       {view && view.groups.length > 1 && <span className="muted">сначала то, что нужно раньше</span>}
     </header>
     {load.state === "loading" && <div className="empty">Загрузка…</div>}
@@ -331,25 +344,12 @@ function Notifications() {
   </section>;
 }
 
-function QuickLinks({ items, open }: { items: NavItem[]; open: (item: NavItem) => void }) {
-  if (!items.length) return null;
-  return <section className="panel home-quick" aria-labelledby="home-quick-title">
-    <header className="home-panel-head"><h2 id="home-quick-title">Быстрый переход</h2></header>
-    <div className="home-quick-list">
-      {items.map((item) => <button type="button" key={item.tab ? `${item.id}:${item.tab}` : item.id} className="home-quick-item" onClick={() => open(item)}>
-        <span>{item.label}</span>{item.sub && <small>{item.sub}</small>}
-      </button>)}
-    </div>
-  </section>;
-}
-
-export function HomeToday({ principal, workItems, capabilities, open, showNotifications, today }: {
+export function HomeToday({ principal, workItems, capabilities, showNotifications, today }: {
   principal: Principal;
-  /** Экраны своей работы («Моя работа» меню) — «Быстрый переход». */
+  /** Экраны своей работы («Моя работа» меню): по ним отбираются дела. */
   workItems: NavItem[];
   /** Те же возможности, что у меню: «Могу помочь» и меню не расходятся. */
   capabilities?: NavCapabilities;
-  open: (item: NavItem) => void;
   showNotifications: boolean;
   today: Load<TodayData>;
 }) {
@@ -380,7 +380,6 @@ export function HomeToday({ principal, workItems, capabilities, open, showNotifi
       </div>
       <aside className="home-side">
         {showNotifications && <Notifications />}
-        <QuickLinks items={workItems} open={open} />
       </aside>
     </div>
   </section>;
