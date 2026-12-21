@@ -25,7 +25,7 @@ describe("разделка коакса: каждая сторона назва�
 
   it("один кабель, над каждым концом только сторона и тип разъёма", () => {
     expect(sketch).toContain("А — SMA-Male");
-    expect(sketch).toContain("В — SMA-Female bulkhead");
+    expect(sketch).toContain("Б — SMA-Female bulkhead");
     const titles = [...sketch.matchAll(/data-coax-title/g)];
     expect(titles).toHaveLength(2);
     expect(sketch.match(/<svg /g)).toHaveLength(1);
@@ -56,7 +56,7 @@ describe("ПФ коаксиальной сборки: компактное со�
   it("ПФ «Кабель с центральным контактом»: конец кабеля, штырь у вилки и гнездо у розетки", () => {
     const a = art("Кабель с центральным контактом, сторона А"), b = art("Кабель с центральным контактом, сторона В");
     expect(texts(a)).toEqual(expect.arrayContaining(["сторона А · SMA-Male", "штырь припаян на жиле"]));
-    expect(texts(b)).toEqual(expect.arrayContaining(["сторона В · SMA-Female bulkhead", "гнездо припаяно на жиле"]));
+    expect(texts(b)).toEqual(expect.arrayContaining(["сторона Б · SMA-Female bulkhead", "гнездо припаяно на жиле"]));
     expect(a).toContain('data-state="pin"');
     expect(b).toContain('data-state="socket"');
     expect(b).not.toContain('data-part="pin-tip"');
@@ -71,13 +71,13 @@ describe("ПФ коаксиальной сборки: компактное со�
     expect(a).toMatch(/data-part="tube" data-state="loose"/);
     expect(a).not.toMatch(/data-state="(crimped|shrunk)"/);
     expect(texts(a).join(" ")).toContain("гильза надета, не обжата");
-    expect(texts(b)).toContain("сторона В · SMA-Female bulkhead");
+    expect(texts(b)).toContain("сторона Б · SMA-Female bulkhead");
     expect(Math.min(...sizes(a), ...sizes(b))).toBeGreaterThanOrEqual(10);
   });
 
   it("изделие: концы «А»/«В» метками, полные названия в табличке, ТУТ усажены, L по названию 275 мм", () => {
     const svg = art("Кабельная сборка");
-    expect(texts(svg)).toEqual(expect.arrayContaining(["А", "В", "L = 275 мм"]));
+    expect(texts(svg)).toEqual(expect.arrayContaining(["А", "Б", "L = 275 мм"]));
     expect(texts(svg).join(" ")).toContain("SMA-Male (вилка) · SMA-C174P");
     expect(texts(svg).join(" ")).toContain("SMA-Female bulkhead (розетка) · SMA-C316F");
     expect(svg.match(/data-part="tube" data-state="shrunk"/g)).toHaveLength(2);
@@ -105,7 +105,7 @@ describe("эскизы операций «Надеть» и «Монтаж ко�
   it.each([["ТУТ", tube, "tube", "Надеть: ТУТ 4/2мм, черная × 2"], ["втулка", sleeve, "sleeve", "Надеть: втулка экрана × 2"]])(
     "%s: оба разделанных конца без контакта, знак разрыва, стрелка со свободного конца", (_name, operation, part, title) => {
       const svg = etkFigure(operation);
-      expect(texts(svg)).toEqual(expect.arrayContaining([title, "Сторона А — SMA-Male (вилка)", "Сторона В — SMA-Female bulkhead (розетка)",
+      expect(texts(svg)).toEqual(expect.arrayContaining([title, "Сторона А — SMA-Male (вилка)", "Сторона Б — SMA-Female bulkhead (розетка)",
         "жила", "оплётка", "диэлектрик", "надвинуть со свободного конца"]));
       expect(svg).not.toContain("контакт, припой");
       expect(svg).not.toContain('data-part="contact"');
@@ -136,7 +136,7 @@ describe("эскизы операций «Надеть» и «Монтаж ко�
     expect(b).toMatch(/data-part="contact" data-state="socket"/);
     expect(texts(a)).toEqual(expect.arrayContaining(["Сторона А — SMA-Male (вилка), SMA-C174P", "накидная гайка", "изолятор", "штырь", "оплётка",
       "Корпус надвинуть до упора: контакт зафиксирован в изоляторе", "Разрез SMA, без масштаба"]));
-    expect(texts(b)).toEqual(expect.arrayContaining(["Сторона В — SMA-Female bulkhead (розетка), SMA-C316F", "корпус с резьбой", "изолятор", "гнездо"]));
+    expect(texts(b)).toEqual(expect.arrayContaining(["Сторона Б — SMA-Female bulkhead (розетка), SMA-C316F", "корпус с резьбой", "изолятор", "гнездо"]));
     expect(a).not.toMatch(/расправлена по хвостовику|stroke-dasharray/);
     expect(Math.min(...sizes(a), ...sizes(b))).toBeGreaterThanOrEqual(12);
   });

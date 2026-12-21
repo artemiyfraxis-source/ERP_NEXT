@@ -1,5 +1,5 @@
-/* Лист ТК «У станка» (EtkOperationStation.tsx, макет TC-MOCK А.1/А.3): читается с 60–70 см. На 27" слева рисунок, числа
-   и присоединения, справа шаги, проверки и «Сдать»; уже ~1400 px — одна колонка в том же порядке. */
+/* Лист ТК «У станка» (EtkOperationStation.tsx): читается с 60–70 см. Числа операции — в шапке. На 27" слева Вход, Оснастка,
+   Ход, Дефекты, справа Эскиз и Результат; уже ~1400 px — одна колонка в том же порядке (erp-screens §6). */
 .etk-st { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 0; border: 0; background: none; font-size: 14px; }
 .etk-st-head { display: flex; align-items: flex-start; gap: 12px; }
 .etk-st-head .operation-number { flex: none; width: 34px; height: 34px; font-size: 16px; }
@@ -10,6 +10,21 @@
 .etk-st-sub .tr-edited { color: var(--tone-warn); }
 .etk-st-sub .etk-op-archived { color: var(--tone-warn); }
 .etk-st-actions { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: 8px; }
+
+/* Числа операции в шапке (ETK-MACHINE, 22.12.2026): то, ради чего подошли к листу, — крупно, по концам А и Б. Подпись
+   мелко и приглушённо, значение 17 px жирным с табличными цифрами; буква конца — в круге тех же цветов, что номер операции. */
+.etk-st-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.etk-st-chip-group { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; min-width: 0; padding: 5px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.etk-st-chip-end { display: grid; place-items: center; min-width: 34px; padding: 0 6px; border-radius: 8px; background: var(--bg-teal-11); color: var(--fg-teal-6); font-size: 18px; font-weight: 800; }
+.etk-st-chip { display: grid; align-content: center; min-width: 0; padding: 3px 10px; border-radius: 8px; background: var(--accent); }
+.etk-st-chip > span { color: var(--muted-foreground); font-size: 12px; line-height: 1.25; }
+.etk-st-chip > b { font-size: 17px; font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.etk-st-chip .etk-st-typical { margin-left: 6px; vertical-align: 2px; }
+.etk-st-chip-calc { box-shadow: inset 3px 0 0 var(--warn-border); background: var(--warn-soft); }
+/* Раздел СТО в листе («Эскиз»): подпись мелко над своими блоками; пустой раздел не показывается. */
+.etk-st-part { display: grid; gap: 10px; min-width: 0; }
+.etk-st-part-h { margin: 0; color: var(--muted-foreground); font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.etk-st-part:not(:has(> :not(.etk-st-part-h))) { display: none; }
 
 .etk-st-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
 .etk-st-main, .etk-st-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; align-content: start; }

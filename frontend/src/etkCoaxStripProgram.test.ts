@@ -52,7 +52,7 @@ it("updates a stored asymmetric cut in screen and print without changing its sou
   expect(sketch).not.toContain("готовое изделие");
   expect(sketch).toContain("Длина реза = 10055 мм");
   expect(sketch).toContain("А — FAKRA-Male bulkhead (тип Z)");
-  expect(sketch).toContain("В — FAKRA-Female (тип Z)");
+  expect(sketch).toContain("Б — FAKRA-Female (тип Z)");
   expect(printed).not.toMatch(/Источник:|Исходные размеры|Контроль разделки|rev.B|X =/);
   const conductors = [...sketch.matchAll(/data-band="conductor" x="([^"]+)"[^>]*width="([^"]+)"/g)];
   expect(conductors).toHaveLength(2);

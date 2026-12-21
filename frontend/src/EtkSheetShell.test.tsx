@@ -320,7 +320,7 @@ describe("заголовки ПФ накопительных названий и
     const route: EtkRoute = { source: "derived", final: "b1", blocks: [block("b1", "Жгут", [1, 2], true)], edges: [] };
     const groups = etkTocGroups(route, [{ position: 1, side: "A" }, { position: 2, side: "B" }, { position: 3, side: "A" }], (item) => (item.position === 3 ? "Резка" : "Пайка разъёма X1…X10 — TS-1"));
     const titles = groups.flatMap((group) => group.items.map((item) => item.title));
-    expect(titles).toEqual(["Пайка разъёма X1…X10 — TS-1 (сторона А)", "Пайка разъёма X1…X10 — TS-1 (сторона В)", "Резка"]);
+    expect(titles).toEqual(["Пайка разъёма X1…X10 — TS-1 (сторона А)", "Пайка разъёма X1…X10 — TS-1 (сторона Б)", "Резка"]);
   });
   it("число вкладки — отдельным элементом с отступом, не текстовым пробелом", () => {
     const { container } = render(<EtkTabs prefix="t" value="ops" onChange={() => undefined} tabs={[{ id: "ops", label: "Операции", count: 16 } as never]} />);

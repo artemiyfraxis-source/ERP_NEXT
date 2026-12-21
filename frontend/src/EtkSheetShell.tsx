@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { etkEndLetter, etkEndText } from "./etkEndLetter";
 import type { ProjectTechcard } from "./api";
 import { etkPfGroups, type EtkPfOperation } from "./etkRoute";
 import { etkLabelObject } from "./etkSheetModel";
@@ -108,11 +109,12 @@ export function EtkWindowHead({ card, close, children }: {
   </header>;
 }
 
-/** Нижняя полоса листа (макет): слева ревизия и что в ней изменено, справа печать. `title` — полная строка ревизии. */
+/** Нижняя полоса листа (макет): слева действия с документом (`left`: «Пересобрать») и ревизия с тем, что в ней изменено,
+ *  справа печать — пересборка не стоит рядом с кнопками печати (ETK-MACHINE). `title` — полная строка ревизии. */
 export function EtkSheetFooter({ info, title, left, hidden, children }: { info: string; title?: string; left?: ReactNode; hidden?: boolean; children?: ReactNode }) {
   return <footer className="etk-sheet-footer" hidden={hidden}>
+    {left && <span className="etk-sheet-footer-left">{left}</span>}
     <span className="etk-sheet-footer-info muted" title={title}>{info}</span>
-    {left}
     <span className="etk-sheet-footer-acts">{children}</span>
   </footer>;
 }
@@ -208,27 +210,29 @@ function etkPfDistinct(name: string, short: string): string {
  *  блоков схемы не теряются — в конце, без заголовка. */
 export function etkTocGroups<T extends { position?: number; side?: unknown }>(route: Parameters<typeof etkPfGroups>[0], list: T[],
   title: (item: T, index: number) => string, sub?: (item: T) => string, full?: (item: T, index: number) => string): EtkTocGroup[] {
-  const titles = list.map((entry, index) => title(entry, index));
+  // Названия операций и ПФ пишет генератор: буква конца на листе — «А» / «Б» (etkEndText), как в шапке операции.
+  const titles = list.map((entry, index) => etkEndText(title(entry, index)));
   // Две операции с одним названием («Пайка разъёма X1…X10 — TS-1» ×2) различает сторона, если она есть в данных операции.
   const sideTitle = (index: number) => {
-    const side = list[index].side === "A" ? "А" : list[index].side === "B" ? "В" : "";
+    const side = etkEndLetter(list[index].side);
     return side && !/сторон/i.test(titles[index]) && titles.filter((other) => other === titles[index]).length > 1 ? `${titles[index]} (сторона ${side})` : titles[index];
   };
   const item = (index: number): EtkTocItem => ({
     index, number: list[index].position || index + 1,
-    title: sideTitle(index), sub: sub?.(list[index]) || undefined, full: full?.(list[index], index),
+    title: sideTitle(index), sub: sub?.(list[index]) || undefined, full: full ? etkEndText(full(list[index], index)) : undefined,
   });
   const groups = etkPfGroups(route, list as unknown as EtkPfOperation[]);
   if (!groups.length) return [{ key: "all", heading: "", items: list.map((_, index) => item(index)) }];
   const placed = new Set<number>();
   // Заголовки ПФ с одинаковой короткой частью («ПФ 1.1 · Резка + зачистка» ×4) сохраняют предмет полного названия («— X1»).
-  const shorts = groups.map((group) => etkPfShortName(group.name ?? ""));
+  const shorts = groups.map((group) => etkPfShortName(etkEndText(group.name ?? "")));
   const result = groups.map((group, at): EtkTocGroup => {
     const items = group.ops.filter((position) => position >= 1 && position <= list.length && !placed.has(position))
       .map((position) => { placed.add(position); return item(position - 1); });
-    const full = `ПФ ${group.label}${group.name ? ` · ${group.name}` : ""}`.trim();
-    const object = group.name && shorts.filter((short) => short === shorts[at]).length > 1 ? etkPfDistinct(group.name, shorts[at]) : "";
-    const heading = `ПФ ${group.label}${group.name ? ` · ${shorts[at]}${object ? ` — ${object}` : ""}` : ""}`.trim();
+    const name = etkEndText(group.name ?? "");
+    const full = `ПФ ${group.label}${name ? ` · ${name}` : ""}`.trim();
+    const object = name && shorts.filter((short) => short === shorts[at]).length > 1 ? etkPfDistinct(name, shorts[at]) : "";
+    const heading = `ПФ ${group.label}${name ? ` · ${shorts[at]}${object ? ` — ${object}` : ""}` : ""}`.trim();
     return { key: group.key, heading, headingFull: heading === full ? undefined : full, items };
   }).filter((group) => group.items.length);
   const rest = list.map((_, index) => index).filter((index) => !placed.has(index + 1));

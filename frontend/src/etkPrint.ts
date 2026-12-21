@@ -18,6 +18,7 @@ import { formatDateTime, formatNumber, unitLabel } from "./format";
 import { etkCardSourceNote } from "./etkCardSource";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { etkTitle } from "./etkDocOps";
+import { ETK_END_B, etkCardText, etkEndText } from "./etkEndLetter";
 import { ARCHIVED_OPERATION_MARK, isArchivedOperation } from "./archivedRefs";
 import { etkConnectorName, etkConnectorText } from "./etkEndpoint";
 import { etkPartSource, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, etkRouteOf, etkSemiSource, formatTimeBasis, opNumber, type EtkPfRow } from "./etkRoute";
@@ -50,7 +51,8 @@ function object(value: unknown): Row {
 
 /** SUPPLYMAP etkUnwrap_ keeps the text; the safety heading stays in print (only the screen folds it). */
 export function etkOperationTitle(operation: Row): string {
-  return etkTitle(operation);
+  // Буква конца — «А» / «Б», как на экране листа (etkEndText, ETK-MACHINE).
+  return etkEndText(etkTitle(operation));
 }
 
 /** Обозначение документа: титул — «ТК.<проект>.<КБ>», лист операции — «ТК.<проект>.<КБ>.<NN>» (NN — номер операции в
@@ -76,7 +78,7 @@ function paramsTable(operation: Row): PrintBlock[] {
   const params = etkParams(operation);
   const left = params.sides.find((side) => side.end === "A"), right = params.sides.find((side) => side.end === "B");
   const columns = [left && { title: "СТОРОНА А", items: left.items }, { title: "ОБЩИЕ", items: params.common },
-    right && { title: "СТОРОНА В", items: right.items }].filter((column) => column && column.items.length) as Array<{ title: string; items: EtkParam[] }>;
+    right && { title: `СТОРОНА ${ETK_END_B}`, items: right.items }].filter((column) => column && column.items.length) as Array<{ title: string; items: EtkParam[] }>;
   if (!columns.length) return [];
   const height = Math.max(...columns.map((column) => column.items.length));
   return [{ table: { columns: columns.map((column) => column.title), rows: Array.from({ length: height }, (_, row) =>
@@ -170,12 +172,12 @@ function pfTable(route: EtkRoute | null, operations: Row[], batch: number): Prin
   return [{ heading: `Полуфабрикаты — количества и время на партию ЭТК ${batch} шт` }, { table: {
     columns: ["ПФ", "Операции", "Вход", "Выход"],
     rows: groups.map((group) => [
-      [`ПФ ${group.label}${group.final ? " · изделие" : ""}`, group.name, formatTimeBasis(group.minutes, group.unknownOperations, { after: "на партию" })].filter(Boolean).join("\n"),
+      [`ПФ ${group.label}${group.final ? " · изделие" : ""}`, etkEndText(group.name), formatTimeBasis(group.minutes, group.unknownOperations, { after: "на партию" })].filter(Boolean).join("\n"),
       group.ops.map((position) => `${opNumber(Number(operations[position - 1]?.position) || position)} ${operations[position - 1] ? etkOperationTitle(operations[position - 1]) : ""}`.trim()).join("\n"),
-      [...(inputs.get(group.key) ?? []).map((input) => `ПФ ${input.label}: ${input.text}${input.times ? ` ${input.times}` : ""}`),
+      [...(inputs.get(group.key) ?? []).map((input) => `ПФ ${input.label}: ${etkEndText(input.text)}${input.times ? ` ${input.times}` : ""}`),
         ...group.components.map((row) => [row.art || row.name || "", pfQty(row)].filter(Boolean).join(" — "))].join("\n"),
       // Выход — все строки результата одной суммой (как на схеме), не первая строка с чужим количеством (techcards2:TC-08).
-      (({ name, qty }) => [name, qty].filter(Boolean).join(" — "))(etkPfOutput(group, need.get(group.key) ?? 0)),
+      (({ name, qty }) => [etkEndText(name), qty].filter(Boolean).join(" — "))(etkPfOutput(group, need.get(group.key) ?? 0)),
     ]),
   } }];
 }
@@ -211,7 +213,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
   const archivedMark = (operation: Row) => (isArchivedOperation(operation, archived) ? ` (${ARCHIVED_OPERATION_MARK})` : "");
   const document = object(card.document);
   // Разъём операции — обозначением и артикулом; служебный перечень концов сборщика в печать не идёт.
-  const connectorOf = (operation: Row) => (text(operation.connector_article).trim() ? etkConnectorName(document, operation) : etkConnectorText(operation));
+  const connectorOf = (operation: Row) => etkEndText(text(operation.connector_article).trim() ? etkConnectorName(document, operation) : etkConnectorText(operation));
   const kit = printKit(card);
   const revision = card.revision || 1;
   const operations = withCoreColors(rows(document.operations), document);
@@ -277,7 +279,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
     ]);
     // «Что взять»: полуфабрикат — то же название, что в «Результате» прошлой операции, и откуда его брать.
     const semiFrom = etkSemiSource(route, Number(operation.position) || index + 1);
-    const semis = numbered(rows(operation.semis), (item) => [text(item.name), text(item.norm), "", unitLabel(text(item.unit)), semiFrom]);
+    const semis = numbered(rows(operation.semis), (item) => [etkEndText(text(item.name)), text(item.norm), "", unitLabel(text(item.unit)), semiFrom]);
     const markRows = etkMarkRows(operation) as Row[];
     const withLength = markRows.some((mark) => text(mark.length));
     const labels = serial ? markLabelsTable(markRows, serial) : null;
@@ -290,15 +292,16 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
     ]);
     // Допуска нет в данных («длина не задана») — со знаком внимания, как «нет данных» у высоты обжима.
     // Допуск — строка на значение («Сторона В: 2–3 мм», «± 10 °C»), как колонка допусков на экране.
+    const cardText = etkCardText(operation);
     const steps = rows(opCard.steps).map((step) => {
-      const tolerance = etkToleranceLines(step.tolerance).map((line) => (line.label ? `${line.label}: ${line.value}` : line.value)).join("\n");
-      return [text(step.kind), text(step.number), text(step.text), /не задан/i.test(tolerance) ? `⚠ ${tolerance}` : tolerance];
+      const tolerance = etkToleranceLines(cardText(text(step.tolerance))).map((line) => (line.label ? `${line.label}: ${line.value}` : line.value)).join("\n");
+      return [text(step.kind), text(step.number), cardText(text(step.text)), /не задан/i.test(tolerance) ? `⚠ ${tolerance}` : tolerance];
     });
     const defects = text(opCard.defects);
     const figure = etkFigure(operation, etkFigBatch(document), etkFigContext(document, operation, etkFigBatch(document))) + sketchImg(sketches[operationKeyOf(operation)]);
     const labelResult = etkLabelResult(operation, serial);
-    const result = numbered(labelResult ? [labelResult] : rows(operation.result), (item) => [text(item.name), text(item.norm), "", unitLabel(text(item.unit))]);
-    const time = numbered(etkTimeRows(operation), (item) => [labelResult && rows(operation.result).some((row) => row.name === item.name) ? labelResult.name : text(item.name), timeNorm(item.norm), ""]);
+    const result = numbered(labelResult ? [labelResult] : rows(operation.result), (item) => [etkEndText(text(item.name)), text(item.norm), "", unitLabel(text(item.unit))]);
+    const time = numbered(etkTimeRows(operation), (item) => [labelResult && rows(operation.result).some((row) => row.name === item.name) ? labelResult.name : etkEndText(text(item.name)), timeNorm(item.norm), ""]);
     return {
       title: `Операция ${text(operation.position || index + 1)}. ${etkOperationTitle(operation)}${connectorOf(operation) ? ` — ${connectorOf(operation)}` : ""}${archivedMark(operation)}`,
       subtitle: etkCardSourceNote({ card_source: text(operation.card_source), card_changed_at: text(operation.card_changed_at) }),

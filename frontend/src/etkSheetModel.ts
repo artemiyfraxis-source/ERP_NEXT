@@ -7,6 +7,7 @@ import { crimpText, etkBraidContacts, etkCrimpEnds, etkCutEnds, etkCutLengths, e
 import { etkPfPinRows, etkTitle, type EtkDocOperation } from "./etkDocOps";
 import { etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
 import { etkPfNeed, etkRouteLevels, etkRouteOf, opNumber } from "./etkRoute";
+import { etkEndLetter, etkEndText } from "./etkEndLetter";
 import { formatQty, plural, unitLabel } from "./format";
 
 type Row = Record<string, unknown>;
@@ -36,7 +37,8 @@ function known(value: unknown): string {
   return text && !text.includes(ETK_NOT_SET) ? text : "";
 }
 
-const RU_END: Record<string, string> = { A: "А", B: "В" };
+/** Буква конца на листе — «А» / «Б» (etkEndLetter); ключ не стороны — как есть. */
+const endLetter = (key: string) => etkEndLetter(key) || key;
 
 /** Шаг карты операции, как его хранит ЭТК (`card.steps`). */
 export type EtkStep = {
@@ -193,7 +195,7 @@ function crimpEntries(operation: Row, ends: string[]): EtkCrimpEnd[] {
 }
 
 function endsWord(ends: string[]): string {
-  const names = ends.map((end) => RU_END[end] ?? end);
+  const names = ends.map((end) => endLetter(end));
   return names.length > 1 ? `концы ${names.join(" и ")}` : `конец ${names[0] ?? "А"}`;
 }
 
@@ -345,10 +347,10 @@ function cutDrafts(operation: Row): Draft[] {
     if (end.kind === "none" || end.kind === "crimp") return;
     const value = stripValue(end.len), core = stripValue(end.core);
     if (value) out.push({ text: stripLine({ ends: [upper], labels: [], value }, end.kind === "tin" ? " под лужение" : ""), numeric: true });
-    if (end.core !== undefined && core) out.push({ text: `Зачистить жилы конца ${RU_END[upper]} на ${mmText(core)}`, numeric: true });
+    if (end.core !== undefined && core) out.push({ text: `Зачистить жилы конца ${endLetter(upper)} на ${mmText(core)}`, numeric: true });
   });
   out.push(...crimpDrafts(operation, crimped));
-  const tinned = (["a", "b"] as const).filter((key) => ends[key].kind === "tin").map((key) => RU_END[key.toUpperCase()]);
+  const tinned = (["a", "b"] as const).filter((key) => ends[key].kind === "tin").map((key) => endLetter(key.toUpperCase()));
   if (tinned.length) {
     const solder = solderDraft(operation);
     if (solder) out.push(solder);
@@ -357,7 +359,7 @@ function cutDrafts(operation: Row): Draft[] {
   return out;
 }
 
-/** Ступени разделки коаксиала обоих концов: одинаковые у А и В — одной строкой «концов А и В»; размера нет — «нет в карте». */
+/** Ступени разделки коаксиала обоих концов: одинаковые у А и Б — одной строкой «концов А и Б»; размера нет — «нет в карте». */
 function coaxStepDrafts(strip: Row): Draft[] {
   const layers: Array<[string, string, (up: string) => unknown]> = [
     ["Снять оболочку", "L3", (up) => (up === "A" ? strip.lenA : strip.lenB)],
@@ -368,8 +370,8 @@ function coaxStepDrafts(strip: Row): Draft[] {
   return layers.flatMap(([verb, l, value]) => {
     const values = ends.map((up) => known(value(up)));
     const text = (v: string) => (v ? `${v} мм` : ETK_NOT_SET);
-    if (ends.length === 2 && values[0] === values[1]) return [{ text: `${verb} концов А и В: ${l} ${text(values[0])}`, numeric: !!values[0] }];
-    return ends.map((up, i) => ({ text: `${verb} конца ${RU_END[up]}: ${l} ${text(values[i])}`, numeric: !!values[i] }));
+    if (ends.length === 2 && values[0] === values[1]) return [{ text: `${verb} концов А и Б: ${l} ${text(values[0])}`, numeric: !!values[0] }];
+    return ends.map((up, i) => ({ text: `${verb} конца ${endLetter(up)}: ${l} ${text(values[i])}`, numeric: !!values[i] }));
   });
 }
 
@@ -377,7 +379,7 @@ function stripDrafts(operation: Row): Draft[] {
   const strip = obj(obj(operation.fields).strip), out: Draft[] = [];
   (["a", "b"] as const).forEach((key) => {
     if (!strip[key]) return;
-    const end = RU_END[key.toUpperCase()], jacket = known(key === "a" ? strip.lenA : strip.lenB);
+    const end = endLetter(key.toUpperCase()), jacket = known(key === "a" ? strip.lenA : strip.lenB);
     const coreKey = key === "a" ? "coreA" : "coreB", core = known(strip[coreKey]);
     if (coreKey in strip) {
       if (jacket) out.push({ text: `Снять оболочку с конца ${end} на ${jacket} мм`, numeric: true });
@@ -683,7 +685,7 @@ function pullNorm(operation: Row): EtkNorm {
 function stripNorm(operation: Row): EtkNorm {
   const fields = obj(operation.fields), strip = obj(fields.strip);
   const items = stripItems(etkCrimpEnds(fields), ["A", "B"], (end) => (strip[end === "B" ? "b" : "a"] ? strip[end === "B" ? "lenB" : "lenA"] : ""));
-  return plain(items.map((item) => `${item.ends.map((end) => RU_END[end] ?? end).join(" и ")}${item.labels.length ? ` (${item.labels.join(", ")})` : ""} ${mmText(item.value)}`).join(", "));
+  return plain(items.map((item) => `${item.ends.map((end) => endLetter(end)).join(" и ")}${item.labels.length ? ` (${item.labels.join(", ")})` : ""} ${mmText(item.value)}`).join(", "));
 }
 
 function pitchNorm(operation: Row): EtkNorm {
@@ -850,7 +852,7 @@ function labelSlots(operation: Row): Record<string, string> {
   }
   const connector = str(operation.connector).trim();
   const place = cut ? "" : [/^\d+$/.test(connector) ? str(operation.connector_article).trim() : connector,
-    operation.side === "A" || operation.side === "B" ? `сторона ${RU_END[str(operation.side)]}` : ""].filter(Boolean).join(", ");
+    operation.side === "A" || operation.side === "B" ? `сторона ${endLetter(str(operation.side))}` : ""].filter(Boolean).join(", ");
   const marks = etkMarkRows(operation).map((mark) => str(mark.text).trim()).filter(Boolean);
   const pairs = str(obj(fields.twist).pairs).split("\n").map((line) => line.replace(/^\d+\)\s*/, "").trim()).filter(Boolean);
   return {
@@ -873,6 +875,10 @@ function baseName(operation: Row, configOp: (operation: Row) => Row): string {
  *  («Автомат резка + опрессовка · НВ4 0,5 красный, 320 мм · T-01 / лужение»); не различаются и так — номер операции. */
 export function etkOpLabel(operation: Row, allOps: Row[], config?: Row | null): string {
   const configOp = etkConfigOp({ build_config: config ?? {}, operations: allOps });
+  return etkEndText(ownLabel(operation, allOps, configOp));
+}
+
+function ownLabel(operation: Row, allOps: Row[], configOp: (operation: Row) => Row): string {
   const name = baseName(operation, configOp);
   const same = allOps.filter((item) => item === operation || baseName(item, configOp) === name);
   if (!same.includes(operation)) same.push(operation);
@@ -927,7 +933,7 @@ function stripLabel(part: string): string {
     .replace(/Ø\s*\d[\d.,]*(?:\s*[×xх]\s*\d[\d.,]*)?(?:\s*мм)?/gi, " ")
     .replace(/\d[\d.,]*\s*(?:[×xх]\s*\d[\d.,]*\s*)?(?:мм²?|м|см)(?![\p{L}])/giu, " ")
     .replace(/[×]\s*\d[\d.,]*/g, " ")
-    .replace(/\s+/g, " ").replace(/(?:\s*[,;:])+\s*$/, "").replace(/\s+(?:на|в|к|для|и|из)\s*$/i, "").trim();
+    .replace(/\s+/g, " ").replace(/(?:\s*[,;:])+\s*$/, "").replace(/\s+(?:на|в|к|для|и|из)\s*$/, "").trim();
 }
 
 const OBJECT_MAX = 44;
@@ -994,9 +1000,10 @@ export function etkHandoff(operation: Row, etk: Row | null | undefined): EtkHand
   const next = route.edges.filter((edge) => edge.from === block.key && byKey.has(edge.to))
     .map((edge) => ({ label: levels.get(edge.to)?.label ?? "", name: byKey.get(edge.to)!.name.trim() }))
     .sort((a, b) => a.label.localeCompare(b.label, "ru", { numeric: true }));
-  const name = block.name.trim();
+  // Названия ПФ пишет генератор («Сторона В собрана») — буква конца на листе «Б» (etkEndText).
+  const name = etkEndText(block.name.trim());
   const amount = qty != null ? formatQty(qty, unit) : "";
-  const target = next.map((item) => `ПФ ${item.label}${item.name ? ` «${item.name}»` : ""}`).join(", ");
+  const target = next.map((item) => `ПФ ${item.label}${item.name ? ` «${etkEndText(item.name)}»` : ""}`).join(", ");
   return {
     block: name, label: levels.get(block.key)?.label ?? "", qty, unit,
     nextPf: next.map((item) => `ПФ ${item.label}`).join(", "), next,

@@ -20,6 +20,7 @@ import {
   list, obj, str, takeLine, type NumberRow, type Row, type ValueKind,
 } from "./etkStationData";
 import { formatDateTime, formatDay } from "./format";
+import { etkCardText, etkEndText } from "./etkEndLetter";
 import { serverDay } from "./serverTime";
 import { openPrintHtml } from "./print";
 
@@ -65,7 +66,7 @@ function pinsHtml(operation: Row, document: Row): string {
   const links = pins.map(info.link);
   const anyLink = links.some(Boolean);
   const connector = etkConnectorName(document, operation);
-  const title = `Присоединения${connector ? ` ${esc(connector)}` : ""}`;
+  const title = `Присоединения${connector ? ` ${esc(etkEndText(connector))}` : ""}`;
   const note = etkSolderLayoutNote(operation);
   const lead = (note ? `<p class="same">${esc(note)}</p>` : "")
     + (info.ambiguous && anyLink ? `<p class="same"><b>Разъём операции не определён: показаны концы всех разъёмов ${esc(str(operation.connector_article).trim())} — сверить с чертежом</b></p>` : "");
@@ -95,10 +96,11 @@ function groupHtml(operation: Row): string {
 function stepsHtml(operation: Row, document: Row): string {
   const short = etkShortSteps(operation, etkConfigOp(document)(operation));
   if (!short.steps.length) return "";
+  const cardText = etkCardText(operation);
   const items = short.steps.map((step) => {
-    const split = !short.composed && step.tolerance ? etkStepTolerance(step.tolerance) : null;
+    const split = !short.composed && step.tolerance ? etkStepTolerance(cardText(step.tolerance)) : null;
     const tolerance = split ? ` <span class="tol">${split.tolerance ? `<b>${esc(split.tolerance)}</b>` : ""}${split.tolerance && split.bench ? " · " : ""}${esc(split.bench)}</span>` : "";
-    return `<li>${esc(step.text)}${tolerance}</li>`;
+    return `<li>${esc(short.composed ? step.text : cardText(step.text))}${tolerance}</li>`;
   }).join("");
   return `<section class="box"><h2>Как делать</h2><ol class="steps">${items}</ol></section>`;
 }
@@ -106,10 +108,11 @@ function stepsHtml(operation: Row, document: Row): string {
 function checksHtml(operation: Row, document: Row): string {
   const rows = etkCheckRows(operation, undefined, etkConfigOp(document)(operation));
   if (!rows.length) return "";
+  const cardText = etkCardText(operation);
   const body = rows.map((row) => {
     const norm = etkCheckNorm(row);
     const cell = norm.gap ? GAP : esc(norm.text);
-    return `<tr class="${row.measured ? "m" : ""}"><th scope="row">${row.measured ? `<span class="ctl">Контроль</span> ` : ""}${esc(row.what)}${row.kind && !row.measured ? ` <small>${esc(row.kind)}</small>` : ""}</th>` +
+    return `<tr class="${row.measured ? "m" : ""}"><th scope="row">${row.measured ? `<span class="ctl">Контроль</span> ` : ""}${esc(cardText(row.what))}${row.kind && !row.measured ? ` <small>${esc(row.kind)}</small>` : ""}</th>` +
       `<td>${esc(row.tool)}</td><td class="${row.measured ? "norm" : ""}">${cell}</td></tr>`;
   }).join("");
   return `<section class="box"><h2>Проверить</h2><table class="t checks"><thead><tr><th>Что проверить</th><th>Чем</th><th>Норма</th></tr></thead><tbody>${body}</tbody></table></section>`;

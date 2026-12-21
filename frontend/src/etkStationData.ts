@@ -4,9 +4,10 @@ import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkCheckRow } from "./etkSheetModel";
 import { exactSecondsText, minutesText, secondsText } from "./durationText";
 import { etkRouteLevels, etkRouteOf } from "./etkRoute";
-import { countLabel, formatQty } from "./format";
+import { countLabel, formatQty, unitLabel } from "./format";
 import { etkConnectorText, etkEndName, etkOperationEndpoint, etkTwinArticles } from "./etkEndpoint";
 import { etkSolderLayoutKnown, etkSolderListOnly } from "./etkFigSolder";
+import { ETK_END_A, ETK_END_B, etkEndLetter, etkEndText } from "./etkEndLetter";
 
 /* Данные операции «У станка» без разметки: числа этого изделия, присоединения, время, оборудование, «Взять». Их читают
    экран (EtkOperationStation.tsx) и печать листа операции (etkPrintStation.ts) — правила в одном месте. */
@@ -102,18 +103,18 @@ function markNumbers(operation: Row): StationNumbers {
   };
 }
 
-/** Строки концов А и В: одинаковое (величина, сечение, значение и его вид — карта, пробел, типовое) — одной строкой «А и В»;
+/** Строки концов А и Б: одинаковое (величина, сечение, значение и его вид — карта, пробел, типовое) — одной строкой «А и Б»;
  *  значение карты и типовое с одним текстом — разные строки, пометка «типовое» не теряется и не переходит на число карты. */
 export function etkMergeEnds(a: NumberRow[], b: NumberRow[]): NumberRow[] {
   const out: NumberRow[] = [];
   const key = (row: NumberRow, end: string) => `${row.what}\n${row.where.replace(new RegExp(`^${end}(, )?`), "")}\n${row.kind}\n${row.value}`;
-  const inB = new Map(b.map((row) => [key(row, "В"), row]));
+  const inB = new Map(b.map((row) => [key(row, ETK_END_B), row]));
   const used = new Set<NumberRow>();
   a.forEach((row) => {
-    const twin = inB.get(key(row, "А"));
+    const twin = inB.get(key(row, ETK_END_A));
     if (twin && !used.has(twin)) {
       used.add(twin);
-      out.push({ ...row, where: row.where.replace(/^А/, "А и В") });
+      out.push({ ...row, where: row.where.replace(new RegExp(`^${ETK_END_A}`), `${ETK_END_A} и ${ETK_END_B}`) });
     } else out.push(row);
   });
   b.filter((row) => !used.has(row)).forEach((row) => out.push(row));
@@ -141,14 +142,14 @@ export function etkStationNumbers(operation: Row): StationNumbers {
     const label = LABELS[item[0]] ?? item[0];
     return label === "Длина реза" && lengthText && !item[2]?.length ? [label, lengthText] : [label, item[1], item[2]];
   };
-  const sides = params.sides.map((side) => ({ end: side.end === "A" ? "А" : "В", rows: side.items.filter(keep).map(relabel).flatMap((item) => expand(item, side.end === "A" ? "А" : "В")) }));
+  const sides = params.sides.map((side) => ({ end: etkEndLetter(side.end), rows: side.items.filter(keep).map(relabel).flatMap((item) => expand(item, etkEndLetter(side.end))) }));
   const out: NumberRow[] = [];
   if (sides.length === 2) out.push(...etkMergeEnds(sides[0].rows, sides[1].rows));
   else sides.forEach((side) => out.push(...side.rows));
   // Обжим без длины зачистки в карте: она нужна у станка — пробелом карты, а не пропуском строки.
   if (kind === "crimp" && !out.some((item) => item.what === "Зачистка")) {
     const ends = [...new Set(etkCrimpEnds(obj(operation.fields)).flatMap((entry) => entry.ends))].sort();
-    if (ends.length) out.push(row("Зачистка", "", ends.map((end) => (end === "B" ? "В" : "А")).join(" и ")));
+    if (ends.length) out.push(row("Зачистка", "", ends.map((end) => etkEndLetter(end) || end).join(" и ")));
   }
   const common = params.common.filter(keep).filter((item) => !(withTolerance && item[0] === "Допуск реза")).map(relabel);
   const perWire = common.filter((item) => item[2]?.length);
@@ -211,7 +212,7 @@ export function takeLine(operation: Row, limit = 110): string {
   const rows = [...list(operation.semis), ...list(operation.components)];
   if (!rows.length) return "";
   const parts = rows.map((row) => {
-    const name = str(row.art || row.name).trim() || "—";
+    const name = etkEndText(str(row.art || row.name).trim()) || "—";
     const qty = str(row.norm).trim() ? formatQty(str(row.norm), str(row.unit)) : "";
     return qty ? `${name} — ${qty}` : name;
   });
@@ -425,5 +426,79 @@ export function etkOperationPf(document: Row | null | undefined, operation: Row,
   const route = etkRouteOf(document);
   const position = Math.round(Number(operation.position) || number);
   const block = route?.blocks.find((item) => item.ops.includes(position));
-  return block && route ? `ПФ ${etkRouteLevels(route).get(block.key)?.label ?? ""} · ${block.name.trim()}` : "";
+  return block && route ? `ПФ ${etkRouteLevels(route).get(block.key)?.label ?? ""} · ${etkEndText(block.name.trim())}` : "";
+}
+
+/* ── Числа операции в шапке «У станка» (ETK-MACHINE, 22.12.2026) ─────────────────────────────────────────────────── */
+
+/** Чип шапки: подпись мелко, значение крупно. `typical` — значение ERP вместо карты, `calc` — расчётная норма (полный текст
+ *  с пометкой — в `title` и в таблице «Числа этого изделия»). */
+export type HeadChip = { label: string; value: string; typical: boolean; calc: boolean; title: string };
+/** Чипы одного конца: `end` — «А», «Б», «А и Б»; общие для операции — "". */
+export type HeadChipGroup = { end: string; chips: HeadChip[] };
+
+// То, ради чего монтажник подошёл к листу: аппликатор, высота обжима, отрыв, зачистка, разделка, длина реза. Подписи — как
+// в таблице «Числа этого изделия», строчными; диаметры провода и терминал остаются в таблице и в шагах.
+const HEAD_LABELS: Record<string, string> = {
+  "Аппликатор": "аппликатор", "Высота обжима": "высота обжима", "Отрыв": "отрыв", "Зачистка": "зачистка",
+  "Зачистка жил": "зачистка жил", "Разделка оболочки": "разделка оболочки", "Оболочка (L3)": "оболочка L3",
+  "Оплётка (L2)": "оплётка L2", "Диэлектрик (L1)": "диэлектрик L1", "Длина реза": "длина реза", "Разъём": "разъём",
+  "Шаг свивки": "шаг свивки",
+};
+const END_PART = new RegExp(`^(?:${ETK_END_A}|${ETK_END_B}|${ETK_END_A} и ${ETK_END_B})$`);
+
+/** Сколько операция сдаёт на партию — сумма норм «Результата» одной единицы («1 500 шт»); норм нет или единицы разные — "". */
+export function etkResultQty(operation: Row): string {
+  const counted = list(operation.result).filter((row) => /^\d+(?:[.,]\d+)?$/.test(str(row.norm).trim()));
+  const units = new Set(counted.map((row) => unitLabel(str(row.unit) || "шт")));
+  if (!counted.length || units.size !== 1) return "";
+  const total = Math.round(counted.reduce((sum, row) => sum + Number(str(row.norm).trim().replace(",", ".")), 0) * 1000) / 1000;
+  return total > 0 ? formatQty(total, [...units][0]) : "";
+}
+
+/** Числа этой операции для шапки «У станка» — из тех же данных, что таблица «Числа этого изделия» (`etkStationNumbers`), режим
+ *  пайки (`etkSolderParts`) и «Результат» (партия). Нового не считают. Значения нет в карте — чипа нет (пробел видно в
+ *  таблице); нет ни одного — пусто, шапка без чипов. Порядок групп: конец А, конец Б, оба конца, общие. */
+export function etkHeadChips(operation: Row): HeadChipGroup[] {
+  const groups = new Map<string, HeadChip[]>();
+  const both = `${ETK_END_A} и ${ETK_END_B}`, shared = new Set<HeadChip>();
+  const put = (end: string, chip: HeadChip) => { if (!groups.has(end)) groups.set(end, []); groups.get(end)!.push(chip); };
+  // Одинаковое на обоих концах («А и Б») — в чипы каждого конца на своём месте: монтажник читает конец целиком.
+  const add = (end: string, chip: HeadChip) => {
+    if (end !== both) return put(end, chip);
+    shared.add(chip);
+    put(ETK_END_A, chip);
+    put(ETK_END_B, chip);
+  };
+  etkStationNumbers(operation).rows.forEach((row) => {
+    const label = HEAD_LABELS[row.what];
+    if (!label || row.kind === "gap" || !row.value.trim()) return;
+    const [first, ...rest] = row.where.split(", ");
+    const end = END_PART.test(first) ? first : "";
+    const sub = (end ? rest : row.where ? [row.where] : []).join(", ");
+    const value = row.value.replace(/\s*\(расчётная[^)]*\)\s*$/, "").trim();
+    add(end, { label: sub ? `${label} ${sub}` : label, value, typical: row.kind === "typical", calc: row.calc, title: row.value });
+  });
+  const solder = etkSolderParts(operation);
+  if (solder) {
+    const end = etkEndLetter(operation.side);
+    if (solder.bath) add(end, { label: "лужение", value: "в ванне", typical: false, calc: false, title: "" });
+    solder.parts.filter((part) => part.value.trim() && !part.value.includes(ETK_NOT_SET)).forEach((part) =>
+      add(end, { label: part.label.toLowerCase(), value: part.value.trim(), typical: part.typical, calc: false, title: "" }));
+  }
+  const batch = etkResultQty(operation);
+  if (batch) add("", { label: "на партию", value: batch, typical: false, calc: false, title: "" });
+  // Концы во всём одинаковы — одной группой «А и Б», а не две одинаковые.
+  const ends = [groups.get(ETK_END_A) ?? [], groups.get(ETK_END_B) ?? []];
+  if (shared.size && ends.every((chips) => chips.every((chip) => shared.has(chip)))) {
+    groups.set(both, groups.get(ETK_END_A) ?? []);
+    groups.delete(ETK_END_A);
+    groups.delete(ETK_END_B);
+  }
+  // Чипы конца — в одном порядке у А и у Б (как подписи HEAD_LABELS), режим пайки после чисел, партия последней.
+  const labels = Object.values(HEAD_LABELS);
+  const rank = (chip: HeadChip) => { const at = labels.findIndex((label) => chip.label === label || chip.label.startsWith(`${label} `)); return at < 0 ? labels.length : at; };
+  const order = [ETK_END_A, ETK_END_B, both, ""];
+  return [...groups].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b))
+    .map(([end, chips]) => ({ end, chips: chips.map((chip, at) => ({ chip, at })).sort((x, y) => rank(x.chip) - rank(y.chip) || x.at - y.at).map(({ chip }) => chip) }));
 }

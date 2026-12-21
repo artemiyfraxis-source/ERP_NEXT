@@ -22,11 +22,11 @@ it("a coax cut draws its steps L1–L3 per end; a missing size is «нет в к
 
 it("a coax cut names the layers in steps and numbers: dielectric, not «жилы»", () => {
   const steps = etkShortSteps(cut(COAX)).steps.map((step) => step.text);
-  expect(steps).toEqual(expect.arrayContaining(["Снять оболочку концов А и В: L3 нет в карте", "Снять оплётку концов А и В: L2 нет в карте",
-    "Снять диэлектрик (открыть центральную жилу) концов А и В: L1 3 мм"]));
+  expect(steps).toEqual(expect.arrayContaining(["Снять оболочку концов А и Б: L3 нет в карте", "Снять оплётку концов А и Б: L2 нет в карте",
+    "Снять диэлектрик (открыть центральную жилу) концов А и Б: L1 3 мм"]));
   expect(steps.some((text) => /жилы конца/.test(text))).toBe(false);
   const rows = etkStationNumbers(cut({ ...COAX, lenA: "15", lenB: "15", braidA: "8", braidB: "8" })).rows.map((row) => [row.what, row.where, row.value]);
-  expect(rows).toEqual(expect.arrayContaining([["Оболочка (L3)", "А и В", "15 мм"], ["Оплётка (L2)", "А и В", "8 мм"], ["Диэлектрик (L1)", "А и В", "3 мм"]]));
+  expect(rows).toEqual(expect.arrayContaining([["Оболочка (L3)", "А и Б", "15 мм"], ["Оплётка (L2)", "А и Б", "8 мм"], ["Диэлектрик (L1)", "А и Б", "3 мм"]]));
   expect(etkParams(cut(COAX)).sides[0].items.map((item) => item[0])).toEqual(expect.arrayContaining(["Оболочка (L3)", "Оплётка (L2)", "Диэлектрик (L1)"]));
 });
 

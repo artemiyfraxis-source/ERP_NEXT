@@ -13,6 +13,7 @@
 // подставным SMA. Линии — по ролям ГОСТ 2.303 (табл. 1): выносные, размерные и выноски — сплошные тонкие, штриховая —
 // только невидимый контур. Данные — `build_config.coax`, операции документа и маршрут: выданные ЭТК перевыпускать не нужно.
 import { coaxEndNames, coaxKindTitle } from "./coaxNames";
+import { ETK_END_B, etkEndLetter } from "./etkEndLetter";
 import { tubeShort } from "./etkPfScheme";
 import type { EtkPfGroup } from "./etkRoute";
 
@@ -416,7 +417,7 @@ export function endGraphics(end: Row, x0: number, cy: number, steps: { x1: numbe
 /** Строка заголовка компактного рисунка: «сторона А · FAKRA-Female (тип Z)»; без проверенной геометрии — «схема». */
 function sideTitle(side: Side, end: Row, schematic: boolean): string {
   const kind = coaxEndNames(end).kind;
-  return `сторона ${side === "A" ? "А" : "В"}${kind ? ` · ${kind}` : ""}${schematic ? " · схема" : ""}`;
+  return `сторона ${etkEndLetter(side)}${kind ? ` · ${kind}` : ""}${schematic ? " · схема" : ""}`;
 }
 
 /** Компактный рисунок одного конца: ПФ «Кабель с центральным контактом». Сторона В — зеркально. */
@@ -482,7 +483,7 @@ export function coaxAssemblyDrawing(a: Row, b: Row, lengthMm: string, tube: stri
   const color = extra.color && extra.color.code ? COLOR_HEX[extra.color.code] ?? "" : "";
   if (color) [6 + 20 * s, W - 6 - 40 * s].forEach((x) => { body += `<rect data-part="conn-color" x="${f(x)}" y="${f(cy - 9)}" width="${f(20 * s)}" height="18" fill="${color}" stroke="${INK}" stroke-width=".8"/>`; });
   // Концевые метки «А» и «В» над разъёмами.
-  body += label(6 + 40 * s, top - 6, "А", 13, 800, INK) + label(W - 6 - 40 * s, top - 6, "В", 13, 800, INK);
+  body += label(6 + 40 * s, top - 6, "А", 13, 800, INK) + label(W - 6 - 40 * s, top - 6, ETK_END_B, 13, 800, INK);
   // Этикетки M1…: середина — по центру, у А / у В — рядом с разъёмом; расстояния не выдумываются.
   const marks = (extra.marks ?? []).slice(0, 6), tags: Array<[string, string]> = [];
   const slot = (placeName: string, index: number, total: number) => {
@@ -498,7 +499,7 @@ export function coaxAssemblyDrawing(a: Row, b: Row, lengthMm: string, tube: stri
     body += `<g data-part="mark" data-tag="${tag}">` + rect(x - 13, x + 13, cy - 7, 14, "#fffef6", INK, 2) +
       (extra.protect ? rect(x - 16, x + 16, cy - 9, 18, "#cfe6ef", "#5f8796", 4, 'fill-opacity=".35" data-part="cover"') : "") +
       label(x, cy + 3.6, tag, 10, 800, INK) + "</g>";
-    const where = /^(A|А)$/i.test(mark.place) ? "у конца А" : /^(B|В)$/i.test(mark.place) ? "у конца В" : "середина";
+    const where = /^(A|А)$/i.test(mark.place) ? "у конца А" : /^(B|В|Б)$/i.test(mark.place) ? `у конца ${ETK_END_B}` : "середина";
     tags.push([tag, `${mark.text} · ${where}`]);
   });
   // Размер L — между лицами разъёмов, выносные линии сплошные тонкие.
@@ -507,7 +508,7 @@ export function coaxAssemblyDrawing(a: Row, b: Row, lengthMm: string, tube: stri
     dimension(6, W - 6, yd, lengthMm ? `L = ${lengthMm} мм` : "L — нет длины готового изделия", 12, 700);
   const entries: Array<[string, string]> = [
     ["А", [coaxKindTitle(a), str(a.connector || a.article || a.connName)].filter(Boolean).join(" · ") || "разъём"],
-    ["В", [coaxKindTitle(b), str(b.connector || b.article || b.connName)].filter(Boolean).join(" · ") || "разъём"],
+    [ETK_END_B, [coaxKindTitle(b), str(b.connector || b.article || b.connName)].filter(Boolean).join(" · ") || "разъём"],
     ...tags,
   ];
   if (extra.protect && marks.length) entries.push(["ТУТ", `${extra.protect} поверх этикеток, усажена`]);
@@ -515,7 +516,7 @@ export function coaxAssemblyDrawing(a: Row, b: Row, lengthMm: string, tube: stri
   const tubeText = (state: CoaxEndState) => state.tube === "none" ? "" : `${tubeShort(state.tubeName) || state.tubeName || "трубка"} — ${state.tube === "shrunk" ? "усажена" : "надвинута, не усажена"}`;
   const [tubeA, tubeB] = states.map(tubeText);
   if (tubeA && tubeA === tubeB) entries.push(["ТУТ", tubeA.replace(" — ", " на концах — ")]);
-  else { if (tubeA) entries.push(["ТУТ", `конец А: ${tubeA}`]); if (tubeB) entries.push(["ТУТ", `конец В: ${tubeB}`]); }
+  else { if (tubeA) entries.push(["ТУТ", `конец А: ${tubeA}`]); if (tubeB) entries.push(["ТУТ", `конец ${ETK_END_B}: ${tubeB}`]); }
   if (color) entries.push(["Цвет", `разъёмов: ${extra.color!.color} (${extra.color!.code})`]);
   const source = extra.lengthSource === "name" ? "из названия изделия" : extra.lengthSource === "drawing" ? "из формы генератора (длина по чертежу)" : "из карты";
   entries.push(["L", lengthMm ? `длина готового изделия ${source}${extra.lengthNote ? ` · ${extra.lengthNote}` : ""}` : "длина готового изделия — по чертежу"]);
@@ -595,7 +596,7 @@ export function assemblyLength(config: Row, name: string): { value: string; note
   return { value: text(value), source, note: source !== "name" && named > 0 && named !== value ? `в названии ${text(named)} мм — сверить с чертежом` : "" };
 }
 
-const sideOf = (value: unknown): Side | "" => (/^(A|А)$/i.test(str(value).trim()) ? "A" : /^(B|В)$/i.test(str(value).trim()) ? "B" : "");
+const sideOf = (value: unknown): Side | "" => (/^(A|А)$/i.test(str(value).trim()) ? "A" : /^(B|В|Б)$/i.test(str(value).trim()) ? "B" : "");
 
 /** Состояние конца `side` после операций документа до `upto` включительно: что смонтировано, гильза, трубка на конце.
  *  Операции без стороны относятся к сторонам своего ПФ (маршрут), ПФ без стороны — к обоим концам. */
@@ -680,7 +681,7 @@ export function coaxPfArt(group: EtkPfGroup, operations: Row[], config: Row, doc
         marks.forEach((mark, index) => {
           const place = sideOf(mark.place) || "middle";
           items.push({ kind: "mark", place, tag: `M${index + 1}` });
-          legend.push([`M${index + 1}`, `${mark.text} · ${place === "A" ? "у конца А" : place === "B" ? "у конца В" : "середина"}`]);
+          legend.push([`M${index + 1}`, `${mark.text} · ${place === "A" ? "у конца А" : place === "B" ? `у конца ${ETK_END_B}` : "середина"}`]);
         });
       } else if (str(operation.type) === "coaxInsTut") {
         const name = str(parts.name) || tubeName || "ТУТ", count = Math.max(1, Math.round(num(parts.count)) || 1);
@@ -700,7 +701,7 @@ export function coaxPfArt(group: EtkPfGroup, operations: Row[], config: Row, doc
         const at = which.length ? which : sideHint;
         at.forEach((place) => items.push({ kind: "sleeve", place }));
         const what = /BH_PREP/i.test(code) ? "гильза и диск" : /ST_PREP/i.test(code) ? "крышка, уплотнитель, гильза" : "гильза экрана";
-        legend.push(["Гильза", `${what} — надеты (${at.map((place) => (place === "A" ? "А" : "В")).join(", ")}), не обжаты`]);
+        legend.push(["Гильза", `${what} — надеты (${at.map((place) => (etkEndLetter(place) || place)).join(", ")}), не обжаты`]);
       } else if (str(operation.type) === "coaxSupportCrimp") {
         legend.push(["HFM", "опорная гильза обжата"]);
       }

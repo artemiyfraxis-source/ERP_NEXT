@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { etkEndText } from "./etkEndLetter";
 import fixture from "./fixtures/ds1071OpenEndKb2.json";
 import coaxFixture from "./__fixtures__/coaxSerialEtk.json";
 import {
@@ -110,9 +111,9 @@ describe("etkShortSteps", () => {
       "Заправить провод НВ4 0,5 красный",
       "Задать длину реза 160 ±3 мм",
       "Зачистить конец А на 3,2 мм под контакт",
-      "Зачистить конец В на 5 мм под лужение",
+      "Зачистить конец Б на 5 мм под лужение",
       "Обжать конец А контактом T-999-01 (20 AWG): аппликатор A14, высота обжима 0,85–0,95 мм",
-      "Облудить конец В на длину зачистки",
+      "Облудить конец Б на длину зачистки",
     ]);
     expect(result.steps.every((step) => step.kind === "Операция")).toBe(true);
     expect(result.steps.map((step) => step.number)).toEqual(["1", "2", "3", "4", "5", "6"]);
@@ -152,7 +153,7 @@ describe("etkShortSteps", () => {
     expect(texts({ type: "stripCable", fields: { strip: { a: true, b: false, lenA: "25", lenB: "", coreA: "4" } } }))
       .toEqual(["Снять оболочку с конца А на 25 мм", "Зачистить жилы конца А на 4 мм"]);
     expect(texts({ type: "prsTermB", side: "B", fields: { crimpEnds: [{ ends: ["B"], art: "T-999-02", applicator: "A7", crimpHeight: "1,10–1,20", strip: "4" }] } }))
-      .toEqual(["Зачистить конец В на 4 мм под контакт", "Обжать конец В контактом T-999-02: аппликатор A7, высота обжима 1,10–1,20 мм"]);
+      .toEqual(["Зачистить конец Б на 4 мм под контакт", "Обжать конец Б контактом T-999-02: аппликатор A7, высота обжима 1,10–1,20 мм"]);
     expect(texts({ type: "insMark", code: "INS_MARK", card: { name: "Надеть метки" },
       fields: { marks: [{ target: "Ветвь A6", text: "A6", place: "30 мм от колодки", qty: "1" }] } }))
       .toEqual(["Надеть метку «A6» на Ветвь A6, 30 мм от колодки"]);
@@ -268,7 +269,7 @@ describe("etkCheckRows", () => {
     expect(rows).toHaveLength(7);
     expect(rows.find((row) => row.number === "9")).toMatchObject({ what: "Высота обжима", norm: "0,68–0,73 мм", measured: true, tool: expect.stringContaining("микрометр") });
     expect(rows.find((row) => row.number === "10")).toMatchObject({ what: "Отрыв", norm: "29,4 Н", tool: expect.stringContaining("разрывная") });
-    expect(rows.find((row) => row.number === "8")).toMatchObject({ what: "Длина реза, зачистка, лужение", norm: "170 ±3 мм; А 3,2 мм, В 3 мм" });
+    expect(rows.find((row) => row.number === "8")).toMatchObject({ what: "Длина реза, зачистка, лужение", norm: "170 ±3 мм; А 3,2 мм, Б 3 мм" });
     expect(etkCheckRows(wireOps[1]).map((row) => [row.kind, row.tool, row.measured]))
       .toEqual([["Контроль фиксации (защёлкнул — потяни)", "", false], ["Визуальный контроль", "", false]]);
     // Что проверить — само указание шага, а не его заголовок.
@@ -308,7 +309,8 @@ describe("etkOpLabel", () => {
       .toEqual(["Автомат резка + опрессовка + лужение", "Монтаж терминалов"]);
     const config = coaxDoc.build_config as { ops: Row[] };
     const labels = coaxOps.map((op) => etkOpLabel(op, coaxOps, config as unknown as Row));
-    expect(labels).toEqual(config.ops.map((op) => op.label));
+    // Буква конца — «А» / «Б» (etkEndText): метка генератора «Надеть гильзу (В)» на листе — «Надеть гильзу (Б)».
+    expect(labels).toEqual(config.ops.map((op) => etkEndText(String(op.label))));
     expect(new Set(labels).size).toBe(coaxOps.length);
   });
 });
@@ -367,14 +369,14 @@ describe("ревью #1391: числа листа не теряются и не 
     ]);
     const steps = texts(op);
     expect(steps).toContain("Зачистить конец А на 3 мм под контакт");
-    expect(steps).toContain("Зачистить конец В на 4 мм под контакт");
-    expect(etkCheckRows(op)[2].norm).toBe("А 3 мм, В 4 мм");
+    expect(steps).toContain("Зачистить конец Б на 4 мм под контакт");
+    expect(etkCheckRows(op)[2].norm).toBe("А 3 мм, Б 4 мм");
     const same = prs([{ ends: ["A"], art: "T-1", crimpHeight: "0,9", strip: "3" }, { ends: ["B"], art: "T-2", crimpHeight: "1,0", strip: "3" }]);
-    expect(texts(same)).toContain("Зачистить концы А и В на 3 мм под контакт");
+    expect(texts(same)).toContain("Зачистить концы А и Б на 3 мм под контакт");
     const cut = cutOp({ code: "CUT_WIRE+2crimp", fields: { strip: {}, crimpEnds: [
       { ends: ["A"], art: "T-999-01", section: "20 AWG", crimpHeight: "0,9", strip: "3" },
       { ends: ["B"], art: "T-999-02", section: "20 AWG", crimpHeight: "1,0", strip: "4" }] } });
-    expect(texts(cut)).toEqual(expect.arrayContaining(["Зачистить конец А на 3 мм под контакт", "Зачистить конец В на 4 мм под контакт"]));
+    expect(texts(cut)).toEqual(expect.arrayContaining(["Зачистить конец А на 3 мм под контакт", "Зачистить конец Б на 4 мм под контакт"]));
     const sections = prs([
       { ends: ["A"], art: "T-1", section: "0,35 мм²", crimpHeight: "0,7", strip: "3" },
       { ends: ["A"], art: "T-1", section: "0,5 мм²", crimpHeight: "0,8", strip: "3,5" },
@@ -390,7 +392,7 @@ describe("ревью #1391: числа листа не теряются и не 
     expect(etkCheckRows(op)[0].norm).toBe("0,35 мм²: 0,60–0,70 мм; 0,5 мм²: 0,80–0,90 мм");
     expect(etkCheckRows(op)[1].norm).toBe("0,35 мм²: ≥ 20 Н; 0,5 мм²: ≥ 30 Н");
     const ends = prs([{ ends: ["A"], art: "T-1", crimpHeight: "0,7" }, { ends: ["B"], art: "T-2", crimpHeight: "0,9" }]);
-    expect(etkCheckRows(ends)[0].norm).toBe("конец А: 0,7 мм; конец В: 0,9 мм");
+    expect(etkCheckRows(ends)[0].norm).toBe("конец А: 0,7 мм; конец Б: 0,9 мм");
     const one = prs([{ ends: ["A"], art: "T-1", section: "0,35 мм²", crimpHeight: "0,7" }, { ends: ["B"], art: "T-2", section: "0,5 мм²", crimpHeight: "0,7" }]);
     expect(etkCheckRows(one)[0].norm).toBe("0,7 мм");
   });
@@ -432,7 +434,7 @@ describe("ревью #1391: числа листа не теряются и не 
 
   it("6. зачистка диапазоном или с допуском остаётся как в карте", () => {
     expect(texts(cutOp({ fields: { crimpEnds: [{ ends: ["A"], art: "T-1", crimpHeight: "0,9", strip: "3,2±0,2" }], strip: { a: true, b: true, lenA: "", lenB: "4–5" } } })))
-      .toEqual(expect.arrayContaining(["Зачистить конец А на 3,2±0,2 мм под контакт", "Зачистить конец В на 4–5 мм под лужение"]));
+      .toEqual(expect.arrayContaining(["Зачистить конец А на 3,2±0,2 мм под контакт", "Зачистить конец Б на 4–5 мм под лужение"]));
   });
 
   it("7. запись без сечения подписана проводом", () => {
@@ -509,8 +511,8 @@ describe("ревью #1391: числа листа не теряются и не 
       { ends: ["B"], art: "T-2", section: "0,5 мм²", crimpHeight: "0,9", strip: "3" },
     ]);
     const steps = texts(op).filter((text) => text.startsWith("Зачистить"));
-    expect(steps).toEqual(["Зачистить конец А (0,35 мм²) на 3 мм под контакт", "Зачистить конец В (0,5 мм²) на 3 мм под контакт"]);
-    expect(etkCheckRows(op)[2].norm).toBe("А (0,35 мм²) 3 мм, В (0,5 мм²) 3 мм");
+    expect(steps).toEqual(["Зачистить конец А (0,35 мм²) на 3 мм под контакт", "Зачистить конец Б (0,5 мм²) на 3 мм под контакт"]);
+    expect(etkCheckRows(op)[2].norm).toBe("А (0,35 мм²) 3 мм, Б (0,5 мм²) 3 мм");
   });
 
   it("9. метка: qty — на изделие (и у коаксиальных: на сборку или по кабелю сборки)", () => {

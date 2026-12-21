@@ -41,7 +41,7 @@ describe("final assembly layout (S5, S9)", () => {
     const document = parse(svg);
     expect(document.querySelector("parsererror")).toBeNull();
     const legend = [...document.querySelectorAll("[data-legend]")].map((node) => node.getAttribute("data-legend"));
-    expect(legend.slice(0, 2)).toEqual(["А", "В"]);
+    expect(legend.slice(0, 2)).toEqual(["А", "Б"]);
     const joined = texts(svg).join(" ").replace(/\s+/g, "");
     for (const end of [a, b]) expect(joined).toContain(String((end as { connectorType: string }).connectorType).replace(/\s+/g, ""));
     expectNoTextOverlap(svg);
@@ -121,7 +121,7 @@ describe("review #1037", () => {
     const shrunk = { ...loose, tube: "shrunk" as const };
     const mixed = texts(coaxAssemblyDrawing(fakraF, fakraF, "500", "ТУТ 4/2", "RG316", { ends: [loose, shrunk] })).join(" ");
     expect(mixed).toContain("конец А: ТУТ 4/2 — надвинута, не усажена");
-    expect(mixed).toContain("конец В: ТУТ 4/2 — усажена");
+    expect(mixed).toContain("конец Б: ТУТ 4/2 — усажена");
     const none = texts(coaxAssemblyDrawing(fakraF, fakraF, "500", "ТУТ 4/2", "RG316", { ends: [{ ...loose, tube: "none" }, { ...loose, tube: "none" }] })).join(" ");
     expect(none).not.toMatch(/усажена|надвинута/);
     expect(texts(coaxAssemblyDrawing(fakraF, fakraF, "500", "ТУТ 4/2", "RG316", { ends: [shrunk, shrunk] }))).toContain("ТУТ 4/2 на концах — усажена");

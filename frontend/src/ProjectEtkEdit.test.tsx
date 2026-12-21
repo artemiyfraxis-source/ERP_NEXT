@@ -314,7 +314,7 @@ it("review #1544: an old card with one end 0 or the whole length lets the other 
   mockApi();
   render(<EtkSheet card={legacy} principal={technologist} onChange={vi.fn()} />);
   fireEvent.click(await screen.findByRole("radio", { name: "Полный по СТО" }));
-  const back = await screen.findByLabelText("Зачистка конца (сторона В), мм");
+  const back = await screen.findByLabelText("Зачистка конца (сторона Б), мм");
   fireEvent.change(back, { target: { value: "5" } });
   expect(screen.queryByRole("alert")).toBeNull();  // the stored 255,5 of side А is not edited — it bounds nothing
   expect(screen.getByRole("button", { name: "Сохранить размеры — ревизия 2" })).toBeEnabled();

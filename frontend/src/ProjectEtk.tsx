@@ -57,6 +57,7 @@ import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkHeadMenu, EtkPrintMenu, EtkModeSwitch, EtkSheetFooter, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
 import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
 import { EtkOperationStation, EtkStationTop, type EtkStationSlots } from "./EtkOperationStation";
+import { etkCardText, etkEndText } from "./etkEndLetter";
 import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetModel";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
@@ -243,7 +244,7 @@ function PickList({ semis, parts, fields, semiFrom, route = null }: { semis?: Et
     <tbody>
       {(semis ?? []).map((row, index) => {
         // Один ПФ-источник на строку входа; если число строк и источников не сошлось — все источники столбиком.
-        const name = row.name || row.art || "—";
+        const name = etkEndText(row.name || row.art || "—");
         const sources = etkSourceLines(semiFrom);
         // Строка с `source` от сервера («ПФ 1.2», «операция 09») — её собственный источник (метка уровня — номером ПФ);
         // иначе общая строка схемы.
@@ -286,13 +287,13 @@ function ResultView({ label, result = [], time = [], figure = "" }: { label: str
     <dd>{missingTime ? "не задано" : formatDuration(total)}</dd>
   </div>;
   const detail = !perRow && time.length > 1 && <ul className="etk-time-list">{time.map((row, index) =>
-    <li key={`${row.name}:${index}`}><span>{row.name}</span><span className="num">{row.norm?.trim() ? formatDuration(minutes(row.norm)) : "не задано"}</span></li>)}</ul>;
+    <li key={`${row.name}:${index}`}><span>{etkEndText(row.name || "")}</span><span className="num">{row.norm?.trim() ? formatDuration(minutes(row.norm)) : "не задано"}</span></li>)}</ul>;
   // Нарезанные трубки — рисунком планок (etkDrawTubeCut): что и сколько получилось, видно без чтения строки.
   const art = figure && <div className="etk-result-art" aria-hidden="true" dangerouslySetInnerHTML={{ __html: figure }} />;
   if (result.length === 1) {
     const [row] = result;
     return <div className="etk-result etk-result-one">
-      <div className="etk-result-name"><small>{label}</small><b><ProductText text={row.name || "—"} /></b></div>
+      <div className="etk-result-name"><small>{label}</small><b><ProductText text={etkEndText(row.name || "—")} /></b></div>
       <dl className="etk-kv">
         <div><dt>Количество</dt><dd>{quantity(row) || "—"}</dd></div>
         {timeKv}
@@ -305,7 +306,7 @@ function ResultView({ label, result = [], time = [], figure = "" }: { label: str
     {result.length > 0 && <table className="etk-result-table">
       <thead><tr><th>{label}</th><th>Кол-во</th>{perRow && <th>Время</th>}</tr></thead>
       <tbody>{result.map((row, index) => <tr key={`${row.name}:${index}`}>
-        <td><ProductText text={row.name || "—"} /></td>
+        <td><ProductText text={etkEndText(row.name || "—")} /></td>
         <td className="num">{quantity(row)}</td>
         {perRow && <td className="num">{byName.get(row.name || "") ? formatDuration(minutes(byName.get(row.name || ""))) : "не задано"}</td>}
       </tr>)}</tbody>
@@ -366,10 +367,11 @@ const BARE_UNIT = /^(?:Н|кгс|мм|мкм|°\s?[CС]|с|сек|мин|Ом|М
  *  Тип — своей колонкой: «операция» словом или красная метка «КОНТРОЛЬ»; допуск — измеримая часть (число, ±, ≥/≤, диапазон,
  *  единица), норма — ссылка (ГОСТ, IPC, СТО, п. …). Чего нет — «—». Контроль с измеряемой величиной — красная полоса слева,
  *  проверка без числа — серая. */
-function StepRow({ step, index }: { step: EtkStep; index: number }) {
-  const split = etkSplitTolerance(step.tolerance), warn = NOT_SET.test(step.tolerance || "");
+function StepRow({ step, index, text = (value) => value }: { step: EtkStep; index: number; /** Буква конца «А» / «Б» в тексте карты (etkCardText). */ text?: (value: string) => string }) {
+  const own = text(step.tolerance || "");
+  const split = etkSplitTolerance(own), warn = NOT_SET.test(own);
   const control = String(step.kind || "").trim() === "Контроль";
-  const tolerance = split.tolerance || (warn ? String(step.tolerance || "").trim() : "");
+  const tolerance = split.tolerance || (warn ? own.trim() : "");
   // Единица без числа («Н» у испытания на разрыв) — ни нормы, ни ссылки.
   const reference = warn && !split.tolerance ? "" : split.reference.split(/;\s+/).filter((part) => !BARE_UNIT.test(part)).join("; ");
   const lines = (text: string) => etkToleranceLines(text);
@@ -377,7 +379,7 @@ function StepRow({ step, index }: { step: EtkStep; index: number }) {
   return <tr className={control ? (etkIsMeasured(step) ? "ctl" : "chk") : undefined}>
     <td className="num">{index + 1}</td>
     <td className="etk-step-kind">{control ? <span className="etk-step-mark">Контроль</span> : kind && kind !== "Операция" ? kind.toLocaleLowerCase("ru-RU") : "операция"}</td>
-    <td className="etk-step-text">{step.text}</td>
+    <td className="etk-step-text">{text(step.text)}</td>
     <td className={`etk-step-tol${warn ? " tone-danger" : ""}`}>{tolerance ? <dl aria-label="Допуск">{lines(tolerance).map((line, index) => <div key={index}>
       {line.label && <dt>{line.label}</dt>}<dd>{etkToleranceParts(line.value).map((part, at) => part.strong ? <b key={at}>{part.text}</b> : <Fragment key={at}>{part.text}</Fragment>)}</dd>
     </div>)}</dl> : <span className="etk-step-none">—</span>}</td>
@@ -472,8 +474,6 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
     <EtkParamBlock params={etkParams(raw)} />
     {safety && <EtkFold block="safety" className="etk-safety" summary="Требование безопасности"><div>{safety}</div></EtkFold>}
     {!operation.card && <div className="warning-inline">Карточка операции отсутствует в библиотеке.</div>}
-    {/* Макет TC-MOCK 02: рисунок, числа этого изделия и присоединения — над таблицей хода, те же блоки, что у «У станка». */}
-    {document && <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} pfArt={pfArt} /></div>}
     <EtkSection label="Вход" number={next()}>
       {operation.components?.length || operation.semis?.length ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields}
         semiFrom={etkSemiSource(route, operation.position || number)} route={route} />
@@ -489,12 +489,17 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
     {operation.card?.steps?.length ? <EtkSection label="Ход операции" number={next()} hint={stepsHint(operation.card.steps)}>
       <table className="etk-steps" aria-label="Ход операции">
         <thead><tr><th scope="col" className="num">№</th><th scope="col">Тип</th><th scope="col">Описание</th><th scope="col">Допуск (число)</th><th scope="col">Норма (ссылка)</th></tr></thead>
-        <tbody>{operation.card.steps.map((step, index) => <StepRow key={`${step.number}:${index}`} step={step} index={index} />)}</tbody>
+        <tbody>{operation.card.steps.map((step, index) => <StepRow key={`${step.number}:${index}`} step={step} index={index} text={etkCardText(raw)} />)}</tbody>
       </table></EtkSection> : null}
+    {/* Куда какой провод — к ходу операции (присоединения, концы «× N»), как у «У станка». */}
+    {document && <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} part="links" /></div>}
     {operation.card?.defects && <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} number={next()} table />}
-    {(sketch || (figure && !document)) && <EtkSection label="Эскиз" number={next()}>
+    {/* Эскиз — пятым блоком СТО (erp-screens §6): рисунок, числа этого изделия, своя картинка технолога — те же, что «У станка». */}
+    {document ? <EtkSection label="Эскиз" number={next()}>
+      <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} pfArt={pfArt} sketch={sketch} part="sketch" /></div>
+    </EtkSection> : (sketch || figure) && <EtkSection label="Эскиз" number={next()}>
       <div className="etk-fig-row">
-        {figure && !document && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
+        {figure && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
         {sketch}
       </div>
     </EtkSection>}
@@ -854,7 +859,7 @@ export function focusOperations(list: EtkOperation[], focus?: EtkFocus): number[
 
 /** «ЭТК: правка размеров» (`etksizes`, наладчик, владелец 20.11.2026): зачистка начала и конца резки провода — новой
  *  ревизией «правка наладчика», технологу уходит уведомление. Остальное в ЭТК правит технолог. */
-const STRIP_SIZES = [["a", "lenA", "strip_front_mm", "Зачистка начала (сторона А), мм"], ["b", "lenB", "strip_back_mm", "Зачистка конца (сторона В), мм"]] as const;
+const STRIP_SIZES = [["a", "lenA", "strip_front_mm", "Зачистка начала (сторона А), мм"], ["b", "lenB", "strip_back_mm", "Зачистка конца (сторона Б), мм"]] as const;
 
 const STRIP_CUTS = ["cutWire", "cutWireStrip"];  // workflows/ob019_setup.py WIRE_CUTS
 
@@ -1096,7 +1101,7 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
     return <>{taskScheme}{pinTable}<div className="etk-task-ops" aria-label="Операции задания">{several.map((position) => {
       const item = list[position - 1];
       return <details key={`${etkOperationKey(item)}:${position}`} className="etk-task-op">
-        <summary><span className="etk-no">{String(item.position || position).padStart(2, "0")}</span><b>{etkTitle(item)}</b>{navSub(item, false) && <small>{navSub(item, false)}</small>}</summary>
+        <summary><span className="etk-no">{String(item.position || position).padStart(2, "0")}</span><b>{etkEndText(etkTitle(item))}</b>{navSub(item, false) && <small>{navSub(item, false)}</small>}</summary>
         {(() => {
           const itemSketch = <OperationSketchView cardId={card.id} operationKey={etkOperationKey(item)} canEdit={false} url={sketchUrl}
             sketch={sketches.find((sketch) => sketch.operation_key === etkOperationKey(item))} onChanged={onSketches} />;
@@ -1165,7 +1170,9 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
     return found ? { title: `Эскиз ПФ ${found.group.label} «${found.group.name.trim()}» — на изделие`, node: <PfArtView art={found.art} /> } : null;
   };
   // Оглавление — короткая строка на операцию («Резка трубок ТУТ»); полная метка — в подсказке и в шапке операции.
-  const fullTitle = grouped ? pfTitle : etkTitle;
+  // Буква конца — «А» / «Б» до сокращения: прежняя «В» в конце названия («Резка с обжимом А и В») сокращение читало предлогом «в»
+  // и отрезало — строка оглавления выходила «Резка с обжимом А и» (ETK-MACHINE).
+  const fullTitle = (item: EtkOperation) => etkEndText((grouped ? pfTitle : etkTitle)(item));
   const shortTitles = etkOpShortLabels(list.map((item) => fullTitle(item)));
   const toc = shell ? <EtkToc groups={etkTocGroups(route, list, (_item, at) => shortTitles[at], undefined, fullTitle)} selected={index} onPick={(at) => pick(at + 1)} /> : null;
   const view = <div className={task ? "etk-wrap etk-wrap-task" : shell ? "etk-wrap etk-wrap-shell" : grouped ? "etk-wrap etk-wrap-pf" : "etk-wrap"}>
@@ -1173,7 +1180,7 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
     {!task && !grouped && !shell && <nav className="etk-nav-route" aria-label="Маршрут ЭТК">{list.map((item, position) =>
       <button key={`${etkOperationKey(item)}:${position}`} className={position === index ? "on" : ""} onClick={() => { setSelected(position); setEditing(false); }}>
         <span className="etk-no">{String(item.position || position + 1).padStart(2, "0")}</span>
-        <span>{etkTitle(item)}{(navSub(item) || item.edited) && <small>{[navSub(item), item.edited ? "правлена" : ""].filter(Boolean).join(" · ")}</small>}</span>
+        <span>{etkEndText(etkTitle(item))}{(navSub(item) || item.edited) && <small>{[navSub(item), item.edited ? "правлена" : ""].filter(Boolean).join(" · ")}</small>}</span>
       </button>)}
     </nav>}
     <div className="etk-main" ref={main}>
@@ -1189,7 +1196,7 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
           actions={opActions} sketch={opSketch} document={card.document as Record<string, unknown> | null} />}
       {!task && <div className="etk-nav">
         <button className="secondary small" disabled={!index} onClick={() => setSelected(index - 1)}>← Назад</button>
-        <button className="secondary small" disabled={!next} onClick={() => setSelected(index + 1)}>Далее: {next ? etkTitle(next) : "—"} →</button>
+        <button className="secondary small" disabled={!next} onClick={() => setSelected(index + 1)}>Далее: {next ? etkEndText(etkTitle(next)) : "—"} →</button>
       </div>}
     </div>
   </div>;
@@ -1224,6 +1231,22 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
 
 function stamp(value: string | null | undefined) {
   return formatDateTime(value);
+}
+
+/** Непринятые предупреждения выданной ЭТК (ETK-MACHINE, 22.12.2026): «Полный по СТО» и тот, кто правит техкарты, видят
+ *  плашку со списком; «У станка» без права правки — одну строку, список раскрывается по щелчку. Работу у станка они не
+ *  меняют: исправляет или принимает их технолог. */
+function OpenWarnings({ items, full }: { items: Array<{ id: string; title: string; text: string }>; full: boolean }) {
+  const { mode } = useEtkSheetMode();
+  const rows = <ul>{items.map((item) => <li key={item.id}>{item.title}. {item.text}</li>)}</ul>;
+  if (full || mode === "full") return <div className="warning-inline etk-open-warnings" role="status">
+    <strong>Есть непринятые предупреждения: {items.length}.</strong> Исправьте их или примите с причиной: «Пересобрать» → «Проверить ЭТК».
+    {rows}
+  </div>;
+  return <details className="etk-open-chip">
+    <summary>Непринятые предупреждения: {items.length} — исправит технолог</summary>
+    {rows}
+  </details>;
 }
 
 /** Вкладка «ТК КБn»: одна строка о карте и действия, схема жгута один раз, схема ПФ и операция под ней, журнал
@@ -1501,10 +1524,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
     {issueAsk && <IssueWarningsWindow items={openWarnings} label="Выпустить ЭТК" close={() => setIssueAsk(false)}
       onIssue={(reason) => void issue(openWarnings.map((item) => ({ key: item.id, text: `${item.title}. ${item.text}`, reason })))} />}
     {/* Выданная ЭТК с предупреждением, которое появилось при автоматической ревизии и никем не принято. */}
-    {bannerShown && <div className="warning-inline etk-open-warnings" role="status">
-      <strong>Есть непринятые предупреждения: {openWarnings.length}.</strong> Исправьте их или примите с причиной: «Пересобрать» → «Проверить ЭТК».
-      <ul>{openWarnings.map((item) => <li key={item.id}>{item.title}. {item.text}</li>)}</ul>
-    </div>}
+    {bannerShown && <OpenWarnings items={openWarnings} full={canEdit} />}
     {/* Схема «ПФ на операцию» (до разбивки) — то же, что чип списка «ПФ не настроены», теперь и в окне карты (TC-13). */}
     {shellOn && canEdit && pfPending(card) && <div className="warning-inline etk-pf-pending" role="status">
       <span>ПФ не настроены — разложите операции по ПФ. </span>
