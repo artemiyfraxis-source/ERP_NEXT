@@ -46,18 +46,22 @@ const shipCard = (value: Record<string, unknown>) => ({ id: `s:${value.id}`, col
 const FULL = { canEdit: true, canHistory: true, canWarehouse: true, canRollback: true };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
-function ShipHost({ value, rights = FULL, onHistory = vi.fn(), onReload = vi.fn() }: { value: Record<string, unknown>; rights?: typeof FULL; onHistory?: () => void; onReload?: () => void }) {
+type Rights = typeof FULL & { canManage?: boolean };
+function ShipHost({ value, rights = FULL, onHistory = vi.fn(), onReload = vi.fn(), freeOf }: { value: Record<string, unknown>; rights?: Rights; onHistory?: () => void; onReload?: () => void; freeOf?: () => number | null }) {
   return <IntakeCardWindow card={shipCard(value)} rights={rights} focus={null} busy={false} docLink={() => null} piecesReady={() => 0}
     onAccept={vi.fn()} shares={() => []} onAction={vi.fn()} onShipment={vi.fn()} onHistory={onHistory} onConflict={vi.fn()} onDelivery={vi.fn()}
-    onReload={onReload} onRollback={vi.fn()} onPrintLabel={vi.fn()} close={vi.fn()} />;
+    onReload={onReload} onRollback={vi.fn()} onPrintLabel={vi.fn()} freeOf={freeOf} close={vi.fn()} />;
 }
 const openMenu = () => fireEvent.click(screen.getByRole("button", { name: /^Ещё действия: / }));
-const menuItems = () => screen.getAllByRole("menuitem").map((item) => item.textContent);
+const menuItems = () => screen.queryAllByRole("menuitem").map((item) => item.textContent?.replace(/\u00a0/g, " "));
+/** «⋯» пустого меню не рисуется: тогда и пунктов нет. */
+const openMenuIfAny = () => { const button = screen.queryByRole("button", { name: /^Ещё действия: / }); if (button) fireEvent.click(button); };
 let fetcher: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   fetcher = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("/print?document=")) return json({ forms: [] });
+    if (url.includes("/box-labels") || url.includes("/labels")) return json({ labels: [] });
     return json({ shipment: shipment() });
   });
   vi.stubGlobal("fetch", fetcher);
@@ -65,34 +69,79 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const sent = () => fetcher.mock.calls.map(([input, init]) => ({ url: String(input), method: (init as RequestInit | undefined)?.method ?? "GET", body: (init as RequestInit | undefined)?.body ? JSON.parse(String((init as RequestInit).body)) : undefined }));
 
-it("отгруженная: «⋯» окна — печать, перевыпуск, история, откат; «Заказано» не правится, формы документов нет", () => {
+const writes = () => sent().filter((call) => call.method !== "GET");
+const PRINTS = ["Печать PL", "Печать DN"];
+const REPRINTS = ["Печать этикеток коробов…", "Перевыпустить PL/DN…"];
+
+it("отгруженная: «⋯» — печать | этикетки и перевыпуск | откат, группы разделены; «Заказано» не правится, формы документов нет", () => {
   render(<ShipHost value={shipment()} />);
   openMenu();
-  expect(menuItems()).toEqual(["Печать PL", "Печать DN", "Печать этикеток коробов", "Перевыпустить PL/DN…", "Исправить историю…", "Откатить отгрузку…"]);
+  expect(menuItems()).toEqual([...PRINTS, ...REPRINTS, "Откатить отгрузку…"]);
+  expect(screen.getAllByRole("separator")).toHaveLength(2);
   expect(screen.queryByRole("textbox", { name: /Заказано/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Изменить: Заказано/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "Сохранить документы" })).toBeNull();
-  expect(screen.queryByRole("button", { name: /Отгрузить без данных/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Вернуть на склад/ })).toBeNull();
 });
 
-it("без прав руководителя в «⋯» нет ни отката, ни истории, ни «без данных»", () => {
+it("без прав руководителя в «⋯» нет ни отката, ни «без данных»; без права склада — нет набора", () => {
   render(<ShipHost value={shipment()} rights={{ ...FULL, canHistory: false, canRollback: false }} />);
   openMenu();
-  expect(menuItems()).toEqual(["Печать PL", "Печать DN", "Печать этикеток коробов", "Перевыпустить PL/DN…"]);
+  expect(menuItems()).toEqual([...PRINTS, ...REPRINTS]);
 });
 
-it("печать из «⋯» — тот же запрос печати PL, что был у кнопки «Печать PL»", async () => {
+it("«Исправить историю…» — только ссылкой в блоке «Получатель», в «⋯» её нет; ссылка ведёт в то же окно истории", () => {
+  const onHistory = vi.fn();
+  render(<ShipHost value={shipment()} onHistory={onHistory} />);
+  openMenu();
+  expect(menuItems()).not.toContain("Исправить историю…");
+  fireEvent.click(screen.getByRole("button", { name: /^Исправить историю / }));
+  expect(onHistory).toHaveBeenCalledOnce();
+});
+
+it("печать PL из «⋯» — тот же запрос печати, что был у кнопки «Печать PL»", async () => {
   render(<ShipHost value={shipment()} />);
   openMenu();
   fireEvent.click(screen.getByRole("menuitem", { name: "Печать PL" }));
   await waitFor(() => expect(sent().map((call) => call.url)).toContain("/api/shipping/shipments/s1/print?document=pl"));
 });
 
-it("«Исправить историю…» ведёт в то же окно истории", () => {
-  const onHistory = vi.fn();
-  render(<ShipHost value={shipment()} onHistory={onHistory} />);
+it("печатает только документ с номером: DN без PL — только «Печать DN», PL без DN — без «Печать DN»", () => {
+  const dnOnly = render(<ShipHost value={shipment({ status: "Собрана", pl_number: "", dn_number: "DN900К.1-1" })} />);
   openMenu();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Исправить историю…" }));
-  expect(onHistory).toHaveBeenCalledOnce();
+  expect(menuItems()).toContain("Печать DN");
+  expect(menuItems()).not.toContain("Печать PL");
+  dnOnly.unmount();
+  render(<ShipHost value={shipment({ pl_number: "PL900К.1-1", dn_number: "" })} />);
+  openMenu();
+  expect(menuItems()).toContain("Печать PL");
+  expect(menuItems()).not.toContain("Печать DN");
+});
+
+it("перепечатка: один клик по «Печать этикеток коробов…» или «Перевыпустить PL/DN…» ничего не шлёт до подтверждения", async () => {
+  render(<ShipHost value={shipment()} />);
+  const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Печать этикеток коробов…" }));
+  expect(ask).toHaveBeenCalledWith(expect.stringMatching(/^Напечатать этикетки коробов PL900К\.1-1: мест 1\?/));
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Перевыпустить PL/DN…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Перевыпустить" }));
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(ask.mock.calls[1][0]).toMatch(/^Перевыпустить PL900К\.1-1 и DN900К\.1-1\?/);
+  expect(sent()).toEqual([]);
+  ask.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "Перевыпустить" }));
+  await waitFor(() => expect(writes().map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/boxes"]));
+});
+
+it("этикетки коробов после «Да» — тот же запрос этикеток, что был у кнопки «Печать этикеток»", async () => {
+  const { fetchBoxLabels } = await import("./shippingPrint");
+  render(<ShipHost value={shipment()} />);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Печать этикеток коробов…" }));
+  await waitFor(() => expect(fetchBoxLabels).toHaveBeenCalledWith("s1"));
 });
 
 it("«Откатить отгрузку…»: без причины ничего не уходит; с причиной — тот же /unship с версией", async () => {
@@ -104,7 +153,7 @@ it("«Откатить отгрузку…»: без причины ничего
   expect(go).toBeDisabled();
   fireEvent.change(screen.getByLabelText(/^Причина отката /), { target: { value: "   " } });
   expect(go).toBeDisabled();
-  expect(sent().filter((call) => call.method !== "GET")).toEqual([]);
+  expect(writes()).toEqual([]);
   fireEvent.change(screen.getByLabelText(/^Причина отката /), { target: { value: " груз на складе " } });
   fireEvent.click(go);
   await waitFor(() => expect(sent().some((call) => call.url.endsWith("/unship"))).toBe(true));
@@ -114,30 +163,39 @@ it("«Откатить отгрузку…»: без причины ничего
   expect(screen.queryByRole("button", { name: "Откатить в «Упакована»" })).toBeNull();
 });
 
-it("«Перевыпустить PL/DN…» спрашивает, как раньше; «Отмена» в вопросе ничего не шлёт", async () => {
-  render(<ShipHost value={shipment()} />);
-  openMenu();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Перевыпустить PL/DN…" }));
-  const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
-  fireEvent.click(screen.getByRole("button", { name: "Перевыпустить" }));
-  expect(ask).toHaveBeenCalledWith(expect.stringMatching(/^Перевыпустить PL900К\.1-1 и DN900К\.1-1\?/));
-  expect(sent()).toEqual([]);
-  ask.mockReturnValue(true);
-  fireEvent.click(screen.getByRole("button", { name: "Перевыпустить" }));
-  await waitFor(() => expect(sent().map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/boxes"]));
-});
-
-it("упакованная с пробелами: «Отметить отгруженной без данных…» — у руководителя, окно с тем же названием", () => {
+it("«Отметить отгруженной без данных…» — у руководителя, пока пробелы держат отгрузку; у готовой к отгрузке — нет", () => {
   const packed = shipment({ status: "Упакована", shipped_at: null, track_number: "", missing_ship: ["трек-номер"] });
-  const { unmount } = render(<ShipHost value={packed} rights={{ ...FULL, canRollback: false }} />);
+  const noBoss = render(<ShipHost value={packed} rights={{ ...FULL, canRollback: false }} />);
   openMenu();
   expect(menuItems()).not.toContain("Отметить отгруженной без данных…");
-  unmount();
+  noBoss.unmount();
+  const ready = render(<ShipHost value={{ ...packed, missing_ship: [], ready_to_ship: true }} />);
+  openMenu();
+  expect(menuItems()).not.toContain("Отметить отгруженной без данных…");
+  ready.unmount();
   render(<ShipHost value={packed} />);
   openMenu();
   expect(menuItems()).not.toContain("Откатить отгрузку…");
   fireEvent.click(screen.getByRole("menuitem", { name: "Отметить отгруженной без данных…" }));
   expect(screen.getByRole("heading", { name: /^Отметить отгруженной без данных · / })).toBeInTheDocument();
+});
+
+it("«Отменить заявку…» — у менеджера, с прежним вопросом; «Нет» ничего не шлёт", async () => {
+  const assembled = shipment({ status: "Собрана", shipped_at: null, pl_number: "", dn_number: "" });
+  const { unmount } = render(<ShipHost value={assembled} />);
+  openMenuIfAny();
+  expect(menuItems()).not.toContain("Отменить заявку…");
+  unmount();
+  render(<ShipHost value={assembled} rights={{ ...FULL, canManage: true }} />);
+  const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Отменить заявку…" }));
+  expect(ask).toHaveBeenCalledWith(expect.stringMatching(/^Отменить заявку .*\? Набранное вернётся на склад\.$/));
+  expect(writes()).toEqual([]);
+  ask.mockReturnValue(true);
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Отменить заявку…" }));
+  await waitFor(() => expect(writes().map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/cancel"]));
 });
 
 it("INT-07: окно показывает недобор — заказано 999, набрано 5, недобор 994", () => {
@@ -147,6 +205,68 @@ it("INT-07: окно показывает недобор — заказано 99
   expect(within(row).getByText("999 шт")).toBeInTheDocument();
   expect(within(row).getByText("5 шт")).toBeInTheDocument();
   expect(within(row).getByText("994 шт")).toHaveClass("tone-warn");
+});
+
+const short = (over: Record<string, unknown> = {}) => shipment({ status: "Собрана", shipped_at: null, pl_number: "", dn_number: "", lines: [line({ requested: "999", picked: "5", shortage: "994" })], ...over });
+
+it("«Набрать со склада»: при недоборе и свободных штуках — кнопка «Набрать 10 шт» у недобора и пункт «⋯»; тот же /pick с версией, без вопроса", async () => {
+  render(<ShipHost value={short()} freeOf={() => 10} />);
+  openMenu();
+  expect(menuItems()).toContain("Набрать со склада · 10 шт");
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Набрать 10\u00a0шт" }));
+  await waitFor(() => expect(writes()).toEqual([{ url: "/api/shipping/shipments/s1/pick", method: "POST", body: { version: 5 } }]));
+});
+
+it("«Набрать со склада» недоступен с причиной: свободных штук нет или отправка уже упакована; без права склада его нет", () => {
+  const none = render(<ShipHost value={short()} freeOf={() => 0} />);
+  openMenu();
+  expect(screen.getByRole("menuitem", { name: "Набрать со склада — на складе нет свободных штук этих КБ" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /^Набрать \d/ })).toBeNull();
+  none.unmount();
+  const packed = render(<ShipHost value={short({ status: "Упакована" })} freeOf={() => 10} />);
+  openMenu();
+  expect(screen.getByRole("menuitem", { name: /^Набрать со склада — упакованную не добрать/ })).toBeDisabled();
+  packed.unmount();
+  render(<ShipHost value={short()} rights={{ ...FULL, canWarehouse: false }} freeOf={() => 10} />);
+  openMenuIfAny();
+  expect(screen.queryByRole("button", { name: /^Набрать \d/ })).toBeNull();
+  expect(menuItems().some((item) => item?.startsWith("Набрать"))).toBe(false);
+});
+
+it("«Заказано» до отгрузки правится на месте: дробные штуки, «abc», «0» и меньше набранного — отказ без запроса; «7,0» уходит как 7", async () => {
+  render(<ShipHost value={short({ lines: [line({ requested: "15", picked: "5", shortage: "10" })] })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Изменить: Заказано КБ2" }));
+  const input = screen.getByLabelText("Заказано КБ2") as HTMLInputElement;
+  for (const [typed, message] of [["1,5", "штуки — только целым числом"], ["abc", "введите число, например 12 или 12,5"], ["0", "количество должно быть больше 0"], ["4", "уже набрано 5 — сначала верните на склад"]] as const) {
+    fireEvent.change(input, { target: { value: typed } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(input.value).toBe(typed);
+  }
+  expect(writes()).toEqual([]);
+  fireEvent.change(input, { target: { value: "7,0" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(writes()).toEqual([{ url: "/api/shipping/shipments/s1/lines/l1", method: "PUT", body: { version: 5, quantity: "7" } }]));
+});
+
+it("«Вернуть на склад» в строке набранной отправки спрашивает, как раньше; у упакованной кнопки нет", async () => {
+  const { unmount } = render(<ShipHost value={short({ status: "Упакована" })} />);
+  expect(screen.queryByRole("button", { name: "Вернуть на склад КБ2" })).toBeNull();
+  unmount();
+  render(<ShipHost value={short()} />);
+  const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад КБ2" }));
+  expect(ask).toHaveBeenCalledWith("Вернуть на склад КБ2 (5\u00a0шт)? Набранное снимется с отправки.");
+  expect(writes()).toEqual([]);
+  ask.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад КБ2" }));
+  await waitFor(() => expect(writes()).toEqual([{ url: "/api/shipping/shipments/s1/unpick", method: "POST", body: { version: 5, line_id: "l1" } }]));
+});
+
+it("шаг «УПД» называет, кто разрешил отгрузку без УПД и когда (как прежняя шапка «Действия…»)", () => {
+  render(<ShipHost value={shipment({ upd_type: "БЕЗ УПД", upd_number: "", no_upd_approved_by: "Иванов И.", no_upd_approved_at: "2026-12-17T23:54:00" })} />);
+  expect(screen.getByText(/без УПД — разрешил Иванов И\., 17\.12\.2026/)).toBeInTheDocument();
 });
 
 it.each([null, ""])("окно отправки не падает, когда ТК, адрес, трек, организация, получатель и телефон — %j (самовывоз и пропуски)", (empty) => {

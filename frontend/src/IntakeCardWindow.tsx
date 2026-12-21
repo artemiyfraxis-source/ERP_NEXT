@@ -1,8 +1,10 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { shippingApi } from "./api";
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { shippingApi, type ShipmentLine } from "./api";
 import { QualityChip } from "./GrnFields";
-import { CardMenu, GrnLink, type MenuItem } from "./IntakeBoardView";
-import { Banners, BoxesEditor, NoUpdWindow, onlyUpdBlocks, readyToShip, ShipWithoutDataWindow, useMutate, useShipmentPrint } from "./ShipmentCard";
+import { GrnLink, type MenuItem } from "./IntakeBoardView";
+import { Banners, BoxesEditor, NoUpdWindow, onlyUpdBlocks, readyToShip, ShipWithoutDataWindow, useMutate, useShipmentPrint, type Mutate } from "./ShipmentCard";
+import { checkQuantity, isQuantityError } from "./shipQuantity";
+import "./intakeCardWindow.css";
 import { IntakeProjectBlocks, type DeliveryGroup } from "./IntakeProjectBlocks";
 import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
 import { updLabel } from "./ShipmentData";
@@ -12,7 +14,7 @@ import { ItemDeliveryWindow, ProjectDataWindow } from "./ProjectData";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import { needsTrack } from "./carriers";
-import { formatDay, formatNumber, NBSP } from "./format";
+import { formatDate, formatDay, formatNumber, NBSP } from "./format";
 import { firstGapField, updGapAction, type ActionId, type BoardCard, type CardAction } from "./intakeBoard";
 import { handedOf, leftOf } from "./IntakeWindow";
 import { num, packable, permittedPack } from "./intakeStages";
@@ -36,36 +38,133 @@ export function focusOf(action: CardAction, shipment: DispatchShipment | undefin
   return FOCUS_OF[action.id] ?? (action.id === "fill" && shipment ? firstGapField(shipment) : null);
 }
 
-/** `canRollback` — руководитель: откат приёмки, откат отгрузки и «Отметить отгруженной без данных» (один гейт). */
-export interface WindowRights { canEdit: boolean; canHistory: boolean; canWarehouse: boolean; canRollback: boolean }
+/** `canRollback` — руководитель: откат приёмки, откат отгрузки и «Отметить отгруженной без данных» (один гейт).
+ *  `canManage` — менеджер отгрузки: «Отменить заявку…». */
+export interface WindowRights { canEdit: boolean; canHistory: boolean; canWarehouse: boolean; canRollback: boolean; canManage?: boolean }
 
 /** Редкие действия отправки, открытые из «⋯» окна: перевыпуск и откат — на месте тела окна, остальные — своим окном. */
 type Rare = "reissue" | "rollback" | "bare" | "noupd";
 const SHIPPABLE = ["Собрана", "Упакована"];
 const SHIPPED = ["Отгружена", "Закрыта"];
+const ACTIVE = ["Новая", "Собрана", "Упакована"];
+/** Набор со склада сервер делает у новой и набранной (`Shipment.pick`); упакованную не добирают. */
+const PICKABLE = ["Новая", "Собрана"];
+const pieces = (quantity: number, unit: string) => `${formatNumber(Math.round(quantity * 100) / 100)}${NBSP}${unit}`;
 
-/** «⋯» окна отправки (INT-12): печать, перевыпуск, без УПД / без данных, история, откат — каждое по явному клику. */
-function ShipmentMenu({ shipment, rights, title, open, onHistory, onPrintError }: {
-  shipment: DispatchShipment; rights: WindowRights; title: string; open: (rare: Rare) => void; onHistory: () => void; onPrintError: (text: string) => void;
+/** «Набрать со склада» (прежняя кнопка «Действия…»): тот же `/pick`, без вопроса, как было. Сколько добрать —
+ *  подсказка по свободному остатку КБ (`freeOf`); набирает сервер из того, что есть. */
+export interface PickState { show: boolean; reason: string; free: number | null; unit: string }
+export function pickState(shipment: DispatchShipment, canWarehouse: boolean, freeOf?: (line: ShipmentLine) => number | null): PickState {
+  const short = shipment.lines.filter((line) => num(line.shortage) > 0);
+  const unit = short[0]?.unit ?? "шт";
+  if (!canWarehouse || !short.length || !ACTIVE.includes(shipment.status)) return { show: false, reason: "", free: null, unit };
+  if (!PICKABLE.includes(shipment.status)) return { show: true, reason: "упакованную не добрать — сначала «Изменить упаковку…»", free: null, unit };
+  const known = short.map((line) => freeOf?.(line) ?? null);
+  const free = known.some((value) => value === null) ? null : short.reduce((sum, line, index) => sum + Math.min(num(line.shortage), Math.max(0, known[index] ?? 0)), 0);
+  return { show: true, reason: free === 0 ? "на складе нет свободных штук этих КБ" : "", free, unit };
+}
+
+function pickNow(shipment: DispatchShipment, title: string, mutate: Mutate) {
+  const before = shipment.lines.reduce((sum, line) => sum + num(line.picked), 0);
+  return mutate(`pick:${shipment.id}`, () => shippingApi.action(shipment.id, "pick", shipment.version), (result) => {
+    const next = (result as { shipment?: DispatchShipment }).shipment;
+    const added = next ? next.lines.reduce((sum, line) => sum + num(line.picked), 0) - before : 1;
+    return added > 0 ? `Заявка набрана из доступного остатка: ${title}` : { warning: "Набирать нечего: на складе нет свободных штук этих КБ" };
+  });
+}
+
+/** «⋯» окна с разделителями (INT-12): обычная печать · то, что печатает этикетки или перевыпускает документы ·
+ *  набор и отгрузка без данных · отмена и откат. Поведение клавиш — как у «⋯» карточек доски. */
+function WindowMenu({ groups, label }: { groups: MenuItem[][]; label: string }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLSpanElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = (back: boolean) => { setOpen(false); if (back) trigger.current?.focus(); };
+  const entries = () => [...(box.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+  useEffect(() => {
+    if (!open) return;
+    entries()[0]?.focus();
+    const away = (event: MouseEvent) => { if (!box.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); close(true); } };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", escape, true);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", escape, true); };
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = groups.filter((group) => group.length);
+  if (!shown.length) return null;
+  const move = (event: ReactKeyboardEvent) => {
+    const list = entries(); const at = list.indexOf(document.activeElement as HTMLButtonElement);
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : event.key === "Home" ? -at : event.key === "End" ? list.length - 1 - at : 0;
+    if (!step && event.key !== "Home") { if (event.key === "Tab") close(false); return; }
+    event.preventDefault();
+    list[(at + step + list.length) % list.length]?.focus();
+  };
+  return <span className="board-menu" ref={box}>
+    <button type="button" ref={trigger} className="secondary small board-menu-btn" aria-haspopup="menu" aria-expanded={open} aria-label={`Ещё действия: ${label}`}
+      onClick={() => setOpen(!open)} onKeyDown={(event) => { if (event.key === "ArrowDown" && !open) { event.preventDefault(); setOpen(true); } }}>⋯</button>
+    {open && <span className="board-menu-list" role="menu" onKeyDown={move}>{shown.map((group, index) => <Fragment key={index}>
+      {index > 0 && <span role="separator" className="icw-menu-sep" />}
+      {group.map((item) => <button key={item.label} type="button" role="menuitem" disabled={item.disabled} onClick={() => { close(true); item.run(); }}>{item.label}</button>)}
+    </Fragment>)}</span>}
+  </span>;
+}
+
+function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintError }: {
+  shipment: DispatchShipment; rights: WindowRights; title: string; open: (rare: Rare) => void; mutate: Mutate; pick: PickState; onPrintError: (text: string) => void;
 }) {
   const { print, printLabels, printError, canPrintDocs, dnGaps } = useShipmentPrint(shipment);
   useEffect(() => { if (printError) onPrintError(printError); }, [printError]); // eslint-disable-line react-hooks/exhaustive-deps
   const got = shipment.lines.some((line) => num(line.picked) > 0);
   const shipped = SHIPPED.includes(shipment.status);
-  const items: MenuItem[] = [];
-  if (got && canPrintDocs && shipment.pl_number) items.push({ label: "Печать PL", run: () => void print("pl") });
-  if (got && canPrintDocs && shipment.dn_number) items.push({ label: dnGaps.length ? `Печать DN — не хватает: ${dnGaps.join(", ")}` : "Печать DN", disabled: dnGaps.length > 0, run: () => void print("dn") });
-  if (got && shipment.pl_number) items.push({ label: "Печать этикеток коробов", run: () => void printLabels() });
-  if (rights.canEdit && got && shipment.pl_number && (["Новая", ...SHIPPABLE].includes(shipment.status) || shipment.status === "Отгружена")) items.push({ label: "Перевыпустить PL/DN…", run: () => open("reissue") });
-  if (rights.canWarehouse && onlyUpdBlocks(shipment)) items.push({ label: "Разрешить отгрузку без УПД…", run: () => open("noupd") });
-  if (rights.canRollback && got && SHIPPABLE.includes(shipment.status) && !readyToShip(shipment) && shipment.missing_ship.length > 0) items.push({ label: "Отметить отгруженной без данных…", run: () => open("bare") });
-  if (rights.canHistory && shipped) items.push({ label: "Исправить историю…", run: onHistory });
-  if (rights.canRollback && shipped) items.push({ label: "Откатить отгрузку…", run: () => open("rollback") });
-  return <CardMenu items={items} label={title} />;
+  const places = shipment.places || shipment.boxes.length;
+  const prints: MenuItem[] = [], reprints: MenuItem[] = [], moves: MenuItem[] = [], undo: MenuItem[] = [];
+  if (got && canPrintDocs && shipment.pl_number) prints.push({ label: "Печать PL", run: () => void print("pl") });
+  if (got && canPrintDocs && shipment.dn_number) prints.push({ label: dnGaps.length ? `Печать DN — не хватает: ${dnGaps.join(", ")}` : "Печать DN", disabled: dnGaps.length > 0, run: () => void print("dn") });
+  // Этикетки коробов и перевыпуск — отдельной группой и только через вопрос: один клик по пункту ничего не печатает.
+  if (got && shipment.pl_number) reprints.push({ label: "Печать этикеток коробов…", run: () => {
+    if (window.confirm(`Напечатать этикетки коробов ${shipment.pl_number}${places ? `: мест ${places}` : ""}? Откроется окно печати.`)) void printLabels();
+  } });
+  if (rights.canEdit && got && shipment.pl_number && (ACTIVE.includes(shipment.status) || shipment.status === "Отгружена")) reprints.push({ label: "Перевыпустить PL/DN…", run: () => open("reissue") });
+  if (pick.show) moves.push({ label: pick.reason ? `Набрать со склада — ${pick.reason}` : pick.free ? `Набрать со склада · ${pieces(pick.free, pick.unit)}` : "Набрать со склада",
+    disabled: Boolean(pick.reason), run: () => void pickNow(shipment, title, mutate) });
+  if (rights.canWarehouse && onlyUpdBlocks(shipment)) moves.push({ label: "Разрешить отгрузку без УПД…", run: () => open("noupd") });
+  if (rights.canRollback && got && SHIPPABLE.includes(shipment.status) && !readyToShip(shipment) && shipment.missing_ship.length > 0) moves.push({ label: "Отметить отгруженной без данных…", run: () => open("bare") });
+  if (rights.canManage && ACTIVE.includes(shipment.status)) undo.push({ label: "Отменить заявку…", run: () => {
+    if (window.confirm(`Отменить заявку ${title}? Набранное вернётся на склад.`)) void mutate(`cancel:${shipment.id}`, () => shippingApi.action(shipment.id, "cancel", shipment.version), "Заявка отменена, набранное вернулось на склад");
+  } });
+  if (rights.canRollback && shipped) undo.push({ label: "Откатить отгрузку…", run: () => open("rollback") });
+  return <WindowMenu groups={[prints, reprints, moves, undo]} label={title} />;
+}
+
+/** «Заказано» до отгрузки (прежнее поле «Действия…»): карандаш → поле, Enter или уход сохраняет, Esc отменяет. Штуки —
+ *  целым числом, не меньше набранного (те же проверки, что у сервера `set_requested`); отказ — под полем, запрос не уходит. */
+function RequestedCell({ line, shipment, mutate, busy }: { line: ShipmentLine; shipment: DispatchShipment; mutate: Mutate; busy: boolean }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [problem, setProblem] = useState("");
+  const shown = num(line.requested) > 0 ? pieces(num(line.requested), line.unit) : "—";
+  const save = async () => {
+    if (draft === null) return;
+    const checked = checkQuantity(draft, { unit: line.unit });
+    if (isQuantityError(checked)) { setProblem(checked.error); return; }
+    if (checked.value < num(line.picked)) { setProblem(`уже набрано ${formatNumber(num(line.picked))} — сначала верните на склад`); return; }
+    if (checked.value === num(line.requested)) { setDraft(null); setProblem(""); return; }
+    const saved = await mutate(`qty:${line.id}`, () => shippingApi.setRequested(shipment.id, shipment.version, line.id, checked.text), `Заказанное количество сохранено: ${line.item_index}`);
+    if (saved) { setDraft(null); setProblem(""); }
+  };
+  const keys = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setDraft(null); setProblem(""); }
+    if (event.key === "Enter") { event.preventDefault(); void save(); }
+  };
+  if (draft === null) return <span className="icw-qty">{shown}<button type="button" className="inline-field-pencil" disabled={busy} aria-label={`Изменить: Заказано ${line.item_index}`}
+    title="Изменить заказанное количество" onClick={() => setDraft(String(line.requested ?? ""))} /></span>;
+  return <span className="icw-qty-edit"><input className={problem ? "ship-qty invalid" : "ship-qty"} aria-label={`Заказано ${line.item_index}`} aria-invalid={problem ? true : undefined}
+    type="text" inputMode="decimal" autoComplete="off" autoFocus value={draft} disabled={busy} onKeyDown={keys}
+    onChange={(event) => { setDraft(event.target.value); setProblem(""); }} onBlur={() => void save()} />
+    {problem && <small className="tone-danger ship-row-error" role="alert">{problem}</small>}</span>;
 }
 
 /** Откат отгрузки: причина обязательна, без неё кнопка недоступна (как было в «Действия…»). */
-function RollbackForm({ shipment, title, busy, mutate, done }: { shipment: DispatchShipment; title: string; busy: boolean; mutate: ReturnType<typeof useMutate>["mutate"]; done: () => void }) {
+function RollbackForm({ shipment, title, busy, mutate, done }: { shipment: DispatchShipment; title: string; busy: boolean; mutate: Mutate; done: () => void }) {
   const [reason, setReason] = useState("");
   const send = () => {
     if (!reason.trim()) return;
@@ -86,7 +185,7 @@ function Step({ index, title, done, value, button }: { index: number; title: str
   </li>;
 }
 
-export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, piecesReady, onAccept, onAction, onShipment, onHistory, onConflict, onDelivery, groups = [], projectCard, deliveryItems = [], onReload, onRollback, onPrintLabel, close }: {
+export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, piecesReady, onAccept, onAction, onShipment, onHistory, onConflict, onDelivery, groups = [], projectCard, deliveryItems = [], onReload, onRollback, onPrintLabel, freeOf, close }: {
   card: BoardCard; rights: WindowRights; focus: FocusField | null; busy: boolean;
   docLink: (shipment: DispatchShipment, document: "pl" | "dn") => ReactNode;
   /** Сколько сдал цех по КБ и ещё не принято. */
@@ -109,6 +208,8 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   onReload?: () => Promise<void> | void;
   onRollback: (kb: IntakeRow, act: IntakeAct, onStock: number) => void;
   onPrintLabel: (grn: string) => void;
+  /** Свободный остаток КБ строки отправки на складе (принято минус взятое в отправки); `null` — неизвестно. */
+  freeOf?: (line: ShipmentLine) => number | null;
   close: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -154,7 +255,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     <div><h2>{title}</h2></div>
     <div className="board-window-actions">
       {shipment && <StatusChip status={shipment.status} />}
-      {shipment && <ShipmentMenu shipment={shipment} rights={rights} title={title} open={setRare} onHistory={() => onHistory(shipment)} onPrintError={setRareError} />}
+      {shipment && <ShipmentMenu shipment={shipment} rights={rights} title={title} open={setRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} onPrintError={setRareError} />}
       <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={guardedClose}>×</button>
     </div>
   </header>;
@@ -223,6 +324,13 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const shortage = [...shipment.lines.reduce((totals, line) => num(line.shortage) > 0 ? totals.set(line.unit, (totals.get(line.unit) ?? 0) + num(line.shortage)) : totals, new Map<string, number>())]
     .map(([unit, quantity]) => `${formatNumber(Math.round(quantity * 100) / 100)}${NBSP}${unit}`).join(" · ");
   const closeRare = () => setRare(null);
+  const pick = pickState(shipment, rights.canWarehouse, freeOf);
+  const editRequested = rights.canEdit && ACTIVE.includes(shipment.status);
+  const canUnpick = rights.canWarehouse && PICKABLE.includes(shipment.status) && picked.length > 0;
+  const unpick = (line: ShipmentLine) => {
+    if (window.confirm(`Вернуть на склад ${line.item_index} (${pieces(num(line.picked), line.unit)})? Набранное снимется с отправки.`))
+      void mutate(`unpick:${line.id}`, () => shippingApi.unpick(shipment.id, shipment.version, line.id), `Позиция возвращена на склад: ${line.item_index}`);
+  };
   const allBusy = busy || Boolean(rareBusy);
   // Перевыпуск — большая сетка коробов: она встаёт на место тела окна. Откат — строка причины над карточкой, отправка видна под ней.
   if (rare === "reissue") return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
@@ -243,22 +351,27 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
       <Step index={2} title="DN" done={Boolean(shipment.dn_number)} value={docLink(shipment, "dn")}
         button={active && shipment.pl_number ? <button type="button" className="secondary small" disabled={busy} onClick={() => onAction(card, { id: "make-dn", label: "Сформировать DN" })}>Сформировать DN</button>
           : <span className="muted">{shipment.pl_number ? "не сформирован" : "после PL"}</span>} />
-      <Step index={3} title="УПД" done={!updMissing} value={shipment.upd_type === "БЕЗ УПД" ? "без УПД, разрешено" : [updLabel(shipment.upd_type), shipment.upd_number && `№ ${shipment.upd_number}`].filter(Boolean).join(" ") || "внесён"}
+      <Step index={3} title="УПД" done={!updMissing} value={shipment.no_upd_approved_by ? `без УПД — разрешил ${shipment.no_upd_approved_by}${shipment.no_upd_approved_at ? `, ${formatDate(shipment.no_upd_approved_at)}` : ""}`
+        : shipment.upd_type === "БЕЗ УПД" ? "без УПД, разрешено" : [updLabel(shipment.upd_type), shipment.upd_number && `№ ${shipment.upd_number}`].filter(Boolean).join(" ") || "внесён"}
         button={rights.canEdit ? <button type="button" className="secondary small" onClick={() => focusField(updAction?.id === "enter-upd-number" ? "№ УПД" : updAction?.id === "enter-upd-file" ? "file" : "УПД")}>{updAction?.label ?? "Внести УПД…"}</button> : undefined} />
       <Step index={4} title="Трек" done={!trackNeeded || Boolean(track)} value={trackNeeded ? track : "не нужен"}
         button={rights.canEdit && (shipment.ready_for_track || shipment.status === "Отгружена") ? <button type="button" className="secondary small" onClick={() => focusField("Трек")}>Вписать трек…</button>
           : <span className="muted">{["Отгружена", "Закрыта"].includes(shipment.status) ? "не внесён" : "после УПД и ТК"}</span>} />
     </ol>
     <div className="board-positions">
-      <button type="button" className="intake-fold" aria-expanded={positionsOpen} onClick={() => setPositionsOpen(!positionsOpen)}>
+      <div className="icw-fold-row"><button type="button" className="intake-fold" aria-expanded={positionsOpen} onClick={() => setPositionsOpen(!positionsOpen)}>
         <span aria-hidden="true">{positionsOpen ? "▾" : "▸"}</span> Позиции ({lines.length}){shortage && <span className="tone-warn"> · недобор {shortage}</span>}</button>
+      {/* Недобор и есть свободные штуки — набор кнопкой прямо здесь: в этот момент он и нужен. */}
+      {pick.show && !pick.reason && Boolean(pick.free) && <button type="button" className="secondary small icw-pick" disabled={allBusy}
+        onClick={() => void pickNow(shipment, title, mutate)}>Набрать {pieces(pick.free ?? 0, pick.unit)}</button>}</div>
       {positionsOpen && <div className="board-table-wrap"><table className="board-table">
-        <thead><tr><th>КБ</th><th>Наименование</th><th>ГРН</th><th className="num">Заказано</th><th className="num">Набрано</th><th className="num">Недобор</th></tr></thead>
+        <thead><tr><th>КБ</th><th>Наименование</th><th>ГРН</th><th className="num">Заказано</th><th className="num">Набрано</th><th className="num">Недобор</th>{canUnpick && <th aria-label="Возврат" />}</tr></thead>
         <tbody>{lines.map((line) => <tr key={line.id}><td className="bt-kb">{card.project.includes("+") ? `${line.project} ` : ""}{line.item_index}</td><td className="bt-name">{line.name}</td>
           <td data-label="ГРН">{lineGrns(line).length ? lineGrns(line).map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}{print(grn)}</Fragment>) : dash}</td>
-          <td className="num" data-label="Заказано">{num(line.requested) > 0 ? `${formatNumber(num(line.requested))}${NBSP}${line.unit}` : dash}</td>
+          <td className="num" data-label="Заказано">{editRequested ? <RequestedCell line={line} shipment={shipment} mutate={mutate} busy={allBusy} /> : num(line.requested) > 0 ? pieces(num(line.requested), line.unit) : dash}</td>
           <td className="num" data-label="Набрано">{num(line.picked) > 0 ? `${formatNumber(num(line.picked))}${NBSP}${line.unit}` : dash}</td>
-          <td className={num(line.shortage) > 0 ? "num tone-warn" : "num"} data-label="Недобор">{num(line.shortage) > 0 ? `${formatNumber(num(line.shortage))}${NBSP}${line.unit}` : dash}</td></tr>)}</tbody>
+          <td className={num(line.shortage) > 0 ? "num tone-warn" : "num"} data-label="Недобор">{num(line.shortage) > 0 ? `${formatNumber(num(line.shortage))}${NBSP}${line.unit}` : dash}</td>
+          {canUnpick && <td className="bt-act">{num(line.picked) > 0 && <button type="button" className="link-button" disabled={allBusy} aria-label={`Вернуть на склад ${line.item_index}`} onClick={() => unpick(line)}>Вернуть на склад…</button>}</td>}</tr>)}</tbody>
       </table></div>}
     </div>
     <IntakeShipmentInfo shipment={shipment} gaps={gaps} rights={{ canEdit: rights.canEdit, canHistory: rights.canHistory }}

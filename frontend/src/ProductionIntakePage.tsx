@@ -7,7 +7,7 @@ import { CustomersWindow } from "./CustomersWindow";
 import { ItemDeliveryWindow } from "./ProjectData";
 import { formatNumber, NBSP, plural } from "./format";
 import { actShares, type DataRow } from "./dispatchPositionRows";
-import { dispatchBoard, kbKey, num, permittedPack, round2 } from "./intakeStages";
+import { dispatchBoard, kbKey, num, packable, permittedPack, round2 } from "./intakeStages";
 import { acceptable, acceptPlan, buildBoard, refindCard, type BoardCard, type CardAction, type ColumnId } from "./intakeBoard";
 import { IntakeBoard, type MenuItem } from "./IntakeBoardView";
 import { focusOf, IntakeCardWindow, type FocusField } from "./IntakeCardWindow";
@@ -163,6 +163,11 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   }, [loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   const projectRows = (project: string) => rows.filter((row) => row.project === project);
   const projectShips = (project: string) => shipments.filter((shipment) => shipment.lines.some((line) => line.project.trim().toUpperCase() === project.trim().toUpperCase()));
+  /** Свободный остаток КБ строки отправки: принято минус взятое в отправки по строкам приёмки; строки нет — неизвестно. */
+  const freeOf = (line: { project: string; item_index: string }) => {
+    const found = rows.filter((row) => row.project.trim().toUpperCase() === line.project.trim().toUpperCase() && row.item_index === line.item_index);
+    return found.length ? round2(found.reduce((sum, row) => sum + packable(row), 0)) : null;
+  };
   const piecesReady = (kb: ApiIntakeRow) => board.pieces.get(kbKey(kb))?.ready ?? 0;
 
   /** Клик по ГРН — печать этикетки: та же очередь печати, что у приёмки закупки; итог — тост внизу. */
@@ -362,7 +367,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       {label && <PrintToast label={label} onAgain={(grn) => void printLabel(grn)} close={() => setLabel(null)} />}
     </>}
     {open && <IntakeCardWindow key={open.id} card={open} focus={card?.focus ?? null} busy={Boolean(busy)} docLink={docLink}
-      rights={{ canEdit: canDispatch, canHistory: rights.canUnship, canWarehouse, canRollback }}
+      rights={{ canEdit: canDispatch, canHistory: rights.canUnship, canWarehouse, canRollback, canManage }} freeOf={freeOf}
       shares={(kb) => actShares(kb, shipments)} piecesReady={piecesReady} onAccept={acceptKbs} onAction={act} onShipment={replaceShipment} onHistory={(shipment) => setShipmentData(shipment.id)} onConflict={reload}
       onDelivery={deliveryFor} deliveryItems={open.shipment ? undefined : itemAddressees[open.project]} onReload={reload}
       groups={open.shipment ? undefined : deliveryGroups((itemAddressees[open.project] ?? []).filter((item) => open.kbs.some((kb) => kb.item_index === item.item_index)))}

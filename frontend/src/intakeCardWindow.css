@@ -1,0 +1,8 @@
+/* Окно карточки отправки (INT-CARD): разделители «⋯», «Заказано» с карандашом, «Набрать N шт» у недобора. */
+.icw-menu-sep { display: block; height: 1px; margin: 4px 6px; background: var(--border); }
+.icw-qty { display: inline-flex; align-items: center; gap: 4px; }
+.icw-qty:hover .inline-field-pencil, .icw-qty .inline-field-pencil:focus-visible { opacity: 1; }
+.icw-qty-edit { display: inline-grid; gap: 4px; justify-items: end; }
+.icw-qty-edit .ship-qty { width: 96px; text-align: right; }
+.icw-fold-row .intake-fold { flex: 0 1 auto; width: auto; }
+.icw-fold-row { display: flex; align-items: center; gap: 8px; }
