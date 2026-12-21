@@ -79,12 +79,13 @@ from .domain import (
     BASE_COLUMNS, CABLE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_NEW_ROW_EXTRA, CABLE_TABS,
     CABLE_WRITABLE, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, TERMINAL_TABS, ReferenceEntry, cable_list_own, cable_tab,
     ReferenceKind, ReferenceValidationError, TechOperationRecord, TechOperationTab, WIRE_COLOR_FIELD, WIRE_ROW_OWN,
-    cable_key, color_key,
+    cable_key, checked_values, color_key,
     normalized_manufacturer_key, normalized_section_key, normalized_supplier_key, split_colors, validate_entries,
     wire_color_rows,
 )
 from .technology import (
-    AWG, NUMBER_EXPECTED, _TECH_SCHEMA, _normalized_article, _range_indexes, _resolve_schema, awg_text, contact_gender,
+    AWG, NUMBER_EXPECTED, _TECH_SCHEMA, _normalized_article, _range_indexes, _resolve_schema, awg_text, checked_numbers,
+    contact_gender,
     is_coax_cable_column, normalize_material,
     pull_force_newtons, schema_display_text, schema_keys, sync_schema_fields, terminal_card_fields,
     terminal_card_indexes, terminal_card_problems,
@@ -1107,6 +1108,17 @@ class _TechTarget(_Target):
             raise RowRefused("; ".join(problems))  # the CHECKs of migration 0115 would refuse the whole load
         return synced
 
+    def _checked(self, before: Mapping[str, str], after: dict[str, str]) -> dict[str, str]:
+        """REF-01 (walk 21.12.2026): a load writes what the record window would — the changed numbers the generator
+        reads (`checked_numbers`) and the measured values / yes-no cells (`domain.checked_values`) of the row; a stored
+        value the load does not change is not checked. A row that breaks one is refused with the field named."""
+        tab = self.table.tab
+        fields, problems = checked_numbers(tab.value, before, after)
+        fields, more = checked_values(tab, before, fields)
+        if problems or more:
+            raise RowRefused("; ".join([*problems, *more]))
+        return fields
+
     @staticmethod
     def _gender(fields: dict[str, str], given: set[str], columns: list[str], resolved: Mapping[str, int]) -> None:
         """terGender is read from «Тип контакта» (terType): a gender given alone becomes the type when the type says
@@ -1180,7 +1192,7 @@ class _TechTarget(_Target):
             if not number:
                 stored["Инв. номер"] = key_number.upper()
             stored["Тип"] = stored.get("Тип") or stored.get("obType") or CATALOG_TYPES[self.table.tab.value]
-        stored = self._schema(stored, set(fields))
+        stored = self._checked({}, self._schema(stored, set(fields)))
         tab = self.table.tab.value
         display = (schema_display_text(tab, stored) if self.table.sheet_columns else "") \
             or str(fields.get(self.table.key_fields[0]) or "")
@@ -1223,7 +1235,7 @@ class _TechTarget(_Target):
                 fields = sync_name_edits(record.fields, fields, changes)
             except ReferenceValidationError as error:
                 raise RowRefused(str(error)) from error
-        fields = self._schema(fields, set(changes))
+        fields = self._checked(record.fields, self._schema(fields, set(changes)))
         display = (schema_display_text(self.table.tab.value, fields) if self.table.sheet_columns else "") \
             or record.display_text
         if self.table.tab in EQUIPMENT_TABS:
