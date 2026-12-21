@@ -32,6 +32,7 @@ function weekText(start: string, end: string): string {
 }
 
 function statusTitle(row: WorkloadProject, horizon: string): string {
+  if (row.unknown_operations && row.status === "не успевает") return `Срок прошёл. Не задана норма времени: ${row.unknown_operations} оп. — часы по известным нормам.`;
   if (row.unknown_operations) return `Не задана норма времени: ${row.unknown_operations} оп. Часы посчитаны по известным нормам.`;
   if (row.status === "без срока") return row.ready ? "Срока нет — в прогнозе после проектов со сроком" : `Срока нет, не помещается до ${formatDay(horizon)}`;
   if (!row.ready) return `Не помещается до ${formatDay(horizon)}: не хватает мощности площадки`;
@@ -86,7 +87,8 @@ export function ShopWorkloadView() {
       render: (row) => row.unknown_operations ? <span className="warning-text">не задана норма</span>
         : row.ready ? <span className="num">{formatDay(row.ready)}</span> : <span className="danger-text">позже {formatDay(data.horizon_to)}</span> },
     { key: "status", title: "Статус", value: (row) => row.status, filter: true,
-      render: (row) => <StatusChip tone={STATUS_TONE[row.status] ?? "neutral"} title={statusTitle(row, data.horizon_to)}>{row.status}</StatusChip> },
+      render: (row) => <><StatusChip tone={STATUS_TONE[row.status] ?? "neutral"} title={statusTitle(row, data.horizon_to)}>{row.status}</StatusChip>
+        {row.unknown_operations && row.status !== "неполные нормы" ? <small className="wl-off" title={statusTitle(row, data.horizon_to)}> нормы неполные</small> : null}</> },
     // Последней и с потолком ширины: на 1366 «Статус» не уходит за край (F13); полный текст — в подсказке.
     { key: "kinds", title: "Виды операций, ч", value: (row) => kindsText(row.by_kind, data.kinds), wrap: true, maxWidth: 260,
       render: (row) => <span className="wl-kinds" title={kindsText(row.by_kind, data.kinds, 10) || undefined}>{kindsText(row.by_kind, data.kinds) || "—"}</span> },
@@ -100,7 +102,7 @@ export function ShopWorkloadView() {
   const unknown = rows.reduce((sum, row) => sum + (site === ALL ? row.unknown_operations ?? 0
     : row.kbs.filter((kb) => kb.site === site).reduce((count, kb) => count + (kb.unknown_operations ?? 0), 0)), 0);
   const people = (data.sites.includes(site) ? [site] : data.sites).map((name) => `${name} ${data.people[name] ?? 0} чел.`).join(", ");
-  const stripSites = site === ALL ? [data.shop, ...data.sites] : [site];
+  const stripSites = site === ALL ? [data.shop, ...data.sites, data.unassigned] : [site];
   const siteName = site === ALL ? "" : site === unassigned ? "Не распределено" : site;
 
   return <div className="wl">
@@ -139,7 +141,8 @@ export function ShopWorkloadView() {
         { label: "Без срока", test: (row) => row.status === "без срока" },
       ]}
       searchPlaceholder="№ проекта или заказчик"
-      emptyText={site === ALL ? "Работы по выданным ЭТК не осталось — всё сделано или ЭТК ещё не выданы." : "На этом участке работы нет."}
+      emptyText={rows.length > 0 ? "В этом отборе проектов нет — нажмите «Все» над таблицей, чтобы показать все."
+        : site === ALL ? "Работы по выданным ЭТК не осталось — всё сделано или ЭТК ещё не выданы." : "На этом участке работы нет."}
       exportName={siteName ? `Загрузка в нормочасах — ${siteName}` : "Загрузка в нормочасах"}
       renderDetail={(row) => <KbTable row={row} kinds={data.kinds} />}
       rowTitle={() => "КБ проекта — по щелчку"}

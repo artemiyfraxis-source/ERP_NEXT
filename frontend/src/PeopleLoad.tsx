@@ -1,8 +1,9 @@
 import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import type { ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShare, ProductionShift, ProductionTask } from "./api";
-import { kbLabel } from "./format";
+import { kbLabel, plural } from "./format";
 import { DEFAULT_SHIFT, loadWindow, serverMoment, sharesOf, windowDayHours, workingDay, type LoadClock } from "./masterBoardModel";
 import { periodWords } from "./PlanLoadSheet";
+import { openPlace } from "./navigation";
 import { feedsText } from "./productionGraph";
 import { formatServerClock } from "./serverTime";
 
@@ -216,7 +217,7 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
   week: number;
   onWeekChange: (week: number) => void;
 }) {
-  const [onlyBusy, setOnlyBusy] = useState(false);
+  const [onlyBusy, setOnlyBusy] = useState(true);
   const [open, setOpen] = useState<{ id: string; day: string } | null>(null);
   const { ref, width } = useBlockWidth();
   const workShift = shift && shift.weekdays ? shift : DEFAULT_SHIFT;
@@ -229,6 +230,10 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
   const shown = onlyBusy ? people.filter((person) => person.total > 0.05) : people;
   const period = `${dayMonth(days[0])}–${dayMonth(days[days.length - 1])}`;
   const weeks = Math.round(days.length / 7);
+  // Никто в периоде не назначен: сетка из одних «свободен» ничего не говорит (PP-19) — одна строка и ход к назначению.
+  const nobody = people.every((person) => person.total <= 0.05);
+  const unassignedOps = useMemo(() => tasks.filter((item) => item.status === "Запущено")
+    .reduce((sum, item) => sum + item.operations.filter((op) => op.operator_ids.length === 0 && op.state !== "выполнена").length, 0), [tasks]);
   const detail = open ? people.find((person) => person.operator.id === open.id) : undefined;
 
   if (!operators.length) return <div className="empty">Сотрудников цеха пока нет.</div>;
@@ -243,6 +248,9 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
         <button className="secondary small" onClick={() => onWeekChange(week + 1)}>неделя →</button>
       </div>
     </div>
+    {nobody ? <div className="empty pl-nobody">На {period} никто не назначен{unassignedOps > 0
+        ? ` — ${unassignedOps} ${plural(unassignedOps, ["операция", "операции", "операций"])} без исполнителя` : ""}. <button type="button" className="link-button"
+        onClick={() => openPlace("production")}>Назначить в «Ресурсном планировании» →</button></div> : <>
     <table className="mb-week pl-table">
       <thead><tr>
         <th scope="col">Сотрудник</th>
@@ -272,7 +280,7 @@ export function PeopleLoadGrid({ operators, tasks, absences, holidays, shift, we
         </tr>;
       })}</tbody>
     </table>
-    {!shown.length && <div className="empty">Нет занятых сотрудников за {period}.</div>}
+    </>}
     {open && detail && <DayDetail person={detail} day={open.day} capacity={capacity} shift={workShift} onClose={() => setOpen(null)} />}
     <LoadLegend capacity={capacity} />
   </div>;

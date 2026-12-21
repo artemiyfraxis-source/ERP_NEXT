@@ -7,7 +7,7 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
 
 function project(overrides: Partial<WorkloadProject>): WorkloadProject {
   return {
@@ -102,7 +102,7 @@ it("counts the summary and the week strip by the picked site (F12)", async () =>
   const strip = () => Array.from(document.querySelectorAll(".wl-strip tbody th")).map((head) => head.textContent);
   expect(summary()).toHaveTextContent("осталось 340 ч в 2 проектах");
   expect(summary()).toHaveTextContent("не успевают: 1");
-  expect(strip()).toEqual(["Весь цех", "ЦАР · 4 чел.", "ЖУК · 2 чел."]);
+  expect(strip()).toEqual(["Весь цех", "ЦАР · 4 чел.", "ЖУК · 2 чел.", "Не распределено · свободная мощность цеха"]);
 
   fireEvent.click(screen.getByRole("radio", { name: "ЦАР" }));
   expect(summary()).toHaveTextContent("ЦАР: на 29.10.2026 · осталось 40 ч в 1 проекте");
@@ -115,6 +115,24 @@ it("counts the summary and the week strip by the picked site (F12)", async () =>
   fireEvent.click(screen.getByRole("radio", { name: "Не распределено" }));
   expect(strip()).toEqual(["Не распределено · свободная мощность цеха"]);
   expect(screen.getByLabelText(/^не распределено, неделя/)).toHaveTextContent("20 %");
+});
+
+it("an empty chip filter says so and does not claim the work is done (PP-15)", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(DATA));
+  render(<ShopWorkloadView />);
+  await screen.findByText("713К.4");
+  fireEvent.click(screen.getByRole("button", { name: /^Без срока/ }));
+  expect(screen.getByText(/В этом отборе проектов нет/)).toBeInTheDocument();
+  expect(screen.queryByText(/Работы по выданным ЭТК не осталось/)).toBeNull();
+});
+
+it("marks incomplete norms next to «не успевает» for a past deadline (PP-13)", async () => {
+  const late = project({ project: "708К.1", deadline: "2026-11-04", hours: 5, unknown_operations: 2, ready: null, status: "не успевает" });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...DATA, projects: [late] }));
+  render(<ShopWorkloadView />);
+  const row = (await screen.findAllByRole("row")).find((item) => item.textContent?.includes("708К.1"))!;
+  expect(row).toHaveTextContent("не успевает");
+  expect(row).toHaveTextContent("нормы неполные");
 });
 
 it("explains the late projects when the week strip has no overload (F12)", () => {
