@@ -20,6 +20,9 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
+from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from difflib import SequenceMatcher
 from functools import lru_cache
 import hashlib
 import inspect
@@ -97,9 +100,20 @@ def _key(op: Mapping[str, Any]) -> str | None:
 
 
 def _label(op: Mapping[str, Any]) -> str:
-    title = str(op.get("title") or op.get("code") or "").strip()
-    extra = " ".join(str(op.get(name) or "").strip() for name in ("connector", "side")).strip()
-    return f"{title} ({extra})" if extra and extra not in title else title
+    """«Операция 3 «Опрессовка терминалов» — X4»: the operation as the journal names it (the same wording as a hand
+    edit's, `application.operation_label`) — its number, its title without the «CODE | » prefix (else the card name),
+    the connector unless it is a bare positional number. The code is never part of it (walkthrough 21.12, TC-07)."""
+    position = str(op.get("position") or "").strip()
+    card = op.get("card") if isinstance(op.get("card"), Mapping) else {}
+    title = str(op.get("title") or card.get("name") or "").strip()
+    title = title.split(" | ", 1)[-1].strip() if " | " in title else title
+    connector = str(op.get("connector") or "").strip()
+    named = f"Операция {position}" if position else "Операция"
+    if title:
+        named += f" «{title}»"
+    if connector and not connector.split(" · ")[-1].isdigit() and connector not in title:
+        named += f" — {connector}"
+    return named
 
 
 def derive(
@@ -166,7 +180,7 @@ def _apply_operations(document: dict[str, Any], edits: object, conflicts: list[d
         fingerprint = edited.get("operation_fingerprint")
         if fingerprint and fingerprint != base.get("operation_fingerprint"):
             conflicts.append(_conflict(
-                MISSING_OPERATION, f"Операция «{_label(base)}»: сохранённая правка относится к другой операции", key))
+                MISSING_OPERATION, f"{_label(base)}: сохранённая правка относится к другой операции", key))
             continue
         template_id = str(base.get("template_id") or "").strip()
         base_version = str(edit.get("base_template_version") or "")
@@ -315,6 +329,185 @@ def _norm_line(norm: object) -> str:
     return f"{head} в {low}…{high} МГц"
 
 
+# ── How a change reads (walkthrough 21.12, TC-07): what is COMPARED stays the readers of `_FIELDS` (a revision is issued
+# exactly when it was before); what is SHOWN is Russian — times in units, only the changed steps, named parameters. ──
+
+TIME_FIELD = "Норма времени"
+STEPS_FIELD = "Ход операции"
+PARAMS_FIELD = "Параметры операции"
+# The generator config's list of norms the operations reference (БД.ОП) gave an issued card instead of the stored ones
+# (`techcard_build.enrich_operation_norms`): [{opKey, index, type, code, name, field, old, new, at, by}]. Owned by that
+# enricher, rebuilt every run; the journal reads it for «why», the generator's comparison ignores it.
+NORM_UPDATES_KEY = "operationNormsFromReference"
+NORM_WHY = "изменена в справочнике операций"
+_TIME_PARTS = (("setup_seconds", "tPrep", "подготовка"), ("operation_seconds", "tOp", "на шт."),
+               ("machine_seconds", "tMachine", "машинное"))
+
+
+def _seconds(value: object) -> Decimal | None:
+    text_ = str(value if value is not None else "").strip().replace(",", ".").replace(" ", "")
+    if not text_:
+        return None
+    try:
+        number = Decimal(text_)
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def _number(value: Decimal) -> str:
+    text_ = format(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f").rstrip("0").rstrip(".")
+    return (text_ or "0").replace(".", ",")
+
+
+def seconds_text(value: object) -> str:
+    """Seconds in Russian units: «3,5 с», «1 мин 30 с», «30 мин», «4 ч 13 мин 10 с»; not a number — as given, empty —
+    «не задано». Up to a minute to the hundredth of a second, above it to the whole second."""
+    seconds = _seconds(value)
+    if seconds is None:
+        return str(value).strip() if str(value if value is not None else "").strip() else "не задано"
+    if seconds < 60:
+        return f"{_number(seconds)} с"
+    whole = int(seconds.quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    hours, rest = divmod(whole, 3600)
+    minutes, rest = divmod(rest, 60)
+    return " ".join(part for part in (f"{hours} ч" if hours else "", f"{minutes} мин" if minutes else "",
+                                      f"{rest} с" if rest else "") if part)
+
+
+def _batch_seconds(op: Mapping[str, Any]) -> Decimal | None:
+    rows = [row for row in op.get("time") or [] if isinstance(row, Mapping)]
+    minutes = [_seconds(row.get("norm")) for row in rows]
+    if not rows or any(item is None for item in minutes):
+        return None
+    return sum(minutes, Decimal(0)) * 60  # type: ignore[arg-type]
+
+
+def _times_parts(op: Mapping[str, Any]) -> dict[str, Decimal]:
+    times = op.get("times") if isinstance(op.get("times"), Mapping) else {}
+    return {key: number for key, _source, _name in _TIME_PARTS if (number := _seconds(times.get(key))) is not None}
+
+
+def _time_text(op: Mapping[str, Any]) -> str:
+    """«подготовка 30 мин; на шт. 3,5 с; на партию 4 ч 13 мин»: the norm of an operation as the ETK header gives it."""
+    times = op.get("times") if isinstance(op.get("times"), Mapping) else {}
+    parts = []
+    for key, _source, name in _TIME_PARTS:
+        if key == "operation_seconds":
+            name = str(times.get("each_label") or name)
+        if str(times.get(key) or "").strip():
+            parts.append(f"{name} {seconds_text(times.get(key))}")
+    rows = [row for row in op.get("time") or [] if isinstance(row, Mapping)]
+    if rows:
+        batch = _batch_seconds(op)
+        parts.append(f"{times.get('batch_label') or 'на партию'} {seconds_text(batch) if batch is not None else 'не задано'}")
+    return "; ".join(parts)
+
+
+def _times_differ(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    """The seconds of the header (setup, per piece, machine) differ in number, both sides given. A side without the
+    value (older documents) or the same number written otherwise («6.00» / «6») is no change."""
+    left, right = _times_parts(old), _times_parts(new)
+    return any(left[key] != right[key] for key in left.keys() & right.keys())
+
+
+def _step_list(card: object) -> list[str]:
+    steps = card.get("steps") if isinstance(card, Mapping) else None
+    return [_text(step.get("text")) + (f" ({_text(step['tolerance'])})" if _text(step.get("tolerance")) else "")
+            for step in steps or [] if isinstance(step, Mapping)]
+
+
+def _step_change(old: Mapping[str, Any], new: Mapping[str, Any]) -> tuple[str, str]:
+    """Only the changed steps of «Ход операции»: «Шаг 3: …» before and after; a new step — «Шаг 4: нет» before, a removed
+    one — «Шаг 5: убран» after."""
+    before, after = _step_list(old.get("card")), _step_list(new.get("card"))
+    left: list[str] = []
+    right: list[str] = []
+    for kind, i1, i2, j1, j2 in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if kind == "equal":
+            continue
+        for offset in range(max(i2 - i1, j2 - j1)):
+            i, j = i1 + offset, j1 + offset
+            if i < i2 and j < j2:
+                left.append(f"Шаг {i + 1}: {before[i]}")
+                right.append(f"Шаг {j + 1}: {after[j]}")
+            elif i < i2:
+                left.append(f"Шаг {i + 1}: {before[i]}")
+                right.append(f"Шаг {i + 1}: убран")
+            else:
+                left.append(f"Шаг {j + 1}: нет")
+                right.append(f"Шаг {j + 1}: {after[j]}")
+    return "\n".join(left), "\n".join(right)
+
+
+# «Параметры операции» by name: the builder's `fields` keys in the owner's words (a key without a name of its own is
+# «прочие параметры»); the inner keys of a value likewise, an inner key without a name shows its value only.
+_PARAM_LABELS = {
+    "lengthKd": "длина по КД", "cutTolerance": "допуск резки", "tubeLen": "длина трубки", "tubeName": "трубка",
+    "strip": "зачистка", "shield": "экран", "twist": "свивка", "coax": "разделка коаксиала, сторона А",
+    "coaxB": "разделка коаксиала, сторона В", "coaxEnd": "конец коаксиала", "coaxParts": "детали коаксиала",
+    "coaxStripSides": "стороны разделки", "finishedLength": "длина готового изделия", "lPlusA": "L+ стороны А",
+    "lPlusB": "L+ стороны В", "coaxMarks": "маркировка", "marks": "маркировка", "markPlaces": "места меток",
+    "serial": "заводской номер", "coaxFakraPrep": "подготовка FAKRA", "connColor": "цвет разъёма",
+    "laserMark": "лазерная маркировка", "markMedia": "носитель маркировки", "compression": "компрессионный разъём",
+    "crimpHex": "HEX обжима", "coaxVswrControl": "контроль КСВН", "collet": "цанговый контакт",
+    "crimpedPin": "обжимной центральный контакт", "machine": "станок", "noTooling": "без оснастки",
+    "markPhase": "этап маркировки", "wires": "провода", "pinout": "распиновка", "links": "соединения",
+    "crimpEnds": "концы под опрессовку", "cutCrimp": "резка с опрессовкой", "applicator": "аппликатор",
+    "crimpHeight": "высота обжима", "pullForce": "усилие отрыва", "crimpBySection": "нормы обжима по сечениям",
+    "groupEnds": "группы концов", "lace": "увязка", "pot": "заливка", "shieldBundle": "пучок экранов",
+    "trunkGap": "отступы трубки на стволе", "shrinkMaterials": "материал трубки", "shrinkRequirements": "температура усадки",
+    "shrinkReview": "проверка усадки", "perItem": "на изделие", "physicalEnds": "концы", "tubePlacement": "место трубки",
+    "spliceIds": "сростки", "housing": "корпус",
+}
+_VALUE_LABELS = {
+    "a": "сторона А", "b": "сторона В", "lenA": "длина А", "lenB": "длина В", "cable": "кабель", "connector": "разъём",
+    "connectorType": "тип разъёма", "d1": "D1", "d2": "D2", "d3": "D3", "l1": "L1", "l2": "L2", "l3": "L3", "lPlus": "L+",
+    "lMinus": "L−", "gender": "пол", "pinType": "контакт", "side": "сторона", "model": "модель", "inventory": "инв. №",
+    "name": "наименование", "art": "артикул", "qty": "кол-во", "length": "длина", "count": "кол-во", "pitch": "шаг",
+    "pairs": "пары", "note": "примечание", "places": "мест", "material": "материал", "section": "сечение",
+    "text": "текст", "kind": "вид", "end": "конец", "ends": "концы",
+}
+
+
+def _param_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    if isinstance(value, Mapping):
+        parts = []
+        for key, item in value.items():
+            shown = _param_value(item)
+            if shown:
+                label = _VALUE_LABELS.get(str(key))
+                parts.append(f"{label} {shown}" if label else shown)
+        return ", ".join(parts)
+    if isinstance(value, (list, tuple)):
+        return "; ".join(part for part in (_param_value(item) for item in value) if part)
+    return "" if value is None else str(value).strip()
+
+
+def _param_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+    """(field, before, after) per changed parameter, by its Russian name; a change only in the order of the keys —
+    one «Параметры операции» line."""
+    left, right = _other_fields(old), _other_fields(new)
+    changes = []
+    other_old, other_new = [], []
+    for key in dict.fromkeys([*left, *right]):
+        before, after = _param_value(left.get(key)), _param_value(right.get(key))
+        if _text(left.get(key)) == _text(right.get(key)):
+            continue
+        label = _PARAM_LABELS.get(str(key))
+        if label is None:
+            other_old.append(before)
+            other_new.append(after)
+        else:
+            changes.append((f"{PARAMS_FIELD}: {label}", before, after))
+    if other_old or other_new:
+        changes.append((f"{PARAMS_FIELD}: прочие параметры", "; ".join(filter(None, other_old)) or "нет",
+                        "; ".join(filter(None, other_new)) or "нет"))
+    return changes or [(PARAMS_FIELD, "прежние", "изменены")]
+
+
 # (Russian label, how the text is read from an operation); the order is the order of the journal.
 _FIELDS: tuple[tuple[str, Callable[[Mapping[str, Any]], str]], ...] = (
     ("Результат", lambda op: _rows(op.get("result"))),
@@ -322,15 +515,78 @@ _FIELDS: tuple[tuple[str, Callable[[Mapping[str, Any]], str]], ...] = (
     ("Подпись операции", lambda op: _text(op.get("connector"))),
     ("Принимает", lambda op: _rows(op.get("semis"))),
     ("Комплектующие", lambda op: _rows(op.get("components"))),
-    ("Норма времени", lambda op: _rows(op.get("time"))),
-    ("Ход операции", lambda op: _steps(op.get("card"))),
+    (TIME_FIELD, lambda op: _rows(op.get("time"))),
+    (STEPS_FIELD, lambda op: _steps(op.get("card"))),
     ("Инструмент", lambda op: _tooling(op.get("card"))),
     ("Безопасность", lambda op: _text((op.get("card") or {}).get("safety") if isinstance(op.get("card"), Mapping) else "")),
     ("Брак", lambda op: _text((op.get("card") or {}).get("defects") if isinstance(op.get("card"), Mapping) else "")),
     ("Заглубление контакта", _field_depth),
     ("Норма КСВН", _vswr_norm),
-    ("Параметры операции", lambda op: _text(_other_fields(op))),
+    (PARAMS_FIELD, lambda op: _text(_other_fields(op))),
 )
+
+
+def norm_updates(document: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The reference norms a derived document took instead of the stored ones (`NORM_UPDATES_KEY` of its config)."""
+    config = document.get("build_config") if isinstance(document, Mapping) else None
+    raw = config.get(NORM_UPDATES_KEY) if isinstance(config, Mapping) else None
+    return [dict(item) for item in raw or [] if isinstance(item, Mapping)]
+
+
+def _update_of(op: Mapping[str, Any], updates: Sequence[Mapping[str, Any]], field: str) -> Mapping[str, Any] | None:
+    """The reference norm update of this ETK operation and generator field: by the generator's opKey, an operation
+    without one by its place in the config (`_aligned_recipe`: same position and type)."""
+    for item in updates:
+        if item.get("field") != field:
+            continue
+        if op.get("opKey") and item.get("opKey"):
+            if str(op["opKey"]) == str(item["opKey"]):
+                return item
+        elif (str(op.get("position") or "") == str(int(item.get("index") or 0) + 1)
+              and str(op.get("type") or "") == str(item.get("type") or "")):
+            return item
+    return None
+
+
+def norm_why(item: Mapping[str, Any]) -> str:
+    """«изменена в справочнике операций 21.12.2026, Иванов И.» (date and who only when the journal has them)."""
+    when = str(item.get("at") or "").strip()
+    try:
+        when = datetime.fromisoformat(when).strftime("%d.%m.%Y") if when else ""
+    except ValueError:
+        pass
+    return ", ".join(part for part in (f"{NORM_WHY} {when}".strip(), str(item.get("by") or "").strip()) if part)
+
+
+def _norm_lines(old: Mapping[str, Any], new: Mapping[str, Any], updates: Sequence[Mapping[str, Any]], key: str,
+                label: str) -> list[dict[str, str]]:
+    """«Норма времени»: «подготовка 30 мин» → «подготовка 25 мин — изменена в справочнике операций 21.12.2026, Иванов И.»
+    for each header time of the operation that changed because the operations reference changed it. Only a time the
+    document really changed (a technologist's override keeps its own) and only when every changed time is explained;
+    otherwise [] — the plain «Норма времени» line."""
+    if not updates:
+        return []
+    left, right = _times_parts(old), _times_parts(new)
+    changed = [part for part in _TIME_PARTS if part[0] in left and part[0] in right and left[part[0]] != right[part[0]]]
+    lines = []
+    for times_key, source, name in changed:
+        item = _update_of(new, updates, source)
+        if item is None or _seconds(item.get("new")) != right[times_key]:
+            return []
+        lines.append({"operation_key": key, "label": label, "field": TIME_FIELD,
+                      "old": f"{name} {seconds_text(left[times_key])}",
+                      "new": f"{name} {seconds_text(right[times_key])} — {norm_why(item)}"})
+    if lines and _rows(old.get("time")) != _rows(new.get("time")):
+        batch_old, batch_new = _batch_seconds(old), _batch_seconds(new)
+        lines.append({"operation_key": key, "label": label, "field": TIME_FIELD,
+                      "old": f"на партию {seconds_text(batch_old) if batch_old is not None else 'не задано'}",
+                      "new": f"на партию {seconds_text(batch_new) if batch_new is not None else 'не задано'}"})
+    return lines
+
+
+def is_norm_change(item: Mapping[str, Any]) -> bool:
+    """A journal line saying a time norm came from the operations reference (`_norm_lines`)."""
+    return item.get("field") == TIME_FIELD and f" — {NORM_WHY}" in str(item.get("new") or "")
 
 
 def _route_text(document: Mapping[str, Any]) -> str:
@@ -377,6 +633,7 @@ def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, 
     acceptance part of its document-level `coaxVswrNorm` instead (`document_norm_line`; `norm_loss` — the assembly's loss
     limit, dB, of a norm): a stored card without that key is computed live and is not revised for it."""
     before, after = _by_key(old), _by_key(new)
+    updates = norm_updates(new)
     changes: list[dict[str, str]] = []
     for key in dict.fromkeys([*before, *after]):
         op_old, op_new = before.get(key), after.get(key)
@@ -385,10 +642,27 @@ def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, 
             changes.append({"operation_key": key, "label": label, "field": "Операция",
                             "old": "" if op_old is None else "есть", "new": "" if op_new is None else "есть"})
             continue
+        explained = _norm_lines(op_old, op_new, updates, key, label)
         for field, read in _FIELDS:
             left, right = read(op_old), read(op_new)
-            if left != right:
-                changes.append({"operation_key": key, "label": label, "field": field, "old": left, "new": right})
+            if field == TIME_FIELD:
+                if left == right and not _times_differ(op_old, op_new):
+                    continue
+                if explained:
+                    changes.extend(explained)
+                else:
+                    changes.append({"operation_key": key, "label": label, "field": field,
+                                    "old": _time_text(op_old), "new": _time_text(op_new)})
+                continue
+            if left == right:
+                continue
+            if field == STEPS_FIELD:
+                left, right = _step_change(op_old, op_new)
+            if field == PARAMS_FIELD:
+                changes.extend({"operation_key": key, "label": label, "field": name, "old": before, "new": after}
+                               for name, before, after in _param_changes(op_old, op_new))
+                continue
+            changes.append({"operation_key": key, "label": label, "field": field, "old": left, "new": right})
         old_numbers = _tool_inventories(op_old.get("card"))
         new_numbers = _tool_inventories(op_new.get("card"))
         for tool, numbers in old_numbers.items():
@@ -534,6 +808,7 @@ def comparable_document(document: Mapping[str, Any] | None) -> dict[str, Any]:
     config = result.get("build_config")
     if isinstance(config, dict):
         config.pop(FORM_STATE_KEY, None)
+        config.pop(NORM_UPDATES_KEY, None)  # a refresh's note of reference norms: the norms themselves are compared
     accepted = [{"key": normalized_key(item["key"]), "reason": item["reason"]} for item in accepted_warnings(document)]
     result.pop(ACCEPTED_KEY, None)
     if accepted:
