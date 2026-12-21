@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import re
@@ -487,22 +488,39 @@ def _sleeve_length_text(lengths: Sequence[Decimal]) -> str:
 
 
 def _trunk_gap(op: Mapping[str, Any]) -> dict[str, str]:
-    """The trunk tube's end offsets from the connectors of sides А and В, mm, as the generator sends them (`trunkGap`, G5); only the
-    numbers greater than zero."""
+    """The trunk tube's end offsets from the connectors of sides А and В, mm, as the generator sends them (`trunkGap`, G5): the
+    numbers greater than zero, and an offset typed as zero («0» — the tube starts flush with the connectors, L07 21.12.2026) as
+    "0". An empty side is not set."""
     gap = op.get("trunkGap")
     if not isinstance(gap, Mapping):
         return {}
-    return {side: _format(_decimal(gap.get(side))) for side in ("A", "B") if _decimal(gap.get(side)) > 0}
+    found = {side: _format(_decimal(gap.get(side))) for side in ("A", "B") if _decimal(gap.get(side)) > 0}
+    if not found or not _FLUSH_ZERO.get():
+        return found  # nothing above zero — nothing to name; a card built before L07 — a zero stays «нет в карте»
+    return {**found, **{side: "0" for side in ("A", "B") if side not in found and _typed_zero(gap.get(side))}}
+
+
+def _typed_zero(value: object) -> bool:
+    """«0», «0,0», 0 — a zero someone typed; empty / missing — not set."""
+    text = str(value if value is not None else "").strip().replace(",", ".")
+    try:
+        return bool(text) and Decimal(text) == 0
+    except InvalidOperation:
+        return False
 
 
 def _trunk_gap_text(op: Mapping[str, Any]) -> str:
-    """«торец со стороны А — на 400 мм от разъёмов стороны А, со стороны В — на 200 мм» (one side given — the other «нет в карте»);
-    nothing sent — "": the steps keep «по чертежу», as before rules 5."""
+    """«торец со стороны А — на 400 мм от разъёмов стороны А, со стороны В — на 200 мм» (one side given — the other «нет в карте»; a
+    zero — «вплотную к разъёмам стороны В»); nothing sent — "": the steps keep «по чертежу», as before rules 5."""
     gap = _trunk_gap(op)
     if not gap:
         return ""
-    return "; ".join(f"торец со стороны {name} — " + (f"на {gap[key]} мм от разъёмов стороны {name}" if key in gap else "расстояние нет в карте")
-                     for key, name in (("A", "А"), ("B", "В")))
+
+    def where(key: str, name: str) -> str:
+        if key not in gap:
+            return "расстояние нет в карте"
+        return f"вплотную к разъёмам стороны {name}" if gap[key] == "0" else f"на {gap[key]} мм от разъёмов стороны {name}"
+    return "; ".join(f"торец со стороны {name} — {where(key, name)}" for key, name in (("A", "А"), ("B", "В")))
 
 
 _LONG_LENGTH_KD = "длина — по КД"
@@ -6351,6 +6369,12 @@ def _unprinted_marks_warning(config: Mapping[str, Any], operations: Sequence[Map
 # (`etk_derive`) gives the same list; `build_config` does not keep it. A config without the key (every card built
 # before) builds exactly as before.
 FORM_WARNINGS_KEY = "formWarnings"
+# The wording edition of the sheet a config was built with (L07, 21.12.2026): the generator host (`GeneratorPane`) sends it with
+# every build from now on, the stored input keeps it, so the automatic rebuild says the same. 1 — a trunk tube offset typed as 0
+# reads «вплотную к разъёмам» (before: «расстояние нет в карте»). A config without the key (every card built before) keeps the
+# old words; `build_config` does not keep the key.
+WORDING_KEY = "etkWording"
+_FLUSH_ZERO: ContextVar[bool] = ContextVar("etk_flush_zero", default=False)
 FORM_WARNINGS_LIMIT = 200
 FORM_WARNING_CHARS = 1000
 # An operation the generator leaves out of the ETK because it has no card (L07): never accepted «как есть» — the ETK
@@ -6378,12 +6402,17 @@ def build_etk(
     """Return an immutable document snapshot suitable for ProjectTechcard.rebuild. `operation_library_commit` — only a
     provenance label in `source` (documents built from the SUPPLYMAP library carry its commit); empty — none. The
     generator screen's warnings (`FORM_WARNINGS_KEY`) are appended to `warnings` after the builder's own."""
-    if FORM_WARNINGS_KEY not in config:
+    if FORM_WARNINGS_KEY not in config and WORDING_KEY not in config:
         return _build_etk(config, cards, operation_library_commit=operation_library_commit,
                           technology_source=technology_source)
     form = _form_warnings(config)
-    document = _build_etk({key: value for key, value in config.items() if key != FORM_WARNINGS_KEY}, cards,
-                          operation_library_commit=operation_library_commit, technology_source=technology_source)
+    wording = config.get(WORDING_KEY)
+    token = _FLUSH_ZERO.set(isinstance(wording, int) and not isinstance(wording, bool) and wording >= 1)
+    try:
+        document = _build_etk({key: value for key, value in config.items() if key not in (FORM_WARNINGS_KEY, WORDING_KEY)}, cards,
+                              operation_library_commit=operation_library_commit, technology_source=technology_source)
+    finally:
+        _FLUSH_ZERO.reset(token)
     own = [str(item) for item in document.get("warnings") or []]
     document["warnings"] = [*own, *(text for text in form if text not in own)]
     return document

@@ -307,6 +307,11 @@ export function acceptedEntries(accepted: Accepted, items: CheckItem[] = [], ser
  *  `document.warnings`, автоматическая пересборка берёт их из сохранённого ввода), принятое — отдельно. Без проверок экрана
  *  конфиг не меняется. */
 export const FORM_WARNINGS_KEY = "formWarnings";
+/** Редакция слов листа (сервер `etk_builder.WORDING_KEY`): 1 — отступ трубки на ствол «0» читается «вплотную к разъёмам». Сборка
+ *  из генератора шлёт её всегда; у карт, собранных раньше, её нет — их слова не меняются. */
+export const ETK_WORDING_KEY = "etkWording";
+export const ETK_WORDING = 1;
+export const withEtkWording = (config: Record<string, unknown>) => ({ ...config, [ETK_WORDING_KEY]: ETK_WORDING });
 export function splitFormWarnings(config: Record<string, unknown>, entries?: AcceptedEntry[]): { config: Record<string, unknown>; accepted?: AcceptedEntry[] } {
   if (!entries) return { config };
   const form = entries.filter((entry) => entry.form).map((entry) => entry.key);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FORM_WARNINGS_KEY, acceptedEntries, acceptedFromDocument, blockingCount, checkId, collectChecks, issueStopText, kitArt, openCount, openDocumentWarnings, opWithoutCardWarning, splitFormWarnings } from "./tcGenCheck";
+import { ETK_WORDING_KEY, FORM_WARNINGS_KEY, withEtkWording, acceptedEntries, acceptedFromDocument, blockingCount, checkId, collectChecks, issueStopText, kitArt, openCount, openDocumentWarnings, opWithoutCardWarning, splitFormWarnings } from "./tcGenCheck";
 
 describe("шаг «Проверка» генератора (RD9)", () => {
   it("блокирующее сверху, предупреждения — с полем, куда вести «Исправить…»", () => {
@@ -159,6 +159,8 @@ describe("L07 (обход 21.12): проверки экрана генерато
     // Нечего нести — ключа нет вовсе (не пустой список): конфиг как до L07.
     expect(splitFormWarnings({ ops: [] }, []).config).toEqual({ ops: [] });
     expect(splitFormWarnings({ ops: [] }, undefined)).toEqual({ config: { ops: [] } });
+    // Редакция слов листа — у каждой сборки из генератора (у прежних карт её нет — их слова не меняются).
+    expect(withEtkWording({ ops: [] })).toEqual({ ops: [], [ETK_WORDING_KEY]: 1 });
   });
 
   it("в предпросмотре сервер возвращает их же — второй строкой в «Проверке» они не встают", () => {

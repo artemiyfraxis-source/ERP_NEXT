@@ -50,7 +50,7 @@ import { EtkFold, EtkFoldScope, useEtkFold } from "./etkFold";
 import { EtkHarnessE4, wireMapModel } from "./EtkHarnessE4";
 import { etkLinkScheme, EtkLinkSchemeView, type EtkLinkScheme } from "./etkLinkScheme";
 import { changesByOperation, changeValue, revisionAccepted, revisionActor, revisionChanges, revisionSummary } from "./etkRevisions";
-import { acceptedFromDocument, checkId, issueStopText, openDocumentWarnings, splitFormWarnings, type AcceptedEntry } from "./tcGenCheck";
+import { acceptedFromDocument, checkId, issueStopText, openDocumentWarnings, splitFormWarnings, withEtkWording, type AcceptedEntry } from "./tcGenCheck";
 import { IssueWarningsWindow } from "./GenCheck";
 import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
@@ -1639,7 +1639,7 @@ export function GeneratorPane({ card: given, principal, onChange, onDone, builtI
   const buildPreview = useCallback(async (config: Record<string, unknown>, accepted?: AcceptedEntry[]) => {
     const base = await real();
     const sent = splitFormWarnings(config, accepted);
-    return techcardsApi.buildPreview(base.id, base.version, sent.config, sent.accepted);
+    return techcardsApi.buildPreview(base.id, base.version, withEtkWording(sent.config), sent.accepted);
   }, [real]);
 
   /** true — записано (черновик или выпуск); отказ сервера — исключением: генератор показывает его строкой «Проверки». */
@@ -1651,7 +1651,7 @@ export function GeneratorPane({ card: given, principal, onChange, onDone, builtI
       const base = await real();
       const wasIssued = base.status === "Выдана";
       const sent = splitFormWarnings(config, accepted);
-      let updated = await techcardsApi.autoBuild(base.id, base.version, sent.config, draftId, generatorOrigin, sent.accepted);
+      let updated = await techcardsApi.autoBuild(base.id, base.version, withEtkWording(sent.config), draftId, generatorOrigin, sent.accepted);
       let message: string;
       if (wasIssued) {
         message = updated.revision > base.revision ? `Выпущена ревизия ${updated.revision}` : `Изменений нет — ревизия ${base.revision} остаётся, новая не выпущена`;
