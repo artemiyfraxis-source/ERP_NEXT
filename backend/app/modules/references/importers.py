@@ -88,7 +88,7 @@ from .technology import (
     contact_gender,
     is_coax_cable_column, normalize_material,
     pull_force_newtons, schema_display_text, schema_keys, sync_schema_fields, terminal_card_fields,
-    terminal_card_indexes, terminal_card_problems,
+    terminal_card_indexes, terminal_card_problems, terminal_field_twins,
 )
 
 HOOKUP_SEED_VERSION = 1
@@ -1113,8 +1113,18 @@ class _TechTarget(_Target):
         reads (`checked_numbers`) and the measured values / yes-no cells (`domain.checked_values`) of the row; a stored
         value the load does not change is not checked. A row that breaks one is refused with the field named."""
         tab = self.table.tab
-        fields, problems = checked_numbers(tab.value, before, after)
-        fields, more = checked_values(tab, before, fields)
+        twins = terminal_field_twins(after) if self.table.terminals else {}
+        # A cell the load does not change keeps its text («1.5» is not rewritten «1,5»: no silent mass change, no ETK
+        # revisions); a schema value filled from its own sheet column (a row stored before the contact card) is no change
+        # either — the column's text it takes is the row's own.
+        held = dict(before)
+        for group in twins.values():
+            for name in group:
+                value = str(after.get(name) or "").strip()
+                if value and any(value == str(before.get(twin) or "").strip() for twin in group if twin != name):
+                    held[name] = after[name]
+        fields, problems = checked_numbers(tab.value, held, after)
+        fields, more = checked_values(tab, held, fields, twins)
         if problems or more:
             raise RowRefused("; ".join([*problems, *more]))
         return fields

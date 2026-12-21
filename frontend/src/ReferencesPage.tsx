@@ -775,7 +775,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           onStale={() => loadTech(techTab)}
           onCopy={(copied) => setEditing({ id: null, copy: (editing.copy ?? 0) + 1,
             values: Object.fromEntries(Object.entries(copied).map(([field, value]) => [field, clearedInCopy(techTab, field, fieldTitle(field)) ? "" : value])) })}
-          options={(field) => headerKey(fieldTitle(field)) === "тип контакта" ? CONTACT_TYPES : terLike && YES_NO_FIELDS.has(headerKey(fieldTitle(field))) ? YES_NO : undefined}
+          options={(field) => headerKey(fieldTitle(field)) === "тип контакта" ? CONTACT_TYPES : terLike && YES_NO_FIELDS.has(headerKey(fieldTitle(field))) ? yesNoChoices(values[field] ?? "") : undefined}
           close={() => setEditing(null)}
           extra={editing.id !== null ? <div className="rw-extra">
             {!addOnly && terLike && editing.moveTo && <MoveSelect current={techTab} value={editing.moveTo} onChange={(moveTo) => setEditing({ ...editing, moveTo })} />}
@@ -972,6 +972,15 @@ const ONE_OF: Partial<Record<TechOperationTab, { test: (field: string) => boolea
 // Да/нет листа БД.ТЕР (REF-15): выбор, значение хранится, как на листе, — TRUE / FALSE.
 const YES_NO_FIELDS = new Set(["пневма автомат", "отр", "с зачисткой"]);
 const YES_NO = [{ value: "", label: "—" }, { value: "TRUE", label: "да" }, { value: "FALSE", label: "нет" }];
+/** The choices for a stored yes/no cell: a legacy spelling («да», «true») IS the «да» option, so opening the window shows
+ *  one «да» and writes nothing; choosing the other answer stores TRUE / FALSE. */
+export function yesNoChoices(stored: string): Array<{ value: string; label: string }> {
+  const text = stored.trim();
+  const folded = text.toLowerCase();
+  if (text && ["да", "true", "yes"].includes(folded)) return YES_NO.map((choice) => (choice.value === "TRUE" ? { value: stored, label: "да" } : choice));
+  if (text && ["нет", "false", "no"].includes(folded)) return YES_NO.map((choice) => (choice.value === "FALSE" ? { value: stored, label: "нет" } : choice));
+  return YES_NO;
+}
 
 /** Ключ карты, как его сравнивает сервер (`normalized_supplier_key` / `normalized_manufacturer_key`): домен без www и пути,
  *  иначе слово как есть — без регистра и лишних пробелов. */

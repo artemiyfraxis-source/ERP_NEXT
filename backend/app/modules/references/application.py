@@ -355,7 +355,8 @@ def _check_numbers(tab: TechOperationTab, before: Mapping[str, str], after: Mapp
     one is empty or a number of its field's kind («abc», «-5», «два» refused, the field named); returns `after` with
     the changed numbers stored the sheets' way, with a decimal comma («2.5» → «2,5»)."""
     fields, problems = checked_numbers(tab.value, before, after)
-    fields, more = checked_values(tab, before, fields)  # REF-01 / REF-15: crimp heights, forces, current, yes/no cells
+    # REF-01 / REF-15: crimp heights, forces, current, impedance, frequency, yes/no cells
+    fields, more = checked_values(tab, before, fields, terminal_field_twins(fields) if tab in TERMINAL_TABS else None)
     if problems or more:
         raise ReferenceValidationError("; ".join([*problems, *more]))
     return fields

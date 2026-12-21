@@ -25,26 +25,28 @@ HEIGHT = "Высота обжима проводника , мм"
 CURRENT = "Максисмальная сила тока, А"
 
 
-# --- the form of a measured value ---
+# --- the form of a measured value: lenient (coordinator 21.12.2026) — junk is refused, makers' notes with numbers pass ---
 
 @pytest.mark.parametrize("text", [
-    "1,14", "0.9", "1,14 - 1,24", "0,60–0,75", "1,17 ± 0,05", "3,7 ±0,1", "2,85 / 3,35", "макс. 3,2",
-    "28 AWG: 0,62 - 0,72\n26 AWG: 0,64 - 0,74", "28 AWG: 0,52–0,58; 26 AWG: 0,56–0,62", "28–22 AWG: 0,60 - 0,75",
-    "0,50 мм2: 1,13 - 1,23\n0,75 мм2: 1,22 - 1,32", "18 AWG (0,75 мм²): 1,14 ± 0,05", "AWG 16 (TXL): 1,29 - 1,39",
-    "0,35 - 0,5 мм2: 0,80", "2,80 - 3,35 (справочно, зависит от профиля вставки A/B/C)",
-    "26 AWG: 1,40 - 1,60 (UL1061) / 1,50 - 1,65 (UL1007)", "7 (18AWG) / 4 (20AWG) / 3 (22AWG)", "24 AWG: —",
-    "68,5 Н", "4/0 AWG: 12", "50", "5,33…5,84", "0,38...1,14",
+    "24 AWG: 0,95–1,05 / 22 AWG: 1,0–1,1", "50 Ω", "75Ω", "18000 МГц", "0,70–0,75 мм2", "1,4 мм ±0,05", "DC–6 ГГц",
+    "≈1,5", "~1,5", "1 500", "25 N мин.", "single-wire-seal 964971-1, insulation-Ø 1,2 - 1,6 мм",
+    # the mirror's forms
+    "1,14", "0.9", "1,14 - 1,24", "1,17 ± 0,05", "2,85 / 3,35", "макс. 3,2", "28 AWG: 0,62 - 0,72\n26 AWG: 0,64 - 0,74",
+    "28 AWG: 0,52–0,58; 26 AWG: 0,56–0,62", "18 AWG (0,75 мм²): 1,14 ± 0,05", "7 (18AWG) / 4 (20AWG) / 3 (22AWG)",
+    "24 AWG: —", "68,5 Н", "5,33…5,84", "сдвоенный провод 0,5+0,5 мм²: 1,45 ± 0,05", "DC-6 ГГц", "1,2 - 1,6",
 ])
-def test_the_forms_of_the_mirror_read(text):
+def test_makers_notes_with_a_number_are_accepted(text):
     assert measure_problem(text) is None
 
 
-@pytest.mark.parametrize("text, bad", [
-    ("abc", "abc"), ("-5", "-5"), ("0", "0"), ("1,24 - 1,14", "1,24 - 1,14"), ("24 AWG: abc", "24 AWG: abc"),
-    ("24 AWG: 0,70\n22 AWG: -1", "22 AWG: -1"), ("два", "два"), ("1,2.3", "1,2.3"),
+@pytest.mark.parametrize("text, reason", [
+    ("abc", "нужно число больше нуля"), ("два", "нужно число больше нуля"), ("-5", "отрицательным"),
+    ("24 AWG: 0,70\n22 AWG: -1", "отрицательным"), ("(−2)", "отрицательным"), ("0", "нужно число больше нуля"),
+    ("0,0", "нужно число больше нуля"), ("н/д", domain.NO_DATA_REASON), ("N/A", domain.NO_DATA_REASON),
+    ("-", domain.NO_DATA_REASON),
 ])
-def test_junk_and_negatives_are_refused_naming_the_line(text, bad):
-    assert measure_problem(text) == bad
+def test_junk_negatives_zeros_and_no_data_are_refused(text, reason):
+    assert reason in (measure_problem(text) or "")
 
 
 @pytest.mark.parametrize("text, stored", [("да", "TRUE"), ("Нет", "FALSE"), ("true", "TRUE"), ("FALSE", "FALSE")])
@@ -55,25 +57,35 @@ def test_yes_no_words_are_stored_the_sheets_way(text, stored):
 def test_a_contact_flush_with_the_face_has_depth_zero():
     depth = next(check for check in domain.VALUE_CHECKS if check.title == "Заглубление контакта")
     assert domain.value_problem(depth, "0,00…0,25") is None and domain.value_problem(depth, "0") is None
-    assert measure_problem("0,00…0,25") == "0,00…0,25"  # elsewhere 0 is no value
-    assert "не меньше нуля" in domain.value_problem(depth, "-1")
+    assert measure_problem("0") is not None  # elsewhere 0 is no value
+    assert "отрицательным" in domain.value_problem(depth, "-1")
 
 
-def test_a_schema_value_filled_from_its_column_keeps_the_legacy_text():
+TWINS = {"terInsCrimpHeight": ("terInsCrimpHeight", "Высота обжима изоляции, мм"),
+         "terPullForceMin": ("terPullForceMin", "Усилие обрыва контакта, N")}
+
+
+def test_a_schema_value_filled_from_its_own_column_keeps_the_legacy_text():
     """A load of a row stored before the contact card writes terInsCrimpHeight from its column: no change, no check."""
-    legacy = "single-wire-seal 964971-1, insulation-Ø 1,2 - 1,6 мм"
-    before = {"Высота обжима изоляции, мм": legacy}
-    assert checked_values(TechOperationTab.TERMINAL, before, {**before, "terInsCrimpHeight": legacy})[1] == []
+    before = {"Высота обжима изоляции, мм": "см. чертёж"}
+    after = {**before, "terInsCrimpHeight": "см. чертёж"}
+    assert checked_values(TechOperationTab.TERMINAL, before, after, TWINS)[1] == []
+
+
+def test_an_old_value_of_another_field_of_the_check_is_checked():
+    """Only the field's own twin is exempt: «до» taking the old text of «от» is a new value of «до» (review 21.12)."""
+    before = {"Усилие обрыва контакта, N": "н/д", "terPullForceMin": "н/д", "terPullForceMax": ""}
+    after = {**before, "terPullForceMax": "н/д"}
+    assert checked_values(TechOperationTab.TERMINAL, before, after, TWINS)[1] == ["Усилие обрыва до, Н: " + domain.NO_DATA_REASON]
 
 
 def test_only_a_changed_value_is_checked_and_twins_are_named_once():
-    before = {HEIGHT: "single-wire-seal 964971-1", "terCrimpHeight": "single-wire-seal 964971-1", "ОТР": "maybe"}
+    before = {HEIGHT: "см. чертёж", "terCrimpHeight": "см. чертёж", "ОТР": "maybe"}
     assert checked_values(TechOperationTab.TERMINAL, before, {**before, "L+": "1"}) == ({**before, "L+": "1"}, [])
 
     after = {**before, HEIGHT: "abc", "terCrimpHeight": "abc", "ОТР": "да"}
     fields, problems = checked_values(TechOperationTab.TERMINAL, before, after)
-    assert problems == ["Высота обжима проводника, мм: укажите " + domain.MEASURE_EXPECTED.format(sign="больше")
-                        + " или оставьте пустым, а не «abc»"]
+    assert problems == ["Высота обжима проводника, мм: нужно число больше нуля (можно диапазон, допуск, по сечениям), а не «abc»"]
     assert fields["ОТР"] == "TRUE"
     assert checked_values(TechOperationTab.EQUIPMENT, {}, {HEIGHT: "abc"}) == ({HEIGHT: "abc"}, [])  # another base
 
@@ -85,8 +97,8 @@ def test_a_new_terminal_refuses_a_word_height_and_a_negative_current(references_
 
     assert bad.status_code == 422
     detail = bad.json()["detail"]
-    assert "Высота обжима проводника, мм: укажите число больше нуля" in detail and "«abc»" in detail
-    assert "Макс. ток, А: укажите" in detail and "«-5»" in detail
+    assert "Высота обжима проводника, мм: нужно число больше нуля" in detail and "«abc»" in detail
+    assert "Макс. ток, А: число не может быть отрицательным" in detail and "«-5»" in detail
     assert _records(references_api, "ter") == []
 
 
@@ -105,7 +117,7 @@ def test_an_edit_stores_yes_no_and_refuses_junk_only_in_the_changed_cell(referen
     refused = references_api.patch(f"{URL}/{record['id']}", json={"edits": [
         {"field": "С зачисткой", "old": "", "value": "может быть"}, {"field": CURRENT, "old": "около трёх", "value": "0"}]})
     assert refused.status_code == 422
-    assert "С зачисткой: да или нет или пусто" in refused.json()["detail"] and "Макс. ток, А: укажите" in refused.json()["detail"]
+    assert "С зачисткой: да или нет или пусто" in refused.json()["detail"] and "Макс. ток, А: нужно число больше нуля" in refused.json()["detail"]
     [row] = _records(references_api, "ter")
     assert (row["fields"]["С зачисткой"], row["fields"][CURRENT]) == ("", "около трёх")
 
@@ -140,7 +152,35 @@ def test_the_table_load_refuses_what_the_window_refuses(references_api):  # noqa
                    {"terArticle": "НКИ 2.5-6", "terLPlus": "abc"}])
     refused = {item.key: item.reason for item in report.refused}
     assert report.created == ["НКИ 2.5-5"]
-    assert "Макс. ток, А: укажите" in refused["НКИ 2.5-4"] and "L+: укажите" in refused["НКИ 2.5-6"]
+    assert "Макс. ток, А: число не может быть отрицательным" in refused["НКИ 2.5-4"] and "L+: укажите" in refused["НКИ 2.5-6"]
+
+
+def test_a_table_load_rewrites_only_the_numbers_it_changes(references_api):  # noqa: F811
+    """A stored «1.5» of a row the load touches in another cell stays «1.5» (no mass rewrite, no ETK revisions); a number
+    the load writes is stored with a decimal comma; a maker's note with a number loads."""
+    from app.main import app
+    from app.modules.references.importers import ImportRowIn, import_rows
+    from app.shared.identity import Actor
+    from datetime import datetime
+    from uuid import UUID
+
+    created = references_api.post(URL, json={"tab": "ter", "fields": {**TER, "L+": "", "L-": ""}}).json()
+    _seed_fields(created["id"], **{"L+": "1.5", "terLPlus": "1.5"})
+    actor = Actor(id=UUID(int=7), name="Загрузка", department="ОГТ")
+
+    def load(fields: dict):
+        return import_rows("ter", app.state.references_uow_factory(), [ImportRowIn(fields={"terArticle": "НВИ 1.5-3", **fields})],
+                           actor, datetime(2026, 12, 21, 12, 0), dry_run=False)
+
+    report = load({"terManufacturer": "КВТ", "terCrimpHeight": "1,4 мм ±0,05"})
+    assert report.refused == [], report.refused
+    [row] = _records(references_api, "ter")
+    assert (row["fields"]["L+"], row["fields"]["terLPlus"], row["fields"]["terCrimpHeight"]) == ("1.5", "1.5", "1,4 мм ±0,05")
+
+    assert load({"terLMinus": "2.5"}).refused == []
+    [row] = _records(references_api, "ter")
+    assert (row["fields"]["terLMinus"], row["fields"]["L+"]) == ("2,5", "1.5")
+    assert "Нет данных" in load({"terMaxCurrent": "н/д"}).refused[0].reason
 
 
 # --- REF-03: «+ Столбец» compares with the titles the list shows ---

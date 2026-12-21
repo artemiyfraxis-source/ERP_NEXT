@@ -925,17 +925,19 @@ def shown_title(field_name: object) -> str:
 
 # --- Measured values and yes/no cells of БД.ТЕР, «Наконечники» and БД.КОАКС (REF-01 / REF-15, walk 21.12.2026) ---
 # `technology.checked_numbers` checks the plain numbers the generator reads (зачистка, L±, AWG, мм²); a crimp height, a pull
-# force or a current is text by design (by sections: «24 AWG: 0,70–0,75», a tolerance «1,17 ± 0,05», alternatives
-# «2,85 / 3,35», notes in brackets), so it is checked by its form here: every number in it is > 0 and a range goes up.
-# As there, only a cell the write CHANGES is checked: a stored legacy value («single-wire-seal 964971-1, insulation-Ø
-# 1,2 - 1,6 мм», four rows of the mirror) stays readable, shown and editable, and a write of ANOTHER cell of its row saves.
+# force, a current, an impedance or a frequency is text from the makers' sheets («24 AWG: 0,95–1,05 / 22 AWG: 1,0–1,1»,
+# «1,4 мм ±0,05», «DC–6 ГГц», «single-wire-seal 964971-1, insulation-Ø 1,2 - 1,6 мм»). The rule is LENIENT on purpose
+# (coordinator 21.12.2026): it stops junk — no number at all («abc»), a negative number («-5»), only zeros where the value
+# must be > 0 («0», «0,0»), «нет данных» written as a value («н/д», «N/A», «-») — and lets every maker's note with a number
+# through. Only a cell the write CHANGES is checked: a stored value stays readable, shown and editable, and a write of
+# ANOTHER cell of its row saves; a PATCH back to an old value without any number is refused like any new one.
 # The yes/no cells («Пневма Автомат», «ОТР», «С зачисткой») keep the sheet's TRUE / FALSE; «да» / «нет» typed are stored so.
 MEASURE, YES_NO = "measure", "yes_no"
-MEASURE_EXPECTED = ("число {sign} нуля, диапазон «0,70–0,75» или «0,70…0,75», допуск «1,17 ± 0,05» или по сечениям «24 AWG: 0,70–0,75» "
-                    "(сечение — строкой)")
+NO_DATA_REASON = "Нет данных — оставьте поле пустым"
 YES_NO_EXPECTED = "да или нет"
 _YES = frozenset({"true", "да", "yes"})
 _NO = frozenset({"false", "нет", "no"})
+_NO_DATA = frozenset({"н/д", "н.д.", "нд", "n/a", "na", "-", "—", "–", "−", "нет данных", "нет"})
 
 
 @dataclass(frozen=True)
@@ -974,40 +976,27 @@ VALUE_CHECKS: tuple[ValueCheck, ...] = (
     ValueCheck("Заглубление контакта", _COAX, frozenset(), re.compile(r"^заглубление контакта, мм"), MEASURE, zero=True),
 )
 
-_MEASURE_NUMBER = r"\d+(?:[.,]\d+)?"
-_MEASURE_LABEL = re.compile(
-    rf"^\s*(?:#?\d+(?:\s*/\s*0)?(?:\s*[–—-]\s*\d+)?\s*AWG|AWG\s*\d+(?:\s*[–—-]\s*\d+)?"
-    rf"|{_MEASURE_NUMBER}(?:\s*[–—-]\s*{_MEASURE_NUMBER})?\s*(?:мм2|мм²|mm2|mm²))\s*:\s*(.*)$", re.IGNORECASE)
-_MEASURE_NOTE = re.compile(r"\([^()]*\)")
-_MEASURE_PREFIX = re.compile(r"^(?:макс\.?|мин\.?|max\.?|min\.?|не более|не менее|до|от|≤|≥|<|>)\s*", re.IGNORECASE)
-_MEASURE_UNIT = re.compile(r"\s*(?:мм|mm|н|n|а|a|ом|ггц|ghz)\.?$", re.IGNORECASE)
-# a range: a dash or an ellipsis («5,33…5,84» — the coax contact depth of the makers' sheets, 82 rows on the demo base)
-_MEASURE_VALUE = re.compile(rf"^({_MEASURE_NUMBER})(?:\s*(?:[–—-]|…|\.\.\.)\s*({_MEASURE_NUMBER})|\s*±\s*{_MEASURE_NUMBER})?$")
+_MEASURE_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_MINUS = re.compile(r"[-−]\s*(?=\d)")  # an ASCII hyphen or a minus sign before a digit; an en / em dash is a range
 
 
 def measure_problem(value: object, zero: bool = False) -> str | None:
-    """The first line of a measured value that is not «число > 0 / диапазон / допуск» (after an optional «24 AWG:» /
-    «0,5 мм²:» label, notes in brackets, «макс.»/«до» and a unit dropped; «/» separates alternatives, «—» is a section
-    without a value); None — the value reads."""
-    text = str(value or "").replace("\\n", "\n")
-    for part in re.split(r"\n|;", text):
-        if not part.strip():
-            continue
-        plain = _MEASURE_NOTE.sub(" ", part)
-        label = _MEASURE_LABEL.match(plain)
-        body = (label.group(1) if label else plain).strip()
-        if body in ("—", "–", "-"):
-            continue
-        if not body:
-            return part.strip()
-        for alternative in body.split("/"):
-            match = _MEASURE_VALUE.match(_MEASURE_UNIT.sub("", _MEASURE_PREFIX.sub("", alternative.strip())).strip())
-            if match is None:
-                return part.strip()
-            low = Decimal(match.group(1).replace(",", "."))
-            high = Decimal((match.group(2) or match.group(1)).replace(",", "."))
-            if (low < 0 if zero else low <= 0) or high < low:
-                return part.strip()
+    """Why a measured value is junk, None — it reads. Junk: «нет данных» as a value, no number at all, a negative
+    number (a minus before a digit that follows no number, letter or «±»: «-5», «24 AWG: -1», «(−2)»; «1,2 - 1,6»,
+    «964971-1», «DC-6» are no negatives), only zeros where > 0 is required (`zero` — the value may be 0)."""
+    text = str(value or "").replace("\\n", "\n").strip()
+    if " ".join(text.casefold().split()) in _NO_DATA:
+        return NO_DATA_REASON
+    numbers = [Decimal(number.replace(",", ".")) for number in _MEASURE_NUMBER.findall(text)]
+    sign = "не меньше" if zero else "больше"
+    if not numbers:
+        return f"нужно число {sign} нуля (можно диапазон, допуск, по сечениям)"
+    for minus in _MINUS.finditer(text):
+        before = text[:minus.start()].rstrip()
+        if not before or not (before[-1].isalnum() or before[-1] == "±"):
+            return f"число не может быть отрицательным — нужно {sign} нуля"
+    if not zero and all(number == 0 for number in numbers):
+        return "нужно число больше нуля"
     return None
 
 
@@ -1023,25 +1012,34 @@ def value_problem(check: ValueCheck, value: object) -> str | None:
     if not text:
         return None
     if check.kind == YES_NO:
-        return None if yes_no_value(text) is not None else f"{YES_NO_EXPECTED} или пусто, а не «{text}»"
-    bad = measure_problem(text, check.zero)
-    expected = MEASURE_EXPECTED.format(sign="не меньше" if check.zero else "больше")
-    return None if bad is None else f"укажите {expected} или оставьте пустым, а не «{bad}»"
+        return None if yes_no_value(text) is not None else f"{YES_NO_EXPECTED} или пусто, а не «{_quoted(text)}»"
+    reason = measure_problem(text, check.zero)
+    if reason is None or reason == NO_DATA_REASON:
+        return reason
+    return f"{reason}, а не «{_quoted(text)}»"
 
 
-def checked_values(tab: TechOperationTab, before: Mapping[str, str], after: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
+def _quoted(text: str) -> str:
+    """A refused value in the reason: on one line, no «;» (the record window splits reasons by «; »)."""
+    return " ".join(text.replace(";", ",").split())
+
+
+def checked_values(tab: TechOperationTab, before: Mapping[str, str], after: Mapping[str, str],
+                   twins: Mapping[str, Iterable[str]] | None = None) -> tuple[dict[str, str], list[str]]:
     """The measured values and yes/no cells of a write (`VALUE_CHECKS`): each field CHANGED from `before` to `after` must
-    be empty or of its form — one reason per check, naming the field («Высота обжима проводника, мм: укажите …»).
+    be empty or pass its check — one reason per check, naming the field («Высота обжима проводника, мм: …»).
+    `twins` — field → its equal-value twins (БД.ТЕР: a schema value and its sheet column, `technology.terminal_field_twins`):
+    a value the field's own twin already held is no change (a load of rows stored before the contact card fills the
+    schema value from its column); a value of ANOTHER field of the check is checked as any.
     Returns `after` with the changed yes/no cells written TRUE / FALSE, and the reasons."""
     fields, problems = dict(after), []
+    own = {name: set(group) for group in (twins or {}).values() for name in group}
     for check in VALUE_CHECKS:
         if tab not in check.tabs:
             continue
-        # a value the record already holds in a field of the check is no change — a schema value filled from its
-        # sheet column (a load of rows stored before the contact card) keeps the column's legacy text
-        held = {str(before.get(name) or "").strip() for name in check.fields(before)}
         for name in check.fields(after):
             text = str(after.get(name) or "").strip()
+            held = {str(before.get(twin) or "").strip() for twin in own.get(name, ()) if twin != name}
             if not text or text == str(before.get(name) or "").strip() or text in held:
                 continue
             if (reason := value_problem(check, text)) is not None:

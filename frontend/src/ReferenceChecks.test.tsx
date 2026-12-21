@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { hasUnsaved } from "./EditSection";
-import { ReferencesPage, mapKey, repeatedMapKeys } from "./ReferencesPage";
+import { ReferencesPage, mapKey, repeatedMapKeys, yesNoChoices } from "./ReferencesPage";
 import type { Principal } from "./api";
 import { fieldTitle } from "./referenceLabels";
 import { dbTab } from "./test/dbTabs";
@@ -52,6 +52,13 @@ it("REF-02: an unsaved map row asks before leaving; REF-16: a repeated key is ma
   expect(document.querySelectorAll(".rf-row-repeated")).toHaveLength(2);
 });
 
+it("a stored yes/no spelling is the option of its answer", () => {
+  expect(yesNoChoices("TRUE").map((choice) => choice.value)).toEqual(["", "TRUE", "FALSE"]);
+  expect(yesNoChoices("да").map((choice) => choice.value)).toEqual(["", "да", "FALSE"]);
+  expect(yesNoChoices("Нет").map((choice) => choice.value)).toEqual(["", "TRUE", "Нет"]);
+  expect(yesNoChoices("maybe")).toHaveLength(3); // the window keeps an unknown value selectable on its own
+});
+
 it("map keys compare as the server does", () => {
   expect(mapKey("suppliers", "HTTPS://www.Chipdip.ru/path?x")).toBe("chipdip.ru");
   expect(mapKey("suppliers", "Склад")).toBe("склад");
@@ -96,7 +103,9 @@ it("REF-05 / REF-15: a new contact needs «Серия» and the reel OR the bag 
   // an existing row: «да» typed on the sheet stays selectable as it is, a choice stores TRUE / FALSE
   fireEvent.click(await screen.findByText("T-DS1066-SC600"));
   const strip = await screen.findByLabelText(/^С зачисткой/) as HTMLSelectElement;
-  expect(Array.from(strip.options).map((option) => option.textContent)).toEqual(["да", "—", "да", "нет"]);
+  // the legacy «да» is the «да» option itself: one «да», selected, nothing written by opening the window
+  expect(Array.from(strip.options).map((option) => option.textContent)).toEqual(["—", "да", "нет"]);
+  expect(strip.selectedOptions[0].textContent).toBe("да");
   fireEvent.change(strip, { target: { value: "FALSE" } });
   fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
   await waitFor(() => expect(patched).toEqual([{ edits: [{ field: "С зачисткой", old: "да", value: "FALSE" }] }]));
