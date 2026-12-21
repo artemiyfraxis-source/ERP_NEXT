@@ -4,7 +4,8 @@ import { formatDate } from "./format";
 import { StatusChip } from "./StatusChip";
 
 /** Вкладка «Компетенции»: операции из матрицы допусков — допуск, звёзды, коэффициент — и квалификация из кадровых данных.
- *  Только чтение. Название операции по-русски, код — мелкой серой строкой под ним. */
+ *  Только чтение. Название операции по-русски; код операции — только подсказкой при наведении (SH-11: название из
+ *  справочника операций уже может нести код, вторая строка с тем же кодом его дублировала). */
 
 function coefficientText(value: string) {
   const number = Number(value);
@@ -16,7 +17,7 @@ const COLUMNS: DataColumn<EmployeeCardSkill>[] = [
     key: "operation", title: "Операция", wrap: true, value: (item) => item.name?.trim() || "операция без названия",
     render: (item) => {
       const name = item.name?.trim();
-      return name ? <><strong>{name}</strong><small className="ec-code">{item.operation}</small></> : <span title={item.operation}>операция без названия</span>;
+      return <span title={item.operation}>{name ? <strong>{name}</strong> : "операция без названия"}</span>;
     },
   },
   {

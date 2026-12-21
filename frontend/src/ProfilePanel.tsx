@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { SESSION_CHECK_EVENT, failureText, identityApi, staffApi, type ApprovalPinState } from "./api";
 import { formatDate } from "./format";
+import "./employeeCard.css";
 
 /** Подвал меню: «Моя карточка». Смена пароля переехала в саму карточку (владелец 14.10) — `ChangePassword`. */
 export function ProfilePanel({ openCard }: { openCard?: () => void } = {}) {
@@ -58,11 +59,16 @@ export function ChangePassword() {
 
   return <div className="change-password">
     {login && <p className="ec-note">Логин: <strong>{login}</strong></p>}
+    {/* SH-12: подписи над полями, правило строкой под ними, одна колонка — подсказка в поле обрезалась («от 8 симв»). */}
     <form onSubmit={(event) => void submit(event)}>
-      <input type="password" aria-label="Текущий пароль" placeholder="Текущий пароль" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} required />
-      <input type="password" aria-label="Новый пароль" placeholder="Новый пароль (от 8 символов)" autoComplete="new-password" minLength={8} value={next} onChange={(event) => setNext(event.target.value)} required />
-      <input type="password" aria-label="Повтор нового пароля" placeholder="Повтор нового пароля" autoComplete="new-password" value={repeat} onChange={(event) => setRepeat(event.target.value)} required />
-      <button className="primary small" type="submit" disabled={busy}>Сменить пароль</button>
+      <label className="ecx-field"><span>Текущий пароль</span>
+        <input type="password" autoComplete="current-password" maxLength={128} value={current} onChange={(event) => setCurrent(event.target.value)} required /></label>
+      <label className="ecx-field"><span>Новый пароль</span>
+        <input type="password" aria-describedby="password-rule" autoComplete="new-password" minLength={8} maxLength={128} value={next} onChange={(event) => setNext(event.target.value)} required /></label>
+      <label className="ecx-field"><span>Повтор нового пароля</span>
+        <input type="password" autoComplete="new-password" maxLength={128} value={repeat} onChange={(event) => setRepeat(event.target.value)} required /></label>
+      <p className="ecx-rule" id="password-rule">Не короче 8 символов.</p>
+      <button className="primary small" type="submit" disabled={busy}>{busy ? "Меняем…" : "Сменить пароль"}</button>
     </form>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}

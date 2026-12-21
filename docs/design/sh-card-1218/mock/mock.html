@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Макет: личная карточка (SH-CARD)</title>
+<link rel="stylesheet" href="../../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../../frontend/src/employeeCard.css">
+<style>
+body { margin: 0; }
+.fake-side { width: 240px; flex: none; border-right: 1px solid var(--border); background: var(--card); padding: 18px 20px; box-sizing: border-box; font-size: 13px; color: var(--muted-foreground); }
+.fake-main { flex: 1; overflow: auto; padding: 24px 32px; box-sizing: border-box; }
+.mock-win { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); display: flex; align-items: flex-start; justify-content: center; padding-top: 40px; }
+.mock-win .page-window { position: static; background: var(--card); border-radius: 12px; padding: 16px 20px; max-height: calc(100vh - 80px); overflow: auto; box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+.mock-win table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.mock-win th { text-align: left; color: var(--muted-foreground); font-weight: 500; font-size: 12px; padding: 4px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--card); }
+.mock-win td { height: 30px; padding: 4px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.mock-win tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.mock-win .bar { display: flex; gap: 8px; align-items: center; }
+.mock-win .bar input[type=search] { width: 280px; }
+.mock-win .bulk { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--primary) 10%, var(--card)); }
+</style></head>
+<body><div class="app-shell"><div class="fake-side">Меню</div><main class="fake-main" id="root"></main></div>
+<script>
+const S = (location.hash.slice(1) || "admin").split(",");
+const state = S[0];
+if (S.includes("dark")) document.documentElement.dataset.theme = "dark";
+const kinds = [["Оформить отгрузку","Отгрузка"],["Задание можно запускать","Производство"],["Поставить в план","Производство"]];
+const projects = ["663К.2","663К.1","846К.2","708К.1","503К.7","830К.3","713К.4"];
+const tasks = Array.from({length: 114}, (_, i) => {
+  const [kind, module] = kinds[i % 7 < 6 ? (i % 7 < 4 ? 0 : 1) : 2];
+  const day = 17 - Math.floor(i / 7);
+  const d = day > 0 ? `${String(day).padStart(2,"0")}.12` : `${String(30 + day).padStart(2,"0")}.11`;
+  return { kind, module, project: projects[i % projects.length], kb: `КБ${(i * 7) % 41 + 1}`, date: d };
+});
+const people = {
+  admin: { name: "Петров Андрей", position: "Технолог", dept: "Производственный отдел", access: "Суперадминистратор", site: "ЦАР · Москва",
+    facts: [["Таб. №", null],["Площадка","ЦАР · Москва"],["Руководитель", null],["Доступ","Суперадминистратор"],["Категория", null],["В должности с", null]],
+    tasks: 114, skills: [], projects: [], own: true },
+  newbie: { name: "Кузнецова Марина", position: null, dept: "Склад", access: "Кладовщик", site: "ЖУК",
+    facts: [["Таб. №", null],["Площадка","ЖУК"],["Руководитель", null],["Доступ","Кладовщик"],["Категория", null],["В должности с", null]],
+    tasks: 0, skills: [], projects: [], own: true },
+  operator: { name: "Смирнова Ольга", position: "Монтажник", dept: "Цех", access: "Монтажник", site: "ЦАР · Москва",
+    facts: [["Таб. №","0147"],["Площадка","ЦАР · Москва"],["Руководитель","Иванов Сергей"],["Доступ","Монтажник"],["Категория","3 разряд"],["В должности с","01.03.2024"]],
+    tasks: 0, own: true, hours: "86,5", sessions: 23,
+    skills: [["Резка с разделкой",5,"1"],["Опрессовка терминалов",4,"1,1"],["Лужение",4,"1"],["Пайка разъёмов",3,"0,9"],["Маркировка",3,"1"],["Укладка в жгут",2,"0,8"]],
+    projects: [["663К.2","Исполнитель","24.12.2026"],["708К.1","Исполнитель","15.01.2027"]] },
+};
+const p = people[state === "window" ? "admin" : state];
+const facts = p.facts.filter(([,v]) => v).map(([l,v]) => `<div><dt>${l}</dt><dd>${v}</dd></div>`).join("");
+const missingFacts = p.facts.filter(([,v]) => !v).map(([l]) => ({"Таб. №":"табельный номер"}[l] || l.toLowerCase()));
+const emptyBlocks = ["подчинённость", ...(p.projects.length ? [] : ["проекты"]), "отпуска", ...(p.hours ? [] : ["рабочее время"]), ...(p.skills.length ? [] : ["компетенции"])];
+const taskRows = tasks.slice(0, 8).map(t => `<tr><td class="num">${t.date}</td><td class="key"><button class="link-button">${t.project}</button></td><td>${t.kb}</td><td>${t.kind}</td><td>${t.module}</td></tr>`).join("");
+const tasksPanel = p.tasks ? `<section class="panel ec-card" aria-label="Задачи">
+  <div class="ecx-head-row"><h2>Задачи <span class="page-count">${p.tasks}</span></h2><button class="secondary small">Все задачи и закрытие (${p.tasks})</button></div>
+  <table class="ecx-tasks"><colgroup><col class="c-date"><col class="c-project"><col class="c-kb"><col><col class="c-module"></colgroup>
+  <thead><tr><th>Дата</th><th>Проект</th><th>КБ</th><th>Задача</th><th>Раздел</th></tr></thead><tbody>${taskRows}</tbody></table>
+  <p class="ecx-more">Новые сверху · ещё ${p.tasks - 8} в окне «Все задачи»</p></section>` : "";
+const cards = [];
+if (p.projects.length) cards.push(`<section class="panel ec-card"><h2>Проекты <span class="page-count">${p.projects.length}</span></h2><div class="ec-body"><table class="ecx-skills"><tbody>${p.projects.map(([n,r,d]) => `<tr><td><strong>${n}</strong> <span class="ec-note">${r}</span></td><td>срок ${d}</td></tr>`).join("")}</tbody></table></div></section>`);
+if (p.hours) cards.push(`<section class="panel ec-card"><h2>Рабочее время</h2><div class="ec-body"><p class="ec-big">${p.hours} <span>ч</span></p><p class="ec-note">за декабрь 2026 · рабочих сессий: ${p.sessions}</p></div></section>`);
+if (p.skills.length) cards.push(`<section class="panel ec-card"><h2>Компетенции <span class="page-count">${p.skills.length}</span></h2><div class="ec-body"><table class="ecx-skills"><tbody>${p.skills.map(([n,s,c]) => `<tr><td>${n}</td><td><span class="ec-stars">${"★".repeat(s)}</span></td><td>×${c}</td></tr>`).join("")}</tbody></table><p class="ec-note ec-legend"><span class="ec-stars">★</span> — уровень владения операцией, от 1 до 5</p></div></section>`);
+const main = tasksPanel + (cards.length ? `<div class="ecx-cards">${cards.join("")}</div>` : "");
+const side = `<section class="panel ec-card"><h2>Вход и пароль</h2><div class="ec-body"><div class="change-password"><p class="ec-note">Логин: <strong>${state === "operator" ? "smirnova.op" : state === "newbie" ? "kuznetsova.wh" : "petrov"}</strong></p>
+  <form><label class="ecx-field"><span>Текущий пароль</span><input type="password"></label><label class="ecx-field"><span>Новый пароль</span><input type="password"></label><label class="ecx-field"><span>Повтор нового пароля</span><input type="password"></label><p class="ecx-rule">Не короче 8 символов.</p><button class="primary small">Сменить пароль</button></form></div></div></section>
+  <section class="panel ec-card"><h2>Разрешительный ПИН</h2><div class="ec-body"><div class="change-password approval-pin"><p class="ec-note">Им разрешают действия на чужом экране — например, отгрузку без УПД. Не совпадает с PIN входа.</p><p class="approval-pin-state">${state === "newbie" ? '<span class="tone-warn">Не задан</span><button class="secondary small">Задать</button>' : '<span class="tone-ok">Задан</span><span class="ec-note"> · с 29.10.2026</span><button class="secondary small">Сменить</button>'}</p></div></div></section>`;
+const empty = `<p class="ecx-empty">Нет данных: ${[...missingFacts, ...emptyBlocks].join(", ")}.${p.tasks ? "" : " <strong>Открытых задач нет.</strong>"} Открытых заявок на покупку нет — <button class="link-button">Мои заявки</button></p>`;
+document.getElementById("root").innerHTML = `<section class="page ec-page ecx">
+<header class="panel ec-head"><span class="ec-avatar">${p.name.split(" ").map(x=>x[0]).join("")}</span>
+<div class="ec-id"><h1>${p.name}</h1><p class="ec-sub">${p.position || '<span class="ec-nodata">должность не указана</span>'} · ${p.dept}</p><dl class="ecx-strip">${facts}</dl></div>
+<div class="ecx-head-actions"><span class="ec-badge on">Карточка активна</span>${state === "admin" || state === "window" ? '<button class="secondary">Редактировать</button><button class="secondary">Смотреть как сотрудник</button>' : ""}</div></header>
+<div class="ec-tabs"><div class="seg-tabs"><button class="on">Обзор</button><button>Отпуска и заявления</button><button>Документы</button><button>Компетенции</button><button>Рабочее время</button></div><span class="ec-asof">Сведения на 18.12.2026</span></div>
+${empty}
+<div class="ecx-layout${main ? "" : " only-side"}">${main ? `<div class="ecx-main">${main}</div>` : ""}<aside class="ecx-side">${side}</aside></div></section>`;
+if (state === "window") {
+  const rows = tasks.slice(0, 22).map((t, i) => `<tr><td><input type="checkbox" ${i < 6 ? "checked" : ""}></td><td>${t.date}.2026</td><td><strong>${t.project}</strong></td><td>${t.kb}</td><td>${t.kind}</td><td>${t.module}</td></tr>`).join("");
+  document.body.insertAdjacentHTML("beforeend", `<div class="mock-win"><div class="page-window ecx-window"><div class="ecx-head-row" style="padding:0"><h2>Все задачи <span class="page-count">114</span></h2><button class="secondary small">×</button></div>
+  <div class="bar"><input type="search" placeholder="Проект, КБ или задача"><button class="secondary small">Фильтры</button><span style="margin-left:auto" class="ec-note">Колонки · Excel</span></div>
+  <div class="bulk"><strong>Отмечено: 6</strong><button class="primary small">Закрыть отмеченные (6)</button><button class="secondary small">Снять отметки</button></div>
+  <table><thead><tr><th style="width:28px"><input type="checkbox"></th><th>Дата</th><th>Проект</th><th>КБ</th><th>Задача</th><th>Раздел</th></tr></thead><tbody>${rows}</tbody></table></div></div>`);
+}
+</script></body></html>
