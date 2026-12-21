@@ -1,0 +1,36 @@
+/* Блок «Ждут ВАЦ» (VnaQueue.tsx): плотные строки в одну линию, числа не переносятся; название изделия уходит при узком блоке. */
+.vna-queue { container-type: inline-size; display: grid; gap: 4px; align-content: start; padding: 12px 12px 16px; border-radius: 8px; background: var(--panel-soft); font-size: 13px; }
+.vna-queue-title { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+.vna-queue-subtitle { margin: 12px 0 2px; font-size: 14px; font-weight: 600; }
+.vna-queue .empty { margin: 0; padding: 4px 0 !important; text-align: left; color: var(--muted-foreground); }
+.vna-queue-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vna-queue-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.vna-queue-table th { padding: 4px 6px; color: var(--muted-foreground); font-size: 12px; font-weight: 400; text-align: left; white-space: nowrap; }
+.vna-queue-table td { height: var(--sheet-row); padding: 2px 6px; border-top: 1px solid var(--sheet-line); white-space: nowrap; }
+.vna-queue-table .num { text-align: right; }
+.vna-queue-table th.num { text-align: right; }
+.vna-queue-si td { max-width: 10em; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.vna-queue-si th, .vna-queue-si td { padding-left: 4px; padding-right: 4px; }
+.vna-queue-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+.vna-queue-link:hover { color: var(--primary); text-decoration: underline; }
+.vna-queue-toggle { width: 24px; padding-right: 0; }
+td.vna-queue-toggle { padding-left: 0; padding-right: 0; text-align: center; }
+.vna-queue-chevron { padding: 0; width: 24px; height: 24px; border: 0; background: none; color: var(--muted-foreground); cursor: pointer; }
+.vna-queue-kb { font-weight: 600; }
+.vna-queue-name { display: none; width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.vna-queue-action { width: 1px; padding-left: 4px; text-align: right; overflow: visible; }
+.vna-queue-row:hover td { background: var(--sheet-selected); }
+.vna-queue-row.is-done td:not(.vna-queue-action) { color: var(--muted-foreground); }
+.vna-queue-unit td { height: 28px; color: var(--ink); background: var(--card); }
+.vna-queue-serial { font-family: var(--font-mono); font-size: 12px; }
+.vna-queue-more { color: var(--muted-foreground); }
+.vna-queue-time { white-space: nowrap; }
+.vna-queue-verdict.is-pass { color: var(--tone-ok); }
+.vna-queue-verdict.is-fail { color: var(--tone-danger); }
+.vna-queue-verdict.is-held { color: var(--tone-warn); }
+.vna-queue-verdict.is-none { color: var(--muted-foreground); }
+.vna-queue-warn { color: var(--tone-warn); }
+.vna-queue-bad { color: var(--tone-danger); }
+.vna-queue-table button.small { margin: 0; padding: 3px 8px; white-space: nowrap; }
+@container (min-width: 480px) { .vna-queue-name { display: table-cell; } th.vna-queue-name { display: table-cell; } }
+@media (pointer: coarse) { .vna-queue-table button { min-height: 40px; } .vna-queue-table td { height: 44px; } }
