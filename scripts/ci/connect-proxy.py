@@ -4,7 +4,11 @@ The provider's path to the Azure ranges of GitHub Actions loses whole TCP connec
 that source port) — a runner request then hangs for its 100 s timeout and a job may be cancelled before a runner
 acquires it. This proxy makes every upstream connect FAST and RETRIED: up to ATTEMPTS tries of CONNECT_TIMEOUT seconds
 each, every try a new socket (new source port), cycling over all A records of the host; then it splices bytes both
-ways. One log line per request: host, port, attempts used, connect time, result — never payloads.
+ways. The same path also blackholes an ESTABLISHED connection now and then: our data stays unacknowledged while the
+kernel retransmits. A watchdog reads TCP_INFO of every upstream socket once a second and cuts the tunnel when
+STALL_RETRANSMITS retransmissions of unacknowledged data pile up (a few seconds) — the client sees an error and
+retries at once instead of waiting for its 100 s timeout. An idle long-poll has nothing unacknowledged and is left
+alone. One log line per request: host, port, attempts used, connect time, result — never payloads.
 
   python3 connect-proxy.py [--listen 127.0.0.1] [--port 18431]
 
@@ -16,6 +20,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import socket
+import struct
 import sys
 import time
 
@@ -23,6 +28,8 @@ CONNECT_TIMEOUT = 2.0
 ATTEMPTS = 10  # measured 22.12: 1 connect in 300 needed 5 tries
 HEADER_LIMIT = 64 * 1024
 IDLE_TIMEOUT = 15 * 60  # the runner long-polls; a silent tunnel is closed only after this long
+STALL_RETRANSMITS = 4  # consecutive RTO retransmissions (~3 s at the usual RTO) with data unacknowledged
+TCP_INFO = getattr(socket, "TCP_INFO", 11)
 
 
 def log(message: str) -> None:
@@ -64,8 +71,34 @@ async def pipe(source: asyncio.StreamReader, target: asyncio.StreamWriter) -> No
             pass
 
 
-async def splice(a_reader, a_writer, b_reader, b_writer) -> None:
-    await asyncio.gather(pipe(a_reader, b_writer), pipe(b_reader, a_writer))
+def stalled(sock: socket.socket) -> bool:
+    """struct tcp_info (linux/tcp.h): byte 2 tcpi_retransmits (current RTO backoff count), u32 at 24 tcpi_unacked."""
+    try:
+        info = sock.getsockopt(socket.IPPROTO_TCP, TCP_INFO, 104)
+    except OSError:
+        return False
+    return len(info) >= 28 and info[2] >= STALL_RETRANSMITS and struct.unpack_from("I", info, 24)[0] > 0
+
+
+async def watchdog(target: str, upstream: asyncio.StreamWriter, client: asyncio.StreamWriter) -> None:
+    sock = upstream.get_extra_info("socket")
+    if sock is None:
+        return
+    while True:
+        await asyncio.sleep(1)
+        if stalled(sock):
+            log(f"STALL {target}: cut the tunnel, the client retries")
+            for writer in (upstream, client):
+                writer.transport.abort()
+            return
+
+
+async def splice(target, a_reader, a_writer, b_reader, b_writer) -> None:
+    guard = asyncio.create_task(watchdog(target, b_writer, a_writer))
+    try:
+        await asyncio.gather(pipe(a_reader, b_writer), pipe(b_reader, a_writer))
+    finally:
+        guard.cancel()
     for writer in (a_writer, b_writer):
         writer.close()
 
@@ -106,7 +139,7 @@ async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.Str
         else:
             client_writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
             await client_writer.drain()
-        await splice(client_reader, client_writer, up_reader, up_writer)
+        await splice(target, client_reader, client_writer, up_reader, up_writer)
     except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as error:
         log(f"? {target} bad request: {type(error).__name__}")
         client_writer.close()
