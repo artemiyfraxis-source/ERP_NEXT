@@ -23,7 +23,29 @@ const EMPTY_DRAFT: Draft = {
   shop_worker: false, site_master: false,
   personnel_number: "", job_title: "", qualification: "", job_since: null, manager_id: null, active: true, managerText: "",
 };
-const errorText = (reason: unknown, fallback: string) => reason instanceof Error ? reason.message : fallback;
+/** Server field ids in Russian, so a refusal never reads «поле «name» — …» (ADM-11). */
+const FIELD_LABELS: Record<string, string> = {
+  name: "ФИО", login: "Логин", email: "E-mail", password: "Пароль", pin: "PIN", department: "Отдел", site: "Площадка",
+  access_level: "Уровень доступа", personnel_number: "Табельный номер", job_title: "Должность", qualification: "Категория / квалификация",
+  job_since: "В должности с", manager_id: "Руководитель",
+};
+const errorText = (reason: unknown, fallback: string) => reason instanceof Error
+  ? reason.message.replace(/поле «([\w.]+)»/g, (whole, field: string) => FIELD_LABELS[field] ? `поле «${FIELD_LABELS[field]}»` : whole)
+  : fallback;
+/** What blocks «Завести» / «Сохранить» before the server is asked: the rules of the server, shown beside the button. */
+function draftProblem(draft: Draft): string {
+  if (!draft.name.trim()) return "Укажите ФИО";
+  const pin = draft.pin.trim();
+  if (pin && !/^\d{6,8}$/.test(pin)) return "PIN — 6–8 цифр";
+  if (draft.password && (draft.password.length < 8 || draft.password.length > 128)) return "Пароль — от 8 до 128 символов";
+  return "";
+}
+/** A password for a new employee left blank: 12 characters without look-alikes, from the browser's random source. */
+function newPassword(): string {
+  const alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join("");
+}
 /** «до 14:32» — the end of a sign-in lock, by the viewer's clock. */
 const lockTime = (iso: string) => formatServerClock(iso);
 /** The lock is still on now (the list may be read a while ago). */
@@ -83,6 +105,8 @@ export function StaffPage({ openCard, openUserId }: {
   const [busy, setBusy] = useState(false);
   const [showOff, setShowOff] = useState(false);
   const [error, setError] = useState("");
+  // A refusal of the employee form is shown inside its window: the page banner sits under the overlay (ADM-01).
+  const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
   // Whose level the session holds: only a superadministrator may give or take the two full levels. Unknown = not.
   const [actorLevel, setActorLevel] = useState("");
@@ -111,15 +135,16 @@ export function StaffPage({ openCard, openUserId }: {
     if (openUserId && editing?.id === openUserId) document.getElementById("staff-edit-form")?.scrollIntoView?.({ block: "start" });
   }, [openUserId, editing?.id]);
 
-  async function run(operation: () => Promise<string>) {
+  async function run(operation: () => Promise<string>, inForm = false) {
     if (busy) return;
     setBusy(true);
     setError("");
+    setFormError("");
     setNotice("");
     try {
       setNotice(await operation());
     } catch (reason) {
-      setError(errorText(reason, "Ошибка"));
+      (inForm ? setFormError : setError)(errorText(reason, "Ошибка"));
     } finally {
       setBusy(false);
     }
@@ -133,18 +158,23 @@ export function StaffPage({ openCard, openUserId }: {
       personnel_number: draft.personnel_number, job_title: draft.job_title, qualification: draft.qualification,
       job_since: draft.job_since || null, manager_id: draft.manager_id,
     };
+    const problem = draftProblem(draft);
+    if (problem) throw new Error(problem);
     if (id === null) {
       // Namesakes are allowed, but two equal names in the list and on the PIN screen confuse people (ADMIN-17).
       const namesakes = (data?.users ?? []).filter((user) => user.name && sameName(user.name, draft.name));
       if (namesakes.length && !window.confirm(`Сотрудник «${namesakes[0].name}» уже есть (${namesakes.map((user) => user.department || "без отдела").join(", ")}). Завести ещё одного с тем же ФИО?`)) return "";
+      // Since 01.10 the screen signs in by login + password; a blank password is generated here and shown once (ADM-02).
+      const generated = draft.password ? "" : newPassword();
       const { user, pin } = await staffApi.create({
         login: draft.login, email: draft.email, name: draft.name, department: draft.department,
-        access_level: draft.access_level, site: draft.site, password: draft.password, pin: draft.pin,
+        access_level: draft.access_level, site: draft.site, password: draft.password || generated, pin: draft.pin,
         shop_worker: draft.shop_worker, site_master: draft.site_master, ...personnel,
       });
       setEditing(null);
       await load();
-      return `Сотрудник ${user.name} заведён, вход — ${user.login}, PIN — ${pin} (запишите, больше не покажем)`;
+      const password = generated ? `пароль — ${generated}` : "пароль — тот, что вы задали";
+      return `Сотрудник ${user.name} заведён, вход — ${user.login}, ${password}; PIN для ТСД — ${pin} (запишите, больше не покажем)`;
     }
     // A switch the owner did not touch is not sent: the server keeps the stored flag (KEEP), so one that still follows
     // the old role rule moves with a new site or department.
@@ -163,7 +193,7 @@ export function StaffPage({ openCard, openUserId }: {
     if (draft.pin.trim()) parts.push("PIN назначен");
     if (draft.password) parts.push("пароль сменён — прежние входы закрыты");
     return parts.join(", ");
-  });
+  }, true);
 
   /** «Сбросить разрешительный ПИН»: администратор только очищает его (в журнал); новый сотрудник задаёт сам. */
   const approvalPinReset = (user: Employee) => {
@@ -199,6 +229,17 @@ export function StaffPage({ openCard, openUserId }: {
       return deleted ? `Сотрудник ${user.name} удалён` : `Сотрудник ${user.name} отключён и скрыт: за ним есть история работы`;
     });
   };
+
+  /** «Включить вход»: a switched-off employee signs in again; every other field is sent as stored. */
+  const enable = (user: Employee) => run(async () => {
+    await staffApi.update(user.id, {
+      name: user.name, department: user.department, access_level: user.access_level, site: user.site, active: true,
+      personnel_number: user.personnel_number, job_title: user.job_title, qualification: user.qualification,
+      job_since: user.job_since || null, manager_id: user.manager_id,
+    });
+    await load();
+    return `Вход включён: ${user.name}`;
+  });
 
   const saveDepartments = () => run(async () => {
     const saved = await staffApi.saveDepartments(departments.split(/\r?\n/));
@@ -279,12 +320,14 @@ export function StaffPage({ openCard, openUserId }: {
         ...(openCard ? [{ label: "Открыть карточку", run: () => openCard(user.id) }] : []),
         { label: "Править", run: () => startEdit(user) },
         ...(lockedNow(user) ? [{ label: "Снять блокировку входа", run: () => releaseLock(user) }] : []),
-        { label: "Удалить", danger: true, run: () => remove(user) },
+        // A switched-off employee cannot be erased again (the server refuses): the row offers to switch the sign-in on.
+        user.active ? { label: "Удалить", danger: true, run: () => remove(user) } : { label: "Включить вход", run: () => void enable(user) },
       ]} />,
     },
   ];
   /** Esc, «×» and «Отмена» on a filled form ask before the input is dropped (ADMIN-11). */
   function closeForm() {
+    setFormError("");
     if (editing && draftChanged(editing.draft, editing.initial) && !window.confirm("Закрыть без сохранения? Введённое в форме пропадёт.")) return;
     setEditing(null);
   }
@@ -306,7 +349,7 @@ export function StaffPage({ openCard, openUserId }: {
         rowClassName={(user) => user.active ? "" : "muted"}
         rowTitle={(user) => openCard ? `Открыть карточку: ${user.name}` : `Править: ${user.name}`}
         onRowClick={(user) => openCard ? openCard(user.id) : startEdit(user)} />
-      {editing && <EmployeeForm data={data} labels={labels} editing={editing} actorIsSuperadmin={actorLevel === "superadmin"} busy={busy} onChange={(draft) => setEditing({ ...editing, draft })} onSave={() => void saveEmployee()} onCancel={closeForm} onApprovalPinReset={approvalPinReset} />}
+      {editing && <EmployeeForm error={formError} data={data} labels={labels} editing={editing} actorIsSuperadmin={actorLevel === "superadmin"} busy={busy} onChange={(draft) => setEditing({ ...editing, draft })} onSave={() => void saveEmployee()} onCancel={closeForm} onApprovalPinReset={approvalPinReset} />}
       <article className="panel staff-departments">
         <h2>Отделы</h2>
         <div className="staff-dep-body">
@@ -350,7 +393,9 @@ export function StaffPage({ openCard, openUserId }: {
   </section>;
 }
 
-function EmployeeForm({ data, labels, editing, actorIsSuperadmin, busy, onChange, onSave, onCancel, onApprovalPinReset }: {
+function EmployeeForm({ error, data, labels, editing, actorIsSuperadmin, busy, onChange, onSave, onCancel, onApprovalPinReset }: {
+  /** The server's refusal of the last save, shown above the buttons. */
+  error: string;
   data: StaffDirectory;
   labels: Map<string, string>;
   /** The session is a superadministrator: the only level that may give or take «Суперадминистратор». */
@@ -365,6 +410,7 @@ function EmployeeForm({ data, labels, editing, actorIsSuperadmin, busy, onChange
   const { id, draft } = editing;
   const stored = id === null ? undefined : data.users.find((user) => user.id === id);
   const creating = id === null;
+  const problem = draftProblem(draft);
   const set = (field: keyof Draft, value: string | boolean | null) => onChange({ ...draft, [field]: value });
   // The department of this person stays selectable even when it is not in the list (a role-like old value).
   const departments = draft.department && !data.departments.includes(draft.department)
@@ -410,7 +456,7 @@ function EmployeeForm({ data, labels, editing, actorIsSuperadmin, busy, onChange
           <option value="">все площадки</option>
           {data.sites.map((site) => <option key={site.code} value={site.code}>{site.code} · {site.city}</option>)}
         </select></label>
-        <label>{creating ? "Пароль" : "Новый пароль"}<input aria-label={creating ? "Пароль" : "Новый пароль"} type="password" autoComplete="new-password" placeholder={creating ? "необязательно, 8–128 символов" : "пусто — не менять"} value={draft.password} onChange={(event) => set("password", event.target.value)} /></label>
+        <label>{creating ? "Пароль" : "Новый пароль"}<input aria-label={creating ? "Пароль" : "Новый пароль"} type="password" autoComplete="new-password" placeholder={creating ? "8–128 символов; пусто — создадим и покажем" : "пусто — не менять"} value={draft.password} onChange={(event) => set("password", event.target.value)} /></label>
         <label className={creating ? "pair" : undefined}>{creating ? "PIN" : "Новый PIN"}<input aria-label={creating ? "PIN" : "Новый PIN"} inputMode="numeric" autoComplete="off" maxLength={8} placeholder={creating ? "6–8 цифр, пусто — сгенерируем и покажем" : "пусто — не менять"} value={draft.pin} onChange={(event) => set("pin", event.target.value)} /></label>
         {stored && <ApprovalPinReset user={stored} onReset={onApprovalPinReset} />}
         <div className="staff-flags">
@@ -420,8 +466,10 @@ function EmployeeForm({ data, labels, editing, actorIsSuperadmin, busy, onChange
         </div>
       </div>
     </section>
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    {problem && <p className="muted staff-form-hint" role="status">{problem}</p>}
     <div className="form-actions">
-      <button className="primary" disabled={busy} onClick={onSave}>{creating ? "Завести сотрудника" : "Сохранить сотрудника"}</button>{" "}
+      <button className="primary" disabled={busy || Boolean(problem)} onClick={onSave}>{creating ? "Завести сотрудника" : "Сохранить сотрудника"}</button>{" "}
       <button className="secondary" onClick={onCancel}>Отмена</button>
     </div>
   </div></PageWindow>;

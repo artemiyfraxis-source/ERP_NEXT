@@ -415,18 +415,20 @@ def department_list(ordered: list[str], *more: list[str]) -> list[str]:
     use, not listed yet) go to the end, sorted as Russian text. The first spelling met wins."""
     result: dict[str, str] = {}
 
-    def take(values: list[str]) -> list[str]:
+    def take(values: list[str], *, held: bool = False) -> list[str]:
         taken: list[str] = []
         for value in values:
             name = str(value or "").strip()
-            if not name or department_is_role_like(name) or name.casefold() in result:
+            # A department somebody holds is always listed (even spelled like an old role label, e.g. «ОТК»), so it can
+            # get a head and be renamed; the filter only guards what was typed or saved into the list.
+            if not name or (not held and department_is_role_like(name)) or name.casefold() in result:
                 continue
             result[name.casefold()] = name
             taken.append(name)
         return taken
 
     head = take(ordered)
-    tail = [name for source in more for name in take(source)]
+    tail = [name for source in more for name in take(source, held=True)]
     return head + sorted(tail, key=_ru_key)
 
 

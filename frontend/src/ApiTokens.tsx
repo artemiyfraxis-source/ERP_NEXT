@@ -6,16 +6,6 @@ import { formatDate, formatDay } from "./format";
 /** «Токены API» в «Доступах»: токен даёт программе (генератору техкарт, загрузчику схем сборки) вход без пароля.
  *  Секрет виден один раз — сразу после выпуска; в состоянии страницы он живёт, только пока открыта панель. */
 
-const SCOPES: Array<[key: string, label: string]> = [
-  ["tcgen", "Генератор техкарт"],
-  ["assembly", "Черновики сборки"],
-  ["refs:read", "Чтение базы данных"],
-  ["refs:write", "Загрузка в базу данных"],
-  ["labels:print", "Печать этикеток (агент склада)"],
-  ["scan:upload", "Сканирование УПД (агент склада)"],
-  ["machine:report", "Снимки станка (мост на ПК станка)"],
-];
-const SCOPE_LABEL: Record<string, string> = Object.fromEntries(SCOPES);
 const STATUS: Record<ApiTokenStatus, { label: string; tone: string }> = {
   active: { label: "действует", tone: "tone-ok" },
   expired: { label: "истёк", tone: "tone-warn" },
@@ -25,6 +15,8 @@ const DEFAULT_DAYS = 90;
 
 export function ApiTokens() {
   const [tokens, setTokens] = useState<ApiTokenRow[] | null>(null);
+  // The scopes the server accepts, with their Russian names: the checkboxes and the «Области» column follow it.
+  const [scopeLabels, setScopeLabels] = useState<Record<string, string>>({});
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<string[]>([]);
   const [days, setDays] = useState(String(DEFAULT_DAYS));
@@ -33,18 +25,26 @@ export function ApiTokens() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const load = async () => setTokens((await apiTokensApi.list()).tokens);
+  const load = async () => {
+    const loaded = await apiTokensApi.list();
+    setTokens(loaded.tokens);
+    setScopeLabels(loaded.scopes ?? {});
+  };
 
   useEffect(() => {
     load().catch((reason) => setError(failureText(reason, "Не удалось загрузить токены")));
   }, []);
+
+  // Whole days only: «1,5» is refused, not turned into 15 by the field.
+  const daysNumber = /^\d{1,3}$/.test(days.trim()) ? Number(days.trim()) : NaN;
+  const canIssue = name.trim() !== "" && scopes.length > 0 && daysNumber >= 1 && daysNumber <= 365;
 
   async function issue() {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      const issued = await apiTokensApi.issue({ name: name.trim(), scopes, days: Number(days) });
+      const issued = await apiTokensApi.issue({ name: name.trim(), scopes, days: daysNumber });
       setSecret({ name: issued.name, token: issued.token });
       setCopied(false);
       setName("");
@@ -86,7 +86,7 @@ export function ApiTokens() {
   const statusOf = (token: ApiTokenRow) => STATUS[token.status] ?? { label: token.status, tone: "tone-neutral" };
   const columns: DataColumn<ApiTokenRow>[] = [
     { key: "name", title: "Название", value: (token) => token.name, wrap: true },
-    { key: "scopes", title: "Области", value: (token) => token.scopes.map((scope) => SCOPE_LABEL[scope] ?? scope).join(", ") },
+    { key: "scopes", title: "Области", value: (token) => token.scopes.map((scope) => scopeLabels[scope] ?? scope).join(", ") },
     { key: "created_by", title: "Выпустил", value: (token) => token.created_by },
     { key: "created_at", title: "Создан", value: (token) => formatDay(token.created_at) },
     { key: "expires_at", title: "Действует до", value: (token) => formatDay(token.expires_at) },
@@ -102,8 +102,6 @@ export function ApiTokens() {
     },
   ];
 
-  const daysNumber = Number(days);
-  const canIssue = name.trim() !== "" && scopes.length > 0 && Number.isInteger(daysNumber) && daysNumber >= 1 && daysNumber <= 365;
 
   return <article className="api-tokens">
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -122,14 +120,14 @@ export function ApiTokens() {
         <input value={name} maxLength={120} onChange={(event) => setName(event.target.value)} />
       </label>
       <fieldset className="check-field" aria-label="Области">
-        {SCOPES.map(([key, label]) => <label key={key} className="check-inline">
+        {Object.entries(scopeLabels).map(([key, label]) => <label key={key} className="check-inline">
           <input type="checkbox" checked={scopes.includes(key)}
             onChange={(event) => setScopes(event.target.checked ? [...scopes, key] : scopes.filter((scope) => scope !== key))} />
           {label}
         </label>)}
       </fieldset>
       <label>Срок, дней
-        <input type="number" min={1} max={365} value={days} onChange={(event) => setDays(event.target.value)} />
+        <input type="text" inputMode="numeric" autoComplete="off" aria-invalid={days.trim() !== "" && Number.isNaN(daysNumber)} value={days} onChange={(event) => setDays(event.target.value)} />
       </label>
       <button className="primary small token-submit" type="submit" disabled={busy || !canIssue}>Выпустить токен</button>
     </form>

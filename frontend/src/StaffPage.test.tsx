@@ -85,7 +85,7 @@ it("lists employees with the access level label and creates a new one with a lev
   }));
   expect(created).not.toHaveProperty("role");
   expect(await screen.findByText(
-    "Сотрудник Новиков заведён, вход — new@example.test, PIN — 654321 (запишите, больше не покажем)",
+    "Сотрудник Новиков заведён, вход — new@example.test, пароль — тот, что вы задали; PIN для ТСД — 654321 (запишите, больше не покажем)",
   )).toBeInTheDocument();
 });
 
@@ -611,4 +611,111 @@ it("warns before a namesake is created", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Завести сотрудника" }));
   await waitFor(() => expect(confirm).toHaveBeenCalledWith("Сотрудник «Закупкин» уже есть (Снабжение). Завести ещё одного с тем же ФИО?"));
   expect(created).toBe(0);
+});
+
+/** Opens «+ Сотрудник» with a name filled, the way most of the cases below start. */
+function openNewForm(name = "Проверкин") {
+  fireEvent.click(screen.getByRole("button", { name: "+ Сотрудник" }));
+  fireEvent.change(screen.getByLabelText("ФИО"), { target: { value: name } });
+}
+
+it("shows the server's refusal inside the employee window, not in the page banner under the overlay (ADM-01)", async () => {
+  serve(DIRECTORY, (path, init) => {
+    if (path === "/api/auth/staff" && init?.method === "POST") return json({ detail: "Табельный номер «FRX-0100» уже занят." }, 409);
+  });
+  render(<StaffPage />);
+  await screen.findByRole("region", { name: "Сотрудники" });
+  openNewForm();
+  fireEvent.click(screen.getByRole("button", { name: "Завести сотрудника" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Табельный номер «FRX-0100» уже занят.");
+  expect(screen.getByRole("dialog").contains(alert)).toBe(true);
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  // The window stays open for a fix; the next attempt clears the old text.
+  expect(screen.getByLabelText("ФИО")).toHaveValue("Проверкин");
+});
+
+it("blocks the save until the name, PIN and password pass the server's rules, and says why (ADM-11)", async () => {
+  const sent: unknown[] = [];
+  serve(DIRECTORY, (path, init) => {
+    if (path === "/api/auth/staff" && init?.method === "POST") sent.push(JSON.parse(String(init.body)));
+  });
+  render(<StaffPage />);
+  await screen.findByRole("region", { name: "Сотрудники" });
+  fireEvent.click(screen.getByRole("button", { name: "+ Сотрудник" }));
+  const save = screen.getByRole("button", { name: "Завести сотрудника" });
+  expect(save).toBeDisabled();
+  expect(screen.getByText("Укажите ФИО")).toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText("ФИО"), { target: { value: "Проверкин" } });
+  expect(save).toBeEnabled();
+  fireEvent.change(screen.getByLabelText("PIN"), { target: { value: "12345" } });
+  expect(save).toBeDisabled();
+  expect(screen.getByText("PIN — 6–8 цифр")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("PIN"), { target: { value: "123456" } });
+  fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "short" } });
+  expect(save).toBeDisabled();
+  expect(screen.getByText("Пароль — от 8 до 128 символов")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "long-enough-1" } });
+  expect(save).toBeEnabled();
+  expect(sent).toEqual([]);
+});
+
+it("names the server's field ids in Russian in a refusal (ADM-11)", async () => {
+  serve(DIRECTORY, (path, init) => {
+    if (path === "/api/auth/staff" && init?.method === "POST") {
+      return json({ detail: [{ loc: ["body", "name"], msg: "String should have at least 1 character", type: "string_too_short" }] }, 422);
+    }
+  });
+  render(<StaffPage />);
+  await screen.findByRole("region", { name: "Сотрудники" });
+  openNewForm();
+  fireEvent.click(screen.getByRole("button", { name: "Завести сотрудника" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).not.toMatch(/«name»/);
+});
+
+it("generates a password for a new employee left without one and shows it once with the PIN (ADM-02)", async () => {
+  let created: Record<string, unknown> = {};
+  serve(DIRECTORY, (path, init) => {
+    if (path === "/api/auth/staff" && init?.method === "POST") {
+      created = JSON.parse(String(init.body));
+      return json({ user: { ...DIRECTORY.users[1], id: "u3", login: "novikov", name: "Новиков" }, pin: "654321" }, 201);
+    }
+  });
+  render(<StaffPage />);
+  await screen.findByRole("region", { name: "Сотрудники" });
+  openNewForm("Новиков");
+  fireEvent.click(screen.getByRole("button", { name: "Завести сотрудника" }));
+
+  const banner = await screen.findByText(/заведён, вход — novikov/);
+  const password = String(created.password);
+  expect(password).toHaveLength(12);
+  expect(banner).toHaveTextContent(`пароль — ${password}; PIN для ТСД — 654321`);
+  expect(created.pin).toBe("");
+});
+
+it("a switched-off employee's menu offers «Включить вход», not «Удалить» (ADM-12)", async () => {
+  const off = { ...DIRECTORY.users[1], active: false };
+  const updates: Array<Record<string, unknown>> = [];
+  let directory: StaffDirectory = { ...DIRECTORY, users: [DIRECTORY.users[0], off] };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(ME_ADMIN);
+    if (path === "/api/auth/staff/u2" && init?.method === "PUT") {
+      updates.push(JSON.parse(String(init.body)));
+      directory = DIRECTORY;
+      return json({ user: DIRECTORY.users[1] });
+    }
+    if (path === "/api/auth/staff") return json(directory);
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<StaffPage />);
+  fireEvent.click(await screen.findByLabelText("Показать отключённых (1)"));
+  fireEvent.click(await screen.findByRole("button", { name: "Действия: Закупкин" }));
+  expect(screen.queryByRole("menuitem", { name: "Удалить" })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Включить вход" }));
+  expect(await screen.findByText("Вход включён: Закупкин")).toBeInTheDocument();
+  expect(updates[0]).toMatchObject({ active: true, name: "Закупкин", access_level: "tech_lead" });
 });
