@@ -175,11 +175,16 @@ export interface StatusInput {
   plan: VnaBenchPlan | null;
   item: VnaBenchItem | null;
   action: BenchAction;
-  /** Причина, по которой кнопка недоступна, как её уже собрал экран («Дождитесь прогрева…», «Подтвердите очистку»). */
+  /** Причина, по которой кнопка недоступна, как её уже собрал экран, поздняя («считаю цепочку…», причина действия). */
   reason?: string;
+  /** Причина-«ворота» главной кнопки («Проверьте связь с ВАЦ…», «Дождитесь завершения…», «Подтвердите очистку»): строка состояния
+   *  всегда говорит то же, что кнопка, поэтому ворота проверяются раньше «Сеанс не открыт» и «Нужна калибровка». */
+  gate?: string;
+  /** Может ли этот человек управлять ВАЦ (право правки и свой сеанс); без поля — может. */
+  canEdit?: boolean;
   loadError?: string;
   running?: boolean;
-  /** Изделие у «Что меряем» выбрано словами («FRX.831К.КБ2.3»). */
+  /** Изделие у «Что меряем» выбрано словами («FRX.990К.КБ2.3»). */
   targetTitle?: string;
 }
 
@@ -187,20 +192,26 @@ const tonesOf: Record<string, StandTone> = { ok: "ok", danger: "danger", warn: "
 
 /** Одно предложение: что сейчас со стендом. Порядок — от того, что мешает всему, к тому, что мешает именно этому замеру. */
 export function deriveStandStatus(input: StatusInput): StandStatus {
-  const { state, session, target, plan, item, action, reason, loadError, running } = input;
+  const { state, session, target, plan, item, action, reason, gate, loadError, running } = input;
   const { device } = state;
   if (loadError) return { tone: "danger", text: "Нет связи с ERP — показано последнее известное состояние" };
-  if (state.restore_fence) return { tone: "danger", text: `ВАЦ ждёт возврата настроек: ${state.restore_fence.note}` };
+  if (state.restore_fence) return { tone: "danger", text: `ВАЦ ${state.restore_fence.note}` };
+  if (session && session.owned === false) return { tone: "neutral", text: `Сеанс ведёт ${session.operator || "другой сотрудник"} — управлять им может только он` };
+  if (input.canEdit === false) return { tone: "neutral", text: "Только просмотр — управлять ВАЦ может сотрудник ОТК с правом правки" };
   if (device.refusal) return { tone: "danger", text: refusalText(device.refusal) };
   if (!device.agent_online) return { tone: "danger", text: "Нет связи с ПК ВАЦ — агент не отвечает" };
   if (device.vna_online === false) return { tone: "danger", text: "ВАЦ не подключён к ПК" };
   if (session?.state === "recovery_required") return { tone: "danger", text: "Сеанс требует внимания: ВАЦ не ответил на шаг" };
   if (session?.command) return { tone: "neutral", text: `Выполняется: ${session.command.label}` };
   if (device.warmup_min !== null && device.warmup_min < 40) return { tone: "warn", text: `Идёт прогрев: ещё ${formatNumber(40 - device.warmup_min)} мин` };
+  if (gate && (!session || action.kind === "wait")) return { tone: "warn", text: gate };
   if (!session) return { tone: "neutral", text: "Сеанс не открыт — откройте сеанс, затем калибровка АКМ" };
   if (action.kind === "wait") return { tone: "neutral", text: action.reason ?? action.label };
-  if (action.kind === "step") return { tone: "warn", text: action.step === "calibration" && action.label.startsWith("Откалибровать заново")
-    ? "Калибровка недействительна — откалибруйте АКМ заново" : "Нужна калибровка АКМ" };
+  if (action.kind === "step") {
+    const base = action.label.startsWith("Откалибровать заново") ? "Калибровка недействительна — откалибруйте АКМ заново" : "Нужна калибровка АКМ";
+    return { tone: "warn", text: gate ? `${base} — ${gate.charAt(0).toLowerCase()}${gate.slice(1)}` : base };
+  }
+  if (gate && !item?.verdict?.final) return { tone: "warn", text: gate };
   if (action.kind === "open") return { tone: "warn", text: "Калибровка не годится этому объекту — нужен новый сеанс" };
   if (!target) return { tone: "neutral", text: "Стенд готов — сканируйте изделие или выберите, что меряем" };
   if (running) return { tone: "neutral", text: `Идёт замер ${input.targetTitle ?? ""}`.trim() };

@@ -125,7 +125,8 @@ const status = (extra: Partial<StatusInput> = {}) => {
 
 it("says the connection problem first: the loss of ERP, the fence, the refusal, the agent, the VNA", () => {
   expect(status({ loadError: "x" })).toMatchObject({ tone: "danger" });
-  expect(status({ state: stateOf({ restore_fence: { note: "ждёт", session_id: "s", version: 1, pc: "ПК", closed_at: null, closed_by: null, can_waive_restore: false } as never }) }).text).toMatch(/возврата настроек/);
+  const fence = { note: "ждёт восстановления настроек", session_id: "s", version: 1, pc: "ПК", closed_at: null, closed_by: null, can_waive_restore: false } as never;
+  expect(status({ state: stateOf({ restore_fence: fence }) })).toEqual({ tone: "danger", text: "ВАЦ ждёт восстановления настроек" });   // said once, not «ВАЦ ждёт возврата настроек: ждёт …»
   expect(status({ state: stateOf({ device: { ...stateOf().device, refusal: { code: "x", message: "Прибор занят другим сеансом" } } }) }).tone).toBe("danger");
   expect(status({ state: stateOf({ device: { ...stateOf().device, agent_online: false } }) }).text).toMatch(/агент не отвечает/);
   expect(status({ state: stateOf({ device: { ...stateOf().device, vna_online: false } }) }).text).toBe("ВАЦ не подключён к ПК");
@@ -170,4 +171,42 @@ it("computes the share of the calibration that is left, clamped to 0…1", () =>
   expect(calibrationLeft(calibration, at(1))).toBe(1);
   expect(calibrationLeft({ ...calibration, valid: false }, at(12))).toBeNull();
   expect(calibrationLeft({ ...calibration, valid_until: null }, at(12))).toBeNull();
+});
+
+// ---- строка состояния говорит то же, что кнопка (ревью #1547) ----
+
+it("tells a viewer «Только просмотр» and a foreign session whose it is, never «Готов к замеру»", () => {
+  const ready = { target: kb, plan: {} as VnaBenchPlan };
+  expect(status({ ...ready, canEdit: false })).toEqual({ tone: "neutral", text: "Только просмотр — управлять ВАЦ может сотрудник ОТК с правом правки" });
+  const foreign = stateOf({ session: sessionOf({ owned: false, operator: "Сидоров А. А." }) });
+  expect(status({ ...ready, state: foreign, canEdit: false }).text).toBe("Сеанс ведёт Сидоров А. А. — управлять им может только он");
+  expect(status({ ...ready, state: stateOf({ session: sessionOf({ owned: false, operator: null }) }), canEdit: false }).text).toMatch(/Сеанс ведёт другой сотрудник/);
+  expect(status({ ...ready }).text).toBe("Готов к замеру");   // an operator who may drive it still reads «Готов»
+});
+
+it("puts the gate of the main button before «Сеанс не открыт» and «Нужна калибровка»", () => {
+  const notReady = { ...stateOf().device, s2vna_ready: false };
+  const gate = "Проверьте связь с ВАЦ и готовность прибора";
+  // device not ready, no session: the button is disabled for the gate — the line says the same
+  expect(status({ state: stateOf({ device: notReady }), session: null, action: { kind: "open", label: "Открыть сеанс" }, gate })).toEqual({ tone: "warn", text: gate });
+  // device not ready, a session waits for the calibration
+  const waiting = stateOf({ device: notReady, session: sessionOf() });
+  expect(status({ state: waiting, action: { kind: "step", label: "Откалибровать АКМ", step: "calibration" }, gate }))
+    .toEqual({ tone: "warn", text: `Нужна калибровка АКМ — проверьте связь с ВАЦ и готовность прибора` });
+  expect(status({ state: waiting, action: { kind: "step", label: "Откалибровать АКМ", step: "calibration" }, gate: "Подтвердите очистку разъёмов" }).text)
+    .toBe("Нужна калибровка АКМ — подтвердите очистку разъёмов");
+  // nothing chosen yet, but the device is not ready: not «Стенд готов»
+  expect(status({ state: waiting, gate }).text).toBe(gate);
+  // a final verdict stays on the line while the label is printing (busy)
+  const item = { target: kb, verdict: { code: "pass", final: true, worst_vswr: 1.1, worst_mhz: 100, norm_vswr: 1.35 } } as never;
+  expect(status({ target: kb, plan: {} as VnaBenchPlan, item, gate: "Дождитесь завершения текущего действия" }).tone).toBe("ok");
+});
+
+it("says the device is away before any gate: offline with and without a session, and the restore fence", () => {
+  const offline = { ...stateOf().device, agent_online: false };
+  expect(status({ state: stateOf({ device: offline }), session: null, action: { kind: "open", label: "Открыть сеанс" }, gate: "Проверьте связь с ВАЦ и готовность прибора" }).text)
+    .toBe("Нет связи с ПК ВАЦ — агент не отвечает");
+  expect(status({ state: stateOf({ device: offline, session: sessionOf() }), action: { kind: "step", label: "Откалибровать АКМ", step: "calibration" }, gate: "x" }).tone).toBe("danger");
+  const fence = { note: "ждёт восстановления настроек" } as never;
+  expect(status({ state: stateOf({ restore_fence: fence, session: null }), gate: "Проверьте связь с ВАЦ и готовность прибора" }).text).toBe("ВАЦ ждёт восстановления настроек");
 });

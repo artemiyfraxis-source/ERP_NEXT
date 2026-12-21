@@ -28,7 +28,7 @@ const state = (extra: Partial<VnaBenchState> = {}) => ({
   calibration: { valid: true, calibrated_at: "2026-12-21T10:10:00+03:00", valid_until: "2026-12-21T23:00:00+03:00", reason: null, temperatures: null },
   due: [], session: session(), stand, ...extra }) as unknown as VnaBenchState;
 
-const kb: VnaBenchTarget = { kind: "assembly", task_id: "t1", task_number: "ПЗ-0001", position: 3, serial: "FRX.831К.КБ2.3", name: "Кабель КБ2", item: "831К.КБ2", operation_id: "op" };
+const kb: VnaBenchTarget = { kind: "assembly", task_id: "t1", task_number: "ПЗ-0001", position: 3, serial: "FRX.990К.КБ2.3", name: "Кабель КБ2", item: "990К.КБ2", operation_id: "op" };
 const plan = { screen_name: "КБ", band_mhz: [1, 6000], points: 1601, ifbw_hz: 1000, power_dbm: 0, traces: [], norm_vswr: 1.35, norm_source: "ЭТК", uncertainty: 0.01,
   connection_hint: "Порт 1 — сторона А", refusal: null, adapters: [{ end: "A", instrument_id: "a1", number: "СИ.008", name: "n", text: "3,5 мм розетка – розетка",
     characterized: true, article: "ADP1A-35F-35F", serial_number: "A8", grn: "FRX.26.000008" }] } as unknown as VnaBenchPlan;
@@ -63,11 +63,11 @@ it("an item chosen: its title is the middle of the stand, the adapters of the pl
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kb] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   render(<VnaBench canEdit />);
-  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "FRX.831К.КБ2.3" } });
+  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "FRX.990К.КБ2.3" } });
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
   const chain = await screen.findByRole("group", { name: "Цепочка подключения" });
   await waitFor(() => expect(chain).toHaveTextContent("СИ.008"));
-  expect(within(chain).getByRole("heading", { name: "FRX.831К.КБ2.3 · Кабель КБ2" })).toBeInTheDocument();
+  expect(within(chain).getByRole("heading", { name: "FRX.990К.КБ2.3 · Кабель КБ2" })).toBeInTheDocument();
   expect(chain).toHaveTextContent("ADP1A-35F-35F");
   expect(await screen.findByRole("button", { name: "Измерить" })).toBeInTheDocument();
   expect(document.querySelector(".vna-strip")).toHaveTextContent("Готов к замеру");

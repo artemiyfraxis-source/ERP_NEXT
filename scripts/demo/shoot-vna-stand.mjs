@@ -23,11 +23,11 @@ const at = (time) => `2026-12-21T${time}:00+03:00`;
 const part = (number, name, text, article, serial, grn) => ({ number, name, text, article, serial_number: serial, grn });
 const cable1 = part("СИ.100", "Кабель порта 1 C50SMNM.2", "SMA вилка – N вилка, 0,6 м", "C50SMNM.2", "K100-26", "FRX.26.000100");
 const cable2 = part("СИ.101", "Кабель порта 2 C50SMNM.2", "SMA вилка – N вилка, 0,6 м", "C50SMNM.2", "K101-26", "FRX.26.000101");
-const perm1 = part("СИ.006", "Переход ADP1A-35M-35F", "3,5 мм вилка – 3,5 мм розетка", "ADP1A-35M-35F", "N8B006", "FRX.26.000006");
-const perm2 = part("СИ.007", "Переход ADP1A-35M-35F", "3,5 мм вилка – 3,5 мм розетка", "ADP1A-35M-35F", "N8B007", "FRX.26.000007");
+const perm1 = part("СИ.006", "Переход ADP1A-35M-35F", "3,5 мм вилка – 3,5 мм розетка", "ADP1A-35M-35F", "TST-006", "FRX.26.000006");
+const perm2 = part("СИ.007", "Переход ADP1A-35M-35F", "3,5 мм вилка – 3,5 мм розетка", "ADP1A-35M-35F", "TST-007", "FRX.26.000007");
 const device = { pc_name: "ОТК-ВАЦ", agent_online: true, vna_online: true, agent_version: "2.14.0", instrument_number: "СИ.002", instrument_id: "si-002",
-  model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: { vna_c: [31.2, 30.8], acm_c: 30.9 },
-  acm: { model: "ACM", serial: "26140008" }, refusal: null, read_at: at("14:20") };
+  model: "Planar S50180", serial: "99000001", s2vna_ready: true, warmup_min: 95, temperatures: { vna_c: [31.2, 30.8], acm_c: 30.9 },
+  acm: { model: "ACM", serial: "99000002" }, refusal: null, read_at: at("14:20") };
 const due = [{ kind: "weekly", due_at: at("00:00"), last_at: at("10:00"), status: "due" }, { kind: "monthly", due_at: "2027-01-16T00:00:00+03:00", last_at: at("10:00"), status: "ok" }];
 const calibration = { valid: true, calibrated_at: at("13:50"), valid_until: at("23:50"), reason: null, temperatures: null };
 const steps = [{ key: "calibration", status: "passed", result_text: "двухпортовая, 1601 точка", refusal: null, finished_at: at("13:55") }];
@@ -38,10 +38,10 @@ const session = (extra = {}) => ({ id: "s1", version: 5, status: "open", state: 
 const trace = Array.from({ length: 121 }, (_, i) => { const mhz = 1 + (i * 5999) / 120; return { mhz: Math.round(mhz * 10) / 10,
   vswr: Math.round((1.04 + 0.08 * (mhz / 6000) + 0.03 * Math.sin(mhz / 500)) * 1000) / 1000 }; });
 const TASK = "6f1c2a52-3b7e-4d0a-9a1e-0c2b7d5e8f11";
-const kb = { kind: "assembly", task_id: TASK, task_number: "ПЗ-0412", position: 3, serial: "FRX.831К.КБ2.3", name: "Сборка SMA вилка – SMA вилка, RG316, 300 мм", item: "831К.КБ2", operation_id: "op1" };
-const adapterA1 = { end: "A", instrument_id: "a1", number: "СИ.008", name: "Переход ADP1A", text: "3,5 мм розетка – 3,5 мм розетка", article: "ADP1A-35F-35F", serial_number: "N8B008", grn: "FRX.26.000008", characterized: true };
+const kb = { kind: "assembly", task_id: TASK, task_number: "ПЗ-0412", position: 3, serial: "FRX.990К.КБ2.3", name: "Сборка SMA вилка – SMA вилка, RG316, 300 мм", item: "990К.КБ2", operation_id: "op1" };
+const adapterA1 = { end: "A", instrument_id: "a1", number: "СИ.008", name: "Переход ADP1A", text: "3,5 мм розетка – 3,5 мм розетка", article: "ADP1A-35F-35F", serial_number: "TST-008", grn: "FRX.26.000008", characterized: true };
 const adapterA2 = { end: "A", instrument_id: "a2", number: "СИ.041", name: "Переход SMA", text: "SMA вилка – SMA розетка", article: "SMA-MF-A", serial_number: "S041", grn: "FRX.26.000041", characterized: true };
-const adapterB1 = { end: "B", instrument_id: "b1", number: "СИ.009", name: "Переход ADP1A", text: "3,5 мм розетка – 3,5 мм розетка", article: "ADP1A-35F-35F", serial_number: "N8B009", grn: "FRX.26.000009", characterized: true };
+const adapterB1 = { end: "B", instrument_id: "b1", number: "СИ.009", name: "Переход ADP1A", text: "3,5 мм розетка – 3,5 мм розетка", article: "ADP1A-35F-35F", serial_number: "TST-009", grn: "FRX.26.000009", characterized: true };
 const adapterB2 = { end: "B", instrument_id: "b2", number: "СИ.042", name: "Переход SMA", text: "SMA вилка – SMA розетка", article: "SMA-MF-A", serial_number: "S042", grn: "FRX.26.000042", characterized: true };
 const choice = (id, number, text) => ({ instrument_id: id, number, name: "Переход", text, article: "SMA-MF-A", serial_number: `S${number.slice(-3)}`, grn: `FRX.26.000${number.slice(-3)}` });
 const planKb = { screen_name: "ОТК — кабельная сборка", band_mhz: [1, 6000], points: 1601, ifbw_hz: 1000, power_dbm: -5, traces: [{ label: "КСВН S11", scale: "1,0–1,5" }],
@@ -50,15 +50,15 @@ const planKb = { screen_name: "ОТК — кабельная сборка", band
     port2: [choice("b1", "СИ.009", "3,5 мм розетка – 3,5 мм розетка"), choice("b2", "СИ.042", "SMA вилка – SMA розетка"), choice("b3", "СИ.046", "3,5 мм розетка – 3,5 мм розетка")] } };
 const item = (extra = {}) => ({ id: "i1", version: 4, target: kb, plan: planKb, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null,
   recorded_at: null, recorded_to: null, label_instrument_id: null, ...extra });
-const si035 = { kind: "instrument", instrument_id: "si-035", number: "СИ.035", name: "Переход ADP1A 3,5 мм", serial_number: "N8B035" };
+const si035 = { kind: "instrument", instrument_id: "si-035", number: "СИ.035", name: "Переход ADP1A 3,5 мм", serial_number: "TST-035" };
 const planSi = { ...planKb, screen_name: "ОТК — переход", band_mhz: [10, 12000], norm_vswr: 1.1, norm_source: "ADP1A, изготовитель", adapters: undefined, adapter_choices: undefined,
   connection_hint: "Сторона 1 — к порту 1 через СИ.027, сторона 2 — к порту 2" };
 const fixtures = [["a1", "СИ.008"], ["a2", "СИ.041"], ["b1", "СИ.009"], ["b2", "СИ.042"], ["si-035", "СИ.035"], ["f27", "СИ.027"], ["f41", "СИ.041"], ["f43", "СИ.043"]]
   .map(([id, inventory_number]) => ({ id, inventory_number, name: `Переход ${inventory_number}`, status: "Действует", files: [] }));
 const history = { truncated: false, rows: [
-  ["r1", "14:12", "FRX.831К.КБ2.2", 1.19, 4820, "pass"], ["r2", "13:58", "FRX.831К.КБ2.1", 1.23, 5110, "pass"], ["r3", "13:55", "СИ.041", 1.07, 11400, "pass"],
-  ["r4", "13:31", "FRX.744К.КБ1.5", 1.52, 2700, "fail"]].map(([id, time, factory, vswr, mhz, verdict]) => ({ id, measured_at: at(time), factory_number: factory, serial_number: factory,
-  product: "Сборка", item: "КБ2", project: "831К", task_number: "ПЗ-0412", position: 1, attempt: 1, verdict, max_vswr: vswr, max_vswr_mhz: mhz, norm_vswr_max: 1.35, operator: "Петров И. С." })) };
+  ["r1", "14:12", "FRX.990К.КБ2.2", 1.19, 4820, "pass"], ["r2", "13:58", "FRX.990К.КБ2.1", 1.23, 5110, "pass"], ["r3", "13:55", "СИ.041", 1.07, 11400, "pass"],
+  ["r4", "13:31", "FRX.991К.КБ1.5", 1.52, 2700, "fail"]].map(([id, time, factory, vswr, mhz, verdict]) => ({ id, measured_at: at(time), factory_number: factory, serial_number: factory,
+  product: "Сборка", item: "КБ2", project: "990К", task_number: "ПЗ-0412", position: 1, attempt: 1, verdict, max_vswr: vswr, max_vswr_mhz: mhz, norm_vswr_max: 1.35, operator: "Петров И. С." })) };
 
 const passV = { code: "pass", worst_vswr: 1.21, worst_mhz: 4870, norm_vswr: 1.35, uncertainty: 0.02, reason: null, final: true };
 const failV = { code: "fail", worst_vswr: 1.62, worst_mhz: 3480, norm_vswr: 1.35, uncertainty: 0.02, reason: null, final: true };
@@ -69,7 +69,7 @@ const scenes = {
   ready: { state: { session: session() }, scan: kb, plan: planKb },
   measuring: { state: { session: session({ command: { label: "замер изделия", since: at("14:33"), state: "running" },
     items: [item({ connections: [{ no: 1, status: "running", max_vswr: null, max_mhz: null, measured_at: null }] })] }) }, scan: null },
-  pass: { state: { session: session({ items: [item({ connections: [done], trace, verdict: passV, recorded_at: at("14:34"), recorded_to: "изделие FRX.831К.КБ2.3" })] }) }, scan: null },
+  pass: { state: { session: session({ items: [item({ connections: [done], trace, verdict: passV, recorded_at: at("14:34"), recorded_to: "изделие FRX.990К.КБ2.3" })] }) }, scan: null },
   fail: { state: { session: session({ items: [item({ connections: [{ ...done, max_vswr: 1.62, max_mhz: 3480 }], trace: trace.map((p) => ({ ...p, vswr: p.vswr + 0.2 * Math.exp(-(((p.mhz - 3480) / 300) ** 2)) })), verdict: failV })] }) }, scan: null },
   block: { state: { session: session() }, scan: { ...si035, left: [{ instrument_id: "f27", reversed: false }], right: [{ instrument_id: "b1", reversed: false }] },
     plan: { ...planSi, refusal: { code: "adapter_band", message: "Переход СИ.027 годен только до 4 ГГц, а норма изделия — до 6 ГГц" },
@@ -81,9 +81,9 @@ const scenes = {
 };
 
 const serial = (position, latest) => ({ position, serial_id: `5a0d1c00-0000-4000-8000-00000000000${position}`, serial_number: `ПЗ-0412-000${position}`,
-  factory_number: `FRX.831К.КБ2.${position}`, status: "В работе", attempts: latest ? 1 : 0, in_sample: true, latest });
-const overview = { task: { id: TASK, number: "ПЗ-0412", name: "Сборка SMA вилка – SMA вилка, RG316, 300 мм", quantity: 6, project: "831К", item: "КБ2" },
-  etk: { item_index: "831К.КБ2", revision: 1, current_revision: 1 },
+  factory_number: `FRX.990К.КБ2.${position}`, status: "В работе", attempts: latest ? 1 : 0, in_sample: true, latest });
+const overview = { task: { id: TASK, number: "ПЗ-0412", name: "Сборка SMA вилка – SMA вилка, RG316, 300 мм", quantity: 6, project: "990К", item: "КБ2" },
+  etk: { item_index: "990К.КБ2", revision: 1, current_revision: 1 },
   norm: { status: "ok", reason: "", vswr_max: 1.35, band_mhz: [1, 6000], length_m: 0.3, cable: "RG316", ends: [{ side: "A", article: "SMA-C316P" }, { side: "B", article: "SMA-C316P" }], loss: { status: "ok", loss_max_db: 1 } },
   control: { mode: "all", every: null }, required: { total: 6, measured: 2 },
   serials: [serial(1, { id: "m1", verdict: "pass", max_vswr: 1.23, max_vswr_mhz: 5110, repeat_of: null, measured_at: at("13:58") }),

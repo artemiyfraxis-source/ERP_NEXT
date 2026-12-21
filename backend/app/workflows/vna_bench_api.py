@@ -61,7 +61,7 @@ from app.modules.production.rf_infrastructure import RfDetailsRow, RfInterfaceRo
 from app.modules.production.rf_kit_characterization import CHARACTERIZED_DEFINITION, LOADS_DEFINITION, REQUIRED_PIECES
 from app.modules.production.rf_kit_characterization_infrastructure import (RfKitRepository, RfKitStandardRow,
                                                                            RfStandardCharacterizationRow)
-from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
+from app.modules.production.rf_interfaces import RfDetails, RfInterface, parse_interfaces
 from app.modules.production.vna_profiles import stand_limit_note
 from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
 from app.modules.production.resource_claims import ResourcesBusy
@@ -1659,6 +1659,7 @@ def _state(uow, principal, now, vna=None, row=None):
         return _arinst_state(uow, principal, now, vna, row)
     commands = _commands(uow, row) if row else []
     session = None
+    bench_cables = _bench_cables(uow, row) if row is not None else None
     if row is not None:
         repository = VnaSessionRepository(uow.session)
         items = repository.items(row.id)
@@ -1674,7 +1675,7 @@ def _state(uow, principal, now, vna=None, row=None):
                        can_retry=bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal)),
                        error=row.error or None, steps=_steps_view(uow, row, commands, items),
                        view_screen_id=_view_screen_id(row),
-                       profile=_profile_view(row), ports=row.snapshot.get("ports") or {}, cables=_bench_cables(uow, row),
+                       profile=_profile_view(row), ports=row.snapshot.get("ports") or {}, cables=bench_cables,
                        command=_command_view(row, commands),
                        items=[_item_view(uow, repository, row, r, runs, items, commands) for r in runs if r["kind"] in ITEMS],
                        checks=[_check_view(uow, row, r, runs, items, commands) for r in runs if r["kind"] in CHECK_NAMES],
@@ -1684,7 +1685,7 @@ def _state(uow, principal, now, vna=None, row=None):
                              can_transfer=principal.full_access and not principal.service and principal.viewer is None),
                 calibration=_calibration(row, now),
                 due=_due(uow, vna, row, now), session=session, restore_fence=_restore_fence(uow, principal, vna),
-                stand=_stand(uow, vna, row))
+                stand=_stand(uow, vna, row, bench_cables))
 
 
 def _vna_wait(uow, row, commands, now) -> str | None:
@@ -3713,12 +3714,15 @@ def _fixture_suggestion(uow, row, target: Target) -> dict | None:
     return dict(left=chain["left"], right=chain["right"], choices=choices)
 
 
-def _stand_view(uow, registry, instrument_id, number=None):
-    """One stand block as the screen draws it: number, name, real faces, article, factory number and ГРН."""
+def _stand_view(uow, registry, instrument_id, number=None, details=None):
+    """One stand block as the screen draws it: number, name, real faces, article, factory number and ГРН. `details`: the
+    card's RF data when the caller already holds it (the poll must not ask the registry again)."""
     if not instrument_id:
         return None
     card_ = uow.session.get(ProductionInstrumentRow, UUID(str(instrument_id)))
-    faces = [_face(p) for p in ((registry.get(card_.id) if card_ else None) or RfDetails()).interfaces]
+    if details is None:
+        details = (registry.get(card_.id) if card_ else None) or RfDetails()
+    faces = [_face(p) for p in details.interfaces]
     return dict(number=(card_.inventory_number if card_ else number) or "", name=card_.name if card_ else "",
                 **_ident(card_),
                 text=" – ".join(_face_text(f) for f in faces if f[0]))
@@ -3736,28 +3740,56 @@ def _bench_cables(uow, row) -> list[dict]:
     return out
 
 
-def _stand(uow, vna, row) -> dict:
-    """`state.stand` (VNA-T1): the cable skeleton of the stand — per port the cables and the permanent adapters that stay
-    inside the calibration. An open session: its snapshot («session»); none: what the VNA card holds, the very choice a
-    new session would make («card»). Links (the changeable adapters) are not here: they belong to the plan."""
-    if row is not None:
-        ports = [dict(port=c["port"], cables=[c["cable"]] if c["cable"] else [], permanent=[c["adapter"]] if c["adapter"] else [])
-                 for c in _bench_cables(uow, row)]
-        return dict(source="session", ports=ports)
-    if vna is None:
-        return dict(source="card", ports=[])
-    cables = _accessories(uow, vna.id, "test_cable")
+def _rf_of(uow, ids) -> dict:
+    """RF data of a few cards in two statements (`RfRepository.get` is two per card and the window polls every 2 s)."""
+    ids = list(ids)
+    if not ids:
+        return {}
+    ports = {}
+    for p in uow.session.scalars(select(RfInterfaceRow).where(RfInterfaceRow.instrument_id.in_(ids)).order_by(RfInterfaceRow.position)):
+        ports.setdefault(p.instrument_id, []).append(RfInterface(**{key: getattr(p, key) for key in RfInterface.__dataclass_fields__}))
+    return {row.instrument_id: RfDetails(interfaces=tuple(ports.get(row.instrument_id, ())), **{
+        key: getattr(row, key) for key in RfDetails.__dataclass_fields__ if key != "interfaces"})
+        for row in uow.session.scalars(select(RfDetailsRow).where(RfDetailsRow.instrument_id.in_(ids)))}
+
+
+def _card_stand(uow, vna) -> dict:
+    """The stand a new session would open with, from the VNA card: the same choice as `_accessories(…, "test_cable")` and
+    `_find_port_adapters`, made from four statements instead of a dozen."""
+    children = list(uow.session.scalars(select(ProductionInstrumentRow).where(ProductionInstrumentRow.parent_id == vna.id)
+                                        .order_by(ProductionInstrumentRow.inventory_number)))
+    grandchildren = list(uow.session.scalars(select(ProductionInstrumentRow).where(
+        ProductionInstrumentRow.parent_id.in_([c.id for c in children])).order_by(ProductionInstrumentRow.inventory_number))) if children else []
+    details = _rf_of(uow, [c.id for c in (*children, *grandchildren)])
+    role = lambda card_: details.get(card_.id, RfDetails()).role  # noqa: E731
+    cables = [c for c in children if role(c) == "test_cable"]
     if len(cables) != 2:
         return dict(source="card", ports=[])
-    try:
-        permanent = _find_port_adapters(uow, vna.id, [c.id for c in cables])
-    except Refusal:   # a half-set of adapters: the screen shows the cables, «Открыть сеанс» says why it cannot
-        permanent = [None, None]
+    cable_ids = {c.id for c in cables}
+    candidates = sorted((c for c in (*children, *grandchildren) if (c.parent_id == vna.id or c.parent_id in cable_ids) and c.id not in cable_ids
+                         and str(getattr(c.status, "value", c.status)) != "Не используется" and (c.quantity or 0) >= 1),
+                        key=lambda c: c.inventory_number)
+    chosen, problem = select_port_adapters([(c, c.inventory_number, details.get(c.id, RfDetails())) for c in candidates])
+    permanent = [None, None] if problem or not chosen else list(chosen)   # a half-set refuses the session: cables only
     registry = RfRepository(uow.session)
     return dict(source="card", ports=[
-        dict(port=index + 1, cables=[_stand_view(uow, registry, cable.id)],
-             permanent=[_stand_view(uow, registry, adapter["instrument_id"])] if adapter else [])
+        dict(port=index + 1, cables=[_stand_view(uow, registry, cable.id, details=details.get(cable.id, RfDetails()))],
+             permanent=[_stand_view(uow, registry, adapter.id, details=details.get(adapter.id, RfDetails()))] if adapter else [])
         for index, (cable, adapter) in enumerate(zip(cables, permanent))])
+
+
+def _stand(uow, vna, row, bench_cables=None) -> dict:
+    """`state.stand` (VNA-T1): the cable skeleton of the stand — per port the cables and the permanent adapters that stay
+    inside the calibration. An open session: its snapshot («session», from the list `_state` already built); none: what the
+    VNA card holds, the very choice a new session would make («card»). Links (the changeable adapters) are not here: they
+    belong to the plan."""
+    if row is not None:
+        cables = bench_cables if bench_cables is not None else _bench_cables(uow, row)
+        return dict(source="session", ports=[dict(port=c["port"], cables=[c["cable"]] if c["cable"] else [],
+                                                  permanent=[c["adapter"]] if c["adapter"] else []) for c in cables])
+    if vna is None:
+        return dict(source="card", ports=[])
+    return _card_stand(uow, vna)
 
 
 def _gates(uow, row, now, kind):

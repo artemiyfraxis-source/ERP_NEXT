@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { BenchChain } from "./VnaBench";
+import { BenchChain } from "./benchChainReference";
 import { RecentMeasures, VnaStandChain } from "./VnaStand";
 import { VnaStatusStrip } from "./VnaStatusStrip";
 import { buildStandChain } from "./vnaStandModel";

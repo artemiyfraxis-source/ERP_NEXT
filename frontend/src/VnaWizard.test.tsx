@@ -347,20 +347,29 @@ it("lets the operator put the stand adapters on the ports for the session and sw
   // The last measured assembly comes back as the choice; a finished measurement leaves the ports free to change.
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem(adhoc)] }) }));
   vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
-  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapter_choices: { port1: choices, port2: choices },
-    adapters: [{ end: "A", instrument_id: "si-008", number: "СИ.008", name: "", text: "", characterized: true },
-      { end: "B", instrument_id: "si-009", number: "СИ.009", name: "", text: "", characterized: true }] });
+  // The server answers with the adapters the session holds: after «Поменять» the plan is made again with them swapped.
+  let swapped = false;
+  const adapterOf = (end: string, id: string, number: string) => ({ end, instrument_id: id, number, name: "", text: "", characterized: true });
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockImplementation(async () => ({ ...plan, adapter_choices: { port1: choices, port2: choices },
+    adapters: swapped ? [adapterOf("A", "si-009", "СИ.009"), adapterOf("B", "si-008", "СИ.008")]
+      : [adapterOf("A", "si-008", "СИ.008"), adapterOf("B", "si-009", "СИ.009")] }));
   render(<VnaBench canEdit />);
   const stand = await screen.findByRole("region", { name: "Стенд" });
   await waitFor(() => expect(within(stand).getByRole("button", { name: "Поменять переходы портов местами" })).toBeInTheDocument());
+  // Before the swap СИ.008 sits on port 1 (the first link after the port-1 block), СИ.009 on port 2.
+  const order = () => Array.from(stand.querySelectorAll(".vna-stand-link .vna-stand-number")).map((node) => node.textContent);
+  expect(order()).toEqual(["СИ.008", "СИ.009"]);
   // The ports are the session's (review #1093): saved on the server, then the plan of the same object is made again.
   const mounted = vi.spyOn(vnaBenchApi, "ports").mockResolvedValue(state({ session: session({ items: [passedItem(adhoc)],
     ports: { port1: "si-009", port2: "si-008" } }) }));
   const calls = planned.mock.calls.length;
+  swapped = true;
   fireEvent.click(within(stand).getByRole("button", { name: "Поменять переходы портов местами" }));
   await waitFor(() => expect(mounted).toHaveBeenCalledWith("s1", 7, { port1: "si-009", port2: "si-008" }));
   await waitFor(() => expect(planned.mock.calls.length).toBeGreaterThan(calls));
   expect(planned).toHaveBeenLastCalledWith("s1", adhoc);
+  // After the swap the stand shows them the other way round: СИ.009 on port 1, СИ.008 on port 2.
+  await waitFor(() => expect(order()).toEqual(["СИ.009", "СИ.008"]));
 });
 
 it("opens the methodology page from the action row", async () => {
