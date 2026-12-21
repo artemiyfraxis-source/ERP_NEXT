@@ -269,6 +269,9 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   const tableChecks = card?.checks.filter((check) => check.kind !== "vswr" && check.kind !== "passport") ?? [];
   // Паспорт принятого изделия: в блоке ВАЦ (изделие с замером КСВН), иначе — в подвале.
   const passportShown = Boolean(card && canPrint && accepted && card.item.passport_available);
+  // ЭТК задания не прочитана: печати нет (сервер отвечает 409), на месте кнопки — почему.
+  const passportBlocked = card && canPrint && accepted && item?.etk_unread
+    ? <small className="tone-warn qci-hint" role="status">Печать паспорта недоступна: ЭТК не прочитана</small> : null;
   const passportActions = card ? <span className="qci-passport">
     <button type="button" className="secondary small" disabled={busy} onClick={() => void printPassport()}>Печать паспорта</button>
     <a className="link-button" href={productionApi.vswrPassportPdfUrl(card.item.task.id, card.item.position)} target="_blank" rel="noreferrer" aria-label="Открыть PDF паспорта">PDF</a>
@@ -362,7 +365,9 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           {close && <button type="button" className="secondary small qci-close" aria-label="Закрыть" onClick={close}>Закрыть</button>}
         </div>
         {!canQuality && <p className="qci-readonly" role="note">только просмотр{seesQuality && <> · <a className="link-button" href={`?section=quality&item=${serialId}`}>Открыть в ОТК</a></>}</p>}
-        {accepted && item.vswr_gap && <p className="warning-inline" role="status">Паспорта нет: {item.vswr_gap}</p>}
+        {item.auto_accept_note && !accepted && <p className="warning-inline" role="status">{item.auto_accept_note}</p>}
+        {item.etk_unread ? <p className="warning-inline" role="status">{item.etk_unread}</p>
+          : accepted && item.vswr_gap && <p className="warning-inline" role="status">Паспорта нет: {item.vswr_gap}</p>}
         {error && <div className="error-banner" role="alert">{error}</div>}
         {notice && <div className="success-banner" role="status">{notice}</div>}
         {item.blocked && !shippedRow && <p className="warning-inline" role="status">{item.blocked}</p>}
@@ -443,19 +448,21 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           </>}
           <span className="qci-spacer" />
           {!accepted && editable && !outside && problems.length > 0 && <small className="muted qci-hint" role="status">{remainingText(card)}</small>}
-          {!accepted && editable && !outside && <button type="button" className="primary" disabled={busy || problems.length > 0} onClick={() => void accept()}>
+          {!accepted && editable && !outside && <button type="button" className="primary" disabled={busy || problems.length > 0 || Boolean(item.etk_unread)} title={item.etk_unread || undefined} onClick={() => void accept()}>
             {nextShort ? `Годно → ${nextShort}` : "Годно"}</button>}
           {passportShown && !(vswrCheck && !outside) && passportActions}
+          {passportBlocked}
         </div> : <div className="form-actions qci-foot">
           {accepted ? <span className="qci-hint">Изделие принято {formatMoment(item.decided_at)}{item.inspector ? ` · ${item.inspector}` : ""}</span> : <>
             {/* Вне выборки «Годно» нет (примет образец); «На доработку» и «Брак» остаются — они переводят партию на сплошной контроль. */}
-            {editable && !outside && <button type="button" className="primary small" disabled={busy || problems.length > 0} onClick={() => void accept()}>Годно — следующее изделие</button>}
+            {editable && !outside && <button type="button" className="primary small" disabled={busy || problems.length > 0 || Boolean(item.etk_unread)} title={item.etk_unread || undefined} onClick={() => void accept()}>Годно — следующее изделие</button>}
             {editable && <button type="button" className="secondary small" disabled={busy} onClick={() => setReturning(true)}>На доработку…</button>}
             {editable && <button type="button" className="secondary small danger-text" disabled={busy} onClick={() => setRejecting(true)}>Брак…</button>}
             {editable && !outside && <small className="muted qci-hint" role="status">{problems.length > 0 ? remainingText(card) : "все проверки годны"}</small>}
           </>}
           <span className="qci-spacer" />
           {passportShown && !(vswrCheck && !outside) && passportActions}
+          {passportBlocked}
           {accepted && close && <button type="button" className="secondary small" disabled={busy} onClick={close}>Закрыть</button>}
         </div>}
       </>}

@@ -31,7 +31,7 @@ export function referenceBaseReads(access: ReferenceAccess): Array<() => Promise
       () => referencesApi.equipmentLinksReport(),
       () => referencesApi.equipmentShown(),
       () => referencesApi.equipmentSetupBy(),
-      () => techcardsApi.connectorSeries(),
+      // the connector series are read below, with the templates' right only (REF-22: without it — 403 on every open)
       ...TECH_LISTS.map((tab) => () => referencesApi.techOperations(tab, "", 5000)),
       () => referencesApi.techOperations("op", "", 5000, false, true),
     );

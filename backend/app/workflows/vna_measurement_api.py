@@ -31,6 +31,7 @@ from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_quality_principal
 from app.shared.stored_files import file_response
 from .coax_vswr_api import CoaxRefs, _measurement_result, _task_etk, task_norm
+from .otk_sample import ETK_UNREAD_REFUSAL, read_task_etk
 from .vna_capture_instrument import arinst_station, capture_instrument
 from .vna_plan_api import vna_plan
 
@@ -278,7 +279,10 @@ def record_session(session_id: UUID, payload: RecordInput, principal: Person, no
             task = uow.production.get(row.task_id)
             if task is None:
                 raise KeyError("Задание не найдено")
-            document, etk, current = _task_etk(techcards_factory, task)
+            read = read_task_etk(techcards_factory, task, reader=_task_etk)
+            if read.unread:   # ЭТК не прочитана — норму не сверить: замер сеанса не записывается
+                raise SessionConflict(ETK_UNREAD_REFUSAL)
+            document, etk, current = read.document, read.etk, read.current
             # The timestamp only labels computed legacy norms; retain its original date while reloading live refs.
             norm = task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), row.created_at)
             if norm != row.snapshot["plan"]["profile"]["norm"]:
@@ -292,7 +296,9 @@ def record_session(session_id: UUID, payload: RecordInput, principal: Person, no
                 task_id=row.task_id, position=row.product_position, instrument_id=row.instrument_id,
                 file_name="", content=b"", files=files, port_mapping=mapping, norm=norm,
                 loss_norm_db=measured_loss_norm(norm), actor=principal.actor, now=now,
-                remeasure_reason=payload.remeasure_reason, vswr_gap=late_vswr_gap(document, etk),
+                remeasure_reason=payload.remeasure_reason,
+                # Одно правило ЭТК со всеми (`read_task_etk`): не прочитана — замер пишется фактом, паспорта нет.
+                vswr_gap=late_vswr_gap(document, etk, read=read),
             ), uow, manage_transaction=False)
             if measurement.outcome is VswrVerdict.PASS and not _automatic_acceptance(row.snapshot):
                 raise SessionConflict("Метод сессии не допускает автоматическую приёмку — "

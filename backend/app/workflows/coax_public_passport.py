@@ -39,7 +39,8 @@ from app.workflows.coax_passport_pdf import (
     day, decision_date, document_designation, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
     measured_band, sample_stand_note, vswr_series,
 )
-from app.workflows.item_passport import passport_available, serial_passport
+from app.workflows.item_passport import issued_passport, passport_available, serial_passport
+from app.workflows.otk_sample import read_task_etk
 from app.workflows.passport_sheet import short_norm
 
 router = APIRouter(tags=["public-passports"])
@@ -134,6 +135,18 @@ def public_any_item(passport: Mapping[str, Any]) -> dict[str, Any]:
                        RESULT_TEXT.get(str(row.get("result") or ""), "—")) for row in passport.get("checklist") or ()],
         # PDF — по тому же правилу, что «PDF» в ERP (`item_passport.passport_available`), и только принятому ОТК.
         "downloadable": accepted and accepted_by_otk(passport) and passport_available(passport),
+    }
+
+
+def public_archived(serial, task, issued) -> dict[str, Any]:
+    """Страница изделия, когда ЭТК задания не прочитана: только то, что записано в архиве — выданный паспорт (дата, PDF);
+    не выдавался — ни решения, ни PDF. Технических данных ЭТК нет: ЭТК не прочитана."""
+    return {
+        "kind": ITEM, "factory_number": serial.factory_number or "", "name": task.name or "",
+        "order": task.project or "", "customer": "", "made_on": "",
+        "decision": "Паспорт выдан" if issued is not None else "",
+        "date": day(issued[2].isoformat()) if issued is not None else "",
+        "passed": issued is not None, "technical": [], "checklist": [], "downloadable": issued is not None,
     }
 
 
@@ -427,8 +440,20 @@ def _view(locator: str, request: Request) -> Response:
             techcards = getattr(state, "techcards_uow_factory", None)
             refs = getattr(state, "references_uow_factory", None)
             now = moscow_now()
-            passport = serial_passport(factory, techcards if callable(techcards) else None,
-                                       refs if callable(refs) else None, task, serial.position, now)
+            techcards = techcards if callable(techcards) else None
+            if read_task_etk(techcards, task).unread:
+                # ЭТК задания сегодня не прочитана: страница — по ВЫДАННОМУ документу из архива (контролируемый документ,
+                # координатор 21.12.2026), не по пересчёту паспорта; не выдавался — без решения и без PDF.
+                issued = issued_passport(factory, task, serial)
+                if pdf:
+                    if issued is None:
+                        return _missing()
+                    return Response(issued[0], media_type="application/pdf", headers={
+                        **PUBLIC_HEADERS, "Content-Disposition": 'attachment; filename="passport.pdf"'})
+                return Response(public_item_passport_html(public_archived(serial, task, issued),
+                                                          pdf_path=item_passport_path(factory_number, settings, pdf=True)),
+                                media_type="text/html", headers=PUBLIC_HEADERS)
+            passport = serial_passport(factory, techcards, refs if callable(refs) else None, task, serial.position, now)
             view = public_item_passport(passport)
             if pdf:
                 if not view["downloadable"]:
