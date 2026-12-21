@@ -47,7 +47,7 @@ const columns: DataColumn<InstrumentRow>[] = ([
   { key: "parentFull", title: "Прибор", value: (item) => item.parentLabel, hidden: true, export: true },
   { key: "doc_designation", title: "Обозн.", hint: "Обозначение для документов", value: (item) => item.doc_designation, width: 96, hidden: true, export: true },
   // Категория полностью (владелец 04.12.2026): сокращение — только приставка инвентарного номера.
-  { key: "category", title: "Категория", value: (item) => instrumentCategoryTitles[instrumentCategory(item)], filter: true, width: 132 },
+  { key: "category", title: "Категория", value: (item) => instrumentCategoryTitles[instrumentCategory(item)], filter: true, width: 208 },
   { key: "kind", title: "Вид", value: (item) => item.kind, filter: true, width: 132, hidden: true, export: true },
   { key: "quantity", title: "Кол-во, шт.", value: (item) => Number(item.quantity), numeric: true, width: 80, hidden: true, export: true },
   { key: "serial_number", title: "Зав. №", value: (item) => item.serial_number, width: 88 },

@@ -16,6 +16,9 @@ import { PageWindow } from "./PageWindow";
 import { RowActionMenu, type RowAction } from "./RowActionMenu";
 import { StatusChip } from "./StatusChip";
 
+/* Статус в карточке тот же, что в списке: у действующего — «Просрочена» / «До 30 дней» по сроку, который считает сервер. */
+const dueTones: Record<string, "danger" | "warning"> = { "Просрочена": "danger", "До 30 дней": "warning" };
+
 type History = Awaited<ReturnType<typeof referencesApi.instrumentHistory>>;
 type MeasurementRow = InstrumentFile & { measurement?: InstrumentMeasurement; reference: boolean };
 
@@ -155,6 +158,7 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
 
   const chip = applicationChip(application);
   const name = shownName(record.name, record.article);
+  const shown = record.display_status ?? record.status;
   const fileUrl = (file: InstrumentFile) => (production ? productionApi : referencesApi).instrumentFileUrl(record.id, file.id);
   const missing = (label: string) => <><span className="tone-warn instrument-missing">{label}</span>
     {canEditIdentity && <> <button type="button" className="link-button instrument-fill" onClick={onEdit}>указать</button></>}</>;
@@ -162,13 +166,14 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
     { label: "Инв. №", value: record.inventory_number },
     { label: "Категория", value: instrumentCategoryTitles[category] },
     { label: "Тип", value: record.instrument_type || "—" },
-    { label: "Статус", value: <StatusChip status={record.status}>{record.status === "Поверка не подтверждена" ? words.pending : record.status}</StatusChip> },
+    { label: "Статус", value: <StatusChip status={shown} tone={dueTones[shown]} title={record.status}>{shown === "Поверка не подтверждена" ? words.pending : shown}</StatusChip> },
     ...(referenceFields ? [{ label: "Артикул", value: record.article?.trim() || missing("не указан") }] : []),
     { label: "Изготовитель", value: record.manufacturer.trim() || missing("не указан") },
     { label: "Зав. №", value: record.serial_number.trim() || missing("не указан") },
     { label: "ГРН", value: record.warehouse_grn || "—" },
     ...(record.doc_designation.trim() ? [{ label: "Обозначение для документов", value: record.doc_designation }] : []),
     ...(record.measurement_category?.trim() ? [{ label: "Категория измерений", value: record.measurement_category }] : []),
+    ...(!noVerification && record.verified_at ? [{ label: category === "ИО" ? "Дата аттестации" : "Дата поверки", value: formatDay(record.verified_at) }] : []),
     ...(!noVerification && record.verification_due ? [{ label: words.due, value: formatDay(record.verification_due) }] : []),
     ...(!noVerification && record.verification_number ? [{ label: words.number, value: record.verification_number }] : []),
     ...(Number(record.quantity) !== 1 ? [{ label: "Количество, шт", value: formatNumber(record.quantity) }] : []),
