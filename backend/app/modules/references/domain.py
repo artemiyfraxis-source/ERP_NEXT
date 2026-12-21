@@ -554,7 +554,7 @@ class TechOperationRecord:
         return prepare(record)
 
 
-DUPLICATE_KEY_REASON = "Ключ повторяется"
+DUPLICATE_KEY_REASON = "В справочнике повторяющийся ключ"
 
 
 def duplicate_keys(entries: Iterable[ReferenceEntry]) -> list[list[str]]:
@@ -568,7 +568,7 @@ def duplicate_keys(entries: Iterable[ReferenceEntry]) -> list[list[str]]:
 
 def validate_entries(entries: tuple[ReferenceEntry, ...]) -> None:
     """One row per key in a map (REF-16, walk 21.12.2026): the refusal names every repeated key, so the person finds
-    the rows to merge («Ключ повторяется: «chipdip.ru» ×2 — оставьте одну строку с этим ключом»)."""
+    the rows to merge («В справочнике повторяющийся ключ: «chipdip.ru» ×2 — оставьте одну строку с этим ключом»)."""
     repeated = duplicate_keys(entries)
     if repeated:
         named = ", ".join(" = ".join(f"«{key}»" for key in dict.fromkeys(keys)) + f" ×{len(keys)}" for keys in repeated)
@@ -931,7 +931,7 @@ def shown_title(field_name: object) -> str:
 # 1,2 - 1,6 мм», four rows of the mirror) stays readable, shown and editable, and a write of ANOTHER cell of its row saves.
 # The yes/no cells («Пневма Автомат», «ОТР», «С зачисткой») keep the sheet's TRUE / FALSE; «да» / «нет» typed are stored so.
 MEASURE, YES_NO = "measure", "yes_no"
-MEASURE_EXPECTED = ("число больше нуля, диапазон «0,70–0,75» или «0,70…0,75», допуск «1,17 ± 0,05» или по сечениям «24 AWG: 0,70–0,75» "
+MEASURE_EXPECTED = ("число {sign} нуля, диапазон «0,70–0,75» или «0,70…0,75», допуск «1,17 ± 0,05» или по сечениям «24 AWG: 0,70–0,75» "
                     "(сечение — строкой)")
 YES_NO_EXPECTED = "да или нет"
 _YES = frozenset({"true", "да", "yes"})
@@ -947,6 +947,7 @@ class ValueCheck:
     keys: frozenset[str]
     header: re.Pattern[str]
     kind: str
+    zero: bool = False  # 0 is a value (a contact flush with the face: «0,00…0,25»), not «nothing»
 
     def fields(self, names: Iterable[str]) -> list[str]:
         """The record fields of the check, sheet columns first (the record window edits those)."""
@@ -970,7 +971,7 @@ VALUE_CHECKS: tuple[ValueCheck, ...] = (
     ValueCheck("С зачисткой", _TERMINALS, frozenset(), re.compile(r"^с зачисткой$"), YES_NO),
     ValueCheck("Волновое сопротивление", _COAX, frozenset(), re.compile(r"^волновое сопротивление"), MEASURE),
     ValueCheck("Частота до", _COAX, frozenset(), re.compile(r"^частота до"), MEASURE),
-    ValueCheck("Заглубление контакта", _COAX, frozenset(), re.compile(r"^заглубление контакта, мм"), MEASURE),
+    ValueCheck("Заглубление контакта", _COAX, frozenset(), re.compile(r"^заглубление контакта, мм"), MEASURE, zero=True),
 )
 
 _MEASURE_NUMBER = r"\d+(?:[.,]\d+)?"
@@ -984,7 +985,7 @@ _MEASURE_UNIT = re.compile(r"\s*(?:мм|mm|н|n|а|a|ом|ггц|ghz)\.?$", re.I
 _MEASURE_VALUE = re.compile(rf"^({_MEASURE_NUMBER})(?:\s*(?:[–—-]|…|\.\.\.)\s*({_MEASURE_NUMBER})|\s*±\s*{_MEASURE_NUMBER})?$")
 
 
-def measure_problem(value: object) -> str | None:
+def measure_problem(value: object, zero: bool = False) -> str | None:
     """The first line of a measured value that is not «число > 0 / диапазон / допуск» (after an optional «24 AWG:» /
     «0,5 мм²:» label, notes in brackets, «макс.»/«до» and a unit dropped; «/» separates alternatives, «—» is a section
     without a value); None — the value reads."""
@@ -1005,7 +1006,7 @@ def measure_problem(value: object) -> str | None:
                 return part.strip()
             low = Decimal(match.group(1).replace(",", "."))
             high = Decimal((match.group(2) or match.group(1)).replace(",", "."))
-            if low <= 0 or high < low:
+            if (low < 0 if zero else low <= 0) or high < low:
                 return part.strip()
     return None
 
@@ -1023,8 +1024,9 @@ def value_problem(check: ValueCheck, value: object) -> str | None:
         return None
     if check.kind == YES_NO:
         return None if yes_no_value(text) is not None else f"{YES_NO_EXPECTED} или пусто, а не «{text}»"
-    bad = measure_problem(text)
-    return None if bad is None else f"укажите {MEASURE_EXPECTED} или оставьте пустым, а не «{bad}»"
+    bad = measure_problem(text, check.zero)
+    expected = MEASURE_EXPECTED.format(sign="не меньше" if check.zero else "больше")
+    return None if bad is None else f"укажите {expected} или оставьте пустым, а не «{bad}»"
 
 
 def checked_values(tab: TechOperationTab, before: Mapping[str, str], after: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
@@ -1035,9 +1037,12 @@ def checked_values(tab: TechOperationTab, before: Mapping[str, str], after: Mapp
     for check in VALUE_CHECKS:
         if tab not in check.tabs:
             continue
+        # a value the record already holds in a field of the check is no change — a schema value filled from its
+        # sheet column (a load of rows stored before the contact card) keeps the column's legacy text
+        held = {str(before.get(name) or "").strip() for name in check.fields(before)}
         for name in check.fields(after):
             text = str(after.get(name) or "").strip()
-            if not text or text == str(before.get(name) or "").strip():
+            if not text or text == str(before.get(name) or "").strip() or text in held:
                 continue
             if (reason := value_problem(check, text)) is not None:
                 problems.append(f"{shown_title(name)}: {reason}")

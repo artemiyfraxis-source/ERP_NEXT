@@ -52,13 +52,28 @@ def test_yes_no_words_are_stored_the_sheets_way(text, stored):
     assert yes_no_value(text) == stored
 
 
+def test_a_contact_flush_with_the_face_has_depth_zero():
+    depth = next(check for check in domain.VALUE_CHECKS if check.title == "Заглубление контакта")
+    assert domain.value_problem(depth, "0,00…0,25") is None and domain.value_problem(depth, "0") is None
+    assert measure_problem("0,00…0,25") == "0,00…0,25"  # elsewhere 0 is no value
+    assert "не меньше нуля" in domain.value_problem(depth, "-1")
+
+
+def test_a_schema_value_filled_from_its_column_keeps_the_legacy_text():
+    """A load of a row stored before the contact card writes terInsCrimpHeight from its column: no change, no check."""
+    legacy = "single-wire-seal 964971-1, insulation-Ø 1,2 - 1,6 мм"
+    before = {"Высота обжима изоляции, мм": legacy}
+    assert checked_values(TechOperationTab.TERMINAL, before, {**before, "terInsCrimpHeight": legacy})[1] == []
+
+
 def test_only_a_changed_value_is_checked_and_twins_are_named_once():
     before = {HEIGHT: "single-wire-seal 964971-1", "terCrimpHeight": "single-wire-seal 964971-1", "ОТР": "maybe"}
     assert checked_values(TechOperationTab.TERMINAL, before, {**before, "L+": "1"}) == ({**before, "L+": "1"}, [])
 
     after = {**before, HEIGHT: "abc", "terCrimpHeight": "abc", "ОТР": "да"}
     fields, problems = checked_values(TechOperationTab.TERMINAL, before, after)
-    assert problems == ["Высота обжима проводника, мм: укажите " + domain.MEASURE_EXPECTED + " или оставьте пустым, а не «abc»"]
+    assert problems == ["Высота обжима проводника, мм: укажите " + domain.MEASURE_EXPECTED.format(sign="больше")
+                        + " или оставьте пустым, а не «abc»"]
     assert fields["ОТР"] == "TRUE"
     assert checked_values(TechOperationTab.EQUIPMENT, {}, {HEIGHT: "abc"}) == ({HEIGHT: "abc"}, [])  # another base
 
@@ -169,7 +184,7 @@ def test_a_repeated_map_key_is_named(references_api):  # noqa: F811
         "countries": [], "gost_awg": []})
 
     assert response.status_code == 422
-    assert response.json()["detail"] == ("Ключ повторяется: «chipdip.ru» = «https://www.chipdip.ru/catalog» ×2 — "
+    assert response.json()["detail"] == ("В справочнике повторяющийся ключ: «chipdip.ru» = «https://www.chipdip.ru/catalog» ×2 — "
                                          "оставьте одну строку с каждым ключом")
 
 
