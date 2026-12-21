@@ -35,6 +35,11 @@ the brief, and do not ask for it.
   `.venv/Scripts/python` (Windows) or `.venv/bin/python` (Linux) `-m pytest tests/<files> -q -n 4` (`-n 0` for one
   or two files); frontend `npx vitest run <files>` from `<wt>/frontend`.
   FORBIDDEN: `npm run check`, `npm run test:backend`, `-n auto` — CI runs the full gate.
+- PostgreSQL-only tests (the `migrations-pg` job; they skip silently without the env) run locally on the owner's PC:
+  `bash /c/erp-pg16/pg-start.sh && source /c/erp-pg16/pg-env.sh`, then pytest as above with `-n 0` (127.0.0.1:5544,
+  throwaway `erp`/`erp`; the databases are shared by all workers — run a PostgreSQL file alone, not in parallel with
+  another worker's). «N skipped» on such a file means the env did not reach pytest. No such folder (another machine) →
+  say «PostgreSQL not run» in the report.
 - Never write live data: no server/ssh, no Google writes, no SUPPLYMAP warehouse (ЦАР/ЖУК/СПИСАНИЕ), no prod DB, no
   label printing or device agents — unless the brief is a rehearsal task, and then only on the copy it names.
 - Line endings: check `git ls-files --eol <file>` and keep its ending; Python edit scripts write with
