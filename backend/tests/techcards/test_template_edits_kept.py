@@ -379,7 +379,9 @@ def test_an_old_screen_draft_is_refused_even_when_its_steps_were_then_changed(op
     assert draft["stale"] is True
     grid = client.get(f"{SHEETS}/drafts/{draft['id']}").json()["rows"]
     grid[10][2] = "Шаг, поправленный в листе"
-    assert client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid}).status_code == 200
+    # Walk 21.12 (TCT-16): «Сохранить черновик» already refuses it, not only the final save.
+    kept = client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid})
+    assert kept.status_code == 409 and "без правки из карточки" in kept.json()["detail"]
 
     _at(T3)
     refused = _save(client, draft)
@@ -498,3 +500,118 @@ def test_a_rename_without_the_reference_right_is_refused_whole(operation_library
     _as("Администратор", 4)
     assert _ins_row(client)["fields"] == row["fields"]
     assert client.get(CARD).json()["name"] == "Операция" and _steps(client) == ["Новый шаг"]
+
+
+# ── Обход 21.12.2026 (L06): лист без правки сохраняется без записи; устаревший черновик — отказ уже на «Сохранить черновик» ──
+
+def _stored(template_id: str | None = None) -> str:
+    """Every column of the stored templates, byte for byte (JSON keys in the stored order, not sorted)."""
+    import json
+
+    with _sessions()() as session:
+        query = select(OperationCardTemplateRow).order_by(OperationCardTemplateRow.id)
+        if template_id:
+            query = query.where(OperationCardTemplateRow.id == template_id)
+        rows = session.scalars(query).all()
+        return json.dumps([{column.key: getattr(row, column.key) for column in row.__table__.columns} for row in rows],
+                          ensure_ascii=False, default=str)
+
+
+def _screen_grid(rows: list[list[str]]) -> list[list[str]]:
+    """The grid as the «Шаблоны-листы» window sends it back: every row padded to the widest one, at least 7 cells."""
+    width = max([7, *(len(row) for row in rows)])
+    return [[*row, *[""] * (width - len(row))] for row in rows]
+
+
+def _save_unchanged(client, template_id: str) -> dict[str, Any]:
+    draft = _open(client, template_id)
+    stored = client.put(f"{SHEETS}/drafts/{draft['id']}", json={
+        "rows": _screen_grid(draft["rows"]), "base_updated_at": draft["updatedAt"]})
+    assert stored.status_code == 200, stored.text
+    saved = client.post(f"{SHEETS}/drafts/{draft['id']}/save", json={
+        "title": draft["draftSheet"].removeprefix("Черновик — "), "category": draft["category"],
+        "description": draft["description"]})
+    assert saved.status_code == 200, saved.text
+    return saved.json()
+
+
+def test_saving_every_library_sheet_unchanged_writes_nothing(operation_library_api):
+    """The whole bundled library (base + ERP templates, as on a fresh server): open each sheet, send the grid back as the
+    window pads it, save — not one byte of any template changes (grid, pictures, card edit, «Изменено», document), so the
+    nightly ETK refresh finds nothing to re-issue."""
+    from app.modules.techcards.seed_library import seed_base, seed_erp
+
+    client = operation_library_api
+    factory = app.state.techcards_uow_factory
+    seed_base(factory, T1)
+    seed_erp(factory, T1)
+    ids = [item["id"] for item in client.get(SHEETS).json()["list"]]
+    assert len(ids) > 100
+    before = _stored()
+    _at(T2)
+
+    results = [_save_unchanged(client, template_id) for template_id in ids]
+
+    assert {result["action"] for result in results} == {"unchanged"}
+    assert _stored() == before
+    assert client.get(SHEETS).json()["drafts"] == []
+    assert _audit("techcards.template_sheet_saved") == []
+
+
+def test_saving_the_sheet_of_a_card_edit_unchanged_writes_nothing(operation_library_api):
+    client = operation_library_api
+    _seed(client, [_ins_cap()])
+    _at(T1)
+    tooling = [{"section": "Инструмент", "name": "Пинцет", "inventory_number": "ОБ.001"},
+               {"section": "Расходники", "name": "Флюс", "norm": "0,1", "unit": "Гр."}]
+    assert put_card(client, CARD, _record("Монтаж колпачка", "Шаг А", "Шаг Б", tooling=tooling,
+                                          defects="ТИПОВЫЕ ДЕФЕКТЫ: нет")).status_code == 200
+    before = _stored("ins-cap")
+    _at(T2)
+
+    assert _save_unchanged(client, "ins-cap")["action"] == "unchanged"
+
+    assert _stored("ins-cap") == before
+
+
+def test_one_changed_cell_is_saved_and_edge_spaces_alone_are_no_change(operation_library_api):
+    client = operation_library_api
+    _seed(client, [_ins_cap()])
+    before = _stored("ins-cap")
+    draft = _open(client)
+    spaced = client.post(f"{SHEETS}/drafts/{draft['id']}/save", json={
+        "title": f"  {draft['title']} ", "category": f"{draft['category']} ", "description": " "})
+    assert spaced.json()["action"] == "unchanged" and _stored("ins-cap") == before
+
+    draft = _open(client)
+    grid = draft["rows"]
+    grid[10][2] = "Новый текст шага"
+    assert client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid}).status_code == 200
+    _at(T2)
+    saved = _save(client, draft)
+
+    assert saved.json()["action"] == "updated"
+    assert _steps(client) == ["Новый текст шага"] and _stored("ins-cap") != before
+    assert len(_audit("techcards.template_sheet_saved")) == 1
+
+
+def test_a_draft_grid_is_refused_once_the_template_changed_in_the_card(operation_library_api):
+    """Tab A opened the sheet, tab B changed the card: tab A's «Сохранить черновик» is refused at once (409), the draft keeps
+    what it held, the card edit stays."""
+    client = operation_library_api
+    _seed(client, [_ins_cap()])
+    _at(T1)
+    draft = _open(client)
+    _at(T2)
+    _as("Петров", 1)
+    assert put_card(client, CARD, _record("Монтаж", "Правка карточки")).status_code == 200
+
+    _as("Орлова", 2)
+    grid = draft["rows"]
+    grid[10][2] = "Правка листа"
+    refused = client.put(f"{SHEETS}/drafts/{draft['id']}", json={"rows": grid, "base_updated_at": draft["updatedAt"]})
+
+    assert refused.status_code == 409
+    assert "изменили после того, как открыли черновик" in refused.json()["detail"] and "Петров" in refused.json()["detail"]
+    assert client.get(f"{SHEETS}/drafts/{draft['id']}").json()["rows"][10][2] == "Выполнить операцию"
+    assert _steps(client) == ["Правка карточки"]

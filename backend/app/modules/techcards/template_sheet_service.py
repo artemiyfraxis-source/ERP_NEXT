@@ -403,6 +403,12 @@ def edit_template_draft(
             raise TemplateDraftConflict(
                 "Черновик сохранили из другого окна после того, как вы его открыли. Ваша сетка не записана — "
                 "откройте черновик заново и перенесите правку.")
+        # The template changed since the draft was opened (a card edit in another tab): say so at «Сохранить черновик»,
+        # not only at the final save, when the work is already done (walk 21.12, TCT-16).
+        row = uow.operation_cards.sheet(draft.existing_template_id) if draft.existing_template_id else None
+        problem = draft_problem(row, draft) if row is not None else None
+        if problem:
+            raise TemplateDraftConflict(problem)
         draft = replace(draft, rows=grid, updated_at=now)
         uow.operation_cards.put_draft(draft)
         uow.commit()
@@ -425,6 +431,21 @@ def archived_code_problem(existing_code: str, new_code: str, archived: Mapping[s
     if new != old and new in archived:
         return f"Операция «{new_code}» уже есть, но она в архиве. Верните её из архива, заново заводить её не нужно"
     return ""
+
+
+def _unchanged(row: Any, draft: TemplateDraft, block: Sequence[Sequence[str]], *, title: str, category: str,
+               description: str) -> bool:
+    """The draft is the template as it acts now (`sheet_in_effect`): same filled block, pictures, title, category and
+    description (edge spaces and empty tails of rows are no change — the save would only trim them)."""
+    try:
+        sheet_title, grid, images = sheet_in_effect(row)
+        same_block = captured_block(grid) == tuple(tuple(item) for item in block)
+    except (ValueError, TemplateDraftConflict):
+        return False
+    return (same_block and [dict(image) for image in draft.images] == images
+            and normalize_text(title) == normalize_text(sheet_title)
+            and normalize_text(category) == normalize_text(row.category)
+            and normalize_text(description) == normalize_text(row.description))
 
 
 def save_template_draft(
@@ -464,6 +485,13 @@ def save_template_draft(
         locked = archived_code_problem(existing.code if existing is not None else "", card.code, archived_of(uow) if archived_of else {})
         if locked:
             raise TechcardValidationError(locked)
+        if existing is not None and _unchanged(existing, draft, block, title=clean_title, category=category, description=description):
+            # Nothing differs from the template as it acts now: nothing is written — not the grid, not the card edit, not
+            # «Изменено» — so the nightly ETK refresh sees no change and no issued card gets a revision.
+            repo.delete_draft(draft.id)
+            uow.commit()
+            return {"action": "unchanged", "id": existing.id, "title": existing.title,
+                    "sizeLabel": size_label(block).replace("×", " x ")}
         created = repo.save_sheet(card, description=normalize_text(description), saved_at=now, saved_by=actor.name)
         repo.delete_draft(draft.id)
         uow.audit.add(AuditEvent(

@@ -1,0 +1,59 @@
+/* «Шаблоны-листы» (обход 21.12.2026, L06): каталог, окно листа для чтения, окно правки сетки. */
+.tps { display: grid; gap: 12px; }
+.tps-head { display: flex; align-items: center; gap: 12px; }
+.tps-head h2 { margin: 0; font-size: 16px; }
+.tps-retry { display: flex; align-items: center; gap: 12px; }
+.tps-retry > span { flex: 1; }
+.tps-code { margin-left: 8px; color: var(--muted-foreground); font-family: var(--font-mono); font-size: 12px; font-weight: 400; }
+td .tps-code { margin-left: 0; }
+.tps-num { font-variant-numeric: tabular-nums; }
+button.secondary.tps-danger, .tps-danger { color: var(--tone-danger); }
+.tps-row-actions { display: inline-flex; gap: 8px; white-space: nowrap; }
+
+.tps-drafts { padding: 8px 12px; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-soft); }
+.tps-drafts h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.tps-drafts table { border-collapse: collapse; font-size: 13px; }
+.tps-drafts td { padding: 4px 16px 4px 0; vertical-align: middle; }
+.tps-draft-name { font-weight: 600; }
+
+/* Окно листа: текст шага переносится целиком, контроль выделен, требование безопасности и дефекты — рядом. */
+.tps-view .pw-head h2 { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.tps-view .pw-head h2 .tps-code { margin-left: 0; }
+.tps-meta { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; font-size: 13px; }
+.tps-meta > div { display: flex; gap: 8px; }
+.tps-meta dt { color: var(--muted-foreground); }
+.tps-meta dd { margin: 0; font-variant-numeric: tabular-nums; }
+.tps-table td { vertical-align: top; }
+.tps-table td.tps-text, .tps-table td.tps-tol { white-space: pre-wrap; }
+.tps-kind { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
+.tps-text { white-space: pre-wrap; line-height: 1.45; min-width: 320px; }
+.tps-tol { white-space: pre-wrap; width: 180px; }
+.tps-control td { background: var(--sheet-selected); }
+.tps-control .tps-kind { color: var(--tone-ok); font-weight: 600; }
+.tps-notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.tps-prose { margin: 0; white-space: pre-wrap; font-size: 13px; line-height: 1.45; }
+
+/* Окно правки сетки: поля шаблона, затем сетка с шириной колонок по тексту; длинная ячейка растёт до 6 строк. */
+.tps-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 2fr); gap: 12px; }
+.tps-fields label { display: grid; gap: 4px; font-size: 13px; }
+.tps-grid-actions { display: flex; gap: 8px; }
+.tps-grid-wrap { overflow: auto; max-height: 56vh; border: 1px solid var(--border); border-radius: 8px; }
+.tps-grid { border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+.tps-grid th { position: sticky; top: 0; z-index: 1; padding: 4px 6px; background: var(--table-head); color: var(--table-head-fg); font-size: 12px; font-weight: 500; border: 1px solid var(--sheet-line); }
+.tps-grid .tps-rn { position: sticky; left: 0; z-index: 2; width: 40px; padding: 0 6px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted-foreground); background: var(--table-head); }
+.tps-grid thead .tps-rn { z-index: 3; }
+.tps-grid td { padding: 0; border: 1px solid var(--sheet-line); vertical-align: top; }
+.tps-grid textarea { display: block; box-sizing: border-box; width: 100%; min-height: 28px; max-height: calc(6 * 1.4em + 8px); padding: 4px 6px; border: 0; border-radius: 0;
+  resize: none; font: inherit; font-size: 13px; line-height: 1.4; background: transparent; field-sizing: content; overflow: auto; }
+.tps-grid textarea:focus { outline: 2px solid var(--primary); outline-offset: -2px; background: var(--card); }
+.tps-grid textarea[readonly] { color: var(--muted-foreground); }
+.tps-stale { display: flex; align-items: center; gap: 12px; }
+.tps-stale p { flex: 1; margin: 0; }
+
+@media (max-width: 900px) {
+  .tps-notes, .tps-fields { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  .tps-head button, .tps-row-actions button, .tps-grid-actions button, .tps-stale button { min-height: 40px; min-width: 40px; }
+  .tps-grid textarea { min-height: 40px; }
+}
