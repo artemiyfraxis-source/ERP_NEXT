@@ -21,3 +21,9 @@
 
 /* Поля окна записи только для чтения (считаются из других данных) выглядят текстом, не полем ввода. */
 .rw-field > input[readonly] { border-color: transparent; background: transparent; padding-left: 0; box-shadow: none; }
+
+/* Окно «Править обжим»: поле на подпись, текст как хранится. */
+.conn-crimp-edit { display: grid; gap: 12px; }
+.conn-crimp-edit label { display: grid; gap: 4px; }
+.conn-crimp-edit textarea { width: 100%; font-family: inherit; font-size: 13px; line-height: 1.4; }
+.conn-crimp-plain { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; text-align: left; }

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConnectorGallery, countsText, terminalRows, withSection, wireText } from "./ConnectorGallery";
+import { ConnectorGallery, countsText, strictSections, terminalRows, wireText } from "./ConnectorGallery";
 import type { ConnectorSeries, ConnectorTerminal } from "./api";
 import { connectorModel, hasModel } from "./connectorModel";
 import { blockLines, listHeads } from "./test/blocks";
@@ -371,16 +371,52 @@ describe("ConnectorGallery — терминалы правятся в табли
     fireEvent.keyDown(input, { key: "Enter" });
   };
 
-  it("writes a crimp cell to the БД.ТЕР record with its old value, then reads the card again", async () => {
+  // Crimp norms are written whole, exactly as stored: `old` is the stored text, `value` is what the user typed — never rebuilt from the table.
+  const STORED = ["32 AWG: 0,38–0,42\n30 AWG: 0,40–0,44", "32 AWG: 0.38-0.42; 30 AWG: 0.40-0.44", "26 AWG: 0,62 (15 Н); 28 AWG: 0,70 (12 Н)", "AWG 32: 0,38", "0,62"];
+  it.each(STORED)("saves the whole typed text of «Обжим по жиле» for %j, `old` is the stored text", async (stored) => {
+    const calls: Array<{ path: string; method: string; body: unknown }> = [];
+    const series = { ...EDITABLE, terminals: [{ ...EDITABLE.terminals[0], crimp_height: stored.replace(/\n/g, "; "), raw: { ...EDITABLE.terminals[0].raw, terCrimpHeight: stored } }] };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const method = init?.method ?? "GET";
+      calls.push({ path: String(input), method, body: init?.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify(method === "PATCH" ? { id: "rec-1", fields: {} } : { series: [series], match: null }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    render(<ConnectorGallery canEdit />);
+    fireEvent.click(await seriesRow("JST GH"));
+    fireEvent.click(await screen.findByRole("button", { name: "Править обжим SSHL-002T-P0.2" }));
+    const box = screen.getByLabelText("Обжим по жиле, мм") as HTMLTextAreaElement;
+    expect(box.value).toBe(stored);
+    fireEvent.change(box, { target: { value: `${stored} ` + "правка" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ edits: [{ field: "terCrimpHeight", old: stored, value: `${stored} правка` }] }));
+    await waitFor(() => expect(calls.filter((call) => call.path === "/api/techcards/connector-series")).toHaveLength(2));
+  });
+  it("saves «Отрыв» into terPullForceMin only, leaving the maximum alone", async () => {
     const calls = setup();
     render(<ConnectorGallery canEdit />);
     fireEvent.click(await seriesRow("JST GH"));
-    type(cellOf("Обжим по жиле, мм"), "0,60");
-    await waitFor(() => expect(calls.find((call) => call.method === "PATCH")).toMatchObject({
-      path: "/api/references/tech-operations/rec-1",
-      body: { edits: [{ field: "terCrimpHeight", old: "26 AWG: 0,62; 28 AWG: 0,70", value: "26 AWG: 0,60; 28 AWG: 0,70" }] },
-    }));
-    await waitFor(() => expect(calls.filter((call) => call.path === "/api/techcards/connector-series")).toHaveLength(2));
+    fireEvent.click(await screen.findByRole("button", { name: "Править обжим SSHL-002T-P0.2" }));
+    fireEvent.change(screen.getByLabelText("Отрыв, Н"), { target: { value: "26 AWG: 16; 28 AWG: 12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ edits: [{ field: "terPullForceMin", old: "26 AWG: 15; 28 AWG: 12", value: "26 AWG: 16; 28 AWG: 12" }] }));
+  });
+  it("leaves the per-section cells read-only", async () => {
+    setup();
+    render(<ConnectorGallery canEdit />);
+    fireEvent.click(await seriesRow("JST GH"));
+    const cell = cellOf("Обжим по жиле, мм");
+    fireEvent.click(cell);
+    fireEvent.keyDown(cell, { key: "Enter" });
+    expect(within(cell).queryByRole("textbox")).toBeNull();
+  });
+  it("shows a text that cannot be split as one raw row with a quiet mark", async () => {
+    const series = { ...EDITABLE, terminals: [{ ...EDITABLE.terminals[0], crimp_height: "AWG 32: 0,38", raw: { ...EDITABLE.terminals[0].raw, terCrimpHeight: "AWG 32: 0,38", terInsCrimpHeight: "", terPullForceMin: "" } }] };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ series: [series], match: null }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    render(<ConnectorGallery canEdit />);
+    fireEvent.click(await seriesRow("JST GH"));
+    expect(await screen.findByText("не разобрано по сечениям")).toBeInTheDocument();
+    expect(screen.getByText("AWG 32: 0,38")).toBeInTheDocument();
+    expect(screen.getByText("SSHL-002T-P0.2").closest("table")!.querySelectorAll("tbody tr")).toHaveLength(1);
   });
 
   it("splits the AWG range into «от AWG» and «до AWG»", async () => {
@@ -421,8 +457,17 @@ describe("terminals: one row per section (AWG)", () => {
   it("keeps a contact with no section as one row", () => {
     expect(terminalRows([term("0,62", "", "")]).map((row) => row.awg)).toEqual([""]);
   });
-  it("writes one section back into the whole crimp text", () => {
-    expect(withSection("26 AWG: 0,62; 28 AWG: 0,70", "26 AWG", "0,60")).toBe("26 AWG: 0,60; 28 AWG: 0,70");
-    expect(withSection("26 AWG: 0,62; 28 AWG: 0,70", "28 AWG", "")).toBe("26 AWG: 0,62");
+  it("shows a text that cannot be split without a guess as ONE row, never paired with a guessed AWG", () => {
+    for (const text of ["AWG 32: 0,38", "26 awg: 0,62", "0,62; 28 AWG: 0,70", "26 AWG: 0,62; 26 AWG: 0,64", "0,62: 26 AWG"]) {
+      const rows = terminalRows([{ ...term(text, "", ""), raw: { terCrimpHeight: text } }]);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ plain: true, awg: "" });
+    }
+  });
+  it("splits only unambiguous texts", () => {
+    expect([...strictSections("26 AWG: 0,62 (15 Н); 28 AWG: 0,70 (12 Н)")!.keys()]).toEqual(["26 AWG", "28 AWG"]);
+    expect([...strictSections("32 AWG: 0,38–0,42\n30 AWG: 0,40–0,44")!.keys()]).toEqual(["32 AWG", "30 AWG"]);
+    expect([...strictSections("0,62")!.keys()]).toEqual([""]);
+    expect(strictSections("AWG 32: 0,38")).toBeNull();
   });
 });
