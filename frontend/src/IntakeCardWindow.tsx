@@ -73,7 +73,7 @@ function RollbackForm({ shipment, title, busy, mutate, done }: { shipment: Dispa
       .then((saved) => { if (saved) done(); });
   };
   return <div className="ship-rollback" role="group" aria-label={`Откат отгрузки ${title}`}>
-    <label>Причина отката<input aria-label={`Причина отката ${title}`} maxLength={2000} placeholder="например: нажали «Отгрузить» по ошибке, груз на складе" value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+    <label>Причина отката<input autoFocus aria-label={`Причина отката ${title}`} maxLength={2000} placeholder="например: нажали «Отгрузить» по ошибке, груз на складе" value={reason} onChange={(event) => setReason(event.target.value)} /></label>
     <button type="button" className="danger" disabled={busy || !reason.trim()} onClick={send}>Откатить в «Упакована»</button>
     <button type="button" className="secondary" onClick={done}>Не откатывать</button>
   </div>;
@@ -224,12 +224,11 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     .map(([unit, quantity]) => `${formatNumber(Math.round(quantity * 100) / 100)}${NBSP}${unit}`).join(" · ");
   const closeRare = () => setRare(null);
   const allBusy = busy || Boolean(rareBusy);
-  if (rare === "reissue" || rare === "rollback") return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
+  // Перевыпуск — большая сетка коробов: она встаёт на место тела окна. Откат — строка причины над карточкой, отправка видна под ней.
+  if (rare === "reissue") return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
     {head}
     <Banners error={rareError} notice={rareNotice} />
-    {rare === "reissue"
-      ? <BoxesEditor shipment={shipment} busy={rareBusy || (busy ? "page" : "")} mutate={mutate} onDone={closeRare} />
-      : <RollbackForm shipment={shipment} title={title} busy={allBusy} mutate={mutate} done={closeRare} />}
+    <BoxesEditor shipment={shipment} busy={rareBusy || (busy ? "page" : "")} mutate={mutate} onDone={closeRare} />
   </section></div></PageWindow>;
   return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
     {head}
@@ -237,6 +236,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     <Banners error={rareError} notice={rareNotice} />
     {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship} mutate={mutate} close={closeRare} />}
     {rare === "noupd" && <NoUpdWindow shipment={shipment} mutate={mutate} close={closeRare} />}
+    {rare === "rollback" && <RollbackForm shipment={shipment} title={title} busy={allBusy} mutate={mutate} done={closeRare} />}
     <ol className="board-steps" aria-label="Документы по порядку">
       <Step index={1} title="PL" done={Boolean(shipment.pl_number)} value={docLink(shipment, "pl")}
         button={active ? <button type="button" className="secondary small" disabled={busy} onClick={() => onAction(card, { id: "make-pl", label: "Сформировать PL" })}>Сформировать PL</button> : undefined} />
