@@ -137,7 +137,8 @@
 .qc-reject-what { margin: 0; font-size: 14px; }
 .qc-dispositions { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 4px; }
 .qc-dispositions legend { padding: 0; margin-bottom: 4px; font-size: 13px; color: var(--muted-foreground); }
-.qc-reject .qc-dispositions label { flex-direction: row; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
+.qc-dispositions input[type=radio] { width: auto; flex: none; margin: 0; }
+.qc-reject .qc-dispositions label { justify-content: flex-start; text-align: left; flex-direction: row; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
 
 
 /* «Мои задания»: доработка от ОТК в карточке финальной операции. */
@@ -558,3 +559,9 @@
   .qcw-x { min-width: 44px; }
   .qcw .qc-instrument.secondary, .qcw .qc-instrument-add { min-height: 44px; }
 }
+
+/* Таблицы методик без столбца «Код»: первый столбец переносится, широкая таблица прокручивается в своей рамке. */
+.qc-method-text.vna-method .vna-method-table:not(.vna-method-table-code) td:first-child { white-space: normal; }
+
+/* Реестр СИ: категория одной строкой (строка 28–32 px); полный текст — в подсказке ячейки. */
+.instrument-registry .data-table td[data-label="Категория"] .instrument-cell { display: block; -webkit-line-clamp: unset; line-clamp: unset; white-space: nowrap; }
