@@ -28,17 +28,22 @@ from .application import (
     CalcSheetError,
     CalcSpreadsheetReader,
     CreateRequestsCommand,
+    EditRequestCommand,
     HandoffRequestsCommand,
     ProcurementDetails,
     ProcurementStageLookup,
     ProjectRegistry,
+    StaleRequestVersion,
+    WithdrawRequestCommand,
     directory_purposes,
     UnitOfWork,
     create_requests as create_requests_use_case,
+    edit_request as edit_request_use_case,
     extract_from_calc,
     handoff_requests as handoff_requests_use_case,
     my_requests as my_requests_use_case,
     recent_requests as recent_requests_use_case,
+    withdraw_request as withdraw_request_use_case,
 )
 from .domain import (
     Actor,
@@ -53,6 +58,7 @@ from .domain import (
     CalcImport,
     CalcImportItem,
     RequestDraft,
+    RequestEdit,
     ValidationError,
     build_import_drafts,
     calculate_line_sum,
@@ -97,6 +103,33 @@ class RequestDraftInput(BaseModel):
 
     def to_domain(self) -> RequestDraft:
         return RequestDraft(**self.model_dump())
+
+
+class RequestEditInput(BaseModel):
+    """RQ-10: the request window's «Сохранить» — the version it was opened on and every field it edits."""
+
+    version: int = Field(ge=1)
+    delivery_point: str = Field(max_length=512)
+    name: str = Field(max_length=1024)
+    item_type: str | None = Field(default=None, max_length=255)
+    quantity: Quantity
+    unit: str = Field(max_length=32)
+    quality_document: str | None = Field(default=None, max_length=8)
+    procurement_deadline: date
+    planned_date: date
+    category: str | None = Field(default=None, max_length=32)
+    design_article: str | None = Field(default=None, max_length=512)
+    link: str | None = Field(default=None, max_length=4096)
+    price: Money | None = None
+    price_with_vat: Money | None = None
+    comment: str | None = Field(default=None, max_length=10000)
+
+    def to_domain(self) -> RequestEdit:
+        return RequestEdit(**self.model_dump(exclude={"version"}))
+
+
+class RequestVersionInput(BaseModel):
+    version: int = Field(ge=1)
 
 
 class ValidateRequestInput(BaseModel):
@@ -295,6 +328,7 @@ def _request_result(request, stage: str | None = None, today: date | None = None
     live = today is not None and request.status.value in ("Новый", "В работе") and not stage_closed(stage)
     return {
         "id": str(request.id),
+        "version": request.version,  # RQ-10: the request window saves against it
         "legacy_id": request.legacy_id,
         "designation": request.designation,
         "status": request.status.value,
@@ -613,3 +647,61 @@ def handoff_requests(
             for message in messages
         ]
     }
+
+
+_WINDOW_SECTIONS = ("requests", "myrequests", "newrequest")
+
+
+def _window_command_owner(principal: Principal) -> bool:
+    """RQ-10: who may fix or withdraw a request — anyone who files requests, their own only; «Заявки» on edit — any."""
+    if not section_allowed(principal, _WINDOW_SECTIONS, "view"):
+        raise HTTPException(status_code=403, detail="Заявки вам не открыты")
+    return not section_allowed(principal, ("requests",), "edit")
+
+
+def _window_command(operation):
+    try:
+        request = _retry_transaction(operation)
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except StaleRequestVersion as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Заявка не найдена") from error
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    return _request_result(request)
+
+
+@router.put("/{request_id}")
+def edit_request(
+    request_id: UUID,
+    payload: RequestEditInput,
+    principal: Annotated[Principal, Depends(authenticated_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
+) -> dict:
+    """RQ-10 (walk 21.12.2026): «Сохранить» in the request window — only while the request is «Новый», against the
+    version the window was opened on (409 when it changed); the same checks as a new request (422 in Russian)."""
+    own_only = _window_command_owner(principal)
+    command = EditRequestCommand(
+        request_id=request_id, expected_version=payload.version, edit=payload.to_domain(),
+        actor=principal.actor, now=now, own_only=own_only,
+    )
+    return _window_command(lambda: edit_request_use_case(command, uow_factory()))
+
+
+@router.post("/{request_id}/withdraw")
+def withdraw_request(
+    request_id: UUID,
+    payload: RequestVersionInput,
+    principal: Annotated[Principal, Depends(authenticated_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
+) -> dict:
+    """RQ-10: «Отозвать» — a «Новый» request becomes «Отменено» (chip «Отменено»); refused once handed over."""
+    own_only = _window_command_owner(principal)
+    command = WithdrawRequestCommand(
+        request_id=request_id, expected_version=payload.version, actor=principal.actor, now=now, own_only=own_only,
+    )
+    return _window_command(lambda: withdraw_request_use_case(command, uow_factory()))

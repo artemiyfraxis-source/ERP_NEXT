@@ -20,9 +20,11 @@ from .domain import (
     ProcurementRequestedSnapshot,
     Request,
     RequestDraft,
+    RequestEdit,
     RequestStatus,
     ValidationError,
     create_request_batch,
+    request_changes,
     build_procurement_requested_snapshot,
     CALC_MAX_COLUMNS,
     CalcItem,
@@ -428,6 +430,89 @@ def handoff_requests(
             messages[request.id] = message
         uow.commit()
         return [messages[request_id] for request_id in request_ids]
+
+
+class StaleRequestVersion(RuntimeError):
+    """The window was opened on an older version of the request: someone changed or handed it over meanwhile."""
+
+
+@dataclass(frozen=True)
+class EditRequestCommand:
+    """RQ-10: «Сохранить» in the request window. ``expected_version`` — the version the window was opened on;
+    ``own_only`` — without «Заявки» on edit only one's own request (by initiator id), as «В закупку»."""
+
+    request_id: UUID
+    expected_version: int
+    edit: RequestEdit
+    actor: Actor
+    now: datetime
+    own_only: bool = True
+
+
+@dataclass(frozen=True)
+class WithdrawRequestCommand:
+    """RQ-10: «Отозвать» in the request window — «Новый» → «Отменено»."""
+
+    request_id: UUID
+    expected_version: int
+    actor: Actor
+    now: datetime
+    own_only: bool = True
+
+
+def _editable(uow: UnitOfWork, request_id: UUID, expected_version: int, actor: Actor, own_only: bool) -> Request:
+    request = uow.requests.get(request_id)
+    if request is None:
+        raise KeyError(f"Request not found: {request_id}")
+    if own_only and request.actor.id != actor.id:
+        raise PermissionError("Исправить или отозвать можно только свою заявку")
+    if request.version != expected_version:
+        raise StaleRequestVersion(
+            f"Заявку {request.legacy_id} уже изменили (статус «{request.status.value}») — закройте окно и откройте её снова"
+        )
+    return request
+
+
+def edit_request(command: EditRequestCommand, uow: UnitOfWork) -> Request:
+    """Nothing changed → the request as it is, no new version and no journal line."""
+    with uow:
+        request = _editable(uow, command.request_id, command.expected_version, command.actor, command.own_only)
+        corrected = request.correct(command.edit, today=command.now.date())
+        changes = request_changes(request, corrected)
+        if not changes:
+            return request
+        uow.requests.add(corrected)
+        uow.audit.add(
+            AuditEvent(
+                id=uuid4(),
+                aggregate_id=corrected.id,
+                event_type="requests.request_updated",
+                actor=command.actor,
+                occurred_at=command.now,
+                details={"legacy_id": corrected.legacy_id, "changes": changes},
+            )
+        )
+        uow.commit()
+        return corrected
+
+
+def withdraw_request(command: WithdrawRequestCommand, uow: UnitOfWork) -> Request:
+    with uow:
+        request = _editable(uow, command.request_id, command.expected_version, command.actor, command.own_only)
+        withdrawn = request.withdraw()
+        uow.requests.add(withdrawn)
+        uow.audit.add(
+            AuditEvent(
+                id=uuid4(),
+                aggregate_id=withdrawn.id,
+                event_type="requests.request_withdrawn",
+                actor=command.actor,
+                occurred_at=command.now,
+                details={"legacy_id": withdrawn.legacy_id},
+            )
+        )
+        uow.commit()
+        return withdrawn
 
 
 def recent_requests(limit: int, uow: UnitOfWork, search: str = "") -> list[Request]:
