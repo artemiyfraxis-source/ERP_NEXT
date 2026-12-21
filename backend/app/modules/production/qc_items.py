@@ -57,47 +57,52 @@ MEASURED_KINDS = frozenset({"dimensions", "continuity", "insulation"})
 # Результат этих строк пишет не контролёр кнопкой: КСВН — из замера на ВАЦ, паспорт — при «Годен» (ОТК-3).
 AUTOMATIC_KINDS = frozenset({"vswr", "passport"})
 DIMENSION_REFUSAL = "Размер — положительное число, например 12,5"
-_DIMENSION = re.compile(r"\d{1,6}(?:[.,]\d{1,4})?")
-_NUM = r"(\d+(?:[.,]\d+)?)"
-_PLUS_MINUS = re.compile(_NUM + r"\s*(?:±|\+\s*/\s*[-−–])\s*" + _NUM)
-_PLUS_AND_MINUS = re.compile(_NUM + r"\s*\+\s*" + _NUM + r"\s*/\s*[-−–]\s*" + _NUM)
-_RANGE = re.compile(r"(?:от\s+" + _NUM + r"\s+до\s+" + _NUM + r"|" + _NUM + r"\s*(?:[-−–]|\.\.\.|…)\s*" + _NUM + r")(?!\d)")
+_DIMENSION = re.compile(r"[0-9]{1,6}(?:[.,][0-9]{1,4})?")
+_NUM = r"(?<![0-9.,])([0-9]{1,3}(?: [0-9]{3})+(?:[.,][0-9]+)?|[0-9]+(?:[.,][0-9]+)?)"
+_SIGNED = r"([0-9]+(?:[.,][0-9]+)?)"
+_PLUS_MINUS = re.compile(_NUM + r"\s*±\s*" + _SIGNED + r"(\s*%)?")
+_PLUS_AND_MINUS = re.compile(_NUM + r"\s*\+\s*" + _SIGNED + r"\s*/\s*[-−–]\s*" + _SIGNED + r"(?![0-9,.]|\s*%)")
+_FROM_TO = re.compile(r"(?<![0-9.,-])от\s+" + _SIGNED + r"\s+до\s+" + _SIGNED + r"(?:\s*мм)?\s*$")
+_RANGE = re.compile(r"(?<![0-9A-Za-zА-Яа-я.,\-–−])" + _SIGNED + r"\s*[-–−]\s*" + _SIGNED + r"\s*мм\s*$")
 
 
-def dimension_value(text: Any) -> str:
-    """Измеренный размер, мм: положительное число с запятой или точкой; хранится одной формой — с запятой, без хвостовых
-    нулей («12.50» → «12,5»). Пусто — не записано (прежние строки и «годно» без числа); иное — отказ."""
+def dimension_value(text: Any, stored: str = "") -> str:
+    """Измеренный размер, мм: положительное число с запятой или точкой; хранится как набран, только с десятичной запятой
+    («1,20» остаётся «1,20», «12.50» → «12,50»): разрешение прибора — часть записи ОТК. Пусто — не записано; значение,
+    которое уже записано в строке (окно шлёт его обратно с «годно»), не перепроверяется; иное — отказ."""
     raw = str(text or "").strip()
-    if not raw:
-        return ""
-    if _DIMENSION.fullmatch(raw) is None:
+    if not raw or (stored and raw == stored.strip()):
+        return raw
+    if _DIMENSION.fullmatch(raw) is None or Decimal(raw.replace(",", ".")) <= 0:
         raise ProductionValidationError(DIMENSION_REFUSAL)
-    number = Decimal(raw.replace(",", "."))
-    if number <= 0:
-        raise ProductionValidationError(DIMENSION_REFUSAL)
-    return f"{number.normalize():f}".replace(".", ",")
+    return raw.replace(".", ",")
 
 
 def _to_float(text: str) -> float:
-    return float(text.replace(",", "."))
+    return float(text.replace(" ", "").replace(",", "."))
 
 
 def tolerance_range(criterion: str) -> tuple[float, float] | None:
-    """Поле допуска из критерия строки «Размер»: «500 ± 5 мм», «10 +0,5/-0,2», «1,14 - 1,24 мм», «от 1 до 2». Строка с
-    несколькими пунктами (прежний критерий «Размеры» через «; ») или с неоднозначным допуском — None: сравнивать не с чем."""
+    """Поле допуска из критерия строки — только однозначные записи: «N ±d [мм]», «N +a/-b», «от a до b», «a – b мм» в
+    конце. Всё прочее (проценты, «+0,2 -0,5», номера документов, несколько допусков, строка из нескольких пунктов) — None:
+    неверный вердикт хуже отсутствующего."""
     if "; " in criterion:
         return None
-    found: list[tuple[float, float]] = []
-    for nominal, plus in _PLUS_MINUS.findall(criterion):
-        found.append((_to_float(nominal) - _to_float(plus), _to_float(nominal) + _to_float(plus)))
-    for nominal, plus, minus in _PLUS_AND_MINUS.findall(criterion):
-        found.append((_to_float(nominal) - _to_float(minus), _to_float(nominal) + _to_float(plus)))
-    if not found:
-        for first, second, third, fourth in _RANGE.findall(criterion):
-            low, high = (_to_float(first or third), _to_float(second or fourth))
+    found: set[tuple[float, float]] = set()
+    for match in _PLUS_MINUS.finditer(criterion):
+        if match[3]:
+            return None
+        nominal, delta = _to_float(match[1]), _to_float(match[2])
+        found.add((nominal - delta, nominal + delta))
+    for match in _PLUS_AND_MINUS.finditer(criterion):
+        nominal = _to_float(match[1])
+        found.add((nominal - _to_float(match[3]), nominal + _to_float(match[2])))
+    for pattern in (_FROM_TO, _RANGE):
+        for match in pattern.finditer(criterion):
+            low, high = _to_float(match[1]), _to_float(match[2])
             if low <= high:
-                found.append((low, high))
-    return found[0] if len(set(found)) == 1 else None
+                found.add((low, high))
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def out_of_tolerance(check: ReviewCheck) -> bool | None:
@@ -109,6 +114,8 @@ def out_of_tolerance(check: ReviewCheck) -> bool | None:
         return None
     measured = _to_float(check.value.strip())
     return not (limits[0] - 1e-9 <= measured <= limits[1] + 1e-9)
+
+
 FINAL_DISPOSITIONS = frozenset({DefectDisposition.SCRAP, DefectDisposition.USE_AS_IS})
 
 
@@ -608,7 +615,7 @@ def record_check(command: RecordCheckCommand, uow) -> QcReview:
         check = review.check(command.position)
         if check.kind in AUTOMATIC_KINDS:
             raise ProductionValidationError(f"«{check.title}» записывается сам: КСВН — замером на ВАЦ, паспорт — при «Годен»")
-        value = dimension_value(command.value) if check.kind == "dimensions" else str(command.value or "").strip()[:500]
+        value = dimension_value(command.value, check.value) if check.kind == "dimensions" else str(command.value or "").strip()[:500]
         result = command.result
         if check.kind == "marking" and value:
             result = _marking_result(serial, value)

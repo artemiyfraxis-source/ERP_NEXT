@@ -41,17 +41,23 @@ def _rows(*items, **facts):
 # --- Число ------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("raw", ["абв", "-5", "0", "0,0", "1,2,3", "1e2", "12 5", "5 мм", "+5", "NaN", "12,", ",5", "∞"])
+@pytest.mark.parametrize("raw", ["абв", "-5", "0", "0,0", "1,2,3", "1e2", "12 5", "١٢", "5 мм", "+5", "NaN", "12,", ",5", "∞"])
 def test_a_dimension_that_is_not_a_positive_number_is_refused_in_russian(raw):
     with pytest.raises(ProductionValidationError) as caught:
         dimension_value(raw)
     assert str(caught.value) == DIMENSION_REFUSAL == "Размер — положительное число, например 12,5"
 
 
-@pytest.mark.parametrize("raw,stored", [("12,5", "12,5"), ("12.5", "12,5"), (" 12,50 ", "12,5"), ("10", "10"), ("10,0", "10"),
-                                        ("0,05", "0,05"), ("500", "500")])
-def test_comma_and_dot_are_accepted_and_one_canonical_form_is_stored(raw, stored):
+@pytest.mark.parametrize("raw,stored", [("12,5", "12,5"), ("12.5", "12,5"), (" 12,50 ", "12,50"), ("1,20", "1,20"), ("12.50", "12,50"),
+                                        ("10", "10"), ("10,0", "10,0"), ("0,05", "0,05"), ("500", "500")])
+def test_the_text_is_kept_as_typed_apart_from_the_decimal_comma(raw, stored):
     assert dimension_value(raw) == stored
+
+
+def test_the_stored_value_is_not_rechecked_when_unchanged():
+    assert dimension_value("320 мм", "320 мм") == "320 мм"
+    with pytest.raises(ProductionValidationError):
+        dimension_value("321 мм", "320 мм")
 
 
 def test_an_empty_value_is_not_recorded_and_not_refused():
@@ -62,13 +68,18 @@ def test_an_empty_value_is_not_recorded_and_not_refused():
 
 
 @pytest.mark.parametrize("criterion,limits", [
-    ("Длина отрезка 500 ± 5 мм", (495, 505)), ("Зазор 10 +0,5/-0,2 мм", (9.8, 10.5)), ("Высота 1,14 - 1,24 мм", (1.14, 1.24)),
-    ("Зазор от 1 до 2 мм", (1, 2)), ("Длина ±5 мм", None), ("Длина жгута", None), ("Размер 1 ± 0,1; другой 2 ± 0,1", None)])
-def test_the_tolerance_is_read_from_the_row_criterion(criterion, limits):
-    found = tolerance_range(criterion)
-    assert (found is None) == (limits is None)
-    if limits:
-        assert found == pytest.approx(limits)
+    ("Длина отрезка 500 ± 5 мм", (495, 505)), ("320 ±3 мм", (317, 323)), ("1 250 ±5", (1245, 1255)),
+    ("Зазор 10 +0,5/-0,2 мм", (9.8, 10.5)), ("1,5 +0,2/-0,1", (1.4, 1.7)), ("Высота 1,14 - 1,24 мм", (1.14, 1.24)),
+    ("0,68–0,73 мм", (0.68, 0.73)), ("Зазор от 1 до 2 мм", (1, 2))])
+def test_the_tolerance_is_read_only_from_unambiguous_forms(criterion, limits):
+    assert tolerance_range(criterion) == pytest.approx(limits)
+
+
+@pytest.mark.parametrize("criterion", [
+    "Длина ±5 мм", "Длина жгута", "Размер 1 ± 0,1; другой 2 ± 0,1", "по СТО ФРАК-002-2026, длина 5000 мм", "10 +0,2 -0,5",
+    "5 ±10 %", "не более 5", "≥ 29,4 Н", "зачистка 3,2 мм на длине 320 мм", "СТО ФРАК-002-2026 мм", "10 ±1 или 20 ±1"])
+def test_anything_else_has_no_tolerance_and_so_no_verdict(criterion):
+    assert tolerance_range(criterion) is None
 
 
 def _check(criterion, value, kind="dimensions"):
@@ -118,19 +129,36 @@ def test_a_point_without_a_measured_tolerance_keeps_the_single_old_row():
     assert (bare.title, bare.criterion) == ("Размеры", NO_NORM)
 
 
-def test_marking_and_label_points_leave_the_dimensions_for_the_marking_row():
-    rows = _rows(_item("Длина отрезка", "500 ± 5 мм"),
-                 _item("Проверить на тестовой печати и в партии тексты этикетки", "1 мм"),
-                 _item("Этикетка через прозрачную ТУТ", "± 1 мм"), factory_number="FRX.716К.1.КБ1.4")
+def test_marking_points_without_a_tolerance_leave_the_dimensions_for_the_marking_row():
+    rows = _rows(_item("Длина отрезка", "500 ± 5 мм"), _item("Проверить на тестовой печати и в партии тексты этикетки"),
+                 _item("Этикетка через прозрачную ТУТ"), factory_number="FRX.716К.1.КБ1.4")
     assert [(row.kind, row.title) for row in rows] == [("dimensions", "Размер: Длина отрезка"), ("marking", "Маркировка")]
     marking = rows[1].criterion
     assert "Проверить на тестовой печати" in marking and "Этикетка через прозрачную ТУТ" in marking
     assert "заводской номер FRX.716К.1.КБ1.4" in marking
 
 
+@pytest.mark.parametrize("text,tolerance", [("Расстояние до маркировки", "50 ±5 мм"), ("Длина до этикетки", "20 ±2"),
+                                            ("Высота надписи", "3 ±0,5 мм")])
+def test_a_point_with_a_tolerance_stays_a_dimension_even_when_it_names_marking(text, tolerance):
+    rows = _rows(_item(text, tolerance))
+    assert [row.kind for row in rows] == ["dimensions"] and rows[0].criterion == f"{text} {tolerance}"
+
+
+@pytest.mark.parametrize("text", ["Печатная плата без сколов", "Нет отпечатков пальцев", "Контакт читается"])
+def test_ordinary_words_do_not_make_a_marking_point(text):
+    rows = _rows(_item(text, "1 ±0,1 мм"))
+    assert [row.kind for row in rows] == ["dimensions"]
+
+
 def test_marking_points_alone_make_a_marking_row_and_no_dimension_row():
-    rows = _rows(_item("Этикетка читается", "1 мм"))
+    rows = _rows(_item("Этикетка читается"))
     assert [row.kind for row in rows] == ["marking"] and rows[0].title == "Маркировка"
+
+
+def test_the_marking_source_names_an_operation_once():
+    rows = _rows(_item("Этикетка читается", operation="1. Маркировка"), marks=({"operation": "1. Маркировка", "text": "FRX"},))
+    assert rows[0].source == "ЭТК оп. 1"
 
 
 def test_points_of_a_kind_with_several_rows_are_not_shared_between_them():
@@ -199,7 +227,7 @@ def test_dot_and_comma_are_stored_in_one_form_and_an_in_tolerance_value_is_not_f
     rows, ruler, version = _dim_rows(card), _control(client)["id"], card["item"]["version"]
     assert _record(client, serial, rows[1], version, result="ok", value="1.20", instrument_id=ruler).status_code == 200
     saved = _dim_rows(_card(client, serial))[1]
-    assert (saved["value"], saved["out_of_tolerance"]) == ("1,2", False)
+    assert (saved["value"], saved["out_of_tolerance"]) == ("1,20", False)
 
 
 def test_a_legacy_single_row_open_attempt_is_still_decidable_and_keeps_its_results(production_api):  # noqa: F811
@@ -221,8 +249,10 @@ def test_a_legacy_single_row_open_attempt_is_still_decidable_and_keeps_its_resul
     [only] = _dim_rows(legacy)
     assert (only["title"], only["value"], only["result"], only["out_of_tolerance"]) == ("Размеры", "абв", "ok", None)
     assert only["points"] == [f"{a} {b}" for a, b in POINTS]
-    # Старое значение читается как было; новая запись в ту же строку — уже числом.
-    assert _record(client, serial, only, legacy["item"]["version"], result="ok", value="абв", instrument_id=ruler).status_code == 422
+    # Окно шлёт записанное значение обратно с «годно»: оно не меняется — не перепроверяется; новое значение — числом.
+    assert _record(client, serial, only, legacy["item"]["version"], result="ok", value="абв", instrument_id=ruler).status_code == 200
+    legacy = _card(client, serial)
+    assert _record(client, serial, only, legacy["item"]["version"], result="ok", value="абвг", instrument_id=ruler).status_code == 422
     assert _record(client, serial, only, legacy["item"]["version"], result="ok", value="12.5", instrument_id=ruler).status_code == 200
     assert _dim_rows(_card(client, serial))[0]["value"] == "12,5"
 

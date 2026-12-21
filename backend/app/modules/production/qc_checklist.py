@@ -35,7 +35,9 @@ _LABEL = re.compile(r"^\s*([А-ЯЁ][А-ЯЁ\- ]{0,60}?)\s*(?:\([^)]{0,80}\))?\s
 _LABEL_VISUAL = re.compile(r"ВИЗУАЛЬН")
 _LABEL_DIMENSIONS = re.compile(r"ИНСТРУМЕНТАЛЬН|ИЗМЕРИТЕЛЬН")
 # Пункт «размеров» ЭТК про надпись/этикетку/печать — это проверка маркировки, числом его не измерить.
-_MARKING_POINT = re.compile(r"печат|этикет|маркиров|надпис|тексты?\b|шрифт|читаем", re.IGNORECASE)
+# Слова целиком: «печатная плата», «отпечаток» маркировкой не считаются. В маркировку уходит только пункт БЕЗ допуска.
+_MARKING_POINT = re.compile(r"(?<![а-яё])(?:печат(?:ь|и|ью|ей)|этикет\w*|маркиров\w*|надпис\w*|текст(?:ы|ов|а)?|шрифт\w*|читаем\w*)(?![а-яё])",
+                            re.IGNORECASE)
 _TITLE_LIMIT = 90
 _MAGNIFIER = re.compile(r"^лупа(?:\s+изм\.?)?(?:\s*(\d+)\s*[×xх])?\s*(?:\(.*\))?$", re.IGNORECASE)
 
@@ -241,7 +243,9 @@ def _rows(facts: ChecklistFacts) -> tuple[list[dict[str, Any]], list[str]]:
                          tools=", ".join(instruments(visual.get("tools") or ())) or "—", required=True))
 
     items = otk_items(dimension_steps)
-    marking_points = [item for item in items if _MARKING_POINT.search(str(item.get("text") or ""))]
+    marking_points = [item for item in items if not str(item.get("tolerance") or "").strip()
+                      and not _LABEL_DIMENSIONS.search(_control_label(item))
+                      and _MARKING_POINT.search(str(item.get("text") or ""))]
     items = [item for item in items if item not in marking_points]
     # «Измерить» без допуска в тексте, но с меткой «ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ», — тоже измеряемый пункт; проверка не теряется.
     measured = [item for item in items if str(item.get("tolerance") or "").strip()
@@ -274,7 +278,7 @@ def _rows(facts: ChecklistFacts) -> tuple[list[dict[str, Any]], list[str]]:
         parts += _points(marking_points)
         parts = parts or ["метки по ЭТК, читаются"]
         rows.append(dict(kind="marking", title="Маркировка", criterion="; ".join(parts), points=parts,
-                         source=_source(_operations(facts.marks) or ("" if marking_points else "ЭТК"), _operations(marking_points)),
+                         source=_operations([*facts.marks, *marking_points]) or "ЭТК",
                          tools="скан QR этикетки" if facts.factory_number else "—", required=True))
 
     vswr = _vswr_row(facts, plans.get("vswr"))
