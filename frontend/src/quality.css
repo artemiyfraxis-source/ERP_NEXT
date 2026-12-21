@@ -562,3 +562,6 @@
 
 /* Таблицы методик без столбца «Код»: первый столбец переносится, широкая таблица прокручивается в своей рамке. */
 .qc-method-text.vna-method .vna-method-table:not(.vna-method-table-code) td:first-child { white-space: normal; }
+
+/* Реестр СИ: категория одной строкой (строка 28–32 px); полный текст — в подсказке ячейки. */
+.instrument-registry .data-table td[data-label="Категория"] .instrument-cell { display: block; -webkit-line-clamp: unset; line-clamp: unset; white-space: nowrap; }
