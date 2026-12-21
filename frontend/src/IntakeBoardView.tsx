@@ -32,7 +32,7 @@ function KbList({ rows, rights, onPrint }: { rows: KbRow[]; rights: CardRightsVi
   // Имена одной карточки часто начинаются одинаково («Кабельная сборка …»): на карточке — различающаяся часть.
   const shown = distinctKbNames(rows.map((row) => row.name));
   return <table className="kb-list"><tbody>{rows.map((row, at) => <tr key={row.index}>
-    <td className="kb">{row.index}</td>{names && <td className="nm" title={row.name}>{shown[at]}</td>}<td className="n">{row.qty}</td>
+    <td className="kb">{row.index}</td>{names && <td className="nm" title={row.name}>{shown[at]}</td>}<td className="n">{row.qty}{row.short && <span className="tone-warn kb-short" title="Заявка просит больше, чем есть на складе"> · {row.short}</span>}</td>
     {grns && <td>{row.grns.map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}<GrnLink grn={grn} canPrint={rights.canPrint} onPrint={onPrint} /></Fragment>)}</td>}
     {notes && <td className="muted">{row.note}</td>}
     <td className="st">{row.pill && <span className={`pill ${row.pill.tone}`}>{row.pill.text}</span>}</td></tr>)}</tbody></table>;

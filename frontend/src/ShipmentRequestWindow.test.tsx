@@ -7,7 +7,7 @@ const good = (id: string, index: string, ordered: string, sent: string, remainin
   accepted: remaining, shipped: "0", remaining, sent, before_erp: "0", received_at: null, grn: null, note: "",
 });
 const goods = [good("g1", "КБ1", "100", "40", "60", "A1"), good("g2", "КБ2", "80", "0", "0", "A2"), good("g3", "КБ3", "40", "0", "0", "A3"),
-  { ...good("g4", "КБ1", "10", "0", "10", "B1"), project: "500К.1" },
+  { ...good("g4", "КБ1", "10", "0", "10", "B1"), project: "500К.1", in_shipments: "15" },
   { ...good("g5", "КБ1", "30", "0", "0", "C"), project: "700К.1" }, { ...good("g6", "КБ2", "30", "0", "0", "C"), project: "700К.1" },
   { ...good("g7", "КБ1", "40", "0", "40", "M1"), project: "800К.1", unit: "м" }];
 const lot = (id: string, grn: string, free: string) => ({ id, grn, origin: "stock", origin_text: "на склад, без заказа", article: "A2", name: "Сборка", unit: "шт", quantity: free, free, location: "", reason: "" });
@@ -57,7 +57,7 @@ it("shows the stock-without-order block only for a shortage, defaults to min(fre
   fill("Отгрузить КБ1", "60"); fill("Отгрузить КБ2", "80");
   await screen.findByText("FRX.26.000032");
   expect(screen.getByText("есть на складе — наберём и выпустим PL и DN")).toBeTruthy();
-  expect(screen.getByText("на складе нет — ниже есть 70 без заказа")).toBeTruthy();
+  expect(screen.getByText("на складе нет — ниже есть 70 без заказа, наберём 70, не хватает 10")).toBeTruthy();
   expect(screen.getByText("в работе в цехе")).toBeTruthy();
   expect((screen.getByLabelText("Взять в КБ2 из FRX.26.000032") as HTMLInputElement).value).toBe("50");
   expect((screen.getByLabelText("Взять в КБ2 из FRX.26.000031") as HTMLInputElement).value).toBe("20");
@@ -268,4 +268,30 @@ it("warns on the screen when a carrier or address is typed with «Самовыв
   fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
   fireEvent.change(screen.getByLabelText("Адрес доставки"), { target: { value: "Тула" } });
   expect(screen.getByText("Самовывоз: перевозчик и адрес не сохраняются")).toBeTruthy();
+});
+
+it("INT-07: a request far above the stock says how much is on stock, how much will be taken and what is missing; «В отправках» is a column", async () => {
+  await open();
+  expect(screen.getByRole("columnheader", { name: "В отправках" })).toBeTruthy();
+  fill("Отгрузить КБ1", "999");
+  expect(screen.getByText("на складе 60 — наберём 60, не хватает 939")).toBeTruthy();
+  expect(screen.queryByText("нет нигде")).toBeNull();
+});
+
+it("INT-07: «В отправках» shows the server value, and «0» (not empty / NaN) when an old server omits in_shipments", async () => {
+  render(<ShipmentRequestWindow close={vi.fn()} reload={vi.fn()} />);
+  await pick("500К.1");
+  const cells = (name: string) => [...screen.getByText(name).closest("tr")!.querySelectorAll("td")].map((cell) => cell.textContent);
+  expect(cells("Сборка КБ1")[4]).toBe("15");
+  cleanup();
+  await open();
+  expect(cells("Сборка КБ1")[4]).toBe("0");
+  expect(document.body.textContent).not.toMatch(/NaN|undefined/);
+});
+
+it("INT-07: with stock «без заказа» below the shortage the pill says how many will be picked and how many are missing", async () => {
+  await open();
+  fill("Отгрузить КБ2", "999");
+  await screen.findByText("FRX.26.000032");
+  expect(screen.getByText("на складе нет — ниже есть 70 без заказа, наберём 70, не хватает 929")).toBeTruthy();
 });
