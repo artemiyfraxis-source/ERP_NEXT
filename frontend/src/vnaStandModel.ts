@@ -195,7 +195,7 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   const { state, session, target, plan, item, action, reason, gate, loadError, running } = input;
   const { device } = state;
   if (loadError) return { tone: "danger", text: "Нет связи с ERP — показано последнее известное состояние" };
-  if (state.restore_fence) return { tone: "danger", text: `ВАЦ ${state.restore_fence.note}` };
+  if (state.restore_fence) return { tone: "danger", text: "Новый сеанс не откроется: настройки прибора ещё не вернулись (подробности ниже)" };
   if (session && session.owned === false) return { tone: "neutral", text: `Сеанс ведёт ${session.operator || "другой сотрудник"} — управлять им может только он` };
   if (input.canEdit === false) return { tone: "neutral", text: "Только просмотр — управлять ВАЦ может сотрудник ОТК с правом правки" };
   if (device.refusal) return { tone: "danger", text: refusalText(device.refusal) };

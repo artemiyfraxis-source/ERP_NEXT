@@ -126,7 +126,7 @@ const status = (extra: Partial<StatusInput> = {}) => {
 it("says the connection problem first: the loss of ERP, the fence, the refusal, the agent, the VNA", () => {
   expect(status({ loadError: "x" })).toMatchObject({ tone: "danger" });
   const fence = { note: "ждёт восстановления настроек", session_id: "s", version: 1, pc: "ПК", closed_at: null, closed_by: null, can_waive_restore: false } as never;
-  expect(status({ state: stateOf({ restore_fence: fence }) })).toEqual({ tone: "danger", text: "ВАЦ ждёт восстановления настроек" });   // said once, not «ВАЦ ждёт возврата настроек: ждёт …»
+  expect(status({ state: stateOf({ restore_fence: fence }) })).toEqual({ tone: "danger", text: "Новый сеанс не откроется: настройки прибора ещё не вернулись (подробности ниже)" });   // the banner below says the reason; the line does not repeat its words
   expect(status({ state: stateOf({ device: { ...stateOf().device, refusal: { code: "x", message: "Прибор занят другим сеансом" } } }) }).tone).toBe("danger");
   expect(status({ state: stateOf({ device: { ...stateOf().device, agent_online: false } }) }).text).toMatch(/агент не отвечает/);
   expect(status({ state: stateOf({ device: { ...stateOf().device, vna_online: false } }) }).text).toBe("ВАЦ не подключён к ПК");
@@ -208,5 +208,5 @@ it("says the device is away before any gate: offline with and without a session,
     .toBe("Нет связи с ПК ВАЦ — агент не отвечает");
   expect(status({ state: stateOf({ device: offline, session: sessionOf() }), action: { kind: "step", label: "Откалибровать АКМ", step: "calibration" }, gate: "x" }).tone).toBe("danger");
   const fence = { note: "ждёт восстановления настроек" } as never;
-  expect(status({ state: stateOf({ restore_fence: fence, session: null }), gate: "Проверьте связь с ВАЦ и готовность прибора" }).text).toBe("ВАЦ ждёт восстановления настроек");
+  expect(status({ state: stateOf({ restore_fence: fence, session: null }), gate: "Проверьте связь с ВАЦ и готовность прибора" }).text).toMatch(/^Новый сеанс не откроется/);
 });
