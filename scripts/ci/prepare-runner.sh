@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Prepares the own CI runners (label erp-ci, docs/development.md «Проверка PR») of the fenced CI account: no root, no
-# sudo, only files in that account's home. Idempotent — run it again after a runner is rebuilt or added:
-#   ssh <ci account> 'bash -s' < scripts/ci/prepare-runner.sh            # tools, runner env, hooks, weekly prune
-#   ssh <ci account> 'bash -s -- --restart' < scripts/ci/prepare-runner.sh  # … and restart the idle runners
+# sudo, only files in that account's home. Idempotent — run it again after a runner is rebuilt or added. It needs its
+# directory (connect-proxy.py, erp-ci-proxy.service), so copy scripts/ci over and run it there:
+#   tar -C scripts/ci -c . | ssh <ci account> 'mkdir -p ~/ci/src && tar -C ~/ci/src -x && bash ~/ci/src/prepare-runner.sh'
+#   … `prepare-runner.sh --restart` also restarts the idle runners so they read the new .env.
 # Expects the runners in ~/runner-<N> (systemd user units gh-runner@<N>) and rootless Docker (DOCKER_HOST in the units).
 # What it puts in place, all under ~/ci:
 #   toolcache/  Python 3.12 (python-build-standalone) and Node 22 in the layout actions/setup-python and setup-node look
@@ -13,10 +14,16 @@
 #   hooks/      job-started hook: wipes this runner's TMPDIR and Python user site, removes stale containers.
 #   per runner  .env / .path: PATH with bin/ first, LANG and TZ as on hosted runners, own TMPDIR, pip into an own user site (the tool-cache
 #               Python is read-only — jobs never install into each other's interpreter), ERP_TEST_WORKERS for pytest.
-#   systemd     erp-ci-prune.timer: weekly docker/cache/log prune (hooks/prune.sh weekly).
+#   systemd     erp-ci-prune.timer: weekly docker/cache/log prune (hooks/prune.sh weekly);
+#               erp-ci-proxy.service: connect-proxy.py on 127.0.0.1:18431 — the provider loses whole TCP connections to
+#               the Azure ranges of GitHub Actions, a runner request then hangs 100 s and a job may be cancelled before a
+#               runner acquires it; the proxy retries a connect after 2 s instead. Runners and their job steps use it
+#               through https_proxy/http_proxy in .env (no_proxy: loopback).
 set -euo pipefail
 
 CI=${ERP_CI_HOME:-$HOME/ci}
+SRC=$(cd "$(dirname "$0")" && pwd)
+PROXY_PORT=18431
 # Job temp files (pytest tmp_path SQLite databases, vitest, pip builds) on tmpfs: the disk is the shared bottleneck.
 TMP_ROOT=${ERP_CI_TMP:-/tmp/erp-ci-$(id -un)}
 PYTEST_WORKERS=${ERP_CI_PYTEST_WORKERS:-4}
@@ -28,6 +35,7 @@ NODE_SHA256=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
 SHELLCHECK_VERSION=0.9.0
 SHELLCHECK_SHA256=700324c6dd0ebea0117591c6cc9d7350d9c7c5c287acbad7630fa17b1d4d9e2f
 PG_IMAGE=postgres:16
+[ -f "$SRC/connect-proxy.py" ] || { echo "run it from a copy of scripts/ci (see the header)" >&2; exit 1; }
 restart=0
 [ "${1:-}" = --restart ] && restart=1
 
@@ -147,7 +155,7 @@ for runner in "$HOME"/runner-*; do
   log "$name"
   mkdir -p "$runner/_work" "$TMP_ROOT/$name" "$CI/pyuser/$name"
   if [ ! -L "$runner/_work/_tool" ]; then rm -rf "$runner/_work/_tool"; ln -s "$CI/toolcache" "$runner/_work/_tool"; fi
-  keys='^(PATH|LANG|LC_ALL|TZ|TMPDIR|PIP_USER|PYTHONUSERBASE|ERP_TEST_WORKERS|ACTIONS_RUNNER_HOOK_JOB_STARTED)='
+  keys='^(PATH|LANG|LC_ALL|TZ|TMPDIR|PIP_USER|PYTHONUSERBASE|ERP_TEST_WORKERS|ACTIONS_RUNNER_HOOK_JOB_STARTED|https?_proxy|HTTPS?_PROXY|no_proxy|NO_PROXY)='
   path=$CI/bin:$CI/pyuser/$name/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   { [ -f "$runner/.env" ] && grep -vE "$keys" "$runner/.env" || true
     echo "PATH=$path"   # jobs take PATH from here (.path is only written at configure time)
@@ -158,6 +166,9 @@ for runner in "$HOME"/runner-*; do
     echo "PYTHONUSERBASE=$CI/pyuser/$name"
     echo "ERP_TEST_WORKERS=$PYTEST_WORKERS"
     echo "ACTIONS_RUNNER_HOOK_JOB_STARTED=$CI/hooks/job-started.sh"
+    for var in https_proxy http_proxy HTTPS_PROXY HTTP_PROXY; do echo "$var=http://127.0.0.1:$PROXY_PORT"; done
+    echo "no_proxy=localhost,127.0.0.1,::1"
+    echo "NO_PROXY=localhost,127.0.0.1,::1"
   } > "$runner/.env.new" && mv "$runner/.env.new" "$runner/.env"
   echo "$path" > "$runner/.path"
 done
@@ -199,8 +210,18 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOS
+install -m 644 "$SRC/connect-proxy.py" "$CI/connect-proxy.py"
+install -m 644 "$SRC/erp-ci-proxy.service" "$units/erp-ci-proxy.service"
 systemctl --user daemon-reload
 systemctl --user enable --now erp-ci-prune.timer >/dev/null
+systemctl --user enable erp-ci-proxy.service >/dev/null
+systemctl --user restart erp-ci-proxy.service   # picks up a changed connect-proxy.py; runners retry a cut connection
+code=000
+for _ in 1 2 3 4 5; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -x "http://127.0.0.1:$PROXY_PORT" https://github.com) && [ "$code" != 000 ] && break
+  sleep 1
+done
+[ "$code" != 000 ] && log "proxy 127.0.0.1:$PROXY_PORT ok" || log "proxy 127.0.0.1:$PROXY_PORT NOT answering — journalctl --user -u erp-ci-proxy"
 
 # --- restart idle runners so they read .env/.path --------------------------------------------------------------------------
 if [ "$restart" = 1 ]; then

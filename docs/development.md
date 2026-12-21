@@ -41,11 +41,16 @@ PR из чужого форка всегда идёт на облачные ис
 Python 3.12 и Node 22 туда, где их ищут `setup-python`/`setup-node` (своей сборки Python под эту версию Ubuntu у
 GitHub нет), shellcheck и клиент PostgreSQL 16 для `restore-drill`, у каждого исполнителя — свой `TMPDIR` и свой
 каталог пакетов pip (общий Python только на чтение), `ERP_TEST_WORKERS`, хук перед каждым job'ом (чистит их и
-зависшие контейнеры) и еженедельную чистку Docker, кешей pip/npm и логов.
+зависшие контейнеры) и еженедельную чистку Docker, кешей pip/npm и логов. Ещё — локальный прокси
+`scripts/ci/connect-proxy.py` (служба `erp-ci-proxy`, только 127.0.0.1): путь провайдера к адресам GitHub Actions в
+Azure теряет часть TCP-соединений целиком, исполнитель без прокси ждал бы 100 с, а job мог быть отменён до старта;
+прокси повторяет соединение через 2 с. Исполнители и шаги job'ов ходят через него (`https_proxy` в `.env`).
 
 ```bash
-ssh <учётка CI> 'bash -s -- --restart' < scripts/ci/prepare-runner.sh
+tar -C scripts/ci -c . | ssh <учётка CI> 'mkdir -p ~/ci/src && tar -C ~/ci/src -x && bash ~/ci/src/prepare-runner.sh --restart'
 ```
+
+Если job всё же упал не из-за кода (сеть, исполнитель) — перезапустить только упавшие: `gh run rerun <id> --failed`.
 
 Изоляция: PostgreSQL в `services:` публикует 5432 на случайный порт loopback (адрес job берёт из
 `job.services.postgres.ports`), данные — в tmpfs; каждый PostgreSQL-тест создаёт свою схему; рабочую копию чистит
