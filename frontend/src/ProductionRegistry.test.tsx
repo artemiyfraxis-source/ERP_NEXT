@@ -67,10 +67,16 @@ function page(groups: RegistryGroup[]): RegistryPage {
     projects: ["591К.3", "713К.4"], counts: counts({ "В работе": 2, "Принято ОТК": 3 }) };
 }
 
+const HARNESS_ITEM: RegistryItem = { ...ITEM, serial_id: "s9", factory_number: "FRX.713К.4.КБ2.1", project: "713К.4", item: "КБ2", name: HARNESS.name,
+  task_number: "ПЗ-000124", vswr: null, passport: null };
+
 function serve(calls: string[] = []) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = decodeURIComponent(String(input));
     calls.push(path);
+    if (path.startsWith("/api/production/registry/items")) {
+      return json({ rows: [ITEM, HARNESS_ITEM], total: 2, offset: 0, limit: 100, counts: counts({ "Принято ОТК": 2 }) });
+    }
     if (path.startsWith("/api/production/registry/kb")) {
       const coax = path.includes("item=КБ1");
       const card: KbCard = coax
@@ -522,36 +528,31 @@ it("says what the order header counts: ordered, in statuses, shipped and not acc
   expect(screen.getByText("Показано 1 КБ из 5")).toBeInTheDocument();
   expect(orderNote([{ ...extra, unaccounted: 19 }, { ...extra, unaccounted: null }])).toBe(" КБ · заказано 80 шт · в статусах 82 · отгружено 40 · не учтено 19");
 });
-it("does not ask for a КБ that the new filter drops in the «По изделиям» list (no 404 after «Отменённые задания» is cleared)", async () => {
+it("pages the «По изделиям» list from the server: one request per page, a new filter starts over", async () => {
   const calls: string[] = [];
-  let release: (() => void) | null = null;
+  const many = (from: number, n: number) => Array.from({ length: n }, (_, index) => ({ ...ITEM, serial_id: `p${from + index}`, factory_number: `FRX.591К.3.КБ1.${from + index}` }));
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = decodeURIComponent(String(input));
     calls.push(path);
-    if (path.startsWith("/api/production/registry/kb")) {
-      const coax = path.includes("item=КБ1");
-      return json({ ...(coax ? { ...COAX, cancelled: true } : HARNESS), shown: 1, offset: 0, limit: 200, plan: null, plan_error: "", columns: [],
-        rows: [coax ? ITEM : { ...ITEM, serial_id: "s9", factory_number: "FRX.713К.4.КБ2.1", project: "713К.4", item: "КБ2" }] } satisfies KbCard);
+    if (path.startsWith("/api/production/registry/items")) {
+      const offset = Number(new URL(path, "http://x").searchParams.get("offset") ?? 0);
+      return json({ rows: many(offset + 1, 100), total: 250, offset, limit: 100, counts: counts({ "В работе": 250 }) });
     }
-    if (path.includes("cancelled=true") || calls.length === 1) return json(page([{ ...COAX, cancelled: true }, HARNESS]));
-    await new Promise<void>((resolve) => { release = resolve; });
-    return json(page([HARNESS]));
+    return json(page([COAX, HARNESS]));
   });
   render(<ProductionRegistry />);
-  fireEvent.click(await screen.findByLabelText("Отменённые задания"));
-  await waitFor(() => expect(calls.at(-1)).toContain("cancelled=true"));
+  await screen.findByText("Жгут питания");
   fireEvent.click(screen.getByRole("button", { name: "По изделиям" }));
-  expect(await screen.findByText("FRX.713К.4.КБ2.1")).toBeInTheDocument();
-  const kb = () => calls.filter((path) => path.startsWith("/api/production/registry/kb"));
-  expect(kb()).toHaveLength(2);
-  fireEvent.click(screen.getByLabelText("Отменённые задания"));
-  await waitFor(() => expect(release).not.toBeNull());
-  expect(kb()).toHaveLength(2);   // пока новый список не пришёл — изделия не перечитываются
-  release!();
-  await waitFor(() => expect(kb()).toHaveLength(3));
-  expect(kb()[2]).toContain("item=КБ2");
-  expect(kb()[2]).not.toContain("cancelled");
-  await waitFor(() => expect(screen.queryByText("FRX.591К.3.КБ1.1")).not.toBeInTheDocument());
+  expect(await screen.findByText("Показано 100 из 250 изделий")).toBeInTheDocument();
+  const items = () => calls.filter((path) => path.startsWith("/api/production/registry/items"));
+  expect(items()).toHaveLength(1);
+  expect(items()[0]).toContain("limit=100");
+  expect(calls.some((path) => path.startsWith("/api/production/registry/kb"))).toBe(false);
+  // Вкладки — штуки изделий с сервера плоского списка.
+  expect(screen.getByRole("tab", { name: /В работе/ }).textContent).toContain("250");
+  fireEvent.click(screen.getByRole("tab", { name: /В работе/ }));
+  await waitFor(() => expect(items().at(-1)).toContain("status=В+работе"));
+  expect(items().at(-1)).not.toContain("offset=");
 });
 it("words the VSWR plan without a half band and hides the norm source without a norm", async () => {
   expect(vswrPlanText({ ...COAX_PLAN.vswr!, norm: null, norm_reason: "нет КСВ в БД", band_mhz: [1, null as unknown as number] }))
@@ -632,11 +633,11 @@ it("lists items flat «По изделиям»: one row per item with its order 
   for (const text of ["591К.3", "КБ1", "ПЗ-000123", "Принято ОТК", "Годен", "01.12.2026"]) expect(first).toHaveTextContent(text);
   expect(within(items).getByText("FRX.713К.4.КБ2.1")).toBeInTheDocument();
   expect(within(items).queryByText("Заказ 591К.3")).not.toBeInTheDocument();
-  expect(screen.getByText(/Показано 2 из 5 изделий|Показано 2 изделий/)).toBeInTheDocument();
+  expect(screen.getByText("Показано 2 из 2 изделий")).toBeInTheDocument();
   // Часть номера — тот же поиск сервера, изделия по нему.
   fireEvent.change(screen.getByRole("searchbox", { name: "Поиск" }), { target: { value: "КБ1.1" } });
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
-  await waitFor(() => expect(calls.filter((path) => path.startsWith("/api/production/registry/kb") && path.includes("q=КБ1.1")).length).toBeGreaterThan(0));
+  await waitFor(() => expect(calls.filter((path) => path.startsWith("/api/production/registry/items") && path.includes("q=КБ1.1")).length).toBeGreaterThan(0));
   fireEvent.click(screen.getByRole("button", { name: "По КБ" }));
   expect(new URLSearchParams(window.location.search).get("view")).toBeNull();
   expect(await screen.findByRole("region", { name: "Реестр изделий по КБ" })).toBeInTheDocument();
@@ -650,6 +651,9 @@ it("shows an unknown project from the address as chosen and says it has no items
   const select = screen.getByLabelText("Проект") as HTMLSelectElement;
   expect(select.value).toBe("NOPE");
   expect(select.selectedOptions[0].textContent).toBe("NOPE — изделий нет");
+  // Длинная пометка не раздвигает панель: список проектов ограничен по ширине, полный текст — в подсказке.
+  expect(select).toHaveClass("reg-project");
+  expect(select).toHaveAttribute("title", "NOPE — изделий нет");
 });
 
 it("swaps a reversed period from the address and from the inputs instead of an empty list", async () => {
@@ -704,4 +708,23 @@ it("shows cancelled items in «Отменено» and no «Проверено N 
   expect(row).toHaveClass("reg-cancelled");
   expect(row).toHaveTextContent("40");
   expect(row).not.toHaveTextContent("из 40");
+});
+
+it("puts the designation first in a one-line «Изделие» only when the whole name does not fit", async () => {
+  const { splitDesignation, NameCell } = await import("./ProductionRegistry");
+  expect(splitDesignation("Кабельная сборка БЦТС.002.02.00000.201.00")).toEqual({ designation: "БЦТС.002.02.00000.201.00", rest: "Кабельная сборка" });
+  expect(splitDesignation("Жгут датчиков ЖДТ.413.00.00 с термоусадкой")).toEqual({ designation: "ЖДТ.413.00.00", rest: "Жгут датчиков с термоусадкой" });
+  expect(splitDesignation("Кабель питания контроллера")).toBeNull();
+  expect(splitDesignation("Кабельная сборка RG-316 SMA–SMA, L=500 мм")).toBeNull();
+  const name = "Кабельная сборка БЦТС.002.02.00000.201.00";
+  const { container, unmount } = render(<NameCell name={name} />);
+  const cell = container.querySelector(".reg-name")!;
+  expect(cell).toHaveAttribute("title", name);
+  expect(cell.textContent).toBe(name);   // jsdom без canvas: «входит» — как записано
+  unmount();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ font: "", measureText: () => ({ width: 500 }) } as never);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
+  const narrow = render(<NameCell name={name} />);
+  expect(narrow.container.querySelector(".reg-designation")).toHaveTextContent("БЦТС.002.02.00000.201.00");
+  expect(narrow.container.querySelector(".reg-name")!.textContent).toBe("БЦТС.002.02.00000.201.00 Кабельная сборка");
 });

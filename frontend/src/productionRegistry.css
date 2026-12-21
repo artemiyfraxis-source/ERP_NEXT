@@ -4,6 +4,13 @@
 .registry-page .reg-statuses { margin-bottom: 8px; }
 .reg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .reg-toolbar select { width: auto; }
+/* Проект — не шире «Проект: все» (120 px), длинное название (и «NOPE — изделий нет») — с многоточием: панель остаётся одной
+   строкой на 16" (на 1536 она заполнена до края). */
+.reg-toolbar select.reg-project { max-width: 120px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+/* «Изделие» — одна строка на КБ: обозначение первым, наименование с многоточием (полный текст — в подсказке). */
+/* `width: 0; min-width: 100%` — текст не раздвигает колонку: её ширину решает таблица (grow, 180–520 px), строка режется. */
+.registry-page .reg-name { display: block; width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.registry-page .reg-designation { font-variant-numeric: tabular-nums; }
 .reg-date { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted-foreground); }
 .reg-date input { width: 136px; font-variant-numeric: tabular-nums; }
 /* Поиск уступает место отбору: на 16" поиск, проект, период, «Всё время» и «Колонки» — одной строкой; подсказка

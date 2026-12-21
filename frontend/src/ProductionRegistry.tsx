@@ -5,8 +5,8 @@
 // строк»): щелчок по строке открывает «Карточку КБ» (`RegistryKbCard.tsx`), точный заводской номер в поиске — окно
 // изделия, вид «По изделиям» — плоский список изделий для поиска по части номера. Колонки, пустые на загруженной
 // странице, места не занимают. Изделия отменённых заданий скрыты, пока не включить «Отменённые задания». Только чтение.
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { failureText } from "./api";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { api, failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDay, formatDayMonth, formatNumber } from "./format";
 import { LoadMore } from "./LoadMore";
@@ -14,7 +14,7 @@ import { setUrlParam, urlParam } from "./navigation";
 import { QcItemWindow } from "./QcItemWindow";
 import type { Tone } from "./statusTone";
 import {
-  CANCELLED_STATUS, CHECK_NAMES, REGISTRY_STATUSES, registryApi,
+  CANCELLED_STATUS, CHECK_NAMES, REGISTRY_STATUSES, registryApi, registryQuery,
   type KbCard, type RegistryFilters, type RegistryGroup, type RegistryItem, type RegistryPage, type RegistryStatus,
 } from "./productionRegistryApi";
 import { KbCardWindow, dateColumn, itemHead, passportColumn, type KbLoader, type OpenItem } from "./RegistryKbCard";
@@ -67,6 +67,49 @@ export function sparseColumns(groups: RegistryGroup[], cancelledShown = false): 
   };
 }
 
+/** Обозначение в наименовании («БЦТС.002.02.00000.201.00», «ЖДТ.413.00.00»): слово с цифрами через точки. */
+const DESIGNATION = /(^|\s)([A-Za-zА-ЯЁа-яё]{2,}[\w-]*(?:\.[\w-]*\d[\w-]*){2,})(?=\s|,|$)/u;
+
+/** «Кабельная сборка БЦТС.002…» → обозначение и остальное наименование; без обозначения — null. */
+export function splitDesignation(name: string): { designation: string; rest: string } | null {
+  const found = DESIGNATION.exec(name);
+  if (!found) return null;
+  const start = found.index + found[1].length;
+  const rest = `${name.slice(0, start)}${name.slice(start + found[2].length)}`.replace(/\s+/g, " ").replace(/^[\s,]+|[\s,]+$/g, "");
+  return { designation: found[2], rest };
+}
+
+let measureCanvas: HTMLCanvasElement | null = null;
+/** Ширина текста шрифтом ячейки (canvas, без перерисовки строки); без canvas (тесты) — «входит». */
+function textWidth(text: string, element: HTMLElement): number {
+  measureCanvas ??= document.createElement("canvas");
+  const context = measureCanvas.getContext?.("2d");
+  if (!context) return 0;
+  context.font = window.getComputedStyle(element).font;
+  return context.measureText(text).width;
+}
+
+/** «Изделие» одной строкой: входит — как записано; не входит — сначала обозначение (оно отличает строки), за ним
+ *  наименование с многоточием; полный текст — в подсказке. */
+export function NameCell({ name }: { name: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const parts = useMemo(() => splitDesignation(name), [name]);
+  const [swap, setSwap] = useState(false);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || !parts) return;
+    const check = () => setSwap(textWidth(name, element) > element.clientWidth + 0.5);
+    check();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(check);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [name, parts]);
+  if (!name) return empty;
+  return <span ref={ref} className="reg-name" title={name}>
+    {swap && parts ? <><span className="reg-designation">{parts.designation}</span> {parts.rest}</> : name}</span>;
+}
+
 type Column = DataColumn<RegistryGroup>;
 const statusColumn = (key: string, title: string, status: RegistryStatus, tone?: Tone, hint?: string): Column =>
   ({ key, title, hint, value: (row) => row.counts[status] ?? 0, numeric: true, render: (row) => count(row.counts[status] ?? 0, tone) });
@@ -81,7 +124,7 @@ export function groupColumns(show: ShownColumns = ALL_COLUMNS, exact = false): C
       {row.no_serials && <span className="reg-tag" title="Склад принял и отгрузил КБ по штукам, заводских номеров нет">без номеров</span>}
       {/* Архив — признак КБ (число — в подсказке и в Excel): отдельная колонка не вмещала список в 16". */}
       {row.archive > 0 && <span className="reg-tag" title={`Архивные номера (${formatNumber(row.archive)}): присвоены в ERP после отгрузки, на изделиях не нанесены`}>архив</span>}</> },
-    { key: "name", title: "Изделие", value: (row) => row.name, wrap: true, grow: true, minWidth: 180, maxWidth: 520, render: (row) => row.name || empty },
+    { key: "name", title: "Изделие", value: (row) => row.name, grow: true, minWidth: 180, maxWidth: 520, render: (row) => <NameCell name={row.name} /> },
     // Задания — в карточке КБ; колонкой — по «Колонки» (в Excel всегда): иначе список не входит в 16".
     { key: "tasks", title: "Задания", hidden: true, export: true, value: (row) => row.tasks.map((task) => task.number).join(", "),
       render: (row) => row.tasks.length ? <span className="reg-task">{row.tasks.map((task) => task.number).join(", ")}</span> : empty },
@@ -141,7 +184,7 @@ export function flatColumns(): DataColumn<RegistryItem>[] {
     number,
     { key: "project", title: "Заказ", value: (row) => row.project },
     { key: "item", title: "КБ", value: (row) => row.item },
-    { key: "name", title: "Изделие", value: (row) => row.name, wrap: true, grow: true, minWidth: 180, maxWidth: 520, render: (row) => row.name || empty },
+    { key: "name", title: "Изделие", value: (row) => row.name, grow: true, minWidth: 180, maxWidth: 520, render: (row) => <NameCell name={row.name} /> },
     task,
     status,
     { key: "qc", title: "ОТК", hint: "Решение ОТК по изделию", value: (row) => row.qc?.state_name ?? "", render: (row) => row.qc?.state_name || empty },
@@ -150,11 +193,15 @@ export function flatColumns(): DataColumn<RegistryItem>[] {
   ];
 }
 
-/** Изделий за один шаг плоского списка: КБ по очереди, страницами карточки КБ (тот же запрос и кэш, что у окна). */
-const FLAT_PAGE = 200;
+/** Страница плоского списка «По изделиям» (`/api/production/registry/items`): строки, всего под отбором, штуки по статусам. */
+export interface RegistryItemsPage { rows: RegistryItem[]; total: number; counts: Record<RegistryStatus, number>; offset: number; limit: number; exact?: boolean }
+/** Изделий за одну страницу плоского списка. */
+export const FLAT_PAGE = 100;
+export const registryItems = (filters: RegistryFilters, offset = 0) =>
+  api<RegistryItemsPage>(`/api/production/registry/items?${registryQuery(filters, offset, FLAT_PAGE)}`);
 
-interface Flat { rows: RegistryItem[]; group: number; offset: number; done: boolean; busy: boolean; error: string }
-const FLAT_START: Flat = { rows: [], group: 0, offset: 0, done: false, busy: false, error: "" };
+interface Flat { rows: RegistryItem[]; total: number; counts?: Record<RegistryStatus, number>; busy: boolean; error: string; loaded: boolean }
+const FLAT_START: Flat = { rows: [], total: 0, busy: false, error: "", loaded: false };
 
 const EMPTY_FILTERS: RegistryFilters = { q: "", project: "", status: "", date_from: "", date_to: "", cancelled: false };
 /** Отбор в адресе: поиск, проект, период, отменённые и вкладка статуса — F5 и ссылка открывают тот же отбор (SHELL-21). */
@@ -276,10 +323,8 @@ export function ProductionRegistry() {
     return found;
   }, [epoch]);
 
-  // Список КБ и его страница для плоского списка, который догружает КБ сам (без ожидания нового рендера).
+  // Загруженные КБ без ожидания рендера: «показать ещё» дописывает к ним следующую страницу.
   const groupsRef = useRef<RegistryGroup[]>([]);
-  const pageRef = useRef<RegistryPage | null>(null);
-  pageRef.current = page;
 
   /** Страница списка КБ; вернёт все загруженные КБ (или null — отбор сменился, ответ уже не нужен). */
   async function load(next: RegistryFilters, offset = 0): Promise<RegistryGroup[] | null> {
@@ -351,48 +396,28 @@ export function ProductionRegistry() {
     setViewState(next);
   }
 
-  // «По изделиям»: КБ списка по очереди, страницами их карточек, пока не наберётся FLAT_PAGE изделий; конец списка КБ —
-  // следующая страница КБ с сервера. Новый отбор (epoch) — с начала.
+  // «По изделиям»: страницы плоского списка с сервера (`/registry/items`: один SQL — строки, один — штуки по статусам);
+  // отбор сменился — с первой страницы, «показать ещё» (прокрутка до низа) — следующая страница.
   const [flat, setFlat] = useState<Flat>(FLAT_START);
   const flatTicket = useRef(0);
-  useEffect(() => { flatTicket.current++; setFlat(FLAT_START); }, [epoch]);
-  const moreFlat = useCallback(async () => {
-    if (flat.busy || flat.done) return;
-    const mine = flatTicket.current;
-    setFlat((current) => ({ ...current, busy: true, error: "" }));
-    let { group, offset } = flat;
-    let list = groupsRef.current;
-    const got: RegistryItem[] = [];
-    let done = false;
+  const filterKey = JSON.stringify(filters);
+  async function loadFlat(offset: number) {
+    const mine = offset ? flatTicket.current : ++flatTicket.current;
+    const asked = latest.current;
+    setFlat((current) => ({ ...(offset ? current : FLAT_START), busy: true, error: "" }));
     try {
-      while (got.length < FLAT_PAGE) {
-        if (group >= list.length) {
-          const total = pageRef.current?.total ?? 0;
-          if (list.length >= total) { done = true; break; }
-          const more = await load(applied.current, list.length);
-          if (!more || mine !== flatTicket.current) return;
-          list = more;
-          continue;
-        }
-        const kb = list[group];
-        if (kb.no_serials || kb.items <= 0) { group++; offset = 0; continue; }
-        const loaded = await loadKb(kb, offset);
-        if (mine !== flatTicket.current) return;
-        got.push(...loaded.rows);
-        offset += loaded.rows.length;
-        if (!loaded.rows.length || offset >= loaded.shown) { group++; offset = 0; }
-      }
-      setFlat((current) => ({ rows: [...current.rows, ...got], group, offset, done, busy: false, error: "" }));
+      const result = await registryItems(asked, offset);
+      if (mine !== flatTicket.current) return;
+      setFlat((current) => ({ rows: offset ? [...current.rows, ...result.rows] : result.rows, total: result.total, counts: result.counts,
+        busy: false, error: "", loaded: true }));
     } catch (reason) {
-      if (mine === flatTicket.current) setFlat((current) => ({ ...current, rows: [...current.rows, ...got], group, offset, busy: false, error: failureText(reason, "Изделия не загрузились") }));
+      if (mine === flatTicket.current) setFlat((current) => ({ ...current, busy: false, loaded: true, error: failureText(reason, "Изделия не загрузились") }));
     }
-  }, [flat, loadKb]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Первая порция — как только вид включён и список КБ пришёл.
-  useEffect(() => {
-    if (view === "items" && page && !loading && !flat.rows.length && !flat.busy && !flat.done && !flat.error) void moreFlat();
-  }, [view, page, loading, flat, moreFlat]);
+  }
+  useEffect(() => { if (view === "items") void loadFlat(0); }, [view, filterKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const counts = page?.counts;
+  // Вкладки и счётчик в шапке — по виду: «По изделиям» считает изделия (без штук склада без номеров), «По КБ» — штуки.
+  const counts = view === "items" && flat.counts ? flat.counts : page?.counts;
   const statuses: RegistryStatus[] = filters.cancelled ? [...REGISTRY_STATUSES, CANCELLED_STATUS] : [...REGISTRY_STATUSES];
   const all = counts ? statuses.reduce((sum, status) => sum + (counts[status] ?? 0), 0) : 0;
   const today = new Date();
@@ -403,11 +428,10 @@ export function ProductionRegistry() {
   const unknownProject = Boolean(filters.project && page && !page.projects.includes(filters.project));
   const emptyText = loading ? "Загрузка…" : unknownProject ? `Заказа ${filters.project} в реестре нет — выберите другой проект или «Проект: все»`
     : page && !page.total && !filtered ? "Изделий пока нет — они появляются при запуске задания" : "По отбору изделий нет — измените поиск, проект, статус или период";
-  const flatTotal = groups.reduce((sum, group) => sum + (group.no_serials ? 0 : group.items), 0);
-  const allGroups = Boolean(page && groups.length >= page.total);
 
   const toolbar = <div className="reg-toolbar">
-    <select aria-label="Проект" value={filters.project} disabled={loading} onChange={(event) => apply({ project: event.target.value })}>
+    <select aria-label="Проект" className="reg-project" value={filters.project} disabled={loading}
+      title={unknownProject ? `${filters.project} — изделий нет` : filters.project || "Проект: все"} onChange={(event) => apply({ project: event.target.value })}>
       <option value="">Проект: все</option>
       {unknownProject && <option value={filters.project}>{filters.project} — изделий нет</option>}
       {(page?.projects ?? []).map((project) => <option key={project} value={project}>{project}</option>)}
@@ -435,7 +459,8 @@ export function ProductionRegistry() {
   return <section className="page registry-page">
     <header className="page-head">
       <h1>Реестр изделий</h1>
-      {page && <span className="page-count" title="Изделий и штук склада ГП по отбору">{counter(page.items)}</span>}
+      {view === "items" ? flat.loaded && <span className="page-count" title="Изделий с заводскими номерами по отбору">{counter(flat.total)}</span>
+        : page && <span className="page-count" title="Изделий и штук склада ГП по отбору">{counter(page.items)}</span>}
       <div className="seg-tabs reg-view" role="group" aria-label="Вид списка">
         <button type="button" aria-pressed={view === "kb"} className={view === "kb" ? "on" : undefined} onClick={() => setView("kb")}>По КБ</button>
         <button type="button" aria-pressed={view === "items"} className={view === "items" ? "on" : undefined} onClick={() => setView("items")}>По изделиям</button>
@@ -481,12 +506,12 @@ export function ProductionRegistry() {
           rowTitle={(row) => row.archive ? "" : `Карточка ОТК изделия ${row.factory_number ?? `№ ${row.position}`}`}
           storageKey="production-registry-flat"
           exportName="Реестр изделий по изделиям (загруженные строки)"
-          loading={!flat.rows.length && (loading || flat.busy)}
-          countText={(shown) => `Показано ${counter(shown)} ${allGroups && flat.done ? `из ${counter(flatTotal)} изделий` : "изделий · листайте вниз — догрузятся следующие"}`}
+          loading={!flat.loaded || (!flat.rows.length && flat.busy)}
+          countText={(shown) => `Показано ${counter(shown)} из ${counter(flat.total)} изделий`}
           {...search}
         />
         {flat.error && <div className="error-banner" role="alert">{flat.error}</div>}
-        {flat.rows.length > 0 && !flat.done && !flat.error && <LoadMore busy={flat.busy} token={flat.rows.length} onMore={() => void moreFlat()} />}
+        {flat.rows.length > 0 && flat.rows.length < flat.total && !flat.error && <LoadMore busy={flat.busy} token={flat.rows.length} onMore={() => void loadFlat(flat.rows.length)} />}
       </>}
     </section>
     {card && <KbCardWindow group={card} loadKb={loadKb} close={() => setCard(null)} openItem={setItem} />}
