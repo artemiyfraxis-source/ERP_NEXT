@@ -280,8 +280,9 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_refuses_an_item_without_the_v
     defects = {row["code"]: row for row in window["defects"]}
     assert defects["5.8.1"]["quick"] and "4.13.1" in defects and window["control_text"].startswith("КСВН ≤ 1,35")
     # Обход 21.12 Q8: виды проверки «Контроля ОТК по ЭТК» — те же, что в чек-листе карточки изделия.
-    titles = [check["title"].lower() for check in _card(client, first["serial_id"])["checks"] if check["kind"] != "vswr"]
+    titles = [qc_batch_accept.KIND_NAMES[check["kind"]].lower() for check in _card(client, first["serial_id"])["checks"] if check["kind"] != "vswr"]
     assert titles and window["control_text"].endswith(" · " + ", ".join(dict.fromkeys(titles)))
+    assert "МГц — у каждого изделия · " in window["control_text"]   # не «каждое» — по-русски, у кого
     # «Принять можно» окна — та же проверка, что у приёмки: третье без замера — запрет с его номером.
     assert (first["vswr_gap"], second["vswr_gap"], third["vswr_gap"]) == (None, None, "нет годного замера КСВН")
     assert window["accept_refusal"] and third["number"] in window["accept_refusal"]

@@ -398,7 +398,8 @@ it("validates quantities, takes the reject reason from the STO list and sends it
   expect(within(dialog).getByLabelText("Описание брака")).toHaveAttribute("placeholder", "где и что именно");
   expect(within(dialog).getByText("Критерий СТО: КСВН сборки больше нормы КД")).toBeInTheDocument();
   expect(within(dialog).getByText(/Опишите брак/)).toBeInTheDocument();
-  expect(within(dialog).getByRole("button", { name: "Принять … шт" })).toBeDisabled();
+  // Числа сошлись — кнопка их называет; недоступна, пока нет описания (его требует и сервер).
+  expect(within(dialog).getByRole("button", { name: "Принять 4 шт · брак 1" })).toBeDisabled();
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Изделие 0005: КСВН 1,42" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт · брак 1" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 4, rejected: 1, defect_character: "5.8.1 КСВН вне нормы", defect_description: "Изделие 0005: КСВН 1,42" }));
@@ -550,7 +551,7 @@ it("lets the master decide a QC box reject and a shop defect from the «Брак
   // Брак коробки без кода СТО: «как есть» нельзя (класс не определён) — вариант недоступен и сказано почему; у брака
   // штуками — свои подсказки.
   expect(within(dialog).getByRole("radio", { name: /Использовать как есть/ })).toBeDisabled();
-  expect(within(dialog).getByText(/брак записан без кода дефекта СТО — класс не определён/)).toHaveClass("tone-danger");
+  expect(within(dialog).getByText("Нельзя: нет кода дефекта СТО")).toHaveClass("tone-danger");
   expect(within(dialog).getByText(/штуки списаны и уходят из тиража КБ/)).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("radio", { name: /Доработка/ }));
   fireEvent.change(within(dialog).getByLabelText("Акт для Б-000001-7"), { target: { value: "Акт НС-12" } });

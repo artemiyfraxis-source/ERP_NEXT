@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { PageWindow } from "./PageWindow";
 import { defectLabel, QcDefectPicker, type DefectRow } from "./QcDefectPicker";
+import "./qcDecision.css";
 import { qualityApi, type QcBatchAcceptDefect, type QcBoardGroup, type QcBoardItem, type QcDecisionDefect, type QcDisposition, type QcItemCard } from "./qualityApi";
 
 const DISPOSITIONS: QcDisposition[] = ["Доработка", "Списание", "Использовать как есть"];
@@ -17,7 +18,8 @@ const BATCH_HINTS: Record<QcDisposition, string> = {
   "Использовать как есть": "штуки приняты решением, норма не меняется",
 };
 const MINOR_CLASS = "Малозначительный";
-const USE_AS_IS_CLAUSE = "СТО ФРАК-001-2026 п. 5.3.7: допускается только малозначительный дефект раздела 4";
+/** Основание запрета «как есть» — раскрывается по нажатию под короткой причиной. */
+export const USE_AS_IS_CLAUSE = "СТО ФРАК-001-2026, п. 5.3.7: «Допускается» — только малозначительный дефект, прямо указанный в разделе 4 (критический и значительный — не допускаются, п. 3.2)";
 const STO_CODE = /(?<![\d.])(\d+\.\d+(?:\.\d+)+)(?![\d.])/;
 
 /** Почему «Использовать как есть» нельзя — то же правило, что у сервера (`defect_class_refusal`, `box_use_as_is_refusal`);
@@ -27,10 +29,10 @@ export function useAsIsRefusal(group: QcBoardGroup, item?: QcBoardItem): string 
   if (item) {
     const heavy = (item.defects ?? []).filter((defect) => !defect.code || (defect.class ?? "").trim() !== MINOR_CLASS);
     if (!heavy.length) return "";
-    return `нельзя: ${heavy.slice(0, 3).map((defect) => `${defectLabel(defect)} — ${(defect.class || "класс не указан").toLocaleLowerCase("ru")}`).join("; ")} (${USE_AS_IS_CLAUSE})`;
+    return `Нельзя: ${heavy.slice(0, 3).map((defect) => `${defectLabel(defect)} — ${(defect.class || "класс не указан").toLocaleLowerCase("ru")}`).join("; ")}`;
   }
   if (group.rejection && !STO_CODE.test(`${group.rejection.character} ${group.rejection.description}`)) {
-    return `нельзя: брак записан без кода дефекта СТО — класс не определён (${USE_AS_IS_CLAUSE})`;
+    return "Нельзя: нет кода дефекта СТО";
   }
   return "";
 }
@@ -129,14 +131,19 @@ export function QcDecisionWindow({ group, item, busy, error, close, submit }: {
       <div className="manual-stock-head"><h2>Решение по браку · <span className="tabular">{number}</span></h2><span className="qc-window-head">{subject}</span></div>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <p className="qc-reject-what">{what}</p>
-      <fieldset className="qc-dispositions">
+      {/* Строка «радио · название», пояснение — второй строкой под ним, при любой ширине (обход 21.12). */}
+      <fieldset className="qc-dispositions qcd-options">
         <legend>Решение</legend>
         {DISPOSITIONS.map((value) => {
           const refused = value === "Использовать как есть" ? refusal : "";
-          return <label key={value}>
-            <input type="radio" name="disposition" value={value} checked={disposition === value} disabled={busy || Boolean(refused)} onChange={() => setDisposition(value)} />
-            <span><b>{value}</b> <small className={refused ? "tone-danger" : "muted"}>{refused || (item ? DISPOSITION_HINTS : BATCH_HINTS)[value]}</small></span>
-          </label>;
+          return <div key={value} className="qcd-option">
+            <label className="qcd-choice">
+              <input type="radio" name="disposition" value={value} checked={disposition === value} disabled={busy || Boolean(refused)} onChange={() => setDisposition(value)} />
+              <b>{value}</b>
+            </label>
+            <small className={refused ? "tone-danger qcd-hint" : "muted qcd-hint"}>{refused || (item ? DISPOSITION_HINTS : BATCH_HINTS)[value]}</small>
+            {refused && <details className="qcd-why"><summary>Основание</summary>{USE_AS_IS_CLAUSE}</details>}
+          </div>;
         })}
       </fieldset>
       <label>Акт / основание<input name="act" autoComplete="off" aria-label={`Акт для ${number}`} disabled={busy} value={act} onChange={(event) => setAct(event.target.value)} /></label>

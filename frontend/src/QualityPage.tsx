@@ -455,6 +455,9 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   const touched = draft.accepted !== "" || draft.rejected !== "0";
   const reasonRow = plan?.defects.find((row) => row.code === draft.reason);
   const reasonText = reasonRow ? reasonLabel(reasonRow) : draft.reason === OTHER_REASON ? "Другая причина…" : "";
+  // Числа сошлись — кнопка называет их, даже пока не хватает причины или описания брака (обход 21.12).
+  const counted = draft.accepted.trim() !== "" && Number.isInteger(accepted) && Number.isInteger(rejected) && accepted >= 0 && rejected >= 0
+    && accepted + rejected === available;
   const unassigned = Number.isInteger(accepted + rejected) && accepted + rejected !== available ? available - accepted - rejected : 0;
 
   // Макет 02 обхода 09.12.2026: решение сверху, СИ под ним, текст ЭТК ниже и свёрнут по видам проверки; нижняя строка
@@ -543,7 +546,7 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
         {returning
           ? <button type="submit" className="primary" disabled={busy || !returnReason.trim()}>{busy ? "Сохраняю…" : "Вернуть монтажнику"}</button>
           : <button type="submit" className="primary" disabled={busy || problems.length > 0}>
-            {busy ? "Сохраняю…" : problems.length ? "Принять … шт" : `Принять ${accepted} шт${rejected ? ` · брак ${rejected}` : ""}`}</button>}
+            {busy ? "Сохраняю…" : counted ? `Принять ${accepted} шт${rejected ? ` · брак ${rejected}` : ""}` : "Принять … шт"}</button>}
       </footer>
     </form>;
   return embedded ? form : <PageWindow label={`Коробка ${boxTitle(box)}`} size="l" close={close}>{form}</PageWindow>;

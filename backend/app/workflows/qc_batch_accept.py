@@ -60,7 +60,7 @@ from app.shared.http_auth import Principal, production_overview_principal, produ
 from .batch_passport import print_batch_when_complete
 from .coax_vswr_api import _task
 from .otk_sample import ETK_UNREAD_REFUSAL, OtkState, context_vswr_rule, etk_unread, vswr_requirement
-from .qc_plan_api import ELECTRIC_SECTION, build_plan
+from .qc_plan_api import CHECK_TITLES, ELECTRIC_SECTION, build_plan
 
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
 # Окно только читает (build_plan, очередь, замеры) — без замка ресурсов производства (prod 23.11).
@@ -78,6 +78,8 @@ def _warehouse(request: Request) -> Callable[[], Any] | None:
 
 Warehouse = Annotated[Callable[[], Any] | None, Depends(_warehouse)]
 
+# Вид проверки чек-листа — одним словом в «Контроль ОТК по ЭТК» (у размеров строка на каждый пункт ЭТК — их не перечисляем).
+KIND_NAMES = {**CHECK_TITLES, "marking": "Маркировка", "insulation": "Изоляция", "passport": "Паспорт"}
 COLUMNS = (("vswr", "КСВН"), ("continuity", "Прозвонка"), ("insulation", "Изоляция"))
 # Частые дефекты вида изделия — быстрые кнопки окна (только те, что есть в списке задания), не больше QUICK_MAX.
 QUICK_MAX = 12
@@ -125,7 +127,7 @@ def _control_text(plan: Mapping[str, Any], context: Mapping[str, Any], otk: OtkS
     vswr = plan.get("vswr")
     if vswr is not None:
         control = context.get("control") or {}
-        how = {"all": "каждое", "none": "не проверять"}.get(control.get("mode"), f"1 из {control.get('every')}")
+        how = {"all": "у каждого изделия", "none": "не проверять"}.get(control.get("mode"), f"1 из {control.get('every')}")
         band = vswr.get("band_mhz")
         if vswr.get("norm_vswr_max") is not None and band and len(band) == 2 and None not in band:
             parts.append(f"КСВН ≤ {vswr_text(vswr['norm_vswr_max'])} в {number_text(band[0], 0)}–"
@@ -136,7 +138,7 @@ def _control_text(plan: Mapping[str, Any], context: Mapping[str, Any], otk: OtkS
         parts.append(f"ОТК {otk.text}")
     rows = ([(check.kind, check.title) for check in checks] if checks
             else [(check["kind"], check["title"]) for check in plan.get("checks") or ()])
-    others = [str(title).lower() for kind, title in rows if kind != "vswr"]
+    others = [KIND_NAMES.get(kind, str(title)).lower() for kind, title in rows if kind != "vswr"]
     if others:
         parts.append(", ".join(dict.fromkeys(others)))
     return " · ".join(parts)

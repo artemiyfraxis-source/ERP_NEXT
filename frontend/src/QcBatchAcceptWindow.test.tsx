@@ -168,11 +168,14 @@ it("refuses up front when the ETK needs a VSWR measurement that is missing, unti
   const refusal = await screen.findByText(/Без годного замера КСВН принять нельзя/);
   expect(refusal).toHaveTextContent("Без годного замера КСВН принять нельзя: FRX.831К.КБ4.2, .4, .11 — измерьте или отсейте.");
   expect(screen.queryByText(/Принять можно/)).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Принять 4 шт · доработка 1 · брак 0" })).toBeDisabled();
-  expect(screen.getByText("без годного замера КСВН: 3 шт. — измерьте или отсейте")).toHaveClass("tone-danger");
+  // Плитка и кнопка — сколько принять на самом деле; предупреждение одно (баннер), без повторов в строках и внизу.
+  expect(screen.getByText("Принять", { selector: ".l" }).nextElementSibling).toHaveTextContent("1 из 4");
+  expect(screen.getByRole("button", { name: "Принять 1 шт · доработка 1 · брак 0" })).toBeDisabled();
+  expect(screen.getAllByText(/Без годного замера КСВН/)).toHaveLength(1);
   const row = screen.getByRole("row", { name: /КБ4\.4/ });
-  expect(within(row).getByText("нет замера — нельзя")).toHaveClass("tone-danger");
-  expect(within(row).getByText("нет замера")).toHaveClass("tone-danger");
+  expect(within(row).getByText("нет замера")).toHaveClass("tone-warn");
+  expect(within(row).getAllByTitle(gap).map((cell) => cell.textContent)).toEqual(["нет замера", "—"]);
+  expect(screen.queryByText(/нельзя$/)).not.toBeInTheDocument();
   expect(screen.getAllByText("годен")).toHaveLength(1);   // только КБ4.1 с годным замером
   // Отсеяли всех без замера — отказа нет, принять можно остальное.
   for (const position of [2, 4, 11]) {
@@ -231,6 +234,17 @@ it("keeps the server's VSWR refusal of a sample's group when the sample itself i
   fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.1"), { target: { value: "конец А" } });
   // Сервер покрытие группы отсевом образца не снимает — окно тоже (запрет — из `vswr_gap` каждого изделия).
   expect(screen.getByRole("alert")).toHaveTextContent("Без годного замера КСВН принять нельзя: FRX.831К.КБ4.2 — измерьте или отсейте.");
-  expect(screen.getByRole("button", { name: /^Принять 1 шт ·/ })).toBeDisabled();
-  expect(screen.getByText("нет замера — нельзя")).toHaveAttribute("title", sampleGap);
+  expect(screen.getByRole("button", { name: /^Принять 0 шт ·/ })).toBeDisabled();
+  expect(screen.getByText("нет замера")).toHaveAttribute("title", sampleGap);
+});
+
+it("shows the defect columns only once something is sifted and makes the whole cell the sift target", async () => {
+  show(makeCard({ items: makeCard().items.slice(0, 2) }));
+  const table = await screen.findByRole("table", { name: "Изделия партии" });
+  const headers = () => within(table).getAllByRole("columnheader").map((cell) => cell.textContent);
+  expect(headers()).toEqual(["Отсеять", "Заводской №", "Сдано", "КСВН", "Решение"]);
+  const box = screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.2" });
+  expect(box.closest("label")).toHaveClass("qca-cb");
+  fireEvent.click(box);
+  expect(headers()).toEqual(["Отсеять", "Заводской №", "Сдано", "КСВН", "Дефект по СТО", "Где и что именно", "Класс", "Решение"]);
 });

@@ -80,7 +80,7 @@ const boxReject = (character: string): QcBoardGroup => ({ key: "inspection:r1", 
 
 it("offers «Использовать как есть» only where the STO class allows it, with the reason when it does not", () => {
   // Брак коробки: без кода СТО — нельзя; с кодом — класс решает сервер.
-  expect(useAsIsRefusal(boxReject("Царапина изоляции"))).toMatch(/без кода дефекта СТО/);
+  expect(useAsIsRefusal(boxReject("Царапина изоляции"))).toBe("Нельзя: нет кода дефекта СТО");
   expect(useAsIsRefusal(boxReject("4.6.16 Трубка-маркер: вмятины"))).toBe("");
   // Изделие: каждый дефект — с кодом и малозначительный.
   const item = { defects: [{ code: "4.6.16", name: "Вмятины", class: "Малозначительный", location: "А" }] } as QcBoardItem;
@@ -94,6 +94,12 @@ it("offers «Использовать как есть» only where the STO class
   render(<QcDecisionWindow group={boxReject("Царапина")} busy={false} error="" close={vi.fn()} submit={submit} />);
   const asIs = screen.getByRole("radio", { name: /Использовать как есть/ });
   expect(asIs).toBeDisabled();
+  // Порядок в строке: радио, название, затем пояснение второй строкой; основание запрета — раскрытием.
+  const option = asIs.closest(".qcd-option")!;
+  expect([...option.querySelectorAll("input, b, small, details")].map((node) => node.tagName)).toEqual(["INPUT", "B", "SMALL", "DETAILS"]);
+  expect(asIs.nextElementSibling).toHaveTextContent("Использовать как есть");
+  expect(within(option as HTMLElement).getByText("Нельзя: нет кода дефекта СТО")).toHaveClass("tone-danger");
+  expect(within(option as HTMLElement).getByText("Основание").closest("details")).not.toHaveAttribute("open");
   expect(screen.getByText(/штуки — монтажнику/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("radio", { name: /Списание/ }));
   fireEvent.change(screen.getByLabelText("Акт для Б-000001-8"), { target: { value: "Акт 1" } });
