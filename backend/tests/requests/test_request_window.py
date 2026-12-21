@@ -129,7 +129,7 @@ def test_nothing_changed_is_no_new_version_and_no_journal_line(window_api):
 
 
 @pytest.mark.parametrize(("changes", "words"), [
-    ({"planned_date": "2026-10-01"}, "план. дата 01.10.2026 раньше срока закупки 20.10.2026"),
+    ({"planned_date": "2026-10-01"}, "плановая дата 01.10.2026 раньше срока закупки 20.10.2026"),
     ({"procurement_deadline": "2026-09-01", "planned_date": "2026-09-30"}, "срок закупки 01.09.2026 уже прошёл"),
     ({"quantity": "0"}, "КОЛ-ВО должно быть больше нуля"),
     ({"unit": "бочка"}, "ЕД.ИЗМ"),
@@ -343,3 +343,18 @@ def test_a_calculation_request_withdrawn_and_filed_again_leaves_one_live_request
     assert again.status_code == 201, again.text
     mine = client.get("/api/requests/mine").json()["requests"]
     assert sorted((item["status"], item["quantity"]) for item in mine) == [("Новый", "15"), ("Отменено", "1.5")]
+
+
+def test_withdrawn_requests_come_last_in_both_lists(window_api):
+    client, _ = window_api
+    first = create(client, "order:1", name="Первая")
+    create(client, "order:2", name="Вторая")
+    assert client.post(f"/api/requests/{first['id']}/withdraw", json={"version": 1, "reason": REASON}).status_code == 200
+    create(client, "order:3", name="Третья")
+
+    mine = [item["name"] for item in client.get("/api/requests/mine").json()["requests"]]
+    app.dependency_overrides[authenticated_principal] = lambda: principal(requests="view")
+    listed = [item["name"] for item in client.get("/api/requests").json()["requests"]]
+
+    assert mine[-1] == "Первая" and listed[-1] == "Первая"
+    assert set(mine[:2]) == set(listed[:2]) == {"Вторая", "Третья"}

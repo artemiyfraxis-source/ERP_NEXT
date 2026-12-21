@@ -3,7 +3,7 @@
    («Сохранить», against the version the window was opened on) or withdraws it («Отозвать заявку» → «Отменено»).
    НАЗНАЧЕНИЕ and № ПРОЕКТА gave the request its number and stay; a wrong project is withdrawn and filed anew.
    Once handed over, the window only shows the request and its purchase. */
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, failureText, type RequestSchema } from "./api";
 import { EMPTY, formatDay, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
@@ -11,7 +11,9 @@ import { StatusChip } from "./StatusChip";
 import { projectLabel } from "./internalProjects";
 import { projectFromDesignation } from "./projectNumber";
 import { pointLabel } from "./requestFormV2Logic";
-import { plainNumber, requestsListApi, type RequestEditPayload, type RequestListRow } from "./requestsApi";
+import {
+  plainNumber, requestPriority, requestStates, requestsListApi, type RequestEditPayload, type RequestListRow,
+} from "./requestsApi";
 
 /** «1.500000» → «1,5»; «0.000001» stays visible (six decimals, as the request stores). */
 export function quantityText(value: string | null | undefined): string {
@@ -92,8 +94,8 @@ function formProblem(form: Form): string {
     const number = Number(plainNumber(value));
     if (value.trim() && (!Number.isFinite(number) || number < 0)) return `${label} — неотрицательное число`;
   }
-  if (!form.procurement_deadline || !form.planned_date) return "Укажите срок закупки и план. дату";
-  if (form.planned_date < form.procurement_deadline) return "План. дата не может быть раньше срока закупки";
+  if (!form.procurement_deadline || !form.planned_date) return "Укажите срок закупки и плановую дату";
+  if (form.planned_date < form.procurement_deadline) return "Плановая дата не может быть раньше срока закупки";
   return "";
 }
 
@@ -105,6 +107,8 @@ export interface RequestWindowProps {
   close: () => void;
   /** The stored request after «Сохранить» / «Отозвать»; `message` — what to say on the page. */
   onChanged: (row: RequestListRow, message: string) => void;
+  /** «В закупку» for a request not handed over yet — the row's command with the row's rights; absent — no button. */
+  onHandoff?: (row: RequestListRow) => Promise<void>;
 }
 
 /** Fields the stored request would fail on (an old request from before the 0268 checks, or what was just typed). */
@@ -122,11 +126,11 @@ function fieldProblems(form: Form): Partial<Record<keyof Form, string>> {
 
 const FIELD_NAMES: Record<keyof Form, string> = {
   name: "наименование", item_type: "тип", design_article: "артикул КД", quantity: "кол-во", unit: "ед. изм.",
-  delivery_point: "склад", procurement_deadline: "срок закупки", planned_date: "план. дата", category: "категория",
+  delivery_point: "склад", procurement_deadline: "срок закупки", planned_date: "плановая дата", category: "категория",
   quality_document: "док. качества", price: "цена", price_with_vat: "цена с НДС", link: "ссылка", comment: "комментарий",
 };
 
-export function RequestWindow({ row: opened, schema, canChange, close, onChanged }: RequestWindowProps) {
+export function RequestWindow({ row: opened, schema, canChange, close, onChanged, onHandoff }: RequestWindowProps) {
   // The request as last read from the server: the row it was opened from, or the reload after a 409.
   const [row, setRow] = useState<RequestListRow>(opened);
   const initial = useMemo(() => formOf(row), [row]);
@@ -193,6 +197,20 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
     }
   }
 
+  async function handOver() {
+    if (!onHandoff || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onHandoff(row);
+      close();
+    } catch (reason) {
+      setError(failureText(reason, "Не удалось передать заявку"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function withdraw() {
     const why = reason.trim();
     if (!why) {
@@ -222,15 +240,15 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
   const facts: Array<[string, string]> = [
     ...(handed ? [
       ["Закупщик", row.buyer || EMPTY], ["Поставщик", row.supplier || EMPTY], ["№ заказа", row.order_number || EMPTY],
-      ["Ожид. дата", formatDay(row.expected_arrival) || EMPTY],
+      ["Ожид. поставка", formatDay(row.expected_arrival) || EMPTY],
     ] as Array<[string, string]> : []),
-    ["Назначение", row.designation || EMPTY],
+    ["Номер назначения", row.designation || EMPTY],
     ["Проект", project || EMPTY],
-    ["Назначение (база)", row.purpose || EMPTY],
+    ["Назначение", row.purpose || EMPTY],
     ["Инициатор", row.initiator || EMPTY],
     handed ? ["Сумма закупки", money(row.procurement_sum)] : ["Отдел", row.department || EMPTY],
     ["Дата запроса", formatDay(row.created_at) || EMPTY],
-    ["Приоритет", row.priority || EMPTY],
+    ["Приоритет", requestPriority(row).label],
     ["Сумма заявки", money(row.line_sum)],
   ];
   const points = schema?.delivery_points ?? [];
@@ -243,6 +261,21 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
     : withdrawnRow ? `Заявка отозвана${row.withdraw_reason ? `: ${row.withdraw_reason}` : ""}. Отозванную заявку вернуть нельзя — подайте новую.`
       : handed ? `Заявка в закупке — исправить или отозвать её нельзя. Напишите закупщику${row.buyer ? `: ${row.buyer}` : ""}.` : "";
   const problemKeys = Object.keys(problems) as Array<keyof Form>;
+  const readOnlyFields = ([
+    ["Наименование", row.name, true],
+    ["Тип", row.item_type],
+    ["Кол-во", row.quantity ? `${quantityText(row.quantity)} ${row.unit}` : ""],
+    ["Артикул КД", row.design_article],
+    ["Склад (куда доставить)", row.delivery_point ? pointLabel(row.delivery_point) : ""],
+    ["Категория", row.category],
+    ["Срок закупки", formatDay(row.procurement_deadline)],
+    ["Плановая дата", formatDay(row.planned_date)],
+    ["Док. качества", row.quality_document],
+    ["Цена", row.price ? money(row.price) : ""],
+    ["Цена с НДС", row.price_with_vat ? money(row.price_with_vat) : ""],
+    ["Ссылка", row.link ? <a href={row.link} target="_blank" rel="noreferrer">{row.link}</a> : "", true],
+    ["Комментарий", row.comment, true],
+  ] as Array<[string, ReactNode, boolean?]>).filter(([, value]) => value !== "" && value !== null && value !== undefined);
   const conflictKeys = Object.keys(conflicts) as Array<keyof Form>;
   /** The mark and the line under a field: what to fix before saving, or what the server holds now. */
   const mark = (key: keyof Form) => ({
@@ -259,7 +292,9 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
     <PageWindow label={`Заявка ${row.legacy_id}`} close={leave} size="m" initialFocus={editable ? "input[name=quantity]" : undefined}>
       <form className="panel request-window" noValidate onSubmit={(event) => void save(event)}>
         <header className="page-head">
-          <h2>Заявка {row.legacy_id} <StatusChip status={row.stage || row.status} /></h2>
+          <h2>Заявка {row.legacy_id} {requestStates(row).map((state, index) => (
+            <StatusChip key={`${state.word}-${index}`} status={state.word} tone={state.tone}>{state.label}</StatusChip>
+          ))}</h2>
           <button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={leave}>×</button>
         </header>
         {note && <div className="warning-inline" role="status">{note}</div>}
@@ -283,7 +318,8 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
         <dl className="instrument-facts" aria-label="Сведения о заявке">
           {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl>
-        <div className="facts-grid" role="group" aria-label="Поля заявки">
+        {editable ? (
+          <div className="facts-grid" role="group" aria-label="Поля заявки">
           <label className="wide">Наименование{star}<input disabled={locked} name="name" {...mark("name")} value={form.name} maxLength={1024} onChange={(e) => set("name", e.target.value)} />{hint("name")}</label>
           <label>Тип<input disabled={locked} name="item_type" {...mark("item_type")} list="request-window-types" value={form.item_type} onChange={(e) => set("item_type", e.target.value)} />{hint("item_type")}</label>
           <label>Кол-во{star}<input disabled={locked} name="quantity" {...mark("quantity")} inputMode="decimal" value={form.quantity} onChange={(e) => set("quantity", e.target.value)} />{hint("quantity")}</label>
@@ -295,7 +331,7 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
           <label>Категория<select disabled={locked} name="category" {...mark("category")} value={form.category} onChange={(e) => set("category", e.target.value)}>
             {withCurrent(categories, form.category).map((category) => <option key={category} value={category}>{category}</option>)}</select>{hint("category")}</label>
           <label>Срок закупки{star}<input disabled={locked} name="procurement_deadline" {...mark("procurement_deadline")} type="date" value={form.procurement_deadline} onChange={(e) => set("procurement_deadline", e.target.value)} />{hint("procurement_deadline")}</label>
-          <label>План. дата{star}<input disabled={locked} name="planned_date" {...mark("planned_date")} type="date" min={form.procurement_deadline || undefined} value={form.planned_date} onChange={(e) => set("planned_date", e.target.value)} />{hint("planned_date")}</label>
+          <label>Плановая дата{star}<input disabled={locked} name="planned_date" {...mark("planned_date")} type="date" min={form.procurement_deadline || undefined} value={form.planned_date} onChange={(e) => set("planned_date", e.target.value)} />{hint("planned_date")}</label>
           <label>Док. качества{star}<select name="quality_document" {...mark("quality_document")} value={form.quality_document} disabled={locked || form.category === "ОП"} onChange={(e) => set("quality_document", e.target.value)}>
             <option value="Нет">Нет</option><option value="Да">Да</option></select>{hint("quality_document")}</label>
           <label>Цена<input disabled={locked} name="price" {...mark("price")} inputMode="decimal" value={form.price} onChange={(e) => set("price", e.target.value)} />{hint("price")}</label>
@@ -306,9 +342,19 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
           <label className="wide">Комментарий<textarea disabled={locked} name="comment" {...mark("comment")} rows={2} value={form.comment} onChange={(e) => set("comment", e.target.value)} />{hint("comment")}</label>
           <datalist id="request-window-types">{(schema?.item_types ?? []).map((type) => <option key={type} value={type} />)}</datalist>
         </div>
+        ) : (
+          // Read only (handed over, withdrawn, someone else's): the values as text, empty ones left out.
+          <dl className="instrument-facts" aria-label="Поля заявки">
+            {readOnlyFields.map(([label, value, wide]) => <div key={label} className={wide ? "wide" : undefined}><dt>{label}</dt><dd>{value}</dd></div>)}
+          </dl>
+        )}
         {editable && (
           <div className="form-actions">
-            <button type="button" className="secondary danger-text" disabled={busy} onClick={() => { setReasonError(""); setAsking("withdraw"); }}>Отозвать заявку</button>
+            {/* the irreversible one far left, away from «Сохранить» */}
+            <button type="button" className="secondary danger" style={{ marginRight: "auto" }} disabled={busy}
+              onClick={() => { setReasonError(""); setAsking("withdraw"); }}>Отозвать заявку</button>
+            {onHandoff && <button type="button" className="secondary" disabled={busy || dirty}
+              title={dirty ? "Сначала сохраните исправления" : undefined} onClick={() => void handOver()}>В закупку</button>}
             <button type="submit" className="primary" disabled={busy || !dirty || stale || problemKeys.length > 0}>{busy ? "Сохраняю…" : "Сохранить"}</button>
           </div>
         )}
@@ -326,7 +372,7 @@ export function RequestWindow({ row: opened, schema, canChange, close, onChanged
             </label>
             <div className="form-actions">
               <button type="button" className="secondary" onClick={() => setAsking("")}>Вернуться к заявке</button>
-              <button type="submit" className="primary">Отозвать</button>
+              <button type="submit" className="primary danger">Отозвать</button>
             </div>
           </form>
         </PageWindow>

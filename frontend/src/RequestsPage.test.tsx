@@ -183,10 +183,10 @@ describe("RequestsPage", () => {
     render(<RequestsPage principal={principal} />);
     expect(await screen.findByRole("button", { name: "Ждут переноса · 412" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Все · 2140" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Ждут счёт · 301" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ждут счёта · 301" })).toBeInTheDocument();
     expect(screen.getAllByText("Показано 1 из 412").length).toBeGreaterThan(0);
     expect(fetchMock).toHaveBeenCalledWith("/api/requests?preset=new&limit=100&offset=0", expect.anything());
-    fireEvent.click(screen.getByRole("button", { name: "Выполнено · 300" }));
+    fireEvent.click(screen.getByRole("button", { name: "Выполнены · 300" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/requests?preset=done&limit=100&offset=0", expect.anything()));
     expect(screen.getByRole("button", { name: "Показать ещё" })).toBeInTheDocument();
   });
@@ -202,7 +202,7 @@ describe("RequestsPage", () => {
     expect(await screen.findByText("REQ-2")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Все · 2" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Ждут переноса · 1" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Ждут счёт · 1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ждут счёта · 1" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Показать ещё" })).not.toBeInTheDocument();
   });
 
@@ -218,11 +218,11 @@ describe("RequestsPage", () => {
 
   it("«Мои заявки» show the deadline («Срок») next to the priority that follows it (RQ-08)", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({
-      requests: [{ ...row, priority: "Очень срочно", procurement_deadline: "2026-12-21" }], total: 1,
+      requests: [{ ...row, priority: "Очень срочно", procurement_deadline: "2999-12-21" }], total: 1,
     }));
 
     render(<RequestsPage principal={principal} view="mine" />);
-    expect(await screen.findByText("21.12.2026")).toBeInTheDocument();
+    expect(await screen.findByText("21.12.2999")).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: /^Срок/ })).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: /Приоритет/ })).toBeInTheDocument();
     expect(screen.getAllByText("Очень срочно").length).toBeGreaterThan(0);
@@ -297,7 +297,7 @@ describe("RequestsPage", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
       if (path.startsWith("/api/requests/mine")) {
-        return json({ requests: [{ ...row, stage: "Жду счет" }], total: 1, limit: 50, offset: 0 });
+        return json({ requests: [{ ...row, status: "В работе", stage: "Жду счет" }], total: 1, limit: 50, offset: 0 });
       }
       throw new Error(`Unexpected request: ${path}`);
     });
@@ -305,7 +305,7 @@ describe("RequestsPage", () => {
     render(<RequestsPage principal={principal} view="mine" />);
 
     expect(await screen.findByText("REQ-1")).toBeInTheDocument();
-    expect(screen.getByText("Жду счёт")).toHaveClass("status-chip");
+    expect(screen.getAllByText("Ждёт счёта").find((element) => element.closest("td"))).toHaveClass("tone-warn"); // L21: one vocabulary, not the server's «Жду счет»
     expect(screen.getByRole("heading", { name: "Мои заявки", level: 1 })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Оформить" })).not.toBeInTheDocument();
     // Server-side filter by actor id: the shared /api/requests list is never fetched for this view.
@@ -619,11 +619,11 @@ describe("RequestsPage", () => {
 
     render(<RequestsPage principal={principal} view="mine" />);
 
-    // RQ-14: the list keeps the buyer and the expected date; supplier, order and sum are in the request window.
-    expect(await screen.findByText("Петров")).toBeInTheDocument();
-    expect(screen.getByText("03.10.2026")).toBeInTheDocument();
+    // RQ-14 / L21: the list keeps the expected delivery; buyer, supplier, order and sum are in the request window.
+    expect(await screen.findByText("03.10.2026")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Разъём"));
     const window = await screen.findByRole("dialog", { name: "Заявка REQ-1" });
+    expect(within(window).getByText("Петров")).toBeInTheDocument();
     expect(within(window).getByText("ООО Ромашка")).toBeInTheDocument();
     expect(within(window).getByText("З-17")).toBeInTheDocument();
     expect(within(window).getByText("1\u202f500,00 ₽", { normalizer: (text) => text })).toBeInTheDocument();

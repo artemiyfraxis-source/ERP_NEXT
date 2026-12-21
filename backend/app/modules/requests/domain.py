@@ -498,7 +498,7 @@ def check_storable(draft: RequestDraft) -> None:
     ``draft`` has its dates filled (`apply_draft_defaults`)."""
     deadline, planned = draft.procurement_deadline, draft.planned_date
     if deadline is not None and planned is not None and planned < deadline:
-        raise ValidationError(f"план. дата {planned:%d.%m.%Y} раньше срока закупки {deadline:%d.%m.%Y}")
+        raise ValidationError(f"плановая дата {planned:%d.%m.%Y} раньше срока закупки {deadline:%d.%m.%Y}")
     for label, value in (("Цена", draft.price), ("Цена с НДС", draft.price_with_vat)):
         if value is not None and value < 0:
             raise ValidationError(f"{label} не может быть отрицательной")

@@ -2,15 +2,17 @@
    request, and the «Из расчёта» fallback with the project the operator names. The rest of `requestsApi` stays in api.ts. */
 import { api, type CalcImportPreview, type RequestRow } from "./api";
 import { pointLabel } from "./requestFormV2Logic";
+import { statusTone, type Tone } from "./statusTone";
 
-/** Chip keys of `GET /api/requests?preset=`, in the order of the chips. */
+/** Chip keys of `GET /api/requests?preset=`, in the order of the chips. Each chip is named with the words of the row
+    statuses it covers (`covers`, shown on hover) — one vocabulary for the list, the window, filters and Excel. */
 export const REQUEST_PRESETS = [
-  { key: "new", label: "Ждут переноса" },
-  { key: "in_work", label: "В работе" },
-  { key: "awaiting_invoice", label: "Ждут счёт" },
-  { key: "to_pay", label: "Ждут оплаты" },
-  { key: "done", label: "Выполнено" },
-  { key: "cancelled", label: "Отменено" },
+  { key: "new", label: "Ждут переноса", covers: "Не передана в закупку" },
+  { key: "in_work", label: "В закупке", covers: "В закупке: не начата, готова к запросу, в работе; ждёт счёта, ждёт оплаты, в пути" },
+  { key: "awaiting_invoice", label: "Ждут счёта", covers: "Ждёт счёта" },
+  { key: "to_pay", label: "Ждут оплаты", covers: "Ждёт оплаты" },
+  { key: "done", label: "Выполнены", covers: "Выполнена" },
+  { key: "cancelled", label: "Отменены", covers: "Отменена, отозвана" },
 ] as const;
 
 export type RequestPreset = (typeof REQUEST_PRESETS)[number]["key"];
@@ -130,4 +132,75 @@ export function plainNumber(value: string): string {
 export function isCustomerProject(value: string | null | undefined): boolean {
   const text = String(value ?? "").replace(/\s+/g, "").toUpperCase();
   return /^(?:[1-9]\d*(?:К[А-Я]?|МФ)(?:\.(?:[А-Я]{1,3}|[1-9]\d*))*\.?|П\d{4}-[1-9]\d*(?:\.[1-9]\d*)?)$/.test(text);
+}
+
+/* ── One vocabulary for a request's state (walk 21.12.2026, L21, checked on a copy of production) ──
+   The server keeps its words: the request's own status («Новый», «В работе», «Отменено») and, once handed over, the
+   statuses of its purchase lines («Новый», «Готов к запросу», «Жду счет» …) — the same «Новый» meant two things. The
+   screen says one thing per state, here only; the list, the window badge, filters and Excel read it from here. */
+
+const STAGE_WORDS: Record<string, string> = {
+  "Новый": "В закупке: не начата",
+  "Готов к запросу": "В закупке: готова к запросу",
+  "В работе": "В закупке: в работе",
+  "Согласование": "В закупке: на согласовании",
+  "Жду счет": "Ждёт счёта",
+  "Жду счёт": "Ждёт счёта",
+  "В оплату": "Ждёт оплаты",
+  "В пути": "В пути",
+  "Карантин": "На входном контроле",
+  "Готово": "Выполнена",
+  "Отменено": "Отменена",
+};
+
+export interface RequestStateWord {
+  /** what the row, the window and Excel say */
+  label: string;
+  tone: Tone;
+  /** the server's word it stands for (hover) */
+  word: string;
+}
+
+type StateRow = Pick<RequestListRow, "status" | "stage"> & { withdraw_reason?: string | null };
+
+/** Every state of the request, one per purchase line («Ждёт счёта», «В пути» for a split request). */
+export function requestStates(row: StateRow): RequestStateWord[] {
+  if (row.status === "Новый") return [{ label: "Не передана в закупку", tone: "warning", word: "Новый" }];
+  if (row.status === "Закрыто") return [{ label: "Выполнена", tone: "success", word: "Закрыто" }];
+  const parts = String(row.stage ?? "").split(" / ").map((part) => part.trim()).filter(Boolean);
+  if (row.status === "Отменено" && (!parts.length || parts.every((part) => part === "Отменено"))) {
+    return [row.withdraw_reason
+      ? { label: "Отозвана", tone: "neutral", word: "Отменено" }
+      : { label: "Отменена", tone: "neutral", word: "Отменено" }];
+  }
+  if (!parts.length) parts.push("Новый");
+  return parts.map((part) => ({ label: STAGE_WORDS[part] ?? part, tone: statusTone(part), word: part }));
+}
+
+/** The states as one text — filter, sorting, search and Excel. */
+export function requestStateText(row: StateRow): string {
+  return requestStates(row).map((state) => state.label).join(" / ");
+}
+
+/** Nothing moves any more: done, cancelled in purchasing, withdrawn. */
+export function requestClosed(row: StateRow): boolean {
+  return requestStates(row).every((state) => ["Выполнена", "Отменена", "Отозвана"].includes(state.label));
+}
+
+const DAY = 86_400_000;
+
+/** Priority as a person needs it: none for a closed request; «Просрочена · N дн.» once the deadline has passed (the
+    stored priority of an old request is always «Очень срочно» — it says nothing); else the live priority. */
+export function requestPriority(row: StateRow & Pick<RequestListRow, "priority" | "procurement_deadline">, today = new Date()):
+  { label: string; tone: Tone | null } {
+  if (requestClosed(row)) return { label: "—", tone: null };
+  const deadline = String(row.procurement_deadline ?? "").slice(0, 10);
+  const match = deadline.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (match) {
+    const due = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    const now = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+    const late = Math.round((now - due) / DAY);
+    if (late > 0) return { label: `Просрочена · ${late} дн.`, tone: "danger" };
+  }
+  return { label: row.priority || "—", tone: null };
 }

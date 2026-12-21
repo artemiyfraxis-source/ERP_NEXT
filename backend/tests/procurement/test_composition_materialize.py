@@ -61,7 +61,7 @@ def test_materialize_refuses_a_planned_date_before_the_deadline_before_the_datab
     before = _counts(db)
     result = client.post(BASE + "/materialize", json=payload)
     assert result.status_code == 422, result.text
-    assert "план. дата 19.11.2026 раньше срока закупки 20.11.2026" in result.json()["detail"]
+    assert "плановая дата 19.11.2026 раньше срока закупки 20.11.2026" in result.json()["detail"]
     assert _counts(db) == before
 
 

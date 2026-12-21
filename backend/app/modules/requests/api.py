@@ -473,7 +473,7 @@ def my_requests(
     Replaces the client-side name match over the latest 200 rows (NAV-1): filtered by the caller's
     own actor id, not a name match, and not capped to a fixed window.
     """
-    items, total = my_requests_use_case(principal.actor.id, limit, offset, uow_factory(), q)
+    items, total = my_requests_use_case(principal.actor.id, limit, offset, uow_factory(), q, stage_aggregate_of(stages))
     details_by_id = stages.details_for([item.id for item in items]) if stages is not None else {}
     reasons = _withdrawal_reasons(items, uow_factory)
     results = []

@@ -48,7 +48,7 @@ class RequestRepository(Protocol):
         """Every request of one project (by № ПРОЕКТА, ЦЕЛЬ or ОБОЗНАЧЕНИЕ, exact key), newest first."""
         ...
     def by_initiator(
-        self, actor_id: UUID, limit: int, offset: int, search: str = ""
+        self, actor_id: UUID, limit: int, offset: int, search: str = "", stages=None,
     ) -> Sequence[Request]:
         """RQ-MINE: server-side «Мои заявки», newest first, paginated."""
         ...
@@ -556,12 +556,14 @@ def recent_requests(limit: int, uow: UnitOfWork, search: str = "") -> list[Reque
 
 
 def my_requests(
-    actor_id: UUID, limit: int, offset: int, uow: UnitOfWork, search: str = ""
+    actor_id: UUID, limit: int, offset: int, uow: UnitOfWork, search: str = "", stages=None,
 ) -> tuple[list[Request], int]:
     """RQ-MINE: replaces the client-side name filter over the latest 200 rows."""
     search = search.strip()
     with uow:
-        items = list(uow.requests.by_initiator(actor_id, limit, offset, search))
+        # ``stages`` (Procurement's aggregate, `listing.stage_aggregate_of`): cancelled purchases sort last too (L21)
+        items = list(uow.requests.by_initiator(actor_id, limit, offset, search, stages) if stages is not None
+                     else uow.requests.by_initiator(actor_id, limit, offset, search))
         total = uow.requests.count_by_initiator(actor_id, search)
     return items, total
 

@@ -431,12 +431,22 @@ class SqlAlchemyRequestRepository:
         ]
 
     def by_initiator(
-        self, actor_id: UUID, limit: int, offset: int, search: str = ""
+        self, actor_id: UUID, limit: int, offset: int, search: str = "", stages=None,
     ) -> list[Request]:
+        """Newest first, the closed-without-result ones last (L21): withdrawn, and — with ``stages``, Procurement's
+        per-request aggregate as in `list_page` — those whose purchase lines were all cancelled."""
+        if stages is None:
+            last = case((RequestRow.status == "Отменено", 1), else_=0)
+            statement = select(RequestRow).where(RequestRow.actor_id == actor_id, *_search_filter(search))
+        else:
+            base = (select(RequestRow.id, RequestRow.status, stages.c.lines, stages.c.invoice, stages.c.pay,
+                           stages.c.open, stages.c.done)
+                    .outerjoin(stages, stages.c.request_id == RequestRow.id)
+                    .where(RequestRow.actor_id == actor_id, *_search_filter(search))).subquery()
+            last = case((_preset_conditions(base, True)["cancelled"], 1), else_=0)
+            statement = select(RequestRow).join(base, base.c.id == RequestRow.id)
         statement = (
-            select(RequestRow)
-            .where(RequestRow.actor_id == actor_id, *_search_filter(search))
-            .order_by(RequestRow.created_at.desc(), RequestRow.creation_index.desc())
+            statement.order_by(last, RequestRow.created_at.desc(), RequestRow.creation_index.desc())
             .limit(limit)
             .offset(offset)
         )
@@ -461,11 +471,14 @@ class SqlAlchemyRequestRepository:
         sums = [func.count().over().label("everything"), *(
             func.sum(case((condition, 1), else_=0)).over().label(f"n_{key}") for key, condition in conditions.items())]
         chosen = conditions[preset] if preset else literal(True)
+        # Cancelled and withdrawn requests last (walk 21.12.2026, L21): what still moves comes first.
         windowed = select(base.c.id, base.c.created_at, base.c.creation_index,
-                          case((chosen, 1), else_=0).label("chosen"), *sums).subquery()
+                          case((chosen, 1), else_=0).label("chosen"),
+                          case((conditions["cancelled"], 1), else_=0).label("last"), *sums).subquery()
         rows = self.session.execute(
             select(windowed).where(windowed.c.chosen == 1)
-            .order_by(windowed.c.created_at.desc(), windowed.c.creation_index, windowed.c.id).limit(limit).offset(offset)
+            .order_by(windowed.c.last, windowed.c.created_at.desc(), windowed.c.creation_index, windowed.c.id)
+            .limit(limit).offset(offset)
         ).all()
         if rows:
             everything = int(rows[0].everything)

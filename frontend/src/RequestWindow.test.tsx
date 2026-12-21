@@ -4,7 +4,7 @@ import { RequestsPage } from "./RequestsPage";
 import { RequestWindow, quantityText } from "./RequestWindow";
 import { auditDetails, auditEventName } from "./auditLabels";
 import type { Principal, RequestSchema } from "./api";
-import type { RequestListRow } from "./requestsApi";
+import { REQUEST_PRESETS, requestPriority, requestStateText, requestStates, type RequestListRow } from "./requestsApi";
 
 /* RQ-10 / RQ-13 / RQ-14 / RQ-19 (walk 21.12.2026): the request window and the lists that open it. */
 
@@ -164,10 +164,10 @@ describe("request window", () => {
 
   it("an old request with the planned date before the deadline: the field is marked and says what to fix", () => {
     render(<RequestWindow row={{ ...row, planned_date: "2026-12-20" }} schema={schema} canChange close={vi.fn()} onChanged={vi.fn()} />);
-    const planned = screen.getByLabelText(/План. дата/);
+    const planned = screen.getByLabelText(/Плановая дата/);
     expect(planned).toHaveAttribute("aria-invalid", "true");
     expect(planned).toHaveAccessibleDescription("Раньше срока закупки — поставьте 28.12.2026 или позже");
-    expect(screen.getByText("Заявка не сохранится, пока не исправлено: план. дата.")).toBeInTheDocument();
+    expect(screen.getByText("Заявка не сохранится, пока не исправлено: плановая дата.")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Кол-во/), { target: { value: "15" } });
     expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
     fireEvent.change(planned, { target: { value: "2027-01-04" } });
@@ -204,7 +204,13 @@ describe("request window", () => {
     const first = render(<RequestWindow row={{ ...row, status: "Отменено", stage: "Отменено", withdraw_reason: "Дубль" }} schema={schema} canChange close={close} onChanged={vi.fn()} />);
     expect(screen.getByText("Заявка отозвана: Дубль. Отозванную заявку вернуть нельзя — подайте новую.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Кол-во")).toBeDisabled();
+    // read only: values as text, dates in Russian, empty fields left out — no greyed-out inputs
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    const fields = within(screen.getByRole("dialog")).getByLabelText("Поля заявки");
+    expect(fields).toHaveTextContent("Кол-во1,5 м");
+    expect(fields).toHaveTextContent("Плановая дата04.01.2027");
+    expect(within(fields).queryByText("Артикул КД")).not.toBeInTheDocument();
+    expect(screen.getByText("Отозвана")).toHaveClass("status-chip");
     first.unmount();
 
     const second = render(<RequestWindow row={row} schema={schema} canChange={false} close={close} onChanged={vi.fn()} />);
@@ -215,7 +221,7 @@ describe("request window", () => {
     // An older API answer without `version`: nothing to save against — the window only shows.
     render(<RequestWindow row={{ ...row, version: undefined }} schema={null} canChange close={close} onChanged={vi.fn()} />);
     expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Ед. изм.")).toHaveValue("м");
+    expect(screen.getByLabelText("Поля заявки")).toHaveTextContent("Кол-во1,5 м");
   });
 
   it("closing an edited window asks before the changes are lost", async () => {
@@ -248,7 +254,7 @@ describe("request lists", () => {
     expect(screen.getByText("1,5")).toBeInTheDocument();
     expect(screen.getByText("0,000001")).toBeInTheDocument();
     expect(screen.queryByText("1.5 м")).not.toBeInTheDocument();
-    for (const title of ["Ед.", "Склад", "Срок", "Приоритет", "Закупщик", "Ожид."]) {
+    for (const title of ["№", "Ед.", "Склад", "Срок", "Приоритет", "Ожид. поставка"]) {
       expect(screen.getByRole("columnheader", { name: title })).toBeInTheDocument();
     }
     expect(screen.queryByRole("columnheader", { name: "Тип" })).not.toBeInTheDocument();
@@ -263,7 +269,8 @@ describe("request lists", () => {
     const button = await screen.findByRole("button", { name: "В закупку" });
     expect(button).not.toHaveClass("row-action");
     expect(screen.getAllByRole("button", { name: "В закупку" })).toHaveLength(1);
-    expect(screen.getByRole("status")).toHaveTextContent("1 новая заявка ещё не в закупке — закупщик увидит их после «В закупку».");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "1 заявка не передана в закупку — закупщик увидит их после «В закупку». Щелчок по строке — исправить или отозвать.");
   });
 
   it("«В закупку» in a row hands the request over without opening its window", async () => {
@@ -301,5 +308,71 @@ describe("request lists", () => {
       "requests.request_updated")).toContain("изменения: Кол-во: 1,5 → 15; Склад: ЦАР → ЖУК");
     expect(auditDetails({ legacy_id: "SM-1", reason: "Ошиблась проектом" }, "requests.request_withdrawn"))
       .toContain("причина: Ошиблась проектом");
+  });
+
+  it("one vocabulary: not handed over, the purchase stages and a withdrawal never share a word (L21, copy of production)", () => {
+    const state = (status: string, stage: string, extra = {}) => requestStateText({ status, stage, ...extra });
+    expect(state("Новый", "Новый")).toBe("Не передана в закупку");
+    expect(state("В работе", "Новый")).toBe("В закупке: не начата");
+    expect(state("В работе", "Готов к запросу")).toBe("В закупке: готова к запросу");
+    expect(state("В работе", "В работе")).toBe("В закупке: в работе");
+    expect(state("В работе", "Жду счет / В оплату")).toBe("Ждёт счёта / Ждёт оплаты");
+    expect(state("В работе", "В пути")).toBe("В пути");
+    expect(state("В работе", "Готово")).toBe("Выполнена");
+    expect(state("В работе", "Отменено")).toBe("Отменена");
+    expect(state("Отменено", "Отменено")).toBe("Отменена");
+    expect(state("Отменено", "Отменено", { withdraw_reason: "Дубль" })).toBe("Отозвана");
+    expect(requestStates({ status: "В работе", stage: "Жду счет" })[0].tone).toBe("warning");
+    // each chip is named with the words of the rows it covers
+    expect(REQUEST_PRESETS.map((item) => item.label)).toEqual(
+      ["Ждут переноса", "В закупке", "Ждут счёта", "Ждут оплаты", "Выполнены", "Отменены"]);
+    expect(REQUEST_PRESETS.find((item) => item.key === "awaiting_invoice")?.covers).toBe("Ждёт счёта");
+  });
+
+  it("priority: overdue says how late, a closed request has none, otherwise the live priority", () => {
+    const today = new Date(2026, 11, 22);
+    const base = { status: "В работе", stage: "Жду счет", priority: "Очень срочно" };
+    expect(requestPriority({ ...base, procurement_deadline: "2026-12-10" }, today)).toEqual({ label: "Просрочена · 12 дн.", tone: "danger" });
+    expect(requestPriority({ ...base, procurement_deadline: "2026-12-22" }, today)).toEqual({ label: "Очень срочно", tone: null });
+    expect(requestPriority({ ...base, stage: "Готово", procurement_deadline: "2026-01-01" }, today).label).toBe("—");
+    expect(requestPriority({ ...base, status: "Отменено", stage: "Отменено", procurement_deadline: "2026-01-01" }, today).label).toBe("—");
+  });
+
+  it("«Заявки» open on «В закупке» when nothing waits, else «Все»; an empty chip offers all (L21)", async () => {
+    const counts = { new: 0, in_work: 3, awaiting_invoice: 0, to_pay: 0, done: 0, cancelled: 0 };
+    const inWork = { ...row, status: "В работе", stage: "Новый" };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/requests/schema") return json(schema);
+      const preset = new URL(path, "http://x").searchParams.get("preset");
+      const rows = preset === "in_work" || !preset ? [inWork] : [];
+      return json({ requests: rows, total: rows.length, all: 3, counts, limit: 100, offset: 0 });
+    });
+    render(<RequestsPage principal={{ ...principal, permissions: { requests: "edit" } }} />);
+    expect(await screen.findByRole("button", { name: "В закупке · 3" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getAllByText("В закупке: не начата").some((element) => element.closest("td"))).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith("/api/requests?preset=in_work&limit=100&offset=0", expect.anything());
+    expect(screen.getByRole("button", { name: "В закупке · 3" })).toHaveAttribute("title", expect.stringContaining("не начата"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Ждут переноса · 0" }));
+    expect(await screen.findByText("Новых заявок нет — всё передано в закупку.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Показать все 3" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/requests?limit=100&offset=0", expect.anything()));
+  });
+
+  it("the window footer: «Отозвать заявку» far left in red, «В закупку» and «Сохранить» on the right; the final «Отозвать» is red", async () => {
+    const handOver = vi.fn().mockResolvedValue(undefined);
+    const close = vi.fn();
+    render(<RequestWindow row={row} schema={schema} canChange close={close} onChanged={vi.fn()} onHandoff={handOver} />);
+    const buttons = screen.getAllByRole("button").filter((button) => button.closest(".form-actions"));
+    expect(buttons.map((button) => button.textContent)).toEqual(["Отозвать заявку", "В закупку", "Сохранить"]);
+    expect(buttons[0]).toHaveClass("danger");
+    fireEvent.click(buttons[0]);
+    expect(within(await screen.findByRole("dialog", { name: "Отозвать заявку" })).getByRole("button", { name: "Отозвать" }))
+      .toHaveClass("primary", "danger");
+    fireEvent.click(screen.getByRole("button", { name: "Вернуться к заявке" }));
+    fireEvent.click(screen.getByRole("button", { name: "В закупку" }));
+    await waitFor(() => expect(handOver).toHaveBeenCalledWith(expect.objectContaining({ id: "r-1" })));
+    expect(close).toHaveBeenCalled();
   });
 });

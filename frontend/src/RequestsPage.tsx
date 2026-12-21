@@ -17,8 +17,8 @@ import { RequestFormV2 } from "./RequestFormV2";
 import { projectLabel, useInternalProjects } from "./internalProjects";
 import { projectFromDesignation } from "./projectNumber";
 import { usePurposeLabel } from "./purposeLabels";
-import { StatusChip } from "./StatusChip";
 import { ComboBox } from "./ComboBox";
+import type { Tone } from "./statusTone";
 import { formatDay as formatDate, formatNumber } from "./format";
 import { RequestWindow, quantityText } from "./RequestWindow";
 import { pointLabel } from "./requestFormV2Logic";
@@ -28,6 +28,9 @@ import {
   isCustomerProject,
   plainNumber,
   pointCode,
+  requestPriority,
+  requestStateText,
+  requestStates,
   requestsListApi,
   type RequestListPage,
   type RequestListRow,
@@ -112,9 +115,14 @@ function tsvToGrid(text: string): string[][] {
     .map((line) => line.split("\t"));
 }
 
-/* A split request carries the joined statuses of its procurement lines («Готово / В пути»). */
-function stageParts(stage: string | null | undefined): string[] {
-  return String(stage ?? "").split(" / ").map((part) => part.trim()).filter(Boolean);
+/* A state is text in its tone (it wraps, a chip would not): «В закупке: готова к запросу» on two lines at most. */
+const TONE_CLASS: Record<Tone, string> = {
+  success: "tone-ok", warning: "tone-warn", danger: "tone-danger", info: "tone-info", neutral: "tone-neutral",
+};
+
+/** Hover of a state: why a withdrawn request was withdrawn. */
+function stateTitle(row: RequestListRow): string | undefined {
+  return row.withdraw_reason ? `Отозвана: ${row.withdraw_reason}` : undefined;
 }
 
 /* NAV-1: «Оформить заявку» (view="create": the form only) and «Мои заявки» (view="mine": own rows) are separate
@@ -179,6 +187,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
   const [rows, setRows] = useState<RequestListRow[]>([]);
   // RQ-09: «Заявки» come a page at a time; the chips and the total are counted by the server over every request.
   const [listPreset, setListPreset] = useState<RequestPreset | "">("new");
+  const openingPreset = useRef(true);
   const [listPage, setListPage] = useState<Pick<RequestListPage, "total" | "all" | "counts"> | null>(null);
   const [listLoading, setListLoading] = useState(false);
   const [error, setError] = useState("");
@@ -254,6 +263,17 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     const [nextSchema, result] = loaded;
     setLoadError("");
     setSchema(nextSchema);
+    // L21 (copy of production: 0 of 408 waiting): the list opens on «Ждут переноса» only when there is something to
+    // hand over, else on «В закупке», else on «Все» — never «Ничего не найдено» over hundreds of requests.
+    if (result && openingPreset.current && !query) {
+      openingPreset.current = false;
+      const counts = result.counts;
+      if (preset === "new" && !result.requests.length && counts) {
+        const next: RequestPreset | "" = counts.in_work > 0 ? "in_work" : "";
+        setListPreset(next);
+        return reload(query, next);
+      }
+    }
     if (result) showListPage(result, 0);
     const point = nextSchema.delivery_points[0] || "";
     setCalcPurpose((current) => current || nextSchema.purposes.find((item) => item === "Обеспечение производства") || nextSchema.purposes[0] || "");
@@ -596,23 +616,37 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
      RQ-14 (21.12.2026): one value per cell — Назначение, Тип, Ед. are columns of their own; numbers in Russian.
      The default set fits 1536 px; everything else is under «Колонки» and in the request window (RQ-10). ── */
   const mine = view === "mine";
+  const today = new Date();
   const handoffButton = (row: RequestListRow) => (
     <button type="button" className="secondary small" disabled={busy}
       onClick={(event) => { event.stopPropagation(); void handoff([row.id]).catch(() => undefined); }}>В закупку</button>
   );
   const baseColumns: DataColumn<RequestListRow>[] = [
-    { key: "legacy_id", title: "ID", value: (row) => row.legacy_id, render: (row) => <strong>{row.legacy_id}</strong> },
-    { key: "stage", title: "Статус", value: (row) => row.stage, render: (row) => <span className="procurement-stages">{stageParts(row.stage).map((part, index) => <StatusChip key={`${part}-${index}`} status={part} />)}</span> },
-    { key: "designation", title: "Назначение", value: (row) => row.designation, filter: true, hidden: true },
+    { key: "legacy_id", title: "№", hint: "Номер заявки", value: (row) => row.legacy_id, render: (row) => <strong>{row.legacy_id}</strong> },
+    // L21 (copy of production): one vocabulary — «Не передана в закупку» / «В закупке: не начата» / «Ждёт счёта» …,
+    // never the server's «Новый» for two things (`requestStates`). A long state wraps inside its chip (1–2 lines).
+    {
+      key: "stage", title: "Статус", value: (row) => requestStateText(row), filter: true, wrap: true, width: 96, maxWidth: 112,
+      render: (row) => (
+        <span className="procurement-stages">
+          {requestStates(row).map((state, index) => (
+            <span key={`${state.word}-${index}`} className={TONE_CLASS[state.tone]} title={stateTitle(row)}>{state.label}</span>
+          ))}
+        </span>
+      ),
+    },
+    { key: "designation", title: "Номер назначения", value: (row) => row.designation, filter: true, hidden: true },
     // The request's date is in its ID (SM-20261221-41): the column is under «Колонки» to leave room for «Приоритет».
     { key: "created_at", title: "Дата запроса", value: (row) => formatDate(row.created_at), hidden: true },
-    { key: "initiator", title: "Инициатор", value: (row) => row.initiator, filter: true, hidden: mine },
-    { key: "name", title: "Наименование", value: (row) => row.name, wrap: true, grow: true, minWidth: 170 },
+    // L21: under «Колонки» in both lists so «Наименование» keeps ~320 px at 1536 (the window shows who filed it).
+    { key: "initiator", title: "Инициатор", value: (row) => row.initiator, filter: true, hidden: true },
+    // The name takes the free width and keeps rows of a dense list to 1–2 lines.
+    { key: "name", title: "Наименование", value: (row) => row.name, wrap: true, grow: true, minWidth: 300 },
     { key: "item_type", title: "Тип", value: (row) => row.item_type, filter: true, hidden: true },
     { key: "design_article", title: "Артикул КД", value: (row) => row.design_article ?? "", hidden: true },
-    { key: "purpose", title: "Назначение (база)", value: (row) => row.purpose, hidden: true },
+    { key: "purpose", title: "Назначение", value: (row) => row.purpose, hidden: true },
     // No «Цель» (owner, 16.10: «Убери „Цель закупки“») — the project, or the one the
-    // designation starts with; the purpose stays in the hidden «Назначение (база)».
+    // designation starts with; the purpose stays in the hidden «Назначение», its number in «Номер назначения».
     { key: "project_reference", title: "Проект", value: (row) => projectLabel(row.project_reference || projectFromDesignation(row.designation)), filter: true },
     {
       key: "quantity", title: "Кол-во", value: (row) => Number(row.quantity), render: (row) => quantityText(row.quantity),
@@ -630,7 +664,16 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     // RQ-08: the deadline next to the priority that follows it, in both lists.
     { key: "procurement_deadline", title: "Срок", hint: "Срок закупки", value: (row) => formatDate(row.procurement_deadline) },
     { key: "planned_date", title: "План. дата", value: (row) => formatDate(row.planned_date), hidden: true },
-    { key: "priority", title: "Приоритет", value: (row) => row.priority, filter: true },
+    // L21: an old request is always «Очень срочно» — overdue says how late; a closed one has no priority.
+    {
+      key: "priority", title: "Приоритет", value: (row) => requestPriority(row, today).label, filter: true, wrap: true, width: 88, maxWidth: 108,
+      render: (row) => {
+        const priority = requestPriority(row, today);
+        // «Просрочена» / «на 23 дн.» — two short lines instead of one broken at «·»
+        const [word, days] = priority.label.split(" · ");
+        return priority.tone ? <span className={TONE_CLASS[priority.tone]}>{days ? <>{word}<br />на {days}</> : word}</span> : priority.label;
+      },
+    },
     { key: "link", title: "Ссылка", value: (row) => row.link ?? "", render: (row) => (row.link ? <a href={row.link} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>ссылка</a> : ""), hidden: true },
     { key: "price_with_vat", title: "Цена с НДС", value: (row) => row.price_with_vat ?? "", render: (row) => formatNumber(row.price_with_vat, { digits: 2, minDigits: 2 }), exportValue: (row) => commaValue(row.price_with_vat), numeric: true, hidden: true },
     { key: "line_sum", title: "Сумма заявки", value: (row) => row.line_sum ?? "", render: (row) => formatNumber(row.line_sum, { digits: 2, minDigits: 2 }), exportValue: (row) => commaValue(row.line_sum), numeric: true, hidden: true },
@@ -638,10 +681,11 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
   ];
   const mineColumns: DataColumn<RequestListRow>[] = [
     ...baseColumns,
-    { key: "buyer", title: "Закупщик", value: (row) => row.buyer ?? "" },
+    // In the window; the list keeps the name readable at 1536 px.
+    { key: "buyer", title: "Закупщик", value: (row) => row.buyer ?? "", hidden: true },
     { key: "supplier", title: "Поставщик", value: (row) => row.supplier ?? "", wrap: true, hidden: true },
     { key: "order_number", title: "№ заказа", value: (row) => row.order_number ?? "", hidden: true },
-    { key: "expected_arrival", title: "Ожид.", hint: "Ожидаемая дата поступления", value: (row) => formatDate(row.expected_arrival) },
+    { key: "expected_arrival", title: "Ожид. поставка", hint: "Ожидаемая дата поступления", value: (row) => formatDate(row.expected_arrival), wrap: true, width: 84, maxWidth: 96 },
     { key: "procurement_sum", title: "Сумма", value: (row) => row.procurement_sum ?? "", render: (row) => formatNumber(row.procurement_sum, { digits: 2, minDigits: 2 }), exportValue: (row) => commaValue(row.procurement_sum), numeric: true, hidden: true },
     // RQ-13: «В закупку» always visible in the row of a new request, not only under the mouse.
     { key: "actions", title: "", value: () => "", export: false, render: (row) => (row.status === "Новый" ? handoffButton(row) : null) },
@@ -698,6 +742,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
       </button>
       {REQUEST_PRESETS.map((item) => (
         <button type="button" key={item.key} className={`calendar-chip${listPreset === item.key ? " active" : ""}`} aria-pressed={listPreset === item.key}
+          title={`Строки со статусом: ${item.covers}`}
           onClick={() => choosePreset(listPreset === item.key ? "" : item.key)}>
           {item.label} · {listPage && !loadError ? listPage.counts[item.key] ?? 0 : "—"}
         </button>
@@ -858,9 +903,9 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
             </div>
           ) : view === "mine" ? (
             <>
-            {waiting > 0 && <div className="warning-inline" role="status">
-              {waiting === 1 ? "1 новая заявка ещё не в закупке" : `Новых заявок не в закупке: ${waiting}`} — закупщик увидит их после «В закупку».
-            </div>}
+            {waiting > 0 ? <div className="warning-inline" role="status">
+              {waiting === 1 ? "1 заявка не передана в закупку" : `Не переданы в закупку: ${waiting}`} — закупщик увидит их после «В закупку». Щелчок по строке — исправить или отозвать.
+            </div> : mineRows.length > 0 && <p className="page-sub">Щелчок по строке открывает заявку.</p>}
             <DataTable
               rows={mineRows}
               columns={mineColumns}
@@ -888,7 +933,8 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
               {...serverSearch}
               chips={listChips}
               loading={listLoading && !rows.length}
-              emptyText={loadError ? "Список не загружен — нажмите «Повторить»." : "Ничего не найдено."}
+              emptyText={loadError ? "Список не загружен — нажмите «Повторить»."
+                : listPreset === "new" && !serverQuery ? "Новых заявок нет — всё передано в закупку." : "Ничего не найдено."}
               countText={(shown) => `Показано ${shown} из ${listPage?.total ?? rows.length}`}
               bulkActions={canHandoff ? [{
                 label: "Перенести в закупку",
@@ -900,12 +946,18 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
           {view === "mine" && mineRows.length < mineTotal && (
             <LoadMore busy={mineLoading} token={mineRows.length} onMore={() => void loadMine(mineRows.length)} />
           )}
+          {view === undefined && listPreset && listPage && !rows.length && !listLoading && !loadError && listPage.all > 0 && (
+            <div className="procurement-empty">
+              <button type="button" className="secondary small" onClick={() => choosePreset("")}>Показать все {listPage.all}</button>
+            </div>
+          )}
           {view === undefined && listPage && rows.length < listPage.total && (
             <LoadMore busy={listLoading} token={rows.length} onMore={() => void loadMoreRequests()} />
           )}
         </div>}
       </div>
-      {openRow && <RequestWindow key={openRow.id} row={openRow} schema={schema} canChange={canChange(openRow)} close={() => setOpenRow(null)} onChanged={requestChanged} />}
+      {openRow && <RequestWindow key={openRow.id} row={openRow} schema={schema} canChange={canChange(openRow)} close={() => setOpenRow(null)} onChanged={requestChanged}
+        onHandoff={mine || canHandoff ? (row) => handoff([row.id]) : undefined} />}
     </section>
   );
 }
