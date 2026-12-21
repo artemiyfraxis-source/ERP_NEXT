@@ -548,7 +548,7 @@ def _notify_norms(sessions: sessionmaker[Session], summary: str, now: datetime) 
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         publish_notification(uow.outbox, notification_requested(
             key=f"etk-norms:{now.isoformat()}", now=now, title="ЭТК: нормы времени из справочника операций",
-            body=summary, kind="techcard", audiences=(TECHNOLOGIST_AUDIENCE,)))
+            body=summary, kind="etk_norms", audiences=(TECHNOLOGIST_AUDIENCE,)))
         uow.commit()
 
 

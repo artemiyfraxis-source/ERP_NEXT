@@ -415,7 +415,7 @@ def _notices(sessions):
         rows = [row.payload for row in uow.session.scalars(query(OutboxMessageRow).where(
             OutboxMessageRow.topic == "notification.requested"))]
         uow.commit()
-    return [row for row in rows if row.get("type") == "techcard"]
+    return [row for row in rows if row.get("type") == "etk_norms"]
 
 
 def test_the_norm_cap_carries_the_rest_over_oldest_first_with_one_notice_per_run(base):
