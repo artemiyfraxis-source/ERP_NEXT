@@ -39,7 +39,7 @@ it("«1,5» is not turned into 15: pieces are refused with a message, nothing is
 it("reads «1,», «1 000» and «2,0» as whole numbers and posts the dotted text", async () => {
   render(<IntakeWindow rows={[row({ remaining: "5000", delivered: "5000" })]} blank close={vi.fn()} onDone={vi.fn()} />);
   type("1 000");
-  expect(screen.getByRole("button", { name: /Принять на склад · 1000 шт/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Принять на склад · 1.000 шт$/ })).toBeTruthy();
   type("2,0");
   accept();
   await waitFor(() => expect(posts).toHaveLength(1));
@@ -98,4 +98,26 @@ it("the rollback reason separates what is shipped (cannot come back) from what i
   expect(takenReason(38, 20, "шт")).toBe("Из акта 20 шт уже отгружено — отгруженное не вернуть, поэтому откатить эту приёмку нельзя (ещё 18 шт в отправках)");
   expect(takenReason(20, 25, "шт")).toContain("поэтому откатить эту приёмку нельзя");
   expect(takenReason(18, 0, "шт")).toBe("Из акта 18 шт уже в отправках — сначала верните их на склад");
+});
+
+it("INT-06: over the remainder with nothing handed over says «больше остатка заказа», no number on the button while a row is invalid", () => {
+  render(<IntakeWindow rows={[row({ remaining: "100", delivered: "0" })]} blank close={vi.fn()} onDone={vi.fn()} />);
+  type("100000");
+  accept();
+  expect(screen.getByText("больше остатка заказа: можно 100")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Принять на склад" })).toBeTruthy();
+  for (const bad of ["1,5", "-3"]) {
+    type(bad);
+    expect(screen.getByRole("button", { name: "Принять на склад" })).toBeTruthy();
+  }
+  type("7");
+  expect(screen.getByRole("button", { name: "Принять на склад · 7 шт" })).toBeTruthy();
+});
+
+it("INT-06: the limit is the order remainder even when the shop handed something over (handed 10, remainder 30, typed 31)", () => {
+  render(<IntakeWindow rows={[row({ remaining: "30", delivered: "10" })]} close={vi.fn()} onDone={vi.fn()} />);
+  type("31");
+  accept();
+  expect(screen.getByText("больше остатка заказа: можно 30")).toBeTruthy();
+  expect(screen.queryByText(/больше сданного/)).toBeNull();
 });
