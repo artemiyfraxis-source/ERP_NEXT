@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { LEGACY_BORDER, QcItemPanel, QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, vswrDefectText, vswrLine } from "./QcItemWindow";
+import { LEGACY_BORDER, QcItemPanel, QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, splitGaps, vswrDefectText, vswrLine } from "./QcItemWindow";
 import { productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
 import { qualityApi, type QcItemCard, type QcItemCheck } from "./qualityApi";
 import { setRightsPrincipal } from "./rights";
@@ -270,6 +270,8 @@ it("sends a length typed over the offered one and remembers it", async () => {
 it("does not carry a length over an item's own recorded value", async () => {
   vi.spyOn(qualityApi, "item").mockResolvedValue(card({ checks: card().checks.map((row) => (row.kind === "dimensions" ? { ...row, value: "498", result: "ok" as const } : row)) }));
   render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace lengths={{ "2:Размеры": "500" }} onChanged={vi.fn()} />);
+  // Решённая «Годно» строка рабочего места свёрнута в одну: «Изменить» открывает её с записанным значением.
+  fireEvent.click(await screen.findByRole("button", { name: "Изменить: Размеры" }));
   expect(await screen.findByLabelText("Замер «Размеры»")).toHaveValue("498");
   expect(screen.queryByRole("button", { name: /как у прошлого/ })).not.toBeInTheDocument();
 });
@@ -619,4 +621,34 @@ it("renders an old answer (no etk_unread, passport_reason, out_of_tolerance) wit
   const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
   expect(dialog.textContent).not.toMatch(/undefined|null|NaN/);
   expect(within(dialog).queryByText(/вне допуска/)).toBeNull();
+});
+
+// Ревью 22.12: шаги — «ещё N шагов», пропуски ЭТК — одной строкой, решённая «Годно» строка — одной строкой.
+it("folds long steps behind «ещё N шагов», lists the gaps of the ETK once and shows nothing of them in the steps", async () => {
+  expect(splitGaps(["Шаг", "Шаг три; глубина и усилие — не задано", "Шаг. критерии — не задано", "допуск — не задано"])).toEqual({
+    steps: ["Шаг", "Шаг три", "Шаг", "допуск — не задано"], gaps: ["глубина и усилие", "критерии"] });
+  const base = card();
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({ checks: base.checks.map((row) => row.kind === "visual"
+    ? { ...row, points: ["Шаг один", "Шаг два — критерий", "Шаг три; глубина — не задано", "Шаг четыре. критерии — не задано"] } : row) }));
+  render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace onChanged={vi.fn()} />);
+  expect(await screen.findByText("Шаг один")).toBeInTheDocument();
+  expect(screen.queryByText("Шаг два — критерий")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "ещё 3 шага" }));
+  expect(screen.getByText("Шаг два — критерий")).toBeInTheDocument();
+  expect(screen.getByText("Не задано в ЭТК: глубина; критерии")).toBeInTheDocument();
+  expect(screen.getByText("Шаг три")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "свернуть" }));
+  expect(screen.queryByText("Шаг два — критерий")).toBeNull();
+});
+
+it("collapses a check pressed «Годно» to one line with «Изменить», and keeps the unchecked ones with their buttons", async () => {
+  const base = card();
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({ checks: base.checks.map((row) => row.kind === "visual" ? { ...row, result: "ok" as const, checked_by: "Соколова Е." } : row) }));
+  render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace onChanged={vi.fn()} />);
+  expect(await screen.findByRole("button", { name: "Изменить: Внешний осмотр" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Годно: Внешний осмотр" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Годно: Размеры" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Годно: Маркировка" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Изменить: Внешний осмотр" }));
+  expect(screen.getByRole("button", { name: "Годно: Внешний осмотр" })).toHaveAttribute("aria-pressed", "true");
 });

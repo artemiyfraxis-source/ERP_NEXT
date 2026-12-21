@@ -62,7 +62,7 @@ it("shows the head, the facts line, the КБ list and a per-serial table without
   expect(within(dialog).getByText(/Срок отгрузки/)).toHaveTextContent("Срок отгрузки 12.12");
   expect(within(dialog).getByText(/Ждут ОТК/)).toHaveTextContent("Ждут ОТК 2");
   const kbs = within(dialog).getByRole("navigation", { name: "КБ проекта" });
-  expect(within(kbs).getByRole("button", { pressed: true })).toHaveTextContent("Контроль: КСВН каждое · норма КСВН ≤ 1,50");
+  expect(within(kbs).getByRole("button", { pressed: true })).toHaveTextContent("КСВН — у каждого изделия · норма КСВН ≤ 1,50");
   const grid = await table();
   expect(within(grid).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Номер", "Состояние", "КСВН", "Проверил", "Когда"]);
   const accepted = within(grid).getByRole("row", { name: /КБ4\.1/ });
@@ -395,7 +395,7 @@ it("does not open the batch files of a КБ whose ETK norm is not set or has no 
   await table();
   const button = screen.getByRole("button", { name: "Загрузить замеры…" });
   expect(button).toBeDisabled();
-  expect(button).toHaveAccessibleDescription("Замеры файлами партии не загружаются: норма КСВН в ЭТК не установлена (у 59K13o-1M4A4 нет КСВ в БД.КОАКС). Замер одного изделия — «Загрузить файл замера» в его карточке справа, решение за контролёром. Открыть ЭТК КБ4");
+  expect(button).toHaveAccessibleDescription("Норма КСВН в ЭТК не задана — замер по одному изделию · Открыть ЭТК КБ4 Замеры файлами партии не загружаются: норма КСВН в ЭТК не установлена (у 59K13o-1M4A4 нет КСВ в БД.КОАКС). Замер одного изделия — «Загрузить файл замера» в его карточке справа, решение за контролёром.");
   expect(screen.getByRole("link", { name: "Открыть ЭТК КБ4" })).toHaveAttribute("href", "?section=techcards&project=831%D0%9A.");
   fireEvent.click(button);
   expect(task).not.toHaveBeenCalled();
@@ -426,4 +426,28 @@ it("renders an old answer without the newer fields and prints no «undefined»",
   await table();
   const dialog = screen.getByRole("dialog", { name: "ОТК · проект 831К." });
   expect(dialog.textContent).not.toMatch(/undefined|null|NaN/);
+});
+
+// Ревью 22.12: «Принять партию · N из M» — N из ответа сервера; 0 — кнопка неактивна, причина рядом.
+it("shows «Принять партию · N из M» from the server's answer and disables it with the reason when nothing can be accepted", async () => {
+  const acceptCard = (blocked: Array<string | null>, extra: Record<string, unknown> = {}) => ({ task: { id: "t4" }, control_text: "", not_handed: 0, columns: [], defects: [],
+    items: blocked.map((reason, index) => ({ serial_id: `s${index}`, number: `${index}`, position: index, handed_at: null, values: {}, blocked: reason, suggest: null, missing: [] })), ...extra }) as never;
+  vi.spyOn(qualityApi, "getBatchAccept").mockResolvedValue(acceptCard([null, "КСВН 2,1 > 1,5"]));
+  show();
+  expect(await screen.findByRole("button", { name: "Принять партию · 1 из 2" })).toBeEnabled();
+});
+
+it("disables «Принять партию» with the reason when the server blocks every waiting item", async () => {
+  vi.spyOn(qualityApi, "getBatchAccept").mockResolvedValue({ task: { id: "t4" }, control_text: "", not_handed: 0, columns: [], defects: [],
+    items: [{ serial_id: "s3", number: "3", position: 3, handed_at: null, values: {}, blocked: "КСВН вне нормы", suggest: null, missing: [] }] } as never);
+  show();
+  const button = await screen.findByRole("button", { name: "Принять партию · 0 из 1" });
+  expect(button).toBeDisabled();
+  expect(button).toHaveAccessibleDescription(/принимать нечего/);
+});
+
+it("colours the КСВН value of a passed item green in the list", async () => {
+  show();
+  const grid = await table();
+  expect(within(within(grid).getByRole("row", { name: /КБ4\.1/ })).getByText("1,31").closest("td")).toHaveClass("tone-ok");
 });

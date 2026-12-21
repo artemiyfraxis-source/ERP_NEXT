@@ -7,7 +7,7 @@ import { projectLabel } from "./QcBoard";
 import { QcBatchAcceptWindow } from "./QcBatchAcceptWindow";
 import { QcBatchFilesWindow, etkHref, vswrFilesRefusal } from "./QcBatchFilesWindow";
 import { QcItemPanel } from "./QcItemWindow";
-import { qualityApi, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcTaskCard } from "./qualityApi";
+import { qualityApi, type QcBatchAcceptCard, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcTaskCard } from "./qualityApi";
 
 type SerialRow = QcTaskCard["items"][number];
 
@@ -59,7 +59,9 @@ export function controlText(kb: QcProjectKb): string {
   const norm = kb.vswr_mode === "unread" ? "КСВН: ЭТК не прочитана"
     : kb.vswr_mode !== "none" && kb.vswr_norm != null ? `норма КСВН ≤ ${num(kb.vswr_norm)}` : "";
   const control = kb.control || (kb.batch ? "партией" : "");
-  return [control ? `Контроль: ${control}` : "", norm].filter(Boolean).join(" · ");
+  // «КСВН каждое» читается как обрывок: говорим, у чего.
+  const controlLine = control === "КСВН каждое" ? "КСВН — у каждого изделия" : control ? `Контроль: ${control}` : "";
+  return [controlLine, norm].filter(Boolean).join(" · ");
 }
 
 /** КБ слева: номер, название, контроль и счётчики; выбранная — с полосой. */
@@ -106,7 +108,7 @@ function SerialTable({ kb, card, picked, onPick, focusKey = 0, suffix = false }:
         <td className="serial" title={item.factory_number || undefined}>{listNumber(item, kb.kb)}{suffix && <span className="muted tabular"> ({kb.task_number})</span>}
           {isSample(item, card.otk_control) && <span className="qcwp-mark" title="Образец выборки: его проверяет ОТК, остальные изделия партии принимаются по нему">образец</span>}</td>
         <td><span className={`qcb-tag ${tag.cls}`} title={tag.title}>{tag.label}</span></td>
-        {showVswr && <td className={`num tabular${over ? " tone-danger" : ""}`}>{item.vswr ? (over ? <b>{num(item.vswr.max_vswr)}</b> : num(item.vswr.max_vswr)) : <span className="qcb-zero">—</span>}</td>}
+        {showVswr && <td className={`num tabular${over || item.vswr?.verdict === "fail" ? " tone-danger" : item.vswr?.verdict === "pass" ? " tone-ok" : ""}`}>{item.vswr ? (over || item.vswr.verdict === "fail" ? <b>{num(item.vswr.max_vswr)}</b> : num(item.vswr.max_vswr)) : <span className="qcb-zero">—</span>}</td>}
         {showWho && <><td className="c-wide" title={item.inspector}>{item.inspector}</td><td className="tabular c-wide">{formatMoment(item.decided_at)}</td></>}
       </tr>;
     })}</tbody>
@@ -190,6 +192,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const [acceptTask, setAcceptTask] = useState("");
   const [filesTask, setFilesTask] = useState("");
   const [bump, setBump] = useState(0);
+  // «Принять партию · N из M»: N — изделия, которые сервер уже не отсеял (`blocked`); ответ не пришёл — только число ждущих.
+  const [acceptCard, setAcceptCard] = useState<{ taskId: string; card: QcBatchAcceptCard } | null>(null);
   const [scan, setScan] = useState("");
   const [scanNote, setScanNote] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -234,6 +238,13 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     return () => { live = false; };
   }, [kb?.task_id, signature, refresh, serialKb]);
 
+  const canBatch = Boolean(canQuality && kb && !kb.batch && kb.counts.waiting > 0);
+  useEffect(() => {
+    if (!kb || !canBatch) return;
+    let live = true;
+    qualityApi.getBatchAccept(kb.task_id).then((result) => { if (live && result && Array.isArray(result.items)) setAcceptCard({ taskId: kb.task_id, card: result }); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [kb?.task_id, signature, refresh, canBatch]);
   const card = kb && serialKb ? cards[kb.task_id] : undefined;
   const waitingBoxes = kb?.batch ? board.groups.filter((group) => group.kind === "batch" && group.task?.id === kb.task_id) : [];
   const history = kb?.batch ? (board.batch_history ?? []).filter((entry) => entry.task_id === kb.task_id)
@@ -328,6 +339,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   }
 
   const waiting = kb?.counts.waiting ?? 0;
+  const acceptable = acceptCard && acceptCard.taskId === kb?.task_id ? acceptCard.card : null;
+  const acceptN = acceptable ? acceptable.items.filter((item) => !item.blocked).length : null;
+  const acceptM = acceptable ? acceptable.items.length : waiting;
+  const acceptWhy = acceptN === 0 ? (acceptable?.etk_unread ? "принять нельзя: ЭТК не прочитана" : "принимать нечего: у всех ждущих изделий негодный замер") : "";
   // «Загрузить замеры…» — только КБ, чья ЭТК велит мерить КСВН («не проверять» — кнопки нет) и чья норма судит файл: без
   // нормы или без её полосы окно было тупиком (повторный обход 10.12.2026) — кнопка неактивна, причина и ссылка на ЭТК под ней.
   const vswrFiles = Boolean(canQuality && serialKb && kb && kb.vswr_mode !== "none");
@@ -366,11 +381,16 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
             </form>
             {vswrFiles && <button type="button" className="secondary" disabled={!card || Boolean(filesRefusal)} aria-describedby={filesRefusal ? "qcwp-files-why" : undefined}
               onClick={() => setFilesTask(kb.task_id)}>Загрузить замеры…</button>}
-            {canQuality && !kb.batch && waiting > 0 && <button type="button" className="secondary" onClick={() => setAcceptTask(kb.task_id)}>Принять партию · {waiting} шт</button>}
+            {canQuality && !kb.batch && waiting > 0 && <button type="button" className="secondary" disabled={acceptN === 0} aria-describedby={acceptWhy ? "qcwp-accept-why" : undefined}
+              onClick={() => setAcceptTask(kb.task_id)}>{acceptN != null ? `Принять партию · ${acceptN} из ${acceptM}` : `Принять партию · ${waiting} шт`}</button>}
+            {acceptWhy && <span className="qcwp-accept-why" id="qcwp-accept-why">{acceptWhy}</span>}
             <button type="button" className="link-button qcwp-task" onClick={() => onOpenTask(kb.task_id)}>Карточка задания {kb.kb}</button>
           </div>
-          {filesRefusal && <p className="warning-inline qcwp-files-why" id="qcwp-files-why">Замеры файлами партии не загружаются: {filesRefusal}. Замер одного изделия — «Загрузить файл замера» в его карточке справа, решение за контролёром.{" "}
-            <a className="link-button" href={etkHref(project.project)} target="_blank" rel="noopener">Открыть ЭТК {kb.kb}</a></p>}
+          {filesRefusal && <details className="warning-inline qcwp-files-why" id="qcwp-files-why">
+            <summary>{card?.norm && card.norm.status !== "ok" ? "Норма КСВН в ЭТК не задана" : "В норме КСВН нет полосы замера"} — замер по одному изделию ·{" "}
+              <a className="link-button" href={etkHref(project.project)} target="_blank" rel="noopener">Открыть ЭТК {kb.kb}</a></summary>
+            <p className="qcwp-why-detail">Замеры файлами партии не загружаются: {filesRefusal}. Замер одного изделия — «Загрузить файл замера» в его карточке справа, решение за контролёром.</p>
+          </details>}
           {scanNote && <p className="danger-text qcwp-scan-note" role="alert">{scanNote}</p>}
           <div className={`qcwp-split${kb.batch ? " qcwp-boxes" : ""}`}>
           <section className="qcwp-list" aria-label={`${kb.kb} ${kb.name}`}>
