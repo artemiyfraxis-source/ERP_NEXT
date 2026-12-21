@@ -255,8 +255,14 @@ from app.workflows.techcard_build import enrich_operation_norms, generator_numbe
 def _norm_refs(**rows: dict[str, str]) -> Refs:
     norms = tuple(MappingProxyType({"key": code.casefold(), "code": code, "name": "Пайка", "record_id": f"id-{code}",
                                     "tPrep": "", "tOp": "", "tMachine": "", **fields}) for code, fields in rows.items())
-    return Refs(snapshot=None, operation_norms=norms, archived_operations=("ins_tut_long",),
-                norm_edits=MappingProxyType({"id-SDR_X": {"tPrep": {"at": "2026-12-21T10:00:00", "by": "Иванов И."}}}))
+    reads = []
+
+    def reader(rows):
+        reads.append(sorted(rows))
+        return {"id-SDR_X": {"tPrep": {"at": "2026-12-21T10:00:00", "by": "Иванов И."}}}
+    refs = Refs(snapshot=None, operation_norms=norms, archived_operations=("ins_tut_long",), edit_reader=reader)
+    object.__setattr__(refs, "reads", reads)  # what the journal was asked for
+    return refs
 
 
 def _norm_config(*ops: dict, times: dict | None = None) -> dict:
@@ -275,12 +281,45 @@ def test_reference_norms_replace_untouched_stored_ones_as_the_form_writes_them()
         ("tPrep", "120", "1500", "Иванов И."), ("tMachine", "3", "3.5", "")]
     assert enrich_operation_norms(enriched, refs) == enriched  # refreshing: a re-run is the same config
     assert config["ops"][0]["tPrep"] == "120"  # the inputs are not touched
+    assert refs.reads == [["id-SDR_X"]]  # the journal: read once, only for the row whose norm differs
 
 
-@pytest.mark.parametrize("value, written", [("6,00", "6.00"), ("1 800", "1800"), ("1800", "1800"), ("10.50", "10.50"),
-                                            ("", ""), ("1,5,0", "1.5,0")])
+def test_the_journal_is_not_read_when_no_norm_differs():
+    refs = _norm_refs(SDR_X={"tPrep": "120"})
+    enrich_operation_norms(_norm_config({"opKey": "a", "templateId": "t", "opNum": "SDR_X", "tPrep": "120"}), refs)
+    assert refs.reads == []
+
+
+def test_a_linear_operation_takes_only_the_setup():
+    """«Погонная»: time per piece and machine time come from the nodes (`linearTiming`) — tOp / tMachine not brought."""
+    op = {"opKey": "cut", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "3.5", "tMachine": "3.5",
+          "linearTiming": {"rollSpeed": "3"}}
+    enriched = enrich_operation_norms(_norm_config(op), _norm_refs(SDR_X={"tPrep": "180", "tOp": "9", "tMachine": "9"}))
+    assert (enriched["ops"][0]["tPrep"], enriched["ops"][0]["tOp"], enriched["ops"][0]["tMachine"]) == ("180", "3.5", "3.5")
+    assert [item["field"] for item in enriched[NORM_UPDATES_KEY]] == ["tPrep"]
+
+
+def test_accepted_norms_are_applied_with_the_pass_off_and_on():
+    from app.workflows.techcard_build import accept_norms, apply_accepted_norms
+    config = _norm_config({"opKey": "a", "templateId": "t", "opNum": "SDR_X", "tPrep": "120", "tOp": "25"})
+    refs = _norm_refs(SDR_X={"tPrep": "150", "tOp": "25"})
+    document = {"build_config": enrich_operation_norms(config, refs)}
+    inputs = accept_norms(config, document)
+
+    assert apply_accepted_norms(inputs)["ops"][0]["tPrep"] == "150"  # the pass off: the issued norm stays
+    assert NORM_UPDATES_KEY not in enrich_operation_norms(apply_accepted_norms(inputs), refs)  # nothing new to bring
+    other = {**inputs, "ops": [{**inputs["ops"][0], "opNum": "SDR_Y"}]}  # the operation got another code: not its norm
+    assert apply_accepted_norms(other)["ops"][0]["tPrep"] == "120"
+
+
+NUMBERS = __import__("json").loads((ROOT.parent / "frontend" / "src" / "fixtures" / "opNormNumbers.json").read_text(
+    encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("value, written", NUMBERS)
 def test_a_reference_norm_is_written_as_the_generator_form_writes_it(value, written):
-    """`opRow` (`nt`: the first comma → point) and `canonNumber_`: a card built today and one refreshed today agree."""
+    """`opRow` (`nt`: the first comma → point) and `canonNumber_`: the same table pins the frontend
+    (`opNormNumbers.test.ts`) — a card built today and one refreshed today agree."""
     assert generator_number(value) == written
 
 

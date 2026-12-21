@@ -255,13 +255,14 @@ def test_parameters_by_russian_names_values_without_keys():
     old, new = _coax_pair()
     new["operations"][0]["fields"]["machine"] = {**new["operations"][0]["fields"]["machine"], "inventory": "ОБ.095"}
     new["operations"][0]["fields"]["futureKey"] = {"x": "7"}
+    new["operations"][0]["fields"]["markPhase"] = "cut"  # a machine word: not shown
 
     changes = {item["field"]: item for item in document_diff(old, new)}
 
     machine = changes["Параметры операции: станок"]
     assert "инв. № ОБ.094" in machine["old"] and "инв. № ОБ.095" in machine["new"]
     other = changes["Параметры операции: прочие параметры"]
-    assert (other["old"], other["new"]) == ("нет", "7")
+    assert (other["old"], other["new"]) == ("", "изменено: 2")
     for item in changes.values():
         assert "{" not in _shown(item) and "inventory" not in _shown(item) and "futureKey" not in _shown(item)
 
@@ -288,15 +289,27 @@ def test_a_removed_step_says_so():
     assert change["new"] == f"Шаг {len(old['operations'][0]['card']['steps'])}: убран"
 
 
-def test_the_time_norm_reads_in_units_and_a_setup_alone_is_a_change():
+def test_the_time_norm_reads_in_units():
     old, new = _coax_pair()
-    new["operations"][0]["times"] = {**new["operations"][0]["times"], "setup_seconds": "1500"}
+    new["operations"][0]["time"] = [{**new["operations"][0]["time"][0], "norm": "300"}]
 
     (change,) = document_diff(old, new)
 
     assert change["field"] == "Норма времени"
-    assert change["old"].startswith("подготовка 20 мин; на шт. 10,5 с; машинное 10,5 с; на партию ")
-    assert change["new"].startswith("подготовка 25 мин; ")
+    assert change["old"].startswith("подготовка 20 мин; на шт. 10,5 с; машинное 10,5 с; на партию 4 ч 13 мин 10 с")
+    assert change["new"].endswith("на партию 5 ч")
+
+
+def test_header_seconds_alone_count_only_where_a_reference_norm_was_brought():
+    """The old rule (per-batch rows) stays whenever no norm came from БД.ОП: an older builder's header is no revision."""
+    old, new = _coax_pair()
+    new["operations"][0]["times"] = {**new["operations"][0]["times"], "setup_seconds": "1500"}
+    assert document_diff(old, new) == []
+
+    note = {"opKey": new["operations"][0]["opKey"], "field": "tPrep", "new": "1500", "at": "", "by": ""}
+    new["build_config"] = {**new["build_config"], NORM_UPDATES_KEY: [note]}
+    (change,) = document_diff(old, new)
+    assert (change["old"], change["new"]) == ("подготовка 20 мин", "подготовка 25 мин — изменена в справочнике операций")
     # The same number written otherwise, or a side without the value (an older document), is no change.
     new["operations"][0]["times"] = {**old["operations"][0]["times"], "setup_seconds": "1200.00", "operation_seconds": "10.5"}
     assert document_diff(old, new) == []

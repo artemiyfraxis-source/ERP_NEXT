@@ -1,6 +1,7 @@
 """Who changed a БД.ОП time norm and when (`techcard_build._norm_edits`, the «why» of an ETK revision that brings the norm,
-walkthrough 21.12.2026): the query over `audit_events` on SQLite and, in CI (job migrations-pg, `ERP_TEST_POSTGRES_URL`),
-on PostgreSQL 16 — the JSON `details` of both edit events read the same, the last edit of a field wins."""
+walkthrough 21.12.2026): the queries over `audit_events` (filtered by the JSON `details` — record id, code) on SQLite and,
+in CI (job migrations-pg, `ERP_TEST_POSTGRES_URL`), on PostgreSQL 16. The edit that made the PRESENT value names who
+and when: a row edit, or a script's correction whose `new` is the present value; otherwise nobody."""
 
 from __future__ import annotations
 
@@ -67,24 +68,35 @@ def _event(event_type: str, at: datetime, who: str, details: dict) -> AuditEvent
                          actor_department="", occurred_at=at, details=details)
 
 
-def test_the_last_edit_of_each_norm_names_who_and_when(engine):
+def test_the_edit_that_made_the_present_norm_names_who_and_when(engine):
+    rows = {str(RECORD): {"code": "SDR_X", "tPrep": "1500", "tOp": "25,00", "tMachine": "3"},
+            str(OTHER): {"code": "SDR_Y", "tPrep": "120", "tOp": "7", "tMachine": "0"}}
     with Session(engine) as session:
         session.add_all([
             _event("references.tech_record_edited", datetime(2026, 12, 20, 9, tzinfo=UTC), "Петров П.",
                    {"record_id": str(RECORD), "tab": "op", "fields": ["Время подготовки, сек", "Название"]}),
-            _event("techcards.operation_record_edited", datetime(2026, 12, 21, 9, tzinfo=UTC), "Иванов И.",
-                   {"code": "SDR_X", "records": [str(RECORD)], "fields": ["tPrep"]}),
-            _event("references.tech_record_edited", datetime(2026, 12, 21, 8, tzinfo=UTC), "Сидоров С.",
+            # A script's correction that made the present value (1 500 = «1500») is the newest: it names the author.
+            _event("references.tech_record_value_corrected", datetime(2026, 12, 21, 9, tzinfo=UTC), "скрипт Сидоров",
+                   {"article": "SDR_X", "field": "Время подготовки, сек", "old": "1800", "new": "1 500", "reason": "акт"}),
+            _event("references.tech_record_edited", datetime(2026, 12, 21, 8, tzinfo=UTC), "Иванов И.",
                    {"record_id": str(RECORD), "tab": "op", "fields": ["Время Операции"]}),
-            _event("references.tech_record_edited", datetime(2026, 12, 21, 10, tzinfo=UTC), "Чужой",
-                   {"record_id": str(OTHER), "tab": "op", "fields": ["Время машины, сек/оп; сек/м"]}),
-            _event("references.tech_record_created", datetime(2026, 12, 21, 11, tzinfo=UTC), "Чужой",
-                   {"record_id": str(RECORD), "fields": ["Время подготовки, сек"]}),
+            # A newer correction to another value than the present one: who made the present one is not known.
+            _event("references.tech_record_value_corrected", datetime(2026, 12, 21, 10, tzinfo=UTC), "скрипт",
+                   {"article": "SDR_Y", "field": "Время подготовки, сек", "old": "100", "new": "130", "reason": ""}),
+            _event("references.tech_record_edited", datetime(2026, 12, 19, 10, tzinfo=UTC), "Раньше",
+                   {"record_id": str(OTHER), "tab": "op", "fields": ["Время подготовки, сек"]}),
+            # Another base's row with the same id field, another row, an event type that is not read.
+            _event("references.tech_record_edited", datetime(2026, 12, 21, 11, tzinfo=UTC), "Чужой",
+                   {"record_id": str(RECORD), "tab": "ter", "fields": ["Время машины, сек/оп; сек/м"]}),
+            _event("references.tech_record_edited", datetime(2026, 12, 21, 11, tzinfo=UTC), "Чужой",
+                   {"record_id": str(uuid4()), "tab": "op", "fields": ["Время машины, сек/оп; сек/м"]}),
+            _event("techcards.operation_record_edited", datetime(2026, 12, 21, 12, tzinfo=UTC), "Чужой",
+                   {"code": "SDR_X", "records": [str(RECORD)], "fields": ["tPrep"]}),
         ])
         session.commit()
-        found = _norm_edits(SimpleNamespace(session=session), {str(RECORD)})
+        found = _norm_edits(SimpleNamespace(session=session), rows)
 
     assert {field: (item["by"], item["at"][:10]) for field, item in found[str(RECORD)].items()} == {
-        "tPrep": ("Иванов И.", "2026-12-21"), "tOp": ("Сидоров С.", "2026-12-21")}
-    assert str(OTHER) not in found
-    assert _norm_edits(SimpleNamespace(), {str(RECORD)}) == {}  # no journal reachable: no «who», the norm still flows
+        "tPrep": ("скрипт Сидоров", "2026-12-21"), "tOp": ("Иванов И.", "2026-12-21")}
+    assert found.get(str(OTHER), {}) == {}
+    assert _norm_edits(SimpleNamespace(), rows) == {}  # no journal reachable: no «who», the norm still flows

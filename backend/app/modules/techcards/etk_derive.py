@@ -27,6 +27,7 @@ from functools import lru_cache
 import hashlib
 import inspect
 import json
+import re
 from types import ModuleType
 from typing import Any
 
@@ -343,6 +344,10 @@ PARAMS_FIELD = "Параметры операции"
 # (`techcard_build.enrich_operation_norms`): [{opKey, index, type, code, name, field, old, new, at, by}]. Owned by that
 # enricher, rebuilt every run; the journal reads it for «why», the generator's comparison ignores it.
 NORM_UPDATES_KEY = "operationNormsFromReference"
+# The norms a norm pass issued, kept in the card's `inputs` (written with the revision, `techcard_build.accept_norms`):
+# [{opKey, index, type, code, field, value}]. Every later derive starts from them — with the pass on or off — so an issued
+# norm never goes back to the stored one (review of #1536). The generator's comparison ignores it.
+ACCEPTED_NORMS_KEY = "operationNormsAccepted"
 NORM_WHY = "изменена в справочнике операций"
 _TIME_PARTS = (("setup_seconds", "tPrep", "подготовка"), ("operation_seconds", "tOp", "на шт."),
                ("machine_seconds", "tMachine", "машинное"))
@@ -474,20 +479,34 @@ _VALUE_LABELS = {
 }
 
 
+# Words the builder writes as values (`markPhase`): shown in Russian; any other Latin identifier («cut», «resolved») is a
+# machine word and is not shown.
+_VALUE_WORDS = {"install": "монтаж", "print": "печать"}
+_MACHINE_WORD = re.compile(r"[A-Za-z][A-Za-z_]*")
+
+
 def _param_value(value: object) -> str:
+    """A parameter's value in words: inner keys by their Russian names, an inner key without one and machine words left
+    out (never a bare key or an English word)."""
     if isinstance(value, bool):
         return "да" if value else "нет"
     if isinstance(value, Mapping):
         parts = []
         for key, item in value.items():
-            shown = _param_value(item)
+            label = _VALUE_LABELS.get(str(key))
+            shown = _param_value(item) if label else ""
             if shown:
-                label = _VALUE_LABELS.get(str(key))
-                parts.append(f"{label} {shown}" if label else shown)
+                parts.append(f"{label} {shown}")
         return ", ".join(parts)
     if isinstance(value, (list, tuple)):
         return "; ".join(part for part in (_param_value(item) for item in value) if part)
-    return "" if value is None else str(value).strip()
+    text_ = "" if value is None else str(value).strip()
+    if text_ in _VALUE_WORDS:
+        return _VALUE_WORDS[text_]
+    return "" if _MACHINE_WORD.fullmatch(text_) and text_ not in _LATIN_VALUES else text_
+
+
+_LATIN_VALUES = frozenset({"A", "B", "D1", "D2", "D3", "L1", "L2", "L3", "HEX", "SMA", "BNC", "TNC", "FAKRA", "HFM"})
 
 
 def _param_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[tuple[str, str, str]]:
@@ -495,20 +514,18 @@ def _param_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[tuple
     one «Параметры операции» line."""
     left, right = _other_fields(old), _other_fields(new)
     changes = []
-    other_old, other_new = [], []
+    others = 0
     for key in dict.fromkeys([*left, *right]):
-        before, after = _param_value(left.get(key)), _param_value(right.get(key))
         if _text(left.get(key)) == _text(right.get(key)):
             continue
         label = _PARAM_LABELS.get(str(key))
-        if label is None:
-            other_old.append(before)
-            other_new.append(after)
+        before, after = _param_value(left.get(key)), _param_value(right.get(key))
+        if label is None or before == after:
+            others += 1  # a key without a Russian name, or a change only in what is not shown
         else:
-            changes.append((f"{PARAMS_FIELD}: {label}", before, after))
-    if other_old or other_new:
-        changes.append((f"{PARAMS_FIELD}: прочие параметры", "; ".join(filter(None, other_old)) or "нет",
-                        "; ".join(filter(None, other_new)) or "нет"))
+            changes.append((f"{PARAMS_FIELD}: {label}", before or "нет", after or "нет"))
+    if others:
+        changes.append((f"{PARAMS_FIELD}: прочие параметры", "", f"изменено: {others}"))
     return changes or [(PARAMS_FIELD, "прежние", "изменены")]
 
 
@@ -550,6 +567,10 @@ def _update_of(op: Mapping[str, Any], updates: Sequence[Mapping[str, Any]], fiel
               and str(op.get("type") or "") == str(item.get("type") or "")):
             return item
     return None
+
+
+def _has_update(op: Mapping[str, Any], updates: Sequence[Mapping[str, Any]]) -> bool:
+    return any(_update_of(op, updates, source) is not None for _key, source, _name in _TIME_PARTS)
 
 
 def norm_why(item: Mapping[str, Any]) -> str:
@@ -650,7 +671,9 @@ def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, 
         for field, read in _FIELDS:
             left, right = read(op_old), read(op_new)
             if field == TIME_FIELD:
-                if left == right and not _times_differ(op_old, op_new):
+                # The header seconds alone count only where a reference norm was brought in (the norm pass): otherwise
+                # the rule is the old one — the per-batch rows (an older builder's header never issues a revision).
+                if left == right and not (_has_update(op_new, updates) and _times_differ(op_old, op_new)):
                     continue
                 if explained:
                     changes.extend(explained)
@@ -813,6 +836,7 @@ def comparable_document(document: Mapping[str, Any] | None) -> dict[str, Any]:
     if isinstance(config, dict):
         config.pop(FORM_STATE_KEY, None)
         config.pop(NORM_UPDATES_KEY, None)  # a refresh's note of reference norms: the norms themselves are compared
+        config.pop(ACCEPTED_NORMS_KEY, None)
     accepted = [{"key": normalized_key(item["key"]), "reason": item["reason"]} for item in accepted_warnings(document)]
     result.pop(ACCEPTED_KEY, None)
     if accepted:

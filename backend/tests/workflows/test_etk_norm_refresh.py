@@ -6,6 +6,7 @@ their stored times; the pass is off until `ETK_NORM_REFRESH=1` and can be run al
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime
 from uuid import uuid4
 
@@ -212,53 +213,161 @@ def test_merged_codes_are_not_repointed(base):
 
 
 
-# ── Golden: a card refreshed today shows the numbers of a card built today (real-shaped 713К.4 and 228К.20 configs) ──
+# ── Golden: a card refreshed today shows the numbers of a card built today by the real build path ──
 
 import json  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-from app.modules.techcards.etk_derive import NORM_UPDATES_KEY, derive  # noqa: E402
+from app.modules.techcards.etk_builder import build_etk  # noqa: E402
+from app.modules.techcards.etk_derive import ACCEPTED_NORMS_KEY, NORM_UPDATES_KEY, derive  # noqa: E402
+from app.modules.techcards.etk_live import stamp_templates  # noqa: E402
 from app.workflows.techcard_build import load_refs, with_technology  # noqa: E402
 from tests.workflows.test_etk_refresh import CARDS  # noqa: E402
 
 CONFIG_713 = json.loads((Path(__file__).resolve().parents[1] / "techcards" / "generator_713k4_config.json").read_text(
     encoding="utf-8"))
+# The form's number format, pinned against `canonNumber_` by the frontend test of the same table.
+NUMBERS = dict(json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "fixtures" / "opNormNumbers.json")
+                          .read_text(encoding="utf-8"))["cases"])
+
+
+def _form_number(raw: str) -> str:
+    assert raw in NUMBERS, f"добавьте «{raw}» в opNormNumbers.json (общая таблица с тестом формы)"
+    return NUMBERS[raw]
 
 
 def _built_today(sessions, config):
-    """The config as the generator form builds it now: every operation with a БД.ОП row takes its norms (`opRow`)."""
+    """The config as the generator form builds it now: every operation with a БД.ОП row takes the row's norms as the
+    form writes them (the shared table), the first row of a code as the form's list gives it."""
     refs = load_refs(lambda: SqlAlchemyReferencesUnitOfWork(sessions))
-    rows = {row["key"]: row for row in refs.operation_norms}
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        first: dict[str, dict] = {}
+        for row in uow.tech_operations.list(tab=TechOperationTab.OPERATION, query="", limit=5000):  # the form's request
+            first.setdefault(str(row.fields.get("opNumber") or "").strip().lower(), row.fields)
     config = deepcopy(config)
     config.setdefault("gen_state", {"v": 1, "S": {"times": {}}})
     for op in config["ops"]:
-        row = rows.get(str(op.get("opNum") or "").strip().casefold())
-        if row is not None:
-            op.update({name: generator_number(row[name]) for name in NORM_FIELDS})
+        fields = first.get(str(op.get("opNum") or "").strip().lower())
+        if fields is not None:
+            op.update({name: _form_number(str(fields.get(name) or "")) for name in NORM_FIELDS})
     return config, refs
 
 
-def _document(config, refs, norms):
+def _real_build(config, refs):
+    """The generator's «Создать» path (api: `with_technology` → `build_etk` → `stamp_templates`), no norm pass."""
+    return stamp_templates(build_etk(with_technology(config, refs=refs)[0], CARDS), CARDS)
+
+
+def _derived(config, refs, norms):
     document, conflicts = derive(config, None, lambda item: with_technology(item, refs=refs, norms=norms)[0], CARDS,
                                  operation_library_commit="lib", technology_source=dict(refs.snapshot))
     assert conflicts == [] and document is not None
     return document
 
 
-@pytest.mark.parametrize("source", [pytest.param(CONFIG_713, id="713К.4"), pytest.param(CONFIG, id="228К.20-коакс")])
-def test_built_today_and_refreshed_today_agree(base, source):
+def _golden(base, source) -> set[str]:
     today, refs = _built_today(base, source)
-    assert any(op.get("opNum") for op in today["ops"])
+    fresh = _real_build(today, refs)
     # Norms equal to the reference: the norm pass changes nothing at all.
-    assert _document(today, refs, norms=True) == _document(today, refs, norms=False)
+    assert _derived(today, refs, norms=True)["operations"] == fresh["operations"]
 
+    enriched_today = with_technology(today, refs=refs)[0]
     stale = deepcopy(today)
-    known = {row["key"] for row in refs.operation_norms}
-    for op in stale["ops"]:
-        if str(op.get("opNum") or "").casefold() in known and str(op.get("tPrep") or "").strip():
-            op["tPrep"] = "1"  # an older norm, stored when the card was issued
-    refreshed = _document(stale, refs, norms=True)
-    fresh = _document(today, refs, norms=False)
+    changed: set[str] = set()
+    for op, built in zip(stale["ops"], enriched_today["ops"]):
+        if str(op.get("opNum") or "").casefold() not in {row["key"] for row in refs.operation_norms}:
+            continue  # no БД.ОП row of the code: the stored norm stays (not the pass's business)
+        # «Погонная» operation: only the setup comes from the row (per piece and machine — from the nodes).
+        for name in ("tPrep",) if built.get("linearTiming") else NORM_FIELDS:
+            if str(op.get(name) or "").strip():
+                op[name] = "1"  # an older norm, stored when the card was issued
+                changed.add(name)
+    refreshed = _derived(stale, refs, norms=True)
     assert refreshed["build_config"].pop(NORM_UPDATES_KEY)
     assert refreshed["operations"] == fresh["operations"]
     assert etk_derive.document_diff(fresh, refreshed) == []
+    return changed
+
+
+@pytest.mark.parametrize("source", [pytest.param(CONFIG_713, id="713К.4"), pytest.param(CONFIG, id="228К.20-коакс")])
+def test_built_today_and_refreshed_today_agree(base, source):
+    assert _golden(base, source)
+
+
+def test_the_golden_covers_every_norm_field(base):
+    assert _golden(base, CONFIG_713) | _golden(base, CONFIG) == {"tPrep", "tOp", "tMachine"}
+
+
+# ── A norm pass is final: later runs without the pass never bring the stored norm back (review of #1536, blocker) ──
+
+def _pass(sessions):
+    _issued(sessions, _config())
+    _edit_norm(sessions, tPrep="150", tOp="30,00")
+    report = run_refresh(sessions, now=T3, everything=True, norms=True)
+    assert report.count("revised") == 1, report.text()
+    accepted = _row(sessions).inputs[ACCEPTED_NORMS_KEY]
+    assert {(item["opKey"], item["field"], item["value"]) for item in accepted} == {
+        ("coaxPinA", "tPrep", "150"), ("coaxPinB", "tPrep", "150"), ("coaxPinA", "tOp", "30.00"), ("coaxPinB", "tOp", "30.00")}
+
+
+@pytest.mark.parametrize("later", [
+    pytest.param({"norms": False}, id="без прохода норм"),
+    pytest.param({"norms": None}, id="флаг снят"),
+    pytest.param({"norms": True}, id="второй проход, справочник тот же"),
+    pytest.param({"only_norms": True}, id="только нормы"),
+])
+def test_after_a_norm_pass_later_runs_issue_nothing(base, monkeypatch, later):
+    monkeypatch.delenv(etk_refresh.NORMS_FLAG, raising=False)
+    _pass(base)
+    for _ in range(2):  # and once more: a run after the one after the pass
+        report = run_refresh(base, now=T3, everything=True, **later)
+        assert report.count("revised", "refreshed") == 0, report.text()
+    assert _row(base).revision == 2
+    assert _setup_seconds(_row(base).document) == ["150", "150"]
+
+
+def test_flag_on_then_off_then_on_issues_nothing_more(base, monkeypatch):
+    _pass(base)
+    for flag in ("", "1", "", "1"):
+        monkeypatch.setenv(etk_refresh.NORMS_FLAG, flag)
+        assert run_refresh(base, now=T3, everything=True).count("revised", "refreshed") == 0
+    assert _row(base).revision == 2
+
+
+def test_a_second_change_of_the_norm_starts_from_the_issued_one(base):
+    _pass(base)
+    _edit_norm(base, tPrep="180")
+    report = run_refresh(base, now=T3, everything=True, norms=True)
+    assert report.count("revised") == 1, report.text()
+    norms = [item for item in _revisions(base)[2].diff["changes"] if etk_derive.is_norm_change(item)]
+    assert {item["old"] for item in norms} == {"подготовка 2 мин 30 с"}
+    assert run_refresh(base, now=T3, everything=True, norms=False).count("revised") == 0
+
+
+# ── The old decision rule while no norm is brought (review point 2) ──
+
+def test_a_stored_header_from_an_older_builder_is_no_revision(base):
+    """A stored document whose header seconds differ from a fresh build only there (an older builder) → nothing, with
+    the norm pass off and on (no reference norm changed)."""
+    document = _derive(base, config=_config())
+    for op in document["operations"]:
+        op["times"] = {**op["times"], "setup_seconds": "7", "machine_seconds": "7"}
+    _store(base, document, inputs=_config())
+    assert run_refresh(base, now=T2, everything=True, norms=False).count("revised", "refreshed") == 0
+    assert run_refresh(base, now=T2, everything=True, norms=True).count("revised", "refreshed") == 0
+
+
+# ── Duplicate codes: the first row as the form's list gives it (review point 3) ──
+
+def test_a_duplicated_code_takes_the_first_row_of_the_forms_list(base):
+    from uuid import uuid4 as new_id
+    original = _norm_row(base)
+    with SqlAlchemyReferencesUnitOfWork(base) as uow:
+        uow.tech_operations.save(replace(original, id=new_id(), sort_key="я" + original.sort_key,
+                                         fields={**original.fields, "tPrep": "999", PREP_COLUMN: "999"}, mirror_key=""))
+        uow.commit()
+    _issued(base, _config())  # the stored 120 is the first row's: the second row (999) is not the form's
+    with SqlAlchemyReferencesUnitOfWork(base) as uow:
+        listed = [row.fields["tPrep"] for row in uow.tech_operations.list(tab=TechOperationTab.OPERATION, query="",
+                                                                          limit=5000) if row.fields.get("opNumber") == CODE]
+    assert listed[0] == "120" and "999" in listed

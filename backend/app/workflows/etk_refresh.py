@@ -63,7 +63,7 @@ from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.workflows import td_auto
-from app.workflows.techcard_build import Refs, load_refs, norms_checkable, with_technology
+from app.workflows.techcard_build import Refs, accept_norms, load_refs, norms_checkable, with_technology
 
 ENV_FLAG = "ETK_AUTO_REVISION"
 NORMS_FLAG = "ETK_NORM_REFRESH"
@@ -327,6 +327,12 @@ def evaluate(
             return None, None, CardResult(card.id, label, status, conflicts=tuple(hard))
         stamped = replace(card, derived_hash=new_hash, review_note=note, version=card.version + 1, updated_at=ctx.now)
         return stamped, None, CardResult(card.id, label, status, conflicts=tuple(hard))
+    # The norms this document brought from БД.ОП become the card's own (in its inputs, with the revision): every later
+    # run — the norm pass on or off — starts from them and never brings the stored ones back (review of #1536).
+    inputs = accept_norms(card.inputs, document)
+    if inputs != card.inputs:
+        card = replace(card, inputs=inputs)
+        new_hash = etk_derive.derived_hash(card.inputs, overrides, ctx.refs.stamp, versions, ctx.builder)
     if card.status is not TechcardStatus.ISSUED:
         updated = replace(card, document=document, derived_hash=new_hash, review_note=note,
                           version=card.version + 1, updated_at=ctx.now)
@@ -404,7 +410,7 @@ class Report:
         if self.norms:
             by_norms = sum(1 for item in self.cards if item.status in ("revised", "refreshed")
                            and any(etk_derive.is_norm_change(change) for change in item.changes))
-            lines.append(f"Нормы времени из справочника операций: меняются в {by_norms} картах; не сверялись "
+            lines.append(f"Нормы времени из справочника операций: меняются в {by_norms} картах; не сверялись в выданных "
                          f"(карта собрана до снимка формы генератора или вкладка «Ручная сборка» — время технолога не "
                          f"отличить от справочного) — {self.unchecked_norms}")
         else:
@@ -468,7 +474,8 @@ def run_refresh(
             templates = tuple(uow.operation_cards.list())
             stored = [card for card in uow.techcards.list() if card.inputs]
             card_ids = [card.id for card in stored]
-            report.unchecked_norms = sum(1 for card in stored if not norms_checkable(card.inputs)) if norms else 0
+            report.unchecked_norms = sum(1 for card in stored if card.status is TechcardStatus.ISSUED
+                                         and not norms_checkable(card.inputs)) if norms else 0
         if metadata is None:
             report.note = "Библиотека операционных карт не загружена — запросы остаются в очереди"
             return report
