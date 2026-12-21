@@ -107,3 +107,4 @@
 - [Crimp norm gap](crimp-norm-nearest-plus-10.md) — No norm for the section → nearest section +10 %, marked calculated
 - [Look at windows](coordinator-looks-at-every-window.md) — Coordinator judges every after-shot before merge
 - [Release look](release-look-opens-the-screens.md) — Open every tab that reads a changed field; API diff is not enough
+- [Server CI account](server-ci-account.md) — Fenced account runs CI and stands; no Claude on the server
