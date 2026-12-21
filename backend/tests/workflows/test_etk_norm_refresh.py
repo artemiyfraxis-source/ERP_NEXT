@@ -21,7 +21,7 @@ from app.workflows import etk_refresh
 from app.workflows.etk_refresh import run_refresh
 from app.workflows.techcard_build import NORM_FIELDS, generator_number
 from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
-from tests.workflows.test_etk_refresh import CONFIG, _derive, _revisions, _row, _set_depth, _store, base  # noqa: F401
+from tests.workflows.test_etk_refresh import T0, CONFIG, _derive, _revisions, _row, _set_depth, _store, base  # noqa: F401
 
 T2 = datetime(2026, 12, 21, 10, 0)
 T3 = datetime(2026, 12, 21, 11, 0)
@@ -222,6 +222,7 @@ from app.modules.techcards.etk_builder import build_etk  # noqa: E402
 from app.modules.techcards.etk_derive import ACCEPTED_NORMS_KEY, NORM_UPDATES_KEY, derive  # noqa: E402
 from app.modules.techcards.etk_live import stamp_templates  # noqa: E402
 from app.workflows.techcard_build import load_refs, with_technology  # noqa: E402
+from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork  # noqa: E402
 from tests.workflows.test_etk_refresh import CARDS  # noqa: E402
 
 CONFIG_713 = json.loads((Path(__file__).resolve().parents[1] / "techcards" / "generator_713k4_config.json").read_text(
@@ -275,7 +276,7 @@ def _golden(base, source) -> set[str]:
     stale = deepcopy(today)
     changed: set[str] = set()
     for op, built in zip(stale["ops"], enriched_today["ops"]):
-        if str(op.get("opNum") or "").casefold() not in {row["key"] for row in refs.operation_norms}:
+        if str(op.get("opNum") or "").strip() not in {row["key"] for row in refs.operation_norms}:
             continue  # no БД.ОП row of the code: the stored norm stays (not the pass's business)
         # «Погонная» operation: only the setup comes from the row (per piece and machine — from the nodes).
         for name in ("tPrep",) if built.get("linearTiming") else NORM_FIELDS:
@@ -371,3 +372,72 @@ def test_a_duplicated_code_takes_the_first_row_of_the_forms_list(base):
         listed = [row.fields["tPrep"] for row in uow.tech_operations.list(tab=TechOperationTab.OPERATION, query="",
                                                                           limit=5000) if row.fields.get("opNumber") == CODE]
     assert listed[0] == "120" and "999" in listed
+
+
+# ── With the pass off nothing new is written (review 2 of #1536) ──
+
+def test_the_pass_off_writes_nothing_on_a_card_stamped_before_it(base, monkeypatch):
+    from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork as References
+    monkeypatch.delenv(etk_refresh.NORMS_FLAG, raising=False)
+    _store(base, _derive(base, config=_config()), inputs=_config())
+    run_refresh(base, now=T2, everything=True)  # the stamp as this run computes it
+    stamped = _row(base)
+    # The formula before the norm pass: a Refs without the norm parts at all.
+    main_refs = replace(load_refs(lambda: References(base)), operation_norms=(), archived_operations=())
+    ours = load_refs(lambda: References(base))
+    assert ours.stamp == main_refs.stamp
+    # The stored stamp is the one main's formula gives: the next run with the pass off writes nothing at all.
+    report = run_refresh(base, now=T3, everything=True)
+    row = _row(base)
+    assert report.count("revised", "refreshed") == 0
+    assert (row.derived_hash, row.version) == (stamped.derived_hash, stamped.version)
+
+
+# ── The norm cap of a run, the carry-over and one notice per run (review 2 of #1536) ──
+
+def _cards(sessions, count):
+    from app.modules.techcards.project_cards import ProjectTechcard as Card
+    document = _derive(sessions, config=_config())
+    for number in range(count):
+        card = Card.create(project="228К.20", item_index=f"КБ{number + 1}", product_name="Коаксиальный кабель",
+                           source_calculation="", deadline=None, now=T0.replace(minute=number)).rebuild(document, T0)
+        card = replace(card.issue(T0), inputs=_config())
+        with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+            uow.techcards.save(card)
+            uow.commit()
+    assert run_refresh(sessions, now=T2, everything=True, norms=True).count("revised", "refreshed") == 0
+
+
+def _notices(sessions):
+    from app.shared.persistence import OutboxMessageRow
+    from sqlalchemy import select as query
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        rows = [row.payload for row in uow.session.scalars(query(OutboxMessageRow).where(
+            OutboxMessageRow.topic == "notification.requested"))]
+        uow.commit()
+    return [row for row in rows if row.get("type") == "techcard"]
+
+
+def test_the_norm_cap_carries_the_rest_over_oldest_first_with_one_notice_per_run(base):
+    from sqlalchemy import select as query
+    from app.modules.techcards.infrastructure import RefreshRequestRow
+    _cards(base, 3)
+    _edit_norm(base, tPrep="150")
+
+    first = run_refresh(base, now=T3, norms=True, norm_cap=2)
+    assert (first.count("revised"), first.count("deferred")) == (2, 1), first.text()
+    assert [item.label for item in first.cards if item.status == "deferred"] == ["228К.20 КБ3"]  # the newest waits
+    assert "Ждут следующего запуска (не больше 2 ревизий по нормам за запуск): 1" in first.text()
+    with SqlAlchemyTechcardsUnitOfWork(base) as uow:
+        assert uow.session.scalars(query(RefreshRequestRow).where(RefreshRequestRow.processed_at.is_(None))).first()
+        uow.commit()
+    (notice,) = _notices(base)
+    assert notice["recipient_audiences"] == "technologist"
+    assert "Ревизий выпущено: 2; ждут следующего запуска: 1." in notice["body"]
+    assert "подготовка 2 мин → подготовка 2 мин 30 с" in notice["body"] and "карт: 3" in notice["body"]
+
+    second = run_refresh(base, now=T3.replace(minute=5), norms=True, norm_cap=2)
+    assert (second.count("revised"), second.count("deferred")) == (1, 0), second.text()
+    assert len(_notices(base)) == 2  # one per run
+    third = run_refresh(base, now=T3.replace(minute=10), norms=True, norm_cap=2)
+    assert third.count("revised", "deferred") == 0 and len(_notices(base)) == 2  # nothing done — no notice

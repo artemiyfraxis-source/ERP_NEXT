@@ -77,12 +77,17 @@ def test_the_edit_that_made_the_present_norm_names_who_and_when(engine):
                    {"record_id": str(RECORD), "tab": "op", "fields": ["Время подготовки, сек", "Название"]}),
             # A script's correction that made the present value (1 500 = «1500») is the newest: it names the author.
             _event("references.tech_record_value_corrected", datetime(2026, 12, 21, 9, tzinfo=UTC), "скрипт Сидоров",
-                   {"article": "SDR_X", "field": "Время подготовки, сек", "old": "1800", "new": "1 500", "reason": "акт"}),
+                   {"tab": "op", "article": "SDR_X", "field": "Время подготовки, сек", "old": "1800", "new": "1 500",
+                    "reason": "акт"}),
+            # A terminal's correction whose article reads like the operation code: another base, never the operation's.
+            _event("references.tech_record_value_corrected", datetime(2026, 12, 21, 13, tzinfo=UTC), "скрипт ТЕР",
+                   {"tab": "ter", "article": "SDR_X", "field": "Время Операции", "old": "1", "new": "25,00", "reason": ""}),
             _event("references.tech_record_edited", datetime(2026, 12, 21, 8, tzinfo=UTC), "Иванов И.",
                    {"record_id": str(RECORD), "tab": "op", "fields": ["Время Операции"]}),
             # A newer correction to another value than the present one: who made the present one is not known.
             _event("references.tech_record_value_corrected", datetime(2026, 12, 21, 10, tzinfo=UTC), "скрипт",
-                   {"article": "SDR_Y", "field": "Время подготовки, сек", "old": "100", "new": "130", "reason": ""}),
+                   {"tab": "op", "article": "SDR_Y", "field": "Время подготовки, сек", "old": "100", "new": "130",
+                    "reason": ""}),
             _event("references.tech_record_edited", datetime(2026, 12, 19, 10, tzinfo=UTC), "Раньше",
                    {"record_id": str(OTHER), "tab": "op", "fields": ["Время подготовки, сек"]}),
             # Another base's row with the same id field, another row, an event type that is not read.

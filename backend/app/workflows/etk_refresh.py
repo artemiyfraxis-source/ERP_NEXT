@@ -61,12 +61,17 @@ from app.modules.techcards.project_cards import (
 )
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
+from app.shared.notifications import TECHNOLOGIST_AUDIENCE, notification_requested, publish_notification
 from app.shared.identity import Actor
 from app.workflows import td_auto
 from app.workflows.techcard_build import Refs, accept_norms, load_refs, norms_checkable, with_technology
 
 ENV_FLAG = "ETK_AUTO_REVISION"
 NORMS_FLAG = "ETK_NORM_REFRESH"
+# At most this many cards get a norm revision in one run (each also re-issues its ТД set, `td_auto.on_revision`): the
+# rest — oldest cards first — wait for the next run, their requests stay pending (review of #1536).
+NORMS_MAX_FLAG = "ETK_NORM_REFRESH_MAX"
+NORMS_MAX_DEFAULT = 20
 REASON_NORMS = "norms"  # the CLI name of the БД.ОП time norms reason
 ACTOR_NAME = "автоматическое обновление ЭТК"
 NOTE_PREFIX = REVIEW_NOTE_PREFIX
@@ -108,6 +113,13 @@ def auto_revision_enabled() -> bool:
 
 def norm_refresh_enabled() -> bool:
     return os.getenv(NORMS_FLAG, "").strip() == "1"
+
+
+def norm_refresh_cap() -> int:
+    try:
+        return max(0, int(os.getenv(NORMS_MAX_FLAG, "").strip() or NORMS_MAX_DEFAULT))
+    except ValueError:
+        return NORMS_MAX_DEFAULT
 
 
 # ── Triggers ──
@@ -156,7 +168,7 @@ def enqueue_builder_check(session: Session, now: datetime) -> None:
 class CardResult:
     card_id: UUID
     label: str
-    status: str  # revised | refreshed | unchanged | conflict | skipped | failed
+    status: str  # revised | refreshed | unchanged | conflict | skipped | failed | deferred (norm cap of the run)
     changes: tuple[dict[str, str], ...] = ()
     conflicts: tuple[dict[str, str], ...] = ()
     revision: int | None = None
@@ -168,6 +180,7 @@ class CardResult:
             "revised": "было бы выпущено" if self.revision is None else f"выпущена ревизия {self.revision}",
             "refreshed": "черновик обновлён", "unchanged": "без изменений", "conflict": "нужна проверка технолога",
             "skipped": "пропущена (правили во время запуска) — в следующий раз", "failed": "ошибка",
+            "deferred": "ревизия по нормам — в следующий запуск (предел запуска)",
         }[self.status]
         text_ = f"{self.label}: {head}"
         if self.changes:
@@ -389,6 +402,28 @@ class Report:
     skipped: int = 0
     norms: bool = False
     unchecked_norms: int = 0  # cards whose hand-typed times cannot be told from the reference's: norms not checked
+    norm_cap: int = NORMS_MAX_DEFAULT
+
+    def norm_summary(self) -> str:
+        """The technologist's notice of a run that brought norms: which norm changed and in how many cards, which cards
+        got a revision now, how many wait. '' — no norm was brought."""
+        issued = [item for item in self.cards if item.status in ("revised", "refreshed") and _by_norms(item)]
+        waiting = [item for item in self.cards if item.status == "deferred"]
+        if not issued and not waiting:
+            return ""
+        cards_by_norm: dict[str, set[str]] = {}
+        for item in (*issued, *waiting):
+            for change in item.changes:
+                if etk_derive.is_norm_change(change):
+                    norm = f"{change['label']}: {change['old']} → {change['new']}"
+                    cards_by_norm.setdefault(norm, set()).add(item.label)
+        lines = [f"Ревизий выпущено: {len(issued)}; ждут следующего запуска: {len(waiting)}.", "Что изменилось:"]
+        lines += [f"— {norm} — карт: {len(cards)}" for norm, cards in cards_by_norm.items()]
+        if issued:
+            lines.append("Выпущены сейчас: " + ", ".join(item.label for item in issued))
+        if waiting:
+            lines.append("Ждут: " + ", ".join(item.label for item in waiting))
+        return "\n".join(lines)
 
     def count(self, *statuses: str) -> int:
         return sum(1 for item in self.cards if item.status in statuses)
@@ -413,6 +448,9 @@ class Report:
             lines.append(f"Нормы времени из справочника операций: меняются в {by_norms} картах; не сверялись в выданных "
                          f"(карта собрана до снимка формы генератора или вкладка «Ручная сборка» — время технолога не "
                          f"отличить от справочного) — {self.unchecked_norms}")
+            if self.count("deferred"):
+                lines.append(f"Ждут следующего запуска (не больше {self.norm_cap} ревизий по нормам за запуск): "
+                             f"{self.count('deferred')}")
         else:
             lines.append("Нормы времени из справочника операций не сверялись (ETK_NORM_REFRESH не 1 или --skip-reason norms)")
         lines.append(
@@ -446,9 +484,13 @@ def single_runner(sessions: sessionmaker[Session]) -> Iterator[bool]:
         _PROCESS_LOCK.release()
 
 
+def _by_norms(result: CardResult) -> bool:
+    return any(etk_derive.is_norm_change(change) for change in result.changes)
+
+
 def run_refresh(
     sessions: sessionmaker[Session], *, now: datetime | None = None, dry_run: bool = False, everything: bool = False,
-    norms: bool | None = None, only_norms: bool = False,
+    norms: bool | None = None, only_norms: bool = False, norm_cap: int | None = None,
 ) -> Report:
     """One batch: every pending request, every card with `inputs`. `everything` — check the cards even without
     requests (a deploy with a changed builder). `norms` — bring the БД.ОП time norms (None — `ETK_NORM_REFRESH`);
@@ -457,7 +499,7 @@ def run_refresh(
     norms = norm_refresh_enabled() if norms is None else norms
     norms = norms or only_norms
     everything = everything or only_norms
-    report = Report(dry_run=dry_run, norms=norms)
+    report = Report(dry_run=dry_run, norms=norms, norm_cap=norm_refresh_cap() if norm_cap is None else norm_cap)
     with single_runner(sessions) as got:
         if not got:
             report.note = "Другое обновление уже идёт — этот запуск пропущен"
@@ -472,7 +514,8 @@ def run_refresh(
                 return report
             metadata = uow.operation_cards.metadata()
             templates = tuple(uow.operation_cards.list())
-            stored = [card for card in uow.techcards.list() if card.inputs]
+            # Oldest cards first, by a fixed order: the norm cap of a run takes the same cards every time.
+            stored = sorted((card for card in uow.techcards.list() if card.inputs), key=lambda card: (card.created_at, str(card.id)))
             card_ids = [card.id for card in stored]
             report.unchecked_norms = sum(1 for card in stored if card.status is TechcardStatus.ISSUED
                                          and not norms_checkable(card.inputs)) if norms else 0
@@ -485,10 +528,14 @@ def run_refresh(
             snapshot=dict(refs.snapshot) if refs.snapshot is not None else None, builder=etk_derive.builder_hash(),
             reason=REASON_REFERENCE if reasons & {REASON_REFERENCE, REASON_TEMPLATE} else REASON_BUILDER, now=now,
             norms=norms, only_norms=only_norms)
+        budget = [report.norm_cap]
         for card_id in card_ids:
-            report.cards.append(_refresh_one(sessions, card_id, ctx, dry_run))
+            report.cards.append(_refresh_one(sessions, card_id, ctx, dry_run, budget))
         report.skipped = report.count("skipped")
-        if not dry_run and not only_norms and request_ids and not report.skipped and not report.count("failed"):
+        if not dry_run and (summary := report.norm_summary()):
+            _notify_norms(sessions, summary, now)
+        if (not dry_run and not only_norms and request_ids and not report.skipped and not report.count("failed")
+                and not report.count("deferred")):
             with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
                 for row in uow.session.scalars(select(RefreshRequestRow).where(RefreshRequestRow.id.in_(request_ids))):
                     row.processed_at = now
@@ -496,13 +543,27 @@ def run_refresh(
     return report
 
 
-def _refresh_one(sessions: sessionmaker[Session], card_id: UUID, ctx: Context, dry_run: bool) -> CardResult:
+def _notify_norms(sessions: sessionmaker[Session], summary: str, now: datetime) -> None:
+    """ONE notice per run to the technologists: what the norm pass of this run did and what waits."""
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        publish_notification(uow.outbox, notification_requested(
+            key=f"etk-norms:{now.isoformat()}", now=now, title="ЭТК: нормы времени из справочника операций",
+            body=summary, kind="techcard", audiences=(TECHNOLOGIST_AUDIENCE,)))
+        uow.commit()
+
+
+def _refresh_one(sessions: sessionmaker[Session], card_id: UUID, ctx: Context, dry_run: bool,
+                 budget: list[int] | None = None) -> CardResult:
     try:
         with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
             card = uow.techcards.get(card_id)
             if card is None or not card.inputs or card.document is None:
                 return CardResult(card_id, str(card_id), "unchanged")
             updated, revision, result = evaluate(card, ctx, saved_sketches=tuple(uow.techcards.sketches(card.id)))
+            if budget is not None and result.status in ("revised", "refreshed") and _by_norms(result):
+                if budget[0] <= 0:  # the run's norm cap is reached: this card waits, nothing written
+                    return replace(result, status="deferred", revision=None)
+                budget[0] -= 1
             if dry_run:
                 return replace(result, revision=None)
             if updated is None:

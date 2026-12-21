@@ -21,6 +21,7 @@ The reference tables are read once per batch: `load_refs` → immutable `Refs`, 
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -106,6 +107,9 @@ class Refs:
     # from the journal only when a norm differs (`norm_edits`), never part of the stamp.
     operation_norms: tuple[Mapping[str, Any], ...] = ()
     archived_operations: tuple[str, ...] = ()
+    # Loaded for the norm pass (`load_refs(norms=True)`): only then the norms are part of the stamp — with the pass off the
+    # stamp is byte for byte the one before the pass existed, so no card is restamped by this code alone.
+    norms: bool = False
     edit_reader: Callable[[Mapping[str, Mapping[str, Any]]], Mapping[str, Mapping[str, Mapping[str, str]]]] | None = field(
         default=None, compare=False, repr=False)
     _edits: dict[str, Mapping[str, Mapping[str, str]]] = field(default_factory=dict, compare=False, repr=False)
@@ -134,8 +138,9 @@ class Refs:
             "coax_cards": [_card_stamp(card) for card in self.coax_cards],
             "equipment_models": self.equipment_models, "template_tools": self.template_tools,
             "heat_shrink": self.heat_shrink_rows,
-            "operation_norms": self.operation_norms, "archived_operations": self.archived_operations,
         }
+        if self.norms:
+            parts.update(operation_norms=self.operation_norms, archived_operations=self.archived_operations)
         for name, part in parts.items():
             digest.update(name.encode())
             digest.update(json.dumps(part, ensure_ascii=False, sort_keys=True, default=_plain).encode())
@@ -191,7 +196,7 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
         terminal_rows=terminal, gost_awg=MappingProxyType(dict(gost_awg)), equipment=equipment, operations=operations,
         gauges=gauges, hookups=hookups, wire_rows=wire_rows, coax_rows=coax_rows, dia_rows=dia_rows,
         coax_cards=coax_cards, equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows,
-        operation_norms=operation_norms, archived_operations=archived,
+        operation_norms=operation_norms, archived_operations=archived, norms=norms,
         edit_reader=(lambda rows: _read_norm_edits(references_factory, rows)) if norms else None,
     )
 
@@ -702,7 +707,8 @@ def enrich_equipment(
 # (норма не задана, «Погонная» трубка без нормы на штуку) и пустая норма справочника ничего не меняют.
 NORM_FIELDS = ("tPrep", "tOp", "tMachine")
 # The journal of БД.ОП row edits: a row edit (screen, operation card — `record_id`, `fields`) and a value corrected by a
-# maintenance script (`article` = the code, `field`, `old`, `new`).
+# maintenance script outside the app (`tab`, `article`, `field`, `old`, `new`; `article` is the record's article in ANY
+# base — only `tab` «op» rows, whose article is the operation code, are read).
 _EDITED = "references.tech_record_edited"
 _CORRECTED = "references.tech_record_value_corrected"
 
@@ -717,7 +723,7 @@ def _operation_norms(records: Iterable[Any]) -> tuple[Mapping[str, Any], ...]:
     for record in records:
         fields = record.fields
         code = str(fields.get("opNumber") or "").strip()
-        key = code.casefold()
+        key = code  # the code exactly, as `enrich_linear_timing` matches it: one rule for the nodes and the norms
         if not key or key in seen:
             continue
         seen.add(key)
@@ -767,7 +773,8 @@ def _norm_edits(uow: Any, rows: Mapping[str, Mapping[str, Any]]) -> Mapping[str,
     by_code = {str(row["code"]): record_id for record_id, row in rows.items()}
     corrected = session.execute(
         select(AuditEventRow.details, AuditEventRow.occurred_at, AuditEventRow.actor_name)
-        .where(AuditEventRow.event_type == _CORRECTED, AuditEventRow.details["article"].as_string().in_(list(by_code))))
+        .where(AuditEventRow.event_type == _CORRECTED, AuditEventRow.details["tab"].as_string() == TechOperationTab.OPERATION.value,
+               AuditEventRow.details["article"].as_string().in_(list(by_code))))
     for details, occurred_at, actor_name in corrected:
         if not isinstance(details, Mapping) or (field_name := _norm_field(details.get("field"))) is None:
             continue
@@ -835,27 +842,36 @@ def _typed_by_hand(op: Mapping[str, Any], own: Mapping[str, Any], op_keys: set[s
                and _same_times(op, item) for key, item in own.items())
 
 
-def _same_operation(op: Mapping[str, Any], item: Mapping[str, Any], index: int) -> bool:
-    """A noted norm belongs to this operation of the config: by the generator's opKey, else by its place and type; and
-    the operation still has the code the norm came from."""
-    if str(op.get("opNum") or "").strip().casefold() != str(item.get("code") or "").strip().casefold():
+def _same_operation(op: Mapping[str, Any], item: Mapping[str, Any], index: int, twins: Counter) -> bool:
+    """A noted norm belongs to this operation of the config: by the generator's opKey; without one by its place and
+    type — and only while no other operation of the config has the same code and type (reordered twins could be taken
+    for each other: then the norm is not applied, the reference gives it again). The operation still has the code."""
+    code = str(op.get("opNum") or "").strip()
+    if code != str(item.get("code") or "").strip():
         return False
     if op.get("opKey") and item.get("opKey"):
         return str(op["opKey"]) == str(item["opKey"])
+    if twins[(code, str(op.get("type") or ""))] > 1:
+        return False
     return index == item.get("index") and str(op.get("type") or "") == str(item.get("type") or "")
 
 
 def apply_accepted_norms(config: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The config whose operations hold the norms a norm pass issued (`ACCEPTED_NORMS_KEY`); no such key — as given."""
+    """The config whose operations hold the norms a norm pass issued (`ACCEPTED_NORMS_KEY`); no such key — as given. A
+    time the technologist typed in the form (`_typed_by_hand`) wins over an issued norm."""
     accepted = config.get(ACCEPTED_NORMS_KEY) if isinstance(config, Mapping) else None
     if not accepted:
         return config
     result = deepcopy(dict(config))
+    ops = [op for op in result.get("ops") or [] if isinstance(op, dict)]
+    own = manual_times(result) or {}
+    op_keys = {str(op.get("opKey")) for op in ops if op.get("opKey")}
+    twins = Counter((str(op.get("opNum") or "").strip(), str(op.get("type") or "")) for op in ops if not op.get("opKey"))
     for index, op in enumerate(result.get("ops") or []):
-        if not isinstance(op, dict):
+        if not isinstance(op, dict) or _typed_by_hand(op, own, op_keys):
             continue
         for item in accepted:
-            if isinstance(item, Mapping) and item.get("field") in NORM_FIELDS and _same_operation(op, item, index):
+            if isinstance(item, Mapping) and item.get("field") in NORM_FIELDS and _same_operation(op, item, index, twins):
                 op[str(item["field"])] = str(item.get("value") or "")
     return result
 
@@ -893,10 +909,7 @@ def enrich_operation_norms(config: Mapping[str, Any], refs: Refs) -> dict[str, A
     so a second run gives the same config. Not touched: a card without the form snapshot, the «Ручная сборка» tab, a time
     typed by hand, an archived code, a code БД.ОП no longer has, an empty stored time, an empty reference norm, a
     number equal to the stored one written otherwise («6.00» / «6»)."""
-    enriched = deepcopy(dict(config))
-    # A re-run keeps the notes of the norms it already brought (the operation holds the reference's norm): idempotent.
-    earlier = {(item.get("index"), item.get("field")): item for item in enriched.pop(NORM_UPDATES_KEY, None) or []
-               if isinstance(item, Mapping)}
+    enriched = _without_norm_updates(deepcopy(dict(config)))
     if not norms_checkable(enriched):
         return enriched
     own = manual_times(enriched) or {}
@@ -909,7 +922,7 @@ def enrich_operation_norms(config: Mapping[str, Any], refs: Refs) -> dict[str, A
         if not isinstance(op, dict):
             continue
         code = str(op.get("opNum") or "").strip()
-        row = rows.get(code.casefold()) if code else None
+        row = rows.get(code) if code else None
         if row is None or archive_key(code) in archived or _typed_by_hand(op, own, op_keys):
             continue
         # «Погонная» operation: the time per piece and the machine time come from the nodes (`linearTiming`, refreshed by
@@ -919,9 +932,6 @@ def enrich_operation_norms(config: Mapping[str, Any], refs: Refs) -> dict[str, A
             stored, given = op.get(name), generator_number(row.get(name))
             before, after = _number_of(stored), _number_of(given)
             if before is None or after is None or before == after:
-                note = earlier.get((index, name))
-                if note is not None and before is not None and before == after == _number_of(note.get("new")):
-                    updates.append(dict(note))
                 continue
             op[name] = given
             updates.append({"opKey": str(op.get("opKey") or ""), "index": index, "type": str(op.get("type") or ""),
