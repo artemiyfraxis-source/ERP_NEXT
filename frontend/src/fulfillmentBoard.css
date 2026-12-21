@@ -276,6 +276,7 @@
   .kit-grid tr.kit-row td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted-foreground); }
   .kit-grid .kit-unit-inline { display: inline; }
   .kit-grid tr.detail td { display: block; padding: 8px; }
+  .kit-grid tr.detail .kit-detail { position: static; width: auto; padding: 0; }
 }
 /* КБ столбцами с цветом состояния (владелец 10.12.2026: «все КБ видеть … вместо текстового — цветное»). Ячейка КБ — сколько
    ей нужно на фоне её состояния; легенда — у поля скана. Место и позиция закреплены слева, «Берём» и «⋯» — справа: при 18–30
@@ -293,6 +294,9 @@
 .kit-table { --kit-chk: 32px; --kit-place: 104px; --kit-act: 40px; }
 .kit-table > .table-wrap { overflow: auto; max-height: max(280px, calc(var(--pw-max-h) - 330px)); overscroll-behavior: contain; }
 .kit-grid { border-collapse: separate; border-spacing: 0; }
+/* Раскрытый под строкой блок: прижат к левому краю рамки и ровно шириной видимой части (--kit-detail-width ставит KitTable). */
+.kit-grid tr.detail > td { padding: 0; }
+.kit-grid .kit-detail { position: sticky; left: 0; box-sizing: border-box; width: var(--kit-detail-width, 100%); max-width: 100%; padding: 8px 12px; }
 .kit-grid td { background: var(--card); }
 .kit-grid th.chk, .kit-grid td.chk, .kit-grid .kit-place, .kit-grid th.kit-name, .kit-grid td.kit-name,
 .kit-grid th.kit-take, .kit-grid td.kit-take, .kit-grid th.kit-act, .kit-grid td.kit-act { position: sticky; z-index: 1; }

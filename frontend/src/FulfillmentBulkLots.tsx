@@ -5,7 +5,7 @@ import { api, ApiError, failureText, type FulfillmentCandidate, type Fulfillment
 import { matchesWords } from "./DataTable";
 import { closedLine, fifoOrder, fifoPick, positionKey } from "./FulfillmentPage";
 import { matchText } from "./stockCandidates";
-import { unitConflict } from "./format";
+import { formatQty, unitConflict } from "./format";
 
 /* Комплектация: «ГРН на все КБ» и «Есть, не заведено» (owner 05.10.2026). One position of a project is closed for every
    КБ at once: the person ticks several lots, the server spreads them over the КБ in natural order, lots by ГРН (FIFO).
@@ -168,22 +168,22 @@ export function BulkLotsPanel({ project, position, versionKey, busy, run, onClos
     {lots !== null && <>
       <input className="search" type="search" aria-label={`Поиск партий для ${position.name}`} placeholder="поиск: вилка usb · 3B4 · ГРН-2026 …" value={query} onChange={(event) => setQuery(event.target.value)} />
       {!found.length && !held.length && <div className="empty">{lots.length ? `По запросу ничего нет. Сотри слова — покажется весь склад (${lots.length} строк).` : "На складе нет ни одной строки с остатком."}</div>}
-      {(found.length > 0 || held.length > 0) && <table className="grid wide"><thead><tr><th /><th>Наименование</th><th>ГРН</th><th className="num">Доступно</th></tr></thead><tbody>
+      {(found.length > 0 || held.length > 0) && <table className="grid lot-grid"><thead><tr><th /><th>Наименование</th><th>ГРН</th><th className="num">Доступно</th></tr></thead><tbody>
         {found.slice(0, 200).map((lot) => { const other = unitConflict(lot.unit, position.unit); return <tr key={lot.id} className={other ? "lot-other-unit" : undefined}>
           <td><input type="checkbox" aria-label={`ГРН ${lot.grn}`} checked={chosen.includes(lot.id) && !other} disabled={other} title={other ? `Партия в ${lot.unit}, потребность в ${position.unit}` : undefined} onChange={() => toggle(lot.id)} /></td>
           <td className="text"><strong>{lot.article || "—"}</strong> <span>{lot.name}</span><small>{lot.storage_location || "без места"}</small>{offered.has(lot.id) && <small className="cand-tag">возможно есть · {matchText(offered.get(lot.id)!.candidate)}</small>}</td>
           <td>{lot.grn}<small>{lot.warehouse}{lot.package ? ` · пакет ${lot.package}` : ""}</small></td>
-          <td className="num">{lot.available} {lot.unit}{other && <small>другая единица</small>}</td>
+          <td className="num lot-avail">{formatQty(lot.available, lot.unit)}{other && <small>другая единица</small>}</td>
         </tr>; })}
         {held.slice(0, 50).map((lot) => <tr key={lot.id} className="lot-held">
           <td><input type="checkbox" aria-label={`ГРН ${lot.grn} в резерве`} disabled /></td>
           <td className="text"><strong>{lot.article || "—"}</strong> <span>{lot.name}</span><small>{lot.storage_location || "без места"}</small><small className="cand-tag">в резерве: {lot.held_by || "комплектация"}</small></td>
           <td>{lot.grn}<small>{lot.warehouse}{lot.package ? ` · пакет ${lot.package}` : ""}</small></td>
-          <td className="num">0 {lot.unit}<small>резерв {lot.reserved}</small></td>
+          <td className="num lot-avail">{formatQty(0, lot.unit)}<small>резерв {formatQty(lot.reserved)}</small></td>
         </tr>)}
       </tbody></table>}
       {found.length > 200 && <p className="page-sub">Показаны первые 200 из {found.length} — уточни поиск.</p>}
-      {selected.length > 0 && <table className="grid wide" aria-label="Предварительная раскладка"><caption>Предварительно, окончательно разложит сервер</caption>
+      {selected.length > 0 && <table className="grid lot-grid" aria-label="Предварительная раскладка"><caption>Предварительно, окончательно разложит сервер</caption>
         <thead><tr><th>КБ</th><th className="num">Нужно</th><th>ГРН</th><th className="num">Не хватает</th></tr></thead><tbody>
           {preview.map((row) => <tr key={row.kb.request.id}>
             <td>{row.kb.label}</td><td className="num">{round(row.kb.remaining)} {position.unit}</td>

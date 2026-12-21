@@ -363,6 +363,15 @@ it("«Весь заказ»: «Выбрать…» on a lookalike opens the pick
   const rows = within(picker).getAllByRole("row").slice(1);
   expect(rows[0]).toHaveTextContent("FRX.26.0000012");
   expect(rows[0]).toHaveTextContent("найдено для строки");
+  // Блок под строкой лежит в видимой ширине рамки таблицы и пересчитывается при её изменении (иначе «Доступно» и кнопки уезжают за край).
+  const detail = picker.closest(".kit-detail") as HTMLElement;
+  expect(detail).not.toBeNull();
+  const box = detail.closest(".table-wrap") as HTMLElement;
+  expect(box.style.getPropertyValue("--kit-detail-width")).toBe(`${box.clientWidth}px`);
+  Object.defineProperty(box, "clientWidth", { configurable: true, value: 777 });
+  window.dispatchEvent(new Event("resize"));
+  await waitFor(() => expect(box.style.getPropertyValue("--kit-detail-width")).toBe("777px"));
+  expect(within(picker).getByRole("columnheader", { name: "Доступно" })).toBeInTheDocument();
 });
 
 it("a single КБ tab keeps its rows per line (the request card), not the merged rows", async () => {
