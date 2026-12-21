@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TechOperationRecord } from "./api";
-import { applicatorTokens, crimpLines, groupModels, servedBy, servedUnits, inventoryOrder, inventoryRange, invOf, operationField, operationsOfModel, parseInventory, typeOf } from "./equipmentModel";
+import { applicatorTokens, baseLabel, crimpLines, groupModels, servedBy, servedUnits, inventoryOrder, inventoryRange, invOf, operationField, operationsOfModel, parseInventory, typeOf } from "./equipmentModel";
 
 const unit = (id: string, fields: Record<string, string>): TechOperationRecord =>
   ({ id, tab: "ob", display_text: "", source_sheet: "", fields } as TechOperationRecord);
@@ -133,4 +133,13 @@ describe("equipment identity", () => {
     expect(servedUnits(pump, [pump, machine]).map((item) => item.id)).toEqual(["m"]);
     expect(servedBy(machine, [pump, machine]).map((item) => item.id)).toEqual(["p"]);
   });
+});
+
+it("«Машина» reads «Название (модель)» without an empty part; the stored «артикул/наименование» is not rewritten", () => {
+  expect(baseLabel("/Станок намоточный")).toBe("Станок намоточный");
+  expect(baseLabel("CT-53D/Ванна паяльная")).toBe("Ванна паяльная (CT-53D)");
+  expect(baseLabel("BZW-2.0/Станок резки/ обжим+обжим")).toBe("Станок резки/ обжим+обжим (BZW-2.0)");
+  expect(baseLabel("EW-05F")).toBe("EW-05F");
+  expect(baseLabel("AM901/")).toBe("AM901");
+  expect(baseLabel("")).toBe("");
 });

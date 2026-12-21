@@ -19,7 +19,7 @@ it("shows details without ids, UUIDs or [object Object]", () => {
     lot: "15e010b2-8450-4147-adc7-afc26e99b98b",
     inherited: [],
   });
-  expect(text).toBe("причина: output · перемещений: 2 · кол-во: 60 · ГРН: ГП.26.0000002");
+  expect(text).toBe("причина: выработка · перемещений: 2 · кол-во: 60 · ГРН: ГП.26.0000002");
   expect(text).not.toMatch(/object Object|[0-9a-f]{8}-/);
 });
 
@@ -40,7 +40,7 @@ it("names the automatic fill after «Взять в работу» and its fields
   );
   // Audit U09: where the fill came from, and a site read without a certificate check.
   expect(auditDetails({ fields: ["site_name"], source: "www.chipdip.ru", tls: "не проверен" })).toBe(
-    "поля: наименование (сайт) · сайт: www.chipdip.ru · сертификат: не проверен",
+    "поля: наименование (сайт) · источник: www.chipdip.ru · сертификат: не проверен",
   );
 });
 
@@ -153,4 +153,57 @@ it("never prints a value stored under pin, password, token, secret or hash", () 
   expect(auditDetails({ pin: "123456", password: "Hunter2!", api_token: "abc.def", client_secret: "s3", key_hash: "ff00" }))
     .toBe("PIN: задан · пароль: изменён");
   expect(auditDetails({ pin: "", password: null })).toBe("");
+});
+
+it("reads the admin events as a sentence: old → new, who, which token", () => {
+  expect(auditDetails({ source: "Склад", target: "Складской отдел", users: "2" }, "identity.department_renamed"))
+    .toBe("было: Склад → стало: Складской отдел · сотрудников: 2");
+  const set = { department: "Склад", head: "Сидорова Мария", previous: "" };
+  expect(auditEventName("identity.department_head_set", set)).toBe("Руководитель отдела назначен");
+  expect(auditDetails(set, "identity.department_head_set")).toBe("отдел: Склад · руководитель: Сидорова Мария");
+  const removed = { department: "Склад", head: "", previous: "Сидорова Мария" };
+  expect(auditEventName("identity.department_head_set", removed)).toBe("Руководитель отдела снят");
+  expect(auditDetails(removed, "identity.department_head_set")).toBe("отдел: Склад · снят: Сидорова Мария");
+  expect(auditDetails({ name: "Проверка чтения базы", scopes: "refs:read", expires_at: "2027-01-20T12:00:00+00:00" }, "identity.api_token_created"))
+    .toBe("токен: Проверка чтения базы · области: Чтение базы данных · до 20.01.2027");
+  expect(auditDetails({ name: "Проверка чтения базы" }, "identity.api_token_revoked")).toBe("токен: Проверка чтения базы");
+});
+
+it("tells «как у уровня» from «закрыт» in a person's access exceptions, and keeps «ФИО» for staff only", () => {
+  const closed = JSON.stringify({ warehouse: ["", "none"] });
+  const back = JSON.stringify({ warehouse: ["none", ""] });
+  expect(auditDetails({ login: "a", changes: closed }, "identity.user_access_saved")).toBe("логин: a · изменения: Склад: как у уровня → закрыт");
+  expect(auditDetails({ login: "a", changes: back }, "identity.user_access_saved")).toBe("логин: a · изменения: Склад: закрыт → как у уровня");
+  expect(auditDetails({ name: "Иванов" }, "identity.user_created")).toBe("ФИО: Иванов");
+  expect(auditDetails({ name: "ТУТ 40/20мм, черная" }, "fulfillment.line_unit_corrected")).toBe("наименование: ТУТ 40/20мм, черная");
+});
+
+it("shows an unlabeled key under «прочее» instead of dropping it, and never a secret", () => {
+  expect(auditDetails({ strange_thing: "значение", quantity: 2 })).toBe("кол-во: 2 · прочее: значение");
+  expect(auditDetails({ session_cookie: "abc", api_token: "x.y", new_password: "p", auth_secret: "s", token_hash: "ff00ff00" })).toBe("");
+  expect(auditDetails({ cookie: "sid=1", password: "Hunter2!" })).not.toMatch(/sid|Hunter/);
+});
+
+it("maps English enum values to Russian and hides hashes", () => {
+  expect(auditDetails({ quality_state: "RELEASED", status: "created", match_kind: "manual", via: "project", source: "delivery" }))
+    .toBe("качество: допущено · статус: создан · как найдено: вручную · через: проект · источник: поставка");
+  expect(auditDetails({ match_kind: "fuzzy-name" })).toBe("как найдено: по сходству: наименование");
+  expect(auditDetails({ version: "856872c13cf5…", file_name: "акт.pdf" })).toBe("файл: акт.pdf");
+});
+
+it("names the events of the later lanes in advance and the shipping sections as the access matrix does", () => {
+  expect(auditEventName("techcards.project_card_deleted")).toBe("Карточка ТК удалена");
+  expect(auditEventName("requests.request_updated")).toBe("Заявка исправлена");
+  expect(auditEventName("requests.request_withdrawn")).toBe("Заявка отозвана");
+  expect(auditEventName("purchasing.upd_scan_imported")).not.toMatch(/прочее/);
+  expect(auditModule("purchasing.upd_scan_imported")).toBe("Приёмка");
+  expect(auditDetails({ changes: JSON.stringify({ shipping: ["none", "view"], shipping_goods: ["", "edit"] }) }, "identity.level_access_saved"))
+    .toBe("изменения: Отгрузка — данные отправок (менеджер): закрыт → просмотр; Отгрузка — складские действия: закрыт → полный");
+});
+
+it("reads the reference value correction from a maintenance script", () => {
+  expect(auditEventName("references.tech_record_value_corrected")).toBe("Значение справочника исправлено по документу производителя");
+  expect(auditModule("references.tech_record_value_corrected")).toBe("Справочники");
+  expect(auditDetails({ record_id: "15a1ac70-e92c-4a5f-ad12-4a14d7ee5138", tab: "ter", article: "0436450200", field: "terMaxWire", old: "0.5", new: "0.35", reason: "Каталог Molex, стр. 12" }, "references.tech_record_value_corrected"))
+    .toBe("артикул: 0436450200 · поле: terMaxWire · было: 0,5 → стало: 0,35 · источник: Каталог Molex, стр. 12");
 });
