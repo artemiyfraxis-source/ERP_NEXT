@@ -1875,7 +1875,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table td small { margin-top: 1px; color: var(--muted-foreground); font-size: 11.5px; }
 .data-table .grid td.text { min-width: 0; max-width: none; }
 /* Long text wraps only past ~40 characters, so short values keep their column narrow. */
-.data-table .cell-wrap { min-width: var(--cell-min, 0); max-width: var(--cell-max, var(--dt-wrap-max)); white-space: normal; }
+.data-table .cell-wrap { min-width: var(--cell-min, 0); max-width: var(--cell-max, var(--dt-wrap-max)); white-space: normal; overflow-wrap: break-word; }
 .data-table table.sized td.text:not(.grow) > .cell-wrap { width: max-content; }
 .data-table table.grid.wide .grow > .cell-wrap { min-width: var(--cell-min, 240px); max-width: none; }
 .data-table .table-footer { font-size: 12px; color: var(--muted-foreground); }
@@ -4671,11 +4671,54 @@ a.today-row:hover, .today-group:hover, .today-group.open { background: color-mix
 .lot-item-chip { display: block; font-size: 12px; white-space: normal; }
 .lot-item-mark { margin-left: 6px; font-size: 10px; color: var(--primary); cursor: help; vertical-align: 1px; }
 /* New request form header (Витя): two even rows — who/where, then the per-line defaults with «Применить ко всем строкам». */
-.rg-common-v2 .rg-common-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: start; }
-.rg-common-v2 .rg-project, .rg-common-v2 .rg-point { grid-column: span 2; }
-.rg-common-v2 .rg-common-grid > label:nth-child(2) { grid-column: span 2; }
-.rg-common-v2 .rg-apply { grid-column: span 2; align-self: start; padding-top: 19px; }
-.rg-table-v2 .rg-col-category { width: 124px; } .rg-table-v2 .rg-col-quality_document { width: 124px; }
+/* «Оформить заявку» (L10, 21.12): шапка — одна строка (проект, склад, срок, план. дата, док. качества, кнопка); таблица
+   по ширине окна без прокрутки вбок от 1280 px: колонки по содержимому, наименование переносится, действия — значки у №. */
+.rg-common-v2 .rg-common-grid { grid-template-columns: minmax(200px, 1.5fr) minmax(180px, 1.3fr) 144px 144px 104px auto; gap: 4px 12px; align-items: start; }
+.rg-common-v2 .rg-project, .rg-common-v2 .rg-point, .rg-common-v2 .rg-common-grid > label:nth-child(2) { grid-column: auto; }
+.rg-common-v2 .rg-apply { grid-column: auto; align-self: start; padding-top: 19px; }
+@media (max-width: 1100px) { .rg-common-v2 .rg-common-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.rg-table-v2 { min-width: 1080px; }
+.rg-table-v2 th { white-space: normal; line-height: 1.2; vertical-align: bottom; }
+.rg-table-v2 td { vertical-align: top; }
+.rg-table-v2 .rg-no { width: 76px; padding: 0 4px 0 2px !important; white-space: nowrap; vertical-align: top; }
+.rg-table-v2 .rg-col-name { width: auto; } .rg-table-v2 .rg-col-item_type { width: 124px; } .rg-table-v2 .rg-col-design_article { width: 92px; }
+.rg-table-v2 .rg-col-quantity { width: 64px; } .rg-table-v2 .rg-col-unit { width: 58px; } .rg-table-v2 .rg-col-quality_document { width: 104px; }
+.rg-table-v2 .rg-col-planned_date { width: 116px; } .rg-table-v2 .rg-col-link { width: 68px; }
+.rg-table-v2 .rg-col-price, .rg-table-v2 .rg-col-price_with_vat { width: 80px; } .rg-table-v2 .rg-col-comment { width: 104px; }
+@media (min-width: 1900px) { .rg-table-v2 .rg-col-comment { width: 18%; } .rg-table-v2 .rg-col-link { width: 140px; } .rg-table-v2 .rg-col-design_article { width: 140px; } }
+.rg-table-v2 th.rg-col-quantity, .rg-table-v2 th.rg-col-price, .rg-table-v2 th.rg-col-price_with_vat { text-align: right; }
+.rg-table-v2 td.rg-col-quantity input, .rg-table-v2 td.rg-col-price input, .rg-table-v2 td.rg-col-price_with_vat input { font-variant-numeric: tabular-nums; }
+.rg-table-v2 select.rg-inherit { color: var(--muted-foreground); }
+.rg-table-v2 .rg-row-acts { display: inline-flex; gap: 2px; vertical-align: top; margin-top: 4px; }
+.rg-table-v2 .rg-row-no { display: inline-block; min-width: 24px; margin-top: 6px; vertical-align: top; }
+.rg-row-bad .rg-row-no { color: var(--tone-danger); font-weight: 700; }
+.rg-icon { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted-foreground); }
+.rg-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+.rg-icon:hover:not(:disabled) { background: var(--accent); color: var(--primary); }
+.rg-icon:disabled { opacity: .35; }
+.rg-icon:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.rg-name { position: relative; min-height: 30px; }
+.rg-name-text { display: block; min-height: 30px; padding: 6px; line-height: 18px; white-space: normal; overflow-wrap: anywhere; }
+.rg-table .rg-name > input { position: absolute; inset: 0; width: 100%; height: 100%; color: transparent; caret-color: var(--foreground); }
+.rg-table .rg-name > input:focus { color: var(--foreground); }
+.rg-name:focus-within .rg-name-text { visibility: hidden; }
+.rg-table .rg-name.rg-bad > input { background: transparent; box-shadow: none; }
+.rg-error-text { margin-left: 8px; font-weight: 400; }
+@media (pointer: coarse) {
+  .rg-table-v2 .rg-no { width: 104px; }
+  .rg-icon { width: 36px; height: 36px; }
+  .rg-table-v2 .rg-row-acts { margin-top: 2px; }
+  .rg-table-v2 .rg-row-no { margin-top: 11px; }
+  .rg-name, .rg-name-text { min-height: 40px; }
+  .rg-name-text { padding: 11px 6px; }
+}
+/* Phone (responsive.css turns rows into cards): the name is a plain input again, the table is not held wide. */
+@media (max-width: 720px) {
+  .rg-table-v2 { min-width: 0; }
+  .rg-name-text { display: none; }
+  .rg-table .rg-name > input { position: static; height: 40px; color: var(--foreground); }
+  .rg-table-v2 .rg-no { width: auto; }
+}
 
 /* Procurement tables (Витя): readable headers and row buttons; stage chips come from main's StatusChip. */
 .proc-dense-head { margin-bottom: 6px; align-items: center; }

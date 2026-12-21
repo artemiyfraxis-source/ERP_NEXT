@@ -1,5 +1,8 @@
+import { formatDay } from "./format";
+import { viewerDay } from "./serverTime";
+
 /* Системный журнал по-русски: тип события (`warehouse.written_off`) → «Списание со склада», детали без
-   UUID и [object Object]. Код события остаётся мелкой серой строкой под названием (skill erp-screens §1). */
+   UUID и [object Object]. Код события виден только во всплывающей подсказке, в скрытом столбце «Объект» и в Excel (skill erp-screens §1). */
 
 /** Раздел журнала: чип-фильтр шлёт серверу все `prefixes` (совпадение по части кода события). `chipOnly` — быстрый отбор,
     в колонке «Раздел» событие подписано своим разделом. */
@@ -9,16 +12,17 @@ export const AUDIT_MODULES: AuditModuleDef[] = [
   { label: "Заявки", prefixes: ["request.", "requests."] },
   { label: "Закупка", prefixes: ["procurement."] },
   { label: "Запросы КП", prefixes: ["purchasing."] },
-  { label: "Приёмка", prefixes: ["receiving.", "grn."] },
+  { label: "Приёмка", prefixes: ["receiving.", "grn.", "purchasing.upd_"] },
   { label: "Склад", prefixes: ["warehouse."] },
   { label: "Комплектация и выдача", prefixes: ["fulfillment."] },
   { label: "Производство", prefixes: ["production."] },
   { label: "ОТК", prefixes: ["production.qc_", "production.defect_"] },
-  { label: "Оборудование", prefixes: ["production.instrument_", "production.marking_", "production.equipment"] },
+  { label: "Оборудование", prefixes: ["production.instrument_", "production.marking_", "production.equipment", "production.machine_", "equipment_setup."] },
   { label: "Отгрузка", prefixes: ["shipping."] },
   { label: "Техкарты", prefixes: ["techcards."] },
   { label: "Справочники", prefixes: ["references."] },
   { label: "Сотрудники и вход", prefixes: ["identity."] },
+  { label: "Задачи проектов", prefixes: ["operations.", "arbiter.", "notification."] },
   { label: "Вход и выход", prefixes: ["identity.login_", "identity.logout"], chipOnly: true },
 ];
 
@@ -420,6 +424,147 @@ const EVENT_NAMES: Record<string, string> = {
   "notification.requested": "Уведомление",
   "arbiter.trigger": "Задача модулю по проекту",
   "operations.outbox_retried": "Фоновое задание запущено повторно",
+  // Дополнено по контракту backend/tests/test_audit_event_names.py: каждый тип события из кода имеет название.
+  "equipment_setup.assigned": "Наладка назначена",
+  "equipment_setup.start": "Наладка начата",
+  "equipment_setup.block": "Наладка остановлена",
+  "equipment_setup.resume": "Наладка продолжена",
+  "equipment_setup.ready": "Наладка готова",
+  "equipment_setup.cancel": "Наладка отменена",
+  "equipment_setup.model_seeded": "Модель наладки загружена",
+  "equipment_setup.unit_override_seeded": "Исключение единицы наладки загружено",
+  "equipment_setup.recipe_published": "Рецепт наладки опубликован",
+  "equipment_setup.trial_recorded": "Пробная наладка записана",
+  "equipment_setup.ob019_correction": "Поправка наладки ОБ.019",
+  "fulfillment.absent_cleared": "Отметка «нет в наличии» снята",
+  "fulfillment.absent_marked": "Отмечено «нет в наличии»",
+  "fulfillment.items_taken": "Позиции взяты с полки",
+  "fulfillment.off_book_cleared": "Отметка «выдано вне учёта» снята",
+  "fulfillment.pick_scan_bound": "Скан отбора привязан",
+  "fulfillment.pick_scan_undone": "Скан отбора отменён",
+  "fulfillment.reopened": "Заявка на комплектацию открыта заново",
+  "identity.document_created": "Документ добавлен",
+  "identity.document_version_uploaded": "Новая версия документа загружена",
+  "identity.document_version_deleted": "Версия документа удалена",
+  "identity.document_archived": "Документ убран в архив",
+  "identity.document_restored": "Документ возвращён из архива",
+  "identity.document_acknowledged": "Документ прочитан и подписан",
+  "identity.leave_created": "Заявление на отпуск создано",
+  "identity.leave_edited": "Заявление на отпуск исправлено",
+  "identity.leave_signed": "Заявление на отпуск подписано",
+  "identity.leave_approved": "Отпуск согласован руководителем",
+  "identity.leave_registered": "Отпуск оформлен кадрами",
+  "identity.leave_rejected": "Заявление на отпуск отклонено",
+  "identity.leave_withdrawn": "Заявление на отпуск отозвано",
+  "operations.project_task_closed": "Задача по проекту закрыта",
+  "operations.project_task_reopened": "Задача по проекту открыта заново",
+  "operations.project_task_reopened_by_rule": "Задача по проекту открыта заново по правилу",
+  "procurement.rb_imported": "Закупки перенесены из Roller_Buyer (история)",
+  "production.cutting_assigned": "Резка назначена",
+  "production.cutting_cancelled": "Резка отменена",
+  "production.cutting_downtime_start": "Простой на резке начат",
+  "production.cutting_downtime_stop": "Простой на резке закончен",
+  "production.cutting_etk_refreshed": "ЭТК резки обновлена",
+  "production.cutting_from_existing": "Резка собрана из имеющихся заданий",
+  "production.cutting_line": "Резка: сдана строка",
+  "production.cutting_regrouped": "Резка перегруппирована",
+  "production.cutting_revalidated": "Резка перепроверена",
+  "production.cutting_split": "Резка разделена",
+  "production.cutting_start": "Резка начата",
+  "production.cutting_submit": "Резка сдана",
+  "production.defect_rest_scrapped": "Остаток брака списан",
+  "production.instrument_concession_granted": "Допуск на средство измерения дан",
+  "production.instrument_concession_withdrawn": "Допуск на средство измерения снят",
+  "production.instrument_renumbered": "Средству измерения присвоен новый номер",
+  "production.machine_command_finished": "Команда станку выполнена",
+  "production.machine_command_requested": "Команда станку отправлена",
+  "production.machine_counters_reset": "Счётчики станка сброшены",
+  "production.machine_downtime_ended": "Простой станка закончен",
+  "production.machine_downtime_started": "Простой станка начат",
+  "production.machine_length_corrected": "Длина на станке исправлена",
+  "production.machine_offset_set": "Поправка станка задана",
+  "production.machine_run_closed": "Прогон станка закрыт",
+  "production.machine_run_count_fixed": "Количество прогона станка исправлено",
+  "production.machine_run_verified": "Прогон станка проверен",
+  "production.machine_write_done": "Запись на станок выполнена",
+  "production.machine_write_failed": "Запись на станок не удалась",
+  "production.machine_write_queued": "Запись на станок поставлена в очередь",
+  "production.manual_job_cancelled": "Ручная работа отменена",
+  "production.manual_job_material_issued": "Материал на ручную работу выдан",
+  "production.manual_job_material_not_issued": "Материал на ручную работу не выдан",
+  "production.manual_job_progress": "Ход ручной работы внесён",
+  "production.manual_job_started": "Ручная работа начата",
+  "production.marking_cancelled": "Маркировка отменена",
+  "production.marking_halt_released": "Остановка маркировки снята",
+  "production.marking_manual_queued": "Маркировка поставлена вручную",
+  "production.marking_printed_outside": "Маркировка напечатана вне ERP",
+  "production.marking_printer_clear_requested": "Запрошено отвязать принтер маркировки",
+  "production.marking_queued": "Маркировка поставлена в очередь",
+  "production.marking_reconciled": "Маркировка сверена",
+  "production.marking_reprinted": "Маркировка напечатана повторно",
+  "production.marking_size_deviation": "Размер маркировки отличается от нормы",
+  "production.qc_box_accepted": "Коробка принята ОТК",
+  "production.reopened": "Задание открыто заново",
+  "production.rework_cancelled": "Доработка отменена",
+  "production.rework_handed_in": "Доработка сдана",
+  "production.setup_configured": "Наладка станка настроена",
+  "production.vna_bench_closed_unrestored": "Стенд КСВН закрыт без восстановления",
+  "production.vna_bench_closed_without_vna": "Стенд КСВН закрыт без анализатора",
+  "production.vna_bench_restore_waived": "Восстановление стенда КСВН не требуется",
+  "production.vna_bench_session_stopped_by_admin": "Сеанс стенда КСВН остановлен администратором",
+  "production.vna_screen_activated": "Экран КСВН включён",
+  "production.vna_screen_created": "Экран КСВН создан",
+  "production.vna_screen_deactivated": "Экран КСВН выключен",
+  "production.vna_screen_default_moved": "Экран КСВН по умолчанию изменён",
+  "production.vna_screen_saved": "Экран КСВН сохранён",
+  "production.vswr_passed": "КСВН пройден",
+  "purchasing.internal_project_created": "Внутренний проект закупки создан",
+  "purchasing.internal_project_updated": "Внутренний проект закупки исправлен",
+  "purchasing.internal_project_closed": "Внутренний проект закупки закрыт",
+  "purchasing.internal_project_reopened": "Внутренний проект закупки открыт заново",
+  "purchasing.invoice_upload_created": "Счёт загружен",
+  "purchasing.invoice_upload_updated": "Загруженный счёт обновлён",
+  "purchasing.invoice_upload_unchanged": "Загруженный счёт без изменений",
+  "purchasing.item_created": "Позиция каталога закупки создана",
+  "purchasing.item_updated": "Позиция каталога закупки исправлена",
+  "purchasing.item_archived": "Позиция каталога закупки убрана в архив",
+  "purchasing.item_merged": "Позиции каталога закупки объединены",
+  "purchasing.item_alias_added": "Синоним позиции добавлен",
+  "purchasing.item_alias_removed": "Синоним позиции убран",
+  "purchasing.item_line_linked": "Позиция каталога привязана к строке закупки",
+  "purchasing.item_lot_linked": "Позиция каталога привязана к партии",
+  "purchasing.item_lot_unlinked": "Позиция каталога отвязана от партии",
+  "purchasing.supplier_updated": "Поставщик исправлен",
+  "purchasing.supplier_archived": "Поставщик убран в архив",
+  "purchasing.supplier_unarchived": "Поставщик возвращён из архива",
+  "purchasing.supplier_name_mapped": "Название поставщика сопоставлено",
+  "purchasing.upd_manual_saved": "УПД внесён вручную",
+  "purchasing.upd_manual_dropped": "Ручной УПД убран",
+  "purchasing.upd_parse_queued": "Разбор УПД поставлен в очередь",
+  "purchasing.upd_pdf_uploaded": "PDF УПД загружен",
+  "purchasing.upd_pdf_parsed": "PDF УПД разобран",
+  "purchasing.upd_project_set": "Проект УПД назначен",
+  "purchasing.upd_scan_imported": "Скан УПД загружен",
+  "purchasing.upd_verified": "УПД проверен",
+  "purchasing.upd_unverified": "Проверка УПД снята",
+  "references.crimp_link_changed": "Связь обжима изменена",
+  "references.crimp_target_changed": "Цель обжима изменена",
+  "references.equipment_instrument_bound": "Оборудование привязано к средству измерения",
+  "references.equipment_name_changed": "Название оборудования изменено",
+  "shipping.goods_shipped_out": "Готовая продукция отгружена",
+  "techcards.kb_excluded": "КБ исключена из заказа",
+  "techcards.kb_restored": "КБ возвращена в заказ",
+  "warehouse.label_template_reset": "Шаблон этикетки сброшен",
+  "warehouse.label_template_saved": "Шаблон этикетки сохранён",
+  "warehouse.lot_label_requested": "Этикетка партии запрошена",
+  "warehouse.misreceipt": "Ошибочный приход отмечен",
+  "warehouse.receipt_closed": "Приход закрыт",
+  // Пишет скрипт сопровождения вне backend/app (EXTERNAL_EVENT_TYPES в backend/tests/test_audit_event_names.py).
+  "references.tech_record_value_corrected": "Значение справочника исправлено по документу производителя",
+  // Имена событий, которые запишут следующие правки (названия заданы заранее, чтобы не трогать словарь снова).
+  "techcards.project_card_deleted": "Карточка ТК удалена",
+  "requests.request_updated": "Заявка исправлена",
+  "requests.request_withdrawn": "Заявка отозвана",
 };
 
 const DETAIL_LABELS: Record<string, string> = {
@@ -441,8 +586,9 @@ const DETAIL_LABELS: Record<string, string> = {
   login: "логин", role: "прежняя роль", changes: "изменения", exceptions: "исключения", levels: "уровни", people: "люди",
   note: "примечание", viewed: "сотрудник",
   act_quantity: "кол-во по акту", location: "место",
-  source: "сайт", tls: "сертификат", topic: "задание", attempts: "попыток", error: "ошибка", released: "снято",
-  method: "способ", password: "пароль", pin: "PIN", email: "почта", name: "ФИО", department: "отдел", site: "площадка",
+  source: "источник", target: "куда", users: "сотрудников", head: "руководитель", previous: "был",
+  scopes: "области", expires_at: "до", tls: "сертификат", topic: "задание", attempts: "попыток", error: "ошибка", released: "снято",
+  method: "способ", password: "пароль", pin: "PIN", email: "почта", name: "наименование", department: "отдел", site: "площадка",
   key: "ключ", supplier: "поставщик", suppliers: "поставщиков", auto: "автоматически", received_by: "принял",
   kd_article: "артикул КД", position_name: "позиция", lot_grn: "ГРН партии", lot_package: "пакет партии",
   lot_article: "артикул партии", lot_name: "партия", match_kind: "как найдено", via: "через", order_number: "заказ",
@@ -472,15 +618,37 @@ const DETAIL_LABELS: Record<string, string> = {
 
 /* Служебное: ключи клиента и отпечатки входа — для расследований, не для чтения. */
 const NOISE_KEYS = new Set(["client_key", "identifier_hash"]);
-/* Пароль, PIN, токен, секрет, хеш: значение не показывается никогда — только «изменён» / «задан». */
-const SECRET_KEY = /(^|_)(pin|password|token|secret|hash)$/;
+/* Пароль, PIN, токен, секрет, хеш, cookie: значение не показывается никогда (по имени ключа, в любом месте имени) —
+   только «изменён» / «задан»; ключ без подписи с таким именем не показывается вовсе. */
+const SECRET_KEY = /(^|_)(pin|password|passwd|token|secret|hash|cookie|cookies|authorization|credential|credentials|apikey)(_|$)/;
 function secretWord(key: string, value: unknown): string {
   if (value === null || value === undefined || value === "") return "";
-  return /(^|_)pin$/.test(key) ? "задан" : "изменён";
+  return /(^|_)pin(_|$)/.test(key) ? "задан" : "изменён";
 }
 /* Значения «способа» и пароля словами экрана. */
 const WORDS: Record<string, string> = { pin: "PIN", password: "пароль", "сменён": "изменён", "назначен": "назначен" };
 const MODE_WORDS: Record<string, string> = { "": "закрыт", none: "закрыт", view: "просмотр", edit: "полный" };
+/* Исключения доступа сотрудника: пусто = «как у уровня», «none» = закрыт (access.py: пустая запись — нет исключения). */
+const PERSON_MODE_WORDS: Record<string, string> = { ...MODE_WORDS, "": "как у уровня" };
+
+/* Английские значения полей по-русски (точное совпадение): состояния качества, способы привязки, источники. */
+const VALUE_WORDS: Record<string, string> = {
+  RELEASED: "допущено", QTN: "карантин", IQH: "входной контроль", REJECTED: "отклонено", NOT_REQUIRED: "не требуется",
+  created: "создан", updated: "обновлён", unchanged: "без изменений", archived: "в архиве", closed: "закрыт", cancelled: "отменён",
+  manual: "вручную", exact: "точно", ambiguous: "неоднозначно", auto: "автоматически", scan_undo: "отмена скана",
+  project: "проект", name: "наименование", output: "выработка", rotation: "ротация", regrouped: "перегруппировано",
+  project_deleted: "проект удалён", new: "новый", arrival: "приход", delivery: "поставка", stock: "склад",
+  pending: "ждёт", done: "выполнено", failed: "ошибка", queued: "в очереди", ok: "в порядке",
+  true: "да", false: "нет",
+};
+/** «fuzzy-name» → «по сходству: наименование». */
+function valueWord(value: string): string | undefined {
+  if (VALUE_WORDS[value]) return VALUE_WORDS[value];
+  const fuzzy = /^fuzzy-(.+)$/.exec(value);
+  return fuzzy ? `по сходству: ${VALUE_WORDS[fuzzy[1]] ?? fuzzy[1]}` : undefined;
+}
+/* Хеш, отпечаток и ссылка-хвост «856872c13cf5…» — не для чтения. */
+const HASHLIKE = /^(?=[0-9a-f…]*[a-f])(?=[0-9a-f…]*\d)[0-9a-f]{8,}…?$/i;
 
 /* Разделы доступов в записях «Доступы уровней/сотрудника» (ключи секций, как в матрице). */
 const SECTION_NAMES: Record<string, string> = {
@@ -488,8 +656,8 @@ const SECTION_NAMES: Record<string, string> = {
   tcgen: "Генератор техкарт", erpref: "Справочник", erprefadd: "Справочник: добавление", production: "Планирование и производственный план",
   eqsetup: "Наладка оборудования", myops: "Задания (мои операции)", quality: "ОТК", newrequest: "Оформить заявку",
   myrequests: "Мои заявки", requests: "Заявки", procurement: "Снабжение", receiving: "Приёмка", warehouse: "Склад",
-  fulfillment: "Комплектация — набор (резерв)", handout: "Выдача и возвраты со списанием", shipping: "Отгрузка",
-  shipping_goods: "Отгрузка — склад", ship_no_upd: "Отгрузка без УПД", scan: "Сканирование документов", print: "Печать документов",
+  fulfillment: "Комплектация — набор (резерв)", handout: "Выдача и возвраты со списанием", shipping: "Отгрузка — данные отправок (менеджер)",
+  shipping_goods: "Отгрузка — складские действия", ship_no_upd: "Отгрузка без УПД", scan: "Сканирование документов", print: "Печать документов",
   operations: "Системный журнал", hr: "Кадры", machine_control: "Управление станками", staffdir: "Сотрудники", access: "Доступы",
 };
 
@@ -554,15 +722,18 @@ const SYSTEM_ACTORS: Record<string, string> = {
 export function auditActorName(name: string): string { return SYSTEM_ACTORS[name] ?? name; }
 export function auditDepartmentName(name: string): string { return name === "System" ? "Система" : name; }
 
-/** «warehouse.written_off» → «Списание со склада»; неизвестный тип — «Склад: прочее событие», а код виден строкой ниже. */
-export function auditEventName(eventType: string): string {
+/** «warehouse.written_off» → «Списание со склада»; неизвестный тип — «Склад: прочее событие» (контрактный тест
+    backend/tests/test_audit_event_names.py не даёт такому типу попасть в код без названия). Назначение руководителя
+    без руководителя в записи — «снят». */
+export function auditEventName(eventType: string, details?: Record<string, unknown>): string {
+  if (eventType === "identity.department_head_set" && details && !details.head) return "Руководитель отдела снят";
   return EVENT_NAMES[eventType] ?? `${auditModule(eventType) || "Событие"}: прочее событие`;
 }
 
 function shown(value: unknown): string {
   if (value === null || value === undefined || value === "") return "";
   if (typeof value === "boolean") return value ? "да" : "нет";
-  if (typeof value === "string") return UUID.test(value) ? "" : FIELD_LABELS[value] ?? trimNumber(value);
+  if (typeof value === "string") return UUID.test(value) || HASHLIKE.test(value) ? "" : FIELD_LABELS[value] ?? valueWord(value) ?? trimNumber(value);
   if (typeof value === "number") return trimNumber(String(value));
   if (Array.isArray(value)) {
     if (value.every((item) => typeof item !== "object" || item === null)) return value.map(shown).filter(Boolean).join(", ");
@@ -578,7 +749,7 @@ function trimNumber(value: string): string {
 }
 
 /** «changes» — JSON-строка (или объект) вида {поле: [было, стало]}: «площадка: ЦАР → ЖУК»; пустое — ничего. */
-function changeText(value: unknown): string {
+function changeText(value: unknown, modeWords: Record<string, string> = MODE_WORDS): string {
   let data = value;
   if (typeof data === "string" && data.trim().startsWith("{")) {
     try { data = JSON.parse(data); } catch { return ""; }
@@ -586,7 +757,7 @@ function changeText(value: unknown): string {
   if (!data || typeof data !== "object" || Array.isArray(data)) return shown(data);
   const word = (field: string, item: unknown) => {
     const text = typeof item === "string" ? item : item === null || item === undefined ? "" : String(item);
-    if (field in SECTION_NAMES) return MODE_WORDS[text] ?? text;
+    if (field in SECTION_NAMES) return modeWords[text] ?? text;
     if (field === "access_level" || field === "level") return LEVEL_NAMES[text] ?? text;
     return shown(item) || "—";
   };
@@ -599,27 +770,70 @@ function changeText(value: unknown): string {
   }).filter(Boolean).join("; ");
 }
 
-/** Детали события одной строкой: русские подписи, без UUID, служебных id и ключей клиента; ключ без подписи не
-    показывается (латиница в журнале — только в маленьком коде события). Строки с UUID-ключом
-    (количество по каждой строке) сводятся в «строк: N». */
-export function auditDetails(details: Record<string, unknown>): string {
+const person = (value: unknown) => shown(value);
+
+/** События, у которых детали читаются фразой, а не набором «ключ: значение». Пусто — общий разбор. */
+function eventDetails(eventType: string, details: Record<string, unknown>): string[] | undefined {
+  if (eventType === "identity.department_renamed") {
+    const users = details.users === undefined ? "" : `сотрудников: ${shown(details.users)}`;
+    return [`было: ${shown(details.source)} → стало: ${shown(details.target)}`, users].filter(Boolean);
+  }
+  if (eventType === "identity.department_head_set") {
+    const head = person(details.head);
+    const previous = person(details.previous);
+    const department = shown(details.department);
+    return [department && `отдел: ${department}`, head ? `руководитель: ${head}` : previous ? `снят: ${previous}` : "",
+      head && previous ? `был: ${previous}` : ""].filter(Boolean) as string[];
+  }
+  if (eventType === "identity.api_token_created") {
+    const scopes = String(details.scopes ?? "").split(",").map((item) => item.trim()).filter(Boolean)
+      .map((item) => TOKEN_SCOPES[item] ?? item).join(", ");
+    const until = typeof details.expires_at === "string" && details.expires_at ? formatDay(viewerDay(details.expires_at)) : "";
+    return [`токен: ${shown(details.name)}`, scopes && `области: ${scopes}`, until && `до ${until}`].filter(Boolean) as string[];
+  }
+  if (eventType === "references.tech_record_value_corrected") {
+    const source = shown(details.source ?? details.reason);
+    return [`артикул: ${shown(details.article)}`, `поле: ${shown(details.field)}`,
+      `было: ${shown(details.old) || "—"} → стало: ${shown(details.new) || "—"}`, source && `источник: ${source}`].filter(Boolean) as string[];
+  }
+  if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
+  return undefined;
+}
+
+/** Области ключа API, как их называет экран «Ключи API». */
+const TOKEN_SCOPES: Record<string, string> = {
+  tcgen: "Генератор техкарт", assembly: "Черновики сборки", "refs:read": "Чтение базы данных", "refs:write": "Загрузка в базу данных",
+  "labels:print": "Печать этикеток (агент склада)", "scan:upload": "Сканирование УПД (агент склада)", "machine:report": "Снимки станка (мост на ПК станка)",
+};
+
+/** Детали события одной строкой: русские подписи, без UUID, служебных id, ключей клиента и хешей. Ключ без подписи
+    показывается значением под общей подписью «прочее» (не пропадает), кроме секретов: значение пароля, PIN, токена,
+    cookie и хеша не показывается никогда. Строки с UUID-ключом (количество по каждой строке) сводятся в «строк: N». */
+export function auditDetails(details: Record<string, unknown>, eventType = ""): string {
+  const phrase = eventDetails(eventType, details);
+  if (phrase) return phrase.join(" · ");
   const entries = Object.entries(details);
   const keyed = entries.filter(([key]) => UUID.test(key)).length;
   // Квитанция повтора (есть отпечаток): её `key` — ключ повтора, как `replay_key` (старые «Готово» очереди резки).
   const replay = "fingerprint" in details;
-  const parts = entries
-    .filter(([key]) => !HIDDEN_KEY.test(key) && !NOISE_KEYS.has(key) && !UUID.test(key) && !(replay && key === "key"))
-    .map(([key, value]) => key === "beyond_tasks" ? ["", beyondTasks(value)] as const : [
-      DETAIL_LABELS[key],
-      key === "changes" ? changeText(value)
-        : LEVEL_KEYS.has(key) && typeof value === "string" ? LEVEL_NAMES[value] ?? shown(value)
-        : key === "topic" && typeof value === "string" ? auditEventName(value)
-        : SECRET_KEY.test(key) ? secretWord(key, value)
-        : key === "method" && typeof value === "string" ? WORDS[value] ?? shown(value)
-        : shown(value),
-    ] as const)
-    .filter(([label, value]) => value && (label !== undefined))
-    .map(([label, value]) => label ? `${label}: ${value}` : value);
+  const labelOf = (key: string) => key === "name" && eventType.startsWith("identity.user_") ? "ФИО" : DETAIL_LABELS[key];
+  const rest: string[] = [];
+  const parts: string[] = [];
+  for (const [key, value] of entries) {
+    if (HIDDEN_KEY.test(key) || NOISE_KEYS.has(key) || UUID.test(key) || (replay && key === "key")) continue;
+    if (key === "beyond_tasks") { const text = beyondTasks(value); if (text) parts.push(text); continue; }
+    const label = labelOf(key);
+    const text = key === "changes" ? changeText(value, eventType === "identity.user_access_saved" ? PERSON_MODE_WORDS : MODE_WORDS)
+      : LEVEL_KEYS.has(key) && typeof value === "string" ? LEVEL_NAMES[value] ?? shown(value)
+      : key === "topic" && typeof value === "string" ? auditEventName(value)
+      : SECRET_KEY.test(key) ? secretWord(key, value)
+      : key === "method" && typeof value === "string" ? WORDS[value] ?? shown(value)
+      : shown(value);
+    if (!text) continue;
+    if (label !== undefined) parts.push(`${label}: ${text}`);
+    else if (!SECRET_KEY.test(key)) rest.push(text);
+  }
+  if (rest.length) parts.push(`прочее: ${rest.join(", ")}`);
   if (keyed) parts.push(`строк: ${keyed}`);
   return parts.join(" · ");
 }

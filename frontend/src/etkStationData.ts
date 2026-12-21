@@ -2,7 +2,7 @@ import { ETK_CHECK_HEIGHT, ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCardMeas
 import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
 import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkCheckRow } from "./etkSheetModel";
-import { minutesText, secondsText } from "./durationText";
+import { exactSecondsText, minutesText, secondsText } from "./durationText";
 import { etkRouteLevels, etkRouteOf } from "./etkRoute";
 import { countLabel, formatQty } from "./format";
 import { etkConnectorText, etkEndName, etkOperationEndpoint, etkTwinArticles } from "./etkEndpoint";
@@ -175,15 +175,19 @@ export function etkStationNumbers(operation: Row): StationNumbers {
   return { rows: dropHeight ? out.filter((item) => !(item.what === "Высота обжима" && item.kind === "gap")) : out, matrix };
 }
 
-/** Время операции для заголовка: на штуку и подготовка из `times`, на партию — сумма расчётного времени. */
-export function etkStationTime(operation: Row): { text: string; missing: boolean } {
+/** Время операции для заголовка: на штуку и подготовка из `times`, на партию — сумма расчётного времени.
+ *  `exact` (экран листа) — секунды до 10 с с десятой («3,5 с») и подписи резки без `each_label` / `batch_label` — «на отрез» и
+ *  «на партию (по скорости станка)», как у новых листов. Без `exact` (печать выданного листа) — как было: числа и слова не меняются. */
+export function etkStationTime(operation: Row, { exact = false }: { exact?: boolean } = {}): { text: string; missing: boolean } {
   const times = obj(operation.times);
-  const each = secondsText(str(times.operation_seconds)), setup = secondsText(str(times.setup_seconds));
+  const seconds = exact ? exactSecondsText : secondsText;
+  const each = seconds(str(times.operation_seconds)), setup = secondsText(str(times.setup_seconds));
   const rows = etkTimeRows(operation);
   const batch = rows.length && rows.every((row) => row.norm.trim())
     ? minutesText(rows.reduce((sum, row) => sum + (Number(row.norm.replace(",", ".")) || 0), 0)) : "";
   // Резка (правила 5): «на отрез» — норма БД.ОП, «на партию» — по скорости станка; подписи сборщик пишет в `times`, у прежних листов их нет.
-  const eachLabel = str(times.each_label).trim() || "на шт.", batchLabel = str(times.batch_label).trim() || "на партию";
+  const cut = exact && (etkOpKind(operation) === "cut" || /^(?:cut|coaxCut)/i.test(str(operation.type)));
+  const eachLabel = str(times.each_label).trim() || (cut ? "на отрез" : "на шт."), batchLabel = str(times.batch_label).trim() || (cut ? "на партию (по скорости станка)" : "на партию");
   const parts = [each ? `${each} ${eachLabel}` : "", setup ? `подготовка ${setup}` : "", batch ? `${batchLabel} ${batch}` : ""].filter(Boolean);
   return { text: parts.join(" · "), missing: !parts.length };
 }

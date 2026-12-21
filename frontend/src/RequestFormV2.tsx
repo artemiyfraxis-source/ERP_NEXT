@@ -7,11 +7,11 @@ import type { ItemRow } from "./purchasingItemsApi";
 import { RequestGridV2 } from "./RequestGridV2";
 import { openSection, urlParam } from "./navigation";
 import {
-  GRID_LIMIT, applyPaste, isBlankRow, positionsWord, type Draft, type GridKey,
+  GRID_LIMIT, dateAfter, isBlankRow, positionsWord, type Draft, type GridKey,
 } from "./requestGridLogic";
 import {
   CREATE_INTERNAL_KEY, applyHeaderToAll, chooseProject, customerKey, emptyHeader, emptyLine,
-  hasErrors, internalProjectKey, payloadV2, pointLabel, projectKeyFor, validateForm, type Header,
+  hasErrors, internalProjectKey, pasteIntoForm, payloadV2, plannedMin, pointLabel, projectKeyFor, validateForm, type Header,
 } from "./requestFormV2Logic";
 
 type Props = {
@@ -82,15 +82,13 @@ export function RequestFormV2({ schema, seed, onCreated, onError, onNotice }: Pr
   }, []);
 
   function paste(index: number, key: GridKey, text: string) {
-    const result = applyPaste(lines, index, key, text, emptyLine());
+    const result = pasteIntoForm(lines, index, key, text, units);
     if ("error" in result) { onError(result.error); return; }
     setLines(result.positions);
     setShowErrors(true);
     onError(result.dropped ? `Не вошло строк: ${result.dropped} — в одной заявке не больше ${GRID_LIMIT} позиций` : "");
-    onNotice(
-      `Вставлено позиций: ${result.filled}` +
-        (result.unknown.length ? `. Не распознаны (пропущены): ${result.unknown.join(", ")}` : ""),
-    );
+    const notes = result.notes.filter((note) => !note.startsWith("Не вошло строк"));
+    onNotice([`Вставлено позиций: ${result.filled}`, ...notes].join(". "));
   }
 
   useEffect(() => {
@@ -118,13 +116,16 @@ export function RequestFormV2({ schema, seed, onCreated, onError, onNotice }: Pr
   }
 
   const setH = (patch: Partial<Header>) => setHeader((current) => ({ ...current, ...patch }));
+  const today = dateAfter(0);
+  const headerBad = (key: "procurement_deadline" | "planned_date") => (showErrors || header[key]) && errors[key];
 
   async function submit() {
     onError("");
     setShowErrors(true);
     if (hasErrors(errors)) {
       const bad = errors.rows.filter((row) => Object.keys(row).length).length;
-      onError(errors.project ?? errors.delivery_point ?? `${positionsWord(bad)} с ошибкой — исправьте отмеченные ячейки`);
+      onError(errors.project ?? errors.delivery_point ?? errors.procurement_deadline ?? errors.planned_date
+        ?? `${positionsWord(bad)} с ошибкой — исправьте отмеченные ячейки`);
       return;
     }
     if (!sendRows.length) { onError("Добавьте хотя бы одну позицию"); return; }
@@ -175,25 +176,33 @@ export function RequestFormV2({ schema, seed, onCreated, onError, onNotice }: Pr
             </select>
             {showErrors && errors.delivery_point && <small className="rg-field-error" role="alert">{errors.delivery_point}</small>}
           </label>
+          <label>Срок закупки
+            <input aria-label="Срок закупки" type="date" min={today} aria-invalid={headerBad("procurement_deadline") ? true : undefined}
+              className={headerBad("procurement_deadline") ? "rg-bad" : undefined}
+              value={header.procurement_deadline} onChange={(e) => setH({ procurement_deadline: e.target.value })} />
+            {headerBad("procurement_deadline")
+              ? <small className="rg-field-error" role="alert">{errors.procurement_deadline}</small>
+              : !header.procurement_deadline && <small>по умолчанию +7 дней</small>}
+          </label>
+          <label>План. дата
+            <input aria-label="План. дата" type="date" min={plannedMin({ ...header, planned_date: "" }, today)} aria-invalid={headerBad("planned_date") ? true : undefined}
+              className={headerBad("planned_date") ? "rg-bad" : undefined}
+              value={header.planned_date} onChange={(e) => setH({ planned_date: e.target.value })} />
+            {headerBad("planned_date")
+              ? <small className="rg-field-error" role="alert">{errors.planned_date}</small>
+              : !header.planned_date && <small>по умолчанию +14 дней</small>}
+          </label>
           <label>Док. качества
             <select aria-label="Док. качества" value={header.quality_document} onChange={(e) => setH({ quality_document: e.target.value })}>
               <option>Нет</option><option>Да</option>
             </select>
-          </label>
-          <label>План. дата
-            <input aria-label="План. дата" type="date" placeholder="по умолчанию +14 дней" value={header.planned_date} onChange={(e) => setH({ planned_date: e.target.value })} />
-            {!header.planned_date && <small>по умолчанию +14 дней</small>}
-          </label>
-          <label>Срок закупки
-            <input aria-label="Срок закупки" type="date" placeholder="по умолчанию +7 дней" value={header.procurement_deadline} onChange={(e) => setH({ procurement_deadline: e.target.value })} />
-            {!header.procurement_deadline && <small>по умолчанию +7 дней</small>}
           </label>
           <div className="rg-apply">
             <button type="button" className="secondary small" onClick={() => setLines((current) => applyHeaderToAll(current))}>Применить ко всем строкам</button>
           </div>
         </div>
       </div>
-      <p className="rg-hint">Вставьте блок из Excel или Таблиц прямо в таблицу (Ctrl+V в любую ячейку) · Enter — вниз, Tab — вправо, на последней строке Enter добавляет строку · пустые док. качества и план. дата в строке берутся из шапки · в одной заявке до {GRID_LIMIT} позиций</p>
+      <p className="rg-hint">Ctrl+V из Excel или Таблиц в любую ячейку · Enter — вниз, Tab — вправо · пустые «Док. качества» и «План. дата» строки берутся из шапки · до {GRID_LIMIT} позиций</p>
       <RequestGridV2
         positions={lines}
         header={header}

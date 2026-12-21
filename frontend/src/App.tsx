@@ -160,7 +160,7 @@ export function App() {
   expiredRef.current = expired;
   useEffect(() => { setRightsPrincipal(principal); }, [principal]);
   // Unsent forms per user (F07); lives as long as the tab, never in browser storage.
-  const drafts = useRef(new DraftStore()).current;
+  const drafts = useRef(new DraftStore(true)).current;
 
   function loadPrincipal() {
     bindPersonalState(null);

@@ -36,7 +36,10 @@ it("shows audit records and outbox failures", async () => {
   render(<OperationsPage />);
 
   expect(await screen.findByText("Отправка закрыта")).toBeInTheDocument();
-  expect(screen.getByText("shipping.closed")).toBeInTheDocument();
+  // Код события не виден на экране — только подсказка названия.
+  expect(screen.queryByText("shipping.closed")).not.toBeInTheDocument();
+  expect(screen.getByText("Отправка закрыта")).toHaveAttribute("title", "shipping.closed");
+  expect(screen.getAllByText(/^Показано/)).toHaveLength(1);
   expect(screen.getByText("Приход на склад")).toBeInTheDocument();
   expect(screen.getByText("Задание содержит неверные данные")).toBeInTheDocument();
   expect(screen.getByText("№: ОТГ-1")).toBeInTheDocument();
