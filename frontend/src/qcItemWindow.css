@@ -31,7 +31,9 @@
 
 /* Изделие справа: компактная полоса замера, чек-лист строками — «проверка · СИ · результат» в одной строке, критерий под ней. */
 .qcwp-pane > .qci.qci-pane { padding: 10px 0 0; gap: 8px; }
-.qcwp-pane .qci-pane > :not(.qci-foot) { margin-left: 14px; margin-right: 14px; }
+.qcwp-pane .qci.qci-pane > :not(.qci-foot), .page-window .qcwp-pane .qci.qci-pane > .manual-stock-head:first-child { margin-left: 14px; margin-right: 14px; }
+.page-window .qcwp-pane .qci.qci-pane > .manual-stock-head:first-child { margin-top: 0; padding: 0 0 8px; position: static; border-bottom: 1px solid var(--border); }
+.page-window .qcwp-pane .qci.qci-pane .qci-foot.qci-pane-foot { margin: auto 0 0; padding: 12px 14px; }
 .qcwp-pane .qci-pane .qci-strip { display: flex; flex-wrap: wrap; gap: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .qcwp-pane .qci-pane .qci-tile, .qcwp-pane .qci-pane .qci-vna { border: 0; border-radius: 0; padding: 6px 12px; gap: 0; justify-content: flex-start; }
 .qcwp-pane .qci-pane .qci-tile { flex: 1 1 200px; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 10px; }
@@ -81,3 +83,4 @@
 }
 /* «вне допуска» — спокойное предупреждение рядом со значением: предупреждает, не блокирует. */
 .qci-oot { display: block; font-weight: 600; }
+.qcwp-main .qcwp-bar .qcwp-task { align-self: center; padding: 0 4px; }
