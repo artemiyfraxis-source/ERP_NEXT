@@ -2158,7 +2158,7 @@ def test_a_reason_in_the_instrument_file_header_never_poses_as_its_fields():
 # ---- «Стенд ВАЦ: переход 3,5 мм показан как 3,5 мм, а не как SMA» (владелец 21.12.2026) --------------------------------
 
 def _adapter_card(name="Переход коаксиальный ADP1A-35F-35F (3,5 мм розетка – 3,5 мм розетка)", **fields):
-    return ProductionInstrumentRow(id=uuid4(), version=1, inventory_number="ВО.003", name=name, instrument_type="Оснастка",
+    return ProductionInstrumentRow(id=uuid4(), version=1, inventory_number="ВО.901", name=name, instrument_type="Оснастка",
                                    kind="Принадлежность", status="Действует", **fields)
 
 
@@ -2182,15 +2182,15 @@ def test_face_text_shows_the_real_series_but_mates_as_before():
 def test_identity_fields_are_separate_and_omitted_when_empty():
     from app.workflows.vna_bench_api import _adapter_model, _ident
 
-    full = _adapter_card(article="ADP1A-35F-35F", serial_number="N8B139", warehouse_grn="FRX.26.000123")
-    assert _ident(full) == dict(article="ADP1A-35F-35F", serial_number="N8B139", grn="FRX.26.000123")
+    full = _adapter_card(article="ADP1A-35F-35F", serial_number="ZZ-0001", warehouse_grn="TST.26.000001")
+    assert _ident(full) == dict(article="ADP1A-35F-35F", serial_number="ZZ-0001", grn="TST.26.000001")
     # No article: the model of the card name; none there either: empty, never a dash.
     assert _ident(_adapter_card(serial_number="", warehouse_grn=""))["article"] == "ADP1A-35F-35F"
     bare = _ident(_adapter_card(name="Переходник", article="", serial_number="", warehouse_grn=""))
     assert bare == dict(article="", serial_number="", grn="")
     # Each field absent in turn.
     for missing in ("article", "serial_number", "warehouse_grn"):
-        fields = {**dict(article="S-312", serial_number="N8B139", warehouse_grn="FRX.26.000123"), missing: ""}
+        fields = {**dict(article="S-312", serial_number="ZZ-0001", warehouse_grn="TST.26.000001"), missing: ""}
         ident = _ident(_adapter_card(name="Переходник", **fields))
         assert sorted(k for k, v in ident.items() if not v) == [{"warehouse_grn": "grn"}.get(missing, missing)]
     assert _adapter_model("Кабель C50SMNM.2 (SMA – N)") == "C50SMNM.2" and _adapter_model("Переход") == ""
@@ -2201,7 +2201,7 @@ def test_chain_choices_carry_the_real_series_and_identity(env):
     from app.workflows import vna_bench_api as bench_api
 
     with env["sessions"]() as session:
-        extra = _adapter_card(article="ADP1A-35F-35F", serial_number="N8B139", warehouse_grn="FRX.26.000123")
+        extra = _adapter_card(article="ADP1A-35F-35F", serial_number="ZZ-0001", warehouse_grn="TST.26.000001")
         session.add(extra)
         session.flush()
         RfRepository(session).save(extra.id, RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт"))
@@ -2209,4 +2209,4 @@ def test_chain_choices_carry_the_real_series_and_identity(env):
         details = RfRepository(session).list()
         option = bench_api._chain_option(session.get(ProductionInstrumentRow, extra.id), details[extra.id], True, False)
     assert option["text"] == "3,5 мм розетка – 3,5 мм розетка"
-    assert (option["article"], option["serial_number"], option["grn"]) == ("ADP1A-35F-35F", "N8B139", "FRX.26.000123")
+    assert (option["article"], option["serial_number"], option["grn"]) == ("ADP1A-35F-35F", "ZZ-0001", "TST.26.000001")

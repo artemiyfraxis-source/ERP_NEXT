@@ -786,6 +786,9 @@ class _Face(tuple):
         face.shown = shown or key
         return face
 
+    def __getnewargs__(self):   # copy.deepcopy / pickle rebuild through __new__(key, body, shown)
+        return (self[0], self[1], self.shown)
+
 
 def _coax_interface(rows, article: str) -> tuple[str, str] | None:
     """(series, «вилка»/«розетка») of a БД.КОАКС connector from its «Тип/Серия» («SMA-male R/A», «N-female»)."""
@@ -818,7 +821,7 @@ _MODEL = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Za-z0-9.-]*\d[A-Za-z0-9.-]*")
 
 def _article(card) -> str:
     """The card's «Артикул»; empty → the model inside its name; nothing when neither exists."""
-    return (getattr(card, "article", "") or "").strip() or _adapter_model(card.name)
+    return (getattr(card, "article", "") or "").strip() or _adapter_model(card.name, getattr(card, "serial_number", "") or "")
 
 
 _IDENT = ("article", "serial_number", "grn")
@@ -833,12 +836,18 @@ def _ident(card) -> dict:
                 grn=(getattr(card, "warehouse_grn", "") or "").strip())
 
 
-def _adapter_model(name: str) -> str:
+_SIZE = re.compile(r"\d+(?:[.,]\d+)?(?:mm|мм|ghz|ггц|mhz|мгц|cm|см|m|м)", re.IGNORECASE)
+
+
+def _adapter_model(name: str, serial: str = "") -> str:
     """The model inside a card name («Переход коаксиальный ADP1A-35F-35F (3,5 мм розетка – …)» → «ADP1A-35F-35F»):
-    the first Latin token with a digit, outside the brackets; empty when the name carries none."""
+    the first Latin token with a digit, outside the brackets; never the card's own serial number or a bare size
+    («2.92mm», «6GHz»); empty when the name carries none."""
+    own = " ".join(str(serial or "").split()).casefold()
     for found in _MODEL.finditer(re.sub(r"\([^)]*\)", " ", str(name or ""))):
-        if any(ch.isdigit() for ch in found.group(0)):
-            return found.group(0)
+        token = found.group(0).rstrip(".-")
+        if any(ch.isdigit() for ch in token) and token.casefold() != own and not _SIZE.fullmatch(token):
+            return token
     return ""
 
 
