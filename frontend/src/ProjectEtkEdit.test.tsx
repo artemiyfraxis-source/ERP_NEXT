@@ -293,6 +293,8 @@ it("TC-13: «ПФ не настроены» is said in the card window too; «Н
   const note = await screen.findByText(/ПФ не настроены — разложите операции по ПФ/);
   fireEvent.click(within(note.closest(".etk-pf-pending") as HTMLElement).getByRole("button", { name: "Настроить ПФ" }));
   expect(await screen.findByRole("tab", { name: /Схема ПФ/, selected: true })).toBeInTheDocument();
+  // …и сразу в правке схемы, без второго нажатия «Править схему».
+  expect(await screen.findByRole("region", { name: "Правка схемы ПФ" })).toBeInTheDocument();
 });
 
 it("TC-15: the «Комплект ТД (ЕСТД)» tab shows no ETK sheet prints in the footer", async () => {
@@ -302,4 +304,20 @@ it("TC-15: the «Комплект ТД (ЕСТД)» tab shows no ETK sheet print
   fireEvent.click(screen.getByRole("tab", { name: /Комплект ТД/ }));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Листы всех операций" })).toBeNull());
   expect(screen.queryByRole("button", { name: "Печать комплекта" })).toBeNull();
+});
+
+it("review #1544: an old card with one end 0 or the whole length lets the other end be corrected", async () => {
+  const legacy: ProjectTechcard = { ...issued, document: { ...issued.document, operations: [{
+    ...(issued.document!.operations as Array<Record<string, unknown>>)[0], type: "cutWireStrip",
+    fields: { lengthKd: "255.5мм", strip: { a: true, b: true, lenA: "255.5", lenB: "4" } },
+  }] } };
+  mockApi();
+  render(<EtkSheet card={legacy} principal={technologist} onChange={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("radio", { name: "Полный по СТО" }));
+  const back = await screen.findByLabelText("Зачистка конца (сторона В), мм");
+  fireEvent.change(back, { target: { value: "5" } });
+  expect(screen.queryByRole("alert")).toBeNull();  // the stored 255,5 of side А is not edited — it bounds nothing
+  expect(screen.getByRole("button", { name: "Сохранить размеры — ревизия 2" })).toBeEnabled();
+  fireEvent.change(back, { target: { value: "300" } });
+  expect(screen.getByRole("alert")).toHaveTextContent("от 0,01 до 255,49 мм — длина реза 255,5 мм");
 });

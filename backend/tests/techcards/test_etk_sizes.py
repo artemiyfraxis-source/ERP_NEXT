@@ -182,3 +182,19 @@ def test_zero_is_refused_without_a_cut_length_too(etk_api):
     _as({"techcards": "view", "etksizes": "edit"})
     response = client.patch(_url(card), json={"version": 1, "strip_front_mm": "0"})
     assert response.status_code == 422 and response.json()["detail"] == "Зачистка начала (сторона А): число от 0,01 до 999,99 мм"
+
+
+@pytest.mark.parametrize("stored_a", ["0", "255.5"])
+def test_an_old_out_of_range_end_never_blocks_the_other_end(etk_api, stored_a):
+    """Review of #1544: only a side whose size changes is checked; an old card with one end 0 or the whole length still lets the
+    setter correct the other end (sent alone or with the old value of the first end)."""
+    client, sessions, _card = etk_api
+    legacy = {**CUT, "fields": {"lengthKd": "255.5мм", "strip": {"a": True, "b": True, "lenA": stored_a, "lenB": "4"}}}
+    card = _issued_with(sessions, legacy)
+    _as({"techcards": "view", "etksizes": "edit"})
+    alone = client.patch(_url(card, legacy), json={"version": 1, "strip_back_mm": "5"})
+    assert alone.status_code == 200 and alone.json()["revision"] == 2, alone.text
+    both = client.patch(_url(card, legacy), json={"version": 2, "strip_front_mm": stored_a.replace(".", ","), "strip_back_mm": "6"})
+    assert both.status_code == 200 and both.json()["revision"] == 3, both.text
+    wrong = client.patch(_url(card, legacy), json={"version": 3, "strip_back_mm": "300"})
+    assert wrong.status_code == 422 and wrong.json()["detail"].startswith("Зачистка конца (сторона В): от 0,01 до 255,49 мм")

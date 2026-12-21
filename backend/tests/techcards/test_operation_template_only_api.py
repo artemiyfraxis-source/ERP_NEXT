@@ -84,3 +84,33 @@ def test_a_template_reader_cannot_make_one(operation_library_api):
         app.dependency_overrides.pop(authenticated_principal, None)
 
     assert response.status_code == 403
+
+
+def _issued_with_op(code: str, project: str, card: dict | None) -> None:
+    from datetime import datetime
+    from uuid import uuid4
+
+    from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus
+
+    now = datetime(2026, 12, 21, 10, 0)
+    techcard = ProjectTechcard(
+        id=uuid4(), version=1, project=project, item_index="КБ1", product_name="Жгут", source_calculation="", deadline=None,
+        status=TechcardStatus.ISSUED, revision=1, manual_operation_keys=(), created_at=now, updated_at=now, issued_at=now,
+        document={"operations": [{"position": 1, "type": "buy", "code": code, "connector": "", "side": "", "card": card}]})
+    with app.state.techcards_uow_factory() as uow:
+        uow.techcards.save(techcard)
+        uow.commit()
+
+
+def test_the_window_learns_how_many_issued_etks_get_a_revision_before_and_after(operation_library_api):
+    _seed(operation_library_api, [_template("cut-wire", "CUT_WIRE")], [CUT_ROW, BUY])
+    _issued_with_op("BUY_wire", "999К.1", None)
+    _issued_with_op("BUY_wire", "999К.2", {"name": "Закупка", "steps": []})  # has its card: not counted
+    _issued_with_op("CUT_WIRE", "999К.3", None)  # another code
+
+    before = operation_library_api.get("/api/techcards/operations/template-impact", params={"code": "buy_wire"})
+    assert before.status_code == 200 and before.json() == {"count": 1, "cards": ["999К.1 · КБ1"]}
+
+    created = _post(operation_library_api, "BUY_wire")
+    assert created.status_code == 201, created.text
+    assert created.json()["etk_revisions"] == {"count": 1, "cards": ["999К.1 · КБ1"]}

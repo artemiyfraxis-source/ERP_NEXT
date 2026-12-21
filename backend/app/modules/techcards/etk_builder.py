@@ -495,7 +495,7 @@ def _trunk_gap(op: Mapping[str, Any]) -> dict[str, str]:
     if not isinstance(gap, Mapping):
         return {}
     found = {side: _format(_decimal(gap.get(side))) for side in ("A", "B") if _decimal(gap.get(side)) > 0}
-    if not found or not _FLUSH_ZERO.get():
+    if not found or _EDITION.get() < 1:
         return found  # nothing above zero — nothing to name; a card built before L07 — a zero stays «нет в карте»
     return {**found, **{side: "0" for side in ("A", "B") if side not in found and _typed_zero(gap.get(side))}}
 
@@ -3960,7 +3960,12 @@ def _card_title(card: OperationCardTemplate, op: Mapping[str, Any]) -> str:
 
 def _card_warning(op: Mapping[str, Any], position: int, code: str) -> str:
     missing_card = code or op.get("templateId") or "шаблон не выбран"
-    return f"Операция {position} ({op.get('type') or ''}): нет карточки {missing_card}"
+    return f"Операция {position} ({op.get('type') or ''}): нет карточки {missing_card}" + _card_missing_mark()
+
+
+def _card_missing_mark() -> str:
+    """Edition 1: «… — заведите карточку операции (принятием не снимается)»; a card built before — nothing (its text stays)."""
+    return f" — заведите карточку операции ({NOT_ACCEPTABLE})" if _EDITION.get() >= CARD_MISSING_EDITION else ""
 
 
 def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[str]:
@@ -5335,7 +5340,7 @@ def _manual_ops(
             label = _manual_text(op.get("label")) or (card.name if card else "") or f"Операция {position}"
             code = card.code if card else _manual_text(op.get("opNum"))
             if card is None:
-                warnings.append(f"Операция {position} ({label}): нет карточки {code or template} в библиотеке")
+                warnings.append(f"Операция {position} ({label}): нет карточки {code or template} в библиотеке" + _card_missing_mark())
         elif kind == CUSTOM_OP:
             label, code = _manual_text(op.get("label")), ""
             if not label:
@@ -6371,15 +6376,15 @@ def _unprinted_marks_warning(config: Mapping[str, Any], operations: Sequence[Map
 FORM_WARNINGS_KEY = "formWarnings"
 # The wording edition of the sheet a config was built with (L07, 21.12.2026): the generator host (`GeneratorPane`) sends it with
 # every build from now on, the stored input keeps it, so the automatic rebuild says the same. 1 — a trunk tube offset typed as 0
-# reads «вплотную к разъёмам» (before: «расстояние нет в карте»). A config without the key (every card built before) keeps the
+# reads «вплотную к разъёмам» (before: «расстояние нет в карте»); «нет карточки …» is not accepted «как есть». A config without the key (every card built before) keeps the
 # old words; `build_config` does not keep the key.
 WORDING_KEY = "etkWording"
-_FLUSH_ZERO: ContextVar[bool] = ContextVar("etk_flush_zero", default=False)
+_EDITION: ContextVar[int] = ContextVar("etk_wording_edition", default=0)
+# Edition 1 (L07): an operation the ETK holds without its card («нет карточки …») is not accepted «как есть» — the fitter
+# would get an operation without steps; the server says so itself, whatever the browser sent.
+CARD_MISSING_EDITION = 1
 FORM_WARNINGS_LIMIT = 200
 FORM_WARNING_CHARS = 1000
-# An operation the generator leaves out of the ETK because it has no card (L07): never accepted «как есть» — the ETK
-# would lose the whole operation; the wording is shared with `frontend/src/tcGenCheck.ts` (`opWithoutCardWarning`).
-OPERATION_WITHOUT_CARD = "Операция без карточки"
 
 
 def _form_warnings(config: Mapping[str, Any]) -> list[str]:
@@ -6407,12 +6412,12 @@ def build_etk(
                           technology_source=technology_source)
     form = _form_warnings(config)
     wording = config.get(WORDING_KEY)
-    token = _FLUSH_ZERO.set(isinstance(wording, int) and not isinstance(wording, bool) and wording >= 1)
+    token = _EDITION.set(wording if isinstance(wording, int) and not isinstance(wording, bool) and wording > 0 else 0)
     try:
         document = _build_etk({key: value for key, value in config.items() if key not in (FORM_WARNINGS_KEY, WORDING_KEY)}, cards,
                               operation_library_commit=operation_library_commit, technology_source=technology_source)
     finally:
-        _FLUSH_ZERO.reset(token)
+        _EDITION.reset(token)
     own = [str(item) for item in document.get("warnings") or []]
     document["warnings"] = [*own, *(text for text in form if text not in own)]
     return document

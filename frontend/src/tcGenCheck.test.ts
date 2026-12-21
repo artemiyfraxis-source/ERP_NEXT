@@ -176,4 +176,15 @@ describe("L07 (обход 21.12): проверки экрана генерато
     expect(issueStopText(open)).toBe("Выпуск закрыт: «Пайка разъёма А1 — XHP-4» не войдёт в ЭТК — заведите карточку операции");
     expect(issueStopText(open.slice(0, 1))).toBe("");
   });
+
+  it("«нет карточки» сервера новой редакции принятием не снимается и закрывает выпуск; прежняя — как была", () => {
+    const hard = "Операция 4 (prsTerm): нет карточки PRS_TERM — заведите карточку операции (принятием не снимается)";
+    const [item] = openDocumentWarnings({ warnings: [hard], operations: [], accepted_warnings: [{ key: hard, reason: "так" }] });
+    expect(item).toMatchObject({ title: "Нет карточки операции", noAccept: true });
+    expect(item.text).toBe("Операция 4 «prsTerm»: нет карточки PRS_TERM — заведите карточку операции. Принять как есть нельзя.");
+    expect(issueStopText([item])).toBe("Выпуск закрыт: Операция 4 «prsTerm»: нет карточки PRS_TERM — заведите карточку операции");
+    const soft = openDocumentWarnings({ warnings: ["Операция 4 (prsTerm): нет карточки PRS_TERM"], operations: [] })[0];
+    expect(soft).toMatchObject({ title: "Нет карточки операции" });
+    expect(soft.noAccept).toBeUndefined();
+  });
 });

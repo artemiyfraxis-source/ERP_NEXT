@@ -59,7 +59,7 @@ export const NOT_ACCEPTABLE = "принятием не снимается";
 export const isNotAcceptable = (text: string) => text.includes(NOT_ACCEPTABLE);
 
 /** Операция, которую генератор не кладёт в ЭТК — у неё нет карточки (обход 21.12): принять как есть нельзя, ЭТК потеряла бы
- *  операцию целиком. Слова — общие с сервером (`etk_builder.OPERATION_WITHOUT_CARD`). */
+ *  операцию целиком. Текст пишется в ЭТК как есть (`formWarnings`), с меткой «принятием не снимается» — сервер её не снимает. */
 export const OP_WITHOUT_CARD = "Операция без карточки";
 export const opWithoutCardWarning = (label: string) =>
   `${OP_WITHOUT_CARD}: «${label}» не войдёт в ЭТК — заведите карточку операции (${NOT_ACCEPTABLE})`;
@@ -121,6 +121,14 @@ function serverWarning(text: string, labels: string[]): CheckItem {
     return { id: checkId(text), level: "warn", noAccept: true, title: OP_WITHOUT_CARD, text: `${withoutCard[1]}. Принять как есть нельзя.`,
       target: { kind: "form" }, fixLabel: "К форме" };
   }
+  if (op && /нет карточки/.test(op[3])) {
+    // Операция без карточки в ЭТК (L07: у карт новой редакции сервер пишет «принятием не снимается») — шагов у монтажника нет.
+    const hard = isNotAcceptable(text);
+    const what = op[3].replace(/\s*—\s*заведите карточку операции\s*\(принятием не снимается\)\s*$/, "");
+    return { id: checkId(text), level: "warn", title: "Нет карточки операции", text: `Операция ${op[1]} «${op[2]}»: ${what}${hard ? " — заведите карточку операции. Принять как есть нельзя" : ""}.`,
+      ...(hard ? { noAccept: true } : {}),
+      ...(label ? { target: { kind: "card", label } as CheckTarget, fixLabel: "Выбрать карточку…" } : {}) };
+  }
   if (isNotAcceptable(text)) {
     // Способ присоединения оплёток (G4): выбирают у разъёма, принять как есть нельзя — сервер такую ЭТК не выпускает.
     return { id: checkId(text), level: "warn", noAccept: true, title: "Способ присоединения оплёток не задан",
@@ -129,10 +137,6 @@ function serverWarning(text: string, labels: string[]): CheckItem {
   if (op && /не задана норма времени/.test(op[3])) {
     return { id: checkId(text), level: "warn", title: "Нет нормы времени", text: `Операция ${op[1]} «${op[2]}» — в ЭТК время будет «не задано».`,
       ...(label ? { target: { kind: "time", label } as CheckTarget, fixLabel: "Задать время…" } : { where: "норма — в «Шаблонах техкарт» → «Операции»" }) };
-  }
-  if (op && /нет карточки/.test(op[3])) {
-    return { id: checkId(text), level: "warn", title: "Нет карточки операции", text: `Операция ${op[1]} «${op[2]}»: ${op[3]}.`,
-      ...(label ? { target: { kind: "card", label } as CheckTarget, fixLabel: "Выбрать карточку…" } : {}) };
   }
   if (op && /не заполнен ход операции/.test(op[3])) {
     return { id: checkId(text), level: "warn", title: "Пустой ход операции", text: `Операция ${op[1]} «${op[2]}»: монтажник не увидит шагов.`,
@@ -349,8 +353,9 @@ export function openDocumentWarnings(document: unknown): CheckItem[] {
 export function issueStopText(items: CheckItem[]): string {
   const stops = items.filter((item) => item.noAccept);
   if (!stops.length) return "";
-  const braids = stops.some((item) => item.title !== OP_WITHOUT_CARD);
-  const cards = stops.filter((item) => item.title === OP_WITHOUT_CARD).map((item) => item.text.replace(/\.\s*Принять как есть нельзя\.$/, ""));
+  const BRAIDS = "Способ присоединения оплёток не задан";
+  const braids = stops.some((item) => item.title === BRAIDS);
+  const cards = stops.filter((item) => item.title !== BRAIDS).map((item) => item.text.replace(/\.\s*Принять как есть нельзя\.$/, ""));
   return `Выпуск закрыт: ${[...cards, ...(braids ? ["не задан способ присоединения оплёток к контактам — выберите его в генераторе"] : [])].join("; ")}`;
 }
 

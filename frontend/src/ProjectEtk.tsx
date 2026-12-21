@@ -892,7 +892,10 @@ export function stripSizeProblem(operation: EtkOperation, key: string, values: R
     .map((match) => Number(match[1].replace(",", "."))).filter((item) => item > 0);
   const cut = cuts.length ? Math.min(...cuts) : null;
   const other = STRIP_SIZES.find(([side]) => side !== own[0])!;
-  const otherValue = strip[other[0]] ? decimal(sides.some(([, , name]) => name === other[2]) ? values[other[2]] : strip[other[1]]) ?? 0 : 0;
+  // Другой конец — набранный сейчас, иначе из ЭТК; хранимый размер вне длины реза (старая карта: 0, вся длина) не ограничивает.
+  const typed = sides.some(([, , name]) => name === other[2]) && sizeValue(values[other[2]] ?? "") !== sizeValue(String(strip[other[1]] ?? "").replace(".", ","));
+  const raw = strip[other[0]] ? decimal(typed ? values[other[2]] : strip[other[1]]) ?? 0 : 0;
+  const otherValue = !typed && (raw <= 0 || (cut !== null && raw >= cut)) ? 0 : raw;
   const top = cut === null ? 999.99 : Math.round((cut - otherValue - 0.01) * 100) / 100;
   if (value === null) return "нужно число, мм";
   if (value > 0 && value <= top) return "";

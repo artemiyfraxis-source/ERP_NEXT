@@ -1292,6 +1292,27 @@ def create_template_for_operation(
     return card
 
 
+TEMPLATE_IMPACT_SHOWN = 10
+
+
+def cards_waiting_for_template(code: str, uow: UnitOfWork) -> tuple[int, list[str]]:
+    """Issued ETKs holding an operation of `code` without its card (`card` empty): the automatic refresh gives each of them a
+    revision «обновлено по справочнику» once the template exists. (count, up to 10 «проект · КБ», in list order)."""
+    wanted = code.strip().casefold()
+    found: list[str] = []
+    if not wanted:
+        return 0, found
+    for card in uow.techcards.list():
+        if card.status is not TechcardStatus.ISSUED or not isinstance(card.document, Mapping):
+            continue
+        for op in card.document.get("operations") or []:
+            if (isinstance(op, Mapping) and not op.get("card")
+                    and str(op.get("code") or op.get("opNum") or "").strip().casefold() == wanted):
+                found.append(f"{card.project} · {card.item_index}")
+                break
+    return len(found), found[:TEMPLATE_IMPACT_SHOWN]
+
+
 # Кто «сохранил» шаблон поставки ERP: по этой подписи сид отличает свой шаблон от пересохранённого человеком.
 ERP_TEMPLATE_AUTHOR = "ERP (шаблоны поставки)"
 

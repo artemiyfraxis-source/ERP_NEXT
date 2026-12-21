@@ -64,6 +64,7 @@ from .application import (
     card_version,
     preview_project_techcard_changes,
     new_operation,
+    cards_waiting_for_template,
     create_template_for_operation,
     discard_project_techcard_draft,
     edit_project_operation,
@@ -747,11 +748,19 @@ def _reference_operation(uow: NewOperationUnitOfWork, code: str) -> tuple[str, s
     """The БД.ОП row of `code` (case as stored, the name, the archive reason or None); none — None."""
     wanted = code.casefold()
     archived = archived_operation_codes(uow)
-    for record in uow.tech_operations.list(tab=TechOperationTab.OPERATION, query="", limit=100_000):
-        stored = operation_code(record.fields)
-        if stored and stored.casefold() == wanted:
-            return stored, str(record.fields.get(OPERATION_NAME_KEY) or ""), archived.get(archive_key(stored))
+    # The rows that mention the code first (a search, not the whole БД.ОП); not among them — the whole tab, once.
+    for query, limit in ((code, 500), ("", 100_000)):
+        for record in uow.tech_operations.list(tab=TechOperationTab.OPERATION, query=query, limit=limit):
+            stored = operation_code(record.fields)
+            if stored and stored.casefold() == wanted:
+                return stored, str(record.fields.get(OPERATION_NAME_KEY) or ""), archived.get(archive_key(stored))
     return None
+
+
+def _template_impact(uow_factory: Callable[[], UnitOfWork], code: str) -> dict:
+    with uow_factory() as uow:
+        count, cards = cards_waiting_for_template(code, uow)
+    return {"count": count, "cards": cards}
 
 
 @router.post("/techcards/operations/template", status_code=201)
@@ -771,7 +780,20 @@ def create_operation_template_endpoint(
     card = _run(lambda: create_template_for_operation(
         payload.code, principal.actor, now, NewOperationUnitOfWork(uow_factory()), _reference_operation))
     return {"code": card.code, "name": card.title.split(" | ", 1)[-1],
-            "template": _operation_card_result(card, detail=True, norms=_operation_norms(references_factory))}
+            "template": _operation_card_result(card, detail=True, norms=_operation_norms(references_factory)),
+            # «ЭТК, которые получат ревизию ночью: N» — выданные ЭТК с этой операцией без карточки (автоматическая пересборка).
+            "etk_revisions": _template_impact(uow_factory, card.code)}
+
+
+@router.get("/techcards/operations/template-impact")
+def operation_template_impact(
+    code: Annotated[str, Query(max_length=255)],
+    principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """До «Создать шаблон»: сколько выданных ЭТК держат операцию `code` без карточки — они получат автоматическую ревизию
+    «обновлено по справочнику», когда шаблон появится. {count, cards: до 10 «проект · КБ»}."""
+    return _template_impact(uow_factory, code)
 
 
 class ArchivePayload(BaseModel):
@@ -1192,18 +1214,28 @@ def _cut_length_mm(length_kd: object) -> Decimal | None:
     return min(found) if found else None
 
 
-def _other_strip_mm(strip: Mapping[str, Any], values: Mapping[str, tuple[Decimal, str]], side: str) -> Decimal:
-    """The strip of the other end, as it will be after this correction (sent now, else stored); not stripped — 0."""
+def _stored_strip_mm(strip: Mapping[str, Any], side: str) -> Decimal | None:
+    """The stored strip of `side`, mm (empty — 0); not a number — None (any sent value is a change)."""
+    try:
+        value = Decimal(str(strip.get("len" + side.upper()) or "0").replace(",", "."))
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def _other_strip_mm(strip: Mapping[str, Any], values: Mapping[str, tuple[Decimal, str]], side: str,
+                    cut: Decimal | None) -> Decimal:
+    """The strip of the other end, as it will be after this correction (sent now, else stored); not stripped — 0. A stored
+    size that is itself out of the cut (an old card: 0, the whole length) does not bound this side — it is not being edited."""
     other = "b" if side == "a" else "a"
     if other in values:
         return values[other][0]
     if not strip.get(other):
         return Decimal(0)
-    try:
-        value = Decimal(str(strip.get("len" + other.upper()) or "0").replace(",", "."))
-    except InvalidOperation:
+    value = _stored_strip_mm(strip, other)
+    if value is None or value <= 0 or (cut is not None and value >= cut):
         return Decimal(0)
-    return value if value.is_finite() and value > 0 else Decimal(0)
+    return value
 
 
 def _refuse_strip_out_of_cut(shown: str, value: Decimal, cut: Decimal | None, other: Decimal) -> None:
@@ -1272,21 +1304,20 @@ def edit_project_etk_sizes(
     for key, text in sizes.items():
         side, label = ETK_SIZE_SIDES[key]
         shown = f"{label.capitalize()} ({_SIZE_SIDE_NAMES[side]})"
-        values[side] = (_size_mm(shown, text), shown)
+        value = _size_mm(shown, text)
         if not strip.get(side):
             raise HTTPException(status_code=422, detail=f"{shown}: эта сторона провода не разделывается")
+        # Only a side whose size changes is a correction (and is checked): the same value sent again — nothing to do, even
+        # where an old card holds a size the rule would refuse today.
+        if _stored_strip_mm(strip, side) != value:
+            values[side] = (value, shown)
     cut = _cut_length_mm((operation.get("fields") or {}).get("lengthKd"))
     for side, (value, shown) in values.items():
-        _refuse_strip_out_of_cut(shown, value, cut, _other_strip_mm(strip, values, side))
+        _refuse_strip_out_of_cut(shown, value, cut, _other_strip_mm(strip, values, side, cut))
     for side, (value, _shown) in values.items():
         label = ETK_SIZE_SIDES["strip_front_mm" if side == "a" else "strip_back_mm"][1]
         old = str(strip.get("len" + side.upper()) or "")
-        try:
-            before: Decimal | None = Decimal(old.replace(",", ".")) if old.strip() else None
-        except InvalidOperation:
-            before = None
-        if (before if before is not None else Decimal(0)) == value:
-            continue
+        before = _stored_strip_mm(strip, side) if old.strip() else None
         strip["len" + side.upper()] = format(value.normalize(), "f")
         # TC-10 (обход 21.12): прежнее значение — тем же видом, что новое («5,50 → 6,00 мм»), не сырой строкой «5.5».
         was = _shown_mm(before) if before is not None and before.is_finite() else (old or "—")
