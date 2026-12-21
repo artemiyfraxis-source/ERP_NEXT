@@ -24,6 +24,10 @@ export const ofKb = (shipment: DispatchShipment, row: Kb) => shipment.lines.some
 
 /** Принято и ещё не набрано в отправки — столько можно упаковать. */
 export const packable = (row: IntakeRow) => round2(Math.max(num(row.accepted) - num(row.packed), 0));
+/** Остаток заказа: заказано − принято (колонка «Остаток» окна карточки). */
+export const leftOf = (row: Pick<IntakeRow, "needed" | "accepted">) => round2(Math.max(num(row.needed) - num(row.accepted), 0));
+/** Сдано цехом по заданиям и ещё не принято — тот же счёт, что у сервера (`handed_over`), колонка «Сдано цехом» окна карточки. */
+export const handedOf = (row: Pick<IntakeRow, "delivered" | "accepted">) => round2(Math.max(num(row.delivered) - num(row.accepted), 0));
 /** Упаковывать можно после решения менеджера «упаковывать» (владелец 29.10). */
 export const permittedPack = (row: IntakeRow) => Math.min(packable(row), Math.max(0, num(row.pack_permission_remaining)));
 export const canPack = (row: IntakeRow) => permittedPack(row) > 0;
