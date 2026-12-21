@@ -301,17 +301,17 @@ def test_administrator_rows_answer_on_an_empty_base(env):
     assert {"receiving_wait", "kit_pick", "deadlines_hot", "etk_draft", "instruments_due"} <= set(found)
 
 
-def shipment(number, status, deadline=None, project="", **fields):
+def shipment(number, status, deadline=None, project="", item="КБ1", **fields):
     row = fill(ShipmentRow, number=number, status=status, deadline=deadline, version=1, created_at=NOW, **fields)
     lines = []
     if project:
-        good = FinishedGood.create(project=project, item_index="КБ1", customer="ООО «Демо»", article="", name="Жгут",
+        good = FinishedGood.create(project=project, item_index=item, customer="ООО «Демо»", article="", name="Жгут",
                                    ordered=Decimal("10"), unit="шт")
         with app.state.shipping_uow_factory() as uow:
             uow.goods.add(good)
             uow.commit()
         lines.append(fill(ShipmentLineRow, shipment_id=row.id, finished_good_id=good.id, position=1, project=project,
-                          item_index="КБ1", requested=Decimal(1), picked=Decimal(1)))
+                          item_index=item, requested=Decimal(1), picked=Decimal(1)))
     return row, *lines
 
 
@@ -425,3 +425,62 @@ def test_gap_rules_read_only_the_header():
     for status in (ShipmentStatus.NEW, ShipmentStatus.ASSEMBLED, ShipmentStatus.PACKED):
         shipment = Shipment(**header, status=status, lines=Untouchable(), boxes=Untouchable())
         assert shipping_gap_codes(shipment, with_track=False) and shipping_gap_codes(shipment)
+
+
+def test_kitting_rows_open_the_place_of_the_work(env):
+    client, seed, _statements = env
+    seed(
+        kit("REQ.26.0000002", "Новая", item="1"),
+        kit("REQ.26.0000003", "Недоукомплектован", project="708К.2", item="1"),
+        kit("REQ.26.0000004", "Готов к выдаче", item="3"),
+        kit("REQ.26.0000005", "Укомплектован", item="4"),
+    )
+    _as({"handout": "edit", "fulfillment": "edit"})
+    found = rows(client)
+    # Два набора из разных проектов — раздел открывается целиком; две выдачи одного проекта — фильтр по проекту.
+    assert found["kit_pick"]["count"] == 2 and found["kit_pick"]["params"] == {}
+    assert found["kit_issue"]["count"] == 2 and found["kit_issue"]["params"] == {"q": "614К.1"}
+    seed(kit("REQ.26.0000009", "Готов к выдаче", project="708К.2", item="5"))
+    _as({"handout": "edit"})
+    assert rows(client)["kit_issue"]["params"] == {}
+
+
+def test_a_single_deed_opens_itself(env):
+    client, seed, _statements = env
+    seed(kit("REQ.26.0000002", "Новая", item="1"))
+    _as({"fulfillment": "edit"})
+    assert rows(client)["kit_pick"]["params"] == {"q": "REQ.26.0000002"}
+
+
+def test_shipment_rows_lead_to_the_data_tab_or_the_shipment(env):
+    client, seed, _statements = env
+    seed(
+        *shipment("ОТГ-1", "Упакована", TODAY, project="614К.1", **{**READY, "upd_number": "", "upd_url": ""}),
+        *shipment("ОТГ-3", "Упакована", TODAY + timedelta(days=1), project="708К.2", **READY),
+    )
+    _as({"shipping_goods": "edit", "shipping": "edit"}, level="storekeeper")
+    found = rows(client)
+    assert found["ship_data"]["params"]["view"] == "data" and found["ship_data"]["params"]["shipment"]
+    assert list(found["ship_out"]["params"]) == ["shipment"]
+
+
+def test_shipments_of_one_project_filter_by_it(env):
+    client, seed, _statements = env
+    seed(
+        *shipment("ОТГ-1", "Упакована", TODAY, project="614К.1", **{**READY, "upd_number": "", "upd_url": ""}),
+        *shipment("ОТГ-5", "Упакована", TODAY, project="614К.1", item="КБ2", **{**READY, "upd_number": "", "upd_url": ""}),
+    )
+    _as({"shipping": "edit"}, level="storekeeper")
+    assert rows(client)["ship_data"]["params"] == {"view": "data", "q": "614К.1"}
+
+
+def test_draft_cards_open_the_card_or_their_project(env):
+    client, seed, _statements = env
+    kitsets("708К.2")
+    seed(fill(ProjectTechcardRow, project="708К.2", item_index="КБ1", status="Черновик", project_key="708К.2",
+              revision=1, version=1, created_at=NOW, updated_at=NOW))
+    _as({"techcards": "edit", "projects": "view"}, level="tech_lead")
+    assert list(rows(client)["etk_draft"]["params"]) == ["card"]
+    seed(fill(ProjectTechcardRow, project="708К.2", item_index="КБ2", status="Черновик", project_key="708К.2",
+              revision=1, version=1, created_at=NOW, updated_at=NOW))
+    assert rows(client)["etk_draft"]["params"] == {"project": "708К.2"}
