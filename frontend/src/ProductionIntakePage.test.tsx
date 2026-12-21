@@ -496,7 +496,7 @@ describe("доска по стадиям", () => {
     expect(dialog.getByText("PL711К.3-1")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/ОТГ-\d/);
     expect(dialog.getByRole("button", { name: /Excel/ })).toBeInTheDocument();
-    fireEvent.click(dialog.getByRole("checkbox", { name: "Только с пробелами" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Только с пробелами" }));
     expect(dialog.queryByRole("button", { name: "Открыть 711К.3 КБ1" })).toBeNull();
     expect(dialog.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
   });

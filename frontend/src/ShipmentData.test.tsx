@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, shippingApi, type Shipment } from "./api";
-import { attachUpdFile, Readiness, ShipmentDataWindow } from "./ShipmentData";
+import { attachUpdFile, Readiness, readinessItems, ShipmentDataWindow } from "./ShipmentData";
 
 vi.mock("./ScanAgent", () => ({
   useScanAgent: () => ({ begin: async () => null, dialogs: () => null }),
@@ -247,5 +247,13 @@ describe("attachUpdFile", () => {
   });
   it("PDF к бумажной отправке edo не несёт", async () => {
     expect((await sent("БУМАГА")).edo).toBeUndefined();
+  });
+});
+
+describe("пустые ТК, адрес и трек", () => {
+  it("readinessItems переносит null в ТК, адресе и треке (после выпуска 92 это ломало вкладку)", () => {
+    const nulls = { ...source, carrier: null, shipping_point: null, track_number: null, track_required: true } as unknown as Parameters<typeof readinessItems>[0];
+    expect(() => readinessItems(nulls, true)).not.toThrow();
+    expect(readinessItems(nulls, true).map((item) => item.label)).toEqual(expect.arrayContaining(["нет адреса", "нет трека"]));
   });
 });

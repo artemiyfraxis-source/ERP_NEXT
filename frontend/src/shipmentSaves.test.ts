@@ -88,3 +88,13 @@ describe("shipmentSaves", () => {
     expect(failure).toMatchObject({ saved: true, shipment: { version: 4, phone: "+7 900 222-33-44" } });
   });
 });
+
+describe("shipmentSaves: ТК null", () => {
+  it("переключение способа доставки у отправки с ТК null не падает", () => {
+    const nulls = shipment({ carrier: null, shipping_point: null, track_number: null } as unknown as Partial<DispatchShipment>);
+    expect(() => headPatch(nulls, { terms: "САМОВЫВОЗ" })).not.toThrow();
+    expect(headPatch(nulls, { terms: "САМОВЫВОЗ" }).carrier).toBe("Самовывоз");
+    expect(() => headPatch(nulls, { terms: "ДОСТАВКА ТК" })).not.toThrow();
+    expect(() => documentsBody(nulls, { upd_number: "5" })).not.toThrow();
+  });
+});
