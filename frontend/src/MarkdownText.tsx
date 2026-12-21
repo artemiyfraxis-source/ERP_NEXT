@@ -64,6 +64,9 @@ export function parseMarkdown(text: string): Block[] {
   return blocks;
 }
 
+/** Таблица, где первый столбец — короткий «Код» (дефекты СТО-001): только его держим в одну строку. */
+export const codeFirst = (head: string[]) => /^код(\s|$)/i.test((head[0] ?? "").trim());
+
 /** Якорь заголовка для оглавления: `anchor` документа и номер блока разметки (`parseMarkdown`). */
 export const headingAnchor = (anchor: string, block: number) => `${anchor}-${block}`;
 
@@ -75,7 +78,7 @@ export function MarkdownText({ text, anchor }: { text: string; anchor?: string }
     }
     if (block.kind === "hr") return <hr key={key} />;
     if (block.kind === "p") return <p key={key}>{inline(block.text)}</p>;
-    if (block.kind === "table") return <div className="table-wrap" key={key}><table className="vna-method-table">
+    if (block.kind === "table") return <div className="table-wrap" key={key}><table className={codeFirst(block.head) ? "vna-method-table vna-method-table-code" : "vna-method-table"}>
       <thead><tr>{block.head.map((cell, index) => <th scope="col" key={index}>{inline(cell)}</th>)}</tr></thead>
       <tbody>{block.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, index) => <td key={index}>{inline(cell)}</td>)}</tr>)}</tbody>
     </table></div>;
