@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Shots of the VNA window as the bench itself (VNA-T1, concept A «Схема стенда», docs/design/vna-bench-2026-12-21):
-// eight states — open · incomplete · ready · measuring · pass · fail · block · si — at 1536 and 1920 wide, over a MOCKED
+// ten states — open · incomplete · ready · measuring · pass · fail · block · three · si · own — at 1536, 1366 and 1920 wide,
+// over a MOCKED
 // /api/production/vna-bench/* (never a real instrument). Everything else comes from a local ERP (own ports, e.g. api 8257 /
 // web 5457, login preview / Preview-2026!). Inventory numbers, serials and ГРН below are invented.
 //   ERP_URL=http://127.0.0.1:5457 SHOTS_DIR=<dir> node scripts/demo/shoot-vna-stand.mjs [state ...]
@@ -51,8 +52,15 @@ const planKb = { screen_name: "ОТК — кабельная сборка", band
 const item = (extra = {}) => ({ id: "i1", version: 4, target: kb, plan: planKb, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null,
   recorded_at: null, recorded_to: null, label_instrument_id: null, ...extra });
 const si035 = { kind: "instrument", instrument_id: "si-035", number: "СИ.035", name: "Переход ADP1A 3,5 мм", serial_number: "TST-035" };
+const fixtureChoices = [{ ...choice("f27", "СИ.027", "SMA вилка – SMA розетка"), reversed: false, measured: true },
+  { ...choice("f41", "СИ.041", "SMA вилка – SMA розетка"), reversed: false, measured: true }, { ...choice("f43", "СИ.043", "SMA вилка – SMA розетка"), reversed: false, measured: true }];
+// The hint names СИ.027 — the plan suggests it on side 1, so the drawing shows it between port 1 and the СИ (review #1547).
 const planSi = { ...planKb, screen_name: "ОТК — переход", band_mhz: [10, 12000], norm_vswr: 1.1, norm_source: "ADP1A, изготовитель", adapters: undefined, adapter_choices: undefined,
-  connection_hint: "Сторона 1 — к порту 1 через СИ.027, сторона 2 — к порту 2" };
+  connection_hint: "Сторона 1 — к порту 1 через СИ.027, сторона 2 — к порту 2",
+  fixture_suggestion: { left: [{ instrument_id: "f27", reversed: false }], right: [], choices: { left: fixtureChoices, right: [] } } };
+// A refused plan carries no norm and no hint (backend `refused()`): the screen must not invent them.
+const refusedPlan = (code, message, extra = {}) => ({ ...planSi, screen_name: "", traces: [], norm_vswr: null, norm_source: null, uncertainty: null,
+  connection_hint: null, refusal: { code, message }, ...extra });
 const fixtures = [["a1", "СИ.008"], ["a2", "СИ.041"], ["b1", "СИ.009"], ["b2", "СИ.042"], ["si-035", "СИ.035"], ["f27", "СИ.027"], ["f41", "СИ.041"], ["f43", "СИ.043"]]
   .map(([id, inventory_number]) => ({ id, inventory_number, name: `Переход ${inventory_number}`, status: "Действует", files: [] }));
 const history = { truncated: false, rows: [
@@ -61,23 +69,32 @@ const history = { truncated: false, rows: [
   product: "Сборка", item: "КБ2", project: "990К", task_number: "ПЗ-0412", position: 1, attempt: 1, verdict, max_vswr: vswr, max_vswr_mhz: mhz, norm_vswr_max: 1.35, operator: "Петров И. С." })) };
 
 const passV = { code: "pass", worst_vswr: 1.21, worst_mhz: 4870, norm_vswr: 1.35, uncertainty: 0.02, reason: null, final: true };
+const adhoc = { kind: "adhoc", connector_a: "SMA-C316P", connector_b: "SMA-C316P", cable: "RG316", length_mm: 500, name: "Сборка SMA вилка – SMA вилка, RG316, 500 мм", factory_number: "С-17" };
+const planAdhoc = { ...planKb, screen_name: "ОТК — кабельная сборка", band_mhz: [10, 6000], norm_vswr: 1.3, norm_source: "по комплектующим", adapters: [adapterA2, adapterB2],
+  adapter_choices: undefined, connection_hint: "Сторона А — к порту 1, сторона Б — к порту 2" };
+const connector = { article: "SMA-C316P", name: "Вилка SMA на RG316", series: "SMA", wires: [], vswr_text: "1,15", vswr: 1.15, max_ghz: 6, gender: "вилка", cable_types: ["RG316"] };
+const adhocChoices = { connectors: [connector], cables: ["RG316"], cable_types: [{ type: "RG316", generic: "RG316", cards: [] }] };
+const adhocNorm = { status: "ok", reason: "", vswrMax: 1.3, bandMhz: [10, 6000], s21Db: 0.9, lengthM: 0.5, cable: { name: "RG316", lossDbM: 1.6 },
+  ends: [{ side: "A", article: "SMA-C316P", vswrText: "1,15", vswr: 1.15, maxGhz: 6 }, { side: "B", article: "SMA-C316P", vswrText: "1,15", vswr: 1.15, maxGhz: 6 }] };
 const failV = { code: "fail", worst_vswr: 1.62, worst_mhz: 3480, norm_vswr: 1.35, uncertainty: 0.02, reason: null, final: true };
 const done = { no: 1, status: "passed", max_vswr: 1.21, max_mhz: 4870, measured_at: at("14:34") };
 const scenes = {
   open: { state: { session: session() }, scan: null },
-  incomplete: { state: { session: session() }, scan: kb, plan: { ...planKb, adapters: [adapterA1, adapterA2], refusal: { code: "no_adapter", message: "На порту 2 нет перехода к стороне Б — сканируйте его этикетку" } } },
+  incomplete: { state: { session: session() }, scan: kb, plan: { ...planKb, adapters: [adapterA1, adapterA2], refusal: { code: "no_adapter", message: "На порту 2 нет перехода к стороне Б" } } },
   ready: { state: { session: session() }, scan: kb, plan: planKb },
   measuring: { state: { session: session({ command: { label: "замер изделия", since: at("14:33"), state: "running" },
     items: [item({ connections: [{ no: 1, status: "running", max_vswr: null, max_mhz: null, measured_at: null }] })] }) }, scan: null },
   pass: { state: { session: session({ items: [item({ connections: [done], trace, verdict: passV, recorded_at: at("14:34"), recorded_to: "изделие FRX.990К.КБ2.3" })] }) }, scan: null },
-  fail: { state: { session: session({ items: [item({ connections: [{ ...done, max_vswr: 1.62, max_mhz: 3480 }], trace: trace.map((p) => ({ ...p, vswr: p.vswr + 0.2 * Math.exp(-(((p.mhz - 3480) / 300) ** 2)) })), verdict: failV })] }) }, scan: null },
+  fail: { state: { session: session({ items: [item({ connections: [{ ...done, max_vswr: 1.62, max_mhz: 3480 }], trace: trace.map((p) => ({ ...p, vswr: p.vswr + 0.2 * Math.exp(-(((p.mhz - 3480) / 300) ** 2)) })), verdict: failV,
+    recorded_at: at("14:34"), recorded_to: "изделие FRX.990К.КБ2.3" })] }) }, scan: null },
   block: { state: { session: session() }, scan: { ...si035, left: [{ instrument_id: "f27", reversed: false }], right: [{ instrument_id: "b1", reversed: false }] },
-    plan: { ...planSi, refusal: { code: "adapter_band", message: "Переход СИ.027 годен только до 4 ГГц, а норма изделия — до 6 ГГц" },
-      fixture_suggestion: { left: [{ instrument_id: "f27", reversed: false }], right: [], choices: { left: [{ ...choice("f27", "СИ.027", "SMA вилка – SMA розетка"), reversed: false, measured: true },
-        { ...choice("f41", "СИ.041", "SMA вилка – SMA розетка"), reversed: false, measured: true }, { ...choice("f43", "СИ.043", "SMA вилка – SMA розетка"), reversed: false, measured: true }], right: [] } } } },
+    plan: refusedPlan("adapter_band", "Переход СИ.027 годен только до 4 ГГц, а норма изделия — до 6 ГГц",
+      { fixture_suggestion: { left: [{ instrument_id: "f27", reversed: false }], right: [], choices: { left: fixtureChoices, right: [] } } }) },
   three: { state: { session: session() }, scan: kb, plan: { ...planKb, adapters: [adapterA1, adapterA2, { ...adapterA2, instrument_id: "a4", number: "СИ.044", serial_number: "S044", grn: "FRX.26.000044" },
     { ...adapterB2, instrument_id: "b4", number: "СИ.045", serial_number: "S045", grn: "FRX.26.000045" }, adapterB2, adapterB1] } },
   si: { state: { session: session() }, scan: si035, plan: planSi },
+  own: { state: { session: session({ items: [{ ...item({ target: adhoc, plan: planAdhoc, connections: [done], trace, verdict: { ...passV, norm_vswr: 1.3 },
+    recorded_at: at("14:34"), recorded_to: "своя сборка № С-17" }), id: "i2" }] }) }, scan: null, plan: planAdhoc },
 };
 
 const serial = (position, latest) => ({ position, serial_id: `5a0d1c00-0000-4000-8000-00000000000${position}`, serial_number: `ПЗ-0412-000${position}`,
@@ -87,9 +104,12 @@ const overview = { task: { id: TASK, number: "ПЗ-0412", name: "Сборка SM
   norm: { status: "ok", reason: "", vswr_max: 1.35, band_mhz: [1, 6000], length_m: 0.3, cable: "RG316", ends: [{ side: "A", article: "SMA-C316P" }, { side: "B", article: "SMA-C316P" }], loss: { status: "ok", loss_max_db: 1 } },
   control: { mode: "all", every: null }, required: { total: 6, measured: 2 },
   serials: [serial(1, { id: "m1", verdict: "pass", max_vswr: 1.23, max_vswr_mhz: 5110, repeat_of: null, measured_at: at("13:58") }),
-    serial(2, { id: "m2", verdict: "pass", max_vswr: 1.19, max_vswr_mhz: 4820, repeat_of: null, measured_at: at("14:12") }), serial(3, null)] };
+    serial(2, { id: "m2", verdict: "pass", max_vswr: 1.19, max_vswr_mhz: 4820, repeat_of: null, measured_at: at("14:12") }), serial(3, null), serial(4, null), serial(5, null), serial(6, null)] };
+// After a result the task answers with the measured item: the selector and «N из M измерено» refresh.
+const overviewAfter = (verdict, vswr) => ({ ...overview, required: { total: 6, measured: 3 }, serials: overview.serials.map((row) => row.position === 3
+  ? serial(3, { id: "m3", verdict, max_vswr: vswr, max_vswr_mhz: 4870, repeat_of: null, measured_at: at("14:34") }) : row) });
 const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scenes);
-const sizes = [{ tag: "1536", width: 1536, height: 864 }, { tag: "1920", width: 1920, height: 1080 }, { tag: "1366", width: 1366, height: 768, only: ["three", "open", "ready"] }];
+const sizes = [{ tag: "1536", width: 1536, height: 864 }, { tag: "1366", width: 1366, height: 768 }, { tag: "1920", width: 1920, height: 1080 }];
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 const browser = await chromium.launch();
 let bad = 0;
@@ -103,14 +123,16 @@ for (const size of sizes) {
     await page.route("**/api/production/vna-bench/**", (route) => {
       const url = new URL(route.request().url());
       const full = { device, calibration, due, restore_fence: null, stand, ...scene.state };
-      if (url.pathname.endsWith("/state") || route.request().method() === "POST" && !/\/(resolve|plan)$/.test(url.pathname)) return json(route, full);
+      if (url.pathname.endsWith("/state") || route.request().method() === "POST" && !/\/(resolve|plan|adhoc\/norm)$/.test(url.pathname)) return json(route, full);
       if (url.pathname.endsWith("/history")) return json(route, history);
       if (url.pathname.endsWith("/resolve")) return json(route, { candidates: scene.scan ? [scene.scan] : [] });
       if (url.pathname.endsWith("/plan")) return json(route, scene.plan ?? planKb);
       if (url.pathname.endsWith("/screens")) return json(route, { screens: [] });
+      if (url.pathname.endsWith("/adhoc/choices")) return json(route, adhocChoices);
+      if (url.pathname.endsWith("/adhoc/norm")) return json(route, adhocNorm);
       return json(route, { targets: [], screens: [] });
     });
-    await page.route("**/api/production/vswr/tasks/**", (route) => json(route, overview));
+    await page.route("**/api/production/vswr/tasks/**", (route) => json(route, name === "pass" ? overviewAfter("pass", 1.21) : name === "fail" ? overviewAfter("fail", 1.62) : overview));
     await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" ? json(route, { instruments: fixtures }) : route.fallback());
     page.on("pageerror", (error) => console.log("pageerror:", error.message));
     page.on("response", (response) => { if (response.status() >= 400) console.log("http", response.status(), response.url().replace(BASE, "")); });
@@ -126,8 +148,20 @@ for (const size of sizes) {
     await page.screenshot({ path: path.join(OUT, `stand-${name}-${size.tag}.png`) });
     const overflow = await page.evaluate(() => { const el = document.querySelector(".vna-bench"); return el ? el.scrollWidth - el.clientWidth : -1; });
     const english = await page.evaluate(() => (document.querySelector(".vna-bench")?.innerText.match(/\b(undefined|null|NaN)\b/g) ?? []).length);
-    console.log(name, size.tag, "sideways overflow px:", overflow, "undefined/null/NaN:", english);
-    if (overflow > 1 || english) bad += 1;
+    // VNA-T1b: the chain, the action row (or the verdict) and both ports are on screen without scrolling.
+    const fold = await page.evaluate(() => {
+      const bottom = (selector) => { const node = document.querySelector(selector); return node ? Math.round(node.getBoundingClientRect().bottom) : null; };
+      const visible = (selector) => { const node = document.querySelector(selector); if (!node) return null;
+        const frame = document.querySelector(".page-window")?.getBoundingClientRect();
+        const box = node.getBoundingClientRect(); return box.bottom <= (frame?.bottom ?? window.innerHeight) && box.right <= (frame?.right ?? window.innerWidth) && box.top >= 0; };
+      return { act: bottom(".vna-bench-body > .vna-act"), verdict: bottom(".vna-result[data-up] .vna-outcome-card .vna-verdict-word"),
+        chart: bottom(".vna-result[data-up] .vna-outcome-chart"), port2: visible(".vna-stand-port[data-port=\"2\"]"),
+        // The window scrolls inside itself: what is below its bottom edge is below the fold.
+        height: Math.round(Math.min(window.innerHeight, document.querySelector(".page-window")?.getBoundingClientRect().bottom ?? window.innerHeight)) };
+    });
+    const below = (value) => value !== null && value > fold.height;
+    console.log(name, size.tag, "sideways overflow px:", overflow, "undefined/null/NaN:", english, "fold:", JSON.stringify(fold));
+    if (overflow > 1 || english || below(fold.act) || below(fold.verdict) || fold.port2 === false) bad += 1;
     await page.close();
   }
   await context.close();

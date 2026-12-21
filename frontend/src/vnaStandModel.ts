@@ -19,8 +19,11 @@ export interface ReplaceItem { key: string; number: string; text: string; note: 
 export interface ReplaceSpec { label: string; summary: string; items: ReplaceItem[] }
 
 export interface StandLink extends StandPart { key: string; id: string; side: "left" | "right"; index: number; auto: boolean; replace: ReplaceSpec | null;
-  /** Тихая причина вместо «заменить ▾», когда менять не на что: оператор не гадает, почему управления нет. */
-  note?: string }
+  /** Тихая причина вместо «заменить ▾», когда менять не на что: оператор не гадает, почему управления нет; рядом — ссылка
+   *  на реестр СИ (следующее настоящее действие, а не мёртвая строка). */
+  note?: string;
+  /** Звено, из-за которого замер невозможен: причина словами сервера («годен только до 4 ГГц, а норма изделия — до 6 ГГц»). */
+  fault?: string }
 export interface StandPort { port: 1 | 2; cables: StandPart[]; permanent: StandPart[] }
 export interface StandItem extends VnaBenchIdent { title: string; ends: string; kind: "instrument" | "assembly" | "adhoc" }
 export interface StandChain {
@@ -32,6 +35,33 @@ export interface StandChain {
   item: StandItem | null;
   /** «⇄ поменять порты местами»: есть, когда оба порта стоят на переходах, подходящих и другому порту. */
   swap: (() => void) | null;
+  /** Что мешает замеру на самой схеме: звено с причиной или незаполненное место; null — ничего. */
+  block: StandBlock | null;
+}
+
+/** Отказ плана, привязанный к схеме. `incomplete` — на порту не хватает перехода (жёлтое: место ещё не заполнено);
+ *  `block` — настоящая помеха (красное): звено `linkKey` не годится или (без звена) причина у кнопки. */
+export interface StandBlock { kind: "incomplete" | "block"; cause: string; linkKey?: string; number?: string; side?: "left" | "right" }
+
+/** Ссылка на реестр СИ — когда заменить звено нечем. */
+export const REGISTRY_HREF = "?section=references&tab=ob_measuring";
+
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Отказ плана → место на схеме. Сервер называет звено номером («Переход СИ.027 годен только до 4 ГГц…»): звено с этим
+ *  номером и есть неисправное, а причина на нём — без повтора его же номера. «no_adapter» — место ещё не заполнено. */
+export function standBlock(plan: VnaBenchPlan | null, left: StandLink[], right: StandLink[]): StandBlock | null {
+  const refusal = plan?.refusal;
+  if (!refusal || refusal.code === "other_calibration") return null;
+  const cause = refusalText(refusal);
+  if (refusal.code === "no_adapter") {
+    const side = !left.length && right.length ? "left" : !right.length && left.length ? "right" : undefined;
+    return { kind: "incomplete", cause, ...(side ? { side } : {}) };
+  }
+  const link = [...left, ...right].find((entry) => entry.number && new RegExp(`(^|[^\\p{L}\\d.])${escapeRe(entry.number)}(?![\\d])`, "u").test(cause));
+  if (!link) return { kind: "block", cause };
+  const own = cause.replace(new RegExp(`^(?:Переход\\s+|Оснастка\\s+)?${escapeRe(link.number)}\\s*[:—-]?\\s*`, "u"), "").trim();
+  return { kind: "block", cause: own || cause, linkKey: link.key, number: link.number, side: link.side };
 }
 
 /** Артикул, зав. № и ГРН одной строкой: «зав. № N8B139 · ГРН FRX.26.000123»; пустое не показывается. */
@@ -140,9 +170,12 @@ export function buildStandChain(input: StandInput): StandChain {
     return boxes.map((box) => { const replace = replaceOf(box, boxes.length);
       return { ...box, replace, ...(!replace && !locked ? { note: "другого подходящего нет" } : {}) }; });
   };
-  const left = withReplace("left"), right = withReplace("right");
+  const block = target ? standBlock(plan, withReplace("left"), withReplace("right")) : null;
+  const marked = (side: "left" | "right") => withReplace(side).map((link) => block?.linkKey === link.key ? { ...link, fault: block.cause } : link);
+  const left = marked("left"), right = marked("right");
   const item: StandItem | null = target ? {
     title: input.itemTitle, kind: target.kind,
+    // У СИ стороны — его маркировка («сторона 1» в подсказке сервера и протоколе), у КБ и своей сборки — А и Б.
     ends: target.kind === "instrument" ? "сторона 1 ↔ сторона 2" : "сторона А ↔ сторона Б",
     ...(target.kind === "instrument" ? { article: input.targetCard?.article || fixtures?.find((card) => card.id === target.instrument_id)?.article || "",
       grn: input.targetCard?.grn || fixtures?.find((card) => card.id === target.instrument_id)?.warehouse_grn || "",
@@ -152,7 +185,7 @@ export function buildStandChain(input: StandInput): StandChain {
   const mounted1 = planned("A"), mounted2 = planned("B");
   const swappable = !locked && target !== null && !instrument && Boolean(mounted1 && mounted2)
     && choices1.some((entry) => entry.instrument_id === mounted2) && choices2.some((entry) => entry.instrument_id === mounted1);
-  return { source: base.source, ports: base.ports, left, right, item, swap: swappable ? () => onPorts({ port1: mounted2, port2: mounted1 }) : null,
+  return { source: base.source, ports: base.ports, left, right, item, block, swap: swappable ? () => onPorts({ port1: mounted2, port2: mounted1 }) : null,
     direct: { left: left.length ? null : replaceOf({ side: "left", id: null }, 0), right: right.length ? null : replaceOf({ side: "right", id: null }, 0) } };
 }
 
@@ -184,8 +217,10 @@ export interface StatusInput {
   canEdit?: boolean;
   loadError?: string;
   running?: boolean;
-  /** Изделие у «Что меряем» выбрано словами («FRX.990К.КБ2.3»). */
+  /** Изделие коротко («FRX.990К.КБ2.3», «СИ.035»): строка не переносится. */
   targetTitle?: string;
+  /** Отказ плана на схеме (`standBlock`): строка называет состояние, причина — на звене или у кнопки. */
+  block?: StandBlock | null;
 }
 
 const tonesOf: Record<string, StandTone> = { ok: "ok", danger: "danger", warn: "warn" };
@@ -202,6 +237,8 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (!device.agent_online) return { tone: "danger", text: "Нет связи с ПК ВАЦ — агент не отвечает" };
   if (device.vna_online === false) return { tone: "danger", text: "ВАЦ не подключён к ПК" };
   if (session?.state === "recovery_required") return { tone: "danger", text: "Сеанс требует внимания: ВАЦ не ответил на шаг" };
+  // Идёт замер изделия: строка называет, что меряют (команда агента — та же развёртка).
+  if (running && target) return { tone: "neutral", text: `Идёт замер ${input.targetTitle ?? ""}`.trim() };
   if (session?.command) return { tone: "neutral", text: `Выполняется: ${session.command.label}` };
   if (device.warmup_min !== null && device.warmup_min < 40) return { tone: "warn", text: `Идёт прогрев: ещё ${formatNumber(40 - device.warmup_min)} мин` };
   if (gate && (!session || action.kind === "wait")) return { tone: "warn", text: gate };
@@ -215,17 +252,24 @@ export function deriveStandStatus(input: StatusInput): StandStatus {
   if (action.kind === "open") return { tone: "warn", text: "Калибровка не годится этому объекту — нужен новый сеанс" };
   if (!target) return { tone: "neutral", text: "Стенд готов — сканируйте изделие или выберите, что меряем" };
   if (running) return { tone: "neutral", text: `Идёт замер ${input.targetTitle ?? ""}`.trim() };
-  if (plan?.refusal) return { tone: "danger", text: `Замер невозможен: ${refusalText(plan.refusal)}` };
+  if (plan?.refusal) {
+    // Строка называет состояние; причина — один раз: на звене схемы или у кнопки «Измерить».
+    const block = input.block;
+    if (block?.kind === "incomplete") return { tone: "warn", text: block.side ? `Не хватает перехода на порту ${block.side === "left" ? 1 : 2}` : "Не хватает перехода" };
+    return { tone: "danger", text: block?.number ? `Замер невозможен: переход ${block.number} не годится` : "Замер невозможен" };
+  }
   const verdict = item?.verdict;
   if (verdict?.final) {
     const big = verdictBig(verdict, item?.target.kind === "instrument");
-    const numbers = verdict.worst_vswr != null ? ` — КСВН ${formatNumber(verdict.worst_vswr, { digits: 2 })}${verdict.worst_mhz != null
-      ? ` на ${formatNumber(verdict.worst_mhz, { digits: 0 })} МГц` : ""}` : "";
-    return { tone: tonesOf[big.tone] ?? "neutral", text: `${big.word.charAt(0)}${big.word.slice(1).toLowerCase()}${numbers}` };
+    // Строка называет итог и изделие; числа (КСВН, частота, норма) — один раз, в поле итога под схемой (VNA-T1b).
+    // Спокойно по умолчанию: «годен» — обычное состояние (крупное слово — в поле итога), цвет — только у отклонения.
+    const tone = tonesOf[big.tone] ?? "neutral";
+    const word = `${big.word.charAt(0)}${big.word.slice(1).toLowerCase()}`;
+    return { tone: tone === "ok" ? "neutral" : tone, text: input.targetTitle ? `${word}: ${input.targetTitle}` : word };
   }
   if (!plan) return { tone: "neutral", text: "Составляю план замера…" };
   if (reason) return { tone: "warn", text: reason };
-  return { tone: "ok", text: "Готов к замеру" };
+  return { tone: "neutral", text: "Готов к замеру" };
 }
 
 /** Доля оставшегося времени калибровки 0…1; null — калибровки нет или сроки неизвестны. */

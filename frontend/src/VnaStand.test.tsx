@@ -73,8 +73,7 @@ it("draws the empty stand with the cables from the card and «Сканируйт
   expect(chain).toHaveTextContent("зав. № S106");
   expect(chain).toHaveTextContent("ГРН FRX.26.000106");
   expect(chain).toHaveTextContent("ADP1A-35M-35F");
-  expect(chain).toHaveTextContent("3,5 мм вилка – 3,5 мм розетка");   // the real series, not «SMA»
-  expect(chain.textContent).not.toMatch(/\bSMA\b/);
+  expect(chain.textContent).not.toMatch(/\bSMA\b/);   // the dark port block: number, article, зав. № and ГРН — no series line (VNA-T1b)
   expect(within(chain).getAllByText("в калибровке")).toHaveLength(2);   // both port blocks say it
   expect(chain.querySelectorAll(".vna-stand-plane")).toHaveLength(2);
 });
@@ -123,15 +122,16 @@ it("the status line says «не на связи» and «Калибровки н�
   expect(screen.getByRole("status")).toHaveTextContent("Калибровки нет");
 });
 
-it("lays every block out as fixed lines: number, full article, «зав. №», «ГРН», series; an empty value is «—», a pair never splits", () => {
+it("lays a port block out as two compact lines per part: «кабель number article», «зав. № · ГРН»; an empty value is «—», a pair never splits", () => {
   const bare = { number: "СИ.050", name: "n", text: "SMA вилка – N вилка", article: "ADP1A-35F-35M-LONG-ARTICLE" };
   const skeleton = state({ session: null, stand: { source: "card", ports: [{ port: 1, cables: [bare as never], permanent: [] }, { port: 2, cables: [], permanent: [] }] } });
   render(<VnaStandChain chain={buildStandChain({ state: skeleton, session: null, target: null, itemTitle: "", plan: null, fixtures: null, suggested: null,
     locked: false, onSide: noop, onPorts: noop })} />);
   const port = document.querySelector(".vna-stand-port[data-port=\"1\"]") as HTMLElement;
   const lines = Array.from(port.querySelectorAll(".vna-stand-part > *")).map((node) => node.textContent);
-  expect(lines).toEqual(["кабель", "СИ.050", "ADP1A-35F-35M-LONG-ARTICLE", "зав. № —", "ГРН —", "SMA вилка – N вилка"]);   // the article is whole
+  expect(lines).toEqual(["кабельСИ.050ADP1A-35F-35M-LONG-ARTICLE", "зав. № —ГРН —"]);   // the article is whole, the ident line is always there (no hover)
   expect(Array.from(port.querySelectorAll(".vna-stand-pair")).map((node) => node.textContent)).toEqual(["зав. № —", "ГРН —"]);
+  expect(port.textContent).not.toContain("SMA вилка – N вилка");   // the port block is no taller than an adapter card
   expect(document.querySelector(".vna-stand")!.innerHTML).not.toContain("…");
 });
 
@@ -180,4 +180,41 @@ it("«заменить ▾» is on the links of BOTH ports (the server takes por
   expect(running.right.every((link) => link.replace === null && link.note === undefined)).toBe(true);   // a running measurement locks the controls, no «nothing to swap» claim
   render(<VnaStandChain chain={none} />);
   expect(screen.getAllByText("другого подходящего нет").length).toBe(4);
+});
+
+it("one row for up to two links per side; three on a side stack under the ports (port 1 column | item | port 2 column)", () => {
+  const kb: VnaBenchTarget = { kind: "assembly", task_id: "t", task_number: "ПЗ-1", position: 1, serial: "FRX.1", name: "К", item: "КБ1", operation_id: "o" };
+  const adapter = (end: string, id: string, number: string) => ({ end, instrument_id: id, number, name: "", text: "t", characterized: true });
+  const two = { adapters: [adapter("A", "a1", "СИ.008"), adapter("A", "a2", "СИ.041"), adapter("B", "b1", "СИ.009")] } as unknown as VnaBenchPlan;
+  const { container, rerender } = render(<VnaStandChain chain={buildStandChain({ state: state(), session, target: kb, itemTitle: "К", plan: two, fixtures: null,
+    suggested: null, locked: false, onSide: noop, onPorts: noop })} />);
+  const chain = () => container.querySelector(".vna-stand-chain") as HTMLElement;
+  expect(chain()).toHaveAttribute("data-layout", "row");
+  const three = { adapters: [...two.adapters!, adapter("A", "a3", "СИ.044")] } as unknown as VnaBenchPlan;
+  rerender(<VnaStandChain chain={buildStandChain({ state: state(), session, target: kb, itemTitle: "К", plan: three, fixtures: null,
+    suggested: null, locked: false, onSide: noop, onPorts: noop })} />);
+  expect(chain()).toHaveAttribute("data-layout", "stacked");
+  // each side's links are under its own port; both ports are drawn, port 2 last in its column (column-reverse puts it on top)
+  const side1 = chain().querySelector(".vna-stand-side-1")!, side2 = chain().querySelector(".vna-stand-side-2")!;
+  expect(numbers(side1 as HTMLElement)).toEqual(["СИ.100", "СИ.106", "СИ.008", "СИ.041", "СИ.044"]);
+  expect(numbers(side2 as HTMLElement)).toEqual(["СИ.009", "СИ.101", "СИ.107"]);
+  expect(numbers(container)).toEqual(["СИ.100", "СИ.106", "СИ.008", "СИ.041", "СИ.044", "СИ.009", "СИ.101", "СИ.107"]);   // reading order unchanged
+});
+
+it("ties a refusal to the stand: the named link carries the cause, «no_adapter» marks the empty side amber, an unknown refusal stays for the button", () => {
+  const kb: VnaBenchTarget = { kind: "assembly", task_id: "t", task_number: "ПЗ-1", position: 1, serial: "FRX.1", name: "К", item: "КБ1", operation_id: "o" };
+  const adapter = (end: string, id: string, number: string) => ({ end, instrument_id: id, number, name: "", text: "t", characterized: true });
+  const build = (plan: VnaBenchPlan) => buildStandChain({ state: state(), session, target: kb, itemTitle: "К", plan, fixtures: null, suggested: null, locked: false, onSide: noop, onPorts: noop });
+  const named = build({ adapters: [adapter("A", "a1", "СИ.008"), adapter("B", "b1", "СИ.0081")], refusal: { code: "adapter_band", message: "Переход СИ.008 годен только до 4 ГГц" } } as unknown as VnaBenchPlan);
+  expect(named.block).toMatchObject({ kind: "block", number: "СИ.008", cause: "годен только до 4 ГГц", side: "left" });
+  expect(named.left[0].fault).toBe("годен только до 4 ГГц");
+  expect(named.right[0].fault).toBeUndefined();   // «СИ.0081» is another number, not a match
+  const empty = build({ adapters: [adapter("A", "a1", "СИ.008")], refusal: { code: "no_adapter", message: "На порту 2 нет перехода" } } as unknown as VnaBenchPlan);
+  expect(empty.block).toEqual({ kind: "incomplete", cause: "На порту 2 нет перехода", side: "right" });
+  render(<VnaStandChain chain={empty} />);
+  expect(document.querySelector(".vna-stand-missing")).toHaveTextContent("На порту 2 нет перехода");
+  expect(document.querySelector("[data-fault]")).toBeNull();
+  const other = build({ adapters: [], refusal: { code: "invalid", message: "Нет доступного АКМ" } } as unknown as VnaBenchPlan);
+  expect(other.block).toEqual({ kind: "block", cause: "Нет доступного АКМ" });
+  expect(build({ adapters: [], refusal: { code: "other_calibration", message: "x" } } as unknown as VnaBenchPlan).block).toBeNull();
 });

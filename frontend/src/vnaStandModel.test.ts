@@ -140,13 +140,19 @@ it("walks from no session to ready: warm-up, calibration, nothing chosen, plan, 
   expect(status({ action: { kind: "step", label: "Откалибровать заново", step: "calibration" } }).text).toMatch(/недействительна/);
   expect(status().text).toMatch(/сканируйте изделие/);
   expect(status({ target: kb }).text).toBe("Составляю план замера…");
-  expect(status({ target: kb, plan: {} as VnaBenchPlan })).toEqual({ tone: "ok", text: "Готов к замеру" });
+  expect(status({ target: kb, plan: {} as VnaBenchPlan })).toEqual({ tone: "neutral", text: "Готов к замеру" });   // calm by default (VNA-T1b)
 });
 
-it("puts the reason of the blocked action in the line and a refusal as «Замер невозможен»", () => {
+it("puts the reason of the blocked action in the line; a refusal names the state once, the cause stays on the link", () => {
   expect(status({ target: kb, plan: {} as VnaBenchPlan, reason: "Подтвердите очистку разъёмов" })).toEqual({ tone: "warn", text: "Подтвердите очистку разъёмов" });
   const refused = { refusal: { code: "x", message: "переход СИ.027 годен только до 4 ГГц" } } as unknown as VnaBenchPlan;
-  expect(status({ target: kb, plan: refused })).toMatchObject({ tone: "danger", text: expect.stringContaining("Замер невозможен: ") });
+  expect(status({ target: kb, plan: refused })).toEqual({ tone: "danger", text: "Замер невозможен" });
+  const onLink = { kind: "block" as const, cause: "годен только до 4 ГГц", linkKey: "k", number: "СИ.027", side: "left" as const };
+  expect(status({ target: kb, plan: refused, block: onLink })).toEqual({ tone: "danger", text: "Замер невозможен: переход СИ.027 не годится" });
+  expect(status({ target: kb, plan: refused, block: onLink }).text).not.toContain("4 ГГц");   // the cause is said once — on the link
+  // a slot not filled yet is amber, not red
+  const missing = { kind: "incomplete" as const, cause: "На порту 2 нет перехода", side: "right" as const };
+  expect(status({ target: kb, plan: refused, block: missing })).toEqual({ tone: "warn", text: "Не хватает перехода на порту 2" });
 });
 
 it("states a running command and a running measurement without a colour", () => {
@@ -155,11 +161,12 @@ it("states a running command and a running measurement without a colour", () => 
   expect(status({ target: kb, plan: {} as VnaBenchPlan, running: true, targetTitle: "FRX.1" })).toEqual({ tone: "neutral", text: "Идёт замер FRX.1" });
 });
 
-it("reads the final verdict with its worst point; a pass is green, a fail is red", () => {
+it("reads the final verdict with its worst point; a pass is calm, a fail is red", () => {
   const item = (code: string) => ({ target: kb, verdict: { code, final: true, worst_vswr: 1.234, worst_mhz: 4870, norm_vswr: 1.35 } }) as never;
-  const pass = status({ target: kb, plan: {} as VnaBenchPlan, item: item("pass") });
-  expect(pass.tone).toBe("ok");
-  expect(pass.text.replace(/\s/g, " ")).toBe("Годен — КСВН 1,23 на 4 870 МГц");
+  const pass = status({ target: kb, plan: {} as VnaBenchPlan, item: item("pass"), targetTitle: "FRX.1" });
+  expect(pass.tone).toBe("neutral");   // a pass is the normal state: the big word below is green, the line stays calm
+  expect(pass.text).toBe("Годен: FRX.1");   // the numbers are said once — in the verdict under the chain
+  expect(status({ target: kb, plan: {} as VnaBenchPlan, item: item("pass") }).text).toBe("Годен");
   expect(status({ target: kb, plan: {} as VnaBenchPlan, item: item("fail") }).tone).toBe("danger");
 });
 
@@ -199,7 +206,7 @@ it("puts the gate of the main button before «Сеанс не открыт» and
   expect(status({ state: waiting, gate }).text).toBe(gate);
   // a final verdict stays on the line while the label is printing (busy)
   const item = { target: kb, verdict: { code: "pass", final: true, worst_vswr: 1.1, worst_mhz: 100, norm_vswr: 1.35 } } as never;
-  expect(status({ target: kb, plan: {} as VnaBenchPlan, item, gate: "Дождитесь завершения текущего действия" }).tone).toBe("ok");
+  expect(status({ target: kb, plan: {} as VnaBenchPlan, item, gate: "Дождитесь завершения текущего действия" }).text).toMatch(/^Годен/);
 });
 
 it("says the device is away before any gate: offline with and without a session, and the restore fence", () => {
