@@ -254,6 +254,16 @@ def hash_pin(pin: str, *, salt: bytes | None = None) -> str:
     return PASSWORD_HASHER.hash(value, salt=actual_salt)
 
 
+# No look-alikes (0/O, 1/l/I); `secrets.choice` draws without modulo bias.
+PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+GENERATED_PASSWORD_LENGTH = 12
+
+
+def new_password() -> str:
+    """The first password of an employee created without one: 12 characters, shown to the administrator once."""
+    return "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(GENERATED_PASSWORD_LENGTH))
+
+
 def new_pin() -> str:
     """portalNewPin_: six digits, the first is not zero (a PIN typed as a number loses a leading zero)."""
     return str(secrets.randbelow(9) + 1) + "".join(str(secrets.randbelow(10)) for _ in range(5))
@@ -415,18 +425,20 @@ def department_list(ordered: list[str], *more: list[str]) -> list[str]:
     use, not listed yet) go to the end, sorted as Russian text. The first spelling met wins."""
     result: dict[str, str] = {}
 
-    def take(values: list[str]) -> list[str]:
+    def take(values: list[str], *, held: bool = False) -> list[str]:
         taken: list[str] = []
         for value in values:
             name = str(value or "").strip()
-            if not name or department_is_role_like(name) or name.casefold() in result:
+            # A department somebody holds is always listed (even spelled like an old role label, e.g. «ОТК»), so it can
+            # get a head and be renamed; the filter only guards what was typed or saved into the list.
+            if not name or (not held and department_is_role_like(name)) or name.casefold() in result:
                 continue
             result[name.casefold()] = name
             taken.append(name)
         return taken
 
     head = take(ordered)
-    tail = [name for source in more for name in take(source)]
+    tail = [name for source in more for name in take(source, held=True)]
     return head + sorted(tail, key=_ru_key)
 
 
