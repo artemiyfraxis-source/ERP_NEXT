@@ -1,0 +1,18 @@
+/* «База данных», walk 21.12.2026 (L05): failed list, repeated map key, the legend of required fields. */
+.rf-load-failed {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--tone-danger);
+  border-radius: 8px;
+  background: var(--card);
+}
+.rf-load-failed p { margin: 0; flex: 1; }
+.rf-row-repeated td { background: var(--warn-soft); }
+.rf-row-repeated td:first-child { box-shadow: inset 3px 0 0 var(--warn-border); }
+.rw-legend { margin: 0 0 8px; color: var(--muted-foreground); font-size: 12px; }
+/* the star stays on the caption line: a form label is a grid in styles.css, here it is one line of text (REF-05) */
+.rw-label > label { display: block; }

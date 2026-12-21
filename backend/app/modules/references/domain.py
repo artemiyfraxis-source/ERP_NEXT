@@ -554,10 +554,25 @@ class TechOperationRecord:
         return prepare(record)
 
 
+DUPLICATE_KEY_REASON = "В справочнике повторяющийся ключ"
+
+
+def duplicate_keys(entries: Iterable[ReferenceEntry]) -> list[list[str]]:
+    """The keys typed more than once in one map, as typed («chipdip.ru», «www.chipdip.ru»): one list per normalized
+    key, in the order the rows came."""
+    seen: dict[tuple[ReferenceKind, str], list[str]] = {}
+    for entry in entries:
+        seen.setdefault((entry.kind, entry.normalized_key), []).append(entry.key)
+    return [keys for keys in seen.values() if len(keys) > 1]
+
+
 def validate_entries(entries: tuple[ReferenceEntry, ...]) -> None:
-    keys = [(entry.kind, entry.normalized_key) for entry in entries]
-    if len(keys) != len(set(keys)):
-        raise ReferenceValidationError("В справочнике есть повторяющийся ключ")
+    """One row per key in a map (REF-16, walk 21.12.2026): the refusal names every repeated key, so the person finds
+    the rows to merge («В справочнике повторяющийся ключ: «chipdip.ru» ×2 — оставьте одну строку с этим ключом»)."""
+    repeated = duplicate_keys(entries)
+    if repeated:
+        named = ", ".join(" = ".join(f"«{key}»" for key in dict.fromkeys(keys)) + f" ×{len(keys)}" for keys in repeated)
+        raise ReferenceValidationError(f"{DUPLICATE_KEY_REASON}: {named} — оставьте одну строку с каждым ключом")
 
 
 # SUPPLYMAP PortalRef: editable bases; СПР.КАБ and БД.ТК templates are view-only.
@@ -844,3 +859,192 @@ class StockLinkEntry:
     changes: tuple[StockLinkChange, ...]
     actor_id: UUID
     actor_name: str
+
+
+# --- The title a list shows for a record field (frontend `referenceLabels.ts` `fieldTitle`) ---
+# A copy of `FIELD_TITLES`, `HEADERS` and `WORDS` there (`test_reference_value_checks.py` keeps the two equal): «+ Столбец»
+# compares a new name with the titles people see (REF-03: «Серия» was taken as new next to «Series» shown as «Серия»),
+# and a refused value names its field the way the record window does, so the reason lands under that field.
+FIELD_TITLES: dict[str, str] = {
+    "baseValue": "Для базы", "obType": "Тип",
+    "opNumber": "Номер", "opName": "Название", "tOp": "Время операции, с", "tPrep": "Время подготовки, с",
+    "tMachine": "Время машины, с/оп; с/м", "opProfession": "Профессия", "opGrade": "Разряд",
+    "terManufacturer": "Производитель", "terSeries": "Серия", "terComponent": "Наименование", "connType": "Тип разъёма",
+    "terType": "Тип контакта", "artISL": "Артикул ISL", "artSAG": "Артикул SAG", "terArticle": "Артикул контакта",
+    "terLPlus": "L+", "terLMinus": "L−", "terStep": "Шаг", "terApplicator": "Аппликатор",
+    "terStrip": "Длина зачистки, мм", "terCrimpHeight": "Высота обжима проводника, мм",
+    "terPullForceMin": "Усилие обрыва от, Н", "terPullForceMax": "Усилие обрыва до, Н",
+    "awgFrom": "От AWG", "awgTo": "До AWG", "mm2From": "Сечение от, мм²", "mm2To": "Сечение до, мм²", "terGender": "Пол",
+    "terArticleBag": "Артикул BAG (россыпь)", "terMaterial": "Материал / покрытие", "terMaxCurrent": "Макс. ток, А",
+    "terDatasheet": "Даташит", "terInsCrimpHeight": "Высота обжима изоляции, мм",
+    "terInsOdFrom": "Диаметр изоляции от, мм", "terInsOdTo": "Диаметр изоляции до, мм",
+    "coaxArticle": "Артикул", "coaxType": "Тип/серия", "coaxMfr": "Производитель", "supplier": "Поставщик",
+    "coaxWire": "Провод", "program": "Программа",
+}
+HEADER_TITLES: dict[str, str] = {
+    "product name": "Наименование",
+    "series": "Серия",
+    "наменование": "Наименование",
+    "cрок окупаемости, мес.": "Срок окупаемости, мес.",
+    "максисмальная сила тока, а": "Макс. ток, А",
+    "шаг разьема": "Шаг разъёма, мм",
+    "шаг разъема": "Шаг разъёма, мм",
+    "ссылка на datasheet на сайте производителя": "Даташит на сайте производителя",
+    "ссылка на datasheet": "Ссылка на даташит",
+    "потребление,вват/ч": "Потребление, Вт",
+}
+# (pattern, words, how many: 1 — the first, 0 — every; JS `/g`)
+_HEADER_WORDS: tuple[tuple[re.Pattern[str], str, int], ...] = (
+    (re.compile(r"\(REEL\)", re.IGNORECASE), "(катушка)", 1),
+    (re.compile(r"\(BAG\)", re.IGNORECASE), "(пакет)", 1),
+    (re.compile(r"\bDATASHEET\b", re.IGNORECASE), "даташит", 1),
+    (re.compile(r", N$"), ", Н", 1),
+    (re.compile(r"разьем", re.IGNORECASE), "разъём", 0),
+    (re.compile(r"разъема", re.IGNORECASE), "разъёма", 0),
+)
+
+
+def clean_header(header: object) -> str:
+    """`referenceLabels.ts` `cleanHeader`: no line breaks or double spaces, no space before a comma."""
+    return re.sub(r"\s+,", ",", re.sub(r"\s+", " ", str(header or ""))).strip()
+
+
+def shown_title(field_name: object) -> str:
+    """`referenceLabels.ts` `fieldTitle`: a schema key's title, else the sheet header in Russian words."""
+    name = str(field_name or "")
+    if name in FIELD_TITLES:
+        return FIELD_TITLES[name]
+    clean = clean_header(name)
+    title = HEADER_TITLES.get(clean.lower())
+    if title is None:
+        title = clean
+        for pattern, words, count in _HEADER_WORDS:
+            title = pattern.sub(words, title, count=count)
+    return title
+
+
+# --- Measured values and yes/no cells of БД.ТЕР, «Наконечники» and БД.КОАКС (REF-01 / REF-15, walk 21.12.2026) ---
+# `technology.checked_numbers` checks the plain numbers the generator reads (зачистка, L±, AWG, мм²); a crimp height, a pull
+# force, a current, an impedance or a frequency is text from the makers' sheets («24 AWG: 0,95–1,05 / 22 AWG: 1,0–1,1»,
+# «1,4 мм ±0,05», «DC–6 ГГц», «single-wire-seal 964971-1, insulation-Ø 1,2 - 1,6 мм»). The rule is LENIENT on purpose
+# (coordinator 21.12.2026): it stops junk — no number at all («abc»), a negative number («-5»), only zeros where the value
+# must be > 0 («0», «0,0»), «нет данных» written as a value («н/д», «N/A», «-») — and lets every maker's note with a number
+# through. Only a cell the write CHANGES is checked: a stored value stays readable, shown and editable, and a write of
+# ANOTHER cell of its row saves; a PATCH back to an old value without any number is refused like any new one.
+# The yes/no cells («Пневма Автомат», «ОТР», «С зачисткой») keep the sheet's TRUE / FALSE; «да» / «нет» typed are stored so.
+MEASURE, YES_NO = "measure", "yes_no"
+NO_DATA_REASON = "Нет данных — оставьте поле пустым"
+YES_NO_EXPECTED = "да или нет"
+_YES = frozenset({"true", "да", "yes"})
+_NO = frozenset({"false", "нет", "no"})
+_NO_DATA = frozenset({"н/д", "н.д.", "нд", "n/a", "na", "-", "—", "–", "−", "нет данных", "нет"})
+
+
+@dataclass(frozen=True)
+class ValueCheck:
+    """`title` names the check (the counting script, the PR); a refusal names the changed field by `shown_title`.
+    `keys` — the schema values of the check, `header` — the sheet columns (`clean_header`, lower case) it covers."""
+    title: str
+    tabs: frozenset[TechOperationTab]
+    keys: frozenset[str]
+    header: re.Pattern[str]
+    kind: str
+    zero: bool = False  # 0 is a value (a contact flush with the face: «0,00…0,25»), not «nothing»
+
+    def fields(self, names: Iterable[str]) -> list[str]:
+        """The record fields of the check, sheet columns first (the record window edits those)."""
+        found = [name for name in names if name in self.keys or self.header.search(clean_header(name).lower())]
+        return sorted(found, key=lambda name: name in self.keys)
+
+
+_TERMINALS = frozenset({TechOperationTab.TERMINAL, TechOperationTab.LUG})
+_COAX = frozenset({TechOperationTab.COAX})
+VALUE_CHECKS: tuple[ValueCheck, ...] = (
+    ValueCheck("Высота обжима проводника", _TERMINALS, frozenset({"terCrimpHeight"}),
+               re.compile(r"^(высота обжима проводника|crimp height conductor$|crimp height$)"), MEASURE),
+    ValueCheck("Высота обжима изоляции", _TERMINALS, frozenset({"terInsCrimpHeight"}),
+               re.compile(r"^(высота обжима изоляц|insulation crimp height)"), MEASURE),
+    ValueCheck("Усилие обрыва", _TERMINALS, frozenset({"terPullForceMin", "terPullForceMax"}),
+               re.compile(r"^(усилие обрыва|pull force|pull test|pull-off force)"), MEASURE),
+    ValueCheck("Макс. ток", _TERMINALS, frozenset({"terMaxCurrent"}),
+               re.compile(r"^(макс\S* (сила )?тока|максимальный ток|max current)"), MEASURE),
+    ValueCheck("Пневма Автомат", _TERMINALS, frozenset(), re.compile(r"^пневма"), YES_NO),
+    ValueCheck("ОТР", _TERMINALS, frozenset(), re.compile(r"^отр$"), YES_NO),
+    ValueCheck("С зачисткой", _TERMINALS, frozenset(), re.compile(r"^с зачисткой$"), YES_NO),
+    ValueCheck("Волновое сопротивление", _COAX, frozenset(), re.compile(r"^волновое сопротивление"), MEASURE),
+    ValueCheck("Частота до", _COAX, frozenset(), re.compile(r"^частота до"), MEASURE),
+    ValueCheck("Заглубление контакта", _COAX, frozenset(), re.compile(r"^заглубление контакта, мм"), MEASURE, zero=True),
+)
+
+_MEASURE_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_MINUS = re.compile(r"[-−]\s*(?=\d)")  # an ASCII hyphen or a minus sign before a digit; an en / em dash is a range
+
+
+def measure_problem(value: object, zero: bool = False) -> str | None:
+    """Why a measured value is junk, None — it reads. Junk: «нет данных» as a value, no number at all, a negative
+    number (a minus before a digit that follows no number, letter or «±»: «-5», «24 AWG: -1», «(−2)»; «1,2 - 1,6»,
+    «964971-1», «DC-6» are no negatives), only zeros where > 0 is required (`zero` — the value may be 0)."""
+    text = str(value or "").replace("\\n", "\n").strip()
+    if " ".join(text.casefold().split()) in _NO_DATA:
+        return NO_DATA_REASON
+    numbers = [Decimal(number.replace(",", ".")) for number in _MEASURE_NUMBER.findall(text)]
+    sign = "не меньше" if zero else "больше"
+    if not numbers:
+        return f"нужно число {sign} нуля (можно диапазон, допуск, по сечениям)"
+    for minus in _MINUS.finditer(text):
+        before = text[:minus.start()].rstrip()
+        if not before or not (before[-1].isalnum() or before[-1] == "±"):
+            return f"число не может быть отрицательным — нужно {sign} нуля"
+    if not zero and all(number == 0 for number in numbers):
+        return "нужно число больше нуля"
+    return None
+
+
+def yes_no_value(value: object) -> str | None:
+    """A yes/no cell as the sheet keeps it: TRUE / FALSE; «да» / «нет» typed are read too. None — neither."""
+    folded = str(value or "").strip().casefold()
+    return "TRUE" if folded in _YES else "FALSE" if folded in _NO else None
+
+
+def value_problem(check: ValueCheck, value: object) -> str | None:
+    """The reason `value` breaks `check` (after the field's title and a colon), None — it does not."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if check.kind == YES_NO:
+        return None if yes_no_value(text) is not None else f"{YES_NO_EXPECTED} или пусто, а не «{_quoted(text)}»"
+    reason = measure_problem(text, check.zero)
+    if reason is None or reason == NO_DATA_REASON:
+        return reason
+    return f"{reason}, а не «{_quoted(text)}»"
+
+
+def _quoted(text: str) -> str:
+    """A refused value in the reason: on one line, no «;» (the record window splits reasons by «; »)."""
+    return " ".join(text.replace(";", ",").split())
+
+
+def checked_values(tab: TechOperationTab, before: Mapping[str, str], after: Mapping[str, str],
+                   twins: Mapping[str, Iterable[str]] | None = None) -> tuple[dict[str, str], list[str]]:
+    """The measured values and yes/no cells of a write (`VALUE_CHECKS`): each field CHANGED from `before` to `after` must
+    be empty or pass its check — one reason per check, naming the field («Высота обжима проводника, мм: …»).
+    `twins` — field → its equal-value twins (БД.ТЕР: a schema value and its sheet column, `technology.terminal_field_twins`):
+    a value the field's own twin already held is no change (a load of rows stored before the contact card fills the
+    schema value from its column); a value of ANOTHER field of the check is checked as any.
+    Returns `after` with the changed yes/no cells written TRUE / FALSE, and the reasons."""
+    fields, problems = dict(after), []
+    own = {name: set(group) for group in (twins or {}).values() for name in group}
+    for check in VALUE_CHECKS:
+        if tab not in check.tabs:
+            continue
+        for name in check.fields(after):
+            text = str(after.get(name) or "").strip()
+            held = {str(before.get(twin) or "").strip() for twin in own.get(name, ()) if twin != name}
+            if not text or text == str(before.get(name) or "").strip() or text in held:
+                continue
+            if (reason := value_problem(check, text)) is not None:
+                problems.append(f"{shown_title(name)}: {reason}")
+                break
+            if check.kind == YES_NO:
+                fields[name] = yes_no_value(text) or text
+    return fields, problems

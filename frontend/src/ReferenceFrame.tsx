@@ -14,17 +14,20 @@ type Count = (def: TabDef) => number | string | null;
 
 const MORE_ROOM = 96;
 
-export function ReferenceTabsHeader({ groups, tab, count, onPick, aside }: {
+export function ReferenceTabsHeader({ groups, tab, groupOf, count, onPick, aside }: {
   groups: TabGroup[];
   /** Открытая вкладка; `null` — открыт не список, а журнал. */
   tab: DbTab | null;
+  /** Чья группа вкладок видна, когда открыт журнал (`tab` = null): строка вкладок не прыгает в другую группу (REF-14). */
+  groupOf?: DbTab;
   count: Count;
   onPick: (tab: DbTab) => void;
   /** Справа в строке: «Загрузка базы…». */
   aside?: ReactNode;
 }) {
   const all = groups.flatMap((group) => group.tabs);
-  const group = groups.find((item) => item.tabs.some((def) => def.id === tab)) ?? groups[0];
+  const shownTab = tab ?? groupOf;
+  const group = groups.find((item) => item.tabs.some((def) => def.id === shownTab)) ?? groups[0];
   const single = all.length === 1;
   return <header className="page-head rf-head">
     <h1>База данных</h1>
