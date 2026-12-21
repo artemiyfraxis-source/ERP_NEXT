@@ -931,7 +931,7 @@ def shown_title(field_name: object) -> str:
 # 1,2 - 1,6 мм», four rows of the mirror) stays readable, shown and editable, and a write of ANOTHER cell of its row saves.
 # The yes/no cells («Пневма Автомат», «ОТР», «С зачисткой») keep the sheet's TRUE / FALSE; «да» / «нет» typed are stored so.
 MEASURE, YES_NO = "measure", "yes_no"
-MEASURE_EXPECTED = ("число больше нуля, диапазон «0,70–0,75», допуск «1,17 ± 0,05» или по сечениям «24 AWG: 0,70–0,75» "
+MEASURE_EXPECTED = ("число больше нуля, диапазон «0,70–0,75» или «0,70…0,75», допуск «1,17 ± 0,05» или по сечениям «24 AWG: 0,70–0,75» "
                     "(сечение — строкой)")
 YES_NO_EXPECTED = "да или нет"
 _YES = frozenset({"true", "да", "yes"})
@@ -980,7 +980,8 @@ _MEASURE_LABEL = re.compile(
 _MEASURE_NOTE = re.compile(r"\([^()]*\)")
 _MEASURE_PREFIX = re.compile(r"^(?:макс\.?|мин\.?|max\.?|min\.?|не более|не менее|до|от|≤|≥|<|>)\s*", re.IGNORECASE)
 _MEASURE_UNIT = re.compile(r"\s*(?:мм|mm|н|n|а|a|ом|ггц|ghz)\.?$", re.IGNORECASE)
-_MEASURE_VALUE = re.compile(rf"^({_MEASURE_NUMBER})(?:\s*[–—-]\s*({_MEASURE_NUMBER})|\s*±\s*{_MEASURE_NUMBER})?$")
+# a range: a dash or an ellipsis («5,33…5,84» — the coax contact depth of the makers' sheets, 82 rows on the demo base)
+_MEASURE_VALUE = re.compile(rf"^({_MEASURE_NUMBER})(?:\s*(?:[–—-]|…|\.\.\.)\s*({_MEASURE_NUMBER})|\s*±\s*{_MEASURE_NUMBER})?$")
 
 
 def measure_problem(value: object) -> str | None:
