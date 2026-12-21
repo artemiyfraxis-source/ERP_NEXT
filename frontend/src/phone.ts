@@ -56,7 +56,13 @@ export function canonicalTrack(raw: string): string | null {
   const latin = text.replace(/[АВЕКМНОРСТХавекмнорстх]/g, (letter) => LOOKALIKES[letter]).toUpperCase();
   return /^[0-9A-Z-]{1,40}$/.test(latin) ? latin : null;
 }
-/** Предупреждение под полем (не блокирует): трек короче 6 знаков. */
-export const trackWarning = (raw: string): string => { const track = canonicalTrack(raw); return track && track !== "—" && track !== "САМОВЫВОЗ" && track.length < 6 ? TRACK_SHORT : ""; };
+/** Предупреждение под полем (не блокирует): трек короче 6 знаков или из одной повторяющейся цифры. */
+export const TRACK_REPEAT = "Одни и те же цифры — проверьте трек";
+export const trackWarning = (raw: string): string => {
+  const track = canonicalTrack(raw);
+  if (!track || track === "—" || track === "САМОВЫВОЗ") return "";
+  if (track.length < 6) return TRACK_SHORT;
+  return /^(\d)\1*$/.test(track) ? TRACK_REPEAT : "";
+};
 export const trackProblem = (raw: string): string => (canonicalTrack(raw) === null ? TRACK_PROBLEM : "");
 export const normalizeTrack = (raw: string): string => canonicalTrack(raw) ?? raw.trim();
