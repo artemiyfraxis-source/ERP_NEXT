@@ -25,7 +25,7 @@ from app.modules.requests.application import (
 from app.modules.requests.domain import RequestDraft, ValidationError
 from app.modules.requests.infrastructure import RequestRow, SqlAlchemyUnitOfWork
 from app.modules.requests.retransfer import OTHER, PART, TRANSFER, PendingTransfer, ProcurementCover, plan_retransfer
-from app.shared.persistence import OutboxMessageRow, create_schema
+from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
 from app.workflows.procurement_stage import ProcurementLineStageLookup
 from tests.factories import Actor
 
@@ -254,3 +254,79 @@ def test_a_dead_lettered_transfer_is_failed_not_queued_and_the_repeat_needs_conf
     assert line.calculated_quantity == Decimal("200")
     with pytest.raises(ValidationError, match="«В работе» 200 м"):
         stand.handoff(request, retransfer=True)
+
+
+def _dead_lettered(stand):
+    request = stand.create()
+    stand.handoff(request)
+    with stand.sessions() as session:
+        session.execute(update(OutboxMessageRow).values(dead_lettered_at=DAY, attempt_count=5, last_error="сбой"))
+        session.commit()
+    return request
+
+
+def confirmed(stand, request):
+    return handoff_requests(
+        HandoffRequestsCommand(request_ids=(request.id,), actor=BUYER, now=DAY, retransfer=True, replace_failed=True),
+        stand.request_uow(), stand.lookup,
+    )
+
+
+def test_the_replacement_of_a_failed_transfer_is_journalled_with_the_message_and_who(stand):
+    request = _dead_lettered(stand)
+    with stand.sessions() as session:
+        dead_id = session.scalars(select(OutboxMessageRow.id)).one()
+    confirmed(stand, request)
+    with stand.sessions() as session:
+        event = session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "request.failed_transfer_replaced")).one()
+    assert event.aggregate_id == request.id and event.actor_name == BUYER.name
+    assert event.details == {"legacy_id": request.legacy_id, "outbox_message_id": str(dead_id)}
+
+
+def test_a_failed_transfer_requeued_from_the_journal_meanwhile_refuses_the_repeat(tmp_path, monkeypatch):
+    """The plan saw a dead letter; «повторить» in «Системный журнал» put it back into the queue before the close: both
+    would reach purchasing — the repeat is refused and nothing is written."""
+    from app.modules.operations.infrastructure import SqlAlchemyOperationsRepository
+    from app.modules.requests.infrastructure import SqlAlchemyRequestRepository
+
+    stand = Stand(f"sqlite+pysqlite:///{(tmp_path / 'race.db').as_posix()}")
+    try:
+        request = _dead_lettered(stand)
+        original = SqlAlchemyRequestRepository.close_failed_transfers
+
+        def requeued_first(self, request_id, now):
+            with stand.sessions() as other:  # another connection: the journal's «повторить» commits first
+                message_id = other.scalars(select(OutboxMessageRow.id)).one()
+                SqlAlchemyOperationsRepository(other).requeue_dead_letter(message_id, DAY)
+                other.commit()
+            return original(self, request_id, now)
+
+        monkeypatch.setattr(SqlAlchemyRequestRepository, "close_failed_transfers", requeued_first)
+        version = stand.version(request)
+        with pytest.raises(ValidationError, match="Передача изменилась — обновите заявку и повторите"):
+            confirmed(stand, request)
+        assert stand.messages() == 1 and stand.version(request) == version
+        with stand.sessions() as session:
+            row = session.scalars(select(OutboxMessageRow)).one()
+            assert row.published_at is None and row.dead_lettered_at is None  # back in the queue, not closed
+            assert session.scalar(select(func.count()).select_from(AuditEventRow).where(
+                AuditEventRow.event_type == "request.failed_transfer_replaced")) == 0
+    finally:
+        stand.engine.dispose()
+
+
+def test_a_reorder_of_an_old_bad_request_says_what_it_changed():
+    from dataclasses import replace
+
+    from app.modules.requests.application import _reorder_draft
+
+    request = Stand().create()
+    old = replace(request, planned_date=date(2026, 12, 1), procurement_deadline=date(2026, 12, 10),
+                  price=Decimal("-5.00"))
+    draft = _reorder_draft(old, {"quantity": "50", "unit": "м", "legacy_id": "SM-20261210-01-Д"})
+    assert draft.planned_date == date(2026, 12, 10) and draft.price is None and draft.price_with_vat == Decimal("12.00")
+    assert draft.comment == ("Отмена дозавоза SM-20261210-01-Д: новый поставщик "
+                             "План. дата 01.12.2026 была раньше срока закупки — поставлен срок. "
+                             "Цена прежней заявки -5.00 отрицательная — не перенесена.")
+

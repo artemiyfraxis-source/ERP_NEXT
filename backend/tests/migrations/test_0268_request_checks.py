@@ -331,3 +331,113 @@ def test_postgresql_two_presses_at_once_store_one_repeat_and_refuse_the_other():
             connection.execute(DropSchema(schema, cascade=True))
         admin.dispose()
 
+
+def test_postgresql_a_requeue_from_the_journal_never_lets_a_failed_transfer_be_bought_twice():
+    """Two connections. (a) The journal requeues the dead letter between the repeat's read and its close: the repeat is
+    refused. (b) The repeat has closed (and locked) the dead letter: the journal's requeue waits for the lock and then
+    finds nothing dead to requeue. Either way one transfer reaches purchasing."""
+    import threading
+    import time
+    from decimal import Decimal
+    from uuid import uuid4
+
+    from sqlalchemy import select, update
+    from sqlalchemy.schema import DropSchema
+
+    from app.modules.operations.infrastructure import SqlAlchemyOperationsRepository
+    from app.modules.requests.application import CreateRequestsCommand, create_requests
+    from app.modules.requests.domain import RequestDraft, ValidationError
+    from app.modules.requests.infrastructure import RequestDesignationRow, RequestRow, SqlAlchemyRequestRepository
+    from app.modules.requests.retransfer import TRANSFER, ProcurementCover
+    from app.shared.persistence import AuditEventRow, OutboxMessageRow
+
+    schema = f"erp_requeue_race_{uuid4().hex}"
+    admin, engine = _postgres_schema(schema)
+    original = SqlAlchemyRequestRepository.close_failed_transfers
+    try:
+        for table in (RequestRow, RequestDesignationRow, AuditEventRow, OutboxMessageRow):
+            table.__table__.create(engine)
+        sessions = sessionmaker(bind=engine, expire_on_commit=False)
+        buyer = Actor(name="Петров", department="Закупки")
+        now = datetime(2026, 12, 21, 10, 0)
+
+        class NoLines:
+            def covers_for(self, ids):
+                return {item: [] for item in ids}
+
+        def dead_request(key):
+            (request,) = create_requests(CreateRequestsCommand(
+                creation_key=key, actor=buyer, now=now, drafts=(RequestDraft(
+                    purpose="RND", delivery_point=None, name="Провод", item_type=None, quantity=Decimal("5"),
+                    unit="м", quality_document=None, procurement_deadline=datetime(2026, 12, 28).date(),
+                    planned_date=datetime(2027, 1, 10).date()),)), SqlAlchemyUnitOfWork(sessions))
+            handoff_requests(HandoffRequestsCommand(request_ids=(request.id,), actor=buyer, now=now),
+                             SqlAlchemyUnitOfWork(sessions))
+            with sessions() as session:
+                session.execute(update(OutboxMessageRow).where(
+                    OutboxMessageRow.idempotency_key.startswith(f"request:{request.id}:"))
+                    .values(dead_lettered_at=now, attempt_count=5))
+                session.commit()
+                message_id = session.scalars(select(OutboxMessageRow.id).where(
+                    OutboxMessageRow.idempotency_key.startswith(f"request:{request.id}:"))).one()
+            return request, message_id
+
+        def requeue(message_id):
+            with sessions() as other:
+                SqlAlchemyOperationsRepository(other).requeue_dead_letter(message_id, now)
+                other.commit()
+
+        def repeat(request):
+            handoff_requests(HandoffRequestsCommand(request_ids=(request.id,), actor=buyer, now=now, retransfer=True,
+                                                    replace_failed=True), SqlAlchemyUnitOfWork(sessions), NoLines())
+
+        # (a) requeued between the read and the close
+        first, first_message = dead_request("a")
+
+        def requeued_first(self, request_id, moment):
+            requeue(first_message)
+            return original(self, request_id, moment)
+
+        SqlAlchemyRequestRepository.close_failed_transfers = requeued_first
+        with pytest.raises(ValidationError, match="Передача изменилась"):
+            repeat(first)
+        SqlAlchemyRequestRepository.close_failed_transfers = original
+        with sessions() as session:
+            assert session.get(OutboxMessageRow, first_message).dead_lettered_at is None
+            assert session.get(RequestRow, first.id).version == 2
+
+        # (b) the repeat holds the lock; the journal's requeue waits and then finds nothing dead
+        second, second_message = dead_request("b")
+        closed, outcome = threading.Event(), []
+
+        def close_and_hold(self, request_id, moment):
+            result = original(self, request_id, moment)
+            closed.set()
+            time.sleep(1.0)  # the journal is now blocked on the row lock
+            return result
+
+        def journal():
+            closed.wait(30)
+            try:
+                requeue(second_message)
+                outcome.append("requeued")
+            except KeyError:
+                outcome.append("nothing to requeue")
+
+        SqlAlchemyRequestRepository.close_failed_transfers = close_and_hold
+        thread = threading.Thread(target=journal)
+        thread.start()
+        repeat(second)
+        thread.join(60)
+        assert outcome == ["nothing to requeue"]
+        with sessions() as session:
+            row = session.get(OutboxMessageRow, second_message)
+            assert row.published_at is not None and row.dead_lettered_at is not None
+            assert session.get(RequestRow, second.id).version == 3
+    finally:
+        SqlAlchemyRequestRepository.close_failed_transfers = original
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+

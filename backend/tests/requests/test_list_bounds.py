@@ -117,7 +117,9 @@ def test_a_page_of_5000_requests_costs_a_fixed_number_of_statements_and_reads_on
     body = response.json()
     assert len(body["requests"]) <= 100 and body["all"] == BULK + len(STAGES)
     assert all(width <= 100 for width in widths.values()), widths
-    # counts + page ids + page rows + stage/purchase columns of the page + lines and queue of «В работе» on the page
-    assert len(statements) <= 7, statements
+    # page ids with the chip totals (one statement, the line aggregate evaluated once) + page rows + stage/purchase
+    # columns of the page + lines and queue of «В работе» on the page
+    assert len(statements) <= 6, statements
+    assert sum("GROUP BY procurement_lines.source_request_id" in sql for sql in statements) == 1
     assert not any("procurement_lines" in sql and "GROUP BY" not in sql and "IN (" not in sql for sql in statements)
 

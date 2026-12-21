@@ -24,7 +24,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
+
+from app.shared.events import AuditEvent
+from app.shared.identity import Actor
 
 from .domain import ProcurementRequestedSnapshot, Request, ValidationError, calculate_line_sum
 
@@ -128,13 +131,19 @@ def pending_transfers(repository: object, request_ids: Sequence[UUID]) -> dict[U
     return getter(request_ids)
 
 
+CHANGED = "Передача изменилась — обновите заявку и повторите"
+
+
 def guard_retransfer(
     request: Request, requests_repository: object, lookup: RetransferLookup, *,
-    replace_failed: bool = False, now: datetime | None = None,
+    replace_failed: bool = False, now: datetime | None = None, actor: Actor | None = None,
+    audit: object | None = None,
 ) -> Decimal:
     """The quantity a retransfer of ``request`` may send; refuses (ValidationError) when nothing is left to buy.
 
-    A failed earlier transfer needs ``replace_failed`` (the person confirmed); it is closed in this transaction."""
+    A failed earlier transfer needs ``replace_failed`` (the person confirmed). It is closed in this transaction under a
+    row lock, and only if exactly the dead letters the plan saw are still dead: one requeued meanwhile from «Системный
+    журнал» is back in the queue and would buy the request a second time — then the repeat is refused."""
     pending = pending_transfers(requests_repository, [request.id]).get(request.id, [])  # outbox first, then lines
     plan = plan_retransfer(request, lookup.covers_for([request.id]).get(request.id, []), pending)
     if plan.reason:
@@ -142,7 +151,14 @@ def guard_retransfer(
     if plan.failed:
         if not replace_failed:
             raise ValidationError(f"Заявка {request.legacy_id}: {plan.failed}. Подтвердите повтор")
-        requests_repository.close_failed_transfers(request.id, now)  # type: ignore[attr-defined]
+        closed = requests_repository.close_failed_transfers(request.id, now)  # type: ignore[attr-defined]
+        if len(closed) != sum(1 for item in pending if item.dead):
+            raise ValidationError(CHANGED)
+        for message_id in closed:
+            audit.add(AuditEvent(  # type: ignore[union-attr]
+                id=uuid4(), aggregate_id=request.id, event_type="request.failed_transfer_replaced", actor=actor,
+                occurred_at=now, details={"legacy_id": request.legacy_id, "outbox_message_id": str(message_id)},
+            ))
     return plan.quantity
 
 

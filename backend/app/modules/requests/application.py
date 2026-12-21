@@ -384,7 +384,8 @@ def handoff_requests(
                     raise ValidationError("Повторно в закупку передаёт закупщик")
                 if covers is not None:
                     quantity = guard_retransfer(
-                        request, uow.requests, covers, replace_failed=command.replace_failed, now=command.now)
+                        request, uow.requests, covers, replace_failed=command.replace_failed, now=command.now,
+                        actor=command.actor, audit=uow.audit)
                 request = request.retransfer(command.actor)
             elif request.status is RequestStatus.NEW:
                 request = request.start_procurement(command.actor) if command.as_buyer else request.queue_for_procurement()
@@ -473,8 +474,23 @@ def _reorder_draft(original: Request, payload: dict[str, str | None]) -> Request
         price_with_vat=(
             original.price_with_vat if original.price_with_vat is None or original.price_with_vat >= 0 else None
         ),
-        comment=f"Отмена дозавоза {payload.get('legacy_id') or ''}: новый поставщик".strip(),
+        comment=" ".join((
+            f"Отмена дозавоза {payload.get('legacy_id') or ''}: новый поставщик".strip(),
+            *_reorder_notes(original),
+        )),
     )
+
+
+def _reorder_notes(original: Request) -> list[str]:
+    """What the reorder changed of an old request's values, said in its КОММЕНТАРИЙ (seen in «Заявки» and the journal's
+    «Заявка создана»), never dropped silently."""
+    notes = []
+    if original.planned_date < original.procurement_deadline:
+        notes.append(f"План. дата {original.planned_date:%d.%m.%Y} была раньше срока закупки — поставлен срок.")
+    for label, value in (("Цена", original.price), ("Цена с НДС", original.price_with_vat)):
+        if value is not None and value < 0:
+            notes.append(f"{label} прежней заявки {value} отрицательная — не перенесена.")
+    return notes
 
 
 def dispatch_next_reorder_requested(now: datetime, uow: DispatchUnitOfWork) -> Request | None:

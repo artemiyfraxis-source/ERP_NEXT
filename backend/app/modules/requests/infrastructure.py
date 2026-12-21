@@ -445,8 +445,9 @@ class SqlAlchemyRequestRepository:
     def list_page(
         self, search: str, preset: str, limit: int, offset: int, stages=None,
     ) -> tuple[list[UUID], int, dict[str, int], int]:
-        """«Заявки» (RQ-02/RQ-09): the page's ids, the total under ``preset``, the chip counts and «Все» — two
-        statements, whatever the number of requests. ``stages`` — Procurement's per-request aggregate of its lines
+        """«Заявки» (RQ-02/RQ-09): the page's ids, the total under ``preset``, the chip counts and «Все» — one
+        statement (window sums over the whole search, the chip filter outside them), a second one only for a page past
+        the end. ``stages`` — Procurement's per-request aggregate of its lines
         (columns request_id, lines, invoice, pay, open, done; `ProcurementLineStageLookup.stage_aggregate`); None —
         nothing handed off is known, the request's own status stands."""
         columns = [RequestRow.id, RequestRow.status, RequestRow.created_at, RequestRow.creation_index]
@@ -457,16 +458,24 @@ class SqlAlchemyRequestRepository:
             base = select(*columns)
         base = base.where(*_search_filter(search)).subquery()
         conditions = _preset_conditions(base, stages is not None)
-        totals = self.session.execute(select(
-            func.count(), *(func.coalesce(func.sum(case((condition, 1), else_=0)), 0) for condition in conditions.values())
-        ).select_from(base)).one()
-        counts = dict(zip(conditions, (int(value) for value in totals[1:])))
-        chosen = conditions[preset] if preset else None
-        ids = list(self.session.scalars(
-            select(base.c.id).where(*([chosen] if chosen is not None else []))
-            .order_by(base.c.created_at.desc(), base.c.creation_index, base.c.id).limit(limit).offset(offset)
-        ))
-        return ids, counts[preset] if preset else int(totals[0]), counts, int(totals[0])
+        sums = [func.count().over().label("everything"), *(
+            func.sum(case((condition, 1), else_=0)).over().label(f"n_{key}") for key, condition in conditions.items())]
+        chosen = conditions[preset] if preset else literal(True)
+        windowed = select(base.c.id, base.c.created_at, base.c.creation_index,
+                          case((chosen, 1), else_=0).label("chosen"), *sums).subquery()
+        rows = self.session.execute(
+            select(windowed).where(windowed.c.chosen == 1)
+            .order_by(windowed.c.created_at.desc(), windowed.c.creation_index, windowed.c.id).limit(limit).offset(offset)
+        ).all()
+        if rows:
+            everything = int(rows[0].everything)
+            counts = {key: int(getattr(rows[0], f"n_{key}") or 0) for key in conditions}
+        else:  # an empty chip or a page past the end: the totals alone
+            totals = self.session.execute(select(func.count(), *(
+                func.coalesce(func.sum(case((condition, 1), else_=0)), 0) for condition in conditions.values()
+            )).select_from(base)).one()
+            everything, counts = int(totals[0]), dict(zip(conditions, (int(value) for value in totals[1:])))
+        return [row.id for row in rows], counts[preset] if preset else everything, counts, everything
 
     def by_ids(self, request_ids: Sequence[UUID]) -> list[Request]:
         """The requests of one list page, in the order of ``request_ids``."""
@@ -497,9 +506,10 @@ class SqlAlchemyRequestRepository:
                 found.setdefault(keys[prefix], []).append(PendingTransfer(created_at, dead_at is not None))
         return found
 
-    def close_failed_transfers(self, request_id: UUID, now) -> int:
-        """A confirmed repeat replaces the dead-lettered transfers of the request: they are closed (published_at set,
-        the reason in last_error), so a later «повторить» in «Системный журнал» cannot buy the request twice."""
+    def close_failed_transfers(self, request_id: UUID, now) -> list[UUID]:
+        """A confirmed repeat replaces the dead-lettered transfers of the request: they are locked (FOR UPDATE, so
+        «повторить» in «Системный журнал» waits and then finds them closed) and closed — published_at set, the reason
+        in last_error. Returns the ids closed; the caller compares them with the dead letters its plan saw."""
         rows = self.session.scalars(
             select(OutboxMessageRow).where(
                 OutboxMessageRow.topic == "procurement.requested",
@@ -511,7 +521,7 @@ class SqlAlchemyRequestRepository:
         for row in rows:
             row.published_at = now
             row.last_error = ((row.last_error or "") + " · закрыто: заявка передана в закупку повторно")[:1000]
-        return len(rows)
+        return [row.id for row in rows]
 
     def count_by_initiator(self, actor_id: UUID, search: str = "") -> int:
         statement = (
