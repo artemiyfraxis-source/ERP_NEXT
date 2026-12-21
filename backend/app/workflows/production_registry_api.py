@@ -1303,7 +1303,7 @@ def production_registry_kb(
     # ответ «ждёт ли паспорт» — только изделиям страницы (`_set_passport_states`), не всем принятым коробкой изделиям КБ.
     # ЭТК — раз на ЭТК за запрос (`etk_cache`), правило замера — пакетом по всем заданиям (`withheld_serials`).
     etk_cache: dict[tuple, Any] = {}
-    held, reasons, checked, _read = _held_reasons(uow_factory, techcards, project=project, item=item, etk_cache=etk_cache)
+    held, reasons, checked, read_tasks = _held_reasons(uow_factory, techcards, project=project, item=item, etk_cache=etk_cache)
     with uow_factory() as uow:
         session = uow.session
         goods = _goods_by_kb(session)
@@ -1373,9 +1373,12 @@ def production_registry_kb(
                     quantity=int(entry["row"].ordered or 0) if not own and entry is not None else None, conflict=conflict)
     # Паспорт строк страницы — по правилу окна изделия; читаются только изделия страницы (в КБ их может быть 50 000).
     _set_passport_states(rows, uow_factory, techcards, reasons, checked, frozenset(), etk_cache)
-    # «ЭТК не прочитана» — изделия заданий КБ, чью ЭТК не прочитать (`otk_sample.read_task_etk`), в любом статусе: ЭТК —
-    # раз на ЭТК за запрос (`etk_cache`), задания — одним запросом.
-    unread = _unread_tasks(uow_factory, techcards, list(own), etk_cache) if own else {}
+    # «ЭТК не прочитана» — изделия заданий КБ, чью ЭТК не прочитать (`otk_sample.read_task_etk`), в любом статусе. ЭТК
+    # читается только у заданий, чьим изделиям нужен ответ про паспорт (решение ОТК без паспорта — `_held_reasons`,
+    # строки страницы): их ЭТК уже в `etk_cache`; КБ без таких изделий — ни одного чтения техкарт, как на main.
+    pending = set(read_tasks) | {UUID(row["task_id"]) for row in rows if row.get("task_id") and _needs_withheld(row)}
+    unread = _unread_tasks(uow_factory, techcards, [task_id for task_id in own if task_id in pending], etk_cache) \
+        if pending else {}
     header["etk_unread"] = sum(part.items for task_id, by_status in task_stats.items() if task_id in unread
                                for part in by_status.values())
     header["etk_unread_kinds"] = sorted(set(unread.values()))   # почему — для администратора

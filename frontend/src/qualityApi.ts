@@ -42,7 +42,7 @@ export interface QcBoardItem {
 }
 
 /** Ход замеров КСВН задания (бывший обзор «Замеры КСВН»): контроль ЭТК, «померено N из M», брак, норма. */
-export interface QcVswrProgress { mode: "all" | "sample" | "none"; every: number | null; total: number; measured: number; failed: number; norm_vswr_max: number | null }
+export interface QcVswrProgress { mode: "all" | "sample" | "none" | "unread"; every: number | null; total: number; measured: number; failed: number; norm_vswr_max: number | null }
 
 /** «Контроль ОТК» ЭТК (03.12): все / 1 шт. на партию / 1 из N / без проверки; `escalated` — выборка не прошла, контроль сплошной. */
 export interface QcOtkControl { mode: "all" | "batch" | "sample" | "none"; every: number | null; text: string; escalated: boolean; escalation_reason: string }
@@ -71,7 +71,7 @@ export interface QcCounts { items: number; idle: number; waiting: number; rework
 /** КБ проекта на доске: контроль из ЭТК, норма КСВН, счётчики. `vswr_mode: "none"` — в карточке проекта нет колонки КСВН. */
 export interface QcProjectKb {
   task_id: string; task_number: string; kb: string; item: string; name: string; quantity: number;
-  handed_at: string | null; control: string; escalated: boolean; vswr_mode: "all" | "sample" | "none"; vswr_norm: number | null;
+  handed_at: string | null; control: string; escalated: boolean; vswr_mode: "all" | "sample" | "none" | "unread"; vswr_norm: number | null;
   batch: boolean; counts: QcCounts; last_accepted_at: string | null; done: boolean;
 }
 

@@ -78,7 +78,7 @@ from app.shared.http_auth import (
 from .coax_passport_archive import otk_accepted_status
 from .coax_vswr_api import _task, coax_config, etk_control, loss_norm_result
 from .batch_passport import batch_summary, print_batch_when_complete
-from .otk_passport_print import AUTO_ACCEPT_SKIPPED_TEXT, auto_accept_skipped, print_after_accept
+from .otk_passport_print import auto_accept_notes, print_after_accept
 from .otk_sample import (ETK_UNREAD, ETK_UNREAD_REFUSAL, ETK_UNREAD_TEXT, UNREAD_REASON, OtkState, TaskEtk, accept_covered, context_vswr_rule, etk_unread, otk_state,
                          contained, read_task_etk)
 from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
@@ -182,7 +182,10 @@ def vswr_progress(document: Mapping[str, Any], serials: list[SerialUnit], verdic
                   otk: OtkState | None = None) -> dict | None:
     """Ход замеров КСВН задания для доски («обзор коаксиальных заданий», бывшая вкладка «Замеры КСВН»): контроль ЭТК,
     норма, «померено N из M» по выборке (1 из N — первое и каждое N-е изделие; с «Контролем ОТК» — только образцы
-    выборки ОТК, на сплошном контроле — все), брак по последнему замеру."""
+    выборки ОТК, на сплошном контроле — все), брак по последнему замеру. ЭТК не прочитана (метка доски `UNREAD_MARK`)
+    — явная метка `mode: "unread"` (экран: «КСВН: ЭТК не прочитана»), а не None («КСВН нет»)."""
+    if UNREAD_MARK in document:
+        return {"mode": "unread", "every": None, "total": len(serials), "measured": 0, "failed": 0, "norm_vswr_max": None}
     if coax_config(document) is None:
         return None
     norm = document.get("coaxVswrNorm") if isinstance(document.get("coaxVswrNorm"), Mapping) else {}
@@ -654,13 +657,13 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
             pending_rejected[rejection_boxes[rejection.box_id].task_id] += rejection.rejected
     # Годный замер, но автоприёмки не было (ЭТК не прочитана, `otk_passport_print.after_pass`): изделие ещё не принято —
     # на доске «автоприёмка не выполнена», человек принимает вручную.
-    waiting = [item for group in groups for item in group["items"] if item.get("state") in ("waiting", "open")]
+    waiting = {UUID(item["serial_id"]): (item, UUID(group["task"]["id"])) for group in groups for item in group["items"]
+               if item.get("state") in ("waiting", "open")}
     if waiting:
         with factory() as uow:
-            skipped = auto_accept_skipped(uow, [UUID(item["serial_id"]) for item in waiting])
-        for item in waiting:
-            if UUID(item["serial_id"]) in skipped:
-                item["auto_accept_note"] = AUTO_ACCEPT_SKIPPED_TEXT
+            notes = auto_accept_notes(uow, waiting, lambda serial_id: waiting[serial_id][1] in unread_tasks)
+        for serial_id, note in notes.items():
+            waiting[serial_id][0]["auto_accept_note"] = note
     return {"groups": groups, "workshop_defects": len(defects), "expired_instruments": expired,
             "accepted_days": ACCEPTED_DAYS,
             **board_projects(factory, now, since, tasks=tasks, per_task=per_task, boxes=boxes, shipped=shipped,
@@ -685,7 +688,7 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         registry = {item.id: item for item in uow.instruments.list()}
         otk: OtkState = context["otk"]
         queue = task_queue(boxes, serials, reviews)
-        skipped = auto_accept_skipped(uow, [serial.id for serial in serials])
+        notes = auto_accept_notes(uow, [serial.id for serial in serials], lambda _serial_id: etk_unread(context))
         control = context.get("control") if context["coax"] else None
         # Паспорт — по правилу свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК): то же, что у паспорта и «Паспортов».
         # ЭТК не прочитана — паспорта нет ни у одного изделия задания (`withheld_serials`).
@@ -722,8 +725,7 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
                       "sample_of": (sample.factory_number or f"№ {sample.position}") if sample is not None else None,
                       "accepted_by_sample": accepted_by_sample(review),
                       # Годный замер, автоприёмка не выполнена (ЭТК не прочитана) — примите вручную.
-                      "auto_accept_note": (AUTO_ACCEPT_SKIPPED_TEXT if serial.id in skipped
-                                           and item["state"] in ("waiting", "open") else ""),
+                      "auto_accept_note": notes.get(serial.id, "") if item["state"] in ("waiting", "open") else "",
                       "passport_available": (bool(batch and batch["available"]) and item["state"] == "accepted"
                                              and serial.id not in withheld if otk.sampled else
                                              passport_ready(serial, review, serial.id in withheld))})
@@ -853,7 +855,8 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     # (`qc_items.witness_of`, как паспорт); `vswr_witness` — чей замер покрывает изделие.
     unread = etk_unread(context)
     with factory() as uow:
-        skipped = item["state"] in ("waiting", "open") and serial.id in auto_accept_skipped(uow, [serial.id])
+        note = (auto_accept_notes(uow, [serial.id], lambda _serial_id: unread).get(serial.id, "")
+                if item["state"] in ("waiting", "open") else "")
         # ЭТК не прочитана — свидетеля нет: паспорта нет, причина — «ЭТК не прочитана» (`withheld_serials`).
         witness = None if unread else item_witness(uow, serial, latest, context_vswr_rule(context).planned)
         rf_roles = {item_id: details.role for item_id, details in RfRepository(uow.session).list().items()}
@@ -876,7 +879,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                  # ЭТК задания не прочитана: текст на экране (шапка окна, кнопка паспорта), печать — отказ сервера (409).
                  "etk_unread": ETK_UNREAD_TEXT if unread else "",
                  # Годный замер, автоприёмка не выполнена (ЭТК не прочитана) — примите вручную.
-                 "auto_accept_note": AUTO_ACCEPT_SKIPPED_TEXT if skipped else "",
+                 "auto_accept_note": note,
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,

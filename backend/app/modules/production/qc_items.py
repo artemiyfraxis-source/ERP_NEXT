@@ -278,7 +278,7 @@ class VswrRule:
 # Пометка решения ОТК, принятого, когда ЭТК задания не прочитана (журнал `production.qc_item_decided`, поле `etk`):
 # не строка чек-листа — строк по непрочитанной ЭТК нет.
 ETK_UNREAD_NOTE = "ЭТК не прочитана на момент решения"
-EMPTY_CHECKLIST = "«Годен» нельзя: чек-лист изделия пуст — откройте изделие заново"
+EMPTY_CHECKLIST = "«Годен» нельзя: у попытки ОТК нет строк чек-листа, а ЭТК задания их не даёт — проверьте ЭТК"
 
 
 # Явно «КСВН не проверяется» (не коаксиальная сборка, «не проверять»): команды ОТК требуют правило всегда — забытое
@@ -662,10 +662,11 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
         raise VswrMissing(command.vswr.refusal)
     with uow:
         serial, task = _locked_serial(uow, command.serial_id)
-        if command.decision == "accept" and command.checklist:
+        if command.decision == "accept" and not command.checklist:
             stored = max(uow.qc_reviews.for_serial(serial.id), key=lambda item: item.attempt, default=None)
             if stored is not None and stored.state is ReviewState.OPEN and not stored.checks:
-                # Попытка без строк, а ЭТК сейчас даёт чек-лист: «Годен» по ней нельзя (строки соберёт запись проверки).
+                # Открытая попытка без строк, а строк из ЭТК сейчас не собрать — судить «Годен» не по чему. Есть строки в
+                # ЭТК — `_open_review` собирает их в попытку, и «Годен» судится обычным правилом.
                 raise ProductionValidationError(EMPTY_CHECKLIST)
         review = _open_review(uow, serial, task, command.expected_version, command.checklist,
                               command.etk_revision, command.now, unread=unread)

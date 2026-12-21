@@ -18,7 +18,7 @@ from enum import Enum
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.modules.production.qc_items import (
     NO_VSWR,
@@ -333,11 +333,12 @@ PROGRAM_ERROR = "ошибка программы"
 def contained(read: Callable[[], Any], task, logged: dict, fallback: Callable[[TaskEtk], Any] | None = None):
     """Чтение ЭТК одного задания внутри страницы многих заданий (реестр, карточка КБ, доска ОТК): ошибка программы — это
     задание «ЭТК не прочитана» с видом `PROGRAM_ERROR` (страница отвечает, остальные задания как обычно), в журнал —
-    `log.exception` один раз на запрос (`logged`); ошибка базы (`DBAPIError`) падает ошибкой запроса. `fallback(etk)` —
+    `log.exception` один раз на запрос (`logged`); ошибка базы и сессии (`SQLAlchemyError`: `DBAPIError`,
+    `PendingRollbackError`, `InvalidRequestError`…) падает ошибкой запроса. `fallback(etk)` —
     что вернуть вместо прочитанного (по умолчанию сам `TaskEtk`)."""
     try:
         return read()
-    except DBAPIError:
+    except SQLAlchemyError:
         raise
     except Exception as error:  # noqa: BLE001 — одно задание не роняет страницу; база — выше
         if not logged.get("done"):

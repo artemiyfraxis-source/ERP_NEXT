@@ -409,15 +409,34 @@ def passed_payload(payload: dict) -> tuple[UUID, UUID, Actor]:
     return UUID(payload["serial_id"]), UUID(payload["measurement_id"]), actor
 
 
-def auto_accept_skipped(uow, serial_ids) -> set[UUID]:
-    """Изделия с отметкой «автоприёмка не выполнена» (`AUTO_ACCEPT_SKIPPED`) — одним запросом."""
+AUTO_ACCEPT_PENDING_TEXT = "замер годен, автоприёмка не выполнялась — примите"
+
+
+def auto_accept_notes(uow, serial_ids, unread: Callable[[UUID], bool]) -> dict[UUID, str]:
+    """{изделие: подпись} изделий, чей ПОСЛЕДНИЙ замер — тот годный замер, по которому автоприёмка не выполнена
+    (`AUTO_ACCEPT_SKIPPED`, поле `measurement_id`): новый замер (новая попытка, перемер) отметку снимает. ЭТК задания
+    сейчас не прочитана (`unread`) — «автоприёмка не выполнена: ЭТК не прочитана»; уже прочитана — «замер годен,
+    автоприёмка не выполнялась — примите» (запись на GET не делается: принимает человек). Два запроса на всех."""
     from sqlalchemy import select
 
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
     from app.shared.persistence import AuditEventRow
 
     ids = list(serial_ids)
-    return set(uow.session.scalars(select(AuditEventRow.aggregate_id).where(
-        AuditEventRow.event_type == AUTO_ACCEPT_SKIPPED, AuditEventRow.aggregate_id.in_(ids)).distinct())) if ids else set()
+    if not ids:
+        return {}
+    marked = {(row.aggregate_id, str((row.details or {}).get("measurement_id"))) for row in uow.session.scalars(
+        select(AuditEventRow).where(AuditEventRow.event_type == AUTO_ACCEPT_SKIPPED, AuditEventRow.aggregate_id.in_(ids)))}
+    if not marked:
+        return {}
+    measure = ProductionVswrMeasurementRow
+    latest: dict[UUID, tuple[int, UUID]] = {}
+    for serial_id, measurement_id, attempt in uow.session.execute(select(measure.serial_id, measure.id, measure.attempt)
+                                                                  .where(measure.serial_id.in_({serial for serial, _m in marked}))):
+        if serial_id not in latest or attempt > latest[serial_id][0]:
+            latest[serial_id] = (attempt, measurement_id)
+    return {serial_id: AUTO_ACCEPT_SKIPPED_TEXT if unread(serial_id) else AUTO_ACCEPT_PENDING_TEXT
+            for serial_id, (_attempt, measurement_id) in latest.items() if (serial_id, str(measurement_id)) in marked}
 
 
 def dispatch_next_vswr_passed(now: datetime, sessions: sessionmaker[Session]):

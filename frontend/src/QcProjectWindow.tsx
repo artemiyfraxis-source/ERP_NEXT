@@ -49,7 +49,8 @@ const historyKey = (entry: QcBatchInspection) => `${entry.box}:${entry.inspected
 const WAITING = new Set(["waiting", "open"]);
 
 export function controlText(kb: QcProjectKb): string {
-  const norm = kb.vswr_mode !== "none" && kb.vswr_norm != null ? `норма КСВН ≤ ${num(kb.vswr_norm)}` : "";
+  const norm = kb.vswr_mode === "unread" ? "КСВН: ЭТК не прочитана"
+    : kb.vswr_mode !== "none" && kb.vswr_norm != null ? `норма КСВН ≤ ${num(kb.vswr_norm)}` : "";
   const control = kb.control || (kb.batch ? "партией" : "");
   return [control ? `Контроль: ${control}` : "", norm].filter(Boolean).join(" · ");
 }
