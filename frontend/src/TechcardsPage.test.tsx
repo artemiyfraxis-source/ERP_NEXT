@@ -975,7 +975,8 @@ it("a «Погонная» operation shows its machine nodes and the piece time 
   expect(nodes).toHaveTextContent("На 1 шт при L = мм: 1,03 с (подача 0,03 с + инструмент 1,00 с)");
   fireEvent.change(within(nodes).getByLabelText("L"), { target: { value: "1000" } });
   expect(nodes).toHaveTextContent("1,33 с (подача 0,33 с + инструмент 1,00 с)");
-  expect(nodes).toHaveTextContent("«Время операции» не применяется");
+  // Служебных пояснений расчёта в карточке нет (walk 21.12, TCT-18).
+  expect(nodes).not.toHaveTextContent("«Время операции» не применяется");
 });
 
 it("«Операции»: «+ Столбец» of БД.ОП — the own column stands after the code, is edited in the cell of a БД.ОП row and offers «Удалить»", async () => {
