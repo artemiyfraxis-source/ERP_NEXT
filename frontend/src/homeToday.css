@@ -62,7 +62,7 @@
   .home-op { flex-direction: column; align-items: stretch; }
 }
 @media (pointer: coarse) {
-  .home-deed-action button, .home-quick-item, .home-notes-list button { min-height: 44px; }
+  .home-deed-action button, .home-notes-list button { min-height: 44px; }
   .home-op-actions button { min-height: 48px; }
 }
 

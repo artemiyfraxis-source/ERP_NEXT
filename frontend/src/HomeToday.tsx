@@ -344,13 +344,12 @@ function Notifications() {
   </section>;
 }
 
-export function HomeToday({ principal, workItems, capabilities, open, showNotifications, today }: {
+export function HomeToday({ principal, workItems, capabilities, showNotifications, today }: {
   principal: Principal;
   /** Экраны своей работы («Моя работа» меню): по ним отбираются дела. */
   workItems: NavItem[];
   /** Те же возможности, что у меню: «Могу помочь» и меню не расходятся. */
   capabilities?: NavCapabilities;
-  open: (item: NavItem) => void;
   showNotifications: boolean;
   today: Load<TodayData>;
 }) {
