@@ -26,7 +26,7 @@ const freeOf = (lot: StockLot) => num(lot.free ?? lot.quantity);
 /** Артикул партий КБ: как `kb_lot_article` на сервере — артикул КД, а без него «проект КБ». */
 const lotArticle = (good: FinishedGood) => good.article.trim() || `${good.project.trim()} ${good.item_index.trim()}`.trim();
 /** «В отправках» с сервера (`in_shipments`); старый ответ без поля — 0, не пустота и не NaN. */
-const inShipments = (good: FinishedGood) => show(num((good as FinishedGood & { in_shipments?: string | null }).in_shipments));
+const inShipments = (good: FinishedGood) => show(num(good.in_shipments));
 const pickKey = (goodId: string, lotId: string) => `${goodId}:${lotId}`;
 
 const blank = { receiver: "", contact: "", phone: "", shipping_point: "", terms: "", carrier: "", upd_type: "", deadline: "" };
