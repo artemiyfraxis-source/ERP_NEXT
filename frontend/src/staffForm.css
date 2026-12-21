@@ -1,0 +1,4 @@
+/* Окно сотрудника: причина, по которой «Завести / Сохранить» ещё недоступна, стоит рядом с кнопкой. */
+.staff-form-actions { align-items: center; }
+.staff-form-actions .staff-form-hint { margin: 0 auto 0 0; font-size: 13px; color: var(--muted-foreground); }
+.staff-form-error { margin: 12px 0 0; }

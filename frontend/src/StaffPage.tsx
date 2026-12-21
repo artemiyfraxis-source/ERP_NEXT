@@ -1,4 +1,5 @@
 import { PageWindow } from "./PageWindow";
+import "./staffForm.css";
 import { useEffect, useMemo, useState } from "react";
 import { identityApi, staffApi, type Employee, type EmployeeCreate, type StaffDirectory } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
@@ -466,9 +467,9 @@ function EmployeeForm({ error, data, labels, editing, actorIsSuperadmin, busy, o
         </div>
       </div>
     </section>
-    {error && <div className="error-banner" role="alert">{error}</div>}
-    {problem && <p className="muted staff-form-hint" role="status">{problem}</p>}
-    <div className="form-actions">
+    {error && <div className="error-banner staff-form-error" role="alert">{error}</div>}
+    <div className="form-actions staff-form-actions">
+      {problem && <p className="staff-form-hint" role="status">{problem}</p>}
       <button className="primary" disabled={busy || Boolean(problem)} onClick={onSave}>{creating ? "Завести сотрудника" : "Сохранить сотрудника"}</button>{" "}
       <button className="secondary" onClick={onCancel}>Отмена</button>
     </div>
