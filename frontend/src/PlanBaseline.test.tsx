@@ -92,6 +92,7 @@ it("shows the refusal of an empty fix and hides the button from a viewer", async
 it("keeps the titled panel with one line when every task is closed (F10)", async () => {
   const closed: BaselineResult = {
     ...fixed,
+    baseline: { ...fixed.baseline!, outside: 0 },
     rows: [row({ task_id: "t9", task_number: "ПЗ-0022", status: "Выполнено", finished: true, closed_by_shipment: true,
       finished_at: "2026-11-09T09:35:00+03:00", done_quantity: "10" })],
   };
@@ -103,6 +104,48 @@ it("keeps the titled panel with one line when every task is closed (F10)", async
   expect(panel).toHaveTextContent(/Базовый план №2 от .*: все задания закрыты, отклонений нет/);
   expect(screen.queryByText("Закончено позже: 0")).toBeNull();
   expect(screen.queryByRole("table")).toBeNull();
+});
+
+it("does not claim «no deviations» while tasks sit outside the snapshot (PP-12)", async () => {
+  const closed: BaselineResult = {
+    ...fixed,
+    baseline: { ...fixed.baseline!, outside: 5 },
+    rows: [row({ task_id: "t9", task_number: "ПЗ-0022", status: "Выполнено", finished: true, finished_at: "2026-11-09T09:35:00+03:00", done_quantity: "10" })],
+  };
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json(closed));
+  render(<PlanBaseline canEdit />);
+  const panel = await screen.findByRole("region", { name: "План и факт" });
+  await screen.findByText("вне базового плана: 5");
+  expect(panel).toHaveTextContent("задания снимка закрыты; 5 новых заданий вне базового плана — зафиксируйте новый");
+  expect(panel).not.toHaveTextContent("отклонений нет");
+});
+
+it("sends one POST for two synchronous clicks (PP-11)", async () => {
+  let posts = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+    if (init?.method !== "POST") return json({ tolerance_minutes: 60, baseline: null, rows: [] });
+    posts += 1;
+    return posts === 1 ? json(fixed, 201) : json({ detail: "Снимок уже сделан" }, 409);
+  });
+  render(<PlanBaseline canEdit />);
+  const button = await screen.findByRole("button", { name: "Зафиксировать план" });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await waitFor(() => expect(screen.getByText(/Базовый план №2 от/)).toBeInTheDocument());
+  expect(posts).toBe(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("reloads instead of showing a red error when the snapshot was already made (409)", async () => {
+  let posted = false;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+    if (init?.method === "POST") { posted = true; return json({ detail: "Снимок уже сделан, обновите страницу" }, 409); }
+    return posted ? json(fixed) : json({ tolerance_minutes: 60, baseline: null, rows: [] });
+  });
+  render(<PlanBaseline canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Зафиксировать план" }));
+  await waitFor(() => expect(screen.getByText(/Базовый план №2 от/)).toBeInTheDocument());
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("shows a shipment-closed row neutrally next to an open task", async () => {

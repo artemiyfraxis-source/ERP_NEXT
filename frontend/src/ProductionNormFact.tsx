@@ -179,7 +179,7 @@ export function ProductionNormFact({ machines = false }: { machines?: boolean } 
     {report && report.facts.length > 0 && <>
       <dl className="nf-summary">
         <div><dt>Период сдачи</dt><dd>{label}</dd></div>
-        <div><dt>Фактов</dt><dd>{report.facts.length}</dd></div>
+        <div><dt>Фактов</dt><dd>с нормой {counted.length} · без нормы {report.facts.length - counted.length}</dd></div>
         <div><dt>Часов факт</dt><dd>{hoursText(actual)}</dd></div>
         <div><dt>Часов по норме</dt><dd>{hoursText(norm)}</dd></div>
         <div><dt>Факт к норме, всего</dt><dd><Ratio value={norm ? actual / norm : null} slow={slow} fast={fast} /></dd></div>

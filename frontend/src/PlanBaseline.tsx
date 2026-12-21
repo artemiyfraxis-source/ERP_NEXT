@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { api, failureText } from "./api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, ApiError, failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { EMPTY, formatMoment } from "./format";
 import { StatusChip } from "./StatusChip";
@@ -71,6 +71,12 @@ export function delayText(minutes: number | null): string {
   return rest ? `на ${days} дн ${rest} ч` : `на ${days} дн`;
 }
 
+/** «1 новое задание», «5 новых заданий». */
+function outsideWord(count: number) {
+  const rest = count % 100 >= 11 && count % 100 <= 14 ? 0 : count % 10;
+  return rest === 1 ? "новое задание" : rest >= 2 && rest <= 4 ? "новых задания" : "новых заданий";
+}
+
 const deviates = (row: BaselineRow) => row.late_start || row.late_finish || row.short;
 
 function startWord(row: BaselineRow) {
@@ -122,6 +128,8 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Два быстрых щелчка до перерисовки: состояние ещё старое, а запрос уже ушёл — защита синхронная (PP-11).
+  const inFlight = useRef(false);
 
   useEffect(() => {
     api<unknown>(BASELINE_URL)
@@ -131,14 +139,19 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
   }, []);
 
   async function fix() {
-    if (busy) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError("");
     try {
       setData(readBaseline(await api<unknown>(BASELINE_URL, { method: "POST" })));
     } catch (reason) {
-      setError(failureText(reason, "Базовый план не зафиксирован"));
+      if (reason instanceof ApiError && reason.status === 409) {
+        // Снимок уже сделан (другая вкладка или повтор): не ошибка — показываем актуальный.
+        try { setData(readBaseline(await api<unknown>(BASELINE_URL))); } catch (again) { setError(failureText(again, "Базовый план не загружен")); }
+      } else setError(failureText(reason, "Базовый план не зафиксирован"));
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
@@ -168,7 +181,10 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
       <div className="plan-section-head">
         <h2>План и факт</h2>
         <span className="baseline-meta">
-          Базовый план №{header.number} от <b>{formatMoment(header.created_at)}</b>: все задания закрыты, отклонений нет
+          <span>Базовый план №{header.number} от <b>{formatMoment(header.created_at)}</b>: {header.outside > 0
+            ? `задания снимка закрыты; ${header.outside} ${outsideWord(header.outside)} вне базового плана — зафиксируйте новый`
+            : "все задания закрыты, отклонений нет"}</span>
+        {header.outside > 0 && <span className="plan-tag soon" title="Запущены или получили сроки после фиксации — в снимке их нет">вне базового плана: {header.outside}</span>}
         </span>
         {fixButton}
       </div>
