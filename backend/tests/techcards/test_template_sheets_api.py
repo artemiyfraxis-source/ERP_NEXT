@@ -57,7 +57,7 @@ def test_new_draft_edit_and_save_creates_a_template_the_library_reads(operation_
     assert "Черновик пуст" in empty.json()["detail"]
 
     grid = _grid("PRS_NEW") + [["", "", ""]]
-    edited = operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": grid})
+    edited = operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": grid, "base_updated_at": draft["updatedAt"]})
     assert edited.status_code == 200
     assert edited.json()["rows"][10][2] == "Выполнить операцию"
 
@@ -86,7 +86,7 @@ def test_edit_through_draft_updates_the_same_template(operation_library_api):
     assert draft["existingTemplateId"] == "cut-wire" and draft["category"] == "Сборка"
     assert draft["rows"][10][2] == "Выполнить операцию"
 
-    operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": _grid("CUT_WIRE", "Отрезать провод")})
+    operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": _grid("CUT_WIRE", "Отрезать провод"), "base_updated_at": draft["updatedAt"]})
     saved = operation_library_api.post(f"/api/techcards/template-sheets/drafts/{draft['id']}/save", json={
         "title": "CUT_WIRE | Операция", "category": "Резка", "description": "",
     }).json()
@@ -99,7 +99,7 @@ def test_edit_through_draft_updates_the_same_template(operation_library_api):
 
 def test_save_rejects_a_block_without_steps_and_keeps_the_draft(operation_library_api):
     draft = operation_library_api.post("/api/techcards/template-sheets/drafts", json={"title": "X | Пусто"}).json()
-    operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": [["X | Пусто"], ["текст"]]})
+    operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": [["X | Пусто"], ["текст"]], "base_updated_at": draft["updatedAt"]})
     response = operation_library_api.post(f"/api/techcards/template-sheets/drafts/{draft['id']}/save", json={"title": "X | Пусто"})
 
     assert response.status_code == 422
@@ -142,7 +142,7 @@ def test_a_second_template_of_one_operation_code_is_refused(operation_library_ap
     Russian validation error, nothing is written and the draft stays."""
     _import(operation_library_api, _template("cut-wire", "CUT_WIRE"))
     draft = operation_library_api.post("/api/techcards/template-sheets/drafts", json={"title": "CUT_WIRE | Резка (B)"}).json()
-    operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": _grid("CUT_WIRE")})
+    operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": _grid("CUT_WIRE"), "base_updated_at": draft["updatedAt"]})
 
     response = operation_library_api.post(f"/api/techcards/template-sheets/drafts/{draft['id']}/save",
                                           json={"title": "cut_wire | Резка (B)"})

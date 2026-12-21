@@ -257,6 +257,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 <b className="tabular">{number}</b>
                 {item.factory_number && <small className="muted">позиция {item.position}</small>}
                 <span>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>
+                {item.auto_accept_note && <small className="tone-warn" title={item.auto_accept_note}>автоприёмки нет — примите вручную</small>}
                 {otkMode && item.otk_sample && <span className="qc-tile-sample">образец</span>}
                 {otkMode && !item.otk_sample && item.sample_of && <small className="muted">{item.accepted_by_sample ? "Принято по выборке" : `по образцу ${item.sample_of}`}</small>}
                 <span className="tabular">{item.vswr ? `КСВН ${vswr2(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>

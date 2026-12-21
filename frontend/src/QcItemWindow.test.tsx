@@ -562,6 +562,14 @@ it("names the box reject as such", async () => {
 
 it("an accepted item without the measurement the ETK requires says why there is no passport", async () => {
   open(card({}, { state: "accepted", state_name: "Годен", can_check: false, passport_available: false,
-    vswr_gap: "ЭТК не прочитана — замер не проверен" }), false);
-  expect(await screen.findByText("Паспорта нет: ЭТК не прочитана — замер не проверен")).toBeInTheDocument();
+    vswr_gap: "нет годного замера КСВН" }), false);
+  expect(await screen.findByText("Паспорта нет: нет годного замера КСВН")).toBeInTheDocument();
+});
+
+it("an unread ETK is said on the screen once and «Годно» is not offered as if the ETK were read", async () => {
+  const text = "ЭТК задания не прочитана — паспорт не выпускается; откройте техкарту задания и проверьте её";
+  open(card({}, { etk_unread: text, vswr_gap: text, passport_available: false }), true);
+  expect(await screen.findByText(text)).toHaveClass("warning-inline");
+  expect(screen.queryByText(/^Паспорта нет:/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Годно — следующее изделие" })).toBeDisabled();
 });

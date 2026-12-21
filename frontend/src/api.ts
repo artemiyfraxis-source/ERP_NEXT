@@ -1851,8 +1851,8 @@ export interface CableAssemblyPassport {
 }
 
 /** «Производство» → «Паспорта»: строка на проект. */
-export interface PassportProject { project: string; customer: string | null; items: number; passports: number; issued: number; last_date: string | null; numbers?: string[] }
-export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "unmeasured" | "no_number" | "not_accepted" | "accepted_open_box" | "held";
+export interface PassportProject { project: string; customer: string | null; items: number; passports: number; issued: number; last_issued: string | null; numbers?: string[] }
+export type PassportItemStatus = "issued" | "ready" | "rejected" | "rework" | "border" | "unmeasured" | "no_number" | "not_accepted" | "accepted_open_box" | "held" | "etk_unread";
 export interface PassportItem {
   factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;
@@ -5605,9 +5605,11 @@ export const techcardsApi = {
       method: "POST", body: JSON.stringify({ template_id: templateId, title }),
     }),
   templateDraft: (draftId: string) => api<TemplateSheetDraft>(`/api/techcards/template-sheets/drafts/${draftId}`),
-  editTemplateDraft: (draftId: string, rows: string[][]) =>
+  /** `baseUpdatedAt` — «Изменён» черновика, который правят на экране: черновик записали из другого окна или шаблон
+   *  изменили после открытия — 409, сетка не записывается. */
+  editTemplateDraft: (draftId: string, rows: string[][], baseUpdatedAt?: string) =>
     api<TemplateSheetDraft>(`/api/techcards/template-sheets/drafts/${draftId}`, {
-      method: "PUT", body: JSON.stringify({ rows }),
+      method: "PUT", body: JSON.stringify(baseUpdatedAt ? { rows, base_updated_at: baseUpdatedAt } : { rows }),
     }),
   saveTemplateDraft: (draftId: string, form: { title: string; category: string; description: string }) =>
     api<TemplateSheetSaveResult>(`/api/techcards/template-sheets/drafts/${draftId}/save`, {

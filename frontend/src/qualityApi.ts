@@ -14,6 +14,8 @@ export interface QcItemDefect { code: string | null; name: string; class: string
 
 export interface QcBoardItem {
   serial_id: string;
+  /** Годный замер, но автоприёмка не выполнена (ЭТК задания не прочитана): примите изделие вручную; "" — нет. */
+  auto_accept_note?: string;
   position: number;
   serial_number: string;
   factory_number: string | null;
@@ -40,7 +42,7 @@ export interface QcBoardItem {
 }
 
 /** Ход замеров КСВН задания (бывший обзор «Замеры КСВН»): контроль ЭТК, «померено N из M», брак, норма. */
-export interface QcVswrProgress { mode: "all" | "sample" | "none"; every: number | null; total: number; measured: number; failed: number; norm_vswr_max: number | null }
+export interface QcVswrProgress { mode: "all" | "sample" | "none" | "unread"; every: number | null; total: number; measured: number; failed: number; norm_vswr_max: number | null }
 
 /** «Контроль ОТК» ЭТК (03.12): все / 1 шт. на партию / 1 из N / без проверки; `escalated` — выборка не прошла, контроль сплошной. */
 export interface QcOtkControl { mode: "all" | "batch" | "sample" | "none"; every: number | null; text: string; escalated: boolean; escalation_reason: string }
@@ -69,7 +71,7 @@ export interface QcCounts { items: number; idle: number; waiting: number; rework
 /** КБ проекта на доске: контроль из ЭТК, норма КСВН, счётчики. `vswr_mode: "none"` — в карточке проекта нет колонки КСВН. */
 export interface QcProjectKb {
   task_id: string; task_number: string; kb: string; item: string; name: string; quantity: number;
-  handed_at: string | null; control: string; escalated: boolean; vswr_mode: "all" | "sample" | "none"; vswr_norm: number | null;
+  handed_at: string | null; control: string; escalated: boolean; vswr_mode: "all" | "sample" | "none" | "unread"; vswr_norm: number | null;
   batch: boolean; counts: QcCounts; last_accepted_at: string | null; done: boolean;
 }
 
@@ -126,7 +128,7 @@ export interface QcItemLink { serial_id: string; short: string }
 export interface QcItemCard {
   item: QcBoardItem & {
     task: QcTaskRef;
-    etk: { item_index: string; product_name: string; revision: number | null; current_revision: number | null };
+    etk: { item_index: string; product_name: string; revision: number | null; current_revision: number | null; case?: string; unread?: string };
     handed_at: string | null;
     status: string;
     can_check: boolean;
@@ -136,6 +138,8 @@ export interface QcItemCard {
     passport_issued_at?: string | null;
     /** ОТК решило, но паспорта нет: замер КСВН, которого требует ЭТК, не годен или не сделан — причина текстом; "" — нет причины. */
     vswr_gap?: string;
+    /** ЭТК задания не прочитана: текст для окна (паспорта нет, «Годно» сервер не примет); "" — прочитана. */
+    etk_unread?: string;
     blocked: string;
     state_label: string;
     /** Образец выборки ОТК (его проверяют); остальные изделия партии принимаются по образцу. */
@@ -223,6 +227,8 @@ export interface QcBatchAcceptCard {
   task: { id: string; number: string; version: number; project: string; kb: string; name: string };
   control_text: string;
   not_handed: number;
+  /** ЭТК задания не прочитана: принять нельзя (сервер отвечает 409), отсеять брак и доработку — можно; "" — прочитана. */
+  etk_unread?: string;
   columns: Array<{ key: string; title: string }>;
   items: QcBatchAcceptItem[];
   defects: QcBatchAcceptDefect[];

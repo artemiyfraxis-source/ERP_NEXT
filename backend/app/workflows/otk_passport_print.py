@@ -34,7 +34,7 @@ from collections.abc import Callable
 from datetime import datetime
 from io import BytesIO
 from typing import Annotated, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -173,8 +173,11 @@ def print_task_passports(task_id: UUID, payload: PrintInput, principal: Printer,
     """«Печать паспортов задания»: паспорта всех принятых ОТК изделий задания — одним PDF (по 50 листов); задание с
     паспортом на партию — один паспорт на партию."""
     from .batch_passport import batch_pdf_of, is_batch_task
+    from .otk_sample import ETK_UNREAD_TEXT, read_task_etk
 
     task = _task(factory, task_id)
+    if read_task_etk(techcards, task).unread:   # ЭТК задания не прочитана — паспортов нет ни у одного изделия
+        raise HTTPException(status_code=409, detail=ETK_UNREAD_TEXT)
     if is_batch_task(techcards, task):
         content, name, _document = batch_pdf_of(factory, techcards, refs, task, issued_by=principal.actor.name, now=now)
         job = _queue(warehouse, content, name, principal.actor, now, f"passports:{payload.idempotency_key}:1")
@@ -223,10 +226,10 @@ def _checklist(serial, task, now, factory, techcards, refs):
 
 def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse) -> str:
     """Годный замер: приёмка ОТК по замеру (если чек-лист больше ничего не ждёт) и паспорт на принтер ОТК.
-    → что сделано: 'superseded' | 'already_accepted' | 'not_accepted' | 'accepted:' + printed / print_off / no_printer."""
-    serial_id, measurement_id = UUID(payload["serial_id"]), UUID(payload["measurement_id"])
-    actor = Actor(id=UUID(payload["actor_id"]), name=str(payload.get("actor_name") or ""),
-                  department=str(payload.get("actor_department") or ""))
+    → что сделано: 'superseded' | 'already_accepted' | 'not_accepted' | 'etk_unread' | 'accepted:' + printed / print_off /
+    no_printer. ЭТК задания не прочитана — автоприёмки нет, на изделии — отметка `AUTO_ACCEPT_SKIPPED` в журнале: окно
+    изделия и доска ОТК показывают «автоприёмка не выполнена: ЭТК не прочитана», пока изделие не принято вручную."""
+    serial_id, measurement_id, actor = passed_payload(payload)
     with factory() as uow:
         serial = uow.qc_reviews.serial(serial_id)
         latest = uow.vswr.latest_for_serial(serial_id) if serial is not None else None
@@ -239,7 +242,25 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
     if _accepted(serial) or (review is not None and review.state is ReviewState.ACCEPTED):
         return "already_accepted"
     version = review.version if review is not None and review.state is ReviewState.OPEN else 0
+    # Ошибка базы при чтении ЭТК не ловится: воркер повторит сообщение (5 попыток с паузой).
     checklist, revision, rule = _checklist(serial, task, now, factory, techcards, refs)
+    if rule.refusal:   # ЭТК не прочитана: отметка на изделии вместо приёмки — человек примет вручную
+        from sqlalchemy import select
+
+        from app.shared.events import AuditEvent
+        from app.shared.persistence import AuditEventRow
+
+        with factory() as uow:
+            # Одна отметка на замер: повтор сообщения воркером её не дублирует.
+            marked = [row.details.get("measurement_id") for row in uow.session.scalars(select(AuditEventRow).where(
+                AuditEventRow.aggregate_id == serial.id, AuditEventRow.event_type == AUTO_ACCEPT_SKIPPED))]
+            if str(measurement_id) not in marked:
+                uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=serial.id, event_type=AUTO_ACCEPT_SKIPPED, actor=actor,
+                                         occurred_at=now, details={"measurement_id": str(measurement_id),
+                                                                   "reason": AUTO_ACCEPT_SKIPPED_TEXT}))
+                uow.commit()
+        log.info("ОТК %s: %s", serial.serial_number, AUTO_ACCEPT_SKIPPED_TEXT)
+        return "etk_unread"
     # Контролёр — «автоматически (стенд ВАЦ)»; id — мерявшего (решение ОТК ссылается на пользователя), он сам — в журнале.
     automatic = Actor(id=actor.id, name=AUTOMATIC_INSPECTOR, department="ОТК")
     try:
@@ -377,6 +398,47 @@ def dispatch_next_box_accepted(now: datetime, sessions: sessionmaker[Session]):
     return message.id
 
 
+AUTO_ACCEPT_SKIPPED = "production.qc_auto_accept_skipped"
+AUTO_ACCEPT_SKIPPED_TEXT = "автоприёмка по годному замеру не выполнена: ЭТК задания не прочитана — примите изделие вручную"
+
+
+def passed_payload(payload: dict) -> tuple[UUID, UUID, Actor]:
+    """(изделие, замер, кто мерил) из сообщения «годный замер»; испорченное сообщение — KeyError/TypeError/ValueError."""
+    actor = Actor(id=UUID(payload["actor_id"]), name=str(payload.get("actor_name") or ""),
+                  department=str(payload.get("actor_department") or ""))
+    return UUID(payload["serial_id"]), UUID(payload["measurement_id"]), actor
+
+
+AUTO_ACCEPT_PENDING_TEXT = "замер годен, автоприёмка не выполнялась — примите"
+
+
+def auto_accept_notes(uow, serial_ids, unread: Callable[[UUID], bool]) -> dict[UUID, str]:
+    """{изделие: подпись} изделий, чей ПОСЛЕДНИЙ замер — тот годный замер, по которому автоприёмка не выполнена
+    (`AUTO_ACCEPT_SKIPPED`, поле `measurement_id`): новый замер (новая попытка, перемер) отметку снимает. ЭТК задания
+    сейчас не прочитана (`unread`) — «автоприёмка не выполнена: ЭТК не прочитана»; уже прочитана — «замер годен,
+    автоприёмка не выполнялась — примите» (запись на GET не делается: принимает человек). Два запроса на всех."""
+    from sqlalchemy import select
+
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+    from app.shared.persistence import AuditEventRow
+
+    ids = list(serial_ids)
+    if not ids:
+        return {}
+    marked = {(row.aggregate_id, str((row.details or {}).get("measurement_id"))) for row in uow.session.scalars(
+        select(AuditEventRow).where(AuditEventRow.event_type == AUTO_ACCEPT_SKIPPED, AuditEventRow.aggregate_id.in_(ids)))}
+    if not marked:
+        return {}
+    measure = ProductionVswrMeasurementRow
+    latest: dict[UUID, tuple[int, UUID]] = {}
+    for serial_id, measurement_id, attempt in uow.session.execute(select(measure.serial_id, measure.id, measure.attempt)
+                                                                  .where(measure.serial_id.in_({serial for serial, _m in marked}))):
+        if serial_id not in latest or attempt > latest[serial_id][0]:
+            latest[serial_id] = (attempt, measurement_id)
+    return {serial_id: AUTO_ACCEPT_SKIPPED_TEXT if unread(serial_id) else AUTO_ACCEPT_PENDING_TEXT
+            for serial_id, (_attempt, measurement_id) in latest.items() if (serial_id, str(measurement_id)) in marked}
+
+
 def dispatch_next_vswr_passed(now: datetime, sessions: sessionmaker[Session]):
     """Одно сообщение «годный замер»: приёмка и печать (их транзакции свои), затем отметка «обработано»."""
     from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
@@ -393,16 +455,19 @@ def dispatch_next_vswr_passed(now: datetime, sessions: sessionmaker[Session]):
     if message is None:
         return None
     try:
-        result = after_pass(dict(message.payload), now, lambda: SqlAlchemyProductionUnitOfWork(sessions),
-                            lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
-                            lambda: SqlAlchemyInstrumentReferencesUnitOfWork(sessions),
-                            lambda: SqlAlchemyWarehouseUnitOfWork(sessions))
+        passed_payload(dict(message.payload))
     except (KeyError, TypeError, ValueError) as error:  # испорченное сообщение — не повторять
         with sessions() as session:
             SqlAlchemyOutboxRepository(session).mark_failed(
                 message.id, now, f"Некорректное сообщение годного замера: {error}", max_attempts=1)
             session.commit()
         return message.id
+    # Ошибка в разборе ЭТК, программе или базе — не «испорченное сообщение»: она падает в воркер, и тот повторяет
+    # сообщение с паузой (`outbox_worker._quarantine_head`, 5 попыток), а не отправляет его в мёртвые с одной.
+    result = after_pass(dict(message.payload), now, lambda: SqlAlchemyProductionUnitOfWork(sessions),
+                        lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
+                        lambda: SqlAlchemyInstrumentReferencesUnitOfWork(sessions),
+                        lambda: SqlAlchemyWarehouseUnitOfWork(sessions))
     log.info("Годный замер %s: %s", message.payload.get("measurement_id"), result)
     with sessions() as session:
         SqlAlchemyOutboxRepository(session).mark_published(message.id, now)
