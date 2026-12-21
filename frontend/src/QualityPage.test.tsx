@@ -552,7 +552,7 @@ it("lets the master decide a QC box reject and a shop defect from the «Брак
   // штуками — свои подсказки.
   expect(within(dialog).getByRole("radio", { name: /Использовать как есть/ })).toBeDisabled();
   expect(within(dialog).getByText("Нельзя: нет кода дефекта СТО")).toHaveClass("tone-danger");
-  expect(within(dialog).getByText(/штуки списаны и уходят из тиража КБ/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/штуки списаны и выбывают из тиража КБ/)).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("radio", { name: /Доработка/ }));
   fireEvent.change(within(dialog).getByLabelText("Акт для Б-000001-7"), { target: { value: "Акт НС-12" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять решение" }));

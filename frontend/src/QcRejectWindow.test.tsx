@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QcDecisionWindow, QcRejectWindow, useAsIsRefusal } from "./QcRejectWindow";
+import { BOX_HINTS, QcDecisionWindow, QcRejectWindow, SHOP_HINTS, useAsIsRefusal } from "./QcRejectWindow";
 import { qualityApi, type QcBatchAcceptDefect, type QcBoardGroup, type QcBoardItem, type QcItemCard } from "./qualityApi";
 
 const planDefects: QcItemCard["defects"] = [
@@ -100,9 +100,22 @@ it("offers «Использовать как есть» only where the STO class
   expect(asIs.nextElementSibling).toHaveTextContent("Использовать как есть");
   expect(within(option as HTMLElement).getByText("Нельзя: нет кода дефекта СТО")).toHaveClass("tone-danger");
   expect(within(option as HTMLElement).getByText("Основание").closest("details")).not.toHaveAttribute("open");
-  expect(screen.getByText(/штуки — монтажнику/)).toBeInTheDocument();
+  // Пояснения брака коробки — то, что программа делает сегодня (координатор 22.12): без обещаний повторной сдачи.
+  expect(screen.getByText(BOX_HINTS["Доработка"])).toBeInTheDocument();
+  expect(BOX_HINTS["Доработка"]).toMatch(/пока не ведётся: такие штуки считаются выбывшими из тиража КБ$/);
+  expect(screen.getByText(BOX_HINTS["Списание"])).toBeInTheDocument();
+  expect(BOX_HINTS["Использовать как есть"]).toBe("решение записывается; приёмка и паспорт по таким штукам пока оформляются отдельно");
+  expect(screen.queryByText(/не закрыт, пока/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("radio", { name: /Списание/ }));
   fireEvent.change(screen.getByLabelText("Акт для Б-000001-8"), { target: { value: "Акт 1" } });
   fireEvent.click(screen.getByRole("button", { name: "Принять решение" }));
   expect(submit).toHaveBeenCalledWith("Списание", "Акт 1");
+});
+
+it("explains a shop reject's decisions by what the shop can do with them", () => {
+  const shop: QcBoardGroup = { ...boxReject(""), key: "defect:d1", kind: "defect", rejection: undefined,
+    defect: { id: "d1", number: "Б-000003-4", version: 1, quantity: 1, character: "Царапина", description: "у разъёма", operator: "Смирнова" } };
+  render(<QcDecisionWindow group={shop} busy={false} error="" close={vi.fn()} submit={vi.fn()} />);
+  expect(screen.getByText(SHOP_HINTS["Доработка"])).toBeInTheDocument();
+  expect(screen.getByRole("radio", { name: /Использовать как есть/ })).toBeEnabled();
 });

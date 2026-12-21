@@ -11,11 +11,19 @@ const DISPOSITION_HINTS: Record<QcDisposition, string> = {
   "Использовать как есть": "изделие принято, в паспорте — «допущено решением», норма не меняется",
 };
 
-/** Брак коробки и цеха — штуками, не изделием (обход 21.12 Q5: подсказки и у них). */
-const BATCH_HINTS: Record<QcDisposition, string> = {
-  "Доработка": "штуки — монтажнику, после доработки снова в ОТК; КБ не закрыт, пока они не вернулись",
-  "Списание": "штуки списаны и уходят из тиража КБ",
-  "Использовать как есть": "штуки приняты решением, норма не меняется",
+/** Брак коробки ОТК — штуками. Пояснения говорят, что программа делает сегодня (координатор 22.12): решение только
+ *  записывается; сдать доработанные штуки коробки снова в ОТК пока нельзя (отдельная дорожка), «как есть» штуки не
+ *  принимает и паспорта не даёт. */
+export const BOX_HINTS: Record<QcDisposition, string> = {
+  "Доработка": "штуки возвращаются монтажнику. Повторная сдача в ОТК по коробке пока не ведётся: такие штуки считаются выбывшими из тиража КБ",
+  "Списание": "штуки списаны и выбывают из тиража КБ",
+  "Использовать как есть": "решение записывается; приёмка и паспорт по таким штукам пока оформляются отдельно",
+};
+/** Брак цеха: «Доработка» открывает монтажнику «Сдать после доработки» той же операции (`hand_in_rework`). */
+export const SHOP_HINTS: Record<QcDisposition, string> = {
+  "Доработка": "штуки — монтажнику; после доработки он сдаёт их той же операцией («Сдать после доработки»)",
+  "Списание": "штуки списаны и выбывают из тиража КБ",
+  "Использовать как есть": "решение записывается; дальше по маршруту штуки оформляются отдельно",
 };
 const MINOR_CLASS = "Малозначительный";
 /** Основание запрета «как есть» — раскрывается по нажатию под короткой причиной. */
@@ -141,7 +149,7 @@ export function QcDecisionWindow({ group, item, busy, error, close, submit }: {
               <input type="radio" name="disposition" value={value} checked={disposition === value} disabled={busy || Boolean(refused)} onChange={() => setDisposition(value)} />
               <b>{value}</b>
             </label>
-            <small className={refused ? "tone-danger qcd-hint" : "muted qcd-hint"}>{refused || (item ? DISPOSITION_HINTS : BATCH_HINTS)[value]}</small>
+            <small className={refused ? "tone-danger qcd-hint" : "muted qcd-hint"}>{refused || (item ? DISPOSITION_HINTS : group.defect ? SHOP_HINTS : BOX_HINTS)[value]}</small>
             {refused && <details className="qcd-why"><summary>Основание</summary>{USE_AS_IS_CLAUSE}</details>}
           </div>;
         })}
