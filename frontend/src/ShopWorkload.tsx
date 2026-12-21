@@ -229,7 +229,7 @@ function WeekStrip({ data, sites, late, pastDeadline }: { data: ShopWorkload; si
             const title = cellTitle(name, week, cell, data.kinds, name === data.unassigned);
             return <td key={week.start} title={title} aria-label={title} className={over ? "over" : undefined}>
               <span className="wl-track"><i style={{ width: `${share * 100}%` }} /></span>
-              <span className="wl-pct num">{cell.capacity <= 0 && cell.demand <= 0 ? "—" : percent === null ? "нет мощности" : `${percent} %`}</span>
+              <span className="wl-pct num">{cell.capacity <= 0 && cell.demand <= 0 ? "—" : `${formatNumber(cell.demand, { digits: 0 })}/${formatNumber(cell.capacity, { digits: 0 })} ч · ${percent === null ? "нет мощности" : `${percent} %`}`}</span>
             </td>;
           })}
         </tr>)}</tbody>

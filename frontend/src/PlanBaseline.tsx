@@ -181,10 +181,10 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
       <div className="plan-section-head">
         <h2>План и факт</h2>
         <span className="baseline-meta">
-          Базовый план №{header.number} от <b>{formatMoment(header.created_at)}</b>: {header.outside > 0
-            ? <>задания снимка закрыты; {header.outside} {outsideWord(header.outside)} вне базового плана — зафиксируйте новый
-              <span className="plan-tag soon" title="Запущены или получили сроки после фиксации — в снимке их нет">вне базового плана: {header.outside}</span></>
-            : "все задания закрыты, отклонений нет"}
+          <span>Базовый план №{header.number} от <b>{formatMoment(header.created_at)}</b>: {header.outside > 0
+            ? `задания снимка закрыты; ${header.outside} ${outsideWord(header.outside)} вне базового плана — зафиксируйте новый`
+            : "все задания закрыты, отклонений нет"}</span>
+        {header.outside > 0 && <span className="plan-tag soon" title="Запущены или получили сроки после фиксации — в снимке их нет">вне базового плана: {header.outside}</span>}
         </span>
         {fixButton}
       </div>

@@ -43,7 +43,7 @@ it("shows the projects with their remaining hours, forecast and status, the late
   expect(screen.getAllByText("не успевает").length).toBeGreaterThan(0);
   expect(screen.getByText(/не успевают: 1/)).toBeInTheDocument();
   // the week strip: ЖУК is overloaded (300 h needed against 70 h)
-  expect(screen.getByText("429 %")).toBeInTheDocument();
+  expect(screen.getByText("300/70 ч · 429 %")).toBeInTheDocument();
   expect(screen.getByText(/Узкие места/)).toBeInTheDocument();
 });
 
@@ -114,7 +114,7 @@ it("counts the summary and the week strip by the picked site (F12)", async () =>
   // ЦАР 140 − 40 = 100 ч свободно, ЖУК перегружен (300 при 70) — свободного нет; 20 ч из 100 — 20 %.
   fireEvent.click(screen.getByRole("radio", { name: "Не распределено" }));
   expect(strip()).toEqual(["Не распределено · свободная мощность цеха"]);
-  expect(screen.getByLabelText(/^не распределено, неделя/)).toHaveTextContent("20 %");
+  expect(screen.getByLabelText(/^не распределено, неделя/)).toHaveTextContent("20/100 ч · 20 %");
 });
 
 it("an empty chip filter says so and does not claim the work is done (PP-15)", async () => {
@@ -133,6 +133,24 @@ it("marks incomplete norms next to «не успевает» for a past deadline
   const row = (await screen.findAllByRole("row")).find((item) => item.textContent?.includes("708К.1"))!;
   expect(row).toHaveTextContent("не успевает");
   expect(row).toHaveTextContent("нормы неполные");
+});
+
+it("shows hours next to the percent, and the rows add up to the shop row (PP strip)", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({
+    ...DATA,
+    weeks: [{ start: "2026-10-26", end: "2026-11-01", sites: {
+      "ЦАР": { capacity: 140, demand: 40, planned: 40, kinds: {} },
+      "ЖУК": { capacity: 70, demand: 100, planned: 70, kinds: {} },
+      "Не распределено": { capacity: 30, demand: 20, planned: 20, kinds: {} },
+      "Весь цех": { capacity: 210, demand: 160, planned: 130, kinds: {} },
+    } }],
+  }));
+  render(<ShopWorkloadView />);
+  await screen.findByText("713К.4");
+  const cells = Array.from(document.querySelectorAll(".wl-strip tbody tr")).map((row) => row.querySelector(".wl-pct")!.textContent!);
+  expect(cells).toEqual(["160/210 ч · 76 %", "40/140 ч · 29 %", "100/70 ч · 143 %", "20/100 ч · 20 %"]);
+  const demand = cells.map((text) => Number(text.split("/")[0]));
+  expect(demand[1] + demand[2] + demand[3]).toBe(demand[0]);
 });
 
 it("explains the late projects when the week strip has no overload (F12)", () => {
