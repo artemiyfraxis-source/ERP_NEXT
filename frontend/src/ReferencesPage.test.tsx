@@ -732,6 +732,34 @@ it("«Копировать» does not take the article, the bag article, the sup
   expect(sent.Series).toBe("I-DS1070");
 });
 
+it("«Удалить запись…» of a terminal window confirms, deletes and shows the server's refusal in words", async () => {
+  const deleted: string[] = [];
+  let refuse = true;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path === "/api/references/tech-operations/t1" && init?.method === "DELETE") {
+      deleted.push(path);
+      return refuse ? new Response(JSON.stringify({ detail: "Запись используется, удалить её нельзя: ЭТК проектов, выдана: 100К.1 поз. КБ1" }), { status: 422, headers: { "Content-Type": "application/json" } })
+        : json({ id: "t1" });
+    }
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, records: refuse ? [terRecord] : [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  fireEvent.click(await screen.findByText("T-DS1070-SC600"));
+  fireEvent.click(await screen.findByRole("button", { name: "Удалить запись…" }));
+  expect(screen.getByRole("dialog", { name: "Удалить запись" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Удалить запись" }));
+  expect(await screen.findByText(/ЭТК проектов, выдана: 100К\.1 поз\. КБ1/)).toBeInTheDocument();
+  refuse = false;
+  fireEvent.click(screen.getByRole("button", { name: "Удалить запись" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Удалить запись" })).toBeNull());
+  expect(deleted).toHaveLength(2);
+  expect(await screen.findByText(/удалена/)).toBeInTheDocument();
+});
+
 it("«Тип контакта» in the window is a choice of the list's words and stores the sheet's value", async () => {
   const patched: unknown[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {

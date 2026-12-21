@@ -1283,6 +1283,10 @@ class SqlAlchemyCableStructureRepository:
         row.conductor_material = wire.conductor_material; row.insulation_thickness_mm = wire.insulation_thickness_mm
         self.session.flush()
 
+    def delete_hookup(self, wire_id: UUID) -> None:
+        self.session.execute(delete(HookupWireRow).where(HookupWireRow.id == wire_id))
+        self.session.flush()
+
     def cards(self) -> list[CoaxCard]:
         cables = list(self.session.scalars(select(CoaxCableRow).order_by(CoaxCableRow.position, CoaxCableRow.name)))
         ids = [row.id for row in cables]

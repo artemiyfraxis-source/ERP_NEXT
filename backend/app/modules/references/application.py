@@ -10,14 +10,14 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field as dc_field, replace
 from datetime import datetime
-from typing import Mapping, Protocol, Sequence
+from typing import Callable, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
 from .cable_structure import (
-    MARK_FIELD, MIRRORED_FIELDS, CoaxCard, CoaxNames, HookupWire, WireGauge, alias_dia_rows, cards_from_seed,
+    MARK_FIELD, MIRRORED_FIELDS, CoaxCard, card_for, CoaxNames, HookupWire, WireGauge, alias_dia_rows, cards_from_seed,
     gauge_gost_awg, hookup_from_parse, names_from_articles, parse_hookup, refreshed_hookup, section_key,
     validate_aliases, validate_gauges, vocabulary_cells, vocabulary_changes, written_back_fields,
 )
@@ -28,7 +28,7 @@ from .cables import (
 from .domain import (
     CABLE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_TABS, CABLE_WRITABLE, COAX_DROPPED_COLUMNS,
     SCREEN_GROUPS, TERMINAL_TABS, cable_fields, cable_list_own, cable_tab, custom_column_prefix, family_root, tab_family,
-    ter_tab,
+    ter_tab, USER_DELETABLE_TABS,
 )
 from .domain import WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, wire_color_rows, wire_identity
 from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, StaleRecordError, TechOperationRecord, TechOperationTab, validate_entries
@@ -78,6 +78,7 @@ class CableStructureRepository(Protocol):
     def hookups(self) -> list[HookupWire]: ...
     def hookup(self, mark_key: str) -> HookupWire | None: ...
     def save_hookup(self, wire: HookupWire, now: datetime) -> None: ...
+    def delete_hookup(self, wire_id: UUID) -> None: ...
     def cards(self) -> list[CoaxCard]: ...
     def replace_cards(self, cards: Sequence[CoaxCard], now: datetime) -> dict[str, int]: ...
     def replace_names(self, names: dict[str, CoaxNames]) -> dict[str, int]: ...
@@ -1620,23 +1621,72 @@ def delete_equipment(record_id: UUID, actor: Actor, now: datetime, uow: UnitOfWo
     return delete_record(record_id, actor, now, uow, equipment_only=True)
 
 
+def usage_keys(record: TechOperationRecord, siblings: int = 0) -> tuple[list[str], list[str]]:
+    """What other modules read the record by: (article / mark, name). A монтажный wire is read by its mark, shared by the
+    colours of the mark — while other colours stay, the mark is theirs and only the colour row's own text is the key."""
+    fields = record.fields
+    if record.tab in TERMINAL_TABS:
+        return [str(fields.get("terArticle") or "")], []
+    if record.tab == TechOperationTab.COAX:
+        return [str(fields.get("coaxArticle") or fields.get("Артикул") or "")], []
+    if record.tab in CABLE_TABS:
+        mark = cable_mark(record)
+        return ([] if siblings else [mark]), ([record.display_text] if siblings else [])
+    if record.tab in MATERIAL_TABS:
+        return [str(fields.get("Артикул") or "")], [str(fields.get("Наименование") or "")]
+    return [], []
+
+
 def delete_record(record_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork, reason: str = "",
-                  *, equipment_only: bool = False, catalog_only: bool = False) -> TechOperationRecord:
+                  *, equipment_only: bool = False, user_delete: bool = False,
+                  find_usages: Callable[[TechOperationRecord, list[str], list[str]], list[str]] | None = None) -> TechOperationRecord:
     """Удаляет строку таблицы «Базы данных» (владелец 20.10.2026: слитые дубли БД.КОАКС не должны висеть на экране).
     Всё в одной транзакции: строка уходит, а в журнал пишется `references.record_deleted` с её полной старой записью —
     по нему строку можно восстановить. Ссылки по имени (партии, комплекты, техкарты) здесь не проверяются — это дело
-    вызывающего: он решает, можно ли удалять."""
+    вызывающего: он решает, можно ли удалять.
+
+    `user_delete` — удаление человеком с экрана (владелец 21.12.2026: ошибочную запись можно удалить, только если её
+    нигде не используют): только таблицы `USER_DELETABLE_TABS`, а `find_usages(запись, артикулы, названия)` обязателен и
+    отвечает словами, где запись используется; используемая запись не удаляется. Структура монтажного провода, у
+    которого не осталось других цветов, уходит вместе с последней строкой (её значения — в журнале); у коаксиального
+    кабеля с карточкой запись остаётся — карточку вместе с ней не удаляют."""
+    if user_delete and find_usages is None:
+        raise RuntimeError("Удаление с экрана без проверки, где запись используется, не допускается")
     with uow:
         record = _editable(record_id, uow)
         if equipment_only and record.tab not in EQUIPMENT_TABS:
             raise ReferenceValidationError("Запись не относится к оборудованию")
-        if catalog_only and record.tab not in MATERIAL_CATALOG_TABS:
-            raise ReferenceValidationError("Удаление доступно в таблицах термоусадки и оболочек")
+        structure: dict[str, object] = {}
+        if user_delete:
+            if record.tab not in USER_DELETABLE_TABS:
+                raise ReferenceValidationError("В этой таблице записи не удаляются")
+            siblings = len(wire_siblings(record, uow))
+            ids, names = usage_keys(record, siblings)
+            places = list(find_usages(record, ids, names))
+            wire = None
+            if record.tab == TechOperationTab.CAB_COAX and cable_key(cable_mark(record)):
+                card, exact = card_for(cable_key(cable_mark(record)), {item.name_key: item for item in uow.cable_structure.cards()})
+                if card is not None and exact:
+                    places.append(f"карточка коаксиального кабеля «{card.name}»")
+            if places:
+                raise ReferenceValidationError(
+                    "Запись используется, удалить её нельзя: " + "; ".join(places)
+                    + ". Сначала уберите её оттуда или исправьте саму запись")
+            if record.tab == TechOperationTab.WIRE and not siblings and cable_key(cable_mark(record)):
+                wire = uow.cable_structure.hookup(normalized_cable_key(cable_mark(record)))
+            if wire is not None:
+                structure = {"hookup_wire": {
+                    "id": str(wire.id), "mark": wire.mark, "series": wire.series, "gauge_id": str(wire.gauge_id),
+                    "insulation": wire.insulation, "outer_d_mm": str(wire.outer_d_mm), "voltage_v": wire.voltage_v,
+                    "temp_min_c": wire.temp_min_c, "temp_max_c": wire.temp_max_c,
+                    "conductor_material": wire.conductor_material,
+                    "insulation_thickness_mm": str(wire.insulation_thickness_mm)}}
+                uow.cable_structure.delete_hookup(wire.id)
         uow.tech_operations.delete(record_id)
         _audit("references.record_deleted", actor, now, {
             "record_id": str(record.id), "tab": record.tab.value, "display_text": record.display_text,
             "sort_key": record.sort_key, "source_sheet": record.source_sheet, "mirror_key": record.mirror_key,
-            "edited_in_erp": record.edited_in_erp, "fields": dict(record.fields), "reason": reason,
+            "edited_in_erp": record.edited_in_erp, "fields": dict(record.fields), "reason": reason, **structure,
         }, uow)
         uow.commit()
     return record

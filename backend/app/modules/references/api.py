@@ -1156,9 +1156,15 @@ def delete_material_record(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
+    from app.workflows.reference_usage import reference_usages
     from .application import delete_record
+    uow = uow_factory()
+
+    def usages(record, ids, names):  # read inside the transaction of the delete: the answer cannot go stale
+        return reference_usages(uow.session, record.id, record.tab.value, ids=ids, names=names)
+
     try:
-        record = _run_edit(lambda: delete_record(record_id, principal.actor, now, uow_factory(), catalog_only=True))
+        record = _run_edit(lambda: delete_record(record_id, principal.actor, now, uow, user_delete=True, find_usages=usages))
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="Запись связана с другими документами") from error
     return {"id": str(record.id)}

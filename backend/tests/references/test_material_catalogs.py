@@ -143,7 +143,12 @@ def test_stock_link_follows_two_moves_and_deletion_keeps_journal(stock_refs):
             # 0260: the live «Материалы» row moved out of `consumable_records`, it is not archived any more
             assert session.get(ConsumableRecordRow, UUID(record["id"])) is None
             assert session.get(TechOperationRecordRow, UUID(record["id"])) is None
-    assert client.delete(f"/api/references/tech-operations/{record['id']}").status_code == 200
+    # a record a warehouse lot is tied to is in use (owner 21.12.2026): the screen's delete is refused in words
+    refused = client.delete(f"/api/references/tech-operations/{record['id']}")
+    assert refused.status_code == 422 and "склад" in refused.json()["detail"]
+    from app.modules.references.application import delete_record
+    from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
+    delete_record(UUID(record["id"]), ACTOR, NOW, SqlAlchemyReferencesUnitOfWork(sessions))  # the journal outlives the row
     with sessions() as session:
         [journal] = session.scalars(select(ReferenceStockLinkRow))
         assert journal.covering_id is None and journal.record_text == record["display_text"]

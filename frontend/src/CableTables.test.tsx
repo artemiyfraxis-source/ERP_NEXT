@@ -76,6 +76,7 @@ function json(body: unknown) {
 
 type Call = { path: string; method: string; body: unknown };
 
+const deleteReply = { status: 200, detail: "" };
 function mockApi(calls: Call[] = [], rows: CableRow[] = ROWS) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
@@ -92,6 +93,9 @@ function mockApi(calls: Call[] = [], rows: CableRow[] = ROWS) {
     if (path.startsWith("/api/references/wire-gauges")) return json(GAUGES[0]);
     if (path === "/api/references/cables/diameters") return json(dia("d-new", "x", "", "", ""));
     if (path.startsWith("/api/references/cables/")) return json(rows[0]);
+    if (path.startsWith("/api/references/tech-operations/") && method === "DELETE") {
+      return deleteReply.status === 200 ? json({ id: path.split("/").pop() }) : new Response(JSON.stringify({ detail: deleteReply.detail }), { status: deleteReply.status, headers: { "Content-Type": "application/json" } });
+    }
     if (path.startsWith("/api/references/tech-operations/") && method === "PATCH") return json(rows[0].record);
     if (path.startsWith("/api/references/tech-operations/") && path.endsWith("/tab") && method === "PUT") return json(rows[0].record);
     if (path.startsWith("/api/references/tech-operations?tab=op")) return json({ metadata: null, records: [
@@ -112,7 +116,7 @@ function mockApi(calls: Call[] = [], rows: CableRow[] = ROWS) {
 
 // Раскладка колонок пишется в localStorage эффектом таблицы: чистим и до теста, и после размонтирования (cleanup идёт
 // после afterEach файла), иначе поздняя запись предыдущего теста попадает в следующий.
-beforeEach(() => { window.localStorage.clear(); });
+beforeEach(() => { window.localStorage.clear(); deleteReply.status = 200; deleteReply.detail = ""; });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); });
 // The coax table has no hidden column since 25.10; a saved layout with nothing hidden — as a user's own one.
 const showAllCoax = (hidden: string[] = []) => window.localStorage.setItem("erp-table:db:cables:coax:2510", JSON.stringify({ hidden }));
@@ -523,12 +527,73 @@ it("structures a hook-up wire from its БД.ПРОВ suggestion and edits a size
 
   openDbTab(/^Сечения AWG/);
   fireEvent.click(await screen.findByText("только ГОСТ"));
+  expect(screen.getByRole("dialog", { name: "Сечение 0,07 мм²" })).toBeInTheDocument(); // a small window, not a row unfolded
+  expect(screen.queryByRole("button", { name: "Удалить сечение" })).toBeInTheDocument(); // no wire on 0,07
   fireEvent.change(screen.getByLabelText("Ø жилы, мм"), { target: { value: "0,3" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить сечение" }));
   await waitFor(() => expect(calls.find((call) => call.path === "/api/references/wire-gauges/g07")).toMatchObject({
     method: "PUT", body: { awg: "", section_mm2: "0,07", conductor_d_mm: "0,3", strands: "" },
   }));
-  expect(screen.queryByRole("button", { name: "Удалить сечение" })).toBeInTheDocument(); // no wire on 0,07
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Сечение 0,07 мм²" })).toBeNull());
+});
+
+describe("hook-up wire window and deleting a mistaken record", () => {
+  it("opens a wire in a window, asks before closing a changed one and shows the empty numbers as a dash", async () => {
+    mockApi();
+    render(<ReferencesPage principal={admin} initialTab="cab_wire" />);
+    const mark = await screen.findByText("ПВАМ 0,50");
+    expect(screen.queryAllByText("—").length).toBeGreaterThan(0);
+    fireEvent.click(mark);
+    const window = screen.getByRole("dialog", { name: "Провод ПВАМ 0,50" });
+    expect(within(window).getByLabelText("Жила — сечение из таблицы")).toHaveValue("g20");
+    fireEvent.click(within(window).getByRole("button", { name: "Отмена" })); // nothing changed: closes at once
+    expect(screen.queryByRole("dialog", { name: "Провод ПВАМ 0,50" })).toBeNull();
+
+    fireEvent.click(screen.getByText("ПВАМ 0,50"));
+    fireEvent.change(screen.getByLabelText("Ø наружный, мм"), { target: { value: "1,6" } });
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(screen.getByRole("dialog", { name: "Несохранённые изменения" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Продолжить правку" }));
+    expect(screen.getByLabelText("Ø наружный, мм")).toHaveValue("1,6");
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
+    expect(screen.queryByRole("dialog", { name: "Провод ПВАМ 0,50" })).toBeNull();
+  });
+
+  it("opens «+ Запись» of the wires in a window", async () => {
+    mockApi();
+    render(<ReferencesPage principal={admin} initialTab="cab_wire" />);
+    fireEvent.click(await screen.findByRole("button", { name: "+ Запись" }));
+    expect(screen.getByRole("dialog", { name: "Новый монтажный провод" })).toBeInTheDocument();
+  });
+
+  it("deletes a record after the confirmation and names the place that uses it when the server refuses", async () => {
+    const calls: Call[] = [];
+    mockApi(calls);
+    deleteReply.status = 422;
+    deleteReply.detail = "Запись используется, удалить её нельзя: склад: партии (FRX.26.0000042). Сначала уберите её оттуда или исправьте саму запись";
+    render(<ReferencesPage principal={admin} initialTab="cab_wire" />);
+    fireEvent.click(await screen.findByText("ПВАМ 0,50"));
+    fireEvent.click(screen.getByRole("button", { name: "Удалить запись…" }));
+    expect(screen.getByRole("dialog", { name: "Удалить запись" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Удалить запись" }));
+    expect(await screen.findByText(/склад: партии \(FRX\.26\.0000042\)/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Удалить запись" })).toBeInTheDocument(); // refused: nothing closed
+
+    deleteReply.status = 200;
+    fireEvent.click(screen.getByRole("button", { name: "Удалить запись" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Удалить запись" })).toBeNull());
+    expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path))
+      .toEqual(["/api/references/tech-operations/w-pvam", "/api/references/tech-operations/w-pvam"]);
+    expect(screen.queryByRole("dialog", { name: "Провод ПВАМ 0,50" })).toBeNull();
+  });
+
+  it("offers the delete in the coax cable card too", async () => {
+    mockApi();
+    render(<ReferencesPage principal={admin} initialTab="cab_coax" />);
+    fireEvent.click(await screen.findByText("RG316"));
+    expect(screen.getByRole("button", { name: "Удалить запись…" })).toBeInTheDocument();
+  });
 });
 
 it("edits D1–D3 right in the coax tab and copies them from the cable's family", async () => {

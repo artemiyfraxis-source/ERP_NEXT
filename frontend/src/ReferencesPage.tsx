@@ -23,6 +23,7 @@ import { COAX_CARD_ONLY, CoaxConnectors } from "./CoaxConnectors";
 import { StockLinksJournal } from "./StockLinksJournal";
 import { useReferenceRoundtrip } from "./ReferenceRoundtrip";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
+import { RecordDeleteWindow } from "./RecordDelete";
 import { clearedInCopy, groupRecordFields } from "./recordFields";
 import { countLabel } from "./format";
 import { ReferenceTabsHeader } from "./ReferenceFrame";
@@ -177,6 +178,9 @@ function savedTab(): string {
   try { return window.localStorage.getItem(TAB_STORAGE) ?? ""; } catch { return ""; }
 }
 
+/** Вкладки, где ошибочную запись можно удалить, если её нигде не используют (владелец 21.12.2026); сервер проверяет сам. */
+const DELETABLE_TABS = new Set<string>(["ter", "lug", "coax", "mat", "heat_shrink", "cov"]);
+
 export function ReferencesPage(props: { principal: Principal; initialTab?: DbTab }) {
   // One download of each list per visit (api.ts `visitRead`): the tab counts, the tab and the screens inside it share
   // the reads; a write forgets them. A layout effect: it runs before the tabs' own effects ask for their lists.
@@ -247,6 +251,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const [notice, setNotice] = useState("");
   const [stockLog, setStockLog] = useState(false);
   // `moveTo` — база строки в окне правки («Перенести в …»: «Терминалы» ↔ «Наконечники»): смена переносит строку.
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const [editing, setEditing] = useState<{ id: string | null; values: Record<string, string>; moveTo?: TechOperationTab; copy?: number } | null>(null);
   const matTab = isMaterialTab(tab) ? tab : null;
   const techTab: TechOperationTab | null = matTab ? "mat"
@@ -773,6 +778,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           pendingLabel={editing.moveTo && editing.moveTo !== techTab ? `Перенести в «${MOVE_LABELS[editing.moveTo] ?? editing.moveTo}»` : undefined}
           onSave={saveRecord}
           onStale={() => loadTech(techTab)}
+          danger={editing.id !== null && DELETABLE_TABS.has(techTab) ? { label: "Удалить запись…", run: () => setRemoving({ id: editing.id!, name: name || "запись" }) } : undefined}
           onCopy={(copied) => setEditing({ id: null, copy: (editing.copy ?? 0) + 1,
             values: Object.fromEntries(Object.entries(copied).map(([field, value]) => [field, clearedInCopy(techTab, field, fieldTitle(field)) ? "" : value])) })}
           options={(field) => headerKey(fieldTitle(field)) === "тип контакта" ? CONTACT_TYPES : terLike && YES_NO_FIELDS.has(headerKey(fieldTitle(field))) ? yesNoChoices(values[field] ?? "") : undefined}
@@ -784,6 +790,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
             </details>
           </div> : undefined} />;
       })()}
+      {removing && <RecordDeleteWindow id={removing.id} name={removing.name} close={() => setRemoving(null)}
+        onDeleted={async (message) => { setRemoving(null); setEditing(null); setError(""); setNotice(message); await loadTech(techTab); loadBases(); }} />}
       {techFailed?.tab === techKey ? <LoadFailed what={current?.label ?? "базу"} reason={techFailed.reason} retry={() => void loadTech(techTab)} />
         : techReady !== techKey ? <div className="empty" role="status">Загрузка…</div> : isEquipmentTab(techTab) ? <EquipmentCards
         key={techTab}
