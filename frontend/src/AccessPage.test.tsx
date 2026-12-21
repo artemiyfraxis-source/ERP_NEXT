@@ -95,7 +95,7 @@ it("saves changed permissions in collapsed groups with complete untouched rows",
   } }));
 });
 
-it.each(["levels", "people"])("hides print/scan rows but preserves their complete %s save payload", async (tab) => {
+it.each(["levels", "people"])("keeps print/scan out of the matrix rows and preserves their complete %s save payload", async (tab) => {
   const saved: unknown[] = [];
   const overview: AccessOverview = {
     ...OVERVIEW,
@@ -117,8 +117,10 @@ it.each(["levels", "people"])("hides print/scan rows but preserves their complet
     fireEvent.click(screen.getByRole("button", { name: "Исключения по сотрудникам" }));
     fireEvent.change(screen.getByLabelText("Сотрудник"), { target: { value: "u2" } });
   }
-  expect(screen.queryByText("Печать документов")).toBeNull();
-  expect(screen.queryByText("Сканирование документов")).toBeNull();
+  const main = screen.getByRole("region", { name: tab === "people" ? "Исключения: Бригадиров" : "Матрица доступов" });
+  expect(within(main).queryByText("Печать документов и маркировки")).toBeNull();
+  expect(within(main).queryByText("Сканирование документов")).toBeNull();
+  expect(screen.getAllByText("Печать документов и маркировки")).toHaveLength(1); // only in the block of their own
   expect(screen.getByText("Новый раздел сервера")).toBeInTheDocument();
   expect(levelModes(overview, "foreman")).toMatchObject({ scan: "edit", future_section: "view" });
   expect(levelModes(overview, "foreman")).not.toHaveProperty("print");
@@ -191,7 +193,7 @@ it("the existing sections have one editable row for the six matrix levels", asyn
   render(<AccessPage viewerId="viewer-a" />);
   await screen.findByLabelText("Склад · Бригадир");
   const table = screen.getByRole("table");
-  for (const name of ["Задания (мои операции)", "ОТК · Реестр изделий", "Приёмка с производства — складские действия"]) {
+  for (const name of ["Задания (мои операции)", "ОТК · Реестр изделий", "Отгрузка — складские действия"]) {
     const row = within(table).getByText(name).closest("tr") as HTMLElement;
     expect(within(row).getAllByRole("combobox")).toHaveLength(6);
     for (const level of ["Коммерческое руководство", "Технический руководитель", "Менеджер по проектам", "Кладовщик", "Бригадир", "Оператор"]) {
@@ -199,7 +201,7 @@ it("the existing sections have one editable row for the six matrix levels", asyn
     }
   }
   expect((screen.getByLabelText("Задания (мои операции) · Бригадир") as HTMLSelectElement).value).toBe("edit");
-  expect((screen.getByLabelText("Приёмка с производства — складские действия · Оператор") as HTMLSelectElement).value).toBe("");
+  expect((screen.getByLabelText("Отгрузка — складские действия · Оператор") as HTMLSelectElement).value).toBe("");
 });
 
 it("superadmin is fixed «полный» with a drawn padlock and a tooltip, never an editable cell", async () => {
@@ -447,4 +449,92 @@ it("asks in a window when another employee is chosen over changed exceptions", a
   fireEvent.change(select, { target: { value: "u3" } });
   fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
   expect((select as HTMLSelectElement).value).toBe("u3");
+});
+
+// ── ADM-03 / ADM-10 / ADM-13 (проход 21.12): блок «Документы: печать и сканирование», имена прав отгрузки ──
+
+const WITH_DOCS: AccessOverview = {
+  ...OVERVIEW,
+  sections: [
+    ...SECTIONS,
+    { key: "shipping", label: "Приёмка с производства" },
+    { key: "print", label: "Печать документов" }, { key: "scan", label: "Сканирование документов" },
+  ],
+  matrix: { ...OVERVIEW.matrix, pm: { print: "edit", scan: "edit" }, operator: { print: "edit" } },
+};
+
+it("shows print and scan as a block of their own under the matrix, not among its rows", async () => {
+  serve(WITH_DOCS);
+  render(<AccessPage viewerId="viewer-a" />);
+  await screen.findByLabelText("Печать документов и маркировки · Оператор");
+  expect(screen.getByRole("heading", { name: "Документы: печать и сканирование" })).toBeInTheDocument();
+  const matrix = screen.getByRole("region", { name: "Матрица доступов" });
+  expect(within(matrix).queryByText("Печать документов и маркировки")).toBeNull();
+  expect(within(matrix).queryByText("Сканирование документов")).toBeNull();
+  const block = screen.getByRole("region", { name: "Печать и сканирование документов" });
+  expect(within(block).getAllByRole("row")).toHaveLength(3); // header + print + scan
+  expect((screen.getByLabelText("Печать документов и маркировки · Оператор") as HTMLSelectElement).value).toBe("edit");
+  expect((screen.getByLabelText("Сканирование документов · Оператор") as HTMLSelectElement).value).toBe("");
+  expect((screen.getByLabelText("Сканирование документов · Менеджер по проектам") as HTMLSelectElement).value).toBe("edit");
+  expect(screen.queryByLabelText("Печать документов и маркировки · Суперадминистратор")).toBeNull();
+});
+
+it("saves print and scan in the same level matrix and counts them as unsaved changes", async () => {
+  const saved: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/auth/access/levels" && init?.method === "PUT") { saved.push(JSON.parse(String(init.body))); return json({ matrix: {} }); }
+    if (path === "/api/auth/access") return json(WITH_DOCS);
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<AccessPage viewerId="viewer-a" />);
+  await screen.findByLabelText("Печать документов и маркировки · Оператор");
+  const save = screen.getByRole("button", { name: "Сохранить доступы уровней" });
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Печать документов и маркировки · Оператор"), { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Сканирование документов · Оператор"), { target: { value: "view" } });
+  expect(save).toBeEnabled();
+  fireEvent.click(save);
+  await waitFor(() => expect(saved).toEqual([{ matrix: {
+    commercial: { requests: "edit" },
+    foreman: { warehouse: "none", myops: "edit", shipping_goods: "edit" },
+    pm: { print: "edit", scan: "edit" },
+    operator: { scan: "view" },
+  } }]));
+});
+
+it("lists print and scan in the exceptions of a person as a block of their own", async () => {
+  const saved: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/auth/access/users/u2" && init?.method === "PUT") { saved.push(JSON.parse(String(init.body))); return json({ user_id: "u2", access: { print: "none" } }); }
+    if (path === "/api/auth/access") return json(WITH_DOCS);
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<AccessPage viewerId="viewer-a" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Исключения по сотрудникам" }));
+  fireEvent.change(screen.getByLabelText("Сотрудник"), { target: { value: "u2" } });
+  expect(screen.getByRole("heading", { name: "Документы: печать и сканирование" })).toBeInTheDocument();
+  const block = screen.getByRole("region", { name: "Исключения, документы: Бригадиров" });
+  expect(within(block).getByText("Печать документов и маркировки")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Исключение: Печать документов и маркировки"), { target: { value: "none" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить исключения" }));
+  await waitFor(() => expect(saved).toEqual([{ access: { quality: "view", print: "none" } }]));
+});
+
+it("names the two shipping rights apart and gives the cells a touch size class", async () => {
+  serve(WITH_DOCS);
+  render(<AccessPage viewerId="viewer-a" />);
+  const manager = await screen.findByLabelText("Отгрузка — данные отправок (менеджер) · Бригадир");
+  expect(screen.getByLabelText("Отгрузка — складские действия · Бригадир")).toBeInTheDocument();
+  expect(screen.queryByText("Приёмка с производства")).toBeNull();
+  expect(manager.closest(".access-cell")).not.toBeNull();
+  expect(manager.closest(".access-page")).not.toBeNull();
+});
+
+it("shows no print/scan block when the server lists none of them", async () => {
+  serve();
+  render(<AccessPage viewerId="viewer-a" />);
+  await screen.findByLabelText("Склад · Бригадир");
+  expect(screen.queryByRole("heading", { name: "Документы: печать и сканирование" })).toBeNull();
 });

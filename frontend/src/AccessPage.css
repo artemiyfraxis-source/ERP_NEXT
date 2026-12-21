@@ -1,0 +1,10 @@
+/* «Доступы»: the print/scan block and the tablet sizes. The shared rules stay in styles.css (L10 owns it). */
+.access-page .access-docs { margin-top: 16px; }
+.access-page .access-docs h2 { margin: 0 0 2px; font-size: 15px; font-weight: 500; }
+.access-page .access-docs .page-sub { margin: 0 0 6px; font-size: 12.5px; }
+/* The save bar is opaque down to the edge of the viewport: no table row shows under or below it. */
+.access-page .access-savebar { box-shadow: 0 24px 0 0 var(--background); }
+@media (pointer: coarse) {
+  .access-page .access-cell { min-height: 40px; }
+  .access-page .access-savebar button { min-height: 40px; }
+}
