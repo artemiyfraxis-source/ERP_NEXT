@@ -77,7 +77,7 @@ it("shows the shop sheet «ЗАГРУЗ» columns in the sheet order", async () 
   await screen.findByText("708К.4");
   const heads = Array.from(document.querySelectorAll(".zg-table thead th.zg-col-head")).map((item) => item.textContent);
   expect(heads).toEqual([
-    "Проект", "Заказчик", "Статус", "Готовность, %", "В плане", "Давальческое", "Закуплено", "Приход комплектующих", "Комплект на складе", "Комплект проверен", "Техкарта выдана", "Комплект набран", "Тестовая сборка", "Дедлайн", "Рабочих дней до дедлайна", "Комментарий",
+    "Проект", "Заказчик", "Статус", "Блокер", "Готовность, %", "В плане", "Давальческое", "Закуплено", "Приход комплектующих", "Комплект на складе", "Комплект проверен", "Техкарта выдана", "Комплект набран", "Тестовая сборка", "Дедлайн", "Рабочих дней до дедлайна", "Комментарий",
   ]);
   // Календарь: сегодня −7 … +60 дней; над днями — строка месяцев, в шапке дня — число и день недели.
   const days = Array.from(document.querySelectorAll(".zg-table thead th.zg-day-head")).map((item) => item.textContent);
@@ -88,8 +88,9 @@ it("shows the shop sheet «ЗАГРУЗ» columns in the sheet order", async () 
   ]);
   expect(screen.getByText("1", { selector: ".page-count" })).toBeInTheDocument();
   const row = sheetRow("708К.4");
-  // Статус — тот же чип проекта, что в «Проектах»: этап со стрелкой меню и активный блокер рядом.
-  expect(Array.from(row.querySelectorAll(".zg-col-status .status-chip")).map((item) => item.textContent)).toEqual(["В работе▾", "СТОП"]);
+  // Статус — тот же чип проекта, что в «Проектах»: этап со стрелкой меню; активный блокер — значком в своей колонке.
+  expect(Array.from(row.querySelectorAll(".zg-col-status .status-chip")).map((item) => item.textContent)).toEqual(["В работе▾"]);
+  expect(row.querySelector(".zg-col-blocker")?.textContent).toBe("■");
   expect(row.querySelector(".zg-col-status .proj-status-btn")).not.toBeNull();
   expect(row.querySelector(".zg-col-ready")?.textContent).toBe("40%");
   expect(row.querySelector<HTMLElement>(".zg-ready i")?.style.getPropertyValue("--zg-ready")).toBe("40%");
@@ -117,10 +118,10 @@ it("writes the sheet header in full words (no abbreviations) and keeps the meani
   expect(heads.filter((head) => head.classList.contains("zg-edge")).map((head) => head.textContent)).toEqual(["Комментарий"]);
   // Полные названия — словами ERP, а не сокращениями листа (ПП-11).
   expect(heads.map((head) => head.getAttribute("title")?.split(" — ")[0])).toEqual([
-    "Проект", "Заказчик", "Статус", "Готовность, %", "В плане", "Давальческое", "Закуплено", "Приход комплектующих", "Комплект на складе", "Комплект проверен", "Техкарта выдана", "Комплект набран", "Тестовая сборка", "Дедлайн", "Рабочих дней до дедлайна", "Комментарий",
+    "Проект", "Заказчик", "Статус", "Блокер", "Готовность, %", "В плане", "Давальческое", "Закуплено", "Приход комплектующих", "Комплект на складе", "Комплект проверен", "Техкарта выдана", "Комплект набран", "Тестовая сборка", "Дедлайн", "Рабочих дней до дедлайна", "Комментарий",
   ]);
-  expect(heads[4].getAttribute("title")).toBe("В плане — на проект назначены операции");
-  expect(heads[9].getAttribute("title")).toBe("Комплект проверен");
+  expect(heads[5].getAttribute("title")).toBe("В плане — на проект назначены операции");
+  expect(heads[10].getAttribute("title")).toBe("Комплект проверен");
   // Ширина таблицы задана колонками, а не содержимым: длинный комментарий её не раздувает.
   expect(document.querySelector<HTMLElement>(".zg-table")!.style.width).toMatch(/^calc\(\d+px \+ 68 \* var\(--zg-day\)\)$/);
 
@@ -141,7 +142,7 @@ it("shows an empty plan as the calendar grid with one hint row, no sideways scro
   const text = await screen.findByText("Проектов в плане нет — заведите проект в «Проектах».");
 
   expect(text.closest("td")?.className).toBe("zg-empty");
-  expect(text.closest("td")?.getAttribute("colspan")).toBe(String(16 + 68));
+  expect(text.closest("td")?.getAttribute("colspan")).toBe(String(17 + 68));
   // Шапка календаря на месте: месяцы, 68 дней, сегодня подсвечено.
   expect(document.querySelectorAll(".zg-table thead th.zg-day-head")).toHaveLength(68);
   expect(document.querySelectorAll(".zg-table thead th.zg-month-head")).toHaveLength(3);
@@ -184,15 +185,15 @@ it("lets the viewer choose the sheet columns, keeps the sheet order and returns 
   expect(chooser.querySelector<HTMLInputElement>("input[disabled]")?.parentElement?.textContent).toBe("Проект");
   fireEvent.click(screen.getByLabelText("Рабочих дней до дедлайна"));
   fireEvent.click(screen.getByLabelText("Закуплено"));
-  expect(labels()).toEqual(["Проект", "Заказчик", "Статус", "Готовность, %", "В плане", "Давальческое", "Приход комплектующих", "Комплект на складе", "Комплект проверен", "Техкарта выдана", "Комплект набран", "Тестовая сборка", "Дедлайн", "Комментарий"]);
+  expect(labels()).toEqual(["Проект", "Заказчик", "Статус", "Блокер", "Готовность, %", "В плане", "Давальческое", "Приход комплектующих", "Комплект на складе", "Комплект проверен", "Техкарта выдана", "Комплект набран", "Тестовая сборка", "Дедлайн", "Комментарий"]);
   expect(screen.getByRole("button", { name: "Колонки" })).toBeInTheDocument();
   expect(JSON.parse(window.localStorage.getItem("erp-zg-columns:user:1")!)).toMatchObject({ hidden: ["days_left", "zkp"], autoFit: false });
   // «Дн.» скрыта — светофор дедлайна переезжает в «Дедлайн».
   expect(sheetRow("708К.4").querySelector(".zg-col-deadline")?.className).toContain("zg-days ok");
-  expect(sheetRow("708К.4").querySelectorAll("td.zg-freeze")).toHaveLength(14);
+  expect(sheetRow("708К.4").querySelectorAll("td.zg-freeze")).toHaveLength(15);
 
   fireEvent.click(screen.getByRole("button", { name: "По ширине экрана" }));
-  expect(labels()).toHaveLength(16);
+  expect(labels()).toHaveLength(17);
   expect(JSON.parse(window.localStorage.getItem("erp-zg-columns:user:1")!)).toMatchObject({ hidden: [], autoFit: true });
 });
 
@@ -237,7 +238,7 @@ it("groups the sheet by stage in the plan order, overdue first, closed last on d
   ]);
   expect(document.querySelector(".page-count")?.textContent).toBe("4");
   // The blocked project keeps its stage group and its chip.
-  expect(within(sheetRow("703К.1")).getByText("СТОП")).toBeInTheDocument();
+  expect(within(sheetRow("703К.1")).getByRole("img", { name: /^Блокер СТОП/ })).toBeInTheDocument();
   // A collapsed stage hides its rows and stays collapsed after a remount.
   fireEvent.click(screen.getByRole("button", { name: "В работе · 3" }));
   expect(projects()).toEqual(["703К.1"]);
@@ -361,13 +362,14 @@ it("keeps sheet helpers stable", () => {
   // Комментарий скрывается первым (ПП-8), на 16" (лист 1192 px, день 16 px) календарь показывает пять недель (ПП-2).
   expect(MIN_VISIBLE_DAYS).toBe(35);
   expect(autoHiddenColumns(2218, 24)).toEqual([]);
+  // PP-16: скрыть по ширине можно и приход, и отметки комплекта; «Проект», «Заказчик», «Статус», «Блокер», «Дедлайн» — никогда.
   const laptop = autoHiddenColumns(1192, 16);
-  expect(laptop).toEqual(["comment", "days_left", "zkp", "in_plan", "customer_supplied", "test_sb", "kit_checked", "ready", "tc_ready"]);
-  const frozenLeft = 1276 - [160, 60, 66, 48, 82, 60, 62, 76, 60].reduce((sum, width) => sum + width, 0);
+  expect(laptop).toEqual(["comment", "days_left", "zkp", "in_plan", "customer_supplied", "test_sb", "kit_checked", "ready", "kit_present", "tc_ready"]);
+  const frozenLeft = 1344 - [160, 72, 66, 48, 82, 60, 62, 76, 60, 60].reduce((sum, width) => sum + width, 0);
   expect(Math.floor((1192 - frozenLeft) / 16)).toBeGreaterThanOrEqual(35);
-  expect(autoHiddenColumns(1192, 16, false, 104, MIN_VISIBLE_WEEKS)).toEqual(["comment", "days_left"]);
-  expect(autoHiddenColumns(1192, 46, false, 104, MIN_VISIBLE_WEEKS)).toEqual(["comment", "days_left", "zkp", "in_plan", "customer_supplied", "test_sb"]);
-  expect(autoHiddenColumns(600, 24)).toEqual(["comment", "days_left", "zkp", "in_plan", "customer_supplied", "test_sb", "kit_checked", "ready", "tc_ready"]);
+  expect(autoHiddenColumns(1192, 16, false, 104, MIN_VISIBLE_WEEKS)).toEqual(["comment", "days_left", "zkp"]);
+  expect(autoHiddenColumns(1192, 46, false, 104, MIN_VISIBLE_WEEKS)).toEqual(["comment", "days_left", "zkp", "in_plan", "customer_supplied", "test_sb", "kit_checked"]);
+  expect(autoHiddenColumns(600, 24)).toEqual(["comment", "days_left", "zkp", "in_plan", "customer_supplied", "test_sb", "kit_checked", "ready", "kit_present", "tc_ready", "kit_picked", "kit_arrival"]);
   expect(autoHiddenColumns(0, 24)).toEqual([]);
   expect(markText({ field: "status", value: "СТОП", text: "" })).toBe("Статус: СТОП");
   expect(markText({ field: "kit_arrival", value: "2026-10-09", text: "" })).toBe("Приход комплектующих: 09.10.2026");
@@ -470,7 +472,7 @@ it("«Только занятые» hides free people", async () => {
   }
 });
 
-it("shows the project stage in the shared chip with the blocker beside it and sizes the column to the longest pair", async () => {
+it("shows the project stage in the shared chip, the blocker as a sign in its own column, and sizes «Статус» to the longest stage", async () => {
   const mixed: ProductionPlanResult = { ...plan, rows: [
     row({ project: "621К.2", group: "active", stage: "КБ на складе", blocker: { type: "ОЖИД КОМПЛ", text: "Ждём", since: "2026-09-22T09:00:00+03:00", who: "Мастер" } }),
     row({ project: "708К.2", group: "active", stage: "Новый", blocker: null }),
@@ -481,27 +483,30 @@ it("shows the project stage in the shared chip with the blocker beside it and si
   await screen.findByText("621К.2");
 
   const chips = (project: string) => Array.from(sheetRow(project).querySelectorAll(".zg-col-status .status-chip"));
-  expect(chips("621К.2").map((item) => item.textContent)).toEqual(["КБ на складе▾", "ОЖИД КОМПЛ"]);
-  expect(chips("621К.2")[1].getAttribute("data-tone")).toBe("warning");
+  // PP-16: в «Статусе» — один этап, блокер — значком «К» в своей колонке тем же тоном.
+  expect(chips("621К.2").map((item) => item.textContent)).toEqual(["КБ на складе▾"]);
+  expect(sheetRow("621К.2").querySelector(".zg-col-blocker .zg-block")?.getAttribute("data-tone")).toBe("warning");
+  expect(sheetRow("621К.2").querySelector(".zg-col-blocker")?.textContent).toBe("К");
   expect(chips("614К.1").map((item) => item.textContent)).toEqual(["В работе▾"]);
   expect(chips("708К.2").map((item) => item.textContent)).toEqual(["Новый▾"]);
   const width = Number.parseInt(document.querySelector<HTMLElement>(".zg-table col:nth-child(3)")!.style.width, 10);
   expect(width).toBe(statusColumnWidth(mixed.rows));
   expect(width).toBeGreaterThan(statusColumnWidth([mixed.rows[1]]));
+  expect(width).toBeLessThan(statusColumnWidth(mixed.rows, true));
 });
 
-it("sizes the status column by the stage chip and the blocker chip beside it", () => {
+it("sizes the status column by the stage chip; the blocker chip only when the «Блокер» column is hidden", () => {
   expect(orderStatuses("В РАБОТЕ, СТОП")).toEqual(["СТОП", "В РАБОТЕ"]);
   expect(orderStatuses("К ЗАПУСК, ОЖИД КОМПЛ, СТОП")).toEqual(["СТОП", "ОЖИД КОМПЛ", "К ЗАПУСК"]);
   const blocker = { type: "ОЖИД КОМПЛ", text: "", since: "", who: "" };
   const plain = statusColumnWidth([{ stage: "КБ на складе", blocker: null }]);
-  const held = statusColumnWidth([{ stage: "КБ на складе", blocker }]);
+  // Блокер своей колонкой — «Статус» по этапу; колонка «Блокер» скрыта — чип блокера рядом с этапом, колонка шире.
+  expect(statusColumnWidth([{ stage: "КБ на складе", blocker }])).toBe(plain);
+  const held = statusColumnWidth([{ stage: "КБ на складе", blocker }], true);
   expect(plain).toBeGreaterThanOrEqual(84);
   expect(held).toBeGreaterThan(plain);
   expect(statusColumnWidth([])).toBe(84);
   expect(held).toBeLessThanOrEqual(400);
-  // Отметки «ТК готова» и «КБ набрана» рядом с этапом делают колонку шире.
-  expect(statusColumnWidth([{ stage: "В работе", blocker: null, tc_ready: true, kit_picked: false }])).toBeGreaterThan(statusColumnWidth([{ stage: "В работе", blocker: null }]));
 });
 
 it("changes the stage, blocks and closes a project without a card from the status chip, through the plan journal (one status everywhere)", async () => {

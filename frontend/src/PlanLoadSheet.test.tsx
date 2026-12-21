@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { identityApi, type ProductionPlanRow } from "./api";
-import { PlanLoadSheet, columnsOutOfView, columnsWord, hintsLeft, readyError, sheetLayout, statusColumnWidth, type ColumnKey } from "./PlanLoadSheet";
+import { MIN_VISIBLE_DAYS, MIN_VISIBLE_DAYS_TOUCH, PlanLoadSheet, arrivalShort, autoHiddenColumns, blockerSign, columnsOutOfView, columnsWord, hintsLeft, readyError, sheetCustomer, sheetLayout, statusColumnWidth, type ColumnKey } from "./PlanLoadSheet";
 import { forgetPersonalViews, SAVE_DELAY, setPersonalViewsUser } from "./personalViews";
 
 const view = "production-plan.load";
@@ -179,13 +179,13 @@ it("normalizes unknown/duplicate columns, keeps project visible and first, and o
   render(<PlanLoadSheet {...props} />);
   await settle();
   expect(headers().slice(0, 2)).toEqual(["Проект", "Дедлайн"]);
-  expect(new Set(headers()).size).toBe(15);
+  expect(new Set(headers()).size).toBe(16);
   const menu = chooser();
-  expect(menu.getAllByRole("checkbox")).toHaveLength(16);
+  expect(menu.getAllByRole("checkbox")).toHaveLength(17);
   expect(menu.getByLabelText("Проект")).toBeChecked();
   expect(menu.getByRole("button", { name: "Выше: Дедлайн" })).toBeDisabled();
   expect(menu.getByLabelText("Комплект проверен · ручная отметка")).toBeChecked();
-  expect(menu.getByLabelText("Техкарта выдана · также в статусе")).toBeChecked();
+  expect(menu.getByLabelText("Техкарта выдана")).toBeChecked();
   fireEvent.keyDown(menu.getByLabelText("Заказчик"), { key: "Escape" });
   expect(screen.queryByRole("group", { name: "Показывать колонки" })).toBeNull();
   expect(screen.getByRole("button", { name: "Колонки" })).toHaveFocus();
@@ -202,7 +202,7 @@ it("works without browser storage and restores the saved reset from the server",
   fireEvent.click(menu.getByLabelText("Заказчик"));
   expect(headers()).not.toContain("Заказчик");
   fireEvent.click(menu.getByRole("button", { name: "По ширине экрана" }));
-  expect(headers()).toHaveLength(16);
+  expect(headers()).toHaveLength(17);
 });
 
 // ── Проверка плана 08.12 (пакет A): окна правки, дедлайн в прошлом, просроченный приход, клавиатура, «Статус» ──
@@ -343,14 +343,16 @@ it("tells a picked kit from one in stock and one still awaited; open requests st
   // Набран частично (выдан частью, докупка в пути): без ✓, честный текст; приход прошёл — тон просрочки на ячейке.
   const partial = (overdue: boolean) => kitRow("Набран частично · ждём 3", "нет", { state: "picked", open: 3, eta: "2026-11-01", overdue, picked_kbs: 2, kbs: 2 });
   mounted.rerender(<PlanLoadSheet {...props} rows={[partial(false)]} />);
-  expect(cellOf("kit_arrival")).toHaveTextContent("Набран частично · ждём 3");
+  // В ячейке — «частично · 3» одной строкой обычным размером (PP-17), полный текст — в подсказке.
+  expect(cellOf("kit_arrival")).toHaveTextContent(/^частично · 3$/);
+  expect(cellOf("kit_arrival").getAttribute("title")).toMatch(/^Набран частично · ждём 3\. Комплект КБ набран частично/);
   expect(cellOf("kit_arrival")).toHaveClass("zg-arrival-wait");
   expect(cellOf("kit_arrival")).not.toHaveClass("zg-late-text");
   expect(screen.getByRole("checkbox", { name: "Комплект на складе · 708К.4" })).toHaveAttribute("aria-checked", "false");
   mounted.rerender(<PlanLoadSheet {...props} rows={[partial(true)]} />);
   expect(cellOf("kit_arrival")).toHaveClass("zg-late-text");
   expect(cellOf("kit_arrival")).toHaveAttribute("title",
-    "Комплект КБ набран частично — часть позиций ещё в пути; по заявкам ещё ждём 3 поз. — приход 01.11.2026, срок прошёл");
+    "Набран частично · ждём 3. Комплект КБ набран частично — часть позиций ещё в пути; по заявкам ещё ждём 3 поз. — приход 01.11.2026, срок прошёл");
 
   mounted.rerender(<PlanLoadSheet {...props} rows={[kitRow("Склад", "да", { state: "stock", open: 0, eta: null, overdue: false, picked_kbs: 0, kbs: 2 })]} />);
   expect(cellOf("kit_arrival")).toHaveTextContent(/^Склад$/);
@@ -377,12 +379,81 @@ it("reaches the calendar from the keyboard: one Tab stop per row on today, arrow
   expect(document.activeElement).toBe(days[1]);
 });
 
-it("keeps the ТК / КБ marks out of «Статус» while their columns are shown (F4)", async () => {
+it("«Статус» holds the stage only: ТК / КБ marks stay in their columns, even when those are hidden (PP-16)", async () => {
+  window.localStorage.setItem(storageKey(), JSON.stringify({ order: [], hidden: ["tc_ready", "kit_picked"], autoFit: false }));
   render(<PlanLoadSheet {...props} rows={[{ ...row, tc_ready: true, kit_picked: false }]} />);
   await settle();
-  expect(cellOf("status").textContent).not.toMatch(/ТК готова|КБ не набрана/);
-  const marked = [{ stage: "В работе", blocker: null, tc_ready: true, kit_picked: false }];
-  expect(statusColumnWidth(marked, { tc: false, kit: false })).toBeLessThan(statusColumnWidth(marked));
+  expect(cellOf("status").textContent).toBe("В работе▾");
+  expect(statusColumnWidth([{ stage: "В работе", blocker: null }])).toBe(statusColumnWidth([{ stage: "В работе", blocker: { type: "СТОП", text: "", since: "", who: "" } }]));
+});
+
+it("shows the blocker as a sign in its own narrow column, the word and reason in the hint; hidden column puts the chip back in «Статус»", async () => {
+  const held = { ...row, blocker: { type: "ОЖИД КОМПЛ", text: "Нет вилок DB-25", since: "2026-11-01T09:00:00", who: "Мастер" } };
+  const mounted = render(<PlanLoadSheet {...props} rows={[held]} />);
+  await settle();
+  expect(headers().slice(0, 4)).toEqual(["Проект", "Заказчик", "Статус", "Блокер"]);
+  const sign = within(cellOf("blocker")).getByRole("img", { name: "Блокер ОЖИД КОМПЛ: Нет вилок DB-25" });
+  expect(sign).toHaveTextContent("К");
+  expect(sign).toHaveAttribute("data-tone", "warning");
+  expect(cellOf("blocker")).toHaveAttribute("title", "Блокер ОЖИД КОМПЛ: Нет вилок DB-25 · Мастер · с 01.11.2026");
+  expect(cellOf("status").querySelectorAll(".status-chip")).toHaveLength(1);
+  expect(screen.getByRole("list", { name: "Обозначения" })).toHaveTextContent("■?Кблокер");
+  mounted.unmount();
+
+  window.localStorage.setItem(storageKey(), JSON.stringify({ order: [], hidden: ["blocker"], autoFit: false }));
+  render(<PlanLoadSheet {...props} rows={[held]} />);
+  await settle();
+  expect(headers()).not.toContain("Блокер");
+  expect(Array.from(cellOf("status").querySelectorAll(".status-chip")).map((chip) => chip.textContent)).toEqual(["В работе▾", "ОЖИД КОМПЛ"]);
+  expect(blockerSign("СТОП")).toBe("■");
+  expect(blockerSign("ОЖИД ИНФ")).toBe("?");
+  expect(blockerSign("Новый вид")).toBe("!");
+});
+
+it("a saved column order without «Блокер» gets it right after «Статус», the rest of the order kept", async () => {
+  const saved = ["project", "deadline", "status", "ready", "customer", "in_plan", "customer_supplied", "zkp", "kit_arrival", "kit_present", "kit_checked", "tc_ready", "kit_picked", "test_sb", "days_left", "comment"];
+  window.localStorage.setItem(storageKey(), JSON.stringify({ order: saved, hidden: [], autoFit: false }));
+  render(<PlanLoadSheet {...props} />);
+  await settle();
+  expect(headers().slice(0, 6)).toEqual(["Проект", "Дедлайн", "Статус", "Блокер", "Готовность, %", "Заказчик"]);
+  expect(headers()).toHaveLength(17);
+});
+
+it("names the customer without the legal form and quotes so companies differ from the first letters", () => {
+  expect(sheetCustomer("ООО «Радиоэлектронные системы»")).toBe("Радиоэлектронные системы");
+  expect(sheetCustomer("Общество с ограниченной ответственностью «Научно-производственное предприятие Северный Прибор»")).toBe("НПП Северный Прибор");
+  expect(sheetCustomer("АО «Завод «Вектор»")).toBe("«Завод «Вектор»");
+  expect(sheetCustomer("ИП Серебряков А. В.")).toBe("Серебряков А. В.");
+  expect(sheetCustomer("Контроллер")).toBe("Контроллер");
+  expect(sheetCustomer("")).toBe("");
+  expect(arrivalShort("Набран частично · ждём 12")).toBe("частично · 12");
+  expect(arrivalShort("Склад")).toBe("Склад");
+});
+
+// Ширины колонок по умолчанию на прод-подобных данных: этап «Принято складом» — самый длинный.
+const longStage = [{ stage: "Принято складом", blocker: null }];
+function visibleDays(available: number, dayWidth: number, coarse: boolean, minVisible: number) {
+  const status = statusColumnWidth(longStage);
+  const hidden = autoHiddenColumns(available, dayWidth, coarse, status, minVisible);
+  const order = ["project", "customer", "status", "blocker", "ready", "in_plan", "customer_supplied", "zkp", "kit_arrival", "kit_present", "kit_checked", "tc_ready", "kit_picked", "test_sb", "deadline", "days_left", "comment"] as ColumnKey[];
+  const layout = sheetLayout(hidden, order, coarse, status, available, dayWidth);
+  return { days: Math.floor((available - layout.frozenWidth) / dayWidth), layout };
+}
+
+it("shows five weeks of calendar at 16″ (sheet 1192 px) and four on the 1400 tablet, with №, customer, status, blocker and deadline frozen", () => {
+  const laptop = visibleDays(1192, 16, false, MIN_VISIBLE_DAYS);
+  expect(laptop.days).toBeGreaterThanOrEqual(35);
+  const tablet = visibleDays(1328, 26, true, MIN_VISIBLE_DAYS_TOUCH);
+  expect(tablet.days).toBeGreaterThanOrEqual(28);
+  for (const { layout } of [laptop, tablet]) {
+    const frozen = layout.columns.slice(0, layout.frozenCount).map((column) => column.key);
+    expect(frozen).toEqual(expect.arrayContaining(["project", "customer", "status", "blocker", "deadline"]));
+    expect(layout.frozenCount).toBe(layout.columns.length);
+  }
+  // Даже на 1100 (лист 1028 px) пять колонок ядра остаются, календарь — больше четырёх недель.
+  const narrow = visibleDays(1028, 16, false, MIN_VISIBLE_DAYS);
+  expect(narrow.layout.columns.map((column) => column.key)).toEqual(["project", "customer", "status", "blocker", "deadline"]);
+  expect(narrow.days).toBeGreaterThanOrEqual(30);
 });
 
 it("a project without a card opens the journal from № and customer, with the honest title (PP-03)", async () => {
