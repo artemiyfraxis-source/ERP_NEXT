@@ -104,7 +104,7 @@ it("БД.ОБ: «Требуют разбора» lists the unresolved cells and 
   expect(screen.getByRole("button", { name: "Ячейки операций без модели · 1" })).toBeInTheDocument();
   expect(screen.getByText("Неведомый станок")).toBeInTheDocument();
   expect(screen.getByText("нет такой модели")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /Подтвердить «обеспечивающее»/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить вид" }));
   await waitFor(() => expect(calls).toContainEqual({ path: "/api/references/equipment-models/m2/role", method: "PUT", body: { role: "supporting" } }));
 });
 

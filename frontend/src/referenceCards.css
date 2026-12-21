@@ -1,9 +1,11 @@
 /* База данных: карточки разъёмов и оборудования (L19). */
 
-/* Карточка серии: сечение (AWG) подписано один раз — в «Обжим по жиле»; «по изоляции» и «отрыв» идут строка в строку под ним. */
-/* Только пока колонка «Обжим по жиле» в строке видна («Колонки» её может скрыть): иначе подпись сечения остаётся. */
-.conn-series-view tr:has(td[data-label="Обжим по жиле, мм"]) .crimp-bare .crimp-awg { display: none; }
-.conn-series-view tr:has(td[data-label="Обжим по жиле, мм"]) .crimp-bare .crimp-row.crimp-one { grid-template-columns: 11ch; }
+/* Карточка серии: строка — одно сечение контакта; контакты отделены линией над первой строкой. */
+.conn-series-view tr.conn-term-first > td { border-top: 1px solid var(--border); }
+.conn-series-view tr.conn-term-more > td { border-top: 1px dotted var(--border); }
+
+/* Звёздочка обязательного поля остаётся в строке с подписью. */
+.rw-label > label > .rw-required { display: inline; }
 
 /* Операции модели: русское название, код — мелким серым второй строкой. */
 .eq-ops li .eq-op-line { display: grid; gap: 0; min-width: 0; line-height: 1.3; }
@@ -12,3 +14,10 @@
 /* Виды проблем под чипом «Требуют разбора». */
 .calendar-chip.eq-kind-chip { font-size: 12px; }
 .calendar-chip.eq-kind-chip:disabled { opacity: 0.5; cursor: default; }
+
+/* «Требуют разбора»: таблица помещается в окно, длинное переносится, кнопка строки не уходит за край. */
+.eq-unlinked .eq-table td.eq-name, .eq-unlinked .eq-table td.eq-inv { white-space: normal; }
+.eq-unlinked .eq-table td { vertical-align: top; }
+
+/* Поля окна записи только для чтения (считаются из других данных) выглядят текстом, не полем ввода. */
+.rw-field > input[readonly] { border-color: transparent; background: transparent; padding-left: 0; box-shadow: none; }

@@ -481,3 +481,18 @@ it("a 422 from the server-side value checks shows its text under the field", asy
   await openEdit(new ApiError("Цвет: допустимы только слова из списка", 422));
   expect(await screen.findByText(/Цвет: допустимы только слова из списка|допустимы только слова/)).toBeInTheDocument();
 });
+
+it("keeps «Ед. изм.» in «Основное» and shows the purchase-derived «Закупок» and price as read-only", async () => {
+  mockCoverings({ ...DATA, rows: [DATA.rows[0]] });
+  const original = { ...rawRecord(DATA.rows[0]), fields: { Наименование: DATA.rows[0].name, "Ед. изм.": "м", Закупок: "7", "Цена посл., ₽ без НДС": "10", Цвет: "черный" } };
+  vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, columns: ["Наименование", "Ед. изм.", "Закупок", "Цена посл., ₽ без НДС", "Цвет"], records: [original] });
+  render(<CoveringsTable tab="heat_shrink" canEdit />);
+  fireEvent.click(await screen.findByText(original.display_text));
+  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
+  const card = await screen.findByRole("dialog", { name: /^Запись: / });
+  const main = within(within(card).getByRole("region", { name: "Основное" }));
+  expect(main.getByLabelText("Ед. изм.")).toHaveValue("м");
+  expect(within(card).getByLabelText("Закупок")).toHaveAttribute("readonly");
+  expect(within(card).getByLabelText(/^Цена посл/)).toHaveAttribute("readonly");
+  expect(within(card).getByLabelText("Цвет")).not.toHaveAttribute("readonly");
+});

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BareCrimp, ConnectorGallery, countsText, wireText } from "./ConnectorGallery";
+import { ConnectorGallery, countsText, terminalRows, withSection, wireText } from "./ConnectorGallery";
 import type { ConnectorSeries, ConnectorTerminal } from "./api";
 import { connectorModel, hasModel } from "./connectorModel";
 import { blockLines, listHeads } from "./test/blocks";
@@ -216,9 +216,19 @@ describe("ConnectorGallery — разъёмы по сериям", () => {
     expect(screen.getByRole("link", { name: "Чертёж производителя (PDF)" })).toHaveAttribute("href", GH.datasheet);
     expect(screen.getByText("провод AWG 30–26 · 0,05–0,12 мм²")).toBeInTheDocument();
     expect(screen.getByText("SSHL-002T-P0.2")).toBeInTheDocument();
-    for (const title of ["Обжим по жиле, мм", "По изоляции, мм", "Отрыв, Н"]) expect(screen.getByText(title)).toBeInTheDocument();
-    const rows = Array.from(document.querySelectorAll(".crimp-row")).map((row) => row.textContent);
-    expect(rows).toEqual(["26 AWG0,62", "28 AWG0,70", "26 AWG1,35–1,50", "26 AWG15 Н", "28 AWG12 Н"]);
+    for (const title of ["Обжим по жиле, мм", "Обжим по изоляции, мм", "Отрыв, Н", "AWG"]) expect(screen.getByText(title)).toBeInTheDocument();
+    // a row per section: the AWG in its own column, the values bare (the unit is in the header), the contact once
+    const table = screen.getByText("SSHL-002T-P0.2").closest("table") as HTMLElement;
+    const rows = within(table).getAllByRole("row").slice(1).map((row) => Array.from(row.querySelectorAll("td")).map((cell) => cell.textContent));
+    const heads = within(table).getAllByRole("columnheader").map((head) => head.textContent);
+    const at = (row: number, head: string) => rows[row][heads.indexOf(head)];
+    expect(rows).toHaveLength(2);
+    expect([at(0, "AWG"), at(1, "AWG")]).toEqual(["26", "28"]);
+    expect([at(0, "Обжим по жиле, мм"), at(1, "Обжим по жиле, мм")]).toEqual(["0,62", "0,70"]);
+    expect([at(0, "Обжим по изоляции, мм"), at(1, "Обжим по изоляции, мм")]).toEqual(["1,35–1,50", "—"]);
+    expect([at(0, "Отрыв, Н"), at(1, "Отрыв, Н")]).toEqual(["15", "12"]);
+    expect(at(0, "Артикул контакта")).toBe("SSHL-002T-P0.2");
+    expect(at(1, "Артикул контакта")).toBe("");
     expect(screen.getAllByRole("img", { name: /^Вид сверху GHR/ })).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: "← Все серии" }));
     expect(await seriesRow("JST GH")).toBeInTheDocument();
@@ -244,14 +254,6 @@ describe("ConnectorGallery — разъёмы по сериям", () => {
     expect(await screen.findByRole("heading", { name: "JST GH", level: 2 })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "← Все серии" }));
     expect(window.location.search).toBe("");
-  });
-
-  it("writes the AWG label once: «по изоляции» and «отрыв» drop it where they sit row by row under «по жиле»", async () => {
-    mockApi();
-    render(<ConnectorGallery />);
-    fireEvent.click(await seriesRow("JST GH"));
-    // insulation «26 AWG» is the first of the conductor's «26 AWG, 28 AWG»; pull «26 AWG, 28 AWG» matches both
-    expect(document.querySelectorAll(".crimp-bare")).toHaveLength(2);
   });
 
   it("«Проверить артикул» opens the series and marks the housing", async () => {
@@ -373,10 +375,10 @@ describe("ConnectorGallery — терминалы правятся в табли
     const calls = setup();
     render(<ConnectorGallery canEdit />);
     fireEvent.click(await seriesRow("JST GH"));
-    type(cellOf("Обжим по жиле, мм"), "26 AWG: 0,60; 28 AWG: 0,68");
+    type(cellOf("Обжим по жиле, мм"), "0,60");
     await waitFor(() => expect(calls.find((call) => call.method === "PATCH")).toMatchObject({
       path: "/api/references/tech-operations/rec-1",
-      body: { edits: [{ field: "terCrimpHeight", old: "26 AWG: 0,62; 28 AWG: 0,70", value: "26 AWG: 0,60; 28 AWG: 0,68" }] },
+      body: { edits: [{ field: "terCrimpHeight", old: "26 AWG: 0,62; 28 AWG: 0,70", value: "26 AWG: 0,60; 28 AWG: 0,70" }] },
     }));
     await waitFor(() => expect(calls.filter((call) => call.path === "/api/techcards/connector-series")).toHaveLength(2));
   });
@@ -385,7 +387,7 @@ describe("ConnectorGallery — терминалы правятся в табли
     const calls = setup();
     render(<ConnectorGallery canEdit />);
     fireEvent.click(await seriesRow("JST GH"));
-    type(cellOf("AWG"), "28–24");
+    type(cellOf("Провод, AWG"), "28–24");
     await waitFor(() => expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({
       edits: [{ field: "awgFrom", old: "30", value: "28" }, { field: "awgTo", old: "26", value: "24" }],
     }));
@@ -395,9 +397,9 @@ describe("ConnectorGallery — терминалы правятся в табли
     setup();
     render(<ConnectorGallery />);
     fireEvent.click(await seriesRow("JST GH"));
-    fireEvent.click(cellOf("AWG"));
-    fireEvent.keyDown(cellOf("AWG"), { key: "Enter" });
-    expect(within(cellOf("AWG")).queryByRole("textbox")).toBeNull();
+    fireEvent.click(cellOf("Провод, AWG"));
+    fireEvent.keyDown(cellOf("Провод, AWG"), { key: "Enter" });
+    expect(within(cellOf("Провод, AWG")).queryByRole("textbox")).toBeNull();
   });
 
   it("does not open the article for editing", async () => {
@@ -410,17 +412,17 @@ describe("ConnectorGallery — терминалы правятся в табли
   });
 });
 
-describe("BareCrimp — the AWG label is dropped only where the sections line up under «по жиле»", () => {
-  const term = (crimp: string, ins: string, pull: string) => ({ crimp_height: crimp, ins_crimp_height: ins, pull_force: pull }) as ConnectorTerminal;
-  const bare = (t: ConnectorTerminal, only: "insulation" | "pull") => render(<BareCrimp t={t} only={only} />).container.querySelector(".crimp-bare");
-  it("drops it when the sections are the same rows", () => {
-    expect(bare(term("26 AWG: 0,62; 28 AWG: 0,70", "26 AWG: 1,4", "26 AWG: 15; 28 AWG: 12"), "pull")).not.toBeNull();
-    expect(bare(term("26 AWG: 0,62; 28 AWG: 0,70", "26 AWG: 1,4", "26 AWG: 15"), "insulation")).not.toBeNull();
+describe("terminals: one row per section (AWG)", () => {
+  const term = (crimp: string, ins: string, pull: string) => ({ article: "A", crimp_height: crimp, ins_crimp_height: ins, pull_force: pull }) as ConnectorTerminal;
+  it("makes a row per AWG of any crimp value, the contact's own values only on its first row", () => {
+    const rows = terminalRows([term("26 AWG: 0,62; 28 AWG: 0,70", "28 AWG: 1,4", "26 AWG: 15; 30 AWG: 12")]);
+    expect(rows.map((row) => [row.awg, row.first])).toEqual([["26 AWG", true], ["28 AWG", false], ["30 AWG", false]]);
   });
-  it("keeps it for [28] under [26, 28]", () => {
-    expect(bare(term("26 AWG: 0,62; 28 AWG: 0,70", "28 AWG: 1,4", ""), "insulation")).toBeNull();
+  it("keeps a contact with no section as one row", () => {
+    expect(terminalRows([term("0,62", "", "")]).map((row) => row.awg)).toEqual([""]);
   });
-  it("keeps it for [26, 28] under [26]", () => {
-    expect(bare(term("26 AWG: 0,62", "", "26 AWG: 15; 28 AWG: 12"), "pull")).toBeNull();
+  it("writes one section back into the whole crimp text", () => {
+    expect(withSection("26 AWG: 0,62; 28 AWG: 0,70", "26 AWG", "0,60")).toBe("26 AWG: 0,60; 28 AWG: 0,70");
+    expect(withSection("26 AWG: 0,62; 28 AWG: 0,70", "28 AWG", "")).toBe("26 AWG: 0,62");
   });
 });

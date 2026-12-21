@@ -343,7 +343,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
                   <option value="technician">{SETUP_BY_LABELS.technician}</option>
                 </select>
                 : SETUP_BY_LABELS[technicianIds.has(item.id) ? "technician" : "operator"]}</td>}
-              {canEdit && <td><button type="button" className="secondary small" aria-label={`Удалить ${invOf(item) || "экземпляр"}`} disabled={busy} onClick={() => setDeleteId(item.id)}>Удалить</button></td>}
+              {canEdit && <td><button type="button" className="secondary small danger-link" aria-label={`Удалить ${invOf(item) || "экземпляр"}`} disabled={busy} onClick={() => setDeleteId(item.id)}>Удалить</button></td>}
             </tr>)}</tbody></table>
         </div>
 
@@ -406,7 +406,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
   const unlinkedCount = report ? new Set([...report.roles_unconfirmed, ...report.models_without_units, ...report.models_units_disagree].map((info) => info.id)).size : 0;
   const unlinkedCells = report ? report.operations.length + report.tools.length + report.templates.length : 0;
   // Never «0» while something waits: the unresolved cells (no model behind them) are named next to the models.
-  const unlinkedText = unlinkedCells ? `${countLabel(unlinkedCount, ["модель", "модели", "моделей"])} · ${countLabel(unlinkedCells, ["ячейка", "ячейки", "ячеек"])}` : String(unlinkedCount);
+  const unlinkedText = unlinkedCells ? `${countLabel(unlinkedCount, ["модель", "модели", "моделей"])} · ${countLabel(unlinkedCells, ["ячейка", "ячейки", "ячеек"])}` : countLabel(unlinkedCount, ["модель", "модели", "моделей"]);
   const shownReport = report && problemKind ? { ...report, operations: problemKind === "operations" ? report.operations : [],
     tools: problemKind === "tools" ? report.tools : [], templates: problemKind === "templates" ? report.templates : [],
     roles_unconfirmed: problemKind === "roles_unconfirmed" ? report.roles_unconfirmed : [],
@@ -428,7 +428,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
   // Пустые и одинаковые во всей вкладке столбцы («Код», «Обжимает», «Подтип», «Расположение» = ЦАР у всех) в списке не нужны.
   const shownColumns = dropJunkColumns(visibleColumns, models, {
     storageKey: `db:${tab}:models`,
-    keep: ["inv", "name", "count", "article", "maker", "ops", "screenGroup", "shown", "setupBy", ...(withTargets && !targets && !targetsError ? [TARGETS_KEY] : [])],
+    keep: ["inv", "name", "count", "article", "maker", "ops", "setupBy", ...(withTargets && !targets && !targetsError ? [TARGETS_KEY] : [])],
   });
   const missing = codes?.missing ?? [];
   return <div className="eq-split">
@@ -442,10 +442,10 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
       </details>}
       {/* «Без привязки» — отбор-чип в строке инструментов списка; открыт — тот же чип над разбором, чтобы вернуться. */}
       {view === "unlinked" && <div className="calendar-chips" role="group" aria-label="Быстрый отбор">
-        <button type="button" className="calendar-chip" aria-pressed={false} onClick={() => { setView("all"); setProblemKind(""); }}>Все · {models.length}</button>
+        <button type="button" className="calendar-chip" aria-pressed={false} onClick={() => { setView("all"); setProblemKind(""); }}>Все · {countLabel(models.length, ["модель", "модели", "моделей"])}</button>
         <button type="button" className={problemKind ? "calendar-chip" : "calendar-chip active"} aria-pressed={!problemKind} title={`Моделей с проблемой: ${unlinkedCount}; ещё ячеек и карт без модели: ${unlinkedCells}`} onClick={() => setProblemKind("")}>Требуют разбора · {unlinkedText}</button>
-        {problemKinds.map((kind) => <button key={kind.key} type="button" className={problemKind === kind.key ? "calendar-chip active eq-kind-chip" : "calendar-chip eq-kind-chip"}
-          aria-pressed={problemKind === kind.key} disabled={kind.count === 0 && problemKind !== kind.key} onClick={() => setProblemKind(problemKind === kind.key ? "" : kind.key)}>{kind.label} · {kind.count}</button>)}
+        {problemKinds.filter((kind) => kind.count > 0 || problemKind === kind.key).map((kind) => <button key={kind.key} type="button" className={problemKind === kind.key ? "calendar-chip active eq-kind-chip" : "calendar-chip eq-kind-chip"}
+          aria-pressed={problemKind === kind.key} onClick={() => setProblemKind(problemKind === kind.key ? "" : kind.key)}>{kind.label} · {kind.count}</button>)}
       </div>}
       {view === "unlinked" && reportError && <div className="error-banner" role="alert">{reportError}</div>}
       {view === "unlinked" ? <EquipmentUnlinked report={shownReport} filtered={Boolean(problemKind)} canEdit={canEdit} busy={busy} records={familyRecords}

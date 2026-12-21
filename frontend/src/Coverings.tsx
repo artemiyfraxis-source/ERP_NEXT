@@ -374,7 +374,13 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
         const at = SHRINK_FIELDS.indexOf(field);
         return at >= 0 ? SHRINK_LABELS[at] : tab === "heat_shrink" && field.startsWith("Темп.") ? field.replace("Темп.", "Рабочая температура") : fieldTitle(field);
       };
-      const plain = groupRecordFields(keys, fieldTitle, new Set(ownColumns)).map((group) => ({ title: group.title as string, fields: group.fields }));
+      // «Ед. изм.» belongs to the identity of the record: it goes to «Основное», not to the leftovers below the fold.
+      const isUnit = (field: string) => /^ед\.?\s*изм/i.test(fieldTitle(field));
+      const grouped = groupRecordFields(keys.filter((field) => !isUnit(field)), fieldTitle, new Set(ownColumns)).map((group) => ({ title: group.title as string, fields: group.fields }));
+      const units = keys.filter(isUnit);
+      const plain = units.length ? grouped.some((group) => group.title === "Основное")
+        ? grouped.map((group) => group.title === "Основное" ? { ...group, fields: [...group.fields, ...units] } : group)
+        : [{ title: "Основное", fields: units }, ...grouped] : grouped;
       const last = plain.at(-1)?.title === "Прочее" ? 1 : 0;
       const groups = tab === "heat_shrink" ? [...plain.slice(0, plain.length - last), { title: "Температура усадки, °C", fields: SHRINK_FIELDS }, ...plain.slice(plain.length - last)] : plain;
       const name = original?.display_text ?? "";
@@ -384,6 +390,8 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
         crumb={["База данных", label, editingParsed ? data.titles[editingParsed.group] : ""].filter(Boolean).join(" · ")}
         values={values} isNew={!original} groups={groups} fieldTitle={title}
         required={(field) => field === "Наименование"}
+        // Закупки и последняя цена считаются из закупок: эти базы их столбцами не ведут, в окне они только читаются.
+        locked={(field) => field === "Закупок" || /^Цена посл/i.test(field)}
         options={(field) => field === "Раздел оболочек" ? CHOICES : field === SHRINK_FIELDS[2] ? [{ value: "", label: "Не задан" }, ...SHRINK_KINDS.map((kind) => ({ value: kind, label: kind }))] : undefined}
         onSave={saveRecord} onStale={load} close={() => setEditing(null)}
         danger={original ? { label: "Удалить запись…", run: () => { setEditError(""); setDeleting(original); } } : undefined}

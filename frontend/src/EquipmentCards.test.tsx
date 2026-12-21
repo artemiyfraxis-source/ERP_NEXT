@@ -238,7 +238,7 @@ it("shows the operations of a model by their Russian name first, the code as a s
   expect(within(line).getByText("CUT_WIRE+2strip+2mark")).toHaveClass("eq-op-code");
 });
 
-it("counts models with a problem once and names the six kinds as sub-chips", async () => {
+it("counts models with a problem once and names the kinds that have rows as sub-chips", async () => {
   vi.spyOn(referencesApi, "crimpCodes").mockResolvedValue({ owners: {}, missing: [] });
   const info = (id: string) => ({ id, name: id, article: "", maker: "", role: "operational", role_confirmed: false, display: `Модель ${id}`,
     unit_ids: [], inventory_numbers: [], operations: 1 }) as never;
@@ -251,9 +251,11 @@ it("counts models with a problem once and names the six kinds as sub-chips", asy
   render(<EquipmentCards records={[record]} operations={[]} canEdit onEdit={vi.fn()} onCreate={vi.fn()}
     onChanged={vi.fn()} onNotice={vi.fn()} onError={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: /^Требуют разбора · 3\s+модели · 1\s+ячейка$/ }));
-  for (const label of ["Ячейки операций без модели · 1", "Инструмент без единицы · 0", "Карты без модели · 0", "Вид не подтверждён · 2", "Модели без единиц · 2", "Единицы расходятся · 1"]) {
+  for (const label of ["Ячейки операций без модели · 1", "Вид не подтверждён · 2", "Модели без единиц · 2", "Единицы расходятся · 1"]) {
     expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
   }
+  // a kind with nothing to sort has no chip
+  expect(screen.queryByRole("button", { name: /· 0$/ })).toBeNull();
   expect(screen.queryByText(/Без привязки/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Модели без единиц · 2" }));
   expect(screen.getByRole("heading", { name: /Модели без единиц/ })).toBeInTheDocument();
