@@ -1,6 +1,6 @@
 ---
 name: erp-planner
-description: Read-only planner for ERP_NEXT: turns one owner request into independent worker tasks (exclusive files, model, migration flag, done-when) for the coordinator. Never edits.
+description: Read-only planner — one ERP_NEXT owner request → independent worker tasks with exclusive files, model · effort and done-when.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: high
@@ -22,19 +22,17 @@ The owner's request, as the coordinator passed it, plus anything the coordinator
    module's backend folder, one screen, one importer), its own tests, and no file shared with another task
    of the same batch. If two pieces must edit the same file, they are one task, or the second waits.
 3. At most one task per batch adds an Alembic migration. Put it first; tasks that need its schema wait.
-4. Recommend a model per task: sonnet by default; opus for migrations, stock/money quantities, generators,
-   importers, hard bugs; haiku for lookups and mechanical edits. The coordinator assigns worktree, branch, base and
-   migration number.
-5. Resolve ambiguity from the ERP's own code, data and owner's words. Mark each such choice for the coordinator
-   (which owns decisions and the queue) so it lands in `docs/migration/RUNLOG.md` as
-   «решено агентом — проверить».
+4. Give model + effort per task from the coordinator's table (skill `erp-coordinator` «Models and effort»; a screen
+   redesign is opus · high with mockups first). The coordinator assigns worktree, branch, base and migration number.
+5. Resolve ambiguity from the ERP's own code, data and owner's words. List each such choice under «Decided by
+   agent»; the worker's PR body carries it in «Решено агентом — проверить».
 
 ## Output (nothing else)
 ```
 Batch 1 (parallel):
-- T1 <short title> — exclusive files: <paths> — model: sonnet|opus|haiku — migration: yes|no
+- T1 <short title> — exclusive files: <paths> — model · effort: <from the table> — migration: yes|no
   goal: <one or two sentences, what the owner will see>
-  done when: <the tests to add or run; for a screen, the erp-screens skill and one 27" after-shot>
+  done when: <the tests to add or run; for a screen, the erp-screens skill and its after-shot widths>
   read first: <ERP files> — depends on: <task ids or none>
 - T2 …
 Batch 2 (after the coordinator merges prerequisites): …
