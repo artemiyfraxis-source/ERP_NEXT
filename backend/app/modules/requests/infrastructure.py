@@ -523,6 +523,18 @@ class SqlAlchemyRequestRepository:
             row.last_error = ((row.last_error or "") + " · закрыто: заявка передана в закупку повторно")[:1000]
         return [row.id for row in rows]
 
+    def withdrawal_reasons(self, request_ids: Sequence[UUID]) -> dict[UUID, str]:
+        """RQ-10: the reason of each withdrawal (`requests.request_withdrawn` in the journal), one statement."""
+        ids = list(request_ids)
+        if not ids:
+            return {}
+        rows = self.session.execute(
+            select(AuditEventRow.aggregate_id, AuditEventRow.details)
+            .where(AuditEventRow.event_type == "requests.request_withdrawn", AuditEventRow.aggregate_id.in_(ids))
+            .order_by(AuditEventRow.occurred_at)
+        )
+        return {aggregate: str((details or {}).get("reason") or "") for aggregate, details in rows}
+
     def count_by_initiator(self, actor_id: UUID, search: str = "") -> int:
         statement = (
             select(func.count())

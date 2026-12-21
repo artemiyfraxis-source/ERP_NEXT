@@ -458,6 +458,10 @@ class WithdrawRequestCommand:
     actor: Actor
     now: datetime
     own_only: bool = True
+    reason: str = ""  # why it is withdrawn: required, kept in the journal and shown in the request window
+
+
+WITHDRAW_REASON_LIMIT = 500
 
 
 def _editable(uow: UnitOfWork, request_id: UUID, expected_version: int, actor: Actor, own_only: bool) -> Request:
@@ -489,7 +493,13 @@ def edit_request(command: EditRequestCommand, uow: UnitOfWork) -> Request:
                 event_type="requests.request_updated",
                 actor=command.actor,
                 occurred_at=command.now,
-                details={"legacy_id": corrected.legacy_id, "changes": changes},
+                # «changes» — one line the journal shows as is («изменения: Кол-во: 1,5 → 15; …»), «fields» — the same
+                # per field for a reader.
+                details={
+                    "legacy_id": corrected.legacy_id,
+                    "changes": "; ".join(f"{label}: {change}" for label, change in changes.items()),
+                    "fields": changes,
+                },
             )
         )
         uow.commit()
@@ -497,6 +507,15 @@ def edit_request(command: EditRequestCommand, uow: UnitOfWork) -> Request:
 
 
 def withdraw_request(command: WithdrawRequestCommand, uow: UnitOfWork) -> Request:
+    """No way back (no «вернуть» in this lane): a withdrawn request is history; the person files a new one.
+
+    Requests linked to a «Состав ЗКП» line or filed by «Заказать недостающее» go to purchasing at once («В работе»), so
+    they never reach here as «Новый»; «Заказать недостающее» counts a withdrawn request as nothing ordered."""
+    reason = " ".join(command.reason.split())
+    if not reason:
+        raise ValidationError("Укажите причину отзыва")
+    if len(reason) > WITHDRAW_REASON_LIMIT:
+        raise ValidationError(f"Причина отзыва — не длиннее {WITHDRAW_REASON_LIMIT} знаков")
     with uow:
         request = _editable(uow, command.request_id, command.expected_version, command.actor, command.own_only)
         withdrawn = request.withdraw()
@@ -508,11 +527,27 @@ def withdraw_request(command: WithdrawRequestCommand, uow: UnitOfWork) -> Reques
                 event_type="requests.request_withdrawn",
                 actor=command.actor,
                 occurred_at=command.now,
-                details={"legacy_id": withdrawn.legacy_id},
+                details={"legacy_id": withdrawn.legacy_id, "reason": reason},
             )
         )
         uow.commit()
         return withdrawn
+
+
+def get_request(request_id: UUID, uow: UnitOfWork) -> tuple[Request, str | None]:
+    """RQ-10: one request as it is stored now (the window's «Обновить и оставить мой ввод») and why it was withdrawn."""
+    with uow:
+        request = uow.requests.get(request_id)
+        if request is None:
+            raise KeyError(f"Request not found: {request_id}")
+        return request, withdrawal_reasons(uow, [request]).get(request.id)
+
+
+def withdrawal_reasons(uow: UnitOfWork, requests: Sequence[Request]) -> dict[UUID, str]:
+    """Why the withdrawn ones of ``requests`` were withdrawn (journal), one statement; nothing asked — none."""
+    ids = [item.id for item in requests if item.status is RequestStatus.CANCELLED]
+    reader = getattr(uow.requests, "withdrawal_reasons", None)
+    return dict(reader(ids)) if ids and callable(reader) else {}
 
 
 def recent_requests(limit: int, uow: UnitOfWork, search: str = "") -> list[Request]:

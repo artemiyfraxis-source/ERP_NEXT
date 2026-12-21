@@ -18,6 +18,7 @@ from app.shared.persistence import AuditEventRow
 from tests.factories import Actor
 
 OWNER = Actor(id=uuid4(), name="Орлова", department="КБ")
+REASON = "Ошиблась проектом"
 
 
 def principal(actor=OWNER, **permissions) -> Principal:
@@ -94,9 +95,11 @@ def test_the_initiator_fixes_a_new_request_and_the_journal_says_what_changed(win
         event = session.scalars(select(AuditEventRow).where(
             AuditEventRow.event_type == "requests.request_updated")).one()
         assert event.details["legacy_id"] == row["legacy_id"]
-        assert event.details["changes"]["Кол-во"] == "1,5 → 15"
-        assert event.details["changes"]["Склад"].endswith("д. 52")
-        assert "Комментарий" in event.details["changes"]
+        assert event.details["fields"]["Кол-во"] == "1,5 → 15"
+        assert event.details["fields"]["Склад"].endswith("д. 52")
+        assert "Комментарий" in event.details["fields"]
+        # the journal shows «изменения» as one line (auditLabels reads a plain string as is)
+        assert event.details["changes"].startswith("Кол-во: 1,5 → 15; Склад: ")
     listed = client.get("/api/requests/mine").json()["requests"][0]
     assert listed["quantity"] == "15" and listed["version"] == 2
 
@@ -112,7 +115,7 @@ def test_a_window_opened_on_an_older_version_is_refused_and_changes_nothing(wind
     assert "уже изменили" in stale.json()["detail"]
     with sessions() as session:
         assert session.get(RequestRow, UUID(row["id"])).quantity == Decimal("15")
-    assert client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 1}).status_code == 409
+    assert client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 1, "reason": REASON}).status_code == 409
 
 
 def test_nothing_changed_is_no_new_version_and_no_journal_line(window_api):
@@ -177,14 +180,14 @@ def test_withdraw_cancels_the_request_journals_it_and_counts_it_under_cancelled(
     app.dependency_overrides[authenticated_principal] = lambda: principal(
         newrequest="edit", myrequests="edit", requests="view")
 
-    withdrawn = client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 1})
+    withdrawn = client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 1, "reason": REASON})
 
     assert withdrawn.status_code == 200, withdrawn.text
     assert withdrawn.json()["status"] == "Отменено" and withdrawn.json()["version"] == 2
     assert audit_types(sessions, row["id"]) == ["request.created", "requests.request_withdrawn"]
     page = client.get("/api/requests").json()
     assert page["counts"]["cancelled"] == 1 and page["counts"]["new"] == 0
-    again = client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 2})
+    again = client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 2, "reason": REASON})
     assert again.status_code == 422 and "уже отозвана" in again.json()["detail"]
     assert client.put(f"/api/requests/{row['id']}", json=window_payload(withdrawn.json())).status_code == 422
     assert client.post("/api/requests/handoff", json={"request_ids": [row["id"]]}).status_code == 422
@@ -197,7 +200,7 @@ def test_both_are_refused_once_the_request_is_handed_to_procurement(window_api):
     handed = client.get("/api/requests/mine").json()["requests"][0]
 
     edit = client.put(f"/api/requests/{row['id']}", json=window_payload(handed, quantity="15"))
-    withdraw = client.post(f"/api/requests/{row['id']}/withdraw", json={"version": handed["version"]})
+    withdraw = client.post(f"/api/requests/{row['id']}/withdraw", json={"version": handed["version"], "reason": REASON})
 
     for response in (edit, withdraw):
         assert response.status_code == 422
@@ -214,14 +217,14 @@ def test_only_ones_own_request_without_requests_on_edit(window_api):
 
     foreign = client.put(f"/api/requests/{row['id']}", json=window_payload(row, quantity="15"))
     assert foreign.status_code == 403
-    assert client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 1}).status_code == 403
+    assert client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 1, "reason": REASON}).status_code == 403
 
     app.dependency_overrides[authenticated_principal] = lambda: principal(
         Actor(id=uuid4(), name="Козлова", department="Снабжение"), requests="edit")
     assert client.put(f"/api/requests/{row['id']}", json=window_payload(row, quantity="15")).status_code == 200
     app.dependency_overrides[authenticated_principal] = lambda: principal(
         Actor(id=uuid4(), name="Гость", department="—"), production="edit")
-    assert client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 2}).status_code == 403
+    assert client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 2, "reason": REASON}).status_code == 403
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(AuditEventRow).where(
             AuditEventRow.event_type == "requests.request_updated")) == 1
@@ -260,3 +263,83 @@ def test_domain_correct_keeps_purpose_project_and_designation():
     assert corrected.withdraw().status is RequestStatus.CANCELLED
     with pytest.raises(ValidationError, match="уже передана в закупку"):
         corrected.start_procurement(OWNER).correct(edit, today=date(2026, 9, 15))
+
+
+def test_withdraw_needs_a_reason_and_the_reason_is_journaled_and_listed(window_api):
+    client, sessions = window_api
+    row = create(client)
+
+    for blank in ("", "   "):
+        refused = client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 1, "reason": blank})
+        assert refused.status_code == 422 and refused.json()["detail"] == "Укажите причину отзыва"
+    assert client.post(f"/api/requests/{row['id']}/withdraw", json={"version": 1}).status_code == 422
+    assert client.post(f"/api/requests/{row['id']}/withdraw",
+                       json={"version": 1, "reason": "  Ошиблась \n проектом "}).status_code == 200
+
+    with sessions() as session:
+        event = session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "requests.request_withdrawn")).one()
+        assert event.details == {"legacy_id": row["legacy_id"], "reason": "Ошиблась проектом"}
+    assert client.get("/api/requests/mine").json()["requests"][0]["withdraw_reason"] == "Ошиблась проектом"
+    app.dependency_overrides[authenticated_principal] = lambda: principal(requests="view")
+    assert client.get("/api/requests").json()["requests"][0]["withdraw_reason"] == "Ошиблась проектом"
+    assert client.get(f"/api/requests/{row['id']}").json()["withdraw_reason"] == "Ошиблась проектом"
+
+
+def test_read_one_request_returns_the_current_version_to_its_initiator_only(window_api):
+    client, _ = window_api
+    row = create(client)
+    assert client.put(f"/api/requests/{row['id']}", json=window_payload(row, quantity="15")).status_code == 200
+
+    current = client.get(f"/api/requests/{row['id']}")
+
+    assert current.status_code == 200
+    assert (current.json()["version"], current.json()["quantity"]) == (2, "15")
+    assert "withdraw_reason" not in current.json()
+    app.dependency_overrides[authenticated_principal] = lambda: principal(
+        Actor(id=uuid4(), name="Сидоров", department="РНД"), newrequest="edit", myrequests="view")
+    assert client.get(f"/api/requests/{row['id']}").status_code == 403
+    app.dependency_overrides[authenticated_principal] = lambda: principal(
+        Actor(id=uuid4(), name="Козлова", department="Снабжение"), requests="view")
+    assert client.get(f"/api/requests/{row['id']}").status_code == 200
+    assert client.get(f"/api/requests/{uuid4()}").status_code == 404
+
+
+def test_a_request_filed_straight_into_purchasing_cannot_be_withdrawn(window_api):
+    # «Состав ЗКП» and «Заказать недостающее» file with `to_procurement` («В работе»): the composition line keeps a link
+    # to a live request, never to a withdrawn one.
+    from app.modules.requests.application import CreateRequestsCommand, create_requests
+    from app.modules.requests.domain import RequestDraft
+
+    client, sessions = window_api
+    (filed,) = create_requests(CreateRequestsCommand(
+        creation_key="composition:x:1", actor=OWNER, now=datetime(2026, 9, 15, 10, 30), to_procurement=True,
+        drafts=(RequestDraft(purpose="RND", delivery_point=None, name="Провод", item_type=None, quantity=Decimal("5"),
+                             unit="м", quality_document=None, procurement_deadline=date(2026, 10, 20),
+                             planned_date=date(2026, 10, 27)),)), SqlAlchemyUnitOfWork(sessions))
+
+    refused = client.post(f"/api/requests/{filed.id}/withdraw", json={"version": filed.version, "reason": REASON})
+
+    assert refused.status_code == 422 and "уже передана в закупку" in refused.json()["detail"]
+
+
+def test_a_calculation_request_withdrawn_and_filed_again_leaves_one_live_request(window_api):
+    client, _ = window_api
+    payload = {
+        "project": "591К.3", "purpose": "RND", "delivery_point": "г. Москва, ул. 6-я Радиальная, д. 17",
+        "procurement_deadline": "2026-10-20",
+        "items": [{"item_type": "Кабель", "name": "МГТФ 0,35", "quantity": "1.5", "unit": "м",
+                   "quality_document": "Нет", "planned_date": "2026-10-27"}],
+    }
+    first = client.post("/api/requests/import", json=payload, headers={"Idempotency-Key": "calc-1"})
+    assert first.status_code == 201, first.text
+    wrong = first.json()["requests"][0]
+    assert client.post(f"/api/requests/{wrong['id']}/withdraw",
+                       json={"version": wrong["version"], "reason": "1,5 м вместо 15 м"}).status_code == 200
+
+    again = client.post("/api/requests/import", json={**payload, "items": [{**payload["items"][0], "quantity": "15"}]},
+                        headers={"Idempotency-Key": "calc-2"})
+
+    assert again.status_code == 201, again.text
+    mine = client.get("/api/requests/mine").json()["requests"]
+    assert sorted((item["status"], item["quantity"]) for item in mine) == [("Новый", "15"), ("Отменено", "1.5")]

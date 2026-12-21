@@ -39,6 +39,8 @@ from .application import (
     UnitOfWork,
     create_requests as create_requests_use_case,
     edit_request as edit_request_use_case,
+    get_request as get_request_use_case,
+    withdrawal_reasons,
     extract_from_calc,
     handoff_requests as handoff_requests_use_case,
     my_requests as my_requests_use_case,
@@ -130,6 +132,12 @@ class RequestEditInput(BaseModel):
 
 class RequestVersionInput(BaseModel):
     version: int = Field(ge=1)
+
+
+class WithdrawRequestInput(RequestVersionInput):
+    """RQ-10: «Отозвать» — the version the window was opened on and why (required, kept in the journal)."""
+
+    reason: str = Field(default="", max_length=500)
 
 
 class ValidateRequestInput(BaseModel):
@@ -359,6 +367,18 @@ def _request_result(request, stage: str | None = None, today: date | None = None
     }
 
 
+def _withdrawal_reasons(items, uow_factory) -> dict:
+    """RQ-10: why the withdrawn requests of a page were withdrawn — one statement, none when nothing was withdrawn."""
+    if not any(item.status.value == "Отменено" for item in items):
+        return {}
+    with uow_factory() as uow:
+        return withdrawal_reasons(uow, items)
+
+
+def _reason_result(reasons: dict, item) -> dict:
+    return {"withdraw_reason": reasons[item.id]} if item.id in reasons else {}
+
+
 def _retry_transaction(operation):
     for attempt in range(2):
         try:
@@ -418,6 +438,7 @@ def list_requests(
         raise HTTPException(status_code=422, detail=str(error)) from error
     details_by_id = stages.details_for([item.id for item in page.items]) if stages is not None else {}
     retransfer = _retransfer_results(page.items, uow_factory(), retransfer_lookup(stages))
+    reasons = _withdrawal_reasons(page.items, uow_factory)
     results = []
     for item in page.items:
         details = details_by_id.get(item.id)
@@ -425,6 +446,7 @@ def list_requests(
             **_request_result(item, details.stage if details else None, today),
             **_procurement_result(details),
             **retransfer.get(item.id, {}),
+            **_reason_result(reasons, item),
         })
     return {
         "requests": results,
@@ -453,6 +475,7 @@ def my_requests(
     """
     items, total = my_requests_use_case(principal.actor.id, limit, offset, uow_factory(), q)
     details_by_id = stages.details_for([item.id for item in items]) if stages is not None else {}
+    reasons = _withdrawal_reasons(items, uow_factory)
     results = []
     for item in items:
         details = details_by_id.get(item.id)
@@ -460,6 +483,7 @@ def my_requests(
             {
                 **_request_result(item, details.stage if details else None, today),
                 **_procurement_result(details),
+                **_reason_result(reasons, item),
             }
         )
     return {
@@ -674,6 +698,31 @@ def _window_command(operation):
     return _request_result(request)
 
 
+@router.get("/{request_id}")
+def read_request(
+    request_id: UUID,
+    principal: Annotated[Principal, Depends(authenticated_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
+    stages: Annotated[ProcurementStageLookup | None, Depends(procurement_stage_lookup)],
+    today: Annotated[date, Depends(moscow_today)],
+) -> dict:
+    """RQ-10: one request as stored now — the window reloads it after «Заявку изменили, пока вы правили». One's own
+    request with any request section, any request with «Заявки»."""
+    own_only = _window_command_owner(principal) and not section_allowed(principal, ("requests",), "view")
+    try:
+        request, reason = get_request_use_case(request_id, uow_factory())
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Заявка не найдена") from error
+    if own_only and request.actor.id != principal.actor.id:
+        raise HTTPException(status_code=403, detail="Открыть можно только свою заявку")
+    details = (stages.details_for([request.id]) if stages is not None else {}).get(request.id)
+    return {
+        **_request_result(request, details.stage if details else None, today),
+        **_procurement_result(details),
+        **({"withdraw_reason": reason} if reason is not None else {}),
+    }
+
+
 @router.put("/{request_id}")
 def edit_request(
     request_id: UUID,
@@ -695,14 +744,16 @@ def edit_request(
 @router.post("/{request_id}/withdraw")
 def withdraw_request(
     request_id: UUID,
-    payload: RequestVersionInput,
+    payload: WithdrawRequestInput,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(unit_of_work_factory)],
 ) -> dict:
-    """RQ-10: «Отозвать» — a «Новый» request becomes «Отменено» (chip «Отменено»); refused once handed over."""
+    """RQ-10: «Отозвать» — a «Новый» request becomes «Отменено» (chip «Отменено») with the reason in the journal; refused
+    once handed over; no way back."""
     own_only = _window_command_owner(principal)
     command = WithdrawRequestCommand(
         request_id=request_id, expected_version=payload.version, actor=principal.actor, now=now, own_only=own_only,
+        reason=payload.reason,
     )
     return _window_command(lambda: withdraw_request_use_case(command, uow_factory()))

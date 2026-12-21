@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RequestsPage } from "./RequestsPage";
 import { RequestWindow, quantityText } from "./RequestWindow";
+import { auditDetails, auditEventName } from "./auditLabels";
 import type { Principal, RequestSchema } from "./api";
 import type { RequestListRow } from "./requestsApi";
 
@@ -112,20 +113,45 @@ describe("request window", () => {
     expect(screen.getByText("15")).toBeInTheDocument();
   });
 
-  it("a window opened on an older version shows the server's refusal and stays open", async () => {
-    mine([row], (path, init) => (path === "/api/requests/r-1" && init?.method === "PUT"
-      ? json({ detail: "Заявку SM-20261221-41 уже изменили (статус «В работе») — закройте окно и откройте её снова" }, 409)
-      : undefined));
+  it("a window opened on an older version keeps the input: «Обновить и оставить мой ввод» re-reads and marks clashes", async () => {
+    // Meanwhile someone changed the quantity (to 3) and the comment; the person typed 15 and a new link.
+    const changed = { ...row, version: 2, quantity: "3", comment: "срочно", priority: "Очень срочно" };
+    const fetchMock = mine([row], (path, init) => {
+      if (path === "/api/requests/r-1" && init?.method === "PUT") {
+        return JSON.parse(String(init.body)).version === 1
+          ? json({ detail: "Заявку SM-20261221-41 уже изменили (статус «Новый»)" }, 409)
+          : json({ ...changed, version: 3, quantity: "15" });
+      }
+      if (path === "/api/requests/r-1") return json(changed);
+      return undefined;
+    });
     render(<RequestsPage principal={principal} view="mine" />);
     fireEvent.click(await screen.findByText(row.name));
     const window = await screen.findByRole("dialog");
     fireEvent.change(within(window).getByLabelText(/Кол-во/), { target: { value: "15" } });
+    fireEvent.change(within(window).getByLabelText("Ссылка"), { target: { value: "https://x.test" } });
     fireEvent.click(within(window).getByRole("button", { name: "Сохранить" }));
-    expect(await within(window).findByRole("alert")).toHaveTextContent("уже изменили");
-    expect(screen.getByRole("dialog", { name: "Заявка SM-20261221-41" })).toBeInTheDocument();
+
+    expect(await within(window).findByRole("alert")).toHaveTextContent("Заявку изменили, пока вы правили.");
+    expect(within(window).getByLabelText(/Кол-во/)).toHaveValue("15"); // the input is still there
+    expect(within(window).getByRole("button", { name: "Сохранить" })).toBeDisabled();
+    fireEvent.click(within(window).getByRole("button", { name: "Обновить и оставить мой ввод" }));
+
+    await waitFor(() => expect(within(window).queryByRole("alert")).not.toBeInTheDocument());
+    expect(within(window).getByLabelText(/Кол-во/)).toHaveValue("15");
+    expect(within(window).getByLabelText(/Кол-во/)).toHaveAccessibleDescription("Изменено и в заявке: 3 — оставлен ваш ввод");
+    expect(within(window).getByLabelText("Ссылка")).toHaveValue("https://x.test");
+    expect(within(window).getByLabelText("Комментарий")).toHaveValue("срочно"); // the server's change is taken
+    expect(within(window).getByText("Очень срочно")).toBeInTheDocument();
+    expect(within(window).getByText(/Проверьте поля, изменённые и в заявке: кол-во/)).toBeInTheDocument();
+    fireEvent.click(within(window).getByRole("button", { name: "Сохранить" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const puts = fetchMock.mock.calls.filter(([path, init]) => path === "/api/requests/r-1" && init?.method === "PUT");
+    expect(JSON.parse(String(puts[1][1]?.body))).toMatchObject({ version: 2, quantity: "15", comment: "срочно", link: "https://x.test" });
   });
 
-  it("refuses an obviously wrong quantity and a planned date before the deadline before asking the server", async () => {
+  it("refuses an obviously wrong quantity before asking the server", async () => {
     const fetchMock = mine([row]);
     render(<RequestsPage principal={principal} view="mine" />);
     fireEvent.click(await screen.findByText(row.name));
@@ -133,14 +159,23 @@ describe("request window", () => {
     fireEvent.change(within(window).getByLabelText(/Кол-во/), { target: { value: "0" } });
     fireEvent.click(within(window).getByRole("button", { name: "Сохранить" }));
     expect(await within(window).findByRole("alert")).toHaveTextContent("Кол-во — число больше нуля");
-    fireEvent.change(within(window).getByLabelText(/Кол-во/), { target: { value: "2" } });
-    fireEvent.change(within(window).getByLabelText(/План. дата/), { target: { value: "2026-12-01" } });
-    fireEvent.click(within(window).getByRole("button", { name: "Сохранить" }));
-    expect(await within(window).findByRole("alert")).toHaveTextContent("План. дата не может быть раньше срока закупки");
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
   });
 
-  it("«Отозвать заявку» asks first, then the request is «Отменено»", async () => {
+  it("an old request with the planned date before the deadline: the field is marked and says what to fix", () => {
+    render(<RequestWindow row={{ ...row, planned_date: "2026-12-20" }} schema={schema} canChange close={vi.fn()} onChanged={vi.fn()} />);
+    const planned = screen.getByLabelText(/План. дата/);
+    expect(planned).toHaveAttribute("aria-invalid", "true");
+    expect(planned).toHaveAccessibleDescription("Раньше срока закупки — поставьте 28.12.2026 или позже");
+    expect(screen.getByText("Заявка не сохранится, пока не исправлено: план. дата.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Кол-во/), { target: { value: "15" } });
+    expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
+    fireEvent.change(planned, { target: { value: "2027-01-04" } });
+    expect(planned).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByRole("button", { name: "Сохранить" })).toBeEnabled();
+  });
+
+  it("«Отозвать заявку» asks for a reason, then the request is «Отменено»", async () => {
     const fetchMock = mine([row], (path, init) => (path === "/api/requests/r-1/withdraw" && init?.method === "POST"
       ? json({ ...row, version: 2, status: "Отменено", stage: "Отменено" }) : undefined));
     render(<RequestsPage principal={principal} view="mine" />);
@@ -148,27 +183,37 @@ describe("request window", () => {
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Отозвать заявку" }));
     const confirm = await screen.findByRole("dialog", { name: "Отозвать заявку" });
     expect(confirm).toHaveTextContent("1,5 м");
+    expect(confirm).toHaveTextContent("Отозванную заявку вернуть нельзя — подайте новую.");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Отозвать" }));
+    expect(within(confirm).getByLabelText(/Причина отзыва/)).toHaveAccessibleDescription("Укажите причину отзыва");
+    expect(fetchMock.mock.calls.some(([path]) => String(path).endsWith("/withdraw"))).toBe(false);
+    fireEvent.change(within(confirm).getByLabelText(/Причина отзыва/), { target: { value: "Ошиблась проектом" } });
     fireEvent.click(within(confirm).getByRole("button", { name: "Отозвать" }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/requests/r-1/withdraw",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ version: 1 }) })));
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ version: 1, reason: "Ошиблась проектом" }) })));
     expect(await screen.findByText("Заявка SM-20261221-41 отозвана: статус «Отменено»")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "В закупку" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText(row.name));
+    expect(within(await screen.findByRole("dialog")).getByText(
+      "Заявка отозвана: Ошиблась проектом. Отозванную заявку вернуть нельзя — подайте новую.")).toBeInTheDocument();
   });
 
   it("a handed-over or withdrawn request only shows; someone else's new request too, without «Заявки» on edit", () => {
     const close = vi.fn();
-    const { rerender } = render(<RequestWindow row={{ ...row, status: "Отменено", stage: "Отменено" }} schema={schema} canChange close={close} onChanged={vi.fn()} />);
-    expect(screen.getByText("Заявка отозвана — в закупку она не уйдёт.")).toBeInTheDocument();
+    const first = render(<RequestWindow row={{ ...row, status: "Отменено", stage: "Отменено", withdraw_reason: "Дубль" }} schema={schema} canChange close={close} onChanged={vi.fn()} />);
+    expect(screen.getByText("Заявка отозвана: Дубль. Отозванную заявку вернуть нельзя — подайте новую.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Кол-во")).toBeDisabled();
+    first.unmount();
 
-    rerender(<RequestWindow row={row} schema={schema} canChange={false} close={close} onChanged={vi.fn()} />);
-    expect(screen.getByText("Исправить или отозвать заявку может её инициатор.")).toBeInTheDocument();
+    const second = render(<RequestWindow row={row} schema={schema} canChange={false} close={close} onChanged={vi.fn()} />);
+    expect(screen.getByText("Исправить или отозвать заявку могут её инициатор и сотрудник с правом правки «Заявок».")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Отозвать заявку" })).not.toBeInTheDocument();
+    second.unmount();
 
     // An older API answer without `version`: nothing to save against — the window only shows.
-    rerender(<RequestWindow row={{ ...row, version: undefined }} schema={null} canChange close={close} onChanged={vi.fn()} />);
+    render(<RequestWindow row={{ ...row, version: undefined }} schema={null} canChange close={close} onChanged={vi.fn()} />);
     expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Ед. изм.")).toHaveValue("м");
   });
@@ -203,7 +248,7 @@ describe("request lists", () => {
     expect(screen.getByText("1,5")).toBeInTheDocument();
     expect(screen.getByText("0,000001")).toBeInTheDocument();
     expect(screen.queryByText("1.5 м")).not.toBeInTheDocument();
-    for (const title of ["Ед.", "Склад", "Срок закупки", "Закупщик", "Ожид. дата"]) {
+    for (const title of ["Ед.", "Склад", "Срок", "Приоритет", "Закупщик", "Ожид."]) {
       expect(screen.getByRole("columnheader", { name: title })).toBeInTheDocument();
     }
     expect(screen.queryByRole("columnheader", { name: "Тип" })).not.toBeInTheDocument();
@@ -248,5 +293,13 @@ describe("request lists", () => {
     expect(quantityText("1.500000")).toBe("1,5");
     expect(quantityText("1200")).toBe("1\u202f200");
     expect(quantityText("")).toBe("");
+  });
+
+  it("the journal reads an edit and a withdrawal in words", () => {
+    expect(auditEventName("requests.request_updated")).toBe("Заявка исправлена");
+    expect(auditDetails({ legacy_id: "SM-1", changes: "Кол-во: 1,5 → 15; Склад: ЦАР → ЖУК", fields: { "Кол-во": "1,5 → 15" } },
+      "requests.request_updated")).toContain("изменения: Кол-во: 1,5 → 15; Склад: ЦАР → ЖУК");
+    expect(auditDetails({ legacy_id: "SM-1", reason: "Ошиблась проектом" }, "requests.request_withdrawn"))
+      .toContain("причина: Ошиблась проектом");
   });
 });

@@ -604,9 +604,10 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     { key: "legacy_id", title: "ID", value: (row) => row.legacy_id, render: (row) => <strong>{row.legacy_id}</strong> },
     { key: "stage", title: "Статус", value: (row) => row.stage, render: (row) => <span className="procurement-stages">{stageParts(row.stage).map((part, index) => <StatusChip key={`${part}-${index}`} status={part} />)}</span> },
     { key: "designation", title: "Назначение", value: (row) => row.designation, filter: true, hidden: true },
-    { key: "created_at", title: "Дата запроса", value: (row) => formatDate(row.created_at), hidden: mine },
+    // The request's date is in its ID (SM-20261221-41): the column is under «Колонки» to leave room for «Приоритет».
+    { key: "created_at", title: "Дата запроса", value: (row) => formatDate(row.created_at), hidden: true },
     { key: "initiator", title: "Инициатор", value: (row) => row.initiator, filter: true, hidden: mine },
-    { key: "name", title: "Наименование", value: (row) => row.name, wrap: true, grow: true, minWidth: 220 },
+    { key: "name", title: "Наименование", value: (row) => row.name, wrap: true, grow: true, minWidth: 170 },
     { key: "item_type", title: "Тип", value: (row) => row.item_type, filter: true, hidden: true },
     { key: "design_article", title: "Артикул КД", value: (row) => row.design_article ?? "", hidden: true },
     { key: "purpose", title: "Назначение (база)", value: (row) => row.purpose, hidden: true },
@@ -617,7 +618,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
       key: "quantity", title: "Кол-во", value: (row) => Number(row.quantity), render: (row) => quantityText(row.quantity),
       exportValue: (row) => commaValue(row.quantity), numeric: true,
     },
-    { key: "unit", title: "Ед.", value: (row) => row.unit, filter: true },
+    { key: "unit", title: "Ед.", value: (row) => row.unit, filter: true, width: 44 },
     // «Склад» visible by its short code (ЦАР / ЖУК); the address is in the tooltip, the window and «Склад (адрес)».
     {
       key: "delivery_point", title: "Склад", value: (row) => pointCode(row.delivery_point), filter: true,
@@ -626,11 +627,10 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     { key: "delivery_address", title: "Склад (адрес)", value: (row) => pointLabel(row.delivery_point ?? ""), hidden: true },
     { key: "category", title: "Категория", value: (row) => row.category, filter: true, hidden: true },
     { key: "quality_document", title: "Док. качества", value: (row) => row.quality_document ?? "", hidden: true },
-    // RQ-08: the priority follows the deadline. To fit 1536 px with «В закупку» in the row (RQ-13) it is under «Колонки»
-    // and in the request window; the deadline it follows stays in the list.
-    { key: "procurement_deadline", title: "Срок закупки", value: (row) => formatDate(row.procurement_deadline) },
+    // RQ-08: the deadline next to the priority that follows it, in both lists.
+    { key: "procurement_deadline", title: "Срок", hint: "Срок закупки", value: (row) => formatDate(row.procurement_deadline) },
     { key: "planned_date", title: "План. дата", value: (row) => formatDate(row.planned_date), hidden: true },
-    { key: "priority", title: "Приоритет", value: (row) => row.priority, filter: true, hidden: true },
+    { key: "priority", title: "Приоритет", value: (row) => row.priority, filter: true },
     { key: "link", title: "Ссылка", value: (row) => row.link ?? "", render: (row) => (row.link ? <a href={row.link} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>ссылка</a> : ""), hidden: true },
     { key: "price_with_vat", title: "Цена с НДС", value: (row) => row.price_with_vat ?? "", render: (row) => formatNumber(row.price_with_vat, { digits: 2, minDigits: 2 }), exportValue: (row) => commaValue(row.price_with_vat), numeric: true, hidden: true },
     { key: "line_sum", title: "Сумма заявки", value: (row) => row.line_sum ?? "", render: (row) => formatNumber(row.line_sum, { digits: 2, minDigits: 2 }), exportValue: (row) => commaValue(row.line_sum), numeric: true, hidden: true },
@@ -641,7 +641,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     { key: "buyer", title: "Закупщик", value: (row) => row.buyer ?? "" },
     { key: "supplier", title: "Поставщик", value: (row) => row.supplier ?? "", wrap: true, hidden: true },
     { key: "order_number", title: "№ заказа", value: (row) => row.order_number ?? "", hidden: true },
-    { key: "expected_arrival", title: "Ожид. дата", value: (row) => formatDate(row.expected_arrival) },
+    { key: "expected_arrival", title: "Ожид.", hint: "Ожидаемая дата поступления", value: (row) => formatDate(row.expected_arrival) },
     { key: "procurement_sum", title: "Сумма", value: (row) => row.procurement_sum ?? "", render: (row) => formatNumber(row.procurement_sum, { digits: 2, minDigits: 2 }), exportValue: (row) => commaValue(row.procurement_sum), numeric: true, hidden: true },
     // RQ-13: «В закупку» always visible in the row of a new request, not only under the mouse.
     { key: "actions", title: "", value: () => "", export: false, render: (row) => (row.status === "Новый" ? handoffButton(row) : null) },
@@ -867,7 +867,8 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
               rowKey={(row) => row.id}
               onRowClick={setOpenRow}
               rowTitle={(row) => (row.status === "Новый" ? "Открыть заявку — исправить или отозвать" : "Открыть заявку")}
-              storageKey="requests-mine"
+              // «-v2» (21.12.2026): a layout saved before kept «Склад» hidden and the old columns shown — it starts anew.
+              storageKey="requests-mine-v2"
               label="Мои заявки"
               exportName="Мои заявки"
               {...serverSearch}
@@ -881,7 +882,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
               rowKey={(row) => row.id}
               onRowClick={setOpenRow}
               rowTitle={() => "Открыть заявку"}
-              storageKey="requests-all"
+              storageKey="requests-all-v2"
               label="Заявки"
               exportName="Заявки"
               {...serverSearch}
@@ -904,7 +905,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
           )}
         </div>}
       </div>
-      {openRow && <RequestWindow row={openRow} schema={schema} canChange={canChange(openRow)} close={() => setOpenRow(null)} onChanged={requestChanged} />}
+      {openRow && <RequestWindow key={openRow.id} row={openRow} schema={schema} canChange={canChange(openRow)} close={() => setOpenRow(null)} onChanged={requestChanged} />}
     </section>
   );
 }

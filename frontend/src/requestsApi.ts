@@ -21,6 +21,8 @@ export interface RequestListRow extends RequestRow {
   version?: number;
   /** RQ-10: who filed it — the window offers «Сохранить»/«Отозвать» on one's own request. */
   initiator_id?: string;
+  /** RQ-10: why a withdrawn («Отменено» by its initiator) request was withdrawn. */
+  withdraw_reason?: string | null;
   /** «Повторно в закупку» would send this much now («150»); null — a repeat would buy what is already bought. */
   retransfer_quantity?: string | null;
   /** Why a repeat is refused, as the server says it. */
@@ -85,13 +87,15 @@ export const requestsListApi = {
     }),
   /** RQ-10: «Сохранить» in the request window — the whole line against the version the window was opened on. */
   update: (requestId: string, edit: RequestEditPayload) =>
-    api<RequestRow>(`/api/requests/${encodeURIComponent(requestId)}`, { method: "PUT", body: JSON.stringify(edit) }),
-  /** RQ-10: «Отозвать» — a «Новый» request becomes «Отменено». */
-  withdraw: (requestId: string, version: number) =>
-    api<RequestRow>(`/api/requests/${encodeURIComponent(requestId)}/withdraw`, {
+    api<RequestListRow>(`/api/requests/${encodeURIComponent(requestId)}`, { method: "PUT", body: JSON.stringify(edit) }),
+  /** RQ-10: «Отозвать» — a «Новый» request becomes «Отменено»; `reason` is required and kept in the journal. */
+  withdraw: (requestId: string, version: number, reason: string) =>
+    api<RequestListRow>(`/api/requests/${encodeURIComponent(requestId)}/withdraw`, {
       method: "POST",
-      body: JSON.stringify({ version }),
+      body: JSON.stringify({ version, reason }),
     }),
+  /** RQ-10: the request as stored now (the window's «Обновить и оставить мой ввод»). */
+  get: (requestId: string) => api<RequestListRow>(`/api/requests/${encodeURIComponent(requestId)}`),
   /** «Из расчёта» without Google: the pasted ЗКП range plus the project the operator chose. */
   importParse: (grid: Array<Array<string | null>>, project: string) =>
     api<CalcImportPreview>("/api/requests/import/parse", {
