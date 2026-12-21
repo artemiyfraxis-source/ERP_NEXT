@@ -27,8 +27,8 @@
 |---|---|---|
 | Мои заявки 1536 | ![](before/myrequests-1536.png) | ![](after/myrequests-1536.png) |
 | Мои заявки, планшет | ![](before/myrequests-tablet.png) | ![](after/myrequests-tablet.png) |
-| Заявки 1536 | ![](before/requests-1536.png) | ![](after/requests-1536.png) |
-| Заявки, планшет | ![](before/requests-tablet.png) | ![](after/requests-tablet.png) |
+| Заявки 1536 | ![](before/requests-1536.png) | ![](after/requests-all-1536.png) |
+| Заявки, планшет | ![](before/requests-tablet.png) | ![](after/requests-all-tablet.png) |
 | Из расчёта | ![](before/newrequest-calc-1536.png) | ![](after/newrequest-calc-1536.png) |
 | Окно «Новый» | — | ![](after/window-new-1536.png) ![](after/window-new-tablet.png) |
 | Окно в закупке | — | ![](after/window-work-1536.png) ![](after/window-work-tablet.png) |
@@ -62,3 +62,6 @@
 - Окно только для чтения — значения текстом, пустые не показаны, даты 23.11.2026; «Отозвать заявку» слева красным,
   «В закупку» и «Сохранить» справа; подтверждение отзыва — красная кнопка.
 - Отменённые и отозванные — в конце обоих списков.
+- Строки в одну строку (координатор, 22.12): «Статус» и «Приоритет» не переносятся (`white-space: nowrap`), переносится
+  только наименование (от 300 px). Место — «Срок закупки» ушёл в «Колонки» и окно: «Приоритет» сам говорит, насколько
+  просрочено («Просрочена на 29 дн.»). Сдвига вбок нет ни на 1536, ни на планшете, «В закупку» видна.

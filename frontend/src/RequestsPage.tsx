@@ -120,6 +120,9 @@ const TONE_CLASS: Record<Tone, string> = {
   success: "tone-ok", warning: "tone-warn", danger: "tone-danger", info: "tone-info", neutral: "tone-neutral",
 };
 
+/** «В закупке: готова к запросу», «Просрочена на 999 дн.» stay on one line; only «Наименование» wraps. */
+const ONE_LINE = { whiteSpace: "nowrap" } as const;
+
 /** Hover of a state: why a withdrawn request was withdrawn. */
 function stateTitle(row: RequestListRow): string | undefined {
   return row.withdraw_reason ? `Отозвана: ${row.withdraw_reason}` : undefined;
@@ -626,11 +629,12 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     // L21 (copy of production): one vocabulary — «Не передана в закупку» / «В закупке: не начата» / «Ждёт счёта» …,
     // never the server's «Новый» for two things (`requestStates`). A long state wraps inside its chip (1–2 lines).
     {
-      key: "stage", title: "Статус", value: (row) => requestStateText(row), filter: true, wrap: true, width: 96, maxWidth: 112,
+      // One line (coordinator on the copy of production: wrapped states made every row 48 px); the name gives the width.
+      key: "stage", title: "Статус", value: (row) => requestStateText(row), filter: true,
       render: (row) => (
         <span className="procurement-stages">
           {requestStates(row).map((state, index) => (
-            <span key={`${state.word}-${index}`} className={TONE_CLASS[state.tone]} title={stateTitle(row)}>{state.label}</span>
+            <span key={`${state.word}-${index}`} className={TONE_CLASS[state.tone]} style={ONE_LINE} title={stateTitle(row)}>{state.label}</span>
           ))}
         </span>
       ),
@@ -640,7 +644,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     { key: "created_at", title: "Дата запроса", value: (row) => formatDate(row.created_at), hidden: true },
     // L21: under «Колонки» in both lists so «Наименование» keeps ~320 px at 1536 (the window shows who filed it).
     { key: "initiator", title: "Инициатор", value: (row) => row.initiator, filter: true, hidden: true },
-    // The name takes the free width and keeps rows of a dense list to 1–2 lines.
+    // The name takes the free width and is the only column that wraps.
     { key: "name", title: "Наименование", value: (row) => row.name, wrap: true, grow: true, minWidth: 300 },
     { key: "item_type", title: "Тип", value: (row) => row.item_type, filter: true, hidden: true },
     { key: "design_article", title: "Артикул КД", value: (row) => row.design_article ?? "", hidden: true },
@@ -652,7 +656,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
       key: "quantity", title: "Кол-во", value: (row) => Number(row.quantity), render: (row) => quantityText(row.quantity),
       exportValue: (row) => commaValue(row.quantity), numeric: true,
     },
-    { key: "unit", title: "Ед.", value: (row) => row.unit, filter: true, width: 44 },
+    { key: "unit", title: "Ед.", value: (row) => row.unit, filter: true, width: 36 },
     // «Склад» visible by its short code (ЦАР / ЖУК); the address is in the tooltip, the window and «Склад (адрес)».
     {
       key: "delivery_point", title: "Склад", value: (row) => pointCode(row.delivery_point), filter: true,
@@ -661,17 +665,16 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
     { key: "delivery_address", title: "Склад (адрес)", value: (row) => pointLabel(row.delivery_point ?? ""), hidden: true },
     { key: "category", title: "Категория", value: (row) => row.category, filter: true, hidden: true },
     { key: "quality_document", title: "Док. качества", value: (row) => row.quality_document ?? "", hidden: true },
-    // RQ-08: the deadline next to the priority that follows it, in both lists.
-    { key: "procurement_deadline", title: "Срок", hint: "Срок закупки", value: (row) => formatDate(row.procurement_deadline) },
+    // RQ-08 / L21: «Приоритет» now says how late («Просрочена на 29 дн.»), so the date itself is under «Колонки» and in the
+    // window — the width goes to «Статус» and «Приоритет» on one line next to a 300 px name (copy of production, 22.12).
+    { key: "procurement_deadline", title: "Срок закупки", value: (row) => formatDate(row.procurement_deadline), hidden: true },
     { key: "planned_date", title: "План. дата", value: (row) => formatDate(row.planned_date), hidden: true },
     // L21: an old request is always «Очень срочно» — overdue says how late; a closed one has no priority.
     {
-      key: "priority", title: "Приоритет", value: (row) => requestPriority(row, today).label, filter: true, wrap: true, width: 88, maxWidth: 108,
+      key: "priority", title: "Приоритет", value: (row) => requestPriority(row, today).label, filter: true,
       render: (row) => {
         const priority = requestPriority(row, today);
-        // «Просрочена» / «на 23 дн.» — two short lines instead of one broken at «·»
-        const [word, days] = priority.label.split(" · ");
-        return priority.tone ? <span className={TONE_CLASS[priority.tone]}>{days ? <>{word}<br />на {days}</> : word}</span> : priority.label;
+        return <span className={priority.tone ? TONE_CLASS[priority.tone] : undefined} style={ONE_LINE}>{priority.label}</span>;
       },
     },
     { key: "link", title: "Ссылка", value: (row) => row.link ?? "", render: (row) => (row.link ? <a href={row.link} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>ссылка</a> : ""), hidden: true },

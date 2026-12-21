@@ -254,7 +254,7 @@ describe("request lists", () => {
     expect(screen.getByText("1,5")).toBeInTheDocument();
     expect(screen.getByText("0,000001")).toBeInTheDocument();
     expect(screen.queryByText("1.5 м")).not.toBeInTheDocument();
-    for (const title of ["№", "Ед.", "Склад", "Срок", "Приоритет", "Ожид. поставка"]) {
+    for (const title of ["№", "Проект", "Ед.", "Склад", "Приоритет", "Ожид. поставка"]) {
       expect(screen.getByRole("columnheader", { name: title })).toBeInTheDocument();
     }
     expect(screen.queryByRole("columnheader", { name: "Тип" })).not.toBeInTheDocument();
@@ -332,7 +332,7 @@ describe("request lists", () => {
   it("priority: overdue says how late, a closed request has none, otherwise the live priority", () => {
     const today = new Date(2026, 11, 22);
     const base = { status: "В работе", stage: "Жду счет", priority: "Очень срочно" };
-    expect(requestPriority({ ...base, procurement_deadline: "2026-12-10" }, today)).toEqual({ label: "Просрочена · 12 дн.", tone: "danger" });
+    expect(requestPriority({ ...base, procurement_deadline: "2026-12-10" }, today)).toEqual({ label: "Просрочена на 12 дн.", tone: "danger" });
     expect(requestPriority({ ...base, procurement_deadline: "2026-12-22" }, today)).toEqual({ label: "Очень срочно", tone: null });
     expect(requestPriority({ ...base, stage: "Готово", procurement_deadline: "2026-01-01" }, today).label).toBe("—");
     expect(requestPriority({ ...base, status: "Отменено", stage: "Отменено", procurement_deadline: "2026-01-01" }, today).label).toBe("—");
@@ -374,5 +374,16 @@ describe("request lists", () => {
     fireEvent.click(screen.getByRole("button", { name: "В закупку" }));
     await waitFor(() => expect(handOver).toHaveBeenCalledWith(expect.objectContaining({ id: "r-1" })));
     expect(close).toHaveBeenCalled();
+  });
+
+  it("«Статус» and «Приоритет» never wrap — only the name does (rows stay one line on real data)", async () => {
+    mine([{ ...row, status: "В работе", stage: "Готов к запросу", procurement_deadline: "2020-01-01" }, row]);
+    render(<RequestsPage principal={principal} view="mine" />);
+    const ready = (await screen.findAllByText("В закупке: готова к запросу")).find((element) => element.closest("td"));
+    const waiting = screen.getAllByText("Не передана в закупку").find((element) => element.closest("td"));
+    const late = screen.getAllByText(/^Просрочена на \d+ дн\.$/).find((element) => element.closest("td"));
+    for (const cell of [ready, waiting, late]) expect(cell).toHaveStyle({ whiteSpace: "nowrap" });
+    expect(late).toHaveClass("tone-danger");
+    expect(screen.getAllByText(row.name)[0]).not.toHaveStyle({ whiteSpace: "nowrap" });
   });
 });

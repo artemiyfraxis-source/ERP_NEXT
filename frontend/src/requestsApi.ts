@@ -189,7 +189,7 @@ export function requestClosed(row: StateRow): boolean {
 
 const DAY = 86_400_000;
 
-/** Priority as a person needs it: none for a closed request; «Просрочена · N дн.» once the deadline has passed (the
+/** Priority as a person needs it: none for a closed request; «Просрочена на N дн.» once the deadline has passed (the
     stored priority of an old request is always «Очень срочно» — it says nothing); else the live priority. */
 export function requestPriority(row: StateRow & Pick<RequestListRow, "priority" | "procurement_deadline">, today = new Date()):
   { label: string; tone: Tone | null } {
@@ -200,7 +200,7 @@ export function requestPriority(row: StateRow & Pick<RequestListRow, "priority" 
     const due = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
     const now = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
     const late = Math.round((now - due) / DAY);
-    if (late > 0) return { label: `Просрочена · ${late} дн.`, tone: "danger" };
+    if (late > 0) return { label: `Просрочена на ${late} дн.`, tone: "danger" };
   }
   return { label: row.priority || "—", tone: null };
 }

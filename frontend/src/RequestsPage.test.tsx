@@ -216,16 +216,17 @@ describe("RequestsPage", () => {
     expect(screen.getByText("—")).toBeInTheDocument();
   });
 
-  it("«Мои заявки» show the deadline («Срок») next to the priority that follows it (RQ-08)", async () => {
+  it("«Мои заявки» show the priority; the deadline it follows is in the window (RQ-08, L21)", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({
       requests: [{ ...row, priority: "Очень срочно", procurement_deadline: "2999-12-21" }], total: 1,
     }));
 
     render(<RequestsPage principal={principal} view="mine" />);
-    expect(await screen.findByText("21.12.2999")).toBeInTheDocument();
-    expect(screen.getByRole("columnheader", { name: /^Срок/ })).toBeInTheDocument();
+    expect((await screen.findAllByText("Очень срочно")).length).toBeGreaterThan(0);
     expect(screen.getByRole("columnheader", { name: /Приоритет/ })).toBeInTheDocument();
-    expect(screen.getAllByText("Очень срочно").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("columnheader", { name: /^Срок/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Разъём"));
+    expect(within(await screen.findByRole("dialog")).getByText("21.12.2999")).toBeInTheDocument();
   });
 
   it("keeps view-only users read-only and hides the hand-off to procurement", async () => {
