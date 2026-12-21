@@ -3,11 +3,12 @@ import { failureText, shippingApi, type ItemAddressee, type ProjectAddressee, ty
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
 import { stageLabel, type DispatchStage } from "./dispatchStage";
 import { actShares, dataRows, type DataRow } from "./dispatchPositionRows";
-import { isPickupShipment, needsTrack, shipmentCarrierText, termsText } from "./carriers";
+import { isPickupShipment, needsTrack, termsText } from "./carriers";
 import { formatDay, formatNumber, NBSP } from "./format";
 import { kbKey, num } from "./intakeStages";
 import { shortOrgName } from "./orgName";
 import { PageWindow } from "./PageWindow";
+import { trackWarning } from "./phone";
 import { readiness } from "./shippingCells";
 import { intakeApi, type IntakeRow } from "./productionIntakeApi";
 import { useCanPrint } from "./rights";
@@ -134,7 +135,7 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
   };
   const link = (row: DataRow) => `${row.project} ${row.item_index}`;
   const ALL: DataColumn<DataRow>[] = [
-    { key: "action", title: "Действие", value: () => "", width: 104,
+    { key: "open", title: "Действие", value: () => "", width: 104,
       render: (row) => <button type="button" className="secondary small" aria-label={`Открыть ${link(row)}`}
         onClick={(event) => {
           event.stopPropagation();
@@ -156,9 +157,10 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
         return forecast ? <span className={forecast.late ? "tone-danger" : undefined}>{formatDay(forecast.ready)}</span> : empty; } },
     { key: "terms", title: "Доставка", hint: "Способ доставки", value: (row) => pickupOf(row) ? "Самовывоз" : termsText(deliveryOf(row).terms), width: 92,
       render: (row) => field(pickupOf(row) ? "Самовывоз" : termsText(deliveryOf(row).terms)) },
-    { key: "carrier", title: "ТК", value: (row) => shipmentCarrierText(deliveryOf(row)), width: 104, render: (row) => pickupOf(row) ? empty : field(deliveryOf(row).carrier) },
+    { key: "carrier", title: "ТК", value: (row) => pickupOf(row) ? "" : (deliveryOf(row).carrier ?? "").trim(), width: 104, render: (row) => pickupOf(row) ? empty : field(deliveryOf(row).carrier) },
     { key: "track", title: "Трек", value: (row) => row.shipment?.track_number, width: 112,
-      render: (row) => field(row.shipment?.track_number, Boolean(row.shipment && needsTrack(row.shipment))) },
+      render: (row) => { const warning = trackWarning(row.shipment?.track_number ?? "");
+        return <>{field(row.shipment?.track_number, Boolean(row.shipment && needsTrack(row.shipment)))}{warning && <small className="tone-warn" title={warning}> проверьте трек</small>}</>; } },
     { key: "receiver", title: "Организация", value: (row) => deliveryOf(row).receiver, width: 120,
       render: (row) => { const data = deliveryOf(row); const full = [data.receiver, data.contact, pickupOf(row) ? "самовывоз" : data.shipping_point].filter(Boolean).join(" · ");
         return <span className="pos-clip" title={full || undefined}>{typeof field(data.receiver) === "string" ? shortOrgName(data.receiver) : field(data.receiver)}</span>; } },
@@ -192,8 +194,8 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
       render: (row) => trackGaps(row) ? <span className="tone-warn">{trackGaps(row)}</span> : null },
   ];
   const HIDDEN = new Set(["customer", "address", "dn", "phone", "upd", "contact", "updDate", "updFile", "sequence", "shipmentStatus", "ordered", "launched", "rest", "grn", "createdAt", "shippedAt", "trackGaps"]);
-  // «Действие» — кнопка, не данные: в Excel её нет и когда она видна.
-  const columns = ALL.map((column) => ({ ...column, hidden: HIDDEN.has(column.key), export: column.key !== "action",
+  // «Действие» (ключ «open» — новый, его нет в сохранённых порядках колонок: у кого они есть, кнопка встаёт первой) — кнопка, не данные: в Excel её нет и когда она видна.
+  const columns = ALL.map((column) => ({ ...column, hidden: HIDDEN.has(column.key), export: column.key !== "open",
     render: column.render ?? ((row: DataRow) => cellContent(column, column.value(row))) }));
 
   return <PageWindow label="Все позиции" close={close} size="table" dismissable>

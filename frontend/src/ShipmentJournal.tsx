@@ -1,7 +1,7 @@
 import { shipmentTitle } from "./shipmentTitle";
 import { useMemo, useState, type ReactNode } from "react";
 import { failureText, shippingApi, type Shipment } from "./api";
-import { isPickupShipment, needsTrack, shipmentCarrierText, termsText } from "./carriers";
+import { isPickupShipment, needsTrack, termsText } from "./carriers";
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
 import { lineGrns } from "./dispatchPositionRows";
 import { formatDay, formatNumber, formatQty } from "./format";
@@ -152,7 +152,7 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
       exportValue: (row) => serverDay(row.shipment.packed_at) },
     { key: "terms", title: "Способ доставки", value: (row) => pickup(row) ? "Самовывоз" : termsText(row.shipment.terms), filter: true, width: 144,
       render: (row) => field(pickup(row) ? "Самовывоз" : termsText(row.shipment.terms)) },
-    { key: "carrier", title: "ТК", value: (row) => shipmentCarrierText(row.shipment), filter: true, width: 136,
+    { key: "carrier", title: "ТК", value: (row) => pickup(row) ? "" : (row.shipment.carrier ?? "").trim(), filter: true, width: 136,
       render: (row) => pickup(row) ? <span className="muted">—</span> : field(row.shipment.carrier) },
     { key: "trackGaps", title: "Ждём для трека", value: extraGaps, width: 200, wrap: true, maxWidth: 280,
       render: (row) => extraGaps(row) ? <span className="tone-warn">{extraGaps(row)}</span> : null },

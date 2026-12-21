@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { ApiError, failureText, shippingApi } from "./api";
+import { ApiError, failureText, shippingApi, shippingFailureText } from "./api";
 import { CARRIERS, isPickupShipment, needsTrack, termsText } from "./carriers";
 import { EditSection } from "./EditSection";
 import { formatDay } from "./format";
@@ -69,9 +69,9 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
       if (conflicted(cause)) { await onConflict(); throw new Error(CONFLICT_TEXT); }
       if (reason instanceof PartialSaveError) {
         if (reason.saved) onShipment(reason.shipment);
-        throw new Error(failureText(reason.cause, "Не удалось сохранить отправку") + (reason.saved ? " Часть полей сохранена." : ""));
+        throw new Error(shippingFailureText(reason.cause, "Не удалось сохранить отправку") + (reason.saved ? " Часть полей сохранена." : ""));
       }
-      throw new Error(failureText(reason, "Не удалось сохранить отправку"));
+      throw new Error(shippingFailureText(reason, "Не удалось сохранить отправку"));
     }
   };
   const one = (key: DraftKey) => (value: string) => save({ [key]: value });
@@ -174,7 +174,7 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
       <EditSection scope={shipment.id} title="Получатель" editable={any(recipientKeys)} values={values(recipientKeys)} onSave={save} extra={historyButton}>
         <div className="intake-fields">
           {field("contact", "Получатель", { maxLength: 255 })}
-          {field("phone", "Телефон", { kind: "tel", maxLength: 255, after: (shipment.phone ?? "").trim() ? <CopyButton text={shipment.phone.trim()} label="телефон" /> : null })}
+          {field("phone", "Телефон", { kind: "tel", maxLength: 128, after: (shipment.phone ?? "").trim() ? <CopyButton text={shipment.phone.trim()} label="телефон" /> : null })}
           {field("shipping_point", "Адрес", { wide: true, maxLength: 1000, display: pickup ? <span className="muted">самовывоз</span> : undefined,
             after: !pickup && (shipment.shipping_point ?? "").trim() ? <CopyButton text={shipment.shipping_point.trim()} label="адрес" /> : null })}
         </div>

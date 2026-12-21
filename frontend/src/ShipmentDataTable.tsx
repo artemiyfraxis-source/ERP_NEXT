@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, failureText, shippingApi } from "./api";
+import { ApiError, failureText, shippingApi, shippingFailureText } from "./api";
 import { CARRIERS, isPickupShipment, needsTrack, shipmentCarrierText, termsText } from "./carriers";
 import { formatDay } from "./format";
 import { shortOrgName } from "./orgName";
@@ -115,7 +115,7 @@ interface Field {
 const FIELDS: Field[] = [
   { key: "receiver", title: "Организация", draft: "receiver", kind: "text", dash: DASH, maxLength: 512 },
   { key: "contact", title: "Получатель", draft: "contact", kind: "text", dash: DASH, maxLength: 255 },
-  { key: "phone", title: "Телефон", draft: "phone", kind: "tel", dash: DASH, maxLength: 255 },
+  { key: "phone", title: "Телефон", draft: "phone", kind: "tel", dash: DASH, maxLength: 128 },
   { key: "shipping_point", title: "Адрес доставки", head: "Адрес", draft: "shipping_point", kind: "text", dash: DASH, maxLength: 1000 },
   { key: "terms", title: "Способ доставки", head: "Доставка", draft: "terms", kind: "select", options: TERMS_OPTIONS },
   { key: "carrier", title: "ТК", draft: "carrier", kind: "select", options: CARRIER_OPTIONS },
@@ -195,7 +195,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     const cause = reason instanceof PartialSaveError ? reason.cause : reason;
     if (cause instanceof ApiError && cause.status === 409) { await reload(); throw new Error(CONFLICT_TEXT); }
     if (reason instanceof PartialSaveError && reason.saved) { setLocal((current) => ({ ...current, [reason.shipment.id]: reason.shipment })); setKept((current) => ({ ...current, [reason.shipment.id]: true })); }
-    throw new Error(failureText(cause, "Не удалось сохранить отправку"));
+    throw new Error(shippingFailureText(cause, "Не удалось сохранить отправку"));
   };
   const save = async (shipment: DispatchShipment, field: Field, value: string) => {
     setError("");

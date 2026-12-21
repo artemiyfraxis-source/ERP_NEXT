@@ -208,3 +208,8 @@ it("«просрочена» считается по дню цеха: в 22:30 U
   expect(overdue({ ...shipment, deadline: "2026-12-10", status: "Новая" })).toBe(true);
   expect(overdue({ ...shipment, deadline: "2026-12-11", status: "Новая" })).toBe(false);
 });
+
+it("карточка отправки переносит null в ТК, адресе и треке", () => {
+  const nulls = { ...gappy, carrier: null, shipping_point: null, track_number: null } as unknown as DispatchShipment;
+  expect(() => render(<Card value={nulls} full />)).not.toThrow();
+});

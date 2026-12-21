@@ -127,3 +127,34 @@ describe("показ в «Все позиции»", () => {
     expect(chip).toHaveAttribute("aria-pressed", "true");
   });
 });
+
+describe("«Все позиции»: Excel и трек", () => {
+  it("в Excel — и скрытые по умолчанию колонки; ТК пустой у самовывоза и у строки без ТК, а не «—»", async () => {
+    let blob: Blob | undefined;
+    vi.spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:positions"; });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    const pickup = shipment({ id: "s5", terms: "САМОВЫВОЗ", carrier: "", pl_number: "PL1-1", lines: [{ id: "l5", good_id: "g5", project: "601К.1", item_index: "КБ1", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: "" }] });
+    const bare = shipment({ id: "s6", terms: "ДОСТАВКА ТК", carrier: "", pl_number: "PL2-1", lines: [{ id: "l6", good_id: "g6", project: "602К.1", item_index: "КБ1", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: "" }] });
+    render(<IntakePositionsWindow {...props({ shipments: [pickup, bare], intake: [] })} />);
+    expect(screen.queryByRole("columnheader", { name: "Адрес" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+    const text = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer());
+    const [header, ...records] = text.trim().split("\r\n").map((line) => line.split("\t"));
+    for (const title of ["Заказчик", "Адрес", "Телефон", "DN", "УПД"]) expect(header, title).toContain(title);
+    for (const kb of ["601К.1", "602К.1"]) {
+      const record = records.find((line) => line[header.indexOf("Проект")] === kb)!;
+      expect(record[header.indexOf("ТК")], kb).toBe("");
+    }
+  });
+  it("трек 0000 помечен «проверьте трек»", () => {
+    const short = shipment({ id: "s7", terms: "ДОСТАВКА ТК", carrier: "СДЭК", track_number: "0000", pl_number: "PL3-1", lines: [{ id: "l7", good_id: "g7", project: "603К.1", item_index: "КБ1", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: "" }] });
+    render(<IntakePositionsWindow {...props({ shipments: [short], intake: [] })} />);
+    expect(screen.getByRole("button", { name: "Открыть 603К.1 КБ1" }).closest("tr")).toHaveTextContent("проверьте трек");
+  });
+  it("кнопка «Изменить» — первая колонка и при сохранённом порядке колонок без неё", () => {
+    window.localStorage.setItem("intake-positions:v1", JSON.stringify({ order: ["project", "kb", "name", "action"] }));
+    render(<IntakePositionsWindow {...props()} />);
+    expect(screen.getAllByRole("columnheader")[0]).toHaveTextContent("Действие");
+  });
+});

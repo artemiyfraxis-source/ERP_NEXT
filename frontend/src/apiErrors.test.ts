@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { validationText } from "./api";
+import { ApiError, shippingFailureText, validationText } from "./api";
 
 /* Отказ проверки полей (422 Pydantic) — словами, не «HTTP 422» (владелец 04.12.2026, рабочее место ВАЦ). */
 it("words a Pydantic 422 by field and type; the server's own «Value error» text is kept", () => {
@@ -13,8 +13,11 @@ it("words a Pydantic 422 by field and type; the server's own «Value error» tex
   expect(validationText([])).toBe("");
 });
 
-it("names shipment fields in Russian; extra labels override", () => {
+it("the general parser keeps the field name as sent; shipping screens name it in Russian", () => {
   const item = { loc: ["body", "contact"], type: "string_too_long", msg: "x", ctx: { max_length: 255 } };
-  expect(validationText([item])).toBe("Сервер не принял запрос: поле «Получатель» — не длиннее 255 знаков");
+  expect(validationText([item])).toBe("Сервер не принял запрос: поле «contact» — не длиннее 255 знаков");
   expect(validationText([item], { contact: "Контакт" })).toContain("«Контакт»");
+  const refusal = new ApiError("x", 422, [item]);
+  expect(shippingFailureText(refusal, "не удалось")).toBe("Сервер не принял запрос: поле «Получатель» — не длиннее 255 знаков");
+  expect(shippingFailureText(new ApiError("Отгрузка закрыта", 409), "не удалось")).toBe("Отгрузка закрыта");
 });
