@@ -8,6 +8,8 @@ import { statusLabel, statusTone, type Tone } from "./statusTone";
 import { ColumnChooserMenu } from "./WarehouseColumns";
 import { loadPersonalViews, savePersonalView } from "./personalViews";
 import { projectColor } from "./projectColor";
+import { cellSource, hasCard, lateWords, overdueWork } from "./planSheetApi";
+import { UNSAVED_QUESTION } from "./ProjectWindow";
 export { projectColor } from "./projectColor";
 
 /* Лист цеха «ЗАГРУЗ» в ERP (владелец 04.10: «тут вот такое представление я хочу»): строка — проект, слева
@@ -329,9 +331,24 @@ export function columnTitle(column: Pick<Column, "name" | "hint">) {
 }
 
 /** Показанные колонки, их ширины и отступы слева для закрепления. */
-interface Layout { columns: Column[]; widths: number[]; lefts: number[]; width: number; hidden: Set<ColumnKey> }
+interface Layout { columns: Column[]; widths: number[]; lefts: number[]; width: number; hidden: Set<ColumnKey>; frozenCount: number; frozenWidth: number }
 
-function sheetLayout(hidden: ColumnKey[], order: ColumnKey[], coarse: boolean, statusWidth: number): Layout {
+/** Всегда закреплены: по ним строку узнают при любой прокрутке. */
+const CORE_FROZEN: ColumnKey[] = ["project", "customer", "status"];
+/** Остальные закреплённые колонки занимают не больше этой доли ширины листа — иначе календарь уезжает за них. */
+export const FROZEN_SHARE = 0.55;
+/** Меньше стольких дней календаря рядом с закреплённой частью не оставляем: иначе закреплён один «Проект». */
+export const MIN_CALENDAR_DAYS = 7;
+
+/** Закреплена ли колонка с индексом `index`: нет — она прокручивается вместе с календарём. */
+function isFrozen(layout: Pick<Layout, "frozenCount">, index: number) {
+  return index < layout.frozenCount;
+}
+
+/** Показанные колонки по порядку; закрепляется начало ряда: «Проект», «Заказчик», «Статус» и подряд идущие колонки,
+ *  пока они помещаются в долю `FROZEN_SHARE` листа шириной `available` (0 — ширина неизвестна, закреплены все). Остальные
+ *  идут перед календарём и прокручиваются с ним: сохранённый выбор «все колонки» не закрывает календарь на малом экране. */
+export function sheetLayout(hidden: ColumnKey[], order: ColumnKey[], coarse: boolean, statusWidth: number, available = 0, dayWidth = 0): Layout {
   const columns = order.map((key) => COLUMNS.find((column) => column.key === key)!).filter((column) => !hidden.includes(column.key));
   const lefts: number[] = [];
   const widths: number[] = [];
@@ -341,7 +358,41 @@ function sheetLayout(hidden: ColumnKey[], order: ColumnKey[], coarse: boolean, s
     widths.push(columnWidth(column, coarse, statusWidth));
     width += widths[widths.length - 1];
   }
-  return { columns, widths, lefts, width, hidden: new Set(hidden) };
+  let frozenCount = columns.length;
+  if (available > 0) {
+    const limit = available * FROZEN_SHARE;
+    let fit = 0;
+    while (fit < columns.length && lefts[fit] + widths[fit] <= limit) fit += 1;
+    const core = columns.reduce((last, column, index) => CORE_FROZEN.includes(column.key) ? index + 1 : last, 0);
+    frozenCount = Math.max(fit, core);
+    // Лист так узок, что рядом с «Проектом», «Заказчиком» и «Статусом» не уместить и недели календаря: закреплён только «Проект».
+    if (available - lefts[Math.min(frozenCount, columns.length) - 1] - widths[Math.min(frozenCount, columns.length) - 1] < MIN_CALENDAR_DAYS * (dayWidth || 16)) {
+      frozenCount = Math.max(1, columns.findIndex((column) => column.key === "project") + 1);
+    }
+  }
+  return { columns, widths, lefts, width, hidden: new Set(hidden), frozenCount, frozenWidth: frozenCount < columns.length ? lefts[frozenCount] : width };
+}
+
+/** Сколько не закреплённых колонок целиком или частично ушло под закреплённую часть при сдвиге листа `scrollLeft`. */
+export function columnsOutOfView(layout: Pick<Layout, "columns" | "lefts" | "frozenCount" | "frozenWidth">, scrollLeft: number) {
+  const edge = scrollLeft + layout.frozenWidth;
+  let count = 0;
+  for (let index = layout.frozenCount; index < layout.columns.length; index += 1) if (layout.lefts[index] < edge - 1) count += 1;
+  return count;
+}
+
+/** Где стоят метки: в полосе над листом, от края закреплённой части, но целиком в видимой ширине листа. */
+export function hintsLeft(frozenWidth: number, available: number) {
+  const wanted = frozenWidth + 8;
+  return available > 0 ? Math.max(8, Math.min(wanted, available - HINTS_WIDTH)) : wanted;
+}
+const HINTS_WIDTH = 190;
+
+/** «1 колонка», «2 колонки», «5 колонок». */
+export function columnsWord(count: number) {
+  const last = count % 10;
+  const word = count % 100 >= 11 && count % 100 <= 14 ? "колонок" : last === 1 ? "колонка" : last >= 2 && last <= 4 ? "колонки" : "колонок";
+  return `${count} ${word}`;
 }
 
 type Editing = { project: string; field: string; top: number; left: number };
@@ -405,7 +456,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     statusWidth = statusColumnWidth(rows, marksOf(hidden));
     if (statusWidth !== bare) hidden = autoHiddenColumns(space.available, space.day, coarse, statusWidth, minVisible);
   }
-  const layout = useMemo(() => sheetLayout(hidden, columns.order, coarse, statusWidth), [hidden.join(","), columns.order, coarse, statusWidth]); // eslint-disable-line react-hooks/exhaustive-deps
+  const layout = useMemo(() => sheetLayout(hidden, columns.order, coarse, statusWidth, space.available, space.day), [hidden.join(","), columns.order, coarse, statusWidth, space.available, space.day]); // eslint-disable-line react-hooks/exhaustive-deps
   const units = scale === "week" ? weeks.length : days.length;
 
   useEffect(() => {
@@ -437,26 +488,65 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     return () => observer.disconnect();
   }, [scale]);
 
+  // Сдвиг листа, при котором сегодня — третья колонка справа от закреплённых (неделя — вторая). Не закреплённые
+  // колонки лежат между закреплёнными и календарём: сдвиг начинается после них.
+  function todayScroll() {
+    const width = wrapRef.current?.querySelector<HTMLElement>("th.zg-day-head")?.getBoundingClientRect().width ?? 0;
+    return layout.width - layout.frozenWidth + (scale === "week"
+      ? todayScrollLeft(weeks.map((week) => ({ iso: week.days.some((day) => day.iso === today) ? today : week.iso })), today, width, 1)
+      : todayScrollLeft(days, today, width));
+  }
+
+  // Что скрыто за краем закреплённой части: колонки слева и календарь справа — метки у края напоминают, что они есть.
+  const [hints, setHints] = useState({ columns: 0, calendar: false });
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  function measureHints() {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const now = layoutRef.current;
+    const columns = columnsOutOfView(now, wrap.scrollLeft);
+    const calendar = now.frozenCount < now.columns.length && now.width + 24 > wrap.scrollLeft + wrap.clientWidth;
+    setHints((current) => current.columns === columns && current.calendar === calendar ? current : { columns, calendar });
+  }
+
   // При открытии календарь стоит на сегодня: оно третьей колонкой справа от закреплённых (неделя — второй).
   useLayoutEffect(() => {
     const wrap = wrapRef.current;
-    const width = wrap?.querySelector<HTMLElement>("th.zg-day-head")?.getBoundingClientRect().width ?? 0;
     if (!wrap) return;
-    wrap.scrollLeft = scale === "week"
-      ? todayScrollLeft(weeks.map((week) => ({ iso: week.days.some((day) => day.iso === today) ? today : week.iso })), today, width, 1)
-      : todayScrollLeft(days, today, width);
-  }, [from, to, today, scale]); // eslint-disable-line react-hooks/exhaustive-deps
+    wrap.scrollLeft = todayScroll();
+    measureHints();
+  }, [from, to, today, scale, space.available > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(measureHints, [layout, units]); // eslint-disable-line react-hooks/exhaustive-deps // eslint-disable-line react-hooks/exhaustive-deps
 
   // Ячейка, открывшая окно правки: закрыли окно (Esc, ✕, щелчок мимо, запись) — фокус возвращается на неё, а не на страницу.
   const opener = useRef<HTMLElement | null>(null);
+  // Набранное в окне правки не пропадает молча: Esc, ✕ и щелчок мимо с изменениями сначала спрашивают.
+  const dirty = useRef(false);
+  const [asking, setAsking] = useState(false);
   function closeEditor() {
+    dirty.current = false;
+    setAsking(false);
     setEditing(null);
     const cell = opener.current;
     opener.current = null;
     if (cell?.isConnected) cell.focus({ preventScroll: true });
   }
-  const closeRef = useRef(closeEditor);
-  closeRef.current = closeEditor;
+  const popRef = useRef<HTMLDivElement>(null);
+  /** «Вернуться» в вопросе о несохранённом: фокус — в поле окна, каретка в конце набранного. */
+  function returnToEditor() {
+    setAsking(false);
+    const field = popRef.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>("textarea, input:not([type=checkbox])");
+    if (!field) return;
+    field.focus();
+    if (field.type !== "date") field.setSelectionRange(field.value.length, field.value.length);
+  }
+  function leaveEditor() {
+    if (!dirty.current) { closeEditor(); return; }
+    setAsking((value) => !value);
+  }
+  const closeRef = useRef(leaveEditor);
+  closeRef.current = leaveEditor;
 
   useEffect(() => {
     if (!editing) return;
@@ -469,6 +559,8 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   function open(cell: HTMLElement, project: string, field: string) {
     if (!canEdit) return;
     opener.current = cell;
+    dirty.current = false;
+    setAsking(false);
     const rect = cell.getBoundingClientRect();
     setEditing({
       project, field, top: Math.min(rect.bottom + 2, window.innerHeight - 260),
@@ -482,9 +574,12 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   }
 
   /** Запись из окна правки: окно закрывается только после успеха; отказ сервера окно показывает у себя. */
+  // Ссылка, а не `busy`: второе нажатие в том же такте видит старое состояние, ссылка — уже занятую запись.
+  const saving = useRef(false);
   async function saveFromEditor(write: () => Promise<void>) {
-    if (busy) throw new Error("Идёт предыдущая запись — повторите через секунду.");
-    await write();
+    if (busy || saving.current) throw new Error(BUSY_TEXT);
+    saving.current = true;
+    try { await write(); } finally { saving.current = false; }
     closeEditor();
   }
 
@@ -550,6 +645,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         <span role="listitem" title="Количество запуска в штуках — на первом рабочем дне полосы"><i className="zg-key-qty">12</i>запуск, шт</span>
         <span role="listitem" title="День прихода комплектующих"><i className="zg-key-arrival" />приход</span>
         <span role="listitem" title="Дедлайн проекта — красная черта в конце дня"><i className="zg-key-deadline" />дедлайн</span>
+        <span role="listitem" title="Работа проекта, плановый срок которой прошёл: метка на сегодняшнем дне"><i className="zg-key-overdue">!</i>просрочено</span>
         {scale === "day" && <span role="listitem" title="Выходной или праздник цеха"><i className="zg-key-off" />выходной</span>}
         <span role="listitem" title={scale === "day" ? "Сегодняшний день" : "Текущая неделя"}><i className="zg-key-today" />{scale === "day" ? "сегодня" : "эта неделя"}</span>
         <span role="listitem" title="Значение поставлено вручную поверх расчёта ERP"><i className="zg-key-manual" />вручную</span>
@@ -558,6 +654,8 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
       <ColumnChooserMenu keys={columns.order} hidden={hidden} requiredKey="project" fixedKey="project"
         titleOf={(key) => {
           const name = COLUMNS.find((column) => column.key === key)!.name;
+          const at = layout.columns.findIndex((column) => column.key === key);
+          if (at >= 0 && !isFrozen(layout, at)) return `${name} · не закреплена — не помещается`;
           return key === "kit_checked" || key === "test_sb" ? `${name} · ручная отметка`
             : key === "tc_ready" || key === "kit_picked" ? `${name} · также в статусе` : name;
         }}
@@ -565,9 +663,16 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         onMove={(key, step) => { const target = columns.order[columns.order.indexOf(key) + step]; if (target) moveColumn(key, target); }}
         onDrop={moveColumn} onReset={() => choose(defaultColumns())} resetLabel="По ширине экрана" />
     </div>
-    <div ref={wrapRef} className={`zg-wrap${shown ? "" : " zg-wrap-empty"}`}>
+    <div className="zg-wrap-box">
+    {shown > 0 && layout.frozenCount < layout.columns.length && <div className="zg-hints-row"><div className="zg-hints" style={{ left: hintsLeft(layout.frozenWidth, space.available) }}>
+      {hints.columns > 0 && <button type="button" className="zg-hint" title={`Левее скрыто: ${columnsWord(hints.columns)} листа — нажмите, чтобы показать`}
+        onClick={() => { if (wrapRef.current) wrapRef.current.scrollLeft = 0; }}>‹ {columnsWord(hints.columns)}</button>}
+      {hints.calendar && <button type="button" className="zg-hint" title="Календарь правее — нажмите, чтобы вернуть сегодняшний день"
+        onClick={() => { if (wrapRef.current) wrapRef.current.scrollLeft = todayScroll(); }}>календарь ›</button>}
+    </div></div>}
+    <div ref={wrapRef} onScroll={measureHints} className={`zg-wrap${shown ? "" : " zg-wrap-empty"}`}>
       <table className={`zg-table${scale === "week" ? " zg-weeks" : ""}`} aria-label="Загрузка цеха по проектам"
-        style={{ width: `calc(${layout.width}px + ${units} * var(${scale === "week" ? "--zg-week" : "--zg-day"}))`, "--zg-frozen": `${layout.width}px` } as CSSProperties}>
+        style={{ width: `calc(${layout.width}px + ${units} * var(${scale === "week" ? "--zg-week" : "--zg-day"}))`, "--zg-frozen": `${layout.frozenWidth}px` } as CSSProperties}>
         <colgroup>
           {layout.columns.map((column, index) => <col key={column.key} style={{ width: layout.widths[index] }} />)}
           {scale === "week"
@@ -603,14 +708,26 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         </tbody>
       </table>
     </div>
+    </div>
     {editing && row && <>
-      <div className="zg-scrim" onClick={closeEditor} />
-      <div className="zg-pop" role="dialog" aria-label={`Правка: ${editing.project}`} style={{ top: editing.top, left: editing.left }}>
+      <div className="zg-scrim" onClick={leaveEditor} />
+      <div ref={popRef} className="zg-pop" role="dialog" aria-label={`Правка: ${editing.project}`} style={{ top: editing.top, left: editing.left }}>
         <SheetEditor key={`${editing.project}:${editing.field}`} row={row} field={editing.field} busy={busy} today={today} arrivalValues={arrivalValues}
           save={(field, value, text = "") => saveFromEditor(() => onMark({ project: row.project, field, value, text }, true))}
           saveDeadline={(value) => saveFromEditor(() => onDeadline(row.project, value, true))}
-          removeDeadline={async () => { if (busy) throw new Error("Идёт предыдущая запись — повторите через секунду."); await onDeadline(row.project, null, true); }}
-          close={closeEditor} />
+          removeDeadline={async () => {
+            if (busy || saving.current) throw new Error(BUSY_TEXT);
+            saving.current = true;
+            try { await onDeadline(row.project, null, true); } finally { saving.current = false; }
+          }}
+          dirty={dirty} close={leaveEditor} />
+        {asking && <div className="zg-pop-ask" role="alert">
+          <span>{UNSAVED_QUESTION}</span>
+          <span className="zg-pop-acts">
+            <button type="button" className="secondary small" autoFocus onClick={returnToEditor}>Вернуться</button>
+            <button type="button" className="danger small" onClick={closeEditor}>Закрыть без сохранения</button>
+          </span>
+        </div>}
       </div>
     </>}
   </div>;
@@ -621,9 +738,11 @@ function weekMonthStart(weeks: SheetWeek[], index: number) {
   return index > 0 && weeks[index - 1].iso.slice(0, 7) !== weeks[index].iso.slice(0, 7);
 }
 
-function frozen(layout: Layout, index: number, extra = ""): { className: string; style: CSSProperties } {
+function frozen(layout: Layout, index: number, extra = ""): { className: string; style?: CSSProperties } {
+  // Колонка, которой не хватило места слева, едет с календарём: без sticky и без отступа.
+  if (!isFrozen(layout, index)) return { className: ["zg-scroll", extra].filter(Boolean).join(" ") };
   const classes = ["zg-freeze", extra];
-  if (index === layout.columns.length - 1) classes.push("zg-edge");
+  if (index === layout.frozenCount - 1) classes.push("zg-edge");
   return { className: classes.filter(Boolean).join(" "), style: { "--zg-left": `${layout.lefts[index]}px` } as CSSProperties };
 }
 
@@ -675,6 +794,10 @@ function manualTitle(cell: ProductionPlanSheetCell | undefined, shown: (value: s
 function suppliedTone(value: string) {
   return value === "Ч/Т" ? "part" : value === "ДА" ? "yes" : "no";
 }
+
+const BUSY_TEXT = "Идёт предыдущая запись — повторите через секунду.";
+const NO_CARD_TITLE = "Карточки проекта в ERP нет — открыть журнал";
+const MARK_SOURCE_HINT = "по ручной отметке «Комплект набран»";
 
 /** «Приход» набранного комплекта: комплектующие уже в КБ, своей даты нет; «Набран частично · ждём N» — часть в пути. */
 const KIT_PICKED_WORD = "Набран";
@@ -728,7 +851,9 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
 }) {
   const key = column.key;
   const cell = key in (row.sheet ?? {}) ? row.sheet?.[key as ProductionPlanSheetField] : undefined;
-  const manual = (key === "status" ? row.stage_manual : cell?.manual) ? "zg-manual" : "";
+  // Ячейка комплекта без своей отметки, но набранная ручной «Комплект набран»: тот же уголок «вручную».
+  const fromMark = cellSource(cell) === "mark";
+  const manual = (key === "status" ? row.stage_manual : cell?.manual || fromMark) ? "zg-manual" : "";
   const editable = canEdit ? "zg-edit" : "";
   const td = (content: ReactNode, extra = "", props: Record<string, unknown> = {}) => {
     const base = frozen(layout, index, [`zg-col-${key}`, manual, extra].filter(Boolean).join(" "));
@@ -751,17 +876,22 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     // «Комментарий» скрыт — он виден отметкой у номера, текст — в подсказке.
     const note = layout.hidden.has("comment") ? row.sheet?.comment?.value ?? "" : "";
     const content = <>{row.project}{note && <i className="zg-note-mark" aria-hidden />}</>;
-    const title = [onOpenProject && "Открыть карточку проекта", note && `Комментарий: ${note}`].filter(Boolean).join("\n");
-    return td(onOpenProject
-      ? <button className="zg-project" title={title} onClick={() => onOpenProject(row)}>{content}</button>
-      : <span className="zg-project" title={title}>{content}</span>, note ? "zg-has-note" : "");
+    // Карточки проекта в ERP нет (проект только в плане) — № открывает журнал, а не «Проекта … в ERP нет».
+    const card = hasCard(row);
+    const title = [onOpenProject && card ? "Открыть карточку проекта" : !card ? NO_CARD_TITLE : "", note && `Комментарий: ${note}`].filter(Boolean).join("\n");
+    return td(!card
+      ? <button className="zg-project" title={title} onClick={() => onOpenJournal(row)}>{content}</button>
+      : onOpenProject
+        ? <button className="zg-project" title={title} onClick={() => onOpenProject(row)}>{content}</button>
+        : <span className="zg-project" title={title}>{content}</span>, note ? "zg-has-note" : "");
   }
   if (key === "customer") {
     // Заказчик ведёт в карточку проекта, как и №: «чтобы я переходил в проект, а не в ресурсное планирование»
     // (владелец 27.11.2026). Журнал — только без доступа к «Проектам».
-    const where = onOpenProject ? "карточка проекта" : "журнал проекта";
-    return td(<button className="zg-link" title={row.customer ? `${row.customer} — ${where}` : where[0].toUpperCase() + where.slice(1)}
-      onClick={() => (onOpenProject ? onOpenProject(row) : onOpenJournal(row))}>{row.customer || "—"}</button>);
+    const card = hasCard(row) && Boolean(onOpenProject);
+    const where = card ? "карточка проекта" : hasCard(row) ? "журнал проекта" : NO_CARD_TITLE;
+    return td(<button className="zg-link" title={row.customer && card ? `${row.customer} — ${where}` : row.customer ? `${row.customer} — ${where[0].toLowerCase()}${where.slice(1)}` : where[0].toUpperCase() + where.slice(1)}
+      onClick={() => (card && onOpenProject ? onOpenProject(row) : onOpenJournal(row))}>{row.customer || "—"}</button>);
   }
   if (key === "days_left") {
     const days = workDays(row);
@@ -783,7 +913,7 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
         // Вернули расчётное значение — ручная отметка снимается.
         void mark(row.project, key, next === cell?.auto ? "авто" : next);
       }}>{checked ? "✓" : "—"}</button>, "zg-center", {
-      title: manualTitle(cell) ?? ((key === "kit_present" && kitSupplyNote(row)) || columnTitle(column)),
+      title: manualTitle(cell) ?? (fromMark ? `${column.name} — ${MARK_SOURCE_HINT}` : (key === "kit_present" && kitSupplyNote(row)) || columnTitle(column)),
     });
   }
   if (key === "customer_supplied") {
@@ -827,7 +957,7 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     // Набранный комплект с открытыми заявками: число позиций рядом со словом, дата и срок — в подсказке (F7).
     // Набран частично, а ожидаемый приход докупки прошёл — тон просрочки на самой ячейке, не только в подсказке.
     const partlyLate = !cell?.manual && value.startsWith(KIT_PARTIAL_PREFIX) && Boolean(row.kit_supply?.overdue);
-    const supplyNote = cell?.manual ? "" : kitSupplyNote(row);
+    const supplyNote = cell?.manual ? "" : [fromMark ? `Комплект ${MARK_SOURCE_HINT}` : "", kitSupplyNote(row)].filter(Boolean).join(". ");
     return td(date ? formatDayMonth(value) : value || dash,
       `zg-center ${arrivalTone(value, late || overdue || partlyLate)} ${value.startsWith(KIT_PARTIAL_PREFIX) ? "zg-arrival-partial" : ""} ${editable}`, {
       title: [reason, supplyNote, manualNote].filter(Boolean).join(". ") || (date ? `Приход комплектующих ${formatDate(value)}` : columnTitle(column)), ...click,
@@ -857,6 +987,12 @@ export function calendarKey(event: ReactKeyboardEvent<HTMLElement>, edit: () => 
   if (target instanceof HTMLElement && target.classList.contains("zg-day")) target.focus();
 }
 
+/** Подсказка просрочки: на сколько и что именно — задание, этап, плановые даты. */
+export function overdueTitle(late: ReturnType<typeof overdueWork>) {
+  const worst = Math.max(...late.map((item) => item.days_late));
+  return [lateWords(worst), ...late.map((item) => `${item.task}${item.stage ? ` · ${item.stage}` : ""}: план ${formatDate(item.planned_start.slice(0, 10))} – ${formatDate(item.planned_finish.slice(0, 10))}, опоздание ${item.days_late} дн`)].join("; ");
+}
+
 function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
   row: ProductionPlanRow;
   days: SheetDay[];
@@ -873,6 +1009,7 @@ function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
   const span = showSpan ? deadlineSpan(row, today) : null;
   // С клавиатуры строка календаря — одна остановка Tab (сегодня, иначе первый день), дальше стрелки; Enter — отметка дня.
   const entry = days.some((day) => day.iso === today) ? today : days[0]?.iso;
+  const late = overdueWork(row);
   return <>{days.map((day, index) => {
     const inSpan = Boolean(span && day.iso >= span.from && day.iso <= span.to);
     const busy = work.has(day.iso);
@@ -888,6 +1025,7 @@ function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
     const titles = [
       `${row.project} · ${day.weekday} ${formatDate(day.iso)}${day.off ? " · выходной" : ""}`,
       inSpan && row.deadline && `срок до ${formatDayMonth(row.deadline)}${span!.late ? " · просрочен" : ""}`,
+      day.iso === today && late.length > 0 && overdueTitle(late),
       busy && "плановые работы", starts[day.iso] && `запуск ${starts[day.iso]} шт`,
       row.deadline === day.iso && "дедлайн", arrival === day.iso && "приход комплектующих", notes[day.iso],
     ].filter(Boolean);
@@ -899,6 +1037,7 @@ function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
       onClick={(event) => open(event.currentTarget, row.project, `day:${day.iso}`)}>
       {inSpan && <i className={`zg-span-bar${span!.late ? " zg-span-late" : ""}`} />}
       {busy && <i className="zg-bar" />}
+      {day.iso === today && late.length > 0 && <i className="zg-overdue" aria-hidden>!</i>}
       {note && <span className="zg-day-text">{note}</span>}
       {quantity && <span className="zg-qty">{quantity}</span>}
     </td>;
@@ -927,6 +1066,7 @@ export function weekMarks(week: SheetWeek, row: Pick<ProductionPlanRow, "deadlin
 function WeekCells({ row, weeks, today, showSpan }: { row: ProductionPlanRow; weeks: SheetWeek[]; today: string; showSpan: boolean }) {
   const span = showSpan ? deadlineSpan(row, today) : null;
   const work = new Set(row.calendar?.work ?? []);
+  const late = overdueWork(row);
   const shift = (iso: string, by: number) => { const day = parseDay(iso); return isoDay(new Date(day.getFullYear(), day.getMonth(), day.getDate() + by)); };
   return <>{weeks.map((week, index) => {
     const marks = weekMarks(week, row, span);
@@ -946,6 +1086,7 @@ function WeekCells({ row, weeks, today, showSpan }: { row: ProductionPlanRow; we
       marks.quantity > 0 && `запуск ${marks.quantity} шт`,
       marks.deadline !== null && `дедлайн ${formatDate(row.deadline)}`,
       marks.arrival !== null && `приход комплектующих ${formatDate(row.sheet?.kit_arrival?.value)}`,
+      current && late.length > 0 && overdueTitle(late),
       ...marks.notes,
     ].filter(Boolean);
     const style = {
@@ -959,6 +1100,7 @@ function WeekCells({ row, weeks, today, showSpan }: { row: ProductionPlanRow; we
       {marks.bar && <i className="zg-bar" />}
       {marks.deadline !== null && <i className="zg-week-deadline" />}
       {marks.arrival !== null && <i className="zg-week-arrival" />}
+      {current && late.length > 0 && <i className="zg-overdue" aria-hidden>!</i>}
       {marks.quantity > 0 && <span className="zg-qty">{marks.quantity}</span>}
     </td>;
   })}</>;
@@ -990,7 +1132,9 @@ export function deadlineAfterRemoval(fallback: DeadlineFrom["deadline_fallback"]
   return `останется срок${where ? ` ${where}` : ""}: ${formatDate(fallback.date)}`;
 }
 
-function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadline, removeDeadline, close }: {
+const DAY_NOTE_MAX = 16;
+
+function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadline, removeDeadline, dirty, close }: {
   row: ProductionPlanRow;
   field: string;
   busy: boolean;
@@ -1002,6 +1146,8 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadlin
   saveDeadline: (value: string) => Promise<void>;
   /** Убрать дедлайн журнала: окно остаётся и говорит, какой срок остался. */
   removeDeadline: () => Promise<void>;
+  /** Родитель спрашивает у окна, есть ли несохранённый ввод, прежде чем закрыть его. */
+  dirty: { current: boolean };
   close: () => void;
 }) {
   const cell = row.sheet?.[field as ProductionPlanSheetField];
@@ -1011,6 +1157,8 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadlin
     if (field === "kit_arrival") return /^\d{4}-\d{2}-\d{2}$/.test(cell?.value ?? "") ? cell!.value : "";
     return cell?.value ?? "";
   });
+  const start = useRef(text);
+  dirty.current = text !== start.current;
   const [error, setError] = useState("");
   const [removed, setRemoved] = useState("");
   // Дедлайн в прошлом — чаще опечатка в годе: запись только после «Да, сохранить».
@@ -1067,9 +1215,10 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadlin
   if (field.startsWith("day:")) {
     const day = field.slice(4);
     return <>{head(`Отметка дня ${formatDate(day)}`)}
-      <input aria-label="Отметка дня" maxLength={16} value={text} autoFocus placeholder="Например: П"
+      <input aria-label="Отметка дня" maxLength={DAY_NOTE_MAX} value={text} autoFocus placeholder="Например: П"
         onChange={(event) => edit(event.target.value)}
         onKeyDown={(event) => { if (event.key === "Enter" && text.trim() && !busy) mark(text.trim()); }} />
+      <div className="zg-pop-hint muted"><span>Короткая метка дня. Длинный текст — в «Комментарий»</span><span className="zg-count" aria-live="polite">{text.length}/{DAY_NOTE_MAX}</span></div>
       {failed}
       <div className="zg-pop-acts">
         <button className="primary small" disabled={busy || !text.trim()} onClick={() => mark(text.trim())}>Записать</button>
@@ -1102,7 +1251,13 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadlin
   // comment
   return <>{head("Комментарий")}
     <AutoTextarea aria-label="Комментарий" value={text} autoFocus maxLength={2000} maxRows={8} onChange={edit}
-      onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!busy) mark("", text.trim()); } }} />
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || event.shiftKey) return;
+        event.preventDefault();
+        // Текст не менялся — Enter только закрывает окно: пустую «Отметку плана» в журнал не пишем.
+        if (text.trim() === (cell?.value ?? "")) { close(); return; }
+        if (!busy) mark("", text.trim());
+      }} />
     {failed}
     <div className="zg-pop-acts">
       <button className="primary small" disabled={busy || text.trim() === (cell?.value ?? "")} onClick={() => mark("", text.trim())}>Записать</button>

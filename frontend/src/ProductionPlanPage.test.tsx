@@ -705,3 +705,20 @@ it("a foreman keeps the sheet but cannot close a project, and a refused deadline
   expect(await within(pop).findByRole("alert")).toHaveTextContent("убирать нечего");
   expect(document.querySelectorAll(".page-head ~ .error-banner")).toHaveLength(0);
 });
+
+it("two clicks in the same tick on a sheet flag send one request, not two (PP-01)", async () => {
+  const payloads: Record<string, unknown>[] = [];
+  mockFetch(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/production/plan/events") { payloads.push(JSON.parse(String(init?.body))); return json({ event: plan.rows[0].events[0] }, 201); }
+    return json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  const flag = sheetRow("708К.4").querySelector<HTMLElement>(".zg-col-in_plan .zg-flag")!;
+  fireEvent.click(flag);
+  fireEvent.click(flag);
+  await waitFor(() => expect(payloads.length).toBe(1));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(payloads.length).toBe(1);
+});
