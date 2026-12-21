@@ -102,13 +102,16 @@ describe("request form", () => {
     expect(screen.queryByRole("option", { name: "RND" })).not.toBeInTheDocument();
   });
 
-  it("док. качества: header Нет / Да (default Нет), a line как в шапке / Да / Нет", async () => {
+  it("док. качества: header Нет / Да (default Нет), a line follows the header (grey «Нет (шапка)») / Да / Нет", async () => {
     await openForm();
     const header = screen.getByLabelText("Док. качества") as HTMLSelectElement;
     expect(header.value).toBe("Нет");
     expect(within(header).getAllByRole("option").map((o) => o.textContent)).toEqual(["Нет", "Да"]);
     const line = screen.getByLabelText("Док. качества, строка 1");
-    expect(within(line).getAllByRole("option").map((o) => o.textContent)).toEqual(["как в шапке", "Да", "Нет"]);
+    expect(within(line).getAllByRole("option").map((o) => o.textContent)).toEqual(["Нет (шапка)", "Да", "Нет"]);
+    expect(line).toHaveClass("rg-inherit");
+    fireEvent.change(header, { target: { value: "Да" } });
+    expect(within(line).getAllByRole("option")[0]).toHaveTextContent("Да (шапка)");
   });
 
   it("shows warehouses with codes, no preselected value, and sends the address", async () => {
@@ -167,6 +170,76 @@ describe("request form", () => {
     expect(unit).toHaveValue("");
     await chooseOption(unit, "кг");
     expect(unit).toHaveValue("кг");
+  });
+
+  it("RQ-05: «120,50» and «1 200,50» are prices; they go out as the server reads them and are shown the Russian way", async () => {
+    const posts = await openForm();
+    await chooseOption(screen.getByLabelText("Проект"), "591К.3");
+    fireEvent.change(screen.getByLabelText("Склад (куда доставить)"), { target: { value: MOSCOW } });
+    await fillLine();
+    const price = screen.getByLabelText("Цена, строка 1");
+    fireEvent.change(price, { target: { value: "1200.5" } });
+    fireEvent.blur(price);
+    expect(price).toHaveValue("1\u202f200,5");
+    fireEvent.change(screen.getByLabelText("Цена с НДС, строка 1"), { target: { value: "1 440,60" } });
+    fireEvent.click(screen.getByRole("button", { name: "Оформить 1 позицию" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0][0]).toMatchObject({ price: "1200.5", price_with_vat: "1440.60" });
+  });
+
+  it("a cell that does not read shows what is in it, red, and the bar says why", async () => {
+    await openForm();
+    fireEvent.change(screen.getByLabelText("Наименование, строка 1"), { target: { value: "Кабель" } });
+    fireEvent.change(screen.getByLabelText("Цена, строка 1"), { target: { value: "12 $" } });
+    fireEvent.click(screen.getByRole("button", { name: "Оформить 1 позицию" }));
+    expect(screen.getByLabelText("Цена, строка 1")).toHaveValue("12 $");
+    expect(screen.getByLabelText("Цена, строка 1")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Строка 1 · Кол-во: Укажите количество");
+  });
+
+  it("RQ-17: Кол-во and Ед. have no grey «1» / «шт» that look like values", async () => {
+    await openForm();
+    expect(screen.getByLabelText("Кол-во, строка 1")).not.toHaveAttribute("placeholder");
+    expect(screen.getByLabelText("Ед., строка 1")).not.toHaveAttribute("placeholder");
+  });
+
+  it("RQ-16: dates do not offer the past; the line plan date starts at the deadline", async () => {
+    await openForm();
+    const deadline = screen.getByLabelText("Срок закупки");
+    expect(deadline.getAttribute("min")).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    fireEvent.change(deadline, { target: { value: "2099-03-01" } });
+    expect(screen.getByLabelText("План. дата")).toHaveAttribute("min", "2099-03-01");
+    expect(screen.getByLabelText("План. дата, строка 1")).toHaveAttribute("min", "2099-03-01");
+    fireEvent.change(deadline, { target: { value: "2020-01-01" } });
+    expect(await screen.findByText("Срок закупки — не раньше сегодня")).toBeInTheDocument();
+  });
+
+  it("RQ-18: a long name wraps in its row (the input lies over the wrapped text)", async () => {
+    await openForm();
+    const long = "Кабель" + "Экранированный".repeat(30);
+    fireEvent.change(screen.getByLabelText("Наименование, строка 1"), { target: { value: long } });
+    const text = document.querySelector(".rg-col-name .rg-name-text");
+    expect(text).toHaveTextContent(long);
+    expect(text).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("RQ-04: an Excel block with purpose / warehouse / deadline columns does not reroute the request", async () => {
+    const posts = await openForm();
+    fireEvent.paste(screen.getByLabelText("Наименование, строка 1"), {
+      clipboardData: { getData: () => `Назначение *\tТочка отгрузки\tНаименование *\tКатегория\tКоличество *\tЕдиница *\tСрок закупки\nRND\tг. Раменское, ул. 100-й Свирской Дивизии, д. 52\tПерчатки\tОП\t2\tшт\t01.01.2020` },
+    });
+    expect(await screen.findByText(/Не перенесены — их задаёт шапка «Общее для всех позиций»: Назначение, Точка отгрузки, Категория, Срок закупки/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Оформить 1 позицию" }));
+    expect((await screen.findAllByRole("alert")).map((node) => node.textContent)).toContain("Выберите проект: заказчика или внутренний");
+    expect(posts).toHaveLength(0);
+    await chooseOption(screen.getByLabelText("Проект"), "591К.3");
+    fireEvent.change(screen.getByLabelText("Склад (куда доставить)"), { target: { value: MOSCOW } });
+    fireEvent.click(screen.getByRole("button", { name: "Оформить 1 позицию" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0][0]).toEqual({
+      purpose: "Коммерческий проект", project_reference: "591К.3", delivery_point: MOSCOW,
+      name: "Перчатки", quantity: "2", unit: "шт", quality_document: "Нет",
+    });
   });
 
   it("pastes a block from Excel into the grid", async () => {
