@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
+from app.modules.references.domain import VALUE_CHECKS
 from app.modules.references.technology import (
     parse_mirror_rows, sheet_column_name, sync_schema_fields, terminal_card, terminal_field_twins,
 )
@@ -184,6 +185,10 @@ def test_terminal_complete_mirror_header_has_only_equal_value_twins(references_a
         }.get(key, (old + " changed").strip())
         if key == "terType":
             value = old + " changed" if old else "Обжимной контакт"
+        # measured values and yes/no cells take their form (REF-01 / REF-15, walk 21.12.2026)
+        check = next((item for item in VALUE_CHECKS if item.fields([name])), None)
+        if check is not None:
+            value = ("FALSE" if old == "TRUE" else "TRUE") if check.kind == "yes_no" else ("1,6" if old == "1,5" else "1,5")
         response = references_api.patch(url, json={"edits": [{"field": name, "old": old, "value": value}]})
         assert response.status_code == 200, (name, response.text)
         expected = {**current, **dict.fromkeys(by_column.get(name, (name,)), value)}

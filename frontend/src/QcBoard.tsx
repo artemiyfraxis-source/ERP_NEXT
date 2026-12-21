@@ -20,6 +20,7 @@ export const STATE_MARKS: Record<QcItemState, { mark: string; tone: string; labe
 /** «КСВН ≤ 1,99 · 1 из 50 · померено 2 из 4 · брак 1» — ход замеров задания в карточке задания. */
 export function vswrProgressText(progress: QcVswrProgress): string {
   if (progress.mode === "none") return "КСВН не проверять";
+  if (progress.mode === "unread") return "КСВН: ЭТК не прочитана";
   const norm = progress.norm_vswr_max != null ? ` ≤ ${formatNumber(progress.norm_vswr_max, { digits: 2 })}` : "";
   const sample = progress.mode === "sample" ? ` · 1 из ${progress.every}` : "";
   return `КСВН${norm}${sample} · померено ${progress.measured} из ${progress.total}${progress.failed ? ` · брак ${progress.failed}` : ""}`;

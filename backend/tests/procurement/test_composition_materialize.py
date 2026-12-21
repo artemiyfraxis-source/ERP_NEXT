@@ -16,7 +16,7 @@ def prepare(client):
         "project": BODY["project"], "snapshot_id": value["snapshot_id"], "expected_version": value["version"],
         "content_hash": value["source"]["content_hash"], "source_rows": [value["rows"][0]["source_row"]],
         "purpose": "Обеспечение производства", "delivery_point": "г. Москва, ул. 6-я Радиальная, д. 17",
-        "procurement_deadline": "2026-11-20", "planned_date": "2026-11-19",
+        "procurement_deadline": "2026-11-20", "planned_date": "2026-11-27",
     }
 
 
@@ -51,6 +51,17 @@ def test_invalid_or_stale_materialize_writes_nothing(api, change):
     before = _counts(db)
     result = client.post(BASE + "/materialize", json={**payload, **change})
     assert result.status_code in (409, 422), result.text
+    assert _counts(db) == before
+
+
+def test_materialize_refuses_a_planned_date_before_the_deadline_before_the_database_does(api):
+    """RQ-16 (21.12.2026): the domain refuses what CHECK 0268 would — a clear 422, not a failed flush or a 409."""
+    client, db = api
+    payload = {**prepare(client), "planned_date": "2026-11-19"}
+    before = _counts(db)
+    result = client.post(BASE + "/materialize", json=payload)
+    assert result.status_code == 422, result.text
+    assert "план. дата 19.11.2026 раньше срока закупки 20.11.2026" in result.json()["detail"]
     assert _counts(db) == before
 
 
