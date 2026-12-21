@@ -21,13 +21,19 @@ concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Where the jobs run: repository variable CI_RUNNER (docs/development.md, «Проверка PR»). Unset — GitHub-hosted runners,
+# as before. `erp-ci` — our own runners (label erp-ci, prepared by scripts/ci/prepare-runner.sh); unsetting the variable
+# switches back at once, without a PR. A pull request from a fork never reaches our runners, whatever the variable says.
+# PostgreSQL service containers publish 5432 on a random loopback port (job.services.postgres.ports): several jobs share
+# one own runner host, so a fixed host port would collide.
+
 jobs:
   # All jobs run side by side; `check` below needs every one of them and is the one status to read before a merge.
   # Backend tests in 10 parallel shards (ERP_TEST_SHARD, scripts/run-backend-tests.mjs), split by measured file time
   # (scripts/backend-shards.mjs + backend-test-timings.json): at 4 shards the slowest took ~9.5 min.
   backend:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -75,7 +81,7 @@ jobs:
   # longest one (~10 min) once the backend was sharded. (fsModuleCache measured 03.12: no gain — transform is ~2 %.)
   frontend:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -96,7 +102,7 @@ jobs:
 
   frontend-build:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -121,7 +127,7 @@ jobs:
   check:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     needs: [backend, frontend, frontend-build, migrations-pg, restore-drill]
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Every job green
@@ -136,7 +142,7 @@ jobs:
   # nonempty-permission refusal (verified to change nothing). The empty database always roundtrips.
   migrations-pg:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     services:
       postgres:
@@ -146,8 +152,9 @@ jobs:
           POSTGRES_PASSWORD: erp
           POSTGRES_DB: erp
         ports:
-          - 5432:5432
+          - 127.0.0.1::5432
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U erp -d erp"
           --health-interval 5s
           --health-timeout 5s
@@ -156,11 +163,14 @@ jobs:
       run:
         working-directory: backend
     env:
-      PG_ROOT: postgresql+psycopg://erp:erp@localhost:5432
-      ERP_TEST_POSTGRES_URL: postgresql+psycopg://erp:erp@localhost:5432/erp_stock_test
       SNAPSHOTS: ${{ github.workspace }}/db-snapshots
     steps:
       - uses: actions/checkout@v4
+      - name: PostgreSQL address (random loopback port)
+        run: |
+          port=${{ job.services.postgres.ports['5432'] }}
+          echo "PG_ROOT=postgresql+psycopg://erp:erp@localhost:$port" >> "$GITHUB_ENV"
+          echo "ERP_TEST_POSTGRES_URL=postgresql+psycopg://erp:erp@localhost:$port/erp_stock_test" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -238,7 +248,7 @@ jobs:
   # a pg_restore failing half-way leaves the database as it was.
   restore-drill:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 20
     services:
       postgres:
@@ -248,8 +258,9 @@ jobs:
           POSTGRES_PASSWORD: erp
           POSTGRES_DB: postgres
         ports:
-          - 5432:5432
+          - 127.0.0.1::5432
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U erp -d postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -257,7 +268,6 @@ jobs:
     env:
       RESTORE_DRILL: "1"
       PGHOST: localhost
-      PGPORT: "5432"
       PGUSER: erp
       PGPASSWORD: erp
     steps:
@@ -270,10 +280,15 @@ jobs:
       - run: pip install -r requirements.lock.txt
         working-directory: backend
       - name: Restore drill
+        env:
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-16
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          # The own runner has the PostgreSQL 16 client on PATH already (scripts/ci/prepare-runner.sh, no sudo there).
+          if [ "${{ runner.environment }}" = github-hosted ]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client-16
+            export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          fi
           psql --version
           pg_dump --version
           pg_restore --version

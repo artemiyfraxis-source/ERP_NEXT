@@ -18,6 +18,38 @@
 | `ERP_NEW_USER_PASSWORD` | пароль `app.identity_admin create-user` без вопроса (демо-стенд) | `scripts/demo/run-demo.ps1` |
 | `ERP_TEST_POSTGRES_URL` | одноразовая база для PostgreSQL-тестов склада | ниже |
 | `ERP_PYTHON` | Python для `npm run check` в CI | ниже |
+| `ERP_TEST_WORKERS` | число процессов pytest на шард (`auto` — все ядра); свои исполнители CI | ниже, «Проверка PR» |
+
+## Проверка PR (CI)
+
+`.github/workflows/check.yml` — 17 job'ов (backend ×10, frontend ×3, сборка, `migrations-pg`, `restore-drill`, итоговый
+`check`); имена job'ов читает `scripts/ops/pr-gate.sh`. Где они идут, решает переменная репозитория `CI_RUNNER`:
+
+- не задана — облачные исполнители GitHub (`ubuntu-latest`, `restore-drill` — `ubuntu-24.04`), как раньше;
+- `erp-ci` — свои исполнители (метка `erp-ci`) в отдельной учётной записи без sudo и без доступа к цеху и
+  production: Linux, rootless Docker для контейнеров PostgreSQL.
+
+```bash
+gh variable set CI_RUNNER --body erp-ci   # на свои исполнители
+gh variable delete CI_RUNNER              # назад на GitHub — сразу, без PR
+```
+
+PR из чужого форка всегда идёт на облачные исполнители, что бы ни стояло в переменной; секретов `check.yml` не
+использует. `update-server.yml` (выкладка на сервер) и `google-access.yml` (ключ Google) остаются только на облачных.
+
+Подготовка исполнителя (новый или пересобранный): `scripts/ci/prepare-runner.sh` — идемпотентно, без root. Ставит
+Python 3.12 и Node 22 туда, где их ищут `setup-python`/`setup-node` (своей сборки Python под эту версию Ubuntu у
+GitHub нет), shellcheck и клиент PostgreSQL 16 для `restore-drill`, у каждого исполнителя — свой `TMPDIR` и свой
+каталог пакетов pip (общий Python только на чтение), `ERP_TEST_WORKERS`, хук перед каждым job'ом (чистит их и
+зависшие контейнеры) и еженедельную чистку Docker, кешей pip/npm и логов.
+
+```bash
+ssh <учётка CI> 'bash -s -- --restart' < scripts/ci/prepare-runner.sh
+```
+
+Изоляция: PostgreSQL в `services:` публикует 5432 на случайный порт loopback (адрес job берёт из
+`job.services.postgres.ports`), данные — в tmpfs; каждый PostgreSQL-тест создаёт свою схему; рабочую копию чистит
+`actions/checkout`.
 
 ## Из прежнего README
 
