@@ -68,7 +68,7 @@ function LinkCell({ link }: { link: StandLink }) {
 }
 
 /** Ширина группы до переноса: порт с пунктиром (206) + по 154 на переход со стрелкой; растёт пропорционально числу переходов. */
-const halfSize = (links: number) => ({ flexGrow: links, flexBasis: 206 + links * 154 });
+const halfSize = (links: number, arrow = 0) => ({ flexGrow: links, flexBasis: 206 + arrow + links * 154 });
 
 /** Схема стенда. Изделия нет — в середине «Сканируйте изделие или СИ»; сеанса нет — кабели берутся из карточки ВАЦ.
  *  Три группы: порт 1 со своими переходами · изделие · переходы порта 2 с портом. Не помещаются — группа переносится целиком,
@@ -107,7 +107,7 @@ export function VnaStandChain({ chain }: { chain: StandChain }) {
           </div>}
         </div>
       </div>
-      <div className="vna-stand-half vna-stand-half-right" style={halfSize(chain.right.length)}>
+      <div className="vna-stand-half vna-stand-half-right" style={halfSize(chain.right.length, 24)}>
         {[...chain.right].reverse().flatMap((link) => slot(<LinkCell link={link} />, "←", link.key))}
         {rightEmpty && slot(rightEmpty, "←", "dr")}
         {arrow("←", "p2")}
