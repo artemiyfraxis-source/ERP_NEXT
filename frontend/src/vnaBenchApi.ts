@@ -172,19 +172,21 @@ export interface VnaBenchPlan {
   fixture_suggestion?: VnaBenchFixtureSuggestion | null;
 }
 
-export interface VnaBenchFixtureChoice { instrument_id: string; number: string; name: string; text: string; reversed: boolean; measured: boolean }
+/** Чем человек узнаёт прибор: артикул, заводской № и наш ГРН — каждое своим полем; пусто — не задано (не показывать). */
+export interface VnaBenchIdent { article?: string; serial_number?: string | null; grn?: string }
+export interface VnaBenchFixtureChoice extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string; reversed: boolean; measured: boolean }
 export interface VnaBenchFixtureSuggestion {
   left: VnaBenchFixture[]; right: VnaBenchFixture[];
   choices: { left: VnaBenchFixtureChoice[]; right: VnaBenchFixtureChoice[] };
 }
 
-export interface VnaBenchAdapterChoice { instrument_id: string; number: string; name: string; text: string }
-export interface VnaBenchAdapter { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean;
+export interface VnaBenchAdapterChoice extends VnaBenchIdent { instrument_id: string; number: string; name: string; text: string }
+export interface VnaBenchAdapter extends VnaBenchIdent { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean;
   /** Ручная цепочка: поправка на переход вносится (false — его отражение входит в результат). */
   corrected?: boolean }
 
 /** Переход, который можно поставить в это место ручной цепочки («Сменить…», «Добавить переход»). */
-export interface VnaChainOption {
+export interface VnaChainOption extends VnaBenchIdent {
   instrument_id: string; number: string; name: string; text: string; serial_number: string | null;
   /** Есть файл замера / файл годен для поправки; `fits` — стыкуется и со следующим звеном. */
   characterized: boolean; usable: boolean; fits?: boolean;
@@ -269,6 +271,8 @@ export interface VnaBenchItem {
   /** «Измерить заново» (12.4.1, 0258): причина контролёра, с которой объект измерен повторно. */
   remeasure_reason?: string | null;
   target: VnaBenchTarget;
+  /** Артикул, зав. № и ГРН СИ-изделия (отдельным полем: `target` клиент присылает обратно). */
+  target_card?: VnaBenchIdent | null;
   plan: VnaBenchPlan;
   /** 1 — решает один замер; 2–3 — только старые серии «на границе» (до 04.12.2026). */
   connections_total: number;
@@ -365,7 +369,7 @@ export interface VnaBenchSession {
   cables?: VnaBenchCable[];
 }
 
-export interface VnaBenchCablePart { number: string; name: string; text: string }
+export interface VnaBenchCablePart extends VnaBenchIdent { number: string; name: string; text: string }
 export interface VnaBenchCable { port: number; cable: VnaBenchCablePart | null; adapter: VnaBenchCablePart | null }
 
 /* «Характеристика мер» SMA-MF06 (СИ.004) на Planar: два прохода с калибровкой АКМ — «до 3 ГГц» и «3–6 ГГц» на сетке

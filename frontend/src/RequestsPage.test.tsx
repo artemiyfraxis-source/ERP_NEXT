@@ -571,7 +571,8 @@ describe("RequestsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Вставить из Excel" }));
     fireEvent.click(screen.getByRole("button", { name: "Скопировать заголовки" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
-    expect(writeText.mock.calls[0][0]).toContain("Наименование *\tТип\tКатегория\tАртикул КД");
+    // RQ-19: the template is the grid's columns; project, warehouse, deadline and категория are the header's
+    expect(writeText.mock.calls[0][0]).toBe("Наименование *\tТип\tАртикул КД\tКоличество *\tЕдиница *\tДокумент качества\tПлан. дата\tСсылка\tЦена\tЦена с НДС\tПримечание");
     expect(await screen.findByText(/Заголовки скопированы/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Скачать шаблон (.csv)" }));
     expect(click).toHaveBeenCalled();

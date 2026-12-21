@@ -1891,7 +1891,7 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
     refused = post(env, session_path(view, "/plan"), {"target": target})
     assert refused["refusal"]["code"] == "adapter_uncharacterized"
-    assert refused["refusal"]["message"].startswith("Сначала померьте переход СИ.031 (SMA вилка – SMA вилка)")
+    assert refused["refusal"]["message"].startswith("Сначала померьте переход СИ.031 (3,5 мм вилка – 3,5 мм вилка)")
     assert refused["adapter_to_measure"]["number"] == "СИ.031" and refused["adapters"][0]["characterized"] is False
     measure(env, state(env), target, expect=409)
     # The adapter's own file on the «ОТК — переход» grid: an ideal thru — the item reads the same after the correction.
@@ -1938,7 +1938,8 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     upload(today - timedelta(days=1))
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["adapters"] == [dict(end="A", instrument_id=str(adapter), number="СИ.031",
-        name="Переходник SMA male–SMA male", text="SMA вилка – SMA вилка", characterized=True, corrected=True)]
+        name="Переходник SMA male–SMA male", article="", serial_number="", grn="",
+        text="3,5 мм вилка – 3,5 мм вилка", characterized=True, corrected=True)]
     env["stub"].dut_vswr = 1.2
     measure(env, state(env), target)
     env["stub"].drive()
@@ -2152,3 +2153,60 @@ def test_a_reason_in_the_instrument_file_header_never_poses_as_its_fields():
     assert _calibrated_at(neutral) == "" and _acm_serial(neutral) == "26140008"
     raw = Characterization("a.s2p", date(2026, 12, 8), "Контролёр", (), (*head, f"Remeasure reason={sneaky}"))
     assert _calibrated_at(raw) == "01.01.2020, 00:00"   # what the reason would have posed as without neutralising
+
+
+# ---- «Стенд ВАЦ: переход 3,5 мм показан как 3,5 мм, а не как SMA» (владелец 21.12.2026) --------------------------------
+
+def _adapter_card(name="Переход коаксиальный ADP1A-35F-35F (3,5 мм розетка – 3,5 мм розетка)", **fields):
+    return ProductionInstrumentRow(id=uuid4(), version=1, inventory_number="ВО.901", name=name, instrument_type="Оснастка",
+                                   kind="Принадлежность", status="Действует", **fields)
+
+
+def test_face_text_shows_the_real_series_but_mates_as_before():
+    from app.workflows.vna_bench_api import _face, _face_text, _mates
+
+    f35 = _face(port("3.5mm", male=False))
+    sma = _face(port("SMA", male=True))
+    n_plug = _face(port("N", male=True))
+    assert _face_text(f35) == "3,5 мм розетка" and _face_text(sma) == "SMA вилка" and _face_text(n_plug) == "N вилка"
+    assert " – ".join(_face_text(f) for f in (f35, f35)) == "3,5 мм розетка – 3,5 мм розетка"      # F–F precision adapter
+    assert " – ".join(_face_text(f) for f in (f35, sma)) == "3,5 мм розетка – SMA вилка"           # mixed
+    assert " – ".join(_face_text(f) for f in (sma, n_plug)) == "SMA вилка – N вилка"                # N/SMA cable
+    # The mating logic is untouched: 3,5 мм still keys as SMA, compares, sorts and serialises as the plain pair.
+    assert f35 == ("SMA", "розетка") and _mates(f35, sma) and not _mates(f35, f35) and not _mates(sma, n_plug)
+    assert sorted([n_plug, f35, sma]) == [("N", "вилка"), ("SMA", "вилка"), ("SMA", "розетка")]
+    import json
+    assert json.dumps(f35, ensure_ascii=False) == '["SMA", "розетка"]'
+
+
+def test_identity_fields_are_separate_and_omitted_when_empty():
+    from app.workflows.vna_bench_api import _adapter_model, _ident
+
+    full = _adapter_card(article="ADP1A-35F-35F", serial_number="ZZ-0001", warehouse_grn="TST.26.000001")
+    assert _ident(full) == dict(article="ADP1A-35F-35F", serial_number="ZZ-0001", grn="TST.26.000001")
+    # No article: the model of the card name; none there either: empty, never a dash.
+    assert _ident(_adapter_card(serial_number="", warehouse_grn=""))["article"] == "ADP1A-35F-35F"
+    bare = _ident(_adapter_card(name="Переходник", article="", serial_number="", warehouse_grn=""))
+    assert bare == dict(article="", serial_number="", grn="")
+    # Each field absent in turn.
+    for missing in ("article", "serial_number", "warehouse_grn"):
+        fields = {**dict(article="S-312", serial_number="ZZ-0001", warehouse_grn="TST.26.000001"), missing: ""}
+        ident = _ident(_adapter_card(name="Переходник", **fields))
+        assert sorted(k for k, v in ident.items() if not v) == [{"warehouse_grn": "grn"}.get(missing, missing)]
+    assert _adapter_model("Кабель C50SMNM.2 (SMA – N)") == "C50SMNM.2" and _adapter_model("Переход") == ""
+
+
+def test_chain_choices_carry_the_real_series_and_identity(env):
+    """The «заменить» list of the item's chain: same candidates, 3,5 мм words, article/зав. №/ГРН as own fields."""
+    from app.workflows import vna_bench_api as bench_api
+
+    with env["sessions"]() as session:
+        extra = _adapter_card(article="ADP1A-35F-35F", serial_number="ZZ-0001", warehouse_grn="TST.26.000001")
+        session.add(extra)
+        session.flush()
+        RfRepository(session).save(extra.id, RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт"))
+        session.commit()
+        details = RfRepository(session).list()
+        option = bench_api._chain_option(session.get(ProductionInstrumentRow, extra.id), details[extra.id], True, False)
+    assert option["text"] == "3,5 мм розетка – 3,5 мм розетка"
+    assert (option["article"], option["serial_number"], option["grn"]) == ("ADP1A-35F-35F", "ZZ-0001", "TST.26.000001")
