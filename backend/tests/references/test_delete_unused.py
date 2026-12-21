@@ -372,9 +372,11 @@ def test_the_check_stays_fast_on_a_big_stock_and_many_etk_documents(stock_refs):
     padding = [{"article": f"P-{n}", "text": "Резка провода " * 6} for n in range(300)]
     for index in range(200):
         _issued_etk(sessions, {"operations": [{"inputs": padding}]}, project=f"P{index}К.1")
-    for article, cyrillic in (("AUD-T-1", False), ("МГТФ 0,12", True)):
-        with sessions() as session:
-            started = time.perf_counter()
-            assert reference_usages(session, uuid4(), "ter", ids=[article]) == []
-            elapsed = time.perf_counter() - started
-        assert elapsed < 2.0, (article, elapsed)
+    for article in ("AUD-T-1", "МГТФ 0,12"):
+        timings = []
+        for _attempt in range(3):  # the best of three: a loaded CI machine must not fail a rule about the query
+            with sessions() as session:
+                started = time.perf_counter()
+                assert reference_usages(session, uuid4(), "ter", ids=[article]) == []
+                timings.append(time.perf_counter() - started)
+        assert min(timings) < 2.0, (article, timings)
