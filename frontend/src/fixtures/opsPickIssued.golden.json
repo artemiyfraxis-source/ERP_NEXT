@@ -1,0 +1,142 @@
+{
+ "pick · правила —": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+2strip CUT_NEYLON INS_TUT SDR_GX12 INS_housing_GX INS_BRAID — INS_BRAID PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 INS_WRAP",
+  "digest": "966416a408f361ff"
+ },
+ "pick · правила 2": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+2strip CUT_NEYLON INS_TUT SDR_GX12 INS_housing_GX INS_BRAID — INS_BRAID PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 INS_WRAP",
+  "digest": "1ffcca1ff235c2e6"
+ },
+ "pick · правила 3": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+2strip CUT_NEYLON INS_TUT SDR_GX12 INS_housing_GX INS_BRAID — INS_BRAID PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 INS_WRAP",
+  "digest": "23ff0f02da3b849f"
+ },
+ "pick · правила 4": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+2strip CUT_NEYLON INS_TUT SDR_GX12 INS_housing_GX INS_BRAID — INS_BRAID PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 INS_WRAP",
+  "digest": "240bdaf5212711e8"
+ },
+ "pick · правила 5": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+2strip CUT_NEYLON INS_TUT SDR_GX12 INS_housing_GX INS_BRAID — INS_BRAID PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 INS_WRAP",
+  "digest": "befe606d82a224b2"
+ },
+ "pick-general · правила —": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+2strip CUT_NEYLON INS_TUT SDR_GX12 INS_housing_GX INS_BRAID INS_TUT — — INS_BRAID PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 INS_WRAP",
+  "digest": "cf4fde9352214882"
+ },
+ "pick-general · правила 2": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+2strip CUT_NEYLON INS_TUT SDR_GX12 INS_housing_GX INS_BRAID INS_TUT — — INS_BRAID PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 INS_WRAP",
+  "digest": "504e076e3a6231df"
+ },
+ "pick-general · правила 3": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+2strip CUT_NEYLON INS_TUT SDR_GX12 INS_housing_GX INS_BRAID INS_TUT — — INS_BRAID PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 INS_WRAP",
+  "digest": "4c4bc28b525c7026"
+ },
+ "pick-general · правила 4": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+2strip CUT_NEYLON INS_TUT SDR_GX12 INS_housing_GX INS_BRAID INS_TUT — — INS_BRAID PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 INS_WRAP",
+  "digest": "4c4983f4695380e1"
+ },
+ "pick-general · правила 5": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+2strip CUT_NEYLON INS_TUT SDR_GX12 INS_housing_GX INS_BRAID INS_TUT — — INS_BRAID PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.25 PRS_TERMINAL_auto INS_terminal_1.00 PRS_TERMINAL_auto INS_terminal_1.00 INS_WRAP",
+  "digest": "0a4e9868b8d15413"
+ },
+ "663 · правила —": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+1strip CUT_WIRE_auto PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 —",
+  "digest": "8f567b9c448aa4ad"
+ },
+ "663 · правила 2": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+1strip CUT_WIRE_auto PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 —",
+  "digest": "51439b73051db6f0"
+ },
+ "663 · правила 3": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+1strip CUT_WIRE_auto PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 —",
+  "digest": "5545e056ed2378a9"
+ },
+ "663 · правила 4": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+1strip CUT_WIRE_auto PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 —",
+  "digest": "553f2491d62c67ee"
+ },
+ "663 · правила 5": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+1strip CUT_WIRE_auto PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 —",
+  "digest": "51415cdcbe3229a7"
+ },
+ "663-wrap · правила —": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+1strip CUT_WIRE_auto CUT_NEYLON PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID — PRS_TERMINAL_auto INS_terminal_2,54-6,3",
+  "digest": "406d9b8628a505af"
+ },
+ "663-wrap · правила 2": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+1strip CUT_WIRE_auto CUT_NEYLON PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID — PRS_TERMINAL_auto INS_terminal_2,54-6,3",
+  "digest": "62112f4d80b8eb8a"
+ },
+ "663-wrap · правила 3": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+1strip CUT_WIRE_auto CUT_NEYLON PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID — PRS_TERMINAL_auto INS_terminal_2,54-6,3",
+  "digest": "5e13679868bead43"
+ },
+ "663-wrap · правила 4": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+1strip CUT_WIRE_auto CUT_NEYLON PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID — PRS_TERMINAL_auto INS_terminal_2,54-6,3",
+  "digest": "5e021e774165c1c4"
+ },
+ "663-wrap · правила 5": {
+  "codes": "CUT_WIRE+1strip CUT_WIRE+1strip CUT_WIRE_auto CUT_NEYLON PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID — PRS_TERMINAL_auto INS_terminal_2,54-6,3",
+  "digest": "eab667c95569f2d2"
+ },
+ "kb14 · правила —": {
+  "codes": "CUT_WIRE_auto CUT_NEYLON PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_WRAP INS_WRAP",
+  "digest": "985962731b63968c"
+ },
+ "kb14 · правила 2": {
+  "codes": "CUT_WIRE_auto CUT_NEYLON PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_WRAP INS_WRAP",
+  "digest": "d02e565528000422"
+ },
+ "kb14 · правила 3": {
+  "codes": "CUT_WIRE_auto CUT_NEYLON PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_WRAP INS_WRAP",
+  "digest": "cc308ea01005c5db"
+ },
+ "kb14 · правила 4": {
+  "codes": "CUT_WIRE_auto CUT_NEYLON PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_WRAP INS_WRAP",
+  "digest": "cc1f457fba966f5c"
+ },
+ "kb14 · правила 5": {
+  "codes": "CUT_WIRE_auto CUT_NEYLON PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_BRAID PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_WRAP INS_WRAP",
+  "digest": "d0218a62d0b29c15"
+ },
+ "708k5 · правила —": {
+  "codes": "CUT_WIRE_auto PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_WRAP",
+  "digest": "7425df01fd14daae"
+ },
+ "708k5 · правила 2": {
+  "codes": "CUT_WIRE_auto PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_WRAP",
+  "digest": "adf9023e84790f9d"
+ },
+ "708k5 · правила 3": {
+  "codes": "CUT_WIRE_auto PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_WRAP",
+  "digest": "a9f6bd5b9c734de4"
+ },
+ "708k5 · правила 4": {
+  "codes": "CUT_WIRE_auto PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_WRAP",
+  "digest": "a9f47ec4f1e2a463"
+ },
+ "708k5 · правила 5": {
+  "codes": "CUT_WIRE_auto PRS_TERMINAL_auto INS_terminal_2,54-6,3 PRS_TERMINAL_auto INS_terminal_2,54-6,3 INS_WRAP",
+  "digest": "adf2467909dce2aa"
+ },
+ "713k4 · правила —": {
+  "codes": "CUT_WIRE+1crimp CUT_WIRE+1crimp CUT_WIRE+2strip+tin CUT_WIRE+1crimp cut-wire-2crimp-автомат-резка-опрессовка CUT_TUT_short CUT_NEYLON PRINT_MARK_TUBE INS_terminal_2,54-6,3 INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 twist-свивка INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 twist-свивка INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 INS_BRAID INS_TUT HEAT_TYT_short sdr-w-w-пайка INS_TUT HEAT_TTK_short sdr-w-w-пайка INS_TUT HEAT_TTK_short INS_TUT HEAT_TTK_short INS_terminal_2,54-6,3 INS_terminal_2,54-6,3",
+  "digest": "12caff2bf8412f9c"
+ },
+ "713k4 · правила 2": {
+  "codes": "CUT_WIRE+1crimp CUT_WIRE+1crimp CUT_WIRE+2strip+tin CUT_WIRE+1crimp cut-wire-2crimp-автомат-резка-опрессовка CUT_TUT_short CUT_NEYLON PRINT_MARK_TUBE INS_terminal_2,54-6,3 INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 twist-свивка INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 twist-свивка INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 INS_BRAID INS_TUT HEAT_TYT_short sdr-w-w-пайка INS_TUT HEAT_TTK_short sdr-w-w-пайка INS_TUT HEAT_TTK_short INS_TUT HEAT_TTK_short INS_terminal_2,54-6,3 INS_terminal_2,54-6,3",
+  "digest": "13bbbb52774429d5"
+ },
+ "713k4 · правила 3": {
+  "codes": "CUT_WIRE+1crimp CUT_WIRE+1crimp CUT_WIRE+2strip+tin CUT_WIRE+1crimp cut-wire-2crimp-автомат-резка-опрессовка CUT_TUT_short CUT_NEYLON PRINT_MARK_TUBE INS_terminal_2,54-6,3 INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 twist-свивка INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 twist-свивка INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 INS_BRAID INS_TUT HEAT_TYT_short sdr-w-w-пайка INS_TUT HEAT_TTK_short sdr-w-w-пайка INS_TUT HEAT_TTK_short INS_TUT HEAT_TTK_short INS_terminal_2,54-6,3 INS_terminal_2,54-6,3",
+  "digest": "0fb9766f8f3e681c"
+ },
+ "713k4 · правила 4": {
+  "codes": "CUT_WIRE+1crimp CUT_WIRE+1crimp CUT_WIRE+2strip+tin CUT_WIRE+1crimp cut-wire-2crimp-автомат-резка-опрессовка CUT_TUT_short CUT_NEYLON PRINT_MARK_TUBE INS_terminal_2,54-6,3 INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 twist-свивка INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 twist-свивка INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 INS_BRAID INS_TUT HEAT_TYT_short sdr-w-w-пайка INS_TUT HEAT_TTK_short sdr-w-w-пайка INS_TUT HEAT_TTK_short INS_TUT HEAT_TTK_short INS_terminal_2,54-6,3 INS_terminal_2,54-6,3",
+  "digest": "0fcabf90b697539b"
+ },
+ "713k4 · правила 5": {
+  "codes": "CUT_WIRE+1crimp CUT_WIRE+1crimp CUT_WIRE+2strip+tin CUT_WIRE+1crimp cut-wire-2crimp-автомат-резка-опрессовка CUT_TUT_short CUT_NEYLON PRINT_MARK_TUBE INS_terminal_2,54-6,3 INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 twist-свивка INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 twist-свивка INS_BRAID INS_TUT INS_TUT HEAT_TTK_short HEAT_TYT_short INS_terminal_2,54-6,3 INS_BRAID INS_TUT HEAT_TYT_short sdr-w-w-пайка INS_TUT HEAT_TTK_short sdr-w-w-пайка INS_TUT HEAT_TTK_short INS_TUT HEAT_TTK_short INS_terminal_2,54-6,3 INS_terminal_2,54-6,3",
+  "digest": "13c88745ce9191e2"
+ }
+}
