@@ -1,9 +1,9 @@
 import type { ProjectAddressee } from "./api";
 import { isPickup, needsTrack } from "./carriers";
-import { shipmentDispatchStage } from "./dispatchStage";
+import { projectDispatchStage, shipmentDispatchStage, stageRank } from "./dispatchStage";
 import { actShares, lineGrns } from "./dispatchPositionRows";
 import { formatDayMonth, formatNumber, NBSP } from "./format";
-import { dispatchBoard, kbKey, num, packable, permittedPack, recentShipment, round2 } from "./intakeStages";
+import { dispatchBoard, handedOf, kbKey, leftOf, num, packable, permittedPack, recentShipment, round2 } from "./intakeStages";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 import { readyForTrack } from "./ShipmentCard";
 import { shipmentSearch } from "./shipmentSearch";
@@ -26,8 +26,8 @@ const stageOrder = (stage: string) => STAGE_ORDER.indexOf(stage);
 /** «Новый» и всё, чего нет в списке этапов, свёрнуто: до «В работе» цеху ещё нечего сдавать. Группа, где есть сданное цехом и не принятое
  *  складом, открыта всегда по умолчанию — иначе приёмка спрятана. */
 export const foldedByDefault = (stage: string, cards: BoardCard[] = []) => stageOrder(stage) < stageOrder("В работе") && !cards.some((card) => card.group === "handed");
-/** Сколько КБ группы ждут приёмки — для заголовка свёрнутой группы. */
-export const handedCount = (cards: BoardCard[]) => cards.reduce((sum, card) => sum + (card.group === "handed" ? card.kbRows.length : 0), 0);
+/** Сколько КБ группы ждут приёмки (цех сдал, склад не принял) — для заголовка свёрнутой группы; остаток заказа сюда не входит. */
+export const handedCount = (cards: BoardCard[]) => cards.reduce((sum, card) => sum + (card.group === "handed" ? card.kbRows.filter((row) => row.pill?.text === WAITING_PILL.text).length : 0), 0);
 /** Карточка, открытая в окне, пропала после перезагрузки (КБ ушли на другой этап, id другой): тот же проект с теми же КБ, иначе тот же проект. */
 export function refindCard(cards: BoardCard[], previous: BoardCard): BoardCard | null {
   if (previous.shipment || !previous.id.startsWith("p:")) return null;
@@ -295,6 +295,34 @@ export interface BuildInput {
 
 const qtyText = (value: number, unit: string) => `${formatNumber(value)}${NBSP}${unit}`;
 
+/** Строка КБ, где цех сдал по заданиям, а склад ещё не принял. */
+export const WAITING_PILL: Pill = { text: "ждёт приёмки", tone: "info" };
+/** Остаток заказа КБ на этапе «Готово» / «ОТК» / «ОТК пройден»: цех закончил, по заданиям не сдавал — принять можно, ничего не досрочно. */
+export const OPEN_PILL: Pill = { text: "можно принять", tone: "wait" };
+/** Остаток заказа КБ до «Готово»: цех ещё работает и ничего не сдал — склад может принять досрочно. */
+export const EARLY_PILL: Pill = { text: "можно принять досрочно", tone: "wait" };
+
+/** Количество строки КБ колонки «Производство» — те же числа, что в окне карточки: «Сдано цехом» (сдано и не принято),
+ *  «Принято» из «Заказано», «Остаток» (заказано − принято). Остаток заказа под словом «сдал» не показывается (владелец 21.12:
+ *  «сдали же 80, а пишет сдал 10»). `ready` — сколько можно принять сейчас по доске: показывается, только когда ни
+ *  сданного, ни остатка заказа нет (принято из запаса без заказа, сдано сверх заказа). */
+export function acceptRowText(kb: Pick<IntakeRow, "needed" | "accepted" | "delivered" | "stage" | "project_stage">, ready: number): { qty: string; pill: Pill } {
+  const ordered = num(kb.needed); const accepted = num(kb.accepted); const handed = handedOf(kb); const left = leftOf(kb);
+  const parts: string[] = [];
+  if (handed > 0) parts.push(`сдано цехом ${formatNumber(handed)}`);
+  if (ordered > 0) parts.push(accepted > 0 ? `принято ${formatNumber(accepted)} из ${formatNumber(ordered)}` : `заказано ${formatNumber(ordered)}`);
+  else if (accepted > 0) parts.push(`принято ${formatNumber(accepted)}`);
+  // Остаток виден, когда он не равен ни сданному (тогда сдано — это и есть остаток), ни заказу (ничего не принято — «заказано N»).
+  if (left > 0 && left !== handed && left !== ordered) parts.push(`осталось ${formatNumber(left)}`);
+  else if (handed <= 0 && left <= 0 && ready > 0) parts.push(`можно принять ${formatNumber(round2(ready))}`);
+  // Внутри части пробелы неразрывные: узкая колонка переносит строку только между частями, не «из» / «1 000».
+  return { qty: parts.map((part) => part.replace(/ /g, NBSP)).join(" · "), pill: handed > 0 ? WAITING_PILL : finished(kb) ? OPEN_PILL : EARLY_PILL };
+}
+/** КБ на этапе «Готово» и дальше (ОТК, ОТК пройден): цех работу закончил. */
+function finished(kb: Pick<IntakeRow, "stage" | "project_stage">): boolean {
+  return stageRank(projectDispatchStage((kb.stage || kb.project_stage || "").trim())) >= stageRank("ready");
+}
+
 /** Все карточки доски. Порядок внутри колонки: по сроку, «Отгружено» — по дате отгрузки, новые сверху. */
 export function buildBoard({ rows, shipments, addressees, rights, now = new Date() }: BuildInput): BoardCard[] {
   const board = dispatchBoard(rows, shipments, now);
@@ -315,7 +343,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
     const piecesOf = (kb: IntakeRow) => board.pieces.get(kbKey(kb))!;
     const base = { stage: "", started: [] as IntakeRow[], project, customer, code: "", gaps: false, sortDay: "", closed: false, brief: "", more: "", shipReady: false, todo: NO_TODO };
     // Карточка — проект на этапе КБ: КБ проекта на разных этапах расходятся по своим группам. Приёмка — действие карточки, не группа:
-    // всё, что цех сдал и склад не принял, остаётся строкой «цех сдал … · ждёт приёмки» и кнопкой «Принять» на любом этапе.
+    // всё, что можно принять, остаётся строкой КБ с кнопкой «Принять» на любом этапе; «ждёт приёмки» — только сданное цехом и не принятое.
     const inShop = kbs.filter((kb) => { const own = piecesOf(kb); return own.production > 0 || own.ready > 0 || own.waiting > 0; });
     const byStage = new Map<string, IntakeRow[]>();
     for (const kb of inShop) { const stage = (kb.stage || kb.project_stage || "").trim() || "Без этапа"; byStage.set(stage, [...(byStage.get(stage) ?? []), kb]); }
@@ -328,12 +356,8 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
       const common = { ...base, id: `p:${project}:${stage}`, column: "production" as const, stage, started: members.filter((kb) => piecesOf(kb).production > 0 || piecesOf(kb).ready > 0), kbs: members, kbLine: kbSummary(members), kbShort: kbCompact(members), kbCount: members.length,
         blocker: null, deadline: nextDeadline(members), search: projectSearch(members) };
       if (handedKbs.length) {
-        const pill: Pill = { text: "ждёт приёмки", tone: "info" };
         cards.push({ ...common, group: "handed",
-          kbRows: handedKbs.map((kb) => {
-            const ready = piecesOf(kb).ready; const ordered = num(kb.needed) > 0 ? num(kb.needed) : ready;
-            return { index: kb.item_index, name: kb.name, qty: ready >= ordered ? `цех сдал все ${formatNumber(ready)}` : `цех сдал ${formatNumber(ready)} из ${formatNumber(ordered)}`, grns: [], pill };
-          }),
+          kbRows: handedKbs.map((kb) => ({ index: kb.item_index, name: kb.name, grns: [], ...acceptRowText(kb, piecesOf(kb).ready) })),
           more: rest.length > 0 ? `ещё ${rest.length} КБ в работе, цех их пока не сдавал` : "",
           action: rights.canWarehouse ? { id: "accept", label: `Принять ${handedKbs.length === 1 ? handedKbs[0].item_index : `${handedKbs.length} КБ`}…` } : null, extra: [] });
       } else {
