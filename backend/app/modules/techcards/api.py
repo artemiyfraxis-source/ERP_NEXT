@@ -67,6 +67,7 @@ from .application import (
     cards_waiting_for_template,
     create_template_for_operation,
     delete_project_techcard,
+    holds_for_cards,
     discard_project_techcard_draft,
     preview_project_techcard_delete,
     edit_project_operation,
@@ -81,7 +82,7 @@ from .domain.coax import построить_коакс
 from .domain.harness import Провод, Разъём, Сборка, построить
 from .etk_read import IssuedLots, card_views
 from .td_grades import reference_grades
-from .project_cards import OperationSketch, ProjectTechcard, TechcardRevision, TechcardValidationError, document_sketches
+from .project_cards import OperationSketch, ProjectTechcard, TechcardRevision, TechcardStatus, TechcardValidationError, document_sketches
 from .project_cards import operation_key as etk_operation_key
 from .operation_cards import OperationCardTemplate
 from .grapher_import import GrapherComponent, GrapherImportError, read_export
@@ -918,12 +919,20 @@ def card_summary(card: ProjectTechcard) -> dict:
 
 @router.get("/techcards/projects", dependencies=[Depends(techcards_view_principal)])
 def project_techcards(
+    now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     """The list of project cards as summaries (`card_summary`); `GET /techcards/projects/{id}` gives one card whole."""
     with uow_factory() as uow:
         cards = uow.techcards.list()
-    return {"items": [card_summary(card) for card in cards]}
+        # «Удалить карточку ТК» is offered only where it can succeed: for the never-built cards the answer carries what
+        # holds each one (short words), computed for the whole page in a fixed number of statements.
+        never_built = [card for card in cards if card.document is None and card.status is TechcardStatus.DRAFT]
+        held = holds_for_cards(uow, never_built, now) if never_built else {}
+    return {"items": [
+        {**card_summary(card), **({"delete_holds": [hold.short for hold in held[card.id][0]]} if card.id in held else {})}
+        for card in cards
+    ]}
 
 
 @router.post("/techcards/projects", status_code=201)

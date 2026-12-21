@@ -21,7 +21,9 @@ techcards.application.delete_project_techcard). Возвращает русск�
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta
+from uuid import UUID
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -33,6 +35,7 @@ from app.modules.production.infrastructure import (
     ProductionArchiveItemRow, ProductionPlanEventRow, ProductionTaskRow,
 )
 from app.modules.shipping.infrastructure import FinishedGoodRow, ShipmentLineRow
+from app.modules.techcards.card_holds import Hold
 from app.modules.techcards.project_cards import ProjectTechcard
 from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
 from app.modules.techcards.generator_drafts_infrastructure import GeneratorDraftRow
@@ -43,83 +46,113 @@ from app.shared.project_number import digit_stem, normalize_project_number
 FRESH_DRAFT = timedelta(hours=24)
 
 
-def _text_matches(session: Session, statement, card: ProjectTechcard, project_column, key_column=None) -> int:
-    """Rows of `select(project, item)` that name this card's project and КБ (both normalised). The project is cut in SQL
-    first — by the normalised key column where the table has one (NULL rows are checked in Python), else by a LIKE on
-    the project number's digits — so only the project's own rows reach Python."""
-    key = normalize_project_number(card.project)
-    wanted = item_index_key(card.item_index)
+def _pairs(session: Session, statement, cards: list[ProjectTechcard], project_column, key_column=None) -> Counter:
+    """How many rows name each (normalised project, КБ) of `cards` — ONE statement for all the cards. The projects are
+    cut in SQL first: by the normalised key column where the table has one (NULL rows are checked in Python), else by a
+    LIKE on each project number's digits, so only the cards' own projects' rows reach Python."""
+    keys = {normalize_project_number(card.project) for card in cards}
     if key_column is not None:
-        statement = statement.where(or_(key_column == key, key_column.is_(None)))
-    elif digit_stem(key):
-        statement = statement.where(project_column.like(f"%{digit_stem(key)}%"))
-    return sum(
-        1 for project, item in session.execute(statement)
-        if normalize_project_number(project) == key and item_index_key(item) == wanted
-    )
+        statement = statement.where(or_(key_column.in_(keys), key_column.is_(None)))
+    else:
+        stems = {digit_stem(key) for key in keys}
+        if "" not in stems:
+            statement = statement.where(or_(*[project_column.like(f"%{stem}%") for stem in sorted(stems)]))
+    found: Counter = Counter()
+    for project, item in session.execute(statement):
+        found[(normalize_project_number(project), item_index_key(item))] += 1
+    return found
 
 
 def _when(value: datetime) -> str:
     return as_utc(value).astimezone(MOSCOW).strftime("%d.%m %H:%M")
 
 
-def draft_state(session: Session, card: ProjectTechcard, now: datetime) -> tuple[list[str], list[str]]:
-    """(fresh, old) drafts of the card's КБ as words: «черновик генератора: Иванов И., 21.12 14:05». A fresh one (touched in
-    the last 24 hours) holds the card; the old ones go with it. Assembly drafts of status final are not here (they hold)."""
-    key, wanted = normalize_project_number(card.project), item_index_key(card.item_index)
-    found: list[tuple[datetime, str]] = []
+def bulk_draft_state(
+    session: Session, cards: list[ProjectTechcard], now: datetime,
+) -> dict[UUID, tuple[list[Hold], list[str]]]:
+    """Per card: (holds from drafts touched in the last 24 hours, old drafts that would go with the card as words —
+    «черновик генератора: Иванов И., 21.12 14:05»). Two statements for all the cards. Final assembly results are not
+    here (the repository's own holds)."""
+    stems = {digit_stem(normalize_project_number(card.project)) for card in cards}
+    cut = (lambda column: or_(*[column.like(f"%{stem}%") for stem in sorted(stems)])) if "" not in stems else (lambda column: column != "")
+    found: dict[tuple[str, str], list[tuple[datetime, str, str]]] = {}
     with session.no_autoflush:
-        for row, name in session.execute(
-            select(GeneratorDraftRow, IdentityUserRow.name).join(IdentityUserRow, IdentityUserRow.id == GeneratorDraftRow.user_id)
-            .where(GeneratorDraftRow.project.like(f"%{digit_stem(key)}%") if digit_stem(key) else GeneratorDraftRow.project != "")
+        for project, item, at, name in session.execute(
+            select(GeneratorDraftRow.project, GeneratorDraftRow.item_index, GeneratorDraftRow.updated_at, IdentityUserRow.name)
+            .join(IdentityUserRow, IdentityUserRow.id == GeneratorDraftRow.user_id).where(cut(GeneratorDraftRow.project))
         ):
-            if normalize_project_number(row.project) == key and item_index_key(row.item_index) == wanted:
-                found.append((row.updated_at, f"черновик генератора: {name}, {_when(row.updated_at)}"))
-        for row in session.scalars(select(AssemblyDraftRow).where(
-                AssemblyDraftRow.status == "draft",
-                AssemblyDraftRow.project.like(f"%{digit_stem(key)}%") if digit_stem(key) else AssemblyDraftRow.project != "")):
-            if normalize_project_number(row.project) == key and item_index_key(row.item_index) == wanted:
-                found.append((row.updated_at, f"черновик сборки: {row.author}, {_when(row.updated_at)}"))
+            found.setdefault((normalize_project_number(project), item_index_key(item)), []).append((at, "генератора", name))
+        for project, item, at, author in session.execute(
+            select(AssemblyDraftRow.project, AssemblyDraftRow.item_index, AssemblyDraftRow.updated_at, AssemblyDraftRow.author)
+            .where(AssemblyDraftRow.status == "draft", cut(AssemblyDraftRow.project))
+        ):
+            found.setdefault((normalize_project_number(project), item_index_key(item)), []).append((at, "сборки", author))
     border = as_utc(now) - FRESH_DRAFT
-    fresh = [text for at, text in sorted(found, key=lambda item: item[0]) if as_utc(at) >= border]
-    old = [text for at, text in sorted(found, key=lambda item: item[0]) if as_utc(at) < border]
-    return fresh, old
+    result: dict[UUID, tuple[list[Hold], list[str]]] = {}
+    for card in cards:
+        rows = sorted(found.get((normalize_project_number(card.project), item_index_key(card.item_index)), []), key=lambda item: item[0])
+        fresh = [Hold(f"черновик {who}", f"черновик {kind}: {who}, {_when(at)}",
+                      "Дождитесь, пока человек закончит работу в генераторе; через 24 часа без правок черновик карточку не держит.")
+                 for at, kind, who in rows if as_utc(at) >= border]
+        old = [f"черновик {kind}: {who}, {_when(at)}" for at, kind, who in rows if as_utc(at) < border]
+        result[card.id] = (fresh, old)
+    return result
 
 
-def neighbour_holds(session: Session, card: ProjectTechcard) -> list[str]:
-    holds: list[str] = []
-    kb = card.item_index
+def bulk_neighbour_holds(session: Session, cards: list[ProjectTechcard]) -> dict[UUID, list[Hold]]:
+    """The neighbour modules' holders of every card in `cards`, in a fixed number of statements (not one per card)."""
+    if not cards:
+        return {}
+    ids = [card.id for card in cards]
     with session.no_autoflush:
-        by_id = int(session.scalar(select(func.count()).select_from(ProductionTaskRow).where(
-            ProductionTaskRow.techcard_id == card.id)) or 0)
-        by_text = _text_matches(session, select(ProductionTaskRow.project, ProductionTaskRow.item).where(
-            ProductionTaskRow.item != ""), card, ProductionTaskRow.project, ProductionTaskRow.project_key)
-        if by_id or by_text:
-            holds.append(f"по {kb} есть задания производства — вместе с ними серийные номера и записи ОТК")
-        count = _text_matches(session, select(ProductionPlanEventRow.project, ProductionPlanEventRow.item_index).where(
-            ProductionPlanEventRow.item_index != ""), card, ProductionPlanEventRow.project)
-        if count:
-            holds.append(f"в плане проекта есть записи по {kb} ({count})")
-        key = normalize_project_number(card.project)
-        requests = [
-            row for row in session.execute(select(FulfillmentRequestRow.item_index).where(
-                FulfillmentRequestRow.project_key == key, FulfillmentRequestRow.item_index.is_not(None),
-                FulfillmentRequestRow.status != "Отменена"))
-            if item_index_key(row.item_index) == item_index_key(kb)
-        ]
-        if requests:
-            holds.append(f"по {kb} есть заявка на комплектацию ({len(requests)})")
-        count = _text_matches(session, select(FulfillmentKitReserveRow.project, FulfillmentKitReserveRow.item_index).where(
-            FulfillmentKitReserveRow.item_index != "", FulfillmentKitReserveRow.released_at.is_(None)), card, FulfillmentKitReserveRow.project)
-        if count:
-            holds.append(f"по {kb} есть действующий резерв комплектующих ({count})")
-        if _text_matches(session, select(FinishedGoodRow.project, FinishedGoodRow.item_index).where(
-                FinishedGoodRow.item_index != ""), card, FinishedGoodRow.project, FinishedGoodRow.project_key):
-            holds.append(f"по {kb} есть готовая продукция на складе")
-        if _text_matches(session, select(ShipmentLineRow.project, ShipmentLineRow.item_index).where(
-                ShipmentLineRow.item_index != ""), card, ShipmentLineRow.project, ShipmentLineRow.project_key):
-            holds.append(f"по {kb} есть позиции отгрузки")
-        if _text_matches(session, select(ProductionArchiveItemRow.project, ProductionArchiveItemRow.item_index).where(
-                ProductionArchiveItemRow.item_index != ""), card, ProductionArchiveItemRow.project):
-            holds.append(f"по {kb} есть изделия в архиве готовой продукции")
-    return holds
+        by_id = set(session.scalars(select(ProductionTaskRow.techcard_id).where(ProductionTaskRow.techcard_id.in_(ids))))
+        tasks = _pairs(session, select(ProductionTaskRow.project, ProductionTaskRow.item).where(
+            ProductionTaskRow.item != ""), cards, ProductionTaskRow.project, ProductionTaskRow.project_key)
+        plan = _pairs(session, select(ProductionPlanEventRow.project, ProductionPlanEventRow.item_index).where(
+            ProductionPlanEventRow.item_index != ""), cards, ProductionPlanEventRow.project)
+        keys = {normalize_project_number(card.project) for card in cards}
+        requests: Counter = Counter()
+        for key, item in session.execute(select(FulfillmentRequestRow.project_key, FulfillmentRequestRow.item_index).where(
+                FulfillmentRequestRow.project_key.in_(keys), FulfillmentRequestRow.item_index.is_not(None),
+                FulfillmentRequestRow.status != "Отменена")):
+            requests[(key, item_index_key(item))] += 1
+        reserves = _pairs(session, select(FulfillmentKitReserveRow.project, FulfillmentKitReserveRow.item_index).where(
+            FulfillmentKitReserveRow.item_index != "", FulfillmentKitReserveRow.released_at.is_(None)),
+            cards, FulfillmentKitReserveRow.project)
+        goods = _pairs(session, select(FinishedGoodRow.project, FinishedGoodRow.item_index).where(
+            FinishedGoodRow.item_index != ""), cards, FinishedGoodRow.project, FinishedGoodRow.project_key)
+        shipments = _pairs(session, select(ShipmentLineRow.project, ShipmentLineRow.item_index).where(
+            ShipmentLineRow.item_index != ""), cards, ShipmentLineRow.project, ShipmentLineRow.project_key)
+        archive = _pairs(session, select(ProductionArchiveItemRow.project, ProductionArchiveItemRow.item_index).where(
+            ProductionArchiveItemRow.item_index != ""), cards, ProductionArchiveItemRow.project)
+    result: dict[UUID, list[Hold]] = {}
+    for card in cards:
+        where = (normalize_project_number(card.project), item_index_key(card.item_index))
+        kb = card.item_index
+        holds: list[Hold] = []
+        if card.id in by_id or tasks[where]:
+            holds.append(Hold("задания", f"по {kb} есть задания производства — вместе с ними серийные номера и записи ОТК",
+                              "Задания ведёт производство: пока они есть, карточка нужна."))
+        if plan[where]:
+            holds.append(Hold("план проекта", f"в плане проекта есть записи по {kb}",
+                              "Записи плана ведёт планирование проекта (раздел «Проекты»)."))
+        if requests[where]:
+            holds.append(Hold("заявка", f"по {kb} есть заявка на комплектацию",
+                              "Заявку на комплектацию закрывает склад: отмените её в «Комплектации»."))
+        if reserves[where]:
+            holds.append(Hold("резерв", f"по {kb} есть действующий резерв комплектующих",
+                              f"Резерв {kb} снимает склад в «Комплектации»."))
+        if goods[where]:
+            holds.append(Hold("готовая продукция", f"по {kb} есть готовая продукция на складе",
+                              "Готовую продукцию ведёт склад готовой продукции."))
+        if shipments[where]:
+            holds.append(Hold("отгрузка", f"по {kb} есть позиции отгрузки", "Отгрузку ведёт отдел отгрузки."))
+        if archive[where]:
+            holds.append(Hold("архив ГП", f"по {kb} есть изделия в архиве готовой продукции",
+                              "Архив готовой продукции ведёт склад готовой продукции."))
+        result[card.id] = holds
+    return result
+
+
+def neighbour_holds(session: Session, card: ProjectTechcard) -> list[Hold]:
+    return bulk_neighbour_holds(session, [card])[card.id]

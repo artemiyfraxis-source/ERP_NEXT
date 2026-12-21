@@ -18,6 +18,8 @@ from app.shared.clock import MOSCOW, as_utc
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
+from . import card_holds
+from .card_holds import Hold
 from .project_cards import ProjectTechcard, TechcardRevision, TechcardStatus, TechcardValidationError
 from .operation_cards import (
     OperationCardTemplate,
@@ -54,7 +56,7 @@ class TechcardRepository(Protocol):
     def revisions(self, card_id: UUID) -> Sequence[TechcardRevision]: ...
     def last_revision(self, card_id: UUID) -> TechcardRevision | None: ...
     def get_for_delete(self, card_id: UUID) -> ProjectTechcard | None: ...
-    def own_holds(self, card: ProjectTechcard) -> list[str]: ...
+    def own_holds(self, cards: list[ProjectTechcard]) -> dict[UUID, list[Hold]]: ...
     def delete_card(self, card: ProjectTechcard) -> dict[str, int]: ...
 
 
@@ -860,24 +862,36 @@ def discard_project_techcard_draft(command: ChangeProjectTechcardCommand, uow: U
         return updated
 
 
-def _card_holds(uow: UnitOfWork, card: ProjectTechcard, now: datetime) -> tuple[list[str], list[str]]:
-    """(why a card cannot be deleted, old drafts that would go with it): its own state, its children, the neighbour
-    modules that point at it, and the generator / assembly drafts of its КБ touched in the last 24 hours."""
-    holds: list[str] = []
-    if card.status is TechcardStatus.ISSUED or card.issued_at is not None or card.revision > 0:
-        holds.append("она выдавалась")
-    if card.document is not None:
-        holds.append("у неё есть собранная ЭТК — сначала удалите черновик ЭТК")
-    holds.extend(uow.techcards.own_holds(card))
-    old: list[str] = []
+def holds_for_cards(
+    uow: UnitOfWork, cards: list[ProjectTechcard], now: datetime,
+) -> dict[UUID, tuple[list[Hold], list[str]]]:
+    """Per card: (why it cannot be deleted, old drafts that would go with it). Its own state, its children, the
+    neighbour modules that point at it and the generator / assembly drafts of its КБ touched in the last 24 hours —
+    a fixed number of statements for all the cards, so the list can ask for a whole page at once."""
+    own = uow.techcards.own_holds(cards)
     session = getattr(uow, "session", None)
+    neighbours: dict[UUID, list[Hold]] = {}
+    drafts: dict[UUID, tuple[list[Hold], list[str]]] = {}
     if session is not None:
-        from app.workflows.techcard_holds import draft_state, neighbour_holds  # lazy: the port reads the neighbours' tables
+        from app.workflows.techcard_holds import bulk_draft_state, bulk_neighbour_holds  # lazy: reads the neighbours' tables
 
-        holds.extend(neighbour_holds(session, card))
-        fresh, old = draft_state(session, card, now)
-        holds.extend(fresh)
-    return holds, old
+        neighbours = bulk_neighbour_holds(session, cards)
+        drafts = bulk_draft_state(session, cards, now)
+    result: dict[UUID, tuple[list[Hold], list[str]]] = {}
+    for card in cards:
+        holds: list[Hold] = []
+        if card.status is TechcardStatus.ISSUED or card.issued_at is not None or card.revision > 0:
+            holds.append(card_holds.ISSUED)
+        if card.document is not None:
+            holds.append(card_holds.HAS_ETK)
+        fresh, old = drafts.get(card.id, ([], []))
+        holds += [*own[card.id], *neighbours.get(card.id, []), *fresh]
+        result[card.id] = (holds, old)
+    return result
+
+
+def _card_holds(uow: UnitOfWork, card: ProjectTechcard, now: datetime) -> tuple[list[Hold], list[str]]:
+    return holds_for_cards(uow, [card], now)[card.id]
 
 
 def _lost_with_card(card: ProjectTechcard) -> list[str]:
@@ -904,7 +918,8 @@ def preview_project_techcard_delete(card_id: UUID, now: datetime, uow: UnitOfWor
         if card is None:
             raise KeyError(f"Project techcard not found: {card_id}")
         holds, old = _card_holds(uow, card, now)
-        return {"holds": holds, "lost": _lost_with_card(card), "drafts": old}
+        return {"holds": [hold.text for hold in holds], "steps": [hold.step for hold in holds if hold.step],
+                "lost": _lost_with_card(card), "drafts": old}
 
 
 def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
@@ -919,7 +934,7 @@ def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWo
         holds, old_drafts = _card_holds(uow, current, command.now)
         if holds:
             raise TechcardValidationError(
-                f"Карточку ТК {current.project} · {current.item_index} удалить нельзя: " + "; ".join(holds))
+                f"Карточку ТК {current.project} · {current.item_index} удалить нельзя: " + "; ".join(hold.text for hold in holds))
         removed = uow.techcards.delete_card(current)
         old = {
             "id": str(current.id), "project": current.project, "item_index": current.item_index,

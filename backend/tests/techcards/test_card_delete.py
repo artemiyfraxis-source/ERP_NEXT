@@ -127,7 +127,7 @@ def test_two_writers_a_build_that_saves_between_check_and_delete_wins_and_nothin
     card = _create(client)
     built_after = {}
 
-    real = techcard_holds.neighbour_holds
+    real = techcard_holds.bulk_neighbour_holds
 
     def holds_then_a_build(session, current):
         result = real(session, current)
@@ -135,7 +135,7 @@ def test_two_writers_a_build_that_saves_between_check_and_delete_wins_and_nothin
             f"/api/techcards/projects/{card['id']}/etk", json={"version": card["version"], "document": DOCUMENT})
         return result
 
-    monkeypatch.setattr(techcard_holds, "neighbour_holds", holds_then_a_build)
+    monkeypatch.setattr(techcard_holds, "bulk_neighbour_holds", holds_then_a_build)
     answer = _delete(client, card)
     assert built_after["answer"].status_code == 200
     assert answer.status_code == 409
@@ -285,7 +285,7 @@ def test_the_preview_lists_what_is_lost_with_a_card_without_a_document(env):
         "project": "621К.2", "item_index": "КБ1", "product_name": "Жгут", "source_calculation": "", "deadline": "2027-01-15",
     }).json()
     preview = client.get(f"/api/techcards/projects/{card['id']}/delete-preview").json()
-    assert preview == {"holds": [], "lost": ["срок 15.01.2027"], "drafts": []}
+    assert preview == {"holds": [], "steps": [], "lost": ["срок 15.01.2027"], "drafts": []}
 
 
 def test_holders_are_cut_by_project_in_sql_not_loaded_whole(env, monkeypatch):
@@ -302,3 +302,35 @@ def test_holders_are_cut_by_project_in_sql_not_loaded_whole(env, monkeypatch):
     monkeypatch.setattr(techcard_holds, "normalize_project_number", lambda value: calls.append(value) or real(value))
     assert _delete(client, card).status_code == 200
     assert not [value for value in calls if str(value).startswith("7")], "foreign projects' rows must not reach Python"
+
+
+def test_the_list_carries_short_holds_for_a_whole_page_in_a_fixed_number_of_statements(env):
+    from sqlalchemy import event as sa_event
+
+    client, sessions = env
+    reserve = dict(version=1, article="A", warehouse="ЦАР", grn="G", package="", unit="шт", quantity=Decimal("1"),
+                   consumed=Decimal("0"), consumed_by="", created_at=NOW, created_by="t")
+
+    def statements() -> int:
+        count = []
+        engine = sessions.kw["bind"]
+        listener = lambda *args: count.append(1)  # noqa: E731
+        sa_event.listen(engine, "before_cursor_execute", listener)
+        try:
+            assert client.get("/api/techcards/projects").status_code == 200
+        finally:
+            sa_event.remove(engine, "before_cursor_execute", listener)
+        return len(count)
+
+    first = _create(client, project="700К.1", index="КБ1")
+    with sessions() as session:
+        session.add(FulfillmentKitReserveRow(id=uuid4(), project="700К.1", item_index="КБ1", lot_id=uuid4(), **reserve))
+        session.commit()
+    one = statements()
+    for number in range(2, 12):
+        _create(client, project=f"70{number}К.1", index="КБ1")
+    assert statements() == one, "one bounded call for the page, not a query per card"
+    items = {item["project"]: item for item in client.get("/api/techcards/projects").json()["items"]}
+    assert items["700К.1"]["delete_holds"] == ["резерв"] and items["702К.1"]["delete_holds"] == []
+    built = client.put(f"/api/techcards/projects/{first['id']}/etk", json={"version": first["version"], "document": DOCUMENT}).json()
+    assert "delete_holds" not in {item["id"]: item for item in client.get("/api/techcards/projects").json()["items"]}[built["id"]]
