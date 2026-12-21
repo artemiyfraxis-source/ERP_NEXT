@@ -112,6 +112,8 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
     if (!row.defects.length || !row.defects[0].name) { hint = `у ${item.number} не выбран дефект`; break; }
     if (row.defects.some((defect) => !defect.location.trim())) { hint = `у ${item.number} не указано, где дефект`; break; }
   }
+  // ЭТК задания не прочитана: принять нельзя ничего — только отсеять всё с дефектом (брак, доработка).
+  if (!hint && card?.etk_unread && accept > 0) hint = card.etk_unread;
   const canSubmit = !!card && !busy && !stale && items.length > 0 && !hint;
 
   async function submit() {

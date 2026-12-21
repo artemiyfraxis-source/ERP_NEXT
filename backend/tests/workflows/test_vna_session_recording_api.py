@@ -24,7 +24,8 @@ from tests.workflows.test_vna_measurement_api import (
 
 @pytest.fixture
 def documents(env, monkeypatch):
-    pinned = {"coaxVswrNorm": deepcopy(env[5]["profile"]["norm"])}
+    # ЭТК с операциями: документ без операций — «ЭТК не прочитана» (QC-ETK-UNREAD, `otk_sample.read_task_etk`).
+    pinned = {"operations": [{"code": "CTRL_VSWR_coax"}], "coaxVswrNorm": deepcopy(env[5]["profile"]["norm"])}
     current = {}
     monkeypatch.setattr(api, "_task_etk", lambda *_: (
         pinned, {"techcard_id": "test", "current_revision": 4}, current or None,

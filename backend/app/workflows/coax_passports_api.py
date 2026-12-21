@@ -30,8 +30,8 @@ from app.shared.public_url import item_passport_url
 from app.shared.project_number import normalize_project_number
 from app.workflows.coax_passport_archive import otk_accepted_status
 from app.workflows.batch_passport import _accepted, batch_summary
-from app.workflows.coax_vswr_api import _task_etk, passport_print_principal
-from app.workflows.otk_sample import etk_vswr_rule
+from app.workflows.coax_vswr_api import passport_print_principal
+from app.workflows.otk_sample import ETK_UNREAD_TEXT, read_task_etk
 
 router = APIRouter(prefix="/api/production/passports", tags=["production"])
 passports_principal = passport_print_principal   # один вход: просмотр «Производства» или «ОТК»
@@ -42,6 +42,7 @@ BORDER = "border"   # «на границе допуска» (СТО ФРАК-00
 # «Годно» через переход без подтверждённых данных (СТО ФРАК-002, #1151): паспорта нет до подтверждения контролёра.
 HELD = "held"
 ACCEPTED_OPEN_BOX = "accepted_open_box"   # принято по изделию, коробка ещё не принята: паспорт уже напечатан
+ETK_UNREAD = "etk_unread"   # ЭТК задания не прочитана (`otk_sample.EtkCase.UNREAD`): паспорта нет, выданный — «Выдан»
 PASSPORT_STATUSES = (ISSUED, READY, ACCEPTED_OPEN_BOX)
 # Старый «на границе» (до 04.12.2026): состояние серии рядом со статусом `border` (ревью #1260) — реестр не называет
 # действие, которое сервер запретит. Перемер, который тоже на границе (`repeat_of`), ждёт решения контролёра
@@ -50,19 +51,19 @@ BORDER_OPEN, BORDER_AWAITING = "open", "awaiting_controller"
 BORDER_REASONS = {BORDER_OPEN: "старый замер «на границе» (до 04.12.2026) — нужен новый замер",
                   BORDER_AWAITING: "старый замер «на границе» (до 04.12.2026), перемер тоже на границе — ждёт решения контролёра"}
 REASONS = {REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", ACCEPTED_OPEN_BOX: "Принято, коробка не закрыта", BORDER: "на границе — требуется перемер", HELD: HELD_NAME, UNMEASURED: "не измерено",
-           NO_NUMBER: "номер не выдан"}
+           NO_NUMBER: "номер не выдан", ETK_UNREAD: ETK_UNREAD_TEXT}
 
 
 Planned = Callable[[Any], "int | None"]
 
 
-def _etk_facts(techcards_factory, items: list[RegisterItem]) -> tuple[dict[Any, Planned], dict[Any, dict[str, Any]]]:
+def _etk_facts(techcards_factory, items: list[RegisterItem]) -> tuple[dict[Any, Planned | None], dict[Any, dict[str, Any]]]:
     """(свидетель КСВН по плану ЭТК каждого задания — `otk_sample.document_vswr_rule(...).planned`, задания с паспортом
     на партию → {planned, by_batch}). Паспорт на партию — ЭТК «Контроль ОТК» 1 шт. на партию / 1 из N / без проверки,
     а при «каждое изделие» — у изделий, принятых «партией ОТК» (`by_batch`, QUALITY-06). ЭТК читается один раз на
     (карточка, ревизия) на весь запрос."""
     by_batch_tasks = {item.task_id for item in items if item.by_batch}
-    planned: dict[Any, Planned] = {}
+    planned: dict[Any, Planned | None] = {}   # None — ЭТК задания не прочитана
     batch: dict[Any, dict[str, Any]] = {}
     by_etk: dict[Any, tuple[Any, Any, bool]] = {}
     measured_tasks = {item.task_id for item in items if item.measured_at is not None}
@@ -73,10 +74,13 @@ def _etk_facts(techcards_factory, items: list[RegisterItem]) -> tuple[dict[Any, 
         if key not in by_etk:
             task = SimpleNamespace(techcard_id=item.techcard_id, techcard_revision=item.techcard_revision,
                                    project=item.project, item=item.item)
-            document, etk, _current = _task_etk(techcards_factory, task)
-            by_etk[key] = (document, etk, otk_control(document)["mode"] in SAMPLE_MODES)
-        document, etk, sampled = by_etk[key]
-        rule = etk_vswr_rule(document, etk, item.task_id in measured_tasks).planned
+            read = read_task_etk(techcards_factory, task)
+            by_etk[key] = (read, otk_control(read.document)["mode"] in SAMPLE_MODES)
+        read, sampled = by_etk[key]
+        if read.unread:   # ЭТК не прочитана: строки задания — «ЭТК не прочитана» (`_rows`), паспорта на партию нет
+            planned[item.task_id] = None
+            continue
+        rule = read.rule(item.task_id in measured_tasks).planned
         planned[item.task_id] = rule
         if sampled or item.task_id in by_batch_tasks:
             batch[item.task_id] = {"planned": rule, "by_batch": not sampled}
@@ -127,7 +131,7 @@ def _border_state(witness: VswrWitness, by_position: Mapping[int, RegisterItem])
     return BORDER_OPEN if unit is None or not unit.repeat else BORDER_AWAITING
 
 
-def _rows(items: list[RegisterItem], planned: Mapping[Any, Planned],
+def _rows(items: list[RegisterItem], planned: Mapping[Any, Planned | None],
           batches: Mapping[Any, Mapping[str, Any]]) -> list[tuple[RegisterItem, str, VswrWitness | None]]:
     """(изделие, состояние паспорта, свидетель КСВН). Изделие задания с паспортом на партию — по паспорту партии: выдан,
     принято (готов к выдаче) или не принято ОТК."""
@@ -142,6 +146,10 @@ def _rows(items: list[RegisterItem], planned: Mapping[Any, Planned],
             accepted = item.factory_number is not None and item.factory_number in batch["accepted"]
             result.append((item, NO_NUMBER if not item.factory_number else
                            (ISSUED if batch["issued_version"] else READY) if accepted else NOT_ACCEPTED, None))
+            continue
+        if planned[item.task_id] is None:   # ЭТК задания не прочитана — паспорта нет (выданный остаётся выданным)
+            result.append((item, NO_NUMBER if not item.factory_number else ISSUED if item.document is not None
+                           else ETK_UNREAD, None))
             continue
         witness = _witness(item, planned[item.task_id], by_task[item.task_id])
         result.append((item, _status(item, witness), witness))
