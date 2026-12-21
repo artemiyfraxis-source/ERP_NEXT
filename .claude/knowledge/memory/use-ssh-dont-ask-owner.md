@@ -20,3 +20,9 @@ must be started in session 1 via a one-shot scheduled task (`-LogonType Interact
 Search for the exact exe by name/uninstall key — a `*-setup*.exe` in Temp is an installer (23.11 I launched the ArinstVL
 installer by mistake and had to kill it). Ask the owner only for physical actions (plug, power, press, measure) or
 product decisions. Related: [[check-print-progress-myself]], [[warehouse-pc-ssh]].
+
+**Owner 22.12.2026**, when the coordinator asked him to close Obsidian for a brain sync repair and then to say when it
+could be reopened: «а ты можешь без меня, а то что я открой — ты никак не ограничен». Software steps on his own PC are
+the session's too: close and reopen desktop apps (Obsidian), start and stop local services, install what a task needs
+in a user folder. Ask him only for what a session cannot do: a physical action, a click that needs administrator
+rights, a login or a revocation on an outside service, money, product choices.
