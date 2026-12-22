@@ -17,15 +17,22 @@ export function etkOperationTitle(operation: Row, document?: unknown): string {
   return etkOpLabel(operation, all.length ? all : [operation], record(doc.build_config));
 }
 
-// Правка операции до 21.12.2026 хранит время готовой строкой сервера «21.12.2026 15:25» — она и показывается, как
-// записана (история не переписывается); новые правки — ISO-момент.
-const LEGACY = /^\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}$/;
+// Прежний сервер писал момент правки операции готовой строкой «21.12.2026 15:25» — стенное время своего пояса (UTC+3,
+// без летнего времени); новый пишет ISO-момент с поясом. Оба показываются по часам цеха, как в журнале.
+const LEGACY = /^(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})$/;
+/** Смещение прежнего сервера от UTC, минут (его строки «дд.мм.гггг чч:мм»). */
+const LEGACY_SERVER_OFFSET_MIN = 180;
 
-/** «21.12.2026 13:25» — момент правки операции (`edited.at`) по часам цеха: ISO-момент или прежняя строка сервера
- *  как есть. Нераспознанное — как есть; пусто — пусто. */
+/** «21.12.2026 13:25» — момент правки операции (`edited.at`) по часам цеха: ISO-момент или прежняя строка сервера.
+ *  Нераспознанное — как есть; пусто — пусто. */
 export function etkEditedAt(value: unknown): string {
   const text = String(value ?? "").trim();
   if (!text) return "";
-  if (LEGACY.test(text)) return text;
+  const legacy = LEGACY.exec(text);
+  if (legacy) {
+    const [, day, month, year, hour, minute] = legacy.map(Number);
+    const moment = Date.UTC(year, month - 1, day, hour, minute) - LEGACY_SERVER_OFFSET_MIN * 60_000;
+    return Number.isFinite(moment) ? formatServerDateTime(moment) : text;
+  }
   return formatServerDateTime(text) || text;
 }

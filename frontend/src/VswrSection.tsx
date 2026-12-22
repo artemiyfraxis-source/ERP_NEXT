@@ -13,7 +13,7 @@ import {
 import { isExpired, isUsable, isVectorAnalyser } from "./instrumentKind";
 import { RemeasurePresets } from "./RemeasureReason";
 import { DataTable, type DataColumn } from "./DataTable";
-import { formatDay, formatNumber } from "./format";
+import { formatNumber, formatRecordedDay } from "./format";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
@@ -284,10 +284,10 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
           <select value={instrumentId} disabled={busy || capturing || capturedInstrument} onChange={(event) => setInstrumentId(event.target.value)}>
             <option value="">{active.length || expired.length ? "— выберите прибор —" : "Нет действующих ВАЦ"}</option>
             {active.map((item) => <option key={item.id} value={item.id}>{item.inventory_number} · {modelOf(item.name)}</option>)}
-            {expired.map((item) => <option key={item.id} value={item.id} disabled>{item.inventory_number} · {item.name} · поверка просрочена{item.verification_due ? ` (${formatDay(item.verification_due)})` : ""}</option>)}
+            {expired.map((item) => <option key={item.id} value={item.id} disabled>{item.inventory_number} · {item.name} · поверка просрочена{item.verification_due ? ` (${formatRecordedDay(item.verification_due)})` : ""}</option>)}
           </select>
         </label>
-        {chosen?.verification_due && <small className="muted">поверка до {formatDay(chosen.verification_due)}</small>}
+        {chosen?.verification_due && <small className="muted">поверка до {formatRecordedDay(chosen.verification_due)}</small>}
         </div>
         <div className="half">
           <label htmlFor="vswr-measurement-file">Файл замера</label>

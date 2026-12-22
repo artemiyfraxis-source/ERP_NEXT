@@ -4,7 +4,7 @@ import type {
 import { formatDayMonth } from "./format";
 import { operationName } from "./PfTaskBlocks";
 import { taskItemLabel, upstreamIds, windowText } from "./productionGraph";
-import { addDays as addShopDays, formatServerClock, formatServerMoment, mondayOf as mondayOfDay, parseServerTime, serverDay, shopMinutes as shopMinutesOf, shopNow, shopWallMoment, shortWeekday, weekdayOf } from "./serverTime";
+import { addDays as addShopDays, formatServerClock, formatServerMoment, mondayOf as mondayOfDay, parseServerTime, serverDay, shopMinutes as shopMinutesOf, shopNow, shopWallMoment, shortWeekday, toServerWall, weekdayOf } from "./serverTime";
 
 // Чистая модель доски «Ресурсное планирование»: окна долей, свободное время людей, правила назначения и снятия.
 // Раньше жила в MasterBoard.tsx; считает ровно то же, что сервер (dispatch.place / overrun_window).
@@ -532,9 +532,9 @@ export function fractionToMoment(fraction: number, days: string[], shift: Produc
   return Math.round(raw / quarter) * quarter;
 }
 
-/** Момент как время для строки запроса сервера — по часам цеха, без пояса (так сервер читает наивное): 2026-12-07T14:30. */
+/** Момент для запроса серверу — стенное время цеха с поясом цеха: «2026-12-07T14:30:00+01:00» (serverTime.toServerWall). */
 export function requestedAt(moment: number) {
-  return `${shopDay(moment)}T${clock(shopMinutes(moment))}`;
+  return toServerWall(moment);
 }
 
 /** Период словами: «Неделя 07.12–13.12», «День 07.12 пн». */

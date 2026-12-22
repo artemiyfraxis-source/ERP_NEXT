@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { productionApi, type ProductionInstrument, type VswrPreview, type VswrSerialRow, type VswrTaskOverview } from "./api";
-import { formatDay, formatNumber, plural } from "./format";
+import { formatNumber, formatRecordedDay, plural } from "./format";
 import { isUsable, isVectorAnalyser } from "./instrumentKind";
 import { PageWindow } from "./PageWindow";
 import { qualityApi } from "./qualityApi";
@@ -323,7 +323,7 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
               {analysers.map((item) => <option key={item.id} value={item.id}>{item.inventory_number} · {item.name.split(/\s+[—–]\s+/)[0]}</option>)}
             </select>
           </label>
-          {chosen && <span className="muted qcbf-due">поверка до {formatDay(chosen.verification_due) || "—"}</span>}
+          {chosen && <span className="muted qcbf-due">поверка до {formatRecordedDay(chosen.verification_due) || "—"}</span>}
           {!analysers.length && <span className="tone-warn">Нет действующего ВАЦ в реестре СИ</span>}
           <span className="sp" />
           <div className={`qcbf-drop${dragging ? " on" : ""}`}>

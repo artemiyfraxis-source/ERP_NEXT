@@ -186,7 +186,7 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
     await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(1));
     expect(posts("/api/production/board/assign")[0].body).toEqual({
-      operator_id: "p2", requested_start: "2026-12-07T09:00",
+      operator_id: "p2", requested_start: "2026-12-07T09:00:00+01:00",
       items: [{ techcard_id: "tc-9", techcard_version: 4, position: 2, run: 5 }],
     });
     expect(await screen.findByText(/Назначено BBB · КБ2 · Обжим → Петров Пётр/)).toBeInTheDocument();
@@ -200,7 +200,7 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.click(lane("Петров Пётр"));
     await waitFor(() => expect(posts("/api/production/board/assign")).toHaveLength(1));
     expect(posts("/api/production/board/assign")[0].body).toEqual({
-      operator_id: "p2", requested_start: "2026-12-07T09:00", items: [{ task_id: "1", task_version: 3, operation_id: "o1" }],
+      operator_id: "p2", requested_start: "2026-12-07T09:00:00+01:00", items: [{ task_id: "1", task_version: 3, operation_id: "o1" }],
     });
   });
 
@@ -213,7 +213,7 @@ describe("доска «Ресурсное планирование»", () => {
     fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_BAR]: "1|o1|p1" }));
     await waitFor(() => expect(posts("/api/production/board/move")).toHaveLength(1));
     expect(posts("/api/production/board/move")[0].body).toEqual({
-      operation_id: "o1", task_id: "1", task_version: 3, from_operator_id: "p1", to_operator_id: "p2", requested_start: "2026-12-07T09:00",
+      operation_id: "o1", task_id: "1", task_version: 3, from_operator_id: "p1", to_operator_id: "p2", requested_start: "2026-12-07T09:00:00+01:00",
     });
   });
 

@@ -316,9 +316,14 @@ export function toLocalInput(value: MomentInput, timeZone?: string): string {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
 }
 
-/** Момент как наивное время цеха «2026-10-17T10:00» — для запросов, где сервер ждёт наивную строку. */
+/** Дата-время для сервера: стенное время цеха С поясом цеха в этот момент — «2026-12-23T10:00:00+01:00», летом «+02:00».
+ *  Единственный способ отправить серверу момент: время без пояса прежний сервер читал бы в своём поясе (UTC+3), новый —
+ *  в поясе цеха; момент со смещением оба переводят в часы цеха одинаково. Повторный осенний час различается смещением
+ *  (02:30+02:00 и 02:30+01:00). Только дата («2026-12-23») уходит датой, без этого помощника. Нераспознанное — "". */
 export function toServerWall(value: MomentInput): string {
-  return toLocalInput(value);
+  const date = toMoment(value);
+  if (!date || isDateOnly(value)) return "";
+  return `${toLocalInput(date)}:00${offsetText(zoneOffsetMs(date.getTime()))}`;
 }
 
 /** Смещение пояса строкой: «+01:00», «-05:00». */
@@ -330,11 +335,7 @@ export function offsetText(offsetMs: number): string {
 /** Поле `datetime-local` («2026-12-10T08:00») — время цеха — в момент с поясом цеха: «2026-12-10T08:00:00+01:00».
  *  Нераспознанное — пусто. */
 export function localInputMoment(value: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
-  if (!match) return "";
-  const date = parseServerTime(`${value}:00`);
-  if (!date) return "";
-  return `${value}:00${offsetText(zoneOffsetMs(date.getTime()))}`;
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) ? toServerWall(value) : "";
 }
 
 /** Ближайший рабочий день (пн–пт) после сегодняшнего по часам цеха: «2026-12-10». */

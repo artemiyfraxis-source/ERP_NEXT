@@ -194,7 +194,7 @@ it("warns that the machine is busy in the chosen window without blocking anythin
   expect(await screen.findByRole("status")).toHaveTextContent(text);
   expect(calls[0]).toEqual({
     path: "/api/production/machine-load/check", method: "POST",
-    body: { task_id: "t2", operation_id: "o2", operator_id: "u2", quantity: 40, start: "2026-10-19T09:00", finish: "2026-10-19T11:30" },
+    body: { task_id: "t2", operation_id: "o2", operator_id: "u2", quantity: 40, start: "2026-10-19T09:00:00+02:00", finish: "2026-10-19T11:30:00+02:00" },
   });
 });
 
@@ -213,5 +213,5 @@ it("stays silent when the machine is free, the window is empty or the check fail
   rerender(<MachineWarning taskId="t2" operationId="o2" operatorId={null} quantity={null} start={start} finish={start + 7_200_000} />);
   await vi.waitFor(() => expect(failed).toHaveLength(1));
   expect(screen.queryByRole("status")).toBeNull();
-  expect(wallTime(start)).toBe("2026-10-19T09:00");
+  expect(wallTime(start)).toBe("2026-10-19T09:00:00+02:00");
 });

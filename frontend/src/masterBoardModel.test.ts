@@ -233,8 +233,8 @@ describe("часы цеха на Ганте (walk 08.12; Берлин с 22.12.2
     expect(shiftHours("2026-12-08", shift).map((hour) => hour.label)).toEqual(["09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00"]);
     expect(planWindowText("2026-12-08T09:00:00", "2026-12-08T12:00:00", "America/New_York")).toBe("08.12 03:00–06:00");
     // Бросок на «09:00 смены» — это 09:00 цеха, какой бы ни был пояс браузера.
-    expect(requestedAt(Date.parse("2026-12-08T09:00:00+01:00"))).toBe("2026-12-08T09:00");
-    expect(requestedAt(Date.parse("2026-12-08T23:30:00Z"))).toBe("2026-12-09T00:30");
+    expect(requestedAt(Date.parse("2026-12-08T09:00:00+01:00"))).toBe("2026-12-08T09:00:00+01:00");
+    expect(requestedAt(Date.parse("2026-12-08T23:30:00Z"))).toBe("2026-12-09T00:30:00+01:00");
   });
 });
 
@@ -257,7 +257,7 @@ describe("сутки перевода часов: 28.03.2027 — 23 часа, 31
     expect(shopDay(Date.parse("2027-03-27T23:30:00Z"))).toBe("2027-03-28");
     expect(shopDay(Date.parse("2027-03-28T21:59:00Z"))).toBe("2027-03-28");
     expect(shopDay(Date.parse("2027-03-28T22:00:00Z"))).toBe("2027-03-29");
-    expect(requestedAt(Date.parse("2027-03-28T07:00:00Z"))).toBe("2027-03-28T09:00");
+    expect(requestedAt(Date.parse("2027-03-28T07:00:00Z"))).toBe("2027-03-28T09:00:00+02:00");
     expect(shiftHours("2027-03-28", shift).map((hour) => hour.label)[0]).toBe("09:00");
   });
 
@@ -270,7 +270,7 @@ describe("сутки перевода часов: 28.03.2027 — 23 часа, 31
     expect(shopDay(Date.parse("2027-10-31T01:30:00Z"))).toBe("2027-10-31"); // 02:30 CET
     expect(shopDay(Date.parse("2027-10-31T22:59:00Z"))).toBe("2027-10-31");
     expect(shopDay(Date.parse("2027-10-31T23:00:00Z"))).toBe("2027-11-01");
-    expect(requestedAt(Date.parse("2027-10-31T08:00:00Z"))).toBe("2027-10-31T09:00");
+    expect(requestedAt(Date.parse("2027-10-31T08:00:00Z"))).toBe("2027-10-31T09:00:00+01:00");
   });
 
   it("работа через выходные с переводом: пятница 16:30 + 2 ч чистых — понедельник 10:18 цеха", () => {

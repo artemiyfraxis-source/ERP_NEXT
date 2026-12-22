@@ -84,6 +84,11 @@ it("falls back to the internal serial when no factory number is issued, and leav
   expect(html).toContain("Протокол (запись) приёмки № ____");
 });
 
+it("prints the verification dates of an instrument stored as the old server's midnight (UTC+3) as the written days", () => {
+  const html = buildCoaxPassportHtml(passport([{ ...check, instrument: { ...check.instrument!, verified_at: "2026-02-28T21:00:00Z", verification_due: "2027-02-28T21:00:00Z" } }]));
+  expect(html).toContain("от 01.03.2026, действительно до 01.03.2027");
+});
+
 it("prints an honest warning instead of a null verification certificate", () => {
   const html = buildCoaxPassportHtml(passport([{ ...check, instrument: { ...check.instrument!, verification_number: null, verified_at: null, verification_due: null } }]));
   expect(html).toContain("Поверка не подтверждена");

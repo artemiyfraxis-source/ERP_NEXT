@@ -115,6 +115,12 @@ jobs:
       - name: Frontend tests (shard ${{ matrix.shard }}/3)
         working-directory: frontend
         run: npx vitest run --shard=${{ matrix.shard }}/3 ${{ runner.environment == 'self-hosted' && '--maxWorkers="${ERP_TEST_WORKERS:-2}"' || '' }}
+      # The shards run in the shop's zone (vite.config.ts); the time helpers' tests run once more in UTC and New York:
+      # screens show the shop's time on any PC (serverTime.ts), so these must not depend on the process zone.
+      - name: Time helpers in UTC and New York
+        if: matrix.shard == 1
+        working-directory: frontend
+        run: npm run test:zones -- ${{ runner.environment == 'self-hosted' && '--maxWorkers="${ERP_TEST_WORKERS:-2}"' || '' }}
 
   frontend-build:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft

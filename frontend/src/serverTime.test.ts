@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   SHOP_ZONE, addDays, applyShopClock, daysBetween, formatServerClock, formatServerDateTime, formatServerMoment, localInputMoment,
-  mondayOf, nextLocalWorkingDay, parseServerTime, resetShopClock, serverDay, shopMidnight, shopMinutes, shopNow, shopToday,
+  mondayOf, nextLocalWorkingDay, offsetText, parseServerTime, recordedDay, resetShopClock, serverDay, shopMidnight, shopMinutes, shopNow, shopToday,
   shopWallMoment, syncShopClock, toLocalInput, toServerWall, viewerDay, weekdayOf, zoneOffsetMs, zonedMoment,
 } from "./serverTime";
 
@@ -134,10 +134,29 @@ describe("поле datetime-local — время цеха", () => {
     }
   });
   it("наивное время для сервера — стенное время цеха от момента", () => {
-    expect(toServerWall(Date.parse("2026-12-10T07:00:00Z"))).toBe("2026-12-10T08:00");
-    expect(toServerWall("2026-12-10T08:00:00+05:00")).toBe("2026-12-10T04:00");
-    expect(toServerWall(Date.parse("2027-03-28T09:00:00Z"))).toBe("2027-03-28T11:00");
-    expect(toServerWall(Date.parse("2027-10-31T09:00:00Z"))).toBe("2027-10-31T10:00");
+    expect(toServerWall(Date.parse("2026-12-10T07:00:00Z"))).toBe("2026-12-10T08:00:00+01:00");
+    expect(toServerWall("2026-12-10T08:00:00+05:00")).toBe("2026-12-10T04:00:00+01:00");
+    expect(toServerWall(Date.parse("2027-03-28T09:00:00Z"))).toBe("2027-03-28T11:00:00+02:00");
+    expect(toServerWall(Date.parse("2027-10-31T09:00:00Z"))).toBe("2027-10-31T10:00:00+01:00");
+    expect(toServerWall("2026-12-10")).toBe("");
+    expect(toServerWall("вчера")).toBe("");
+  });
+  it("время, ушедшее серверу, — тот же момент: 23:30 и 00:30 цеха, в обычный день и в дни перевода часов", () => {
+    const wire: Array<[string, string]> = [
+      ["2026-12-22T22:30:00Z", "2026-12-22T23:30:00+01:00"],
+      ["2026-12-22T23:30:00Z", "2026-12-23T00:30:00+01:00"],
+      ["2027-03-27T23:30:00Z", "2027-03-28T00:30:00+01:00"], // до перевода
+      ["2027-03-28T21:30:00Z", "2027-03-28T23:30:00+02:00"], // после перевода
+      ["2027-10-30T22:30:00Z", "2027-10-31T00:30:00+02:00"], // до перевода
+      ["2027-10-31T22:30:00Z", "2027-10-31T23:30:00+01:00"], // после перевода
+      ["2027-10-31T00:30:00Z", "2027-10-31T02:30:00+02:00"], // повторный час, первый раз
+      ["2027-10-31T01:30:00Z", "2027-10-31T02:30:00+01:00"], // повторный час, второй раз
+    ];
+    for (const [moment, sent] of wire) {
+      expect(toServerWall(Date.parse(moment))).toBe(sent);
+      // Любой сервер (прежний UTC+3 и новый) читает смещение: момент не сдвигается.
+      expect(Date.parse(sent)).toBe(Date.parse(moment));
+    }
   });
   it("ближайший рабочий день — после «сегодня» цеха, выходные пропускаются", () => {
     // Пятница 11.12 23:30 цеха (22:30 UTC) — следующий рабочий понедельник 14.12.
@@ -192,5 +211,25 @@ describe("часы сервера: /api/clock", () => {
     expect(await syncShopClock(load as unknown as typeof fetch)).toBe(true);
     expect(load).toHaveBeenCalledWith("/api/clock", expect.objectContaining({ credentials: "include" }));
     expect(Math.abs(shopNow().getTime() - Date.now() - 5 * 60_000)).toBeLessThan(2000);
+  });
+});
+
+describe("recordedDay — дата, которую сервер хранит моментом (поверка СИ)", () => {
+  it("старая полночь UTC+3 — тот же записанный день в любой записи", () => {
+    expect(recordedDay("2026-12-08T21:00:00Z")).toBe("2026-12-09");
+    // Смещение прежнего сервера собрано числом — литерал запрещает noMoscowTime.test.ts.
+    expect(recordedDay(`2026-12-09T00:00:00${offsetText(3 * 3_600_000)}`)).toBe("2026-12-09");
+    expect(recordedDay("2026-12-08T22:00:00+01:00")).toBe("2026-12-09"); // та же полночь в сессии Берлина
+  });
+  it("полночь и полдень цеха — этот же день", () => {
+    expect(recordedDay("2026-12-09T00:00:00+01:00")).toBe("2026-12-09");
+    expect(recordedDay("2026-12-09T12:00:00+01:00")).toBe("2026-12-09");
+    expect(recordedDay("2026-07-09T00:00:00+02:00")).toBe("2026-07-09");
+  });
+  it("дата — как есть; пусто и мусор — пусто", () => {
+    expect(recordedDay("2026-12-09")).toBe("2026-12-09");
+    expect(recordedDay(null)).toBe("");
+    expect(recordedDay(undefined)).toBe("");
+    expect(recordedDay("вчера")).toBe("");
   });
 });
