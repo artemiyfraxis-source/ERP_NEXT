@@ -11,14 +11,27 @@ const labelWord = (count: number) => count % 10 === 1 && count % 100 !== 11 ? "�
 
 const same = (a: LabelSize, b: LabelSize) => a.width_mm === b.width_mm && a.height_mm === b.height_mm;
 
-/** Почему список нельзя отправить на рулон принтера; "" — можно. Сервер решает так же и откажет в любом случае. */
-export function listProblem(ids: string[], sizes: InstrumentLabelSizes): string {
-  const used = ids.map((id) => sizes.own[id] ?? sizes.shared);
-  const kinds = used.filter((size, index) => used.findIndex((other) => same(other, size)) === index);
-  if (kinds.length > 1) return `В списке этикетки разных размеров: ${kinds.map((size) =>
-    `${formatSize(size)} мм — ${formatNumber(used.filter((other) => same(other, size)).length)}`).join(", ")}. Печатайте каждый размер отдельно.`;
-  return kinds[0] && sizes.roll && !same(kinds[0], sizes.roll)
-    ? `Этикетки в списке — ${formatSize(kinds[0])} мм, а в настройках печати рулон ${formatSize(sizes.roll)} мм. Поставьте нужный рулон и укажите его в настройках печати.` : "";
+const NAMED_MAX = 20;   // столько номеров называем, остальные — числом
+const named = (items: ProductionInstrument[]) => items.slice(0, NAMED_MAX).map((item) => item.inventory_number).join(", ")
+  + (items.length > NAMED_MAX ? ` и ещё ${formatNumber(items.length - NAMED_MAX)}` : "");
+
+/** Что из списка печатается на рулоне принтера. `print` — подходящие (пусто — печатать нечего, `problem` говорит почему),
+ *  `others` — остальные по размерам: «СИ.002 — 58 × 40 мм; …». Сервер решает так же и откажет в любом случае. */
+export interface ListPlan { print: ProductionInstrument[]; size: LabelSize; others: string; problem: string }
+export function listPlan(items: ProductionInstrument[], sizes: InstrumentLabelSizes): ListPlan {
+  const groups: { size: LabelSize; items: ProductionInstrument[] }[] = [];
+  for (const item of items) {
+    const size = sizes.own[item.id] ?? sizes.shared;
+    const group = groups.find((other) => same(other.size, size));
+    if (group) group.items.push(item); else groups.push({ size, items: [item] });
+  }
+  const roll = sizes.roll ?? sizes.shared;   // null — сервер до 22.12.2026
+  const fit = groups.find((group) => same(group.size, roll));
+  const listed = groups.filter((group) => group !== fit).map((group) => `${named(group.items)} — ${formatSize(group.size)} мм`).join("; ");
+  if (fit) return { print: fit.items, size: roll, others: listed, problem: "" };
+  return { print: [], size: roll, others: "", problem: groups.length > 1
+    ? `Ни одна этикетка списка не подходит к рулону ${formatSize(roll)} мм из настроек печати: ${listed}. Печатайте каждый размер отдельно на своём рулоне.`
+    : `Этикетки в списке — ${formatSize(groups[0].size)} мм, а в настройках печати рулон ${formatSize(roll)} мм. Поставьте нужный рулон и укажите его в настройках печати.` };
 }
 
 export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
@@ -31,20 +44,25 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
   const [checking, setChecking] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [preview, setPreview] = useState<"loading" | "ready" | "failed">("loading");
+  const [shown, setShown] = useState<{ key: string; state: "ready" | "failed" } | null>(null);
   const [queued, setQueued] = useState<number | null>(null);
   const [uncertain, setUncertain] = useState(false);
   // Свои этикетки прибора; null — ещё не пришли, старый сервер или ошибка: окно работает как для общей этикетки.
   const [own, setOwn] = useState<InstrumentLabelForms | null>(null);
   const [tab, setTab] = useState<"card" | "lid" | "tags">("card");
-  const [refusal, setRefusal] = useState("");
-  const count = Number(copies) * instruments.length;
+  const [sizes, setSizes] = useState<InstrumentLabelSizes | null>(null);
+  const plan = bulk && sizes && instruments.length ? listPlan(instruments, sizes) : null;
+  // Печатаются подходящие к рулону; когда их нет, предпросмотр показывает первую этикетку списка.
+  const printed = plan && !plan.problem ? plan.print : instruments;
+  const count = Number(copies) * printed.length;
   const valid = Number.isInteger(Number(copies)) && Number(copies) >= 1 && Number(copies) <= 5;
-  const first = instruments[0];
+  const first = printed[0];
   const firstId = first?.id;
   const form = own?.forms.find((item) => item.form === tab);
   const wrongRoll = form && own?.roll && !same(own.roll, form);
-  const listIds = bulk ? instruments.map((item) => item.id).join(" ") : "";
+  // Предпросмотр относится к одной этикетке: смена вкладки или первой записи начинает загрузку заново.
+  const previewKey = `${firstId}:${tab}`;
+  const preview = shown?.key === previewKey ? shown.state : "loading";
 
   useEffect(() => {
     let active = true;
@@ -64,16 +82,16 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
   }, [bulk, firstId]);
 
   useEffect(() => {
-    if (!listIds) return;
+    if (!bulk) return;
     let active = true;
-    productionApi.instrumentLabelSizes().then((sizes) => { if (active && sizes?.shared && sizes.own) setRefusal(listProblem(listIds.split(" "), sizes)); })
+    productionApi.instrumentLabelSizes().then((answer) => { if (active && answer?.shared && answer.own) setSizes(answer); })
       .catch(() => undefined);   // старый сервер или обрыв: решит ответ на печать
     return () => { active = false; };
-  }, [listIds]);
+  }, [bulk]);
 
   const choose = (next: "card" | "lid" | "tags") => {
     if (next === tab || busy) return;
-    setTab(next); setPreview("loading"); setQueued(null); setUncertain(false); setError(""); setCopies("1");
+    setTab(next); setQueued(null); setUncertain(false); setError(""); setCopies("1");
   };
 
   async function refreshAgent() {
@@ -88,7 +106,7 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
 
   async function print(event: FormEvent) {
     event.preventDefault();
-    if (busy || !first || !valid || count > 200 || !online || queued !== null || uncertain || refusal || preview !== "ready") return;
+    if (busy || !first || !valid || count > 200 || !online || queued !== null || uncertain || plan?.problem || preview !== "ready") return;
     setBusy(true); setError("");
     let submitted = false;
     try {
@@ -98,7 +116,7 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
       setQrWarning(status.qr_warning ?? "");
       if (!status.online) return;
       submitted = true;
-      if (bulk) await productionApi.printInstrumentLabels(instruments.map((item) => item.id), Number(copies));
+      if (bulk) await productionApi.printInstrumentLabels(printed.map((item) => item.id), Number(copies));
       else await productionApi.printInstrumentLabel(first.id, Number(copies), tab === "lid" ? "lid" : "card");
       setQueued(count);
     } catch (reason) {
@@ -120,13 +138,16 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
       </div>}
       {tab === "tags" && own ? <InstrumentKitTags tags={own.tags} problem={own.tags_problem} onBusy={setBusy} close={requestClose} /> : <>
       {own?.lid_problem && <p className="warning-inline" role="status">{own.lid_problem}</p>}
-      {refusal && <div className="error-banner" role="alert">{refusal}</div>}
+      {plan?.problem && <div className="error-banner" role="alert">{plan.problem}</div>}
+      {plan && !plan.problem && <p className="muted-text">Рулон {formatSize(plan.size)} мм</p>}
+      {plan?.others && <p className="warning-inline" role="status">
+        {queued === null ? "Не напечатаются — другой размер: " : "Не напечатаны — другой размер: "}{plan.others}</p>}
       {form && <p className={wrongRoll ? "warning-inline" : "muted-text"} role={wrongRoll ? "status" : undefined}>
         {wrongRoll && own?.roll ? `Нужен рулон ${formatSize(form)} мм, а в настройках печати — ${formatSize(own.roll)} мм. Поставьте нужный рулон перед печатью.`
           : `Рулон ${formatSize(form)} мм`}</p>}
       <div className="label-print">
-        {first && <img className="label-preview" key={tab} src={productionApi.instrumentLabelUrl(first.id, first.version, tab === "lid" ? "lid" : "card")}
-          alt={`Предпросмотр этикетки ${first.inventory_number}`} onLoad={() => setPreview("ready")} onError={() => setPreview("failed")} />}
+        {first && <img className="label-preview" key={previewKey} src={productionApi.instrumentLabelUrl(first.id, first.version, tab === "lid" ? "lid" : "card")}
+          alt={`Предпросмотр этикетки ${first.inventory_number}`} onLoad={() => setShown({ key: previewKey, state: "ready" })} onError={() => setShown({ key: previewKey, state: "failed" })} />}
         {preview === "loading" && <p className="empty" role="status">Загрузка предпросмотра…</p>}
         {preview === "failed" && <div className="error-banner" role="alert">Не удалось загрузить предпросмотр этикетки</div>}
         {checking && <p className="empty" role="status">Проверка связи с принтером…</p>}
@@ -139,8 +160,9 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
         <form className="label-print-form" onSubmit={(event) => void print(event)}>
           <label className="label-copies">Копий<input aria-label="Копий каждой этикетки" name="instrument_label_copies" type="number" autoComplete="off" min="1" max="5" step="1" value={copies}
             disabled={busy || queued !== null || uncertain} onChange={(event) => setCopies(event.target.value)} /></label>
-          <button className="primary small" type="submit" disabled={busy || checking || online !== true || !first || !valid || count > 200 || queued !== null || uncertain || !!refusal || preview !== "ready"}>
-            {busy ? "Отправка…" : `Печатать ${formatNumber(Number.isFinite(count) ? count : 0)} ${labelWord(count)}`}
+          <button className="primary small" type="submit" disabled={busy || checking || online !== true || !first || !valid || count > 200 || queued !== null || uncertain || !!plan?.problem || preview !== "ready"}>
+            {busy ? "Отправка…" : plan?.others ? `Печатать только ${formatSize(plan.size)} (${formatNumber(Number.isFinite(count) ? count : 0)})`
+              : `Печатать ${formatNumber(Number.isFinite(count) ? count : 0)} ${labelWord(count)}`}
           </button>
           <button className="secondary small" type="button" disabled={busy} onClick={requestClose}>{queued !== null ? "Готово" : "Отмена"}</button>
         </form>

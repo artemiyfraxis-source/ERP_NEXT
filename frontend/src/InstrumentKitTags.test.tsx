@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, type InstrumentLabelForms, type InstrumentLabelSizes, type ProductionInstrument } from "./api";
-import { InstrumentLabelPrint, listProblem } from "./InstrumentLabelPrint";
+import { InstrumentLabelPrint, listPlan } from "./InstrumentLabelPrint";
 import { InstrumentKitTags, tagProfile } from "./InstrumentKitTags";
 import { markingApi, type MarkingCatalog, type MarkingGeometry, type MarkingPreview } from "./markingApi";
 
@@ -149,30 +149,74 @@ it("says why tags cannot print: no profile, printer off line, no tags", async ()
 const sizes: InstrumentLabelSizes = { roll: { width_mm: 58, height_mm: 30 }, shared: { width_mm: 58, height_mm: 30 },
   own: { kit: { width_mm: 58, height_mm: 40 }, kit2: { width_mm: 58, height_mm: 40 }, acm: { width_mm: 58, height_mm: 30 } } };
 
-it("compares the sizes of a list with each other and with the roll", () => {
-  expect(listProblem(["adapter", "acm"], sizes)).toBe("");
-  expect(listProblem(["adapter", "kit"], sizes)).toContain("58 × 30 мм — 1, 58 × 40 мм — 1");
-  for (const ids of [["kit"], ["kit", "kit2"]])
-    expect(listProblem(ids, sizes)).toContain("Этикетки в списке — 58 × 40 мм, а в настройках печати рулон 58 × 30 мм");
-  expect(listProblem(["kit"], { ...sizes, roll: null })).toBe("");
+const row = (id: string, inventory_number: string) => ({ id, inventory_number, name: id, version: 1 } as ProductionInstrument);
+const adapter = row("adapter", "СИ.034"), acm = row("acm", "ВО.901"), kit2 = row("kit2", "ВО.903");
+
+it("splits a list by the roll and names what does not fit it", () => {
+  expect(listPlan([adapter, acm], sizes)).toEqual({ print: [adapter, acm], size: sizes.roll, others: "", problem: "" });
+  expect(listPlan([kit, adapter, kit2, acm], sizes)).toEqual({ print: [adapter, acm], size: sizes.roll, others: "ВО.902, ВО.903 — 58 × 40 мм", problem: "" });
+  for (const items of [[kit], [kit, kit2]])
+    expect(listPlan(items, sizes)).toMatchObject({ print: [], problem: expect.stringContaining("Этикетки в списке — 58 × 40 мм, а в настройках печати рулон 58 × 30 мм") });
+  const wide = { ...sizes, roll: { width_mm: 100, height_mm: 50 } };
+  expect(listPlan([kit, acm], wide)).toMatchObject({ print: [], problem: expect.stringContaining("к рулону 100 × 50 мм из настроек печати: ВО.902 — 58 × 40 мм; ВО.901 — 58 × 30 мм") });
+  expect(listPlan([kit], { ...sizes, roll: null }).problem).toContain("рулон 58 × 30 мм");   // a server before the effective roll
+  const many = Array.from({ length: 23 }, (_, index) => row(`k${index}`, `ВО.${100 + index}`));
+  const own = Object.fromEntries(many.map((item) => [item.id, { width_mm: 58, height_mm: 40 }]));
+  expect(listPlan([adapter, ...many], { ...sizes, own }).others).toMatch(/ВО\.119 и ещё 3 — 58 × 40 мм$/);
 });
 
-it.each([["another roll", 200, false], ["an older server", 404, true]])("a list with %s: says so before sending", async (_name, status, allowed) => {
-  const posts: string[] = [];
+function list(items: ProductionInstrument[], { status = 200, answer = sizes as unknown } = {}) {
+  const posts: { path: string; body: unknown }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } });
-    if (init?.method === "POST") { posts.push(path); return json({ status: "queued", job_ids: [] }); }
-    if (path === `${base}/label-sizes`) return json(sizes, status);
+    if (init?.method === "POST") { posts.push({ path, body: JSON.parse(String(init.body)) }); return json({ status: "queued", job_ids: [] }); }
+    if (path === `${base}/label-sizes`) return json(answer, status);
     return json({ online: true, qr_link_enabled: true });
   });
-  render(<InstrumentLabelPrint instruments={[kit]} bulk close={vi.fn()} />);
+  render(<InstrumentLabelPrint instruments={items} bulk close={vi.fn()} />);
+  return posts;
+}
+
+it("offers to print only the labels of the roll and names the rest", async () => {
+  const posts = list([kit, adapter, kit2, acm]);
+  fireEvent.load(screen.getByRole("img"));   // the first card of the list, before the sizes are known
+  expect(await screen.findByText("Не напечатаются — другой размер: ВО.902, ВО.903 — 58 × 40 мм")).toBeInTheDocument();
+  expect(screen.getByText("Рулон 58 × 30 мм")).toBeInTheDocument();
+  const print = screen.getByRole("button", { name: "Печатать только 58 × 30 (2)" });
+  expect(screen.getByRole("img", { name: "Предпросмотр этикетки СИ.034" })).toBeInTheDocument();   // one that prints
+  expect(print).toBeDisabled();   // its own preview has not loaded
   fireEvent.load(screen.getByRole("img"));
-  if (!allowed) expect(await screen.findByRole("alert")).toHaveTextContent("58 × 40 мм, а в настройках печати рулон 58 × 30 мм");
+  await waitFor(() => expect(print).toBeEnabled());
+  fireEvent.change(screen.getByLabelText("Копий каждой этикетки"), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Печатать только 58 × 30 (4)" }));
+  await screen.findByText("Добавлено в очередь: 4 шт.");
+  expect(screen.getByText("Не напечатаны — другой размер: ВО.902, ВО.903 — 58 × 40 мм")).toBeInTheDocument();
+  expect(posts).toEqual([{ path: `${base}/labels`, body: { ids: ["adapter", "acm"], copies: 2 } }]);
+});
+
+it("shows the roll of a list that fits it and refuses one that does not", async () => {
+  list([adapter, acm]);
+  expect(await screen.findByText("Рулон 58 × 30 мм")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Печатать 2 этикетки" })).toBeInTheDocument();
+  cleanup();
+  const posts = list([kit]);
+  expect(await screen.findByRole("alert")).toHaveTextContent("58 × 40 мм, а в настройках печати рулон 58 × 30 мм");
+  fireEvent.load(screen.getByRole("img"));
   const print = screen.getByRole("button", { name: "Печатать 1 этикетку" });
-  if (allowed) await waitFor(() => expect(print).toBeEnabled());
-  else { fireEvent.submit(print.closest("form") as HTMLFormElement); expect(print).toBeDisabled(); }
+  fireEvent.submit(print.closest("form") as HTMLFormElement);
+  expect(print).toBeDisabled();
   expect(posts).toEqual([]);
+});
+
+it("prints the whole list with a server that does not know the sizes", async () => {
+  const posts = list([kit, adapter], { status: 404, answer: { detail: "Not Found" } });
+  fireEvent.load(screen.getByRole("img"));
+  const print = screen.getByRole("button", { name: "Печатать 2 этикетки" });
+  await waitFor(() => expect(print).toBeEnabled());
+  fireEvent.click(print);
+  await screen.findByText("Добавлено в очередь: 2 шт.");
+  expect(posts[0].body).toEqual({ ids: ["kit", "adapter"], copies: 1 });
 });
 
 it("keeps the tags reachable and says why a big kit has no lid sheet", async () => {

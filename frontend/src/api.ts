@@ -1907,7 +1907,7 @@ export interface InstrumentFile {
 export interface InstrumentLabelForm { form: "card" | "lid"; title: string; width_mm: number; height_mm: number }
 export interface InstrumentLabelForms {
   forms: InstrumentLabelForm[];
-  /** Рулон принтера склада по настройкам печати; null — не настраивали. */
+  /** Рулон принтера склада по действующим настройкам печати; null — прежний сервер, настройки не сохраняли. */
   roll: { width_mm: number; height_mm: number } | null;
   tags: { text: string; png_b64: string }[];
   /** Почему бирок нет, хотя состав набора известен. */
@@ -1916,7 +1916,7 @@ export interface InstrumentLabelForms {
   lid_problem?: string;
 }
 export interface LabelSize { width_mm: number; height_mm: number }
-/** Размеры для печати списка: рулон из настроек (null — не настраивали), общая этикетка и приборы со своей. */
+/** Размеры для печати списка: рулон из действующих настроек (null — прежний сервер), общая этикетка и приборы со своей. */
 export interface InstrumentLabelSizes { roll: LabelSize | null; shared: LabelSize; own: Record<string, LabelSize> }
 
 export interface ProductionInstrument {
