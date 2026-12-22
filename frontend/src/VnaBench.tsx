@@ -1199,7 +1199,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const suggestedGhz = plan && !plan.refusal ? plan.band_mhz[1] / 1000 : null;
   const redo = redoing && session?.state === "ready" && !session.command;
   // Галочка «осмотрены и почищены» — на каждую калибровку своя: после прошлой разъёмы уже свинчивали.
-  useEffect(() => { if (redoing) setCleaned(false); }, [redoing]);
+  const notContinued = Boolean(state.calibration.not_continued);
+  useEffect(() => { if (redoing || notContinued) setCleaned(false); }, [redoing, notContinued, sessionId]);
   const action = redo ? { kind: "step" as const, step: "calibration" as const, label: "Откалибровать АКМ" } : !kitMode ? benchMainAction(state, target, plan) : kitSession ? kitMainAction(state, kitSelected, fixturesInUse, kitReversed)
     : { kind: "open" as const, label: "Открыть сеанс «Характеристика мер»" };
   const calibrationAction = action.kind === "step" && action.step === "calibration";

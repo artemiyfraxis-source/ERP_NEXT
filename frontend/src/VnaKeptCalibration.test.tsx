@@ -101,6 +101,24 @@ it("a calibration that does not fit: the reason in one line beside the button of
   expect(within(action()).getByRole("button", { name: "Откалибровать АКМ" })).toBeInTheDocument();
 });
 
+it("a session that could not go on asks to clean the connectors anew: the tick of the calibration before is spent", async () => {
+  const uncalibrated = { steps: [{ key: "calibration" as const, status: "pending" as const, result_text: null, refusal: null, finished_at: null }] };
+  const cleaned = () => screen.getByLabelText("Разъёмы осмотрены и почищены");
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.spyOn(vnaBenchApi, "close").mockResolvedValue({ ...state(NONE), session: null });
+  vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(state(
+    { ...NONE, not_continued: { calibrated_at: FROM, reason: "с тех пор сменили кабель или постоянный переход порта" } }, { id: "s2", ...uncalibrated }));
+  show(state(NONE, uncalibrated));
+  fireEvent.click(await screen.findByLabelText("Разъёмы осмотрены и почищены"));
+  expect(cleaned()).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть сеанс", hidden: true }));
+  fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс" }));
+  await waitFor(() => expect(action()).toHaveTextContent("не продолжена"));
+  expect(cleaned()).not.toBeChecked();
+  fireEvent.click(cleaned());   // дальше галочка держится
+  expect(cleaned()).toBeChecked();
+});
+
 it("the words of the reason fit the sentence", () => {
   const said = (reason: string) => notContinuedLine({ ...NONE, not_continued: { calibrated_at: FROM, reason } });
   expect(said("Температура ВАЦ ушла от калибровочной больше чем на 1 °C")).toMatch(/не продолжена: температура ВАЦ ушла/);
