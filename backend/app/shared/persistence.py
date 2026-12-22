@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -11,12 +12,22 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, SessionTransaction, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
 
+from .clock import shop_wall
 from .events import AuditEvent, OutboxMessage
 from .identity import Actor
 
 
 class Base(DeclarativeBase):
     pass
+
+
+def wall_stamp_of(moment: str) -> Callable[[Any], datetime | None]:
+    """Column default of an issued document's stamp (0271): the shop wall clock of the row's own `moment` at insert (none —
+    not issued), so no writer can forget it. A row is stamped once — the default never runs on update."""
+    def stamp(context: Any) -> datetime | None:
+        value = context.get_current_parameters().get(moment)
+        return shop_wall(value) if value is not None else None
+    return stamp
 
 
 class AuditEventRow(Base):

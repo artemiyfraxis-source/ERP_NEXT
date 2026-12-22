@@ -408,6 +408,8 @@ def _revision_result(revision: TechcardRevision) -> dict:
         "reason": revision.reason,
         "actor_name": revision.actor_name,
         "occurred_at": revision.occurred_at.isoformat(),
+        # Время, с которым ревизия выпущена (без пояса) — его печатает лист; `occurred_at` — момент.
+        "issued_local": revision.issued_local.isoformat() if revision.issued_local else None,
         "source": revision.source,
         "diff": revision.diff,
         "document": revision.document,
@@ -914,6 +916,7 @@ def card_summary(card: ProjectTechcard) -> dict:
         "review_note": card.review_note or None,
         "updated_at": card.updated_at.isoformat(),
         "issued_at": card.issued_at.isoformat() if card.issued_at else None,
+        "issued_local": card.issued_local.isoformat() if card.issued_local else None,
     }
 
 

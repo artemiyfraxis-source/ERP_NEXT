@@ -22,6 +22,7 @@ export interface TechcardRow {
   review_note: string | null;
   updated_at: string;
   issued_at: string | null;
+  issued_local?: string | null;
 }
 
 export const techcardsListApi = {

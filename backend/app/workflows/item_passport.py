@@ -31,7 +31,9 @@ from app.modules.production.qc_items import (SAMPLE_MODES, QcReview, ReviewState
 from app.modules.production.traceability import SerialStatus
 from app.modules.techcards.etk_builder import otk_control
 from app.shared.clock import SHOP_TZ
-from app.workflows.coax_passport_archive import ITEM, accepted_by_otk, otk_accepted_status, issued_pdf, passport_file_name
+from app.workflows.coax_passport_archive import (
+    ITEM, accepted_by_otk, issued_pdf, otk_accepted_status, passport_basis, passport_file_name, printed_as_issued,
+)
 from app.workflows.coax_passport_form import made_on
 from app.workflows.coax_passport_pdf import technical_cells
 from app.workflows.coax_vswr_api import (
@@ -331,6 +333,19 @@ def _sample_measured(passport: Mapping[str, Any]) -> bool:
 
 
 def serial_passport(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime) -> dict[str, Any]:
+    """Паспорт изделия задания (`_serial_passport`); уже выданный — со временем решения ОТК, с которым выдан
+    (`printed_as_issued`)."""
+    passport = _serial_passport(uow_factory, techcards_factory, refs_factory, task, position, now)
+    basis = passport_basis(passport) if passport.get("kind") != BATCH else None   # партия — в `batch_passport_data`
+    if basis is None:
+        return passport
+    with uow_factory() as uow:
+        serial = uow.serials.by_position(task.id, position)
+        document = uow.passport_documents.latest_of(serial.id, basis[0]) if serial is not None else None
+    return printed_as_issued(passport, document)
+
+
+def _serial_passport(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime) -> dict[str, Any]:
     """Диспетчер паспорта изделия задания: коаксиальная сборка с замером (или выборкой партии) и ещё не принятая
     сборка — паспорт сборки (`kind: "coax"`, с чек-листом ОТК); всё остальное — паспорт изделия (`kind: "item"`). ЭТК
     задания не прочитана (`otk_sample.EtkCase.UNREAD`) — новый паспорт не выдаётся (`etk_unread`: `passport_available`,
@@ -441,7 +456,7 @@ def _has_batch_archive(uow_factory, task) -> bool:
 
 
 def issued_passport(uow_factory, task, serial) -> tuple[bytes, str, datetime] | None:
-    """(PDF, имя файла, когда выдан) выданного раньше паспорта изделия — свой PDF изделия из архива или паспорт на
+    """(PDF, имя файла, когда выдан — `issued_local`, как на листе) выданного раньше паспорта изделия — свой PDF изделия из архива или паспорт на
     партию, в которую изделие вошло; не выдавался — None. Выданный документ — контролируемый: открывается при любой ЭТК
     сегодня. Список номеров партии в архиве не хранится (только первый и последний): изделие «в партии» — номер в
     диапазоне И изделие принято ОТК сейчас (не брак, не доработка, решение ОТК «принято») — номер внутри диапазона, не
@@ -451,7 +466,7 @@ def issued_passport(uow_factory, task, serial) -> tuple[bytes, str, datetime] | 
     document = archived_document(uow_factory, serial.id)
     if document is not None:
         found = archived_pdf(uow_factory, serial.id)
-        return (found[0], found[1], document.issued_at) if found is not None else None
+        return (found[0], found[1], document.issued_local) if found is not None else None
     from .batch_passport import archived_batch_pdf
 
     number = serial.factory_number or ""
@@ -459,7 +474,7 @@ def issued_passport(uow_factory, task, serial) -> tuple[bytes, str, datetime] | 
     if (found is None or not _within(number, found[1].first_factory_number, found[1].last_factory_number)
             or not _accepted_now(uow_factory, serial)):
         return None
-    return found[0], found[1].file_name, found[1].issued_at
+    return found[0], found[1].file_name, found[1].issued_local
 
 
 def _accepted_now(uow_factory, serial) -> bool:

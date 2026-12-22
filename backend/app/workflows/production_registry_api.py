@@ -1174,6 +1174,7 @@ def _items(session, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
             },
             "passport": None if document is None else {
                 "version": document.version, "issued_at": document.issued_at.isoformat(),
+                "issued_local": document.issued_local.isoformat(),
                 "pdf_url": f"/api/production/vswr/tasks/{row.task_id}/serials/{row.position}/passport.pdf",
                 "public_url": item_passport_url(document.factory_number),
             },

@@ -53,6 +53,12 @@ def shop_moment(value: datetime) -> datetime:
     return value.astimezone(SHOP_TZ)
 
 
+def shop_wall(moment: datetime) -> datetime:
+    """The shop wall clock of a moment without a zone — the stamp an issued document keeps (`…_local` columns, 0271): it
+    is printed as written and never converted again, whatever the shop zone becomes later."""
+    return shop_moment(moment).replace(tzinfo=None)
+
+
 def shop_day(moment: datetime) -> date:
     """The shop calendar day of a moment (`…T00:30:00+00:00` in winter is 01:30 in Berlin — that day, not by UTC)."""
     return shop_moment(moment).date()

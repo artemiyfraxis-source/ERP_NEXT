@@ -1,0 +1,374 @@
+"""0271: выданные документы хранят стенные часы, с которыми выданы. Старая строка получает часы прежнего пояса (на
+PostgreSQL — пересчётом момента, в SQLite они и записаны), паспорта после этого снова неизменны, откат снимает только колонки.
+
+Быстрые тесты идут на копиях шести таблиц и четырёх, из которых берётся решение ОТК (без внешних ключей): SQLite — всегда,
+PostgreSQL — только loopback erp_stock_test (CI job migrations-pg). Настоящая цепочка миграций — на SQLite с засеянной базой."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta, timezone
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import sqlite3
+from uuid import UUID, uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import CheckConstraint, Column, MetaData, Table, create_engine, inspect, text
+from sqlalchemy import types as sqltypes
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.pool import NullPool
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+import app.database  # noqa: F401 — все таблицы в метаданных
+from app.modules.production.instrument_characterization import measurement_stamps
+from app.shared.clock import SHOP_TZ
+from app.shared.persistence import Base
+from tests.migrations.seed_any_revision import seed
+
+VERSIONS = Path(__file__).parents[2] / "migrations" / "versions"
+
+
+def _module(name: str):
+    spec = importlib.util.spec_from_file_location(name, next(VERSIONS.glob(f"{name}_*.py")))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+MIGRATION = _module("0271")
+OLD = timezone(timedelta(hours=3))          # прежний пояс сервера, без летнего времени
+TARGETS = (MIGRATION.REVISIONS, MIGRATION.CARDS, MIGRATION.ISSUES, MIGRATION.FILES, MIGRATION.PASSPORTS, MIGRATION.BATCHES)
+SOURCES = ("production_vswr_measurements", "production_qc_reviews", "production_qc_inspections", "production_serials")
+NEW = {MIGRATION.REVISIONS: {"issued_local"}, MIGRATION.CARDS: {"issued_local"}, MIGRATION.ISSUES: {"approved_local"},
+       MIGRATION.FILES: {"measured_local", "calibrated_local"}, MIGRATION.PASSPORTS: {"issued_local", "decided_local"},
+       MIGRATION.BATCHES: {"issued_local", "decided_local"}}
+
+
+def at(*parts: int) -> datetime:
+    """Момент по часам прежнего пояса: в PostgreSQL — момент, в SQLite — те же стенные часы без пояса."""
+    return datetime(*parts, tzinfo=OLD)
+
+
+def wall(*parts: int) -> datetime:
+    return datetime(*parts)
+
+
+NIGHT, DAY, AUTUMN = (2026, 12, 1, 0, 30), (2026, 12, 2, 14, 5, 7), (2026, 10, 20, 0, 15)   # 23:15 накануне по Берлину
+
+
+def _bare(name: str, metadata: MetaData) -> Table:
+    """Таблица модели без внешних ключей; у шести таблиц миграции — с их CHECK, у источников — без."""
+    model = Base.metadata.tables[name]
+    checks = [CheckConstraint(str(item.sqltext), name=item.name) for item in model.constraints
+              if isinstance(item, CheckConstraint) and item.name and name in TARGETS]
+    return Table(name, metadata, *(Column(c.name, c.type, primary_key=c.primary_key, nullable=c.nullable,
+                                          server_default=c.server_default.arg if c.server_default is not None else None)
+                                   for c in model.columns), *checks)
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def engine(request, tmp_path):
+    if request.param == "sqlite":
+        engine = create_engine(f"sqlite+pysqlite:///{(tmp_path / 'old.db').as_posix()}", poolclass=NullPool)
+        yield engine
+        engine.dispose()
+        return
+    raw = os.environ.get("ERP_TEST_POSTGRES_URL")
+    if raw is None:
+        pytest.skip("ERP_TEST_POSTGRES_URL is not set (0271 not verified on PostgreSQL)")
+    url = make_url(raw)
+    if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "erp_stock_test":
+        pytest.fail("PostgreSQL tests require loopback database erp_stock_test")
+    url, schema = url.set(drivername="postgresql+psycopg"), f"erp_stamps_{uuid4().hex}"
+    admin = create_engine(url, poolclass=NullPool)
+    # Пояс сессии нарочно не тот и не другой: пересчёт не должен от него зависеть.
+    engine = create_engine(url, poolclass=NullPool, connect_args={"options": f"-csearch_path={schema} -ctimezone=Asia/Tokyo"})
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+
+
+def _run(engine, action) -> None:
+    with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+        action()
+
+
+def _filler(column: Column):
+    kind = column.type
+    if isinstance(kind, sqltypes.Uuid):
+        return uuid4()
+    if isinstance(kind, sqltypes.Boolean):
+        return False
+    if isinstance(kind, sqltypes.JSON):
+        return {}
+    if isinstance(kind, sqltypes.DateTime):
+        return at(2026, 11, 1, 12)
+    if isinstance(kind, (sqltypes.Integer, sqltypes.Numeric)):
+        return 1
+    return b"x" if isinstance(kind, sqltypes.LargeBinary) else "x"
+
+
+class Rows:
+    def __init__(self, engine):
+        self.engine, self.tables = engine, MetaData()
+        self.tables.reflect(bind=engine)
+
+    def add(self, table: str, **values) -> UUID:
+        target = Base.metadata.tables[table]
+        row = {c.name: _filler(c) for c in target.columns
+               if not c.nullable and c.server_default is None and c.name in self.tables.tables[table].c}
+        row.update({"id": uuid4()} if "id" in row else {}, **values)
+        typed = Table(table, MetaData(), *(Column(name, target.c[name].type) for name in row))
+        with self.engine.begin() as connection:
+            connection.execute(typed.insert(), [row])
+        return row["id"]
+
+
+@pytest.fixture
+def old(engine):
+    """Схема 0268 с действующими триггерами паспортов: модель сегодняшняя, колонки 0271 сняты её же откатом."""
+    metadata = MetaData()
+    for name in (*TARGETS, *SOURCES):
+        _bare(name, metadata)
+    metadata.create_all(engine)
+    with engine.begin() as connection:
+        for number in ("0226", "0236"):
+            made = _module(number)
+            if engine.dialect.name == "postgresql":
+                connection.exec_driver_sql(f"CREATE FUNCTION {made.FUNCTION}() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                                           f"BEGIN RAISE EXCEPTION '{made.MESSAGE}'; END $$")
+                connection.exec_driver_sql(f"CREATE TRIGGER {made.TRIGGER} BEFORE UPDATE ON {made.TABLE} "
+                                           f"FOR EACH ROW EXECUTE FUNCTION {made.FUNCTION}()")
+            else:
+                connection.exec_driver_sql(f"CREATE TRIGGER {made.TRIGGER} BEFORE UPDATE ON {made.TABLE} "
+                                           f"BEGIN SELECT RAISE(ABORT, '{made.MESSAGE}'); END")
+    _run(engine, MIGRATION.downgrade)
+    for name, columns in NEW.items():
+        assert not columns & {column["name"] for column in inspect(engine).get_columns(name)}
+    return Rows(engine)
+
+
+def _stamps(engine, table: str) -> dict:
+    model = Base.metadata.tables[table]
+    typed = Table(table, MetaData(), Column("id", model.c.id.type), *(Column(name, model.c[name].type) for name in sorted(NEW[table])))
+    with engine.connect() as connection:
+        return {row[0]: row[1] if len(row) == 2 else tuple(row[1:]) for row in connection.execute(typed.select())}
+
+
+def _contents(engine, table: str) -> list:
+    keep = [column["name"] for column in inspect(engine).get_columns(table) if column["name"] not in NEW[table]]
+    with engine.connect() as connection:
+        return connection.execute(text(f"SELECT {', '.join(keep)} FROM {table} ORDER BY id")).all()
+
+
+def _passport(rows: Rows, issued: datetime, basis: str, **values) -> UUID:
+    pdf = f"%PDF {basis} {issued}".encode()
+    return rows.add(MIGRATION.PASSPORTS, basis_key=basis, factory_number="FRX.999К.1.КБ1.1", file_name="Паспорт.pdf", pdf=pdf,
+                    sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued, issued_by="Контролёр", measurement_id=None, **values)
+
+
+def _batch(rows: Rows, issued: datetime, **values) -> UUID:
+    return rows.add(MIGRATION.BATCHES, number="ПС.999К.1.КБ1.П1", basis_key="batch:abc", quantity=3,
+                    first_factory_number="FRX.999К.1.КБ1.1", last_factory_number="FRX.999К.1.КБ1.3", file_name="Паспорт.pdf",
+                    pdf=b"%PDF", sha256="a" * 64, issued_at=issued, issued_by="Контролёр", **values)
+
+
+def test_every_old_document_keeps_the_wall_clock_it_was_issued_with(old, engine):
+    revisions = {old.add(MIGRATION.REVISIONS, revision=number, occurred_at=at(*moment), source="manual"): wall(*moment)
+                 for number, moment in enumerate((NIGHT, DAY, AUTUMN), 1)}
+    cards = {old.add(MIGRATION.CARDS, item_index=f"КБ{number}", issued_at=at(*moment) if moment else None):
+             wall(*moment) if moment else None for number, moment in enumerate((NIGHT, DAY, None), 1)}
+    issues = {old.add(MIGRATION.ISSUES, change_no=0, sequence_no=number, status="active", litera="", method_code="85", site="",
+                      approved_at=at(*moment) if moment else None): wall(*moment) if moment else None
+              for number, moment in enumerate((NIGHT, AUTUMN, None), 1)}
+
+    def file(name, header="", uploaded=NIGHT):
+        return old.add(MIGRATION.FILES, kind="Прочее", file_name=name, content=(header + "# HZ S RI R 50\n1 0 0\n").encode(),
+                       uploaded_at=at(*uploaded))
+    files = {
+        # Файл стенда: снят и откалиброван ночью — дата замера, номер паспорта и время калибровки остаются прежними.
+        file("Замер ВАЦ 1.s2p", "! captured=2026-12-01T00:30:00+03:00; calibration=2026-11-30T21:10:00+00:00\n", DAY):
+            (wall(2026, 12, 1, 0, 10), wall(2026, 12, 1, 0, 30)),
+        file("Замер ВАЦ 2.s2p", "! captured=2026-11-18T09:12:00\n! Cal at 2026-11-18T08:08:00\n"):
+            (wall(2026, 11, 18, 8, 8), wall(2026, 11, 18, 9, 12)),
+        file("Замер ВАЦ 3.s2p", "! Date: 17.11.2026\n"): (None, wall(2026, 11, 17)),
+        file("Замер ВАЦ 16.11.2026.S2P"): (None, wall(2026, 11, 16)),
+        file("trace.s2p"): (None, wall(*NIGHT)),
+        file("Паспорт прибора.pdf"): (None, None),
+    }
+
+    serial, other = uuid4(), uuid4()
+    measurement = old.add("production_vswr_measurements", serial_id=serial, attempt=1, measured_at=at(2026, 12, 1, 0, 20))
+    old.add("production_vswr_measurements", serial_id=serial, attempt=2, measured_at=at(2026, 12, 9, 9))      # позже выдачи
+    review = old.add("production_qc_reviews", serial_id=other, attempt=1, decided_at=at(2026, 12, 1, 1, 45))
+    conceded = old.add("production_qc_reviews", serial_id=serial, attempt=1, decided_at=at(2026, 12, 1, 3))
+    box = uuid4()
+    old.add("production_qc_inspections", box_id=box, inspected_at=at(2026, 12, 2, 0, 5))
+    issued = (2026, 12, 2, 15, 0)
+    passports = {}
+    for moment, decided, basis, values in (
+            (issued, (2026, 12, 1, 0, 20), str(measurement), {"serial_id": serial, "measurement_id": measurement}),
+            ((2026, 12, 9, 0, 40), (2026, 12, 1, 0, 20), f"{measurement}#r2", {"serial_id": serial, "measurement_id": measurement}),
+            (issued, (2026, 12, 1, 1, 45), f"review:{review}", {"serial_id": other}),
+            (issued, (2026, 12, 1, 0, 20), f"review:{conceded}", {"serial_id": serial}),        # лист сборки печатает замер
+            (issued, (2026, 12, 2, 0, 5), f"box:{box}#r2", {"serial_id": uuid4()}),
+            (NIGHT, NIGHT, "sample:0123", {"serial_id": uuid4()}),                               # выборка — день выдачи
+            (NIGHT, NIGHT, f"review:{uuid4()}", {"serial_id": uuid4()})):
+        measured = values.pop("measurement_id", None)
+        row = _passport(old, at(*moment), basis, version=len(passports) + 1, **values) if measured is None else old.add(
+            MIGRATION.PASSPORTS, basis_key=basis, measurement_id=measured, version=len(passports) + 1, factory_number="FRX.999К.1.КБ1.1",
+            file_name="Паспорт.pdf", pdf=b"%PDF", sha256="b" * 64, issued_at=at(*moment), issued_by="Контролёр", **values)
+        passports[row] = (wall(*decided), wall(*moment))
+    task = uuid4()
+    old.add("production_qc_reviews", attempt=1, decided_at=at(*NIGHT),
+            serial_id=old.add("production_serials", task_id=task))
+    batches = {_batch(old, at(*issued), task_id=task, version=1): (wall(*NIGHT), wall(*issued)),
+               _batch(old, at(*AUTUMN), task_id=uuid4(), version=1): (wall(*AUTUMN), wall(*AUTUMN))}
+
+    before = {table: _contents(engine, table) for table in TARGETS}
+    _run(engine, MIGRATION.upgrade)
+
+    expected = {MIGRATION.REVISIONS: revisions, MIGRATION.CARDS: cards, MIGRATION.ISSUES: issues, MIGRATION.FILES: files,
+                MIGRATION.PASSPORTS: passports, MIGRATION.BATCHES: batches}
+    for table, stamps in expected.items():
+        assert _stamps(engine, table) == stamps, table
+        assert _contents(engine, table) == before[table], table      # моменты, PDF и всё прочее — как были
+
+    # Туда и обратно: откат снимает только новые колонки и оставляет запрет правки, повторный подъём даёт то же.
+    _run(engine, MIGRATION.downgrade)
+    for table, columns in NEW.items():
+        assert not columns & {column["name"] for column in inspect(engine).get_columns(table)}
+        assert _contents(engine, table) == before[table]
+    _refuses_updates(engine)
+    _run(engine, MIGRATION.upgrade)
+    assert {table: _stamps(engine, table) for table in TARGETS} == expected
+    _refuses_updates(engine)
+
+
+def _refuses_updates(engine) -> None:
+    for table, message in ((MIGRATION.PASSPORTS, "Выданный паспорт качества не меняется"),
+                           (MIGRATION.BATCHES, "Выданный паспорт на партию не меняется")):
+        with pytest.raises(DBAPIError, match=message), engine.begin() as connection:
+            connection.execute(text(f"UPDATE {table} SET issued_by = 'другой'"))
+
+
+def test_an_issued_row_without_a_stamp_is_refused(old, engine):
+    _run(engine, MIGRATION.upgrade)
+    rows = Rows(engine)
+    card = dict(item_index="КБ1", issued_at=at(*DAY))
+    issue = dict(change_no=0, sequence_no=1, status="active", litera="", method_code="85", site="", approved_at=at(*DAY))
+    file = dict(kind="Прочее", file_name="Замер.S2P", content=b"x", uploaded_at=at(*DAY))
+    refused = [
+        (MIGRATION.REVISIONS, dict(revision=1, occurred_at=at(*DAY), source="manual", issued_local=None), "issued_local"),
+        (MIGRATION.CARDS, {**card, "issued_local": None}, "ck_techcard_projects_issued_local"),
+        (MIGRATION.CARDS, {**card, "issued_at": None, "issued_local": wall(*DAY)}, "ck_techcard_projects_issued_local"),
+        (MIGRATION.ISSUES, {**issue, "approved_local": None}, "ck_td_issues_approved_local"),
+        (MIGRATION.FILES, {**file, "measured_local": None}, "ck_production_instrument_files_measured_local"),
+    ]
+    for table, values, name in refused:
+        with pytest.raises(IntegrityError, match=name):
+            rows.add(table, **values)
+    for column in ("issued_local", "decided_local"):
+        with pytest.raises(IntegrityError, match=column):
+            _passport(rows, at(*DAY), "sample:1", version=1, **{"issued_local": wall(*DAY), "decided_local": wall(*DAY), column: None})
+    rows.add(MIGRATION.CARDS, **{**card, "issued_local": wall(*DAY)})
+    rows.add(MIGRATION.ISSUES, **{**issue, "approved_local": wall(*DAY)})
+    rows.add(MIGRATION.FILES, **{**file, "measured_local": wall(*DAY)})
+
+
+@pytest.mark.parametrize("table", [MIGRATION.PASSPORTS, MIGRATION.BATCHES])
+def test_without_the_immutability_trigger_nothing_is_migrated(old, engine, table):
+    _passport(old, at(*NIGHT), "sample:1", version=1, serial_id=uuid4())
+    _run(engine, lambda: MIGRATION._drop_trigger(table))
+    with pytest.raises(RuntimeError, match=f"у {table} нет действующего триггера"):
+        _run(engine, MIGRATION.upgrade)
+    if engine.dialect.name == "postgresql":      # одна транзакция: отказ не оставляет ни колонок, ни снятых триггеров
+        assert "issued_local" not in {column["name"] for column in inspect(engine).get_columns(MIGRATION.REVISIONS)}
+        assert "issued_local" not in {column["name"] for column in inspect(engine).get_columns(MIGRATION.PASSPORTS)}
+
+
+def test_a_trigger_that_comes_back_different_is_refused(old, engine, monkeypatch):
+    real, seen = MIGRATION._trigger, []
+
+    def altered(table: str) -> str:
+        seen.append(table)
+        return real(table) + (" -- другой" if seen.count(table) > 1 else "")
+    monkeypatch.setattr(MIGRATION, "_trigger", altered)
+    with pytest.raises(RuntimeError, match=f"триггер {MIGRATION.TRIGGERS[MIGRATION.PASSPORTS]} вернулся другим"):
+        _run(engine, MIGRATION.upgrade)
+
+
+def test_the_migration_reads_a_file_header_exactly_as_the_app_does(monkeypatch):
+    """Замороженная копия разбора и код приложения дают один штамп (при одном и том же поясе)."""
+    monkeypatch.setattr(MIGRATION, "OLD_ZONE", SHOP_TZ.key)
+    uploaded = datetime(2026, 12, 1, 23, 30, tzinfo=UTC)
+    headers = ("", "! captured=2026-12-01T00:30:00+03:00\n", "! x; captured=2026-12-01T00:30:00 y\n", "! CAPTURED=2026-12-01T00:30Z\n",
+               "! captured=2026-12-01Tночью\n", "! captured=2026-13-45T00:30:00\n! Date 02.12.26\n", "! Date: 2026.12.03\n",
+               "! calibration=2026-12-01T00:30:00.5+03:00\n", "! Cal ACM at 2026-12-01T08:08:00Z\n! calibration=2026-12-02T01:00\n",
+               "!" + "x" * 2100 + " at 2026-12-01T08:08:00Z\n", "! нет\n" * 120 + "! calibration=2026-12-01T08:08:00\n",
+               "! calibration=2026-99-01T08:08:00\n! calibration=2026-12-04T08:08:00\n")
+    for header in headers:
+        for encoding in ("utf-8", "utf-8-sig", "cp1251", "utf-16"):
+            content = (header + "# HZ S RI R 50\n").encode(encoding)
+            for name in ("Замер ВАЦ 1.s2p", "Замер ВАЦ 05.12.2026.S2P"):
+                local = uploaded.astimezone(SHOP_TZ).replace(tzinfo=None)
+                assert MIGRATION._file_stamps(name, content, local) == measurement_stamps(name, content, uploaded), (header, encoding)
+    assert measurement_stamps("Паспорт.pdf", b"! captured=2026-12-01T00:30:00\n", uploaded) == (None, None)
+
+
+# --- настоящая цепочка миграций на SQLite -----------------------------------------------------------------------------
+
+
+def _config(path: Path) -> Config:
+    config = Config(str(Path(__file__).parents[2] / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", f"sqlite+pysqlite:///{path.as_posix()}")
+    return config
+
+
+def test_the_chain_on_seeded_data_keeps_the_schema_around_the_new_columns(tmp_path, monkeypatch):
+    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
+    path = tmp_path / "erp.db"
+    command.upgrade(_config(path), MIGRATION.down_revision)
+    engine = create_engine(f"sqlite+pysqlite:///{path.as_posix()}", poolclass=NullPool)
+    seed(engine)
+
+    def shape() -> dict:
+        found = inspect(engine)
+        return {table: (sorted(item["name"] for item in found.get_check_constraints(table)),
+                        sorted(str(item["constrained_columns"]) for item in found.get_foreign_keys(table)),
+                        sorted(item["name"] or "" for item in found.get_unique_constraints(table)),
+                        [column["name"] for column in found.get_columns(table)]) for table in TARGETS}
+
+    def objects() -> list:
+        with sqlite3.connect(path) as connection:
+            return connection.execute(
+                "SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger', 'index') ORDER BY 1, 2").fetchall()
+    before, indexes = shape(), objects()
+    counts = {table: len(_contents(engine, table)) for table in TARGETS}
+    assert min(counts.values()) > 0
+
+    command.upgrade(_config(path), MIGRATION.revision)
+    after = shape()
+    for table in TARGETS:
+        added = {MIGRATION.CHECKS[table][0]} if table in MIGRATION.CHECKS else set()
+        assert set(after[table][0]) - set(before[table][0]) == added and set(before[table][0]) <= set(after[table][0])
+        assert after[table][1:3] == before[table][1:3] and set(after[table][3]) - set(before[table][3]) == NEW[table]
+        assert len(_contents(engine, table)) == counts[table]
+    assert objects() == indexes
+    command.downgrade(_config(path), MIGRATION.down_revision)
+    assert shape() == before and objects() == indexes
+    command.upgrade(_config(path), MIGRATION.revision)
+    engine.dispose()

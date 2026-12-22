@@ -14,7 +14,7 @@ import re
 from typing import Any, Protocol, Sequence
 from uuid import UUID, uuid4
 
-from app.shared.clock import SHOP_TZ, as_utc, shop_moment
+from app.shared.clock import SHOP_TZ, as_utc, shop_moment, shop_wall
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
@@ -210,7 +210,7 @@ def _changed_meanwhile(card: ProjectTechcard, last: TechcardRevision | None) -> 
         now = f"сейчас черновик от {as_utc(card.updated_at).astimezone(SHOP_TZ):%d.%m.%Y %H:%M}"
     else:
         now = "сейчас черновик"
-    when = as_utc(last.occurred_at).astimezone(SHOP_TZ).strftime("%d.%m.%Y %H:%M") if last is not None else ""
+    when = f"{last.issued_local or shop_wall(last.occurred_at):%d.%m.%Y %H:%M}" if last is not None else ""
     who = f" ({last.actor_name}, {when})" if last is not None and last.actor_name else ""
     return (f"ЭТК {card.project} {card.item_index} изменилась после того, как вы открыли форму: {now}{who}. "
             "Ваши правки не сохранены — перенесите их в свежую ЭТК.")
@@ -945,6 +945,7 @@ def delete_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWo
             "version": current.version, "revision": current.revision, "review_note": current.review_note,
             "manual_operation_keys": list(current.manual_operation_keys), "derived_hash": current.derived_hash,
             "issued_at": current.issued_at.isoformat() if current.issued_at else None,
+            "issued_local": current.issued_local.isoformat() if current.issued_local else None,
             "inputs": current.inputs, "overrides": current.overrides,
             "created_at": current.created_at.isoformat(), "updated_at": current.updated_at.isoformat(),
         }

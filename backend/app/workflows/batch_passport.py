@@ -41,6 +41,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.modules.production.api import production_uow_factory, techcards_uow_factory
 from app.modules.production.autoplan_api import references_uow_factory
+from app.modules.production.passport_documents import REISSUE
 from app.modules.production.qc_items import (
     ReviewState,
     _aware,
@@ -62,7 +63,7 @@ from app.shared.identity import Actor
 from app.shared.public_url import item_passport_url
 from app.shared.stored_files import file_response
 
-from .coax_passport_archive import otk_accepted_status
+from .coax_passport_archive import decision_stamp, otk_accepted_status, printed_as_issued
 from .coax_passport_form import made_on
 from .coax_passport_pdf import (
     PANEL_EXTRA,
@@ -498,13 +499,16 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         "inspector": {"name": inspector} if inspector and quantity else None,
         "inspected_at": _iso(last) if quantity else None,
         "basis_key": basis_key(accepted, measured) if quantity else None,
-        "archive": [{"version": item.version, "issued_at": item.issued_at.isoformat(), "quantity": item.quantity,
+        "archive": [{"version": item.version, "issued_at": item.issued_at.isoformat(),
+                     "issued_local": item.issued_local.isoformat(), "quantity": item.quantity,
                      "issued_by": item.issued_by} for item in archived],
         "conceded": conceded_numbers,   # допущены «использовать как есть» — соответствие в части отклонения не подтверждено
         "refused": None,
     }
     if refused is None:
-        return passport
+        # Партия уже выдана на том же основании — решение ОТК с тем временем, с которым выдан лист.
+        return printed_as_issued(passport, next((item for item in reversed(archived) if passport["basis_key"]
+                                                 and item.basis_key.split(REISSUE, 1)[0] == passport["basis_key"]), None))
     # Отказ: документа нет — ни одного изделия «в партии», ни фразы о приёмке, ни подписей; экраны показывают причину.
     return {**passport, "quantity": 0, "numbers": {"first": None, "last": None, "text": "", "list": []},
             "certificate": {**passport["certificate"], "quantity": 0}, "checklist": [], "inspected": [], "charts": [],
@@ -531,7 +535,8 @@ def batch_summary(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any],
             "numbers": numbers_text(numbers), "first": numbers[0] if numbers else None,
             "issued_version": archived[-1].version if archived else None,
             "issued_quantity": archived[-1].quantity if archived else None,
-            "issued_at": archived[-1].issued_at.isoformat() if archived else None}
+            "issued_at": archived[-1].issued_at.isoformat() if archived else None,
+            "issued_local": archived[-1].issued_local.isoformat() if archived else None}
 
 
 def available(passport: Mapping[str, Any]) -> bool:
@@ -688,7 +693,8 @@ def issued_batch_pdf(uow_factory, task, passport: Mapping[str, Any], *, issued_b
                 document, stored = uow.batch_passport_documents.issue(
                     task_id=task.id, number=number_text, basis_key=key, quantity=int(passport["quantity"]),
                     first_factory_number=numbers["first"], last_factory_number=numbers["last"],
-                    file_name=file_name(passport), pdf=content, issued_at=now, issued_by=issued_by.strip() or "ERP")
+                    file_name=file_name(passport), pdf=content, issued_at=now, issued_by=issued_by.strip() or "ERP",
+                    decided_local=decision_stamp(passport))
                 uow.commit()
             return stored, document
         except IntegrityError:

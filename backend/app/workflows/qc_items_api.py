@@ -830,6 +830,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         sifted_defects = uow.qc_reviews.defects([review.id for review in reviews])
         passport_doc = SqlAlchemyPassportDocumentRepository(uow.session).latest_by_serial([serial.id]).get(serial.id)
         passport_issued_at = _iso(passport_doc.issued_at) if passport_doc is not None else None
+        passport_issued_local = passport_doc.issued_local.isoformat() if passport_doc is not None else None
     latest = latest_reviews(reviews).get(serial.id)
     item = _item(serial, latest, task.project, sifted_defects)
     open_review = latest if latest is not None and latest.state is ReviewState.OPEN else None
@@ -875,7 +876,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
                  "passport_available": passport_ready(serial, latest, missing),
                  # «Выпущен» — только когда документ паспорта есть; иначе паспорт лишь «готов к печати» (одно правило с реестром).
-                 "passport_issued_at": passport_issued_at,
+                 "passport_issued_at": passport_issued_at, "passport_issued_local": passport_issued_local,
                  # Почему паспорта нет, хотя ОТК решило: нужен замер КСВН (текст правила свидетеля).
                  "vswr_gap": ETK_UNREAD_TEXT if unread else (witness.gap or "") if missing and witness is not None else "",
                  # ЭТК задания не прочитана: текст на экране (шапка окна, кнопка паспорта), печать — отказ сервера (409).

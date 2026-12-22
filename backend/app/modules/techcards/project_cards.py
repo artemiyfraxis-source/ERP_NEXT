@@ -14,6 +14,8 @@ import json
 from typing import Any
 from uuid import UUID, uuid4
 
+from app.shared.clock import shop_wall
+
 
 class TechcardValidationError(ValueError):
     pass
@@ -549,11 +551,18 @@ class ProjectTechcard:
     created_at: datetime
     updated_at: datetime
     issued_at: datetime | None = None
+    # С каким временем ЭТК выдана — стенные часы цеха в день выдачи (0271): печатается и показывается как записано,
+    # `issued_at` — только момент (порядок, сравнения).
+    issued_local: datetime | None = None
     # Входы и правки для автоматической ревизии: конфиг генератора как пришёл (до норм справочников), правки технолога.
     inputs: dict[str, Any] | None = None
     overrides: dict[str, Any] | None = None
     review_note: str | None = None
     derived_hash: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.issued_at is not None and self.issued_local is None:
+            object.__setattr__(self, "issued_local", shop_wall(self.issued_at))
 
     @classmethod
     def create(
@@ -624,7 +633,7 @@ class ProjectTechcard:
                 )
         return replace(
             self, status=TechcardStatus.ISSUED, revision=1,
-            issued_at=now, updated_at=now, version=self.version + 1,
+            issued_at=now, issued_local=shop_wall(now), updated_at=now, version=self.version + 1,
         )
 
     def edit_operation(
@@ -670,6 +679,8 @@ class TechcardRevision:
     # manual — выпустил человек (выдача, правка, пересборка); auto — система после правки справочника/правила.
     source: str = "manual"
     diff: dict[str, Any] | None = None
+    # С каким временем ревизия выпущена (0271) — его печатает лист ЭТК; ставит база при записи, None — ещё не записана.
+    issued_local: datetime | None = None
 
 
 @dataclass(frozen=True)

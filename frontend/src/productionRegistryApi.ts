@@ -58,7 +58,7 @@ export interface RegistryItem {
     measured_at: string;
   } | null;
   qc: { state: string; state_name: string; decided_at: string | null; inspector: string; defect_number: string | null } | null;
-  passport: { version: number; issued_at: string; pdf_url: string; public_url: string } | null;
+  passport: { version: number; issued_at: string; issued_local?: string; pdf_url: string; public_url: string } | null;
   box: { number: string | null; code: string | null } | null;
   goods: { grn: string; state: string; accepted: number | null; sent: number | null; location: string } | null;
 }

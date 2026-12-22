@@ -575,7 +575,7 @@ function MeasureStrip({ card, check, accepted, editable, busy, onMeasure, openUp
   const lossTone = lossVerdict === "pass" ? "ok" : lossVerdict === "fail" ? "bad" : "";
   const measuring = editable && check.required;
   // «Выпущен» — только когда документ паспорта есть (его время); решение ОТК само паспорт не выпускает.
-  const issuedAt = card.item.passport_issued_at;
+  const issuedAt = card.item.passport_issued_local || card.item.passport_issued_at;
   return <div className="qci-strip">
     <div className={`qci-tile ${check.required ? tone : ""}`} title={check.source || undefined}>
       <span className="qci-label">КСВН{normText}</span>

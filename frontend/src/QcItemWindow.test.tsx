@@ -537,7 +537,7 @@ it("an accepted item whose passport has no document yet says «готов к п�
 it("shows «выпущен» with the document time once the passport document exists", async () => {
   setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
   open(card({ measurements: [vswr] }, { state: "accepted", state_name: "Годен", can_check: false, passport_available: true,
-    decided_at: "2026-11-27T15:50:00+01:00", passport_issued_at: "2026-11-27T16:10:00+01:00" } as Partial<QcItemCard["item"]>));
+    decided_at: "2026-11-27T15:50:00+01:00", passport_issued_at: "2026-11-27T14:10:00+01:00", passport_issued_local: "2026-11-27T16:10:00" } as Partial<QcItemCard["item"]>));
   expect(await screen.findByText("выпущен 27.11 16:10")).toBeInTheDocument();
   expect(screen.queryByText("готов к печати")).toBeNull();
   setRightsPrincipal(null);

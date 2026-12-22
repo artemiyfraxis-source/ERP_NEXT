@@ -1074,6 +1074,9 @@ class InstrumentFile:
     uploaded_by_name: str
     content: bytes | None = None
     is_reference: bool = False
+    # Файл замера .s2p (0271): когда замерено и когда калиброван ВАЦ — стенные часы цеха, как их печатает паспорт СИ.
+    measured_local: datetime | None = None
+    calibrated_local: datetime | None = None
 
 
 @dataclass(frozen=True)

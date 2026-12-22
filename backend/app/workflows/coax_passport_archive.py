@@ -27,6 +27,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.production.traceability import otk_accepted_status
+from app.shared.clock import shop_wall
 from app.shared.public_url import item_passport_url
 from app.workflows.coax_passport_pdf import DRAFTS, coax_passport_pdf, document_designation
 from app.workflows.passport_sheet import item_passport_pdf
@@ -80,6 +81,37 @@ def passport_basis(passport: Mapping[str, Any]) -> tuple[str, UUID | None] | Non
     fingerprint = json.dumps([(unit.get("position"), unit.get("verdict"), unit.get("max_vswr")) for unit in measured],
                              ensure_ascii=False, separators=(",", ":"))
     return "sample:" + hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:40], None
+
+
+def decision_stamp(passport: Mapping[str, Any]) -> datetime | None:
+    """Время решения ОТК, как оно напечатано на листе (стенные часы цеха, без пояса) — его хранит выданный паспорт
+    (0271). Решения с временем нет (выборка партии) — None: на листе стоит день выдачи."""
+    stamp = passport.get("inspected_at")
+    return shop_wall(datetime.fromisoformat(str(stamp))) if stamp else None
+
+
+def printed_as_issued(passport: dict[str, Any], document: Any) -> dict[str, Any]:
+    """Паспорт, который уже выдан (`document` — его строка архива): решение ОТК — с тем временем, с которым лист выдан
+    (`decided_local`), а не пересчитанным из момента. Им печатают перевыпуск, электронный паспорт и карточка изделия. Не
+    выдан или время то же — паспорт как есть."""
+    if document is None or decision_stamp(passport) == document.decided_local:
+        return passport
+    stamp, day = document.decided_local.isoformat(), document.decided_local.date().isoformat()
+    certificate = {**(passport.get("certificate") or {}), "issued_on": day}
+    decided = passport.get("inspected_at")
+    if not decided:
+        return {**passport, "certificate": certificate}
+    if certificate.get("made_on_source") == "measurement":      # дата изготовления — то же решение, не последняя сдача
+        certificate["made_on"] = day
+    shown = {**passport, "certificate": certificate, "inspected_at": stamp}
+    if passport.get("approval"):
+        shown["approval"] = {**passport["approval"], "date": day}
+    if (passport.get("acceptance") or {}).get("decided_at") == decided:
+        shown["acceptance"] = {**passport["acceptance"], "decided_at": stamp}
+    if passport.get("checks"):
+        shown["checks"] = [{**check, "inspected_at": stamp} if check.get("inspected_at") == decided else check
+                           for check in passport["checks"]]
+    return shown
 
 
 def passport_status(factory_number: str | None, passport: Mapping[str, Any] | None) -> str:
@@ -152,7 +184,7 @@ def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mappin
                 _document, stored = uow.passport_documents.issue(
                     serial_id=serial_id, measurement_id=measurement_id, basis_key=key, factory_number=factory_number,
                     file_name=passport_file_name(factory_number), pdf=content, issued_at=now,
-                    issued_by=issued_by.strip() or "ERP")
+                    issued_by=issued_by.strip() or "ERP", decided_local=decision_stamp(passport))
                 uow.commit()
             return stored, True
         except IntegrityError:

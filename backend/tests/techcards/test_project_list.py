@@ -31,7 +31,7 @@ GROUPS = {
 }
 SUMMARY_KEYS = {
     "id", "version", "project", "item_index", "product_name", "deadline", "status", "revision", "has_document",
-    "operations", "pf_pending", "review_note", "updated_at", "issued_at",
+    "operations", "pf_pending", "review_note", "updated_at", "issued_at", "issued_local",
 }
 
 
@@ -87,7 +87,7 @@ def test_the_list_answers_summaries_and_the_card_its_document(world):
     assert items[empty["id"]] | {"updated_at": "", "id": ""} == {
         "id": "", "version": 1, "project": "720К.", "item_index": "КБ1", "product_name": "Жгут", "deadline": None,
         "status": "Черновик", "revision": 0, "has_document": False, "operations": 0, "pf_pending": False,
-        "review_note": None, "updated_at": "", "issued_at": None,
+        "review_note": None, "updated_at": "", "issued_at": None, "issued_local": None,
     }
     assert items[derived["id"]]["status"] == "Выдана" and items[derived["id"]]["operations"] == 5
     # «ПФ не настроены» is the rule the screen applies to the card's own document

@@ -875,6 +875,7 @@ def serial_passport(
         document = archived_document(uow_factory, serial.id if serial is not None else None)
         # Выданный раньше паспорт — история: «PDF» его покажет, печать и перевыпуск — нет (ревью #1289, п. 3).
         passport["archived"] = ({"version": document.version, "issued_at": document.issued_at.isoformat(),
+                                 "issued_local": document.issued_local.isoformat(),
                                  "current": False, "reason": refusal_of(passport)} if document is not None else None)
     factory_number = passport["product"]["factory_number"]
     # Адрес электронного паспорта (QR листа): публичный адрес ERP и ключ не заданы — пусто.

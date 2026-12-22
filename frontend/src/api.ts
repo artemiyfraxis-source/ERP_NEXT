@@ -1854,7 +1854,7 @@ export interface CableAssemblyPassport {
 export interface PassportProject { project: string; customer: string | null; items: number; passports: number; issued: number; last_issued: string | null; numbers?: string[] }
 export type PassportItemStatus = "issued" | "ready" | "rejected" | "rework" | "border" | "unmeasured" | "no_number" | "not_accepted" | "accepted_open_box" | "held" | "etk_unread";
 export interface PassportItem {
-  factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
+  factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; issued_local?: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;
   /** Статус `border` (старый «на границе», до 04.12.2026): разрешён ли новый замер или перемер ждёт решения контролёра. */
   border_state?: "open" | "awaiting_controller" | null;
@@ -1868,7 +1868,7 @@ export interface PassportProjectCard {
 /** Паспорт на партию (выборочный контроль ОТК, 03.12): одна строка на задание вместо строк изделий. */
 export interface PassportBatch {
   task_id: string; item: string; name: string; number: string; quantity: number; task_quantity: number; numbers: string;
-  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string; reissuable?: boolean;
+  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; issued_local?: string | null; pdf_url: string; public_url: string; reissuable?: boolean;
 }
 export interface PassportRow { label: string; value: string }
 export interface PassportCertificate {
@@ -2821,6 +2821,8 @@ export interface ProjectTechcard {
   created_at: string;
   updated_at: string;
   issued_at: string | null;
+  /** С каким временем ЭТК выдана — стенные часы без пояса, показываются как записаны; прежний сервер их не отдаёт. */
+  issued_local?: string | null;
   /** Нужна проверка технолога после автоматической ревизии (текст причины); нет — null. */
   review_note?: string | null;
 }
@@ -2831,6 +2833,8 @@ export interface TechcardRevision {
   reason: string;
   actor_name: string;
   occurred_at: string;
+  /** С каким временем ревизия выпущена (печатается на листе) — стенные часы без пояса; у прежнего сервера нет. */
+  issued_local?: string | null;
   /** «manual» — выпустил человек; «auto» — система после правки справочника или правила. */
   source?: "manual" | "auto";
   /** У автоматической ревизии — список {operation_key, label, field, old, new}. */

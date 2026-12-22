@@ -46,7 +46,7 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => { vi.restoreAllMocks(); setRightsPrincipal(null); });
 
 it("lists issues with the column labels and dates as dd.mm.yyyy", async () => {
-  mount([issue({ status: "active", status_label: "действует", approved_at: "2026-10-05T12:00:00+02:00", change_no: 1 })]);
+  mount([issue({ status: "active", status_label: "действует", approved_at: "2026-10-04T23:30:00+02:00", approved_local: "2026-10-05T00:30:00", change_no: 1 })]);
   expect(await screen.findByText("ФРАК.60185.00001")).toBeInTheDocument();
   for (const head of ["Обозначение", "Изм.", "Литера", "Статус", "Ревизия ЭТК", "Утверждён"]) expect(screen.getByRole("columnheader", { name: head })).toBeInTheDocument();
   expect(screen.getByText("действует")).toBeInTheDocument();

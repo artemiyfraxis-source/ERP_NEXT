@@ -15,7 +15,6 @@ import math
 import re
 from urllib.parse import unquote
 
-from app.shared.clock import SHOP_TZ
 from app.shared.fraxis_document import (COMPANY, FONT, HEAD_FILL, INK, LABEL_FILL, LOGO, MUTED, REQUISITES, RULE, SOFT,
                                         STRIPE_FILL, FraxisPdf, png_qr)
 
@@ -411,18 +410,8 @@ _ACM = re.compile(r"\bACM[\w-]*\d[\w-]*", re.I)
 
 
 def _calibrated_at(measurement: Characterization) -> str:
-    """«04.12.2026, 10:08» from the bench record «calibration=<ISO>» or the header «… at <ISO>», shop time."""
-    for comment in measurement.comments:
-        match = re.search(r"(?:calibration=| at )(\d{4}-\d{2}-\d{2}T[0-9:.+Z-]{5,32})", comment)
-        if match is None:
-            continue
-        try:
-            moment = datetime.fromisoformat(match[1].replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        moment = moment.astimezone(SHOP_TZ) if moment.tzinfo else moment
-        return f"{moment:%d.%m.%Y, %H:%M}"
-    return ""
+    """«04.12.2026, 10:08» — the shop wall clock the measurement was recorded with (`Characterization.calibrated`)."""
+    return f"{measurement.calibrated:%d.%m.%Y, %H:%M}" if measurement.calibrated else ""
 
 
 def _acm_serial(measurement: Characterization) -> str:

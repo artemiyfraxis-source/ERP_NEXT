@@ -96,6 +96,7 @@ def card_view(
         "created_at": card.created_at.isoformat(),
         "updated_at": card.updated_at.isoformat(),
         "issued_at": card.issued_at.isoformat() if card.issued_at else None,
+        "issued_local": card.issued_local.isoformat() if card.issued_local else None,
         "review_note": card.review_note or None,
     }
 

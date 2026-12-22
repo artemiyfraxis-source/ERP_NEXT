@@ -34,6 +34,8 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
+from app.shared.clock import shop_wall
+
 from .td_grades import BY_DEFAULT, operation_grade
 from .td_sto import outside_sto, sto_norms, sto_reference, sto_section
 
@@ -220,9 +222,15 @@ class TdIssue:
     created_at: datetime
     created_by: str
     approved_at: datetime | None = None
+    # Дата утверждения, как она напечатана: стенные часы цеха в день утверждения (0271); `approved_at` — момент.
+    approved_local: datetime | None = None
     annulled_at: datetime | None = None
     workshop: str = ""
     site: str = ""
+
+    def __post_init__(self) -> None:
+        if self.approved_at is not None and self.approved_local is None:
+            object.__setattr__(self, "approved_local", shop_wall(self.approved_at))
 
     @classmethod
     def open(
@@ -294,6 +302,7 @@ class TdIssue:
         return replace(
             self, version=self.version + 1, status=to,
             approved_at=now if to == "active" else self.approved_at,
+            approved_local=shop_wall(now) if to == "active" else self.approved_local,
             annulled_at=now if to == "annulled" else self.annulled_at,
         )
 
@@ -309,6 +318,7 @@ class TdIssue:
             "notice_no": self.notice_no, "reason": self.reason, "workshop": self.workshop, "site": self.site,
             "created_at": self.created_at.isoformat(), "created_by": self.created_by,
             "approved_at": self.approved_at.isoformat() if self.approved_at else None,
+            "approved_local": self.approved_local.isoformat() if self.approved_local else None,
             "annulled_at": self.annulled_at.isoformat() if self.annulled_at else None,
         }
 
@@ -481,6 +491,7 @@ def change_rows(issues: list[TdIssue]) -> list[dict[str, Any]]:
             "change_no": issue.change_no, "notice_no": issue.notice_no, "reason": issue.reason,
             "designation": issue.designations["vtd"],
             "approved_at": issue.approved_at.isoformat() if issue.approved_at else None,
+            "approved_local": issue.approved_local.isoformat() if issue.approved_local else None,
             "developer": (issue.signatories.get("developer") or {}).get("name", ""),
         })
     return rows
