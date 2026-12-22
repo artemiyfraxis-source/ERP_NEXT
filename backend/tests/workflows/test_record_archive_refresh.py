@@ -7,7 +7,9 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.modules.references.application import RecordArchiveCommand, set_record_archived
+from app.modules.references.application import (
+    RecordArchiveCommand, archived_record_reasons, bring_up_to_date_plan, set_record_archived,
+)
 from app.modules.references.domain import TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR
@@ -33,11 +35,17 @@ def _connectors(sessions):
                 if str(record.fields.get("coaxArticle") or "").casefold() == ARTICLE.casefold()]
 
 
+def _plan(sessions, record_id) -> tuple[tuple[str, str, str], ...]:
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        archived = set(archived_record_reasons(uow)) - {record_id}
+        return tuple((edit.field, edit.old, edit.value)
+                     for edit in bring_up_to_date_plan(uow.tech_operations.get(record_id), uow, archived))
+
+
 def _set(sessions, record_id, archive: bool) -> None:
-    shown = None if archive else tuple((cell["field"], cell["old"], cell["new"]) for cell in reissue_preview(
-        record_id, lambda: SqlAlchemyReferencesUnitOfWork(sessions), None)["brought"])
-    set_record_archived(RecordArchiveCommand(record_id=record_id, reason="проверка архива", actor=ACTOR, now=T2,
-                                             archive=archive, brought=shown), SqlAlchemyReferencesUnitOfWork(sessions))
+    set_record_archived(RecordArchiveCommand(
+        record_id=record_id, reason="проверка архива", actor=ACTOR, now=T2, archive=archive,
+        brought=None if archive else _plan(sessions, record_id)), SqlAlchemyReferencesUnitOfWork(sessions))
 
 
 def test_an_issued_etk_naming_an_archived_connector_is_not_revised(base):
@@ -99,7 +107,7 @@ def test_with_an_active_twin_the_window_names_the_issued_etk_that_moves_and_only
 
     # the return: the row takes the article's cells (0,9) — shown before, and with them the card stays as it is now
     back = reissue_preview(shelve, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2)
-    assert back["brought"] == [{"field": DEPTH, "old": "0,5", "new": "0,9"}]
+    assert back["touches"] and _plan(base, shelve) == ((DEPTH, "0,5", "0,9"),)
     assert back["cards"] == [] and (back["checked"], back["more"]) == (back["total"], 0)
     _set(base, shelve, False)
     assert [item.reason for item in _pending(base)] == ["reference"]
@@ -111,7 +119,7 @@ def test_without_a_twin_the_window_names_no_etk(base):
     _settle(base)
     connector = _connector(base)
     preview = reissue_preview(connector.id, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2)
-    assert (preview["cards"], preview["twin"], preview["more"], preview["brought"]) == ([], "", 0, [])
+    assert (preview["cards"], preview["twin"], preview["more"], preview["touches"]) == ([], "", 0, False)
 
 
 def test_the_check_of_the_issued_etk_stops_at_its_budget_and_says_what_it_did_not_check(base, monkeypatch):
@@ -152,3 +160,24 @@ def test_the_check_of_the_issued_etk_stops_at_its_budget_and_says_what_it_did_no
     monkeypatch.setattr(etk_refresh, "evaluate", broken)
     found = ask()
     assert (found["checked"], found["more"], found["auto"]) == (2, 1, True)
+
+
+def test_a_spelling_variant_changes_nothing_when_the_other_row_goes_to_the_archive(base):
+    """«SMA C174P» beside «SMA-C174P» is another record (no twin by the identity): the build takes the one it took."""
+    from dataclasses import replace
+    from uuid import uuid4
+    _store(base, _derive(base))
+    _settle(base)
+    rows = _connectors(base)
+    with SqlAlchemyReferencesUnitOfWork(base) as uow:
+        for row in rows:
+            uow.tech_operations.save(replace(row, id=uuid4(), sort_key=f"{row.sort_key}~", mirror_key="", fields={
+                **row.fields, "coaxArticle": "SMA C174P", "Артикул": "SMA C174P"}))
+        uow.commit()
+    run_refresh(base, now=T2)
+    before = _derive(base)
+    original = next(row for row in rows if "316" in str(row.fields.get("coaxWire")))
+
+    _set(base, original.id, True)
+
+    assert _pending(base) == [] and _derive(base) == before

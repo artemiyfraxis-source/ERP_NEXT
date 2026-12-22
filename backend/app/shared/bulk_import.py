@@ -253,8 +253,16 @@ def run_import(
         if counts[row.key] > 1:
             report.refused.append(ImportRefusal(key=row.key, reason=DUPLICATE_REASON))
     parsed = [(number, row) for number, row in parsed if counts[row.key] == 1]
+
+    def changed(row: _Row, values: Mapping[str, Any]) -> dict[str, tuple[Any, Any]]:
+        return {name: (values.get(name), value) for name, value in row.fields.items()
+                if value is not None and name not in table.key_fields and value != _empty(values.get(name))}
+
     try:
         current_rows = target.existing([row.key for _number, row in parsed])
+        if (begin := getattr(target, "begin", None)) is not None:  # a target that locks takes all its rows before the first write
+            begin({row.key: list(changes) for _number, row in parsed
+                   if (current := current_rows.get(row.key)) is not None and (changes := changed(row, current))})
         changed_keys: list[str] = []
         for _number, row in parsed:
             current = current_rows.get(row.key)
@@ -269,10 +277,7 @@ def run_import(
                     report.created.append(row.key)
                     changed_keys.append(row.key)
                     continue
-                changes = {
-                    name: (values.get(name), value) for name, value in row.fields.items()
-                    if value is not None and name not in table.key_fields and value != _empty(values.get(name))
-                }
+                changes = changed(row, values)
                 if not changes:
                     report.unchanged += 1
                     continue

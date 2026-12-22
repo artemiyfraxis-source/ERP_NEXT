@@ -48,20 +48,21 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
+from collections.abc import Set
 from typing import Any, Callable, Mapping, Sequence
 from uuid import UUID
 
 from app.shared.bulk_import import (
     DUPLICATE_REASON, MAX_IMPORT_ROWS, ImportRateLimiter, ImportRefusal, ImportReport as RowsReport, ImportRowIn,
     ImportTable, ImportTooLarge, RowRefused, clean_value,
-    row_key, run_import,
+    STALE_REASON, row_key, run_import,
 )
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
 from .application import (
-    UnitOfWork, _audit, _check_wire_row, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg, _wire_fields,
-    archived_record_reasons, hold_group, row_savepoint,
+    UnitOfWork, _audit, _check_wire_row, _join_group, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg, _wire_fields,
+    archived_record_reasons, hold_load, hold_records, row_savepoint,
     cable_custom_columns, cable_overrides, custom_columns, material_columns, removed_columns,
 )
 from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
@@ -567,6 +568,13 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
         gauges = _gauge_step(seed, uow, report)
         by_id = {gauge.id: gauge for gauge in gauges}
         records = list(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=40_000))
+        uow.tech_operations.locking = not dry_run
+        if getattr(uow.tech_operations, "locks", False):
+            # which rows the file changes is known only on the way: the wires of its series, taken at once, then read again
+            named = {series.key for series in seed.series}
+            hold_records(uow, [record.id for record in records if hookup_series(cable_mark(record)) in named])
+            records = list(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=40_000))
+        shelved = archived_record_reasons(uow)
         diameters = uow.tech_operations.list(tab=TechOperationTab.KAB_COAX, query="", limit=10_000)
         dia_keys = frozenset(diameter_index(diameters))
         overrides = cable_overrides(uow.references.list())
@@ -606,6 +614,15 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
                         continue
                     _create(series, size, gauge, by_id, uow, now, report)
                     continue
+                # «В архив» (L15b): the file neither writes an archived wire nor adds a second row of its mark × colour
+                colours = {cable_key(cable_mark(record)): set() for record in matched}
+                for record in matched:
+                    if record.id in shelved:
+                        colours[cable_key(cable_mark(record))].add(color_key(record.fields.get(WIRE_COLOR_FIELD)))
+                matched = [record for record in matched if record.id not in shelved]
+                if not matched:
+                    report.refused.append({"key": size.mark, "reason": ARCHIVED_REASON})
+                    continue
                 done: set[str] = set()
                 for record in matched:
                     _update(record, series, size, gauge, by_id, hookups, overrides, done, uow, now, report)
@@ -613,8 +630,8 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
                 for record in matched:
                     if record.cable_kind == CableKind.WIRE.value:
                         marks.setdefault(cable_key(cable_mark(record)), []).append(record.id)
-                for ids in marks.values():
-                    _color_rows([uow.tech_operations.get(record_id) for record_id in ids], size, uow, report)
+                for mark, ids in marks.items():
+                    _color_rows([uow.tech_operations.get(record_id) for record_id in ids], size, uow, report, colours[mark])
 
         if report.changed or report.hookups_created or report.hookups_updated:
             _audit("references.hookup_wires_imported", actor, now,
@@ -684,14 +701,16 @@ def _create(series: SeedSeries, size: SeedSize, gauge: WireGauge, by_id: Mapping
     report.hookups_created += 1
 
 
-def _color_rows(rows: Sequence[TechOperationRecord], size: SeedSize, uow: UnitOfWork, report: ImportReport) -> None:
+def _color_rows(rows: Sequence[TechOperationRecord], size: SeedSize, uow: UnitOfWork, report: ImportReport,
+                archived: Set[str] = frozenset()) -> None:
     """The colours the file gives a монтажный mark (`rows` — its rows, each one colour): a colour no row has goes into
     a row without a colour, else into a new row with the mark's values (owner 20.10.2026: «каждый цвет своя строка»).
     No row is deleted or recoloured. `fill_empty` creates no row and picks no colour for a row: the colours the mark
-    lacks are only reported (`FILL_EMPTY_COLOR_ROWS`)."""
+    lacks are only reported (`FILL_EMPTY_COLOR_ROWS`). `archived` — the colours of the mark whose row is in the archive:
+    they are had, no second row."""
     if size.colors is None or not rows:
         return
-    have = {color_key(row.fields.get(WIRE_COLOR_FIELD)) for row in rows} - {""}
+    have = ({color_key(row.fields.get(WIRE_COLOR_FIELD)) for row in rows} | archived) - {""}
     missing = [color for color in split_colors(size.colors.value) if color_key(color) not in have]
     empty = [row for row in rows if not color_key(row.fields.get(WIRE_COLOR_FIELD))]
     mark = cable_mark(rows[0])
@@ -1022,6 +1041,8 @@ class _TechTarget(_Target):
         super().__init__(uow, source)
         self.table, self.key_values, self.now = table, key_values, now
         self.columns = _sheet_columns(table, records)
+        self.records = records  # the base as read before the load took its rows (`begin`), the archived among them
+        self.changed_meanwhile: set[str] = set()
         self.index: dict[tuple[str, object], list[TechOperationRecord]] = {}
         for record in records:
             values = tuple(str(self._current(record).get(name) or "") for name in table.key_fields)
@@ -1093,6 +1114,22 @@ class _TechTarget(_Target):
                 self.matched[key] = record
                 found[key] = self._current(record)
         return found
+
+    def begin(self, changes: Mapping[str, Sequence[str]]) -> None:
+        """Before the first write: the rows the load will write, held in one statement (`hold_load`; a dry run and SQLite
+        hold nothing). What was committed while it waited is read again, once: a record archived meanwhile is refused, a
+        cell somebody else has just changed is not overwritten."""
+        if not changes:
+            return
+        hold_load(self.uow, self.records, [self.matched[key].id for key in changes])
+        if not getattr(self.uow.tech_operations, "locks", False):
+            return
+        self.shelved = archived_record_reasons(self.uow)
+        fresh = {record.id: record for record in self.uow.tech_operations.list(tab=self.table.tabs, query="", limit=100_000)}
+        for key, names in changes.items():
+            before, now = self.matched[key], fresh.get(self.matched[key].id)
+            if now is None or any(before.fields.get(name) != now.fields.get(name) for name in names):
+                self.changed_meanwhile.add(key)
 
     def _schema(self, fields: dict[str, str], given: set[str]) -> dict[str, str]:
         """ОБ / ТЕР / КОАКС: a schema value given (terStep) is written to the sheet column it is read from too, so a
@@ -1244,20 +1281,18 @@ class _TechTarget(_Target):
             raise RowRefused(str(error)) from error
         try:  # the equipment links refuse before writing (a supporting unit as the machine of an operation)
             self.uow.tech_operations.save(record)
+            _join_group(record, self.uow)
         except ReferenceValidationError as error:
             raise RowRefused(str(error)) from error
         self.created |= forms
 
     def _update(self, key, changes):
         record = self.matched[key]
-        # «В архив» of this record during the load: held like every writer (rows of the mark / article in id order), the
-        # archive read now — a record archived meanwhile is refused, not overwritten
-        if self.table.cables:
-            hold_group(record, self.uow)
-        elif (hold := getattr(self.uow.tech_operations, "hold", None)) is not None:
-            hold(record.id)  # a load writes no other row of a БД.КОАКС article
-        if (own := getattr(self.uow.references, "archived_reason", None)) is not None and own(record.id) is not None:
+        if record.id in self.shelved:  # archived while the load waited for its rows (`begin`)
             raise RowRefused(ARCHIVED_REASON)
+        if key in self.changed_meanwhile:
+            raise RowRefused(STALE_REASON)
+        # an earlier row of this load may have written this one (a cell of the mark follows to its other colours)
         record = self.uow.tech_operations.get(record.id) or record
         if self.table.cables:
             if KIND_FIELD in changes:
@@ -1542,6 +1577,7 @@ def import_rows(table: str, uow: UnitOfWork, rows: Sequence[ImportRowIn], actor:
         raise ImportTooLarge(f"Строк за раз: не больше {MAX_IMPORT_ROWS}")
     name_refusals, source_numbers = [], []
     with uow:
+        uow.tech_operations.locking = not dry_run
         if table in TECH_TABLES:
             spec = TECH_TABLES[table]
             if spec.tab in EQUIPMENT_TABS:

@@ -95,7 +95,7 @@ function mockApi(calls: Call[] = [], rows: CableRow[] = ROWS) {
     if (path.startsWith("/api/references/wire-gauges")) return json(GAUGES[0]);
     if (path === "/api/references/cables/diameters") return json(dia("d-new", "x", "", "", ""));
     if (path.startsWith("/api/references/cables/")) return json(rows[0]);
-    if (path.startsWith("/api/references/tech-operations/") && path.endsWith("/reissue")) return json({ cards: [], total: 0, checked: 0, more: 0, twin: "", auto: true, brought: [] });
+    if (path.startsWith("/api/references/tech-operations/") && path.endsWith("/reissue")) return json({ cards: [], total: 0, checked: 0, more: 0, twin: "", auto: true, touches: false });
     if (path.startsWith("/api/references/tech-operations/") && path.endsWith("/usage")) {
       return shelf.usage ? json(shelf.usage) : new Response(JSON.stringify({ detail: "нет связи" }), { status: 500, headers: { "Content-Type": "application/json" } });
     }

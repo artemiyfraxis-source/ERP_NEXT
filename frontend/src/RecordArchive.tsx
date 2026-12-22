@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { failureText, referencesApi, type RecordReissue, type RecordUsage, type TechOperationRecord, type TechOperationTab } from "./api";
+import { failureText, referencesApi, type BroughtCell, type RecordReissue, type RecordUsage, type TechOperationRecord, type TechOperationTab } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { PageWindow } from "./PageWindow";
 import { countLabel, plural } from "./format";
@@ -50,7 +50,7 @@ export function EditWindow({ label, title, size = "m", close, children }: {
 /** Запись для окна «В архив» / «Вернуть из архива»: `archived` — она уже в архиве (тогда окно возвращает её). */
 export type ArchiveTarget = { id: string; name: string; archived?: { reason?: string; by?: string; at?: string } };
 
-export const archiveTargetOf = (record: TechOperationRecord, name = record.display_text): ArchiveTarget => ({
+export const archiveTargetOf = (record: TechOperationRecord, name = recordName(record)): ArchiveTarget => ({
   id: record.id, name: name.replace(/^[\s/|]+|[\s/|]+$/g, "") || "запись",
   ...(record.archived ? { archived: { reason: record.archive_reason, by: record.archive_by, at: record.archive_at } } : {}),
 });
@@ -74,36 +74,35 @@ const cardNames = (cards: RecordReissue["cards"]) => cards.slice(0, REISSUE_SHOW
   + (cards.length > REISSUE_SHOWN ? ` и ещё ${cards.length - REISSUE_SHOWN}` : "");
 
 /** Ячейки, которые возврат перепишет, — под заголовками таблицы; столбец и его ключ схемы — одна строка. */
-const broughtLines = (brought: RecordReissue["brought"]) =>
-  [...new Set(brought.map((cell) => `${fieldTitle(cell.field)}: ${cell.old || "—"} → ${cell.new || "—"}`))];
+function BroughtBlock({ brought }: { brought: BroughtCell[] }) {
+  if (!brought.length) return null;
+  const lines = [...new Set(brought.map((cell) => `${fieldTitle(cell.field)}: ${cell.old || "—"} → ${cell.new || "—"}`))];
+  return <div className="ra-usage" role="status">
+    <p className="oa-summary is-used">Возврат перепишет общие ячейки записи по действующей строке той же марки или артикула:</p>
+    <ul className="ra-places">{lines.map((line) => <li key={line}>{line}</li>)}</ul>
+  </div>;
+}
 
-/** Что действие меняет в выданных ЭТК и (возврат) в самой записи — по проверке сервера (`/reissue`), до подтверждения. */
+/** Что действие меняет в выданных ЭТК — по проверке сервера (`/reissue`), до подтверждения. */
 function ReissueBlock({ reissue, failed, back, name }: { reissue: RecordReissue | null; failed: boolean; back: boolean; name: string }) {
-  if (failed) return <p className="oa-summary is-used" role="status">Не удалось проверить, получат ли выданные ЭТК новую редакцию.</p>;
+  if (failed || reissue?.failed) return <p className="oa-summary is-used" role="status">Не удалось проверить, получат ли выданные ЭТК новую редакцию.</p>;
   if (!reissue) return <p className="empty" role="status">Проверяю выданные ЭТК…</p>;
-  const { cards, brought } = reissue;
+  const { cards } = reissue;
   const review = reissue.review ?? [];
   const n = cards.length;
   const gets = plural(n, ["получит", "получат", "получат"]);
   const when = reissue.auto ? "автоматически" : "при обновлении ЭТК вручную (автоматическое обновление выключено)";
   const what = back ? `${gets} новую редакцию по возвращаемой записи ${name} ${when}`
     : `${plural(n, ["перейдёт", "перейдут", "перейдут"])} на действующую запись ${reissue.twin || name} и ${gets} новую редакцию ${when}`;
+  const checked = countLabel(reissue.total, ["выданной ЭТК", "выданных ЭТК", "выданных ЭТК"]);
   return <div className="ra-usage" role="status">
-    {brought.length > 0 && <>
-      <p className="oa-summary is-used">Возврат перепишет общие ячейки записи по действующей строке той же марки или артикула:</p>
-      <ul className="ra-places">{broughtLines(brought).map((line) => <li key={line}>{line}</li>)}</ul>
-    </>}
     {n > 0 && <p className="oa-summary is-used">{countLabel(n, ["выданная ЭТК", "выданные ЭТК", "выданных ЭТК"])} {what}: {cardNames(cards)}.</p>}
     {review.length > 0 && <p className="oa-summary is-used">Нужна проверка технолога, редакция сама не выйдет: {cardNames(review)}.</p>}
-    {brought.length > 0 && !n && !review.length && !reissue.failed && !reissue.more && <p className="oa-summary">Выданные ЭТК от этого не изменятся.</p>}
-    {reissue.failed ? <p className="oa-summary is-used">Не удалось проверить, получат ли выданные ЭТК новую редакцию.</p>
-      : reissue.more > 0 && <p className="oa-summary is-used">Проверено {reissue.checked} из {countLabel(reissue.total, ["выданной ЭТК", "выданных ЭТК", "выданных ЭТК"])}, называющих запись; остальные могут получить новую редакцию.</p>}
+    {reissue.more > 0 ? <p className="oa-summary is-used">Проверено {reissue.checked} из {checked}, где запись названа так же; остальные могут получить новую редакцию.</p>
+      : !n && !review.length && <p className="oa-summary">{reissue.total ? `Проверено ${checked}, где запись названа так же: они не изменятся.` : "Ни одна выданная ЭТК не называет запись так же."}</p>}
+    <p className="muted">ЭТК, которые находят её по похожему названию, не проверялись — они тоже могут измениться.</p>
   </div>;
 }
-
-/** Проверено целиком: ни одна выданная ЭТК не меняется, ячейки не переписываются — обещание «находят её как раньше» верно. */
-const reissueQuiet = (reissue: RecordReissue | null) => Boolean(reissue && !reissue.failed && !reissue.cards.length
-  && !reissue.review?.length && !reissue.more && !reissue.brought.length);
 
 /** «В архив…» с местами, где запись используется, и обязательной причиной; для архивной — «Вернуть из архива». */
 export function RecordArchiveWindow({ target, onDone, close }: {
@@ -116,28 +115,39 @@ export function RecordArchiveWindow({ target, onDone, close }: {
   const [usageFailed, setUsageFailed] = useState(false);
   const [reissue, setReissue] = useState<RecordReissue | null>(null);
   const [reissueFailed, setReissueFailed] = useState(false);
+  const [brought, setBrought] = useState<BroughtCell[] | null>(null);
+  const [broughtFailed, setBroughtFailed] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => { // «Вернуть»: the cells it rewrites — their own quick answer, shown before the button opens
+    if (!back) return undefined;
+    let live = true;
+    setBroughtFailed("");
+    referencesApi.recordReturnPlan(target.id).then((found) => { if (live) setBrought(found.brought); },
+      (reason_) => { if (live) setBroughtFailed(failureText(reason_, "Не удалось прочитать запись")); });
+    return () => { live = false; };
+  }, [back, target.id, attempt]);
   useEffect(() => {
     let live = true;
-    referencesApi.recordUsage(target.id).then((found) => {
+    if (!back) referencesApi.recordUsage(target.id).then((found) => {
       if (!live) return;
       setUsage(found);
       setUsageFailed(!found.complete && !found.total);
     }, () => { if (live) setUsageFailed(true); });
-    // separately: the places come first and never wait for the check of the issued ETKs
+    // separately: the places (the cells of a return) come first and never wait for the check of the issued ETKs
     referencesApi.recordReissue(target.id).then((found) => { if (live) setReissue(found); },
       () => { if (live) setReissueFailed(true); });
     return () => { live = false; };
-  }, [target.id]);
+  }, [back, target.id]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || !reason.trim()) return;
     setBusy(true); setError("");
     try {
-      await (back ? referencesApi.unarchiveRecord(target.id, reason.trim(), reissue?.brought ?? []) : referencesApi.archiveRecord(target.id, reason.trim()));
+      await (back ? referencesApi.unarchiveRecord(target.id, reason.trim(), brought ?? []) : referencesApi.archiveRecord(target.id, reason.trim()));
     } catch (failure) {
       setError(failureText(failure, back ? "Запись не возвращена из архива" : "Запись не перенесена в архив"));
       setBusy(false);
@@ -149,9 +159,8 @@ export function RecordArchiveWindow({ target, onDone, close }: {
 
   const title = back ? "Вернуть из архива" : "В архив";
   const facts = target.archived;
-  // «Вернуть» waits for the answer: what the return rewrites is shown before it is confirmed (a failed check — the server
-  // refuses a return that would rewrite cells nobody saw)
-  const checking = back && !reissue && !reissueFailed;
+  const waiting = back && brought === null;  // what the return rewrites is shown before it can be confirmed
+  const quiet = reissue !== null && !reissue.touches;  // nothing an ETK reads changes, however it finds the record
   return <PageWindow label={`${title}: ${target.name}`} size="m" close={() => { if (!busy) close(); }} initialFocus="textarea">
     <form className="panel oa-window" onSubmit={(event) => void submit(event)} aria-label={`${title}: ${target.name}`}>
       <WindowHead title={`${title}: ${target.name}`} close={() => { if (!busy) close(); }} />
@@ -162,10 +171,13 @@ export function RecordArchiveWindow({ target, onDone, close }: {
           <div className="ra-wide"><dt>Причина</dt><dd>{facts?.reason || "—"}</dd></div>
         </dl>
         : <UsageBlock usage={usage} failed={usageFailed} />}
-      {!reissueQuiet(reissue) && <ReissueBlock reissue={reissue} failed={reissueFailed} back={back} name={target.name} />}
+      {back && (broughtFailed
+        ? <div className="error-banner" role="alert">{broughtFailed} <button type="button" className="secondary small" onClick={() => setAttempt((value) => value + 1)}>Повторить</button></div>
+        : brought === null ? <p className="empty" role="status">Читаю запись…</p> : <BroughtBlock brought={brought} />)}
+      {!quiet && <ReissueBlock reissue={reissue} failed={reissueFailed} back={back} name={target.name} />}
       <p className="muted">{back
         ? "Запись вернётся в списки и в выбор: генератор, склад, привязки."
-        : reissueQuiet(reissue)
+        : quiet
           ? "Запись останется в базе со всеми данными и пропадёт из списков и выбора. ЭТК, склад и наборы КБ, которые её уже называют, находят её как раньше. Вернуть — «Архив» над таблицей."
           : "Запись останется в базе со всеми данными и пропадёт из списков и выбора. Вернуть — «Архив» над таблицей."}</p>
       <label className="oa-reason">Причина<textarea aria-label="Причина" required maxLength={500} value={reason}
@@ -174,7 +186,7 @@ export function RecordArchiveWindow({ target, onDone, close }: {
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="oa-actions">
         <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
-        <button type="submit" className="primary" disabled={busy || checking || !reason.trim()}>{busy ? "Записываю…" : title}</button>
+        <button type="submit" className="primary" disabled={busy || waiting || !reason.trim()}>{busy ? "Записываю…" : title}</button>
       </div>
     </form>
   </PageWindow>;
@@ -189,8 +201,22 @@ export function ArchiveChip({ count, active, onToggle }: { count: number; active
   </button>;
 }
 
-const KEY_FIELDS = ["terArticle", "coaxArticle", "Артикул", "Марка"];
-const recordKeyText = (record: TechOperationRecord) => KEY_FIELDS.map((name) => (record.fields[name] ?? "").trim()).find(Boolean) ?? "";
+/** Чем базы называют запись: ключ и столбцы, по которым её узнают в самом списке (заголовок листа или ключ схемы). */
+const COLUMNS_OF: Partial<Record<TechOperationTab, Array<[title: string, ...fields: string[]]>>> = {
+  ter: [["Артикул", "terArticle"], ["Производитель", "terManufacturer", "Производитель"], ["Наименование", "terComponent", "Product Name"], ["Серия", "terSeries", "Series"]],
+  coax: [["Артикул", "coaxArticle", "Артикул"], ["Наименование", "Наименование"], ["Кабель", "coaxWire", "Провод"]],
+  mat: [["Наименование", "Наименование"], ["Артикул", "Артикул"], ["Производитель", "Производитель"]],
+  prov: [["Марка", "Марка"], ["Цвет", "Цвет"]],
+};
+COLUMNS_OF.lug = COLUMNS_OF.ter;
+const columnsOf = (tab: TechOperationTab) => COLUMNS_OF[tab] ?? [["Марка", "Марка"], ["Тип", "Тип провода"]];
+const cellOf = (record: TechOperationRecord, fields: string[]) => fields.map((name) => (record.fields[name] ?? "").trim()).find(Boolean) ?? "";
+/** Имя записи в заголовке окна: ключ и то, что отличает строки одного ключа (кабель разъёма, цвет провода). */
+function recordName(record: TechOperationRecord): string {
+  const [key, ...rest] = columnsOf(record.tab).map(([, ...fields]) => cellOf(record, fields));
+  const differs = record.tab === "coax" ? rest[1] : record.tab === "prov" ? rest[0] : "";
+  return [key, differs].filter(Boolean).join(" · ") || record.display_text;
+}
 
 /** Записи базы в архиве: когда, кто, почему; «Вернуть из архива» — в строке. `revision` — перечитать после действия. */
 export function ArchivedRecords({ tab, label, canEdit, revision, onReturn, chips }: {
@@ -214,9 +240,8 @@ export function ArchivedRecords({ tab, label, canEdit, revision, onReturn, chips
     return () => { live = false; };
   }, [tab, revision, attempt]);
   const columns: DataColumn<TechOperationRecord>[] = [
-    // The record by what the shop calls it (the article / mark, as the «В архив» window titled it), then its full name.
-    { key: "key", title: "Артикул / марка", value: (row) => recordKeyText(row), render: (row) => recordKeyText(row) || <span className="muted">—</span> },
-    { key: "name", title: "Запись", value: (row) => row.display_text, grow: true },
+    ...columnsOf(tab).map(([title, ...fields]): DataColumn<TechOperationRecord> => ({
+      key: title, title, value: (row) => cellOf(row, fields), render: (row) => cellOf(row, fields) || <span className="muted">—</span> })),
     { key: "at", title: "В архиве с", value: (row) => row.archive_at ?? "", exportValue: (row) => (row.archive_at ? formatServerDateTime(row.archive_at) : ""),
       render: (row) => (row.archive_at ? <span className="ra-num">{formatServerDateTime(row.archive_at)}</span> : <span className="muted">—</span>) },
     { key: "by", title: "Кто", value: (row) => row.archive_by ?? "", render: (row) => row.archive_by || <span className="muted">—</span> },
@@ -226,7 +251,7 @@ export function ArchivedRecords({ tab, label, canEdit, revision, onReturn, chips
   ];
   if (rows === null) return <div className="empty" role="status">Загрузка…</div>;
   if (error) return <LoadFailed what={`${label} — архив`} reason={error} retry={() => { setRows(null); setAttempt((value) => value + 1); }} />;
-  return <>
+  return <div className="ra-list">
     <DataTable
       label={`${label} — архив`}
       rows={rows}
@@ -238,7 +263,7 @@ export function ArchivedRecords({ tab, label, canEdit, revision, onReturn, chips
       frame
       chips={chips}
     />
-  </>;
+  </div>;
 }
 
 /** Список базы не пришёл: честное состояние с «Повторить», а не пустая таблица (erp-screens §4). */

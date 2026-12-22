@@ -740,7 +740,7 @@ it("«В архив…» of a terminal window shows where it is used, asks a rea
     if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
     if (path === "/api/references/bases") return json({ bases: [] });
     if (path === "/api/references/tech-operations/t1/usage") return json({ places: ["ЭТК 100К.1 поз. КБ1, выдана"], total: 3, complete: false });
-    if (path === "/api/references/tech-operations/t1/reissue") return json({ cards: [], total: 0, checked: 0, more: 0, twin: "", auto: true, brought: [] });
+    if (path === "/api/references/tech-operations/t1/reissue") return json({ cards: [], total: 0, checked: 0, more: 0, twin: "", auto: true, touches: false });
     if (path === "/api/references/tech-operations/t1/archive" && init?.method === "POST") {
       posted.push({ path, body: JSON.parse(String(init.body)) }); archived = true; return json({ id: "t1", tab: "ter", archived: true, reason: "дубль" });
     }
@@ -765,15 +765,18 @@ it("«В архив…» of a terminal window shows where it is used, asks a rea
 
 it("«Архив · N» lists the archived records and «Вернуть из архива» brings one back with a reason", async () => {
   const posted: unknown[] = [];
+  let planFails = true;
   let archived = true;
   const shelved = { ...terRecord, archived: true, archive_reason: "дубль", archive_by: "Артемий", archive_at: "2026-12-22T10:00:00" };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
     if (path === "/api/references/bases") return json({ bases: [] });
-    if (path === "/api/references/tech-operations/t1/usage") return json({ places: [], total: 0, complete: true });
-    if (path === "/api/references/tech-operations/t1/reissue") return json({ cards: [], total: 0, checked: 0, more: 0, twin: "", auto: true,
-      brought: [{ field: "terStep", old: "1,5", new: "1,7" }] });
+    if (path === "/api/references/tech-operations/t1/return-plan") {
+      if (planFails) return new Response(JSON.stringify({ detail: "нет связи" }), { status: 500, headers: { "Content-Type": "application/json" } });
+      return json({ brought: [{ field: "terStep", old: "1,5", new: "1,7" }] });
+    }
+    if (path === "/api/references/tech-operations/t1/reissue") return new Promise<Response>(() => {}); // the ETK check never answers
     if (path === "/api/references/tech-operations/t1/unarchive" && init?.method === "POST") {
       posted.push(JSON.parse(String(init.body))); archived = false; return json({ id: "t1", tab: "ter", archived: false, reason: "нужна" });
     }
@@ -791,8 +794,12 @@ it("«Архив · N» lists the archived records and «Вернуть из а�
   fireEvent.click(screen.getByRole("button", { name: "Вернуть из архива" }));
   const window = screen.getByRole("dialog", { name: /^Вернуть из архива: / });
   expect(within(window).getByText("дубль")).toBeInTheDocument();
+  fireEvent.change(within(window).getByLabelText("Причина"), { target: { value: "нужна" } });
+  planFails = false;
+  fireEvent.click(await within(window).findByRole("button", { name: "Повторить" }));
+  expect(within(window).getByRole("button", { name: "Вернуть из архива" })).toBeDisabled(); // the cells are not shown yet
   expect(await within(window).findByText("Шаг: 1,5 → 1,7")).toBeInTheDocument();  // shown before the return writes it
-  expect(within(window).getByText("Выданные ЭТК от этого не изменятся.")).toBeInTheDocument();
+  expect(within(window).getByText("Проверяю выданные ЭТК…")).toBeInTheDocument(); // the return does not wait for it
   fireEvent.change(within(window).getByLabelText("Причина"), { target: { value: "нужна" } });
   fireEvent.click(within(window).getByRole("button", { name: "Вернуть из архива" }));
   await waitFor(() => expect(posted).toEqual([{ reason: "нужна", brought: [{ field: "terStep", old: "1,5", new: "1,7" }] }]));
@@ -806,7 +813,7 @@ it("«В архив…» of a record with an active twin names the issued ETK th
     if (path === "/api/references/bases") return json({ bases: [] });
     if (path === "/api/references/tech-operations/t1/usage") return json({ places: ["ЭТК 614К.1 поз. КБ1, выдана"], total: 1, complete: true });
     if (path === "/api/references/tech-operations/t1/reissue") return json({ cards: [{ card_id: "c1", project: "614К.1", item: "КБ1", product: "Жгут" }],
-      total: 1, checked: 1, more: 0, twin: "T-DS1070-SC600", auto: true, brought: [] });
+      total: 1, checked: 1, more: 0, twin: "T-DS1070-SC600", auto: true, touches: true });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, archived_count: 0, records: [terRecord] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -826,7 +833,7 @@ it("a check of the issued ETK cut by its time budget says how many were checked,
     if (path === "/api/references/bases") return json({ bases: [] });
     if (path === "/api/references/tech-operations/t1/usage") return json({ places: [], total: 0, complete: true });
     if (path === "/api/references/tech-operations/t1/reissue") return json({ cards: [{ card_id: "c1", project: "614К.1", item: "КБ1", product: "Жгут" }],
-      total: 5, checked: 3, more: 2, twin: "T-DS1070-SC600", auto: false, brought: [] });
+      total: 5, checked: 3, more: 2, twin: "T-DS1070-SC600", auto: false, touches: true });
     if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, archived_count: 0, records: [terRecord] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -835,7 +842,7 @@ it("a check of the issued ETK cut by its time budget says how many were checked,
   fireEvent.click(await screen.findByRole("button", { name: "В архив…" }));
   const confirm = screen.getByRole("dialog", { name: /^В архив: / });
   expect(await within(confirm).findByText(/при обновлении ЭТК вручную \(автоматическое обновление выключено\)/)).toBeInTheDocument();
-  expect(within(confirm).getByText("Проверено 3 из 5 выданных ЭТК, называющих запись; остальные могут получить новую редакцию.")).toBeInTheDocument();
+  expect(within(confirm).getByText("Проверено 3 из 5 выданных ЭТК, где запись названа так же; остальные могут получить новую редакцию.")).toBeInTheDocument();
 });
 
 it("a failed read of the archive says so with «Повторить», not an empty list", async () => {

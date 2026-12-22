@@ -613,11 +613,13 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
 
     The build reads the record differently after the action only when an active twin of the same key exists
     (`resolvable_records`) or — a return — when the record takes the mark's / article's cells from an active row
-    (`bring_up_to_date_plan`, listed in `brought`). Then every issued card naming the record's key (`reference_usage`)
-    is evaluated by the refresh itself (`evaluate`, nothing written) with the bases as they are and as they would be; a
+    (`bring_up_to_date_plan`, shown by its own quick answer `/return-plan`); neither — `touches` is False and no card is
+    affected, however it finds the record. Then every issued card naming the record's key by the same spelling
+    (`reference_usage`; a card the builder leads to it by a similar name is not among them — the window says so) is
+    evaluated by the refresh itself (`evaluate`, nothing written) with the bases as they are and as they would be; a
     card is listed when only the second gives a revision. The evaluation stops at `budget` seconds: `checked` of `total`
     cards were evaluated, `more` were not or failed (the window never says «none» for them). `failed` — the cards could
-    not be read at all; `brought` still holds. `review` — the cards that get no revision but the note «нужна проверка
+    not be read at all. `review` — the cards that get no revision but the note «нужна проверка
     технолога» (a saved edit would not map). `auto` — automatic revisions are on (ETK_AUTO_REVISION=1): the listed cards
     get their revision by themselves; off — the request waits for a manual run (`python -m app.workflows.etk_refresh`)."""
     from app.modules.references.application import active_twins, archived_record_reasons, bring_up_to_date_plan
@@ -631,8 +633,7 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
         twins = active_twins(record, uow, shelved - {record_id})
         plan = bring_up_to_date_plan(record, uow, shelved - {record_id}) if returning else ()
     result: dict[str, Any] = {"cards": [], "total": 0, "checked": 0, "more": 0, "twin": key_text(twins[0]) if twins else "",
-                              "auto": auto_revision_enabled(), "failed": False, "review": [],
-                              "brought": [{"field": edit.field, "old": edit.old, "new": edit.value} for edit in plan]}
+                              "auto": auto_revision_enabled(), "failed": False, "review": [], "touches": bool(twins or plan)}
     if not twins and not plan:
         return result  # nothing a card reads changes
     if techcards_factory is None:

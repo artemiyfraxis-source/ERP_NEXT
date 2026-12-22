@@ -322,6 +322,117 @@ def test_a_row_read_before_the_hold_is_read_again_after_it(sessions):
         assert uow.tech_operations.get(record.id).fields["terSeries"] == "XH" and kept is not None
 
 
+def _connectors(sessions, article, count=3):
+    return sorted((create_record(CreateRecordCommand(tab=TechOperationTab.COAX, actor=ACTOR, now=NOW, fields={
+        "coaxArticle": article, "coaxWire": f"RG-{number}", "Заглубление контакта, мм": "0,5"}),
+        SqlAlchemyReferencesUnitOfWork(sessions)) for number in range(count)), key=lambda record: str(record.id))
+
+
+def _load(sessions, records, value, uow=None, dry_run=False):
+    from app.modules.references.importers import import_rows
+    from app.shared.bulk_import import ImportRowIn
+    return import_rows("coax", uow or SqlAlchemyReferencesUnitOfWork(sessions), [ImportRowIn(fields={
+        "coaxArticle": record.fields["coaxArticle"], "coaxWire": record.fields["coaxWire"],
+        "Заглубление контакта, мм": value}) for record in records], ACTOR, NOW, dry_run=dry_run, limiter=None)
+
+
+@pytest.mark.parametrize("other", ["правка", "привязка склада"])
+def test_a_connector_load_and_a_writer_of_another_row_of_the_article_never_deadlock(sessions, other, monkeypatch):
+    """The load names the rows of the article from the last id to the first and stops between two of them; the writer starts
+    at the first: with the rows taken one by one each would hold what the other waits for."""
+    import threading
+    from app.modules.references import importers
+    from app.modules.references.application import EditRecordCommand, FieldEdit, LinkStockCommand, edit_record, link_stock_article
+    from app.modules.references.domain import StockArticle
+    records = _connectors(sessions, f"LOAD-{len(other)}")
+    lot = _lot_of(sessions)
+    edits = (FieldEdit("Заглубление контакта, мм", "0,7", "0,9"),)
+    run = {
+        "правка": lambda: edit_record(EditRecordCommand(record_id=records[0].id, edits=edits, actor=ACTOR, now=NOW),
+                                      SqlAlchemyReferencesUnitOfWork(sessions)),
+        "привязка склада": lambda: link_stock_article(LinkStockCommand(
+            article=StockArticle(lot_id=lot.id, warehouse="ЦАР", grn=lot.grn, package=lot.package, article="RACE-1", name="К"),
+            actor=ACTOR, now=NOW, record_id=records[0].id, edits=edits), SqlAlchemyReferencesUnitOfWork(sessions)),
+    }[other]
+    reached, release = threading.Event(), threading.Event()
+    loaded: list[object] = []
+    written: list[object] = []
+    begun: list[object] = []
+    original = importers.row_savepoint
+
+    def between_rows(uow):
+        begun.append(uow)
+        if len(begun) == 3:  # two rows written, the first id — the last of the file — is next
+            reached.set()
+            assert release.wait(30)
+        return original(uow)
+    monkeypatch.setattr(importers, "row_savepoint", between_rows)
+    loading = _run(lambda: _load(sessions, records[::-1], "0,7"), loaded)
+    assert reached.wait(20)
+    writing = _run(run, written)
+    writing.join(1.0)
+    assert writing.is_alive()
+    release.set()
+    loading.join(20)
+    writing.join(20)
+    monkeypatch.setattr(importers, "row_savepoint", original)
+    assert not isinstance(loaded[0], Exception) and len(loaded[0].updated) == 3, loaded
+    assert not isinstance(written[0], Exception), written  # it read what the load left («0,7») and wrote over it
+
+    # the other way round: the writer first, the load waits for the whole article and does not overwrite what was written
+    reached, release = threading.Event(), threading.Event()
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        now = uow.tech_operations.get(records[0].id).fields["Заглубление контакта, мм"]
+    written, loaded = [], []
+    writing = _run(lambda: edit_record(EditRecordCommand(record_id=records[0].id, actor=ACTOR, now=NOW, edits=(
+        FieldEdit("Заглубление контакта, мм", now, "1,1"),)), _Paused(sessions, reached, release)), written)
+    assert reached.wait(20)
+    loading = _run(lambda: _load(sessions, records[::-1], "1,3"), loaded)
+    loading.join(1.0)
+    assert loading.is_alive()
+    release.set()
+    writing.join(20)
+    loading.join(20)
+    assert not isinstance(written[0], Exception), written
+    assert not loaded[0].updated and len(loaded[0].refused) == 3  # every row of the article was written by the edit
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert {uow.tech_operations.get(record.id).fields["Заглубление контакта, мм"] for record in records} == {"1,1"}
+
+
+def test_a_waiting_edit_is_told_the_record_is_busy_and_a_dry_run_holds_nothing(sessions, monkeypatch):
+    import threading
+    from fastapi import HTTPException
+    from app.modules.references import infrastructure
+    from app.modules.references.api import _run_edit
+    monkeypatch.setattr(infrastructure, "LOCK_WAIT", "700ms")
+    records = _connectors(sessions, "BUSY-1")
+    reached, release = threading.Event(), threading.Event()
+    loaded: list[object] = []
+    loading = _run(lambda: _load(sessions, records, "0,7", _Paused(sessions, reached, release)), loaded)
+    assert reached.wait(20)
+    with pytest.raises(HTTPException) as refused:
+        _run_edit(lambda: _edit(sessions, records[0].id, "Заглубление контакта, мм", "0,5", "0,9"))
+    assert refused.value.status_code == 409 and refused.value.detail == infrastructure.BUSY_REASON
+    release.set()
+    loading.join(20)
+
+    statements: list[str] = []
+    from sqlalchemy import event
+    engine = sessions.kw["bind"]
+    listen = lambda *args: statements.append(args[2])  # noqa: E731
+    event.listen(engine, "before_cursor_execute", listen)
+    try:
+        assert len(_load(sessions, records, "0,8", dry_run=True).updated) == 3
+        assert not [line for line in statements if "FOR NO KEY UPDATE" in line or "lock_timeout" in line]
+        statements.clear()
+        assert len(_load(sessions, records, "0,8").updated) == 3
+    finally:
+        event.remove(engine, "before_cursor_execute", listen)
+    assert len([line for line in statements if "FOR NO KEY UPDATE" in line]) == 1  # one statement for the whole load
+    whole = [line for line in statements if "FROM coax_connector_records" in line and "WHERE coax_connector_records.id =" not in line]
+    assert len(whole) == 2, whole  # the base is read once before the rows are taken and once after, not per row
+
+
 def _attempt(run):
     try:
         return run()

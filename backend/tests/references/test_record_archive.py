@@ -45,7 +45,7 @@ def _ids(client, tab: str, **params) -> set[str]:
 def _archive(client, record: dict, reason: str = "ошибочная запись", *, back: bool = False):
     body: dict = {"reason": reason}
     if back:  # as the window does: the return sends the cells it showed as brought up to date
-        body["brought"] = client.get(f"{URL}/{record['id']}/reissue").json().get("brought", [])
+        body["brought"] = client.get(f"{URL}/{record['id']}/return-plan").json().get("brought", [])
     return client.post(f"{URL}/{record['id']}/{'unarchive' if back else 'archive'}", json=body)
 
 
@@ -158,6 +158,7 @@ def test_only_the_reference_editor_archives(references_api):  # noqa: F811
         assert _archive(client, record, back=True).status_code == 403
         assert client.get(f"{URL}/{record['id']}/usage").status_code == 403
         assert client.get(f"{URL}/{record['id']}/reissue").status_code == 403
+        assert client.get(f"{URL}/{record['id']}/return-plan").status_code == 403
 
 
 def test_one_article_one_row_an_archived_record_comes_back_instead_of_a_second_one(references_api):  # noqa: F811
@@ -246,8 +247,8 @@ def test_an_archived_record_still_resolves_and_an_active_one_of_the_same_article
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
         rows = uow.tech_operations.list(tab=None, query="", limit=1000)
     stored = next(row for row in rows if row.id == UUID(archived["id"]))
-    # found, after every active row: a reader that takes the first match takes an active one
-    assert [row.id for row in resolvable_records(rows, shelved)][-1] == stored.id
+    # found where it stood: a reader that takes the first of two spellings takes the one it took before the archive
+    assert [row.id for row in resolvable_records(rows, shelved)] == [row.id for row in rows]
     twin = replace(stored, id=uuid4(), fields={**stored.fields, "Производитель": "Новый"})  # a legacy duplicate, active
     assert [row.fields["Производитель"] for row in resolvable_records([stored, twin], shelved)] == ["Новый"]
     spelled = replace(twin, fields={**twin.fields, "terArticle": "ARC RES 1"})  # another spelling: both stay, as before
@@ -302,7 +303,7 @@ def test_an_archived_colour_neither_blocks_nor_follows_an_edit_and_comes_back_up
 
     assert edit.status_code == 200, edit.text
     assert _stored(sessions, blue["id"]).fields["Масса, г/м"] == "1"
-    shown = client.get(f"{URL}/{blue['id']}/reissue").json()["brought"]
+    shown = client.get(f"{URL}/{blue['id']}/return-plan").json().get("brought", [])
     assert shown == [{"field": "Масса, г/м", "old": "1", "new": "2"}]
     for unseen in ({}, {"brought": [{**shown[0], "new": "3"}]}):  # nothing is copied that the person was not shown
         refused = client.post(f"{URL}/{blue['id']}/unarchive", json={"reason": "нужен синий", **unseen})
@@ -508,18 +509,19 @@ def test_a_reload_keeps_every_row_of_an_archived_rows_mirror_key_or_article(base
     engine.dispose()
 
 
-def test_an_edit_holds_the_rows_of_its_mark_in_id_order(references_api, monkeypatch):  # noqa: F811
+def test_an_edit_holds_the_rows_of_its_mark_at_once(references_api, monkeypatch):  # noqa: F811
     from app.modules.references.infrastructure import SqlAlchemyTechOperationRepository
     client = references_api
     rows = [_create(client, "prov", {"Марка": "ПВАМ 4,44", "Цвет": colour, "Масса, г/м": "1"})
             for colour in ("красный", "синий", "белый")]
-    held: list[str] = []
-    monkeypatch.setattr(SqlAlchemyTechOperationRepository, "hold", lambda self, record_id: held.append(str(record_id)))
+    held: list[set[str]] = []
+    monkeypatch.setattr(SqlAlchemyTechOperationRepository, "locks", True)
+    monkeypatch.setattr(SqlAlchemyTechOperationRepository, "hold", lambda self, ids: held.append({str(item) for item in ids}))
     for row in rows[::-1]:
         held.clear()
         edit = client.patch(f"{URL}/{row['id']}", json={"edits": [{"field": "Масса, г/м", "old": row["fields"]["Масса, г/м"], "value": "2"}]})
         assert edit.status_code == 200, edit.text
-        assert held == sorted({item["id"] for item in rows})  # every colour, whichever is edited, in one order
+        assert held == [{item["id"] for item in rows}]  # every colour, whichever is edited, in one statement
         for item in rows:
             item["fields"]["Масса, г/м"] = "2"
 
@@ -529,7 +531,7 @@ def test_the_check_of_the_issued_etk_is_its_own_request_and_says_when_it_cannot(
     record = _create(client, "ter", {"terArticle": "ARC-RI-1", "Производитель": "Тест", "terSeries": "XH"})
     assert set(client.get(f"{URL}/{record['id']}/usage").json()) == {"places", "total", "complete"}
     alone = client.get(f"{URL}/{record['id']}/reissue").json()
-    assert (alone["cards"], alone["failed"], alone["more"]) == ([], False, 0)  # no twin: nothing a card reads changes
+    assert (alone["cards"], alone["failed"], alone["touches"]) == ([], False, False)  # no twin: nothing a card reads changes
     from dataclasses import replace
     _store(_sessions(client), replace(_stored(_sessions(client), record["id"]), id=uuid4()))
     assert client.get(f"{URL}/{record['id']}/reissue").json()["failed"] is True
@@ -565,3 +567,111 @@ def test_reference_rows_whose_article_cells_differ_go_to_the_archive_and_back():
         moved += 1
     assert moved  # the data has such rows, else the test says nothing
     engine.dispose()
+
+
+SHEET = {"Артикул": "ARC-SETS-1", "Провод": "RG-316", "L1": "3,5", "Тип/Серия": "SMA", "Заглубление контакта, мм": "0,5"}
+FORM = {"coaxArticle": "ARC-SETS-1", "coaxWire": "RG-174", "l1": "4,5", "coaxType": "SMA-male", "coaxVswrMax": "1,2"}
+
+
+@pytest.mark.parametrize("sheet_archived", [True, False], ids=["с листа", "из генератора"])
+def test_rows_of_one_article_with_different_columns_come_back(references_api, sheet_archived):  # noqa: F811
+    """One row of an article came from the sheet, the other from the generator's form / a stock lot (its own few fields)."""
+    from dataclasses import replace
+    client = references_api
+    sessions = _sessions(client)
+    seed = _stored(sessions, _create(client, "coax", {"coaxArticle": "SEED", "coaxWire": "X"})["id"])
+    sheet, form = (replace(seed, id=uuid4(), fields=dict(fields), display_text="x", sort_key="x") for fields in (SHEET, FORM))
+    _store(sessions, sheet)
+    _store(sessions, form)
+    shelved, active = (sheet, form) if sheet_archived else (form, sheet)
+    record = {"id": str(shelved.id)}
+    assert _archive(client, record).status_code == 200
+    shown = client.get(f"{URL}/{shelved.id}/return-plan").json().get("brought", [])
+    assert shown
+
+    back = _archive(client, record, "нужна", back=True)
+
+    assert back.status_code == 200, back.text
+    after, other = _stored(sessions, str(shelved.id)).fields, _stored(sessions, str(active.id)).fields
+    assert {cell["field"]: cell["new"] for cell in shown} == {name: value for name, value in after.items()
+                                                             if shelved.fields.get(name, "") != value}  # exactly what was shown
+    from app.modules.references.technology import sync_schema_fields
+    one, two = sync_schema_fields("coax", after), sync_schema_fields("coax", other)
+    assert one["coaxType"] == two["coaxType"]  # one property under its sheet column and its schema key
+    # a column the other row has never had stays its own («L1» of the sheet and `l1` of the form are two names no edit of
+    # an active row joins either): nothing is asked of a row that cannot take it
+    assert ("L1" in after, "l1" in after) == (sheet_archived, not sheet_archived)
+    assert (after.get("Провод") or after.get("coaxWire")) == ("RG-316" if sheet_archived else "RG-174")  # its own cable stays
+    assert client.patch(f"{URL}/{shelved.id}", json={"edits": [
+        {"field": next(iter(shelved.fields)), "old": after[next(iter(shelved.fields))], "value": after[next(iter(shelved.fields))]}]}).status_code == 200
+
+
+def test_a_return_is_refused_when_the_row_the_window_showed_went_to_the_archive_too(references_api):  # noqa: F811
+    client = references_api
+    sessions = _sessions(client)
+    red = _create(client, "prov", {"Марка": "ПВАМ 2,22", "Цвет": "красный", "Масса, г/м": "1"})
+    blue = _create(client, "prov", {"Марка": "ПВАМ 2,22", "Цвет": "синий", "Масса, г/м": "1"})
+    assert _archive(client, blue).status_code == 200
+    assert client.patch(f"{URL}/{red['id']}", json={"edits": [{"field": "Масса, г/м", "old": "1", "value": "2"}]}).status_code == 200
+    shown = client.get(f"{URL}/{blue['id']}/return-plan").json().get("brought", [])
+    assert _archive(client, red).status_code == 200
+
+    refused = client.post(f"{URL}/{blue['id']}/unarchive", json={"reason": "нужен", "brought": shown})
+
+    assert refused.status_code == 409 and "со своими значениями" in refused.json()["detail"]
+    assert blue["id"] not in _ids(client, "prov") and _stored(sessions, blue["id"]).fields["Масса, г/м"] == "1"
+    assert _archive(client, blue, "нужен", back=True).status_code == 200  # opened again: nothing to bring, it returns
+
+
+def test_the_wires_file_neither_writes_an_archived_colour_nor_adds_it_again(references_api):  # noqa: F811
+    from app.modules.references.importers import import_hookups
+    client = references_api
+    sessions = _sessions(client)
+    gauge = client.post("/api/references/wire-gauges", json={"awg": "20", "section_mm2": "0,5"}).json()
+    assert gauge["awg"] == "20"
+    red = _create(client, "prov", {"Марка": "МГТФ 0,5", "Цвет": "красный", "Сечение, мм2": "0,5"})
+    blue = _create(client, "prov", {"Марка": "МГТФ 0,5", "Цвет": "синий", "Сечение, мм2": "0,5"})
+    assert _archive(client, blue).status_code == 200
+    before = _stored(sessions, blue["id"]).fields
+    given = lambda value: {"value": value, "source": "т"}  # noqa: E731
+    payload = {"version": 1, "gauges": [], "series": [{
+        "key": "МГТФ", "aliases": [], "standard": None, "conductor_material": None, "insulation_material": None,
+        "voltage_v": given(250), "temp_min_c": None, "temp_max_c": None, "colors": given(["красный", "синий"]),
+        "sizes": [{"mark": "МГТФ 0,5", "awg": "20", "section_mm2": 0.5, "strands": None, "conductor_dia_mm": None,
+                   "insulation_thickness_mm": None, "outer_dia_mm": given(1.5)}]}]}
+
+    report = import_hookups(SqlAlchemyReferencesUnitOfWork(sessions), payload, ACTOR, NOW)
+
+    assert report.refused == [] and report.changed
+    rows = _list(client, "prov", include_archived="true")["records"]
+    assert {row["id"] for row in rows} == {red["id"], blue["id"]}
+    assert _stored(sessions, blue["id"]).fields == before
+    assert _archive(client, red).status_code == 200
+    again = import_hookups(SqlAlchemyReferencesUnitOfWork(sessions), payload, ACTOR, NOW)
+    assert [item["reason"] for item in again.refused] == [ARCHIVED_REASON]
+    assert len(_list(client, "prov", include_archived="true")["records"]) == 2
+
+
+def test_a_wire_load_reads_the_base_a_fixed_number_of_times_and_new_colours_follow_too(references_api):  # noqa: F811
+    from sqlalchemy import event
+    client = references_api
+    sessions = _sessions(client)
+    for number in range(12):
+        _create(client, "prov", {"Марка": f"МГТФ {number},9", "Цвет": "белый", "Масса, г/м": "1"})
+    reads: list[str] = []
+    engine = sessions.kw["bind"]
+    listen = lambda _c, _cur, statement, *_rest: reads.append(statement)  # noqa: E731
+    event.listen(engine, "before_cursor_execute", listen)
+    try:
+        report = import_rows("prov", SqlAlchemyReferencesUnitOfWork(sessions), [
+            ImportRowIn(fields={"Марка": "МГТФ 0,9", "Цвет": "синий", "Вид кабеля": "wire", "Масса, г/м": "1"}),
+            *(ImportRowIn(fields={"Марка": f"МГТФ {number},9", "Цвет": "белый", "Масса, г/м": "7"}) for number in range(12)),
+        ], ACTOR, NOW, dry_run=False, limiter=None)
+    finally:
+        event.remove(engine, "before_cursor_execute", listen)
+    assert (len(report.created), len(report.updated), report.refused) == (1, 12, [])
+    whole = [line for line in reads if "wire_records" in line and line.startswith("SELECT") and "wire_records.id = " not in line]
+    assert len(whole) < 12  # not once per row
+    weights = {row["fields"]["Цвет"]: row["fields"]["Масса, г/м"] for row in _list(client, "prov")["records"]
+               if row["fields"]["Марка"] == "МГТФ 0,9"}
+    assert weights == {"белый": "7", "синий": "7"}  # the colour the load itself added is a sibling of the next row

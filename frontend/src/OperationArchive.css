@@ -22,3 +22,5 @@ tr.is-archived td .tr-code { color: inherit; }
 .oa-facts .ra-wide { grid-column: 1 / -1; }
 .oa-facts .ra-wide dd { font-weight: 400; }
 .ra-num { font-variant-numeric: tabular-nums; }
+/* Список архива — по содержимому, действие рядом с данными строки: на широком экране таблица не тянется на весь лист. */
+.ra-list { width: fit-content; min-width: min(100%, 960px); max-width: 100%; }

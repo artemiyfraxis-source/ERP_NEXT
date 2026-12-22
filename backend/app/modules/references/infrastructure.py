@@ -602,6 +602,15 @@ class TechOperationSnapshotRow(Base):
     record_count: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+LOCK_WAIT = "5s"  # how long a reference writer waits for a record another command holds
+BUSY_REASON = "Запись занята другой правкой или загрузкой — повторите через минуту. Ничего не записано"
+
+
+def lock_busy(error: BaseException) -> bool:
+    """The database refused a lock: not granted within `LOCK_WAIT` (55P03) or a circle of waits it broke (40P01)."""
+    return getattr(getattr(error, "orig", None), "sqlstate", "") in ("55P03", "40P01")
+
+
 # `session.info` key: this transaction changes what the ETK build resolves although it writes only archive bookkeeping
 # (`reference_entries` of kind `record_archive`) — the ETK refresh trigger (workflows/etk_refresh.py) queues a request.
 ETK_REFRESH_FLAG = "references:etk-refresh"
@@ -819,24 +828,37 @@ class SqlAlchemyTechOperationRepository:
         row = self._row(record_id)
         return None if row is None else self._domain(row)
 
-    def hold(self, record_id) -> None:
-        """«В архив» and the writers of one record serialise on its registry row until the transaction ends; the second
-        one reads the archive state the first committed. PostgreSQL `FOR NO KEY UPDATE` (`key_share=True`): it conflicts
-        with another holder and with the row's delete (a mirror reload takes `FOR UPDATE`), but not with `FOR KEY SHARE` —
-        the lock a foreign-key check of an unrelated insert takes (a stock link, a journal row pointing at the record), so
-        those never wait on it; the archive state is not a key, so nothing else needs to be excluded. SQLite has one
-        writer. Only reference writers of this very record take it — no stock, ETK or production path."""
-        if self.session.get_bind().dialect.name != "postgresql":
+    locking = True  # a dry run of a load sets False: it writes nothing that stays, so nobody has to wait for it
+
+    @property
+    def locks(self) -> bool:
+        return self.locking and self.session.get_bind().dialect.name == "postgresql"
+
+    def hold(self, record_ids) -> None:
+        """«В архив» and the writers of a record serialise on its registry row until the transaction ends; the second
+        one reads the archive state the first committed. ONE statement for every row the command will write, in id order:
+        no two commands wait on each other in a circle. Not granted within `LOCK_WAIT` — «запись занята» (409,
+        `lock_busy`), not a hang; the limit holds for the rest of the transaction.
+
+        PostgreSQL `FOR NO KEY UPDATE` (`key_share=True`): it conflicts with another holder and with the row's delete (a
+        mirror reload takes `FOR UPDATE`), but not with `FOR KEY SHARE` — the lock a foreign-key check of an unrelated
+        insert takes (a stock link, a journal row pointing at the record), so those never wait on it; the archive state is
+        not a key, so nothing else needs to be excluded. SQLite has one writer. Only reference writers take it — no
+        stock, ETK or production path."""
+        ids = {item for item in ([record_ids] if isinstance(record_ids, UUID) else record_ids)}
+        if not ids or not self.locks:
             return
         self.session.flush()
-        self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id == record_id)
-                             .with_for_update(key_share=True))
-        # What this session read of the record before the lock may be older than what the last holder committed: the next
+        self.session.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {"wait": LOCK_WAIT})
+        self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id.in_(ids))
+                             .order_by(ReferenceRecordRow.id).with_for_update(key_share=True)).all()
+        # What this session read of the records before the lock may be older than what the last holder committed: the next
         # read goes to the database (a cached row would write its stale cells back over the other writer's).
-        for model in (ReferenceRecordRow, *RECORD_ROWS.values()):
-            loaded = self.session.identity_map.get(identity_key(model, (record_id,)))
-            if loaded is not None:
-                self.session.expire(loaded)
+        for record_id in ids:
+            for model in (ReferenceRecordRow, *RECORD_ROWS.values()):
+                loaded = self.session.identity_map.get(identity_key(model, (record_id,)))
+                if loaded is not None:
+                    self.session.expire(loaded)
 
     def tabs_of(self, record_ids) -> dict:
         """Record id → its base, one query (the registry); ids outside the registry are left out."""

@@ -12,7 +12,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.shared.clock import moscow_now
 from app.workflows.stock_article import read_stock_article
@@ -32,8 +32,9 @@ from .application import (
 )
 from .application import MoveRecordCommand, NewDiameters, NewHookup, archived_operation_facts, family_member, move_record, operation_code
 from .application import RecordArchiveCommand, RecordArchiveConflict, archived_record_facts, set_record_archived
-from .application import archived_record_reasons, resolvable_records
+from .application import archived_record_reasons, bring_up_to_date_plan, resolvable_records
 from .domain import ARCHIVABLE_TABS
+from .infrastructure import BUSY_REASON, lock_busy
 from .domain import archive_key
 from .lugs import lug_columns, ter_kind_of
 from .crimps import change_target, change_terminal, crimp_codes, crimp_overview, crimp_targets
@@ -156,6 +157,9 @@ def _run(operation):
     try: return operation()
     except ReferenceValidationError as error: raise HTTPException(status_code=422, detail=str(error)) from error
     except IntegrityError as error: raise HTTPException(status_code=409, detail="Справочник изменён конкурентно") from error
+    except DBAPIError as error:  # another command holds the record (`hold`): said at once, not a hang nor a 500
+        if lock_busy(error): raise HTTPException(status_code=409, detail=BUSY_REASON) from error
+        raise
 
 
 def _maps(entries) -> dict:
@@ -1218,7 +1222,7 @@ class BroughtCell(BaseModel):
 
 class RecordArchiveBody(BaseModel):
     reason: str = Field(default="", max_length=1_000)  # required; its limit is checked with a Russian message inside
-    # «Вернуть из архива»: the cells the window showed as brought up to date (`/reissue` `brought`); others — 409
+    # «Вернуть из архива»: the cells the window showed as brought up to date (`/return-plan`); any other plan — 409
     brought: list[BroughtCell] | None = Field(default=None, max_length=500)
 
 
@@ -1271,6 +1275,24 @@ def record_usage(
     return _run_edit(lambda: find_usage(record_id, uow_factory))
 
 
+@router.get("/tech-operations/{record_id}/return-plan")
+def record_return_plan(
+    record_id: UUID,
+    _principal: Annotated[Principal, Depends(references_archive_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+) -> dict:
+    """The cells «Вернуть из архива» brings up to date from an active row of the same mark / article (field, old, new):
+    the window shows them and sends them back, `/unarchive` writes exactly these. Quick — it reads one base and never
+    waits for the check of the issued ETKs (`/reissue`). An active record brings nothing."""
+    with uow_factory() as uow:
+        record = uow.tech_operations.get(record_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Запись справочника не найдена")
+        archived = set(archived_record_reasons(uow))
+        plan = bring_up_to_date_plan(record, uow, archived - {record_id}) if record_id in archived else ()
+    return {"brought": [{"field": edit.field, "old": edit.old, "new": edit.value} for edit in plan]}
+
+
 @router.get("/tech-operations/{record_id}/reissue")
 def record_reissue(
     record_id: UUID,
@@ -1279,9 +1301,9 @@ def record_reissue(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
     """What «В архив» / «Вернуть из архива» changes in the issued ETKs, said before the action: the cards that get a new
-    revision (`cards`; `checked` of `total` evaluated within the time budget, `more` not), the active twin they move to,
-    the cells a return brings up to date (`brought`: field, old, new) and whether revisions are automatic (`auto`) —
-    `etk_refresh.reissue_preview`; `failed` — the ETKs could not be read, the rest of the answer holds."""
+    revision (`cards`; `checked` of `total` evaluated within the time budget, `more` not), the active twin they move to
+    and whether revisions are automatic (`auto`) — `etk_refresh.reissue_preview`; `touches` False — nothing a card reads
+    changes, no card had to be checked; `failed` — the ETKs could not be read."""
     from app.workflows.etk_refresh import reissue_preview
     techcards = getattr(request.app.state, "techcards_uow_factory", None)
     return _run_edit(lambda: reissue_preview(record_id, uow_factory, techcards if callable(techcards) else None))

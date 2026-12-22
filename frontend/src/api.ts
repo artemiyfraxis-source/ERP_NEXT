@@ -2756,16 +2756,16 @@ export interface WireDiaResult {
 export type RecordArchiveResult = { id: string; tab: TechOperationTab; archived: boolean; reason: string };
 export type RecordUsage = { places: string[]; total: number; complete: boolean };
 /** Что «В архив» / «Вернуть из архива» меняет в выданных ЭТК (до действия): какие получат новую редакцию (`cards`), сколько
- *  проверено (`checked` из `total`, `more` — не успели), на какую действующую запись перейдут (`twin`), какие ячейки возврат
- *  обновит (`brought`), включено ли автоматическое обновление ЭТК (`auto`). */
+ *  проверено (`checked` из `total`, `more` — не успели), на какую действующую запись перейдут (`twin`), включено ли автоматическое обновление ЭТК (`auto`). */
 export type RecordReissue = {
   cards: Array<{ card_id: string; project: string; item: string; product: string }>;
   /** Не получат редакцию, а встанут на проверку технолога. */
   review?: Array<{ card_id: string; project: string; item: string; product: string }>;
   total: number; checked: number; more: number; twin: string; auto: boolean;
-  /** Выданные ЭТК прочитать не удалось (`brought` при этом верен). */
+  /** Выданные ЭТК прочитать не удалось. */
   failed?: boolean;
-  brought: BroughtCell[];
+  /** false — действие ничего не меняет в том, что читают ЭТК: проверять нечего. */
+  touches: boolean;
 };
 export type BroughtCell = { field: string; old: string; new: string };
 
@@ -5547,10 +5547,12 @@ export const referencesApi = {
   archiveRecord: (id: string, reason: string) => api<RecordArchiveResult>(`/api/references/tech-operations/${id}/archive`, {
     method: "POST", body: JSON.stringify({ reason }) }),
   /** `brought` — ячейки, которые окно показало как переписываемые; сервер перепишет только их, иначе 409. */
-  unarchiveRecord: (id: string, reason: string, brought: BroughtCell[] = []) => api<RecordArchiveResult>(`/api/references/tech-operations/${id}/unarchive`, {
+  unarchiveRecord: (id: string, reason: string, brought: BroughtCell[]) => api<RecordArchiveResult>(`/api/references/tech-operations/${id}/unarchive`, {
     method: "POST", body: JSON.stringify({ reason, brought }) }),
   /** «Где используется» перед «В архив» — сведения, не запрет: первые места, сколько всего, успела ли проверка. */
   recordUsage: (id: string) => api<RecordUsage>(`/api/references/tech-operations/${id}/usage`),
+  /** Ячейки, которые возврат перепишет по действующей строке той же марки / артикула, — быстрый ответ, без проверки ЭТК. */
+  recordReturnPlan: (id: string) => api<{ brought: BroughtCell[] }>(`/api/references/tech-operations/${id}/return-plan`),
   /** Что архив / возврат изменит в выданных ЭТК — отдельно от «Где используется», чтобы список мест не ждал проверки ЭТК. */
   recordReissue: (id: string) => api<RecordReissue>(`/api/references/tech-operations/${id}/reissue`),
   equipmentNumber: (type: string) =>

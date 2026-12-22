@@ -30,7 +30,7 @@ from app.shared.identity import Actor
 from .application import (
     custom_columns, FieldEdit, SaveGaugeCommand, SaveHookupCommand, SetCoaxDiametersCommand, UnitOfWork, _audit, _clean_new_fields,
     _create_in, _edit_in, save_gauge_in, save_hookup_in, set_coax_diameters_in, removed_columns, material_columns,
-    archived_record_reasons, row_savepoint,
+    archived_record_reasons, hold_load, row_savepoint,
 )
 from .cable_structure import parse_hookup, shown
 from .cables import DIAMETERS, cable_mark, cable_rows, diameter_index
@@ -120,6 +120,7 @@ class _TechTable:
         self.foreign: frozenset[str] = frozenset()  # a cable base: the columns of the other cable bases only
         self.removed: set[str] = set()
         self.catalog_quality = False
+        self.every: list[TechOperationRecord] = []  # the base as `items` read it, the archived rows among them
 
     def _extra_values(self, uow: UnitOfWork, records: Sequence[TechOperationRecord]) -> dict[str, dict[str, str]]:
         """The extra columns of every БД.ПРОВ row, read in the open `uow` (the cable catalogue's own join)."""
@@ -144,9 +145,14 @@ class _TechTable:
         """The base's rows only (an ID of another base's row is «not found»); an archived record («В архив», L15) is in
         neither the download nor the load — it is changed only after «Вернуть из архива»."""
         archived = archived_record_reasons(uow)
-        return [record for record in uow.tech_operations.list(
-            tab=MATERIAL_TABS if self.tab == TechOperationTab.MATERIAL else self.tab, query="", limit=100_000)
-            if record.id not in archived]
+        self.every = list(uow.tech_operations.list(
+            tab=MATERIAL_TABS if self.tab == TechOperationTab.MATERIAL else self.tab, query="", limit=100_000))
+        return [record for record in self.every if record.id not in archived]
+
+    def begin(self, uow: UnitOfWork, ids: Sequence[str]) -> None:
+        """Before the first write: the rows the file changes and those they follow to, in one statement. The cells are
+        compared with the file's download when each row is written (`_edit_in`, the edit's `old`)."""
+        hold_load(uow, self.every, [UUID(item) for item in ids])
 
     def kind_ids(self, uow: UnitOfWork, kind: str) -> set[str] | None:
         """The ids of one list of the tab («Оболочки» of БД.МАТ), read in `uow` (not open)."""
@@ -692,6 +698,7 @@ def import_file(tab: str, uow_factory: Callable[[], UnitOfWork], content: bytes,
     report = Report(tab=tab, label=_label(table, kind), dry_run=dry_run)
     uow = uow_factory()
     with uow:
+        uow.tech_operations.locking = not dry_run
         items = table.items(uow)
         fields = table.fields(items)
         id_column, version_column, mapping, ignored, columns = _columns(main.rows[0], fields, service_titles, table.titles)
@@ -707,6 +714,16 @@ def import_file(tab: str, uow_factory: Callable[[], UnitOfWork], content: bytes,
                  for name in mapping.values()}
         ids = [(_cell_text(row[id_column]) if id_column < len(row) else "").casefold() for row in main.rows[1:]]
         repeated = {value for value, count in _counts(ids).items() if value and count > 1}
+
+        def changed(item: Item, cells: Mapping[str, Any]) -> dict[str, str]:
+            return {name: new for name, cell in cells.items()
+                    if (new := _value(cell, item.values.get(name, ""), comma[name])) != item.values.get(name, "").strip()}
+
+        if isinstance(table, _TechTable):
+            table.begin(uow, [item.id for value, row in zip(ids, main.rows[1:]) if value not in repeated
+                              and (item := by_id.get(value)) is not None and 0 <= version_column < len(row)
+                              and _cell_text(row[version_column]) == item.version
+                              and changed(item, {name: row[index] if index < len(row) else None for index, name in mapping.items()})])
         for number, row in enumerate(main.rows[1:], start=2):
             cells = {name: row[index] if index < len(row) else None for index, name in mapping.items()}
             record_id = _cell_text(row[id_column]) if id_column < len(row) else ""
@@ -740,12 +757,7 @@ def import_file(tab: str, uow_factory: Callable[[], UnitOfWork], content: bytes,
             if version != item.version:
                 report.conflicts.append({"row": number, "id": item.id, "title": item.title, "reason": CONFLICT_REASON})
                 continue
-            changes = {}
-            for name, cell in cells.items():
-                old = item.values.get(name, "")
-                new = _value(cell, old, comma[name])
-                if new != old.strip():
-                    changes[name] = new
+            changes = changed(item, cells)
             if not changes:
                 report.unchanged += 1
                 continue
