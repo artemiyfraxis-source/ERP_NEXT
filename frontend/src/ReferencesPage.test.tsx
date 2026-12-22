@@ -767,7 +767,7 @@ it("«Архив · N» lists the archived records and «Вернуть из а�
   const posted: unknown[] = [];
   let planFails = true;
   let archived = true;
-  const shelved = { ...terRecord, archived: true, archive_reason: "дубль", archive_by: "Артемий", archive_at: "2026-12-22T10:00:00" };
+  const shelved = { ...terRecord, archived: true, archive_reason: "дубль", archive_by: "Технолог", archive_at: "2026-12-22T10:00:00" };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
@@ -788,7 +788,7 @@ it("«Архив · N» lists the archived records and «Вернуть из а�
   });
   render(<ReferencesPage principal={admin} initialTab="ter" />);
   fireEvent.click(await screen.findByRole("button", { name: "Архив · 1" }));
-  expect(await screen.findByText("Артемий")).toBeInTheDocument();
+  expect(await screen.findByText("Технолог")).toBeInTheDocument();
   expect(screen.getByText("дубль")).toBeInTheDocument();
   expect(screen.queryByText("Записей нет.")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Вернуть из архива" }));
