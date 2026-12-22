@@ -19,7 +19,7 @@ from .domain.route import (
     Block, Route, RouteError, RouteOp, chain_route, derive_route, parse_route, route_json, route_levels, route_totals,
 )
 from .etk_marking import apply_marking, mark_length, mark_kind, TUBE_KINDS
-from .etk_heat_shrink import PLACEHOLDER as SHRINK_PLACEHOLDER, apply_requirements, is_requirement_step, material_association
+from .etk_heat_shrink import PLACEHOLDER as SHRINK_PLACEHOLDER, apply_requirements, material_association
 from .etk_wording import (
     END_KEY, END_LETTERS_KEY, TUBES_ON, apply_card as apply_wording, card_texts, end_b as _end_b, end_letters, end_letters_of,
     end_name, end_phrases, end_title, left_end_letter, put_on_context,
@@ -64,17 +64,8 @@ PLACEHOLDERS = {
     "t_machine": "{{T_MACHINE}}", "tolerance": "{{ДОПУСК}}", "length_kd": "[L КД]",
 }
 TWIST_PITCH, TWIST_PAIRS = "‹шаг›", "‹провода›"
-# Every mark in a template's text the builder puts a value of the product in place of.
+# Every mark in a template's text the builder puts a value of the product in place of (all it writes — `etk_fills`).
 BUILDER_MARKS = (*PLACEHOLDERS.values(), TWIST_PITCH, TWIST_PAIRS, SHRINK_PLACEHOLDER, TUBES_ON)
-
-
-def written_by_builder(line: Mapping[str, Any], key: str) -> bool:
-    """The field `key` of a template's line (a step, a tooling line, a line of a text) is the builder's to fill: it holds a
-    mark, or it is the step the material requirement takes the place of. So it is even on a card that shows the mark as it
-    stands — an operation «из библиотеки» of «Ручная сборка» has no values to fill it with."""
-    if key in ("text", "tolerance") and is_requirement_step(line.get("text"), line.get("tolerance")):
-        return True
-    return any(mark in str(line.get(key) or "") for mark in BUILDER_MARKS)
 
 
 def _decimal(value: object) -> Decimal:

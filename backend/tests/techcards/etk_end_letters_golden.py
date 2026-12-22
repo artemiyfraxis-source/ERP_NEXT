@@ -123,7 +123,11 @@ def write_back() -> dict[str, dict[str, dict[str, list[Any]]]]:
         template, filled, card = _BY_CODE[code], fresh_card(document, operation_key(operation), BUNDLED), operation["card"]
         result[name] = {}
         for edit, sent in write_back_edits(card).items():
-            record = template_record(template, filled, sent)
+            try:
+                record = template_record(template, filled, sent)
+            except ValueError as refused:  # main refused nothing
+                result[name][edit] = {"refused": [str(refused)]}
+                continue
             result[name][edit] = {"steps": _stored(record["steps"], list(template.steps), card["steps"], _STEP),
                                   "tooling": _stored(record["tooling"], list(template.tooling), card["tooling"], _TOOL)}
     return result

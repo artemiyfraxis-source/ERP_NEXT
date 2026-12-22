@@ -300,10 +300,10 @@ def test_save_to_template_updates_the_template_and_keeps_the_operation_live(oper
     assert revisions[-1]["reason"].endswith("— и в шаблон")
 
 
-def test_save_to_template_of_an_unchanged_hand_edit_updates_only_the_template(operation_library_api):
+def test_save_to_template_of_an_unchanged_hand_edit_returns_the_operation_to_it(operation_library_api):
     """«Сохранить также в шаблон» with the hand-edited text left as it is (coordinator 10.12, TC-ETK): the template
-    takes the edit (journaled on the template), the ETK does not change — no revision, no ТД change; the operation
-    stays a hand edit (its mark is part of the revisioned document, so it cannot move without a revision)."""
+    takes the edit (journaled on the template), and the operation, which is now the template's whole, follows it again — a
+    revision (the edit mark is part of the revisioned document), decided in this very request: a repeat changes nothing."""
     client = operation_library_api
     _seed(client, [_cut_template()])
     card = _issued(client)
@@ -311,18 +311,15 @@ def test_save_to_template_of_an_unchanged_hand_edit_updates_only_the_template(op
 
     saved = _edit(client, first, "Проверить длину рулеткой", step=1, to_template=True).json()
     template = client.get("/api/techcards/templates/cut-wire").json()["document"]
-    revisions = client.get(f"/api/techcards/projects/{card['id']}/revisions").json()["items"]
     again = _edit(client, first, "Проверить длину рулеткой", step=1, to_template=True)
 
     assert [step["text"] for step in template["steps"]] == [
         "Отрезать провод {{WIRE_NAME}} длиной {{LENGTH}} мм", "Проверить длину рулеткой"]
-    assert (saved["version"], saved["revision"]) == (first["version"], first["revision"])
-    assert [item["revision"] for item in revisions] == [1, 2]
-    assert saved["manual_operation_keys"] == first["manual_operation_keys"] != []
-    assert saved["document"]["operations"][0]["card_source"] == EDITED
-    # Now the card reads as the template: a second save with the tick has nothing to keep apart — the operation follows it.
-    assert again.status_code == 200 and again.json()["revision"] == first["revision"] + 1
-    assert again.json()["manual_operation_keys"] == [] and again.json()["document"]["operations"][0]["card_source"] == TEMPLATE
+    revisions = client.get(f"/api/techcards/projects/{card['id']}/revisions").json()["items"]
+    assert (saved["version"], saved["revision"]) == (first["version"] + 1, first["revision"] + 1)
+    assert [item["revision"] for item in revisions] == [1, 2, 3]
+    assert saved["manual_operation_keys"] == [] and saved["document"]["operations"][0]["card_source"] == TEMPLATE
+    assert again.status_code == 200 and again.json() == saved
     assert client.get("/api/techcards/templates/cut-wire").json()["document"] == template
 
 

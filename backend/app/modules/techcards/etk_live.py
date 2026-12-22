@@ -24,8 +24,9 @@ import json
 from typing import Any
 
 from .etk_builder import (
-    COMBINED_DEFECTS, PICKED_LINE, TEMPLATE_LINE, build_etk, traced_lines, with_coax_connectors, written_by_builder,
+    COMBINED_DEFECTS, PICKED_LINE, TEMPLATE_LINE, build_etk, traced_lines, with_coax_connectors,
 )
+from .etk_fills import builder_fills, has_builder_mark
 from .etk_wording import END_LETTERS_AB, NATIVE_B, end_letters, end_phrases, stored_end_phrases
 from .operation_cards import OperationCardTemplate
 from .project_cards import TechcardValidationError, operation_aliases, operation_key, resolved_operation_key
@@ -438,27 +439,28 @@ def edited_now(edited: Mapping[str, Any], seen: Mapping[str, Any] | None, filled
 
 
 def template_record(
-    template: OperationCardTemplate, filled: Mapping[str, Any] | None, edited: Mapping[str, Any], *, letters: str = "",
+    template: OperationCardTemplate, filled: Mapping[str, Any] | None, edited: Mapping[str, Any], *, letters: str = "", kind: str = "",
 ) -> dict[str, Any]:
     """The template record to save from the card edited in an ETK — «identical or refuse» (coordinator, 22.12.2026). For every
     element — a line of the safety text and of the defects, a step, its tolerance, each column of a tooling line — what the
     builder SHOWS for this card is compared with the template's OWN text:
     - shown word for word — an edit of it goes into the template, and so does the removal of a line all of which is;
-    - filled or reworded by the builder, left to it by a mark of the template (`etk_builder.BUILDER_MARKS`) even where this
-      card had no value for it, or a line of its own — left alone, the template keeps its text (and what this card
+    - filled or reworded by the builder, a place it fills on other cards even where this one had no value for it
+      (`etk_fills.builder_fills`), or a line of its own — left alone, the template keeps its text (and what this card
       never showed stays in it); edited, removed or moved — ValueError, nothing is saved. A line with such an element that
       no line of the edit is recognised as is refused too: a rewritten line and a removed one look the same.
     So no value of one product reaches the cards of the others. The template's name stays.
 
     `filled` — the card as the builder fills it now (`fresh_card`): its lines name the template's they came from. `edited` — the
     edit of that card (`edited_now`). `letters` — the card's `endLetters`: word for word but for «Б» of an end phrase; an
-    edited text keeps the template's letters (`etk_wording.stored_end_phrases`). This is the only path from a built card
+    edited text keeps the template's letters (`etk_wording.stored_end_phrases`). `kind` — the type of the card's operation. This is the only path from a built card
     into a template; the template screen, the sheets and «Новая операция» write the template's own texts."""
     if not filled:
         raise ValueError(NOT_FILLED)
     if TEMPLATE_LINE not in filled:
         raise TypeError("template_record: the filled card must come from fresh_card — its lines name the template's")
     texts = _template_texts(template) if letters == END_LETTERS_AB else []
+    fills = {(part, place, key) for part, place, key, _ in builder_fills(template, kind)}
     native_b = any(NATIVE_B.search(text) for text in texts)
 
     def stored(text: object, original: object) -> object:
@@ -486,7 +488,8 @@ def template_record(
             place = line.get(TEMPLATE_LINE)
             if place in (None, PICKED_LINE):
                 return [key for key in fields if key not in ("kind", "section") and _plain(line.get(key))]
-            return [key for key in fields if not verbatim(own[place][key], line.get(key)) or written_by_builder(own[place], key)]
+            return [key for key in fields if not verbatim(own[place][key], line.get(key)) or (part, place, key) in fills
+                    or has_builder_mark(own[place][key])]
 
         lines: list[tuple[int | None, dict[str, Any]]] = []
         for index, line in enumerate(sent):

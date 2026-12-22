@@ -148,3 +148,66 @@ def test_two_saves_into_one_template_the_later_waits_and_changes_nothing(engine)
     assert outcome == [0]
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         assert [step.text for step in uow.operation_cards.get(card.source_id).steps] == ["Первый"]
+
+
+def test_two_returns_at_once_make_one_revision(monkeypatch):
+    """«Вернуть операцию к шаблону» confirmed in two windows at the same moment (PostgreSQL): both read the same card, one writes the
+    revision, the other is refused by the card's version — never a second revision or a hand edit half gone."""
+    engine, drop = _postgres()
+    try:
+        _two_returns(engine, monkeypatch)
+    finally:
+        drop()
+
+
+def _two_returns(engine, monkeypatch) -> None:
+    from threading import Barrier, Thread
+
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.orm.exc import StaleDataError
+
+    from app.modules.techcards import application
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    from app.modules.techcards.project_cards import TechcardValidationError
+    from app.shared.persistence import create_schema
+    from tests.factories import Actor
+    from tests.techcards.test_etk_end_letters import CARDS, _with_hand_edit
+
+    create_schema(engine)
+    sessions, now = sessionmaker(bind=engine, expire_on_commit=False, class_=Session), datetime(2026, 12, 22, 9, 0)
+    card, operation = _with_hand_edit("HEAT_TTK_short", "Очки надеть.")
+    key = application.operation_key(operation)
+    card = application.replace(card, manual_operation_keys=(key,), overrides={"operations": {key: {"operation": operation}}})
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.operation_cards.load(tuple(CARDS), imported_at=now)
+        uow.techcards.save(card)
+        uow.commit()
+    seen = application.operation_return_preview(card.id, key, SqlAlchemyTechcardsUnitOfWork(sessions))["seen"]
+    both_read, real = Barrier(2, timeout=10), application._as_template_fills
+
+    def after_both_read(*args):
+        found = real(*args)
+        both_read.wait()
+        return found
+    monkeypatch.setattr(application, "_as_template_fills", after_both_read)
+    outcome: list[str] = []
+
+    def confirm(name: str) -> None:
+        try:
+            application.return_operation_to_template(application.ReturnOperationToTemplateCommand(
+                card_id=card.id, expected_version=card.version, actor=Actor(id=uuid4(), name=name, department=""), now=now,
+                operation_key=key, seen=seen), SqlAlchemyTechcardsUnitOfWork(sessions))
+            outcome.append("done")
+        except (StaleDataError, IntegrityError, TechcardValidationError):  # the API answers 409 / 422
+            outcome.append("refused")
+    threads = [Thread(target=confirm, args=(name,)) for name in ("А", "Б")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert sorted(outcome) == ["done", "refused"]
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        stored = uow.techcards.get(card.id)
+        assert (stored.version, stored.revision, stored.manual_operation_keys) == (card.version + 1, card.revision + 1, ())
+        assert not (stored.overrides or {}).get("operations") and len(uow.techcards.revisions(card.id)) == 1

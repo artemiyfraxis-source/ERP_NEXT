@@ -1158,12 +1158,15 @@ def test_a_keyless_card_stores_what_main_stored_but_for_the_words_of_this_produc
     template with the one edit, and where main wrote only the template's lines the two are equal."""
     main, ours = json.loads(WRITE_BACK.read_text(encoding="utf-8")), write_back()
     assert main.keys() == ours.keys()
-    spoiled = 0
+    spoiled, refused = 0, []
     for name, (config, code) in write_back_configs().items():
         template = next(card for card in CARDS if card.code == code)
         whole = {"steps": [f"T{place}" for place in range(len(template.steps))],
                  "tooling": [f"T{place}" for place in range(len(template.tooling))]}
         for edit, stored in ours[name].items():
+            if "refused" in stored:
+                refused.append((name, edit, stored["refused"][0].split(" — ")[0]))
+                continue
             for part, lines in stored.items():
                 before, typed = main[name][edit][part], [line for line in lines if isinstance(line, dict)]
                 own = [line for line in lines if isinstance(line, str)]
@@ -1177,6 +1180,8 @@ def test_a_keyless_card_stores_what_main_stored_but_for_the_words_of_this_produc
                         line if isinstance(line, str) else sorted(line.items()) for line in lines], (name, edit, part)
                 spoiled += before != lines
     assert spoiled > 10  # main did spoil the templates: the reference is not empty
+    # An empty tolerance the builder fills with the height and the pull force of a terminal: typed there, main gave it to every card.
+    assert {said for *_, said in refused} == {f"Допуск шага {number} заполняется значениями этого изделия" for number in (6, 7)}, refused
 
 
 def test_the_origin_of_a_line_never_gets_into_a_document():
@@ -1297,12 +1302,14 @@ def _as_shown(text: Any, letters: str) -> str:
 
 
 def test_no_edit_of_any_card_writes_anything_else_into_its_template():
-    from app.modules.techcards.etk_builder import TEMPLATE_LINE, written_by_builder
+    from app.modules.techcards.etk_builder import TEMPLATE_LINE
+    from app.modules.techcards.etk_fills import builder_fills
     from collections import Counter
     seen: dict[str, set[str]] = {"steps": set(), "tooling": set()}
     kept: Counter[str] = Counter()
     count = 0
     for template, filled, shown, letters in _every_operation():
+        fills = {(part, place, key) for part, place, key, _ in builder_fills(template)}
         own = {"steps": _own_steps(template), "tooling": _own(template)}
 
         def stored(card: dict[str, Any]) -> dict[str, Any]:
@@ -1326,7 +1333,7 @@ def test_no_edit_of_any_card_writes_anything_else_into_its_template():
                 for name in ("text", "tolerance") if part == "steps" else _COLUMNS:
                     typed = deepcopy(shown)
                     typed[part][index][name] = f"{_as_shown(line.get(name), '')} Правка технолога.".strip()
-                    if _as_shown(own[part][place][name], letters) == _as_shown(line.get(name), "") and not written_by_builder(own[part][place], name):
+                    if _as_shown(own[part][place][name], letters) == _as_shown(line.get(name), "") and (part, place, name) not in fills:
                         kept["word for word"] += 1
                         got = stored(typed)[part]
                         assert [item for number, item in enumerate(got) if number != place] == [
@@ -1346,7 +1353,7 @@ def test_no_edit_of_any_card_writes_anything_else_into_its_template():
                 rewritten[part][index:index + 1] = [{**line, **blank, name: word} for name, word in (
                     ("text" if part == "steps" else "name", "Ъ"), ("text" if part == "steps" else "name", "Щ"))]
                 names = ("kind", "text", "tolerance") if part == "steps" else ("section", *_COLUMNS)
-                if any(_as_shown(own[part][place][name], letters) != _as_shown(line.get(name), "") or written_by_builder(own[part][place], name) for name in names):
+                if any(_as_shown(own[part][place][name], letters) != _as_shown(line.get(name), "") or (part, place, name) in fills for name in names):
                     kept["filled lines"] += 1
                     for card in (removed, rewritten):
                         with pytest.raises(ValueError, match="заполняется значениями этого изделия"):
@@ -2204,12 +2211,25 @@ def test_the_tick_returns_only_an_operation_that_is_the_same_whole(letters_api, 
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         [edit] = after.overrides["operations"].values()
         assert edit["card_template_version"] == template_version(uow.operation_cards.get("cut-wire"))
+    # A new text with the tick over such a hand edit: the template takes the text, the operation keeps its mark — the older
+    # time is nobody's choice until the window has named it.
+    more = _try_steps(letters_api, kept, "Зачистить конец В, как решили, ещё", to_template=True)
+    assert more.status_code == 200 and more.json()["manual_operation_keys"] == kept["manual_operation_keys"], more.text
+    assert more.json()["document"]["operations"][0]["card_source"] == "edited" and more.json()["revision"] == kept["revision"] + 1
+    assert _template_steps(letters_api)[0] == "Зачистить конец В, как решили, ещё"
+    after = _stored(sessions, kept)
+    [edit] = after.overrides["operations"].values()
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        assert edit["card_template_version"] == template_version(uow.operation_cards.get("cut-wire"))
+    shown = letters_api.get(f"/api/techcards/projects/{kept['id']}/template-return/{_key_of(kept)}").json()["changes"]
+    assert [item["field"] for item in shown] == ["Норма времени"]
+    kept, document = more.json(), deepcopy(after.document)
     # The same whole: the tick returns it, and the same request again answers with that revision.
     document["operations"][0]["times"] = deepcopy(stored.document["operations"][0]["times"])
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         uow.techcards.save(replace(_stored(sessions, kept), document=document))
         uow.commit()
-    back = [_try_steps(letters_api, kept, "Зачистить конец В, как решили", to_template=True) for _ in range(2)]
+    back = [_try_steps(letters_api, kept, "Зачистить конец В, как решили, ещё", to_template=True) for _ in range(2)]
     assert [answer.status_code for answer in back] == [200, 200], back[-1].text
     assert {answer.json()["revision"] for answer in back} == {kept["revision"] + 1} and back[-1].json()["manual_operation_keys"] == []
     assert _try_steps(letters_api, kept, "Зачистить конец В, другое", to_template=True).status_code == 422
@@ -2219,6 +2239,7 @@ def test_the_tick_returns_only_an_operation_that_is_the_same_whole(letters_api, 
 def test_the_letter_warning_goes_with_the_hand_edit(way):
     from datetime import datetime
     from app.modules.techcards.application import _without_settled_warnings
+    from app.modules.techcards.etk_derive import ACCEPTED_KEY, accepted_warnings, normalized_key
     plain = _saved_card({**CONFIG, **AB}, CARDS)
     operation = plain.document["operations"][0]
     operation.update(edited={"at": "22.12.2026 10:00", "by": "Т"})
@@ -2227,14 +2248,20 @@ def test_the_letter_warning_goes_with_the_hand_edit(way):
     key = operation_key(operation)
     before = replace(plain, manual_operation_keys=(key,), document={**plain.document, "warnings": ["Другое", text]})
     after = deepcopy(operation)
-    if way == "edit":
-        after["card"]["safety"] = "Торец Б проверить."
-    else:
+    if way != "edit":
         after.pop("edited")
+    # The texts still say «Торец В» — the warning stays, whichever way the card was saved.
+    same = before.edit_operation(key, after, datetime(2026, 12, 22, 9, 0), live=way != "edit")
+    assert _without_settled_warnings(before, same, key) is same
+    after["card"]["safety"] = "Торец Б проверить."
+    accepted = [{"key": normalized_key(text), "text": text, "reason": "так на чертеже", "by": "Т", "at": "22.12.2026", "origin": "server"},
+                {"key": normalized_key("Другое"), "text": "Другое", "reason": "да", "by": "Т", "at": "22.12.2026", "origin": "server"}]
+    before = replace(before, document={**before.document, ACCEPTED_KEY: accepted})
+    assert [item["text"] for item in accepted_warnings(before.document)] == [text, "Другое"]
     updated = before.edit_operation(key, after, datetime(2026, 12, 22, 9, 0), live=way != "edit")
-    assert _without_settled_warnings(before, updated, key).document["warnings"] == ["Другое"]
-    same = before.edit_operation(key, operation, datetime(2026, 12, 22, 9, 0))
-    assert _without_settled_warnings(before, same, key) is same  # it still says «В»
+    document = _without_settled_warnings(before, updated, key).document
+    assert document["warnings"] == ["Другое"]
+    assert [item["text"] for item in accepted_warnings(document)] == ["Другое"]  # «В» come back is open again
 
 
 def test_a_td_issue_keeps_no_hint_of_the_edit_screen(letters_api, sessions):
@@ -2250,3 +2277,53 @@ def test_a_td_issue_keeps_no_hint_of_the_edit_screen(letters_api, sessions):
     etk = EtkCards(app.state.techcards_uow_factory, None, None)
     assert "template_refusals" in etk.one(card)
     assert "template_refusals" not in _snapshot_of(app.state.techcards_uow_factory, etk, {})(card.id)
+
+
+def test_the_first_tick_decides_and_a_repeat_after_a_lost_answer_finds_it_done(letters_api):
+    """A hand edit put into the template as it is: from then on the operation is the template's, whole — decided in the request
+    that wrote the template. The same request again (the answer was lost) writes nothing more: no second revision, no ТД set."""
+    from tests.techcards.test_new_operation_api import _seed
+    _seed(letters_api, [_strip_template()])
+    kept = _try_steps(letters_api, _issued(letters_api, "P-401"), "Зачистить конец В по месту").json()
+    first = _try_steps(letters_api, kept, "Зачистить конец В по месту", to_template=True)
+    assert first.status_code == 200, first.text
+    assert (first.json()["revision"], first.json()["manual_operation_keys"]) == (kept["revision"] + 1, [])
+    template = letters_api.get("/api/techcards/templates/cut-wire").json()
+    again = _try_steps(letters_api, kept, "Зачистить конец В по месту", to_template=True)
+    assert again.status_code == 200 and again.json() == first.json()
+    revisions = letters_api.get(f"/api/techcards/projects/{kept['id']}/revisions").json()["items"]
+    assert [item["revision"] for item in revisions] == [1, 2, 3] and revisions[-1]["reason"].startswith("Возвращена к шаблону")
+    assert letters_api.get("/api/techcards/templates/cut-wire").json() == template
+
+
+def test_a_link_the_edit_form_drops_is_no_difference_of_the_edit():
+    from app.modules.techcards.application import _return_changes, _same_whole
+    fresh = next(op for op in build_etk(deepcopy(CONFIG), CARDS)["operations"] if op.get("opKey") == "cutWire")
+    machine = next(tool for tool in fresh["card"]["tooling"] if tool["section"] == "Оборудование")
+    machine["equipment_model_id"] = "станок-1"
+    stored = deepcopy(fresh)
+    line = next(tool for tool in stored["card"]["tooling"] if tool["section"] == "Оборудование")
+    del line["equipment_model_id"]
+    assert _same_whole(stored, fresh) and [item["field"] for item in _return_changes(stored, fresh)] == ["Станок"]
+    line["equipment_model_id"] = "станок-2"
+    assert not _same_whole(stored, fresh)
+
+
+def test_the_window_names_every_difference_in_the_letters_of_the_card():
+    from app.modules.techcards.application import _return_changes
+    fresh = next(op for op in build_etk({**deepcopy(CONFIG), **AB}, CARDS)["operations"] if op.get("opKey") == "cutWire")
+    stored = deepcopy(fresh)
+    stored["fields"]["strip"]["lenB"], stored["fields"]["strip"]["coreB"] = "99", "7"
+    assert [item["field"] for item in _return_changes(stored, fresh)] == [
+        "Зачистка конца (сторона Б), мм", "Жила, у коаксиала — диэлектрик (сторона Б), мм"]
+    # A difference without a name beside a named one; the heading and the card's name, each with its own words.
+    stored = deepcopy(fresh)
+    stored["times"]["operation_seconds"], stored["dependsOn"] = "777", ["x"]
+    assert [item["field"] for item in _return_changes(stored, fresh)] == ["Норма времени", "Данные сборщика"]
+    stored = deepcopy(fresh)
+    stored["title"], stored["card"]["name"] = "Старый заголовок", "Старое имя"
+    assert [(item["field"], item["old"]) for item in _return_changes(stored, fresh)] == [
+        ("Название операции", "Старый заголовок"), ("Название карты операции", "Старое имя")]
+    stored["title"], stored["card"]["name"] = "X | Старое имя", "Старое имя"
+    fresh["title"], fresh["card"]["name"] = "X | Новое имя", "Новое имя"
+    assert [item["field"] for item in _return_changes(stored, fresh)] == ["Название операции"]

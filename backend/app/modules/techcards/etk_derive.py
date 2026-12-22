@@ -755,12 +755,15 @@ def title_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> 
         if op_old is None:
             continue
         name = lambda op: _text((op.get("card") or {}).get("name") if isinstance(op.get("card"), Mapping) else "")  # noqa: E731
-        for read in (lambda op: _text(op.get("title")), name):
+        said: list[tuple[str, str]] = []
+        for field, read in (("Название операции", lambda op: _text(op.get("title"))), ("Название карты операции", name)):
             left, right = read(op_old), read(op_new)
-            if left != right:
-                changes.append({"operation_key": key, "label": _label(op_new), "field": "Название операции",
+            # «CUT_WIRE | Резка» → «CUT_WIRE | Отрезка» and «Резка» → «Отрезка» are one change.
+            words = (left.split(" | ", 1)[-1], right.split(" | ", 1)[-1])
+            if left != right and words not in said:
+                said.append(words)
+                changes.append({"operation_key": key, "label": _label(op_new), "field": field if len(said) > 1 else "Название операции",
                                 "old": left, "new": right})
-                break
     return changes
 
 
