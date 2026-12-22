@@ -6,7 +6,7 @@ import { LoadMore } from "./LoadMore";
 import { useColumnViews } from "./ColumnViews";
 import { loadPersonalViews, migrateLocalView, resetPersonalView, savePersonalView } from "./personalViews";
 import {
-  CELL_PAD, CHUNK_ROWS, HEAD_HEIGHT, ROW_HEIGHT, SELECT_WIDTH, canvasMeasure, captionFloors, chunksOf, fullWidths, levelWidths, naturalWidths,
+  CELL_PAD, CHUNK_ROWS, HEAD_HEIGHT, ROW_HEIGHT, SELECT_WIDTH, canvasMeasure, captionFloors, chunksOf, fullWidths, growCaps, levelWidths, longestTexts, naturalWidths,
   type LevelColumn, type LevelTable,
 } from "./blockLayout";
 import { RowActionMenu } from "./RowActionMenu";
@@ -44,10 +44,11 @@ export interface DataColumn<T> {
   wrap?: boolean;
   /** Ширина колонки (px) — чтобы несколько таблиц одной страницы шли колонка в колонку. */
   width?: number | string;
-  /** Колонка забирает свободную ширину таблицы (длинное название, назначение, подробности). Без неё колонки идут
-      по содержимому, а остаток ширины уходит в пустую колонку справа. */
+  /** Колонка забирает свободную ширину таблицы (длинное название, назначение, подробности) — но не больше своего самого
+      длинного текста с небольшим запасом: остальное уходит в пустую колонку справа, чтобы статус и действие стояли рядом
+      с данными и на 2560. Без `grow` колонки идут по содержимому, остаток ширины — в ту же пустую колонку. */
   grow?: boolean;
-  /** Самая узкая ширина текста колонки с переносом (`wrap`); у `grow` по умолчанию 240 px. */
+  /** Самая узкая ширина текста колонки с переносом (`wrap`); у `grow`, пока места не хватает, по умолчанию 240 px. */
   minWidth?: number | string;
   /** С какой ширины текст колонки с переносом (`wrap`) переносится; по умолчанию — по экрану, 240–520 px. `width` у
       такой колонки — нижняя граница: короче `maxWidth` текст идёт одной строкой. */
@@ -430,7 +431,8 @@ export function searchHint<T>(columns: DataColumn<T>[]) {
 }
 
 /** Классы ячейки колонки. `fit` — по содержимому (ширина 1 px в автоматической раскладке таблицы: колонка не шире
-    своего текста), `grow` — забирает свободную ширину; в таблице с фиксированной раскладкой ширины задаёт экран. */
+    своего текста), `grow` — забирает свободную ширину до своего самого длинного текста; в таблице с фиксированной раскладкой
+    ширины задаёт экран. */
 export function columnClass<T>(column: DataColumn<T>, index: number, sized: boolean) {
   return [
     column.numeric ? "num" : column.wrap ? "text" : "",
@@ -467,6 +469,54 @@ export function writeSaved(storageKey: string | undefined, saved: Saved) {
   try {
     window.localStorage.setItem(`erp-table:${storageKey}`, JSON.stringify(saved));
   } catch { /* хранилище недоступно — настройки живут до перезагрузки */ }
+}
+
+/** What an ordinary table with `grow` columns needs at its longest texts, one line each (`growCaps` turns it into widths). */
+interface GrowMeasure {
+  total: number;
+  /** Each column's width and its cell padding. */
+  heads: Record<string, { width: number; pad: number }>;
+}
+
+/** One layout pass with every column at its longest text (`dt-measure`, styles.css) — the rendered text, not the raw value;
+    a text the cell itself cuts with «…» counts whole (not in a column the user dragged: his width is the width).
+    `capped` — the columns stand on their caps now. null — the table is wider than its box: nothing to cap.
+    undefined — the table or its rows are not on the screen: measure later. */
+function measureGrow(table: HTMLTableElement, capped: boolean): GrowMeasure | null | undefined {
+  const wrap = table.parentElement;
+  if (!wrap?.clientWidth || !table.querySelector(":scope > tbody > tr:not(.group-row) > td.grow")) return undefined;
+  if (window.getComputedStyle(table).display !== "table") return undefined; // rows as cards on a phone
+  if (!capped && wrap.scrollWidth > wrap.clientWidth) return null;
+  const { scrollTop, scrollLeft } = wrap;
+  const height = wrap.style.height;
+  wrap.style.height = `${wrap.getBoundingClientRect().height}px`; // the page around does not move while measuring
+  table.classList.add("dt-measure");
+  try {
+    const cutText = new Map<number, number>();
+    for (const node of table.querySelectorAll<HTMLElement>(":scope > tbody > tr:not(.group-row) > td.grow:not(.dt-w) *")) {
+      const cut = node.scrollWidth - node.clientWidth;
+      if (cut <= 0 || !node.clientWidth) continue;
+      const at = (node.closest("td.grow") as HTMLTableCellElement).cellIndex;
+      if (cut <= (cutText.get(at) ?? 0)) continue;
+      const style = window.getComputedStyle(node);
+      if (style.overflowX !== "visible" && style.maxWidth === "none") cutText.set(at, cut);
+    }
+    let total = table.getBoundingClientRect().width;
+    const heads: GrowMeasure["heads"] = {};
+    for (const head of table.querySelectorAll<HTMLTableCellElement>(":scope > thead > tr > th[data-col]")) {
+      const more = cutText.get(head.cellIndex) ?? 0;
+      const style = window.getComputedStyle(head);
+      total += more;
+      heads[head.dataset.col!] = { width: head.getBoundingClientRect().width + more,
+        pad: (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) };
+    }
+    return { total, heads };
+  } finally {
+    table.classList.remove("dt-measure");
+    wrap.style.height = height;
+    if (wrap.scrollTop !== scrollTop) wrap.scrollTop = scrollTop;
+    if (wrap.scrollLeft !== scrollLeft) wrap.scrollLeft = scrollLeft;
+  }
 }
 
 type CellRef = { row: string; col: string };
@@ -1017,7 +1067,31 @@ export function DataTable<T>({
 
   const selectable = bulkActions.length > 0;
   const sized = !fixedLayout;
-  const filler = sized && !visible.some((column) => column.grow);
+  const growing = sized && !blocks && visible.some((column) => column.grow);
+  // The `grow` columns stop at their longest text when the screen has room to spare; the filler takes the rest. The page is
+  // measured once per data and columns (`growKey`); the box's width and a dragged column only change the arithmetic.
+  const growMeasure = useRef<{ key: string; rows: number; screen: number; measure: GrowMeasure | null } | null>(null);
+  const growRoom = useRef(0);
+  const [, redrawGrown] = useState(0);
+  function grownWidths(): Record<string, number> | null {
+    const measure = growMeasure.current?.measure;
+    if (!growing || cards || !rows.length || !measure) return null;
+    let total = measure.total;
+    const now = (key: string) => {
+      const head = measure.heads[key];
+      return head && widths[key] ? widths[key] + head.pad : head?.width ?? 0;
+    };
+    for (const column of visible) if (widths[column.key]) total += now(column.key) - (measure.heads[column.key]?.width ?? 0);
+    const result = growCaps(total, growRoom.current, visible.filter((column) => column.grow)
+      .map((column) => ({ key: column.key, natural: now(column.key), dragged: Boolean(widths[column.key]) })));
+    // the other columns keep their measured width too: a search that leaves shorter texts moves nothing
+    if (result) for (const column of visible) {
+      if (!column.grow && column.width === undefined && !widths[column.key] && measure.heads[column.key]) result[column.key] = Math.ceil(measure.heads[column.key].width);
+    }
+    return result;
+  }
+  const grown = grownWidths();
+  const filler = sized && (grown !== null || !visible.some((column) => column.grow));
   const span = visible.length + (selectable ? 1 : 0) + (filler ? 1 : 0);
   // A block shows the chosen columns that are its own (`blockColumns`); a row — those of its block.
   const ownKeys = new Map<string, Set<string> | null>();
@@ -1073,10 +1147,76 @@ export function DataTable<T>({
     observer.observe(root);
     return () => observer.disconnect();
   }, [blocks]);
+  const widthsSig = JSON.stringify(widths);
+  // The longest texts of the `grow` columns over ALL rows: a search, a chip, a sort or the next page change nothing here,
+  // so the columns do not jump while the user types.
+  const growSig = growing ? visible.map((column) => [column.key, column.title, column.width, column.minWidth, column.maxWidth, Boolean(column.grow), Boolean(widths[column.key])].join("\u0001")).join("\u0002") : "";
+  const growTexts = useMemo(() => growing ? visible.filter((column) => column.grow)
+    .map((column) => longestTexts(rows.map((row) => String(column.value(row) ?? "")))) : [],
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `growSig` stands for `visible`
+  [rows, growSig]);
+  const growKey = growing ? JSON.stringify([rows.length, growSig, selectable, growTexts]) : "";
+  const settleGrow = useRef((_again: boolean) => {});
+  settleGrow.current = (again) => {
+    const table = growing && !cards ? tableRef.current : null;
+    const wrap = table?.parentElement;
+    if (!table || !wrap) return;
+    if (wrap.clientWidth) growRoom.current = wrap.clientWidth;
+    const known = growMeasure.current;
+    // (too wide for its box last time — look again: a column may have been dragged narrower, the box may have grown)
+    // the next page of the whole list («ещё») is measured too; a narrowed list never is — nothing moves while the user types
+    if (again || known?.key !== growKey || known.measure === null || (!narrowed && shown.length > known.rows)) {
+      const measure = measureGrow(table, grown !== null);
+      if (measure !== undefined) {
+        if (measure) addUnseenRows(table, measure);
+        growMeasure.current = { key: growKey, rows: shown.length, screen: window.innerWidth, measure };
+      }
+    }
+    // (nothing changed — no update at all: a table with no spare width renders exactly as often as before)
+    if (JSON.stringify(grownWidths()) !== JSON.stringify(grown)) redrawGrown((count) => count + 1);
+  };
+  /** The rows that are not in the page (the next pages, a folded group, a search): a longer text among them than among the
+      shown ones widens the column by the difference (canvas, the table's font). */
+  function addUnseenRows(table: HTMLTableElement, measure: GrowMeasure) {
+    let at = 0;
+    for (const column of visible) {
+      if (!column.grow) continue;
+      const all = growTexts[at++];
+      const head = measure.heads[column.key];
+      const seen = longestTexts(shown.filter((row) => !grouping || !isFolded(grouping(row))).map((row) => String(column.value(row) ?? "")));
+      if (!head || widths[column.key] || all.join("\u0001") === seen.join("\u0001")) continue;
+      const fontOf = (node: Element) => { const style = window.getComputedStyle(node); return `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`; };
+      const cell = fontOf(table.querySelector(":scope > tbody > tr:not(.group-row) > td.grow")!);
+      const text = canvasMeasure({ head: fontOf(table.querySelector(":scope > thead > tr > th.grow")!), cell, key: cell });
+      const widest = (texts: string[]) => Math.max(0, ...texts.map((value) => text(value, "cell")));
+      // what the cell shows besides its text (a button, a mark): the measured width over the text, the caption and `minWidth`
+      const floor = Math.max(text(column.title, "head"), column.wrap && typeof column.minWidth === "number" ? column.minWidth : 0);
+      const besides = Math.max(0, head.width - head.pad - Math.max(widest(seen), floor));
+      const more = Math.max(0, head.pad + widest(all) + besides - head.width);
+      head.width += more;
+      measure.total += more;
+    }
+  }
+  // Before the browser paints. Rows and folds: the first rows of this data may come into the page only now.
+  useLayoutEffect(() => { settleGrow.current(false); }, [growing, Boolean(cards), growKey, widthsSig, narrowed ? shown.length > 0 : shown.length, flipped, collapsedGroups]);
+  // The room: the box's own width changes only the arithmetic (a window as wide as its table must not chase itself);
+  // another screen width may change the texts' widths too — one more measurement when it settles.
+  useEffect(() => {
+    const wrap = growing && !cards ? tableRef.current?.parentElement : null;
+    if (!wrap || typeof ResizeObserver === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(() => {
+      if (!wrap.clientWidth || wrap.clientWidth === growRoom.current) return;
+      const known = growMeasure.current;
+      settleGrow.current(false);
+      if (known?.measure && known.screen !== window.innerWidth) { clearTimeout(timer); timer = setTimeout(() => settleGrow.current(true), 150); }
+    });
+    observer.observe(wrap);
+    return () => { clearTimeout(timer); observer.disconnect(); };
+  }, [growing, Boolean(cards)]);
   // The columns of each table (a block shows its own, `blockColumns`); the widths are measured once per data and columns —
   // not on a search, a chip or a sort: the columns keep their widths while the user types.
   const visibleSig = visible.map((column) => `${column.key}\u0001${column.title}`).join("\u0002");
-  const widthsSig = JSON.stringify(widths);
   const tableColumns = useMemo(() => {
     if (!blocks) return [] as DataColumn<T>[][];
     const sets = new Map<string, DataColumn<T>[]>();
@@ -1621,7 +1761,7 @@ export function DataTable<T>({
       return next;
     });
   }
-  const tableClass = ["grid wide", selectable ? "selectable" : "", sized ? "sized" : "", hasEditing ? "dt-edit-grid" : ""].filter(Boolean).join(" ");
+  const tableClass = ["grid wide", selectable ? "selectable" : "", sized ? "sized" : "", grown ? "dt-capped" : "", hasEditing ? "dt-edit-grid" : ""].filter(Boolean).join(" ");
   // Blocks: rows counted before a block (the first screens go in before the window knows where the list is); the rows
   // that stay in the page whatever the window (the active and the edited cell's, the opened one).
   let rowsBefore = 0;
@@ -1677,7 +1817,8 @@ export function DataTable<T>({
                 key={column.key}
                 data-col={column.key}
                 className={[columnClass(width ? { ...column, width } : column, index, sized), width ? "dt-w" : "", drop].filter(Boolean).join(" ") || undefined}
-                style={width ? { "--dt-w": `${width}px` } as CSSProperties : column.width ? { width: column.width } : undefined}
+                style={{ ...(width ? { "--dt-w": `${width}px` } as CSSProperties : column.width ? { width: column.width } : undefined),
+                  ...(grown?.[column.key] ? { width: grown[column.key] } : undefined) }}
                 title={column.hint ?? (column.computed && hasEditing ? "Считается — в таблице не правится"
                   : groupSort ? "Сортировка — внутри каждой группы" : undefined)}
                 aria-sort={direction === 1 ? "ascending" : direction === -1 ? "descending" : "none"}
