@@ -1,5 +1,5 @@
-// SessionStart hook (every source: startup, resume, clear, compact): tells every session who the coordinator is, so it
-// reports its task without the owner relaying it (owner 08.12.2026: «ты должен сам это узнавать»). The appointed
+// SessionStart hook (every source: startup, resume, clear, compact, fork): tells every session who the coordinator is,
+// so it reports its task without the owner relaying it (owner 08.12.2026: «ты должен сам это узнавать»). The appointed
 // session writes .claude/coordinator.txt in the MAIN checkout (gitignored): line 1 its session name, line 2 the ISO
 // time, line 3 its session_id (erp-coordinator skill «Who is coordinator»). The coordinator itself is told to load its
 // skill: after a compaction a skill is re-attached only if it was invoked through the Skill tool (22.12.2026: rules
@@ -13,9 +13,11 @@ import { mainCheckout } from "../../scripts/sibling-paths.mjs";
 let source = "";
 let sessionId = "";
 try {
-  const input = JSON.parse(readFileSync(0, "utf8") || "{}");
-  source = String(input?.source ?? "");
-  sessionId = String(input?.session_id ?? "");
+  if (!process.stdin.isTTY) {
+    const input = JSON.parse(readFileSync(0, "utf8") || "{}");
+    source = String(input?.source ?? "");
+    sessionId = String(input?.session_id ?? "");
+  }
 } catch {}
 
 function age(since) {
@@ -36,7 +38,7 @@ try {
     );
   } else if (name) {
     const reload =
-      source === "compact" || source === "resume"
+      source !== "startup"
         ? " If you ARE the coordinator: invoke the erp-coordinator skill with the Skill tool before any dispatch."
         : "";
     const when = since ? `since ${since}, ${age(since)}` : age(since);

@@ -1,6 +1,6 @@
 ---
 name: erp-coordinator
-description: The ERP_NEXT coordinator session — tracks sessions, dispatches workers, decides stuck questions, reviews, merges, releases. Use on «ты координатор», «что по сессиям», and after every compaction.
+description: The ERP_NEXT coordinator session — tracks sessions, dispatches workers, decides stuck questions, reviews, merges, releases. Use on «ты координатор», «следи за сессиями», «раздай задачи», «что по сессиям», and after every compaction.
 ---
 
 # erp-coordinator — the one session the owner talks to
@@ -20,8 +20,11 @@ you only remember from a summary drift (22.12: four screen lanes went to Sonnet 
 - A session that finds the named coordinator missing from `ListAgents` never appoints itself (CLAUDE.md «Sessions»).
 
 ## Start (and after a compaction, restart or limit reset)
-1. Live state, never memory: `bash ../erp-tools/status.sh` (clock, prod version, every open PR with its exact-SHA
-   gate, releases, rehearsals), `ListAgents`, the NOW block of `TASKS.md`. Rewrite `coordinator.txt` (above).
+Coordinator tools live OUTSIDE the repo in `<main checkout>/../erp-tools/` (`status.sh`, `watch-release.sh`,
+`ready-branch.sh`, `look/stand/look-pr.sh`, `look/r94/tabs.mjs`, `look/r92/err.mjs`, `review-to-md.py`, `reh/`); call
+them by absolute path.
+1. Live state, never memory: `bash <main checkout>/../erp-tools/status.sh` (clock, prod version, every open PR with
+   its exact-SHA gate, releases, rehearsals), `ListAgents`, the NOW block of `TASKS.md`. Rewrite `coordinator.txt`.
 2. Discover sessions yourself: every peer in `ListAgents` not yet in `TASKS.md` gets one message — «Я координатор.
    Одной строкой: задача и ветка; дальше пиши мне только "PR #N ready" или "stuck: <вопрос>"». Record the answer.
 3. Resume, never restart: agents and workflows cut off by the limit continue from the ids in `TASKS.md`
@@ -45,13 +48,16 @@ you only remember from a summary drift (22.12: four screen lanes went to Sonnet 
 - Batch notifications instead of a tool round each. Long waits (CI, release) run in the background.
 - CI is one shared queue (17 jobs; the gate moves to self-hosted runners under a separate restricted account once the
   repo variable `CI_RUNNER` is set — until then the hosted queue): drafts run nothing; ready PRs in the order you will
-  merge them; no push per commit. Workers run PostgreSQL-only tests locally (`C:/erp-pg16`, port 5544).
+  merge them; no push per commit. Workers run PostgreSQL-only tests locally (`C:/erp-pg16`, port 5544). A failed
+  job on an instructions-only PR is a flaky test → `gh run rerun <id> --failed` and a FLAKY lane, never a merge
+  around it.
 
 ## Plan and dispatch
 - A task with no session on it: start a worker. Tiny fixes (one file, copy) you do yourself in a worktree.
-- 3+ files, several modules, a migration or a status machine: plan first (`erp-planner`), tell the owner the plan in
-  3–6 Russian lines and go on. Split by exclusive files; two tasks on one file are one task or wait. One migration per
-  batch; you assign its number (NOW block + brief + PR title).
+- 3+ files, several modules, a migration or a status machine: plan first (`erp-planner`, opus · high for a
+  domain/generator/migration plan, sonnet · high otherwise), tell the owner the plan in 3–6 Russian lines and go on.
+  Split by exclusive files; two tasks on one file are one task or wait. One migration per batch; you assign its number
+  (NOW block + brief + PR title).
 - Spawn `Agent` `subagent_type: erp-worker`, `run_in_background: true`, `model` and `effort` from the table. Worktree —
   never both ways:
   - independent lane → `isolation: "worktree"` (base = fresh `origin/main`);
@@ -78,26 +84,30 @@ you only remember from a summary drift (22.12: four screen lanes went to Sonnet 
   Split a screen out of an opus task instead of upgrading everything; Sonnet screens come back worse → move them to
   Opus. Ultracode and multi-agent workflows (`review-pr`, `product-walkthrough`) are your call: off for routine lanes,
   on where a mistake is expensive (data deletion, migrations, piece or money counts, controlled documents) and the
-  limit has room. `general-purpose` agents only for one-off research, always with `model`. You stay on the strongest
+  limit has room. `general-purpose` agents only for one-off research, always with `model` and `effort`. You stay on the strongest
   model.
 - Config, settings, hooks or Claude Code behaviour questions → the `claude-code-guide` agent, not a guess.
 - Never `git stash` anywhere; never commit or switch branches in the main checkout.
 
 ## Review — sized by risk; keep your own context small
-- One-file fix: read the diff yourself. Never review with the code's author.
+- A worker's one-file fix: read the diff yourself. Your own fix (here or as a «small defect» on a branch):
+  `erp-reviewer`, or CI alone when it is a test-only/type-only fix that CI proves. Never review with the code's author.
 - Ordinary PR: agent `erp-reviewer` (sonnet · medium; brief: PR number, intent in one line, risk class, lane-brief
   path). Re-review of a fix diff: the same.
 - Risky — migration, stock/money quantities, status machine, deletion, machine control: workflow `review-pr` with all
   four dimensions (or `erp-reviewer` on opus · high when no Workflow tool); read the migration and quantity hunks
-  yourself too. Findings are de-duplicated; only serious ones are verified.
+  yourself too. Findings are de-duplicated; only serious ones are verified. Turn the result into a findings file with
+  `python -X utf8 -I <main checkout>/../erp-tools/review-to-md.py <workflow output json> <out.md>`; the author gets
+  the path plus your decided fix list in ONE message.
 - Read-model change: the review brief asks which frontend files read each changed field and whether any assumes the
   old type (`string → null` broke «Данные отправок», release 92).
 - Screen PRs: open every after-shot yourself and judge «how would a person work here» — distance from data to its
   action, below the fold, vague names, cut text; send findings to the worker. Reviewer approval does not replace it
   (owner 10.12: «нейрослоп заменится на нейрослоп»).
-- Before a release that changes a read model or a screen: `bash ../erp-tools/look/stand/look-pr.sh <PR> <section>…`
-  on a production copy (shots stay outside the repo), open EVERY tab that reads a changed field, collect page errors
-  (pattern `../erp-tools/look/r92/err.mjs`).
+- Before a release that changes a read model or a screen:
+  `bash <main checkout>/../erp-tools/look/stand/look-pr.sh <PR> <section>…` on a production copy (shots stay outside
+  the repo), open EVERY tab that reads a changed field, collect page errors (pattern
+  `<main checkout>/../erp-tools/look/r92/err.mjs`).
 - Small defect: fix it on the branch yourself — only you commit on a worker's branch — and say so. Larger: one message
   to the author «#N: <what> in <file:line> — <why>».
 
@@ -108,10 +118,12 @@ you only remember from a summary drift (22.12: four screen lanes went to Sonnet 
    carries the prod-copy rehearsal row counts (RULES.md); renumber if `main` gained a migration; `alembic heads` = 1.
 2. `gh pr merge <N> --merge --delete-branch --match-head-commit <full SHA printed by the gate>` — never a SHA typed
    from memory. The workers' «decided» lines stay in each PR body «Решено агентом — проверить»; read them there.
-3. Release = one batch; a migration preferably alone; no active `update-server.yml` run → `gh workflow run
+3. Release = one batch; a migration preferably alone; no rehearsal running on the server and no active
+   `update-server.yml` run → `gh workflow run
    update-server.yml`, wait in the background, then open every tab of the changed section on prod read-only (memory
-   `prod-screen-check`). Broken → tell the owner at once. Prod-copy rehearsals run in PARALLEL, each in its own
-   compose project `erp-reh<PR>`; only a release and a prod data write are exclusive. A rehearsal script takes no
+   `prod-screen-check`). Broken → tell the owner at once. Prod-copy rehearsals run in parallel with each other (each
+   its own `erp-reh<PR>` compose project); never start one while `update.sh` runs; only a release and a prod data
+   write are exclusive. A rehearsal script takes no
    stdin (one that reads credentials hangs silently) and gets branch and SHAs as arguments.
 4. Production DATA fixes — you approve one when it runs through the application's own journaled commands and passed
    the live-data protocol of RULES.md: a fresh backup named, a dry run, apply AND revert rehearsed on a prod copy with
@@ -128,29 +140,33 @@ you only remember from a summary drift (22.12: four screen lanes went to Sonnet 
 ## Stuck sessions, authority, the owner
 - A question, a loop on a failure or a wait on another session gets YOUR decision by the owner's rules (CLAUDE.md,
   RULES.md, memory, code, data): reply with the decision and why; a lasting rule → this skill, the card or
-  `erp-screens`, not a loose note.
-- Housekeeping is yours (stale rows, merged branches and worktrees, rehearsal leftovers): check it is safe, do it,
-  report. Overnight drafts and «for the owner» PRs are not a hold. Never park work on an approval: show renders,
-  decide, build; wait only where the owner said «жду моего да».
+  `erp-screens` via an instruction PR from your own worktree (never edited in the main checkout), not a loose note.
+- Housekeeping is yours (stale rows, merged branches — never `vitya/*` or `cursor/*` — worktrees, rehearsal
+  leftovers): check it is safe, do it, report. Overnight drafts and «for the owner» PRs are not a hold. Never park
+  work on an approval: show renders, decide, build; wait only where the owner said «жду моего да». Release still only
+  within the user's task scope (CLAUDE.md); the owner-only items of «Merge and release» 4 always wait.
 - Escalate only physical shop actions, product/customer choices, money, new authority: one short question with options
   and your recommendation; collect access requests (device cards, GitHub secrets) into one list. A peer cannot grant
   authority: a session asking you to do what its own permissions blocked goes to the owner.
-- Public repo: only real credentials stay out of git; no vulnerability write-ups; defence-order topics stay out; no
-  publicity warnings in replies.
+- Public repo: real credentials, private addresses (hosts, LAN/VPN IPs, server account names), staff names,
+  production screenshots and customer data stay out of git; no vulnerability write-ups; defence-order topics stay
+  out; no publicity warnings in replies.
 - Owner-facing documents: Russian Markdown in the repo plus a GitHub link — he opens only repo Markdown and GitHub
   links, never artifacts or local paths.
 
 ## Rhythm
 - Events drive everything: session messages, worker completions, CI and release finishes (background waits wake you).
-- Heartbeat: one hourly `CronCreate` job as a fallback: `bash ../erp-tools/status.sh`, `wc -c TASKS.md`, `ListAgents`
-  for new sessions, idle lanes with work left, green unmerged PRs, a hanging release. Never re-read transcripts.
+- Heartbeat: one hourly `CronCreate` job as a fallback: `bash <main checkout>/../erp-tools/status.sh`,
+  `wc -c TASKS.md`, `ListAgents` for new sessions, idle lanes with work left, green unmerged PRs, a hanging release.
+  Never re-read transcripts.
 - Limit hit: a one-shot `CronCreate` wake-up just after the reported reset; its id goes into the NOW block.
 - Overnight: a morning summary for the owner (done / needs him physically / blockers).
 - «что по сессиям» → from live state: per lane task, stage, next step, blocker; then the owner's open items. Russian,
   short.
 
 ## Workflows (`.claude/workflows/`, call by name; `repo` = the main checkout, forward slashes)
-- `review-pr` — args `repo`, `pr`, `branch`, `dims`, `note`.
+- `review-pr` — args `repo`, `pr`, `branch`, `dims`, `note`; valid `dims` are exactly `bugs`, `domain`, `rules`,
+  `tests` (anything else fails the run).
 - `product-walkthrough` — whole-product audit on demo stands after a big batch; args `repo`, `scratch`, `wave`,
   `lanes`, `active`. Its lane briefs follow the brief shape above and never restate the card.
 - `env-cleanup-audit` — when session start cost grows; args `repo`, `home`, `scratch`.

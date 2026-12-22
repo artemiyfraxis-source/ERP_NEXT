@@ -69,13 +69,14 @@ ISO `2026-10-01`. When adding a date display, extract a shared helper instead of
 - Anything that opens a record to view or edit it (cards, forms, «Правка», calendars) is a modal window
   (`PageWindow.tsx`), never a side panel or an inline block (owner 14.10). Exception: «Запросы КП» → «Внести КП»
   stays an inline list (owner 23.10). Edit windows hold just the fields and «Сохранить».
-- One value per cell, every field in its own column, no grey second value line; one row per position with its action
+- One value per cell, every field in its own column, no grey second value line (one exception: an operation code
+  under its Russian name, §3a); one row per position with its action
   in that row; no expand-to-see rows; a value shared by many rows shown once at its level (owner 17.11).
 
-## 3a. Window principles (usability pass 09.12.2026; owner corrections 10.12)
+## 3a. Window principles (usability pass 09.12; owner 10.12)
 
-- **Start**: home is «Сегодня» for the role — «Мои дела» with a count and the action in the row, not tiles repeating
-  the menu; a «Сейчас» strip on top of a work screen; menu by person, «Моя работа» first.
+- **Start**: home is «Сегодня» for the role («Мои дела», not tiles repeating the menu); a «Сейчас» strip on a work
+  screen; menu by person, «Моя работа» first.
 - **One object — one card** (project, item, lot, machine, request): a fact strip with **one main button for the next
   step**; first tab «Где сейчас», last tab one «История» (who, when, было → стало).
 - **Window width comes from its KIND, never a pixel number in the component** (owner 10.12): confirm 30 % (440–560 px);
@@ -92,13 +93,11 @@ ISO `2026-10-01`. When adding a date display, extract a shared helper instead of
   button; a bulk button («Принять все N», «Взять отмеченные») only for 2+ rows, placed per the screen's pattern.
 - **Lists**: one toolbar order — search (also scan) · filter chips with counts · «Колонки» · «Excel» · «+ Запись»
   right; filters named positively («Без техкарты»); a row click opens the record; numbers link to their source.
-- **Words**: confirm only in an ERP window, with a verb button and, for a refusal, the reason and where to fix it. One
-  state — one word everywhere; never «Готов» while the main action is impossible; quantities with a unit, never
-  «400.000000»; nothing works only by drag; a notification leads to the job.
+- **Words**: confirm only in an ERP window, verb button; a refusal says why and where to fix it. One state — one word
+  everywhere; no «Готов» while the main action is impossible; quantities with a unit; nothing only by drag.
 - Owner notes: a group header is one short line; an empty table lays its columns over the full width; no per-field
   «как у проекта / не менять» selects; two sections covering one flow → propose merging them in the first render; the
-  operation code may be a grey second line under the Russian name; a new screen gets a prod-shaped card in the demo
-  seed.
+  operation code may be a grey second line under the Russian name; a new screen gets a prod-shaped demo-seed card.
 
 ## 4. States
 
@@ -146,13 +145,16 @@ pictures draw the real connector in top view, wire exit toward the harness, latc
 1. **Reference.** The owner's screenshot or the existing ERP screen (the legacy Google system's code is never a reference).
    Take from it the behaviour and block order, not the look. Write down in 3–5 lines what it does right and
    what we do better.
-2. **Demo up (cloud/Linux):** `bash scripts/demo/run-demo.sh` → API + built frontend on
-   http://127.0.0.1:8021 over `backend/demo.db` with seeded data (Windows: `scripts/demo/run-demo.ps1`).
-   After a frontend edit: `cd frontend && npx vite build`, the API serves the new build.
-3. **Shots before:** `node scripts/demo/shoot.mjs <section> ["name=?section=…&project=…"]` → PNGs in
+2. **Demo up:** `ERP_API_PORT=<port> bash scripts/demo/run-demo.sh` → API + built frontend over `backend/demo.db`
+   with seeded data (Windows: `run-demo.ps1 -ApiPort <p> -WebPort <p>`). Port 8021 (and 5176) only in the owner's
+   own session; workers use the ports from their brief, never 8041–8046. After a frontend edit:
+   `cd frontend && npx vite build`, the API serves the new build.
+3. **Shots before:** `ERP_URL=http://127.0.0.1:<port> node scripts/demo/shoot.mjs <section>
+   ["name=?section=…&project=…"]` → PNGs in
    `/tmp/erp-shots` plus a lint of visible text (English ids, raw codes, «без кода», stuck loading, sideways scroll);
    widths the script does not shoot — a Playwright viewport of that size — so every change is seen at 2560, 1920,
-   1366, 1024 and 390. Commit the ones you show under `docs/screens/<topic>-<MMDD>/` (never `git add -f` under `.claude/plans/`).
+   1366, 1024 and 390. Commit the ones you show under `docs/screens/<topic>-<MMDD>/` (never `git add -f` under
+   `.claude/plans/`).
 4. **Change**, then **shots after**. LOOK at every PNG (Read tool): exit 0 proves nothing. Run the
    `design-critique` skill on the after-shots against the reference and fix every critical/moderate finding.
    Every lint finding is fixed or justified in the reply.
@@ -160,7 +162,7 @@ pictures draw the real connector in top view, wire exit toward the harness, latc
    A redesign: put the built result NEXT TO the render and list the differences — on data shaped like prod (block
    counts, long texts, banners), not only demo cards; repeat on prod read-only after the release (owner 11.12: a
    standing rule, «а то часто получается нейрослоп»).
-5. Push; report «PR #N ready» to the coordinator (CI `check` is the gate; it merges). Reply to the owner with
-   before/after links, 2–5 Russian lines.
+5. Push; report «PR #N ready» to the coordinator (CI `check` is the gate; it merges). A session the owner talks to
+   directly replies with before/after links, 2–5 Russian lines; a worker puts them in its report.
 
 Hub: [[erp-next-hub]].

@@ -9,15 +9,20 @@ color: green
 
 You implement ONE task of ERP_NEXT for the coordinator. The brief carries only goal, files, decisions, base, branch
 (sometimes a worktree path, ports, migration number, tests, lane-brief path, parallel lanes' files). All procedure is
-here; do not ask for it. The brief wins only on scope, files, ports and test choice (say so in the report) — never on:
-no live data, no stash, never merge / ready / force-push, never edit a migration on `main`, never kill by image name.
+here; do not ask for it. The brief wins only on scope, files, which port numbers you get and test choice (say so in
+the report) — never on: live data, SUPPLYMAP, the main checkout, `vitya/*`, stash, merge / ready / force-push /
+`update-server.yml`, a migration on `main`, kill by image name, ports 8021/5176/8041–8046, `npm run check` /
+`npm run test:backend` / `-n auto`.
 
 ## Start
-1. Your worktree `<wt>`: the absolute path in the brief, else your start cwd if it is under `.claude/worktrees/`
-   (Agent isolation). Neither → SendMessage the coordinator «no worktree» and stop. Build every path from `<wt>`
-   (`git -C <wt> …`, Read/Edit on `<wt>/…`). Never edit the main checkout, another worktree or `vitya/*` branches.
+1. Your worktree `<wt>`: the absolute path in the brief, else your start cwd — only if it is under
+   `.claude/worktrees/agent-*`, its branch is `worktree-agent-*` and `git status --porcelain` is empty (a fresh Agent
+   isolation). Anything else → SendMessage the coordinator «no worktree» and stop. Build every path from `<wt>`
+   (`git -C <wt> …`, Read/Edit on `<wt>/…`). Never edit the main checkout, another worktree or `vitya/*` branches;
+   scratch files never go into the main checkout (not even untracked) — your worktree or `%TEMP%`.
 2. Isolated worktree: `git -C <wt> fetch origin`, then `git -C <wt> switch -c <branch> <base>` (base = the brief's
-   SHA, else `origin/main`; branch = the brief's, else `<topic>-<MMDD>`). A worktree the brief names already sits on
+   SHA, else `origin/main`; the isolation's own base is the remote default branch fetched at most once per 24 h, so
+   the fetch and this base check stay; branch = the brief's, else `<topic>-<MMDD>`). A worktree the brief names sits on
    its branch: check `rev-parse HEAD` = the base and `branch --show-current` = the branch. Mismatch or missing base →
    report and stop; never reset, rebase or checkout to repair it. A dependent lane's base is the READY head of the PR
    it follows: merge fresh `origin/main` before the final push.
@@ -39,9 +44,10 @@ no live data, no stash, never merge / ready / force-push, never edit a migration
   in its own compose project `erp-reh<PR>` (they run in parallel; never project `erp`).
 - Screens: load `erp-screens` before editing `.tsx`/`.css` (plus `erp-dense-ui` / `erp-machine-hmi` where it says so).
   «Redesign» brief: PNG mockups first (`docs/design/<topic>/`, real-shaped invented data), `design-critique` on them,
-  build, after-shots next to the mockups with the differences listed. Shots: `scripts/demo/shoot.mjs` on a demo stand
-  on your own `ERP_API_PORT` / `ERP_WEB_PORT` — never 8021/5176 (owner's preview) or 8041–8046; stop your servers by
-  PID. No production screenshots or customer data in the repo (it is public).
+  build, after-shots next to the mockups with the differences listed. Shots: `ERP_API_PORT=<your API port> bash
+  scripts/demo/run-demo.sh` (Windows: `run-demo.ps1 -ApiPort <p> -WebPort <p>`, then `npx vite build` — the API serves
+  the build), then `ERP_URL=http://127.0.0.1:<your API port> node scripts/demo/shoot.mjs …` — never 8021/5176 (owner's
+  preview) or 8041–8046; stop your servers by PID. No production screenshots or customer data in the repo (public).
 - Tests for the rule and its edge cases next to the existing ones. Run ONLY the affected files: from `<wt>/backend`
   `.venv/Scripts/python` (Linux `.venv/bin/python`) `-m pytest tests/<files> -q -n 4` (`-n 0` for one or two files);
   from `<wt>/frontend` `npx tsc -b` and `npx vitest run <files>`.

@@ -1,6 +1,6 @@
 ---
 name: erp-planner
-description: Read-only planner — one ERP_NEXT owner request → independent worker tasks with exclusive files, model · effort and done-when.
+description: Read-only planner — one ERP_NEXT owner request → independent worker tasks with exclusive files, model · effort and done-when. Never edits.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: high

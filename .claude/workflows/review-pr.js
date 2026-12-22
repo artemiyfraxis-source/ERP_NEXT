@@ -2,7 +2,7 @@ export const meta = {
   name: 'review-pr',
   description: 'Independent review of one ERP_NEXT pull request by dimension; serious findings are de-duplicated and adversarially checked',
   phases: [
-    { title: 'Review', detail: 'one reviewer per requested dimension reads the diff at the PR head (sonnet; opus for domain)' },
+    { title: 'Review', detail: 'one reviewer per requested dimension reads the diff at the PR head (bugs and domain on opus, rules and tests on sonnet)' },
     { title: 'Verify', detail: 'a skeptic tries to refute each serious finding (nits are passed through)', model: 'opus' },
   ],
 }
@@ -10,13 +10,14 @@ export const meta = {
 // Coordinator's PR review for RISKY PRs (erp-coordinator skill «Review»): all four dimensions (default) for machine
 //   control, stock/money quantities, migrations, status machines, deletions. Ordinary PRs go to the erp-reviewer agent
 //   (sonnet · medium); a one-file fix — no review agent, the coordinator reads the diff itself.
-// Models match the coordinator's table: dimension reviewers on sonnet, the domain dimension on opus, verifiers on opus.
+// Models match the coordinator's table: dimension reviewers — bugs and domain on opus, rules and tests on sonnet;
+//   verifiers on opus.
 // Findings of all dimensions are de-duplicated; only serious ones (not nits) go to an opus skeptic.
 // args:
 //   repo   (required) absolute path of the main checkout, forward slashes, e.g. 'C:/…/ERP_NEXT'
 //   pr     (required) PR number
 //   branch (required) PR head branch name
-//   dims   optional subset of ['bugs','domain','rules','tests']
+//   dims   optional subset of exactly ['bugs','domain','rules','tests'] — any other name fails the run
 //   note   optional one-line intent of the change, appended to every reviewer prompt
 const PR = args.pr
 const BRANCH = args.branch
@@ -25,7 +26,7 @@ const REPO = args.repo
 if (!REPO || !PR || !BRANCH) throw new Error('review-pr needs args.repo, args.pr and args.branch')
 
 const READ = [
-  'How to read (all read-only): gh pr view ' + PR + ' --json title,body,files,headRefOid,baseRefName ; gh pr diff ' + PR + ' ; git -C "' + REPO + '" fetch origin ' + BRANCH + ' ; a full file at the PR head: git -C "' + REPO + '" show origin/' + BRANCH + ':<path> ; the base version: git -C "' + REPO + '" show origin/main:<path> ; search at the head: git -C "' + REPO + '" grep -n <pattern> origin/' + BRANCH + ' -- <paths>.',
+  'How to read (all read-only): gh pr view ' + PR + ' --json title,body,files,headRefOid,baseRefName ; gh pr diff ' + PR + ' ; git -C "' + REPO + '" fetch origin ' + BRANCH + ' ; a full file at the PR head: git -C "' + REPO + '" show origin/' + BRANCH + ':<path> ; the base branch is baseRefName from gh pr view (usually main): git -C "' + REPO + '" fetch origin <baseRefName> ; the base version: git -C "' + REPO + '" show origin/<baseRefName>:<path> ; the change itself: git -C "' + REPO + '" diff origin/<baseRefName>...origin/' + BRANCH + ' — a stacked PR (base is not main) is reviewed only on that diff, never on the base PR\'s changes ; search at the head: git -C "' + REPO + '" grep -n <pattern> origin/' + BRANCH + ' -- <paths>.',
   'Hard limits: READ-ONLY. No edits, no checkout, no commits, no pushes, no PR comments or reviews on GitHub, no production access, no test suites, no delegation to other agents. Be economical: read what the change touches, not the whole repository.',
   'Project memory notes: ' + REPO + '/.claude/knowledge/memory (index MEMORY.md) — open only the notes the change touches.',
 ].join('\n')
@@ -38,7 +39,7 @@ const BASE = [
 ].join('\n')
 
 const DIMENSIONS = [
-  { key: 'bugs', model: 'sonnet', prompt: 'Your dimension — correctness: logic errors; edge cases (empty, zero, None, duplicates, double submit, concurrency, time zones, the Russian decimal comma); error handling; state machines; the contract between backend and frontend; PowerShell agent logic where present (loops, backoff, timeouts, the version and self-update path).' },
+  { key: 'bugs', model: 'opus', prompt: 'Your dimension — correctness: logic errors; edge cases (empty, zero, None, duplicates, double submit, concurrency, time zones, the Russian decimal comma); error handling; state machines; the contract between backend and frontend; PowerShell agent logic where present (loops, backoff, timeouts, the version and self-update path).' },
   { key: 'domain', model: 'opus', prompt: 'Your dimension — domain invariants and data safety: stock and quantities are conserved; statuses cannot reach impossible states; constraints instead of rollbacks (CHECK, UNIQUE, FK, version checks); migrations (never edit a merged one, a single head, NOT VALID for legacy rows, a symmetrical downgrade, an honest DESTRUCTIVE flag); nothing writes to production or to live Google data; the measurement and acceptance rules of the СТО standards and of the memory notes where the change touches them (coax-vswr-acceptance, vswr-norm-rounding, si-applicability-limit, vna-measurement-setup, flexible-stages-while-testing, portion-issue-1to1); a measured value is never invented. For code that commands shop machines: what is written to the machine, in which unit and order, what happens on a lost link, a repeated click, a stale screen, a second operator.' },
   { key: 'rules', model: 'sonnet', prompt: 'Your dimension — project rules: interface text in Russian with no raw type codes or English identifiers; the screens rules when .tsx or .css changed (load the erp-screens skill, and erp-machine-hmi for machine cards: cards and forms as modal windows, a visible date on anything that plans, dense tables, one value per column, before/after screenshots committed); line endings — the repository is byte-exact («* -text») and LF is the standard: flag any changed text file whose line endings changed or became mixed; commit and PR texts in Russian with no Co-Authored-By and no «Generated with»; the PR body says what changed, the module, migration yes or no, how to verify; one coherent slice; no secrets and no private addresses (the repository is public); module boundaries per ARCHITECTURE.md and docs/architecture/<module>.md; nothing of the second developer touched (vitya/*, .claude/team/vitya/).' },
   { key: 'tests', model: 'sonnet', prompt: 'Your dimension — tests and CI: does every new behaviour and every fixed bug have a test that would fail without the change; assertions weakened or deleted; flakiness (timers, focus, unawaited promises, order dependence, real time or dates); for PowerShell agent code — Pester coverage. Also read CI on the head SHA (gh pr view ' + PR + ' --json statusCheckRollup,headRefOid): name every job that is not SUCCESS and, from its log, the failing test.' },

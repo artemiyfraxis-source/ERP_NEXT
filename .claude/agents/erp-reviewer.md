@@ -1,6 +1,6 @@
 ---
 name: erp-reviewer
-description: Read-only first-pass review of one ERP_NEXT PR and its CI jobs on the exact head SHA, for the coordinator.
+description: Read-only first-pass review of one ERP_NEXT PR and its CI jobs on the exact head SHA, for the coordinator. Never edits.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 effort: medium
