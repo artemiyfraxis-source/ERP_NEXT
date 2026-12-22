@@ -1,0 +1,22 @@
+# HTTPS on the server's LAN address: a second Caddy in its own project next to the production stack (project `erp`).
+# Run only through deploy/lan.sh: it reads ERP_LAN_BIND / ERP_LAN_NAME from config/.env. Without them nothing starts.
+# Why not in docker-compose.yml: update.sh rolls a release back when its `up -d` fails, and a container whose address or
+# certificate is not there yet does not start (README.md «HTTPS в сети цеха»).
+name: erp-lan
+
+services:
+  caddy-lan:   # not `caddy`: on the shared network that name belongs to the main one
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["${ERP_LAN_BIND:?set ERP_LAN_BIND in config/.env}:443:443"]
+    environment:
+      ERP_LAN_NAME: ${ERP_LAN_NAME:?set ERP_LAN_NAME in config/.env}
+    volumes:
+      - ./Caddyfile.lan:/etc/caddy/Caddyfile:ro
+      # The directory, not the two files: a renewed file is a new inode, a file mount would stay on the old one.
+      - ${ERP_HOME:-/opt/erp}/config/lan-tls:/certs:ro
+      - ${ERP_HOME:-/opt/erp}/status:/srv/status:ro
+    networks: [erp]
+
+networks:
+  erp: { name: erp_default, external: true }
