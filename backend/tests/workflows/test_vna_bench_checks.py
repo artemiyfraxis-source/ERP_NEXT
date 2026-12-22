@@ -12,7 +12,7 @@ from app.modules.production import vna_bench as bench
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfInterfaceRow
 from app.modules.production.rf_interfaces import RfInterface
-from app.modules.production.vna_check_infrastructure import VnaCheckRow
+from app.modules.production.vna_check_infrastructure import VnaCheckAnnulmentRow, VnaCheckRow
 from app.modules.production.vna_port_adapters import PortPlane
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
 from app.workflows import vna_bench_checks as checks
@@ -412,6 +412,25 @@ def test_a_failed_check_stops_the_measurements_until_the_repeat_is_over(measurin
     assert [passed for passed, _note in journal(measuring)] == [False, True]   # both decisions stay
     measuring["stub"].connected = None
     measure(measuring, state(measuring))
+
+
+def test_an_annulled_failure_lets_the_bench_measure_and_the_check_still_reads_failed(measuring):
+    """The way out of a stop no repeat can lift (0270). The command is C4's; here is what the bench makes of its row."""
+    begin(measuring)
+    press(measuring, wrong={"thru"})
+    assert measure(measuring, state(measuring), expect=409)["detail"]["code"] == "control_failed"
+    with measuring["sessions"]() as session:
+        failed = session.scalars(select(VnaCheckRow).where(VnaCheckRow.kind == "kit_standards")).one()
+        session.add(VnaCheckAnnulmentRow(
+            check_id=failed.id, instrument_id=failed.instrument_id, kind=failed.kind, annulled_at=measuring["clock"].now,
+            annulled_by=session.scalars(select(VnaSessionRow.operator_id)).one(), annulled_by_name="Руководитель",
+            reason="предел перемычки не учитывал её потерь"))
+        session.commit()
+    view = state(measuring)
+    assert [due["status"] for due in view["due"]] == ["due", "due"]   # as if no check had been made yet: warns, stops nothing
+    assert check_of(measuring)["status"] == "failed" and [passed for passed, _note in journal(measuring)] == [False]
+    measuring["stub"].connected = None
+    measure(measuring, view)
 
 
 def test_a_repeat_that_fails_too_leaves_the_check_failed(monthly):
