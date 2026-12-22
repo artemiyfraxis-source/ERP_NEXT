@@ -462,7 +462,7 @@ it("measures a ready adapter with the chosen chain", async () => {
   render(<VnaBench canEdit />);
   await findObject("СИ.035");
   fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));
-  await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 3, si035));
+  await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 3, si035, plan));
 });
 
 it("opens a КБ session on its ETK band for the item from the ОТК link", async () => {
@@ -536,7 +536,7 @@ it("asks a legacy adapter series on the border (before 04.12.2026) for connectio
   expect(within(screen.getByRole("table", { name: "Подключения" })).getByText("Годен")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Перемерить" })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Измерить: 2 из 3" }));
-  await waitFor(() => expect(next).toHaveBeenCalledWith("s1", "i1", 3));
+  await waitFor(() => expect(next).toHaveBeenCalledWith("s1", "i1", 3, plan));
 });
 
 it("asks a legacy КБ on the border (before 04.12.2026) to be re-measured, turned by 120°", () => {
@@ -631,7 +631,7 @@ it("offers «Повторить» when a harmless step lost its answer — the c
   expect(await screen.findByText(/Ответ ВАЦ потерян — повторите шаг/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Восстановить" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
-  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", expect.any(Number)));
+  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", expect.any(Number), null));
   expect(abort).not.toHaveBeenCalled();
 });
 
@@ -863,7 +863,7 @@ it("measures the same object again after a final verdict, with its chain", async
   expect(measure).not.toHaveBeenCalled();
   fireEvent.change(within(form).getByLabelText("Причина повторного измерения"), { target: { value: " загрязнение соединителей " } });
   fireEvent.click(go);
-  await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 3, si035, "загрязнение соединителей"));
+  await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 3, si035, plan, "загрязнение соединителей"));
   await waitFor(() => expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument());
 });
 
@@ -1161,5 +1161,5 @@ it("opens the reason form on the server's «only with a reason» refusal and kee
     .toHaveValue("не тот переход");
   fireEvent.click(screen.getByRole("button", { name: "Измерить заново" }));
   await waitFor(() => expect(measure).toHaveBeenLastCalledWith("s1", 3, expect.objectContaining({ instrument_id: target.instrument_id }),
-    "не тот переход"));
+    expect.objectContaining({ refusal: null }), "не тот переход"));
 });

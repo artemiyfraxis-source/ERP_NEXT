@@ -4,7 +4,7 @@ import { formatMoment, formatNumber } from "./format";
 import { connectionPrompt } from "./VnaBench";
 import { CalibrationProgress, VerdictBoard } from "./VnaWizard";
 import { qualityApi, type QcVnaSessionInfo } from "./qualityApi";
-import { REFUSAL_FALLBACK, refusalText, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
+import { REFUSAL_FALLBACK, chainChanged, refusalText, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { benchItem, benchMainAction, benchTargetKey } from "./vnaBenchWorkflow";
 
@@ -54,6 +54,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
   const [benchTarget, setBenchTarget] = useState<VnaBenchTarget | null>(null);
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
   const [tick, setTick] = useState(0);
+  const [planTick, setPlanTick] = useState(0);
   // «Измерить заново» (СТО ФРАК-002 п. 12.4.1, 0258): причина контролёра — та же форма, что на пульте ВАЦ.
   const [remeasureAsked, setRemeasureAsked] = useState(false);
   const [remeasureReason, setRemeasureReason] = useState("");
@@ -107,6 +108,8 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
       setError((detail && typeof detail.code === "string"
         ? refusalText({ code: detail.code, message: typeof detail.message === "string" ? detail.message : "" })
         : failureText(reason, "")) || REFUSAL_FALLBACK);
+      // Цепочка плана изменилась: замер не начат, план читается заново — повторяет оператор.
+      if (chainChanged(reason)) setPlanTick((value) => value + 1);
       setTick((value) => value + 1);
     } finally {
       setBusy("");
@@ -149,9 +152,9 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
   useEffect(() => {
     if (!session || !benchTarget || !ours) return;
     let live = true;
-    vnaBenchApi.plan(session.id, benchTarget).then((next) => { if (live) setPlan(next); }).catch(() => { if (live) setPlan(null); });
+    vnaBenchApi.plan(session.id, benchTarget).then((next) => { if (live) setPlan(next); }).catch((reason) => { if (live) { setPlan(null); setError(failureText(reason, "Не удалось составить план замера")); } });
     return () => { live = false; };
-  }, [session?.id, benchTarget, ours, state?.calibration.valid]);
+  }, [session?.id, benchTarget, ours, state?.calibration.valid, planTick]);
 
   const item = ours ? benchItem(session, benchTarget) : null;
   useEffect(() => {
@@ -177,17 +180,17 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     else if (action.kind === "step") void act("calibration", () => vnaBenchApi.runStep(session.id, session.version, "calibration"));
     else if (action.kind === "measure" && benchTarget && action.label === "Измерить заново") setRemeasureAsked(true);
     else if (action.kind === "measure" && benchTarget) void act("measure", async () => {
-      try { return await vnaBenchApi.measure(session.id, session.version, benchTarget); }
+      try { return await vnaBenchApi.measure(session.id, session.version, benchTarget, plan); }
       catch (reason) { if (isRemeasureRefusal(reason)) setRemeasureAsked(true); throw reason; }   // изделие уже измерено
     });
-    else if (action.kind === "connection" && item) void act("connection", () => vnaBenchApi.nextConnection(session.id, item.id, item.version));
+    else if (action.kind === "connection" && item) void act("connection", () => vnaBenchApi.nextConnection(session.id, item.id, item.version, plan));
   };
   const remeasure = () => {
-    if (!session || !benchTarget || !remeasureReason.trim()) return;
+    if (!session || !benchTarget || !plan || !remeasureReason.trim()) return;
     const reason = remeasureReason.trim();
     // Отказ оставляет форму и текст; принятый замер закрывает форму.
     void act("measure", async () => {
-      const next = await vnaBenchApi.measure(session.id, session.version, benchTarget, reason);
+      const next = await vnaBenchApi.measure(session.id, session.version, benchTarget, plan, reason);
       setRemeasureAsked(false); setRemeasureReason("");
       return next;
     });
@@ -235,10 +238,10 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
       {(!session || !ours || action.kind === "open") && <button type="button" className="primary qc-vna-prepare" disabled={Boolean(busy) || notReady || commandBusy} onClick={prepare}>
         {busy === "open" ? "Настраиваем…" : ours && action.kind === "open" ? "Перенастроить ВАЦ под задание и откалибровать заново" : "Настроить ВАЦ под задание"}</button>}
       {session && ours && remeasureAsked && benchTarget && <RemeasureReasonForm reason={remeasureReason} onReason={setRemeasureReason}
-        busy={Boolean(busy)} disabled={notReady || commandBusy} onSubmit={remeasure}
+        busy={Boolean(busy)} disabled={notReady || commandBusy || !plan} onSubmit={remeasure}
         onCancel={() => { setRemeasureAsked(false); setRemeasureReason(""); }} />}
       {session && ours && action.kind !== "open" && !remeasureAsked && <button type="button" className="primary small"
-        disabled={Boolean(busy) || commandBusy || action.kind === "wait" || (action.kind === "measure" && !benchTarget) || notReady}
+        disabled={Boolean(busy) || commandBusy || action.kind === "wait" || ((action.kind === "measure" || action.kind === "connection") && (!benchTarget || !plan)) || notReady}
         title={action.reason} onClick={run}>{busy && busy !== "close" ? "Выполняется…" : actionLabel}</button>}
       {session && session.owned !== false && <button type="button" className="secondary small" disabled={Boolean(busy) || commandBusy}
         onClick={close}>{busy === "close" ? "Закрываем…" : "Закрыть сеанс"}</button>}

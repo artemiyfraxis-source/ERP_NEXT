@@ -48,7 +48,7 @@ it("asks the reason before «Измерить заново» and sends it with t
   const form = await screen.findByRole("form", { name: "Повторное измерение" });
   fireEvent.click(within(form).getByRole("button", { name: "Загрязнение" }));
   fireEvent.click(within(form).getByRole("button", { name: "Измерить заново" }));
-  await waitFor(() => expect(measure).toHaveBeenCalledWith("bench-1", 2, target, "Загрязнение соединителей"));
+  await waitFor(() => expect(measure).toHaveBeenCalledWith("bench-1", 2, target, plan, "Загрязнение соединителей"));
   await waitFor(() => expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument());
 });
 
@@ -68,5 +68,22 @@ it("opens the reason form on the server's «only with a reason» refusal and kee
   expect(within(await screen.findByRole("form", { name: "Повторное измерение" })).getByLabelText("Причина повторного измерения"))
     .toHaveValue("не тот переход");
   fireEvent.click(screen.getByRole("button", { name: "Измерить заново" }));
-  await waitFor(() => expect(measure).toHaveBeenLastCalledWith("bench-1", 2, target, "не тот переход"));
+  await waitFor(() => expect(measure).toHaveBeenLastCalledWith("bench-1", 2, target, plan, "не тот переход"));
+});
+
+it("a chain changed since the plan: the server's sentence, a new plan, and no repeat by itself (VNA-T4c)", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench([]));
+  const planned = vi.mocked(vnaBenchApi.plan).mockResolvedValueOnce({ ...plan, chain_token: "old" }).mockResolvedValue({ ...plan, chain_token: "new" });
+  const text = "Состав переходов изменился после показа плана: порт 1: СИ.050 → СИ.055";
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockRejectedValueOnce(new ApiError(text, 409, { code: "chain_changed", message: text })).mockResolvedValue(bench([done()]));
+  open();
+  const button = await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(await screen.findByText(text)).toBeInTheDocument();
+  await waitFor(() => expect(planned).toHaveBeenCalledTimes(2));
+  expect(measure).toHaveBeenCalledExactlyOnceWith("bench-1", 2, target, expect.objectContaining({ chain_token: "old" }));
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(measure).toHaveBeenLastCalledWith("bench-1", 2, target, expect.objectContaining({ chain_token: "new" })));
 });

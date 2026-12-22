@@ -20,6 +20,7 @@ import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
+  chainChanged,
   type ArinstBenchState,
   type ArinstKit,
   type ArinstOptions,
@@ -501,6 +502,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
   const stateRequest = useRef<Promise<VnaBenchState> | null>(null);
   const operationPending = useRef(false);
   const stateGeneration = useRef(0);
+  // Последний показанный план каждого изделия сеанса: «Повторить» потерянную развёртку уходит с его отпечатком цепочки.
+  const seenPlans = useRef(new Map<string, VnaBenchPlan>());
 
   useEffect(() => {
     let active = true;
@@ -533,6 +536,11 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     return (detail && typeof detail.code === "string"
       ? refusalText({ code: detail.code, message: typeof detail.message === "string" ? detail.message : "" })
       : failureText(reason, "")) || REFUSAL_FALLBACK;
+  };
+  /** «Повторить» потерянный шаг: если цепочка изделия с тех пор изменилась, сервер откажет и назовёт чем — текст в баннере. */
+  const retryLost = (open: VnaBenchSession) => {
+    const last = open.items.at(-1);
+    return act("retry", () => vnaBenchApi.retry(open.id, open.version, last ? seenPlans.current.get(seenKey(open.id, last.target)) ?? null : null));
   };
   const act: Act = async (key, operation) => {
     if (operationPending.current) return;
@@ -644,6 +652,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       loadError={loadError}
       openChecks={session && canAct ? () => setPanel("checks") : undefined}
       abort={session?.command && canRecover && session.state !== "aborting" ? abortCommand : undefined} abortBusy={Boolean(busy)}
+      onPlan={(target, plan) => { if (session) seenPlans.current.set(seenKey(session.id, target), plan); }}
       visible header={(strip) => <>
     {head}
     {strip}
@@ -696,7 +705,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
         : "Ответ ВАЦ потерян — восстановите сеанс: прибор остановится и вернёт настройки оператора, результат текущего шага не сохранится."}
         {session.error ? ` Причина: ${session.error}` : ""}</span>
       {canRecover && session.can_retry && <button type="button" className="primary small" disabled={Boolean(busy)}
-        onClick={() => void act("retry", () => vnaBenchApi.retry(session.id, session.version))}>
+        onClick={() => void retryLost(session)}>
         {busy === "retry" ? "Повторяем…" : "Повторить"}</button>}
       {canRecover && <button type="button" className={session.can_retry ? "secondary small" : "primary small"} disabled={Boolean(busy)}
         onClick={() => void act("recover", () => vnaBenchApi.abort(session.id, session.version))}>
@@ -736,6 +745,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     {panel === "method" && <VnaMethodWindow close={closePanel} />}
   </section>;
 }
+
+const seenKey = (sessionId: string, target: VnaBenchTarget) => `${sessionId}:${benchTargetKey(target)}`;
 
 function temperatureText(state: VnaBenchState): string {
   const t = state.device.temperatures;
@@ -877,12 +888,14 @@ const fixtureSummary = (target: Extract<VnaBenchTarget, { kind: "instrument" }>)
 };
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
 function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
-  openChecks, abort, abortBusy = false }: {
+  openChecks, abort, abortBusy = false, onPlan }: {
   linkedNumber?: string; state: VnaBenchState; header: (strip: ReactNode) => ReactNode; visible: boolean; loadError?: string;
   /** «Пора проверить ВАЦ — проверить» в строке состояния. */
   openChecks?: () => void;
   /** «Прервать» идущий замер — в строке действия (VNA-T1b), без второй серой полосы; abortBusy — идёт другое действие окна. */
   abort?: () => void; abortBusy?: boolean;
+  /** Каждый показанный план: для «Повторить» потерянную развёртку. */
+  onPlan?: (target: VnaBenchTarget, plan: VnaBenchPlan) => void;
   freshReadings: boolean;
   session: VnaBenchSession | null; calibrationValid: boolean; canEdit: boolean; busy: boolean; blockedStart: boolean; act: Act;
   open: (input?: VnaBenchSessionInput) => Promise<void>;
@@ -910,6 +923,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [choice, setChoice] = useState<ConfigMode | null>(() => linkedNumber ? "otk"
     : session?.items.at(-1) ? modeOf(session.items.at(-1)!.target) : null);
   const [passportError, setPassportError] = useState("");
+  // Замер не начат: сервер назвал, что в цепочке изменилось с тех пор, как план показан.
+  const [chainNotice, setChainNotice] = useState("");
   // «Заводской №» своей сборки для следующего замера (владелец 17.12.2026): как набран; после перезагрузки — номер последней.
   const [adhocNumber, setAdhocNumber] = useState(() => {
     const last = session?.items.at(-1)?.target;
@@ -956,7 +971,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
           return;
         }
       }
-      setPlan(result); setPlanSession(sessionId);
+      setPlan(result); setPlanSession(sessionId); onPlan?.(next, result);
       // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы.
       if (!result.refusal && ready && canEdit && !busy && live && live.owned !== false)
         void act("preview", () => vnaBenchApi.preview(live.id, live.version, next));
@@ -967,7 +982,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 
   async function pick(chosen: VnaBenchTarget | null, autoOpen = false) {
     const next = chosen && withoutPorts(chosen);
-    setFmaxText(""); setFmaxError("");
+    setFmaxText(""); setFmaxError(""); setChainNotice("");
     // Причина «Измерить заново» живёт, пока объект тот же (обновление состояния, отказ сервера); другой объект — с чистого листа.
     if (!next || !target || benchTargetKey(next) !== benchTargetKey(target)) { setRemeasureAsked(false); setRemeasureReason(""); }
     if (!next) { planRequest.current += 1; setTarget(null); setPlan(null); return; }
@@ -1037,6 +1052,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     let refused: StandRefusal | null = null;
     let after: VnaBenchState | null = null;
     let sent = false;
+    setChainNotice("");
     await act("stand", async () => {
       sent = true;
       try { after = await vnaBenchApi.stand(session.id, session.version, port, links); }
@@ -1055,6 +1071,29 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       await loadPlan(next, shown);
     }
     return refusal;
+  }
+  /** Замер по плану, который видит оператор. Цепочка с тех пор изменилась — замера нет: план и стенд читаются заново, а
+   *  повторяет оператор, когда посмотрит, что теперь стоит. */
+  async function capture(key: string, operation: () => Promise<VnaBenchState>) {
+    let changed = "";
+    let after: VnaBenchState | null = null;
+    setChainNotice("");
+    await act(key, async () => {
+      try { return await operation(); }
+      catch (reason) {
+        changed = chainChanged(reason);
+        if (!changed) throw reason;
+        after = await vnaBenchApi.state();
+        return after;
+      }
+    });
+    if (!changed) return;
+    setChainNotice(changed);
+    if (!target) return;
+    // Подбор переходов СИ живёт в цели — его тоже спрашиваем заново; ручную цепочку своей сборки оператор выбирал сам.
+    const next = target.kind === "instrument" && after ? followStand(target, after) : target;
+    if (next !== target) { setSuggested(null); setTarget(next); }
+    await loadPlan(next, after ?? undefined);
   }
   /** Переход по номеру или скану: ищет сервер; годится ли он порту — тоже решает сервер при записи стенда. */
   async function findAdapter(text: string): Promise<{ id: string } | string> {
@@ -1145,12 +1184,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     else if (action.kind === "measure" && target) {
       const sent = confirmed(numbered(target));
       if (!sent) return;
-      await act("measure", async () => {
-      try { return await vnaBenchApi.measure(session.id, session.version, sent); }
+      await capture("measure", async () => {
+      try { return await vnaBenchApi.measure(session.id, session.version, sent, plan); }
       catch (reason) { if (isRemeasureRefusal(reason)) setRemeasureAsked(true); throw reason; }
       });
     }
-    else if (action.kind === "connection" && item) await act("connection", () => vnaBenchApi.nextConnection(session.id, item.id, item.version));
+    else if (action.kind === "connection" && item) await capture("connection", () => vnaBenchApi.nextConnection(session.id, item.id, item.version, plan));
     else if (action.kind === "record" && item) await act("record", () => vnaBenchApi.record(session.id, item.id, item.version));
   }
 
@@ -1297,7 +1336,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   /** КБ, у изделия которой замер уже записан: «Измерить» — это повторное измерение. */
   const kbOnRecord = () => action.kind === "measure" && target?.kind === "assembly" && Boolean(serialLatest) && !item;
   function remeasureForm(): ReactNode {
-    return <RemeasureReasonForm reason={remeasureReason} onReason={setRemeasureReason} busy={Boolean(busy)} disabled={blockedStart}
+    return <RemeasureReasonForm reason={remeasureReason} onReason={setRemeasureReason} busy={Boolean(busy)} disabled={blockedStart || !plan}
       onSubmit={() => void remeasureWithReason()} onCancel={() => {
         const keep = remeasureAsked;
         setRemeasureAsked(false); setRemeasureReason("");
@@ -1305,13 +1344,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       }} />;
   }
   async function remeasureWithReason() {
-    if (!session || !target || !remeasureReason.trim()) return;
+    if (!session || !target || !plan || !remeasureReason.trim()) return;   // без плана нет и его отпечатка цепочки
     const reason = remeasureReason.trim();
     const sent = confirmed(numbered(target));
     if (!sent) return;
     // A refusal keeps the form and the reason (act shows the error); only an accepted re-measure clears them.
-    await act("measure", async () => {
-      const next = await vnaBenchApi.measure(session.id, session.version, sent, reason);
+    await capture("measure", async () => {
+      const next = await vnaBenchApi.measure(session.id, session.version, sent, plan, reason);
       setRemeasureAsked(false); setRemeasureReason("");
       return next;
     });
@@ -1513,6 +1552,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       </li>)}
     </ul>}
     {!kitMode && <VnaStandChain chain={standChain}>
+      {chainNotice && <p className="error-banner" role="alert">{chainNotice}</p>}
       <VnaStandTable chain={standChain} editable={canEdit && session?.owned !== false} locked={standLocked} declare={declareStand} find={findAdapter} />
     </VnaStandChain>}
     {/* Ничего не выбрано — кнопки нет и причины у неё нет: вкладки «Что меряем» уже выше, середина схемы просит скан. */}

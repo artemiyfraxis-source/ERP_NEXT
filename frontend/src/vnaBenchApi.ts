@@ -132,9 +132,17 @@ export type VnaBenchInstrumentTarget = Extract<VnaBenchTarget, { kind: "instrume
   role?: string; series?: string;
 };
 
+/** Ресурс перехода на исходе: порт, сколько сочленений из скольких и текст сервера («ВО.050: ресурс: осталось 60 из 500»). */
+export interface VnaResourceWarning { instrument_id: string; number: string; port: 1 | 2; used: number; limit: number; text: string }
+
 export interface VnaBenchPlanTrace { label: string; scale: string }
 
 export interface VnaBenchPlan {
+  /** Отпечаток цепочки этого плана: его возвращает каждый замер, и сервер откажет (`chain_changed`), если с тех пор подобрал бы
+   *  другие переходы. Старый сервер поля не присылает. */
+  chain_token?: string | null;
+  /** Переходы цепочки, у которых выбрано 80 % ресурса или больше; нет таких — поля нет. */
+  resource_warnings?: VnaResourceWarning[];
   /** Экран прибора: «ОТК — переход», «ОТК — кабельная сборка», «ОТК — один порт». */
   screen_name: string;
   band_mhz: [number, number];
@@ -660,6 +668,12 @@ export interface AdhocNorm {
   ends: { side: "A" | "B"; article: string; vswrText: string; vswr: number | null; maxGhz: number | null }[];
 }
 
+/** Единственный путь к развёртке изделия («Измерить», «Перемерить», повторное подключение, «Повторить» потерянную развёртку): с ней
+ *  уходит отпечаток цепочки последнего плана этого изделия, который видел оператор, — иначе сервер снял бы поправку не того
+ *  перехода, что стоит на порту. У отказанного плана и у старого сервера отпечатка нет — поле не уходит (пустую строку сервер не принимает). */
+const capture = (path: string, body: Record<string, unknown>, seen: VnaBenchPlan | null) =>
+  post<VnaBenchState>(path, { ...body, ...(seen?.chain_token ? { chain_token: seen.chain_token } : {}) });
+
 export const vnaBenchApi = {
   /** Журнал замеров прибора, новые сверху; дни — `ГГГГ-ММ-ДД` по Москве. */
   history: (range: { from?: string; to?: string } = {}) => {
@@ -682,11 +696,11 @@ export const vnaBenchApi = {
   plan: (sessionId: string, target: VnaBenchTarget) => post<VnaBenchPlan>(`/sessions/${id(sessionId)}/plan`, { target }),
   /** Начать замер объекта (подключение 1). */
   /** `reason` — причина «Измерить заново» (СТО ФРАК-002 п. 12.4.1): обязательна, если объект уже измерен. */
-  measure: (sessionId: string, version: number, target: VnaBenchTarget, reason = "") =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/items`, { version, target, reason }),
+  measure: (sessionId: string, version: number, target: VnaBenchTarget, seen: VnaBenchPlan | null, reason = "") =>
+    capture(`/sessions/${id(sessionId)}/items`, { version, target, reason }, seen),
   /** Следующее подключение старой серии «на границе» (поворот на 120°). */
-  nextConnection: (sessionId: string, itemId: string, version: number) =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/connections`, { version }),
+  nextConnection: (sessionId: string, itemId: string, version: number, seen: VnaBenchPlan | null) =>
+    capture(`/sessions/${id(sessionId)}/items/${id(itemId)}/connections`, { version }, seen),
   /** «Принять» / «Брак» контролёра: норма не определена или старая КБ «на границе» после перемера. */
   decide: (sessionId: string, itemId: string, version: number, decision: "accept" | "reject") =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/decision`, { version, decision }),
@@ -729,7 +743,7 @@ export const vnaBenchApi = {
   /** Прервать текущую команду и вернуть прибор оператору. */
   abort: (sessionId: string, version: number) => post<VnaBenchState>(`/sessions/${id(sessionId)}/abort`, { version }),
   /** «Повторить»: перечитать прибор и, если калибровка цела, выполнить потерянный шаг ещё раз в том же сеансе. */
-  retry: (sessionId: string, version: number) => post<VnaBenchState>(`/sessions/${id(sessionId)}/retry`, { version }),
+  retry: (sessionId: string, version: number, seen: VnaBenchPlan | null) => capture(`/sessions/${id(sessionId)}/retry`, { version }, seen),
   /** Администратор: освободить ВАЦ без загрузки резервной копии оператора (восстановление не проходит). */
   releaseUnrestored: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/release-unrestored`, { version }),
@@ -852,4 +866,11 @@ export function standRefusal(reason: unknown): StandRefusal | null {
   if (reason.status === 409 && detail?.code === "stale") return { text: "Стенд уже изменился — показан новый. Проверьте и повторите", problems: [], stale: true };
   const problems = Array.isArray(detail?.problems) ? (detail.problems as VnaStandProblem[]).filter((one) => one && typeof one.text === "string") : [];
   return { text: typeof detail?.message === "string" && detail.message ? detail.message : reason.message || REFUSAL_FALLBACK, problems, stale: false };
+}
+
+/** Замер не начат: цепочка плана с тех пор изменилась — предложение сервера, что именно; "" — отказ другой. */
+export function chainChanged(reason: unknown): string {
+  const detail = reason instanceof ApiError ? reason.detail as { code?: unknown; message?: unknown } | undefined : undefined;
+  if (detail?.code !== "chain_changed") return "";
+  return typeof detail.message === "string" && detail.message ? detail.message : "Переходы для этого изделия изменились — проверьте стенд";
 }

@@ -165,3 +165,40 @@ it("while a command runs the buttons are off with the reason; a viewer has no bu
   render(<VnaBench canEdit={false} />);
   expect(within(await table()).queryAllByRole("button")).toHaveLength(0);
 });
+
+const changedText = "Состав переходов изменился после показа плана: порт 1: СИ.008 (ресурс исчерпан: 500 из 500) → СИ.043 — обновите план и проверьте, что стоит на портах";
+it("chain_changed: the sentence stands on the stand, the plan and the stand are read again, nothing is measured by itself; the next press carries the new token", async () => {
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")]));
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockRejectedValueOnce(new ApiError("x", 409, { code: "chain_changed", message: changedText })).mockResolvedValue(state([link("a1", "СИ.008")]));
+  render(<VnaBench canEdit />);
+  const planned = await choose();
+  planned.mockResolvedValue({ ...plan, chain_token: "new" });
+  const press = await screen.findByRole("button", { name: "Измерить" });
+  await waitFor(() => expect(press).toBeEnabled());
+  const reads = read.mock.calls.length, plans = planned.mock.calls.length;
+  fireEvent.click(press);
+  expect(await screen.findByText(changedText)).toHaveAttribute("role", "alert");
+  expect(measure.mock.calls[0][3]).toEqual(plan);   // the plan that was on screen
+  await waitFor(() => expect(planned.mock.calls.length).toBeGreaterThan(plans));
+  expect(read.mock.calls.length).toBeGreaterThan(reads);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+  expect(measure).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(changedText)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  await waitFor(() => expect(measure).toHaveBeenCalledTimes(2));
+  expect(measure.mock.calls[1][3]).toMatchObject({ chain_token: "new" });
+  await waitFor(() => expect(screen.queryByText(changedText)).not.toBeInTheDocument());
+});
+
+it("«Повторить» a lost sweep carries the token of the last plan shown for that item", async () => {
+  const lost = session({ state: "recovery_required", can_retry: true, items: [{ id: "i1", version: 1, target: kb, plan, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null,
+    recorded_at: null, recorded_to: null }] });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")], [], { session: lost }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, chain_token: "shown" });
+  const again = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state([link("a1", "СИ.008")]));
+  render(<VnaBench canEdit />);
+  await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+  await screen.findByRole("button", { name: "Заменить СИ.008" });
+  fireEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+  await waitFor(() => expect(again).toHaveBeenCalledExactlyOnceWith("s1", 3, expect.objectContaining({ chain_token: "shown" })));
+});

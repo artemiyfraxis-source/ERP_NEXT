@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
-import { arinstBenchApi, standRefusal, vnaBenchApi } from "./vnaBenchApi";
+import { arinstBenchApi, chainChanged, standRefusal, vnaBenchApi, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
 
 afterEach(() => vi.restoreAllMocks());
 function requests() {
@@ -74,4 +74,37 @@ it("no screen calls the old ports endpoint any more (VNA-T4c): the stand has one
   const names = Object.keys(sources).filter((name) => !/\.test\.tsx?$/.test(name));
   expect(names.length).toBeGreaterThan(100);
   expect(names.filter((name) => /\/ports[`"'?]/.test(sources[name]) || /vnaBenchApi\.ports\b/.test(sources[name]))).toEqual([]);
+});
+
+const target = { kind: "instrument", instrument_id: "i1", number: "СИ.035", name: "П", serial_number: null } as VnaBenchTarget;
+/** Каждый запрос, который ставит развёртку изделия. */
+const captures: [string, (seen: VnaBenchPlan | null) => Promise<unknown>][] = [
+  ["/items", (seen) => vnaBenchApi.measure("s1", 4, target, seen)],
+  ["/items", (seen) => vnaBenchApi.measure("s1", 4, target, seen, "загрязнение")],
+  ["/items/i1/connections", (seen) => vnaBenchApi.nextConnection("s1", "i1", 4, seen)],
+  ["/retry", (seen) => vnaBenchApi.retry("s1", 4, seen)],
+];
+it.each(captures)("a sweep through %s carries the chain token of the plan on screen; no token — no field, never an empty string", async (path, call) => {
+  const fetch = requests();
+  const body = () => JSON.parse(String(fetch.mock.calls.at(-1)![1]?.body));
+  await call({ chain_token: "abc.1n" } as VnaBenchPlan);
+  expect(fetch.mock.calls[0][0]).toBe(`/api/production/vna-bench/sessions/s1${path}`);
+  expect(body()).toMatchObject({ version: 4, chain_token: "abc.1n" });
+  for (const seen of [null, {} as VnaBenchPlan, { chain_token: null } as VnaBenchPlan, { chain_token: "" } as VnaBenchPlan]) {
+    await call(seen);
+    expect(body()).not.toHaveProperty("chain_token");
+  }
+});
+
+it("no sweep request is written past the one function that carries the token", () => {
+  const source = (import.meta.glob("./vnaBenchApi.ts", { query: "?raw", import: "default", eager: true }) as Record<string, string>)["./vnaBenchApi.ts"];
+  const lines = source.split("\n").filter((line) => /`[^`]*\/(items|connections|retry)`/.test(line));
+  expect(lines).toHaveLength(3);
+  expect(lines.every((line) => /\bcapture\(`/.test(line))).toBe(true);
+});
+
+it("names what changed in the chain only for that refusal", () => {
+  expect(chainChanged(new ApiError("x", 409, { code: "chain_changed", message: "Состав переходов изменился" }))).toBe("Состав переходов изменился");
+  expect(chainChanged(new ApiError("x", 409, { code: "stale", message: "y" }))).toBe("");
+  expect(chainChanged(new TypeError("Failed to fetch"))).toBe("");
 });

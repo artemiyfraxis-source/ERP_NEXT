@@ -167,6 +167,14 @@ it("a refusal with the server's own reasons lands on the adapter and the port it
   expect(standTodo(chain)).toBe("");   // the refusal itself says what is wrong
 });
 
+it("a resource warning of the plan is on the adapter and the port it names, standing or proposed", () => {
+  const warned = { ...plan, resource_warnings: [{ instrument_id: "a1", number: "СИ.008", port: 1, used: 440, limit: 500, text: "СИ.008: ресурс: осталось 60 из 500" },
+    { instrument_id: "b1", number: "СИ.009", port: 2, used: 410, limit: 500, text: "СИ.009: ресурс: осталось 90 из 500" }] } as VnaBenchPlan;
+  const views = chainOf(withStand([link("a1", "СИ.008")], []), { target: kb, itemTitle: "x", plan: warned }).views!;
+  expect(views.map((view) => view.rows.map((row) => [row.state, row.warning]))).toEqual([[["kept", "ресурс: осталось 60 из 500"]], [["proposed", "ресурс: осталось 90 из 500"]]]);
+  expect(chainOf(withStand([link("a1", "СИ.008")]), { target: kb, itemTitle: "x", plan }).views![0].rows[0].warning).toBe("");
+});
+
 it("facing: port 1 meets side 1, port 2 side 2; a turned adapter — the other way round", () => {
   expect([facingText(1, false), facingText(1, true), facingText(2, false), facingText(2, true, ["SMA вилка", "SMA розетка"])])
     .toEqual(["сторона 1", "сторона 2", "сторона 2", "сторона 1, SMA вилка"]);

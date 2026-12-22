@@ -37,6 +37,8 @@ export interface StandRow extends VnaBenchIdent {
   fMax: number | null; used: number | null; limit: number | null; resourceOut: boolean; due: string | null; dueBad: boolean;
   /** Какой стороной звено обращено к порту: «сторона 1, SMA вилка»; неизвестно — "". */
   facing: string;
+  /** Ресурс на исходе: предупреждение плана словами сервера без своего номера; "" — нет. */
+  warning: string;
 }
 export interface StandPortView {
   port: 1 | 2;
@@ -236,6 +238,10 @@ export function buildStandChain(input: StandInput): StandChain {
   const block = target ? standBlock(plan, leftDrawn, rightDrawn) : null;
   const faultOf = (port: 1 | 2, id: string): string => block?.faults?.find((fault) => fault.side === (port === 1 ? "left" : "right") && fault.key.startsWith(`${fault.side}-${id}-`))?.cause ?? "";
   const ready = byPlan && !plan?.refusal;
+  const warningOf = (port: 1 | 2, id: string, number: string): string => {
+    const one = plan?.resource_warnings?.find((entry) => entry.instrument_id === id && entry.port === port);
+    return one ? withoutNumber(one.text, number) : "";
+  };
 
   const viewOf = (port: 1 | 2): StandPortView => {
     const entry = standLinks?.find((one) => one.port === port);
@@ -255,14 +261,16 @@ export function buildStandChain(input: StandInput): StandChain {
               : extra ? chain.length ? "в замер не берётся: по плану другой переход" : "в замер не берётся: изделие подключается без перехода"
                 : broken ? `в замер не берётся: рядом не годится ${broken.number}` : "в замер не берётся",
         fMax: link.f_max_ghz, used: link.resource_used, limit: link.resource_limit, resourceOut: link.status?.resource_left === 0,
-        due: link.control_due, dueBad: Boolean(link.status?.control_overdue), facing: facingText(port, link.reversed, link.status?.faces) };
+        due: link.control_due, dueBad: Boolean(link.status?.control_overdue), facing: facingText(port, link.reversed, link.status?.faces),
+        warning: warningOf(port, link.instrument_id, link.number) };
     });
     const missing = byPlan ? chain.filter((one) => !declared.some((link) => link.instrument_id === one.id)) : [];
     for (const one of missing) {
       const fault = faultOf(port, one.id);
       rows.push({ key: `${port}-plan-${one.id}`, id: one.id, port, index: null, number: one.number, name: one.name || "", article: one.article, serial_number: one.serial_number,
         grn: one.grn, state: fault ? "unfit" : "proposed", carried: false, text: fault ? `не годится: ${fault}` : "по плану — поставьте", extra: false, fMax: null, used: null, limit: null,
-        resourceOut: false, due: null, dueBad: false, facing: one.reversed === undefined ? "" : facingText(port, one.reversed) });
+        resourceOut: false, due: null, dueBad: false, facing: one.reversed === undefined ? "" : facingText(port, one.reversed),
+        warning: warningOf(port, one.id, one.number) });
     }
     return { port, line, rows, links: declared.map(inputOf),
       proposal: ready && missing.length ? chain.map((one): VnaStandLinkInput => ({ instrument_id: one.id,

@@ -67,7 +67,6 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
   /** Поле скана (форма поиска рабочего места) — справа в заголовке. */
   scan: ReactNode; kitLabel?: string; refresh: string;
   onPick: (target: VnaBenchTarget | null) => void;
-  /** Переходы на портах — на весь сеанс (сервер, `/ports`); план показывает, какие стоят для этого объекта. */
   onOverview: (overview: VswrTaskOverview | null) => void;
   /** Своя сборка: заводской № следующего замера (как набран; пусто — без номера). */
   adhocNumber?: string; onAdhocNumber?: (text: string) => void;

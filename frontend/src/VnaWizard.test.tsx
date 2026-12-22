@@ -241,7 +241,7 @@ it("on «на границе» asks to re-measure first; a second «на гра�
   expect(screen.getByText("Перемерьте: отключите изделие, поверните разъём на 120° и подключите снова. Кабели не двигайте.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Принять" })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Перемерить" }));
-  await waitFor(() => expect(next).toHaveBeenCalledWith("s1", "i1", 7));
+  await waitFor(() => expect(next).toHaveBeenCalledWith("s1", "i1", 7, plan));
   unmount();
 
   read.mockResolvedValue(state({ session: session({ items: [border(true)] }) }));
@@ -497,7 +497,7 @@ it("asks the reason for a КБ item already on record, sends it, and starts the 
   expect(within(form).getByRole("button", { name: "Измерить заново" })).toBeDisabled();
   fireEvent.change(within(form).getByLabelText("Причина повторного измерения"), { target: { value: "загрязнение соединителей" } });
   fireEvent.click(within(form).getByRole("button", { name: "Измерить заново" }));
-  await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 7, { ...kb, item: "КБ1" }, "загрязнение соединителей"));
+  await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 7, { ...kb, item: "КБ1" }, expect.anything(), "загрязнение соединителей"));
   // The next item of the series starts with an empty reason.
   fireEvent.change(screen.getByLabelText("Изделие"), { target: { value: "4" } });
   expect(await screen.findByLabelText("Причина повторного измерения")).toHaveValue("");
@@ -528,12 +528,12 @@ it("sends the factory number typed in «Что меряем» with «Измер�
   expect(number).toHaveValue("");
   fireEvent.change(number, { target: { value: "  FRX.M.x.SMSF.1 " } });
   fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));
-  await waitFor(() => expect(measured).toHaveBeenCalledWith("s1", 7, expect.objectContaining({ kind: "adhoc", factory_number: "FRX.M.x.SMSF.1" })));
+  await waitFor(() => expect(measured).toHaveBeenCalledWith("s1", 7, expect.objectContaining({ kind: "adhoc", factory_number: "FRX.M.x.SMSF.1" }), expect.objectContaining({ refusal: null })));
   // The plan never carries the number: typing it does not re-plan nor re-send the screen to the VNA.
   expect(planned.mock.calls.every(([, target]) => !("factory_number" in target))).toBe(true);
   fireEvent.change(number, { target: { value: "   " } });
   fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
-  await waitFor(() => expect(measured).toHaveBeenLastCalledWith("s1", 7, expect.objectContaining({ factory_number: null })));
+  await waitFor(() => expect(measured).toHaveBeenLastCalledWith("s1", 7, expect.objectContaining({ factory_number: null }), expect.objectContaining({ refusal: null })));
 });
 
 const ownAssembly = { kind: "adhoc" as const, connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-316", length_mm: 150,
@@ -681,7 +681,7 @@ it("changes, excludes and restores the adapters of an own assembly right from th
   expect(ask).toHaveBeenCalledWith(`${warning}. Подключить всё равно?`);
   expect(measured).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
-  await waitFor(() => expect(measured).toHaveBeenCalledWith("s1", 7, expect.objectContaining({ chain2: [], chain_confirmed: true })));
+  await waitFor(() => expect(measured).toHaveBeenCalledWith("s1", 7, expect.objectContaining({ chain2: [], chain_confirmed: true }), expect.objectContaining({ chain: expect.objectContaining({ manual: true }) })));
   fireEvent.click(screen.getByRole("button", { name: "Вернуть автоподбор" }));
   await waitFor(() => expect(planned.mock.calls.at(-1)?.[1]).not.toHaveProperty("chain1"));
 });
