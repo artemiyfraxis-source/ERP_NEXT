@@ -335,6 +335,7 @@ def test_the_form_snapshot_with_remembered_marks_never_makes_a_revision():
 
     assert comparable_document(new) == comparable_document(old)
     assert issued_document_changes(old, new) == []
+    assert document_diff(old, new) == []  # the nightly refresh (`etk_refresh`) compares by it
 
 
 def test_the_generator_ignores_the_refresh_note_of_reference_norms():

@@ -571,7 +571,9 @@ export function withEndNames_(S: GenState, ab = endLettersAB_(S), convert = fals
     const { old, ...own } = row;
     if (!hit && !(ab ? convert : old)) return row;
     changed = true;
-    const text = hit && !row.kit && row.text.trim() === hit[0] ? hit[1] : row.text;
+    // Возврат: к имени конца могли добавить «№ изделия» («Б1{№}») — меняется только имя, номер остаётся.
+    const bare = ab ? row.text : row.text.replace(/\{№(?::[1-6])?\}/g, "");
+    const text = hit && !row.kit && bare.trim() === hit[0] ? row.text.replace(hit[0], hit[1]) : row.text;
     if (ab && convert) return { ...own, target, text, old: { target: row.target, text: row.text } };
     return ab ? { ...row, target } : { ...own, target, text, ...old };
   });
@@ -1605,6 +1607,15 @@ export const isReferenceMark = (D: GenData, name: unknown): boolean => {
   const key = markKey(name);
   return !!key && (D.cableRecords || []).some((rec) => markKey(rec.mark) === key);
 };
+
+/** Что напечатают на проводах — по операциям сборки: трубка и лента маркиратора — `markTexts`, лазер — надписи партий резки, где он
+ *  есть (обжим при резке, хвосты и кабели в оболочке он не метит), по одной на печать. */
+const wirePrints_ = (ops: OpSpec[]): string[] => ops.flatMap((op) => {
+  if (op.wireMarks && op.markTexts) return op.markTexts;
+  const laser = op.laserMark;
+  if (!laser || (op.type !== "cutWire" && op.type !== "cutWireStrip")) return [];
+  return (op.cutUnits || []).flatMap(() => (laser.mode === "full" ? [laser.middle] : [laser.front, laser.back])).filter(Boolean);
+});
 
 /** `oldLetters` — сборка без букв правил 7 («В» вместо «Б»): только для окна перевода (rulesDiff_), чтобы отделить смену
  *  букв от остальных отличий. */
@@ -4874,16 +4885,6 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     });
     return { rows, skipped };
   }
-  /** Что напечатают на проводах — по операциям сборки: трубка и лента маркиратора — `markTexts`, лазер — надписи партий резки, где
-   *  он есть (обжим при резке, хвосты и кабели в оболочке он не метит), по одной на печать. */
-  function wirePrints_(): string[] {
-    return getActiveOps().flatMap((op) => {
-      if (op.wireMarks && op.markTexts) return op.markTexts;
-      const laser = op.laserMark;
-      if (!laser || (op.type !== "cutWire" && op.type !== "cutWireStrip")) return [];
-      return (op.cutUnits || []).flatMap(() => (laser.mode === "full" ? [laser.middle] : [laser.front, laser.back])).filter(Boolean);
-    });
-  }
   /** Трубки под маркировку проводов: позиции состава, затем БД.МАТ (без повторов). */
   function wireMarkTubeOptions_(): string[] {
     // Позиции состава с готовой надписью («Маркировка "5" 4/2мм») — трубки под один разъём, а не под провода: не берём.
@@ -6784,7 +6785,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     // Метки на проводах берут надпись метки разъёма («XS1.1 to В1.2»): её смена печатается и на проводе.
     if (letterRows.length) {
       const less = (a: string[], b: string[]) => { const rest = [...b]; return a.filter((text) => { const i = rest.indexOf(text); if (i >= 0) rest.splice(i, 1); return i < 0; }); };
-      const was = wirePrints_(), will = next.wirePrints_(), gone = less(was, will), came = less(will, was);
+      const was = wirePrints_(opsBefore), will = wirePrints_(opsAfter), gone = less(was, will), came = less(will, was);
       printed("Маркировка проводов", "проводе", gone.length, gone, came);
     }
     const cfgRows = [...letterRows, ...labelled.filter((row) => row.what !== LABEL_ROW),
@@ -6878,7 +6879,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,
     endName_, fieldText_, coaxBomTut_, coaxCableDiaLookup_, matchCoaxRec_, coaxInfo, coaxMachineAuto_, coaxMachine_, coaxShieldOf_, coaxCableOuterMm_, getActiveOps, templateIdFor, stickTemplates, opRow, buildConfig, validate,
-    wireMarkList_, wirePrints_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, solderTutPick_, rulesDiff_, newRules_, designationWarnings_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
+    wireMarkList_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, solderTutPick_, rulesDiff_, newRules_, designationWarnings_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
     defaultJacketShrinkComp_, cableJacketShrink_, jacketShrinkItems_, freeJacketShrinkComp_, housingOn_, housingDefault_, sleeveWarning_,
     /** Разъёмы сторон для меток: обозначение (подпись разъёма, иначе имя А1/В1, по правилам 7 — А1/Б1) и артикул. */
     kdMarkTubeMm_, kdMarkDiaWarnings_, rotaryMachineWarnings_, markPrinter_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {

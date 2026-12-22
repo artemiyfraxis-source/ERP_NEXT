@@ -810,6 +810,12 @@ const full = form("713k4"), sideA = full.S.endpoints.find((e) => e.side === "A")
     const six = { ...at(S, 6), markRows: [mark("Разъём В1", "Питание")] };
     expect(withEndNames_({ ...press(convertRules_(six)), genRules: 6 }).markRows).toEqual(press(six).markRows);
     expect(withEndNames_({ ...press(convertRules_({ ...at(S, 6), markRows: [] })), genRules: 6 }).markRows).toEqual(old.markRows);
+    // «+ № изделия» после перевода: «Б1{№}» возвращается в «В1{№}» — как у прежних правил; другая надпись — как набрана.
+    const serial = (text: string) => withEndNames_({ ...at(S, 6), markRows: [{ ...mark("Разъём Б1", text), old: { target: "Разъём В1" } }] }, false).markRows;
+    expect(serial("Б1{№}")).toEqual([mark("Разъём В1", "В1{№}")]);
+    expect(serial("Б1-{№:3}")).toEqual([mark("Разъём В1", "Б1-{№:3}")]);
+    expect(serial("{№:3}Б1")).toEqual([mark("Разъём В1", "{№:3}В1")]);
+    expect(serial("Насос{№}")).toEqual([mark("Разъём В1", "Насос{№}")]);
     // После перевода поправили только цель (`old` без неё): надпись возвращается, хоть строка уже про ветвь.
     const auto = convertRules_({ ...at(S, 6), markRows: [mark("Разъём В1", "В1")] }), [row] = auto.markRows;
     expect(withEndNames_({ ...auto, genRules: 6, markRows: [{ ...row, target: "Ветвь Б1", old: { text: row.old!.text } }] }).markRows).toEqual([mark("Ветвь В1", "В1")]);
