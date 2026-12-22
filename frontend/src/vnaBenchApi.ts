@@ -630,7 +630,7 @@ export interface AdhocNorm {
 }
 
 export const vnaBenchApi = {
-  /** Журнал замеров прибора, новые сверху; дни — `ГГГГ-ММ-ДД` по Москве. */
+  /** Журнал замеров прибора, новые сверху; дни — `ГГГГ-ММ-ДД` по календарю цеха. */
   history: (range: { from?: string; to?: string } = {}) => {
     const query = new URLSearchParams();
     if (range.from) query.set("date_from", range.from);

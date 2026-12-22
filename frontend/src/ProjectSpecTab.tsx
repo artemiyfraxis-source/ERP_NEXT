@@ -13,7 +13,7 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
-import { formatServerClock } from "./serverTime";
+import { formatServerClock, shopNow, shopToday } from "./serverTime";
 import { projectSpecApi, specSaves, type StaleKitRequest } from "./projectSpecApi";
 import { useFormDraft } from "./formDrafts";
 import { ExcludedMark, exclusionText } from "./ProjectSostavTab";
@@ -296,7 +296,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       version.current = Math.max(version.current, res.version ?? 0);
       if (!job.lot) setFailure(rowKey, null);
       if (res.kits?.length) setStaleKits((current) => ({ ...current, ...Object.fromEntries(res.kits.map((kit) => [kit.index, kit])) }));
-      setAutosave(`сохранено ${formatServerClock(new Date())}`);
+      setAutosave(`сохранено ${formatServerClock(shopNow())}`);
       if (job.lot) await reload();  // резерв под выбранный ГРН уже стоит: ячейка покажет его
       return "";
     } catch (reason) {
@@ -567,7 +567,7 @@ export function LotPicker({ project, component, batch, current, close, pick }: {
 export function IssueKitWindow({ project, deadline: projectDeadline, close, done }: {
   project: string; deadline?: string | null; close: () => void; done: (text: string, reserveError: string) => void;
 }) {
-  const today = localDay(new Date());
+  const today = shopToday();
   const [deadline, setDeadline] = useState(projectDeadline && projectDeadline >= today ? projectDeadline : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -650,6 +650,4 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
   </ProjectWindow>;
 }
 
-function localDay(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
+

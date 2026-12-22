@@ -462,6 +462,20 @@ it("shows and retries number-fetch failures while keeping the modal editable", a
   await waitFor(() => expect(screen.getByLabelText("Инв. №")).toHaveValue("СИ.006"));
 });
 
+it("verification dates stored as the old server's midnight (UTC+3) show and save as the written day on any PC", async () => {
+  // Старый сервер: 09.12.2026 00:00 UTC+3 = 2026-12-08T21:00:00Z; в Берлине это 08.12 22:00 — день не должен уехать.
+  const stored = { ...instrument, verified_at: "2026-12-08T21:00:00Z", verification_due: "2027-12-08T21:00:00Z" };
+  const { requests } = await setup([stored]);
+  expect(screen.getByText("09.12.2027")).toBeInTheDocument();  // список «Поверка до»
+  const window_ = edit();
+  expect(within(window_).getByLabelText("Поверено")).toHaveValue("2026-12-09");
+  expect(within(window_).getByLabelText("Поверка до")).toHaveValue("2027-12-09");
+  fill("Обозначение для документов", "Анализатор ВАЦ"); save();
+  await within(card()).findByText("Запись сохранена");
+  // Даты не менялись — в PATCH их нет: хранимое значение остаётся как было, без сдвига на сутки.
+  expect(writes(requests)[0]).toEqual({ path: `${base}/vna`, method: "PATCH", body: { version: 7, doc_designation: "Анализатор ВАЦ" } });
+});
+
 it("PATCHes only changed fields with the record version and retains the returned version", async () => {
   const { requests, onChanged } = await setup([{ ...instrument, quantity: "1.000" }]); edit();
   fill("Обозначение для документов", "Анализатор ВАЦ"); save();

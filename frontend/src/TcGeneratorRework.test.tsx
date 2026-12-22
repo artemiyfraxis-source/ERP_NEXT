@@ -8,7 +8,7 @@ import { backToInput, checkList, pressBuild } from "./test/pressBuild";
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000013", version: 1, project: "P-1", item_index: "КБ13", product_name: "Доработанное изделие",
   source_calculation: "", deadline: null, status: "Черновик", revision: 0, document: null, manual_operation_keys: [],
-  created_at: "2026-11-11T12:00:00+03:00", updated_at: "2026-11-11T12:00:00+03:00", issued_at: null,
+  created_at: "2026-11-11T12:00:00+01:00", updated_at: "2026-11-11T12:00:00+01:00", issued_at: null,
 };
 const kit: KitsetBom = { project: "P-1", index: "КБ13", name: "Доработанное изделие", run: "10", part_qty: "10", calc_source: "", calc_ops: [],
   components: [{ id: "kit-0", art: "ДИ-1", name: "Давальческое изделие", type: "Изделие", qty: 2.5, kd: "" }] };

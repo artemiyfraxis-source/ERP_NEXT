@@ -16,16 +16,16 @@ const fitter: Principal = {
 const operation: ProductionOperation = {
   id: "71000000-0000-0000-0000-000000000002", position: 2, code: "OP-02", stage: "Опрессовка терминалов",
   description: "", seconds_per_unit: "60", setup_seconds: "120", norm_seconds: 2520,
-  operator_ids: [fitter.user.id], planned_start: "2026-09-22T09:00:00+03:00", planned_finish: "2026-09-22T09:42:00+03:00",
+  operator_ids: [fitter.user.id], planned_start: "2026-09-22T09:00:00+02:00", planned_finish: "2026-09-22T09:42:00+02:00",
   assigned_by: "Мастер", first: false, final: false, required_quantity: "40", remaining: "40",
   fact: { good: "0", defect: "0", processed: "0" },
   readiness: { state: "ready", text: "можно начинать", boxes: [{ id: "74000000-0000-0000-0000-000000000001", number: "000001-8", quantity: "37", operation_position: 1, stage: "Резка" }] },
 };
 
 const task: ProductionTask = {
-  id: "70000000-0000-0000-0000-000000000001", number: "ПЗ-0001", version: 2, created_at: "2026-09-22T09:00:00+03:00",
+  id: "70000000-0000-0000-0000-000000000001", number: "ПЗ-0001", version: 2, created_at: "2026-09-22T09:00:00+02:00",
   project: "614К.1", item: "614К.1.КБ1", name: "Жгут", quantity: 40, fulfillment_request_id: null, deadline: "2026-10-01",
-  status: "Запущено", launched_by: "Мастер", planned_start: "2026-09-22T09:00:00+03:00", planned_finish: "2026-09-22T09:42:00+03:00",
+  status: "Запущено", launched_by: "Мастер", planned_start: "2026-09-22T09:00:00+02:00", planned_finish: "2026-09-22T09:42:00+02:00",
   assigned: 1, operations: [operation],
 };
 
@@ -63,7 +63,7 @@ function shop({ mine = task, limit = null as string | null, inShift = false, pos
       if (path.endsWith("/submit")) return json({ session, output_id: "o", defect: null, box: {
         id: "74000000-0000-0000-0000-000000000009", number: "000009-1", code: "614К.1·КБ1·22.09·ОП01·1", version: 1,
         task_id: mine.id, operation_id: mine.operations[0].id, item: "КБ1", operation_position: mine.operations[0].position,
-        quantity: String(body?.good_quantity ?? ""), status: "Сдана", closed_at: "2026-09-22T10:00:00+03:00",
+        quantity: String(body?.good_quantity ?? ""), status: "Сдана", closed_at: "2026-09-22T10:00:00+02:00",
       } });
     }
     if (path === "/api/production/my") return json({ tasks: [mine] });
@@ -342,7 +342,7 @@ it("исправление возвращённой коробки — в окн
     id: "74000000-0000-0000-0000-000000000002", number: "000002-6", code: "614К.1·КБ1·22.09·ОП01·2", version: 4,
     task_id: task.id, operation_id: operation.id, item: "КБ1", operation_position: 2, operator_id: fitter.user.id,
     quantity: "30", consumed: "0", reserved: "0", rejected: "0", available: "30", status: "Возвращена",
-    created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
+    created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
   };
   const requests: Call[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -350,7 +350,7 @@ it("исправление возвращённой коробки — в окн
     if (path === "/api/production/my") return json({ tasks: [task] });
     if (path === "/api/production/my/execution") return json({ session: null, boxes: [returned] });
     if (path === `/api/production/boxes/${returned.id}/outputs`) return json({ outputs: [{
-      id: "75000000-0000-0000-0000-000000000001", good_quantity: "30", defect_quantity: "0", finished_at: "2026-09-22T10:00:00+03:00", correction_of_id: null,
+      id: "75000000-0000-0000-0000-000000000001", good_quantity: "30", defect_quantity: "0", finished_at: "2026-09-22T10:00:00+02:00", correction_of_id: null,
     }] });
     if (init?.method === "POST") {
       requests.push({ path, body: JSON.parse(String(init.body)) });
@@ -381,13 +381,13 @@ it("окно «Исправить коробку» — по стандарту: 
     id: "74000000-0000-0000-0000-000000000003", number: "000003-4", code: "614К.1·КБ1·22.09·ОП01·3", version: 2,
     task_id: task.id, operation_id: operation.id, item: "КБ1", operation_position: 2, operator_id: fitter.user.id,
     quantity: "30", consumed: "0", reserved: "0", rejected: "0", available: "30", status: "Возвращена",
-    created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
+    created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/production/my") return json({ tasks: [task] });
     if (path === "/api/production/my/execution") return json({ session: null, boxes: [returned] });
-    if (path === `/api/production/boxes/${returned.id}/outputs`) return json({ outputs: [{ id: "75000000-0000-0000-0000-000000000009", good_quantity: "30", defect_quantity: "0", finished_at: "2026-09-22T10:00:00+03:00", correction_of_id: null }] });
+    if (path === `/api/production/boxes/${returned.id}/outputs`) return json({ outputs: [{ id: "75000000-0000-0000-0000-000000000009", good_quantity: "30", defect_quantity: "0", finished_at: "2026-09-22T10:00:00+02:00", correction_of_id: null }] });
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<ProductionPage principal={fitter} mine />);
@@ -414,7 +414,7 @@ it("409 на «Исправить»: окно остаётся с причино
     id: "74000000-0000-0000-0000-000000000002", number: "000002-6", code: "614К.1·КБ1·22.09·ОП01·2", version,
     task_id: task.id, operation_id: operation.id, item: "КБ1", operation_position: 2, operator_id: fitter.user.id,
     quantity: "30", consumed: "0", reserved: "0", rejected: "0", available: "30", status: "Возвращена",
-    created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
+    created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
   });
   const posts: Call[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -424,7 +424,7 @@ it("409 на «Исправить»: окно остаётся с причино
     if (path.endsWith("/outputs")) {
       outputsRead += 1;
       return json({ outputs: [{ id: "75000000-0000-0000-0000-000000000001", good_quantity: version === 4 ? "30" : "29", defect_quantity: "0",
-        finished_at: "2026-09-22T10:00:00+03:00", correction_of_id: null }] });
+        finished_at: "2026-09-22T10:00:00+02:00", correction_of_id: null }] });
     }
     if (init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) });
@@ -640,11 +640,11 @@ describe("обход 17.12: «Задания» оператора", () => {
 
   const labelGroup = () => ({
     id: "group-2", number: "РЗ-0002", version: 1, recipe_version: 1, recipe_key: "r", kind: "labels", project: "614К.1", site: "ЦАР",
-    state: "open", membership_frozen: false, planned_start: "2026-09-23T09:00:00+03:00", planned_finish: "2026-09-23T10:00:00+03:00", norm_seconds: 3600,
+    state: "open", membership_frozen: false, planned_start: "2026-09-23T09:00:00+02:00", planned_finish: "2026-09-23T10:00:00+02:00", norm_seconds: 3600,
     rows: [{ id: "m-1", task_id: "t-9", operation_id: "o-9", task_version: 1, task_number: "ПЗ-0009", project: "614К.1", item: "КБ9", name: "Кабель", position: 1,
       assembly_quantity: 10, blank_quantity: "10", operation_quantity: "10", cables_per_assembly: 1, cut_length_mm: null, labels: [],
       good: "0", defects: "0", membership_state: "active", state: "assigned", operator_ids: [fitter.user.id],
-      planned_start: "2026-09-23T09:00:00+03:00", planned_finish: "2026-09-23T10:00:00+03:00", norm_seconds: 3600, boxes: [], etk_url: "" }],
+      planned_start: "2026-09-23T09:00:00+02:00", planned_finish: "2026-09-23T10:00:00+02:00", norm_seconds: 3600, boxes: [], etk_url: "" }],
   }) as unknown as CuttingGroup;
 
   it("MYOPS-01: полоса и окно сдачи показывают один остаток сервера (37), «из 97» и строку о браке выше", async () => {
@@ -764,12 +764,12 @@ describe("обход 17.12: «Задания» оператора", () => {
   });
 
   it("MYOPS-17/18/16: «Выполнено» — факт сдачи с датой, годные и брак; без нормы — не «план истёк»; ПФ одного начала по порядку", async () => {
-    const at = "2026-09-22T09:00:00+03:00";
+    const at = "2026-09-22T09:00:00+02:00";
     const pf = (position: number): ProductionOperation => ({ ...operation, id: `71000000-0000-0000-0000-00000000010${position}`, position,
       stage: `Монтаж ${position}`, planned_start: at, planned_finish: at, norm_seconds: 0, my_share: share({ planned_start: at, planned_finish: at }) });
     const done: ProductionOperation = { ...operation, id: "71000000-0000-0000-0000-000000000009", state: "выполнена", stage: "Опрессовка готовая",
       fact: { good: "37", defect: "2", processed: "39" }, remaining: "0",
-      my_share: share({ started_at: "2026-12-17T11:00:00+03:00", finished_at: "2026-12-17T12:10:00+03:00", output: "39" }) };
+      my_share: share({ started_at: "2026-12-17T11:00:00+01:00", finished_at: "2026-12-17T12:10:00+01:00", output: "39" }) };
     const one = (operationItem: ProductionOperation, id: string): ProductionTask => ({ ...task, id, operations: [operationItem] });
     shop({ mine: one(operation, task.id) });
     const tasks = [one(operation, task.id), one(pf(7), "70000000-0000-0000-0000-000000000007"), one(pf(5), "70000000-0000-0000-0000-000000000005"),
@@ -812,7 +812,7 @@ describe("обход 17.12: «Задания» оператора", () => {
     // Другой ПФ того же задания, что и строка группы (t-9), — без группы стал бы «Сейчас» по task_id простоя.
     const sibling: ProductionTask = { ...task, id: "t-9", number: "ПЗ-0009", operations: [{ ...operation, id: "o-other", stage: "Монтаж ветви" }] };
     const downtime = (operationId: string, taskId: string) => ({ id: `d-${operationId}`, task_id: taskId, operation_id: operationId, operator_id: fitter.user.id,
-      operator_name: "Оператор", whole_task: false, reason: "material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:00:00+03:00",
+      operator_name: "Оператор", whole_task: false, reason: "material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:00:00+02:00",
       started_by_name: "Оператор", ended_at: null, ended_by_name: "", open: true, seconds: 60, project: "614К.1", task_number: "ПЗ-0009", item: "КБ9", stage: "" });
     for (const [down, expectGroup] of [[downtime("o-9", "t-9"), true], [downtime("o-other", "t-9"), false]] as const) {
       shop();
@@ -840,7 +840,7 @@ describe("обход 17.12: «Задания» оператора", () => {
       id: "74000000-0000-0000-0000-000000000002", number: "000002-6", code: "614К.1·КБ1·22.09·ОП01·2", version: 4,
       task_id: task.id, operation_id: operation.id, item: "КБ1", operation_position: 2, operator_id: fitter.user.id,
       quantity: "30", consumed: "0", reserved: "0", rejected: "0", available: "30", status: "Возвращена",
-      created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
+      created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
     };
     const requests: Call[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -848,7 +848,7 @@ describe("обход 17.12: «Задания» оператора", () => {
       if (path === "/api/production/my") return json({ tasks: [task] });
       if (path === "/api/production/my/execution") return json({ session: null, boxes: [returned] });
       if (path === `/api/production/boxes/${returned.id}/outputs`) return json({ outputs: [{
-        id: "75000000-0000-0000-0000-000000000001", good_quantity: "30", defect_quantity: "0", finished_at: "2026-09-22T10:00:00+03:00", correction_of_id: null,
+        id: "75000000-0000-0000-0000-000000000001", good_quantity: "30", defect_quantity: "0", finished_at: "2026-09-22T10:00:00+02:00", correction_of_id: null,
       }] });
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -906,7 +906,7 @@ describe("обход 17.12: «Задания» оператора", () => {
     const group = labelGroup();
     const sibling: ProductionTask = { ...task, id: "t-gone", number: "ПЗ-0010", operations: [{ ...operation, id: "o-gone", stage: "Монтаж ветви" }] };
     const down = { id: "d-g", task_id: "t-gone", operation_id: "o-gone", operator_id: fitter.user.id, operator_name: "Оператор", whole_task: false,
-      reason: "material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:00:00+03:00", started_by_name: "Оператор",
+      reason: "material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:00:00+02:00", started_by_name: "Оператор",
       ended_at: null, ended_by_name: "", open: true, seconds: 60, project: "614К.1", task_number: group.number, item: "Группа резки", stage: "Заготовки" };
     shop();
     const inner = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;

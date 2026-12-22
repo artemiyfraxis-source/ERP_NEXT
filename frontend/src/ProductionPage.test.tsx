@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProductionPage, clock, etkRevisionNotice, goodPrefill, workedSeconds } from "./ProductionPage";
 import { removalChanges } from "./masterBoardModel";
 import type { Principal, ProductionOperation, ProductionTask, TaskMachineAction } from "./api";
@@ -7,6 +7,7 @@ import { machineLink } from "./ProjectEtk";
 import { resetOpenDowntimes } from "./downtimeApi";
 import { captureQueueRefresh } from "./test/queueRefresh";
 import { etkSheetFullMode } from "./test/etkFullMode";
+import { addDays, shopToday, shopWallMoment } from "./serverTime";
 
 const principal: Principal = {
   user: {
@@ -24,7 +25,7 @@ const task: ProductionTask = {
   id: "70000000-0000-0000-0000-000000000001",
   number: "ПЗ-0001",
   version: 2,
-  created_at: "2026-09-22T09:00:00+03:00",
+  created_at: "2026-09-22T09:00:00+02:00",
   project: "591K.3",
   item: "591K.3.КБ1",
   name: "Жгут",
@@ -33,8 +34,8 @@ const task: ProductionTask = {
   deadline: "2026-10-01",
   status: "Запущено",
   launched_by: "Мастер",
-  planned_start: "2026-09-22T09:00:00+03:00",
-  planned_finish: "2026-09-22T09:12:00+03:00",
+  planned_start: "2026-09-22T09:00:00+02:00",
+  planned_finish: "2026-09-22T09:12:00+02:00",
   assigned: 1,
   operations: [{
     id: "71000000-0000-0000-0000-000000000001",
@@ -46,8 +47,8 @@ const task: ProductionTask = {
     setup_seconds: "120",
     norm_seconds: 720,
     operator_ids: ["10000000-0000-0000-0000-000000000002"],
-    planned_start: "2026-09-22T09:00:00+03:00",
-    planned_finish: "2026-09-22T09:12:00+03:00",
+    planned_start: "2026-09-22T09:00:00+02:00",
+    planned_finish: "2026-09-22T09:12:00+02:00",
     assigned_by: "Мастер",
   }],
 };
@@ -205,7 +206,7 @@ it("shows tasks on a Gantt, operation fact, and assigns with a server preview an
       const body = JSON.parse(String(init.body));
       bodies.push(body);
       return json({ task: withFact, warnings: [], dry: body.dry, plan: {
-        start: "2026-09-22T09:00:00+03:00", finish: "2026-09-22T10:00:00+03:00",
+        start: "2026-09-22T09:00:00+02:00", finish: "2026-09-22T10:00:00+02:00",
         warnings: body.operator_ids.length > 1 ? ["Новичок: нет допуска к операции OP-01"] : [],
       } });
     }
@@ -224,13 +225,113 @@ it("shows tasks on a Gantt, operation fact, and assigns with a server preview an
   await waitFor(() => expect(bodies.at(-1)).toEqual({
     version: 2,
     operator_ids: ["10000000-0000-0000-0000-000000000002", "10000000-0000-0000-0000-000000000003"],
-    // Наивное московское время цеха — байт в байт как до правки «время одной функцией» (не смещение смотрящего).
+    // Наивное время цеха — байт в байт как до правки «время одной функцией» (не смещение смотрящего).
     // Пустой старт — первое свободное время от «сейчас»: сохранённый старт этапа в поле не подставляется (PB-TASK-A).
     requested_start: null,
     dry: false,
     confirm: false,
   }));
   expect(bodies.some((body) => (body as { dry: boolean }).dry)).toBe(true);
+});
+
+it("the task card draws its stages in the shift of the shop calendar", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-09-22T08:00:00+02:00"));
+  try {
+    const early: ProductionTask = { ...task, operations: [{ ...task.operations[0], planned_start: "2026-09-22T07:00:00+02:00", planned_finish: "2026-09-22T09:00:00+02:00" }] };
+    masterFetch((path) => path === "/api/production/calendar" ? json({ holidays: [], absences: [],
+      shift: { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]], effective_hours: "7" } }) : null, [early]);
+    openTaskLink(task.id);
+    render(<ProductionPage principal={principal} />);
+    const bar = await screen.findByTitle(/22\.09 07:00.09:00/);
+    expect(parseFloat(bar.style.left)).toBeCloseTo((1 / 7) * 100, 2);
+    expect(Number(/([\d.]+)%\)?$/.exec(bar.style.width)?.[1])).toBeCloseTo((2 / 8.5 / 7) * 100, 2);
+  } finally { vi.useRealTimers(); }
+});
+
+const berlinShift = { weekdays: [0, 1, 2, 3, 4], start: "07:00", finish: "15:30", breaks: [["11:00", "11:30"]], effective_hours: "7" };
+const early: ProductionTask = { ...task, operations: [{ ...task.operations[0], planned_start: "2026-09-22T07:00:00+02:00", planned_finish: "2026-09-22T09:00:00+02:00" }] };
+const failed = () => new Response(JSON.stringify({ detail: "сбой" }), { status: 500, headers: { "Content-Type": "application/json" } });
+const stageBar = () => screen.findByTitle(/22\.09 07:00.09:00/);
+
+describe("«Календарь цеха» и шкала дня", () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-09-22T08:00:00+02:00")); });
+  afterEach(() => vi.useRealTimers());
+
+  it("не загрузился ни разу: сообщение с «Повторить», «Назначить этап» закрыт; после повтора — открыт и по смене цеха", async () => {
+    let ok = false;
+    masterFetch((path) => path === "/api/production/calendar" ? (ok ? json({ holidays: [], absences: [], shift: berlinShift }) : failed()) : null, [early]);
+    openTaskLink(task.id);
+    render(<ProductionPage principal={principal} />);
+    const banner = (await screen.findByText(/Календарь цеха не загружен/)).closest("[role=alert]") as HTMLElement;
+    fireEvent.click(await stageBar());
+    expect(screen.queryByRole("dialog", { name: /Назначить этап/ })).toBeNull();
+    ok = true;
+    fireEvent.click(within(banner).getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(screen.queryByText(/Календарь цеха не загружен/)).toBeNull());
+    expect(parseFloat((await stageBar()).style.left)).toBeCloseTo((1 / 7) * 100, 2);
+    fireEvent.click(await stageBar());
+    expect(await screen.findByRole("dialog", { name: /Назначить этап/ })).toBeInTheDocument();
+  });
+
+  it("обрыв при перечитывании: прежняя смена остаётся, назначать можно", async () => {
+    let reads = 0;
+    const width = async () => Number(/([\d.]+)%\)?$/.exec((await stageBar()).style.width)?.[1]);
+    masterFetch((path, init) => {
+      if (path === "/api/production/calendar") return ++reads === 1 ? json({ holidays: [], absences: [], shift: berlinShift }) : failed();
+      if (path.endsWith("/cancel") && init?.method === "POST") return json({ task: early });
+      return null;
+    }, [early]);
+    openTaskLink(task.id);
+    render(<ProductionPage principal={principal} />);
+    expect(await width()).toBeCloseTo((2 / 8.5 / 7) * 100, 2);
+    // Любое действие перечитывает страницу; календарь в этот раз не отвечает.
+    fireEvent.click(screen.getByRole("button", { name: "Отменить задание" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Отменить задание?" })).getByRole("button", { name: "Отменить задание" }));
+    expect(await screen.findByText("Календарь цеха не обновился — показан прежний")).toBeInTheDocument();
+    expect(reads).toBe(2);
+    expect(await width()).toBeCloseTo((2 / 8.5 / 7) * 100, 2);
+    fireEvent.click(await stageBar());
+    expect(await screen.findByRole("dialog", { name: /Назначить этап/ })).toBeInTheDocument();
+  });
+
+  it("карточка не рисуется на смене по умолчанию, пока календарь в пути", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fetch = masterFetch(() => null, [early]);
+    const answer = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => {
+      if (String(input) !== "/api/production/calendar") return answer(input, init);
+      await gate;
+      return json({ holidays: [], absences: [], shift: berlinShift });
+    });
+    openTaskLink(task.id);
+    render(<ProductionPage principal={principal} />);
+    await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url) === "/api/production/calendar")).toBe(true));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(screen.queryByTitle(/22\.09 07:00.09:00/)).toBeNull();
+    release();
+    expect(Number(/([\d.]+)%\)?$/.exec((await stageBar()).style.width)?.[1])).toBeCloseTo((2 / 8.5 / 7) * 100, 2);
+  });
+
+  it("доска без календаря только смотрится, с ним — полосы переносятся", async () => {
+    let ok = false;
+    masterFetch((path) => path === "/api/production/calendar" ? (ok ? json({ holidays: [], absences: [], shift: berlinShift }) : failed()) : null,
+      [{ ...early, operations: [{ ...early.operations[0], shares: [{ operator_id: "10000000-0000-0000-0000-000000000002", quantity: null,
+        planned_start: "2026-09-22T07:00:00+02:00", planned_finish: "2026-09-22T09:00:00+02:00", started_at: null, finished_at: null }] }] }]);
+    window.history.replaceState({}, "", "/?view=plan");
+    render(<ProductionPage principal={principal} />);
+    const bar = () => document.querySelector(".rb-bar") as HTMLElement;
+    const banner = (await screen.findByText(/Календарь цеха не загружен/)).closest("[role=alert]") as HTMLElement;
+    await waitFor(() => expect(bar()).not.toBeNull());
+    expect(bar().draggable).toBe(false);
+    expect(document.querySelector(".rb-row[data-person]")?.textContent).not.toContain("свободно");
+    ok = true;
+    fireEvent.click(within(banner).getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(bar().draggable).toBe(true));
+    expect(document.querySelector(".rb-row[data-person]")?.textContent).toMatch(/свободно [\d,]+ ч/);
+    expect(screen.queryByText(/Календарь цеха не загружен/)).toBeNull();
+  });
 });
 
 it("asks before saving a past or overlapping start, one problem per line, and resends with confirm", async () => {
@@ -245,7 +346,7 @@ it("asks before saving a past or overlapping start, one problem per line, and re
         { kind: "before_previous", text: "Старт раньше окончания предыдущего этапа (17.12.2026 14:20)" },
       ];
       return json({ task, warnings: [], dry: body.dry, plan: {
-        start: "2026-12-14T09:46:00+03:00", finish: "2026-12-14T11:42:00+03:00", warnings: [notices[0].text], notices,
+        start: "2026-12-14T09:46:00+01:00", finish: "2026-12-14T11:42:00+01:00", warnings: [notices[0].text], notices,
         saved: body.dry || body.confirm === true,
       } });
     }
@@ -689,7 +790,7 @@ it("corrects one output of a returned box and shows that it waits for the master
     id: "74000000-0000-0000-0000-000000000002", number: "000002-6", version: 4,
     task_id: task.id, operation_id: task.operations[0].id, item: task.item, operation_position: 2,
     operator_id: operatorPrincipal.user.id, quantity: "10", consumed: "0", reserved: "0", rejected: "0",
-    available: "10", status: "Возвращена", created_at: "2026-09-22T09:00:00+03:00",
+    available: "10", status: "Возвращена", created_at: "2026-09-22T09:00:00+02:00",
     closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -699,7 +800,7 @@ it("corrects one output of a returned box and shows that it waits for the master
     if (path.endsWith("/inputs")) return json({ boxes: [], materials: [] });
     if (path === `/api/production/boxes/${returned.id}/outputs`) return json({ outputs: [{
       id: "75000000-0000-0000-0000-000000000001", good_quantity: "10", defect_quantity: "0",
-      finished_at: "2026-09-22T10:00:00+03:00", correction_of_id: null,
+      finished_at: "2026-09-22T10:00:00+02:00", correction_of_id: null,
     }] });
     if (init?.method === "POST") {
       requests.push({ path, body: JSON.parse(String(init.body)) });
@@ -737,7 +838,7 @@ it("starts a later stage by typed box numbers and shows the new box code to writ
   const later = { ...task, operations: [{ ...task.operations[0], position: 2 }] };
   const session = {
     id: "76000000-0000-0000-0000-000000000001", task_id: later.id, operation_id: later.operations[0].id,
-    operator_id: operatorPrincipal.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+03:00",
+    operator_id: operatorPrincipal.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+02:00",
     paused_at: null, pause_seconds: 0, finished_at: null, version: 1,
   };
   let current: typeof session | null = null;
@@ -752,7 +853,7 @@ it("starts a later stage by typed box numbers and shows the new box code to writ
       current = null;
       return json({ session, box: {
         id: "74000000-0000-0000-0000-000000000009", number: "000007-5", code: "180К.11·КБ1·22.09·ОП01·3",
-        task_id: later.id, operation_id: later.operations[0].id, item: "КБ1", operation_position: 2, quantity: "5", closed_at: "2026-09-22T10:00:00+03:00",
+        task_id: later.id, operation_id: later.operations[0].id, item: "КБ1", operation_position: 2, quantity: "5", closed_at: "2026-09-22T10:00:00+02:00",
       }, output_id: "x", defect: null });
     }
     throw new Error(`Unexpected request: ${path}`);
@@ -781,8 +882,9 @@ it("groups the operator queue by plan day and hides start for a completed operat
     user: { id: "10000000-0000-0000-0000-000000000002", email: "operator@example.test", name: "Оператор", department: "Производство" },
     roles: ["operator"], access_level: "operator", permissions: { myops: "edit" },
   };
-  const now = new Date();
-  const at = (days: number, hour: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour).toISOString();
+  // «Сегодня» и «завтра» цеха — как их считает очередь, на любом ПК.
+  const today = shopToday();
+  const at = (days: number, hour: number) => new Date(shopWallMoment(addDays(today, days), hour * 60)).toISOString();
   const done: ProductionTask = { ...task, id: "70000000-0000-0000-0000-000000000009", number: "ПЗ-0009", operations: [{
     ...task.operations[0], planned_start: at(0, 9), planned_finish: at(0, 23),
     fact: { good: "10", defect: "0", processed: "10" }, state: "выполнена", mates: ["Мастер"],
@@ -930,7 +1032,7 @@ it("tells the fitter of the assembly which stages the boxes come from, and lets 
   const box = (number: string, position: number, operationId: string) => ({
     id: `74000000-0000-0000-0000-00000000000${position}`, number, version: 1, task_id: branched.id, operation_id: operationId, item: branched.item,
     operation_position: position, operator_id: "x", quantity: "5", consumed: "0", reserved: "0", rejected: "0", available: "5",
-    status: "Подтверждена", created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "",
+    status: "Подтверждена", created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "",
   });
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
@@ -975,7 +1077,7 @@ it("keeps only planning on the resource planning screen: no box confirmation, no
   const box = (id: string, number: string, status: string) => ({
     id, number, version: 1, task_id: task.id, operation_id: task.operations[0].id, item: task.item,
     operation_position: 1, operator_id: "10000000-0000-0000-0000-000000000002", quantity: "5", consumed: "0", reserved: "0", rejected: "0",
-    available: "5", status, created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null,
+    available: "5", status, created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null,
     confirmed_at: null, confirmed_by: null, return_reason: "",
   });
   const requested: string[] = [];
@@ -1054,7 +1156,7 @@ function viewAsFetch(requested: string[]) {
   const returned = {
     id: "74000000-0000-0000-0000-000000000009", number: "000009-6", version: 1, task_id: task.id, operation_id: task.operations[0].id,
     item: task.item, operation_position: 2, operator_id: fitterId, quantity: "10", consumed: "0", reserved: "0", rejected: "0",
-    available: "10", status: "Возвращена", created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null,
+    available: "10", status: "Возвращена", created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null,
     confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -1128,7 +1230,7 @@ it("renders no boxes panel when the operator has nothing to correct", async () =
     if (path === "/api/production/my/execution") return json({ session: null, boxes: [{
       id: "74000000-0000-0000-0000-000000000011", number: "000011-6", version: 1, task_id: task.id, operation_id: task.operations[0].id,
       item: task.item, operation_position: 2, operator_id: "x", quantity: "10", consumed: "10", reserved: "0", rejected: "0",
-      available: "0", status: "Израсходована", created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null,
+      available: "0", status: "Израсходована", created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null,
       confirmed_at: null, confirmed_by: null, return_reason: null,
     }] });
     throw new Error(`Unexpected request: ${path}`);
@@ -1222,7 +1324,7 @@ it("starts by tapping ready box chips and keeps typed numbers as a fallback", as
 it("offers the remainder of the fitter's share as one tap, the field itself starts empty", async () => {
   const session = {
     id: "76000000-0000-0000-0000-000000000002", task_id: task.id, operation_id: task.operations[0].id,
-    operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+03:00",
+    operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+02:00",
     paused_at: null, pause_seconds: 0, finished_at: null, version: 1,
   };
   fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [] }, { remaining: "7" }), (path) => {
@@ -1241,7 +1343,7 @@ it("opens the operation's ETK read-only on that operation through the production
   const etk = {
     id: "80000000-0000-0000-0000-000000000001", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут",
     source_calculation: "", deadline: null, status: "Выдана", revision: 1, manual_operation_keys: [],
-    created_at: "2026-09-20T09:00:00+03:00", updated_at: "2026-09-20T09:00:00+03:00", issued_at: "2026-09-20T09:00:00+03:00",
+    created_at: "2026-09-20T09:00:00+02:00", updated_at: "2026-09-20T09:00:00+02:00", issued_at: "2026-09-20T09:00:00+02:00",
     document: { operations: [
       { position: 1, code: "OP-01", title: "Разделка кабеля" },
       { position: 2, code: "OP-02", title: "Опрессовка терминалов" },
@@ -1269,7 +1371,7 @@ it("opens the fitter's ETK in a window with «Оснастка» and «Ход о
   const etk = {
     id: "80000000-0000-0000-0000-000000000001", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут",
     source_calculation: "", deadline: null, status: "Выдана", revision: 1, manual_operation_keys: [],
-    created_at: "2026-09-20T09:00:00+03:00", updated_at: "2026-09-20T09:00:00+03:00", issued_at: "2026-09-20T09:00:00+03:00",
+    created_at: "2026-09-20T09:00:00+02:00", updated_at: "2026-09-20T09:00:00+02:00", issued_at: "2026-09-20T09:00:00+02:00",
     document: {
       operations: [{ position: 2, code: "OP-02", title: "Опрессовка терминалов",
         card: { name: "Опрессовка терминалов", safety: "Работать в очках", steps: [{ number: "1", kind: "Операция", text: "Обжать терминал" }] } }],
@@ -1336,7 +1438,7 @@ it("opens the fitter's ETK at the bench: contents 1–6, «Ход операци
   const etk = {
     id: "80000000-0000-0000-0000-000000000002", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут",
     source_calculation: "", deadline: null, status: "Выдана", revision: 1, manual_operation_keys: [],
-    created_at: "2026-09-20T09:00:00+03:00", updated_at: "2026-09-20T09:00:00+03:00", issued_at: "2026-09-20T09:00:00+03:00",
+    created_at: "2026-09-20T09:00:00+02:00", updated_at: "2026-09-20T09:00:00+02:00", issued_at: "2026-09-20T09:00:00+02:00",
     document: { operations: [{ position: 2, code: "OP-02", title: "Опрессовка терминалов",
       card: { name: "Опрессовка терминалов", steps: [{ number: "1", kind: "Операция", text: "Обжать терминал" }], defects: "Недосыл: терминал не дошёл; Надрез изоляции: видна жила" } }] },
   };
@@ -1373,7 +1475,7 @@ it("«Начать» в окне ЭТК у стола не закрывает о
   let started = 0;
   fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [readyBoxes[0]] }), (path, init) => {
     if (path.endsWith("/work/start") && init?.method === "POST") { started += 1; return json({ session: {} }); }
-    if (path.endsWith("/etk")) return json({ card: { id: "80000000-0000-0000-0000-000000000003", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут", source_calculation: "", deadline: null, status: "Выдана", revision: 1, manual_operation_keys: [], created_at: "2026-09-20T09:00:00+03:00", updated_at: "2026-09-20T09:00:00+03:00", issued_at: "2026-09-20T09:00:00+03:00", document: { operations: [] } }, focus: { position: 2, code: "OP-02" } });
+    if (path.endsWith("/etk")) return json({ card: { id: "80000000-0000-0000-0000-000000000003", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут", source_calculation: "", deadline: null, status: "Выдана", revision: 1, manual_operation_keys: [], created_at: "2026-09-20T09:00:00+02:00", updated_at: "2026-09-20T09:00:00+02:00", issued_at: "2026-09-20T09:00:00+02:00", document: { operations: [] } }, focus: { position: 2, code: "OP-02" } });
     if (path.includes("/api/techcards/projects/")) return json({ items: [] });
     return null;
   });
@@ -1389,14 +1491,14 @@ it("«Начать» в окне ЭТК у стола не закрывает о
 it("при открытом простое полоса «Сейчас» говорит «Простой», главная кнопка — «Закончить простой», «Сдать…» вторая", async () => {
   const session = {
     id: "76000000-0000-0000-0000-000000000009", task_id: task.id, operation_id: task.operations[0].id,
-    operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+03:00",
+    operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+02:00",
     paused_at: null, pause_seconds: 0, finished_at: null, version: 1,
   };
   fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [] }), (path) => {
     if (path === "/api/production/my/execution") return json({ session, boxes: [] });
     if (path === "/api/production/downtime/open") return json({ downtimes: [{
       id: "d9", task_id: task.id, operation_id: task.operations[0].id, operator_id: fitter.user.id, operator_name: "Элина", whole_task: false,
-      reason: "no_material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:30:00+03:00", started_by_name: "Элина",
+      reason: "no_material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:30:00+02:00", started_by_name: "Элина",
       ended_at: null, ended_by_name: "", open: true, seconds: 600, project: "591K.3", task_number: "ПЗ-0001", item: "КБ1", stage: "Разделка",
     }] });
     return null;
@@ -1413,14 +1515,14 @@ it("loads the ETK sketches of the fitter's operation through the production endp
   const etk = {
     id: "80000000-0000-0000-0000-000000000001", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут",
     source_calculation: "", deadline: null, status: "Выдана", revision: 1, manual_operation_keys: [],
-    created_at: "2026-09-20T09:00:00+03:00", updated_at: "2026-09-20T09:00:00+03:00", issued_at: "2026-09-20T09:00:00+03:00",
+    created_at: "2026-09-20T09:00:00+02:00", updated_at: "2026-09-20T09:00:00+02:00", issued_at: "2026-09-20T09:00:00+02:00",
     document: { operations: [{ position: 1, code: "OP-01", title: "Разделка кабеля" }] },
   };
   const seen: string[] = [];
   fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [] }, { code: "OP-01" }), (path) => {
     seen.push(path);
     if (path.endsWith("/etk")) return json({ card: etk, focus: { position: 1, code: "OP-01" } });
-    if (path.endsWith("/etk/sketches")) return json({ items: [{ operation_key: "OP-01::::", file_name: "a.png", size: 3, uploaded_by: "Технолог", uploaded_at: "2026-09-20T10:00:00+03:00" }] });
+    if (path.endsWith("/etk/sketches")) return json({ items: [{ operation_key: "OP-01::::", file_name: "a.png", size: 3, uploaded_by: "Технолог", uploaded_at: "2026-09-20T10:00:00+02:00" }] });
     return null;
   });
   render(<ProductionPage principal={fitter} mine />);
@@ -1458,7 +1560,7 @@ it("greys out «Начать» on a stage waiting for its input with the reason 
 
 it("shows the fitter's own share, what was handed of it and how many pieces can be started now", async () => {
   // `output` — сданное по доле, число сервера (обход 17.12, MYOPS-02: не «доля − остаток»).
-  const share = { operator_id: fitter.user.id, quantity: 4, planned_start: "2026-09-22T09:00:00+03:00", planned_finish: "2026-09-22T09:06:00+03:00", started_at: null, finished_at: null, output: "1" };
+  const share = { operator_id: fitter.user.id, quantity: 4, planned_start: "2026-09-22T09:00:00+02:00", planned_finish: "2026-09-22T09:06:00+02:00", started_at: null, finished_at: null, output: "1" };
   fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: readyBoxes, available: "10" },
     { my_share: share, remaining: "3", fact: { good: "5", defect: "0", processed: "5" }, state: "в работе" }));
   render(<ProductionPage principal={masterFitter} mine />);
@@ -1475,7 +1577,7 @@ it("shows the fitter's own share, what was handed of it and how many pieces can 
 });
 
 it("says once that the work was started earlier than planned", async () => {
-  const share = { operator_id: fitter.user.id, quantity: null, planned_start: "2026-09-22T09:00:00+03:00", planned_finish: "2026-09-22T11:50:00+03:00", started_at: "2026-09-22T06:22:00+03:00", finished_at: null };
+  const share = { operator_id: fitter.user.id, quantity: null, planned_start: "2026-09-22T09:00:00+02:00", planned_finish: "2026-09-22T11:50:00+02:00", started_at: "2026-09-22T06:22:00+02:00", finished_at: null };
   fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [] }, { my_share: share }));
   render(<ProductionPage principal={fitter} mine />);
   await openJob("Разделка");
@@ -1520,7 +1622,7 @@ it("limits the «Годные» prefill by the taken input boxes", async () => {
   expect(goodPrefill(undefined, "4")).toBe("");
   const session = {
     id: "76000000-0000-0000-0000-000000000003", task_id: task.id, operation_id: task.operations[0].id,
-    operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+03:00",
+    operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+02:00",
     paused_at: null, pause_seconds: 0, finished_at: null, version: 1, input_limit: "4",
   };
   fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [] }, { remaining: "7" }), (path) => {
@@ -1536,10 +1638,10 @@ it("limits the «Годные» prefill by the taken input boxes", async () => {
 });
 
 it("titles an overdue operation that was never started «Просрочено · план», a started one «Начато ранее»", async () => {
-  const old = { planned_start: "2026-10-04T09:00:00+03:00", planned_finish: "2026-10-04T12:00:00+03:00" };
+  const old = { planned_start: "2026-10-04T09:00:00+02:00", planned_finish: "2026-10-04T12:00:00+02:00" };
   const idle = readyTask({ state: "ready", text: "можно начинать", boxes: [] }, old);
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-10-05T10:00:00+03:00"));
+  vi.setSystemTime(new Date("2026-10-05T10:00:00+02:00"));
   try {
     fitterFetch(idle);
     const { unmount } = render(<ProductionPage principal={fitter} mine />);
@@ -1656,9 +1758,9 @@ it.each([null, "cutting-group"])("shows orphan session controls only for standal
 it("counts worked time without pauses", () => {
   expect(clock(5880)).toBe("1:38");
   expect(clock(59)).toBe("0:00");
-  const base = { id: "s", task_id: "t", operation_id: "o", operator_id: "u", started_at: "2026-10-12T14:00:00+03:00", input_limit: null };
-  expect(workedSeconds({ ...base, status: "В работе", pause_started_at: null, pause_seconds: 600 }, new Date("2026-10-12T15:00:00+03:00"))).toBe(3000);
-  expect(workedSeconds({ ...base, status: "Пауза", pause_started_at: "2026-10-12T14:30:00+03:00", pause_seconds: 0 }, new Date("2026-10-12T15:00:00+03:00"))).toBe(1800);
+  const base = { id: "s", task_id: "t", operation_id: "o", operator_id: "u", started_at: "2026-10-12T14:00:00+02:00", input_limit: null };
+  expect(workedSeconds({ ...base, status: "В работе", pause_started_at: null, pause_seconds: 600 }, new Date("2026-10-12T15:00:00+02:00"))).toBe(3000);
+  expect(workedSeconds({ ...base, status: "Пауза", pause_started_at: "2026-10-12T14:30:00+02:00", pause_seconds: 0 }, new Date("2026-10-12T15:00:00+02:00"))).toBe(1800);
 });
 
 const pfPrincipal: Principal = {
@@ -1675,7 +1777,7 @@ function mockMine(operation: ProductionOperation) {
     if (path.endsWith("/inputs")) return json({ boxes: [{
       id: "74000000-0000-0000-0000-000000000001", number: "000001-8", code: "180К.11·КБ1·13.10·Б07·3", version: 1, task_id: task.id, operation_id: "x", item: task.item,
       operation_position: 2, operator_id: "x", quantity: "5", consumed: "0", reserved: "0", rejected: "0", available: "5",
-      status: "Подтверждена", created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "",
+      status: "Подтверждена", created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "",
     }], materials: [] });
     if (path.endsWith("/etk")) return json({ card: { document: { operations: [
       { position: 5, card: { steps: [{ kind: "КОНТРОЛЬ", text: "Высота обжима", tolerance: "1,2 мм" }], defects: "" } },
@@ -1845,7 +1947,7 @@ it("restores own assignment cards after viewing another employee", async () => {
 const myCalls = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(([input]) => String(input) === "/api/production/my").length;
 const handInSession = {
   id: "76000000-0000-0000-0000-000000000003", task_id: task.id, operation_id: task.operations[0].id,
-  operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+03:00",
+  operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+02:00",
   paused_at: null, pause_seconds: 0, finished_at: null, version: 1,
 };
 
@@ -1880,7 +1982,7 @@ it("keeps the box-correction window and its typed quantity through the automatic
     id: "74000000-0000-0000-0000-000000000002", number: "000002-6", version: 4,
     task_id: task.id, operation_id: task.operations[0].id, item: task.item, operation_position: 2,
     operator_id: operatorPrincipal.user.id, quantity: "10", consumed: "0", reserved: "0", rejected: "0",
-    available: "10", status: "Возвращена", created_at: "2026-09-22T09:00:00+03:00",
+    available: "10", status: "Возвращена", created_at: "2026-09-22T09:00:00+02:00",
     closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
   };
   let loads = 0;
@@ -1891,7 +1993,7 @@ it("keeps the box-correction window and its typed quantity through the automatic
     if (path.endsWith("/inputs")) return json({ boxes: [], materials: [] });
     if (path === `/api/production/boxes/${returned.id}/outputs`) return json({ outputs: [{
       id: "75000000-0000-0000-0000-000000000001", good_quantity: "10", defect_quantity: "0",
-      finished_at: "2026-09-22T10:00:00+03:00", correction_of_id: null,
+      finished_at: "2026-09-22T10:00:00+02:00", correction_of_id: null,
     }] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -1963,7 +2065,7 @@ it("shows two returned boxes, the rest behind «ещё N…», and the card's ma
   const box = (n: number, operationId: string) => ({
     id: `74000000-0000-0000-0000-00000000010${n}`, number: `00010${n}-1`, version: 1, task_id: task.id, operation_id: operationId,
     item: task.item, operation_position: n, operator_id: operatorPrincipal.user.id, quantity: "10", consumed: "0", reserved: "0", rejected: "0",
-    available: "10", status: "Возвращена", created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null,
+    available: "10", status: "Возвращена", created_at: "2026-09-22T09:00:00+02:00", closed_at: null, closed_by: null,
     confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
   });
   const boxes = [box(1, "other-1"), box(2, "other-2"), box(3, task.operations[0].id)];

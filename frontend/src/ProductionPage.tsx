@@ -1,7 +1,7 @@
 import { cuttingRows, type CuttingGroup } from "./cuttingGroups";
 import { useEffect, useRef, useState } from "react";
 import { refreshOpenDowntimes } from "./downtimeApi";
-import { ApiError, failureText, productionApi, productionPlanApi, type Principal, type ProductionAbsence, type ProductionBox, type ProductionOperator, type ProductionShift, type ProductionSkill, type ProductionTask, type ProductionWorkSession } from "./api";
+import { ApiError, failureText, productionApi, productionPlanApi, type Principal, type ProductionBox, type ProductionOperator, type ProductionSkill, type ProductionTask, type ProductionWorkSession } from "./api";
 import { canAct, canSee, hasFullAccess, openPlace, setUrlParam, urlParam, useUrlChoice } from "./navigation";
 import { ResourceBoard } from "./ResourceBoard";
 import { ShopNow } from "./ShopNow";
@@ -13,6 +13,7 @@ import { TaskDetail, ownSite } from "./ProductionTaskCard";
 import { NO_NOTICE, splitNotice, writeTaskParam, type PageNotice } from "./taskCardApi";
 import { PageNoticeView } from "./TaskCardWindows";
 import { OperatorExecution, ShownBox } from "./ProductionWorkForms";
+import { CalendarNotice, NO_CALENDAR, readShopCalendar, type ShopCalendar } from "./shopCalendar";
 export { clock, workedSeconds } from "./productionTime";
 export { isDoneCard, ownPieces, spanText, cardNorm, handedText } from "./ProductionQueue";
 export { etkRevisionNotice, goodPrefill } from "./ProductionWorkForms";
@@ -33,10 +34,13 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const [busy, setBusy] = useState("");
   const [showCalendar, setShowCalendar] = useState(false);
   const [showSkills, setShowSkills] = useState(false);
-  const [holidays, setHolidays] = useState<string[]>([]);
   const [skills, setSkills] = useState<ProductionSkill[]>([]);
-  const [absences, setAbsences] = useState<ProductionAbsence[]>([]);
-  const [shift, setShift] = useState<ProductionShift | null>(null);
+  // «Календарь цеха»: праздники, отсутствия и смена. null — ни разу не загрузился: шкала дня неизвестна, поэтому доска
+  // только смотрится, а «Назначить этап» закрыт (старт с шкалы ушёл бы по смене по умолчанию). Обрыв при перечитывании
+  // прежний календарь не стирает.
+  const [calendar, setCalendar] = useState<ShopCalendar | null>(null);
+  const [calendarFailed, setCalendarFailed] = useState(false);
+  const { holidays, absences, shift } = calendar ?? NO_CALENDAR;
   const [selectedTaskId, setSelectedTaskId] = useState(() => mine ? "" : urlParam("task"));
   const [selectedOperationId, setSelectedOperationId] = useState("");
   const [week, setWeek] = useState(0);
@@ -82,12 +86,14 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
     const seq = ++loadSeq.current;
     loading.current = true;
     try {
-      const [taskResult, operatorResult, executionResult] = await Promise.all([
+      // Календарь — вместе с заданиями: полосы сразу встают на смену цеха, а не на смену по умолчанию с последующим скачком.
+      const [taskResult, operatorResult, executionResult, calendarResult] = await Promise.all([
         mine ? productionApi.mine(viewAs) : productionApi.list(),
         mine
           ? Promise.resolve({ operators: [{ id: principal.user.id, name: principal.user.name, site: "" }] })
           : canOverview ? productionApi.operators() : Promise.resolve({ operators: [] }),
         mine ? productionApi.execution(viewAs) : Promise.resolve(null),
+        !mine && canOverview ? readShopCalendar() : Promise.resolve(null),
       ]);
       const linkedTask = mine ? "" : urlParam("task");
       if (linkedTask && !taskResult.tasks.some((task) => task.id === linkedTask)) {
@@ -97,6 +103,10 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       if (seq !== loadSeq.current) return;
       setLoadError("");
       setLoadedFor(viewAs);
+      if (!mine && canOverview) {
+        setCalendarFailed(!calendarResult);
+        if (calendarResult) setCalendar(calendarResult);
+      }
       setTasks(taskResult.tasks);
       setCuttingGroups((taskResult as { cutting_groups?: CuttingGroup[] }).cutting_groups ?? []);
       setActFor((taskResult as { can_act?: boolean }).can_act ? viewAs : null);
@@ -104,15 +114,9 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       setViewerSite((operatorResult as { viewer_site?: string }).viewer_site ?? "");
       if (mine && executionResult) setExecution(executionResult);
       if (!mine && canOverview) {
-        // Праздники — для подсветки Ганта, компетенции — для метки допуска в карточке назначения (prodSkillTag_).
-        const [calendarResult, skillResult] = await Promise.all([
-          productionApi.calendar().catch(() => ({ holidays: [] as string[], absences: [] as ProductionAbsence[], shift: null as ProductionShift | null })),
-          productionApi.skills().catch(() => ({ skills: [] as ProductionSkill[] })),
-        ]);
-        setHolidays(calendarResult.holidays);
-        setAbsences(calendarResult.absences ?? []);
-        setShift(calendarResult.shift ?? null);
-        setSkills(skillResult.skills);
+        // Компетенции — для метки допуска в карточке назначения (prodSkillTag_).
+        const skillResult = await productionApi.skills().catch(() => ({ skills: [] as ProductionSkill[] }));
+        if (seq === loadSeq.current) setSkills(skillResult.skills);
       }
     } catch (reason) {
       if (seq === loadSeq.current) setLoadError(failureText(reason, "Не удалось загрузить производственные задания"));
@@ -242,6 +246,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
     {/* Планшет: без «Повторить» после обрыва красная полоса висела бы на пустой странице до следующей минуты. */}
     {loadError && !viewedMissing && <div className="error-banner load-error" role="alert"><span>{loadError}</span><button type="button" className="secondary" onClick={() => void reload()}>Повторить</button></div>}
     {error && error !== loadError && <div className="error-banner" role="alert">{error}</div>}
+    {!mine && calendarFailed && (selectedTask || view === "plan") && <CalendarNotice calendar={calendar} without="назначать и переносить работу пока нельзя" retry={() => void reload()} />}
     <PageNoticeView notice={notice} close={() => setNotice(NO_NOTICE)} />
     {mine && canOverview && staffState === "failed" && <div className="error-banner load-error" role="alert"><span>Не удалось загрузить список сотрудников</span><button type="button" className="secondary" onClick={loadStaff}>Повторить</button></div>}
     {mine && viewAs && staffState !== "" && <div className={`view-strip${acting ? " acting" : ""}`} role="status">
@@ -278,9 +283,11 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       skills={skills}
       absences={absences}
       holidays={holidays}
+      shift={shift}
       week={week}
       setWeek={setWeek}
       canEdit={canEdit}
+      canAssign={calendar !== null}
       busy={busy}
       mutate={mutate}
       back={closeTask}
@@ -292,8 +299,8 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       openPlan={(project) => { setUrlParam("project", project); setView("plan"); }} />}
     {!mine && !selectedTask && loaded && canOverview && view === "plan" && <ResourceBoard
       tasks={tasks} operators={operators} site={viewerSite} skills={skills} absences={absences}
-      shift={shift} holidays={holidays} projectDeadlines={projectDeadlines}
-      canEdit={canEdit} busy={busy} mutate={mutate}
+      shift={shift} calendarMissing={calendar === null} holidays={holidays} projectDeadlines={projectDeadlines}
+      canEdit={canEdit && calendar !== null} busy={busy} mutate={mutate}
       openProject={canSee(principal, "projects") ? (project) => openPlace("projects", { project }) : undefined}
       openTask={openTask}
     />}

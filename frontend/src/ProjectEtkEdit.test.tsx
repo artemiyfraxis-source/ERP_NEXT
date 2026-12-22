@@ -2,7 +2,6 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { EtkSheet } from "./ProjectEtk";
 import type { Principal, ProjectTechcard } from "./api";
-import { formatServerDateTime } from "./serverTime";
 
 /* ЭТК: правка операции окном, ревизия только по правке, журнал без 403 у монтажника (обход 08.12, TC-ETK). */
 
@@ -19,7 +18,7 @@ const fitter: Principal = {
 const issued: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000001", version: 4, project: "614К.1", item_index: "КБ2", product_name: "Жгут",
   source_calculation: "", deadline: null, status: "Выдана", revision: 1, manual_operation_keys: [],
-  created_at: "2026-12-01T10:00:00+03:00", updated_at: "2026-12-01T10:00:00+03:00", issued_at: "2026-12-01T10:00:00+03:00",
+  created_at: "2026-12-01T10:00:00+01:00", updated_at: "2026-12-01T10:00:00+01:00", issued_at: "2026-12-01T10:00:00+01:00",
   document: {
     kit: { project: "614К.1", index: "КБ2", name: "Жгут" },
     operations: [{
@@ -277,13 +276,13 @@ it("Missed: an operation left out for want of a card closes the sheet's issue, n
   expect(button).toHaveAttribute("title", "Выпуск закрыт: «Пайка разъёма А1 — XHP-4» не войдёт в ЭТК — заведите карточку операции");
 });
 
-it("TC-04: «правлена» shows the stored server time by the viewer's clock, as the journal does", async () => {
+it("TC-04: «правлена» shows the old server's text stamp (UTC+3) by the shop's clock, as the journal does", async () => {
   mockApi();
   const edited = { ...issued, document: { ...issued.document, operations: [{
     ...(issued.document!.operations as Array<Record<string, unknown>>)[0], edited: { at: "21.12.2026 15:25", by: "Орлова" } }] } };
   render(<EtkSheet card={edited} principal={technologist} onChange={vi.fn()} />);
   fireEvent.click(await screen.findByRole("radio", { name: "Полный по СТО" }));
-  expect(await screen.findByText(new RegExp(`правлена ${formatServerDateTime("2026-12-21T15:25:00+03:00")} · Орлова`))).toBeInTheDocument();
+  expect(await screen.findByText(/правлена 21\.12\.2026 13:25 · Орлова/)).toBeInTheDocument();
 });
 
 it("TC-13: «ПФ не настроены» is said in the card window too; «Настроить ПФ» opens the scheme for editing", async () => {

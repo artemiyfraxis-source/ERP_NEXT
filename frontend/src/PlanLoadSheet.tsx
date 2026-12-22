@@ -12,6 +12,7 @@ import { projectColor } from "./projectColor";
 import { cellSource, hasCard, lateWords, overdueWork } from "./planSheetApi";
 import { shortOrgName } from "./orgName";
 import { UNSAVED_QUESTION } from "./ProjectWindow";
+import { addDays, weekdayOf } from "./serverTime";
 export { projectColor } from "./projectColor";
 
 /* Лист цеха «ЗАГРУЗ» в ERP (владелец 04.10: «тут вот такое представление я хочу»): строка — проект, слева
@@ -30,18 +31,6 @@ const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 const MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
 const MONTHS_OF = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 
-function pad(value: number) {
-  return String(value).padStart(2, "0");
-}
-
-function isoDay(day: Date) {
-  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
-}
-
-function parseDay(value: string) {
-  const [year, month, day] = value.split("-").map(Number);
-  return new Date(year, month - 1, day);
-}
 
 /** Период словами: «5–18 октября 2026», «3 октября – 9 декабря 2026», через год — год у обеих дат. */
 export function periodWords(from: string, to: string) {
@@ -59,12 +48,13 @@ export interface SheetDay { iso: string; label: string; day: number; weekday: st
 export function sheetDays(from: string, to: string, holidays: string[] = []): SheetDay[] {
   const off = new Set(holidays);
   const days: SheetDay[] = [];
-  const end = parseDay(to);
-  for (let day = parseDay(from); day <= end; day = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1)) {
-    const iso = isoDay(day);
+  // Календарные дни строкой (serverTime): от пояса ПК и перевода часов не зависят.
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return days;
+  for (let iso = from; iso <= to; iso = addDays(iso, 1)) {
+    const weekday = weekdayOf(iso), date = Number(iso.slice(8, 10));
     days.push({
-      iso, label: `${pad(day.getDate())}.${pad(day.getMonth() + 1)}`, day: day.getDate(), weekday: WEEKDAYS[day.getDay()],
-      off: day.getDay() === 0 || day.getDay() === 6 || off.has(iso), monthStart: day.getDate() === 1,
+      iso, label: `${iso.slice(8, 10)}.${iso.slice(5, 7)}`, day: date, weekday: WEEKDAYS[weekday],
+      off: weekday === 0 || weekday === 6 || off.has(iso), monthStart: date === 1,
     });
   }
   return days;
@@ -99,7 +89,7 @@ export function deadlineSpan(row: Pick<ProductionPlanRow, "deadline" | "calendar
 
 /** Номер дня недели с понедельника: пн — 0 … вс — 6. */
 function weekIndex(iso: string) {
-  return (parseDay(iso).getDay() + 6) % 7;
+  return (weekdayOf(iso) + 6) % 7;
 }
 
 /** Дни листа по неделям с понедельника; первая и последняя неделя могут быть неполными. */
@@ -1219,7 +1209,7 @@ function WeekCells({ row, weeks, today, showSpan }: { row: ProductionPlanRow; we
   const span = showSpan ? deadlineSpan(row, today) : null;
   const work = new Set(row.calendar?.work ?? []);
   const late = overdueWork(row);
-  const shift = (iso: string, by: number) => { const day = parseDay(iso); return isoDay(new Date(day.getFullYear(), day.getMonth(), day.getDate() + by)); };
+  const shift = (iso: string, by: number) => addDays(iso, by);
   return <>{weeks.map((week, index) => {
     const marks = weekMarks(week, row, span);
     const current = week.days.some((day) => day.iso === today);

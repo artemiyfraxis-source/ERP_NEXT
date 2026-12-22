@@ -17,11 +17,11 @@ beforeEach(() => {
   vi.spyOn(vnaBenchApi, "preview").mockImplementation(() => vnaBenchApi.state());
 });
 
-const passed = [{ key: "calibration" as const, status: "passed" as const, result_text: null, refusal: null, finished_at: "2026-12-01T10:00:00+03:00" }];
+const passed = [{ key: "calibration" as const, status: "passed" as const, result_text: null, refusal: null, finished_at: "2026-12-01T10:00:00+01:00" }];
 const pending = [{ ...passed[0], status: "pending" as const, finished_at: null }];
 const profile = { kind: "adapter", start_mhz: 1, stop_mhz: 18000, points: 2001, power_dbm: -5, ifbw_hz: 1000 };
 const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
-  id: "s1", version: 7, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-01T09:50:00+03:00",
+  id: "s1", version: 7, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-01T09:50:00+01:00",
   operator: "Контролёр", steps: passed, command: null, items: [], checks: [], profile, ...extra,
 });
 const noCalibration = { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null };
@@ -31,7 +31,7 @@ const state = (extra: Partial<VnaBenchState> = {}): VnaBenchState => ({
     model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: null,
     acm: { model: "ACM2520", serial: "26140008" }, refusal: null, read_at: null,
   },
-  calibration: { valid: true, calibrated_at: "2026-12-01T10:00:00+03:00", valid_until: "2026-12-01T14:00:00+03:00", reason: null, temperatures: null },
+  calibration: { valid: true, calibrated_at: "2026-12-01T10:00:00+01:00", valid_until: "2026-12-01T14:00:00+01:00", reason: null, temperatures: null },
   due: [{ kind: "weekly", due_at: null, last_at: null, status: "due" }],
   session: session(),
   ...extra,
@@ -143,7 +143,7 @@ it("picks an ОТК item by project, КБ and factory number in one row; then sh
 it("words a legacy border item by the state of its series in the item picker, the КБ tiles and «Прошлый замер»", async () => {
   const legacy = (position: number, repeat: boolean) => ({ ...serial(position, true), attempts: repeat ? 2 : 1,
     latest: { id: `m${position}`, verdict: "border", max_vswr: 1.46, max_vswr_mhz: 4890, repeat_of: repeat ? "m0" : null,
-      measured_at: "2026-12-01T10:00:00+03:00" } as unknown as VswrTaskOverview["serials"][number]["latest"] });
+      measured_at: "2026-12-01T10:00:00+01:00" } as unknown as VswrTaskOverview["serials"][number]["latest"] });
   const withLegacy: VswrTaskOverview = { ...overview, serials: [serial(1, true), legacy(2, true), legacy(3, false), serial(4, false)] };
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
   vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [task] });

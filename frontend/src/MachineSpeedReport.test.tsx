@@ -168,7 +168,7 @@ it("refetches when the period or the machine changes", async () => {
 
 it("opens the runs of a clicked row", async () => {
   const calls = serve((path) => path.includes("/runs")
-    ? json({ runs: [{ started_at: "2026-11-10T09:00:00+03:00", ended_at: "2026-11-10T09:20:00+03:00", kind: "cutting", pieces: 200, running_seconds: 1250, fact_seconds_per_piece: "6.25", setup_fact_seconds: "540" }] })
+    ? json({ runs: [{ started_at: "2026-11-10T09:00:00+01:00", ended_at: "2026-11-10T09:20:00+01:00", kind: "cutting", pieces: 200, running_seconds: 1250, fact_seconds_per_piece: "6.25", setup_fact_seconds: "540" }] })
     : json(report()));
   render(<MachineSpeedReport />);
   const table = await screen.findByRole("region", { name: "Станки: скорость" });

@@ -8,18 +8,18 @@ function json(body: unknown, status = 200) {
 
 const row = (over: Partial<BaselineRow>): BaselineRow => ({
   task_id: "t1", task_number: "ПЗ-0001", project: "591К.3", item: "591К.3.КБ1", quantity: 10,
-  planned_start: "2026-10-13T09:00:00+03:00", planned_finish: "2026-10-14T17:30:00+03:00", status: "Запущено",
+  planned_start: "2026-10-13T09:00:00+02:00", planned_finish: "2026-10-14T17:30:00+02:00", status: "Запущено",
   started_at: null, finished_at: null, done_quantity: "0", start_delay_minutes: null, finish_delay_minutes: null,
   late_start: false, late_finish: false, shortfall: "0", short: false, started: false, finished: false, ...over,
 });
 
 const fixed: BaselineResult = {
   tolerance_minutes: 60,
-  baseline: { id: "b2", number: 2, created_at: "2026-10-13T08:30:00+03:00", created_by: "Мастер", skipped: 0, tasks: 3, outside: 1 },
+  baseline: { id: "b2", number: 2, created_at: "2026-10-13T08:30:00+02:00", created_by: "Мастер", skipped: 0, tasks: 3, outside: 1 },
   rows: [
-    row({ task_id: "t1", task_number: "ПЗ-0001", started: true, started_at: "2026-10-13T12:00:00+03:00", late_start: true, start_delay_minutes: 180 }),
-    row({ task_id: "t2", task_number: "ПЗ-0002", status: "Выполнено", started: true, finished: true, started_at: "2026-10-13T09:00:00+03:00",
-      finished_at: "2026-10-16T10:00:00+03:00", late_finish: true, finish_delay_minutes: 2 * 24 * 60 + 4 * 60 + 30, done_quantity: "8", short: true, shortfall: "2" }),
+    row({ task_id: "t1", task_number: "ПЗ-0001", started: true, started_at: "2026-10-13T12:00:00+02:00", late_start: true, start_delay_minutes: 180 }),
+    row({ task_id: "t2", task_number: "ПЗ-0002", status: "Выполнено", started: true, finished: true, started_at: "2026-10-13T09:00:00+02:00",
+      finished_at: "2026-10-16T10:00:00+02:00", late_finish: true, finish_delay_minutes: 2 * 24 * 60 + 4 * 60 + 30, done_quantity: "8", short: true, shortfall: "2" }),
     row({ task_id: "t3", task_number: "ПЗ-0003" }),
   ],
 };
@@ -94,7 +94,7 @@ it("keeps the titled panel with one line when every task is closed (F10)", async
     ...fixed,
     baseline: { ...fixed.baseline!, outside: 0 },
     rows: [row({ task_id: "t9", task_number: "ПЗ-0022", status: "Выполнено", finished: true, closed_by_shipment: true,
-      finished_at: "2026-11-09T09:35:00+03:00", done_quantity: "10" })],
+      finished_at: "2026-11-09T09:35:00+01:00", done_quantity: "10" })],
   };
   vi.spyOn(globalThis, "fetch").mockResolvedValue(json(closed));
   render(<PlanBaseline canEdit />);
@@ -110,7 +110,7 @@ it("does not claim «no deviations» while tasks sit outside the snapshot (PP-12
   const closed: BaselineResult = {
     ...fixed,
     baseline: { ...fixed.baseline!, outside: 5 },
-    rows: [row({ task_id: "t9", task_number: "ПЗ-0022", status: "Выполнено", finished: true, finished_at: "2026-11-09T09:35:00+03:00", done_quantity: "10" })],
+    rows: [row({ task_id: "t9", task_number: "ПЗ-0022", status: "Выполнено", finished: true, finished_at: "2026-11-09T09:35:00+01:00", done_quantity: "10" })],
   };
   vi.spyOn(globalThis, "fetch").mockResolvedValue(json(closed));
   render(<PlanBaseline canEdit />);
@@ -152,7 +152,7 @@ it("shows a shipment-closed row neutrally next to an open task", async () => {
   const mixed: BaselineResult = {
     ...fixed,
     rows: [
-      row({ task_id: "t9", task_number: "ПЗ-0022", status: "Выполнено", finished: true, closed_by_shipment: true, finished_at: "2026-11-09T09:35:00+03:00", done_quantity: "10" }),
+      row({ task_id: "t9", task_number: "ПЗ-0022", status: "Выполнено", finished: true, closed_by_shipment: true, finished_at: "2026-11-09T09:35:00+01:00", done_quantity: "10" }),
       row({ task_id: "t8", task_number: "ПЗ-0023" }),
     ],
   };

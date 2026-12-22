@@ -42,19 +42,19 @@ function waiting(overrides: Partial<ShopWaiting>): ShopWaiting {
 
 function shop(overrides: Partial<ShopNowData> = {}): ShopNowData {
   return {
-    today: "2026-12-10", now: "2026-12-10T15:24:00+03:00", working_day: true, shift: { start: "09:00", finish: "17:30" },
+    today: "2026-12-10", now: "2026-12-10T15:24:00+01:00", working_day: true, shift: { start: "09:00", finish: "17:30" },
     site: "ЦАР", sites: ["ЦАР", "ЖУК"], can_switch: false, can: { assign: true, end_downtime: true, pick_kit: true, issue_etk: false },
     people: [
       person({ id: "v", name: "Волков Дмитрий", state: "работает", planned: 9, done: 6,
-        work: { ...ref, since: "2026-12-10T15:11:00+03:00", paused_since: null, quantity: 60, done: 21, remaining: 39 } }),
+        work: { ...ref, since: "2026-12-10T15:11:00+01:00", paused_since: null, quantity: 60, done: 21, remaining: 39 } }),
       person({ id: "s", name: "Смирнова Елена", state: "простой",
-        downtime: { id: "d1", reason_name: "Нет материала", reason: "Простой: Нет материала", since: "2026-12-10T15:13:00+03:00",
+        downtime: { id: "d1", reason_name: "Нет материала", reason: "Простой: Нет материала", since: "2026-12-10T15:13:00+01:00",
           task_number: "ПЗ-0001", project: "614К.1", item: "КБ1", task_id: "t1", can_end: true } }),
       person({ id: "f", name: "Байков", state: "свободен" }),
       person({ id: "a", name: "Яковлева", state: "отсутствует", absence: { kind: "Отпуск", from: "2026-12-08", to: "2026-12-24" } }),
     ],
     waiting: [
-      waiting({ kind: "late", reason: "Плановый конец прошёл, осталось 39 шт", due: "2026-12-10T14:00:00+03:00", operation_id: "o3", position: 3 }),
+      waiting({ kind: "late", reason: "Плановый конец прошёл, осталось 39 шт", due: "2026-12-10T14:00:00+01:00", operation_id: "o3", position: 3 }),
       waiting({ kind: "kit", project: "716К.1", task_id: null, operation_id: null, position: null, stage: "", operator_name: "",
         reason: "Комплект КБ не набран: запроса на комплектацию нет", fix: "issues" }),
       waiting({ kind: "etk", project: "717К.1", task_id: null, operation_id: null, position: null, stage: "", operator_name: "",
@@ -137,8 +137,8 @@ it("lists late work first and sends each blocker where it is fixed", async () =>
 
 it("shows a person's own downtime over his open work, with the end command", async () => {
   const data = shop({ people: [person({ id: "v", name: "Волков Дмитрий", state: "простой",
-    work: { ...ref, since: "2026-12-10T15:11:00+03:00", paused_since: null, quantity: 60, done: 21, remaining: 39 },
-    downtime: { id: "d2", reason_name: "Нет материала", reason: "Простой: Нет материала", since: "2026-12-10T15:20:00+03:00",
+    work: { ...ref, since: "2026-12-10T15:11:00+01:00", paused_since: null, quantity: 60, done: 21, remaining: 39 },
+    downtime: { id: "d2", reason_name: "Нет материала", reason: "Простой: Нет материала", since: "2026-12-10T15:20:00+01:00",
       task_number: "ПЗ-0001", project: "614К.1", item: "КБ1", task_id: "t1", can_end: true } })] });
   serve(() => json(data));
   render(<ShopNow principal={master} openTask={vi.fn()} openPlan={vi.fn()} />);

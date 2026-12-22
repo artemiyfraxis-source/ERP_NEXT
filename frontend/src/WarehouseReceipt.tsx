@@ -4,7 +4,7 @@ import { RECEIPT_CATEGORIES, categoryName, type GrnCategory, type GrnInput } fro
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { api, ApiError, failureText, receivingApi, warehouseApi, type WarehouseLot, type WarehouseRackLayout, type WarehouseReceiptAccept, type WarehouseReceipt as ReceiptDoc, type WarehouseReceiptScan, type WarehouseScanJob, type WarehouseReceiptRule } from "./api";
 import { knownUnit, plural, UNIT_CHOICES } from "./format";
-import { formatServerClock, formatServerMoment } from "./serverTime";
+import { formatServerClock, formatServerMoment, shopNow } from "./serverTime";
 import { CloseDeliveryWindow, closeDeliveryApi } from "./CloseDeliveryWindow";
 import { labelsApi } from "./LabelPrint";
 import { PageWindow } from "./PageWindow";
@@ -63,7 +63,7 @@ class ScanStopped extends Error {}
 type Ask = { title: string; text: string; yes: string; run: () => void; tone?: "primary" };
 
 /** «14:32» — when this window sent a row's labels to print. */
-const clock = () => formatServerClock(new Date());
+const clock = () => formatServerClock(shopNow());
 /** The row's labels went to print (from this window, or queued with the accept). */
 const printedOf = (accepted: NonNullable<ReceiptLine["accepted"]>) => Boolean(accepted.printedAt) || accepted.labels > 0;
 const lineWords = (line: ReceiptLine) => [line.quantity.trim(), line.unit.trim(), line.article.trim()].filter(Boolean).join(" ");

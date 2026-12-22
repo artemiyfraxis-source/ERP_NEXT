@@ -3,9 +3,7 @@ import {
   productionApi,
   productionPlanApi,
   type Principal,
-  type ProductionAbsence,
   type ProductionOperator,
-  type ProductionShift,
   type ProductionPlanResult,
   type ProductionPlanRow,
   type ProductionTask,
@@ -20,6 +18,8 @@ import { DowntimeReport } from "./DowntimeReport";
 import { ProductionNormFact } from "./ProductionNormFact";
 import { ShopWorkloadView } from "./ShopWorkload";
 import { PlanLoadSheet, periodWords, type SheetMark } from "./PlanLoadSheet";
+import { addDays, shopToday, weekdayOf } from "./serverTime";
+import { CalendarNotice, NO_CALENDAR, readShopCalendar, type ShopCalendar } from "./shopCalendar";
 
 const emptyPlan: ProductionPlanResult = { blockers: [], stages: [], review_values: [], rows: [] };
 const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
@@ -34,9 +34,10 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
   openProjectCard?: (project: string) => void;
 }) {
   const [data, setData] = useState(emptyPlan);
-  const [holidays, setHolidays] = useState<string[]>([]);
-  const [shift, setShift] = useState<ProductionShift | undefined>(undefined);
-  const [absences, setAbsences] = useState<ProductionAbsence[]>([]);
+  // null — календарь ещё не пришёл: часы людей и станков по смене по умолчанию не считаем.
+  const [calendar, setCalendar] = useState<ShopCalendar | null>(null);
+  const [calendarFailed, setCalendarFailed] = useState(false);
+  const { holidays, absences, shift } = calendar ?? NO_CALENDAR;
   const [tasks, setTasks] = useState<ProductionTask[]>([]);
   const [operators, setOperators] = useState<ProductionOperator[]>([]);
   const [loadError, setLoadError] = useState("");
@@ -47,8 +48,18 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
   const [showDowntime, setShowDowntime] = useState(false);
   const canEdit = canAct(principal, "production");
 
+  const calendarSeq = useRef(0);
+  async function loadCalendar() {
+    const seq = ++calendarSeq.current;
+    const result = await readShopCalendar();
+    if (seq !== calendarSeq.current) return;
+    setCalendarFailed(!result);
+    if (result) setCalendar(result);
+  }
+
   async function reload() {
     setError("");
+    void loadCalendar();
     try {
       const result = await productionPlanApi.load();
       setData(result);
@@ -61,8 +72,6 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
 
   useEffect(() => {
     void reload();
-    // Календарь только затеняет шкалу и даёт отсутствия: без него план работает.
-    productionApi.calendar().then((result) => { setHolidays(result.holidays ?? []); setAbsences(result.absences ?? []); setShift(result.shift); }).catch(() => setHolidays([]));
     // Загрузка по людям — из заданий «Ресурсного планирования»; без доступа к ним блок говорит об этом.
     Promise.all([productionApi.list(), productionApi.operators()])
       .then(([taskResult, operatorResult]) => { setTasks(taskResult.tasks ?? []); setOperators(operatorResult.operators ?? []); })
@@ -71,9 +80,8 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
 
   const sheetSpan = useMemo(() => {
     // Календарь листа: сегодня −7 … +60 дней; сервер присылает границы, без них считаем сами.
-    const today = new Date();
-    const iso = (day: Date) => `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
-    const shift = (days: number) => iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() + days));
+    const today = shopToday();
+    const shift = (days: number) => addDays(today, days);
     return { today: data.today ?? shift(0), from: data.calendar_from ?? shift(-7), to: data.calendar_to ?? shift(60) };
   }, [data.today, data.calendar_from, data.calendar_to]);
   const activeCount = data.rows.filter((row) => (row.group ?? (row.terminal ? "closed" : "active")) !== "closed" && !row.terminal && row.stage !== "Отгружено").length;
@@ -124,10 +132,11 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
       {activeCount > 0 && <span className="page-count" title="Проектов в плане, без отгруженных и закрытых">{activeCount}</span>}
     </header>
     {error && <div className="error-banner" role="alert">{error}</div>}
+    {calendarFailed && <CalendarNotice calendar={calendar} without="загрузку людей и станков не посчитать" retry={() => void loadCalendar()} />}
 
     <section className="panel plan-projects zg-panel" aria-label="Загрузка цеха">
       <div className="plan-section-head"><h2>Загрузка цеха</h2>
-        <span className="zg-span" title={`Период листа ${shortDate(sheetSpan.from)} – ${shortDate(sheetSpan.to)}`}><b>{periodWords(sheetSpan.from, sheetSpan.to)}</b> · сегодня {WEEKDAYS[new Date(`${sheetSpan.today}T00:00:00`).getDay()]} {formatDayMonth(sheetSpan.today)}</span></div>
+        <span className="zg-span" title={`Период листа ${shortDate(sheetSpan.from)} – ${shortDate(sheetSpan.to)}`}><b>{periodWords(sheetSpan.from, sheetSpan.to)}</b> · сегодня {WEEKDAYS[weekdayOf(sheetSpan.today)]} {formatDayMonth(sheetSpan.today)}</span></div>
       {!loaded ? <div className="empty">Загрузка…</div>
         : <PlanLoadSheet userId={principal.user.id} rows={data.rows} from={sheetSpan.from} to={sheetSpan.to} today={sheetSpan.today} holidays={holidays} stages={data.stages}
           suppliedValues={data.supplied_values ?? ["НЕТ", "ДА", "Ч/Т"]}
@@ -145,6 +154,7 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
       </div>
       {loadError
         ? <div className="empty">Загрузка людей недоступна: {loadError}</div>
+        : !calendar ? <div className="empty">{calendarFailed ? "Календарь цеха не загружен" : "Загрузка…"}</div>
         : <PeopleLoadGrid operators={operators} tasks={tasks} absences={absences} holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} />}
     </section>
 
@@ -152,6 +162,7 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
       <div className="plan-section-head"><h2>Загрузка станков</h2></div>
       {loadError
         ? <div className="empty">Загрузка станков недоступна: {loadError}</div>
+        : !calendar ? <div className="empty">{calendarFailed ? "Календарь цеха не загружен" : "Загрузка…"}</div>
         : <MachineLoadGrid holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} refreshKey={planVersion} />}
     </section>
 

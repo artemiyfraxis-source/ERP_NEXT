@@ -1,6 +1,6 @@
 import type { ProductionOperation, ProductionOperationInput, ProductionTask } from "./api";
 import { formatDay, formatDayMonth, formatMoment, kbLabel } from "./format";
-import { serverDay } from "./serverTime";
+import { daysBetween, serverDay, shopNow } from "./serverTime";
 import { deadlineTone, type Tone } from "./statusTone";
 
 // Сетевой график задания на экранах цеха: что операция берёт на вход и куда идёт её выход. Вместо арифметики
@@ -117,11 +117,8 @@ export function operationPlanText(operation: ProductionOperation): string {
 }
 
 /** Целых дней от сегодня (по календарю цеха) до даты (ISO); прошлое — минус. */
-export function daysUntil(day: string, now: Date = new Date()): number {
-  const [y, m, d] = day.slice(0, 10).split("-").map(Number);
-  const [ty, tm, td] = serverDay(now).split("-").map(Number);
-  const today = Date.UTC(ty, tm - 1, td);
-  return Math.round((Date.UTC(y, m - 1, d) - today) / 86_400_000);
+export function daysUntil(day: string, now: Date = shopNow()): number {
+  return daysBetween(serverDay(now), day.slice(0, 10));
 }
 
 export type DeadlineChip = { kind: "project" | "task"; text: string; tone: Tone; title: string };
@@ -134,7 +131,7 @@ function daysWords(days: number) {
 /** Срок у проекта два (РП-1): дедлайн проекта из плана и срок задания, указанный при запуске. Подписаны по-разному,
  *  срок задания — только если он не совпадает с дедлайном проекта. Красный — только просрочен, ≤ 3 дн — жёлтый (РП-2). */
 export function deadlineChips(project: { deadline: string | null; days_left?: number | null } | null | undefined,
-  taskDeadline: string | null | undefined, now: Date = new Date()): DeadlineChip[] {
+  taskDeadline: string | null | undefined, now: Date = shopNow()): DeadlineChip[] {
   const chips: DeadlineChip[] = [];
   const projectDay = project?.deadline?.slice(0, 10) ?? "";
   if (projectDay) {

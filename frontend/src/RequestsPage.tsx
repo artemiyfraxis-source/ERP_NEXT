@@ -51,6 +51,7 @@ import {
   type Draft,
   type GridKey,
 } from "./requestGridLogic";
+import { shopNow } from "./serverTime";
 
 const TITLES = { all: "Заявки", create: "Оформить заявку", mine: "Мои заявки" };
 
@@ -628,7 +629,7 @@ export function RequestsPage({ principal, view }: { principal: Principal; view?:
      RQ-14 (21.12.2026): one value per cell — Назначение, Тип, Ед. are columns of their own; numbers in Russian.
      The default set fits 1536 px; everything else is under «Колонки» and in the request window (RQ-10). ── */
   const mine = view === "mine";
-  const today = new Date();
+  const today = shopNow();
   const handoffButton = (row: RequestListRow) => (
     <button type="button" className="secondary small" disabled={busy}
       onClick={(event) => { event.stopPropagation(); void handoff([row.id], false, undefined, versionOf(row)).catch(() => undefined); }}>В закупку</button>

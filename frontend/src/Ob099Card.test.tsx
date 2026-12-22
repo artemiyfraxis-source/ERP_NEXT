@@ -13,7 +13,7 @@ const PRESS: MachineRow = {
   key: "machine:u99", kind: "machine", equipment_id: "u99", inventory: "ОБ.099.1",
   name: "Пресс сервоприводный для опрессовки контактов", pc: "ПК-ПРЕСС-1", ip: "192.0.2.10",
   service: "Агент ERP · станок", version: "1.0.0", link: { code: "ok", text: "На связи", tone: "ok" },
-  last_seen: "2026-11-19T10:00:00+03:00", device: "ПЛК пресса", state: { text: "Работа", tone: "ok" }, card: true, others: "",
+  last_seen: "2026-11-19T10:00:00+01:00", device: "ПЛК пресса", state: { text: "Работа", tone: "ok" }, card: true, others: "",
   article: "BZW-SF4040T", site: "ЦАР", operations: ["Опрессовка терминалов"], family: "Опрессовка", controlled: true,
 };
 
@@ -21,7 +21,7 @@ function card(overrides: Partial<Ob099MachineCard> = {}, live: Partial<NonNullab
   return {
     kind: "ob099_fins", equipment_id: "u99", inventory: "ОБ.099.1", name: PRESS.name, pc: PRESS.pc, ip: PRESS.ip,
     service: PRESS.service, service_version: "FINS/UDP", bridge_version: "1.0.3",
-    link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-19T10:00:00+03:00", age_seconds: 2, error: "",
+    link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-19T10:00:00+01:00", age_seconds: 2, error: "",
     live: {
       state: { text: "Готов", tone: "ok" },
       alarms: [{ code: "W83.06", text: "Ресурс ножа отсечки отходов исчерпан", tone: "danger" }],
@@ -37,8 +37,8 @@ function card(overrides: Partial<Ob099MachineCard> = {}, live: Partial<NonNullab
     today: {
       day: "2026-11-19", total: 52, ok: 44, ng: 8, ng_pct: 15.4,
       ng_reasons: [{ text: "Отклонение кривой усилия (CFM)", count: 8 }],
-      last: { at: "2026-11-19T09:58:12+03:00", result: "NG", peak: 611, terminal: "61117-4", applicator: "A-12" },
-      alarms: [{ text: "Брак обжима (CFM)", count: 8, last_at: "2026-11-19T09:58:13+03:00" }],
+      last: { at: "2026-11-19T09:58:12+01:00", result: "NG", peak: 611, terminal: "61117-4", applicator: "A-12" },
+      alarms: [{ text: "Брак обжима (CFM)", count: 8, last_at: "2026-11-19T09:58:13+01:00" }],
     },
     ...overrides,
   };
@@ -51,12 +51,12 @@ const SETUP: UnitSetup = {
     { key: "crimp_height_mm", label: "Высота обжима жилы", unit: "мм", source: "контакт", source_field: "", register: "" },
   ],
   configuration: null, references: [], open_tasks: [], online: true,
-  history: [{ at: "2026-11-18T15:00:00+03:00", by: "Иван", operation: "", reason: "смена аппликатора", values: { crimp_height_mm: "1.15" } }],
+  history: [{ at: "2026-11-18T15:00:00+01:00", by: "Иван", operation: "", reason: "смена аппликатора", values: { crimp_height_mm: "1.15" } }],
 };
 
 const ROW: MachineQueueRow = {
   key: "t1:o1:4", task_id: "t1", operation_id: "o1", task_number: "РЗ-0035", project: "663К.2", item: "КБ4.1", pf: "ПФ", etk_position: 4,
-  step: "Опрессовка", planned: "700", done: "186", left: "514", etk: [], warnings: [], job: null, planned_start: "2026-12-08T08:00:00+03:00",
+  step: "Опрессовка", planned: "700", done: "186", left: "514", etk: [], warnings: [], job: null, planned_start: "2026-12-08T08:00:00+01:00",
   crimp: [{ terminal: "39-00-0039", wire: "ПуГВ", section: "0,5", applicator: "A-0039", crimp_height: "2,50 ± 0,05", pull_force: null }],
 };
 const ROW2: MachineQueueRow = { ...ROW, key: "t2:o2:3", task_id: "t2", operation_id: "o2", task_number: "РЗ-0031", project: "708К.4", item: "КБ2", etk_position: 3,
@@ -73,7 +73,7 @@ function serve(setup: UnitSetup = SETUP, press = card(), rows: MachineQueueRow[]
     if (url.endsWith("/etk")) return json(ETK);
     if (url.endsWith("/u99")) return json(press);
     if (url.includes("manual-jobs")) return json({ date_from: "2026-11-13", date_to: "2026-11-19", rows: [], can_edit: false });
-    return json({ now: "2026-11-19T10:00:02+03:00", rows: [PRESS] });
+    return json({ now: "2026-11-19T10:00:02+01:00", rows: [PRESS] });
   });
 }
 
@@ -188,7 +188,7 @@ it("opens the press card from «Оборудование» with «Закрыть
   await waitFor(() => expect(fetch.mock.calls.some(([input]) => decodeURIComponent(String(input)).includes("machine-queue?equipment_id=u99"))).toBe(true));
 });
 
-const TASK = { id: "s1", version: 1, status: "Назначена", operation: "РЗ-0035 · Опрессовка · ЭТК 4", planned_start: "2026-12-08T08:00:00+03:00",
+const TASK = { id: "s1", version: 1, status: "Назначена", operation: "РЗ-0035 · Опрессовка · ЭТК 4", planned_start: "2026-12-08T08:00:00+01:00",
   planned_finish: null, mine: true, can_confirm: true, source: { task_id: "t1", operation_id: "o1", etk_position: 4 } };
 
 it("lists the press queue with plan date, terminal, wire, applicator, done count, the press counter on the chosen row and the swap warning", async () => {
@@ -237,9 +237,9 @@ it("a queue row without a setup task is the instruction mode with the reason fil
 it("while the press crimps the fields are locked, the setup is shown as confirmed and the last crimp is on the counters line", async () => {
   const press = card({}, { state: { text: "Работа", tone: "ok" } });
   serve({ ...SETUP, open_tasks: [TASK], configuration: { values: { crimp_height_mm: "2.50", applicator: "A-0039" }, wire: "", contact: "39-00-0039",
-    set_by: "Иван", set_at: "2026-11-19T09:20:00+03:00", version: 3 }, history: [{ at: "2026-11-19T09:20:00+03:00", by: "Иван", operation: "РЗ-0035", reason: "", values: {} }] },
+    set_by: "Иван", set_at: "2026-11-19T09:20:00+01:00", version: 3 }, history: [{ at: "2026-11-19T09:20:00+01:00", by: "Иван", operation: "РЗ-0035", reason: "", values: {} }] },
   press, [ROW]);
-  render(<Ob099CardView card={{ ...press, today: { ...press.today, last: { at: "2026-11-19T09:58:12+03:00", result: "OK", peak: 1846, terminal: "39-00-0039", applicator: "A-0039" } } }} canWrite />);
+  render(<Ob099CardView card={{ ...press, today: { ...press.today, last: { at: "2026-11-19T09:58:12+01:00", result: "OK", peak: 1846, terminal: "39-00-0039", applicator: "A-0039" } } }} canWrite />);
   expect(screen.getByRole("status", { name: "Состояние пресса" }).textContent).toContain("Обжимает 156 из 700");
   const line = screen.getByLabelText("Счётчики и ресурс");
   expect(within(line).getByText("Последний")).toBeTruthy();
@@ -265,7 +265,7 @@ it("incoming instruction context offers the ETK operation as the source, never a
 });
 
 it("the setup journal marks an «как есть» entry with its reason and each deviation", async () => {
-  serve({ ...SETUP, history: [{ at: "2026-11-19T09:20:00+03:00", by: "Иван", operation: "РЗ-0035", reason: "", values: { crimp_height_mm: "2.58" },
+  serve({ ...SETUP, history: [{ at: "2026-11-19T09:20:00+01:00", by: "Иван", operation: "РЗ-0035", reason: "", values: { crimp_height_mm: "2.58" },
     as_is: true, as_is_reason: "проба на образцах", deviations: [{ parameter: "Высота обжима жилы", required: "2,50 ± 0,05 мм (из ЭТК · допуск 2,45–2,55)",
       on_machine: "2,58 мм", recorded: "2,58" }] }] });
   const { container } = render(<Ob099CardView card={card()} />);
@@ -277,7 +277,7 @@ it("the setup journal marks an «как есть» entry with its reason and eac
 });
 
 it("the setup journal shows a difference from an ETK nominal without tolerance plainly, not as «как есть»", async () => {
-  serve({ ...SETUP, history: [{ at: "2026-11-19T09:20:00+03:00", by: "Иван", operation: "РЗ-0035", reason: "", values: { crimp_height_mm: "2.58" },
+  serve({ ...SETUP, history: [{ at: "2026-11-19T09:20:00+01:00", by: "Иван", operation: "РЗ-0035", reason: "", values: { crimp_height_mm: "2.58" },
     as_is: false, as_is_reason: "", deviations: [{ parameter: "Высота обжима жилы", required: "2,50 мм (из ЭТК · допуск не задан, отличие +0,08 мм)",
       on_machine: "", recorded: "2,58" }] }] });
   const { container } = render(<Ob099CardView card={card()} />);
@@ -290,7 +290,7 @@ it("the setup journal shows a difference from an ETK nominal without tolerance p
 });
 
 it("the setup journal says a setup by task was not checked against the ETK when the server could not read it", async () => {
-  serve({ ...SETUP, history: [{ at: "2026-11-19T09:20:00+03:00", by: "Иван", operation: "РЗ-0035", reason: "", values: { crimp_height_mm: "2.58" },
+  serve({ ...SETUP, history: [{ at: "2026-11-19T09:20:00+01:00", by: "Иван", operation: "РЗ-0035", reason: "", values: { crimp_height_mm: "2.58" },
     as_is: false, as_is_reason: "", deviations: [], not_checked: "ЭТК не прочитана: нет выданной ЭТК (карта в черновике или без закреплённой ревизии)" }] });
   const { container } = render(<Ob099CardView card={card()} />);
   await screen.findByRole("table", { name: "Параметры пресса" });

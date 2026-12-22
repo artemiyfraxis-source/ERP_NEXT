@@ -108,7 +108,7 @@ it("a period button refetches the range; the print button prints the sheet", asy
 });
 
 it("period presets follow Roller's: month and year up to today, last month whole", () => {
-  const now = new Date(2026, 9, 23);
+  const now = new Date("2026-10-23T00:00:00+02:00");
   expect(presetRange("month", now)).toEqual({ from: "2026-10-01", to: "2026-10-23" });
   expect(presetRange("last", now)).toEqual({ from: "2026-09-01", to: "2026-09-30" });
   expect(presetRange("quarter", now)).toEqual({ from: "2026-10-01", to: "2026-10-23" });

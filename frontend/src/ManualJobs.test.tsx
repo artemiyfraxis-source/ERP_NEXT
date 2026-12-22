@@ -20,11 +20,11 @@ const RUNNING: ManualJob = {
   length_mm: "325,5", quantity_planned: 20, reference_id: null, count_source: "manual", count_text: "Вручную",
   good: null, defect: null, defect_reason: "", machine_count: null, material: "pending", material_text: "",
   material_tone: "warn", material_note: "", cancel_reason: "", operator: "Слава", finished_by: "",
-  started_at: "2026-11-19T10:00:00+03:00", finished_at: null, version: 1,
+  started_at: "2026-11-19T10:00:00+01:00", finished_at: null, version: 1,
 };
 const DONE: ManualJob = { ...RUNNING, id: "j2", number: "Р-000002", inventory: "ОБ.099", status: "done", status_text: "Завершена",
   tone: "ok", good: 18, defect: 2, defect_reason: "надрез", material: "not_issued", material_text: "Не списывать",
-  material_tone: "neutral", material_note: "обрезки", finished_at: "2026-11-19T11:00:00+03:00", version: 2 };
+  material_tone: "neutral", material_note: "обрезки", finished_at: "2026-11-19T11:00:00+01:00", version: 2 };
 const OPTIONS: ManualJobOptions = {
   machines: [{ id: "u19", inventory: "ОБ.019", name: "Автомат резки", running: null },
     { id: "u99", inventory: "ОБ.099", name: "Пресс BZW", running: "Р-000002" }],
@@ -48,7 +48,7 @@ function serve(calls: { url: string; body?: unknown }[], list: ManualJob[] = [RU
     if (url.includes("/machine-queue")) return json({ equipment_id: "x", inventory: "", version: "v", rows: [] });
     if (url.includes("/cutting-queue")) return json({ machine_id: null, version: "v", rows: [] });
     if (url.includes("/manual-jobs?")) return json({ date_from: "2026-11-16", date_to: "2026-11-19", rows: list, can_edit: true });
-    return json({ now: "2026-11-19T10:00:00+03:00", rows: [] });
+    return json({ now: "2026-11-19T10:00:00+01:00", rows: [] });
   });
 }
 
@@ -138,7 +138,7 @@ it("a machine without control starts work outside a task from its work card", as
     if (url.includes("/machine-queue")) return json({ equipment_id: "x", inventory: "", version: "v", rows: [] });
     if (url.includes("/cutting-queue")) return json({ machine_id: null, version: "v", rows: [] });
     if (url.includes("/manual-jobs/options")) return json({ ...OPTIONS, machines: [...OPTIONS.machines, { id: "u37", inventory: "ОБ.037", name: "BZW-880", running: null }] });
-    return json({ now: "2026-11-19T10:00:00+03:00", rows: [machine] });
+    return json({ now: "2026-11-19T10:00:00+01:00", rows: [machine] });
   });
   render(<MachinesPage canWrite />);
   fireEvent.click(await screen.findByText("ОБ.037"));
@@ -163,7 +163,7 @@ it("the work card shows the job already running on the machine", async () => {
     if (url.includes("/machine-queue")) return json({ equipment_id: "x", inventory: "", version: "v", rows: [] });
     if (url.includes("/cutting-queue")) return json({ machine_id: null, version: "v", rows: [] });
     if (url.includes("/manual-jobs?")) return json({ date_from: "2026-11-19", date_to: "2026-11-19", rows: [DONE, RUNNING], can_edit: true });
-    return json({ now: "2026-11-19T10:00:00+03:00", rows: [machine] });
+    return json({ now: "2026-11-19T10:00:00+01:00", rows: [machine] });
   });
   render(<MachinesPage canWrite />);
   fireEvent.click(await screen.findByText("ОБ.019"));
@@ -254,7 +254,7 @@ it("preserves user search across period loads, failures and retry", async () => 
 });
 
 const DOWNTIME = { id: "d1", equipment_id: "u19", machine: "ОБ.019 Автомат резки", reason: "no_material", reason_name: "Нет материала",
-  comment: "ждём провод", started_at: "2026-11-19T09:00:00+03:00", started_by: "Слава", ended_at: "2026-11-19T09:45:00+03:00",
+  comment: "ждём провод", started_at: "2026-11-19T09:00:00+01:00", started_by: "Слава", ended_at: "2026-11-19T09:45:00+01:00",
   ended_by: "Игорь", open: false, seconds: 2700 };
 
 function serveWithDowntimes(downtimes: unknown[], list: ManualJob[] = [RUNNING]) {

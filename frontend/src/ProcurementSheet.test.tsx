@@ -190,7 +190,7 @@ it("shows dates as 04.10.2026 and money right-aligned with ₽ or the currency c
   sheetMock([line(1, {
     status: "Карантин", buyer: "Петров", request_date: "2026-09-16", expected_arrival: "2026-10-04", actual_arrival: "2026-10-03",
     actual_quantity: "2.5", actual_unit: "кг", currency: "RUB", actual_price: "1250.5", actual_price_with_vat: "1500.6", actual_vat_rate: "20", actual_sum: "3751.5",
-    calculated_price: "100", calculated_price_with_vat: "122", calculated_sum: "244", paid_at: "2026-10-01T12:00:00+03:00", note: "Позвонить",
+    calculated_price: "100", calculated_price_with_vat: "122", calculated_sum: "244", paid_at: "2026-10-01T12:00:00+02:00", note: "Позвонить",
   }), line(2, { buyer: "Петров", currency: "USD", actual_sum: "99.9" })]);
   window.localStorage.clear();
   render(<ProcurementSheetView />);
@@ -341,7 +341,7 @@ it("shows the server text on 422 and keeps the field open with what was typed", 
 // ── Даташит, файлы разрешения и документа качества, «без ГРН» ─────────────────────────────────────
 
 const file = (id: string, kind: "permit" | "quality", file_name: string) => ({
-  id, kind, file_name, url: `/api/procurement/files/${id}`, uploaded_by: "Петров", uploaded_at: "2026-10-09T10:00:00+03:00",
+  id, kind, file_name, url: `/api/procurement/files/${id}`, uploaded_by: "Петров", uploaded_at: "2026-10-09T10:00:00+02:00",
 });
 
 function showColumns(...titles: string[]) {
