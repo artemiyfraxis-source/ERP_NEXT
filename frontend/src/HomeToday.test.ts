@@ -46,6 +46,8 @@ it("an answer without objects (an older server) stays one row that opens its sec
 
 it("shows no number at «Снабжение»: three menu items share the section", () => {
   expect(sectionCounts([row("buy_rfq", "Снабжение", 4, null, "procurement")])).toEqual({});
+  // Пункт меню считает те же дела, что главная: шесть операций одного задания — одно дело.
+  expect(sectionCounts([{ ...row("shop_late", "Цех", 6, null, "production"), items: [item("614К.1")], more: 0 }])).toEqual({ production: 1 });
 });
 
 it("counts deeds per section for the menu", () => {
@@ -93,9 +95,11 @@ it("the operation says the same verb as «Задания»", () => {
 });
 
 it("collapses the same event about the same project into one line with all its unread ids", () => {
-  const note = (id: string, title: string, read = false, at = `2026-12-08T17:1${id}:00`) => ({ id, title, read, created_at: at, type: "ship", body: id, reference: "" }) as never;
+  const note = (id: string, title: string, read = false, reference = title) => ({ id, title, read, created_at: `2026-12-08T17:1${id}:00`, type: "ship", body: id, reference }) as never;
   const groups = noteGroups([note("1", "Разрешения: 614К.1"), note("2", "Разрешения: 614К.1"), note("3", "Трек", true), note("4", "Разрешения: 591К.3", true)]);
   expect(groups.map((group) => [group.item.id, group.ids, group.unread])).toEqual([["2", ["2", "1"], true], ["4", [], false], ["3", [], false]]);
+  // Один заголовок о разных заданиях — разные события.
+  expect(noteGroups([note("1", "Можно начинать", false, "ПЗ-0001"), note("2", "Можно начинать", false, "ПЗ-0003")])).toHaveLength(2);
 });
 
 it("keeps the deeds of the person's own screens; full access keeps all", () => {

@@ -34,7 +34,8 @@ def buying(env):  # noqa: F811
     from app.database import build_procurement_uow_factory
 
     client, seed, _statements = env
-    engine = app.state.production_read_uow_factory().__enter__().session.get_bind()
+    with app.state.production_read_uow_factory() as uow:
+        engine = uow.session.get_bind()
     saved = getattr(app.state, "procurement_uow_factory", None)
     app.state.procurement_uow_factory = build_procurement_uow_factory(engine)
     yield client, seed

@@ -623,7 +623,7 @@ def _shop(request: Request, uow, principal: Principal, now: datetime, today: dat
         row("shop_idle", "Простой", IDLES, "К простою", stopped(idle)),
         row("shop_unassigned", "Назначить исполнителя", PROJECTS, "Назначить", _unassigned(uow, body["site"], today),
             params={"view": "plan"}),
-        row("shop_defects", "Решить по браку", DECISIONS, "Решить", _defects(uow, principal),
+        row("shop_defects", "Решить по браку", DECISIONS, "Решить", _defects(uow, principal, now),
             params={}, all_section="quality" if _see(principal, "quality") else "production"),
         row("shop_handed", "Сдать отданное участку", TASKS, "Сдать", [
             _item(kb(task), "production", card(task), today=today,
@@ -667,14 +667,14 @@ def _unassigned(uow, site: str, today: date) -> list[dict]:
                   date_value=_earliest(task.deadline for task in tasks)) for project, tasks in waiting.items()]
 
 
-def _defects(uow, principal: Principal) -> list[dict]:
+def _defects(uow, principal: Principal, now: datetime) -> list[dict]:
     """Брак без решения мастера — группы колонки «Брак — решение» доски ОТК (`qc_items_api.qc_board`): брак цеха, брак
     приёмки коробки и изделия с последней проверкой «Брак» (по заданию). Старый — сверху."""
     defects = [item for item in uow.defects.list()
                if item.status is DefectStatus.PENDING and not item.replaced_by_output_id]
     rejections = [item for item in uow.qc.list_rejections() if uow.qc.decision_for(item.id) is None]
     boxes = {item.box_id: uow.boxes.get(item.box_id) for item in rejections}
-    latest = latest_reviews(uow.qc_reviews.board(datetime.max.replace(tzinfo=MOSCOW)))
+    latest = latest_reviews(uow.qc_reviews.board(now))
     by_task: dict[Any, list] = {}
     for serial in uow.qc_reviews.serials(list(latest)):
         review = latest[serial.id]
@@ -699,7 +699,7 @@ def _defects(uow, principal: Principal) -> list[dict]:
     for task_id, serials in by_task.items():
         if task_id in shipped:
             continue
-        since = min(latest[serial.id].decided_at or datetime.max.replace(tzinfo=MOSCOW) for serial in serials)
+        since = min((latest[serial.id].decided_at for serial in serials), key=str)
         found.append((since, decided(task_id, _join(f"{len(serials)} шт", latest[serials[0].id].defect_character),
                                      serials[0].id if len(serials) == 1 else None)))
     return [item for _moment, item in sorted(found, key=lambda pair: str(pair[0]))]

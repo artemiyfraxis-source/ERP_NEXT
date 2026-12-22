@@ -135,7 +135,8 @@ export function helpDeeds(rows: TodayRow[], principal: Principal, workItems: Nav
  *  число у всех трёх врало бы, его там нет. */
 export function sectionCounts(rows: TodayRow[]): Record<string, number> {
   const counts: Record<string, number> = {};
-  for (const row of rows) if (row.section !== "procurement") counts[row.section] = (counts[row.section] ?? 0) + Math.max(0, row.count);
+  // Число пункта — те же дела, что на главной: предметы; у ответа без предметов — его счёт, как прежде.
+  for (const row of rows) if (row.section !== "procurement") counts[row.section] = (counts[row.section] ?? 0) + (row.count > 0 && row.items?.length ? rowTotal(row) : Math.max(0, row.count));
   return counts;
 }
 
@@ -408,11 +409,12 @@ function Deeds({ load, help, everyone, pending, laterError, retryLater }: { load
 
 const NOTES = 5;
 
-/** Одинаковые события (вид и заголовок, в нём проект) — одной строкой: последнее и сколько таких ещё. */
+/** Одинаковые события об одном и том же (вид, заголовок, предмет и место) — одной строкой: последнее и сколько таких
+ *  новых. Разные задания с одним заголовком («Можно начинать») остаются разными строками. */
 export function noteGroups(items: LinkedNotification[]): { item: LinkedNotification; ids: string[]; unread: boolean }[] {
   const groups = new Map<string, { item: LinkedNotification; ids: string[]; unread: boolean }>();
   for (const item of [...items].sort((a, b) => b.created_at.localeCompare(a.created_at))) {
-    const key = `${item.type}\n${item.title}`;
+    const key = JSON.stringify([item.type, item.title, item.reference, item.link?.section, item.link?.params]);
     const group = groups.get(key) ?? { item, ids: [], unread: false };
     if (!item.read) group.ids.push(item.id);
     group.unread ||= !item.read;
@@ -485,7 +487,8 @@ export function HomeToday({ principal, workItems, capabilities, showNotification
     ...(canAct(principal, "projects") && sees("projects", "prodplan") ? ["Проекты"] : []),
     ...(canAct(principal, "techcards") && sees("techcards", "projects") ? ["Техкарты"] : []),
   ];
-  const pending = later === "loading" ? waited : [];
+  // Считаются только чужие дела («Могу помочь») — тоже сказано: до ответа «дел нет» не пишем.
+  const pending = later === "loading" ? (waited.length ? waited : ["Остальное"]) : [];
   const laterError = later === "error" && today.state === "ready" ? `${waited.join(", ") || "Остальные дела"} — не посчитано: ${today.data.laterError ?? ""}` : "";
   return <section className="page home-today">
     <header className="home-head">
