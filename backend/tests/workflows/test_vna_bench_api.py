@@ -452,8 +452,9 @@ def test_target_list_bounds_history_parsing_and_body_loads(env, monkeypatch, val
     assert parsed[0] == "Замер ВАЦ S50180, 08.10.2026.s2p"
 
 
-def test_target_list_imported_capture_uses_moscow_day(env):
-    content = b"! captured=2026-10-31T22:30:00+00:00\n" + touchstone([1e7, 18e9], [0j, 0j], [1 + 0j, 1 + 0j])
+def test_target_list_imported_capture_uses_shop_day(env):
+    # 23:30 UTC 31.10 — 00:30 01.11 по времени цеха (Берлин, зимой UTC+1)
+    content = b"! captured=2026-10-31T23:30:00+00:00\n" + touchstone([1e7, 18e9], [0j, 0j], [1 + 0j, 1 + 0j])
     with env["sessions"]() as db:
         db.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=env["ids"]["dut"], kind="Прочее",
             file_name="Замер ВАЦ S50180.s2p", content=content, uploaded_at=env["clock"].now,

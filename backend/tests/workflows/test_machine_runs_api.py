@@ -424,7 +424,7 @@ def test_no_snapshot_after_the_write_for_10_s_makes_its_check_unknown(machines_a
     machine.report()  # a report now is too late: the counter may have moved meanwhile
     assert _start(admin).json()["detail"] == runs.UNREAD
     # SQLite gives the moments back naive in shop time, PostgreSQL aware: compared as the same instant.
-    naive, utc = datetime(2026, 11, 19, 10, 0), datetime(2026, 11, 19, 7, 0, tzinfo=timezone.utc)
+    naive, utc = datetime(2026, 11, 19, 10, 0), datetime(2026, 11, 19, 9, 0, tzinfo=timezone.utc)  # цех зимой UTC+1
     assert runs.aware(naive) == utc and runs.aware(naive).tzinfo == SHOP_TZ and runs.aware(utc) is utc
 
 
