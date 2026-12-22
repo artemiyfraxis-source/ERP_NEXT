@@ -14,6 +14,20 @@ def status_for(total: int, resource: int | None) -> str:
     return "warning" if total * 5 >= resource * 4 else "ok"
 
 
+def resource_problem(used: int | None, resource: int | None) -> str:
+    """«ресурс исчерпан: 500 из 500» — why an adapter may not take one more connection on the VNA bench (owner): the
+    busier side has reached the resource BEFORE it, so the 500th mating is allowed and the 501st is not. '' — it may, or
+    no resource is stated. The one rule of the bench engines and of the stand view."""
+    return f"ресурс исчерпан: {used or 0} из {resource}" if status_for(used or 0, resource) == "exhausted" else ""
+
+
+def resource_text(used: int | None, resource: int | None) -> str:
+    """The resource of a stand link in words, whatever its state: «ресурс: осталось 60 из 500»."""
+    if resource is None:
+        return "ресурс не указан"
+    return resource_problem(used, resource) or f"ресурс: осталось {resource - (used or 0)} из {resource}"
+
+
 def end_names(rf) -> tuple[str, ...]:
     """A load or a one-port item has a single side; any other item with two RF interfaces has A and B."""
     return ("A", "B") if len(rf.interfaces) == 2 and rf.role != "load" else ("A",)
