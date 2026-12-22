@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
-import hashlib
+from itertools import permutations, product
 import json
 import os
 from pathlib import Path
@@ -569,6 +569,7 @@ def test_a_write_back_keeps_every_production_template_text():
     ("для сторон А и Б, ножи проверить", "для сторон А и Б", True, "для сторон А и Б, ножи проверить"),
     ("концов А и Б; для сторон А и Б", "концов А и В; для сторон А и Б", True, "концов А и В; для сторон А и Б"),
     ("ступени концов А и Б. Проверить конец Б.", "ступени концов А и В.", True, "ступени концов А и В. Проверить конец Б."),
+    ("Сторону Б беречь от нагрева.", "Конец В держать пинцетом.", True, "Сторону В беречь от нагрева."),  # reworded whole
     ("Новый шаг: конец Б зачистить.", None, False, "Новый шаг: конец В зачистить."),
     ("Новый шаг: конец Б зачистить.", None, True, "Новый шаг: конец Б зачистить."),
     ("Разъём Б7, ПВ-3, 12 В, прил. Б", "Разъём В7", False, "Разъём Б7, ПВ-3, 12 В, прил. Б"),
@@ -913,6 +914,8 @@ def test_a_splice_end_without_a_designation_names_its_connector_end_by_the_card_
 
 _SENTENCES = ("Концов А и В проверить ступени.", "Для сторон А и Б настроить ножи.", "Конец В держать пинцетом.",
               "Проверить обрез конца Б под лупой.")
+# The same words with different letters: only what stands around tells one phrase from the other.
+_SAME_WORDS = ("Конец В зачистить на 5 мм.", "Конец Б лудить на 8 мм.", "Конец В обжать прессом.", "Конец Б осмотреть под лупой.")
 
 
 def _edits(sentences: tuple[str, ...], new: str) -> list[tuple[str, list[str]]]:
@@ -924,13 +927,25 @@ def _edits(sentences: tuple[str, ...], new: str) -> list[tuple[str, list[str]]]:
             ("move and extend", [second + " Ещё раз.", *rest, first])]
 
 
-@pytest.mark.parametrize("sentences", [_SENTENCES, _SENTENCES[::-1], _SENTENCES[1:], (_SENTENCES[2], _SENTENCES[0], _SENTENCES[3])])
+@pytest.mark.parametrize("sentences", [_SENTENCES, _SENTENCES[::-1], _SENTENCES[1:], (_SENTENCES[2], _SENTENCES[0], _SENTENCES[3]),
+                                       _SAME_WORDS, _SAME_WORDS[::-1], _SAME_WORDS[1:]])
 @pytest.mark.parametrize("native", [False, True])
 def test_a_phrase_of_a_mixed_text_keeps_its_letter_wherever_it_moves(sentences, native):
     original = " ".join(sentences)
     for edit, kept in _edits(sentences, "Новую сторону Б зачистить."):
         after = " ".join(kept)  # the new phrase is «Б» on a text that says «Б» itself
         assert stored_end_phrases(_shown(after), original, native_b=native) == after, edit
+
+
+@pytest.mark.parametrize("words", [("Концов А и {} проверить.", "Для сторон А и {} настроить.", "Конец {} держать."),
+                                   ("Конец {} зачистить на 5 мм.", "Конец {} лудить на 8 мм.", "Конец {} обжать прессом.")])
+def test_every_order_and_every_mix_of_letters_comes_back(words):
+    for letters in product("ВБ", repeat=len(words)):
+        own = [text.format(letter) for text, letter in zip(words, letters)]
+        for size in (len(words), len(words) - 1):
+            for order in permutations(own, size):
+                after = " ".join(order)
+                assert stored_end_phrases(_shown(after), " ".join(own), native_b=True) == after, (own, after)
 
 
 def test_a_phrase_replaced_by_another_leaves_the_letters_of_the_rest():

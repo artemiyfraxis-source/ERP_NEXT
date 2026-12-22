@@ -127,32 +127,41 @@ def end_phrase_letters(text: object) -> list[str]:
     return [match.group("letter") for match in END_PHRASE_ANY.finditer(text)] if isinstance(text, str) else []
 
 
-def _around(text: str, match: re.Match[str]) -> tuple[str, str]:
-    return text[max(0, match.start() - _NEIGHBOURS):match.start()][::-1], text[match.end():match.end() + _NEIGHBOURS]
-
-
 _NEIGHBOURS = 60  # characters on either side by which a phrase is told from another of the same words
+_ALIKE = 8  # so many equal characters beside two phrases of different words make them one phrase reworded
+_SENTENCE_END = re.compile(r"[.;!?](?=\s|$)|\n")
 
 
 def _common(left: str, right: str) -> int:
     return next((index for index, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
 
 
+def _likeness(text: str, new: re.Match[str], shown: str, old: re.Match[str]) -> tuple[int, int]:
+    """(equal characters beside the two phrases inside their own sentences, the same without that border)."""
+    pairs = ((text[max(0, new.start() - _NEIGHBOURS):new.start()][::-1], shown[max(0, old.start() - _NEIGHBOURS):old.start()][::-1]),
+             (text[new.end():new.end() + _NEIGHBOURS], shown[old.end():old.end() + _NEIGHBOURS]))
+    around = [_common(left.casefold(), right.casefold()) for left, right in pairs]
+    before = re.search(r"\s[.;!?]|\n", pairs[0][0])  # read backwards
+    after = _SENTENCE_END.search(pairs[1][0])
+    inside = min(around[0], before.start() if before else around[0]) + min(around[1], after.end() if after else around[1])
+    return inside, sum(around)
+
+
 def _letters_for(typed: str, original: str) -> list[str | None]:
     """For each end phrase of `typed` the letter its own phrase has in `original`, None — a phrase `original` never had.
-    A phrase is recognised by its words and what stands around it, wherever it has moved to; a phrase reworded together
-    with its neighbours takes what is left, in order."""
+    A phrase is recognised by its words and its own sentence, then by what stands around that, wherever it has moved to; a
+    phrase reworded together with its neighbours takes what is left, in order."""
     shown, text = (END_PHRASE_ANY.sub(lambda match: match.group(0)[:-1] + "Б", item) for item in (original, typed))
     own, found = list(END_PHRASE_ANY.finditer(shown)), list(END_PHRASE_ANY.finditer(text))
     likeness = []
     for index, new in enumerate(found):
         for number, old in enumerate(own):
             words = new.group(0).casefold() == old.group(0).casefold()
-            around = sum(_common(a.casefold(), b.casefold()) for a, b in zip(_around(text, new), _around(shown, old)))
-            if words or around >= _ALIKE:
-                likeness.append((-(around + (_ALIKE if words else 0)), abs(index - number), index, number))
+            inside, around = _likeness(text, new, shown, old)
+            if words or inside >= _ALIKE:
+                likeness.append((-(inside + (_ALIKE if words else 0)), -around, abs(index - number), index, number))
     letters, kept = end_phrase_letters(original), {}
-    for _, _, index, number in sorted(likeness):
+    for *_, index, number in sorted(likeness):
         if index not in kept and number not in kept.values():
             kept[index] = number
     left = [number for number in range(len(own)) if number not in kept.values()]
@@ -160,9 +169,6 @@ def _letters_for(typed: str, original: str) -> list[str | None]:
         if index not in kept and left:
             kept[index] = left.pop(0)
     return [letters[kept[index]] if index in kept else None for index in range(len(found))]
-
-
-_ALIKE = 8  # so many equal characters beside two phrases of different words make them one phrase reworded
 
 
 def stored_end_phrases(typed: object, original: object, *, native_b: bool) -> object:
