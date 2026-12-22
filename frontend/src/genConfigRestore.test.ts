@@ -107,7 +107,8 @@ describe("round trip: inter tab, twist, tin and strip", () => {
     S = { ...S, twist: { ...S.twist, enabled: true, mode: "all", wires: null, pitch: "15" }, tin: { enabled: true, wires: null, stripLen: "4" } };
     const { cfg, back, again } = roundTrip(data, S);
     expect((cfg.twist as Row).enabled).toBe(true);
-    expect(back.lost).toEqual([]);
+    // 3 мм набрал технолог, но в сборке без снимка это не записано: число остаётся как в карте и названо — в БД.ТЕР другое.
+    expect(back.lost).toEqual(["откуда зачистка 3 мм у конца А1: в БД.ТЕР у «SXH-001T-P0.6» — 2 мм (в форме оставлена из карты)"]);
     expect(again).toEqual(cfg);
   });
 
@@ -235,10 +236,13 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     expect(back.lost).toContain("операция «Операция демо» не повторяется");
   });
 
-  it("the time cap is the only thing that leaves the full harness unrestored (the CI flake: a slow runner spends FIT_MS)", () => {
+  it("the full harness is read, not searched for: it comes back whole even with no time left (a slow runner spent FIT_MS here)", () => {
     const cfg = issued(DSA, fullHarness(DSA));
-    expect(stateFromConfig(DSA, cfg, { ms: 0 })!.lost[0]).toBe(FIT_STOPPED);
-    expect(restoreOf(DSA, cfg)!.lost).toEqual([]);
+    for (const limits of [{ ms: 0 }, { ms: Infinity }]) {
+      const back = stateFromConfig(DSA, cfg, limits)!;
+      expect(back.lost).toEqual([]);
+      expect(formConfig(DSA, back.S)).toEqual(cfg);
+    }
   });
 
   it("one edit — one wire length — changes only that wire's lengths", () => {

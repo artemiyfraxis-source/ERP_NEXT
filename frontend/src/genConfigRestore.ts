@@ -1,6 +1,8 @@
 import { pinoutRecord, restorePinout } from "./pinoutCheck";
 import {
-  END_LETTERS_AB_, SPLICE_REST_, WRAP_SLOTS_, compMarkKey, emptyRework, initState, isReferenceMark, makeGen, opOrderFromConfig, savedComplex, withOtkFromConfig, splMethodFromConfig, switchGenTab, type Comp, type Endpoint, type GenData, type GenState, type Side, type WireEntry,
+  CRIMP_BOTH_, END_LETTERS_AB_, FOLD_STRIP_MM_, JACKET_SHRINK_LEN_MM_, JACKET_STRIP_MM_, LENGTH_MAX_MM_, NO_WIRES, REF_TUBE_, SPLICE_REST_, SPLICE_STRIP_MM_, WRAP_SLOTS_, compMarkKey, emptyRework, endLetterRu_, formatCorePins_,
+  initState, isLugConn_, isReferenceMark, isRjConn_, makeGen, opOrderFromConfig, parsePinList_, savedComplex, splMethodFromConfig, switchGenTab, withOtkFromConfig, type Comp,
+  type Endpoint, type Gen, type GenData, type GenState, type HsRow, type Side, type WireEntry, type WireEnd,
 } from "./tcGenLogic";
 import { markRowsFromConfig, seedMarks } from "./tcGenMarks";
 import { wireMarksFromDefaults, type WireMarkDefaults } from "./tcGenWireMarks";
@@ -10,11 +12,13 @@ import ENRICHED from "./genEnrichedKeys.json";
 /*
  * Пересборка выданной ЭТК без снимка формы (TC-N01, 663К.2: 18 карт выданы до `build_config.gen_state`). Форма
  * собирается обратно из того, что хранит сама сборка: кабели и длины (`wires`), разъёмы и терминалы (`ep` операций
- * обжима, вставки, пайки), разделка (`strip`), свивка и лужение, карты и времена операций, метки, распиновка. Затем
- * форма подгоняется по самой сборке: генератор строит конфигурацию из восстановленной формы, и каждый переключатель,
- * от которого зависит набор операций (оплётка, термоусадки, сростки, разделка у разъёма…), остаётся в том положении,
- * при котором построенная конфигурация ближе к сохранённой. Что так и не совпало, перечисляется («не восстановлено»):
- * форма никогда не открывается пустой или с другой сборкой молча. Ничего не пишется — только состояние формы в браузере.
+ * обжима, вставки, пайки), разделка (`strip`), свивка и лужение, карты и времена операций, метки, распиновка.
+ *
+ * Это обратный ход buildConfig, а не подбор: каждый параметр читается там, куда его пишет генератор, — разделка оболочки и жил из
+ * резки и зачистки своего конца, длины трубок из отрезков их резки в том порядке, в каком он их складывает. Подгонка ниже решает
+ * только то, чему в сборке есть несколько прочтений, и ничего из записанного не выбрасывает. Прочтения равны или записано то, чего
+ * форма не умеет, — это пункт «не восстановлено»: форма никогда не открывается пустой или с другой сборкой молча.
+ * Ничего не пишется — только состояние формы в браузере.
  */
 
 type Row = Record<string, unknown>;
@@ -22,10 +26,28 @@ const isRow = (value: unknown): value is Row => !!value && typeof value === "obj
 const rows = (value: unknown): Row[] => (Array.isArray(value) ? value.filter(isRow) : []);
 const text = (value: unknown) => (value == null ? "" : String(value));
 const norm = (value: unknown) => text(value).trim().toLowerCase();
+/** Одно и то же значение: порядок ключей не важен (в базе он свой), поле без значения — то же, что нет поля. */
+const same = (a: unknown, b: unknown): boolean => a === b
+  || (Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((x, i) => same(x, b[i]))
+    : isRow(a) && isRow(b) && [...new Set([...Object.keys(a), ...Object.keys(b)])].every((key) => same(a[key], b[key])));
+const SIDES: Side[] = ["A", "B"];
+/** Жил в строке проводов сборки: штук × жил кабеля. */
+const unitsOf = (row: Row) => Math.max(1, Math.round(Number(row.qty) || 1)) * Math.max(1, Math.round(Number(row.cores) || 1));
+const artName = (row: Row) => text(row.art) || text(row.name);
+/** Размер на экране — с запятой; в сборке он «3,5» или «3.5»: сверяется числом, диапазон и прочее — текстом. */
+const sizeRu = (value: unknown) => text(value).trim().replace(".", ",") || "—";
+const sameSize = (a: unknown, b: unknown) => {
+  const x = text(a).trim().replace(",", "."), y = text(b).trim().replace(",", ".");
+  return x === y || (x !== "" && y !== "" && Number.isFinite(Number(x)) && Number(x) === Number(y));
+};
+
+// ── Сборка, какой её строит форма ──────────────────────────────────────────
 
 /** Ключи, которых сервер не сравнивает (etk_derive.comparable_document) или которые форма шлёт отдельно от сборки;
  *  нормы БД.ОП, выпущенные обновлением ЭТК (`operationNormsAccepted`), и его пометка о них — не часть формы. */
 const SKIP_KEYS = new Set(["gen_state", "kitNotInOperations", "operationNormsAccepted", "operationNormsFromReference"]);
+/** Пишет сервер в строки проводов при сборке (techcard_build: похожие марки БД.ПРОВ и Ø базы, когда в карте другой): генератор их не знает. */
+const WIRE_SERVER_KEYS = ["refSimilar", "refValue"];
 
 /** Сборка, какой её прислал генератор: без того, что сервер дописывает из справочников при каждой сборке (нормы обжима,
  *  оборудование карт операций, времена протяжки, норма КСВН, станок по модели БД.ОБ, Ø проводов по `refOwned`…). Список —
@@ -57,73 +79,168 @@ function stripEnriched(config: Row): Row {
     const last = parts[parts.length - 1];
     if (isRow(node) && JSON.stringify(node[last]) === JSON.stringify(recorded)) delete node[last];
   }
+  [...rows(inputs.wires), ...rows(inputs.ops).flatMap((op) => rows(op.wires))].forEach((wire) => WIRE_SERVER_KEYS.forEach((key) => { delete wire[key]; }));
   return inputs;
 }
 
+/** Операции без конца (стороны), которых в сборке по одной: ключ — сам вид. */
+const LONE_OPS = new Set(["cutTut", "insTut", "heatTut", "insWrap", "insMark", "twist", "tin", "splice", "seal", "foldCore", "endCap"]);
+/** Ключи операций сборки, выпущенной до них (до 13.10): тем же счётом, каким их ставит генератор, — вид операции, сторона и
+ *  номер конца на ней (у связей по контактам он записан: `epKey`; иначе — по порядку: опрессовка и монтаж одного разъёма — один конец). Без
+ *  ключей все операции были одной: пересборка теряла обжим и монтаж. Операция, которой генератор так не назвал бы, ключа не угадывает; вторая
+ *  с тем же ключом — своя операция, а не та же. */
+function keyedOps(ops: Row[]): Row[] {
+  const taken = new Set(ops.map((op) => text(op.opKey)).filter(Boolean)), seen = new Set<string>();
+  if (taken.size === ops.length) return ops;
+  const ends: Record<Side, Array<{ ord: number; own: string; kinds: Set<string> }>> = { A: [], B: [] };
+  let cuts = ops.filter((op) => text(op.opKey) && /^cutWire/.test(text(op.type))).length;
+  const keyOf = (op: Row): string => {
+    const type = text(op.type), side = op.side === "A" || op.side === "B" ? op.side : null;
+    if (/^cutWire/.test(type)) { cuts += 1; return cuts > 1 ? `cutWire${cuts - 1}` : "cutWire"; }
+    if (side && isRow(op.ep) && ["prsTerm", "insTerm", "solderConn", "insHousing"].includes(type)) {
+      const ep = op.ep, own = JSON.stringify([ep.connArt, ep.termArt, ep.label, ep.sdrTmpl, ep.double, rows(op.wires).map((w) => [w.art, w.length, w.qty])]);
+      const known = Number(/(\d+)$/.exec(text(op.epKey))?.[1]) || 0;
+      let end = ends[side].find((e) => (known ? e.ord === known : e.own === own && !e.kinds.has(type)));
+      if (!end) { end = { ord: known || Math.max(0, ...ends[side].map((e) => e.ord)) + 1, own, kinds: new Set() }; ends[side].push(end); }
+      end.kinds.add(type);
+      return `${type === "insHousing" ? "housing" : type}${side}${end.ord}`;
+    }
+    if (side) return "";
+    return op.harness === true && type === "insTut" ? "insSleeves" : op.harness === true && type === "heatTut" ? "heatHs" : LONE_OPS.has(type) ? type : "";
+  };
+  return ops.map((op) => {
+    const own = text(op.opKey);
+    if (own && !seen.has(own)) { seen.add(own); return op; }
+    let key = own ? "" : keyOf(op);
+    if (!key || taken.has(key)) { let n = 1; while (taken.has(`${text(op.type)}?${n}`)) n += 1; key = `${text(op.type)}?${n}`; }
+    taken.add(key);
+    return { ...op, opKey: key };
+  });
+}
+
+/** Контакты операции: до 10.12 — как набраны («1-6»), теперь — списком («1, 2, 3, 4, 5, 6»). Имена контактов («V, GND») остаются текстом: форма
+ *  читает только номера, и такую разницу надо назвать. */
+const pinText = (value: unknown) => (/^[\d\s,;:_-]+$/.test(text(value)) ? parsePinList_(value).join(", ") : value);
+
+/** Операция в нынешней записи: контакты списком, место метки «по чертежу» (было «по КД»), «Надеть метки» (было «маркировку»), материалы усадки —
+ *  каждый один раз (список повторял трубку по числу отрезков). */
+function readableOp(op: Row): Row {
+  const next = { ...op };
+  if (Array.isArray(op.pins)) next.pins = op.pins.map(pinText);
+  if (typeof op.label === "string") next.label = op.label.replace(/^Надеть маркировку /, "Надеть метки ");
+  if (Array.isArray(op.shrinkMaterials)) next.shrinkMaterials = op.shrinkMaterials.filter((x, i, all) => all.findIndex((y) => same(x, y)) === i);
+  if (Array.isArray(op.marks)) next.marks = op.marks.map((mark) => (isRow(mark) && typeof mark.place === "string" ? { ...mark, place: mark.place.replace(/по КД/gi, "по чертежу") } : mark));
+  return next;
+}
+
 /** Сохранённая конфигурация без того, что форма не строит: снимка формы, состава вне операций, ручной схемы ПФ (её
- *  возвращает редактор схемы — `savedRoute`), принятых предупреждений. */
+ *  возвращает редактор схемы — `savedRoute`), принятых предупреждений, выключенного «свода материалов» (опции больше нет). */
 export function comparableConfig(config: unknown): Row {
   const out: Row = {};
   if (!isRow(config)) return out;
   for (const [key, value] of Object.entries(stripEnriched(config))) {
-    if (SKIP_KEYS.has(key)) continue;
+    if (SKIP_KEYS.has(key) || (key === "materialsSheet" && !value)) continue;
     if (key === "route" && isRow(value) && value.source !== "generated") continue;
     out[key] = value;
   }
+  if (Array.isArray(out.ops) && out.ops.every(isRow)) out.ops = keyedOps(rows(out.ops));
   return out;
 }
 
-/** Что построит форма (как `typicalConfig` без снимка): конфигурация генератора и распиновка. */
+/** Что построит форма (как `typicalConfig` без снимка): конфигурация генератора и распиновка. Операция без карты в ЭТК не уходит (validate) — и не
+ *  сверяется; ни у одной карты нет — форма ещё не собирается, сверяются все. */
 export function formConfig(D: GenData, S: GenState): Row | null {
   try {
     const gen = makeGen(D, S);
-    const cfg = gen.buildConfig();
+    const cfg = gen.buildConfig(), sent = rows(cfg.ops).filter((op) => text(op.templateId));
     const pinout = S.tab === "rework" ? null : pinoutRecord(gen, S);
-    return comparableConfig(pinout ? { ...cfg, pinout } : cfg);
+    return comparableConfig({ ...cfg, ...(sent.length ? { ops: sent } : {}), ...(pinout ? { pinout } : {}) });
   } catch {
     return null;
   }
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** Поля операций, которые генератор стал писать позже: они повторяют другие поля сборки (трубки, карта по правилу, куда экран, пары свивки, ключ
+ *  связей; у надевания — метки, у опрессовки — контакты своего монтажа). В старой сборке поля нет — это не потеря: сверять не с чем. */
+const laterKeys = (op: Row) => ["shrinkMaterials", "cardWant", "shieldNote", "twistPairs", "epKey", ...(op.type === "insTut" ? ["marks"] : op.type === "prsTerm" ? ["pins"] : [])];
 
-/** Число различающихся листьев; операции сопоставляются по ключу (`opKey`), чтобы лишняя не сдвигала остальные. */
+/** Построенная и сохранённая сборки для сверки: операции — в нынешней записи (readableOp). Трубки операции (`shrinkMaterials`), которых
+ *  генератор не пишет, сервер дописывает по самой операции (enrich_shrink_temperatures) — они не в счёт; поля, которых в старой сборке ещё не
+ *  было (laterKeys, вкладка), — тоже; распиновка и связи сборки без записи `pinout` сверяются контактами её операций. */
+function aligned(built: Row, target: Row): [Row, Row] {
+  const drop = (op: Row, keys: string[]) => {
+    if (!keys.some((key) => key in op)) return op;
+    const copy = { ...op };
+    keys.forEach((key) => { delete copy[key]; });
+    return copy;
+  };
+  // Цвета жил кабеля — у строки «Кабели»; в строках операций старая сборка их не повторяла.
+  const plainWires = (op: Row, was: Row) => (rows(op.wires).some((w) => "coreColors" in w) && !rows(was.wires).some((w) => "coreColors" in w)
+    ? { ...op, wires: rows(op.wires).map(({ coreColors: _colors, ...wire }) => wire) } : op);
+  const byKey = (list: unknown) => new Map(rows(list).map((op) => [text(op.opKey), readableOp(op)]));
+  const mine = byKey(built.ops), theirs = byKey(target.ops);
+  const stored: Row = { ...target, ...(target.ops ? { ops: [...theirs].map(([key, op]) => { const now = mine.get(key); return drop(op, ENRICHED.opWhenBuildHasNone.filter((name) => name in op && !(now && name in now))); }) } : {}) };
+  const now: Row = { ...built, ...(built.ops ? { ops: [...mine].map(([key, op]) => { const was = theirs.get(key); return was ? plainWires(drop(op, laterKeys(op).filter((name) => name in op && !(name in was))), was) : op; }) } : {}) };
+  if (!("tab" in target)) delete now.tab;
+  // Коаксиал: число каналов и экран своей стороны генератор пишет позже (экран сборки — `shieldType`).
+  if (isRow(now.coax) && isRow(target.coax)) {
+    const was = target.coax, coax: Row = { ...now.coax };
+    for (const side of ["sideA", "sideB"]) {
+      const mine = coax[side], old = was[side];
+      if (isRow(mine) && isRow(old)) coax[side] = drop(mine, ["channels", "shield"].filter((key) => !(key in old)));
+    }
+    now.coax = coax;
+  }
+  if (!("pinout" in target)) { delete now.pinout; if (!("connections" in target)) delete now.connections; }
+  // Подпись проверенной распиновки (`sig`) — отпечаток того же, что в ней написано; сверяется сам флаг проверки.
+  for (const side of [now, stored]) if (isRow(side.pinout)) side.pinout = { ...side.pinout, ends: rows(side.pinout.ends).map(({ sig: _sig, ...end }) => end) };
+  return [now, stored];
+}
+
+// ── Расстояние между сборками ──
+
+/** Число различающихся листьев. */
 function leafDiff(a: unknown, b: unknown): number {
   if (same(a, b)) return 0;
   if (Array.isArray(a) && Array.isArray(b)) {
-    const keyed = (list: unknown[]) => list.every((x) => isRow(x) && typeof x.opKey === "string");
-    if (keyed(a) && keyed(b)) {
-      const left = new Map(a.map((x) => [(x as Row).opKey as string, x])), right = new Map(b.map((x) => [(x as Row).opKey as string, x]));
-      let n = 0;
-      for (const key of new Set([...left.keys(), ...right.keys()])) n += left.has(key) && right.has(key) ? leafDiff(left.get(key), right.get(key)) : 20;
-      return n + (same(a.map((x) => (x as Row).opKey), b.map((x) => (x as Row).opKey)) ? 0 : 1);
-    }
     let n = Math.abs(a.length - b.length) * 5;
     for (let i = 0; i < Math.min(a.length, b.length); i++) n += leafDiff(a[i], b[i]);
     return n;
   }
-  if (isRow(a) && isRow(b)) {
-    let n = 0;
-    for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) n += leafDiff(a[key], b[key]);
-    return n;
-  }
+  if (isRow(a) && isRow(b)) return [...new Set([...Object.keys(a), ...Object.keys(b)])].reduce((n, key) => n + leafDiff(a[key], b[key]), 0);
   return 1;
 }
+/** Разделка отличается: по концам и слоям, «3,5» и «3.2» — разные, «3,5» и «3.5» — нет. */
+const stripDiff = (a: unknown, b: unknown): string[] => {
+  const x = isRow(a) ? a : {}, y = isRow(b) ? b : {};
+  return ["a", "lenA", "coreA", "braidA", "b", "lenB", "coreB", "braidB"].filter((key) => (key.length === 1 ? !!x[key] !== !!y[key] : !sameSize(x[key], y[key])));
+};
 
-/** Сохранённая сборка напротив построенной: трубки операции (`shrinkMaterials`), которых генератор не пишет, сервер
- *  дописывает по самой операции (enrich_shrink_temperatures) — при сверке они не в счёт. */
-function alignTarget(built: Row, target: Row): Row {
-  const mine = new Map(rows(built.ops).map((op) => [text(op.opKey), op]));
-  if (!rows(target.ops).some((op) => ENRICHED.opWhenBuildHasNone.some((key) => key in op))) return target;
-  return { ...target, ops: (Array.isArray(target.ops) ? target.ops : []).map((op) => {
-    if (!isRow(op)) return op;
-    const now = mine.get(text(op.opKey));
-    const drop = ENRICHED.opWhenBuildHasNone.filter((key) => key in op && !(now && key in now));
-    if (!drop.length) return op;
-    const copy = { ...op };
-    drop.forEach((key) => { delete copy[key]; });
-    return copy;
-  }) };
+/** Главное в сборке — чем карта ведёт цех: набор и порядок операций, их карты, разделка, кабели и длины реза. Одно такое отличие дороже любого
+ *  числа мелких: иначе подгонка выключала метки целиком, потому что десять меток с другой трубкой «отличались сильнее», чем их отсутствие. */
+const CORE = 1000;
+function distanceOf(built: Row, stored: Row): number {
+  const [now, target] = aligned(built, stored);
+  let core = 0, rest = 0;
+  const mine = new Map(rows(now.ops).map((op) => [text(op.opKey), op])), theirs = new Map(rows(target.ops).map((op) => [text(op.opKey), op]));
+  for (const key of new Set([...mine.keys(), ...theirs.keys()])) {
+    const a = mine.get(key), b = theirs.get(key);
+    if (!a || !b) { core += 3; continue; }
+    core += (a.type === b.type ? 0 : 1) + (a.templateId === b.templateId ? 0 : 1) + stripDiff(a.strip, b.strip).length;
+    const { strip: _a, ...own } = a, { strip: _b, ...was } = b;
+    rest += leafDiff(own, was);
+  }
+  const order = (list: Map<string, Row>, other: Map<string, Row>) => [...list.keys()].filter((key) => other.has(key));
+  if (!same(order(mine, theirs), order(theirs, mine))) core += 1;
+  const a = rows(now.wires), b = rows(target.wires);
+  core += Math.abs(a.length - b.length) * 3;
+  a.slice(0, b.length).forEach((wire, i) => { core += leafDiff(wire, b[i]); });
+  core += stripDiff(now.strip, target.strip).length;
+  for (const key of new Set([...Object.keys(now), ...Object.keys(target)])) {
+    if (key === "ops" || key === "wires" || key === "strip") continue;
+    rest += key === "route" ? Math.min(20, leafDiff(now[key], target[key])) : leafDiff(now[key], target[key]);
+  }
+  return core * CORE + Math.min(CORE - 1, rest);
 }
 
 /** Бюджет подгонки: построений конфигурации и миллисекунд; что не успело — в «не восстановлено». */
@@ -138,159 +255,533 @@ const over = (budget?: Budget) => {
 const score = (D: GenData, S: GenState, target: Row, budget?: Budget) => {
   if (budget) budget.builds -= 1;
   const built = formConfig(D, S);
-  return built ? leafDiff(built, alignTarget(built, target)) : Number.MAX_SAFE_INTEGER;
+  return built ? distanceOf(built, target) : Number.MAX_SAFE_INTEGER;
 };
 
 /** Насколько форма далека от сохранённой сборки (0 — та же): из двух начальных форм открывается ближняя. */
-export const restoreDistance = (D: GenData, S: GenState, config: unknown) => score(D, S, comparableConfig(config));
+export const restoreDistance = (D: GenData, S: GenState, config: unknown) => score(D, S, readWires(D, comparableConfig(config)).config);
 
-/** Подписи ключей сборки. Ключ без подписи на экран кодом не выходит: «прочие параметры …», код — в консоль. */
-const CONFIG_LABELS: Record<string, string> = {
-  wires: "кабели", twist: "свивка", tin: "лужение", strip: "разделка концов", ops: "операции", route: "схема ПФ", pinout: "распиновка",
-  connections: "соединения", caseLinks: "экран на корпус", opOrder: "порядок операций", wireMarks: "маркировка проводов", colorHex: "цвета жил",
-  otkControl: "контроль ОТК", bigAssembly: "число разъёмов", assemblyName: "наименование", assemblyIndex: "индекс", partQty: "партия",
-  projectNo: "проект", itemId: "изделие", coax: "параметры коаксиальной сборки", rework: "параметры доработки", mode: "вид сборки", tab: "вид сборки",
-  topology: "раскладка жгута", serial: "заводской номер", serialMark: "заводской номер", vswrControl: "контроль КСВН",
-};
+// ── «Кабели»: строки сборки → строки формы ──────────────────────────────────
 
-const OP_FIELDS: Record<string, string> = {
-  type: "вид операции", opKey: "вид операции", label: "название", templateId: "карта операции", tmplHint: "карта операции", cardWant: "карта операции",
-  opNum: "код операции", tPrep: "время ПЗ", tOp: "время операции", tMachine: "машинное время",
-  length: "длина", art: "артикул", name: "наименование", qty: "количество", cores: "жилы", coreColors: "цвета жил", outerDiameter: "Ø изоляции",
-  conductorDiameter: "Ø жилы", strip: "зачистка", stripSides: "зачистка", tin: "лужение", wires: "провода", wireIdxs: "провода", wireSources: "провода",
-  ep: "разъём/терминал", epB: "разъём/терминал В", epId: "разъём", epKey: "разъём", side: "сторона", branch: "ветвь", firstTerm: "порядок обжима",
-  pins: "контакты", physicalEnds: "концы", units: "число сростков", sleeves: "гильзы сростков", method: "способ", spliceWeld: "способ сростков",
-  harness: "трубки на жгут", tutArt: "трубка", tutName: "трубка", tutCount: "число трубок", tutParts: "отрезки трубок", tutSegs: "отрезки трубок",
-  shrinkMaterials: "трубки", marks: "метки", markTexts: "надписи меток", markTube: "метки на трубке", markPhase: "метки", markDist: "место меток",
-  markMedia: "метки", markMaterial: "материал меток", kdPrint: "печать меток по КД", laserMark: "лазерная маркировка", wireMarks: "маркировка проводов",
-  wrapArt: "лента/оплётка", wrapName: "лента/оплётка", wrapKind: "лента/оплётка", wrapLen: "длина ленты/оплётки", wrapCut: "отрезки ленты/оплётки",
-  wrapFix: "фиксация ленты/оплётки", sealArt: "уплотнитель", sealName: "уплотнитель", sealPlaces: "уплотнитель", sealQty: "уплотнитель",
-  machine: "станок", dependsOn: "порядок операций", twistPairs: "пары свивки", coverMm: "длина покрытия", crimpBatch: "обжим", shieldNote: "экран",
-  parts: "детали", housing: "детали корпуса",
-};
+const END_OP = /^(prsTerm|insTerm|solderConn|housing|sealTube)([AB])(\d+)$/;
+/** Концы, названные в операциях: сторона, номер (у обжима при резке его нет) и разъём с терминалом. */
+const namedEnds = (config: Row): Array<{ side: Side; ord: number; ep: Row; op: Row }> => rows(config.ops).flatMap((op) => {
+  const m = END_OP.exec(text(op.opKey));
+  if (m && isRow(op.ep)) return [{ side: m[2] as Side, ord: Number(m[3]), ep: op.ep, op }];
+  if (op.type !== "cutWireCrimp") return [];
+  return [...(isRow(op.ep) ? [{ side: (op.side === "B" ? "B" : "A") as Side, ord: 0, ep: op.ep, op }] : []), ...(isRow(op.epB) ? [{ side: "B" as Side, ord: 0, ep: op.epB, op }] : [])];
+});
+const lettersOf = (config: Row) => config.endLetters === END_LETTERS_AB_;
 
-const WIRE_FIELDS: Record<string, string> = {
-  length: "длина", art: "артикул", name: "наименование", qty: "количество", cores: "жилы", coreColors: "цвета жил",
-  outerDiameter: "Ø изоляции", conductorDiameter: "Ø жилы",
-};
-
-/** Подпись поля; неизвестное — «прочие параметры …» (код — разработчику в консоль, не технологу на экран). */
-function fieldLabel(labels: Record<string, string>, key: string, of: string): string {
-  if (labels[key]) return labels[key];
-  console.warn(`TC-N01: нет подписи для ключа сборки «${key}» (${of})`);
-  return `прочие параметры ${of}`;
+/** Строки проводов операции → места в `config.wires`: тот же артикул, наименование и длина. Одинаковые провода — по порядку, пока в строке
+ *  «Кабели» остаются незанятые жилы (`free`): у двух разъёмов стороны — разные провода, а не один и тот же дважды. `prefer` — какой из
+ *  одинаковых ближе (известно, откуда он пришёл). */
+function positionsOf(wires: Row[], list: Row[], free?: number[], prefer?: (at: number, row: number) => boolean): number[] {
+  const used = new Set<number>();
+  return list.map((row, i) => {
+    const fits = (at: number) => !used.has(at) && norm(wires[at].art) === norm(row.art) && norm(wires[at].name) === norm(row.name);
+    const length = (at: number) => Number(wires[at].length) === Number(row.length), room = (at: number) => !free || free[at] >= unitsOf(row);
+    const pick = (test: (at: number) => boolean) => {
+      const found = wires.map((_, at) => at).filter((at) => fits(at) && test(at));
+      return (prefer ? found.find((at) => prefer(at, i)) : undefined) ?? found[0];
+    };
+    const at = pick((x) => length(x) && room(x)) ?? pick(length) ?? pick(room) ?? pick(() => true) ?? -1;
+    if (at < 0) return -1;
+    used.add(at);
+    if (free) free[at] = Math.max(0, free[at] - unitsOf(row));
+    return at;
+  });
 }
-const fieldList = (labels: Record<string, string>, keys: string[], of: string) => [...new Set(keys.map((key) => fieldLabel(labels, key, of)))].join(", ");
 
-/** Что не совпало: «операция «Резка…»: зачистка», «кабель 2 «НВ4 1,5 красный»: длина» — по-русски, коротко, все пункты. */
-export function restoreLosses(built: Row | null, stored: Row): string[] {
-  if (!built) return ["форма не собирается — проверьте поля"];
-  const target = alignTarget(built, stored);
-  const out: string[] = [];
-  for (const key of new Set([...Object.keys(target), ...Object.keys(built)])) {
-    if (same(built[key], target[key])) continue;
-    if (key === "ops") {
-      const left = new Map(rows(target.ops).map((op) => [text(op.opKey), op])), right = new Map(rows(built.ops).map((op) => [text(op.opKey), op]));
-      const name = (op: Row) => `«${text(op.label) || text(op.opNum) || "без названия"}»`;
-      for (const [opKey, op] of left) {
-        const now = right.get(opKey);
-        if (!now) { out.push(`операция ${name(op)} не повторяется`); continue; }
-        const fields = [...new Set([...Object.keys(op), ...Object.keys(now)])].filter((field) => !same(op[field], now[field]));
-        if (fields.length) out.push(`операция ${name(op)}: ${fieldList(OP_FIELDS, fields, "операции")}`);
-      }
-      for (const [opKey, op] of right) if (!left.has(opKey)) out.push(`лишняя операция ${name(op)}`);
-      // Порядок — среди операций, которые есть в обеих сборках (лишняя или пропавшая его не меняет).
-      const order = (list: Row[], other: Map<string, Row>) => list.map((op) => text(op.opKey)).filter((k) => other.has(k));
-      if (!same(order(rows(target.ops), right), order(rows(built.ops), left))) out.push("порядок операций");
-      continue;
-    }
-    if (key === "wires") {
-      const a = rows(target.wires), b = rows(built.wires);
-      a.forEach((wire, i) => {
-        const now = b[i];
-        const name = `кабель ${i + 1} «${text(wire.art) || text(wire.name)}»`;
-        if (!now) out.push(`${name} не найден в составе`);
-        else if (!same(wire, now)) out.push(`${name}: ${fieldList(WIRE_FIELDS, Object.keys({ ...wire, ...now }).filter((f) => !same(wire[f], now[f])), "кабеля")}`);
-      });
-      if (b.length > a.length) out.push(`лишних кабелей: ${b.length - a.length}`);
-      continue;
-    }
-    out.push(fieldLabel(CONFIG_LABELS, key, "сборки"));
+/** Сборка без строк «Кабели» `drop`: позиции кабелей в свивке, лужении, распиновке и связях пересчитаны, из операций строки ушли. */
+function withoutWires(config: Row, drop: Set<number>): Row {
+  if (!drop.size) return config;
+  const all = rows(config.wires), moved = new Map<number, number>();
+  all.forEach((_, i) => { if (!drop.has(i)) moved.set(i, moved.size); });
+  const at = (value: unknown) => moved.get(Number(value)) ?? -1;
+  const places = (value: unknown) => (Array.isArray(value) ? value.map(at).filter((i) => i >= 0) : value);
+  const groups = (value: unknown) => (Array.isArray(value) ? value.map(places).filter((group) => Array.isArray(group) && group.length >= 2) : value);
+  const kept = (value: unknown, key: string): unknown => (Array.isArray(value) ? value.flatMap((x) => (isRow(x) && at(x[key]) >= 0 ? [{ ...x, [key]: at(x[key]) }] : [])) : value);
+  const next: Row = { ...config, wires: all.filter((_, i) => !drop.has(i)) };
+  if (isRow(config.twist)) next.twist = { ...config.twist, pairs: groups(config.twist.pairs), wireIndices: places(config.twist.wireIndices) };
+  if (isRow(config.tin)) next.tin = { ...config.tin, wireIndices: places(config.tin.wireIndices) };
+  const gone = new Set([...drop].map((i) => artName(all[i])).filter((name) => !rows(next.wires).some((wire) => artName(wire) === name)));
+  for (const key of ["connections", "caseLinks"]) {
+    if (!Array.isArray(config[key])) continue;
+    const list = rows(config[key]).filter((link) => (link.wirePos === undefined ? !gone.has(text(link.wire).split(" · ")[0]) : at(link.wirePos) >= 0))
+      .map((link) => (link.wirePos === undefined ? link : { ...link, wirePos: at(link.wirePos) }));
+    if (list.length) next[key] = list; else delete next[key];
   }
-  return [...new Set(out)];
+  if (isRow(config.pinout)) {
+    const pinout: Row = { ...config.pinout };
+    for (const key of ["branches", "cores", "nets", "tails"]) if (key in pinout) pinout[key] = kept(pinout[key], "pos");
+    if (Array.isArray(pinout.splices)) pinout.splices = pinout.splices.map((list) => kept(list, "pos"));
+    if (Array.isArray(pinout.shieldsToCase)) pinout.shieldsToCase = places(pinout.shieldsToCase);
+    if (Array.isArray(pinout.ends)) pinout.ends = rows(pinout.ends).map((end) => ({ ...end, wires: kept(end.wires, "pos") }));
+    next.pinout = pinout;
+  }
+  next.ops = rows(config.ops).map((op) => {
+    const own = rows(op.wires), pos = positionsOf(all, own), stays = (_: unknown, i: number) => pos[i] === undefined || pos[i] < 0 || !drop.has(pos[i]);
+    return { ...op, ...(own.length ? { wires: own.filter(stays) } : {}),
+      ...(Array.isArray(op.wireSources) ? { wireSources: op.wireSources.filter(stays) } : {}), ...(Array.isArray(op.pins) ? { pins: op.pins.filter(stays) } : {}),
+      ...(Array.isArray(op.twistPairs) ? { twistPairs: groups(op.twistPairs) } : {}), ...(Array.isArray(op.wireIdxs) ? { wireIdxs: places(op.wireIdxs) } : {}) };
+  });
+  return next;
 }
 
-/** Строки «Кабели» по `config.wires`: строка состава — по артикулу, затем по наименованию; дубли — по порядку. */
-function wiresFromConfig(D: GenData, config: Row): { wires: WireEntry[]; missing: string[]; compMarks: Record<string, string> } {
-  const components = D.components;
-  const compMarks: Record<string, string> = {};
-  const used = new Map<string, number>();
-  const missing: string[] = [];
-  const wires: WireEntry[] = [];
-  rows(config.wires).forEach((wire, idx) => {
-    const art = norm(wire.art), name = norm(wire.name);
-    const hit = components.find((c) => art && norm(c.art) === art) || components.find((c) => name && norm(c.name) === name)
-      || components.find((c) => art && norm(c.name) === art);
-    if (!hit) missing.push(text(wire.art) || text(wire.name));
+type ReadWires = { config: Row; wires: WireEntry[]; notes: string[]; missing: string[]; compMarks: Record<string, string> };
+const findComp = (components: Comp[], art: unknown, name?: unknown): Comp | undefined => {
+  const key = norm(art), own = norm(name);
+  return (key ? components.find((c) => norm(c.art) === key) || components.find((c) => norm(c.name) === key) : undefined) || (own ? components.find((c) => norm(c.name) === own) : undefined);
+};
+
+/** Строки «Кабели» по `config.wires`: строка состава — по артикулу, затем по наименованию. Наконечник, записанный кабелем
+ *  (отрезан в длину и выписан метрами), кабелем не возвращается: он уже стоит на своём конце, а сборка для сверки — без этой строки. Кабель,
+ *  которого в составе больше нет, остаётся строкой с длиной без позиции: её выбирает технолог. */
+function readWires(D: GenData, config: Row): ReadWires {
+  const all = rows(config.wires), wires: WireEntry[] = [], notes: string[] = [], missing: string[] = [], compMarks: Record<string, string> = {};
+  if (config.mode === "rework") return { config, wires, notes, missing, compMarks };
+  const ends = namedEnds(config), drop = new Set<number>();
+  all.forEach((wire, idx) => {
+    const art = artName(wire), hit = findComp(D.components, wire.art, wire.name);
+    const at = ends.find(({ ep }) => [ep.connArt, ep.termArt].some((x) => x && [norm(wire.art), norm(hit?.art)].includes(norm(x))));
+    // Наконечник — по правилу генератора (строкой «Кабели» он его не предлагает) или обжатый терминалом на конце этой же карты.
+    if (isLugConn_(hit || { id: "", type: "", name: text(wire.name), art: text(wire.art), qty: 0 }) || ends.some(({ ep }) => ep.termArt && norm(ep.termArt) === norm(wire.art))) {
+      drop.add(idx);
+      const where = at ? `конца ${endLetterRu_(at.side, lettersOf(config))}${at.ord || ""}` : "";
+      notes.push(`кабель ${idx + 1} «${art}» — наконечник${where ? ` ${where}` : ""}: в «Кабели» не возвращён${where ? "" : ", на каком он конце — в сборке не записано"}`);
+      return;
+    }
+    if (!hit) { drop.add(idx); missing.push(art); }
     // «Взять марку из БД»: карта держит марку справочника вместо наименования состава — строка состава та же (по артикулу).
     else if (hit.art && text(wire.name) && norm(wire.name) !== norm(hit.name) && isReferenceMark(D, wire.name)) compMarks[compMarkKey(hit.art)] = text(wire.name);
-    used.set(hit?.id || "", (used.get(hit?.id || "") || 0) + 1);
+    if (Number(wire.length) > LENGTH_MAX_MM_) notes.push(`кабель ${idx + 1} «${art}»: длина ${text(wire.length)} мм больше ${LENGTH_MAX_MM_} — с ней карта не соберётся, проверьте по чертежу`);
     const colors = Array.isArray(wire.coreColors) ? wire.coreColors.map(text) : null;
     wires.push({ idx, compId: hit?.id || "", length: Number(wire.length) || 0, qty: Number(wire.qty) || 1,
       ...(Number(wire.cores) > 1 ? { cores: Number(wire.cores) } : {}), ...(colors ? { coreColors: colors } : {}) });
   });
-  return { wires, missing, compMarks };
+  return { config: withoutWires(config, drop), wires, notes, missing, compMarks };
 }
 
-const EP_OP = /^(prsTerm|insTerm|solderConn)([AB])(\d+)$/;
+// ── Концы: разъёмы, их провода и контакты ──────────────────────────────────
 
-/** Разъёмы и терминалы — по операциям концов (`prsTermA1`, `insTermB2`, `solderConnA3`): номер в ключе — порядок на стороне. */
-function endpointsFromConfig(components: Comp[], config: Row, wires: WireEntry[]): { endpoints: Endpoint[]; missing: string[] } {
-  const missing = new Set<string>();
-  const byArt = (art: unknown) => {
-    const key = norm(art);
-    return key ? components.find((c) => norm(c.art) === key) || components.find((c) => norm(c.name) === key) : undefined;
-  };
-  const cfgWires = rows(config.wires);
-  const found = new Map<string, Endpoint>();
-  for (const op of rows(config.ops)) {
-    const m = EP_OP.exec(text(op.opKey));
-    if (!m || !isRow(op.ep)) continue;
-    const side = m[2] as Side, ord = Number(m[3]);
-    const key = `${side}${ord}`;
-    const ep = op.ep;
-    const prev = found.get(key);
-    // Провод операции — строка «Кабели» с тем же артикулом и длиной (одинаковые — по порядку, каждая один раз).
-    const taken = new Set<number>();
-    const wireIdxs = rows(op.wires).flatMap((w) => {
-      const fits = (c: Row, i: number) => !taken.has(i) && norm(c.art) === norm(w.art) && norm(c.name) === norm(w.name);
-      let pos = cfgWires.findIndex((c, i) => fits(c, i) && Number(c.length) === Number(w.length));
-      if (pos < 0) pos = cfgWires.findIndex(fits);
-      if (pos < 0 || !wires[pos]) return [];
-      taken.add(pos);
-      return [wires[pos].idx];
-    });
-    const solder = m[1] === "solderConn" || !!ep.sdrTmpl;
-    // Разъём или терминал, которого уже нет в составе, — пункт «не восстановлено», не молча пропавший конец.
-    if (text(ep.connArt) && !byArt(ep.connArt)) missing.add(`разъёма «${text(ep.connArt)}» нет в составе`);
-    if (text(ep.termArt) && !byArt(ep.termArt)) missing.add(`терминала «${text(ep.termArt)}» нет в составе`);
-    // Зачистка под пайку — как в резке выданной сборки (у старых карт она не в `strip` сборки, а только в резке).
-    const cutStrip = rows(config.ops).filter((o) => /^cutWire/.test(text(o.type)) && isRow(o.strip)).map((o) => o.strip as Row)
-      .map((st) => text(side === "A" ? st.lenA : st.lenB)).find(Boolean) || "";
-    const next: Endpoint = {
-      id: `${side.toLowerCase()}${ord}`, side, connId: byArt(ep.connArt)?.id || "", method: solder ? "solder" : "crimp", methodAuto: false,
-      sdrTmpl: ep.sdrTmpl ? text(ep.sdrTmpl) : null, termId: byArt(ep.termArt)?.id || "", termAuto: false,
-      wireIdxs: [...new Set([...(prev?.wireIdxs || []), ...wireIdxs])], otp: false, double: ep.double === true, label: text(ep.label),
-      solderStrip: solder ? cutStrip : "", tutLen: "", ...(ep.fold === true ? { fold: true } : {}),
-      ...(Number(ep.perTerm) > 2 ? { perTerm: Number(ep.perTerm) } : {}),
-      ...(Array.isArray(ep.doublePins) ? { doublePins: ep.doublePins.map(Number) } : {}),
-    };
-    found.set(key, prev ? { ...next, connId: prev.connId || next.connId, termId: prev.termId || next.termId,
-      method: prev.method === "solder" ? "solder" : next.method, sdrTmpl: prev.sdrTmpl ?? next.sdrTmpl } : next);
+/** Конец формы (`ep`), его запись в сборке, места его кабелей в `config.wires` и операции. */
+type End = { ep: Endpoint; stored: Row; at: number[]; ops: Row[] };
+
+/** Разъёмы и терминалы — по операциям концов (`prsTermA1`, `insTermB2`, `solderConnA3`): номер в ключе — порядок на стороне. Терминал без
+ *  разъёма, обжатый станком при резке, своей операции не имеет — конец берётся из резки. */
+function readEnds(D: GenData, config: Row, wires: WireEntry[]): { ends: End[]; notes: string[] } {
+  const cfgWires = rows(config.wires), active = wires.filter((w) => w.compId), notes: string[] = [], ab = lettersOf(config);
+  const found: Record<Side, Map<number, { ep: Row; ops: Row[] }>> = { A: new Map(), B: new Map() };
+  const named = namedEnds(config);
+  named.filter((x) => x.ord).forEach(({ side, ord, ep, op }) => {
+    const was = found[side].get(ord);
+    if (was) was.ops.push(op); else found[side].set(ord, { ep, ops: [op] });
+  });
+  named.filter((x) => !x.ord).forEach(({ side, ep, op }) => {
+    if ([...found[side].values()].some((x) => x.ep.connArt === ep.connArt && x.ep.termArt === ep.termArt)) return;
+    found[side].set(Math.max(0, ...found[side].keys()) + 1, { ep, ops: [op] });
+  });
+  const nameOf = new Map<number, string>(); // место кабеля → разъём, где он начинается (`wireSources` второго конца)
+  const ends: End[] = [];
+  for (const side of SIDES) {
+    const free = cfgWires.map(unitsOf), taken = cfgWires.map(() => 0);
+    for (let ord = 1; ord <= Math.max(0, ...found[side].keys()); ord += 1) {
+      const hit = found[side].get(ord), name = `${endLetterRu_(side, ab)}${ord}`;
+      const blank: Endpoint = { id: `${side.toLowerCase()}${ord}`, side, connId: "", method: "crimp", methodAuto: false, sdrTmpl: null, termId: "", termAuto: false, wireIdxs: active.length ? [NO_WIRES] : [], otp: false,
+        double: false, label: "", solderStrip: "", tutLen: "" };
+      if (!hit) {
+        notes.push(`конец ${name}: операций у него в сборке нет — разъём и провода не записаны`);
+        ends.push({ ep: blank, stored: {}, at: [], ops: [] });
+        continue;
+      }
+      const { ep, ops } = hit, comp = (art: unknown, title: unknown) => findComp(D.components, art, title)?.id || "";
+      // Разъём или терминал, которого уже нет в составе, — пункт «не восстановлено», не молча пропавший конец.
+      if (text(ep.connArt) && !comp(ep.connArt, "")) notes.push(`разъёма «${text(ep.connArt)}» нет в составе`);
+      if (text(ep.termArt) && !comp(ep.termArt, "")) notes.push(`терминала «${text(ep.termArt)}» нет в составе`);
+      const lead = ops.find((op) => rows(op.wires).length) || ops[0], own = rows(lead.wires), sources = Array.isArray(lead.wireSources) ? lead.wireSources.map(text) : [];
+      // Экран на контакте — строкой «Экран <кабель>» после проводов: это не провод «Кабелей».
+      const shield = (row: Row) => { const of = /^Экран (.+)$/.exec(artName(row))?.[1]; return of && !cfgWires.some((w) => norm(w.art) === norm(row.art)) ? cfgWires.findIndex((w) => artName(w) === of) : -1; };
+      const plain = own.map((_, i) => i).filter((i) => shield(own[i]) < 0);
+      const at = positionsOf(cfgWires, plain.map((i) => own[i]), free, (pos, i) => (nameOf.get(pos) ?? "") === (sources[plain[i]] ?? ""));
+      at.forEach((pos, i) => { if (pos < 0) notes.push(`провода «${artName(own[plain[i]])}» конца ${name} нет среди кабелей`); });
+      const pins: Record<number, string> = {};
+      const pinned = ops.find((op) => Array.isArray(op.pins));
+      if (pinned && !isRow(config.pinout)) {
+        const list = (pinned.pins as unknown[]).map(text), cores = new Map<number, Array<number | null>>();
+        own.forEach((row, i) => {
+          const pos = shield(row) >= 0 ? shield(row) : at[plain.indexOf(i)], numbers = parsePinList_(list[i]);
+          if (list[i]?.trim() && !numbers.length) notes.push(`контакты «${list[i].trim()}» конца ${name} — не номера, в распиновку не вошли`);
+          if (pos === undefined || pos < 0 || !numbers.length) return;
+          const line = cores.get(pos) || [], from = shield(row) >= 0 ? unitsOf(cfgWires[pos]) : taken[pos];
+          while (line.length < from) line.push(null);
+          cores.set(pos, [...line, ...numbers]);
+        });
+        cores.forEach((line, pos) => { pins[active[pos].idx] = formatCorePins_(line); });
+      }
+      at.forEach((pos, i) => { if (pos >= 0) { taken[pos] += unitsOf(own[plain[i]]); if (!nameOf.has(pos)) nameOf.set(pos, text(ep.connName) || text(ep.connArt)); } });
+      const placed = at.filter((pos) => pos >= 0), solder = ops.some((op) => op.type === "solderConn") || !!ep.sdrTmpl;
+      ends.push({ at: placed, stored: ep, ops, ep: { ...blank, connId: comp(ep.connArt, ""), termId: comp(ep.termArt, ""), method: solder ? "solder" : "crimp", sdrTmpl: ep.sdrTmpl ? text(ep.sdrTmpl) : null,
+        // Все кабели — пустой список, как его держит форма: новый кабель тогда тоже идёт на этот разъём.
+        wireIdxs: placed.length === active.length ? [] : placed.length ? placed.map((pos) => active[pos].idx) : blank.wireIdxs, double: ep.double === true, label: text(ep.label),
+        ...(ep.fold === true ? { fold: true } : {}), ...(Number(ep.perTerm) > 2 ? { perTerm: Number(ep.perTerm) } : {}),
+        ...(Array.isArray(ep.doublePins) ? { doublePins: ep.doublePins.map(Number) } : {}), ...(Object.keys(pins).length ? { pins } : {}) } });
+    }
   }
-  const order = (e: Endpoint) => (e.side === "A" ? 0 : 1000) + Number(e.id.slice(1));
-  return { endpoints: [...found.values()].sort((a, b) => order(a) - order(b)), missing: [...missing] };
+  return { ends, notes: [...new Set(notes)] };
 }
+
+/** Одинаковые провода, что идут от разных концов к разным: какой к какому — сборка без распиновки не хранит. Второй конец называет разъём, где
+ *  провод начинается (`wireSources`): у разъёмов с разными именами спорить не о чем. */
+function twinNotes(config: Row, ends: End[], S: GenState): string[] {
+  if (isRow(config.pinout)) return [];
+  const all = rows(config.wires), active = S.wires.filter((w) => w.compId), groups = new Map<string, number[]>();
+  all.forEach((wire, at) => { const key = JSON.stringify([norm(wire.art), norm(wire.name), Number(wire.length)]); groups.set(key, [...(groups.get(key) || []), at]); });
+  return [...groups.values()].filter((list) => list.length > 1).flatMap((list) => {
+    const at = (side: Side) => list.map((pos) => ends.find((end) => end.ep.side === side && end.at.includes(pos)));
+    const a = at("A"), b = at("B"), from = [...new Set(a)].map((end) => text(end?.stored.connName) || text(end?.stored.connArt));
+    const known = (end: End | undefined, pos: number) => !!end?.ep.pins?.[active[pos].idx];
+    if (from.length < 2 || new Set(b).size < 2 || list.every((pos, i) => known(a[i], pos) && known(b[i], pos))) return [];
+    if (new Set(from).size === from.length && b.every((end) => end?.ops.some((op) => Array.isArray(op.wireSources)))) return [];
+    return [`провода «${artName(all[list[0]])}» ${text(all[list[0]].length)} мм, ${list.length} шт: какой из них между какими концами, в сборке не записано — разложены по порядку`];
+  });
+}
+
+// ── Разделка ────────────────────────────────────────────────────────────────
+
+/** Длина зачистки жил операции у разъёма: из `strip` (USB — `coreA`/`coreB`), у карт до неё — из названия («Зачистка жил под пайку А1 (3 мм)»). */
+function coreStripOf(op: Row | undefined, side: Side): string {
+  if (!op) return "";
+  const strip = isRow(op.strip) ? op.strip : {};
+  const size = text(strip[`core${side}`]) || text(strip[`len${side}`]) || /(?:\(|жилы )([\d.,]+(?:[-–][\d.,]+)?) мм\)/.exec(text(op.label))?.[1] || "";
+  return size;
+}
+/** Жилы зачищает операция у разъёма, даже когда их длина не задана («жилы ? мм»): с ОТП этой части в ней нет. */
+const stripsCores = (op: Row | undefined, side: Side): boolean => (isRow(op?.strip) && `core${side}` in op.strip) || /жилы /.test(text(op?.label));
+const jacketOf = (op: Row | undefined, side: Side): string =>
+  (op && ((isRow(op.strip) && text(op.strip[`len${side}`])) || /оболочка ([\d.,]+) мм/.exec(text(op.label))?.[1])) || "";
+/** Резка ротором (снимает оболочку кабеля): по карте, карте по правилу или названию; иначе кабель зачищали как провод. */
+const isRotorCut = (op: Row) => [op.opNum, op.templateId, op.cardWant].some((x) => /^CUT[_-](?:COAX|CABLE)[+-]/i.test(text(x))) || /на роторе/.test(text(op.label));
+/** Число из диапазона «5–6» — в нём. */
+const inRange = (value: string, range: string) => {
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*[-–—]\s*(\d+(?:[.,]\d+)?)\s*$/.exec(range), n = Number(value.replace(",", "."));
+  return !!m && n >= Number(m[1].replace(",", ".")) && n <= Number(m[2].replace(",", "."));
+};
+
+/** Что форма узнала о концах и что осталось спросить: `notes` — строкой, `choices` — несколько прочтений, их решает сверка со сборкой; `note` ""
+ *  — сборка от выбора не меняется, говорить не о чем. */
+type Choice = { note: string; options: Array<(S: GenState) => GenState> };
+const patchEnd = (id: string, patch: Partial<Endpoint>) => (S: GenState): GenState => ({ ...S, endpoints: S.endpoints.map((e) => (e.id === id ? { ...e, ...patch } : e)) });
+
+/** Разделка концов — из резки (что станок снял с конца) и зачистки жил своего разъёма. У кабеля в оболочке ротор снимает только оболочку: её
+ *  размер — «Разделка» конца, а жилы — своей операцией (15 / 10 мм оболочки USB-кабеля становились зачисткой жил вместо 3–4). `target` — сборка для
+ *  сверки без того, что уже названо. */
+function readStrips(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenState; notes: string[]; choices: Choice[]; target: Row } {
+  const ops = rows(config.ops), cfgWires = rows(config.wires), active = S.wires.filter((w) => w.compId), ab = lettersOf(config);
+  const notes: string[] = [], choices: Choice[] = [];
+  const opOf = (key: string) => ops.find((op) => text(op.opKey) === key);
+  const free = cfgWires.map(unitsOf);
+  const cuts = ops.filter((op) => /^cutWire/.test(text(op.type))).flatMap((op) => { const own = rows(op.wires), at = positionsOf(cfgWires, own, free); return own.map((_, i) => ({ op, at: at[i] })); });
+  const twin = (a: number, b: number) => a === b || same([norm(cfgWires[a].art), norm(cfgWires[a].name), Number(cfgWires[a].length)], [norm(cfgWires[b].art), norm(cfgWires[b].name), Number(cfgWires[b].length)]);
+  /** Зачистка стороны резкой: null — станок этот конец не трогал. */
+  const cutLen = (op: Row, side: Side) => (isRow(op.strip) && op.strip[side.toLowerCase()] === true ? text(op.strip[`len${side}`]) : null);
+  /** Длины, которыми мог быть зачищен конец кабелей `at`: своя строка резки — первой, у одинаковых проводов — и другие. */
+  const lensOf = (at: number[], side: Side): Array<string | null> => {
+    const lists = at.map((pos) => cuts.filter((c) => c.at >= 0 && twin(c.at, pos)).sort((a, b) => Number(b.at === pos) - Number(a.at === pos)).map((c) => cutLen(c.op, side))).filter((list) => list.length);
+    return lists.length ? [...new Set(lists[0])].filter((len) => lists.every((list) => list.some((x) => x === len))) : [];
+  };
+  const rotor = !ops.some((op) => /^strip(?:Cable|Coax)[AB]\d+$/.test(text(op.opKey)));
+  const firstCrimp = (side: Side) => ends.find((end) => end.ep.side === side && end.ep.method === "crimp")?.ep.id;
+  const top = isRow(config.strip) ? config.strip : {};
+  /** Кабели конца, с которых снимают оболочку: коаксиал под обжим режется как провод. */
+  const cablesOf = ({ ep, at }: End) => at.filter((pos) => gen.isJacketedCable_(active[pos]) && !(gen.isCoaxWire_(active[pos]) && ep.method !== "solder"));
+  const jackOpOf = (key: string) => opOf(`stripCable${key}`) || opOf(`stripCoax${key}`);
+  /** Разделка оболочки кабеля у конца: ротором — в резке этого кабеля, без ротора — операцией у разъёма (одна на его кабели). */
+  const jacketAt = (key: string, side: Side, pos: number): string => {
+    if (!rotor) return jacketOf(jackOpOf(key), side);
+    const cut = cuts.find((c) => c.at === pos)?.op;
+    return cut && isRotorCut(cut) ? cutLen(cut, side) || "" : "";
+  };
+  // У двух кабелей одного разъёма разделка разная — размер у строки «Кабели», а не у разъёма.
+  const byCable = new Map<number, string>();
+  ends.forEach((end) => {
+    const lens = cablesOf(end).map((pos) => [pos, jacketAt(`${end.ep.side}${end.ep.id.slice(1)}`, end.ep.side, pos)] as const);
+    if (new Set(lens.map(([, len]) => len)).size > 1) lens.forEach(([pos, len]) => { if (len && len !== JACKET_STRIP_MM_ && !byCable.has(pos)) byCable.set(pos, len); });
+  });
+  let next: GenState = { ...S, rotor, wires: S.wires.map((w) => (byCable.has(active.indexOf(w)) ? { ...w, jacket: byCable.get(active.indexOf(w)) } : w)) }, target = config;
+  ends.forEach((end) => {
+    const { ep, stored: was, at } = end, side = ep.side, key = `${side}${ep.id.slice(1)}`, name = `${endLetterRu_(side, ab)}${ep.id.slice(1)}`, solder = ep.method === "solder";
+    const first = !solder && firstCrimp(side) === ep.id, flag = top[side.toLowerCase()] === true;
+    const cable = cablesOf(end), plain = at.filter((pos) => !cable.includes(pos));
+    const patch: Partial<Endpoint> = {};
+    let core = "";
+    if (cable.length) {
+      const cut = cuts.find((c) => c.at === cable[0])?.op, jackOp = jackOpOf(key), coreOp = opOf(`stripCores${key}`);
+      const strip = cut && rotor ? (isRow(cut.strip) ? cut.strip : {}) : isRow(jackOp?.strip) ? jackOp.strip : {};
+      const jackets = [...new Set(cable.map((pos) => jacketAt(key, side, pos)))], jacket = jackets.length === 1 ? jackets[0] : "";
+      if (solder && gen.isCoaxWire_(active[cable[0]])) {
+        Object.assign(patch, { jacket, shieldStrip: text(strip[`braid${side}`]) });
+        core = text(strip[`core${side}`]);
+      } else {
+        if (jacket && cable.some((pos) => jacket !== (byCable.get(pos) || JACKET_STRIP_MM_))) patch.jacket = jacket;
+        core = coreStripOf(rotor ? coreOp : jackOp, side);
+        // Без ротора паяный конец кабеля резка зачищает той же длиной, что и жилы.
+        if (!core && !rotor && solder && cut) core = cutLen(cut, side) || "";
+        // Кабель, записанный одним проводом, назван отдельно — со всеми концами сразу.
+        if (rotor && cut && cutLen(cut, side) && !isRotorCut(cut) && Number(cfgWires[cable[0]].cores) > 1) notes.push(`конец ${name}: кабель «${artName(cfgWires[cable[0]])}» в карте зачищен как провод (${sizeRu(cutLen(cut, side))} мм) — разделка оболочки и жил не записана`);
+      }
+      // Жилы под обжим зачищает своя операция или обжим с зачисткой (ОТП). Нет её — у первого разъёма стороны верна отметка сборки, у остальных это
+      // и есть ОТП; у RJ (контакт врезной), сложенной жилы (зачищает резка) и разделки у разъёма без размеров (до 17.12) судить можно только по отметке.
+      const conn = gen.getCompById(ep.connId), blind = !!ep.fold || !!(conn && isRjConn_(conn)) || (!rotor && !core && !jackets[0]);
+      if (!solder && ep.termId) patch.otp = !(rotor ? coreOp : core || stripsCores(jackOp, side)) && (first ? flag : !blind);
+    }
+    const all = lensOf(plain, side);
+    if (solder) {
+      const size = (plain.length ? all[0] : "") || core;
+      if (size) patch.solderStrip = size;
+      if (plain.length) choices.push(...others(all, (x) => (x ? { solderStrip: x } : {}), ep, name));
+    } else {
+      const atCut = cuts.some(({ op, at: pos }) => op.type === "cutWireCrimp" && at.includes(pos)
+        && ((op.side === side && isRow(op.ep) && op.ep.termArt === was.termArt) || (side === "B" && isRow(op.epB) && op.epB.termArt === was.termArt)));
+      const pinned = ep.double || !!ep.doublePins?.length || !!ep.fold;
+      // Отметка первого разъёма стороны записана — она же выбирает его разделку из разделок одинаковых проводов.
+      const marked = first && !atCut && !pinned ? all.filter((x) => (x !== null) === flag) : [], lens = marked.length ? marked : all, len = lens[0] ?? null;
+      if (plain.length && !cable.length) {
+        // «Без зачистки (ОТП)» первого разъёма стороны записано в сборке. До 14.10 резка такой конец не трогала, теперь — зачищает: верны
+        // операции карты. Резки этих проводов в карте нет — судить не по чему, остаётся как записано.
+        // Сложенную жилу без ОТП резка зачищает своей длиной — другая длина и есть след отметки.
+        patch.otp = first ? flag && (atCut || len !== null || !cuts.some((c) => plain.includes(c.at))) : !atCut && len !== null && (!pinned || (!!ep.fold && !sameSize(len, FOLD_STRIP_MM_)));
+        if (first && flag && !patch.otp) {
+          notes.push(`конец ${name}: в карте отмечено «Без зачистки (OTP)», а резка его не зачищает — в форме отметки нет, операции те же`);
+          target = { ...target, strip: { ...(isRow(target.strip) ? target.strip : {}), [side.toLowerCase()]: false, [`len${side}`]: "" } };
+        }
+      }
+      const base = gen.epStripLen_({ ...ep, stripLen: "" });
+      const set = (value: string | null): Partial<Endpoint> => {
+        const size = value ?? (patch.otp && first ? text(top[`len${side}`]) : "");
+        // Длина из БД.ТЕР — своей у разъёма не становится; другая — остаётся как в карте. Сложенную жилу без ОТП резка зачищает своей длиной.
+        return !size || (ep.fold && !patch.otp) || sameSize(size, base) ? {} : { stripLen: size };
+      };
+      Object.assign(patch, set(plain.length ? len : core || null));
+      if (plain.length) choices.push(...others(lens, set, ep, name));
+      if (patch.stripLen && base !== "—" && !inRange(patch.stripLen, base)) {
+        notes.push(`откуда зачистка ${sizeRu(patch.stripLen)} мм у конца ${name}: в БД.ТЕР у «${text(gen.getCompById(ep.termId)?.art)}» — ${sizeRu(base)} мм (в форме оставлена из карты)`);
+      }
+    }
+    next = patchEnd(ep.id, patch)(next);
+  });
+  // Концы под сростки зачищает резка: их длина — у провода, который на этой стороне ни к какому разъёму не идёт.
+  const loose = SIDES.filter((side) => ends.some((end) => end.ep.side === side)).flatMap((side) => cfgWires.flatMap((_, at) =>
+    (ends.some((end) => end.ep.side === side && end.at.includes(at)) ? [] : lensOf([at], side).filter((x): x is string => !!x))));
+  if (loose.length && loose[0] !== SPLICE_STRIP_MM_) next = { ...next, spl: { ...next.spl, strip: loose[0] } };
+  return { S: next, notes, choices, target };
+}
+/** Другие длины зачистки того же конца (одинаковые провода резали разными операциями): берётся та, при которой сборка совпадает. */
+const others = (lens: Array<string | null>, patch: (len: string | null) => Partial<Endpoint>, ep: Endpoint, name: string): Choice[] => (lens.length < 2 ? []
+  : [{ note: `зачистка конца ${name}: одинаковые провода резаны на ${lens.map((x) => (x === null ? "без зачистки" : `${sizeRu(x)} мм`)).join(" и ")} — какие из них его, в сборке не записано`,
+    options: lens.slice(1).map((len) => patchEnd(ep.id, { solderStrip: "", stripLen: undefined, ...patch(len) })) }]);
+
+/** Обжим при резке: стороны, которые обжал станок. То же, что выбрал бы генератор сам, — без ручного выбора. */
+function readCrimpCut(D: GenData, config: Row, S: GenState): GenState {
+  const cut = rows(config.ops).filter((op) => op.type === "cutWireCrimp");
+  const at = new Set(cut.flatMap((op) => [...(isRow(op.ep) ? [op.side === "B" ? "B" : "A"] : []), ...(isRow(op.epB) ? ["B"] : [])]));
+  const want = at.size === 2 ? CRIMP_BOTH_ : [...at][0] || "";
+  const auto = { ...S, crimpCut: false, crimpCutManual: false, crimpCutSide: "" }, gen = makeGen(D, auto);
+  return (gen.crimpCutEnabled_() ? gen.crimpCutSideSelected_() : "") === want ? auto : { ...S, crimpCut: !!want, crimpCutManual: true, crimpCutSide: want };
+}
+
+// ── Трубки: отрезки резки → чьи они ─────────────────────────────────────────
+
+type Piece = { art: string; len: string; count: number };
+/** Предел перебора раздачи: числа, которые не сходятся ни так ни этак, не держат экран. */
+const SEARCH_STEPS = 20000;
+/** Кому нужны отрезки: `art` "" — трубка в операции не названа; `rest` — чашки паяных разъёмов: всё, что осталось, у каждого разъёма своя длина. */
+type Need = { art: string; count: number; rest?: boolean };
+
+/** Отрезки одной резки по тем, для кого их резали. Генератор складывает отрезки по порядку (рукава разъёмов, срез оболочки, жгут, сростки,
+ *  заделка, чашки) и одинаковые считает вместе, поэтому следующий берёт или уже начатый отрезок своей трубки, или следующий по списку.
+ *  Решения — номер отрезка и число на каждого; больше одного — в сборке это не различить. */
+function takePieces(needs: Need[], pieces: Piece[], most = 16): Array<Array<Array<{ piece: number; count: number }>>> {
+  const left = pieces.map((p) => p.count), found: Array<Array<Array<{ piece: number; count: number }>>> = [];
+  const fits = (need: Need, piece: number) => !need.art || norm(need.art) === norm(pieces[piece].art);
+  let steps = 0;
+  const walk = (i: number, open: number, got: Array<Array<{ piece: number; count: number }>>) => {
+    if (found.length >= most || (steps += 1) > SEARCH_STEPS) return;
+    if (i === needs.length) { if (open === pieces.length && left.every((n) => n === 0)) found.push(got); return; }
+    const need = needs[i];
+    if (need.rest) {
+      const own = left.flatMap((count, piece) => (count ? [{ piece, count }] : []));
+      if (own.every((x) => fits(need, x.piece)) && own.reduce((n, x) => n + x.count, 0) === need.count) {
+        own.forEach((x) => { left[x.piece] = 0; });
+        walk(i + 1, pieces.length, [...got, own]);
+        own.forEach((x) => { left[x.piece] = x.count; });
+      }
+      return;
+    }
+    for (let piece = 0; piece <= open && piece < pieces.length; piece += 1) {
+      if (!fits(need, piece) || left[piece] < need.count) continue;
+      left[piece] -= need.count;
+      walk(i + 1, Math.max(open, piece + 1), [...got, [{ piece, count: need.count }]]);
+      left[piece] += need.count;
+    }
+  };
+  walk(0, 0, []);
+  return found;
+}
+
+/** Строки, в которых вместе ровно `need` штук: первый набор по порядку и ещё один, если он есть (`most`). */
+function pickSums(counts: number[], need: number, most = 2): number[][] {
+  const found: number[][] = [];
+  let steps = 0;
+  const walk = (i: number, left: number, got: number[]) => {
+    if (found.length >= most || left < 0 || (steps += 1) > SEARCH_STEPS) return;
+    if (left === 0) { found.push(got); return; }
+    if (i === counts.length) return;
+    walk(i + 1, left - counts[i], [...got, i]);
+    walk(i + 1, left, got);
+  };
+  walk(0, need, []);
+  return found;
+}
+
+/** Раздача отрезков чашек по паяным концам: у конца все его чашки — одним отрезком (номер) или без трубок (`null`). */
+function shareCups(ends: Array<{ id: string; count: number }>, cups: Array<{ count: number }>, most = 64): Array<Record<string, number | null>> {
+  const left = cups.map((c) => c.count), out: Array<Record<string, number | null>> = [];
+  const total = cups.reduce((n, c) => n + c.count, 0), all = ends.reduce((n, e) => n + e.count, 0);
+  let steps = 0;
+  const walk = (i: number, spare: number, got: Record<string, number | null>) => {
+    if (out.length >= most || (steps += 1) > SEARCH_STEPS) return;
+    if (i === ends.length) { if (left.every((n) => n === 0)) out.push(got); return; }
+    const { id, count } = ends[i];
+    cups.forEach((_, k) => { if (left[k] >= count) { left[k] -= count; walk(i + 1, spare, { ...got, [id]: k }); left[k] += count; } });
+    if (spare >= count) walk(i + 1, spare - count, { ...got, [id]: null });
+  };
+  if (all >= total) walk(0, all - total, {});
+  return out;
+}
+
+const materialOf = (op: Row | undefined) => (op ? artName(rows(op.shrinkMaterials)[0] || {}) || text(op.tutArt) || text(op.tutName) : "");
+const segsOf = (op: Row): Piece[] => (rows(op.tutParts).length ? rows(op.tutParts).map((p) => ({ art: artName(p), len: text(p.len), count: Number(p.count) || 0 }))
+  : rows(op.tutSegs).map((p) => ({ art: text(op.tutArt) || text(op.tutName), len: text(p.len), count: Number(p.count) || 0 })));
+
+/** Трубки формы: рукава поверх разъёмов, срез оболочки, жгут, сростки, заделка концов и чашки паяных разъёмов — длины из отрезков их резки. */
+function readTubes(D: GenData, gen: Gen, config: Row, ends: End[], S: GenState): { S: GenState; notes: string[]; choices: Choice[] } {
+  const ops = rows(config.ops), ab = lettersOf(config), notes: string[] = [], choices: Choice[] = [];
+  const byKey = (re: RegExp) => ops.filter((op) => re.test(text(op.opKey)));
+  const compId = (art: string) => findComp(D.components, art)?.id || "";
+  // Чашки паяных концов: по одной трубке на жилу (и на экран на контакте); по правилам 17.12 — одна на чашку, сколько бы проводов в ней ни было.
+  const solder = S.endpoints.filter((ep) => ep.method === "solder").map((ep) => {
+    const mine = gen.activeWires_().filter((w) => gen.routedWireIdxs_(ep).includes(w.idx)), pins = mine.flatMap((w) => parsePinList_(ep.pins?.[w.idx]));
+    return { id: ep.id, count: mine.reduce((sum, w) => sum + gen.endUnits_(ep, w) + gen.shieldPinsAt_(ep, w).length, 0) - (gen.newRules_() ? pins.length - new Set(pins).size : 0) };
+  }).filter((x) => x.count > 0);
+  let next = S;
+  // «Надеть трубки: ТУТ 6/3мм на место разделки А — 2 шт; ТТК 12/4 поверх разъёма А1, А2 — 2 шт»: чья трубка — в названии (усадка до 11.12
+  // своей не называла). Артикул без вида трубки генератор пишет с видом впереди: «ТУТ Термоусадочная трубка».
+  const worn = byKey(/^insSleevesB?$/).flatMap((op) => text(op.label).replace(/^[^:]*:\s*/, "").split("; "));
+  const wornOn = (place: "на место разделки" | "поверх разъёма", ...names: string[]) => {
+    const hit = worn.map((part) => new RegExp(`^(.+) ${place} (.+?)(?: — \\d+ шт)?$`).exec(part))
+      .find((m) => m?.[2].split(", ").some((at) => names.some((name) => name && (at === name || at.startsWith(`${name} (`)))))?.[1] || "";
+    return compId(hit) ? hit : hit.replace(/^(?:ТУТ|ТТК) /, "");
+  };
+
+  // Кто берёт трубки, в порядке генератора.
+  const sleeves = ends.flatMap(({ ep }) => {
+    const own = ["heatShr", "onTubes"].flatMap((kind) => ops.filter((op) => text(op.opKey) === `${kind}${ep.side}${ep.id.slice(1)}`));
+    return own.length ? [{ ep, art: own.map(materialOf).find(Boolean) || wornOn("поверх разъёма", `${endLetterRu_(ep.side, ab)}${ep.id.slice(1)}`, ep.label) }] : [];
+  });
+  const jackets = SIDES.flatMap((side) => byKey(new RegExp(`^heatJs${side}\\d*$`)).map((op) => ({ side, art: materialOf(op) || wornOn("на место разделки", endLetterRu_(side, ab)), count: Number(op.tutCount) || 1 })));
+  const trunk = byKey(/^cutHs\d+$/).length ? byKey(/^cutHs\d+$/).map((op) => ({ art: text(op.tutArt) || text(op.tutName), count: Number(op.tutCount) || 0, len: text(rows(op.tutSegs)[0]?.len) }))
+    : worn.flatMap((part) => { const m = /^(.+) на (?:жгут|кабель под хвостовики RJ) — (\d+) шт$/.exec(part); return m ? [{ art: m[1], count: Number(m[2]), len: "" }] : []; });
+  const splices = byKey(/^insSpl\d*$/), cap = ops.find((op) => op.opKey === "endCap"), cups = ops.find((op) => op.opKey === "insTut");
+  const cupCount = cups ? Number(cups.tutCount) || 0 : 0;
+
+  // Чьи отрезки: у «Сложной сборки» все трубки режет одна операция, у «Межплатной» — каждые своя.
+  const one = byKey(/^cutTubes$/).flatMap(segsOf);
+  const kinds: Array<{ needs: Need[]; pieces: Piece[]; set: (own: Piece[]) => void }> = [];
+  const none: Piece = { art: "", len: "", count: 0 };
+  let sleevePieces: Piece[] = [], jacketPieces: Piece[] = [], trunkLens = trunk.map((x) => x.len), splLen = "", capLen = "", cupPieces: Piece[] = [];
+  const needs = {
+    sleeve: sleeves.map((x): Need => ({ art: x.art, count: 1 })), jacket: jackets.map((x): Need => ({ art: x.art, count: x.count })),
+    trunk: trunk.map((x): Need => ({ art: x.art, count: x.count })), splice: splices.map((op): Need => ({ art: materialOf(op), count: Number(op.tutCount) || 0 })),
+    cap: cap ? [{ art: materialOf(cap), count: Number(cap.tutCount) || 0 }] : [], cups: cupCount ? [{ art: "", count: cupCount, rest: true }] : [],
+  };
+  const setters = {
+    sleeve: (own: Piece[]) => { sleevePieces = own; }, jacket: (own: Piece[]) => { jacketPieces = own; }, trunk: (own: Piece[]) => { trunkLens = own.map((x) => x.len); },
+    splice: (own: Piece[]) => { splLen = own[0]?.len || ""; }, cap: (own: Piece[]) => { capLen = own[0]?.len || ""; }, cups: () => undefined,
+  };
+  if (one.length) {
+    const order = ["sleeve", "jacket", "trunk", "splice", "cap", "cups"] as const;
+    kinds.push({ needs: order.flatMap((kind) => needs[kind]), pieces: one, set: (own) => { let at = 0; order.forEach((kind) => { if (needs[kind].length) setters[kind](own.slice(at, at + needs[kind].length)); at += needs[kind].length; }); } });
+  } else {
+    kinds.push({ needs: needs.sleeve, pieces: byKey(/^cutShr\d+$/).flatMap(segsOf), set: setters.sleeve }, { needs: needs.jacket, pieces: byKey(/^cutJs\d+$/).flatMap(segsOf), set: setters.jacket },
+      { needs: needs.cap, pieces: byKey(/^cutCap$/).flatMap(segsOf), set: setters.cap }, { needs: needs.cups, pieces: byKey(/^cutTut$/).flatMap(segsOf), set: setters.cups });
+  }
+  kinds.filter((x) => x.needs.length && x.pieces.length).forEach(({ needs: list, pieces, set }) => {
+    // Чашкам — то, что делится по паяным концам: у конца все они одним отрезком.
+    const plans = takePieces(list, pieces), fair = plans.filter((plan) => !list[list.length - 1].rest || shareCups(solder, plan[list.length - 1]).length > 0), found = fair.length ? fair : plans;
+    if (!found.length) return;
+    set(found[0].map((own) => pieces[own[0]?.piece] || none));
+    if (list[list.length - 1].rest) cupPieces = found[0][list.length - 1].map((x) => ({ ...pieces[x.piece], count: x.count }));
+    if (found.length > 1) notes.push(`отрезки трубок ${[...new Set(pieces.map((p) => `${p.art} ${p.count}×${p.len || "?"} мм`))].join(", ")}: какие из них куда, по сборке не различить — разложены по порядку`);
+  });
+
+  // Рукав поверх разъёма.
+  sleeves.forEach(({ ep, art }, i) => {
+    const own = sleevePieces[i] || none;
+    next = patchEnd(ep.id, { shrinkOn: true, shrinkMat: compId(art || own.art), ...(own.len ? { shrinkLen: own.len } : {}) })(next);
+  });
+  // Срез оболочки: у кабелей стороны, которых вместе столько же, сколько трубок; таких наборов несколько — первый, и это названо. Трубка у кабеля
+  // одна на оба конца: первыми — те, у кого на другой стороне такая же.
+  jackets.forEach(({ side, art, count }, i) => {
+    const tube = compId(art || jacketPieces[i]?.art || ""), mm = jacketPieces[i]?.len || "";
+    const mat = tube === gen.defaultJacketShrinkComp_()?.id ? "" : tube, len = mm !== JACKET_SHRINK_LEN_MM_ ? mm : "";
+    const every = gen.cableEnds_(side).map((x) => x.w), pieces = (w: WireEntry) => Number(w.qty) || 1, all = every.reduce((n, w) => n + pieces(w), 0);
+    const worn = (w: WireEntry) => next.wires.find((x) => x.idx === w.idx)?.jacketShrink, twin = (w: WireEntry) => { const own = worn(w); return !!own && !own[side] && own.mat === mat && own.len === len; };
+    const mine = [...every.filter(twin), ...every.filter((w) => !worn(w))], sets = pickSums(mine.map(pieces), count), own = (sets[0] || []).map((at) => mine[at]);
+    if (sets.length !== 1) notes.push(`трубка на срезе оболочки ${endLetterRu_(side, ab)}: ${count} из ${all} — у каких кабелей, в сборке не записано`);
+    next = { ...next, wires: next.wires.map((w) => (own.some((x) => x.idx === w.idx) ? { ...w, jacketShrink: { A: false, B: false, ...w.jacketShrink, mat, len, [side]: true } } : w)) };
+  });
+  // Термоусадка на жгут: трубка из состава, а если её там нет — из БД.МАТ, как «Добавить трубку».
+  const hsRows = trunk.map((x, i): HsRow => ({ compId: compId(x.art) || ((D.markMats || []).some((m) => m.name === x.art) ? REF_TUBE_ + x.art : ""), len: trunkLens[i], cnt: String(x.count), auto: false }));
+  const hs = hsRows.length > 0 || ops.some((op) => op.opKey === "heatHs");
+  next = { ...next, hs: hsRows.length ? { enabled: true, manual: true, rows: hsRows } : { ...next.hs, enabled: hs } };
+  // Сростки и заделка концов.
+  if (splices.length) next = { ...next, spl: { ...next.spl, tutMat: compId(materialOf(splices[0])) || next.spl.tutMat, tut: splLen } };
+  else next = { ...next, spl: { ...next.spl, tut: "" } };
+  next = { ...next, cap: cap ? { enabled: true, tut: compId(materialOf(cap)) || next.cap.tut, len: capLen } : { ...next.cap, enabled: false } };
+
+  // ТУТ на чашки: у каждого паяного конца — своя трубка и длина или без трубок. По правилам 17.12 они записаны у самой пайки.
+  const told = new Map(ends.flatMap(({ ep, ops: own }) => own.flatMap((op) => (isRow(op.cupTube) ? [[ep.id, op.cupTube] as const] : []))));
+  const now = makeGen(D, next);
+  // Трубка из состава выбирается у разъёма только по правилам 17.12 и только когда генератор взял бы другую.
+  const cupPatch = (plan: Record<string, { art: string; len: string } | null>) => (state: GenState): GenState => ({ ...state, endpoints: state.endpoints.map((e) => {
+    if (!(e.id in plan)) return e;
+    const own = plan[e.id];
+    if (!own) return { ...e, tutOff: true, tutLen: "" };
+    const id = compId(own.art), on = { ...e, tutOff: false, tutLen: own.len };
+    return id && now.newRules_() && now.solderTutPick_(on).comp?.id !== id ? { ...on, tutMat: id } : on;
+  }) });
+  if (told.size) {
+    next = cupPatch(Object.fromEntries(solder.map((x) => { const cup = told.get(x.id); return [x.id, cup ? { art: text(cup.art), len: text(cup.len) } : null]; })))(next);
+  } else if (!cupCount) {
+    // Трубок на чашках в карте нет; без ТУТ в составе их и форма не поставит.
+    if (now.bomTut_()) next = cupPatch(Object.fromEntries(solder.map((x) => [x.id, null])))(next);
+  } else if (solder.length) {
+    const cut = cupPieces.length ? cupPieces : [{ ...none, count: cupCount }];
+    const plans = shareCups(solder, cut).map((plan) => Object.fromEntries(Object.entries(plan).map(([id, at]) => [id, at === null ? null : cut[at]])));
+    if (plans.length) {
+      next = cupPatch(plans[0])(next);
+      const names = solder.map((x) => `${endLetterRu_(x.id[0] === "b" ? "B" : "A", ab)}${x.id.slice(1)}`).join(", ");
+      if (plans.length > 1) {
+        choices.push({ options: plans.slice(1).map(cupPatch), note: `ТУТ на чашки концов ${names} (${cupPieces.map((c) => `${c.count}×${c.len || "?"} мм`).join(", ")}): `
+          + "какой конец с какой трубкой, в сборке не записано — проверьте у разъёмов" });
+      }
+    }
+  }
+  return { S: next, notes, choices };
+}
+
+// ── Сростки, рукава и всё остальное ─────────────────────────────────────────
 
 /** Пары и группы свивки: `config.twist.pairs` — позиции кабелей. */
 const twistRows = (pairs: unknown): TwistRow[] => (Array.isArray(pairs) ? pairs : []).filter(Array.isArray)
@@ -302,88 +793,6 @@ const positions = (list: unknown, count: number): number[] | null => {
   return idx.length === count && idx.every((n, i) => n === i) ? null : idx;
 };
 
-/** Начальная форма «Межплатной» / «Сложной сборки» по сборке. */
-function seedFromConfig(D: GenData, config: Row): { S: GenState; missing: string[]; gone: string[] } {
-  const tab = savedComplex(config) ? "complex" : "inter";
-  const seed = switchGenTab(initState(D), tab);
-  const { wires, missing, compMarks } = wiresFromConfig(D, config);
-  const { endpoints, missing: gone } = endpointsFromConfig(D.components, config, wires);
-  const active = wires.filter((w) => w.compId).length;
-  const twist = isRow(config.twist) ? config.twist : {};
-  const tin = isRow(config.tin) ? config.tin : {};
-  const strip = isRow(config.strip) ? config.strip : {};
-  const ops = rows(config.ops);
-  const firstCrimp = (side: Side) => endpoints.find((e) => e.side === side && e.method === "crimp");
-  const withStrip = endpoints.map((e) => {
-    const lenKey = e.side === "A" ? "lenA" : "lenB", on = e.side === "A" ? strip.a === true : strip.b === true;
-    return e === firstCrimp(e.side) && on && text(strip[lenKey]) ? { ...e, otp: true, stripLen: text(strip[lenKey]) } : e;
-  });
-  const selectedTemplates: Record<string, string> = {}, times: GenState["times"] = {};
-  for (const op of ops) {
-    const key = text(op.opKey), tmpl = text(op.templateId);
-    if (!key || !tmpl) continue;
-    selectedTemplates[key] = tmpl;
-    times[key] = { tmpl, tPrep: text(op.tPrep), tOp: text(op.tOp), tMachine: text(op.tMachine) };
-  }
-  const has = (pred: (op: Row) => boolean) => ops.some(pred);
-  const saved = isRow(config.wireMarks) ? wireMarksFromDefaults(config.wireMarks as unknown as WireMarkDefaults) : undefined;
-  const compOf = (art: unknown) => {
-    const key = norm(art);
-    return key ? D.components.find((c) => norm(c.art) === key) || D.components.find((c) => norm(c.name) === key) : undefined;
-  };
-  // Лента и оплётка ствола: слои — по операциям insWrap / insWrap2…; оплётка ветвей — по braidA1…, отрезок ветви — её длина.
-  const slots = seed.wrap.slots.map((slot) => ({ ...slot, mat: "" }));
-  const wrapOps = ops.filter((o) => o.type === "insWrap");
-  // Слои ствола — первыми (у них своё место), оплётка ветвей — в свободный слой.
-  for (const op of [...wrapOps.filter((o) => /^insWrap/.test(text(o.opKey))), ...wrapOps.filter((o) => !/^insWrap/.test(text(o.opKey)))]) {
-    const trunk = /^insWrap(\d?)$/.exec(text(op.opKey)), branch = /^braid([AB])(\d+)(\d*)$/.exec(text(op.opKey));
-    const comp = compOf(op.wrapArt);
-    if (!comp || (!trunk && !branch)) continue;
-    const at = trunk ? WRAP_SLOTS_.indexOf(trunk[1]) : slots.findIndex((s) => s.mat === comp.id && s.kind === "braid") >= 0
-      ? slots.findIndex((s) => s.mat === comp.id && s.kind === "braid") : slots.findIndex((s) => !s.mat);
-    if (at < 0 || at >= slots.length) continue;
-    const fix = parseWrapFix(text(op.wrapFix));
-    if (trunk) slots[at] = { mat: comp.id, kind: op.wrapKind && op.wrapKind !== "tape" ? "braid" : "tape", len: text(op.wrapLen), ...fix };
-    else if (slots[at].mat !== comp.id) slots[at] = { mat: comp.id, kind: "braid", len: text(op.wrapLen) };
-  }
-  const braidOf = (e: Endpoint) => ops.find((op) => new RegExp(`^braid${e.side}${e.id.slice(1)}$`).test(text(op.opKey)));
-  const shrinkOf = (e: Endpoint) => ops.find((op) => op.opKey === `onTubes${e.side}${e.id.slice(1)}`);
-  const dressed = withStrip.map((e) => {
-    const braid = braidOf(e), tube = shrinkOf(e);
-    return { ...e, ...(braid ? { braidLen: text(braid.wrapLen) } : {}), ...(tube ? { shrinkOn: true, shrinkMat: compOf(tube.tutArt)?.id || "" } : {}) };
-  });
-  const splTube = ops.find((op) => /^insSpl\d*$/.test(text(op.opKey)));
-  const spliceOp = ops.find((op) => op.type === "splice");
-  const sleeve = spliceOp ? rows(spliceOp.sleeves).map((s) => compOf(s.art)).find(Boolean) : undefined;
-  // Метки на разъёмах (надевание onMark…, печать cutMark) — строки меток формы, как у меток по КД.
-  const tubeMarks = ops.filter((op) => /^onMark[AB]\d+$/.test(text(op.opKey)) || op.opKey === "printMarks").flatMap((op) => rows(op.marks));
-  const markConfig = markRowsFromConfig(config).length || !tubeMarks.length ? config : { ...config, ops: [{ type: "insMark", marks: tubeMarks }] };
-  let S: GenState = {
-    ...seed, tab, ...(Object.keys(compMarks).length ? { compMarks } : {}), wires: wires.length ? wires : seed.wires, nextWireIdx: Math.max(wires.length, 1),
-    endpoints: dressed, nextEndpointId: dressed.length + 1,
-    branches: [], splices: [], tails: [], advancedLength: true, drawingLength: 0, sharedLengthText: "", lenFromCalc: false,
-    twist: { ...seed.twist, enabled: twist.enabled === true, mode: twist.mode === "all" ? "all" : "pairs", pairs: twistRows(twist.pairs),
-      wires: positions(twist.wireIndices, active), pitch: text(twist.pitch), dia: text(twist.wireDia), diaManual: !!text(twist.wireDia) },
-    tin: { enabled: tin.enabled === true, wires: positions(tin.wireIndices, active), stripLen: text(tin.stripLen) },
-    spl: { ...seed.spl, enabled: !!spliceOp, method: splMethodFromConfig(config) ?? seed.spl.method,
-      tutMat: splTube ? compOf(splTube.tutArt || rows(splTube.shrinkMaterials)[0]?.art)?.id || "" : seed.spl.tutMat, tut: splTube ? seed.spl.tut : "",
-      ...(sleeve ? { sleeves: { [SPLICE_REST_]: sleeve.id } } : {}) },
-    hs: { ...seed.hs, enabled: seed.hs.enabled && has((op) => /^(?:ins|heat|cut)Hs/.test(text(op.opKey))) },
-    wrap: { enabled: slots.some((s) => s.mat), slots },
-    seal: { ...seed.seal, enabled: has((op) => op.type === "seal") },
-    cap: { ...seed.cap, enabled: has((op) => op.type === "endCap") },
-    selectedTemplates, manualTemplates: [], times,
-    ...(saved ? { wireMarks: saved } : {}),
-  };
-  S = withOtkFromConfig({ ...restorePinout(D, seedMarks(S, markConfig), config), opOrder: opOrderFromConfig(config) }, config);
-  // Цвета жил — как записаны в сборке (распиновка приводит названия к палитре: «черный» → «чёрный»).
-  S = { ...S, wires: S.wires.map((w) => {
-    const saved = wires.find((x) => x.idx === w.idx)?.coreColors;
-    return saved ? { ...w, coreColors: saved } : w;
-  }) };
-  return { S, missing, gone };
-}
-
 /** «фиксация 8 точек с шагом 50 мм» / «спиралью по участкам 40 + 40 + 140 мм» → поля слоя (wrapFixText наоборот). */
 function parseWrapFix(fix: string): Partial<GenState["wrap"]["slots"][number]> {
   if (/^фиксация/.test(fix)) {
@@ -394,62 +803,217 @@ function parseWrapFix(fix: string): Partial<GenState["wrap"]["slots"][number]> {
   return {};
 }
 
-/** Длины отрезков трубок одного артикула из резки трубок (`cutTubes`): кандидаты для длин, которых сборка не хранит. */
-function tubeLens(config: Row, art: string): string[] {
-  const parts = rows(config.ops).filter((op) => op.type === "cutTut").flatMap((op) => rows(op.tutParts));
-  return [...new Set(parts.filter((p) => norm(p.art) === norm(art)).map((p) => text(p.len)))];
-}
-
-const artOf = (D: GenData, id: string) => { const c = D.components.find((x) => x.id === id); return c ? c.art || c.name : ""; };
-
-/** Переключатели, от которых зависит набор операций: каждый проверяется по сборке (подгонка ниже). */
-function toggles(D: GenData, S: GenState, config: Row): Array<(S: GenState) => GenState> {
-  const flip = <K extends "hs" | "wrap" | "seal" | "cap" | "freeStrip" | "spl">(key: K) => (s: GenState) => ({ ...s, [key]: { ...s[key], enabled: !s[key].enabled } });
-  const list: Array<(S: GenState) => GenState> = [
-    flip("hs"), flip("wrap"), flip("seal"), flip("cap"), flip("freeStrip"), flip("spl"),
-    (s) => ({ ...s, mark: !s.mark }), (s) => ({ ...s, rotor: !s.rotor }), (s) => ({ ...s, crimpCut: !s.crimpCut, crimpCutManual: true }),
-    (s) => ({ ...s, tailTin: { strip: s.tailTin?.strip ?? "", enabled: !s.tailTin?.enabled } }),
-  ];
-  S.endpoints.forEach((ep) => {
-    const patch = (fn: (e: Endpoint) => Endpoint) => (s: GenState) => ({ ...s, endpoints: s.endpoints.map((e) => (e.id === ep.id ? fn(e) : e)) });
-    list.push(patch((e) => ({ ...e, otp: !e.otp })), patch((e) => ({ ...e, tutOff: !e.tutOff })), patch((e) => ({ ...e, shrinkOn: !e.shrinkOn })),
-      patch((e) => ({ ...e, housingOn: !e.housingOn })), patch((e) => ({ ...e, wireIdxs: e.wireIdxs.length ? [] : S.wires.filter((w) => w.compId).map((w) => w.idx) })));
-    // Длина трубки поверх разъёма в сборке не хранится — только отрезки резки трубок её артикула.
-    const tube = ep.shrinkOn && ep.shrinkMat ? artOf(D, ep.shrinkMat) : "";
-    if (tube) tubeLens(config, tube).forEach((len) => list.push(patch((e) => ({ ...e, shrinkLen: len }))));
-  });
-  // Трубка на пайке разъёма: её длина в сборке — только отрезком резки трубок (все длины резки — кандидаты, для всех концов разом).
-  const solderEnds = S.endpoints.filter((e) => e.method === "solder");
-  const cutLens = [...new Set(rows(config.ops).filter((op) => op.type === "cutTut").flatMap((op) => rows(op.tutParts)).map((p) => text(p.len)).filter(Boolean))];
-  if (solderEnds.length) cutLens.forEach((len) => list.push((s) => ({ ...s, endpoints: s.endpoints.map((e) => (e.method === "solder" ? { ...e, tutLen: len } : e)) })));
-  // Все трубки поверх разъёмов одной длины — частый случай (отрезки резки иначе не делятся по разъёмам).
-  const shrunk = S.endpoints.filter((e) => e.shrinkOn && e.shrinkMat);
-  new Set(shrunk.flatMap((e) => tubeLens(config, artOf(D, e.shrinkMat!)))).forEach((len) =>
-    list.push((s) => ({ ...s, endpoints: s.endpoints.map((e) => (e.shrinkOn && e.shrinkMat ? { ...e, shrinkLen: len } : e)) })));
-  // «Термоусадка на жгут»: длина и число отрезков строки — по резке трубок её артикула.
-  S.hs.rows.forEach((row, i) => {
-    const art = artOf(D, row.compId);
-    const parts = rows(config.ops).filter((op) => op.type === "cutTut").flatMap((op) => rows(op.tutParts)).filter((p) => art && norm(p.art) === norm(art));
-    parts.forEach((p) => list.push((s) => ({ ...s, hs: { ...s.hs, manual: true, rows: s.hs.rows.map((r, k) => (k === i ? { ...r, len: text(p.len), cnt: text(p.count), auto: false } : r)) } })));
-  });
-  // Ручные строки «Термоусадки на жгут»: трубки операции «Надеть трубки … на жгут» — отрезками их резки.
-  const onTrunk = rows(config.ops).find((op) => op.opKey === "insSleeves" && op.harness === true);
-  const trunkArts = onTrunk ? [...new Set(rows(onTrunk.shrinkMaterials).map((m) => text(m.art)))] : [];
-  const cutParts = rows(config.ops).filter((op) => op.type === "cutTut").flatMap((op) => rows(op.tutParts));
-  const hsRow = (art: string, p: Row) => ({ compId: D.components.find((c) => norm(c.art || c.name) === norm(art))?.id || "", len: text(p.len), cnt: text(p.count), auto: false });
-  if (trunkArts.length === 1) {
-    cutParts.filter((p) => norm(p.art) === norm(trunkArts[0])).forEach((p) =>
-      list.push((s) => ({ ...s, hs: { enabled: true, manual: true, rows: [hsRow(trunkArts[0], p)] } })));
-  } else if (trunkArts.length > 1) {
-    list.push((s) => ({ ...s, hs: { enabled: true, manual: true, rows: trunkArts.flatMap((art) => {
-      const p = cutParts.filter((x) => norm(x.art) === norm(art)).at(-1);
-      return p ? [hsRow(art, p)] : [];
-    }) } }));
+/** Лента и рукава: слои ствола — по операциям insWrap / insWrap2… (у них своё место), рукава ветвей — по braidA1, braidA12…: отрезок ветви —
+ *  своей длиной у разъёма, а когда он — ровно доля «Длины на изделие», длиной слоя; разъём той же стороны без рукава — «0». */
+function readWraps(D: GenData, config: Row, ends: End[], S: GenState): { S: GenState; notes: string[] } {
+  const ops = rows(config.ops).filter((op) => op.type === "insWrap"), notes: string[] = [];
+  const slots = S.wrap.slots.map((slot) => ({ ...slot, mat: "" }));
+  const comp = (op: Row) => findComp(D.components, op.wrapArt, op.wrapName);
+  for (const op of ops) {
+    const trunk = /^insWrap(\d?)$/.exec(text(op.opKey)), at = trunk ? WRAP_SLOTS_.indexOf(trunk[1]) : -1, mat = comp(op);
+    if (at < 0 || at >= slots.length || !mat) continue;
+    slots[at] = { mat: mat.id, kind: op.wrapKind && op.wrapKind !== "tape" ? "braid" : "tape", len: text(op.wrapLen), ...parseWrapFix(text(op.wrapFix)) };
   }
-  const splArt = S.spl.tutMat ? artOf(D, S.spl.tutMat) : "";
-  if (splArt) tubeLens(config, splArt).forEach((len) => list.push((s) => ({ ...s, spl: { ...s.spl, tut: len } })));
-  return list;
+  // «braidA12» — второй слой ветви А1 (у неё есть и первый) или первый слой А12.
+  const branch = ops.flatMap((op) => {
+    const m = /^braid([AB])(\d+)$/.exec(text(op.opKey));
+    if (!m) return [];
+    const ord = m[2].slice(0, -1), second = ord !== "" && ops.some((x) => text(x.opKey) === `braid${m[1]}${ord}`) && ends.some(({ ep }) => ep.side === m[1] && ep.id.slice(1) === ord);
+    return [{ op, side: m[1] as Side, ord: second ? ord : m[2], layer: second ? Number(m[2].slice(-1)) : 1 }];
+  });
+  let next = S;
+  if (branch.length) {
+    const layers = [...new Set(branch.map((x) => x.layer))].sort((a, b) => a - b), own = new Map<string, string>();
+    const on = [...new Set(branch.map((x) => `${x.side}${x.ord}`))];
+    layers.forEach((layer) => {
+      const list = branch.filter((x) => x.layer === layer), mat = comp(list[0].op), at = slots.findIndex((slot) => !slot.mat);
+      if (!mat || at < 0) return;
+      const lens = list.map((x) => text(x.op.wrapLen)), total = Number(lens[0].replace(",", ".")) * list.length;
+      const shared = lens.every((len) => len === lens[0]) && Number.isFinite(total) && total > 0;
+      slots[at] = { mat: mat.id, kind: "braid", len: shared ? String(Math.round(total * 100) / 100) : "" };
+      // Ветви одного слоя разной длины — длиной у разъёма; она одна на все слои ветви.
+      if (!shared) list.forEach((x) => { const key = `${x.side}${x.ord}`, len = text(x.op.wrapLen); if (!own.has(key)) own.set(key, len); else if (own.get(key) !== len) notes.push(`рукав ветви ${endLetterRu_(x.side, lettersOf(config))}${x.ord}: слои разной длины (${own.get(key)} и ${len} мм) — в форме длина ветви одна`); });
+    });
+    ends.forEach(({ ep, at }) => {
+      const key = `${ep.side}${ep.id.slice(1)}`;
+      if (own.has(key)) next = patchEnd(ep.id, { braidLen: own.get(key)! })(next);
+      else if (ep.connId && at.length && branch[0].side === ep.side && !on.includes(key)) next = patchEnd(ep.id, { braidLen: "0" })(next);
+    });
+  }
+  return { S: { ...next, wrap: { enabled: slots.some((slot) => slot.mat), slots } }, notes };
 }
+
+/** Концы проводов без разъёма на стороне, где разъёмы есть: они в сростках или свободны. */
+function looseEnds(gen: Gen, ends: End[], S: GenState): WireEnd[] {
+  const active = S.wires.filter((w) => w.compId);
+  return SIDES.filter((side) => ends.some((end) => end.ep.side === side)).flatMap((side) => active.flatMap((w, at) => {
+    const taken = ends.filter((end) => end.ep.side === side && end.at.includes(at)).reduce((n, end) => n + gen.endUnits_(S.endpoints.find((e) => e.id === end.ep.id)!, w), 0);
+    return Array.from({ length: Math.max(0, gen.unitCount_(w) - taken) }, (_, k): WireEnd => ({ idx: w.idx, unit: taken + k, side }));
+  }));
+}
+
+/** Имена сростков в названии их операции: «Сростки X10, X9 опрессовкой гильзой — 2 шт по 3, 4 провода». */
+const spliceNames = (op: Row | undefined) => (/^Сростки (.+?)(?: опрессовкой гильзой| ленточным обжимом| ультразвуковой сваркой)? — \d+ шт/.exec(text(op?.label))?.[1] || "");
+
+/** Сростки: число — у операции, размеры и имена — в её названии (простая сборка названий не хранит). Концы в них — только в распиновке; сросток
+ *  один и в нём все свободные концы — он известен и без неё. `unnamed` — имена, которым в форме негде стоять: схемы их сростков нет. */
+function readSplices(D: GenData, gen: Gen, config: Row, ends: End[], S: GenState): { S: GenState; notes: string[]; unnamed: string[] } {
+  const ops = rows(config.ops).filter((op) => op.type === "splice"), notes: string[] = [], unnamed: string[] = [];
+  if (!ops.length) return { S: { ...S, spl: { ...S.spl, enabled: false } }, notes, unnamed };
+  const count = ops.reduce((n, op) => n + (Number(op.units) || 1), 0);
+  const sizeOf = (op: Row) => (/ по ([\d, ]+) провод/.exec(text(op.label))?.[1] || "").split(",").map((x) => parseInt(x, 10)).filter((n) => n > 1);
+  const sized = ops.every((op) => sizeOf(op).length > 0);
+  const sizes = ops.flatMap((op) => { const list = sizeOf(op), n = Number(op.units) || 1; return list.length === n ? list : Array.from({ length: n }, () => list[0] || 2); });
+  const named = ops.map(spliceNames).filter(Boolean), names = named.join(", ");
+  const used = ops.flatMap((op) => rows(op.sleeves)), method = splMethodFromConfig(config) ?? S.spl.method;
+  const sleeves = [...new Set(used.map((x) => findComp(D.components, x.art, x.name)?.id).filter((id): id is string => !!id))];
+  const drawn = (S.splices || []).filter((sp) => sp.ends.length >= 2);
+  let next: GenState = { ...S, spl: { ...S.spl, enabled: true, method, count: String(count), wires: sizes.every((n) => n === sizes[0]) ? String(sizes[0]) : sizes.join(", "),
+    fold: rows(config.ops).filter((op) => op.type === "foldCore").reduce((n, op) => n + (Number(op.tutCount) || 0), 0)
+      - ends.filter((end) => end.ep.fold).reduce((n, end) => n + end.at.reduce((sum, at) => sum + unitsOf(rows(config.wires)[at]), 0), 0) >= sizes.reduce((n, x) => n + x, 0),
+    ...(method === "band" ? { band: sleeves[0] || "" } : {}), sleeves: sleeves.length ? { [SPLICE_REST_]: sleeves[0] } : undefined } };
+  if (!drawn.length) {
+    const loose = looseEnds(gen, ends, S);
+    if (count === 1 && loose.length > 1 && (!sized || loose.length === sizes[0])) {
+      next = { ...next, splices: [{ id: "s1", ends: loose, ...(names && names !== "С1" ? { name: names } : {}) }], spl: { ...next.spl, sleeves: sleeves.length ? { s1: sleeves[0] } : undefined } };
+      if (!sized) notes.push(`сросток: сколько в нём проводов, в сборке не записано — в форме сведены все свободные концы (${loose.length})`);
+    } else {
+      unnamed.push(...named);
+      notes.push(`сростки${names ? ` ${names}` : ""}: какие провода сходятся в ${count > 1 ? "каждом" : "нём"}, в сборке не записано — ${sized ? "число и размеры есть" : "есть только число"}, схемы нет`);
+    }
+  } else if (sleeves.length) next = { ...next, spl: { ...next.spl, sleeves: Object.fromEntries([...drawn.map((sp) => sp.id), SPLICE_REST_].map((id) => [id, sleeves[0]])) } };
+  if (sleeves.length > 1) notes.push(`гильзы сростков ${used.map((x) => `${artName(x)} ×${text(x.count)}`).join(", ")}: какая на каком, в сборке не записано`);
+  return { S: next, notes, unnamed };
+}
+
+/** Хвосты: зачистка и лужение или наконечники (их концы — в распиновке; нет её — все концы без разъёма). */
+function readTails(gen: Gen, config: Row, ends: End[], S: GenState): { S: GenState; notes: string[] } {
+  const ops = rows(config.ops), strip = ops.find((op) => op.opKey === "stripTail"), tin = ops.some((op) => op.opKey === "tinTail") || !!strip || ops.some((op) => op.type === "cutWireStrip" && op.tin === true);
+  const lugs = ops.filter((op) => /^prsLug/.test(text(op.opKey))), notes: string[] = [];
+  let next: GenState = { ...S, tailTin: { strip: S.tailTin?.strip ?? "", enabled: tin } };
+  if (!tin && !lugs.length) return { S: next, notes };
+  const sizeOf = (op: Row | undefined) => (isRow(op?.strip) ? text(op.strip.lenA) || text(op.strip.lenB) : "");
+  if (sizeOf(strip)) next = { ...next, tailTin: { strip: sizeOf(strip), enabled: tin } };
+  if (lugs.length) {
+    const active = next.wires.filter((w) => w.compId), arts: Record<string, string> = {};
+    lugs.forEach((op) => positionsOf(rows(config.wires), rows(op.wires)).forEach((at) => { if (at >= 0 && isRow(op.ep)) arts[String(active[at].idx)] = text(op.ep.termArt); }));
+    next = { ...next, tailLug: { enabled: true, type: /наконечники ([^,(]+?) \(/.exec(text(ops.find((op) => /^stripLug/.test(text(op.opKey)))?.label))?.[1] || "", arts } };
+  }
+  if (!next.tails?.length) {
+    const loose = looseEnds(gen, ends, next).filter((end) => !(next.splices || []).some((sp) => sp.ends.some((x) => same(x, end))));
+    if (loose.length && !(next.spl.enabled && !next.splices?.length)) next = { ...next, tails: loose };
+    else notes.push("свободные концы под лужение или наконечник: какие, в сборке не записано");
+  }
+  return { S: next, notes };
+}
+
+/** Кабели, которым жилы дал справочник: в сборке для сверки они с теми же жилами. */
+function withCores(config: Row, cores: Map<number, number>): Row {
+  const all = rows(config.wires), key = (wire: Row) => JSON.stringify([norm(wire.art), norm(wire.name), Number(wire.length)]);
+  const known = new Map([...cores].map(([at, n]) => [key(all[at]), n]));
+  const own = (wire: Row) => (known.has(key(wire)) && !(Number(wire.cores) > 1) ? { ...wire, cores: known.get(key(wire)) } : wire);
+  return { ...config, wires: all.map(own), ops: rows(config.ops).map((op) => (Array.isArray(op.wires) ? { ...op, wires: rows(op.wires).map(own) } : op)) };
+}
+
+type Seed = { S: GenState; notes: string[]; choices: Choice[]; target: Row };
+
+/** Начальная форма «Межплатной» / «Сложной сборки» по сборке. `target` — сборка, с которой форма сверяется: без того, что уже названо строкой
+ *  (одно отличие — одна строка, а не по строке у каждой операции). */
+function seedFromConfig(D: GenData, read: ReadWires, tab: "inter" | "complex"): Seed {
+  const { config, wires, compMarks } = read;
+  const ops = rows(config.ops), has = (pred: (op: Row) => boolean) => ops.some(pred);
+  const seed = rulesFromConfig(switchGenTab(initState(D), tab), config);
+  const active = wires.filter((w) => w.compId).length;
+  const twist = isRow(config.twist) ? config.twist : {}, tin = isRow(config.tin) ? config.tin : {};
+  const { ends, notes: endNotes } = readEnds(D, config, wires);
+  const saved = isRow(config.wireMarks) ? wireMarksFromDefaults(config.wireMarks as unknown as WireMarkDefaults) : undefined;
+  const selectedTemplates: Record<string, string> = {}, times: GenState["times"] = {};
+  for (const op of ops) {
+    const key = text(op.opKey), tmpl = text(op.templateId);
+    if (!key || !tmpl) continue;
+    selectedTemplates[key] = tmpl;
+    times[key] = { tmpl, tPrep: text(op.tPrep), tOp: text(op.tOp), tMachine: text(op.tMachine) };
+  }
+  let S: GenState = {
+    ...seed, tab, ...(Object.keys(compMarks).length ? { compMarks } : {}), wires: wires.length ? wires : [{ idx: 0, compId: "", length: 0, qty: 1 }],
+    nextWireIdx: Math.max(0, ...wires.map((w) => w.idx)) + 1, endpoints: ends.map((end) => end.ep), nextEndpointId: ends.length + 1,
+    branches: [], splices: [], tails: [], advancedLength: true, drawingLength: 0, sharedLengthText: "", lenFromCalc: false,
+    twist: { ...seed.twist, enabled: twist.enabled === true, mode: twist.mode === "all" ? "all" : "pairs", pairs: twistRows(twist.pairs),
+      wires: positions(twist.wireIndices, active), pitch: text(twist.pitch), dia: text(twist.wireDia), diaManual: !!text(twist.wireDia) },
+    tin: { enabled: tin.enabled === true, wires: positions(tin.wireIndices, active), stripLen: text(tin.stripLen) },
+    selectedTemplates, manualTemplates: [], times, ...(saved ? { wireMarks: saved } : {}),
+  };
+  const colors = (state: GenState): GenState => ({ ...state, wires: state.wires.map((w) => {
+    const own = wires.find((x) => x.idx === w.idx)?.coreColors;
+    return own ? { ...w, coreColors: own } : w;
+  }) });
+  // Метки на разъёмах (надевание onMark…, печать cutMark) — строки меток формы, как у меток по КД.
+  const tubeMarks = ops.filter((op) => /^onMark[AB]\d+$/.test(text(op.opKey)) || op.opKey === "printMarks").flatMap((op) => rows(op.marks));
+  const markConfig = markRowsFromConfig(config).length || !tubeMarks.length ? config : { ...config, ops: [{ type: "insMark", marks: tubeMarks }] };
+  S = withOtkFromConfig({ ...restorePinout(D, seedMarks(S, markConfig), config), opOrder: opOrderFromConfig(config) }, config);
+  // Маркировка в карте есть или её нет — по операциям: бирка состава в карту без маркировки не добавляется, метки карты не пропадают.
+  S = colors({ ...S, mark: S.markRows.length > 0 || has((op) => op.type === "insMark" || (op.markTube === true && op.wireMarks !== true)) });
+
+  const gen = makeGen(D, S);
+  const strips = readStrips(gen, config, ends, S);
+  S = readCrimpCut(D, config, strips.S);
+  // Сторона В без разъёмов: зачистку под лужение и свободных концов тоже делает резка.
+  const freeB = ends.some((end) => end.ep.side === "B") || S.tin.enabled ? undefined
+    : ops.find((op) => /^cutWire/.test(text(op.type)) && isRow(op.strip) && op.strip.b === true);
+  S = { ...S, freeStrip: { enabled: !!freeB, len: freeB && isRow(freeB.strip) ? text(freeB.strip.lenB) : "" } };
+  // Сборка корпуса паяного разъёма: своя галочка — только когда генератор решил бы иначе. Операция без карты в сборку не попадает, но след галочки
+  // остаётся: детали, надетые до пайки, разъёмный кожух у самой пайки. Простая сборка названий не хранит: «Надеть трубки» без единой трубки — это
+  // детали корпуса, а чьи — решает генератор.
+  const sleeves = ops.filter((op) => /^insSleevesB?$/.test(text(op.opKey))), unnamed = sleeves.some((op) => !text(op.label) && !(Number(op.tutCount) > 0));
+  const unseen: Choice[] = []; // чего в сборке не видно и что она может только выдать своим порядком операций
+  ends.forEach(({ ep, ops: own }) => {
+    if (ep.method !== "solder" || !ep.connId) return;
+    const end = `${ep.side}${ep.id.slice(1)}`, worn = `детали корпуса ${endLetterRu_(ep.side, lettersOf(config))}${ep.id.slice(1)}`, auto = makeGen(D, S).housingDefault_(ep);
+    const on = has((op) => [`housing${end}`, `onHousing${end}`].includes(text(op.opKey))) || own.some((op) => op.hoodSplit === true)
+      || sleeves.some((op) => text(op.label).split("; ").some((part) => part.includes(worn))) || (unnamed && auto);
+    if (auto !== on) S = patchEnd(ep.id, { housingOn: on })(S);
+    // Среди трубок простой сборки детали корпуса не видны: выдать их может порядок операций.
+    if (auto && !on && sleeves.some((op) => !text(op.label))) unseen.push({ note: "", options: [patchEnd(ep.id, { housingOn: undefined })] });
+  });
+  // Сторона ветвей, когда она не та, что выбрал бы генератор: рукав надевают только на ветвь; трубку, метку и детали — и на разъём, собранный
+  // своим ПФ, — тут решает сверка.
+  const sidesOf = (kinds: RegExp) => [...new Set(ops.flatMap((op) => { const side = kinds.exec(text(op.opKey))?.[1] as Side | undefined; return side ? [side] : []; }))];
+  const braided = sidesOf(/^braid([AB])\d+$/), dressed = sidesOf(/^(?:onTubes|onMark|onHousing)([AB])\d+$/), side = (braided.length ? braided : dressed)[0];
+  if (tab === "complex" && side && makeGen(D, S).newRules_() && makeGen(D, S).autoBranchSide_() !== side) {
+    if (braided.length) S = { ...S, branchSide: side };
+    else if (dressed.length === 1) unseen.push({ note: "", options: [(state) => ({ ...state, branchSide: side })] });
+  }
+  const splices = readSplices(D, gen, config, ends, S);
+  const tails = readTails(gen, config, ends, splices.S);
+  const seal = ops.find((op) => op.type === "seal");
+  S = { ...tails.S, seal: seal ? { enabled: true, mat: findComp(D.components, seal.sealArt, seal.sealName)?.id || "", places: text(seal.sealPlaces) } : { ...tails.S.seal, enabled: false } };
+  const wraps = readWraps(D, config, ends, S);
+  const tubes = readTubes(D, makeGen(D, wraps.S), config, ends, wraps.S);
+  S = tubes.S;
+  // Кабель, который карта вела одним проводом, а по справочнику в нём жилы: форма берёт жилы, разделку задаёт технолог.
+  const after = makeGen(D, S), cores = new Map<number, number>();
+  if (S.endpoints.some((ep) => { const conn = after.getCompById(ep.connId); return !(conn && isRjConn_(conn)); })) {
+    after.activeWires_().forEach((w, i) => { if (after.wireCores_(w) > 1 && !w.cores) cores.set(i, after.wireCores_(w)); });
+  }
+  const cables = [...cores].map(([i, n]) => `кабель ${after.activeWires_()[i].idx + 1} «${artName(rows(config.wires)[i])}»: в карте — одним проводом, по справочнику жил ${n} — проверьте жилы, разделку оболочки и жил`);
+  let target = cores.size ? withCores(strips.target, cores) : strips.target;
+  if (splices.unnamed.length) target = { ...target, ops: rows(target.ops).map((op) => (/сростк/i.test(text(op.label)) ? { ...op, label: splices.unnamed.reduce((label, names) => label.replace(` ${names}`, ""), text(op.label)) } : op)) };
+  return { S, notes: [...endNotes, ...cables, ...strips.notes, ...twinNotes(config, ends, S), ...splices.notes, ...tails.notes, ...wraps.notes, ...tubes.notes],
+    choices: [...strips.choices, ...unseen, ...tubes.choices], target };
+}
+
+/** Трубки, рукава, ленты, гильзы и герметик операций, которых в составе больше нет: по этой строке понятны пропавшие операции ниже. Трубка меток —
+ *  расходник принтера, в составе её и не бывает (до 10.12 метки надевала «Надеть трубки» — вместе с трубками состава). */
+function goneMaterials(D: GenData, config: Row, S: GenState): string[] {
+  const ops = rows(config.ops), marks = (op: Row) => op.markTube === true || op.wireMarks === true || op.kdPrint === true || op.type === "insMark";
+  const tubes = (op: Row) => [text(op.tutArt) || text(op.tutName), ...rows(op.tutParts).map(artName), ...rows(op.shrinkMaterials).map(artName)];
+  const printed = new Set(ops.filter(marks).flatMap(tubes));
+  const used = ops.filter((op) => !marks(op)).flatMap((op) => [...(["cutTut", "insTut", "heatTut", "endCap"].includes(text(op.type)) ? tubes(op).filter((art) => !printed.has(art)) : []),
+    op.wrapArt, op.sealArt, ...rows(op.sleeves).map(artName), ...(isRow(op.material) ? [artName(op.material)] : []), ...rows(op.housingParts).map(artName)]);
+  return [...new Set(used.map(text).filter(Boolean))].filter((art) => !findComp(D.components, art) && !S.hs.rows.some((row) => row.compId === REF_TUBE_ + art));
+}
+
+// ── Подгонка: только то, чему в сборке есть несколько прочтений ─────────────
 
 /** Длина реза = своя длина + припуски (пайка, L+/L−, свивка): своя подгоняется так, чтобы рез совпал с сохранённым. */
 function fitLengths(D: GenData, S: GenState, target: Row, budget?: Budget): GenState {
@@ -475,32 +1039,35 @@ function fitLengths(D: GenData, S: GenState, target: Row, budget?: Budget): GenS
   return next;
 }
 
-/** Подгонка: переключатель остаётся там, где построенная сборка ближе к сохранённой; длины — по резу. Работа ограничена
- *  бюджетом (построений и времени): что не успело подогнаться, остаётся в списке «не восстановлено». */
-function fit(D: GenData, S0: GenState, target: Row, budget: Budget): GenState {
+/** Подгонка: из нескольких прочтений — то, при котором построенная сборка ближе к сохранённой (равны — пункт «не восстановлено»). Длины — по резу.
+ *  Прочитанное не перебирается: переключатель, который «приближал» сборку, выбрасывал из формы метки и конец провода. Работа ограничена бюджетом
+ *  (построений и времени): что не успело подогнаться, остаётся в списке «не восстановлено». */
+function fit(D: GenData, S0: GenState, target: Row, choices: Choice[], budget: Budget): { S: GenState; notes: string[] } {
   let S = fitLengths(D, S0, target, budget);
   let best = score(D, S, target, budget);
-  for (let pass = 0; pass < 3 && best > 0 && !over(budget); pass++) {
-    let improved = false;
-    for (const change of toggles(D, S, target)) {
-      if (over(budget)) break;
-      const tried = fitLengths(D, change(S), target, budget);
-      const n = score(D, tried, target, budget);
-      if (n < best) { S = tried; best = n; improved = true; if (!best) break; }
+  const notes: string[] = [];
+  for (const { note, options } of choices) {
+    let open = false; // есть прочтение не хуже выбранного или не проверенное: бюджет кончился
+    for (const option of options) {
+      if (over(budget)) { open = true; break; }
+      const tried = fitLengths(D, option(S), target, budget), n = score(D, tried, target, budget);
+      if (n < best) { S = tried; best = n; open = false; } else if (n === best) open = true;
     }
-    if (!improved) break;
+    if (open && note) notes.push(note);
   }
-  // Карта, которую генератор подобрал бы по-другому, — выбор технолога в выданной сборке: закрепляется вручную.
+  if (best > 0) over(budget);
+  // Карта, которую генератор подобрал бы по-другому, — выбор технолога в выданной сборке: закрепляется вручную. Только у той же операции: на
+  // другую разделку (кабель, который карта резала как провод) прежняя карта не ставится.
   const built = formConfig(D, S);
   if (built) {
-    const now = new Map(rows(built.ops).map((op) => [text(op.opKey), text(op.templateId)]));
-    const fixed = rows(target.ops).filter((op) => now.has(text(op.opKey)) && now.get(text(op.opKey)) !== text(op.templateId)).map((op) => text(op.opKey));
+    const now = new Map(rows(built.ops).map((op) => [text(op.opKey), op]));
+    const fixed = rows(target.ops).filter((op) => { const own = now.get(text(op.opKey)); return !!own && text(own.templateId) !== text(op.templateId) && own.type === op.type && !stripDiff(own.strip, op.strip).length; }).map((op) => text(op.opKey));
     if (fixed.length) {
       const tried = { ...S, manualTemplates: [...new Set([...S.manualTemplates, ...fixed])] };
       if (score(D, tried, target) < score(D, S, target)) S = tried;
     }
   }
-  return S;
+  return { S, notes };
 }
 
 /** Доработка: все поля формы есть в `build_config.rework`. */
@@ -525,10 +1092,6 @@ export const FIT_BUILDS = 1500;
 export const FIT_MS = 4000;
 export const FIT_STOPPED = "подбор формы остановлен по времени — оставшиеся расхождения ниже";
 
-/**
- * Форма из сборки выданной карты без снимка: «Межплатная», «Сложная сборка», «Доработка». Коакс и «Ручная сборка»
- * восстанавливаются своими путями (restoreCoaxFromConfig, manualFromConfig) — здесь только сверка (restoreCheck).
- */
 /** Сборка, которую восстанавливает stateFromConfig (коакс и «Ручная сборка» — своими путями). */
 export const restorable = (config: unknown) => isRow(config) && config.mode !== "coax" && config.mode !== "manual" && rows(config.ops).length > 0;
 
@@ -544,23 +1107,224 @@ export function rulesFromConfig<T extends Pick<GenState, "genRules" | "endLetter
   return next;
 }
 
+/**
+ * Форма из сборки выданной карты без снимка: «Межплатная», «Сложная сборка», «Доработка». Коакс и «Ручная сборка»
+ * восстанавливаются своими путями (restoreCoaxFromConfig, manualFromConfig) — здесь только сверка (restoreCheck).
+ */
 export function stateFromConfig(D: GenData, config: unknown, limits: { builds?: number; ms?: number } = {}): ConfigRestore | null {
   if (!restorable(config) || !isRow(config)) return null;
-  const target = comparableConfig(config);
   if (config.mode === "rework") {
     const S = rulesFromConfig(withOtkFromConfig(reworkFromConfig(D, config), config), config);
-    return { S, lost: restoreLosses(formConfig(D, S), target) };
+    return { S, lost: restoreLosses(formConfig(D, S), comparableConfig(config)) };
   }
-  const { S: seeded0, missing, gone: parts } = seedFromConfig(D, config);
-  // Версия правил генератора — из самой сборки (1462): карта без снимка формы (пакетная) открывается по своим правилам.
-  const seeded = rulesFromConfig(seeded0, config);
+  const read = readWires(D, comparableConfig(config));
   const budget = newBudget(limits.builds ?? FIT_BUILDS, limits.ms ?? FIT_MS);
-  const S = fit(D, seeded, target, budget);
-  const lost = restoreLosses(formConfig(D, S), target);
-  const gone = [...missing.map((art) => `кабеля «${art}» нет в составе`), ...parts];
-  // «кабель N «…» не найден в составе» — тот же пункт, что «кабеля «…» нет в составе».
-  const known = (line: string) => missing.some((art) => line.endsWith(`«${art}» не найден в составе`));
-  return { S, lost: [...gone, ...(budget.spent && lost.length ? [FIT_STOPPED] : []), ...lost.filter((line) => !known(line))] };
+  // Версия правил генератора — из самой сборки (1462): карта без снимка формы (пакетная) открывается по своим правилам. Вкладку сборка старше
+  // `tab` не называет: из двух — та, что строит её ближе.
+  const guess = savedComplex(config) ? "complex" : "inter";
+  const tabs: Array<"inter" | "complex"> = config.tab ? [guess] : guess === "complex" ? ["complex", "inter"] : ["inter", "complex"];
+  const seeds = tabs.map((tab) => { const seed = seedFromConfig(D, read, tab); return { ...seed, S: nameSplices(D, seed.S, seed.target) }; });
+  const near = seeds.length < 2 ? 0 : seeds.map(({ S, target }) => score(D, fitLengths(D, S, target, budget), target, budget)).reduce((at, n, i, all) => (n < all[at] ? i : at), 0);
+  const { target, choices, ...seed } = seeds[near];
+  const { S, notes } = fit(D, seed.S, target, choices, budget);
+  const { lines, renamed } = lossesOf(formConfig(D, S), target);
+  const own = [...read.notes, ...read.missing.map((art) => `кабеля «${art}» нет в составе`), ...goneMaterials(D, read.config, S).filter((art) => !renamed.has(art)).map((art) => `материала «${art}» нет в составе`),
+    ...seed.notes, ...notes];
+  return { S, lost: [...new Set([...own, ...(budget.spent && lines.length ? [FIT_STOPPED] : []), ...lines])] };
+}
+
+/** Имена сростков по чертежу («Spl1») распиновка не хранит — они в названиях операций: у той же операции формы на их месте стоят «С1», «С2». */
+function nameSplices(D: GenData, S: GenState, target: Row): GenState {
+  if (!S.splices?.length || S.splices.some((sp) => sp.name)) return S;
+  const names = (op: Row | undefined) => spliceNames(op).split(", ").filter(Boolean);
+  const built = new Map(rows(formConfig(D, S)?.ops).filter((op) => op.type === "splice").map((op) => [text(op.opKey), names(op)]));
+  const real = new Map<string, string>();
+  rows(target.ops).filter((op) => op.type === "splice").forEach((op) => { const was = names(op), now = built.get(text(op.opKey)) || []; if (was.length === now.length) now.forEach((name, i) => { if (name !== was[i]) real.set(name, was[i]); }); });
+  return real.size ? { ...S, splices: S.splices.map((sp, i) => (real.has(`С${i + 1}`) ? { ...sp, name: real.get(`С${i + 1}`)! } : sp)) } : S;
+}
+
+// ── Что не восстановлено ────────────────────────────────────────────────────
+
+/** Подписи ключей сборки. Ключ без подписи на экран кодом не выходит: «прочие параметры …», код — в консоль. */
+const CONFIG_LABELS: Record<string, string> = {
+  wires: "кабели", twist: "свивка", tin: "лужение", strip: "разделка концов", ops: "операции", route: "схема ПФ", pinout: "распиновка",
+  connections: "соединения", caseLinks: "экран на корпус", opOrder: "порядок операций", wireMarks: "маркировка проводов", colorHex: "цвета жил",
+  otkControl: "контроль ОТК", bigAssembly: "число разъёмов", assemblyName: "наименование", assemblyIndex: "индекс", partQty: "партия",
+  projectNo: "проект", itemId: "изделие", coax: "параметры коаксиальной сборки", rework: "параметры доработки", mode: "вид сборки", tab: "вид сборки",
+  topology: "раскладка жгута", topologyVersion: "раскладка жгута", physicalConnections: "соединения", tubePlacements: "места трубок", genRules: "правила генератора", endLetters: "буквы концов", serial: "заводской номер", serialMark: "заводской номер", vswrControl: "контроль КСВН", materialsSheet: "свод материалов",
+};
+
+const OP_FIELDS: Record<string, string> = {
+  type: "вид операции", opKey: "вид операции", label: "название", templateId: "карта операции", tmplHint: "карта операции", cardWant: "карта операции",
+  opNum: "код операции", tPrep: "время ПЗ", tOp: "время операции", tMachine: "машинное время",
+  length: "длина", art: "артикул", name: "наименование", qty: "количество", cores: "жилы", coreColors: "цвета жил", outerDiameter: "Ø изоляции",
+  conductorDiameter: "Ø жилы", strip: "зачистка", stripSides: "зачистка", tin: "лужение", wires: "провода", wireIdxs: "провода", wireSources: "провода",
+  ep: "разъём/терминал", epB: "разъём/терминал В", epId: "разъём", epKey: "разъём", side: "сторона", branch: "ветвь", firstTerm: "порядок обжима",
+  pins: "контакты", physicalEnds: "концы", units: "число сростков", sleeves: "гильзы сростков", method: "способ", spliceWeld: "способ сростков",
+  harness: "трубки на жгут", tutArt: "трубка", tutName: "трубка", tutCount: "число трубок", tutParts: "отрезки трубок", tutSegs: "отрезки трубок",
+  shrinkMaterials: "трубки", marks: "метки", markTexts: "надписи меток", markTube: "метки на трубке", markPhase: "метки", markDist: "место меток",
+  markMedia: "метки", markMaterial: "материал меток", kdPrint: "печать меток по КД", laserMark: "лазерная маркировка", wireMarks: "маркировка проводов",
+  wrapArt: "лента/оплётка", wrapName: "лента/оплётка", wrapKind: "лента/оплётка", wrapLen: "длина ленты/оплётки", wrapCut: "отрезки ленты/оплётки",
+  wrapFix: "фиксация ленты/оплётки", sealArt: "уплотнитель", sealName: "уплотнитель", sealPlaces: "уплотнитель", sealQty: "уплотнитель",
+  machine: "станок", dependsOn: "порядок операций", twistPairs: "пары свивки", coverMm: "длина покрытия", crimpBatch: "обжим", shieldNote: "экран",
+  parts: "детали", housing: "детали корпуса", housingOn: "детали корпуса", housingParts: "детали корпуса", vswrControl: "контроль КСВН",
+  hoodSplit: "разъёмный кожух", hoodPlain: "разъёмный кожух", braidContacts: "оплётки на контактах", shieldBundle: "оплётки на контактах", cupTube: "ТУТ на чашки",
+  stripMm: "зачистка", epIds: "концы", groupEnds: "концы", otherUnclear: "концы", tubeLen: "длина трубки", trunkGap: "отступы рукава", places: "число мест", end: "место бандажа",
+  distanceMm: "место бандажа", laceNoDistance: "место бандажа", material: "материал", cover: "ТУТ поверх бандажа", spliceIds: "сростки", tubePlacement: "место трубки",
+  protective: "защита меток", printedTube: "печать на трубке", endTut: "ТУТ на конце", connColor: "цвет разъёма", clampSides: "зажим", noTooling: "оснастка",
+};
+
+const COAX_FIELDS: Record<string, string> = {
+  cableLength: "длина кабеля", lengthBasis: "длина готового изделия", finishedLength: "длина готового изделия", finishedLengthFrom: "длина готового изделия", lPlusA: "припуск А", lPlusB: "припуск В",
+  shortCards: "короткие карты", fakraCutStrip: "резка с разделкой", markMaterial: "материал меток", markProtect: "защита меток", marks: "метки", connColor: "цвет разъёмов", labelProfile: "профиль этикетки",
+  serial: "заводской номер", tutLength: "длина ТУТ", tutLengths: "длина ТУТ", coverPrintedMm: "длина ТУТ", tutArt: "ТУТ", tutName: "ТУТ", cableArt: "кабель", cableName: "кабель", cables: "число кабелей",
+  cableCard: "кабель по изготовителю", sleeveArt: "втулка", sleeveName: "втулка", shieldType: "крепление экрана", sideA: "разъём А", sideB: "разъём В", vswrControl: "контроль КСВН", vswrCustomer: "норма КСВН заказчика",
+};
+
+const WIRE_FIELDS: Record<string, string> = {
+  length: "длина", art: "артикул", name: "наименование", qty: "количество", cores: "жилы", coreColors: "цвета жил",
+  outerDiameter: "Ø изоляции", conductorDiameter: "Ø жилы",
+};
+
+/** Подпись поля; неизвестное — «прочие параметры …» (код — разработчику в консоль, не технологу на экран). */
+function fieldLabel(labels: Record<string, string>, key: string, of: string): string {
+  if (labels[key]) return labels[key];
+  console.warn(`TC-N01: нет подписи для ключа сборки «${key}» (${of})`);
+  return `прочие параметры ${of}`;
+}
+/** «3,5 → 3,2 мм»: было в карте → стало в форме; числа — с запятой. */
+const change = (was: unknown, now: unknown) => `${sizeRu(was)} → ${sizeRu(now)} мм`;
+/** Разделка по концам и слоям: «зачистка А 3,5 → 3,2 мм, жилы В 5 → 3 мм»; станок другого конца не трогает — «зачистка В есть → нет». */
+function stripChanges(was: unknown, now: unknown, ab: boolean): string[] {
+  const x = isRow(was) ? was : {}, y = isRow(now) ? now : {}, diff = stripDiff(x, y);
+  return SIDES.flatMap((side) => {
+    const end = endLetterRu_(side, ab), sizes = ([["len", "зачистка"], ["core", "зачистка жил"], ["braid", "зачистка оплётки"]] as const)
+      .filter(([key]) => diff.includes(`${key}${side}`)).map(([key, word]) => `${word} ${end} ${change(x[`${key}${side}`], y[`${key}${side}`])}`);
+    return sizes.length || !diff.includes(side.toLowerCase()) ? sizes : [`зачистка ${end} ${x[side.toLowerCase()] ? "есть → нет" : "нет → есть"}`];
+  });
+}
+/** Разъём и терминал конца: какой был и какой стал. */
+function endChanges(was: unknown, now: unknown, word: string): string[] {
+  const x = isRow(was) ? was : {}, y = isRow(now) ? now : {};
+  const parts = ([["connArt", "разъём"], ["termArt", "терминал"]] as const).filter(([key]) => text(x[key]) !== text(y[key])).map(([key, name]) => `${name} «${text(x[key]) || "—"}» → «${text(y[key]) || "—"}»`);
+  return parts.length ? parts : [word];
+}
+/** Поля, которые идут за картой операции: сменилась карта — сменились и они. */
+const CARD_KEYS = new Set(["templateId", "opNum", "tmplHint", "cardWant", "tPrep", "tOp", "tMachine"]);
+/** Что изменилось в полях: длины, карты и концы — числами, кодами и артикулами, остальное — названием поля. */
+function changes(labels: Record<string, string>, was: Row, now: Row, of: string, ab: boolean): string {
+  const card = of === "операции" && text(was.templateId) !== text(now.templateId);
+  const fields = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !same(was[key], now[key]) && !(key === "strip" && !stripDiff(was.strip, now.strip).length) && !(card && CARD_KEYS.has(key)));
+  const word = (key: string) => fieldLabel(labels, key, of).replace(/ В$/, ` ${endLetterRu_("B", ab)}`);
+  return [...new Set([...(card ? [`карта операции «${text(was.opNum) || "—"}» → «${text(now.opNum) || "—"}»`] : []), ...fields.flatMap((key) => (key === "strip" && of === "операции" ? stripChanges(was.strip, now.strip, ab)
+    : key === "ep" || key === "epB" ? endChanges(was[key], now[key], word(key))
+      : key === "length" && of === "кабеля" ? [`длина ${change(was.length, now.length)}`] : [word(key)]))])].join(", ");
+}
+
+/** Списки материалов операции: отрезки, трубки усадки, метки. */
+const MATERIAL_LISTS = ["tutParts", "shrinkMaterials", "marks"];
+/** Материал, который те же операции называют иначе: имя трубки меток и ТУТ на чашки берутся из справочника и состава, а не из формы. Одной строкой
+ *  на материал — вместо «трубки, метки, отрезки трубок» у каждой операции; только когда замена везде одна и нового имени в карте не было. */
+function renamedMaterials(was: Row[], now: Map<string, Row>): Map<string, string> {
+  const pairs = new Map<string, Set<string>>();
+  const put = (a: string, b: string) => { if (a && b) pairs.set(a, (pairs.get(a) || new Set()).add(b)); };
+  was.forEach((op) => {
+    const mine = now.get(text(op.opKey));
+    if (!mine) return;
+    put(text(op.tutArt), text(mine.tutArt));
+    MATERIAL_LISTS.forEach((key) => { const a = rows(op[key]), b = rows(mine[key]); if (a.length === b.length) a.forEach((x, i) => put(artName(x), artName(b[i]))); });
+  });
+  return new Map([...pairs].flatMap(([art, names]) => (names.size === 1 && !pairs.has([...names][0]) ? [[art, [...names][0]] as const] : [])));
+}
+/** Операция сборки с нынешними именами материалов; её название, если другим его сделало только имя трубки, — тоже нынешнее. */
+function withMaterials(op: Row, mine: Row | undefined, renamed: Map<string, string>): Row {
+  if (!mine || !renamed.size) return op;
+  const next: Row = { ...op };
+  if (renamed.get(text(op.tutArt)) === text(mine.tutArt)) Object.assign(next, { tutArt: mine.tutArt, tutName: mine.tutName });
+  MATERIAL_LISTS.forEach((key) => {
+    const list = rows(mine[key]);
+    if (Array.isArray(op[key])) next[key] = rows(op[key]).map((x, i) => (list[i] && renamed.get(artName(x)) === artName(list[i]) ? { ...x, art: list[i].art, name: list[i].name } : x));
+  });
+  return !same(next, op) && same({ ...next, label: mine.label }, mine) ? { ...next, label: mine.label } : next;
+}
+
+/** «Надеть трубки: маркировка «Х1»; ТТК 6/2 на жгут — 1 шт» сборок до 10.12: теперь метки надевает своя операция, трубки — прежняя. */
+const MARK_PART = /^маркировка «/;
+type MarksApart = { was: Row; marks: Row; rest?: Row };
+function marksApart(was: Row[], now: Map<string, Row>): MarksApart[] {
+  const known = new Set(was.map((op) => text(op.opKey))), marks = now.get("onMark");
+  if (!marks || known.has("onMark")) return [];
+  return was.filter((op) => /^insSleevesB?$/.test(text(op.opKey))).flatMap((op) => {
+    const parts = text(op.label).replace(/^[^:]*:\s*/, "").split("; "), rest = parts.filter((part) => !MARK_PART.test(part));
+    return rest.length === parts.length ? [] : [{ was: op, marks, ...(rest.length ? { rest: now.get(text(op.opKey)) || now.get("insSleeves") } : {}) }];
+  });
+}
+/** Схема ПФ — её ПФ, стрелки и операции в них, а не номера операций (лишняя сдвигает номера всех следующих) и не порядок строк. */
+function schemeOf(config: Row, keyOf: (op: Row) => string): string[] {
+  const route = isRow(config.route) ? config.route : {}, keys = rows(config.ops).map(keyOf);
+  return [...rows(route.blocks).map((block) => JSON.stringify([block.name, (Array.isArray(block.ops) ? block.ops : []).map((n) => keys[Number(n) - 1]).filter(Boolean)])),
+    ...rows(route.edges).map((edge) => JSON.stringify([edge.from, edge.to, edge.item]))].sort();
+}
+
+/** Что не совпало: «операция «Резка…»: зачистка А 3,5 → 3,2 мм», «кабель 2 «НВ4 1,5 красный»: длина 420 → 500 мм» — по-русски, коротко, все пункты. */
+export const restoreLosses = (built: Row | null, stored: Row): string[] => lossesOf(built, stored).lines;
+
+function lossesOf(built: Row | null, stored: Row): { lines: string[]; renamed: Map<string, string> } {
+  if (!built) return { lines: ["форма не собирается — проверьте поля"], renamed: new Map() };
+  const [now, was] = aligned(built, stored), ab = [now, was].some(lettersOf);
+  const mine = new Map(rows(now.ops).map((op) => [text(op.opKey), op])), renamed = renamedMaterials(rows(was.ops), mine);
+  const target: Row = Array.isArray(was.ops) ? { ...was, ops: rows(was.ops).map((op) => withMaterials(op, mine.get(text(op.opKey)), renamed)) } : was;
+  const apart = marksApart(rows(target.ops), mine);
+  const out = [...renamed].map(([art, name]) => `материал «${art}» теперь — «${name}»`);
+  for (const key of new Set([...Object.keys(target), ...Object.keys(now)])) {
+    if (same(now[key], target[key]) || (key === "strip" && !stripDiff(now.strip, target.strip).length)) continue;
+    if (key === "ops") {
+      const left = new Map(rows(target.ops).map((op) => [text(op.opKey), op])), right = mine;
+      // Без своего названия операции двух концов — с одной картой: конец назван рядом.
+      const name = (op: Row) => { const end = /([AB])(\d*)$/.exec(text(op.opKey)); return `«${text(op.label) || text(op.opNum) || (op.type === "coaxVswr" ? "Контроль КСВН" : "без названия")}»${!text(op.label) && end ? ` (${endLetterRu_(end[1], ab)}${end[2]})` : ""}`; };
+      for (const [opKey, op] of left) {
+        const split = apart.find((x) => x.was === op), own = right.get(opKey);
+        if (split) {
+          out.push(`операция ${name(op)} теперь — ${split.rest ? `${name(split.rest)} и ` : ""}${name(split.marks)}`);
+          if (own && !split.rest) out.push(`лишняя операция ${name(own)}`);
+          continue;
+        }
+        if (!own) { out.push(`операция ${name(op)} не повторяется`); continue; }
+        const what = changes(OP_FIELDS, op, own, "операции", ab);
+        if (what) out.push(`операция ${name(op)}: ${what}`);
+      }
+      const shown = new Set(apart.flatMap((x) => [text(x.marks.opKey), text(x.rest?.opKey)]));
+      for (const [opKey, op] of right) if (!left.has(opKey) && !shown.has(opKey)) out.push(`лишняя операция ${name(op)}`);
+      // Порядок — среди операций, которые есть в обеих сборках (лишняя или пропавшая его не меняет).
+      const order = (list: Row[], other: Map<string, Row>) => list.map((op) => text(op.opKey)).filter((k) => other.has(k));
+      if (!same(order(rows(target.ops), right), order(rows(now.ops), left))) out.push("порядок операций");
+      continue;
+    }
+    if (key === "strip") { out.push(`${CONFIG_LABELS.strip}: ${stripChanges(target.strip, now.strip, ab).join(", ")}`); continue; }
+    if (key === "wires") {
+      const a = rows(target.wires), b = rows(now.wires);
+      a.forEach((wire, i) => {
+        const mine = b[i];
+        const name = `кабель ${i + 1} «${artName(wire)}»`;
+        if (!mine) out.push(`${name} не найден в составе`);
+        else if (!same(wire, mine)) out.push(`${name}: ${changes(WIRE_FIELDS, wire, mine, "кабеля", ab)}`);
+      });
+      if (b.length > a.length) out.push(`лишних кабелей: ${b.length - a.length}`);
+      continue;
+    }
+    if (key === "route") {
+      // Операции, которых нет в другой сборке, уже названы; метки, ушедшие в свою операцию, — та же операция.
+      const moved = new Map(apart.filter((x) => !x.rest).map((x) => [text(x.was.opKey), text(x.marks.opKey)])), known = new Set(rows(target.ops).map((op) => moved.get(text(op.opKey)) || text(op.opKey)));
+      const here = (op: Row) => { const opKey = text(op.opKey); return mine.has(opKey) && known.has(opKey) ? opKey : ""; };
+      if (!same(schemeOf(now, here), schemeOf(target, (op) => here({ opKey: moved.get(text(op.opKey)) || op.opKey })))) out.push(fieldLabel(CONFIG_LABELS, key, "сборки"));
+      continue;
+    }
+    if (key === "coax" && isRow(now.coax) && isRow(target.coax)) { out.push(`${CONFIG_LABELS.coax}: ${changes(COAX_FIELDS, target.coax, now.coax, "коаксиальной сборки", ab)}`); continue; }
+    // Выключенная свивка и выключенное лужение ничего не задают: их остаточные поля — не разница.
+    if ((key === "twist" || key === "tin") && [now[key], target[key]].every((x) => isRow(x) && x.enabled === false)) continue;
+    out.push(fieldLabel(CONFIG_LABELS, key, "сборки"));
+  }
+  return { lines: [...new Set(out)], renamed };
 }
 
 /** Строка о восстановлении на «Исходных данных»: короткий список — в тексте, длинный — раскрывающимся списком ниже. */

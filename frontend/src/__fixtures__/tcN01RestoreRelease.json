@@ -709,9 +709,7 @@
       "sdrTmpl": null,
       "termId": "kit-1",
       "termAuto": false,
-      "wireIdxs": [
-       0
-      ],
+      "wireIdxs": [],
       "otp": true,
       "double": false,
       "label": "XS26",
@@ -728,9 +726,7 @@
       "sdrTmpl": null,
       "termId": "kit-1",
       "termAuto": false,
-      "wireIdxs": [
-       0
-      ],
+      "wireIdxs": [],
       "otp": true,
       "double": false,
       "label": "XS9",
@@ -812,8 +808,8 @@
      "len": ""
     },
     "tailTin": {
-     "enabled": false,
-     "strip": "3"
+     "strip": "3",
+     "enabled": false
     },
     "wrap": {
      "enabled": false,

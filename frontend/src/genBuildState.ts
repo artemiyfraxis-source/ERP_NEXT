@@ -83,6 +83,9 @@ export function restoreCoaxFromConfig(seed: GenState, config: unknown): GenState
       ...(saved.kind ? { kind: saved.kind as NonNullable<GenState["coax"]["sideA"]>["kind"] } : {}),
       ...(Array.isArray(saved.parts) ? { parts: saved.parts as NonNullable<GenState["coax"]["sideA"]>["parts"] } : {}) };
   };
+  // Заводской номер на изделии и профиль этикетки (27.11): своё обозначение — только у «custom», у «КБ<n>» поле пустое.
+  const serial = isPlain(raw.serial) ? raw.serial : null;
+  const profile = isPlain(raw.labelProfile) ? raw.labelProfile : serial && isPlain(serial.profile) ? serial.profile : null;
   const pinA = isPlain(raw.sideA) ? text(raw.sideA.pinType, seed.coax.pinA) : seed.coax.pinA;
   const pinB = isPlain(raw.sideB) ? text(raw.sideB.pinType, seed.coax.pinB) : seed.coax.pinB;
   const covers = { coverA: "", coverB: "" };
@@ -119,6 +122,9 @@ export function restoreCoaxFromConfig(seed: GenState, config: unknown): GenState
     markProtect: raw.markProtect === true,
     marks: Array.isArray(raw.marks) ? raw.marks as GenState["coax"]["marks"] : undefined,
     connColor: isPlain(raw.connColor) ? raw.connColor as GenState["coax"]["connColor"] : undefined,
+    ...(profile ? { labelProfile: profile as GenState["coax"]["labelProfile"] } : {}),
+    ...(serial ? { serialMark: true, serialProduct: serial.productKind === "custom" ? text(serial.designation) : "",
+      ...(serial.carrier === "tube" ? { markTubeLen: text(serial.tubeLengthMm) } : {}) } : {}),
   };
   return { ...seed, tab: "coax", coaxLenFrom: undefined, coax: restoreCoaxState(seed.coax, saved) };
 }
