@@ -84,7 +84,7 @@
 - [Unique scratch files](agent-unique-scratch-files.md) — Per-PR body files; shared pr-body.md cross-posts
 - [PR body edits](pr-body-edit-bash.md) — Bash/Python only; PowerShell flattens to one line
 - [Marking cover](marking-cover-rule.md) — Clear cover = label + 10 мм; tubes cut on machine
-- [Session board](multi-session-board.md) — Brain board; one coordinator; night audit
+- [Session board](multi-session-board.md) — Coordinator = SessionStart line; SendMessage; night audit
 - [SSH, not owner](use-ssh-dont-ask-owner.md) — Shop PC software steps myself; ask only physical/product
 - [Stock first](stock-first-then-issue.md) — Tools enter stock, then issued; OLD GRN kept
 - [Stock names](stock-full-names.md) — папа/мама, size, series by rows; audit across articles
