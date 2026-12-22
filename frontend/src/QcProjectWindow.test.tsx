@@ -89,6 +89,30 @@ it("marks a measured value over the norm in red and keeps the rejected row strip
   expect(decision).toHaveTextContent("Замечание: КСВН вне нормы");
 });
 
+// Гонка из CI (22.12): нажатие в тот же миг, когда строки появились, перебивал выбор по умолчанию — открывалось первое ждущее.
+it("keeps the row clicked at the very moment the rows appear: the default pick does not override it", async () => {
+  const flag = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  let give: (value: QcTaskCard) => void = () => undefined;
+  vi.spyOn(qualityApi, "task").mockReturnValue(new Promise((resolve) => { give = resolve; }));
+  show();
+  const clicked = new Promise<void>((done) => {
+    const seen = new MutationObserver(() => {
+      const target = screen.queryByRole("row", { name: /КБ4\.2/ });
+      if (target) { seen.disconnect(); target.click(); done(); }
+    });
+    seen.observe(document.body, { childList: true, subtree: true });
+  });
+  const before = flag.IS_REACT_ACT_ENVIRONMENT;
+  flag.IS_REACT_ACT_ENVIRONMENT = false;   // как в браузере: эффекты отрисовки идут после неё, а не вместе с ней
+  try {
+    give(card(items4));
+    await clicked;
+    await new Promise((done) => setTimeout(done, 50));
+  } finally { flag.IS_REACT_ACT_ENVIRONMENT = before; }
+  expect(rowOf(2)).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2");
+});
+
 it("hides the КСВН column while no item of the КБ has a measurement, and keeps the list to number and state", async () => {
   vi.spyOn(qualityApi, "task").mockResolvedValue(card([row(1, "waiting"), row(2, "waiting")]));
   show();

@@ -196,29 +196,44 @@ def _usable_links(eligible):
             and not (a.rf.role == "adapter" and _is_sma_ff(a))]
 
 
-def _find_port_adapters(instrument, assets, band):
+def _find_port_adapters(instrument, assets, band, without=()):
     """(adapters of ports 1 and 2 | None for the old cable-end plane, problem text | None).
 
     A permanent port adapter is a 3,5 мм M–F child card of the VNA (the registry keeps the VNA's accessories as its
-    children; only a measuring instrument can be a parent) or of a port cable, should the registry allow it later."""
+    children; only a measuring instrument can be a parent) or of a port cable, should the registry allow it later.
+    `without` — the ports the bench session was opened without one on: None in their place."""
     cables = {a.id for a in assets if a.rf.role == "test_cable"}
     children = [(a, a.number, a.rf) for a in assets
                 if (a.parent_id == instrument.id or a.parent_id in cables) and a.id != instrument.id and a.available
                 and a.quantity >= 1]
-    chosen, problem = select_port_adapters(children)
+    chosen, problem = select_port_adapters(children, without)
     if problem:
         return None, problem
     if not chosen:
         return None, None
     for item in chosen:
-        if not _covers(item, band):
+        if item is not None and not _covers(item, band):
             return None, f"Постоянный переход порта {item.label} не покрывает рабочую полосу нормы"
     return tuple(chosen), None
 
 
-def _port_routes(port, permanent, target, links, limits):
+def _cable_routes(port, target, links, limits):
+    """A bench session opened without the permanent adapter on this port: the АКМ sat on the free end of the port cable, so
+    every path is one cable + post-calibration adapters (the taken-off adapter among them, as any other)."""
+    adapters = [a for a in links if a.rf.role == "adapter"]
+    cables = [Leg(cable, entry) for cable in links if cable.rf.role == "test_cable"
+              for entry, connector in enumerate(cable.rf.interfaces) if mates(port, connector)]
+    tails = {end: _paths(end, target, adapters, **limits) for end in dict.fromkeys(leg.end for leg in cables)}
+    combined = sorted(((leg, *tail) for leg in cables for tail in tails[leg.end][0]), key=len)
+    return combined[:limits["max_paths"]], any(cut for _, cut in tails.values())
+
+
+def _port_routes(port, permanent, target, links, limits, at_cable=False):
     """Paths from a VNA port to the DUT end. With a permanent port adapter every path is cable(s) + adapter +
-    post-calibration adapters, and the adapter's outer end is the only possible calibration plane."""
+    post-calibration adapters, and the adapter's outer end is the only possible calibration plane. `at_cable` — the
+    session has none on this port: `_cable_routes`."""
+    if at_cable:
+        return _cable_routes(port, target, links, limits)
     if permanent is None:
         return _paths(port, target, links, **limits)
     inner, outer = port_adapter_sides(permanent.rf)
@@ -233,7 +248,9 @@ def _port_routes(port, permanent, target, links, limits):
     return combined[:limits["max_paths"]], cut or cut_tail
 
 
-def _planes(path, permanent):
+def _planes(path, permanent, at_cable=False):
+    if at_cable:
+        return (1,)
     if permanent is None:
         return range(len(path), -1, -1)
     return (next(i for i, leg in enumerate(path) if leg.asset.id == permanent.id) + 1,)
@@ -248,10 +265,11 @@ def _visible(path, plane, permanent):
 
 def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], assets: list[RfAsset],
                      band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96,
-                     permanent=(None, None), unconfirmed=False, unbased=False, band_rule=False) -> dict:
+                     permanent=(None, None), at_cable=(False, False), unconfirmed=False, unbased=False,
+                     band_rule=False) -> dict:
     """`band_rule`: the caller set every asset's file span and characterization (`vna_plan_api`) — a chain whose
     post-calibration adapter the bench would refuse (`_band_refusals`) is not planned; with no other chain the plan is
-    blocked with the bench's reason (`band_refusals`)."""
+    blocked with the bench's reason (`band_refusals`). `at_cable` — per port, `_port_routes`."""
     limits = dict(max_depth=max_depth, max_states=max_states, max_paths=max_paths)
     def blocked(message, **extra):
         return dict(status="blocked", problems=[message], calibration_connections=[], measurement_connections=[],
@@ -274,7 +292,8 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
                   key=lambda a: (a.rf.role != "auto_calibration", a.label))
     if not kits:
         return blocked("Нет доступного подтверждённого АКМ или полного 6650F27 на всю полосу нормы")
-    routes = [_port_routes(p, perm, d, links, limits) for p, d, perm in zip(instrument.rf.interfaces, dut, permanent)]
+    routes = [_port_routes(p, perm, d, links, limits, at)
+              for p, d, perm, at in zip(instrument.rf.interfaces, dut, permanent, at_cable)]
     truncated = any(result[1] for result in routes)
     best = refused = None
     judged = {}
@@ -283,7 +302,7 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
         if any(counts[leg.asset.id] > leg.asset.quantity for path in paths for leg in path):
             continue
         # Every prefix is a possible calibration plane; remaining legs are post-calibration adapters.
-        for planes in product(*(_planes(path, perm) for path, perm in zip(paths, permanent))):
+        for planes in product(*(_planes(path, perm, at) for path, perm, at in zip(paths, permanent, at_cable))):
             if any(any(leg.asset.rf.role != "adapter" for leg in path[n:]) for path, n in zip(paths, planes)):
                 continue
             # An adapter with unconfirmed data never sits inside the calibration: it stays a visible, uncorrected item.
@@ -388,8 +407,8 @@ def _steps(path, slots):
     return result
 
 
-def _one_orientation(port, measured, far_end, links, kits, loads, limits, permanent=None):
-    paths, truncated = _port_routes(port, permanent, measured, links, limits)
+def _one_orientation(port, measured, far_end, links, kits, loads, limits, permanent=None, at_cable=False):
+    paths, truncated = _port_routes(port, permanent, measured, links, limits, at_cable)
     adapters = [a for a in links if a.rf.role == "adapter"]
     terminations = []
     for load in loads:
@@ -402,7 +421,7 @@ def _one_orientation(port, measured, far_end, links, kits, loads, limits, perman
         counts = Counter(leg.asset.id for leg in (*path, *tail))
         if any(counts[leg.asset.id] > leg.asset.quantity for leg in (*path, *tail)):
             continue
-        for plane in _planes(path, permanent):
+        for plane in _planes(path, permanent, at_cable):
             if any(leg.asset.rf.role != "adapter" for leg in path[plane:]):
                 continue
             end = path[plane - 1].end if plane else port
@@ -419,21 +438,24 @@ def _one_orientation(port, measured, far_end, links, kits, loads, limits, perman
 
 def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], assets: list[RfAsset],
                      band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96,
-                     band_rule=False) -> dict:
+                     band_rule=False, without=()) -> dict:
     """`band_rule` (the API, which sets file spans and characterizations): the adapter band rule of the bench
-    (`adapter_band`) — the plan never takes a chain the bench would refuse, and says why when no other chain exists."""
+    (`adapter_band`) — the plan never takes a chain the bench would refuse, and says why when no other chain exists.
+    `without` — the configuration of a bench session: the ports (1, 2) it was opened without a permanent adapter on. There
+    the plane is the free end of the port cable; the other port keeps its adapter. Empty — the adapters are found in the
+    registry as before."""
     limits = dict(max_depth=max_depth, max_states=max_states, max_paths=max_paths)
-    permanent, problem = _find_port_adapters(instrument, assets, band_ghz)
+    permanent, problem = _find_port_adapters(instrument, assets, band_ghz, without)
     if problem:
         return dict(status="blocked", problems=[problem], calibration_connections=[], measurement_connections=[],
                     calibration_plane=[], method=None, automatic_acceptance=False)
-    permanent = permanent or (None, None)
-    two_port = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, band_rule=band_rule, **limits)
+    permanent, at_cable = permanent or (None, None), tuple(port in without for port in (1, 2))
+    stand = dict(permanent=permanent, at_cable=at_cable)
+    two_port = _two_port_plan(instrument, dut, assets, band_ghz, band_rule=band_rule, **stand, **limits)
     if two_port["status"] != "blocked":
         return two_port  # Two-port measurement is the owner's default, including qualified adapter methods.
     # No confirmed chain: a simple adapter with unconfirmed maker data may close it, qualified and uncorrected.
-    doubtful = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, unconfirmed=True,
-                              band_rule=band_rule, **limits)
+    doubtful = _two_port_plan(instrument, dut, assets, band_ghz, unconfirmed=True, band_rule=band_rule, **stand, **limits)
     if doubtful["status"] != "blocked":
         # a worse chain than the refused confirmed one: the refusal goes along as a warning
         return {**doubtful, "warnings": [*doubtful["warnings"], *two_port.get("band_refusals", ())]}
@@ -441,7 +463,7 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
     if refusals and not two_port.get("band_refusals"):
         two_port = {**two_port, "problems": [*two_port["problems"], *refusals], "band_refusals": refusals}
     # Name the unconfirmed adapters a two-port chain would need but whose |Γ| nothing bounds over the band.
-    needed = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, unconfirmed=True, unbased=True, **limits)
+    needed = _two_port_plan(instrument, dut, assets, band_ghz, unconfirmed=True, unbased=True, **stand, **limits)
     unbounded = [a for a in assets if str(a.id) in needed.get("unconfirmed_adapters", ()) and not a.gamma_basis]
     if unbounded:
         band = f"{band_ghz[0]:g}–{band_ghz[1]:g}".replace(".", ",")
@@ -471,7 +493,8 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
     has_post_adapters = False
     post_all = []
     for index, (measured, far_end) in enumerate((dut, tuple(reversed(dut)))):
-        best, limited = _one_orientation(instrument.rf.interfaces[0], measured, far_end, links, kits, loads, limits, permanent[0])
+        best, limited = _one_orientation(instrument.rf.interfaces[0], measured, far_end, links, kits, loads, limits,
+                                         permanent[0], at_cable[0])
         truncated |= limited
         if best is None:
             return {**two_port, "search_limited": truncated, "problems": [*two_port["problems"],

@@ -21,7 +21,7 @@ from app.workflows import vna_bench_api as api
 from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, _events, _legacy_border_item, assembly_session, calibrate,  # noqa: F401
                                                 capture, connect_next,
                                                 control_heartbeat, env, matings, measure, post, production_api, retry,
-                                                session_path, state, tokens_api)
+                                                second_cable, session_path, state, straight_bench, tokens_api)
 
 TIMED_OUT = "ВАЦ: The operation has timed out."   # agent 2.15.2: the web request's own text, in the receipt as it came
 NOT_SENT = ("ВАЦ: ERP не ответил агенту (попыток: 3 за 27 с) — команда на прибор не отправлялась\n"
@@ -591,6 +591,7 @@ def test_the_retry_measures_only_what_the_screen_has_chosen(env, failure):  # no
     assert (failed["name"], failed["capture"], failed["check_id"]) == ("СИ.035", None, None)
     # What a screen opened anew shows: the object and how it is connected.
     assert failed["target"] == {**view["session"]["items"][-1]["target"], "left": None, "right": None}
+    assert failed["through"] == "напрямую" and failed["chain_token"] == post(env, session_path(view, "/plan"), {"target": dut(env)})["chain_token"]
     other = dict(kind="instrument", instrument_id=str(env["ids"]["standard"]))
     assert retry(env, view, 409, target=other)["detail"] == dict(
         code="other_target", message="«Повторить» относится к СИ.035, а на экране выбрано СИ.009 — вернитесь к СИ.035 или измерьте "
@@ -606,6 +607,38 @@ def test_the_retry_measures_only_what_the_screen_has_chosen(env, failure):  # no
     assert item["verdict"]["code"] == "pass" and item["target"]["number"] == "СИ.035"
 
 
+def test_the_retry_goes_only_through_the_adapters_of_the_lost_step(env):  # noqa: F811
+    """A through X is lost, the operator puts Y on the port and on the screen: the sweep would be corrected by the file of X and
+    recorded as A's (review of #1610)."""
+    from tests.workflows.test_vna_fixture_chain import card, network, port as face, profile_points
+    second_cable(env, False)   # both cable ends are sockets: the plugs of the adapters mate on either port
+    calibrate(env)
+    x, y = (str(card(env, number, (face(), face()), data=network(profile_points(env), seed))) for number, seed in (("СИ.061", 1.0), ("СИ.062", 2.0)))
+    item = str(card(env, "СИ.063", (face(male=False), face(male=False))))
+    one = lambda card_id, **more: dict(instrument_id=card_id, **more)  # noqa: E731
+    lost = dict(kind="instrument", instrument_id=item, left=[one(x)], right=[one(y, reversed=True)])
+    fail(env, "capture", HUNG, times=1)
+    measure(env, state(env), lost)
+    env["stub"].drive()
+    heal(env)
+    view, before = state(env), _untouched(env)
+    failed = view["session"]["failure"]
+    assert failed["target"]["left"] == [one(x, reversed=False)] and failed["target"]["right"] == [one(y, reversed=True)]
+    assert failed["name"] == "СИ.063" and failed["through"] == "через СИ.061 (порт 1), СИ.062 (порт 2, развёрнут)"
+    said = "«Повторить» относится к СИ.063 через СИ.061 (порт 1), СИ.062 (порт 2, развёрнут), а на экране выбрано СИ.063 "
+    for chain, words in ((dict(left=[one(y)], right=[one(x, reversed=True)]), "через СИ.062 (порт 1), СИ.061 (порт 2, развёрнут)"),
+                         (dict(left=[one(x)], right=None), "через СИ.061 (порт 1)"),
+                         (dict(left=[one(x, reversed=True)], right=[one(y, reversed=True)]),
+                          "через СИ.061 (порт 1, развёрнут), СИ.062 (порт 2, развёрнут)"),
+                         ({}, "напрямую")):   # a bare scan of the same number: the screen shows no adapters
+        answer = retry(env, view, 409, target=dict(kind="instrument", instrument_id=item, **chain))["detail"]
+        assert answer == dict(code="other_target", message=f"{said}{words} — верните прежние переходы или измерьте выбранное заново")
+    assert _untouched(env) == before and env["stub"].poll() is None
+    retry(env, view, target=lost)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"] is not None
+
+
 def test_a_lost_assembly_is_repeated_only_for_its_own_position(env, monkeypatch):  # noqa: F811
     first = assembly_session(env, monkeypatch)
     fail(env, "capture", HUNG, times=1)
@@ -613,7 +646,9 @@ def test_a_lost_assembly_is_repeated_only_for_its_own_position(env, monkeypatch)
     env["stub"].drive()
     heal(env)
     view = state(env)
-    assert view["session"]["failure"]["name"] == "КБ1 № 1" and view["session"]["failure"]["target"]["position"] == 1
+    failed = view["session"]["failure"]
+    assert failed["name"] == "КБ1 № 1" and failed["target"]["position"] == 1
+    assert failed["chain_token"] == post(env, session_path(view, "/plan"), {"target": first})["chain_token"]
     assert retry(env, view, 409, target={**first, "position": 2})["detail"]["message"].startswith(
         "«Повторить» относится к КБ1 № 1, а на экране выбрано КБ1 № 2 — вернитесь к КБ1 № 1")
     retry(env, view, target=first)
@@ -624,6 +659,7 @@ def test_a_lost_assembly_is_repeated_only_for_its_own_position(env, monkeypatch)
 def test_a_lost_own_assembly_is_known_by_its_number(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
     own = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150, factory_number="FRX.M.1")
+    second_cable(env, False)   # both cable ends are sockets again: the two plugs of the own assembly mate them directly
     calibrate(env)
     fail(env, "capture", HUNG, times=1)
     measure(env, state(env), own)
@@ -659,10 +695,24 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
     view = state(env)
     failure = view["session"]["failure"]
     assert (failure["name"], failure["check_id"], failure["target"]) == ("контрольная мера СИ.009", check, None)
-    assert retry(env, view, 409, target=dut(env), check_id=None)["detail"]["code"] == "other_target"
+    lost = view["session"]["checks"][0]   # what the screen takes for the check it is in
+    assert (lost["status"], lost["finished_at"], failure["through"]) == ("refused", None, None)
+    assert retry(env, view, 409, target=dut(env), check_id=None)["detail"] == dict(
+        code="other_target", message="«Повторить» относится к проверке «контрольная мера СИ.009», а на экране выбрано СИ.035 — измерьте "
+                                     "выбранное или начните проверку заново")
+    # A tab that names the check whatever it shows: two answers are none, the sweep would take the СИ for the measure.
+    both = retry(env, view, 409, target=dut(env), check_id=check)["detail"]
+    assert both["code"] == "other_target" and "на экране выбрано СИ.035" in both["message"]
+    assert retry(env, view, 409, capture=dict(standard_id=str(uuid4())), check_id=check)["detail"]["code"] == "other_target"
     retry(env, view)
     env["stub"].drive()
     assert state(env)["session"]["checks"][0]["status"] == "passed"
+
+
+def test_an_old_check_without_a_card_has_a_name(env):  # noqa: F811
+    """«Шевеление кабелей» of a session opened before it was dropped: its item has no number, and the state is still answered."""
+    names = {kind: api._object_name(None, dict(kind=kind)) for kind in api.CHECK_NAMES}
+    assert names["flex"] == "проверка кабелей" and names["control_standard"] == "контрольная мера"
 
 
 def test_a_step_without_an_object_is_repeated_from_any_page(env):  # noqa: F811
@@ -676,7 +726,8 @@ def test_a_step_without_an_object_is_repeated_from_any_page(env):  # noqa: F811
     heal(env)
     view = state(env)
     failure = view["session"]["failure"]
-    assert view["session"]["can_retry"] and [failure[key] for key in ("name", "target", "capture", "check_id")] == [None] * 4
+    assert view["session"]["can_retry"] and [
+        failure[key] for key in ("name", "target", "through", "chain_token", "capture", "check_id")] == [None] * 6
     post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
     env["stub"].drive()
     assert state(env)["calibration"]["valid"]
@@ -706,7 +757,7 @@ def test_the_same_item_through_another_fixture_is_another_connection(env):  # no
     """Never sent, then measured again with a fixture put on the port: the first connection was real all the same."""
     from tests.workflows.test_vna_fixture_chain import card, network, port, profile_points
     view = calibrate(env)
-    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    fixture = card(env, "СИ.061", (port(), port(male=False)), data=network(profile_points(env), 1.0))
     fail(env, "capture", NOT_SENT, times=3)
     measure(env, view)
     env["stub"].drive()
