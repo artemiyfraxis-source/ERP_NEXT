@@ -620,9 +620,11 @@ def _steps_view(uow, row, commands, items):
     device reading that makes it valid); an old session that still holds the confidence test and LOAD shows all four."""
     calibration = _latest_run(row, ("calibration",))
     if calibration is not None and row.calibration_check_id is not None:
-        # A recalibration refused before it began left the accepted one in force: that one is the session's calibration.
-        left = {(s.get("item") or {}).get("run_id") for s in row.steps if s.get("left")}
-        calibration = next((r for r in reversed(_runs(row)) if r["kind"] == "calibration" and r["run_id"] not in left), calibration)
+        # A recalibration that failed before it began left the accepted one in force: that one is the session's calibration.
+        failed = {(s.get("item") or {}).get("run_id") for s in row.steps if s.get("left")}
+        if bench.failed_command(row) is not None and row.step < len(row.steps):
+            failed.add((row.steps[row.step].get("item") or {}).get("run_id"))
+        calibration = next((r for r in reversed(_runs(row)) if r["kind"] == "calibration" and r["run_id"] not in failed), calibration)
     if calibration is None:
         # Not started yet: it starts only on the «Калибровать АКМ» click (`run_step`) — shown pending, as before.
         return [_step_view(row, "calibration", "pending", None, None)] if row.snapshot.get("acm") else []
@@ -698,7 +700,9 @@ def _failure(row, commands, now, can_retry: bool) -> dict | None:
     error = (last.result or {}).get("error")
     return dict(text=failures.operator_text(last.op, error, OP_LABELS.get(last.op, last.op), retry=can_retry,
                                             calibrated=not bench.calibration_refusal(row.calibrated_at, now)),
-                detail=failures.operator_detail(error))
+                detail=failures.operator_detail(error),
+                # Any other action leaves the step behind (`_act`): not the opening or the closing of the session.
+                go_on=can_retry and bench.leavable(row))
 
 
 def _screen_note(row) -> str | None:
@@ -2074,10 +2078,13 @@ RECOVERY_TEXT = (f"ВАЦ не выполнил шаг — нажмите «По
                  "вернёт настройки оператора")
 
 
-def _act(factory, session_id, principal, now, action, *, recovery=False, admin_ok=False):
+def _act(factory, session_id, principal, now, action, *, recovery=False, admin_ok=False, automatic=False):
     """Run one session change under the session lock and answer the full state.
     A session whose device answer was lost accepts only recovery (the abort endpoint) until it is restored.
-    `admin_ok`: an administrator may act on someone else's session too (journaled under his name)."""
+    `admin_ok`: an administrator may act on someone else's session too (journaled under his name).
+    `automatic`: the page does it by itself (`/preview` after every plan), nobody has decided to go on: a connection whose
+    sweep has no result stays as it is, not counted, not left. Counted here, a used-up adapter would be replaced behind a plan
+    that still shows it, and the next sweep corrected by the file of one that is not on the port (review #1587)."""
     leaving = False
     with _refusals():
         with factory() as uow:
@@ -2089,6 +2096,8 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
                 repository = VnaSessionRepository(uow.session)
                 repository.lock(row)
                 if row.state == "recovery_required" and not recovery:
+                    if automatic and _lost_connection(uow, row) is not None:
+                        return _state(uow, principal, now, row=row)
                     if not bench.leavable(row):
                         raise Refusal("recovery_required", RECOVERY_TEXT)
                     # 22.12.2026: a failed screen, sweep or reading stands in nobody's way — the operator goes on, the
@@ -2850,17 +2859,45 @@ def _refuse_awaiting_controller(uow, task_id: UUID, position: int) -> None:
         raise Refusal("stale", AWAITING_CONTROLLER)
 
 
-def _lost_capture_matings(uow, row, now) -> None:
-    """10.7: a sweep whose answer was lost still mated its connectors — counted when the operator repeats or recovers."""
-    current = row.steps[row.step] if row.step < len(row.steps) else {}
-    if row.state != "recovery_required" or current.get("op") != "capture":
+def _lost_connection(uow, row) -> tuple[str, bool, dict] | None:
+    """The connection the session stands on whose sweep has no accepted result — failed, lost or still running: (its key in the
+    ledger, whether the instrument may have swept it, its item). None — nothing was connected for the step.
+    An item is connected for its sweep, so only a `capture` the agent took counts. «Характеристика мер» decides the matings at
+    the click («Снять»: the piece is on the cable by then): its connection stands whatever step of the run failed, one key a click."""
+    if row.purpose != "bench" or row.snapshot.get("source") == "arinst" or row.step >= len(row.steps):
+        return None
+    command = VnaSessionRepository(uow.session).step_command(row)
+    if command is None or command.claimed_at is None:
+        return None   # still queued, or waiting for the operator: nothing has happened
+    current = row.steps[row.step]
+    swept = command.op == "capture" and failures.outcome((command.result or {}).get("error")) != failures.UNSENT
+    kit = next((item for s in row.steps[row.step:] if (item := s.get("item") or {}).get("kind") == "kit_characterization"), None)
+    if kit is not None:
+        return kit["run_id"], swept, kit
+    return (str(command.id), swept, current.get("item") or {}) if command.op == "capture" else None
+
+
+def _lost_capture_matings(uow, row, now, *, repeat: bool = False) -> None:
+    """10.7: a sweep without a result still mated its connectors — a real mating is never counted as zero. Counted when the
+    operator goes on, stops or repeats; the same key again (a second stop) adds nothing. `repeat` — «Повторить» sweeps the same
+    connection and counts it itself: here only a sweep that may have run."""
+    lost = _lost_connection(uow, row)
+    if lost is None or (repeat and not lost[1]):
         return
-    last = row.last_command
-    if last is not None and last.op == "capture" and failures.outcome((last.result or {}).get("error")) == failures.UNSENT:
-        return   # it never reached the instrument: the same connection is swept when it is repeated
-    kind, entries = _capture_entries(row, current.get("item") or {})
+    key, _, item = lost
+    kind, entries = _capture_entries(row, item)
     with uow.session.begin_nested():
-        _matings(uow, f"vna-{kind}-lost-{row.id}-{row.step}-{row.version}", entries, row, now)
+        _matings(uow, f"vna-{kind}-lost-{key}", entries, row, now)
+    row.snapshot = _still_mounted(row.snapshot, item)
+    uow.session.flush()
+
+
+def _still_mounted(snapshot: dict, item: dict) -> dict:
+    """«Характеристика мер»: what stays on the cables after this connection (`_kit_connections`) — known to the session only
+    once the connection is counted, else the next «Снять» would take the fixture for mounted and count it zero times."""
+    if item.get("kind") != "kit_characterization" or item.get("mounted") is None:   # queued before 22.12.2026: kept already
+        return snapshot
+    return {**snapshot, "characterization": {**snapshot["characterization"], "mounted": item["mounted"]}}
 
 
 def _adapter_chains(uow, adapters, frequencies) -> tuple[list[TwoPort], list[TwoPort]]:
@@ -3059,8 +3096,11 @@ def abort(session_id: UUID, payload: StopInput, principal: Person, now: Now, fac
                                               "страницу и подтвердите, что сеанс нужно прервать")
         if row.operator_id != principal.actor.id:
             _session_journal(uow, principal, row, now, "production.vna_bench_session_stopped_by_admin")
-        if row.state in ("recovery_required",):
+        try:   # the sweep stopped half-way or lost: its connectors are mated. A stop never fails over a counter.
             _lost_capture_matings(uow, row, now)
+        except JUDGE_ERRORS:
+            LOG.exception("VNA matings of a stopped sweep not counted, session %s", row.id)
+        if row.state in ("recovery_required",):
             repository.act(row, "recover", row.version, row.step, now)
         else:
             repository.act(row, "abort", row.version, row.step, now)
@@ -3084,7 +3124,7 @@ def retry(session_id: UUID, payload: ChainInput, principal: Person, now: Now, fa
         lost = next((item for s in row.steps[row.step:] if (item := s.get("item") or {}).get("kind") in ITEMS), None)
         if lost is not None:
             _refuse_changed_chain(uow, row, lost, payload.chain_token, retry=True)
-        _lost_capture_matings(uow, row, now)
+        _lost_capture_matings(uow, row, now, repeat=True)
         repository.act(row, "retry", row.version, row.step, now)
     return _act(factory, session_id, principal, now, action, recovery=True)
 
@@ -4450,7 +4490,7 @@ def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now
         what = (payload.target.number or payload.target.task_number or payload.target.kind)
         view = dict(kind="view", preview=True, name=f"{plan_card['screen_name']} — {what}", **shown)
         repository.append(row, [bench.screen_step(screen, view, deembed)], now)
-    return _act(factory, session_id, principal, now, action)
+    return _act(factory, session_id, principal, now, action, automatic=True)
 
 
 @router.post(PREFIX + "/sessions/{session_id}/screen")
@@ -5650,6 +5690,13 @@ def complete_command(uow, row, command_id, payload, now):
     if command.op == "capture":
         if note := _capture_matings(uow, row, command, item, now):
             decision["error"] = "; ".join(filter(None, (decision.get("error"), note)))
+        elif item.get("mounted") is not None:
+            decision["snapshot"] = _still_mounted(decision.get("snapshot") or row.snapshot, item)
+    elif item.get("kind") == "kit_characterization" and decision.get("tail") == []:
+        try:   # the reading before the sweep refused: the piece of this «Снять» was on the cable all the same
+            _lost_capture_matings(uow, row, now)
+        except JUDGE_ERRORS:
+            LOG.exception("VNA matings of a refused kit connection not counted, session %s", row.id)
     repository.proceed(row, now, **decision)
 
 
@@ -6502,7 +6549,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
                 0: dict(instrument_id=str(card.id), end=_fixture_end(1)),
                 1: dict(instrument_id=str(card.id), end=_fixture_end(2))}, [])
             meta = bench.run("kit_characterization", subject="fixture", band=band, instrument_id=str(card.id),
-                             number=card.inventory_number, name=card.name, matings=matings)
+                             number=card.inventory_number, name=card.name, matings=matings, mounted=mounted)
             hint = f"Оснастка {card.inventory_number} — {kc.fixture_hint(_numbers(row))}"
         else:
             piece = _piece(uow, characterization, payload.standard_id)
@@ -6538,12 +6585,12 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
             matings, mounted = _kit_connections(row, characterization, arrangement, inner)
             meta = bench.run("kit_characterization", subject="piece", band=band, standard_id=str(piece.id),
                              piece_label=piece.piece_label, piece_kind=piece.kind, piece_gender=piece.gender,
-                             fixtures=fixtures, matings=matings)
+                             fixtures=fixtures, matings=matings, mounted=mounted)
             hint = kc.connection_hint(piece.kind, piece.gender, piece.piece_label,
                                       [(f["number"], f["reversed"]) for f in fixtures], _numbers(row))
-        snapshot = {**row.snapshot, "characterization": {**characterization, "mounted": mounted}}
+        # `mounted` becomes the session's when the connection is counted (`_still_mounted`), not at the request.
         repository.append(row, bench.item_steps(_profile(row), bench_screen(_screen(uow, "engineer")),
-                                                "Развёртка: " + hint, meta), now, snapshot=snapshot, error="")
+                                                "Развёртка: " + hint, meta), now, error="")
     return _act(factory, session_id, principal, now, action)
 
 

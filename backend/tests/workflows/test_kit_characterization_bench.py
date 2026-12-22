@@ -33,6 +33,7 @@ from tests.workflows.test_arinst_bench_api import action as arinst_action, env a
 from tests.workflows.test_arinst_bench_api import post as arinst_post, state as arinst_state
 from tests.workflows.test_vna_bench_api import Agent, env as bench_env, grid, port, post, session_path, state, touchstone  # noqa: F401
 from tests.workflows.test_vna_bench_api import calibrate as calibrate_adapter_session
+from tests.workflows.test_vna_bench_failures import HUNG, NOT_SENT, fail, heal
 
 NOW_ACTOR = "Контролёр"
 PS = 1e-12
@@ -406,6 +407,53 @@ def test_fixture_wear_counts_only_connections_made_and_the_hint_names_each_side(
     view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]),
                  {"standard_id": env["pieces"][("OPEN", "male")], "fixtures": [{"instrument_id": fa}]})
     assert delta() == {cable1: 4, cable2: 1, (fa, "A"): 3, (fa, "B"): 5}
+
+
+@pytest.mark.parametrize("op, error, times", [("apply_screen", HUNG, 1), ("device_status", NOT_SENT, 3), ("capture", NOT_SENT, 3),
+                                              ("capture", HUNG, 1)], ids=["screen hung", "reading unsent", "sweep unsent", "sweep hung"])
+def test_a_connection_whose_sweep_failed_is_counted_once_when_the_fixture_stays(env, op, error, times):
+    """Review of #1587, 10.7: the fixture was screwed on before «Снять». The step fails, the operator presses «Снять» again
+    instead of «Повторить»: the session must not take the fixture for mounted before that connection is counted."""
+    view = open_kit_session(env)
+    fa, networks = str(env["ids"]["fa"]), fixture_networks()
+    cable1, cable2 = ((c["instrument_id"], c["end"]) for c in labels(env, view)[1]["cables"])
+    start = ends(env)
+    delta = lambda: {key: value - start[key] for key, value in ends(env).items() if value != start[key]}  # noqa: E731
+    fail(env, op, error, times=times)
+    view = sweep(env, view, networks["fa"], {"fixture_id": fa})
+    assert view["session"]["state"] == "recovery_required" and view["session"]["failure"]["go_on"] is True
+    assert delta() == {} and "mounted" not in labels(env, view)[1]["characterization"]
+    heal(env)
+    view = sweep(env, view, networks["fa"], {"fixture_id": fa})
+    assert not view["session"]["error"], view["session"]["error"]
+    once = {cable1: 1, cable2: 1, (fa, "A"): 1, (fa, "B"): 1}
+    assert delta() == once   # it stayed on both cables: one connection, two presses
+    view = sweep(env, view, through(networks["fa"], GAMMA[("OPEN", "male")]),
+                 {"standard_id": env["pieces"][("OPEN", "male")], "fixtures": [{"instrument_id": fa}]})
+    assert delta() == {**once, (fa, "B"): 2}
+
+
+def test_a_lost_kit_sweep_that_is_repeated_and_a_reading_that_refused_are_counted(env):
+    view = open_kit_session(env)
+    fa, networks = str(env["ids"]["fa"]), fixture_networks()
+    start = ends(env)
+    count = lambda: ends(env)[(fa, "A")] - start[(fa, "A")]  # noqa: E731
+    fail(env, "capture", HUNG, times=1)
+    view = sweep(env, view, networks["fa"], {"fixture_id": fa})
+    view = act(env, view, "/retry")
+    env["stub"].drive()
+    view = state(env)
+    assert not view["session"]["error"] and count() == 2   # the lost sweep and its repeat, as for any item
+    # The reading before the sweep refuses (another temperature): nothing was swept, the fixture was on the cables.
+    networks_b, fb = networks["fb"], str(env["ids"]["fb"])
+    env["stub"].temps = {"vna_c": [32.0, 32.5], "acm_c": None}
+    view = sweep(env, view, networks_b, {"fixture_id": fb})
+    assert "Температура" in view["session"]["error"] and not view["calibration"]["valid"]
+    assert ends(env)[(fb, "A")] - start[(fb, "A")] == 1
+    env["stub"].temps = {"vna_c": [30.0, 30.5], "acm_c": 29.8}
+    view = calibrate(env, view)   # takes everything off the cables: the same fixture mates anew
+    view = sweep(env, view, networks_b, {"fixture_id": fb})
+    assert ends(env)[(fb, "A")] - start[(fb, "A")] == 2
 
 
 def test_an_acm_that_does_not_reach_the_grid_is_refused_before_any_mating_is_written(monkeypatch):

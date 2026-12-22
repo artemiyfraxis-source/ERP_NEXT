@@ -13,8 +13,9 @@ import pytest
 from sqlalchemy import select
 
 from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRow
-from tests.workflows.test_vna_bench_api import (_events, calibrate, capture, control_heartbeat, env, matings, measure,  # noqa: F401
-                                                post, production_api, session_path, state, tokens_api)
+from tests.workflows.test_vna_bench_api import (_events, _legacy_border_item, calibrate, capture, connect_next,  # noqa: F401
+                                                control_heartbeat, env, matings, measure, post, production_api, session_path,
+                                                state, tokens_api)
 
 TIMED_OUT = "ВАЦ: The operation has timed out."   # agent 2.15.2: the web request's own text, in the receipt as it came
 NOT_SENT = ("ВАЦ: ERP не ответил агенту (попыток: 3 за 27 с) — команда на прибор не отправлялась\n"
@@ -80,7 +81,7 @@ def test_the_lost_calibration_of_22_12_replayed(env):  # noqa: F811
     shown = view["session"]["failure"]
     assert "timed out" not in shown["text"] and "timed out" not in view["session"]["error"]
     assert "не дошла до ВАЦ" in shown["text"] and "калибровка" in shown["text"].lower() and "«Повторить»" in shown["text"]
-    assert "The operation has timed out" in shown["detail"]
+    assert "The operation has timed out" in shown["detail"] and shown["go_on"] is True
     heal(env)
     measure(env, view)   # no «Повторить» first: the screen that never came does not stand in the way
     env["stub"].drive()
@@ -134,6 +135,25 @@ def test_every_unsent_command_is_issued_again(env, op):  # noqa: F811
         env["stub"].drive()
         assert state(env)["session"] is None
     assert [status for _, status in commands(env, op)][:3] == ["failed", "failed", "done"]
+
+
+def test_the_strip_says_to_go_on_only_where_the_server_lets(env):  # noqa: F811
+    """«Можно и просто продолжить» — not while the session is opening or closing: there the step can only be repeated."""
+    fail(env, "apply_profile", TIMED_OUT)
+    post(env, "/sessions")
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["can_retry"] is True and view["session"]["failure"]["go_on"] is False
+    heal(env)
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    fail(env, "release", TIMED_OUT)
+    view = state(env)
+    post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["can_retry"] is True and view["session"]["failure"]["go_on"] is False
+    assert measure(env, view, expect=409)["detail"]["code"] == "recovery_required"
 
 
 def test_a_manual_repeat_of_an_unsent_command_runs_the_very_same_step(env):  # noqa: F811
@@ -384,7 +404,8 @@ def test_a_recalibration_after_an_item_writes_the_profile_first(env):  # noqa: F
     assert len(commands(env, "apply_screen")) == screens + 1
 
 
-@pytest.mark.parametrize("error, times", [("ВАЦ: проверка чтением не совпала: SENSe(1).SWEep.POINts", None), (TIMED_OUT, 3)])
+@pytest.mark.parametrize("error, times", [("ВАЦ: проверка чтением не совпала: SENSe(1).SWEep.POINts", None), (TIMED_OUT, 3)],
+                         ids=["refused", "unsent"])
 def test_a_recalibration_whose_profile_is_not_written_keeps_the_calibration(env, error, times):  # noqa: F811
     view = calibrate(env)
     measure(env, view)
@@ -399,9 +420,56 @@ def test_a_recalibration_whose_profile_is_not_written_keeps_the_calibration(env,
         op for op, _ in commands(env)][-3:]
     text = view["session"]["failure"]["text"]
     assert ("не дошла до ВАЦ" in text) if times else ("Прежняя калибровка действует" in text), text
+    # The screen offers the measurement, not a calibration: the one in force is the session's.
+    assert [(s["key"], s["status"]) for s in view["session"]["steps"]] == [("calibration", "passed")]
     measure(env, view)   # whatever it was, the next item goes on
     env["stub"].drive()
     assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and calibration_id(env) == kept
+
+
+def test_the_old_calibration_ends_when_the_instrument_has_begun_a_new_one(env):  # noqa: F811
+    """`begin_calibration` passed, the ACM refused: standards are half collected, the old correction is not to be measured on."""
+    view = calibrate(env)
+    fail(env, "acm_calibrate", "ВАЦ: ACM Auto-Orientation Error", times=1)
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "ready" and not view["calibration"]["valid"] and calibration_id(env) is None
+    assert view["session"]["steps"][0]["status"] == "refused"
+    assert measure(env, view, expect=409)["detail"]["code"] == "calibration_expired"
+
+
+def test_closing_after_a_screen_of_unknown_fate_names_no_screen(env):  # noqa: F811
+    """The answer of the next СИ's screen was lost, but the agent had put it on: `release` with the screen before it would be
+    refused, and a stop the only way out."""
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    fail(env, "apply_screen", HUNG, times=1)
+    preview(env, state(env), dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))
+    env["stub"].drive()
+    env["stub"].applied = "f" * 64
+    view = state(env)
+    post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["session"] is None and commands(env, "release") == [("release", "done")]
+
+
+def test_the_next_connection_puts_the_screen_back_after_one_that_failed(env):  # noqa: F811
+    """An old series on the border: between its connections the screen of another СИ hung on S2VNA."""
+    view = calibrate(env)
+    env["stub"].dut_vswr = 1.065
+    measure(env, view)
+    env["stub"].drive()
+    _legacy_border_item(env)
+    item = state(env)["session"]["items"][0]
+    fail(env, "apply_screen", HUNG, times=1)
+    preview(env, state(env), dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))
+    env["stub"].drive()
+    env["stub"].screen_on = None   # half a screen
+    connections = connect_next(env, item)["connections"]
+    assert [op for op, _ in commands(env)][-3:] == ["device_status", "apply_screen", "capture"]
+    assert [c["status"] for c in connections][:2] == ["passed", "passed"]
 
 
 def test_after_a_stop_the_old_step_is_never_repeated(env):  # noqa: F811
@@ -433,6 +501,56 @@ def test_an_unsent_sweep_counts_no_mating(env):  # noqa: F811
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
     assert matings(env, env["ids"]["cable1"]) == 1 + 1   # the calibration and the one real sweep
+
+
+def test_a_connection_left_behind_is_counted_whether_it_was_swept_or_not(env):  # noqa: F811
+    """10.7: a real mating is never counted as zero. The item was on the cables when «Измерить» was pressed; the operator goes on
+    to another one instead of repeating."""
+    other = dict(kind="instrument", instrument_id=str(env["ids"]["standard"]))
+    calibrate(env)
+    for number, (error, times) in enumerate(((NOT_SENT, 3), (HUNG, 1)), start=1):
+        fail(env, "capture", error, times=times)
+        measure(env, state(env))
+        env["stub"].drive()
+        assert matings(env, env["ids"]["dut"]) == (number - 1) * 2   # nobody has decided anything yet
+        measure(env, state(env), other)
+        env["stub"].drive()
+        assert matings(env, env["ids"]["dut"]) == number * 2 and matings(env, env["ids"]["cable1"]) == 1 + 2 * number
+
+
+def test_a_sweep_stopped_by_the_operator_counts_its_connection_once(env):  # noqa: F811
+    """«Прервать» while S2VNA sweeps: the agent's answer is refused then, so the stop counts it. The stop itself fails and is
+    pressed again: the same connection still."""
+    view = calibrate(env)
+    measure(env, view)
+    stub = env["stub"]
+    while (command := stub.poll())["op"] != "capture":
+        assert stub.send(command).status_code == 200
+    counted = matings(env, env["ids"]["cable1"])
+    stop = lambda: post(env, session_path(state(env), "/abort"), {"version": state(env)["session"]["version"],  # noqa: E731
+                                                                  "drop_calibration": True})
+    stop()
+    assert matings(env, env["ids"]["cable1"]) == counted + 1 and matings(env, env["ids"]["dut"]) == 2
+    assert stub.send(command).status_code == 409
+    fail(env, "restore", "ВАЦ: проверка чтением не совпала: восстановленное состояние и назначения набора", times=1)
+    stub.drive()
+    assert state(env)["session"]["state"] == "recovery_required"
+    stop()
+    stub.drive()
+    assert state(env)["session"] is None and matings(env, env["ids"]["cable1"]) == counted + 1
+
+
+def test_a_stop_before_the_sweep_began_counts_nothing(env):  # noqa: F811
+    view = calibrate(env)
+    measure(env, view)
+    stub = env["stub"]
+    for op in ("device_status", "apply_screen"):
+        command = stub.poll()
+        assert command["op"] == op and stub.send(command).status_code == 200
+    view = state(env)   # the sweep is queued, the agent has not taken it
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"], "drop_calibration": True})
+    stub.drive()
+    assert state(env)["session"] is None and matings(env, env["ids"]["dut"]) == 0
 
 
 # ---- stopping a calibrated session ----------------------------------------------------------------------------------------

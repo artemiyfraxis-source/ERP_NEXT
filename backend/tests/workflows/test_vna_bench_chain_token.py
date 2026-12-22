@@ -275,6 +275,30 @@ def test_a_lost_sweep_whose_adapter_is_used_up_is_measured_anew(bench):  # noqa:
     assert view["calibration"]["valid"] and len(view["session"]["items"]) == 2
 
 
+def test_the_page_opened_again_after_a_lost_sweep_decides_nothing(bench):  # noqa: F811
+    """Review of #1587: the page posts `/preview` by itself after every plan. After a lost 500th sweep the plan still shows the
+    used-up adapter; counted, left and replaced behind it, «Измерить» would sweep through that adapter and correct by the file of
+    another one. The automatic request changes nothing: the lost sweep waits for the operator, whose start is refused in words."""
+    y, second = UUID(bench["adapters"]["Y"]), _sma_mm(bench, "ВО.055")
+    worn_to(bench, y, 499)
+    assert look(bench, TARGET) == ["ВО.050"]
+    press(bench, TARGET)
+    bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    bench["stub"].drive()
+    del bench["stub"].errors["capture"]
+    before = stored(bench)
+    assert look(bench, TARGET) == ["ВО.050"]
+    assert stored(bench) == before and state(bench)["session"]["can_retry"] is True
+    answer = press(bench, TARGET, expect=409)
+    assert answer["detail"] == dict(code="chain_changed", message=REPLACED.format(
+        "порт 1: ВО.050 (ресурс исчерпан: 500 из 500) → ВО.055"))
+    assert matings(bench, y) == 499 + 2 and matings(bench, second) == 0
+    assert look(bench, TARGET) == ["ВО.055"]   # now the operator decided: the plan shows what the next sweep needs
+    press(bench, TARGET)
+    bench["stub"].drive()
+    assert through(bench) == ["ВО.055"] and state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass"
+
+
 def test_after_a_lost_sweep_used_the_adapter_up_the_old_chain_cannot_come_back(bench):  # noqa: F811
     """A screen without the token, the lost sweep was the 500th: the next start is refused with «замените переход на порту».
     From here «Повторить» would correct the new adapter by the file of the old one, and the plan would go on showing the old

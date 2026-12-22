@@ -45,8 +45,14 @@ def test_what_is_on_s2vna_after_the_steps_so_far():
         assert (bench.shown_screen_hash(steps), bench.profile_overlaid(steps)) == (on_screen, overlaid), steps
         ops = [s["op"] for s in bench.calibration_steps(SNAPSHOT, acm_connected=True, done=steps)]
         assert ops == ["apply_profile"] * overlaid + ["begin_calibration", "acm_calibrate", "save_calibration", "device_status"]
-    # What the agent expects a release to name stays the last screen it put on, whatever is shown.
-    assert bench.last_screen_hash([profiled, shown, profiled]) == hash_
+    # What the agent expects a release to name stays the last screen it put on, whatever is shown — unless a later one failed
+    # on the instrument: whether the agent kept it as put on, nobody knows, and no name is always accepted.
+    assert bench.last_screen_hash([profiled, shown, profiled]) == bench.released_screen_hash([profiled, shown, profiled]) == hash_
+    other = {**shown, "args": {**shown["args"], "screen_hash": "e" * 64}}
+    assert bench.released_screen_hash([profiled, shown, {**other, "left": "unsent"}]) == hash_
+    assert bench.released_screen_hash([profiled, shown, {**other, "left": "unknown"}]) is None
+    assert bench.last_screen_hash([profiled, shown, {**other, "left": "unknown"}]) == hash_
+    assert bench.released_screen_hash([profiled]) is None
 
 
 def _cables(*numbers):

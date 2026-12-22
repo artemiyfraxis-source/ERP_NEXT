@@ -263,8 +263,15 @@ def capture_step(profile: Profile, hash_: str, label: str, item: dict, *, human:
 # (`left`: a `vna_failures` outcome). Steps without the mark — all of them before 22.12.2026 — were carried out.
 
 def last_screen_hash(steps: list[dict]) -> str | None:
-    """The last ERP screen S2VNA confirmed — the very one the agent expects `release` to name."""
+    """The last ERP screen S2VNA confirmed: a series goes on with it."""
     return next((s["args"]["screen_hash"] for s in reversed(steps) if s["op"] == "apply_screen" and not s.get("left")), None)
+
+
+def released_screen_hash(steps: list[dict]) -> str | None:
+    """The screen `release` names: the agent refuses one it did not put on last. None (always accepted) — no screen of ERP,
+    or the last one failed on the instrument and nobody knows whether the agent keeps it as put on."""
+    last = next((s for s in reversed(steps) if s["op"] == "apply_screen" and s.get("left") != failures.UNSENT), None)
+    return None if last is None or last.get("left") else last["args"]["screen_hash"]
 
 
 def last_screen(steps: list[dict]) -> Screen | None:
