@@ -8,7 +8,7 @@
 import { connectorFace, connectorFaceUnits, topFeature, wireColorKnown, type TopFeature } from "./connectorArt";
 import { connectorTopView } from "./connectorTopView";
 import { twistedPairSvg } from "./twistArt";
-import { etkCutEnds, etkDrawHarness, etkDrawLabelPrint, etkFigure, etkMarkText, etkTubePieces, etkWireColor, type CutEndKind, type EtkHousing, type EtkTopologyData } from "./etkDraw";
+import { etkCutEnds, etkDrawHarness, etkDrawLabelPrint, etkDrawnFigure, etkMarkText, etkTubePieces, etkWireColor, type CutEndKind, type EtkHousing, type EtkTopologyData } from "./etkDraw";
 import { etkConnectorShown } from "./etkEndLetter";
 import { formatMinutes, type EtkPfGroup } from "./etkRoute";
 import type { WireBlankEnd } from "./harness/WireBlankCatalog";
@@ -623,7 +623,8 @@ export function etkPfArt({ group, operations, inputs = [], document, pins = {}, 
   const coaxArt = coaxPfArt(group, operations, config, obj(document));
   if (coaxArt) return { main: { svg: coaxArt }, layers: "" };
   const kinds = operations.map((operation) => kindOf(operation, source(operation)));
-  const figures = operations.map((operation) => etkFigure(operation));
+  // Без отметок о пробелах карты: красная строка распиновки и список проводов — не миниатюра ПФ.
+  const figures = operations.map((operation) => etkDrawnFigure(operation));
   // Изделие — схема жгута целиком.
   let main: PfMain | null = null;
   if (group.final) {
