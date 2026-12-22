@@ -2,7 +2,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ReceivingPage } from "./ReceivingPage";
 import { WarehousePage } from "./WarehousePage";
-import type { ReceivingLine, UpdProposal, WarehouseReceiptScan } from "./api";
+import { identityApi, warehouseApi, type ReceivingLine, type ScanAgentInfo, type UpdProposal, type WarehouseReceiptScan } from "./api";
+import { forgetPersonalViews } from "./personalViews";
+import { forgetScanDevice } from "./ScanAgent";
 import { expectedBanner, reassignRow, rowQuantity, sumQuantities } from "./receivingByUpdLogic";
 
 const base: ReceivingLine = {
@@ -67,7 +69,7 @@ function mockApi(handlers: Record<string, (call: Call) => Response | undefined> 
 }
 
 beforeEach(() => { localStorage.setItem("erp-table:receiving-v3", JSON.stringify({ hidden: [], sort: null, preset: "" })); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); forgetPersonalViews(); forgetScanDevice(); });
 
 async function scanInReceiving() {
   render(<ReceivingPage />);
@@ -88,6 +90,10 @@ it("a recognised УПД opens its supplier's delivery pre-filled: matched lines 
   expect(screen.getByLabelText("По УПД: PH-3 · Разъём PH")).toHaveValue(6);
   expect(screen.getByLabelText("Пришло: KK-7 · Клемма KK")).not.toBeChecked();
   expect(screen.getByLabelText("По УПД: KK-7 · Клемма KK")).toHaveValue(null);
+  // Факт — видимым числом: столько же, сколько по УПД.
+  expect(screen.getByLabelText("Факт: PH-3 · Разъём PH")).toHaveValue(6);
+  expect(screen.getByText("как в УПД")).toBeInTheDocument();
+  expect(screen.getByText("недовоз −4 шт → дозавоз")).toBeInTheDocument();
   expect(screen.getByText("по счёту")).toBeInTheDocument();
   expect(screen.getByText("по артикулу")).toBeInTheDocument();
   expect(screen.getByLabelText("УПД №")).toHaveValue("771");
@@ -98,7 +104,7 @@ it("a recognised УПД opens its supplier's delivery pre-filled: matched lines 
   const asked = calls.find((call) => call.path === "/api/receiving/upd/proposal");
   expect(asked?.body?.recognised).toEqual(scan.recognised);
   expect((asked?.body?.lines as unknown[]).length).toBe(3);
-  expect(screen.getByRole("button", { name: "Провести поставку (2 поз.)" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Принять 2 поз." })).toBeEnabled();
 });
 
 it("unticked lines stay out, a changed quantity goes, the scan and its header go with «Провести поставку»", async () => {
@@ -113,10 +119,10 @@ it("unticked lines stay out, a changed quantity goes, the scan and its header go
   fireEvent.change(screen.getByLabelText("Факт: XH-2P · Разъём XH"), { target: { value: "9" } });
   fireEvent.change(screen.getByLabelText("Место для всех"), { target: { value: "1F4" } });
   // ГРН-23.11: категория у каждой отмеченной позиции, без подстановки по умолчанию.
-  fireEvent.click(screen.getByRole("button", { name: "Провести поставку (1 поз.)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
   expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(false);
-  fireEvent.change(within(screen.getByRole("region", { name: "Категория: XH-2P · Разъём XH" })).getByLabelText("Категория ГРН"), { target: { value: "PPM" } });
-  fireEvent.click(screen.getByRole("button", { name: "Провести поставку (1 поз.)" }));
+  fireEvent.change(screen.getByLabelText("Категория ГРН: XH-2P · Разъём XH"), { target: { value: "PPM" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
 
   await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
   const sent = calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!;
@@ -173,6 +179,86 @@ it("«Склад → Поставка»: a scanned УПД awaited in «Приё�
   fireEvent.click(screen.getByRole("button", { name: "Принять в Приёмке" }));
   const window = await screen.findByRole("dialog", { name: "Принять по УПД" });
   expect(within(window).getByLabelText("По УПД: PH-3 · Разъём PH")).toHaveValue(6);
+});
+
+// --- сканер ---------------------------------------------------------------------------------------------------
+
+const SCANNER_PC: ScanAgentInfo = { id: "m-1", pc: "СКЛАД", scanners: [{ id: "s-1", name: "Pantum" }], version: "2.2.0", live: true };
+const OFFICE_PC: ScanAgentInfo = { id: "m-2", pc: "ОФИС", scanners: [{ id: "s-9", name: "Canon" }], version: "2.2.0", live: true };
+async function openScanStep(agents: ScanAgentInfo[] | null, chosen?: { agent_id: string; scanner_id: string }) {
+  const calls = mockApi({ "POST /api/receiving/upd/scan-jobs": () => json({ id: "j9", status: "failed", error: "Нет бумаги" }) });
+  vi.spyOn(identityApi, "uiSettings").mockResolvedValue({ views: chosen ? { "scan.device": chosen } : {} });
+  vi.spyOn(identityApi, "saveUiSetting").mockResolvedValue(undefined as never);
+  const listing = vi.spyOn(warehouseApi, "scanAgents");
+  if (agents) listing.mockResolvedValue({ agents }); else listing.mockRejectedValue(new Error("offline"));
+  render(<ReceivingPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Принять по УПД" }));
+  const window = within(await screen.findByRole("dialog", { name: "Принять по УПД" }));
+  await waitFor(() => expect(window.queryByText("Проверяем сканеры…")).toBeNull());
+  return { window, calls };
+}
+const jobs = (calls: Call[]) => calls.filter((call) => call.path === "/api/receiving/upd/scan-jobs");
+
+it("exactly one scanner online and none chosen: «Сканировать» uses it at once, the line names it", async () => {
+  const { window, calls } = await openScanStep([SCANNER_PC]);
+  const scanKey = window.getByRole("button", { name: "Сканировать" });
+  expect(scanKey).toBeEnabled();
+  expect(scanKey).toHaveClass("primary");
+  expect(window.getByTestId("scan-device")).toHaveTextContent("Сканер: Pantum · СКЛАД — единственный на связи");
+  expect(window.queryByRole("button", { name: "Выбрать сканер…" })).toBeNull();
+  expect(window.queryByText(/Сканировать нельзя/)).toBeNull();
+  fireEvent.click(scanKey);
+  await waitFor(() => expect(jobs(calls)).toHaveLength(1)); // без окна выбора
+  expect(jobs(calls)[0].body).toEqual({ agent_id: "m-1", target_scanner: "s-1" });
+  expect(screen.queryByRole("dialog", { name: "Выбор сканера" })).toBeNull();
+});
+
+it("two scanners online, none chosen: «Выбрать сканер…» is the main key, «Сканировать» is off with the reason; the choice turns it on", async () => {
+  const { window, calls } = await openScanStep([SCANNER_PC, OFFICE_PC]);
+  const scanKey = window.getByRole("button", { name: "Сканировать" });
+  expect(scanKey).toBeDisabled();
+  expect(scanKey).toHaveAccessibleDescription("Сканировать нельзя: сканер не выбран");
+  expect(window.getByRole("button", { name: "Файл…" })).toHaveClass("secondary");
+  const choose = window.getByRole("button", { name: "Выбрать сканер…" });
+  expect(choose).toHaveClass("primary");
+  fireEvent.click(choose);
+  fireEvent.click(await screen.findByRole("button", { name: "Pantum · СКЛАД" }));
+  expect(jobs(calls)).toHaveLength(0); // выбор сам ничего не сканирует
+
+  await waitFor(() => expect(window.getByRole("button", { name: "Сканировать" })).toBeEnabled());
+  expect(window.getByRole("button", { name: "Сканировать" })).toHaveClass("primary");
+  expect(window.queryByRole("button", { name: "Выбрать сканер…" })).toBeNull();
+  fireEvent.click(window.getByRole("button", { name: "Сканировать" }));
+  await waitFor(() => expect(jobs(calls)).toHaveLength(1));
+  expect(jobs(calls)[0].body).toEqual({ agent_id: "m-1", target_scanner: "s-1" });
+});
+
+it("no scanner in the network: «Файл…» is the main key and the setup guide is still one press away", async () => {
+  const { window, calls } = await openScanStep([]);
+  expect(window.getByRole("button", { name: "Сканировать" })).toBeDisabled();
+  expect(window.getByText(/Сканировать нельзя: сканеров в сети нет/)).toBeInTheDocument();
+  expect(window.getByRole("button", { name: "Файл…" })).toHaveClass("primary");
+  expect(window.queryByRole("button", { name: "Выбрать сканер…" })).toBeNull();
+  vi.spyOn(warehouseApi, "scanAgentInstallToken").mockRejectedValue(new Error("нет"));
+  fireEvent.click(window.getByRole("button", { name: "Как подключить сканер" }));
+  expect(await screen.findByRole("dialog", { name: "Установка сканера" })).toBeInTheDocument();
+  expect(jobs(calls)).toHaveLength(0); // ссылка только показывает, как подключить
+});
+
+it("the scanner list did not load: the reason says so, a file still works", async () => {
+  const { window } = await openScanStep(null);
+  expect(window.getByRole("button", { name: "Сканировать" })).toHaveAccessibleDescription(/^Сканировать нельзя: список сканеров недоступен — проверьте связь с ERP/);
+  expect(window.getByRole("button", { name: "Сканировать" })).toBeDisabled();
+  expect(window.getByRole("button", { name: "Файл…" })).toHaveClass("primary");
+  expect(window.getByRole("button", { name: "Как подключить сканер" })).toBeEnabled();
+});
+
+it("a chosen scanner: «Сканировать» is the main key, as before", async () => {
+  const { window } = await openScanStep([SCANNER_PC], { agent_id: "m-1", scanner_id: "s-1" });
+  expect(window.getByRole("button", { name: "Сканировать" })).toBeEnabled();
+  expect(window.getByRole("button", { name: "Сканировать" })).toHaveClass("primary");
+  expect(window.getByRole("button", { name: "Файл…" })).toHaveClass("secondary");
+  expect(window.queryByText(/Сканировать нельзя/)).toBeNull();
 });
 
 // --- logic ----------------------------------------------------------------------------------------------------

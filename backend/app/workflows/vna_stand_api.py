@@ -400,6 +400,15 @@ def _symmetric(adapter: Adapter) -> bool:
     return len(adapter.faces) == 2 and adapter.faces[0] == adapter.faces[1]
 
 
+def declared_orientation(uow, snapshot: dict) -> dict[str, bool]:
+    """{instrument_id: reversed} of the declared links that only the declaration can orient (`_symmetric`): which of its two like
+    ends is toward the port — and so which one the ledger counts (10.7). The plan of a КБ or an own assembly cannot know it."""
+    declared = {one.instrument_id: one.reversed for links in selectable_links(snapshot).values() for one in links}
+    registry = RfRepository(uow.session)
+    faces = {i: [face_of(p) for p in registry.get(UUID(i)).interfaces] for i in declared}
+    return {i: turned for i, turned in declared.items() if len(faces[i]) == 2 and faces[i][0] == faces[i][1]}
+
+
 def judge_port(side: PortSide, adapters: dict[str, Adapter], top_hz: float, today: date,
                other: dict[str, int]) -> PortResult:
     """`vna_stand.combine_port`, keeping the DECLARED orientation of a symmetric link (parity rerun 22.12.2026: the КБ

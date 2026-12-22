@@ -226,6 +226,16 @@ def test_a_pair_that_cannot_be_split_refuses_the_sweep_in_words(env):
     assert item["refusal"]["message"].startswith("Пару нельзя разделить: |S21 − S12| = 0,1"), item["refusal"]
     with env["sessions"]() as session:
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow)) == 0
+    # The refusal itself sends the operator to the joint («Пересоберите пару»): the pair measured again was assembled anew, and
+    # every one of its four ends has worked twice.
+    assert "Пересоберите пару" in item["refusal"]["message"]
+    ends = [("СИ.050", "A"), ("СИ.050", "B"), ("СИ.051", "A"), ("СИ.051", "B")]
+    assert mating_totals(env, {"СИ.050": pair.a, "СИ.051": pair.b}) == dict.fromkeys(ends, 1)
+    measure(env, state(env), pair.target)
+    env["stub"].drive()
+    again = state(env)["session"]["items"][-1]
+    assert again["id"] != item["id"] and again["refusal"]["code"] == "pair_split"
+    assert mating_totals(env, {"СИ.050": pair.a, "СИ.051": pair.b}) == dict.fromkeys(ends, 2)
 
 
 def test_a_lost_pair_is_repeated_only_with_the_same_partner(env):

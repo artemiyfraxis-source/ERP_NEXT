@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Приёмка — макет</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/grn.css">
+<link rel="stylesheet" href="../../../frontend/src/TdIssuesPanel.css">
+<style>
+/* --- каркас макета --- */
+body { margin: 0; background: var(--background); }
+.mk { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: 100vh; }
+.mk-side { border-right: 1px solid var(--border); background: var(--card); padding: 20px; font-size: 14px; }
+.mk-side b { display: block; font-size: 18px; letter-spacing: .08em; margin-bottom: 20px; }
+.mk-side span { display: block; padding: 6px 8px; border-radius: 6px; }
+.mk-side .on { background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--primary); font-weight: 600; }
+.mk-main { padding: 28px 34px; min-width: 0; }
+@media (max-width: 1024px) { .mk { grid-template-columns: minmax(0, 1fr); } .mk-side { display: none; } .mk-main { padding: 16px; } }
+.mk-tbl { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--card); }
+.mk-tbl th { background: var(--table-head); color: var(--table-head-fg); font-size: 12px; text-align: left; padding: 6px 12px; white-space: nowrap; }
+.mk-tbl td { padding: 5px 12px; border-top: 1px solid var(--border); white-space: nowrap; }
+.mk-tbl td.name { white-space: normal; font-weight: 600; min-width: 200px; }
+.mk-tbl .num { text-align: right; font-variant-numeric: tabular-nums; }
+.mk-tbl tr.grp td { background: var(--accent); font-weight: 600; }
+.mk-tbl .fill { width: 99%; }
+.mk-frame { border: 1px solid var(--border); border-radius: 10px; overflow: auto; }
+.mk-tools { display: flex; gap: 8px; margin: 0 0 10px; align-items: center; flex-wrap: wrap; } .mk-tools input { flex: 1; min-width: 180px; } .page-head, .page-actions { flex-wrap: wrap; }
+
+/* --- предложение: receiving.css --- */
+.rcv-expected { padding: 8px 14px; margin-bottom: 12px; }
+.rcv-expected-head { display: flex; align-items: baseline; gap: 12px; }
+.rcv-expected-head h2 { margin: 0; padding: 0; font-size: 15px; font-weight: 600; }
+.rcv-expected ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.rcv-expected li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px 16px; min-height: 34px; border-top: 1px solid var(--border); font-size: 13px; }
+.rcv-expected li > .txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rcv-expected .when { font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+.rcv-expected .acts { display: inline-flex; gap: 6px; }
+@media (min-width: 1800px) { .rcv-expected ul { display: grid; grid-template-columns: 1fr 1fr; column-gap: 40px; } }
+@media (max-width: 720px) { .rcv-expected li { grid-template-columns: minmax(0, 1fr); padding: 8px 0; } .rcv-expected li > .txt { white-space: normal; } }
+
+.page-window > .panel.rcv-win { display: flex; flex-direction: column; max-height: var(--pw-max-h); padding: 0; border: 0; }
+.rcv-head { display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
+.rcv-head h2 { margin: 0; padding: 0; font-size: 16px; font-weight: 600; }
+.rcv-sub { color: var(--muted-foreground); font-size: 13px; }
+.rcv-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px 18px; }
+.rcv-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--border); }
+.rcv-foot .note { margin: 0 auto 0 0; font-size: 13px; color: var(--muted-foreground); }
+.rcv-foot .note + * { margin-left: 8px; }
+.rcv-foot .note b { color: var(--foreground); font-variant-numeric: tabular-nums; }
+.rcv-warn { color: var(--tone-warn); } .rcv-bad { color: var(--tone-danger); } .rcv-ok { color: var(--tone-ok); }
+.rcv-common { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.2fr) minmax(0, .7fr); gap: 8px 12px; align-items: end; margin-bottom: 10px; }
+.rcv-file { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+@media (max-width: 1100px) { .rcv-common { grid-template-columns: repeat(2, minmax(0, 1fr)); } .rcv-common > :first-child { grid-column: 1 / -1; } }
+.rcv-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rcv-table th { position: sticky; top: -12px; z-index: 1; padding: 6px; background: var(--table-head); color: var(--table-head-fg); font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; }
+.rcv-table td { padding: 3px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.rcv-table td.name { width: 99%; min-width: 150px; font-weight: 600; }
+.rcv-table td :is(input:not([type=checkbox]), select) { padding: 3px 7px; font-size: 13px; }
+.rcv-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.page-window[data-size="table"] .rcv-table td.num input { width: 84px; min-width: 0; text-align: right; }
+.rcv-table input.auto { color: var(--muted-foreground); }
+.rcv-table input.place { width: 76px; }
+.rcv-table td.cat { white-space: nowrap; } .rcv-table td.cat select { width: 150px; }
+.rcv-table td.mark { min-width: 96px; white-space: normal; color: var(--muted-foreground); font-size: 12px; }
+.rcv-table td.mark.rcv-warn { color: var(--tone-warn); font-weight: 600; }
+.rcv-table td.dev select { width: 120px; }
+.rcv-table td.dev .defect { display: flex; align-items: center; gap: 4px; margin-top: 3px; color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
+.page-window[data-size="table"] .rcv-table td.dev .defect input { width: 64px; text-align: right; }
+.rcv-table .field-error { display: block; color: var(--tone-danger); font-size: 12px; }
+.rcv-table [aria-invalid] { border-color: var(--tone-danger); }
+.rcv-table tr.off td:not(:first-child) { opacity: .5; }
+.rcv-table tr.sub td { padding: 0 6px 8px 40px; background: var(--panel-soft); }
+.rcv-more { padding: 0 8px; height: 28px; min-width: 28px; }
+@media (max-width: 1500px) { .rcv-table.upd td.cat select { width: 112px; } .rcv-table.upd td.dev select { width: 100px; } }
+@media (max-width: 1100px) { .rcv-table :is(td, th) { padding-left: 4px; padding-right: 4px; } .rcv-table td.cat select, .rcv-table.upd td.cat select { width: 82px; } .rcv-table td.dev select { width: 84px; } .rcv-table td.name { min-width: 120px; } .rcv-table td.mark { min-width: 76px; } .page-window[data-size="table"] .rcv-table td.num input { width: 62px; } .rcv-table input.place { width: 54px; } .rcv-table th { white-space: normal; } }
+@media (max-width: 720px) {
+  .rcv-table thead { display: none; } .rcv-table, .rcv-table tbody { display: block; }
+  .rcv-table tr { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .rcv-table td { display: grid; gap: 2px; border: 0; padding: 0; text-align: left !important; }
+  .rcv-table td[data-label]::before { content: attr(data-label); color: var(--muted-foreground); font-size: 12px; }
+  .rcv-table td.pick { position: absolute; } .rcv-table td.name { grid-column: 1 / -1; padding-left: 32px; }
+  .rcv-table td :is(input:not([type=checkbox]), select) { width: 100% !important; height: 40px; }
+  .rcv-table td.cat { grid-template-columns: 1fr auto; } .rcv-table td.cat::before { grid-column: 1 / -1; } .rcv-more { height: 40px; }
+  .rcv-foot .note { flex: 1 0 100%; } .rcv-foot button { flex: 1; min-height: 40px; }
+}
+.rcv-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 16px; align-items: start; }
+.rcv-facts .grn-fields { display: contents; }
+.rcv-facts .w2 { grid-column: span 2; } .rcv-facts .w4 { grid-column: 1 / -1; }
+@media (max-width: 1100px) { .rcv-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .rcv-facts { grid-template-columns: minmax(0, 1fr); } .rcv-facts .w2 { grid-column: auto; } }
+.rcv-sec { margin: 0 0 8px; font-size: 14px; font-weight: 600; } .rcv-sec:not(:first-child) { margin-top: 16px; }
+.rcv-hint { font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+.rcv-checks { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; } .rcv-checks label { display: inline-flex; align-items: center; gap: 8px; color: var(--foreground); font-size: 13px; font-weight: 400; } .rcv-checks input { width: auto; }
+.rcv-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 12px; font-size: 13px; }
+.rcv-fold { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 10px; } .rcv-fold summary { cursor: pointer; font-size: 14px; font-weight: 600; } .rcv-fold summary span { font-weight: 400; color: var(--muted-foreground); font-size: 13px; }
+.rcv-place { display: inline-flex; gap: 6px; align-items: center; } .rcv-place input { width: 84px; }
+.rcv-dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 16px; margin: 0 0 16px; font-size: 13px; } .rcv-dl dt { color: var(--muted-foreground); font-size: 12px; } .rcv-dl dd { margin: 0; font-weight: 600; } @media (max-width: 640px) { .rcv-dl { grid-template-columns: 1fr 1fr; } }
+</style></head>
+<body><div class="mk"><aside class="mk-side"><b>FRAXIS</b><span>Главная</span><span class="on">Приёмка</span><span>Склад</span><span>Комплектация и выдача</span><span>Приёмка с производства</span></aside><main class="mk-main" id="main"></main></div><div id="win"></div>
+<script>
+const st = new URLSearchParams(location.search).get("state") || "list";
+const chip = (t, tone) => `<span class="status-chip" data-tone="${tone}">${t}</span>`;
+const N = [
+ ["Корпус Micro-Fit 3.0, 8 конт., розетка", "PO-115", 300, "шт"], ["Терминал Micro-Fit 3.0, 20–24 AWG", "PO-115", 3000, "шт"], ["Провод ПВАМ 0,5 красный", "PO-115", 150, "м"],
+ ["Трубка термоусаживаемая клеевая 4,8/1,6 чёрная", "PO-115", 20, "м"], ["Вилка кабельная 2РМДТ27КПН24Ш5В1В с патрубком", "PO-116", 12, "шт"], ["Провод ПуГВ 1×2,5 жёлто-зелёный", "PO-116", 100, "м"],
+ ["Корпус DTM 12 конт., розетка, ключ A", "PO-116", 40, "шт"], ["Клемма JST XH 2,54 мм, 4 pin, розетка", "PO-116", 200, "шт"], ["Разъём SMA вилка под RG-316", "PO-117", 60, "шт"],
+ ["Кабель RG-316, бухта", "PO-117", 100, "м"], ["Наконечник НШВИ 0,5-8 белый", "PO-117", 1000, "шт"], ["Стяжка нейлоновая 200×3,6, чёрная", "PO-117", 500, "шт"], ["Провод ПВАМ 1,5 белый", "PO-118", 250, "м"], ["Флюс-гель ФТС, 10 мл", "PO-118", 6, "шт"]];
+/* ---- страница ---- */
+const E = [["ООО «Электро-Сервис»", "PO-115, PO-116, PO-117, PO-118", 14, "ждём 22.12 – 09.01"], ["ООО «ЧипДип»", "PO-002", 1, "ждём 25.12"], ["ООО «Кабельторг»", "PO-119", 3, "ждём 26.12"], ["АО «Разъём»", "PO-121, PO-123", 6, "ждём 28.12"]];
+const expected = () => `<section class="panel rcv-expected"><div class="rcv-expected-head"><h2>Ожидаются</h2><span class="rcv-sub">9 поставщиков</span><button class="link-button">Показать ещё 5</button></div><ul>${E.map(e => `<li><span class="txt"><strong>${e[0]}</strong> · ${e[2]} поз. · ${e[1]}</span><span class="when">${e[3]}</span><span class="acts"><button class="secondary small">По УПД</button><button class="secondary small">Принять поставку</button></span></li>`).join("")}</ul></section>`;
+const chips = (on) => `<div class="calendar-chips queue-chips">${["Все", "В пути · 24", "Ожидание · 2", "Карантин · 1", "Принято, не разложено", "На складе", "Возврат", "Архив ВК"].map(c => `<button class="calendar-chip${c.startsWith(on) ? " active" : ""}">${c}</button>`).join("")}</div>`;
+const tools = `<div class="mk-tools"><input placeholder="Поиск: наименование, поставщик, № заказа…"><button class="secondary">Фильтры</button><label class="inline-select">Группировать <select><option>по заказу</option></select></label><button class="secondary">Колонки</button><button class="secondary">Excel</button></div>`;
+const list = () => `<div class="mk-frame"><table class="mk-tbl"><thead><tr><th></th><th>Наименование</th><th>Ожид. дата</th><th class="num">Заказано</th><th>Статус</th><th>УПД</th><th>ГРН</th><th>Качество</th><th class="fill"></th></tr></thead><tbody>
+<tr class="grp"><td colspan="9">☐ Заказ PO-002 · ООО «ЧипДип» · 2</td></tr>
+<tr><td>☐</td><td class="name">Разъём Molex Micro-Fit 3.0, 12 pin</td><td>25.12.2026</td><td class="num">40 шт</td><td>${chip("В пути", "info")}</td><td>—</td><td>—</td><td>—</td><td></td></tr>
+<tr><td>☐</td><td class="name">Клемма JST XH 2,54 мм, 4 pin, розетка</td><td>22.12.2026</td><td class="num">120 шт</td><td>${chip("Принято", "success")}</td><td>УПД-4402 от 21.12.2026</td><td>PPM.26.000002</td><td>${chip("Годен", "success")}</td><td></td></tr>
+<tr class="grp"><td colspan="9">☐ Заказ PO-001 · ООО «Кабельторг» · 2</td></tr>
+<tr><td>☐</td><td class="name">Провод МГТФ 0,35 мм² белый</td><td>22.12.2026</td><td class="num">200 м</td><td>${chip("Принято", "success")}</td><td>УПД-2609 от 21.12.2026</td><td>PPM.26.000001</td><td>${chip("Годен", "success")}</td><td></td></tr>
+<tr><td>☐</td><td class="name">Провод НВ-4 0,5 мм² красный</td><td>22.12.2026</td><td class="num">150 м</td><td>${chip("Принято", "success")}</td><td>УПД-0918 от 21.12.2026</td><td>PPM.26.000003</td><td>${chip("Годен, недостача 2 м", "warning")}</td><td></td></tr>
+</tbody></table></div><p class="page-sub">Показано 5 из 5</p>`;
+const toplace = () => `<div class="mk-frame"><table class="mk-tbl"><thead><tr><th></th><th>Наименование</th><th>ГРН</th><th class="num">Факт</th><th>Склад</th><th>УПД</th><th>Качество</th><th>Место</th><th class="fill"></th></tr></thead><tbody>
+<tr class="grp"><td colspan="9">☐ Заказ PO-116 · ООО «Электро-Сервис» · 4</td></tr>
+${[[4, "PPM.26.000011", "", ""], [5, "PPM.26.000012", "1F5", "На полке 1F свободен 1F7 — <button class='link-button'>подставить</button>"], [6, "PPM.26.000013", "", ""], [7, "PPM.26.000014", "", ""]].map(([i, g, v, h]) => `<tr><td>☐</td><td class="name">${N[i][0]}</td><td>${g}</td><td class="num">${N[i][2]} ${N[i][3]}</td><td>ЦАР</td><td>УПД-771 от 22.12.2026</td><td>${chip("Годен", "success")}</td><td><span class="rcv-place"><input placeholder="1F4" value="${v}"><button class="${v ? "primary" : "secondary"} small" ${v ? "" : "disabled"}>Разложить</button></span>${h ? `<div class="rcv-hint">${h}</div>` : ""}</td><td></td></tr>`).join("")}
+</tbody></table></div><p class="page-sub">Показано 4 из 4 · Enter в поле «Место» — разложить и перейти к следующей</p>`;
+const page = (on, body, exp = true) => `<section class="page"><header class="page-head"><h1>Приёмка</h1><div class="page-actions" style="flex-wrap:wrap"><button class="primary">Принять по УПД</button> <button class="secondary">Возврат поставщику</button> <button class="secondary">Обновить</button></div></header>${exp ? expected() : ""}${chips(on)}${body}</section>`;
+/* ---- окна ---- */
+const win = (size, inner) => `<div class="dialog-overlay"><div class="page-window" data-size="${size}" role="dialog">${inner}</div></div>`;
+const head = (t, sub = "", right = "") => `<header class="rcv-head"><h2>${t}</h2><span class="rcv-sub">${sub}</span>${right}<button class="td-x" aria-label="Закрыть окно">×</button></header>`;
+const cats = ["PPM · Закупные производственные материалы", "GOS · Хозяйственные материалы"];
+const sel = (v, all) => `<select>${v ? `<option>${v}</option>` : `<option>${all || "выберите"}</option>`}</select>`;
+function delivery(kind) {
+  const err = kind === "error", part = kind === "partial", upd = kind === "upd", done = kind === "done";
+  const all = err || kind === "fresh" ? "" : cats[0];
+  const D = part ? { 1: { d: 3000, f: 2940, m: "недостача 60 шт" }, 2: { d: 100, f: 100, fa: 1, m: "недовоз 50 м → дозавоз" }, 6: { off: 1 }, 8: { d: 60, f: 60, dev: 3, m: "как в заказе" }, 13: { d: 6, f: 6, cat: 1, m: "как в заказе" } } : {};
+  const src = upd ? N.slice(0, 5) : N;
+  const rows = src.map((n, i) => { const r = D[i] || {}; const d = r.d ?? n[2], f = r.f ?? d; const auto = !r.f || r.fa; const mark = r.m || (upd ? (i === 3 ? "недовоз 5 м → дозавоз" : "как в УПД") : "как в заказе"); const warn = /недо/.test(mark); const dd = upd && i === 3 ? 15 : d; const ff = upd && i === 3 ? 15 : f; const off = r.off || (upd && i === 4);
+    return `<tr class="${off ? "off" : ""}"><td class="pick"><input type="checkbox" ${off ? "" : "checked"}></td><td class="name">${n[0]}</td><td data-label="Заказ">${n[1]}</td><td class="num" data-label="Ждём">${n[2]} ${n[3]}</td>${upd ? `<td data-label="Нашли">${off ? "<span class='muted'>нет в УПД</span>" : chip(i === 2 ? "по названию" : "по артикулу", i === 2 ? "info" : "success")}</td>` : ""}
+    <td class="num" data-label="По УПД"><input class="${r.d || upd ? "" : "auto"}" value="${dd}" ${off ? "disabled" : ""}></td><td class="num" data-label="Факт"><input class="${auto ? "auto" : ""}" value="${ff}" ${off ? "disabled" : ""}></td><td class="mark${warn && !off ? " rcv-warn" : ""}" data-label="Сверка">${off ? "не пришло" : mark}</td>
+    <td class="cat" data-label="Категория">${`<select ${err ? "aria-invalid='true'" : ""} ${off ? "disabled" : ""}><option>${r.cat ? cats[1] : all ? "как для всех · PPM" : "выберите"}</option></select>`} <button class="secondary small rcv-more" title="Проект, срок годности">⋯</button>${err ? "<small class='field-error'>выберите категорию</small>" : ""}</td>
+    <td data-label="Место"><input class="place" placeholder="${part || upd ? "1F4" : ""}"></td><td class="dev" data-label="Отклонение"><select><option>${r.dev ? "Брак" : "—"}</option></select>${r.dev ? `<span class='defect'>брак <input value='3'> шт</span>` : ""}</td></tr>${r.cat ? `<tr class="sub"><td colspan="11"><div class="grn-fields"><label>Назначение / подразделение *<input value="Участок пайки"></label><label class="check-field"><input type="checkbox">Срок годности обязателен</label></div></td></tr>` : ""}`; }).join("");
+  const note = err ? `<span class="rcv-bad">Не проведено: выберите категорию у 14 позиций</span>` : part ? `Факт как в заказе у <b>10</b> · как в УПД у <b>1</b> · <span class="rcv-warn">расхождение у <b>2</b></span> · <span class="rcv-warn">отклонение у <b>1</b></span>` : upd ? `Факт как в УПД у <b>4</b> · <span class="rcv-warn">расхождение у <b>1</b></span>` : `Факт как в заказе у <b>14</b>`;
+  const first = upd ? `<label>Поставщик по УПД<input readonly value="ООО «Электро-Сервис»"></label>` : `<div class="rcv-file"><label>Документ УПД<input placeholder="Файл или ссылка"></label><button class="secondary">Файл PDF/фото</button></div>`;
+  return win("table", `<div class="panel rcv-win">${head("Поставка: ООО «Электро-Сервис»", upd ? "ЦАР · счёт СЧ-45 от 01.12.2026 · заказ PO-115" : "ЦАР · ждём 22.12.2026 – 09.01.2027")}
+  <div class="rcv-body"><div class="rcv-common">${first}<label>УПД №<input value="${part || upd ? "771" : ""}"></label><label>Дата УПД<input value="${part || upd ? "22.12.2026" : ""}" placeholder="дд.мм.гггг"></label><label>Категория для всех<select><option>${all || "Выберите категорию"}</option></select></label><label>Место для всех<input placeholder="1F4" value="${part || upd ? "1F4" : ""}"></label></div>
+  ${upd ? `<p class="upd-match-note">Скан УПД: <a href="#">открыть</a> · найдено в ожидании: <b>4</b> из 5 строк УПД · <span class="rcv-warn">без пары: 1</span></p>` : ""}
+  <table class="rcv-table${upd ? " upd" : ""}"><thead><tr><th></th><th>Наименование</th><th>Заказ</th><th class="num">Ждём</th>${upd ? "<th>Нашли</th>" : ""}<th class="num">По УПД</th><th class="num">Факт</th><th>Сверка</th><th>Категория</th><th>Место</th><th>Отклонение</th></tr></thead><tbody>${rows}</tbody></table>
+  ${upd ? `<section class="upd-rows"><h3>Строки УПД</h3><table class="delivery-table"><thead><tr><th>№</th><th>Наименование в УПД</th><th>Кол-во</th><th>Позиция приёмки</th></tr></thead><tbody><tr class="upd-row-free"><td class="num">5</td><td class="name">Кабель ZZ-9</td><td class="num">2 шт</td><td><select><option>нет в ожидании — «Склад → Поставка»</option></select></td></tr></tbody></table></section>` : ""}</div>
+  <footer class="rcv-foot"><p class="note">${note}</p><button class="secondary">Отмена</button><button class="primary">Принять ${part ? 13 : upd ? 4 : 14} поз.</button></footer></div>`);
+}
+const f = (l, v = "", c = "", h = "") => `<label class="${c}">${l}<input value="${v}">${h ? `<span class="rcv-hint">${h}</span>` : ""}</label>`;
+function inspect(kind) {
+  const q = kind === "quarantine";
+  return win("table", `<div class="panel rcv-win">${head(q ? "Разъём SMA вилка под RG-316" : "Разъём Molex Micro-Fit 3.0, 12 pin", q ? "SM-20261222-09 · ООО «Электро-Сервис» · заказано 60 шт · ЦАР" : "SM-20261222-04 · ООО «ЧипДип» · заказано 40 шт · ЦАР", chip(q ? "Карантин" : "В пути", q ? "warning" : "info"))}
+  <div class="rcv-body">${q ? `<div class="rcv-verdict">${chip("Не годен: брак 3 шт", "danger")}<span>Рекламация РК-20261220-01 · акт ВК-20261220-04</span><span class="muted">УПД-771 от 20.12.2026</span></div>` : ""}
+  <h3 class="rcv-sec">Что пришло</h3><div class="rcv-facts">${f("Количество по УПД, шт", q ? 60 : 40, "", q ? "как при прошлом контроле" : "как в заказе")}${f("Факт, шт", q ? 60 : 40, "", q ? "как при прошлом контроле" : "как в заказе")}<label>Категория ГРН *<select><option>${q ? cats[0] : "Выберите категорию"}</option></select></label>${f("Партия поставщика", q ? "SMA-0902" : "")}${f("Срок годности")}<label class="check-field"><input type="checkbox">Срок годности обязателен</label></div>
+  <h3 class="rcv-sec">Документы</h3><div class="rcv-facts"><div class="rcv-file"><label>Документ УПД/М-15<input placeholder="Файл или ссылка"></label><button class="secondary">Файл</button></div>${f("№ УПД/М-15", q ? "УПД-771" : "")}${f("Дата УПД/М-15", q ? "20.12.2026" : "")}<div class="rcv-file"><label>Документ качества *<input placeholder="Файл или ссылка"></label><button class="secondary">Файл</button></div></div>
+  <h3 class="rcv-sec">Несоответствия и решение</h3><div class="rcv-facts"><div class="rcv-checks w2"><label><input type="checkbox" ${q ? "checked" : ""}>Механическое повреждение / брак</label><label><input type="checkbox">Не тот товар (несоответствие счету)</label></div>${q ? f("Кол-во брака, шт", 3) : ""}<label>Решение<select><option>Ещё не принято</option></select></label><label>Решение о качестве<select><option>По результатам ВК</option></select></label>${f("Описание несоответствия", q ? "Погнут центральный контакт" : "", "w2")}${f("Примечание", "", "w2")}</div>
+  <details class="rcv-fold"><summary>Паспорт и масса <span>изготовитель, страна, № документа качества, масса 1 / 10 / 100 шт, историческая приёмка${q ? " · заполнено 4" : ""}</span></summary></details></div>
+  <footer class="rcv-foot"><button class="secondary">+ партия</button><p class="note">${q ? `<span class="rcv-warn">Брак 3 шт из 60</span>` : `Факт как в заказе`}</p><button class="secondary">Отмена</button><button class="primary">${q ? "Провести контроль · 60 шт" : "Принять 40 шт"}</button></footer></div>`);
+}
+const card = () => win("table", `<div class="panel rcv-win">${head("Провод НВ-4 0,5 мм² красный", "SM-20261222-02 · ООО «Кабельторг» · заказано 150 м · ЦАР", chip("Принято", "success"))}
+  <div class="rcv-body"><div class="rcv-verdict">${chip("Годен, недостача 2 м", "warning")}<span>Рекламация РК-20261222-01</span><span class="rcv-warn">Нет документа по качеству</span></div>
+  <dl class="rcv-dl"><div><dt>ГРН</dt><dd>PPM.26.000003</dd></div><div><dt>По УПД</dt><dd>150 м</dd></div><div><dt>Факт</dt><dd>148 м</dd></div><div><dt>УПД</dt><dd>УПД-0918 от 21.12.2026</dd></div></dl>
+  <h3 class="rcv-sec">Место на складе</h3><div class="rcv-place"><input placeholder="1F4" value="1F"><span class="rcv-hint">На полке 1F первый свободный № — 7. <button class="link-button">Подставить 1F7</button></span></div>
+  <h3 class="rcv-sec">Акты</h3><button class="secondary small">Акт входного контроля № ВК-20261222-02</button> <button class="secondary small">Рекламация № РК-20261222-01</button></div>
+  <footer class="rcv-foot"><button class="secondary">Разукомплектовать на пакеты</button><button class="secondary">Провести новый ВК</button><p class="note"></p><button class="secondary">Отмена</button><button class="primary">Передать на склад</button></footer></div>`);
+const ret = () => win("table", `<div class="panel rcv-win">${head("Возврат поставщику", "отметьте, что уходит; один акт — одна позиция, причина общая")}
+  <div class="rcv-body"><div class="mk-tools"><input placeholder="Поиск: наименование, поставщик, ГРН"></div><table class="rcv-table"><thead><tr><th></th><th>Наименование</th><th>Поставщик</th><th>ГРН</th><th>Склад</th><th class="num">Есть</th><th class="num">Вернуть</th></tr></thead><tbody>
+  ${[["Провод МГТФ 0,35 мм² белый", "ООО «Кабельторг»", "PPM.26.000001", "ЦАР", "80 м", ""], ["Клемма JST XH 2,54 мм, 4 pin, розетка", "ООО «ЧипДип»", "PPM.26.000002", "ЦАР", "20 шт", "20"], ["Термоусадочная трубка 3:1, 6 мм, чёрная", "ООО «Электро-Сервис»", "PPM.26.000004", "не разложена", "60 м", ""], ["Провод НВ-4 0,5 мм² красный", "ООО «Кабельторг»", "PPM.26.000003", "ЦАР", "148 м", ""]].map(r => `<tr><td class="pick"><input type="checkbox" ${r[5] ? "checked" : ""}></td><td class="name">${r[0]}</td><td data-label="Поставщик">${r[1]}</td><td data-label="ГРН">${r[2]}</td><td data-label="Склад">${r[3]}</td><td class="num" data-label="Есть">${r[4]}</td><td class="num" data-label="Вернуть">${r[5] ? `<input value="${r[5]}">` : ""}</td></tr>`).join("")}</tbody></table>
+  <h3 class="rcv-sec">Причина и заказ</h3><div class="rcv-facts"><label class="w2">Причина *<select><option>Механическое повреждение / брак</option></select></label>${f("№ претензии", "П-17")}${f("Комментарий")}<div class="rcv-checks w4"><label><input type="radio" name="m">Ждём замену — строка снова «В пути»</label><label><input type="radio" name="m" checked>Заказ закрыт — «Возврат»</label></div></div></div>
+  <footer class="rcv-foot"><p class="note">Списание со склада: <b>20 шт</b></p><button class="secondary">Отмена</button><button class="primary danger">Вернуть 1 поз.</button></footer></div>`);
+const ask = () => `<div class="dialog-overlay"><div class="page-window" data-size="confirm"><div class="panel confirm-panel"><h2>Закрыть без сохранения?</h2><p>Введённое пропадёт.</p><div class="form-actions"><button class="secondary danger">Закрыть без сохранения</button><button class="primary">Остаться</button></div></div></div></div>`;
+const M = document.getElementById("main"), Wn = document.getElementById("win");
+M.innerHTML = st === "toplace" ? page("Принято", toplace()) : st === "empty" ? page("Карантин", `<div class="mk-frame"><table class="mk-tbl"><thead><tr><th>Наименование</th><th>Статус</th><th>УПД</th><th>ГРН</th><th>Качество</th></tr></thead><tbody><tr><td colspan="5" class="muted">В карантине ничего нет.</td></tr></tbody></table></div>`) : st === "failed" ? page("Все", `<div class="error-banner" role="alert">Нет связи с ERP — очередь не загрузилась. <button class="secondary small">Повторить</button></div>`, false) : page("Все", list());
+Wn.innerHTML = { delivery: () => delivery("fresh"), partial: () => delivery("partial"), upd: () => delivery("upd"), error: () => delivery("error"), inspect: () => inspect(), quarantine: () => inspect("quarantine"), card, return: ret, dirty: () => delivery("partial") + ask() }[st]?.() ?? "";
+</script></body></html>
