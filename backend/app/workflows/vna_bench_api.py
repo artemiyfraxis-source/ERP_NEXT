@@ -2110,7 +2110,7 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
     was a connection all the same (`_book_refused`).
     `disconnects`: whatever is on the cables comes off — the ACM of a calibration, the measure of a check, another adapter on
     a port."""
-    leaving = False
+    leaving, version, start = False, 0, 0
     with _refusals():
         with factory() as uow:
             _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
@@ -2122,7 +2122,7 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
                 row = _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
                 repository = VnaSessionRepository(uow.session)
                 repository.lock(row)
-                lost, over, start = None, False, len(row.steps)
+                lost, over, version, start = None, False, row.version, len(row.steps)
                 if row.state == "recovery_required" and not recovery:
                     lost = _lost_connection(uow, row)
                     if automatic and lost is not None:
@@ -2156,18 +2156,15 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
                 uow.commit()
                 return state
         except Exception as refusal:   # refused, whatever it was: nothing has been queued
-            code, worn = getattr(refusal, "code", ""), None
+            code = getattr(refusal, "code", "")
             if press is not None and code in OFF_THE_CABLES:
-                with _after_a_refusal(session_id, "the wear is not known"):
-                    worn = _refused_wear(factory, session_id, press, again or _never)
+                with _after_a_refusal(session_id, "the wear is not on record"):
+                    _book_refused(factory, session_id, press, again or _never, version, start, now)
             if leaving and code == "chain_changed":
-                _leave_the_old_chain(factory, session_id, now)
+                _leave_the_old_chain(factory, session_id, press, again or _never, now)
             if again is not None or disconnects:
                 with _after_a_refusal(session_id, "kit fixtures not taken off"):
                     _nothing_is_mounted(factory, session_id, again or _never)
-            if worn is not None:
-                with _after_a_refusal(session_id, "the wear is not on record"):
-                    _book_refused(factory, session_id, press, worn, now)
             raise
 
 
@@ -2190,10 +2187,11 @@ def _never(_row, _item) -> bool:
     return False   # an ACM, the measure of a check, another adapter: not the object that was on the cables
 
 
-def _leave_the_old_chain(factory, session_id, now) -> None:
+def _leave_the_old_chain(factory, session_id, press: _Press | None, again, now) -> None:
     """A new start after a failed step was refused because the adapters have changed («замените переход на порту»): the failed
     step ran through the old ones, so it is over for good — «Повторить» would correct the sweep by an adapter that is no
-    longer on the port — and a lost sweep stays counted, else the plan would go on showing the adapter it used up (#1580)."""
+    longer on the port — and a lost sweep stays counted, else the plan would go on showing the adapter it used up (#1580).
+    The press was about that very connection: the mark of `_book_refused`, or pressed again it would be counted once more."""
     with factory() as uow:
         repository = VnaSessionRepository(uow.session)
         row = repository.get(session_id)
@@ -2201,6 +2199,8 @@ def _leave_the_old_chain(factory, session_id, now) -> None:
         if row.state != "recovery_required" or not bench.leavable(row):
             return   # somebody else has acted meanwhile
         if (lost := _lost_connection(uow, row)) is not None:
+            if press is not None and _on_record(uow, row, again):
+                row.snapshot = {**row.snapshot, REFUSED_BOOKED: press.subject}
             _count_connection(uow, row, lost, now)
         repository.leave(row, now)
         uow.commit()
@@ -3136,36 +3136,35 @@ OFF_THE_CABLES = {
     "calibration_expired", "profile_changed", "other_calibration", "control_failed", "no_band", "awaiting_controller"}
 
 
-def _refused_wear(factory, session_id, press: _Press, again) -> list[dict] | None:
-    """The ends of the cables the refused press has worn: what the accepted one would have counted, by the same functions. Read
-    before anything of this request is written. None — the object is on record already, by its lost or pending connection."""
-    with factory() as uow:
-        row = VnaSessionRepository(uow.session).get(session_id)
-        if row.purpose != "bench" or row.snapshot.get("source") == "arinst":
-            return None
-        known = _pending_connection(row) or _lost_connection(uow, row)
-        if known is not None and not _is_over(row, known) and _inheritable(known.item) and again(row, known.item):
-            return None
-        planes = [_plane_end(cable) for cable in row.snapshot["cables"]]
-        return [dict(**plane, delta=1, kind="measurement") for entry in press.matings(uow, row)
-                if (plane := dict(instrument_id=entry["instrument_id"], end=entry["end"])) in planes]
+def _on_record(uow, row, again) -> bool:
+    """Is the object of this press, through the very same adapters, on record already — by its lost or its pending connection?"""
+    known = _pending_connection(row) or _lost_connection(uow, row)
+    return known is not None and not _is_over(row, known) and _inheritable(known.item) and again(row, known.item)
 
 
-def _book_refused(factory, session_id, press: _Press, worn: list[dict], now) -> None:
-    """Counted at once, in a write of its own, and once for the same object until something is accepted. What could not be written is
-    named in the audit, to be entered by hand."""
+def _book_refused(factory, session_id, press: _Press, again, version: int, start: int, now) -> None:
+    """The ends of the cables the refused press has worn: what the accepted one would have counted, by the same functions. A write of
+    its own, before any other of this refusal, and once for the same object until something is accepted. `version`, `start` — the
+    session at the refusal and its next step. What could not be written is named in the audit, to be entered by hand."""
+    worn = []
     try:
         with factory() as uow:
-            repository = VnaSessionRepository(uow.session)
-            row = repository.get(session_id)
-            repository.lock(row)   # two tabs, a request sent again: the second one reads the mark of the first
-            if row.snapshot.get(REFUSED_BOOKED) == press.subject:
+            row = VnaSessionRepository(uow.session).hold(session_id)   # two tabs, a request sent again: one after the other
+            if (row.purpose != "bench" or row.snapshot.get("source") == "arinst" or row.snapshot.get(REFUSED_BOOKED) == press.subject
+                    or _on_record(uow, row, again)):
                 return
+            accepted = row.version != version   # something, since the refusal
+            if accepted and any(s["op"] == "capture" and again(row, s.get("item") or {}) for s in row.steps[start:]):
+                return   # this very object: its sweep counts the joint
+            planes = [_plane_end(cable) for cable in row.snapshot["cables"]]
+            worn = [dict(**plane, delta=1, kind="measurement") for entry in press.matings(uow, row)
+                    if (plane := dict(instrument_id=entry["instrument_id"], end=entry["end"])) in planes]
             if worn:   # a piece on a fixture that stands already wears neither cable; pressed again it still does not
                 _count(uow, f"vna-refused-{uuid4()}", worn, row, now)
-            row.snapshot = {**row.snapshot, REFUSED_BOOKED: press.subject}
+            if not accepted:
+                row.snapshot = {**row.snapshot, REFUSED_BOOKED: press.subject}
             uow.commit()
-    except (*JUDGE_ERRORS, SessionConflict, SQLAlchemyError) as error:
+    except (*JUDGE_ERRORS, SQLAlchemyError) as error:
         with factory() as uow:
             _name_uncounted(uow, VnaSessionRepository(uow.session).get(session_id), f"refused: {press.subject}", worn, error, now)
             uow.commit()
@@ -5156,7 +5155,7 @@ def next_connection(session_id: UUID, item_id: str, payload: ChainInput, princip
         if not rows:
             raise Refusal("stale", "Первое подключение ещё не оценено")
         last, head = rows[-1], {k: v for k, v in run.items() if k != "first_step"}
-        restarted = last.result.get("calibration", {}).get("check_id") != str(row.calibration_check_id)
+        restarted = _restarted(row, last)
         if run["kind"] == "instrument":
             if rows[0].verdict != "border" or len(rows) >= bench.REPEATS:
                 raise Refusal("stale", "Повтор не нужен: решение уже окончательное")
@@ -5208,13 +5207,20 @@ def next_connection(session_id: UUID, item_id: str, payload: ChainInput, princip
         steps.append(bench.capture_step(_profile(row), hash_, label, meta, human=False, deembed=holding))
         repository.append(row, steps, now, error="")
     return _act(factory, session_id, principal, now, action, again=lambda _row, item: item.get("run_id") == item_id,
-                press=_Press(f"run {item_id}", lambda _uow, row: _next_connection_matings(row, item_id)))
+                press=_Press(f"run {item_id}", lambda uow, row: _next_connection_matings(uow, row, item_id)))
 
 
-def _next_connection_matings(row, item_id: str) -> list[dict]:
+def _restarted(row, last) -> bool:
+    """One calibration per decision: after a new one the series begins again with connection 1."""
+    return last.result.get("calibration", {}).get("check_id") != str(row.calibration_check_id)
+
+
+def _next_connection_matings(uow, row, item_id: str) -> list[dict]:
     """«Дальше»: the adapters have stayed on the cables since the first connection of the series, the object alone was turned."""
     run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] in ITEMS), None)
-    return [] if run is None else _capture_entries(row, {**run, "target": "dut", "connection_no": 2})[1]
+    rows = VnaSessionRepository(uow.session).items(row.id, item_id)
+    number = 2 if rows and not _restarted(row, rows[-1]) else 1
+    return [] if run is None else _capture_entries(row, {**run, "target": "dut", "connection_no": number})[1]
 
 
 def _last_group(rows):

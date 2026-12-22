@@ -298,6 +298,8 @@ EXPECTED = {
     # a repeat connection — `next_connection`, `_recheck_adapters`
     "repeat.kb_controller": ("awaiting_controller",
         "Перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак» (СТО п. 12.4)"),
+    "repeat.kb_controller_anew": ("awaiting_controller",
+        "Перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак» (СТО п. 12.4)"),
     "repeat.kb_final": ("stale", "Повтор не нужен: решение уже окончательное"),
     "repeat.no_first": ("stale", "Первое подключение ещё не оценено"),
     "repeat.own_expired": ("adapter_uncharacterized",
@@ -453,7 +455,8 @@ WEAR = {
     "kb.file_replaced": (1, 1), "kb.norm_changed": (1, 1), "kb.unbounded": (1, 1),
     "measures.band": (1, 0), "measures.fixture_first": (1, 0), "measures.not_ff": (1, 1), "measures.profile": (1, 1),
     "press.adapter": (1, 1), "press.chain": (1, 1), "press.mates": (1, 1), "press.no_band": (1, 1), "press.pair": (1, 1),
-    "repeat.kb_controller": (0, 1), "repeat.own_expired": (1, 1), "repeat.own_file": (1, 1),
+    # its adapter stays on port 1 between the connections of a series; after a new calibration the series begins again
+    "repeat.kb_controller": (0, 1), "repeat.kb_controller_anew": (1, 1), "repeat.own_expired": (1, 1), "repeat.own_file": (1, 1),
 }
 
 
@@ -1028,10 +1031,15 @@ def test_the_repeats_of_a_kb_and_a_lost_sweep(env, monkeypatch):  # noqa: F811
     _legacy_border_assembly(env)
     says("repeat.kb_controller", sent(env, f"/items/{item['id']}/connections"))
     says("gate.kb_controller", pressed(env, target))
+
+    def calibrate_anew():
+        view = state(env)
+        post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+        env["stub"].drive()
+    calibrate_anew()
+    says("repeat.kb_controller_anew", sent(env, f"/items/{item['id']}/connections"))
     env["stub"].errors["prepare"] = env["stub"].errors["acm_calibrate"] = "ВАЦ не ответил"
-    view = state(env)
-    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
-    env["stub"].drive()
+    calibrate_anew()
     says("retry.calibration", sent(env, "/retry"))
 
 

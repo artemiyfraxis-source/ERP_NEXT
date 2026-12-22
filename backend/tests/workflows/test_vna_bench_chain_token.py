@@ -522,7 +522,8 @@ def test_an_assembly_refused_for_its_adapter_was_connected_through_it(bench):  #
 @pytest.mark.parametrize("number", ["FRX.M.1", None])
 def test_a_lost_sweep_that_used_the_adapter_up_is_one_joint_for_the_refused_press(bench, number):  # noqa: F811
     """The sweep hangs on the last mating of the adapter; pressed again with the old plan — «замените переход». The lost connection is
-    counted for good, and the refused press was about the very same one; an assembly without a number may be the next of the batch."""
+    counted for good, and the refused press was about the very same one, however often it is pressed; an assembly without a number may
+    be the next of the batch."""
     y, target, ends = UUID(bench["adapters"]["Y"]), {**TARGET, "factory_number": number}, [bench["ids"][k] for k in ("cable1", "cable2")]
     _sma_mm(bench, "ВО.055")   # the plan takes it instead
     worn_to(bench, y, 499)
@@ -532,8 +533,9 @@ def test_a_lost_sweep_that_used_the_adapter_up_is_one_joint_for_the_refused_pres
     bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
     bench["stub"].drive()
     del bench["stub"].errors["capture"]
-    assert press(bench, target, token, expect=409)["detail"]["code"] == "chain_changed"
-    assert [matings(bench, cable) - count for cable, count in zip(ends, start)] == ([1, 1] if number else [2, 2])
+    for _ in range(2):   # the window reads the session again after a refusal, not the plan: it can be pressed again as it is
+        assert press(bench, target, token, expect=409)["detail"]["code"] == "chain_changed"
+        assert [matings(bench, cable) - count for cable, count in zip(ends, start)] == ([1, 1] if number else [2, 2])
     assert matings(bench, y) == 499 + 2   # both its ends, for the lost connection
 
 
