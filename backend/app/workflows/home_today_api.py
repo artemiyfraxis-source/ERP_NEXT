@@ -18,7 +18,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
-from functools import cache
 import logging
 from typing import Annotated, Any
 
@@ -593,7 +592,7 @@ def _procurement(request: Request, session: Session, principal: Principal, today
 
 
 def _shop(request: Request, uow, principal: Principal, now: datetime, today: date,
-          facts: Callable[[], project_kitset.KitsetFacts | None]) -> list[dict]:
+          facts: Callable[[], project_kitset.KitsetFacts | None], missed: Callable[[str], None]) -> list[dict]:
     """Дела мастера: «Цех сейчас» его участка (`shop_today`: просрочено, стоит, простои, отдано участку), ПФ без
     исполнителя (`unassigned_pf` — счёт «Сроков проектов») и брак без решения (колонка «Брак — решение» доски ОТК)."""
     body = shop_today(principal, now, today, lambda: nullcontext(uow), techcards_uow_factory(request),
@@ -664,7 +663,7 @@ def _shop(request: Request, uow, principal: Principal, now: datetime, today: dat
         row("shop_late", "Просрочено", OVERDUE, "Разобрать", late,
             count=len(body["overdue"]["operations"]) + len(body["overdue"]["tasks"])),
         row("shop_idle", "Простой", IDLES, "К простою", stopped(idle)),
-        row("shop_unassigned", "Назначить исполнителя", PROJECTS, "Назначить", _unassigned(uow, body["site"], site_of, today, facts),
+        row("shop_unassigned", UNASSIGNED_ROW, PROJECTS, "Назначить", _unassigned(uow, body["site"], site_of, today, facts, missed),
             params={"view": "plan"}),
         row("shop_defects", "Решить по браку", DECISIONS, "Решить", _defects(uow, principal, now, None if body["can_switch"] else lambda task: on_site(task, body["site"], site_of)),
             params={}, all_section="quality" if _see(principal, "quality") else "production"),
@@ -690,10 +689,14 @@ def _kit_requests(request: Request, projects: set[str]) -> dict[str, Any]:
             and item.status is not FulfillmentStatus.CANCELLED}
 
 
+UNASSIGNED_ROW = "Назначить исполнителя"
+
+
 def _unassigned(uow, site: str, site_of: dict, today: date,
-                facts: Callable[[], project_kitset.KitsetFacts | None]) -> list[dict]:
+                facts: Callable[[], project_kitset.KitsetFacts | None], missed: Callable[[str], None]) -> list[dict]:
     """Проекты участка, где есть ПФ с операцией без исполнителя: сколько ПФ и ближайший срок этих заданий. Проект — из
-    тех, что держат «Сроки проектов» (`shown_projects`): в закрытом или отгруженном назначать некому и незачем."""
+    тех, что держат «Сроки проектов» (`shown_projects`): в закрытом или отгруженном назначать некому и незачем. Факты
+    проектов (техкарты, комплектация, отгрузка) не прочитались — нет только этой строки (`missed`), а не всего «Цеха»."""
     running = [task for task in uow.production.with_status(ProductionStatus.RUNNING) if not task.handed_to]
     if not running:
         return []
@@ -704,7 +707,12 @@ def _unassigned(uow, site: str, site_of: dict, today: date,
     for task in running:
         if on_site(task, site, site_of) and unassigned_pf([task], made, grouped):
             waiting.setdefault(normalize_project_number(task.project), []).append(task)
-    found = facts() if waiting else None
+    try:
+        found = facts() if waiting else None
+    except Exception:
+        logger.exception("Главная: «%s» — факты проектов не прочитаны", UNASSIGNED_ROW)
+        missed(UNASSIGNED_ROW)
+        return []
     if found is not None:
         shown = shown_projects(waiting, found)
         waiting = {project: tasks for project, tasks in waiting.items() if project in shown}
@@ -790,10 +798,29 @@ def _login_locks(request: Request, now: datetime) -> dict | None:
 # --- Ответ ------------------------------------------------------------------------------------------------------------
 
 
+def _once(read: Callable[[], Any]) -> Callable[[], Any]:
+    """Чтение на один ответ: результат — или ошибку — помнит, неудачное тяжёлое чтение соседние группы не повторяют."""
+    kept: list[tuple[Any, Exception | None]] = []
+
+    def get() -> Any:
+        if not kept:
+            try:
+                kept.append((read(), None))
+            except Exception as error:
+                kept.append((None, error))
+        value, error = kept[0]
+        if error is not None:
+            raise error
+        return value
+
+    return get
+
+
 class _Groups:
     """Строки групп по одной: каждая читает своей единицей работы, поэтому отказ одной (в том числе оборванная
     транзакция PostgreSQL) не роняет соседние — вместо её строк уходит `failed`, экран пишет об этом в самой группе.
-    `sections` — разделы работы, по которым группу относят к человеку (как `section` строки)."""
+    `sections` — разделы работы, по которым группу относят к человеку (как `section` строки); `label` — не посчитана
+    одна эта строка группы, остальные её строки пришли."""
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
@@ -804,9 +831,13 @@ class _Groups:
             found = [row for row in read() if row]
         except Exception:  # любая ошибка модуля — строка его группы, а не отказ всей главной
             logger.exception("Главная: группа «%s» не прочитана", group)
+            self.failed = [item for item in self.failed if item["group"] != group]
             self.failed.append({"group": group, "sections": list(sections)})
         else:
             self.rows += found
+
+    def missed(self, group: str, sections: tuple[str, ...], label: str) -> None:
+        self.failed.append({"group": group, "sections": list(sections), "label": label})
 
     def answer(self, today: date, **extra: Any) -> dict:
         return {"today": today.isoformat(), "rows": self.rows, "failed": self.failed, **extra}
@@ -840,7 +871,7 @@ def today_rows(
         # открывает сама «ОТК» (`instrument_catalog_api.instrument_view_principal`).
         groups.add(G_QC, ("quality", "references"), reading(lambda uow: (
             _qc_boxes(uow) if _see(principal, "production") else None,
-            _instruments(uow.session, today) if _see(principal, "erpref", "quality") else None)))
+            _instruments(uow.session, today))))
     if _may(principal, "receiving"):
         groups.add(G_RECEIVING, ("receiving",), reading(lambda uow: _receiving(uow.session, today)))
     if _may(principal, "fulfillment", "handout"):
@@ -863,8 +894,8 @@ def today_project_rows(
     if principal.service or not _may(principal, *LATER_SECTIONS):
         return groups.answer(today)
     # Набор фактов списка «Проекты» (≈1,2 с на проде) — один на ответ: его берут и «Цех», и «Проекты», и «Техкарты».
-    facts = cache(lambda: _kitset_facts(request))
-    planned = cache(lambda: _plan_projects(request, facts(), today))
+    facts = _once(lambda: _kitset_facts(request))
+    planned = _once(lambda: _plan_projects(request, facts(), today))
     if _may(principal, "procurement"):
         def buying() -> list[dict]:
             with production_read_uow_factory(request)() as uow:
@@ -873,7 +904,7 @@ def today_project_rows(
     if _may(principal, "production"):
         def shop() -> list[dict]:
             with production_read_uow_factory(request)() as uow:
-                return _shop(request, uow, principal, now, today, facts)
+                return _shop(request, uow, principal, now, today, facts, lambda label: groups.missed(G_SHOP, ("production",), label))
         groups.add(G_SHOP, ("production",), shop)
     if _may(principal, "projects"):
         groups.add(G_PROJECTS, ("projects", "prodplan"), lambda: _projects(principal, planned()[0], today))
