@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import type { EtkRoute } from "./api";
-import { etkEndText } from "./etkEndLetter";
 import type { PfArt } from "./etkPfArt";
 import { etkPfComponentInputs, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, formatDuration, formatTimeTotal, opNumber, timeNotSet,
   type EtkPfGroup, type EtkPfOperation } from "./etkRoute";
@@ -641,7 +640,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const own = blockClassName?.(context);
     const time = pfMinutes(node.unitMinutes, node.unknownOperations);
     const select = () => { if (picked !== node.key) setPicked(node.key); };
-    return <section key={node.key} {...blockProps?.(context)} data-pf={node.key} aria-label={`${label} · ${etkEndText(node.name)}`} aria-current={active === node.key ? "step" : undefined}
+    return <section key={node.key} {...blockProps?.(context)} data-pf={node.key} aria-label={`${label} · ${node.name}`} aria-current={active === node.key ? "step" : undefined}
       className={`pfs-block${node.kit ? " kit" : ""}${node.final ? " final" : ""}${compact ? " pfs-compact" : ""}${picked === node.key ? " picked" : ""}${isMine ? " mine" : ""}${progress?.[node.key] ? ` st-${progress[node.key].state}` : ""}${state}${own ? ` ${own}` : ""}`}
       style={{ left: rect?.x ?? 0, top: rect?.y ?? 0, width: scheme.metrics.width }}
       onClick={() => { onBlockClick?.(node.key, context); select(); }}
@@ -651,14 +650,14 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       {isMine && <span className="pfs-mine-tag">ваше задание</span>}
       <div className="pfs-bh">
         <button type="button" className="pfs-btitle" aria-expanded={picked === node.key}
-          title={`${label} · ${etkEndText(node.name)}${picked === node.key ? (onPick ? " — щелчок: открыть первую операцию" : "") : " — щелчок: связи и карточка ПФ"}`}
+          title={`${label} · ${node.name}${picked === node.key ? (onPick ? " — щелчок: открыть первую операцию" : "") : " — щелчок: связи и карточка ПФ"}`}
           onClick={(event) => {
             event.stopPropagation();
             onBlockClick?.(node.key, context);
             // Выбранный (или открытый) блок — щелчок по заголовку открывает его первую операцию.
             if ((picked === node.key || active === node.key) && onPick && node.ops.length) { setPicked(node.key); onPick(node.ops[0]); } else select();
           }}>
-          <span className="pfs-bno">{label}</span><span className="pfs-bname">{etkEndText(node.name)}</span>
+          <span className="pfs-bno">{label}</span><span className="pfs-bname">{node.name}</span>
         </button>
         {compact ? (node.perProduct !== 1 && !node.final && !node.kit && <b className="pfs-bper" title={node.perText}>{times(node.perProduct)}</b>)
           : <span className="pfs-btime" title="Время на изделие">{time}</span>}
@@ -716,7 +715,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const hasSketch = Boolean(sketch && (sketch.main || sketch.layers));
     return <div ref={pop} className="pfs-pop" role="group" aria-label={`Карточка ${label}`} style={{ left, top, width }}
       onClick={(event) => event.stopPropagation()}>
-      <div className="pfs-pop-head"><h4><span className="pfs-bno">{label}</span> {etkEndText(node.name)}</h4>
+      <div className="pfs-pop-head"><h4><span className="pfs-bno">{label}</span> {node.name}</h4>
         <button type="button" className="pfs-pop-x" aria-label="Закрыть карточку ПФ" onClick={() => setPicked(null)}>×</button></div>
       {(node.kit || node.final || node.perText) && <div className="pfs-pop-sub">
         {[node.kit ? "комплект" : "", node.final ? "изделие" : "", !node.final ? node.perText : ""].filter(Boolean).join(" · ")}</div>}
@@ -735,7 +734,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
         {operations.map(({ position, operation }) => opLine(operation, position, node.key, true))}</ol>}
       <div className="pfs-pop-foot">
         <span>{pfMinutes(node.unitMinutes, node.unknownOperations)}{timeNotSet(node.unitMinutes, node.unknownOperations) ? "" : " на изделие"}</span>
-        {next.length > 0 && <span>→ {next.map((item) => `ПФ ${item.number} «${etkEndText(item.name)}»`).join(", ")}</span>}
+        {next.length > 0 && <span>→ {next.map((item) => `ПФ ${item.number} «${item.name}»`).join(", ")}</span>}
       </div>
       {output && output.qty && <div className="pfs-pop-out" aria-label={`Выход ${label}`} title={output.title || undefined}>
         Выход: <b className="num">{output.qty}</b> на тираж</div>}

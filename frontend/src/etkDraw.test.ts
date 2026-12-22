@@ -100,7 +100,7 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
         ],
       }, times: { operation_seconds: "4", setup_seconds: "3600" },
     });
-    expect(params.sides.map((side) => side.title)).toEqual(["Сторона А", "Сторона Б"]);
+    expect(params.sides.map((side) => side.title)).toEqual(["Сторона А", "Сторона В"]);
     expect(find(params.sides[0].items)).toEqual({
       "Терминал": "SSHL-002T-P0.2", "Аппликатор": "A4", "Высота обжима": "0,44–0,48 мм", "Отрыв": "≥ 5 Н", "Зачистка": "1,7 мм" });
     expect(find(params.sides[1].items)).toMatchObject({ "Терминал": "SXH-001T", "Аппликатор": "A2", "Отрыв": "9,8–39,2 Н", "Зачистка": "2,5 мм" });
@@ -126,14 +126,14 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
     const a = op("A", { a: true, lenA: "", b: false, lenB: "", coreA: "3–4" });
     expect(a.sides.map((side) => [side.title, find(side.items)])).toEqual([["Сторона А", { "Зачистка жил": "3–4 мм" }]]);
     const b = op("B", { a: false, lenA: "", b: true, lenB: "", coreB: "3–4" });
-    expect(b.sides.map((side) => [side.title, find(side.items)])).toEqual([["Сторона Б", { "Зачистка жил": "3–4 мм" }]]);
+    expect(b.sides.map((side) => [side.title, find(side.items)])).toEqual([["Сторона В", { "Зачистка жил": "3–4 мм" }]]);
   });
 
   it("one-side crimp: side В has only the strip length, a free end without strip has no column", () => {
     const fields = { applicator: "A19", strip: { a: true, b: true, lenA: "1,2", lenB: "3" },
       crimpEnds: [{ ends: ["A"], art: "SSH-003T-P0.2-H", wire: "W", section: "28 AWG", applicator: "A19", crimpHeight: "0,43 – 0,47", pullForce: "", strip: "1,2" }] };
     const params = etkParams({ type: "cutWireCrimp", code: "CUT_WIRE+1crimp", side: "A", fields });
-    expect(params.sides.map((side) => side.title)).toEqual(["Сторона А", "Сторона Б"]);
+    expect(params.sides.map((side) => side.title)).toEqual(["Сторона А", "Сторона В"]);
     expect(params.sides[1].items).toEqual([["Зачистка", "3 мм"]]);
     expect(find(params.sides[0].items)).toMatchObject({ "Высота обжима": "0,43–0,47 мм", "Отрыв": "нет в карте" });
     const bare = etkParams({ type: "cutWireCrimp", code: "CUT_WIRE+1crimp", side: "A", fields: { ...fields, strip: { a: true, b: false, lenA: "1,2", lenB: "" } } });
@@ -413,7 +413,7 @@ describe("etkDraw* sketches", () => {
     } });
     expect(drawn.match(/<svg/g)).toHaveLength(1);
     expect(drawn).toContain("А — MMCX");
-    expect(drawn).toContain("Б — N");
+    expect(drawn).toContain("В — N");
     expect(drawn).toContain('data-part="break"');
     expect(drawn).toContain('>10</text>');
     expect(drawn).toContain('>9</text>');
@@ -587,7 +587,7 @@ describe("coax operation sketches (796К.2 КБ1, owner 15.10: «эскизов 
     expect(pin).toContain("Сторона А · MMCX-Male RG316");
     expect(pin).toContain("Центральный контакт: припаять на жилу"); // пол в данных не задан — контакт нейтральный
     expect(pin).toContain("L1 = 1,8 мм · L2 = 4,5 мм · L3 = 10 мм");
-    expect(etkFigure({ type: "coaxHousing", fields: { coaxEnd: { ...end, side: "В", connector: "N-111L" } } })).toContain("Сторона Б · N-111L");
+    expect(etkFigure({ type: "coaxHousing", fields: { coaxEnd: { ...end, side: "В", connector: "N-111L" } } })).toContain("Сторона В · N-111L");
     const parts = { kind: "tube", name: "ТУТ 5/2,5мм, черная", count: 2, cable: "RG316", length: "20" };
     expect(etkFigure({ type: "coaxInsTut", fields: { coaxParts: parts } })).toContain("Надеть: ТУТ 5/2,5мм, черная × 2");
     expect(etkFigure({ type: "coaxHeat", fields: { coaxParts: parts } })).toContain("Усадить: ТУТ 5/2,5мм, черная × 2");
@@ -677,7 +677,7 @@ describe("FAKRA cut parameters and strip sketches", () => {
     const operation = { type: "coaxCut", fields: { coax: end, coaxB: { ...end, l1: "1,7", l2: "6,4", l3: "11,6" } } };
     const before = JSON.stringify(operation), drawing = etkDrawCoax(operation);
     expect(drawing).not.toContain("Размеров разделки нет");
-    for (const label of ["А —", "Б —"])
+    for (const label of ["А —", "В —"])
       expect(drawing).toContain(label);
     for (const label of ["12,7 ±0,4", "7,6 ±0,4", "3 ±0,2", "13,3 ±0,4", "8,1 ±0,4", "1,7 ±0,2"])
       expect(drawing).toContain(label);
@@ -706,7 +706,7 @@ describe("FAKRA cut parameters and strip sketches", () => {
   });
   it("draws just B for a mixed pair", () => {
     const drawing = etkDrawCoax({ type: "coaxCut", fields: { coaxB: end } });
-    expect(drawing).toContain("Б —");
+    expect(drawing).toContain("В —");
     expect(drawing).not.toContain("А —");
   });
   it("shows the cutter only the cut length, not the finished length or allowances (owner 17.11)", () => {

@@ -6,7 +6,6 @@
 // выносные линии сплошные (ГОСТ 2.303), выносной элемент «А» без выдуманного масштаба (ГОСТ 2.305 п. 8.2), число заглубления —
 // на размерной линии (ГОСТ 2.307). Холст 640 px, подписи не мельче 12.
 import { coaxKindTitle } from "./coaxNames";
-import { ETK_END_A, etkEndLetter } from "./etkEndLetter";
 import { tubeShort } from "./etkPfScheme";
 import {
   BRASS, callouts, coaxFamily, coaxFamilyTitle, coaxGeometryKnown, connectorParts, DIEL, dimension, EDGE, EMPTY_STATE, endGraphics, extensionLine,
@@ -21,7 +20,7 @@ const actionHead = (x: number, y: number, dir: 1 | -1) => `<path d="M${f(x)},${f
 
 /** Название конца в заголовке: «Сторона А — SMA-Male (вилка)»; типа разъёма нет — по артикулу. */
 function endCaption(end: Row): string {
-  const side = etkEndLetter(str(end.side)) || ETK_END_A;
+  const side = ["В", "B"].includes(str(end.side).trim()) ? "В" : "А";
   return `Сторона ${side} — ${coaxKindTitle(end) || str(end.connector || end.article).trim() || "разъём"}`;
 }
 

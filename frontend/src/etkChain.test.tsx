@@ -5,7 +5,6 @@ import { EtkSheet } from "./ProjectEtk";
 import { buildPrintDocumentHtml } from "./print";
 import { etkPrintPages } from "./etkPrint";
 import { etkPfGroups, etkSemiSource } from "./etkRoute";
-import { etkEndText } from "./etkEndLetter";
 import { etkSheetFullMode } from "./test/etkFullMode";
 
 // Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
@@ -49,15 +48,14 @@ it("the input of every operation is the previous result, word for word, on the s
   render(<EtkSheet card={chainCard()} principal={principal} onChange={() => undefined} />);
   const html = buildPrintDocumentHtml("ТК", etkPrintPages(chainCard(), [], {}));
   for (let at = 0; at < CHAIN.length; at += 1) {
-    // Слово в слово, кроме буквы конца: «сторона В» сборщика лист пишет «сторона Б» (etkEndText).
-    expect(screen.getByRole("region", { name: "Результат" }).textContent).toContain(etkEndText(CHAIN[at].result[0][0]));
+    expect(screen.getByRole("region", { name: "Результат" }).textContent).toContain(CHAIN[at].result[0][0]);
     if (at > 0) {
       const input = screen.getByRole("region", { name: "Вход" });
       const [name, norm] = CHAIN[at - 1].result[0];
-      expect(input.textContent).toContain(etkEndText(name));
+      expect(input.textContent).toContain(name);
       expect(within(input).getByText(`${norm} шт`)).toBeInTheDocument();
       expect(within(input).getByText(`с операции 0${at}`)).toBeInTheDocument();
-      expect(html.slice(html.indexOf(`Операция ${at + 1}.`))).toContain(`<td>${etkEndText(name)}</td><td>${norm}</td>`);
+      expect(html.slice(html.indexOf(`Операция ${at + 1}.`))).toContain(`<td>${name}</td><td>${norm}</td>`);
     }
     if (at < CHAIN.length - 1) fireEvent.click(screen.getByRole("button", { name: /^Далее/ }));
   }

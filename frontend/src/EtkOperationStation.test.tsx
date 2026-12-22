@@ -176,7 +176,7 @@ describe("числа этого изделия", () => {
       ],
     });
     const numbers = etkStationNumbers(operation);
-    expect(numbers.rows.find((row) => row.what === "Аппликатор")).toMatchObject({ where: "А и Б", value: "A9" });
+    expect(numbers.rows.find((row) => row.what === "Аппликатор")).toMatchObject({ where: "А и В", value: "A9" });
     expect(numbers.matrix?.columns).toEqual(["Внешний диаметр", "Диаметр жилы"]);
     expect(numbers.matrix?.rows.map((row) => row.name)).toEqual(["ПВАМ 0,35 белый, красный", "ПВАМ 0,5 черный"]);
   });
@@ -418,15 +418,15 @@ describe("второй круг (координатор и ревью #1396)", (
 
   it("B1: одинаковое на А и В сливается, другой вид значения (карта / пробел) — две строки", () => {
     const rows = (core: string) => etkStationNumbers(op("stripCable", { strip: { a: true, b: true, lenA: "20", coreA: "5", lenB: "20", coreB: core } })).rows;
-    expect(rows("5").filter((row) => row.what === "Зачистка жил").map((row) => [row.where, row.kind])).toEqual([["А и Б", "ok"]]);
-    expect(rows("").filter((row) => row.what === "Зачистка жил").map((row) => [row.where, row.kind])).toEqual([["А", "ok"], ["Б", "gap"]]);
+    expect(rows("5").filter((row) => row.what === "Зачистка жил").map((row) => [row.where, row.kind])).toEqual([["А и В", "ok"]]);
+    expect(rows("").filter((row) => row.what === "Зачистка жил").map((row) => [row.where, row.kind])).toEqual([["А", "ok"], ["В", "gap"]]);
   });
 
   it("B1: значение карты и типовое с одним текстом не сливаются ни в одну, ни в другую сторону", () => {
     const row = (where: string, kind: "ok" | "typical") => ({ what: "Жало", where, value: "клин 2 мм", kind, calc: false });
-    expect(etkMergeEnds([row("А", "ok")], [row("Б", "typical")]).map((item) => [item.where, item.kind])).toEqual([["А", "ok"], ["Б", "typical"]]);
-    expect(etkMergeEnds([row("А", "typical")], [row("Б", "ok")]).map((item) => [item.where, item.kind])).toEqual([["А", "typical"], ["Б", "ok"]]);
-    expect(etkMergeEnds([row("А", "typical")], [row("Б", "typical")]).map((item) => [item.where, item.kind])).toEqual([["А и Б", "typical"]]);
+    expect(etkMergeEnds([row("А", "ok")], [row("В", "typical")]).map((item) => [item.where, item.kind])).toEqual([["А", "ok"], ["В", "typical"]]);
+    expect(etkMergeEnds([row("А", "typical")], [row("В", "ok")]).map((item) => [item.where, item.kind])).toEqual([["А", "typical"], ["В", "ok"]]);
+    expect(etkMergeEnds([row("А", "typical")], [row("В", "typical")]).map((item) => [item.where, item.kind])).toEqual([["А и В", "typical"]]);
   });
 
   it("B2: откуда → куда — по проводу, только единственная связь, без артикула колодки — ничего", () => {

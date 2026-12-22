@@ -74,9 +74,9 @@ describe("versioned ETK physical topology", () => {
 
   it("describes branch/splice/cup tubes, quantities, timing and the physical preload end", () => {
     const rows = etkTubePlacementRows(complex());
-    expect(rows[0]).toEqual(["ТТК 3/1 · Трубка", "15", "2", "На ветвь · Участок 8.1, конец Б · Сросток · С1", "До соединения", ""]);
+    expect(rows[0]).toEqual(["ТТК 3/1 · Трубка", "15", "2", "На ветвь · Участок 8.1, конец В · Сросток · С1", "До соединения", ""]);
     expect(rows[1]).toEqual(["ТТК 6/2 · Трубка", "25", "1", "На сросток · С1", "До соединения", "Участок 22.1, конец А · Сросток · С1"]);
-    expect(rows[2]).toEqual(["ТТК 2/1 · Трубка", "8,5", "1", "На чашку · Участок 13.1, конец Б · Контакт разъёма · Х1 · XHP-4, конт. 2", "После соединения", ""]);
+    expect(rows[2]).toEqual(["ТТК 2/1 · Трубка", "8,5", "1", "На чашку · Участок 13.1, конец В · Контакт разъёма · Х1 · XHP-4, конт. 2", "После соединения", ""]);
   });
 
   it("uses physical topology even with stale pinout data, retaining every segment in the diagram", () => {

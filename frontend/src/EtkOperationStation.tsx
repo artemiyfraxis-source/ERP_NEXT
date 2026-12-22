@@ -14,7 +14,6 @@ import {
   ETK_GAP, equipmentLine, etkContactArticle, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinkInfo, etkSolderLayoutNote, etkSolderParts, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
   etkHeadChips, type HeadChipGroup, type NumberRow, type StationNumbers,
 } from "./etkStationData";
-import { etkCardText, etkEndText } from "./etkEndLetter";
 import { SAFETY_HEAD } from "./TcCardEditForm";
 import { etkConnectorName } from "./etkEndpoint";
 import { countLabel } from "./format";
@@ -135,11 +134,11 @@ function StepTolerance({ text }: { text: string }) {
   </span>;
 }
 
-function Steps({ steps, composed, text }: { steps: EtkStep[]; composed: boolean; text: (value: string) => string }) {
+function Steps({ steps, composed }: { steps: EtkStep[]; composed: boolean }) {
   return <section className="etk-st-box">
     <h4>Как делать <span className="etk-st-count">{countLabel(steps.length, ["шаг", "шага", "шагов"])}</span></h4>
     <ol className="etk-st-steps">{steps.map((step, index) => <li key={`${step.number}:${index}`} className={step.note ? "etk-st-calc" : undefined}>
-      <span>{composed ? step.text : text(step.text)}</span>{!composed && step.tolerance && <StepTolerance text={text(step.tolerance)} />}
+      <span>{step.text}</span>{!composed && step.tolerance && <StepTolerance text={step.tolerance} />}
     </li>)}</ol>
   </section>;
 }
@@ -150,7 +149,7 @@ function HeadChips({ groups }: { groups: HeadChipGroup[] }) {
   return <div className="etk-st-chips" aria-label="Числа операции">
     {groups.map((group) => <div key={group.end || "common"} className="etk-st-chip-group" aria-label={group.end ? `Конец ${group.end}` : "Вся операция"}>
       {group.end && <span className="etk-st-chip-end" aria-hidden="true">{group.end}</span>}
-      {group.chips.map((chip, index) => <span key={`${chip.label}:${index}`} className={chip.calc ? "etk-st-chip etk-st-chip-calc" : "etk-st-chip"} title={chip.title || undefined}>
+      {group.chips.map((chip, index) => <span key={`${chip.label}:${index}`} className={chip.gap ? "etk-st-chip etk-st-chip-gap" : chip.calc ? "etk-st-chip etk-st-chip-calc" : "etk-st-chip"} title={chip.title || undefined}>
         <span>{chip.label}</span>
         <b>{chip.value}{chip.typical && <span className="etk-st-typical">типовое</span>}{chip.calc && <span className="etk-st-typical">расчётная</span>}</b>
       </span>)}
@@ -158,7 +157,7 @@ function HeadChips({ groups }: { groups: HeadChipGroup[] }) {
   </div>;
 }
 
-function Checks({ rows, text }: { rows: EtkCheckRow[]; text: (value: string) => string }) {
+function Checks({ rows }: { rows: EtkCheckRow[] }) {
   // Ни у одной проверки нет прибора — пустую колонку «Чем» не показываем (на телефоне она съедала ширину).
   const anyTool = rows.some((row) => row.tool);
   return <section className="etk-st-box">
@@ -169,9 +168,9 @@ function Checks({ rows, text }: { rows: EtkCheckRow[]; text: (value: string) => 
         // Величину проверяют (высота, отрыв, длина), а числа в карте нет — пробел технолога, а не пустая клетка.
         const norm = etkCheckNorm(row);
         return <tr key={`${row.number}:${index}`} className={[row.measured ? "etk-st-measure" : "", row.note ? "etk-st-calc" : ""].filter(Boolean).join(" ") || undefined}>
-          <th scope="row">{row.measured && <span className="etk-st-ctl">Контроль</span>}{text(row.what)}
+          <th scope="row">{row.measured && <span className="etk-st-ctl">Контроль</span>}{row.what}
             {row.kind && !row.measured && <small className="etk-st-kind">{row.kind}</small>}
-            {row.rest && <small className="etk-st-rest" title={text(row.rest)}>{text(row.rest)}</small>}</th>
+            {row.rest && <small className="etk-st-rest" title={row.rest}>{row.rest}</small>}</th>
           {anyTool && <td>{row.tool}</td>}
           <td className={row.measured ? "etk-st-norm" : "etk-st-ref"}>{norm.gap ? <span className="etk-st-gap">{ETK_GAP}</span>
             : norm.warn ? <span className="etk-st-warn">{norm.text}</span> : norm.text}</td>
@@ -198,10 +197,9 @@ function SolderLine({ operation }: { operation: Row }) {
 function CardSteps({ operation }: { operation: Row }) {
   const steps = list(obj(operation.card).steps).filter((step) => str(step.kind).trim() !== "Контроль" && str(step.text).trim());
   if (!steps.length) return null;
-  const text = etkCardText(operation);
   return <EtkFold block="st:Текст карты" className="etk-st-fold" summary={`Текст карты · ${countLabel(steps.length, ["шаг", "шага", "шагов"])}`}>
     <ol className="etk-st-card-steps">{steps.map((step, index) => <li key={`${str(step.number)}:${index}`} value={Number(str(step.number)) || undefined}>
-      <span>{text(str(step.text))}</span>{str(step.tolerance).trim() && <StepTolerance text={text(str(step.tolerance))} />}
+      <span>{str(step.text)}</span>{str(step.tolerance).trim() && <StepTolerance text={str(step.tolerance)} />}
     </li>)}</ol>
   </EtkFold>;
 }
@@ -221,7 +219,7 @@ export function EtkStationTop({ operation, allOps, document, pfArt, sketch, part
   const pins = part === "sketch" ? [] : etkStationPins(operation);
   const groupEnds = part === "sketch" ? [] : etkGroupEnds(operation);
   const connector = etkConnectorName(document, operation);
-  const pinTitle = `Присоединения${connector ? ` ${etkEndText(connector)}` : ""}`;
+  const pinTitle = `Присоединения${connector ? ` ${connector}` : ""}`;
   const picture = part === "links" ? null : figure
     ? <EtkFigureZoom title={`Рисунок операции: ${label}`} svg={figure} />
     : pfArt ? <EtkFigureZoom title={pfArt.title}>{pfArt.node}</EtkFigureZoom> : null;
@@ -230,16 +228,27 @@ export function EtkStationTop({ operation, allOps, document, pfArt, sketch, part
   // Узкое окно (макет 05): числа и присоединения двумя колонками рядом, пока ни у одной таблицы нет лишней колонки («Где»,
   // «Откуда → куда», матрица проводов) — иначе друг под другом.
   const side = hasNumbers && pins.length > 0 && !numbers.matrix && !numbers.rows.some((row) => row.where) && !pins.some((row) => pinLink(row)) && !etkPinsHaveNets(pins);
+  const figureBlock = part !== "links" && (picture || sketch) ? <div className="etk-st-figure">{picture}{sketch}</div> : null;
+  // «Эскиз»: таблица чисел — первой (запасной путь ко всему, чего нет в чипах; на планшете — сразу за свёрнутыми дефектами),
+  // рисунок под ней. «Всё подряд» — прежний порядок: рисунок, числа.
   return <>
-    {part !== "links" && (picture || sketch) && <div className="etk-st-figure">{picture}{sketch}</div>}
+    {part !== "sketch" && figureBlock}
     {(hasNumbers || pins.length > 0) && <div className={side ? "etk-st-pair etk-st-pair-side" : "etk-st-pair"}>
       {hasNumbers && <NumbersTable numbers={numbers} />}
       {pins.length > 0 && <PinsTable rows={pins} link={pinLink} title={pinTitle}
         contact={etkOpKind(operation) === "insert" ? etkContactArticle(document, operation) : ""}
         ambiguous={pinInfo.ambiguous ? str(operation.connector_article).trim() : ""} note={etkSolderLayoutNote(operation)} />}
     </div>}
+    {part === "sketch" && figureBlock}
     {groupEnds.length > 0 && <GroupEndsTable rows={groupEnds} />}
   </>;
+}
+
+/** Есть ли что показать в «Эскизе»: рисунок операции, эскиз ПФ или числа этого изделия. */
+function hasSketch(operation: Row, document: Row | null | undefined, pfArt: EtkStationSlots["pfArt"]): boolean {
+  const numbers = etkStationNumbers(operation);
+  return Boolean(pfArt || numbers.rows.length || numbers.matrix
+    || etkFigure(operation, etkFigBatch(document), etkFigContext(document, operation, etkFigBatch(document))));
 }
 
 /** Блок листа с подписью раздела СТО («Ход», «Эскиз»): заголовок мелко, без рамки — рамки у самих таблиц. */
@@ -268,7 +277,6 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const equipment = equipmentLine(operation);
   const take = takeLine(operation);
   const chips = etkHeadChips(operation);
-  const text = etkCardText(operation);
   const links = <EtkStationTop operation={operation} allOps={allOps} document={document} part="links" />;
   const sketch = <EtkStationTop operation={operation} allOps={allOps} document={document} pfArt={slots.pfArt} sketch={slots.sketch} part="sketch" />;
 
@@ -280,7 +288,8 @@ export function EtkOperationStation({ operation, allOps, document, number, total
         <p className="etk-st-sub">
           <span>операция {number} из {total}</span>
           {pf && <span>{pf}</span>}
-          {time.missing ? <span>время: <span className="etk-st-gap">{ETK_GAP}</span></span> : <b>{time.text}</b>}
+          {/* «время:» — чтобы «на партию» времени не читалось как штуки чипа «шт на партию». */}
+          {time.missing ? <span>время: <span className="etk-st-gap">{ETK_GAP}</span></span> : <b>время: {time.text}</b>}
           {edited.at ? <b className="tr-edited">правлена {etkEditedAt(edited.at)}{edited.by ? ` · ${str(edited.by)}` : ""}</b> : null}
           {archived && <b className="etk-op-archived" title="Операция из справочника ушла в архив: в этой ЭТК она остаётся со своим временем, в новые ЭТК не попадает">{ARCHIVED_OPERATION_MARK}</b>}
           {source && <span className="etk-card-source">{source}</span>}
@@ -301,14 +310,15 @@ export function EtkOperationStation({ operation, allOps, document, number, total
             {item.gap && <span className="etk-st-gap">{ETK_GAP}</span>}</Fragment>)}</span>}</>}>
           {slots.tooling}</EtkFold>}
         <SolderLine operation={operation} />
-        {short.steps.length > 0 && <Steps steps={short.steps} composed={short.composed} text={text} />}
+        {short.steps.length > 0 && <Steps steps={short.steps} composed={short.composed} />}
         {links}
-        {checks.length > 0 && <Checks rows={checks} text={text} />}
+        {checks.length > 0 && <Checks rows={checks} />}
         {short.composed && <CardSteps operation={operation} />}
         {slots.defects}
       </div>
       <div className="etk-st-side">
-        <Part label="Эскиз">{sketch}</Part>
+        {/* Ни рисунка, ни чисел — заголовка «Эскиз» нет; своя картинка технолога (если есть) остаётся. */}
+        {hasSketch(operation, document, slots.pfArt) ? <Part label="Эскиз">{sketch}</Part> : sketch}
         {handoff && <p className="etk-st-hand"><span className="etk-st-hand-label">Сдать</span>
           <span>{handoff.text.replace(/^Сдать:\s*/, "")}</span></p>}
         {slots.result && <EtkFold block="st:Результат" className="etk-st-fold" summary="Результат и расчётное время">{slots.result}</EtkFold>}

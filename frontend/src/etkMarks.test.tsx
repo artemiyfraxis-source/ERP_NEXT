@@ -241,8 +241,7 @@ it("shows the tolerances of the steps in a column of their own, a line per value
   const steps = Array.from(document.querySelectorAll(".etk-steps tbody > tr"));
   const rows = (index: number) => Array.from(steps[index].querySelectorAll(".etk-step-tol dl > div")).map((row) =>
     [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent, Array.from(row.querySelectorAll("b")).map((bold) => bold.textContent)]);
-  // Буква конца в тексте карты — «Б» (etkCardText): шаблон писал «Сторона В».
-  expect(rows(0)).toEqual([["Сторона Б", "2–3 мм", ["2–3 мм"]], ["Зазор", "0,5–1,5 мм", ["0,5–1,5 мм"]]]);
+  expect(rows(0)).toEqual([["Сторона В", "2–3 мм", ["2–3 мм"]], ["Зазор", "0,5–1,5 мм", ["0,5–1,5 мм"]]]);
   expect(rows(1)).toEqual([[undefined, "± 10 °C", ["± 10 °C"]], ["Время", "≤ 2,0 сек", ["≤ 2,0 сек"]]]);
   // Ссылка на стандарт — своей колонкой «Норма (ссылка)», в «Допуске» её нет; «-» — допуска нет.
   expect(rows(2)).toEqual([]);
@@ -251,7 +250,7 @@ it("shows the tolerances of the steps in a column of their own, a line per value
   expect(steps[3].querySelector(".etk-step-ref")).toHaveTextContent(/^—$/);
   await waitFor(() => expect(fetch).toHaveBeenCalled());
   const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
-  expect(html).toContain("Сторона Б: 2–3 мм\nЗазор: 0,5–1,5 мм");
+  expect(html).toContain("Сторона В: 2–3 мм\nЗазор: 0,5–1,5 мм");
   expect(html).toContain("± 10 °C\nВремя: ≤ 2,0 сек");
 });
 

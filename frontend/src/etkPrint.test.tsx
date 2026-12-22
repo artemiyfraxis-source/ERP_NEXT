@@ -199,14 +199,13 @@ it("shortens the contact line in «Вход» to end and wire, and puts the crim
   const input = await screen.findByRole("region", { name: "Вход" });
   const specs = [...input.querySelectorAll(".etk-spec")].map((node) => node.textContent);
   expect(specs).toEqual([
-    // Буква конца — «А» / «Б» по-русски (было латиницей «A» / «B» из ключа стороны).
-    "Конец А · НВ4 0,2 (24 AWG)",
-    "Конец Б · НВ4 0,2 (24 AWG)",
+    "Конец A · НВ4 0,2 (24 AWG)",
+    "Конец B · НВ4 0,2 (24 AWG)",
   ]);
   // Параметры обжима — в шапке, по колонкам сторон; «нет в карте» — тоном опасности, «?» нигде нет.
   expect(input.querySelectorAll(".etk-spec .tone-danger")).toHaveLength(0);
   const block = screen.getByLabelText("Параметры операции");
-  const sideA = within(block).getByRole("region", { name: "Сторона А" }), sideB = within(block).getByRole("region", { name: "Сторона Б" });
+  const sideA = within(block).getByRole("region", { name: "Сторона А" }), sideB = within(block).getByRole("region", { name: "Сторона В" });
   expect(sideA).toHaveTextContent("ТерминалT-DS1071-SC600");
   expect(sideA).toHaveTextContent("Высота обжиманет в карте");
   expect(sideA.querySelectorAll(".tone-danger").length).toBe(3);
@@ -220,9 +219,9 @@ it("shortens the contact line in «Вход» to end and wire, and puts the crim
 it("prints the contact's crimp spec under its name and the per-end crimp facts", () => {
   const html = buildPrintDocumentHtml("ТК", etkPrintPages(techcard(twoContacts()), []));
   const operationPage = html.slice(html.indexOf("Операция 1."));
-  expect(operationPage).toContain("<td>Контакт XH Female\nКонец Б · НВ4 0,2 (24 AWG)");
+  expect(operationPage).toContain("<td>Контакт XH Female\nКонец B · НВ4 0,2 (24 AWG)");
   expect(operationPage).toContain("<th>СТОРОНА А</th>");
-  expect(operationPage).toContain("<th>СТОРОНА Б</th>");
+  expect(operationPage).toContain("<th>СТОРОНА В</th>");
   expect(operationPage).toContain("Высота обжима: 0,60–0,75 мм");
   expect(operationPage).toContain("Терминал: T-DS1071-SC600");
   expect(operationPage).toContain("<td>Провод НВ4 0,2 белый</td>");

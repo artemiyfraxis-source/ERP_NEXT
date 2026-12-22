@@ -3,7 +3,6 @@
 // блоки, номера и подписи.
 import type { EtkRoute, EtkRouteBlock } from "./api";
 import { formatQty, unitLabel } from "./format";
-import { etkEndText } from "./etkEndLetter";
 import { etkTimeRows } from "./etkOperation";
 import { pfLevels, pfNumbers, pfOrdered, pfSourceText } from "./pfNumbering";
 
@@ -342,7 +341,7 @@ export function etkRoutePathDiagram(route: EtkRoute, key: string): EtkDiagram {
 }
 
 export function etkRouteFeedText(feed: EtkRouteFeed): string {
-  return `ПФ ${feed.label} ${etkEndText(feed.name)}${feed.times ? ` (${feed.times})` : ""}`;
+  return `ПФ ${feed.label} ${feed.name}${feed.times ? ` (${feed.times})` : ""}`;
 }
 
 /* ── ПФ ЭТК (владелец + Василий 13.10): ЭТК режется на полуфабрикаты; ПФ — это блок схемы (`document.route`), не
