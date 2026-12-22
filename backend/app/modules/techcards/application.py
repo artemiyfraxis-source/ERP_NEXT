@@ -28,7 +28,7 @@ from .operation_cards import (
     parse_operation_library,
     parse_operation_template,
 )
-from .etk_builder import EQUIPMENT_ID, NOT_ACCEPTABLE, TEMPLATE_LINE, _route_ops, build_etk
+from .etk_builder import EQUIPMENT_ID, EQUIPMENT_TOOLS, NOT_ACCEPTABLE, TEMPLATE_LINE, _route_ops, build_etk
 from .etk_wording import END_LETTERS_KEY, card_end_phrases, end_letters, end_letters_of
 from .etk_derive import (
     ACCEPTED_KEY, ACCEPTED_LABEL, ORIGIN_SERVER, accepted_warnings, document_diff, equipment_changes, header_time_diff,
@@ -1207,6 +1207,70 @@ def applied_edit(stored: Mapping[str, Any], sent: Mapping[str, Any]) -> dict[str
     return result
 
 
+# «ОБ.094.2» is a unit of the model «ОБ.094».
+_MODEL_NUMBER = re.compile(r"^([A-Za-zА-Яа-яЁё]+\.?\d+)")
+
+
+def _machine_text(tool: Mapping[str, Any]) -> tuple[str, str]:
+    """(what the line calls the machine: «BZW-886+Q2» of «BZW-886+Q2 | Станок …», its inventory number), for comparing."""
+    name, number = (" ".join(str(tool.get(key) or "").split()).casefold() for key in ("name", "inventory_number"))
+    return name.split(" | ", 1)[0].strip(), number.replace(" ", "")
+
+
+def _same_machine(line: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
+    """The edited tooling line still names the machine of the stored one. The number decides when both have one (another unit of the
+    same model is the same machine if the name stayed); a number erased or added — the name does."""
+    (name, number), (old_name, old_number) = _machine_text(line), _machine_text(stored)
+    if number and old_number and number != old_number:
+        model, old_model = (_MODEL_NUMBER.match(item) for item in (number, old_number))
+        return name == old_name and model is not None and old_model is not None and model.group(1) == old_model.group(1)
+    return name == old_name or bool(number) and number == old_number
+
+
+def _known_machines(document: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The machines this ETK knows by their equipment model: the lines of its cards and the ones linked in its config (a template lists
+    the machine that was not chosen, too)."""
+    document = document or {}
+    config = document.get("build_config") if isinstance(document.get("build_config"), Mapping) else {}
+    lines = [tool for op in document.get("operations") or [] if isinstance(op, Mapping) and isinstance(op.get("card"), Mapping)
+             for tool in op["card"].get("tooling") or [] if isinstance(tool, Mapping)]
+    for op in config.get("ops") or []:
+        for tool in (op.get(EQUIPMENT_TOOLS) if isinstance(op, Mapping) else None) or []:
+            if isinstance(tool, Mapping):
+                lines += [{**tool, "name": tool.get("name"), "inventory_number": tool.get("inventory")},
+                          {**tool, "name": tool.get("tool")}]
+    return [dict(line) for line in lines if str(line.get(EQUIPMENT_ID) or "").strip()]
+
+
+def _with_equipment_links(edited: dict[str, Any], stored: Mapping[str, Any], document: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The edited operation with the equipment model (`equipment_model_id`) of its tooling lines: neither the edit form nor the
+    normalization of a record carries it, while the grouped cutting and the resource board tell the machine by it. A line that still
+    names its machine (`_same_machine`), wherever it was moved, keeps the link; the line of another machine takes the link this ETK
+    knows for that one — one model only — else none: its new number says the machine, as for any line without a link. A line the
+    technologist did not touch and that had no link stays without. A link sent by the client is not read."""
+    card = edited.get("card")
+    before = (stored.get("card") or {}).get("tooling") if isinstance(stored.get("card"), Mapping) else None
+    if not isinstance(card, Mapping) or not any(isinstance(tool, Mapping) and str(tool.get(EQUIPMENT_ID) or "").strip() for tool in before or []):
+        return edited
+    left = [tool for tool in before or [] if isinstance(tool, Mapping)]
+    lines = [{key: value for key, value in tool.items() if key != EQUIPMENT_ID} for tool in card.get("tooling") or []]
+    links: dict[int, str] = {}
+    for same in (lambda line, tool: _machine_text(line) == _machine_text(tool) and _canon(line.get("name")) == _canon(tool.get("name")), _same_machine):
+        for index, line in enumerate(lines):
+            found = next((place for place, tool in enumerate(left) if same(line, tool)), None) if index not in links else None
+            if found is not None:
+                links[index] = str(left.pop(found).get(EQUIPMENT_ID) or "").strip()
+    known = _known_machines(document) if len(links) < len(lines) else []
+    for index, line in enumerate(lines):
+        if index not in links and line.get("section") == "Оборудование":
+            number = _machine_text(line)[1]
+            models = {str(tool[EQUIPMENT_ID]).strip() for tool in known
+                      if (_machine_text(tool)[1] == number if number else _machine_text(tool)[0] == _machine_text(line)[0])}
+            links[index] = next(iter(models)) if len(models) == 1 else ""
+    return {**edited, "card": {**card, "tooling": [{**line, EQUIPMENT_ID: links[index]} if links.get(index) else line
+                                                   for index, line in enumerate(lines)]}}
+
+
 def _stored_operation(current: ProjectTechcard, key: str, actor: Actor) -> dict[str, Any] | None:
     """The operation as stored, normalized the way an edit of it is (`_edited_operation`); None — not found or no
     card."""
@@ -1303,6 +1367,7 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
             raise TechcardValidationError("Операция ЭТК не найдена")
         typed = _edited_operation(applied_edit(stored, command.operation), command.actor, command.now,
                                   stamp=not command.to_template)
+        typed = _with_equipment_links(typed, stored, current.document)
         operation = _lettered(current.document, typed)
         relettered = operation.get("card") != typed.get("card")
         hand = _hand_edited(current, command.operation_key)
@@ -1438,7 +1503,7 @@ def _return_changes(stored: Mapping[str, Any], fresh: Mapping[str, Any]) -> list
 
 def _same_whole(stored: Mapping[str, Any], fresh: Mapping[str, Any]) -> bool:
     """Nothing but the edit mark sets the hand-edited operation apart from the one the builder gives. A link of a tooling line to its
-    equipment card that the edit form does not keep is no difference of the edit's own: it comes back with the builder's line."""
+    equipment card that an edit lost before 23.12.2026 is no difference of the edit's own: it comes back with the builder's line."""
     lines = [dict(tool) for tool in stored["card"].get("tooling") or []]
     for line, own in zip(lines, fresh["card"].get("tooling") or []):
         if EQUIPMENT_ID in own and EQUIPMENT_ID not in line and all(_plain_same(line.get(name), own.get(name)) for name in ("section", "name", "inventory_number")):
