@@ -20,8 +20,8 @@ from .domain.route import (
 from .etk_marking import apply_marking, mark_length, mark_kind, TUBE_KINDS
 from .etk_heat_shrink import PLACEHOLDER as SHRINK_PLACEHOLDER, apply_requirements, material_association
 from .etk_wording import (
-    END_LETTERS_KEY, TUBES_ON, apply_card as apply_wording, end_b as _end_b, end_letters, end_letters_of, end_title,
-    left_end_letter, put_on_context,
+    END_LETTERS_KEY, TUBES_ON, apply_card as apply_wording, card_texts, end_b as _end_b, end_letters, end_letters_of,
+    end_phrases, end_title, left_end_letter, put_on_context,
 )
 from .operation_cards import FORMER_PAIR_CODES, OperationCardTemplate, resolve_template_id
 from .project_cards import CUSTOM_OP, KD_PRINT_CONNECTOR
@@ -3966,7 +3966,7 @@ def _card_title(card: OperationCardTemplate, op: Mapping[str, Any]) -> str:
     """The ETK title of an operation's card: the template's title; a code that was an (A)/(B) pair keeps the side
     mark, now from the operation («(А)» / «(В)»), so stage names of other codes stay as they were."""
     sided = card.code in FORMER_PAIR_CODES and op.get("side") in ("A", "B")
-    return end_title(card.title + (f" ({_side_label(op)})" if sided else ""))
+    return end_title(end_phrases(card.title + (f" ({_side_label(op)})" if sided else "")))
 
 
 def _card_warning(op: Mapping[str, Any], position: int, code: str) -> str:
@@ -6469,14 +6469,17 @@ def end_letter_warning(code: str) -> str:
 
 def _with_end_letters(document: dict[str, Any], letters: str, warnings: list[str]) -> None:
     """A card built with the letters А/Б: the key goes into every operation (the sheets get only an operation), and a
-    template text that may still name the end «В» is said once per template (`end_letter_warning`), never rewritten."""
+    template text that may still name the end «В» — in the title, the steps, tolerances, name, safety, defects or tooling
+    (`etk_wording.card_texts`) — is said once per template (`end_letter_warning`), never rewritten."""
+    config = document.get("build_config") if isinstance(document.get("build_config"), Mapping) else {}
+    # The generator's own captions become an operation's title and card name: its words (lane T2), not a template's.
+    labels = {str(op.get("label") or "").strip() for op in _list(config.get("ops")) if isinstance(op, Mapping)} - {""}
     for operation in document.get("operations") or []:
         if not isinstance(operation, dict):
             continue
         operation[END_LETTERS_KEY] = letters
-        card = operation.get("card") if isinstance(operation.get("card"), Mapping) else {}
-        texts = [str(step.get(key) or "") for step in card.get("steps") or [] if isinstance(step, Mapping)
-                 for key in ("text", "tolerance")]
+        texts = [text for text in (*card_texts(operation.get("card")), str(operation.get("title") or ""))
+                 if text.strip() not in labels]
         if operation.get("template_id") and any(left_end_letter(text) for text in texts):
             warning = end_letter_warning(str(operation.get("code") or "").strip())
             if warning not in warnings:

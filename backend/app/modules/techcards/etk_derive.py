@@ -35,6 +35,7 @@ from . import etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, 
 from .domain import pf_split, route as route_domain
 from .etk_builder import NOT_ACCEPTABLE, _route_ops, build_etk
 from .etk_live import VIEW_KEYS, stamp_templates
+from .etk_wording import end_letters_of
 from .operation_cards import OperationCardTemplate
 from .project_cards import (
     TechcardValidationError, operation_key, operation_aliases, resolved_operation_key, with_operation_identity, migrated_overrides,
@@ -652,6 +653,15 @@ def document_norm_line(document: Mapping[str, Any] | None,
     return line
 
 
+END_LETTERS_FIELD = "Буквы концов"
+
+
+def _end_letters_text(document: Mapping[str, Any] | None) -> str:
+    """«А/Б» — the card names its ends by `endLetters`; «А/В» — the old letters."""
+    config = document.get("build_config") if isinstance(document, Mapping) else None
+    return "А/Б" if end_letters_of(config if isinstance(config, Mapping) else None) else "А/В"
+
+
 def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, *,
                   norm_loss: Callable[[Mapping[str, Any]], float | None] | None = None) -> list[dict[str, str]]:
     """What differs between two documents of one card: [{operation_key, label, field, old, new}], `field` in Russian.
@@ -704,6 +714,10 @@ def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, 
     left, right = _route_text(old or {}), _route_text(new or {})
     if left != right:
         changes.append({"operation_key": "", "label": "Схема ПФ", "field": "Схема ПФ", "old": left, "new": right})
+    letters_old, letters_new = _end_letters_text(old), _end_letters_text(new)
+    if letters_old != letters_new:
+        # A card moved to the letters А/Б (or back): named once, whatever its steps say.
+        changes.append({"operation_key": "", "label": "Карта", "field": END_LETTERS_FIELD, "old": letters_old, "new": letters_new})
     warnings_old = _text((old or {}).get("warnings"))
     warnings_new = _text((new or {}).get("warnings"))
     if warnings_old != warnings_new:

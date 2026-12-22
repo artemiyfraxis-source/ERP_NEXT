@@ -23,6 +23,7 @@ import json
 from typing import Any
 
 from .etk_builder import COMBINED_DEFECTS, build_etk, with_coax_connectors
+from .etk_wording import END_LETTERS_AB, end_phrases_back
 from .operation_cards import OperationCardTemplate
 from .project_cards import TechcardValidationError, operation_aliases, operation_key, resolved_operation_key
 
@@ -280,23 +281,32 @@ def _tool_key(tool: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def template_record(
-    template: OperationCardTemplate, filled: Mapping[str, Any] | None, edited: Mapping[str, Any],
+    template: OperationCardTemplate, filled: Mapping[str, Any] | None, edited: Mapping[str, Any], *, letters: str = "",
 ) -> dict[str, Any]:
     """The template record to save from the card edited in an ETK. What the technologist left as it was shown goes
     back as the template has it (with its placeholders «{{…}}», no crimp height or applicator of this product);
-    what he changed is written as he typed it. The template's name stays."""
+    what he changed is written as he typed it. The template's name stays.
+
+    `letters` — the card's `endLetters`: from a card with the letters А/Б every text saved as typed (step, tolerance,
+    safety, defects, tooling) takes the closed-list end phrases back to «В» (`etk_wording.end_phrases_back`). The templates
+    keep one letter convention, the old one, so the cards without the key on this template never read «Б». This is the
+    only path from a built card into a template; the template screen, the sheets and «Новая операция» write the template's
+    own texts."""
+    back = end_phrases_back if letters == END_LETTERS_AB else (lambda text: text)
     filled = filled if isinstance(filled, Mapping) else {}
-    safety = template.safety if _same(edited.get("safety"), filled.get("safety")) else edited.get("safety")
+    safety = template.safety if _same(edited.get("safety"), filled.get("safety")) else back(edited.get("safety"))
     defects = str(edited.get("defects") or "")
     filled_defects = str(filled.get("defects") or "")
     own = template.defects.rstrip()
     if _same(defects, filled_defects):
         defects = template.defects
-    elif filled_defects.startswith(own) and len(filled_defects) > len(own):
-        # The defects other cards add to a combined one are added again on every build — not stored in the template.
-        added = filled_defects[len(own):]
-        if defects.endswith(added):
-            defects = defects[: len(defects) - len(added)]
+    else:
+        if filled_defects.startswith(own) and len(filled_defects) > len(own):
+            # The defects other cards add to a combined one are added again on every build — not stored in the template.
+            added = filled_defects[len(own):]
+            if defects.endswith(added):
+                defects = defects[: len(defects) - len(added)]
+        defects = back(defects)
     filled_steps = [step for step in filled.get("steps") or [] if isinstance(step, Mapping)]
     mapped = len(filled_steps) == len(template.steps)
     steps = []
@@ -307,18 +317,20 @@ def template_record(
         twin = next((index for index, item in enumerate(filled_steps)
                      if mapped and index not in used and _same(item.get("text"), step.get("text"))), None)
         if twin is None:
-            steps.append({"kind": step.get("kind"), "text": step.get("text"), "tolerance": step.get("tolerance")})
+            steps.append({"kind": step.get("kind"), "text": back(step.get("text")), "tolerance": back(step.get("tolerance"))})
             continue
         used.add(twin)
         source = template.steps[twin]
-        tolerance = source.tolerance if _same(step.get("tolerance"), filled_steps[twin].get("tolerance")) else step.get("tolerance")
+        tolerance = (source.tolerance if _same(step.get("tolerance"), filled_steps[twin].get("tolerance"))
+                     else back(step.get("tolerance")))
         steps.append({"kind": step.get("kind"), "text": source.text, "tolerance": tolerance})
     filled_tooling = [tool for tool in filled.get("tooling") or [] if isinstance(tool, Mapping)]
     edited_tooling = [tool for tool in edited.get("tooling") or [] if isinstance(tool, Mapping)]
     if [_tool_key(tool) for tool in edited_tooling] == [_tool_key(tool) for tool in filled_tooling]:
         tooling = [tool.__dict__ for tool in template.tooling]
     else:
-        tooling = [dict(tool) for tool in edited_tooling]
+        tooling = [{key: back(value) if key in ("name", "parameters", "norm") else value for key, value in tool.items()}
+                   for tool in edited_tooling]
     return {
         "name": template.name, "safety": safety, "defects": defects, "revision": template.revision,
         "steps": steps, "tooling": tooling,

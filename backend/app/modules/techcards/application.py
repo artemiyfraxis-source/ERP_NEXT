@@ -29,6 +29,7 @@ from .operation_cards import (
     parse_operation_template,
 )
 from .etk_builder import NOT_ACCEPTABLE, _route_ops, build_etk
+from .etk_wording import card_end_phrases, end_letters, end_letters_of
 from .etk_derive import (
     ACCEPTED_KEY, ACCEPTED_LABEL, accepted_warnings, issued_document_changes, newly_accepted, normalized_key,
     open_warnings, with_accepted,
@@ -977,7 +978,8 @@ def _card_to_template(
     # What the template gives this operation now: what the technologist left of it goes back with the placeholders.
     filled = fresh_card(document, command.operation_key, templates)
     try:
-        edit = normalize_record_edit(template_record(template, filled, card))
+        edit = normalize_record_edit(template_record(template, filled, card,
+                                                     letters=end_letters_of(document.get("build_config"))))
     except ValueError as error:
         raise TechcardValidationError(str(error)) from error
     if (edit.safety, edit.defects, tuple(edit.steps), tuple(edit.tooling)) != (
@@ -1060,10 +1062,21 @@ def _already_saved(card: ProjectTechcard, command: EditTechcardOperationCommand,
     if stored is None or before is None:
         return False
     try:
-        sent = _edited_operation(applied_edit(stored, command.operation), command.actor, command.now, stamp=False)
+        sent = _lettered(card.document, _edited_operation(applied_edit(stored, command.operation), command.actor, command.now,
+                                                          stamp=False))
     except TechcardValidationError:
         return False
     return operation_changes(before, sent) == []
+
+
+def _lettered(document: Mapping[str, Any] | None, operation: dict[str, Any]) -> dict[str, Any]:
+    """A hand edit of a card with the letters А/Б (`build_config.endLetters`): its texts name the second end «Б» as the build
+    does — «конец В» typed by habit reads «конец Б» (the closed list of `etk_wording.end_phrases`). Other cards — as typed."""
+    letters = end_letters_of((document or {}).get("build_config") if isinstance(document, Mapping) else None)
+    if not letters or not isinstance(operation.get("card"), dict):
+        return operation
+    with end_letters(letters):
+        return {**operation, "card": card_end_phrases(deepcopy(operation["card"]))}
 
 
 def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWork) -> ProjectTechcard:
@@ -1089,8 +1102,8 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
             # The domain's refusal: not built, not issued, or no such operation.
             current.edit_operation(command.operation_key, dict(command.operation), command.now)
             raise TechcardValidationError("Операция ЭТК не найдена")
-        operation = _edited_operation(applied_edit(stored, command.operation), command.actor, command.now,
-                                      stamp=not command.to_template)
+        operation = _lettered(current.document, _edited_operation(applied_edit(stored, command.operation), command.actor,
+                                                                  command.now, stamp=not command.to_template))
         updated = current.edit_operation(command.operation_key, operation, command.now, live=command.to_template)
         operation = next(item for item in updated.document["operations"] if operation_key(item) == command.operation_key)
         before = _stored_operation(current, command.operation_key, command.actor)

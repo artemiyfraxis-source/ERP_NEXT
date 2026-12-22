@@ -91,6 +91,67 @@ def end_title(text: str) -> str:
 def left_end_letter(text: str) -> bool:
     """True — `text` may still name an end «В» in words the closed list does not cover."""
     return bool(text) and bool(_LEFT_END.search(text))
+
+
+# The templates keep ONE letter convention — the old «В» (review #1568): what a card with the letters А/Б writes back into a
+# shared template («Сохранить также в шаблон») goes through the inverse of the closed list, so the cards without the key
+# on that template never read «Б».
+END_PHRASE_BACK = re.compile(r"(?<![\w-])(?P<noun>" + _END_NOUNS + r") (?P<a>А и )?Б(?![\w-])")
+END_TITLE_BACK = re.compile(r" \(Б\)$")
+
+
+def end_phrases_back(text: str) -> str:
+    """The inverse of `end_phrases`: the closed-list phrases naming the second end «Б» name it «В» again."""
+    if not isinstance(text, str) or "Б" not in text:
+        return text
+    return END_PHRASE_BACK.sub(lambda match: f"{match.group('noun')} {match.group('a') or ''}{LEGACY_B}", text)
+
+
+def end_title_back(text: str) -> str:
+    """The inverse of `end_title`: «… (Б)» → «… (В)»."""
+    return END_TITLE_BACK.sub(f" ({LEGACY_B})", text) if isinstance(text, str) else text
+
+
+# Every template text that reaches the operator on a card: the steps and their tolerances, the card name, the safety
+# text, the defects and the tooling lines.
+_TOOL_TEXTS = ("name", "parameters", "norm")
+
+
+def card_texts(card: Mapping[str, Any] | None) -> list[str]:
+    """The operator texts of a card (`card_end_phrases` touches exactly these)."""
+    if not isinstance(card, Mapping):
+        return []
+    texts = [str(step.get(key) or "") for step in card.get("steps") or [] if isinstance(step, Mapping)
+             for key in ("text", "tolerance")]
+    texts += [str(card.get(key) or "") for key in ("name", "safety", "defects")]
+    texts += [str(tool.get(key) or "") for tool in card.get("tooling") or [] if isinstance(tool, Mapping) for key in _TOOL_TEXTS]
+    return texts
+
+
+def _each_text(card: dict[str, Any], convert: Callable[[str], str]) -> dict[str, Any]:
+    for step in card.get("steps") or []:
+        if isinstance(step, dict):
+            for key in ("text", "tolerance"):
+                if isinstance(step.get(key), str):
+                    step[key] = convert(step[key])
+    for key in ("name", "safety", "defects"):
+        if isinstance(card.get(key), str):
+            card[key] = convert(card[key])
+    for tool in card.get("tooling") or []:
+        if isinstance(tool, dict):
+            for key in _TOOL_TEXTS:
+                if isinstance(tool.get(key), str):
+                    tool[key] = convert(tool[key])
+    return card
+
+
+def card_end_phrases(card: dict[str, Any] | None) -> dict[str, Any] | None:
+    """`end_phrases` over every operator text of the card, in place (nothing while the letters are the old ones)."""
+    if not isinstance(card, dict) or end_b() == LEGACY_B:
+        return card
+    return _each_text(card, end_phrases)
+
+
 # «ДИ» as a word: not part of a longer word, a code («ДИ-1») or a number.
 _DI = r"(?<![\w-])ДИ(?![\w-])"
 # What a «по ДИ <чего>» of a machine is: its operating manual, not a datasheet.
@@ -570,7 +631,8 @@ def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
                values: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
     """The card filled from a template, its words fixed in place (steps, tolerances, defects, safety, tooling).
     `values` — the operation's data for «по КД» (`kd_text`); the tubes default to what `put_on_context` finds. With the
-    letters А/Б (`end_letters`) the end phrases of the steps and tolerances name the second end «Б» (`end_phrases`)."""
+    letters А/Б (`end_letters`) the end phrases of every operator text — steps, tolerances, name, safety, defects, tooling —
+    name the second end «Б» (`card_end_phrases`)."""
     if not isinstance(card, dict):
         return card
     noun, tubes = put_on_context(op)
@@ -579,8 +641,8 @@ def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
     values["tubes"] = tubes
     for step in card.get("steps") or []:
         if isinstance(step, dict):
-            step["text"] = end_phrases(kd_text(step_text(step.get("text") or "", noun=noun, tubes=tubes), values))
-            step["tolerance"] = end_phrases(kd_tolerance(tolerance_text(step.get("tolerance") or ""), values))
+            step["text"] = kd_text(step_text(step.get("text") or "", noun=noun, tubes=tubes), values)
+            step["tolerance"] = kd_tolerance(tolerance_text(step.get("tolerance") or ""), values)
     for key in ("defects", "safety"):
         if isinstance(card.get(key), str):
             card[key] = kd_plain(defects_text(card[key]))
@@ -589,4 +651,4 @@ def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
             for key in ("name", "parameters", "norm"):
                 if isinstance(tool.get(key), str):
                     tool[key] = kd_plain(maker_docs(tool[key]))
-    return card
+    return card_end_phrases(card)

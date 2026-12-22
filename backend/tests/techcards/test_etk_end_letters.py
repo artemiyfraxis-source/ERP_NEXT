@@ -3,8 +3,9 @@
 A card whose config carries `endLetters: "АБ"` names the second wire end «Б» in every text the builder writes: its own
 words, the ПФ names, the stored display field `side` and the end phrases of the operation templates (a closed list, each
 anchored on its noun). Identifiers stay: `side` «A»/«B», `operation_key`, the ETK `connector`, field keys. A config
-without the key builds as before — `test_etk_golden` pins the digests, and the local replay of every builder-test config
-against origin/main gave 0 differences (PR description).
+without the key builds byte for byte as on main: `fixtures/etk-end-letters-golden.json` holds the sha256 of each case as the
+origin/main builder built it before this change. The templates keep the old letter «В»: «Сохранить также в шаблон» from
+a card with the key writes the end phrases back with «В» (review #1568).
 
 A property run covers every repo template text; `ETK_WORDING_TEMPLATES` may point to a private dump of the production
 templates — absent, that part is skipped."""
@@ -13,10 +14,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import threading
 from typing import Any, Iterator
 
 import pytest
@@ -26,11 +29,17 @@ from app.modules.techcards.domain import pf_split
 from app.modules.techcards.domain.route import RouteOp
 from app.modules.techcards.etk_builder import build_etk, document_route, end_letter_warning, with_coax_connectors
 from app.modules.techcards.etk_derive import derive, issued_document_changes
-from app.modules.techcards.etk_wording import (END_LETTERS_AB, END_LETTERS_KEY, END_PHRASE, apply_card, end_letters,
-                                               end_phrases, end_title, left_end_letter)
+from app.modules.techcards.etk_live import template_record
+from app.modules.techcards.etk_wording import (END_LETTERS_AB, END_LETTERS_KEY, END_PHRASE, END_PHRASE_BACK, apply_card,
+                                               card_texts, end_b, end_letters, end_phrases, end_phrases_back, end_title,
+                                               end_title_back, left_end_letter)
+from app.modules.techcards.operation_cards import normalize_record_edit
 from tests.techcards.test_etk_coax_fakra import FRESH, _fresh_cards
 from tests.techcards.test_etk_crimp_batches import CARDS, CONFIG
 from tests.techcards.test_etk_wording import _sources, _texts
+from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
+from tests.workflows.test_etk_refresh import base  # noqa: F401  (fixture)
+from tests.techcards.test_operation_card_api import operation_library_api  # noqa: F401  (fixture)
 
 ROOT = Path(__file__).resolve().parents[3]
 SERIAL = json.loads((ROOT / "frontend" / "src" / "__fixtures__" / "coaxSerialEtk.json").read_text(encoding="utf-8"))["config"]
@@ -41,35 +50,60 @@ _LETTER = re.compile(r"(?<![\w.-])[ВAB](?![\w-])")
 # «В» that is a word, not an end: the preposition opening a sentence («В процессе работы»), volts («2000 В»), an appendix
 # («прил. В»).
 _NOT_AN_END = re.compile(r"(?:^|(?<=[.!?:;]\s)|(?<=\n))В(?=\s+[а-яё«])|(?:(?<=\d)|(?<=\d )|(?<=прил\. ))В")
-# Identifiers and the generator's input: never display text of the builder.
-_ID_KEYS = frozenset({"build_config", "source", "side", "connector", "operation_key", "opKey", "code", "type", "template_id",
-                      END_LETTERS_KEY, "dependsOn", "key", "from", "to", "place", "ends", "coaxStripSides", "stripSides",
-                      "topology", "operation_fingerprint"})
+# Identifier fields of an operation (the ETK key and its parts, the template, the type): never display text.
+_OP_IDS = frozenset({"side", "connector", "operation_key", "opKey", "code", "type", "template_id", END_LETTERS_KEY,
+                     "dependsOn", "operation_fingerprint"})
+# A whole value that is a side KEY (`side`, `mark.place`, `crimpEnds.ends`, `stripSides`, route block keys) — Latin.
+_SIDE_KEYS = frozenset({"A", "B", "AB", "middle"})
 
 
-def _strings(value: Any, skip: frozenset[str] = _ID_KEYS) -> Iterator[str]:
+def _texts_of(value: Any, path: tuple[Any, ...] = ()) -> Iterator[tuple[tuple[Any, ...], str]]:
     if isinstance(value, dict):
         for key, item in value.items():
-            if key not in skip:
-                yield from _strings(item, skip)
+            yield from _texts_of(item, (*path, key))
     elif isinstance(value, list):
-        for item in value:
-            yield from _strings(item, skip)
+        for index, item in enumerate(value):
+            yield from _texts_of(item, (*path, index))
     elif isinstance(value, str):
-        yield value
+        yield path, value
+
+
+def _display(path: tuple[Any, ...], text: str) -> bool:
+    """False for the input copy, the provenance, the identifiers and the side keys; everything else is read by people."""
+    if path[0] in ("build_config", "source") or text in _SIDE_KEYS:
+        return False
+    if path[0] == "operations" and len(path) == 3 and path[2] in _OP_IDS:
+        return False
+    if (path[:2] == ("topology", "nodes") and path[-1] in ("id", "side")) or (path[:2] == ("topology", "edges")
+                                                                            and path[-1] in ("from", "to")):
+        return False  # the node id «X5 (В)» is the topology's key, and the edges name nodes by it
+    return not (path[0] == "warnings" and text.startswith("В тексте шаблона "))  # it quotes the letter it reports
+
+
+def _generator_texts(config: dict[str, Any]) -> list[str]:
+    """What the generator wrote itself and the builder copies (captions, mark texts, the assembly and ПФ names): lane T2."""
+    texts = [str(config.get("assemblyName") or "")]
+    texts += [str(op.get(key) or "") for op in config.get("ops") or [] if isinstance(op, dict) for key in ("label", "name")]
+    ops = [op for op in config.get("ops") or [] if isinstance(op, dict)]
+    marks = [*((config.get("coax") or {}).get("marks") or []), *(mark for op in ops for mark in op.get("marks") or [])]
+    texts += [str(mark.get("text") or "") for mark in marks if isinstance(mark, dict)]
+    texts += [str(block.get("name") or "") for block in ((config.get("route") or {}).get("blocks") or []) if isinstance(block, dict)]
+    return sorted({text for text in texts if text.strip()}, key=len, reverse=True)
 
 
 def _end_letters_left(document: dict[str, Any]) -> list[str]:
-    """Every display text of the built document with a standalone end letter «В» / «A» / «B» — except texts the generator
-    wrote itself (copied from the config as they are: captions, marks, the assembly name — generator lane T2)."""
-    given = set(_strings(document["build_config"], frozenset()))
+    """Every display text of the built document with a standalone end letter «В» / «A» / «B». The generator's own texts
+    (`_generator_texts`) are cut out of a string before it is read, not the string as a whole."""
+    given = _generator_texts(document.get("build_config") or {})
     found = []
-    for text in _strings(document):
-        if text in given:
+    for path, text in _texts_of(document):
+        if not _display(path, text):
             continue
+        for part in given:
+            text = text.replace(part, "\0")
         words = {item.end() - 1 for item in _NOT_AN_END.finditer(text)}
-        found.extend(text[max(0, match.start() - 40): match.end() + 20] for match in _LETTER.finditer(text)
-                     if match.start() not in words)
+        found.extend(f"{'/'.join(map(str, path))}: {text[max(0, match.start() - 40): match.end() + 20]}"
+                     for match in _LETTER.finditer(text) if match.start() not in words)
     return found
 
 
@@ -330,3 +364,333 @@ def test_derive_keeps_the_letters_and_the_builder_hash_covers_them():
     plain, _ = derive(deepcopy(CONFIG), None, lambda config: config, CARDS)
     lines = issued_document_changes(plain, document)
     assert any(line["field"] == "Изменены параметры сборки: буквы концов" for line in lines)
+
+
+# ── Exact places: the same place says «В» without the key and «Б» with it ──
+
+PLACES = [  # (config, path into the document, text without the key, text with it)
+    ("713К.4", ("operations", 2, "card", "steps", 1, "tolerance"), "Сторона В: 2–3 мм", "Сторона Б: 2–3 мм"),
+    ("713К.4", ("operations", 40, "title"), "INS_terminal_2,54-6,3 | Монтаж терминалов (В)",
+     "INS_terminal_2,54-6,3 | Монтаж терминалов (Б)"),
+    ("713К.4", ("operations", 4, "result", 0, "name"),
+     "НВ4 0,2 белый 340мм, обжатый терминал SYM-001T-P0.6 (А) / T-DS1071-SC600 (В)",
+     "НВ4 0,2 белый 340мм, обжатый терминал SYM-001T-P0.6 (А) / T-DS1071-SC600 (Б)"),
+    ("serial", ("operations", 0, "result", 0, "name"),
+     "Кабель RTK 031 4855 мм, концы разделаны: А — под FAKRA-HF прямой, В — под FAKRA-HF угловой",
+     "Кабель RTK 031 4855 мм, концы разделаны: А — под FAKRA-HF прямой, Б — под FAKRA-HF угловой"),
+    ("serial", ("operations", 0, "output", "attrs", 3, "label"), "Сторона В: конец", "Сторона Б: конец"),
+    ("serial", ("operations", 1, "fields", "marks", 2, "place"), "у разъёма В", "у разъёма Б"),
+    ("serial", ("operations", 8, "fields", "crimpHex", 1, "side"), "В", "Б"),
+    ("serial", ("operations", 11, "fields", "coaxEnd", "side"), "В", "Б"),
+    ("serial", ("operations", 15, "output", "title"), "Кабельная сборка с разъёмами А и В", "Кабельная сборка с разъёмами А и Б"),
+    ("serial", ("route", "blocks", 5, "name"), "Сторона В собрана", "Сторона Б собрана"),
+]
+
+
+def _at(document: Any, path: tuple[Any, ...]) -> Any:
+    for key in path:
+        document = document[key]
+    return document
+
+
+@pytest.mark.parametrize(("name", "path", "plain", "lettered"), PLACES, ids=lambda item: str(item)[:40])
+def test_each_place_names_the_second_end_by_the_key(name, path, plain, lettered):
+    config = {"713К.4": CONFIG, "serial": SERIAL}[name]
+    assert _at(build_etk(deepcopy(config), CARDS), path) == plain
+    assert _at(build_etk({**deepcopy(config), **AB}, CARDS), path) == lettered
+
+
+def test_the_identifiers_keep_the_old_letter_with_the_key():
+    document = build_etk({**deepcopy(CONFIG), **AB}, CARDS)
+    connectors = [op["connector"] for op in document["operations"]]
+    assert any("обжим А и В" in connector for connector in connectors)  # part of the ETK key code::connector::side
+    assert {op["side"] for op in document["operations"]} <= {"", "A", "B"}
+    serial = build_etk({**deepcopy(SERIAL), **AB}, CARDS)
+    assert {mark["place"] for op in serial["operations"] for mark in op["fields"].get("coaxMarks") or []} <= {"A", "B", "middle"}
+
+
+def test_every_template_text_field_gets_the_phrases_and_the_warning():
+    """Steps, tolerances, name, safety, defects, tooling — and the title — of a template card (review #1568, item 2)."""
+    card = {"name": "Лужение конца В", "safety": "Конец В держать пинцетом.", "defects": "Непропай конца В; торец В оплавлен.",
+            "steps": [{"number": "1", "kind": "Операция", "text": "Облудить конец В.", "tolerance": "Сторона В: 2–3 мм"}],
+            "tooling": [{"section": "Инструмент", "name": "Зажим для стороны В", "parameters": "под конец В", "norm": "1 на конец В"}]}
+    with end_letters(END_LETTERS_AB):
+        lettered = apply_card(deepcopy(card), {"type": "tin"})
+    assert lettered["name"] == "Лужение конца Б" and lettered["safety"] == "Конец Б держать пинцетом."
+    assert lettered["defects"] == "Непропай конца Б; торец В оплавлен."  # «торец В» is not on the list: reported, not guessed
+    assert lettered["steps"][0] == {"number": "1", "kind": "Операция", "text": "Облудить конец Б.", "tolerance": "Сторона Б: 2–3 мм"}
+    assert lettered["tooling"][0] == {"section": "Инструмент", "name": "Зажим для стороны Б", "parameters": "под конец Б",
+                                      "norm": "1 на конец Б"}
+    assert [text for text in card_texts(lettered) if left_end_letter(text)] == ["Непропай конца Б; торец В оплавлен."]
+    assert apply_card(deepcopy(card), {"type": "tin"}) == {**card, "steps": [{**card["steps"][0]}]}  # no key — as stored
+
+    cards = [replace(item, defects=item.defects + "\nТорец В оплавлен.") if item.code == "CUT_WIRE+1crimp" else item
+             for item in CARDS]
+    document = build_etk({**deepcopy(CONFIG), **AB}, cards)
+    assert end_letter_warning("CUT_WIRE+1crimp") in document["warnings"]
+    titled = [replace(item, title=item.title + " конца В") if item.code == "HEAT_TTK_short" else item for item in CARDS]
+    document = build_etk({**deepcopy(CONFIG), **AB}, titled)
+    assert all(op["title"].endswith("конца Б") for op in document["operations"] if op["code"] == "HEAT_TTK_short")
+
+
+# ── Templates keep «В» (review #1568, item 1) ──
+
+def _library_texts() -> list[str]:
+    return [text for card in CARDS for text in card_texts({**card.document(), "steps": [step.__dict__ for step in card.steps],
+                                                            "tooling": [tool.__dict__ for tool in card.tooling]})]
+
+
+def test_end_phrases_back_inverts_the_closed_list_on_every_repo_template_text():
+    """For every text of the bundled libraries and the docs/data payloads: back(forward(t)) == t. The texts that already
+    name the second end «Б» themselves (CTRL_VSWR_coax, the coax strip «для сторон А и Б») are the five known ones: a
+    write-back would give them «В», the convention of the templates."""
+    docs = [text for path in _sources() for key, text in _texts(json.loads(path.read_text(encoding="utf-8")))]
+    texts = _library_texts() + docs
+    native = sorted({text for text in _library_texts() if END_PHRASE_BACK.search(text)})
+    assert len(native) == 5 and all("Б" in text for text in native)
+    with end_letters(END_LETTERS_AB):
+        for text in texts:
+            if END_PHRASE_BACK.search(text):
+                continue
+            assert end_phrases_back(end_phrases(text)) == text, text
+            assert end_title_back(end_title(text)) == text, text
+
+
+@pytest.mark.parametrize(("typed", "stored"), [
+    ("Проверить лужение конца Б с лупой.", "Проверить лужение конца В с лупой."),
+    ("Сторона Б: 2–4 мм", "Сторона В: 2–4 мм"),
+    ("Настроить обжим сторон А и Б.", "Настроить обжим сторон А и В."),
+    ("Проверить лужение конца В с лупой.", "Проверить лужение конца В с лупой."),
+    ("Разъём Б7, ПВ-3, 12 В, прил. Б", "Разъём Б7, ПВ-3, 12 В, прил. Б"),
+])
+def test_a_typed_text_with_b_is_stored_in_the_template_with_v(typed, stored):
+    assert end_phrases_back(typed) == stored
+
+
+CUT_STEPS = ("Зачистить конец В провода {{WIRE_NAME}}", "Сторона В: 2–3 мм", "Проверить зачистку сторон А и В", "-")
+
+
+def _strip_template() -> dict[str, Any]:
+    from tests.techcards.test_operation_card_api import _template
+    template = _template("cut-wire", "CUT_WIRE")
+    template["rows"][10] = ["Операция", "1", CUT_STEPS[0], "", "", "", CUT_STEPS[1]]
+    template["rows"].append(["Контроль", "2", CUT_STEPS[2], "", "", "", CUT_STEPS[3]])
+    return template
+
+
+def _cut_config(project: str, **extra: Any) -> dict[str, Any]:
+    wire = {"name": "ПВ3 черный", "art": "ПВ3", "qty": 1, "length": 100}
+    return {"projectNo": project, "assemblyIndex": "КБ1", "assemblyName": "Жгут", "partQty": 10, "wires": [wire],
+            "ops": [{"type": "cutWire", "templateId": "cut-wire", "opNum": "CUT_WIRE", "wires": [wire], "tPrep": "60", "tOp": "5"}],
+            **extra}
+
+
+def _issued(client: Any, project: str, **extra: Any) -> dict[str, Any]:
+    created = client.post("/api/techcards/projects", json={"project": project, "item_index": "КБ1", "product_name": "Жгут"}).json()
+    built = client.post(f"/api/techcards/projects/{created['id']}/build",
+                        json={"version": created["version"], "config": _cut_config(project, **extra)})
+    assert built.status_code == 200, built.text
+    issued = client.post(f"/api/techcards/projects/{created['id']}/issue", json={"version": built.json()["version"]})
+    assert issued.status_code == 200, issued.text
+    return issued.json()
+
+
+def _put_steps(client: Any, card: dict[str, Any], steps: list[tuple[str, str]], **extra: Any) -> dict[str, Any]:
+    operation = deepcopy(card["document"]["operations"][0])
+    for step, (text, tolerance) in zip(operation["card"]["steps"], steps):
+        step["text"], step["tolerance"] = text, tolerance
+    key = f"{operation['code']}::{operation['connector']}::{operation['side']}"
+    answer = client.put(f"/api/techcards/projects/{card['id']}/operations/{key}",
+                        json={"version": card["version"], "operation": operation, **extra})
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def _steps(card: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(step["text"], step["tolerance"]) for step in card["steps"]]
+
+
+def test_save_to_template_from_a_keyed_card_keeps_v_in_the_template_and_old_cards(operation_library_api):
+    """A rules-7 card shows «Б»; the technologist edits a step and a tolerance and saves them into the template too. The
+    template stores «В»; an old card on that template, built again, reads exactly what a keyless edit would give it."""
+    from tests.techcards.test_new_operation_api import _seed
+    client = operation_library_api
+    _seed(client, [_strip_template()])
+    old = _issued(client, "P-400")
+    keyed = _issued(client, "P-401", **AB)
+    assert _steps(keyed["document"]["operations"][0]["card"]) == [
+        ("Зачистить конец Б провода ПВ3 черный", "Сторона Б: 2–3 мм"), ("Проверить зачистку сторон А и Б", "")]
+
+    saved = _put_steps(client, keyed, [("Зачистить конец Б провода ПВ3 черный ножом", "Сторона Б: 2–4 мм"),
+                                       ("Проверить зачистку сторон А и Б", "Сторона Б: 2–4 мм")], to_template=True)
+
+    template = client.get("/api/techcards/templates/cut-wire").json()["document"]
+    assert [(step["text"], step["tolerance"]) for step in template["steps"]] == [
+        ("Зачистить конец В провода ПВ3 черный ножом", "Сторона В: 2–4 мм"), ("Проверить зачистку сторон А и В", "Сторона В: 2–4 мм")]
+    assert _steps(saved["document"]["operations"][0]["card"]) == [
+        ("Зачистить конец Б провода ПВ3 черный ножом", "Сторона Б: 2–4 мм"), ("Проверить зачистку сторон А и Б", "Сторона Б: 2–4 мм")]
+    # The old card built again on the edited template: byte for byte what a keyless technologist's edit gives it.
+    edited = [card for card in _template_cards(client) if card.code == "CUT_WIRE"]
+    expected = replace(edited[0], steps=tuple(replace(step, text=text, tolerance=tolerance) for step, (text, tolerance) in zip(
+        edited[0].steps, [("Зачистить конец В провода ПВ3 черный ножом", "Сторона В: 2–4 мм"),
+                          ("Проверить зачистку сторон А и В", "Сторона В: 2–4 мм")])))
+    assert build_etk(_cut_config("P-400"), edited) == build_etk(_cut_config("P-400"), [expected])
+    assert not END_PHRASE_BACK.search(json.dumps(build_etk(_cut_config("P-400"), edited)["operations"], ensure_ascii=False))
+    assert client.get(f"/api/techcards/projects/{old['id']}").json()["revision"] == old["revision"]
+
+
+def _template_cards(client: Any) -> list[Any]:
+    from app.main import app
+    with app.state.techcards_uow_factory() as uow:
+        return list(uow.operation_cards.list())
+
+
+def test_a_v_typed_by_habit_on_a_keyed_card_reads_b(operation_library_api):
+    """The reverse trap: «конец В» typed into a card with the letters А/Б is the same end — the card shows «Б»; a card
+    without the key keeps what was typed."""
+    from tests.techcards.test_new_operation_api import _seed
+    client = operation_library_api
+    _seed(client, [_strip_template()])
+    keyed = _issued(client, "P-401", **AB)
+    old = _issued(client, "P-400")
+    typed = [("Зачистить конец В провода ПВ3 черный острым ножом", "Сторона В: 2–3 мм"), ("Проверить зачистку сторон А и В", "")]
+    assert _steps(_put_steps(client, keyed, typed)["document"]["operations"][0]["card"]) == [
+        ("Зачистить конец Б провода ПВ3 черный острым ножом", "Сторона Б: 2–3 мм"), ("Проверить зачистку сторон А и Б", "")]
+    assert _steps(_put_steps(client, old, typed)["document"]["operations"][0]["card"]) == typed
+
+
+def test_template_record_backs_only_what_was_typed():
+    """Unchanged steps go back as the template has them (CTRL_VSWR_coax keeps its own «сторона Б»); typed ones lose «Б»."""
+    template = next(card for card in CARDS if card.code == "CUT_WIRE+2strip+tin")
+    document = build_etk({**deepcopy(CONFIG), **AB}, CARDS)
+    filled = next(op for op in document["operations"] if op["code"] == "CUT_WIRE+2strip+tin")["card"]
+    edited = deepcopy(filled)
+    edited["steps"][1]["tolerance"] = edited["steps"][1]["tolerance"].replace("2–3", "2–4")
+    record = template_record(template, filled, edited, letters=END_LETTERS_AB)
+    assert record["steps"][1]["tolerance"] == "Сторона В: 2–4 мм"
+    assert [step["text"] for step in record["steps"]] == [step.text for step in template.steps]
+    assert template_record(template, filled, edited)["steps"][1]["tolerance"] == "Сторона Б: 2–4 мм"  # no key — as typed
+    normalize_record_edit(record)
+
+
+# ── The golden: cards without the key, byte for byte as on main (review #1568, item 3a) ──
+
+GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "etk-end-letters-golden.json").read_text(encoding="utf-8"))["cases"]
+_BUNDLED = tuple(CARDS)
+_BY_CODE = {card.code: card for card in _BUNDLED}
+
+
+def _golden_input(case: dict[str, Any]) -> tuple[dict[str, Any], list[Any], dict[str, Any]]:
+    if "ref" in case:
+        value: Any = json.loads((ROOT / case["ref"][0]).read_text(encoding="utf-8"))
+        for key in case["ref"][1:]:
+            value = value[key]
+        config = deepcopy(value)
+    else:
+        config = deepcopy(case["config"])
+    if case["cards"] == "library":
+        cards = list(_BUNDLED)
+    else:
+        cards = [_BY_CODE[item] if isinstance(item, str) else replace(_BY_CODE[item["lib"]], **{
+            key: value for key, value in item.items() if key != "lib"}) for item in case["cards"]]
+    return config, cards, dict(case.get("kwargs") or {})
+
+
+def _digest(document: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(document, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
+
+
+def test_the_golden_covers_every_operation_family_of_the_builder_tests():
+    types = {op.get("type") for case in GOLDEN for op in _golden_input(case)[0].get("ops") or [] if isinstance(op, dict)}
+    modes = {_golden_input(case)[0].get("mode") for case in GOLDEN}
+    assert len(GOLDEN) == 90 and {"coax", "rework", None} <= modes
+    assert {"cutWire", "cutWireCrimp", "prsTerm", "insTerm", "coaxCut", "coaxVswr", "insMark", "splice"} <= types
+
+
+@pytest.mark.parametrize("index", range(len(GOLDEN)))
+def test_a_card_without_the_key_builds_byte_for_byte_as_on_main(index):
+    config, cards, kwargs = _golden_input(GOLDEN[index])
+    assert _digest(build_etk(config, cards, **kwargs)) == GOLDEN[index]["sha256"]
+
+
+# ── ContextVar isolation (item 3b) ──
+
+def _first_golden() -> tuple[dict[str, Any], list[Any], dict[str, Any], str]:
+    case = next(case for case in GOLDEN if "config" in case)
+    return (*_golden_input(case), case["sha256"])
+
+
+def test_a_keyed_build_leaves_nothing_behind_in_its_thread():
+    config, cards, kwargs, digest = _first_golden()
+    build_etk({**deepcopy(CONFIG), **AB}, CARDS)
+    assert end_b() == "В"
+    assert _digest(build_etk(config, cards, **kwargs)) == digest
+
+
+def test_a_build_that_fails_midway_leaves_no_key():
+    config, cards, kwargs, digest = _first_golden()
+    with pytest.raises(ValueError):
+        build_etk({"mode": "wire", "ops": "не список", **AB}, CARDS)
+    assert end_b() == "В"
+    assert _digest(build_etk(config, cards, **kwargs)) == digest
+
+
+def test_keyed_and_keyless_builds_in_two_threads_do_not_mix():
+    config, cards, kwargs, digest = _first_golden()
+    results: dict[str, list[str]] = {"plain": [], "keyed": []}
+
+    def plain() -> None:
+        for _ in range(3):
+            results["plain"].append(_digest(build_etk(deepcopy(config), cards, **kwargs)))
+
+    def keyed() -> None:
+        for _ in range(3):
+            results["keyed"].append(json.dumps(build_etk({**deepcopy(CONFIG), **AB}, CARDS)["operations"][2]["card"]["steps"][1],
+                                               ensure_ascii=False))
+
+    threads = [threading.Thread(target=plain), threading.Thread(target=keyed)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results["plain"] == [digest] * 3
+    assert all("Сторона Б: 2–3 мм" in item for item in results["keyed"]) and len(results["keyed"]) == 3
+
+
+# ── The automatic refresh (item 3c) ──
+
+def test_refresh_leaves_an_old_card_alone_and_revises_a_card_that_gains_the_key_once(base):  # noqa: F811
+    from tests.workflows.test_etk_refresh import CONFIG as COAX, T1, _derive, _revisions, _settle, _store
+    from app.workflows.etk_refresh import run_refresh
+    seeded = base
+    card = _store(seeded, _derive(seeded))
+    _settle(seeded)
+    report = run_refresh(seeded, now=T1, dry_run=True, everything=True)
+    assert report.count("revised", "refreshed") == 0, report.text()
+
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    with SqlAlchemyTechcardsUnitOfWork(seeded) as uow:
+        uow.techcards.save(replace(uow.techcards.get(card.id), inputs={**deepcopy(COAX), **AB}))
+        uow.commit()
+    run_refresh(seeded, now=T1, everything=True)
+    revisions = _revisions(seeded)
+    assert [item.revision for item in revisions] == [1, 2]
+    assert "буквы концов: А/В → А/Б" in revisions[1].reason, revisions[1].reason
+    assert "Буквы концов" in {item["field"] for item in revisions[1].diff["changes"]}
+    run_refresh(seeded, now=T1, everything=True)
+    assert [item.revision for item in _revisions(seeded)] == [1, 2]
+
+
+def test_ctrl_vswr_coax_already_saying_b_gets_no_double_letter_nor_warning():
+    """CTRL_VSWR_coax writes «сторону Б», «стороны Б», «сторон А и Б» itself (9 issued cards on prod): a card with the key
+    keeps those texts as they are and says nothing about them; without the key the card is as before (the golden)."""
+    from tests.techcards.test_etk_coax_vswr import CARDS as VSWR_CARDS, _config
+    cards = list(VSWR_CARDS.values())
+    plain = build_etk(_config(), cards)
+    lettered = build_etk({**_config(), **AB}, cards)
+    [control] = [op for op in lettered["operations"] if op["code"] == "CTRL_VSWR_coax"]
+    [before] = [op for op in plain["operations"] if op["code"] == "CTRL_VSWR_coax"]
+    texts = card_texts(control["card"])
+    assert texts == card_texts(before["card"])  # the template's own «Б» is untouched; this card has no «В» phrase
+    assert any("сторону Б" in text for text in texts) and not any(re.search(r"Б\s*Б", text) for text in texts)
+    assert not [text for text in lettered["warnings"] if text.startswith("В тексте шаблона ")]
