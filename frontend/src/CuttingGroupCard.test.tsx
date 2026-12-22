@@ -247,6 +247,28 @@ it("uses real groups instead of duplicate child cards in MyQueue and counts a gr
   expect(screen.queryByText(/Операции вам пока не назначены/)).toBeNull();
 });
 
+it("«&operation=» of a group's member opens that group's card; the group already in «Сейчас» gets no second one", async () => {
+  const principal: Principal = { user: { id: "operator", name: "Монтажник", email: "fitter@example.test", department: "Производство" }, roles: [], permissions: { myops: "edit" } };
+  const later = { ...group, id: "later-group", number: "РЗ-0002", project: "709К.", planned_start: "2099-01-01T08:00:00",
+    rows: group.rows.map((row) => ({ ...row, id: `later-${row.id}`, task_id: `later-${row.task_id}`, operation_id: `later-${row.operation_id}` })) };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/production/my") return json({ tasks: [], cutting_groups: [group, later] });
+    if (path.endsWith("/execution")) return json({ session: null, boxes: [] });
+    return json({ items: [], units: [] });
+  });
+  window.history.replaceState({}, "", `/?section=myops&operation=${later.rows[0].operation_id}`);
+  const first = render(<ProductionPage principal={principal} mine />);
+  expect(await screen.findByRole("dialog", { name: /группа РЗ-0002/ })).toBeInTheDocument();
+  expect(window.location.search).toBe("?section=myops");
+  first.unmount();
+  window.history.replaceState({}, "", `/?section=myops&operation=${group.rows[0].operation_id}`);
+  render(<ProductionPage principal={principal} mine />);
+  await waitFor(() => expect(window.location.search).toBe("?section=myops"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  window.history.replaceState({}, "", "/");
+});
+
 it("loads only the chosen group member instruction and machine actions, and keeps completed groups accessible", async () => {
   const principal: Principal = { user: { id: "operator", name: "Монтажник", email: "fitter@example.test", department: "Производство" }, roles: [], permissions: { myops: "edit" } };
   const finished = { ...group, id: "finished-group", number: "РЗ-0002", project: "709К.", kind: "cut" as const,

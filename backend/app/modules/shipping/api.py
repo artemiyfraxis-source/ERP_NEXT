@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.shared.clock import shop_now
@@ -18,6 +18,7 @@ from app.shared.http_auth import (
     Principal, require_full_access, require_section, section_allowed, shipping_manager_principal, shipping_view_principal,
     shipping_warehouse_principal,
 )
+from app.shared.persistence import lost_race
 from app.shared.stored_files import decode_upload, file_response
 
 from app.workflows.ship_no_upd import ApproveNoUpd, NoUpdRefused, approve_shipment_without_upd, client_key, no_upd_approvers
@@ -35,6 +36,7 @@ from .application import (
     pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, set_project_addressee, set_requested, set_tk_note,
     ship_project, unpick_line, update_documents,
 )
+from .item_correction import CorrectionNote
 from .suggestions import addressee_suggestions
 from .documents import build_box_labels, build_delivery_note, build_packing_lists, storekeeper_signature
 from .domain import (
@@ -478,6 +480,17 @@ def _shipment_result(shipment: Shipment) -> dict:
     }
 
 
+def correction_note(note: CorrectionNote) -> dict:
+    """«исправлено: КБ7 → КБ5, 58 шт, причина» (0272): `quantity` — в этой отправке, `total` — по исправлению всего."""
+    return {
+        "id": str(note.id), "version": note.version, "from": note.from_item, "to": note.to_item, "from_grn": note.from_grn,
+        "to_grn": note.to_grn, "quantity": _number(note.quantity), "total": _number(note.total), "unit": note.unit,
+        "reason": note.reason, "actor": note.actor, "created_at": note.created_at.isoformat(),
+        "undone_at": note.undone_at.isoformat() if note.undone_at else None, "undone_by": note.undone_by,
+        "undo_reason": note.undo_reason,
+    }
+
+
 PICKUP_WARNING = "Самовывоз: перевозчик и адрес не сохраняются"
 
 
@@ -521,6 +534,11 @@ def _run(operation, *, structured_beyond_order: bool = False):
         raise HTTPException(status_code=404, detail=str(error)) from error
     except (IntegrityError, StaleDataError) as error:
         raise HTTPException(status_code=409, detail="Конкурентное изменение: обновите данные") from error
+    except DBAPIError as error:
+        # PostgreSQL снял одну из двух операций, ждавших друг друга (40P01 / 40001): она откачена целиком, повтор поможет.
+        if not lost_race(error):
+            raise
+        raise HTTPException(status_code=409, detail="Эти данные сейчас меняет другая операция — повторите действие") from error
 
 
 @router.get("/goods")
@@ -840,7 +858,11 @@ def shipments(
         else:
             # Repository applies shipment-day ordering before the bounded journal selection.
             rows = uow.shipments.list(limit)
-    return {"shipments": [_shipment_result(shipment) for shipment in rows]}
+        notes = uow.corrections.notes_of_shipments([item.id for item in rows])
+    # `corrections` — только в списке и только у исправленных: ответы команд отправки его не несут, экран оставляет прежнее.
+    return {"shipments": [
+        {**_shipment_result(item), **({"corrections": [correction_note(note) for note in notes[item.id]]} if item.id in notes else {})}
+        for item in rows]}
 
 
 @router.post("/shipments")

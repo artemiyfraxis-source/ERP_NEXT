@@ -23,6 +23,7 @@ from app.shared.http_auth import (
     section_allowed,
 )
 from app.shared.clock import shop_now, shop_today
+from app.workflows.issue_calc import split_printer_consumables
 
 from .application import (
     CalcSheetError,
@@ -536,6 +537,11 @@ def _calc_number(value: str) -> str | None:
 
 
 def _calc_preview(project: str, items: list[CalcItem], warnings: list[str] | None = None) -> dict:
+    """The rows the dialog offers. What the marking printer uses up is not bought: it is left out and named in
+    `warnings`, which «Из расчёта» shows."""
+    items, note = split_printer_consumables(items)
+    if note:
+        warnings = [*(warnings or []), note]
     preview = {
         "project": project,
         "items": [

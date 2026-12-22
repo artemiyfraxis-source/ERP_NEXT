@@ -13,7 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.modules.shipping.api import _number
+from app.modules.shipping.api import _number, correction_note
 from app.modules.warehouse.labels_application import COPIES_MAX
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, shipping_view_principal, warehouse_edit_principal
@@ -42,6 +42,17 @@ def _act_sources(request: Request, act_ids: list) -> dict:
         return SqlAlchemyFinishedGoodsRepository(session).misreceipt_sources(act_ids)
 
 
+def _act_corrections(request: Request, act_ids: list) -> dict:
+    """Исправления позиции (0272) по актам — одним запросом на весь список."""
+    factory = getattr(request.app.state, "shipping_uow_factory", None)
+    sessions = getattr(factory() if callable(factory) else None, "session_factory", None)
+    if not callable(sessions) or not act_ids:
+        return {}
+    from app.modules.shipping.infrastructure import SqlAlchemyItemCorrectionRepository
+    with sessions() as session:
+        return SqlAlchemyItemCorrectionRepository(session).notes_of_acts(act_ids)
+
+
 def _act_takes(request: Request, act_ids: list) -> dict:
     """По акту: сколько штук взято в отправки и сколько из них уже отгружено (откат акта невозможен, пока они не вернутся)."""
     factory = getattr(request.app.state, "shipping_uow_factory", None)
@@ -68,6 +79,7 @@ def list_intake(
     rows = production_intake(intake)
     sources = _act_sources(request, [act.id for row in rows for act in row.acts])
     takes = _act_takes(request, [act.id for row in rows for act in row.acts])
+    corrected = _act_corrections(request, [act.id for row in rows for act in row.acts])
     return {"rows": [{
         "project": row.project, "customer": row.customer,
         "deadline": row.deadline.isoformat() if row.deadline else None,
@@ -91,6 +103,7 @@ def list_intake(
             "taken": _number(takes.get(act.id, (Decimal(0), Decimal(0)))[0]), "shipped": _number(takes.get(act.id, (Decimal(0), Decimal(0)))[1]),
             **({"sources": [{"grn": item["grn"], "series": item["series"], "quantity": _number(item["quantity"])}
                             for item in sources[act.id]]} if act.id in sources else {}),
+            **({"corrections": [correction_note(note) for note in corrected[act.id]]} if act.id in corrected else {}),
         } for act in row.acts],
         "tasks": [{
             "number": task.number, "status": task.status, "site": task.site, "quantity": task.quantity,

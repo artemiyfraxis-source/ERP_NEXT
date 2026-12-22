@@ -1025,6 +1025,67 @@ def shipping():
             print("  КБ без номеров 591К.3 КБ3 ->", (done or {}).get("shipment", {}).get("status"))
 
 
+# ── 9b. Отгрузили не ту КБ ────────────────────────────────────────────────────
+
+WRONG_ITEM_PROJECT = "900К.2"
+WRONG_ITEM_KBS = {
+    "КБ1": "Кабель питания блока управления, 3 м", "КБ2": "Кабель питания блока датчиков, 3 м", "КБ3": "Жгут панели индикации",
+    "КБ4": "Жгут пульта оператора", "КБ5": "Жгут стойки питания, 5 жил", "КБ6": "Жгут стойки питания, 6 жил",
+    "КБ7": "Жгут стойки питания, 7 жил", "КБ8": "Кабель заземления стойки", "КБ9": "Кабельная сборка RG-316 SMA вилка — N розетка, 1500 мм",
+    "КБ10": "Кабельная сборка RG-316 SMA вилка — N розетка, 3000 мм", "КБ11": "Жгут вентиляторов", "КБ12": "Жгут подсветки",
+    "КБ13": "Кабель интерфейсный RS-485", "КБ14": "Кабель интерфейсный Ethernet", "КБ15": "Жгут аварийной кнопки", "КБ16": "Перемычка корпусная",
+}
+
+
+def wrong_item_boxes() -> list[dict]:
+    """Короба отправки: 58 шт, принятые как КБ7, лежат в коробах 5–8 вперемешку с КБ9 и КБ10."""
+    boxes = [{"КБ5": 2, "КБ7": 2}, {"КБ1": 10, "КБ2": 10}, {"КБ3": 10, "КБ4": 10}, {"КБ6": 10, "КБ8": 10},
+             {"КБ9": 5, "КБ7": 15}, {"КБ7": 15, "КБ9": 5}, {"КБ10": 4, "КБ7": 14}, {"КБ7": 14, "КБ10": 6},
+             *({item: 5} for item in ("КБ11", "КБ11", "КБ12", "КБ12", "КБ13", "КБ13")), {"КБ14": 10}, {"КБ15": 10, "КБ16": 10}]
+    return [{"kind": "Коробка", "dims": "60х40х40", "net": "8", "gross": "8,6",
+             "items": [{"item_index": item, "quantity": str(quantity)} for item, quantity in box.items()]} for box in boxes]
+
+
+@step("9b. Отгрузили не ту КБ")
+def wrong_item():
+    """«Исправить позицию…» (0272): 58 шт КБ5 приняли, упаковали и отгрузили как КБ7, отправка уже закрыта."""
+    wh, project = S["adm"], WRONG_ITEM_PROJECT
+    wh.ok("POST", "/api/shipping/project-queue", "queue", json={"project": project, "customer": "ООО «Пример»", "assemblies": [
+        {"item_index": item, "name": name, "run": "60" if item in ("КБ5", "КБ7") else "40", "article": f"ЖП-900-{item[2:]}"}
+        for item, name in WRONG_ITEM_KBS.items()]})
+    card = wh.ok("PUT", "/api/shipping/project-addressee", json={
+        "project": project, "version": 0, "receiver": "ООО «Пример»", "shipping_point": "г. Тверь, ул. Примерная, 1", "contact": "Иванова О.",
+        "phone": "+7 900 555-01-90", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО"})
+
+    def accept(day: int, items: dict) -> None:
+        wh.ok("POST", "/api/shipping/finished-goods/accept", "acceptances", json={"received_at": D(day), "lines": [
+            {"project": project, "item_index": item, "quantity": str(quantity), "confirm_beyond_tasks": True} for item, quantity in items.items()]})
+
+    def pack(items: dict, into: dict | None) -> dict | None:
+        goods = {good["item_index"]: good for good in wh.ok("GET", "/api/shipping/goods")["goods"] if good["project"] == project}
+        made = wh.ok("POST", "/api/shipping/project-ship", "shipments", json={
+            "project": project, "addressee_version": ((card or {}).get("addressee") or {}).get("version", 1), "confirm_beyond_order": True,
+            "lines": [{"good_id": goods[item]["id"], "version": goods[item]["version"], "quantity": str(quantity)} for item, quantity in items.items()],
+            **({"shipment_id": into["id"], "shipment_version": into["version"]} if into else {})})
+        return (made or {}).get("shipment")
+
+    first = {item: 10 for item in ("КБ1", "КБ2", "КБ3", "КБ4", "КБ6", "КБ8")}
+    second = {item: 10 for item in WRONG_ITEM_KBS if item not in {"КБ5", "КБ7", *first}}
+    accept(-6, {"КБ5": 2, "КБ7": 2, **first})
+    shipment = pack({"КБ5": 2, "КБ7": 2, **first}, None)
+    accept(-5, {"КБ7": 58})  # ошибка: это КБ5
+    accept(-4, second)
+    shipment = shipment and pack({"КБ7": 58, **second}, shipment)
+    if not shipment:
+        return
+    for path, body in (("boxes", {"boxes": wrong_item_boxes()}),
+                       ("documents", {"upd_type": "ЭДО", "upd_number": "УПД-0900/1", "upd_date": D(-1), "upd_url": "https://edo.example.test/upd-0900"})):
+        answer = wh.ok("PUT", f"/api/shipping/shipments/{shipment['id']}/{path}", json={"version": shipment["version"], **body})
+        shipment = answer["shipment"] if answer else shipment
+    done = wh.ok("POST", f"/api/shipping/shipments/{shipment['id']}/ship", "shipments_shipped", json={"version": shipment["version"]})
+    print("  отправка с чужой КБ ->", (done or {}).get("shipment", {}).get("status"))
+
+
 # ── 10. Notifications ───────────────────────────────────────────────────────────────────────────────
 
 
@@ -1170,7 +1231,7 @@ def instrument_catalog_link():
 
 def main():
     S["adm"] = Client()
-    for fn in (staff, requests_, handoff, procurement, rfq, receiving, stock, techcards, production, marking_pult, fulfillment, shipping, notifications, quality_screen, instrument_catalog_link):
+    for fn in (staff, requests_, handoff, procurement, rfq, receiving, stock, techcards, production, marking_pult, fulfillment, shipping, wrong_item, notifications, quality_screen, instrument_catalog_link):
         fn()
     print("\nCOUNTS:", json.dumps(COUNT, ensure_ascii=False))
     print(f"FAILURES ({len(FAILS)}):")

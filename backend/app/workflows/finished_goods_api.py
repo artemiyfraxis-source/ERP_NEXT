@@ -16,8 +16,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app.modules.shipping.api import _good_result as _base_good_result, _number, _run
+from app.modules.shipping.api import _good_result as _base_good_result, _number, _run, correction_note
 from app.modules.shipping.domain import GOODS_STATE_LABELS, MOVE_KIND_LABELS, GoodsState, LotOrigin
+from app.modules.shipping.infrastructure import SqlAlchemyItemCorrectionRepository
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, shipping_view_principal, shipping_warehouse_principal
 
@@ -53,7 +54,10 @@ def acceptance_acts(good_id: UUID, request: Request,
         acts = uow.goods.acts([good_id]).get(good_id, ())
         # Акт перевода ошибочного прихода в ГП (0259): складские партии и партии поставщика, из которых он принят.
         sources = uow.goods.misreceipt_sources([act.id for act in acts])
+        # Исправления позиции (0272): у прежнего акта — на какую КБ и под какой ГРН ушли штуки, у нового — откуда они.
+        notes = SqlAlchemyItemCorrectionRepository(uow.session).notes_of_acts([act.id for act in acts])
         return {"acts": [{"id": str(act.id), "grn": act.grn, "quantity": _number(act.net),
+                          **({"corrections": [correction_note(note) for note in notes[act.id]]} if act.id in notes else {}),
                           **{name: json_value(getattr(act, name)) for name in GRN_FIELDS},
                           **({"sources": [{"grn": item["grn"], "series": item["series"], "quantity": _number(item["quantity"])}
                                           for item in sources[act.id]]} if act.id in sources else {})}

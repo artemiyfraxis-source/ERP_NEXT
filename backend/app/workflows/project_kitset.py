@@ -41,7 +41,7 @@ from app.modules.fulfillment.application import (
 )
 from app.modules.fulfillment.domain import (
     DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, ItemNeed,
-    MANUAL_UNIT_NOTE, item_index_key, kb_quantity_of,
+    MANUAL_UNIT_NOTE, item_index_key, item_line_key, kb_quantity_of,
 )
 from app.modules.procurement.application import (
     ConcurrentProcurementUpdate,
@@ -158,7 +158,8 @@ from app.modules.techcards.kitsets import (
     SupplyStock,
     component_unit,
     issue_tasks,
-    is_printer_label_tape,
+    is_printed_mark,
+    is_printer_consumable,
     nothing_to_pick,
     item_id,
     project_key,
@@ -773,6 +774,21 @@ def change_kitset_run(
     return result
 
 
+def _touched_marks(request: FulfillmentRequest, needs: Iterable[ItemNeed]) -> tuple[ItemNeed, ...]:
+    """Printed marks of a request the composition no longer sends to the kit: the need becomes what the storekeeper has
+    already covered or issued, so a recount drops the waiting part only and is never refused because of them."""
+    listed = {item_line_key(item.article, item.name) for item in needs}
+    kept: dict[tuple[str, str], ItemNeed] = {}
+    for line in request.lines:
+        key = item_line_key(line.article, line.name)
+        if line.waiting or key in listed or not is_printed_mark(line.article, line.name):
+            continue
+        have = kept[key].need if key in kept else Decimal("0")
+        # No unit: the need is the request's own lines added up, there is no composition unit to compare them with.
+        kept[key] = ItemNeed(article=line.article, name=line.name, unit="", need=have + line.requirement)
+    return tuple(kept.values())
+
+
 def _resize_kit_request(
     kitset: Kitset, assembly: KitAssembly, run_from: Decimal, command: ChangeRunCommand,
     fulfillment_uow: Callable[[], FulfillmentUnitOfWork], references_uow: Callable[[], Any] | None,
@@ -797,7 +813,8 @@ def _resize_kit_request(
 
     def resize(current: FulfillmentRequest) -> FulfillmentRequest:
         return resize_to_run(ResizeToRunCommand(
-            request_id=current.id, expected_version=current.version, needs=needs,
+            request_id=current.id, expected_version=current.version,
+            needs=(*needs, *_touched_marks(current, needs)),
             run_from=kit_number_payload(run_from), run_to=kit_number_payload(assembly.run),
             kb_quantity=kb_quantity_of(assembly.run), actor=command.actor, now=command.now,
         ), fulfillment_uow())
@@ -896,7 +913,7 @@ def create_kitset_requests(
     items, skipped, source_rows = [], [], []
     consumables = 0
     for item in extract.items:
-        if is_printer_label_tape(KitComponent(article=item.name, type=item.item_type)):
+        if is_printer_consumable(KitComponent(article="", name=item.name, type=item.item_type)):
             skipped.append(f"{item.name} — расходник маркиратора, закупка по составу не требуется")
             consumables += 1
             continue
@@ -1622,7 +1639,7 @@ def _bound_stock(
     for assembly in kitset.live_assemblies:
         for component in assembly.components:
             pick = component.lot
-            if pick is None or component.tolling or is_printer_label_tape(component) or not component.article.strip():
+            if pick is None or component.tolling or is_printer_consumable(component) or not component.article.strip():
                 continue
             lot = by_id.get(pick.lot_id) if pick.lot_id is not None else None
             if lot is None and pick.grn:
@@ -1649,6 +1666,27 @@ def _free_stock(lots: list, held: dict) -> list[SupplyStock]:
         article = "" if _same_text(lot.article, lot.name) else lot.article
         stock.append(SupplyStock(article=article, name=lot.name, quantity=free, unit=lot.unit))
     return stock
+
+
+def _supply_kits(kitset: Kitset, requests: Iterable[FulfillmentRequest]) -> list[FulfillmentRequest]:
+    """The project's kit requests as «Снабжение» counts them: a printed mark counts only in the КБ where it is a position
+    (a ГРН bound in the specification) — the same КБ its need is counted for. In another КБ it is the printer's
+    consumable, and what an old kit holds of it must not cover the position's need."""
+    positions = {
+        (item_index_key(assembly.index), _supply_key(component.article))
+        for assembly in kitset.live_assemblies for component in assembly.components
+        if is_printed_mark(component.article, component.name) and not is_printer_consumable(component)
+    }
+    counted = []
+    for request in requests:
+        key = kit_key(request.purpose)
+        lines = tuple(
+            line for line in request.lines
+            if key is None or not is_printed_mark(line.article, line.name)
+            or (key[1], _supply_key(line.article or line.name)) in positions
+        )
+        counted.append(request if len(lines) == len(request.lines) else replace(request, lines=lines))
+    return counted
 
 
 def supply_kitting(project: str, requests: Iterable[FulfillmentRequest]) -> list[SupplyStock]:
@@ -1727,7 +1765,7 @@ def project_supply(
     procurement = read(procurement_uow, lambda uow: uow.procurement.for_project(
         project, tuple(request.id for request in requests),
     ))
-    kits = read(fulfillment_uow, lambda uow: uow.fulfillment.for_project(project))
+    kits = _supply_kits(kitset, read(fulfillment_uow, lambda uow: uow.fulfillment.for_project(project)))
     off_book = supply_off_book(kitset.project, requests, procurement, procurement_uow)
     rows = supply_rows(kitset.project, requests, procurement, lotless=[line_id for line_id, _item in off_book])
     lots, held = _stock_lots(kitset.project, fulfillment_uow)

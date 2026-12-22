@@ -199,6 +199,39 @@ def finish_of(state: str, ready: str | None, why: str, plan_end: date | None, du
     return state, ready, why, None, False, basis
 
 
+HIDDEN_STAGES = ("Отгружено", "Отменён")
+
+
+def project_hidden(project: str, in_plan, journal, stage_name: str) -> bool:
+    """Проекта нет в «Сроках проектов»: закрыт в плане (реестр или журнал) либо отгружен / отменён по этапу."""
+    return project in in_plan and plan_project_closed(in_plan.get(project), journal.get(project)) or stage_name in HIDDEN_STAGES
+
+
+def shown_projects(projects, facts) -> set[str]:
+    """Какие из проектов (номер — канон) остались бы в «Сроках проектов» — тот же отбор, что у экрана (дела мастера на
+    главной: ПФ закрытого или отгруженного проекта распределять незачем)."""
+    journal = summarize_journal(facts.events)
+    in_plan = plan_projects(facts.projects, facts.kitsets, facts.cards, journal)
+    kitset_of = {normalize_project_number(kitset.project): kitset for kitset in facts.kitsets}
+    names = {project: kitset_of[project].project if project in kitset_of else project for project in projects}
+    stages = project_stages([
+        (name, [item.index for item in kitset_of[project].live_assemblies] if project in kitset_of else [])
+        for project, name in names.items()
+    ], facts, excluded=excluded_by_project(facts.kitsets))
+    return {project for project, name in names.items()
+            if not project_hidden(project, in_plan, journal, stages[name][0].status)}
+
+
+def grouped_operations(session, task_ids) -> set:
+    """Операции заданий в живых группах резки: их назначают группой, а не по одной."""
+    if not task_ids:
+        return set()
+    return set(session.scalars(
+        select(CuttingMemberRow.operation_id).join(CuttingGroupRow, CuttingGroupRow.id == CuttingMemberRow.group_id)
+        .where(CuttingMemberRow.task_id.in_(task_ids), CuttingMemberRow.state == "active",
+               CuttingGroupRow.state != "cancelled")))
+
+
 def unassigned_pf(tasks, made: dict, grouped: set) -> dict[str, int]:
     """ПФ (задания) запущенных заданий проекта, где есть операция без исполнителя, — как считает доска: по ПФ, не по
     операциям. Без сделанных операций (сдано не меньше нужного) и без операций групп резки (их назначают группой)."""
@@ -258,10 +291,7 @@ def deadlines(
         delivered = read_delivered(uow, tasks)
         holidays, absences, shift, operators = shop_capacity(uow)
         done_by_operation, _by_operator = made_by(uow.outputs.active_for_tasks(tuple(running))) if running else ({}, {})
-        grouped = set(uow.session.scalars(
-            select(CuttingMemberRow.operation_id).join(CuttingGroupRow, CuttingGroupRow.id == CuttingMemberRow.group_id)
-            .where(CuttingMemberRow.task_id.in_(running), CuttingMemberRow.state == "active",
-                   CuttingGroupRow.state != "cancelled"))) if running else set()
+        grouped = grouped_operations(uow.session, running)
     # «Горит» и запас — по календарю цеха, как у «Проектов» и главной.
     days_off, weekdays = shop_calendar(uow_factory)
     load = compose_workload(
@@ -293,14 +323,12 @@ def deadlines(
     for project in [*in_plan, *outside]:
         snapshot = in_plan.get(project)
         entry = journal.get(project)
-        if project in in_plan and plan_project_closed(snapshot, entry):
-            continue
         kitset = kitset_of.get(project)
         work = by_project.get(project)
         name = kitset.project if kitset else (work["project"] if work else project)
         stage, blocker = stages.get(name, (None, ""))
         stage_name = stage.status if stage is not None else ""
-        if stage_name in ("Отгружено", "Отменён"):
+        if project_hidden(project, in_plan, journal, stage_name):
             continue
         made = extra.get(kitset.project) if kitset else None
         markers = project_markers(stage, plan_marks.get(project)) if stage is not None else None

@@ -19,7 +19,10 @@ from app.modules.fulfillment.application import (
     free_for_project,
     project_reserve_by_lot,
 )
+from app.modules.fulfillment.domain import plural
 from app.modules.requests.application import CalcSpreadsheetReader, extract_from_calc
+from app.modules.requests.domain import CalcItem
+from app.modules.techcards.kitsets import KitComponent, is_printer_consumable
 from app.modules.warehouse.domain import WAREHOUSES, StockLot
 
 
@@ -136,13 +139,32 @@ def calc_match(
     return result
 
 
+LEFT_OUT_NAMED = 5
+
+
+def split_printer_consumables(items: Iterable[CalcItem]) -> tuple[list[CalcItem], str]:
+    """ЗКП positions without what the marking printer uses up (`is_printer_consumable`: its tape, the printed marks) and
+    the line that names the ones left out ('' — none), so the person sees they were not lost."""
+    kept, left_out = [], []
+    for item in items:
+        printer = is_printer_consumable(KitComponent(article="", name=item.name, type=item.item_type))
+        (left_out if printer else kept).append(item)
+    if not left_out:
+        return kept, ""
+    names = ", ".join(item.name.strip() for item in left_out[:LEFT_OUT_NAMED])
+    more = f" и ещё {len(left_out) - LEFT_OUT_NAMED}" if len(left_out) > LEFT_OUT_NAMED else ""
+    count = plural(len(left_out), "строка", "строки", "строк")
+    return kept, f"расходник маркиратора — в заявку не идёт: {count} ({names}{more})"
+
+
 def issue_calc_preview(
     url: str,
     warehouse: str,
     reader: CalcSpreadsheetReader,
     fulfillment_uow: Callable[[], FulfillmentUnitOfWork],
 ) -> dict[str, Any]:
-    """Issue.gs issueCalcPreview: the calculation by link × the warehouse snapshot → {project, lines}."""
+    """Issue.gs issueCalcPreview: the calculation by link × the warehouse snapshot → {project, lines}.
+    `note` — the rows left out as the marking printer's consumables; the key is there only when there are some."""
     if warehouse not in WAREHOUSES:
         raise IssueCalcError(f"Неизвестный склад: {warehouse}")
     calc = extract_from_calc(url, reader)
@@ -152,8 +174,11 @@ def issue_calc_preview(
         lots = uow.warehouse.filtered(warehouse=warehouse, include_zero=False)
         held = project_reserve_by_lot(uow, lots, calc.project)
         stock = [lot for lot in lots if free_for_project(lot, held) > 0]
-    positions = [CalcPosition(item.name, calc_number(item.quantity), item.unit) for item in calc.items]
-    return {"project": calc.project, "lines": calc_match(positions, stock, held)}
+    items, note = split_printer_consumables(calc.items)
+    positions = [CalcPosition(item.name, calc_number(item.quantity), item.unit) for item in items]
+    return {
+        "project": calc.project, "lines": calc_match(positions, stock, held), **({"note": note} if note else {}),
+    }
 
 
 def calc_reader(state: Any) -> CalcSpreadsheetReader:

@@ -328,9 +328,13 @@ class MoveKind(str, Enum):
     SHIP = "ship"
     # Откат назад руками руководителя, всегда с причиной.
     CORRECTION = "correction"
-    # Штуки из запаса без заказа переданы в КБ (0232): без акта, под ГРН партии запаса. Последним — сеялка CI берёт
-    # первое значение CHECK (infrastructure.py, FINISHED_GOODS_MOVE_CHECKS).
+    # Штуки из запаса без заказа переданы в КБ (0232): без акта, под ГРН партии запаса. Новые виды — в конец: сеялка CI
+    # берёт первое значение CHECK (infrastructure.py, FINISHED_GOODS_MOVE_CHECKS).
     TRANSFER = "transfer"
+    # «Исправить позицию: не то изделие» (0272): штуки акта были записаны не той КБ. У одной КБ они уходят по состояниям
+    # назад, у другой — приходят вперёд, тем же числом; отдельный вид, чтобы исправление не читалось приёмкой, упаковкой
+    # или отгрузкой этого дня. Всегда с причиной; строки — `item_correction.correction_moves`.
+    REASSIGN = "reassign"
 
 
 MOVE_KIND_LABELS = {
@@ -340,6 +344,7 @@ MOVE_KIND_LABELS = {
     MoveKind.SHIP: "Отгружено",
     MoveKind.CORRECTION: "Откат",
     MoveKind.TRANSFER: "Из запаса без заказа",
+    MoveKind.REASSIGN: "Исправление позиции",
 }
 
 # Какой ход из какого состояния в какое ведёт (та же таблица — CHECK журнала в миграции 0111).
@@ -354,6 +359,14 @@ MOVE_ROUTES: dict[MoveKind, frozenset[tuple[GoodsState, GoodsState]]] = {
         (GoodsState.ACCEPTED, GoodsState.PRODUCTION),
     }),
     MoveKind.TRANSFER: frozenset({(GoodsState.PRODUCTION, GoodsState.ACCEPTED)}),
+    MoveKind.REASSIGN: frozenset({
+        (GoodsState.PRODUCTION, GoodsState.ACCEPTED),
+        (GoodsState.ACCEPTED, GoodsState.PACKED),
+        (GoodsState.PACKED, GoodsState.SHIPPED),
+        (GoodsState.SHIPPED, GoodsState.PACKED),
+        (GoodsState.PACKED, GoodsState.ACCEPTED),
+        (GoodsState.ACCEPTED, GoodsState.PRODUCTION),
+    }),
 }
 
 
@@ -433,6 +446,8 @@ class GoodMove:
             raise ShippingValidationError(f"Ход «{MOVE_KIND_LABELS[self.kind]}» не ведёт из «{GOODS_STATE_LABELS[self.from_state]}» в «{GOODS_STATE_LABELS[self.to_state]}»")
         if self.kind is MoveKind.CORRECTION and not str(self.reason or "").strip():
             raise ShippingValidationError("Откат без причины не записывается")
+        if self.kind is MoveKind.REASSIGN and not str(self.reason or "").strip():
+            raise ShippingValidationError("Исправление позиции без причины не записывается")
 
 
 def balance_moves(
@@ -489,8 +504,10 @@ def balance_moves(
 class AcceptanceAct:
     """Акт приёмки ГП: каждая новая приёмка КБ — свой FRX/R&D ГРН; исторические «ГП.YY.NNNNNNN» сохраняются. Когда КБ
     принимают частями. Первый акт КБ носит ГРН самой КБ (`FinishedGood.grn` — его видят этикетки, PL/DN, строки
-    отправок), следующие — новые номера. Акт ровно один на ход «принято» журнала (`move_id`); отгруженное до ERP
-    акта не получает. `rolled_back` — сколько штук акта вернул в производство откат руководителя (`roll_back_acts`)."""
+    отправок), следующие — новые номера. Акт ровно один на ход «принято» журнала (`move_id`) или на ход исправления
+    позиции «в принято» (0272: те же штуки под новым ГРН у верной КБ); отгруженное до ERP акта не получает.
+    `rolled_back` — сколько штук акта вернул в производство откат руководителя (`roll_back_acts`), `reassigned` —
+    сколько ушло в другую КБ исправлением позиции (0272): там они под актом с новым ГРН."""
 
     id: UUID
     finished_good_id: UUID
@@ -513,12 +530,13 @@ class AcceptanceAct:
     quality_decided_at: datetime | None = None
     quality_version: int | None = None
     expiry_required: bool | None = None
+    reassigned: Decimal = Decimal("0")
 
 
     @property
     def net(self) -> Decimal:
-        """Штук акта на складе с учётом откатов «принято → в производство»."""
-        return self.quantity - self.rolled_back
+        """Штук акта на складе с учётом откатов «принято → в производство» и исправлений позиции."""
+        return self.quantity - self.rolled_back - self.reassigned
 
     @property
     def released(self) -> bool:
@@ -546,21 +564,38 @@ def acceptance_act(good: FinishedGood, moves: tuple[GoodMove, ...], grn: str) ->
 
 def roll_back_acts(
     acts: tuple[AcceptanceAct, ...], rollbacks: tuple[tuple[datetime, Decimal], ...],
+    reassigned: tuple[tuple[datetime, UUID, Decimal], ...] = (),
 ) -> tuple[AcceptanceAct, ...]:
     """Акты КБ (старые первыми) за вычетом откатов «принято → в производство» [(когда, штук)]: откат снимает штуки
-    с самого нового акта, принятого к его моменту, остаток — с предыдущего. Акт и откат в один момент — акт раньше."""
+    с самого нового акта, принятого к его моменту, остаток — с предыдущего. Акт и откат в один момент — акт раньше.
+
+    `reassigned` — исправления позиции (0272) [(когда, акт, штук)]: известно, из какого акта, поэтому снимаются именно с
+    него; отмена исправления — той же записью с минусом. Идут по времени вперемешку с откатами: откат после исправления
+    не снимает с акта то, чего в нём уже нет."""
     taken = [Decimal("0")] * len(acts)
+    moved = [Decimal("0")] * len(acts)
+    position = {act.id: index for index, act in enumerate(acts)}
     order = sorted(range(len(acts)), key=lambda index: acts[index].created_at)
-    for when, quantity in sorted(rollbacks, key=lambda item: item[0]):
-        left = Decimal(quantity)
+    events = sorted([
+        *((when, 0, act_id, Decimal(quantity)) for when, act_id, quantity in reassigned if act_id in position),
+        *((when, 1, None, Decimal(quantity)) for when, quantity in rollbacks),
+    ], key=lambda item: (item[0], item[1]))
+    for when, _kind, act_id, quantity in events:
+        if act_id is not None:
+            moved[position[act_id]] += quantity
+            continue
+        left = quantity
         for index in reversed([index for index in order if acts[index].created_at <= when]):
-            take = min(left, acts[index].quantity - taken[index])
+            take = min(left, acts[index].quantity - taken[index] - moved[index])
             if take > 0:
                 taken[index] += take
                 left -= take
             if left <= 0:
                 break
-    return tuple(replace(act, rolled_back=taken[index]) if taken[index] else act for index, act in enumerate(acts))
+    return tuple(
+        replace(act, rolled_back=taken[index], reassigned=moved[index]) if taken[index] or moved[index] else act
+        for index, act in enumerate(acts)
+    )
 
 
 # ── Запас ГП без заказа (0232) ──────────────────────────────────────────────────────────────────────────────────

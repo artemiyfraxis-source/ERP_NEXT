@@ -28,6 +28,8 @@ Inventory (column policies below are also the executable per-table inventory):
   SAME primary keys in this transaction, preserving every non-identity field. These tables
   have no incoming FKs. Legacy rows that fail today's insert checks cause an atomic refusal;
   a production-copy rehearsal must establish whether such grandfathered rows exist.
+* finished_goods_item_corrections (0272): goods, acts and shipments by UUID stay; its undo snapshot stays as written, so
+  after a rename the undo refuses (the lines differ) and a correction back is made instead.
 * finished_goods, shipment_lines: project/key/article move. finished_goods_moves and
   shipping_pack_permissions: project_key moves; movement amounts and history text stay.
   shipping_item_addressees: project_key moves with the КБ delivery overrides.

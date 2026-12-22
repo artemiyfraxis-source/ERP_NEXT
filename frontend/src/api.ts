@@ -2373,6 +2373,15 @@ export interface Shipment {
   ready_to_ship?: boolean;
   no_upd_approved_by?: string | null;
   no_upd_approved_at?: string | null;
+  /** «Исправить позицию» (0272): что исправляли в этой отправке. Есть только в списке отправок; старый сервер не присылает. */
+  corrections?: ItemCorrectionNote[];
+}
+
+/** «исправлено: КБ7 → КБ5, 58 шт, причина» — у отправки и у актов приёмки. `quantity` — штук здесь, `total` — всего по
+ *  исправлению. */
+export interface ItemCorrectionNote {
+  id: string; version: number; from: string; to: string; from_grn: string; to_grn: string; quantity: string; total: string;
+  unit: string; reason: string; actor: string; created_at: string; undone_at: string | null; undone_by: string; undo_reason: string;
 }
 
 export interface ShipmentBox {
@@ -4714,7 +4723,7 @@ export const fulfillmentApi = {
     body: JSON.stringify(payload),
   }),
   calcPreview: (url: string, warehouse: string) =>
-    api<{ project: string; lines: FulfillmentCalcLine[] }>("/api/issues/calc-preview", {
+    api<{ project: string; lines: FulfillmentCalcLine[]; note?: string }>("/api/issues/calc-preview", {
       method: "POST",
       body: JSON.stringify({ url, warehouse }),
     }),

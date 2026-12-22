@@ -38,7 +38,7 @@ def _good(ordered, sent) -> FinishedGood:
 def _move(good, kind, quantity, at, frm=GoodsState.PACKED, to=GoodsState.SHIPPED, actor="Кладовщик") -> GoodMove:
     return GoodMove(id=uuid4(), finished_good_id=good.id, project_key=PROJECT, item_index="КБ1", kind=kind,
                     quantity=Decimal(quantity), from_state=frm, to_state=to, actor=actor, occurred_at=at,
-                    reason="откат" if kind is MoveKind.CORRECTION else "")
+                    reason="откат" if kind in (MoveKind.CORRECTION, MoveKind.REASSIGN) else "")
 
 
 def test_kb_is_covered_only_when_everything_ordered_has_left_the_plant():
@@ -64,6 +64,18 @@ def test_covering_move_after_a_rollback_is_the_reshipment():
     again = _move(good, MoveKind.SHIP, 10, SHIPPED_AT + timedelta(days=2), actor="Петров")
     assert covering_move([good], [again, rolled_back, whole]) == again
     assert covering_move([_good(10, 9)], [whole]) is None
+
+
+def test_covering_move_counts_a_position_correction_both_ways():
+    """Исправление позиции (0272) двигает уехавшие штуки без отгрузки: ушли на другую КБ — покрытия больше нет, пока не
+    отгрузят снова; пришли с другой — покрывает оно."""
+    good = _good(10, 10)
+    whole = _move(good, MoveKind.SHIP, 10, SHIPPED_AT)
+    away = _move(good, MoveKind.REASSIGN, 4, SHIPPED_AT + timedelta(days=1), frm=GoodsState.SHIPPED, to=GoodsState.PACKED)
+    again = _move(good, MoveKind.SHIP, 4, SHIPPED_AT + timedelta(days=2), actor="Петров")
+    assert covering_move([good], [again, away, whole]) == again
+    came = _move(good, MoveKind.REASSIGN, 10, SHIPPED_AT + timedelta(days=1), actor="Руководитель")
+    assert covering_move([good], [came]) == came
 
 
 # --- отгрузка → сообщение → задания -------------------------------------------------------------------------------

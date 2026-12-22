@@ -10,6 +10,7 @@ import {
   type KitsetReserve,
 } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
+import { plural } from "./format";
 import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
@@ -85,6 +86,17 @@ function lotBase(lot: KitsetLot | null) {
   return lot ? { lot_id: lot.lot_id, warehouse: lot.warehouse, grn: lot.grn, package: lot.package } : null;
 }
 
+/** Карточка называет и заявки, где ждут строки маркировки: `marks` — сколько их, `old_quantities` — старые ли ещё и
+ *  другие количества. Ключей нет — причина одна, старое количество. */
+type CardStaleKit = StaleKitRequest & { marks?: number; old_quantities?: boolean };
+
+function staleReason(kit: CardStaleKit): string {
+  const marks = kit.marks
+    ? `в наборе ${kit.marks} ${plural(kit.marks, ["строка", "строки", "строк"])} маркировки — расходник маркиратора, пересчёт уберёт их.` : "";
+  if (marks && !kit.old_quantities) return `: ${marks}`;
+  return ` осталась со старым количеством — правка спецификации её не меняет.${marks ? ` Ещё ${marks}` : ""}`;
+}
+
 export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   card: KitsetCard; canEdit: boolean; setNote: (text: string) => void; setWarning: (text: string) => void; reload: () => Promise<void>;
 }) {
@@ -98,7 +110,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   const [saving, setSaving] = useState(false);
   const [failures, setFailures] = useState<Record<string, RowFailure>>({});
   const failuresRef = useRef<Record<string, RowFailure>>({});
-  const [staleKits, setStaleKits] = useState<Record<string, StaleKitRequest>>({});
+  const [staleKits, setStaleKits] = useState<Record<string, CardStaleKit>>({});
   const [recounting, setRecounting] = useState("");
   const [autosave, setAutosave] = useState("правки сохраняются сами");
   const [picking, setPicking] = useState<{ assembly: KitsetAssembly; component: KitsetComponent } | null>(null);
@@ -157,7 +169,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     }
     if (changed) { draftsRef.current = next; setDrafts(next); }
     // Открытые заявки со старым количеством — по карточке: пересчитали где угодно — предупреждение уходит.
-    const fresh = (card as KitsetCard & { kit_stale?: Array<Omit<StaleKitRequest, "resizable">> }).kit_stale ?? [];
+    const fresh = (card as KitsetCard & { kit_stale?: Array<Omit<CardStaleKit, "resizable">> }).kit_stale ?? [];
     setStaleKits((current) => ({
       ...Object.fromEntries(Object.entries(current).filter(([, kit]) => !kit.resizable)),
       ...Object.fromEntries(fresh.map((kit) => [kit.index, { ...kit, resizable: true }])),
@@ -464,7 +476,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
       <button type="button" className="secondary small" onClick={() => dropOrphan(entry)}>Убрать</button>
     </div>)}</div>}
     {kits.map((kit) => <div key={kit.index} className="warning-inline" role="status">
-      Заявка на комплектацию {kit.no} ({kit.status}) по {kit.index} осталась со старым количеством — правка спецификации её не меняет.{" "}
+      Заявка на комплектацию {kit.no} ({kit.status}) по {kit.index}{staleReason(kit)}{" "}
       {kit.resizable
         ? <button type="button" className="secondary small" disabled={Boolean(recounting)} onClick={() => void recount(kit)}>
           {recounting === kit.index ? "Пересчитываю…" : `Пересчитать заявку ${kit.no}`}

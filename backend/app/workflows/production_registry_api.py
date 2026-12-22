@@ -55,6 +55,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import Integer, String, Uuid, and_, case, cast, column, false, func, literal, null, or_, select, union_all, values
+from sqlalchemy.orm import aliased
 
 from app.modules.production.api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
 from app.modules.production.archive_numbers import stored_number_candidates
@@ -441,14 +442,20 @@ def _task_stats(session, cuts, *, cancelled: bool, date_from: date | None, date_
 
 def _goods_by_kb(session) -> dict[str, dict[str, Any]]:
     """Склад ГП по КБ (`kit_stage_key`): строка, первый и последний ход журнала и последний ход «в отгружено». Строк ~300,
-    ходы — двумя агрегатами, не построчно."""
+    ходы — агрегатами, не построчно."""
     moves = FinishedGoodMoveRow
     span = {row.finished_good_id: (row.first, row.last) for row in session.execute(select(
         moves.finished_good_id, func.min(moves.occurred_at).label("first"), func.max(moves.occurred_at).label("last"),
     ).group_by(moves.finished_good_id)).all()}
     shipped = {row.finished_good_id: row.last for row in session.execute(select(
         moves.finished_good_id, func.max(moves.occurred_at).label("last"),
-    ).where(moves.to_state == "shipped").group_by(moves.finished_good_id)).all()}
+    ).where(moves.to_state == "shipped", moves.kind != "reassign").group_by(moves.finished_good_id)).all()}
+    # Исправление позиции (0272) приносит КБ штуки, которые уехали раньше: дата — отгрузки той отправки, не исправления.
+    left = aliased(FinishedGoodMoveRow)
+    for row in session.execute(select(moves.finished_good_id, func.max(left.occurred_at).label("last")).join(
+            left, left.shipment_id == moves.shipment_id).where(
+            moves.kind == "reassign", moves.to_state == "shipped", left.kind == "ship").group_by(moves.finished_good_id)).all():
+        shipped[row.finished_good_id] = max(shipped.get(row.finished_good_id, row.last), row.last)
     result = {}
     columns = (FinishedGoodRow.id, FinishedGoodRow.project, FinishedGoodRow.item_index, FinishedGoodRow.name, FinishedGoodRow.grn,
                FinishedGoodRow.ordered, FinishedGoodRow.accepted, FinishedGoodRow.shipped, FinishedGoodRow.sent,
