@@ -207,5 +207,6 @@ it("prints nothing when the server does not issue the passport, and says why in 
   expect(() => printCoaxPassport(refused({ withheld: "нужен новый замер после доработки" }))).toThrow("нужен новый замер после доработки");
   expect(document.querySelectorAll("iframe")).toHaveLength(frames);
   expect(passportRefusal(passport([check], { passport_available: true }))).toBe("");
-  expect(passportRefusal(passport())).toBe("");   // своя сборка стенда и старый ответ — без этого признака
+  expect(passportRefusal(passport())).toBe(plain);   // ответ без признака: паспорт на догадке не печатаем
+  expect(() => printCoaxPassport(passport())).toThrow(plain);
 });

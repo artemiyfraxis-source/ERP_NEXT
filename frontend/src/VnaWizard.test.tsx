@@ -789,3 +789,19 @@ it("does not send the КБ to ОТК as measured while a piece needs a new measu
   expect(screen.getByRole("option", { name: "FRX.831К.КБ1.2 — нужен новый замер после доработки" })).toBeInTheDocument();
   expect(within(result).queryByRole("button", { name: "К карточке ОТК" })).toBeNull();
 });
+
+it("adds the gap to «Прошлый замер» of a piece measured before its rework", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [task] });
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({ ...overview, serials: [serial(1, true), reworked, serial(3, false)] });
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Из ОТК" }));
+  fireEvent.change(await screen.findByLabelText("Проект"), { target: { value: "831К." } });
+  fireEvent.change(screen.getByLabelText("КБ"), { target: { value: "t1" } });
+  await waitFor(() => expect(screen.getByLabelText("Изделие")).toBeEnabled());
+  fireEvent.change(screen.getByLabelText("Изделие"), { target: { value: "1" } });
+  expect((await screen.findByText(/Прошлый замер:/)).textContent).not.toContain("нужен новый замер");
+  fireEvent.change(screen.getByLabelText("Изделие"), { target: { value: "2" } });
+  await waitFor(() => expect(screen.getByText(/Прошлый замер:/)).toHaveTextContent(/КСВН 1,40.*нужен новый замер после доработки/));
+});

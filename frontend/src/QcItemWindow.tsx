@@ -313,7 +313,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   // «Без проверки», но ЭТК велит мерить КСВН этого изделия (координатор 03.12.2026): без замера партию не принять.
   const needsVswr = Boolean(item && item.otk_control?.mode === "none" && item.vswr_missing);
   const accepted = item?.state === "accepted";
-  const staleMeasure = Boolean(card && !accepted && item?.vswr_gap && !card.vswr && card.measurements.length > 0);
+  // Мерили, но замер изделие не покрывает: причина — словами сервера (просто не мерянному об этом скажет плитка КСВН).
+  const measuredGap = card && !accepted && (card.vswr || card.measurements.length > 0) ? item?.vswr_gap ?? "" : "";
   const vswrCheck = card?.checks.find((check) => check.kind === "vswr");
   const tableChecks = card?.checks.filter((check) => check.kind !== "vswr" && check.kind !== "passport") ?? [];
   // Паспорт принятого изделия: в блоке ВАЦ (изделие с замером КСВН), иначе — в подвале.
@@ -417,8 +418,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
         {item.auto_accept_note && !accepted && <p className="warning-inline" role="status">{item.auto_accept_note}</p>}
         {item.etk_unread ? <p className="warning-inline" role="status">{item.etk_unread}</p>
           : accepted ? item.vswr_gap && <p className="warning-inline" role="status">Паспорта нет: {item.vswr_gap}</p>
-          // Мерили, но до доработки: замер не в счёт — говорим и до приёмки (просто не мерянному об этом скажет плитка КСВН).
-          : staleMeasure && <p className="warning-inline" role="status">КСВН: {item.vswr_gap}</p>}
+          : measuredGap && <p className="warning-inline" role="status">{measuredGap.includes("КСВН") ? measuredGap[0].toLocaleUpperCase("ru") + measuredGap.slice(1) : `КСВН: ${measuredGap}`}</p>}
         {error && <div className="error-banner" role="alert">{error}</div>}
         {notice && <div className="success-banner" role="status">{notice}</div>}
         {item.blocked && !shippedRow && <p className="warning-inline" role="status">{item.blocked}</p>}
@@ -560,15 +560,20 @@ function ToolChips({ tools }: { tools: string }) {
   return list.length ? <span className="qci-chips">{list.map((tool) => <span key={tool} className="qci-chip">{tool}</span>)}</span> : <small className="muted">—</small>;
 }
 
+/** Единственный замер сделан до «На доработку» — не в счёт. Только по свидетелю сервера: `vswr_gap` называет и другие причины
+ *  («последний замер КСВН негоден», «ждёт подтверждения»), при них замер действующий и показан со своим решением. */
+const measuredBeforeRework = (item: QcItemCard["item"]) => item.state !== "accepted" && Boolean(item.vswr_witness?.own && item.vswr_witness.other_attempt);
+
 /** Полоса замера: КСВН, затухание и блок ВАЦ (замер / перемер) — у принятого изделия вместо ВАЦ паспорт. */
 function MeasureStrip({ card, check, accepted, editable, canMeasure, busy, onMeasure, openUpload, passport }: {
   card: QcItemCard; check: QcItemCheck; accepted: boolean; editable: boolean; canMeasure: boolean; busy: boolean; onMeasure?: () => void;
   openUpload: (capture: boolean) => void; passport: ReactNode;
 }) {
   // Решённое изделие карточка отдаёт без «текущего» замера — показываем последний.
-  const vswr = card.vswr ?? (editable || (!accepted && card.item.vswr_gap) ? null : card.measurements[0] ?? null);
+  const stale = measuredBeforeRework(card.item);
+  const vswr = card.vswr ?? (editable || stale ? null : card.measurements[0] ?? null);
   // Мерили до доработки: число видно, но не как годное — замер не в счёт.
-  const old = !vswr && !accepted && card.item.vswr_gap ? card.measurements[0] ?? null : null;
+  const old = !vswr && stale ? card.measurements[0] ?? null : null;
   const norm = check.criterion.split(/;\s+замер /)[0];
   const normText = norm.startsWith("≤") ? ` · норма ${norm}` : "";
   const tone = !vswr ? "need" : vswr.verdict === "pass" ? "ok" : vswr.verdict === "fail" ? "bad" : "need";

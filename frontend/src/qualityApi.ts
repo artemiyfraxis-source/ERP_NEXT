@@ -146,6 +146,8 @@ export interface QcItemCard {
     passport_issued_at?: string | null;
     /** ОТК решило, но паспорта нет: замер КСВН, которого требует ЭТК, не годен или не сделан — причина текстом; "" — нет причины. */
     vswr_gap?: string;
+    /** Чей замер КСВН стоит за изделием: `own` — свой, `other_attempt` — у своего есть только замер до «На доработку», он не в счёт. */
+    vswr_witness?: { position: number; number: string; own: boolean; outcome: string | null; incomplete: boolean; other_attempt: boolean; passes: boolean } | null;
     /** ЭТК задания не прочитана: текст для окна (паспорта нет, «Годно» сервер не примет); "" — прочитана. */
     etk_unread?: string;
     blocked: string;

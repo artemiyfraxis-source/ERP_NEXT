@@ -182,8 +182,8 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   // Выборка «1 из N»: паспорт изделия вне выборки — по записанному замеру выборки партии (как в прежних «Замерах КСВН»).
   const sampleMeasured = Boolean(card?.items.some((item) => item.in_sample && item.vswr));
   // Паспорт — только принятому ОТК изделию, во всех режимах (владелец 03.12.2026): ни годный замер, ни замер образца его не дают.
-  // Сервер (#1289) отдаёт `passport_available` только принятым; старый ответ — по статусу приёмки.
-  const passportReady = (item: TaskItem) => (item.state === "accepted" || Boolean(item.accepted_by_sample)) && item.passport_available !== false && !item.vswr_gap;
+  // Сервер (#1289) отдаёт `passport_available` только принятым; нет признака — нет паспорта, как на стенде и в окне коробки.
+  const passportReady = (item: TaskItem) => (item.state === "accepted" || Boolean(item.accepted_by_sample)) && item.passport_available === true && !item.vswr_gap;
   const otk = card?.otk_control;
   const otkMode = otk && otk.mode !== "all" ? otk : null;
   const batchPassport = card?.batch_passport ?? null;
