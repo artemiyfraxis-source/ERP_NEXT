@@ -360,6 +360,8 @@ def test_a_replacement_of_a_kb_adapter_is_offered_with_its_side(env, monkeypatch
         declare(env, port_no, (ids["СИ.052"], side))
         tokens.append(shown(env, target)["chain_token"])
     assert tokens[0] == tokens[1] and (tokens[2] == tokens[0]) == (turned == (port_no == 2))
+    standing = {one["number"]: one["reversed"] for one in shown(env, target)["adapter_choices"][f"port{port_no}"]}
+    assert standing == {"СИ.050": port_no == 2, "СИ.051": port_no == 2, "СИ.052": turned}   # the one that stands: as said
     behind(env, port_no, (lopsided(profile_points(env)), turned))
     measured(env, target)
     assert off(env) < 1e-3
