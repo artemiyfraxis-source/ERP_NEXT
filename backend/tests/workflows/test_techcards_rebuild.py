@@ -18,10 +18,9 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.pool import StaticPool
 
 from app.modules.references.domain import TechOperationRecord, TechOperationTab
@@ -413,7 +412,8 @@ def _second_cut(recipe: dict[str, Any]) -> None:
     """The black wire comes from its own cut, which leaves the end whole."""
     first = recipe["ops"][0]
     first["wires"] = [dict(RED)]
-    recipe["ops"].insert(1, {**deepcopy(first), "opKey": "cutWire1", "wires": [dict(BLACK)], "strip": {"a": False, "lenA": "", "b": False, "lenB": ""}})
+    whole = {"a": False, "lenA": "", "b": False, "lenB": ""}
+    recipe["ops"].insert(1, {**deepcopy(first), "opKey": "cutWire1", "wires": [dict(BLACK)], "strip": whole})
 
 
 @pytest.mark.parametrize(("recipe", "change", "places"), [
@@ -467,7 +467,8 @@ HOUSING = KitComponent("ПР-К", type="Прочее", name="Кожух разъ
     ("mark-places", lambda r: r["ops"][2]["marks"][0].update(place=""), "у метки не задано место"),
     # the time or the card is somebody's decision, not the norm of the present card
     ("press", lambda r: r["ops"][4].update(tOp="7"), "время операции — не норма PRS_TERMINAL_auto из БД.ОП"),
-    ("press", lambda r: r.update(with_form(r, times={"prsTermA1": {"tmpl": IDS["PRS_TERMINAL_auto"], "tOp": "6"}})), "время операции введено технологом"),
+    ("press", lambda r: r.update(with_form(r, times={"prsTermA1": {"tmpl": IDS["PRS_TERMINAL_auto"], "tOp": "6"}})),
+     "время операции введено технологом"),
     ("shrink-card", lambda r: r.update(with_form(r, manualTemplates=["heatHs"])), "карту HEAT_TYT_short технолог выбрал сам"),
 ])
 def test_a_card_that_leaves_a_choice_is_held(name, change, why):
@@ -492,8 +493,10 @@ def test_housing_parts_are_named_only_when_the_kit_allows_one_reading(components
 
 
 @pytest.mark.parametrize(("library", "why"), [
-    (replace(LIBRARY, ids={code: value for code, value in LIBRARY.ids.items() if "press" not in code}), "карты PRS_TERMINAL_press нет в библиотеке операций"),
-    (replace(LIBRARY, norms={code: value for code, value in LIBRARY.norms.items() if "press" not in code}), "строки PRS_TERMINAL_press нет в БД.ОП"),
+    (replace(LIBRARY, ids={code: value for code, value in LIBRARY.ids.items() if "press" not in code}),
+     "карты PRS_TERMINAL_press нет в библиотеке операций"),
+    (replace(LIBRARY, norms={code: value for code, value in LIBRARY.norms.items() if "press" not in code}),
+     "строки PRS_TERMINAL_press нет в БД.ОП"),
     (replace(LIBRARY, archived=frozenset({"prs_terminal_press"})), "операция PRS_TERMINAL_press в архиве"),
     (replace(LIBRARY, norms={code: {**value, "tOp": "5"} if "press" in code else value for code, value in LIBRARY.norms.items()}),
      "нормы PRS_TERMINAL_auto и PRS_TERMINAL_press в БД.ОП разные — время операции изменилось бы"),
@@ -686,11 +689,31 @@ def test_a_write_that_fails_leaves_the_card_as_it_was_and_goes_on(shop, tmp_path
     text, code = patch(shop, "press", ONE, tool.Writing("правила", tmp_path / "нет папки" / "old.jsonl"))
     assert code == 1 and "КБ1 · НЕ ЗАПИСАНА:" in text and dump(shop) == before  # no old recipe on the disk — no write
 
-    def beaten(command, _uow):
-        raise StaleDataError("UPDATE statement on table 'techcard_projects' expected to update 1 row(s); 0 were matched.")
-    monkeypatch.setattr(tool, "auto_build_project_techcard", beaten)
+    def broken(command, _uow):
+        raise RuntimeError("нет места на диске")
+    monkeypatch.setattr(tool, "auto_build_project_techcard", broken)
     text, code = patch(shop, "press", tool.Scope.of(["100К."], []), tool.Writing("правила", tmp_path / "old.jsonl"))
-    assert code == 1 and text.count("НЕ ЗАПИСАНА: карту изменили одновременно с этой записью") == 2 and "Записано: 0 из 2" in text
+    assert code == 1 and text.count("НЕ ЗАПИСАНА: нет места на диске") == 2 and "Записано: 0 из 2" in text and dump(shop) == before
+
+
+def test_two_writers_a_save_between_the_read_and_the_update_wins(shop, tmp_path, monkeypatch):
+    """The version was right when the card was read and is not when the row is updated: the update matches nothing."""
+    issue(shop)
+    issue(shop, item="КБ2")
+    real = application._auto_built
+
+    def slow(command, uow, current):
+        built = real(command, uow, current)
+        if command.reason.startswith("правила") and current.item_index == "КБ1":
+            uow.session.execute(update(ProjectTechcardRow).where(ProjectTechcardRow.id == current.id).values(version=current.version + 1)
+                                .execution_options(synchronize_session=False))
+        return built
+    monkeypatch.setattr(application, "_auto_built", slow)
+    text, code = patch(shop, "press", tool.Scope.of(["100К."], []), tool.Writing("правила", tmp_path / "old.jsonl"))
+    assert code == 1 and "── 100К. КБ1 · НЕ ЗАПИСАНА: карту изменили одновременно с этой записью" in text and "Записано: 1 из 2" in text, text
+    assert [(stored(shop, item).revision, codes(stored(shop, item))[4]) for item in ("КБ1", "КБ2")] == [
+        (1, "PRS_TERMINAL_auto"), (2, "PRS_TERMINAL_press")]
+    assert len(journal(shop)) == 1
 
 
 def test_a_held_card_of_the_scope_makes_the_write_fail_loudly_and_the_others_are_written(shop, tmp_path):
@@ -709,7 +732,7 @@ def test_the_rollback_file_holds_the_recipe_the_card_had(shop, tmp_path):
     old = tmp_path / "old.jsonl"
     patch(shop, "press", ONE, tool.Writing("правила", old))
     [entry] = tool.read_rollback(old)
-    assert (entry["card_id"], entry["project"], entry["item_index"], entry["revision"], entry["reason"]) == (str(card.id), "100К.", "КБ1", 1, "правила")
+    assert [entry[name] for name in ("card_id", "project", "item_index", "revision", "reason")] == [str(card.id), "100К.", "КБ1", 1, "правила"]
     assert entry["inputs"] == harness()
 
 
@@ -799,6 +822,11 @@ def test_a_replay_that_gives_the_same_card_writes_nothing(shop, tmp_path):
     [item] = payload["items"]
     assert item["item_index"] == "КБ1" and [row["art"] for row in item["bom"]["components"]] == [part.article for part in KIT]
 
+    # a value the form adds and the sheet does not show is said, not issued as a new revision of the same sheet
+    text, code = replay(shop, rebuilt(lambda r: r.update(customerNote="по образцу")), ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
+    assert code == 0 and "── 100К. КБ1 · лист тот же, ревизия не нужна; в рецепте: customerNote: — → по образцу" in text
+    assert "Записано: 0 из 0" in text and "Без изменений: 1 — 100К. КБ1" in text and dump(shop) == before
+
 
 def test_a_replay_with_other_names_and_minutes_is_written_and_rolled_back(shop, tmp_path):
     recipe = {**with_form(harness()), FORM_WARNINGS_KEY: [], WORDING_KEY: 1}
@@ -854,6 +882,15 @@ def test_a_form_that_does_not_come_back_whole_is_held(shop, change, result, why)
     issue(shop, {**with_form(harness()), "customerNote": "по образцу"})
     answer = rebuilt(lambda r: (r.update(customerNote="по образцу"), change(r)))
     held(*replay(shop, lambda config: {"config": answer(config), **result}), why)
+
+
+def test_what_the_server_writes_on_every_build_is_never_called_lost():
+    """The form does not send these keys back, the next build writes them again: a new one missing here would hold every card."""
+    keys = json.loads((DATA.parents[1] / "frontend" / "src" / "genEnrichedKeys.json").read_text(encoding="utf-8"))
+    assert {*keys["top"], *keys["op"], *keys["coax"], *keys["coaxEnd"]} <= tool._NOT_RECIPE
+    assert set(keys["opMachine"]) - {"model"} <= tool._NOT_RECIPE | tool._MACHINE_WORDS  # another machine is a change
+    assert keys["opWhenBuildHasNone"] == ["shrinkMaterials"] and not tool._lost(("ops.heatHs.shrinkMaterials", [{"art": TUBE}], None))
+    assert tool._lost(("coax.vswrControl.reason", "по КД", None)) and not tool._lost(("coax.cableCard", None, "RG-316"))
 
 
 def test_a_form_that_does_not_open_and_a_card_without_its_kit_are_held(shop):

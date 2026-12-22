@@ -11,12 +11,13 @@ written. Both modes end in `auto_build_project_techcard` (the batch path of `pf_
 stop at open warnings), so the revision, the journal, the audit event and the ТД kit are the usual ones and no table is
 written directly. The path does not check for itself, so the command does:
 
-  * nothing changes (`build_changes`) — no revision;
+  * the sheet does not change — no revision (a patch the sheet does not show is held);
   * HOLD, listed with the reason: the card waits for the automatic refresh (`etk_refresh` would revise it as it is — a
     revision of this command must carry only its own change); the saved form or recipe did not come back whole (`lost`);
     the operations, a strip, a cut length, a tube piece, a kit row or the ПФ scheme change without being planned; a
-    warning the issued revision did not have, or an accepted one that would open again; a hand edit, a sketch or a
-    hand-cut ПФ scheme that does not map; an operation whose card or time the technologist chose;
+    warning the issued revision did not have (one of the form too, where the card records them), or an accepted one that
+    would open again; a hand edit, a sketch or a hand-cut ПФ scheme that does not map; an operation whose card or time the
+    technologist chose; one ambiguous operation holds the whole card;
   * a running task of the card is named: it keeps the revision it was launched with.
 
 `replay` — a card with a saved form (`build_config.gen_state`) goes through the form's own code in Node.js
@@ -30,8 +31,9 @@ same for the cards without one — the form is restored from the recipe; a dry r
   housing-parts  «Надеть детали корпуса» gets its parts (`housingOn`) — only when the kit allows one reading;
   mark-places    «Надеть маркировку» gets its marks with their places, copied from the print operation of the same card.
 
-Rollback: before each card is written its old recipe goes to `--rollback-out` (JSON lines, a new file, never overwritten).
-`--rollback` sends the old recipes back through the same command — only for a card whose recipe is still the one written then.
+Rollback: before each card is written its old recipe goes to `--rollback-out` (JSON lines, a new file, never overwritten; on
+the server under /app/data/import — anything else goes with the one-off container). `--rollback` sends the old recipes back
+through the same command — only for a card whose recipe is still the one written then.
 Exit code: 0 — done (or a dry run), 1 — a card was not written, 2 — nothing to work with (no database, card, Node.js, file)."""
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ import sys
 from typing import Any
 import uuid
 
+from sqlalchemy.exc import PendingRollbackError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.references.domain import MATERIAL_TABS, TERMINAL_TABS, archive_key
@@ -903,17 +906,10 @@ def _ground(shop: Shop, card: ProjectTechcard) -> tuple[str, ProjectTechcard | N
         return f"не собирается из своего рецепта: {error}", None
 
 
-def _apart(document: Mapping[str, Any] | None) -> tuple[dict[str, Any], Any]:
-    """(the document as the shop reads it, the recipe behind it) — both without the service marks."""
-    whole = comparable_document(document)
-    return {name: value for name, value in whole.items() if name != "build_config"}, whole.get("build_config")
-
-
-def _same_card(issued: Mapping[str, Any] | None, built: Mapping[str, Any] | None) -> bool:
-    """Nothing to issue: the sheet is the same and the recipe is equal by value. A legacy flag that says «no» (`materialsSheet:
-    false`) and is not written any more must not make a revision."""
-    (was, recipe), (now, rebuilt) = _apart(issued), _apart(built)
-    return was == now and not recipe_changes(recipe, rebuilt)
+def _shown(document: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The document as the shop reads it: without the service marks and the recipe behind it. A revision that changes only the
+    recipe would be a new number on the same sheet."""
+    return {name: value for name, value in comparable_document(document).items() if name != "build_config"}
 
 
 def plan_patch(shop: Shop, card: ProjectTechcard, name: str) -> Plan | None:
@@ -942,7 +938,7 @@ def plan_patch(shop: Shop, card: ProjectTechcard, name: str) -> Plan | None:
         return replace(plan, holds=(f"не собирается с исправлением: {error}",))
     after = sheet(built.document or {})
     holds = [*_unplanned(before, after, patched.changes), *_new_warnings(card.document or {}, built.document or {})]
-    if not holds and _apart(ground.document)[0] == _apart(built.document)[0]:
+    if not holds and _shown(ground.document) == _shown(built.document):
         holds.append("исправление не видно в ЭТК — рецепт изменился бы, а лист нет")
     drift = _other(card.document, ground.document)
     return replace(plan, verdict=HOLD if holds else CHANGE, holds=tuple(holds), recipe=patched.recipe, built=built, after=after,
@@ -1013,7 +1009,7 @@ def plan_replay(shop: Shop, card: ProjectTechcard, result: Mapping[str, Any]) ->
                        holds=(*([why] if why else []), f"не собирается заново: {error}", *lost))
     after = sheet(built.document or {})
     plan = replace(plan, recipe=recipe, built=built, after=after, other=_other(card.document, built.document))
-    if not lost and _same_card(card.document, built.document):
+    if not lost and _shown(card.document) == _shown(built.document):
         return replace(plan, verdict=SAME)
     diff = plan.diff
     rest = ("отрезки", diff.pieces), ("комплект", diff.kit), ("схема ПФ", diff.scheme), (f"партия {diff.batch}", diff.batch)
@@ -1210,10 +1206,20 @@ def _write(shop: Shop, plan: Plan, writing: Writing) -> ProjectTechcard:
     return auto_build_project_techcard(shop.command(plan.card, plan.recipe or {}, f"{writing.reason}: {plan.said}"), shop.techcards())
 
 
+def _refusal(error: Exception) -> str:
+    """Why a card was not written. A card somebody saved between the read and the write is a stale row for the database — or,
+    once the ТД kit step has swallowed that error (`td_auto.on_revision` never raises), a transaction already rolled back."""
+    if isinstance(error, StaleDataError) or (isinstance(error, PendingRollbackError) and "0 were matched" in str(error)):
+        return "карту изменили одновременно с этой записью"
+    return str(error) or type(error).__name__
+
+
 def _finish(shop: Shop, plans: Sequence[Plan], writing: Writing | None, say: Say) -> int:
     code, written = 0, 0
     for plan in plans:
         if plan.verdict == SAME:
+            if plan.values:
+                say(f"── {_label(plan.card)} · лист тот же, ревизия не нужна; в рецепте: {'; '.join(plan.values)}")
             continue
         if writing is None or plan.verdict == HOLD:
             say(describe(plan))
@@ -1221,8 +1227,7 @@ def _finish(shop: Shop, plans: Sequence[Plan], writing: Writing | None, say: Say
         try:
             saved = _write(shop, plan, writing)
         except Exception as error:  # noqa: BLE001 — one card is one transaction: this one stays as it was, the others go on
-            why = "карту изменили одновременно с этой записью" if isinstance(error, StaleDataError) else error
-            say(f"── {_label(plan.card)} · НЕ ЗАПИСАНА: {why}")
+            say(f"── {_label(plan.card)} · НЕ ЗАПИСАНА: {_refusal(error)}")
             code = 1
             continue
         written += 1
@@ -1351,7 +1356,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--card", action="append", default=[], help="только эта карта: «№ КБn» (можно несколько)")
     parser.add_argument("--apply", action="store_true", help="записать: только названные карты (--card) или один проект (--project)")
     parser.add_argument("--reason", default="", help="с --apply: причина для журнала ревизий")
-    parser.add_argument("--rollback-out", type=Path, metavar="FILE", help="с --apply: куда сохранить прежние рецепты (новый файл)")
+    parser.add_argument("--rollback-out", type=Path, metavar="FILE",
+                        help="с --apply: куда сохранить прежние рецепты — новый файл; на сервере в /app/data/import")
     return parser
 
 
