@@ -64,6 +64,7 @@ jobs:
       - name: Script syntax
         run: |
           node --check scripts/run-backend-tests.mjs
+          node --check scripts/run-backend-zones.mjs
           node --check scripts/backend-shards.mjs
           node --check scripts/refresh-backend-timings.mjs
       - name: Deploy scripts (update protocol)
@@ -81,6 +82,10 @@ jobs:
           ERP_TEST_SHARD: ${{ matrix.shard }}/10
           ERP_TEST_JUNIT: junit.xml
         run: npm run test:backend
+      # The shop's day comes from ERP_SHOP_TZ, never from the process: the time tests run once more in UTC and Moscow.
+      - name: Backend time tests in UTC and Moscow
+        if: matrix.shard == 1
+        run: npm run test:backend:zones
       # Per-test times for scripts/refresh-backend-timings.mjs (the shard split by measured time).
       - name: Upload test timings
         if: always()

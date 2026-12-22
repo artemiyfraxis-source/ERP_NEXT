@@ -11,6 +11,7 @@
 | Переменная | Что задаёт | Где описано |
 |---|---|---|
 | `ERP_DATABASE_URL` | база приложения (`postgresql+psycopg://…`; локально `sqlite+pysqlite:///preview.db`) | ниже, «База данных» |
+| `ERP_SHOP_TZ` | пояс цеха (имя IANA, по умолчанию `Europe/Berlin`): «сегодня», границы дня, показ и печать времени, пояс сессии PostgreSQL; неверное имя — ошибка при старте | `backend/app/shared/clock.py`; ниже, «Время цеха» |
 | `ERP_COOKIE_SECURE` | `0` — cookie сессии по HTTP на локальном стенде | [identity-notes](architecture/identity-notes.md) |
 | `ERP_GOOGLE_SERVICE_ACCOUNT_JSON` | ключ Google только на чтение (расчёты, импорты) | ниже, «Google» |
 | `ERP_WAREHOUSE_RACK_LAYOUT` | раскладка стеллажей склада (JSON) | [warehouse-notes](architecture/warehouse-notes.md) |
@@ -19,6 +20,19 @@
 | `ERP_TEST_POSTGRES_URL` | одноразовая база для PostgreSQL-тестов склада | ниже |
 | `ERP_PYTHON` | Python для `npm run check` в CI | ниже |
 | `ERP_TEST_WORKERS` | процессов pytest на шард (`auto` — все ядра) и vitest на job; свои исполнители CI | ниже, «Проверка PR» |
+
+## Время цеха
+
+Одно время на всю систему — пояс цеха `ERP_SHOP_TZ`. Код берёт его только из `backend/app/shared/clock.py`: `shop_now`,
+`shop_today`, `shop_day`, `shop_midnight`; `datetime.now()` и `date.today()` в `backend/app` запрещает тест. Экран узнаёт пояс
+из `GET /api/clock`.
+
+- Длительность — через `as_utc`: разность двух моментов одного пояса идёт по часам на стене и врёт на час в день перевода
+  часов. Конец суток — `shop_midnight(день + 1)`, не «+ 24 ч».
+- Дата, хранимая моментом (сроки поверки, перенесённые списания), читается через `written_day`.
+- Планируемый старт с экрана несёт пояс (`app/shared/zoned_moment.py`), без него — 422.
+- Часы смены хранятся без пояса. Сменился пояс цеха — один раз `python -m app.workflows.shift_zone_move`.
+- `npm run test:backend:zones` — тесты времени ещё раз в процессе с поясом UTC и Москвы (в CI — шард 1).
 
 ## Проверка PR (CI)
 

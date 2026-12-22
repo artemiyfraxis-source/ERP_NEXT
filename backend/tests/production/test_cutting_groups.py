@@ -1113,8 +1113,9 @@ def test_a_reissued_card_with_the_shop_zone_text_keeps_its_old_group(old_group):
 
 def test_regrouping_moves_a_row_into_the_old_group_of_the_same_recipe(old_group):
     client, _operator, identifier, _stored, _cards = old_group
-    other = issue("КБ3", with_card_dates(OLD_ZONE, cables=4))
-    batch(client, [other])
+    other = issue("КБ3", with_card_dates(SHOP_TEXT, strip=4))
+    # Трое в исходной группе: меняется один, группа остаётся за двумя другими.
+    batch(client, [other, *(issue(index, with_card_dates(SHOP_TEXT, strip=4)) for index in ("КБ4", "КБ5"))])
     source = next(item for item in groups(client) if item["id"] != identifier)
     reissued(other, with_card_dates(SHOP_TEXT, length="140"))
     answer = client.post(f"/api/production/cutting-groups/{source['id']}/refresh-etk", json={"version": source["version"]})
