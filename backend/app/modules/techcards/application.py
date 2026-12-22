@@ -57,6 +57,7 @@ class TechcardRepository(Protocol):
     def last_revision(self, card_id: UUID) -> TechcardRevision | None: ...
     def get_for_delete(self, card_id: UUID) -> ProjectTechcard | None: ...
     def own_holds(self, cards: list[ProjectTechcard]) -> dict[UUID, list[Hold]]: ...
+    def issued_items(self, project: str) -> list[str]: ...
     def delete_card(self, card: ProjectTechcard) -> dict[str, int]: ...
 
 
@@ -862,6 +863,12 @@ def discard_project_techcard_draft(command: ChangeProjectTechcardCommand, uow: U
         return updated
 
 
+def was_issued(card: ProjectTechcard) -> bool:
+    """The card's ETK was issued at least once: such a card is never deleted, nor is its project (the same rule in SQL —
+    `infrastructure._ever_issued`)."""
+    return card.status is TechcardStatus.ISSUED or card.issued_at is not None or card.revision > 0
+
+
 def holds_for_cards(
     uow: UnitOfWork, cards: list[ProjectTechcard], now: datetime,
 ) -> dict[UUID, tuple[list[Hold], list[str]]]:
@@ -880,7 +887,7 @@ def holds_for_cards(
     result: dict[UUID, tuple[list[Hold], list[str]]] = {}
     for card in cards:
         holds: list[Hold] = []
-        if card.status is TechcardStatus.ISSUED or card.issued_at is not None or card.revision > 0:
+        if was_issued(card):
             holds.append(card_holds.ISSUED)
         if card.document is not None:
             holds.append(card_holds.HAS_ETK)

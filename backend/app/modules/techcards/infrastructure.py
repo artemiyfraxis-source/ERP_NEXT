@@ -6,7 +6,9 @@ from collections.abc import Iterable
 from datetime import date, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, Uuid, delete, func, or_, select
+from sqlalchemy import (
+    JSON, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, Uuid, delete, exists, func, not_, or_, select,
+)
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker, validates
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -93,6 +95,17 @@ class TechcardRevisionRow(Base):
     document: Mapped[dict] = mapped_column(JSON, nullable=False)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual", server_default="manual")
     diff: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+def _ever_issued():
+    """SQL: the card's ETK was issued at least once (`application.was_issued`) or has a revision row. Such a card is
+    never deleted, nor is its project."""
+    return or_(
+        ProjectTechcardRow.status == TechcardStatus.ISSUED.value,
+        ProjectTechcardRow.issued_at.is_not(None),
+        ProjectTechcardRow.revision > 0,
+        exists().where(TechcardRevisionRow.project_card_id == ProjectTechcardRow.id).correlate(ProjectTechcardRow),
+    )
 
 
 class RefreshRequestRow(Base):
@@ -347,21 +360,40 @@ class SqlAlchemyTechcardRepository:
             )
         )
 
-    def delete_project(self, project: str) -> tuple[int, int, int]:
-        """Delete owned children before their cards. Return (cards, revisions, td_issues)."""
+    def _project_values(self, project: str, column, *conditions) -> list:
+        """One column of the project's cards, by the project key like `for_project`, without their documents."""
+        key = normalize_project_number(project)
+        rows = self.session.execute(
+            select(ProjectTechcardRow.project, column)
+            .where(or_(ProjectTechcardRow.project_key == key, ProjectTechcardRow.project_key.is_(None)), *conditions)
+        )
+        return [value for name, value in rows if normalize_project_number(name) == key]
+
+    def issued_items(self, project: str) -> list[str]:
+        """КБ of the project whose ETK was ever issued, one per card. A КБ taken off the order or dropped from the
+        calculation counts too: its issued card is still there."""
+        return self._project_values(project, ProjectTechcardRow.item_index, _ever_issued())
+
+    def delete_project(self, project: str) -> tuple[int, int]:
+        """«Удалить проект…»: the project's cards that were never issued, with their sketches and draft ТД issues.
+        Return (cards, td_issues). Revisions are not deleted here, nor anywhere in the app. The caller refuses a project
+        with an issued ETK first (`issued_items`); a card issued meanwhile does not match the DELETE, and then nothing of
+        the project is deleted (StaleDataError → 409)."""
         lock_project_run(self.session, project)
-        ids = list(self.session.scalars(select(ProjectTechcardRow.id).where(ProjectTechcardRow.project == project)))
+        ids = self._project_values(project, ProjectTechcardRow.id)
         if not ids:
-            return 0, 0, 0
+            return 0, 0
         td_issues = self.session.execute(
             delete(TdIssueRow).where(TdIssueRow.project_card_id.in_(ids))
         ).rowcount or 0
         self.session.execute(delete(OperationSketchRow).where(OperationSketchRow.project_card_id.in_(ids)))
-        revisions = self.session.execute(
-            delete(TechcardRevisionRow).where(TechcardRevisionRow.project_card_id.in_(ids))
+        cards = self.session.execute(
+            delete(ProjectTechcardRow).where(ProjectTechcardRow.id.in_(ids), not_(_ever_issued())),
+            execution_options={"synchronize_session": False},
         ).rowcount or 0
-        cards = self.session.execute(delete(ProjectTechcardRow).where(ProjectTechcardRow.id.in_(ids))).rowcount or 0
-        return cards, revisions, td_issues
+        if cards != len(ids):
+            raise StaleDataError("ЭТК проекта выдали, пока его удаляли")
+        return cards, td_issues
 
     def own_holds(self, cards: list[ProjectTechcard]) -> dict[UUID, list[Hold]]:
         """What of the cards' own children keeps them — revisions, ТД issues, sketches, a final assembly result (the

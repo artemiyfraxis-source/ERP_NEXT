@@ -50,7 +50,8 @@ from app.workflows.project_deadlines import shop_calendar
 from app.workflows import project_track as track_flow
 from app.workflows import stage_cascade
 
-from .application import CreateProjectTechcardCommand, create_project_techcard
+from .application import CreateProjectTechcardCommand, create_project_techcard, was_issued
+from .card_holds import project_holds, project_refusal
 from .kitsets import (
     KitComponent,
     Kitset,
@@ -140,6 +141,8 @@ def _run(operation):
     except DuplicateKitRequest as error:  # every КБ already has its kit request
         raise HTTPException(status_code=409, detail=str(error)) from error
     except flow.KitsetPartnerManaged as error:  # «Обновить из расчёта» on a project the partner's feed leads
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except flow.KitsetHeld as error:  # «Удалить проект…» with issued ETKs: refused for every level
         raise HTTPException(status_code=409, detail=str(error)) from error
     except ProjectStatusConflict as error:  # cancelling a cancelled project / returning an open one
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -387,6 +390,7 @@ def _card(request: Request, kitset: Kitset) -> dict:
     units = flow.material_units(flow.reference_records(references_factory(request)))
     with techcards_factory(request)() as uow:
         documents = uow.kitsets.documents(kitset.project)
+    holds = project_holds(card.item_index for card in facts.cards if was_issued(card))
     return {
         "project": kitset.project, "customer": kitset.customer, "calc_source": kitset.calc_source,
         "folder_url": kitset.folder_url or None,
@@ -405,6 +409,10 @@ def _card(request: Request, kitset: Kitset) -> dict:
         } for event in (journal.events[:30] if journal is not None else ())],
         "stages": list(KIT_STAGES), "review_values": list(TC_REVIEW_VALUES),
         "terminals": list(PROJECT_TERMINALS), "blockers": list(PLAN_BLOCKERS),
+        # «Удалить проект…»: what holds it, in words for the menu row, and the refusal DELETE answers — the same text.
+        # The command decides again under the project lock.
+        "delete_holds": [hold.short for hold in holds],
+        "delete_refusal": project_refusal(kitset.project, holds) if holds else "",
         "assemblies": [{
             "index": assembly.index, "name": assembly.name, "run": _number(assembly.run),
             "run_manual": assembly.run_manual,
@@ -892,7 +900,8 @@ def delete(
     now: Annotated[datetime, Depends(moscow_now)],
 ) -> dict:
     """`portalKitsetDelete`: проект уходит целиком во всех разделах сразу, с хвостами без движения; резервы ГРН его
-    спецификации возвращаются партиям."""
+    спецификации возвращаются партиям. Есть выданные ЭТК — 409 с тем, что держит и чем заменить удаление; ничего не
+    удаляется, и для суперадминистратора тоже."""
     result = _run(lambda: flow.delete_kitset(
         project, principal.actor, now,
         techcards_factory(request), production_factory(request), shipping_factory(request),

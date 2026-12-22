@@ -1,5 +1,6 @@
-"""«Удалить карточку ТК» против одновременной сборки той же карточки — на настоящем PostgreSQL (блокировка проекта):
-выигрывает одна из операций, строки-сироты и воскресшей карточки нет. Без ERP_TEST_POSTGRES_URL пропускается."""
+"""«Удалить карточку ТК» против одновременной сборки той же карточки и «Удалить проект…» против одновременной выдачи ЭТК —
+на настоящем PostgreSQL (блокировка проекта): выигрывает одна из операций, строки-сироты и воскресшей карточки нет. Без
+ERP_TEST_POSTGRES_URL пропускается."""
 
 from __future__ import annotations
 
@@ -11,22 +12,26 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import PendingRollbackError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.modules.techcards.application import (
-    ChangeProjectTechcardCommand, CreateProjectTechcardCommand, RebuildProjectTechcardCommand, create_project_techcard,
-    delete_project_techcard, rebuild_project_techcard,
+    ChangeProjectTechcardCommand, CreateProjectTechcardCommand, IssueProjectTechcardCommand, RebuildProjectTechcardCommand,
+    create_project_techcard, delete_project_techcard, issue_project_techcard, rebuild_project_techcard,
 )
 from app.modules.techcards.infrastructure import (
-    ProjectTechcardRow, SqlAlchemyTechcardRepository, SqlAlchemyTechcardsUnitOfWork,
+    ProjectTechcardRow, SqlAlchemyTechcardRepository, SqlAlchemyTechcardsUnitOfWork, TechcardRevisionRow,
 )
+from app.modules.techcards.kitset_infrastructure import KitsetRow
+from app.modules.techcards.kitsets import KitAssembly, Kitset
 from app.shared.persistence import create_schema
 from app.modules.production.domain import ProductionOperation, ProductionTask
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.techcards.project_cards import TechcardValidationError
+from app.workflows.project_kitset import KitsetHeld, delete_kitset
 from decimal import Decimal
 from tests.factories import Actor
 
@@ -167,3 +172,83 @@ def test_a_holder_created_in_parallel_is_never_orphaned_by_the_delete(pg_session
     assert isinstance(outcome["delete"], TechcardValidationError)
     with pg_sessions() as session:
         assert session.get(ProjectTechcardRow, card.id) is not None
+
+
+def _project_with_a_draft(pg_sessions, actor):
+    """The project card of 621К.2 and its КБ1 with a built, not issued ETK."""
+    with SqlAlchemyTechcardsUnitOfWork(pg_sessions) as uow:
+        uow.kitsets.save(Kitset(
+            project="621К.2", customer="Заказчик", calc_source="", updated_at=NOW, updated_by=actor.name, created_at=NOW,
+            assemblies=(KitAssembly(index="КБ1", name="Жгут", run=Decimal(5)),)))
+        uow.commit()
+    card = _card(pg_sessions, actor)
+    return rebuild_project_techcard(RebuildProjectTechcardCommand(
+        card_id=card.id, expected_version=card.version, actor=actor, now=NOW, document=DOCUMENT),
+        SqlAlchemyTechcardsUnitOfWork(pg_sessions))
+
+
+def _pause_after(monkeypatch, method):
+    """The repository's `method` runs, tells it has, and waits: its unit of work holds the project lock, not committed."""
+    reached, release = threading.Event(), threading.Event()
+    real = getattr(SqlAlchemyTechcardRepository, method)
+
+    def run_then_wait(self, *args):
+        result = real(self, *args)
+        reached.set()
+        assert release.wait(15)
+        return result
+
+    monkeypatch.setattr(SqlAlchemyTechcardRepository, method, run_then_wait)
+    return reached, release
+
+
+def _race(pg_sessions, card, actor, first, reached, release):
+    """`first` («issue» or «delete») runs until its pause, the other starts and must wait for the project lock."""
+    outcome: dict[str, object] = {}
+    work = {
+        "issue": lambda: issue_project_techcard(IssueProjectTechcardCommand(
+            card_id=card.id, expected_version=card.version, actor=actor, now=NOW), SqlAlchemyTechcardsUnitOfWork(pg_sessions)),
+        "delete": lambda: delete_kitset("621К.2", actor, NOW, lambda: SqlAlchemyTechcardsUnitOfWork(pg_sessions), None, None),
+    }
+
+    def run(name):
+        try:
+            work[name]()
+            outcome[name] = "ok"
+        except Exception as error:  # noqa: BLE001
+            outcome[name] = error
+
+    second = "delete" if first == "issue" else "issue"
+    threads = {name: threading.Thread(target=run, args=(name,)) for name in (first, second)}
+    threads[first].start()
+    assert reached.wait(15), outcome
+    threads[second].start()
+    threads[second].join(1.0)
+    assert threads[second].is_alive(), f"the {second} must wait for the project lock held by the {first}"
+    release.set()
+    for thread in threads.values():
+        thread.join(20)
+    return outcome
+
+
+def test_an_etk_being_issued_is_waited_for_and_then_holds_the_project(pg_sessions, monkeypatch):
+    actor = Actor(id=uuid4(), name="Тест", department="")
+    card = _project_with_a_draft(pg_sessions, actor)
+    outcome = _race(pg_sessions, card, actor, "issue", *_pause_after(monkeypatch, "add_revision"))
+    assert outcome["issue"] == "ok"
+    assert isinstance(outcome["delete"], KitsetHeld) and "1 (КБ1)" in str(outcome["delete"])
+    with pg_sessions() as session:
+        assert session.get(ProjectTechcardRow, card.id).revision == 1
+        assert len(session.scalars(select(TechcardRevisionRow)).all()) == len(session.scalars(select(KitsetRow)).all()) == 1
+
+
+def test_a_project_being_deleted_beats_a_waiting_issue_and_leaves_no_row(pg_sessions, monkeypatch):
+    actor = Actor(id=uuid4(), name="Тест", department="")
+    card = _project_with_a_draft(pg_sessions, actor)
+    outcome = _race(pg_sessions, card, actor, "delete", *_pause_after(monkeypatch, "delete_project"))
+    assert outcome["delete"] == "ok"
+    # The card's UPDATE finds no row; the automatic ТД issue (td_auto) meets that first, so it may surface at the commit.
+    assert isinstance(outcome["issue"], (StaleDataError, PendingRollbackError))
+    with pg_sessions() as session:
+        for model in (KitsetRow, ProjectTechcardRow, TechcardRevisionRow):
+            assert session.scalars(select(model)).first() is None, model.__tablename__
