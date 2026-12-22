@@ -172,6 +172,20 @@ it("409 stale: the new stand is read and the operator is told it changed; anothe
   expect(await screen.findByRole("alert")).toHaveTextContent("Дождитесь окончания команды");
 });
 
+it("a failed step: the stand is changed as usual when the server lets it be left behind, else the reason names the button", async () => {
+  const failed = (extra: object) => session({ state: "recovery_required", command: null, ...extra } as never);
+  const at = vi.spyOn(vnaBenchApi, "state");
+  for (const [extra, reason] of [[{ can_retry: true, failure: { text: "Команда не дошла.", detail: null, go_on: true } }, null], [{ can_retry: true, failure: { text: "Не вышло.", detail: null, go_on: false } }, "Сначала нажмите «Повторить» — кнопка вверху окна"],
+    [{ can_retry: false, failure: { text: "Не вышло.", detail: null } }, "Сначала прервите сеанс — кнопка вверху окна"]] as const) {
+    at.mockResolvedValue(state([link("a1", "СИ.008")], [], { session: failed(extra) }));
+    const { unmount } = render(<VnaBench canEdit />);
+    const change = within(await scheme()).getByRole("button", { name: "Изменить СИ.008" });
+    if (reason) { expect(change).toBeDisabled(); expect(screen.getAllByText(reason).length).toBeGreaterThan(0); } else expect(change).toBeEnabled();
+    expect(screen.queryByText(/^Прибор выполняет команду/)).not.toBeInTheDocument();
+    unmount();
+  }
+});
+
 it("while a command runs the buttons of the stand are off with the reason; a viewer has none", async () => {
   const running = session({ state: "running", command: { label: "калибровка", state: "running", since: "2026-12-21T12:00:00+03:00" } });
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")], [], { session: running }));

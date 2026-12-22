@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { productionApi, type VswrTaskOverview } from "./api";
+import { ApiError, productionApi, type VswrTaskOverview } from "./api";
 import { VnaBench } from "./VnaBench";
 import { PORT_CHOICE } from "./vnaItemStand.fixture";
 import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
@@ -266,9 +266,9 @@ it("«Прервать» stays in the action row while a measurement runs, even 
   expect(action).toHaveTextContent("FRX.990К.КБ2.3. Не трогайте изделие и кабели до конца развёртки.");
   expect(within(action).queryByRole("button", { name: "Измерить" })).not.toBeInTheDocument();
   const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state());
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   fireEvent.click(within(action).getByRole("button", { name: "Прервать" }));
-  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 3));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Прервать сеанс?" })).getByRole("button", { name: "Прервать сеанс" }));
+  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 3, false));
 });
 
 it("a refusal naming a link: red on that link, the cause once on the console, the key is off", async () => {
@@ -368,4 +368,19 @@ it("one adapter for two ports: only its number is known — dashes with the reas
   expect(screen.queryByTitle("Сервер прислал только номер перехода")).not.toBeInTheDocument();
   expect(screen.getAllByText("A6")).toHaveLength(2);
   expect(screen.getAllByText("ADP1A-35M-35F")).toHaveLength(2);
+});
+
+it("a stale window asks for an adapter out of use: the server's words stand over «Открыть сеанс», the choice is read again and the next request is right", async () => {
+  const closed = (stand: unknown) => state({ session: null, calibration: { valid: false } as never, stand: stand as never });
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(closed(PORT_CHOICE.both));
+  const said = "СИ.007 отмечен «Не используется» — откройте сеанс без перехода на порту 2";
+  const start = vi.spyOn(vnaBenchApi, "startSession").mockImplementationOnce(async () => { read.mockResolvedValue(closed(PORT_CHOICE.idle)); throw new ApiError(said, 409, { code: "station_setup", message: said }); });
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс" }));
+  expect(await within(document.querySelector<HTMLElement>(".vb-read")!).findByRole("alert")).toHaveTextContent(said);
+  expect(screen.getAllByText(new RegExp("откройте сеанс без перехода"))).toHaveLength(1);
+  await waitFor(() => expect(within(screen.getByRole("group", { name: "Калибровка порта 2: переход СИ.007" })).getByRole("button", { name: "снят" })).toHaveAttribute("aria-pressed", "true"));
+  start.mockResolvedValue(state());
+  fireEvent.click(screen.getByRole("button", { name: "Открыть сеанс" }));
+  await waitFor(() => expect(start).toHaveBeenLastCalledWith({ without_port_adapter: [2] }));
 });

@@ -18,7 +18,7 @@ export function VnaConsole({ status, side, read, keys, label, kind, children }: 
 }) {
   return <section className="vb-console">
     <div className="vb-front" role="region" aria-label={label} data-kind={kind}>
-      <div className="vb-lamp" data-tone={status.tone} role="status"><strong>{status.text}</strong>{side && <span>{side}</span>}</div>
+      <div className="vb-lamp" data-tone={status.tone} data-long={status.text.length > 20 || undefined} role="status"><strong>{status.text}</strong>{side && <span>{side}</span>}</div>
       <div className="vb-read">{read}</div>
       <div className="vb-keys">{keys}</div>
     </div>

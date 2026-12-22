@@ -371,6 +371,12 @@ export interface VnaBenchSession {
   vna_wait?: string | null;
   /** Потерян ответ безвредного шага (экран, развёртка, чтение прибора): «Повторить» сохраняет калибровку. */
   can_retry?: boolean;
+  /** Неудачная команда, на которой стоит сеанс (22.12.2026): что случилось и что сделать словами оператора; `detail` — исходный
+   *  текст агента; `go_on` — любое другое действие оставит шаг позади (не при открытии и закрытии сеанса). null — команда не
+   *  падала; поля нет — старый сервер: он не знает и `drop_calibration`. */
+  failure?: { text: string; detail: string | null; go_on?: boolean } | null;
+  /** ВАЦ не принял экран изделия — замер снят на простом экране. */
+  screen_note?: string | null;
   error?: string | null;
   started_at: string;
   operator: string | null;
@@ -763,7 +769,9 @@ export const vnaBenchApi = {
   checkNext: (sessionId: string, checkId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version }),
   /** Прервать текущую команду и вернуть прибор оператору. */
-  abort: (sessionId: string, version: number) => post<VnaBenchState>(`/sessions/${id(sessionId)}/abort`, { version }),
+  /** Прервать сеанс. `dropCalibration` — оператор подтвердил, что действующая калибровка будет стёрта: без этого сервер откажет. */
+  abort: (sessionId: string, version: number, dropCalibration = false) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/abort`, dropCalibration ? { version, drop_calibration: true } : { version }),
   /** «Повторить»: перечитать прибор и, если калибровка цела, выполнить потерянный шаг ещё раз в том же сеансе. */
   retry: (sessionId: string, version: number, seen: VnaBenchPlan | null) => capture(`/sessions/${id(sessionId)}/retry`, { version }, seen),
   /** Администратор: освободить ВАЦ без загрузки резервной копии оператора (восстановление не проходит). */
@@ -824,7 +832,7 @@ const REFUSALS: Record<string, string> = {
   agent_capability_missing: "Агент не подтвердил метод калибровки — проверьте подключение АКМ и настройки управления ВАЦ.",
   agent_old: "Агент на ПК ОТК старый и не умеет рабочее место ВАЦ — он обновится сам в течение 5 минут.",
   device_busy: "ВАЦ занят другой командой — дождитесь её окончания или нажмите «Прервать» в строке «Выполняется».",
-  recovery_required: "Ответ ВАЦ потерян — нажмите «Восстановить» над вкладками: прибор остановится и вернёт настройки оператора.",
+  recovery_required: "ВАЦ не выполнил шаг — нажмите «Повторить» в полосе сверху; если её нет — «Прервать сеанс и вернуть прибор в состояние до сеанса».",
   serial_changed: "Заводской номер ВАЦ не совпал с его карточкой в реестре — подключён другой прибор. Замеры запрещены.",
   not_ready: "S2VNA не в состоянии «Готов» — дождитесь прогрева (не меньше 40 минут).",
   screen_changed: "Экран S2VNA изменили вручную — замер остановлен. S2VNA только для просмотра; экран ERP вернётся при следующем замере.",
@@ -891,6 +899,12 @@ export function standRefusal(reason: unknown): StandRefusal | null {
 }
 
 /** Замер не начат: цепочка плана с тех пор изменилась — предложение сервера, что именно; "" — отказ другой. */
+/** Замер не начат: на столе собрано не то, что стыкуется (другой оператор сменил переход, окно показывало прежний план).
+ *  "" — отказ другой: его показывает общая полоса. */
+export function standRefused(reason: unknown): string {
+  const detail = reason instanceof ApiError ? reason.detail as { code?: unknown; message?: unknown } | undefined : undefined;
+  return (detail?.code === "no_adapter" || detail?.code === "pair_invalid") && typeof detail.message === "string" ? detail.message : "";
+}
 export function chainChanged(reason: unknown): string {
   const detail = reason instanceof ApiError ? reason.detail as { code?: unknown; message?: unknown } | undefined : undefined;
   if (detail?.code !== "chain_changed") return "";

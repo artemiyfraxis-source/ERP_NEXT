@@ -109,6 +109,18 @@ def recorded_sides(session, instrument_id: UUID) -> set[str]:
     return set(session.scalars(select(InstrumentMatingRow.side).where(InstrumentMatingRow.instrument_id == instrument_id).distinct()))
 
 
+def _stated_resource(rf, card) -> int | None:
+    """The card's own figure wins; else the one the label prints (maker, norm or series norm); None — none is stated."""
+    if rf.mating_resource is not None:
+        return rf.mating_resource
+    spec = item_spec(card.name, card.doc_designation or "", rf) if card is not None else None
+    return spec.mating_resource if spec else None
+
+
+def _busier_side(by_side: dict[str, int], rf) -> int:
+    return max((by_side.get(side, 0) for side in end_names(rf)), default=0)
+
+
 class MatingRepository:
     def __init__(self, session):
         self.session = session
@@ -123,27 +135,52 @@ class MatingRepository:
         return last.seq, last.total_after, first_kind
 
     def _resource(self, instrument_id: UUID, rf) -> int | None:
-        resource = rf.mating_resource
-        if resource is None:  # the card's own figure wins; else the one the label prints (maker, norm or series norm)
-            item = self.session.get(ProductionInstrumentRow, instrument_id)
-            spec = item_spec(item.name, item.doc_designation or "", rf) if item is not None else None
-            resource = spec.mating_resource if spec else None
-        return resource
+        if rf.mating_resource is not None:
+            return rf.mating_resource
+        return _stated_resource(rf, self.session.get(ProductionInstrumentRow, instrument_id))
 
-    def statuses(self, only: UUID | None = None) -> dict[UUID, str]:
-        """Worst-side resource status («ok» / «warning» / «exhausted» / «unknown») of every instrument that has counter
-        entries — for the registry list, which shows «Ресурс исчерпан» without opening the card. Instruments without
-        entries are absent."""
+    def _totals(self, ids=None) -> dict[UUID, dict[str, int]]:
+        """The running total of every side with entries (the newest row of its chain) in one statement; `ids` — of these
+        cards only."""
         row = InstrumentMatingRow
         newest = select(row.instrument_id, row.side, func.max(row.seq).label("seq")).group_by(row.instrument_id, row.side)
-        if only is not None:
-            newest = newest.where(row.instrument_id == only)
+        if ids is not None:
+            newest = newest.where(row.instrument_id.in_(ids))
         newest = newest.subquery()
         totals: dict[UUID, dict[str, int]] = {}
         for instrument_id, side, total in self.session.execute(
                 select(row.instrument_id, row.side, row.total_after).join(
                     newest, and_(row.instrument_id == newest.c.instrument_id, row.side == newest.c.side, row.seq == newest.c.seq))):
             totals.setdefault(instrument_id, {})[side] = total
+        return totals
+
+    def usage(self, instrument_ids, cards: dict | None = None,
+              details: dict[UUID, RfDetails] | None = None) -> dict[UUID, tuple[int, int | None]]:
+        """{card id: (matings of its busier side, its resource)} — what the VNA bench asks of every adapter it may put on
+        a port (`matings.resource_problem`); no entries — 0, no stated resource (the card's own, else the series norm) —
+        None. One statement reads the ledger; the cards and their RF data are read in bulk too unless the caller holds
+        them (`cards`, `details`), so the number of statements does not grow with the list."""
+        ids = list(dict.fromkeys(instrument_ids))
+        if not ids:
+            return {}
+        totals = self._totals(ids)
+        if details is None:
+            details = RfRepository(self.session).list()
+        if cards is None:
+            cards = {card.id: card for card in self.session.scalars(
+                select(ProductionInstrumentRow).where(ProductionInstrumentRow.id.in_(ids)))}
+        result = {}
+        for instrument_id in ids:
+            rf = details.get(instrument_id, RfDetails())
+            result[instrument_id] = (_busier_side(totals.get(instrument_id, {}), rf),
+                                     _stated_resource(rf, cards.get(instrument_id)))
+        return result
+
+    def statuses(self, only: UUID | None = None) -> dict[UUID, str]:
+        """Worst-side resource status («ok» / «warning» / «exhausted» / «unknown») of every instrument that has counter
+        entries — for the registry list, which shows «Ресурс исчерпан» without opening the card. Instruments without
+        entries are absent."""
+        totals = self._totals(None if only is None else [only])
         if not totals:
             return {}
         rfs = RfRepository(self.session).list(only)  # a constant number of queries, whatever the list length
@@ -152,12 +189,7 @@ class MatingRepository:
         result = {}
         for instrument_id, by_side in totals.items():
             rf = rfs.get(instrument_id, RfDetails())
-            resource = rf.mating_resource
-            if resource is None:
-                item = items.get(instrument_id)
-                spec = item_spec(item.name, item.doc_designation or "", rf) if item is not None else None
-                resource = spec.mating_resource if spec else None
-            result[instrument_id] = status_for(max((by_side.get(side, 0) for side in end_names(rf)), default=0), resource)
+            result[instrument_id] = status_for(_busier_side(by_side, rf), _stated_resource(rf, items.get(instrument_id)))
         return result
 
     def snapshot(self, instrument_id: UUID) -> dict:

@@ -1,5 +1,6 @@
 import { PageWindow } from "./PageWindow";
-import { useMemo, useState, type ReactNode } from "react";
+import { EditWindow, type ArchiveTarget, type EditWindowControl } from "./RecordArchive";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DataTable, type DataCellEdit, type DataColumn } from "./DataTable";
 import { CABLE_KIND_LABELS, CoaxCardView, cardColumns, freq, kindColumns, moveText, num, range, spanText } from "./CableStructure";
 import {
@@ -117,13 +118,17 @@ function draftOf(row: CableRow | null, columns: string[], kind: CableKind): Draf
   };
 }
 
-export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, removeColumn }: {
+export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, removeColumn, onArchive, chips }: {
   kind: CableKind;
   data: CablesResult;
   canEdit: boolean;
   onSaved: (message: string) => Promise<void> | void;
   onError: (message: string) => void;
   toolbar?: ReactNode;
+  /** «В архив…» записи кабеля: окно — у страницы; нет обработчика — нет и кнопки. */
+  onArchive?: (target: ArchiveTarget) => void;
+  /** Чипы-отборы страницы после своих («Архив · N»). */
+  chips?: ReactNode;
   /** «Удалить столбец» своего столбца БД.ПРОВ (окно подтверждения — у страницы). */
   removeColumn?: (name: string) => (() => void) | undefined;
 }) {
@@ -260,21 +265,22 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
   // Group order and the list's columns; a column the owner just added (not in the order) is shown.
   const columns = arrangeCableColumns(kind, allColumns, (key) => own.includes(key) && !knownCableColumn(key));
   const [openId, setOpenId] = useState("");
-  const opened = kind === "coax" ? rows.find((row) => row.id === openId) ?? null : null;
-
-  const detail = (row: CableRow) => <>
-    {canEdit
-      ? <CableEditor key={`${row.id}:${JSON.stringify(row.record?.fields ?? {})}:${row.dia ? diaText(row.dia) : ""}:${row.kind}`}
-        row={row} kind={kind} data={data} onSaved={onSaved} onError={onError} />
-      : <CableCard row={row} columns={cardColumns(kindCols, removed)} />}
-  </>;
+  const opened = rows.find((row) => row.id === openId) ?? null;
+  const remove = (row: CableRow) => row.record && onArchive ? () => onArchive({ id: row.record!.id, name: row.cable }) : undefined;
 
   return <>
-    {opened && <CoaxCableWindow key={opened.id} row={opened} kind={kind} data={data} canEdit={canEdit} onSaved={onSaved} onError={onError} close={() => setOpenId("")} />}
-    {adding && <PageWindow label="Новая запись кабеля" size="m" close={() => setAdding(false)}><div className="panel db-edit">
-      <div className="manual-stock-head"><h2>Новая запись: {CABLE_KIND_LABELS[kind].toLowerCase()}</h2></div>
-      <CableEditor row={null} kind={kind} data={data} onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={onError} onCancel={() => setAdding(false)} />
-    </div></PageWindow>}
+    {opened && kind === "coax" && <CoaxCableWindow key={opened.id} row={opened} kind={kind} data={data} canEdit={canEdit} onSaved={onSaved} onError={onError}
+      onRemove={remove(opened)} close={() => setOpenId("")} />}
+    {opened && kind !== "coax" && <EditWindow key={opened.id} label={`Запись ${opened.cable}`} title={opened.cable} close={() => setOpenId("")}>
+      {(control) => canEdit
+        ? <CableEditor row={opened} kind={kind} data={data} control={control} onRemove={remove(opened)}
+          onSaved={async (message) => { if (message) setOpenId(""); await onSaved(message); }} onError={control.fail} onCancel={control.cancel} />
+        : <CableCard row={opened} columns={cardColumns(kindCols, removed)} />}
+    </EditWindow>}
+    {adding && <EditWindow label="Новая запись кабеля" title={`Новая запись: ${CABLE_KIND_LABELS[kind].toLowerCase()}`} close={() => setAdding(false)}>
+      {(control) => <CableEditor row={null} kind={kind} data={data} control={control}
+        onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={control.fail} onCancel={control.cancel} />}
+    </EditWindow>}
     <DataTable
       key={kind}
       label={CABLE_KIND_LABELS[kind]}
@@ -288,8 +294,7 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
       storageKey={`db:cables:${kind}:2510`}
       sharedKey={`prov:${kind}:2510`}
       exportName={CABLE_KIND_LABELS[kind]}
-      renderDetail={kind === "coax" ? undefined : detail}
-      onRowClick={kind === "coax" ? (row) => setOpenId(row.id) : undefined}
+      onRowClick={(row) => setOpenId(row.id)}
       groupBy={kind === "multi" || kind === "lan" ? (row) => cableFamily(cells(row)).family : kind === "coax" ? coaxGroup : undefined}
       // Each group sorts its own rows (owner 16.10: «у каждой группы своя»); every row of the list at once, no page.
       // A group is its own block with a heading and a table (owner 25.10.2026: «визуал БД один», as «Оболочки»).
@@ -302,6 +307,7 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
       frame
       sortHint={CABLE_SORT_HINT[kind]}
       columnTools={toolbar}
+      chips={chips}
       primary={canEdit ? <button type="button" className="primary small" disabled={adding} onClick={() => setAdding(true)}>+ Запись</button> : undefined}
     />
   </>;
@@ -326,8 +332,10 @@ function lossAtMarkers(card: CoaxCard | null | undefined): string {
 
 /** The cable's own data in sections (owner 19.10.2026: «нормальная карточка, открывающаяся, с нужными данными»), then the
     VNA markers and the compatible connectors; «Править» swaps in the record's editor. */
-function CoaxCableWindow({ row, kind, data, canEdit, onSaved, onError, close }: {
+function CoaxCableWindow({ row, kind, data, canEdit, onSaved, onError, onRemove, close }: {
   row: CableRow; kind: CableKind; data: CablesResult; canEdit: boolean;
+  /** «В архив…»: окно — у страницы; нет обработчика — нет и кнопки. */
+  onRemove?: () => void;
   onSaved: (message: string) => Promise<void> | void; onError: (message: string) => void; close: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -386,6 +394,7 @@ function CoaxCableWindow({ row, kind, data, canEdit, onSaved, onError, close }: 
       <h2>{row.cable}</h2>
       <div className="cable-sheet-actions">
         {canEdit && !editing && <button type="button" className="primary small" onClick={() => setEditing(true)}>Править</button>}
+        {canEdit && !editing && onRemove && <button type="button" className="secondary small" onClick={onRemove}>В архив…</button>}
         <button type="button" className="secondary small" onClick={close} aria-label="Закрыть карточку">Закрыть</button>
       </div>
     </div>
@@ -482,8 +491,10 @@ function CableCard({ row, columns }: { row: CableRow; columns: string[] }) {
   </div>;
 }
 
-function CableEditor({ row, kind, data, onSaved, onError, onCancel }: {
+function CableEditor({ row, kind, data, control, onRemove, onSaved, onError, onCancel }: {
   row: CableRow | null;
+  control?: EditWindowControl;
+  onRemove?: () => void;
   kind: CableKind;
   data: CablesResult;
   onSaved: (message: string) => Promise<void> | void;
@@ -500,6 +511,8 @@ function CableEditor({ row, kind, data, onSaved, onError, onCancel }: {
   const diaOnly = Boolean(row && !row.record);
   const original = draftOf(row, kindCols, kind);
   const hint = row?.dia_hint ?? null;
+  const dirty = JSON.stringify(draft) !== JSON.stringify(original);
+  useEffect(() => control?.setDirty(dirty), [control, dirty]);
 
   async function save() {
     if (busy) return;
@@ -566,6 +579,7 @@ function CableEditor({ row, kind, data, onSaved, onError, onCancel }: {
       {MAKERS in draft.fields && <MakersInput value={draft.fields[MAKERS] ?? ""} onChange={(value) => setField(MAKERS, value)} suggestions={makerNames} />}
     </div>}
     <div className="form-actions cable-actions">
+      {onRemove && <button type="button" className="link-button" onClick={onRemove}>В архив…</button>}
       {row?.record && kindSelect(row, draft.kind, (next) => setDraft({ ...draft, kind: next }))}
       <button type="button" className="primary" disabled={busy || (!row && !Object.values(draft.fields).some((value) => value.trim()))} onClick={() => void save()}>
         {row ? "Сохранить" : "Добавить запись"}

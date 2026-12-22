@@ -134,7 +134,9 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   const one = calibrated ? chain.drawn[1] : [], two = calibrated ? chain.drawn[2] : [];
   const pair = calibrated ? chain.pair : null;
   const named = Boolean(pair) || chain.wanted.length > 0;   // клавиши под изделием называют порт
-  const columns = schemeColumns(size.width, size.row, one.length, two.length + (pair ? 1 : 0), size.nut, named && editable);
+  const columnsAt = (px: number) => schemeColumns(px, size.row, one.length, two.length + (pair ? 1 : 0), size.nut, named && editable);
+  // Под свёрнутым кабелем переключателю «на кабеле / снят» тесно: с ним схема не сворачивается, а прокручивается.
+  const fitted = columnsAt(size.width), columns = fitted.fold && !calibrated && adapters ? { ...columnsAt(0), needs: columnsAt(0).needs + size.nut * 8 } : fitted;
   const { fold } = columns;
   const can = editable && Boolean(chain.views);
   const width = Math.max(size.width, columns.needs);

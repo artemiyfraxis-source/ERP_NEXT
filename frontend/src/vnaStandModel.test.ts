@@ -216,6 +216,13 @@ it("says the connection problem first: the loss of ERP, the fence, the refusal, 
   expect(status({ state: stateOf({ device: { ...stateOf().device, vna_online: false } }) })).toMatchObject({ text: "Нет связи с ВАЦ", detail: expect.stringContaining("не подключён к ПК") });
 });
 
+it("a failed step is amber while it can be repeated, red when only the stop is left", () => {
+  const stuck = (can_retry?: boolean) => status({ state: stateOf({ session: sessionOf({ state: "recovery_required", can_retry }) }) });
+  expect(stuck(true)).toEqual({ tone: "warn", text: "Последний шаг не выполнен" });
+  expect(stuck(false)).toEqual({ tone: "danger", text: "Сеанс остановлен" });
+  expect(stuck(undefined).tone).toBe("danger");   // an answer without the field: a server that offers no repeat
+});
+
 it("walks from no session to ready: warm-up, calibration, nothing chosen, plan, ready", () => {
   expect(status({ state: stateOf(), session: null, action: { kind: "open", label: "Открыть сеанс" } })).toEqual({ tone: "neutral", text: "Сеанс не открыт" });
   const warm = stateOf({ device: { ...stateOf().device, warmup_min: 10 }, session: sessionOf() });

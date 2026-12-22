@@ -39,6 +39,7 @@ from typing import Any, Protocol
 
 from app.modules.production.plan import MANUAL_TECHCARD_PROJECTS, normalize_project_number
 from app.modules.references.application import archived_operation_codes, coax_dia_rows
+from app.modules.references.application import archived_record_reasons, resolvable_records
 from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, TechOperationTab
 from app.modules.references.wire_dia import read_wire_dia
 from app.modules.requests.application import CalcSheetError
@@ -193,10 +194,13 @@ def generator_refs(techcards_factory: Callable[[], Any], references_factory: Cal
     prov: list[dict] = []
     if references_factory is not None:
         with references_factory() as uow:
+            # «В архив» (L15b): пакет собирает ЭТК по артикулам набора — архивная запись находится, как раньше, после
+            # действующих (при одном ключе находится действующая: `resolvable_records`). Выбора из баз у пакета нет.
+            shelved = archived_record_reasons(uow)
             for tab in tabs:
                 # БД.ТЕР — лист целиком, как его читает форма (`family=true`): «Терминалы» и «Наконечники» (миграция 0165).
                 bases = TERMINAL_TABS if tab == "ter" else TechOperationTab(tab)
-                records = uow.tech_operations.list(tab=bases, query="", limit=5000)
+                records = resolvable_records(uow.tech_operations.list(tab=bases, query="", limit=5000), shelved)
                 tabs[tab] = ([{"id": str(item.id), "fields": item.fields} for item in records] if tab == "ter"
                              else [item.fields for item in records])
             archived = set(archived_operation_codes(uow))
@@ -205,7 +209,7 @@ def generator_refs(techcards_factory: Callable[[], Any], references_factory: Cal
             # БД.ПРОВ целиком — монтажные и базы кабелей (миграция 0165) — с видом кабеля строки (`cable_kind`, из её базы):
             # монтажный/многожильный/LAN/коаксиал решает форма так же, как в браузере.
             prov = [{"cable_kind": item.cable_kind, "fields": item.fields}
-                    for item in uow.tech_operations.list(tab=CABLE_TABS, query="", limit=5000)]
+                    for item in resolvable_records(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=5000), shelved)]
     # «В архив»: шаблоны и БД.ОП читаются целиком (карточка, где операция уже есть, её сохраняет), а какие из них архивные —
     # отдельно: генератор не выбирает их для нового (`withoutArchived` в tcGenBatch.ts).
     marked = {"templateIds": [card.source_id for card in cards if code_key(card.code) in archived],

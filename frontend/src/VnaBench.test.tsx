@@ -621,10 +621,12 @@ it("offers to recover a session whose device answer was lost", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ state: "recovery_required", command: null }) }));
   const abort = vi.spyOn(vnaBenchApi, "abort").mockResolvedValue(state({ session: null }));
   render(<VnaBench canEdit />);
-  expect(await screen.findByText(/Ответ ВАЦ потерян — восстановите сеанс/)).toBeInTheDocument();
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("ВАЦ не выполнил шаг. Нажмите «Прервать сеанс и вернуть прибор в состояние до сеанса»");
   expect(screen.queryByRole("button", { name: "Прервать" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Восстановить" }));
-  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", expect.any(Number)));
+  fireEvent.click(within(alert).getByRole("button", { name: "Прервать сеанс и вернуть прибор в состояние до сеанса" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Прервать сеанс?" })).getByRole("button", { name: "Прервать сеанс" }));
+  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", expect.any(Number), false));
 });
 
 it("offers «Повторить» when a harmless step lost its answer — the calibration stays", async () => {
@@ -633,8 +635,7 @@ it("offers «Повторить» when a harmless step lost its answer — the c
   const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ session: session({}) }));
   const abort = vi.spyOn(vnaBenchApi, "abort");
   render(<VnaBench canEdit />);
-  expect(await screen.findByText(/Ответ ВАЦ потерян — повторите шаг/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Восстановить" })).toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("ВАЦ не выполнил шаг. Нажмите «Повторить»");
   fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
   await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", expect.any(Number), null));
   expect(abort).not.toHaveBeenCalled();
@@ -645,8 +646,8 @@ it("lets an administrator close a session without restoring when the restore kee
     can_recover: true, can_release_unrestored: true, error: "ВАЦ: проверка чтением не совпала" }) }));
   const release = vi.spyOn(vnaBenchApi, "releaseUnrestored").mockResolvedValue(state({ session: null }));
   render(<VnaBench canEdit />);
-  expect(await screen.findByText(/Причина: ВАЦ: проверка чтением не совпала/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Восстановить" })).toBeInTheDocument();
+  expect(await screen.findByText("ВАЦ: проверка чтением не совпала")).toBeInTheDocument();   // в «Подробностях»
+  expect(screen.getByRole("button", { name: "Прервать сеанс и вернуть прибор в состояние до сеанса" })).toBeInTheDocument();
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   fireEvent.click(screen.getByRole("button", { name: "Закрыть без восстановления" }));
   expect(release).not.toHaveBeenCalled();
@@ -659,13 +660,14 @@ it("hides recovery of someone else's session from a non-admin", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ state: "recovery_required", command: null, owned: false,
     can_recover: false, can_release_unrestored: false }) }));
   render(<VnaBench canEdit />);
-  expect(await screen.findByText(/Ответ ВАЦ потерян — восстановите сеанс/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Восстановить" })).not.toBeInTheDocument();
+  expect(await screen.findByText(/ВАЦ не выполнил шаг/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Прервать сеанс и вернуть прибор в состояние до сеанса" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Закрыть без восстановления" })).not.toBeInTheDocument();
 });
 
 it("names the recovery button when the server refuses a stuck session", () => {
-  expect(refusalText({ code: "recovery_required", message: "x" })).toContain("«Восстановить»");
+  expect(refusalText({ code: "recovery_required", message: "x" })).toContain("«Повторить»");
+  expect(refusalText({ code: "recovery_required", message: "x" })).not.toContain("«Восстановить»");
 });
 
 it("polls the state while the agent runs a command and offers to abort it", async () => {
@@ -679,13 +681,12 @@ it("polls the state while the agent runs a command and offers to abort it", asyn
   expect(await screen.findByText("Выполняется: калибровка АКМ, с 14:30")).toBeInTheDocument();
   await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
   await waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(2));
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   fireEvent.click(screen.getByRole("button", { name: "Прервать" }));
-  expect(confirm).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Прервать сеанс?" })).getByRole("button", { name: "Не прерывать" }));
   expect(abort).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Прервать" }));
-  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 3));
-  confirm.mockRestore();
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Прервать сеанс?" })).getByRole("button", { name: "Прервать сеанс" }));
+  await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", 3, false));
   const calls = read.mock.calls.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(read.mock.calls.length).toBe(calls);
@@ -1171,6 +1172,29 @@ it("the owner's pair, press by press: вилка to вилка → the adapter g
   await lamp("Готов к замеру");
   expect(document.querySelector(".vb-read table")).toHaveTextContent("порт 1ВО.311ВО.008порт 2ВО.055ВО.009");
   expect(screen.getByRole("group", { name: "Цепочка подключения" }).querySelector(".clash")).toBeNull();
+});
+
+it("the owner's pair on a stale plan: «Измерить» is refused with 409 in the server's words, the plan is read again and says «Нет перехода» once", async () => {
+  const { alone, plug, socket, links, ports } = OWNER_PAIR;
+  const own = { ...si035, instrument_id: alone.target.instrument_id, number: "ВО.311" } as VnaBenchTarget;
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [] }), stand: { source: "session", ports, stored: true, links: links.before } as never }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [own] });
+  let stale = true;   // the window still holds the accepted plan of before
+  vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_id, target) => (target.kind !== "instrument" || !target.pair_with ? alone.plan : stale ? { ...socket.plan, pair_choices: alone.plan.pair_choices } : plug.plan) as unknown as VnaBenchPlan);
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockImplementation(async () => { stale = false; throw new ApiError(plug.plan.refusal!.message, 409, plug.plan.refusal); });
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  await findObject("ВО.311");
+  fireEvent.click(await screen.findByRole("button", { name: "Выбрать парный переход" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Взять в пару ВО.055" }));
+  await lamp("Готов к замеру");
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  await waitFor(() => expect(measure).toHaveBeenCalledTimes(1));
+  await lamp("Нет перехода");
+  expect(document.querySelector(".vb-read")).toHaveTextContent(plug.plan.refusal!.message);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();   // said once, on the console
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
+  expect(document.querySelectorAll(".clash")).toHaveLength(1);
 });
 
 it("«тип разъёма не указан» is an amber line under the scheme, said once; the measurement stays open", async () => {

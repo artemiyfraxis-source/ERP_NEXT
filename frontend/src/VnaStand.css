@@ -42,7 +42,7 @@
 .vb-console { grid-column: 1; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
 .vb-front { flex: none; max-height: 84%; overflow-y: auto; }
 .vb-lamp { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); min-height: var(--h-lamp); padding: 0 var(--pad); background: var(--seg-bg); }
-.vb-lamp strong { font-size: var(--fs-lamp); font-weight: 600; line-height: 1.1; }
+.vb-lamp strong { font-size: var(--fs-lamp); font-weight: 600; line-height: 1.1; } .vb-lamp[data-long] strong { font-size: calc(var(--fs-lamp) * .84); }
 .vb-lamp span { font-size: var(--fs-body); text-align: right; }
 .vb-lamp[data-tone="ok"] { background: var(--tone-ok); color: var(--on-accent); }
 .vb-lamp[data-tone="danger"] { background: var(--tone-danger); color: var(--on-accent); }
@@ -256,7 +256,23 @@
 @media (max-width: 1180px) {
   .page-window[data-size="table"]:has(.vb) { overflow: auto; }
   .page-window:has(.vb) > *, .page-window:has(.vb) .panel:has(> .vb) { height: auto; }
-  .vna-bench.vb { display: block; height: auto; }
+  /* одна колонка: что делать → схема и график → прошлые замеры */
+  .vna-bench.vb { display: flex; flex-direction: column; height: auto; } .vna-bench.vb > * { flex: none; min-width: 0; max-width: 100%; }
+  .vb-console { display: contents; } .vb-front { order: 1; } .vb-display { order: 2; } .vb-tape { order: 3; } .vb .vb-front table.vb-swap { max-width: 420px; }
   .vb-console { border-right: 0; } .vb-front { max-height: none; } .vb-tape { max-height: none; padding-bottom: var(--pad); border-bottom: 1px solid var(--border); } .vb-recent { flex: none; container-type: normal; } .vb-log-scroll { max-height: 260px; }
   .vb-read { min-height: 0; } .vb-display { overflow: visible; } .vb-chart { min-height: 340px; }
 }
+@media (max-width: 700px) {
+  .vb-item, .vb-item:has(.name) { display: flex; flex-wrap: wrap; gap: 6px 18px; } .vb-item > div { display: block; } .vb-item > .name { flex: 1 1 100%; order: -1; } .vb-item > .no { order: -2; }
+  .vb .vb-more > .vna-view-switch { flex-wrap: wrap; } .vb-choose { overflow-x: auto; } .vb .vna-queue-table :is(th, td):is(:nth-child(5), :nth-child(6)) { display: none; }
+  .vb .vb-more > .vna-adapters { flex: 1 1 100%; min-width: 0; } .vb .vna-adapters .vna-chip { white-space: normal; }
+  .vb-list td:last-child, .vb-list th:last-child { position: sticky; right: 0; background: var(--card); }
+}
+
+/* ---- отказ прибора: полоса во всю ширину окна, без своей рамки; одна строка «что случилось», кнопка у правого края ---- */
+.vb .vb-alerts > .vna-failure { margin: 0 calc(var(--pad) * -1); }
+.vb .vna-failure { gap: 8px var(--pad); padding: calc(var(--pad) * .5) var(--pad); border-width: 0 0 1px; border-radius: 0; }
+.vb .vna-failure-text { display: block; flex: 1 1 380px; max-width: none; font-size: var(--fs-body); } .vb .vna-failure-text strong { font-size: inherit; }
+.vb .vna-failure-text > .machine-muted { display: block; font-size: var(--fs-row); } .vb .vna-failure-text details { font-size: var(--fs-row); }
+.vb .vna-failure-act button { font-size: var(--fs-body); } .vb .vna-failure-act button.secondary { font-size: var(--fs-body); }
+.vb .vb-read .error-banner { margin: 0; font-size: var(--fs-body); }

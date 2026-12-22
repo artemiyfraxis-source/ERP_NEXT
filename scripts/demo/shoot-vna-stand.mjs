@@ -144,6 +144,10 @@ const scenes = {
   bare: { state: { session: withEarlier({ cables: [{ port: 1, cable: cables[0], adapter: null }, { port: 2, cable: cables[1], adapter: fixed[1] }] }), stand: stand([link(mf1)], [good[1]]) }, scan: kb, plan: plan([planned("A", mf1), planned("B", ff2)]) },
   uncal: { state: { session: session({ steps: step("pending") }), calibration: noCalibration, due, stand: { ...stand([link(ff1, { source: "carried-over", confirmed: false, carried_over: true, set_at: at("09:00", "2026-12-20") })]), ports: offer(stand().ports, "with") } } },
   confirm: { state: { session: session(), stand: stand([link(ff1, { source: "carried-over", confirmed: false, carried_over: true, set_at: at("09:00", "2026-12-20") })], [], ["стенд не используется для замера: переходы из прошлого раза не подтверждены, программа подберёт сама", null]) } },
+  "failed-retry": { state: { session: withEarlier({ state: "recovery_required", can_retry: true, can_recover: true, failure: { text: "Команда не дошла до ВАЦ. Прибор её не выполнял, калибровка цела. Нажмите «Повторить».", detail: "The operation has timed out.", go_on: true } }), stand: both }, scan: kb, plan: usual },
+  "failed-stop": { state: { session: withEarlier({ state: "recovery_required", can_retry: false, can_recover: true, can_release_unrestored: true, failure: { text: "Прибор не вернулся к настройкам до сеанса. Нажмите «Прервать сеанс и вернуть прибор в состояние до сеанса».", detail: "Set-S2VNA: state file rejected (0x80004005)" } }), calibration: noCalibration, stand: both }, scan: kb, plan: usual },
+  "failed-confirm": { state: { session: withEarlier({ state: "recovery_required", can_retry: true, can_recover: true, failure: { text: "Команда не дошла до ВАЦ. Прибор её не выполнял, калибровка цела. Нажмите «Повторить».", detail: null, go_on: true } }), stand: both }, scan: kb, plan: usual, steps: [".vna-more > summary", "Прервать сеанс и вернуть прибор в состояние до сеанса"] },
+  "open-refused": { state: { session: null, calibration: noCalibration, due, stand: skeleton }, after: { session: null, calibration: noCalibration, due, stand: lonely([null, "ВО.913 отмечен «Не используется»"]) }, refuse: { code: "station_setup", message: "ВО.913 отмечен «Не используется» — откройте сеанс без перехода на порту 2" }, steps: ["Открыть сеанс"] },
   idle: { state: { session: session(), stand: both, due } },
   measuring: { state: { session: withEarlier({ command: { label: "замер изделия", since: at("14:33"), state: "running" }, state: "running", items: [...earlier, item({ connections: [{ no: 1, status: "running", max_vswr: null, max_mhz: null, measured_at: null }] })] }), stand: both }, plan: usual },
   fail: { state: { session: withEarlier({ items: [...earlier, { ...done, trace: spike, verdict: verdict("fail", 1.56, 3480), connections: [{ no: 1, status: "failed", max_vswr: 1.56, max_mhz: 3480, measured_at: at("14:34") }] }] }), stand: both }, plan: usual, count: 3 },
@@ -198,6 +202,7 @@ for (const [width, height] of sizes) {
       if (pathname.endsWith("/resolve")) return json(route, { candidates: scene.scan ? [scene.scan] : [] });
       if (pathname.endsWith("/plan")) return json(route, typeof scene.plan === "function" ? scene.plan(route.request().postDataJSON().target) : scene.plan ?? usual);
       if (scene.after && pathname.endsWith("/stand")) { stood = true; return json(route, { ...full, ...scene.after }); }
+      if (scene.refuse && pathname.endsWith("/sessions")) { stood = true; return json(route, { detail: scene.refuse }, 409); }
       if (pathname.endsWith("/state") || route.request().method() === "POST") return json(route, full);
       return json(route, { targets: [], screens: [["assembly", "ОТК — кабельная сборка"], ["adapter", "ОТК — переход"], ["one_port", "Один порт"], ["engineer", "Инженер"]].map(([purpose, name]) => ({ id: purpose, name, purpose, active: true, is_default: true, version: 1 })) });
     });
@@ -219,6 +224,7 @@ for (const [width, height] of sizes) {
     if (scene.then) { await page.getByRole("button", { name: scene.press, exact: true }).click(); await page.getByRole("button", { name: scene.then, exact: true }).click(); await page.waitForTimeout(500); }
     else if (scene.press) { await page.getByRole("button", { name: scene.press, exact: true }).click(); await page.waitForTimeout(500); }
     await page.waitForTimeout(400);
+    if (process.env.SCROLL) await page.evaluate((top) => { const box = document.querySelector(".page-window:has(.vb)"); box.scrollTop = Number(top); }, process.env.SCROLL);
     await page.screenshot({ path: path.join(OUT, `${name}-${width}.png`) });
     const seen = await page.evaluate(() => {
       const bench = document.querySelector(".vna-bench"), scheme = document.querySelector(".vb-scheme"), scroll = document.querySelector(".vb-scroll");
@@ -226,7 +232,8 @@ for (const [width, height] of sizes) {
       const small = [...document.querySelectorAll(".vb-stand *")].filter((node) => node.childNodes.length && [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim()) && parseFloat(getComputedStyle(node).fontSize) < 13).length;
       const low = [...document.querySelectorAll(".vb-stand button, .vb-keys button")].filter((node) => node.offsetHeight && node.offsetHeight < 44).length;
       const list = document.querySelector(".vb-list");
-      return { list: list ? list.scrollWidth - list.clientWidth : 0, tight: [...document.querySelectorAll(".vb-stand button, .vb-keys button")].filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.textContent), sideways: Math.max(bench.scrollWidth - bench.clientWidth, scroll.scrollWidth - scroll.clientWidth), junk: (bench.innerText.match(/\b(undefined|null|NaN)\b/g) ?? []).length, small, low, fold: scheme.dataset.fold,
+      const over = [...bench.querySelectorAll("*")].filter((node) => !node.closest("svg *, .vb-scroll *, .vb-list, .visually-hidden-text") && node.getBoundingClientRect().right > bench.getBoundingClientRect().right + 1).slice(0, 4).map((node) => node.className || node.tagName);
+      return { over, list: list ? list.scrollWidth - list.clientWidth : 0, tight: [...document.querySelectorAll(".vb-stand button, .vb-keys button")].filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.textContent), sideways: Math.max(bench.scrollWidth - bench.clientWidth, scroll.scrollWidth - scroll.clientWidth), junk: (bench.innerText.match(/\b(undefined|null|NaN)\b/g) ?? []).length, small, low, fold: scheme.dataset.fold,
         cut: [...document.querySelectorAll(".vb-scheme .c")].filter((cell) => cell.scrollWidth > cell.clientWidth + 1).map((cell) => cell.textContent), stand: Math.round(stand.getBoundingClientRect().height), chart: chart ? Math.round(chart.height) : 0,
         chartSeen: !chart || chart.bottom <= innerHeight, keySeen: !key || key.bottom <= innerHeight, main: document.querySelectorAll(".vb-keys button.primary").length };
     });

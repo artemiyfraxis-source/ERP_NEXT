@@ -15,6 +15,7 @@ import { parseFaces, type Face } from "./vnaStandDraw";
 import { ViewSwitch, VnaScreensEditor, lossTitle, screenFor, useActiveScreens } from "./VnaScreensEditor";
 import { PageWindow } from "./PageWindow";
 import { ReplaceMenu, VnaStand } from "./VnaStand";
+import { BenchFailure, STOP_LABEL, StopWindow } from "./VnaBenchFailure";
 import { buildStandChain, calibrationLeft, deriveStandStatus, followStand, portChoice, standPorts, standTodo, withoutAdapter, withoutPorts, type StandPortChoice, type StandStatus } from "./vnaStandModel";
 import { qualityApi, type PassportQueue } from "./qualityApi";
 import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
@@ -23,7 +24,7 @@ import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
-  chainChanged,
+  chainChanged, standRefused,
   type ArinstBenchState,
   type ArinstKit,
   type ArinstOptions,
@@ -502,6 +503,9 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
   const [notice, setNotice] = useState("");
   const [menuError, setMenuError] = useState("");
   const [bareWanted, setBareWanted] = useState<(1 | 2)[]>([]);
+  const [stopping, setStopping] = useState(false);
+  /** Сеанс не открылся: слова сервера стоят на пульте, над «Открыть сеанс», рядом с выбором перехода. */
+  const [openError, setOpenError] = useState("");
   const screens = useActiveScreens(state?.session?.status === "open" && state.session.owned !== false && canEdit);
   const stateRequest = useRef<Promise<VnaBenchState> | null>(null);
   const operationPending = useRef(false);
@@ -551,12 +555,12 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     operationPending.current = true;
     stateGeneration.current += 1;
     stateRequest.current = null;
-    setBusy(key); setError("");
+    setBusy(key); setError(""); setOpenError("");
     try {
       setState(await operation());
       setLoadError("");
     } catch (reason) {
-      setError(refusalOf(reason));
+      (key.startsWith("open") ? setOpenError : setError)(refusalOf(reason));
       setAttempt((value) => value + 1);
     } finally {
       operationPending.current = false;
@@ -619,10 +623,19 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     return vnaBenchApi.state();
   });
   const closePanel = () => setPanel(null);
-  const abortCommand = () => {
-    if (session && window.confirm(`Прервать «${session.command?.label}»? Измерение остановится, результат не сохранится.`))
-      void act("abort", () => vnaBenchApi.abort(session.id, session.version));
+  // Остановка закрывает сеанс, а с ним и калибровку — подтверждение одно на все кнопки (22.12.2026).
+  const abortCommand = () => setStopping(true);
+  const stopSession = () => {
+    setStopping(false);
+    if (session) void act("abort", () => vnaBenchApi.abort(session.id, session.version, session.failure !== undefined && state.calibration.valid));
   };
+  const releaseUnrestored = () => {
+    if (session && window.confirm("Закрыть сеанс без восстановления? Настройки оператора на S2VNA не вернутся — проверьте их на приборе вручную. "
+      + `Если агент ответит, что прежняя операция могла продолжиться, — перезапустите S2VNA, нажмите «${STOP_LABEL}», `
+      + "и только если возврат настроек снова не пройдёт — «Закрыть без восстановления». Действие записывается в журнал."))
+      void act("release-unrestored", () => vnaBenchApi.releaseUnrestored(session.id, session.version));
+  };
+  const stuck = session?.state === "recovery_required" && !session.command;
   // Идёт замер изделия: строка действия держит «Прервать», полоса «Выполняется…» не дублирует строку состояния (VNA-T1b).
   const measuring = Boolean(session?.items.some((entry) => entry.connections.some((connection) => connection.status === "running")));
   const closeSession = () => {
@@ -645,8 +658,10 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       {session && canAct && screenFor(screens, "flex") && <button type="button" disabled={Boolean(busy) || Boolean(session.command) || !state.calibration.valid}
         onClick={() => rare("flex")}>Проверка кабелей (шевеление)</button>}
       <button type="button" onClick={() => setPanel("info")}>Справка: подключение и прибор</button>
-      {session?.command && canRecover && session.state !== "aborting" && <button type="button" className="danger-text" disabled={Boolean(busy)}
-        onClick={() => { if (window.confirm(`Прервать «${session.command?.label}»? Измерение остановится, результат не сохранится.`)) void act("abort", () => vnaBenchApi.abort(session.id, session.version)); }}>Прервать текущую команду</button>}
+      {session && canRecover && (session.command ? session.state !== "aborting" : stuck && session.can_retry) && <button type="button" className="danger-text"
+        disabled={Boolean(busy)} onClick={abortCommand}>{STOP_LABEL}</button>}
+      {stuck && session?.can_retry && canEdit && session.can_release_unrestored && <button type="button" className="danger-text" disabled={Boolean(busy)}
+        onClick={releaseUnrestored}>Закрыть без восстановления</button>}
       {session && canAct && <><hr /><button type="button" className="danger-text" disabled={Boolean(busy) || Boolean(session.command)} onClick={closeSession}>Закрыть сеанс</button></>}
     </>} />;
   return <section className="vna-bench vb" aria-label="ВАЦ — рабочее место">
@@ -655,7 +670,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
       freshReadings={!loadError && state.device.agent_online && state.device.vna_online !== false}
       view={session && canAct && state.calibration.valid ? (assembly: boolean) => <ViewSwitch session={session} screens={screens} assembly={assembly}
         disabled={Boolean(busy) || Boolean(session.command)} show={showScreen} /> : undefined}
-      loadError={loadError} adapterChoice={adapterChoice} onAdapter={(port, off) => setBareWanted((now) => [...now.filter((one) => one !== port), ...(off ? [port] : [])])}
+      loadError={loadError} openError={session ? "" : openError} adapterChoice={adapterChoice} onAdapter={(port, off) => setBareWanted((now) => [...now.filter((one) => one !== port), ...(off ? [port] : [])])}
       openChecks={session && canAct ? () => setPanel("checks") : undefined}
       abort={session?.command && canRecover && session.state !== "aborting" ? abortCommand : undefined} abortBusy={Boolean(busy)}
       onPlan={(target, plan) => { if (session) seenPlans.current.set(seenKey(session.id, target), plan); }}
@@ -671,7 +686,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     </div>}
     {notice && <p role="status" className="success-banner">{notice}</p>}
     {state.device.transfer_blocked_reason && <p className="warning-inline">{state.device.transfer_blocked_reason}</p>}
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {(error || session && openError) && <div className="error-banner" role="alert">{error || openError}</div>}
     {loadError && <div className="warning-inline" role="status">{loadError} Показано последнее известное состояние.</div>}
     {session && session.owned === false && <div className="warning-inline" role="status">
       Сеанс открыл {session.operator ?? "другой сотрудник"} — управлять им может только он.</div>}
@@ -690,8 +705,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
         }}>{busy === "close-without-vna" ? "Закрываем…" : "Закрыть без ВАЦ"}</button>}
       {waitsForVna && canEdit && !session.can_close_without_vna && session.close_without_vna_reason
         && <span className="machine-muted">{session.close_without_vna_reason}</span>}
-      {canRecover && session.state !== "aborting" && <button type="button" className="secondary small" disabled={Boolean(busy)}
-        onClick={() => { if (window.confirm(`Прервать «${session.command?.label}»? Измерение остановится, результат не сохранится.`)) void act("abort", () => vnaBenchApi.abort(session.id, session.version)); }}>Прервать</button>}
+      {canRecover && session.state !== "aborting" && <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={abortCommand}>Прервать</button>}
     </div>}
     {fence && <div className="vna-bench-command" role="status">
       <span>{`ВАЦ ${fence.note}: сеанс закрыт без ВАЦ${fence.closed_at ? ` ${formatMoment(fence.closed_at)}` : ""}`
@@ -705,26 +719,12 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
         }}>{busy === "waive-restore"
           ? "Снимаем блокировку…" : "Резервная копия настроек утеряна — снять блокировку (проверьте настройки ВАЦ вручную)"}</button>}
     </div>}
-    {session?.state === "recovery_required" && !session.command && <div className="vna-bench-command" role="alert">
-      <span>{session.can_retry
-        ? "Ответ ВАЦ потерян — повторите шаг: ERP перечитает прибор и, если калибровка цела, выполнит шаг ещё раз в этом сеансе."
-        : "Ответ ВАЦ потерян — восстановите сеанс: прибор остановится и вернёт настройки оператора, результат текущего шага не сохранится."}
-        {session.error ? ` Причина: ${session.error}` : ""}</span>
-      {canRecover && session.can_retry && <button type="button" className="primary small" disabled={Boolean(busy)}
-        onClick={() => void retryLost(session)}>
-        {busy === "retry" ? "Повторяем…" : "Повторить"}</button>}
-      {canRecover && <button type="button" className={session.can_retry ? "secondary small" : "primary small"} disabled={Boolean(busy)}
-        onClick={() => void act("recover", () => vnaBenchApi.abort(session.id, session.version))}>
-        {busy === "recover" ? "Восстанавливаем…" : "Восстановить"}</button>}
-      {canEdit && session.can_release_unrestored && <button type="button" className="secondary small" disabled={Boolean(busy)}
-        onClick={() => {
-          if (window.confirm("Закрыть сеанс без восстановления? Настройки оператора на S2VNA не вернутся — проверьте их на приборе вручную. "
-            + "Если агент ответит, что прежняя операция могла продолжиться, — перезапустите S2VNA, нажмите «Восстановить», "
-            + "и только если восстановление снова не пройдёт — «Закрыть без восстановления». Действие записывается в журнал."))
-            void act("release-unrestored", () => vnaBenchApi.releaseUnrestored(session.id, session.version));
-        }}>{busy === "release-unrestored" ? "Закрываем…" : "Закрыть без восстановления"}</button>}
-    </div>}
+    {session && <BenchFailure session={session} canRecover={canRecover} busy={Boolean(busy)} busyKey={busy} onStop={abortCommand}
+      onRetry={() => void retryLost(session)}
+      onReleaseUnrestored={canEdit && session.can_release_unrestored ? releaseUnrestored : null} />}
+    {session?.screen_note && <p className="machine-muted">{session.screen_note}</p>}
     </div></>} />
+    {stopping && session && <StopWindow session={session} calibration={state.calibration} busy={Boolean(busy)} onConfirm={stopSession} close={() => setStopping(false)} />}
     {panel === "checks" && session && <PageWindow label="Проверки ВАЦ" close={closePanel} size="table">
       <div className="panel vna-window">
         <div className="vna-window-head"><h2>Проверки ВАЦ</h2>
@@ -895,7 +895,8 @@ const fixtureSummary = (target: Extract<VnaBenchTarget, { kind: "instrument" }>)
 };
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
 function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings, view, loadError,
-  openChecks, abort, abortBusy = false, onPlan, adapterChoice, onAdapter }: {
+  openChecks, abort, abortBusy = false, onPlan, openError = "", adapterChoice, onAdapter }: {
+  openError?: string;
   adapterChoice: StandPortChoice | null; onAdapter: (port: 1 | 2, off: boolean) => void;
   linkedNumber?: string; state: VnaBenchState; header: (scan: ReactNode) => ReactNode; visible: boolean; loadError?: string;
   /** «Пора проверить ВАЦ — проверить» в строке состояния. */
@@ -971,16 +972,16 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const ready = stepsDone && calibrationValid;
 
   /** `after` — состояние сразу после записи стенда: план идёт по нему, а не по прежнему сеансу этого рендера. */
-  async function loadPlan(next: VnaBenchTarget, after?: VnaBenchState) {
+  async function loadPlan(next: VnaBenchTarget, after?: VnaBenchState): Promise<VnaBenchPlan | null> {
     const live = after?.session ?? session;
-    if (!sessionId || (next.kind === "instrument" && next.kit)) return;   // a kit has no adapter plan
+    if (!sessionId || (next.kind === "instrument" && next.kit)) return null;   // a kit has no adapter plan
     const request = ++planRequest.current;
     setPlan(null); setError("");
     const paired = next.kind === "instrument" && Boolean(next.pair_with);
     if (paired) setSuggested(null);   // подбор до выбора пары к ней не относится
     try {
       const result = await vnaBenchApi.plan(sessionId, next);
-      if (request !== planRequest.current) return;
+      if (request !== planRequest.current) return null;
       const suggestion = result.fixture_suggestion;
       if (next.kind === "instrument" && suggestion && !paired) {
         setSuggested((current) => ({ instrumentId: next.instrument_id, choices: suggestion.choices,
@@ -994,16 +995,17 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
           setSuggested({ instrumentId: next.instrument_id, choices: suggestion.choices,
             ids: new Set([...suggestion.left, ...suggestion.right].map((fixture) => fixture.instrument_id)) });
           setTarget(picked);
-          await loadPlan(picked, after);
-          return;
+          return await loadPlan(picked, after);
         }
       }
       setPlan(result); setPlanSession(sessionId); onPlan?.(next, result);
       // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы.
       if (!result.refusal && ready && canEdit && !busy && live && live.owned !== false)
         void act("preview", () => vnaBenchApi.preview(live.id, live.version, next));
+      return result;
     } catch (reason) {
       if (request === planRequest.current) setError(failureText(reason, "Не удалось составить план замера"));
+      return null;
     }
   }
 
@@ -1124,19 +1126,19 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     await act(key, async () => {
       try { return await operation(); }
       catch (reason) {
-        changed = chainChanged(reason);
+        changed = chainChanged(reason) || standRefused(reason);
         if (!changed) throw reason;
         after = await vnaBenchApi.state();
         return after;
       }
     });
     if (!changed) return;
-    setChainNotice(changed);
-    if (!target) return;
+    if (!target) { setChainNotice(changed); return; }
     // Подбор переходов СИ живёт в цели — его тоже спрашиваем заново; ручную цепочку своей сборки оператор выбирал сам.
     const next = target.kind === "instrument" && after ? followStand(target, after) : target;
     if (next !== target) { setSuggested(null); setTarget(next); }
-    await loadPlan(next, after ?? undefined);
+    // Новый план отказывает сам — его слова уже на пульте; иначе причину говорит полоса над схемой.
+    if (!(await loadPlan(next, after ?? undefined))?.refusal) setChainNotice(changed);
   }
   /** Переход по номеру или скану: ищет сервер; годится ли он порту — тоже решает сервер при записи стенда. */
   async function findAdapter(text: string): Promise<{ id: string } | string> {
@@ -1197,7 +1199,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     : { kind: "open" as const, label: "Открыть сеанс «Характеристика мер»" };
   const calibrationAction = action.kind === "step" && action.step === "calibration";
   const chainPending = target?.kind === "adhoc" && (target.chain1 != null || target.chain2 != null) && !plan?.chain?.manual;
-  const gateReason = blockedStart ? state.device.refusal ? refusalText(state.device.refusal)
+  // Осталась только остановка (полоса вверху): сервер откажет любому действию — кнопка говорит это сама.
+  const stopOnly = session?.state === "recovery_required" && !session.command && !session.can_retry;
+  const gateReason = stopOnly ? "Сначала прервите сеанс — кнопка вверху окна" : blockedStart ? state.device.refusal ? refusalText(state.device.refusal)
     : state.device.agent_online && state.device.vna_online !== false && state.device.warmup_min !== null && state.device.warmup_min < 40
     ? `Дождитесь прогрева: ещё ${formatNumber(40 - state.device.warmup_min)} мин` : "Проверьте связь с ВАЦ и готовность прибора" : busy ? "Дождитесь завершения текущего действия"
     : calibrationAction && !cleaned ? "Подтвердите очистку разъёмов"
@@ -1357,7 +1361,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (finalShown) return null;
     // Пока не выбрано, что меряем, кнопки «Измерить» нет: причина — строкой рядом (рендер владельца 21.12.2026).
     if (!target && action.kind === "measure") return null;
-    return <button type="button" className={`${(todo || pairWanted || portWanted) && action.kind === "measure" ? "secondary" : "primary"} vna-big`} disabled={Boolean(actionReason) || action.kind === "wait"}
+    return <button type="button" className={`${(todo || pairWanted || portWanted) && action.kind === "measure" || session?.state === "recovery_required" && !session.command ? "secondary" : "primary"} vna-big`} disabled={Boolean(actionReason) || action.kind === "wait"}
       aria-describedby={buttonReason ? "vna-action-reason" : undefined} onClick={() => void execute()}>{action.label}</button>;
   }
   const remeasure = canEdit && session && plan && !plan.refusal && target ? () => setRemeasureAsked(true) : null;
@@ -1485,7 +1489,10 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     : deriveStandStatus({ state, session, target, plan: shownPlan, item, action, reason: actionReason || undefined, gate: gateReason || undefined, canEdit, loadError, running, block, todo, pair, adapters: adapterChoice });
   // Причина недоступной клавиши, если её не сказало состояние.
   const buttonReason = !canEdit || !actionReason || calibrationAction && !cleaned && !blockedStart && !busy || actionReason === standStatus.detail || standStatus.tone === "danger" || block || (!target && action.kind === "measure") ? "" : actionReason;
+  // Шаг не выполнен: пока его можно оставить позади (`go_on`), стенд меняют как обычно — сервер это принимает.
+  const failed = session?.state === "recovery_required" && !session.command;
   const standLocked = !session ? "" : inProgress || running ? "Идёт замер"
+    : failed ? session.failure?.go_on ? "" : session.can_retry ? "Сначала нажмите «Повторить» — кнопка вверху окна" : "Сначала прервите сеанс — кнопка вверху окна"
     : session.command || (session.state && session.state !== "ready") ? "Прибор выполняет команду — переходы можно будет менять, когда она закончится" : "";
   const recentKey = `${item?.id ?? ""}:${verdict?.code ?? ""}:${verdict?.final ?? ""}:${session?.id ?? ""}`;
   // Итог (окончательный или ждущий решения) стоит на пульте, пока не начат следующий замер. Замер, который прибор не выполнил, итога
@@ -1533,6 +1540,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   }
   /** Середина пульта: отсчёт после замера, иначе — что сделать руками. */
   function readout(): ReactNode {
+    if (stopOnly) return <p className="vb-hint" id="vna-action-reason">{gateReason}</p>;   // шаги и калибровка здесь ни при чём
     if (measuringOther) return <p className="vb-hint">{measuringName}. Не трогайте изделие и кабели до конца развёртки.</p>;
     const detail = standStatus.detail && <p className={`vb-hint${standStatus.tone === "danger" ? " tone-danger" : ""}`} id="vna-action-reason">{standStatus.detail}</p>;
     const tail = <>{failedSweep && <ItemResult item={failedSweep} busy={busy || blockedStart} />}{plan?.no_norm_reason && !plan.refusal && !verdict && <p className="vb-hint tone-warn">{plan.no_norm_reason}</p>}{buttonReason && <p className="vb-hint" id={detail ? undefined : "vna-action-reason"}>{buttonReason}</p>}{standError && <p className="error-banner" role="alert">{standError}</p>}</>;
@@ -1540,6 +1548,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (resultUp && item) return <>{outcome(item)}{calibrationAction && calibrationProblem && <p className="vb-hint tone-warn">{calibrationProblem}</p>}{tail}</>;
     if (running) return <><p className="vb-big">{standTitle.split(" · ")[0]}</p>{detail}{session?.command && <p className="cap">{session.command.label}{session.command.state === "queued" ? ", ждёт агента" : ""}{since ? `, с ${since}` : ""}</p>}</>;
     if (calibrating && session?.command) return <CalibrationProgress since={session.command.since} />;
+    if (!session && openError) return <><p className="error-banner" role="alert">{openError}</p>{tail}</>;
     if (!session && adapterChoice?.problem) return <>{detail}{tail}</>;   // сначала выбор порта: шаги начнутся после него
     if (!session) return <>{detail}{tail}<VnaSteps at={0} items={[target ? target.kind === "assembly" ? "Открыть сеанс на полосе ЭТК этого КБ" : "Открыть сеанс" : "Открыть сеанс: ВАЦ закрепится за вами", "Подключить АКМ к обоим портам и откалибровать", target ? "Измерить" : "Отсканировать изделие"]} /></>;
     if (calibrationAction) return <>{calibrationProblem && <p className="vb-hint tone-warn">{calibrationProblem}</p>}<p className="vb-hint">{calibrationSteps()}</p>
