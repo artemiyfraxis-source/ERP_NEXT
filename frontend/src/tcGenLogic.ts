@@ -466,6 +466,8 @@ export type GenState = {
     /** «Контроль КСВН» (владелец 22.10: «1 из 50, всю партию или вообще не проверять»): каждое изделие, выборочно 1 из
      *  `vswrEvery` или без проверки. Нет поля — карта собрана до настройки: операция есть, ЭТК пишет её как раньше. */
     vswrMode?: CoaxVswrMode; vswrEvery?: string;
+    /** Почему КСВН не проверяется — текст к «Не проверять» (`vswrControl.reason`); не норма, в операции не идёт. Нет поля — причина не записана. */
+    vswrReason?: string;
     /** «Норма заказчика (КД)» (владелец 23.10: «норма заказчика — на этапе ТК, я задаю»): КСВН ≤ max в полосе from…to
      *  МГц по основанию basis. Пусто — норма по комплектующим, как раньше. Уходит в build_config.coax.vswrCustomer. */
     vswrCust?: CoaxVswrCustForm;
@@ -648,14 +650,15 @@ export function withOtkFromConfig(S: GenState, config: unknown): GenState {
 }
 
 export type CoaxVswrMode = "all" | "sample" | "none";
-export type CoaxVswrControl = { mode: CoaxVswrMode; every: number | null; passport?: true };
+export type CoaxVswrControl = { mode: CoaxVswrMode; every: number | null; passport?: true; /** Почему не проверяется — только у «none». */ reason?: string };
 export const COAX_VSWR_EVERY = 50;
 
 /** «Контроль КСВН» формы для build_config.coax.vswrControl; нет режима (карта до настройки) — null. N < 2 — 1 из 50. */
-export function coaxVswrControl_(coax: Pick<GenState["coax"], "vswrMode" | "vswrEvery" | "vswrPassport">): CoaxVswrControl | null {
+export function coaxVswrControl_(coax: Pick<GenState["coax"], "vswrMode" | "vswrEvery" | "vswrPassport" | "vswrReason">): CoaxVswrControl | null {
   // Паспорт по ВАЦ — на каждое изделие: выборочный режим и «Не проверять» с ним невозможны.
   if (coax.vswrPassport) return { mode: "all", every: null, passport: true };
   if (!coax.vswrMode) return null;
+  if (coax.vswrMode === "none" && coax.vswrReason?.trim()) return { mode: "none", every: null, reason: coax.vswrReason };
   if (coax.vswrMode !== "sample") return { mode: coax.vswrMode, every: null };
   const every = parseInt(String(coax.vswrEvery ?? ""), 10);
   return { mode: "sample", every: every >= 2 ? every : COAX_VSWR_EVERY };
@@ -718,8 +721,9 @@ export function coaxVswrCustStricter(customer: CoaxVswrCustomer | null, componen
 export function withCoaxVswrFromConfig(S: GenState, config: unknown): GenState {
   const coax = config && typeof config === "object" ? (config as { coax?: unknown }).coax : null;
   if (!coax || typeof coax !== "object") return S;
-  const raw = (coax as { vswrControl?: { mode?: unknown; every?: unknown; passport?: unknown } }).vswrControl;
+  const raw = (coax as { vswrControl?: { mode?: unknown; every?: unknown; passport?: unknown; reason?: unknown } }).vswrControl;
   const mode = raw && ["all", "sample", "none"].includes(String(raw.mode)) ? raw.mode as CoaxVswrMode : undefined;
+  const vswrReason = mode === "none" && typeof raw?.reason === "string" && raw.reason.trim() ? raw.reason : "";
   const every = mode === "sample" && Number(raw?.every) >= 2 ? String(raw?.every) : String(COAX_VSWR_EVERY);
   const cust = (coax as { vswrCustomer?: Partial<Record<keyof CoaxVswrCustomer, unknown>> }).vswrCustomer;
   const text = (value: unknown) => (value === null || value === undefined ? "" : String(value).replace(".", ","));
@@ -730,7 +734,7 @@ export function withCoaxVswrFromConfig(S: GenState, config: unknown): GenState {
   // «Кабель по изготовителю» собранной карты возвращается в форму.
   const cableCard = typeof (coax as { cableCard?: unknown }).cableCard === "string" ? (coax as { cableCard: string }).cableCard : S.coax.cableCard;
   return { ...S, coax: { ...S.coax, vswrMode: mode, vswrEvery: every, ...(vswrCust ? { vswrCust } : {}), vswrPassport,
-    ...(cableCard ? { cableCard } : {}) } };
+    ...(cableCard ? { cableCard } : {}), ...(vswrReason ? { vswrReason } : {}) } };
 }
 
 export type OpSpec = {

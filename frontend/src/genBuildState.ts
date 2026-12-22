@@ -45,7 +45,7 @@ export function snapshotFromConfig(config: unknown): GenSnapshot | null {
   if (!isPlain(raw) || raw.v !== FORMAT || !Array.isArray(raw.kit) || !isPlain(raw.S) || !Array.isArray(raw.S.wires) || !Array.isArray(raw.S.endpoints)) return null;
   return {
     v: FORMAT, kit: (raw.kit as GenSnapshot["kit"]).filter((item) => isPlain(item) && typeof item.id === "string"),
-    S: withMarkPrinter(raw.S as unknown as GenState, config),
+    S: withVswrReason(withMarkPrinter(raw.S as unknown as GenState, config), config),
     terEdits: isPlain(raw.terEdits) ? (raw.terEdits as GenSnapshot["terEdits"]) : {},
     coaxAdd: isPlain(raw.coaxAdd) ? (raw.coaxAdd as GenSnapshot["coaxAdd"]) : {},
   };
@@ -56,6 +56,16 @@ function withMarkPrinter(S: GenState, config: unknown): GenState {
   if (S.markPrint) return S;
   const printer = markPrinterFromConfig(config);
   return printer ? { ...S, markPrint: printer } : S;
+}
+
+/** «Почему КСВН не проверяется» (22.12): причину записали в сборку выданных карт, а снимка формы не коснулись — «Пересобрать» её
+ *  теряла. Снимок с «Не проверять» без своей причины берёт её из сборки той же карты; другой режим её не получает. */
+function withVswrReason(S: GenState, config: unknown): GenState {
+  if (S.coax?.vswrMode !== "none" || S.coax.vswrReason !== undefined) return S;
+  const coax = isPlain(config) && isPlain(config.coax) ? config.coax : null;
+  const control = coax && isPlain(coax.vswrControl) ? coax.vswrControl : null;
+  return control?.mode === "none" && typeof control.reason === "string" && control.reason.trim()
+    ? { ...S, coax: { ...S.coax, vswrReason: control.reason } } : S;
 }
 
 /** Cards predating form snapshots retain the saved cut length and recipe, not today's seed defaults. */
