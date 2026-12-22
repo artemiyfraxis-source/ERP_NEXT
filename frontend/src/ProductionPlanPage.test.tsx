@@ -781,8 +781,10 @@ const written = (field: string, value: string) => ({ id: `w-${field}`, project: 
 it("a write followed by a failed re-read shows the written value, marked «не перечитано», and says so (critique P2)", async () => {
   let posted = false;
   let down = true;
-  mockFetch(async (input) => {
+  let posts = 0;
+  mockFetch(async (input, init) => {
     const url = String(input);
+    if (init?.method === "POST") posts += 1;
     if (url === "/api/production/plan/events") { posted = true; return json({ event: written("kit_checked", "да") }, 201); }
     if (url === "/api/production/plan" && posted) {
       if (down) return offline();
@@ -812,12 +814,15 @@ it("a write followed by a failed re-read shows the written value, marked «не 
   fireEvent.click(within(block).getByRole("button", { name: "Повторить" }));
   await waitFor(() => expect(within(block).queryByRole("alert")).toBeNull());
   expect(screen.getByLabelText("Комплект проверен · 708К.4: да").closest("td")).not.toHaveClass("zg-unread");
+  expect(posts).toBe(1);
 });
 
 it("a deadline written but not re-read shows the new date and names it (critique P2)", async () => {
   let posted = false;
-  mockFetch(async (input) => {
+  let posts = 0;
+  mockFetch(async (input, init) => {
     const url = String(input);
+    if (init?.method === "POST") posts += 1;
     if (url === "/api/production/plan/events") { posted = true; return json({ event: plan.rows[0].events[0] }, 201); }
     if (url === "/api/production/plan" && posted) return offline();
     return json(plan);
@@ -830,6 +835,12 @@ it("a deadline written but not re-read shows the new date and names it (critique
   expect(await within(screen.getByRole("region", { name: "Загрузка цеха" })).findByRole("alert")).toHaveTextContent("Дедлайн записан, но план не перечитан");
   expect(sheetRow("708К.4").querySelector(".zg-col-deadline")).toHaveTextContent("03.10");
   expect(sheetRow("708К.4").querySelector(".zg-col-deadline")).toHaveClass("zg-unread");
+  // Старое число дней рядом с новой датой врало бы — пусто, пока сервер не посчитал.
+  const left = sheetRow("708К.4").querySelector<HTMLElement>(".zg-col-days_left")!;
+  expect(left.textContent).toBe("");
+  expect(left.title).toBe("Дни до нового дедлайна не посчитаны · не перечитано");
+  expect(left.className).not.toMatch(/\b(late|soon|ok)\b/);
+  expect(posts).toBe(1);
 });
 
 // Отпуск с сегодняшнего дня на месяц: сетка людей обязана его показать, как только календарь пришёл.
@@ -878,4 +889,157 @@ it("does not draw the people grid before the calendar answers: nobody on leave l
   const people = screen.getByRole("region", { name: "Загрузка по людям" });
   expect(within(people).getByRole("status", { name: "Загрузка…" })).toBeInTheDocument();
   expect(within(people).queryByText("Отпускник")).toBeNull();
+});
+
+it("after a status-menu write that was not re-read the row shows it, closes the menu and takes no second press", async () => {
+  let posts = 0;
+  let written = false;
+  let down = true;
+  let fail!: () => void;
+  const held = new Promise<Response>((_resolve, reject) => { fail = () => reject(new TypeError("Failed to fetch")); });
+  mockFetch(async (input, init) => {
+    const url = String(input);
+    if (init?.method === "POST") { posts += 1; written = true; return json({ event: plan.rows[0].events[0] }, 201); }
+    if (url === "/api/production/plan" && written && down) return held;
+    return json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  const cellOf = (key: string) => sheetRow("708К.4").querySelector<HTMLElement>(`.zg-col-${key}`)!;
+  fireEvent.click(cellOf("status").querySelector(".proj-status-btn")!);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Снять СТОП" }));
+  // Пока план перечитывается, меню уже не открыть.
+  await waitFor(() => expect(cellOf("status").querySelector(".proj-status-btn")).toBeNull());
+  fail();
+  const block = screen.getByRole("region", { name: "Загрузка цеха" });
+  expect(await within(block).findByRole("alert")).toHaveTextContent("Изменение записано, но план не перечитан");
+  for (const key of ["status", "blocker", "tc_ready", "kit_picked"]) expect(cellOf(key)).toHaveClass("zg-unread");
+  expect(cellOf("blocker").textContent).toBe("—");
+  expect(cellOf("status").title).toContain("не перечитано");
+  expect(cellOf("status").querySelector(".proj-status-btn")).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Снять СТОП" })).toBeNull();
+  fireEvent.click(cellOf("status").querySelector(".status-chip")!);
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(posts).toBe(1);
+
+  down = false;
+  fireEvent.click(within(block).getByRole("button", { name: "Повторить" }));
+  await waitFor(() => expect(cellOf("status")).not.toHaveClass("zg-unread"));
+  expect(cellOf("status").querySelector(".proj-status-btn")).not.toBeNull();
+  expect(posts).toBe(1);
+});
+
+it("a mark set from the status menu and not re-read shows in its column", async () => {
+  let written = false;
+  mockFetch(async (input, init) => {
+    if (init?.method === "POST") { written = true; return json({ event: plan.rows[0].events[0] }, 201); }
+    if (String(input) === "/api/production/plan" && written) return offline();
+    return json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  fireEvent.click(sheetRow("708К.4").querySelector(".proj-status-btn")!);
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "КБ: да" }));
+  expect(await screen.findByLabelText("Комплект набран · 708К.4: да, не перечитано")).toHaveTextContent("✓");
+});
+
+const later = () => {
+  let answer!: (value: Response) => void;
+  let refuse!: (reason: unknown) => void;
+  const promise = new Promise<Response>((done, fail) => { answer = done; refuse = fail; });
+  return { promise, answer, refuse };
+};
+const marked = (kit: ReturnType<typeof cell>) => ({ ...plan, rows: [{ ...plan.rows[0], sheet: { ...sheet, kit_checked: kit } }] });
+const setKitChecked = () => {
+  fireEvent.click(screen.getByLabelText(/^Комплект проверен · 708К.4/));
+  fireEvent.click(screen.getByRole("button", { name: "Да" }));
+};
+
+it("while the status menu is sending, a cell of the same row writes nothing (review #1608)", async () => {
+  const post = later();
+  let posts = 0;
+  mockFetch(async (input, init) => {
+    if (init?.method === "POST") { posts += 1; return posts === 1 ? post.promise : json({ event: plan.rows[0].events[0] }, 201); }
+    return json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  fireEvent.click(sheetRow("708К.4").querySelector(".proj-status-btn")!);
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: "КБ: да" }));
+  fireEvent.click(screen.getByLabelText("Комплект набран · 708К.4: нет"));
+  const yes = screen.getByRole("button", { name: "Да" });
+  expect(yes).toBeDisabled();
+  fireEvent.click(yes);
+  expect(posts).toBe(1);
+  post.answer(json({ event: plan.rows[0].events[0] }, 201));
+  await waitFor(() => expect(yes).not.toBeDisabled());
+  expect(posts).toBe(1);
+});
+
+// Порядок: запись без перечитывания → «Повторить» (чтение задержано) → ещё запись со своим чтением → ответ старого.
+async function retryOvertakenByAWrite(newer: () => Promise<Response>) {
+  const held = later();
+  let planReads = 0;
+  mockFetch(async (input, init) => {
+    if (init?.method === "POST") return json({ event: plan.rows[0].events[0] }, 201);
+    if (String(input) !== "/api/production/plan") return json(plan);
+    planReads += 1;
+    if (planReads === 1) return json(plan);
+    if (planReads === 2) return offline();
+    return planReads === 3 ? held.promise : newer();
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  fireEvent.click(sheetRow("708К.4").querySelector(".zg-col-deadline")!);
+  fireEvent.change(await screen.findByLabelText("Дата дедлайна"), { target: { value: "2026-10-03" } });
+  fireEvent.click(screen.getByRole("button", { name: "Поставить дедлайн 03.10.2026" }));
+  const block = screen.getByRole("region", { name: "Загрузка цеха" });
+  fireEvent.click(await within(block).findByRole("button", { name: "Повторить" }));
+  setKitChecked();
+  await waitFor(() => expect(planReads).toBe(4));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  return { block, held };
+}
+const settled = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+it("a stale failure of an older read says nothing over the newer plan (review #1608)", async () => {
+  const { block, held } = await retryOvertakenByAWrite(async () => json(marked(cell("да", true, "нет"))));
+  held.refuse(new TypeError("Failed to fetch"));
+  await settled();
+  expect(within(block).queryByRole("alert")).toBeNull();
+  expect(screen.getByLabelText("Комплект проверен · 708К.4: да")).toHaveTextContent("✓");
+});
+
+it("an older answer does not overwrite the newer plan (review #1608)", async () => {
+  const { held } = await retryOvertakenByAWrite(async () => json(marked(cell("да", true, "нет"))));
+  held.answer(json(plan));
+  await settled();
+  expect(screen.getByLabelText("Комплект проверен · 708К.4: да")).toHaveTextContent("✓");
+});
+
+it("an older answer does not clear «не перечитано» after the newer read failed (review #1608)", async () => {
+  const { block, held } = await retryOvertakenByAWrite(offline);
+  held.answer(json(plan));
+  await settled();
+  expect(screen.getByLabelText("Комплект проверен · 708К.4: да, не перечитано")).toHaveTextContent("✓");
+  expect(within(block).getByRole("alert")).toHaveTextContent("Отметка записана, но план не перечитан");
+  // Обе неперечитанные записи на месте.
+  expect(sheetRow("708К.4").querySelector(".zg-col-deadline")).toHaveClass("zg-unread");
+});
+
+it.each([["перечитан", false], ["не перечитан", true]])("gives the focus back to the status cell after a menu write (план %s)", async (_name, fails) => {
+  let written = false;
+  mockFetch(async (input, init) => {
+    if (init?.method === "POST") { written = true; return json({ event: plan.rows[0].events[0] }, 201); }
+    if (String(input) === "/api/production/plan" && written && fails) return offline();
+    return json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  fireEvent.click(sheetRow("708К.4").querySelector(".proj-status-btn")!);
+  const item = await screen.findByRole("menuitem", { name: "Снять СТОП" });
+  item.focus();
+  fireEvent.click(item);
+  const status = () => sheetRow("708К.4").querySelector<HTMLElement>(".zg-col-status")!;
+  await waitFor(() => expect(document.activeElement).toBe(fails ? status() : status().querySelector(".proj-status-btn")));
 });
