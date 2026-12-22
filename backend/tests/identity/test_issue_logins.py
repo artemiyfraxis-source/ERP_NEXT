@@ -2,7 +2,7 @@
 
 import csv
 from datetime import UTC, datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -26,7 +26,7 @@ from app.modules.identity.infrastructure import (
     provision_user,
 )
 from app.modules.identity.issue_logins import issue, short_login, translit
-from app.shared.persistence import create_schema
+from app.shared.persistence import AuditEventRow, create_schema
 
 NOW = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -231,3 +231,7 @@ def test_the_run_after_an_update_ends_what_administrators_opened_by_pin_once(ses
     with sessions() as session:
         assert {row.id: row.revoked_at for row in session.scalars(select(IdentitySessionRow))} == before
     assert alive() == left and out.read_text(encoding="utf-8") == "old list"
+    with sessions() as session:  # one record of both, and none of the run that found nothing
+        [record] = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "identity.admin_pin_sessions_ended"))
+    assert record.details == {"sessions": "2", "reason": "администраторы входят только по логину и паролю"}
+    assert record.aggregate_id == UUID(int=0) and record.actor_name == "Identity"

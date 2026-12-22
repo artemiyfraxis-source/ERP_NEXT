@@ -63,7 +63,7 @@ from .domain import (
     IdentityValidationError,
     level_label,
 )
-from .login_limits import AccountLock, client_key
+from .login_limits import PIN, AccountLock, LoginLocks, client_key
 from .staff import (
     PERSONNEL_FIELDS,
     WORK_FLAGS,
@@ -664,15 +664,23 @@ def _staff_errors(error: Exception) -> HTTPException:
 _STAFF_ERRORS = (KeyError, StaffForbidden, StaffConflict, IdentityValidationError, IntegrityError)
 
 
+def _locks_of(user: IdentityUser, locks: LoginLocks) -> list[AccountLock]:
+    """Without the PIN of an account it does not sign in anyway: nothing is closed for them by that."""
+    return [lock for lock in locks.of(user) if lock.what != PIN.name or signs_in_by_pin(user)]
+
+
 def _lock_state(locks: list[AccountLock]) -> dict:
     """What of the employee's is closed after wrong attempts and until when, in UTC ISO (login_limits.py): `sign_in` — the
-    sign-in, not only a secret asked again of someone signed in; `new_devices` — only where nobody has signed in before.
-    `login_locked_until` — the last of the sign-in's; null — it is open."""
+    sign-in, not only a secret asked again of someone signed in; where — `new_devices`, on `devices` known ones, or
+    `everywhere`. `login_locked_until` — the last of the sign-in's; null — it is open."""
     sign_in = [lock.until for lock in locks if lock.sign_in]
     return {
         "login_locked_until": max(sign_in).isoformat() if sign_in else None,
         "login_locks": [
-            {"what": lock.what, "until": lock.until.isoformat(), "sign_in": lock.sign_in, "new_devices": lock.new_devices}
+            {
+                "what": lock.what, "until": lock.until.isoformat(), "sign_in": lock.sign_in,
+                "new_devices": lock.new_devices, "devices": lock.devices, "everywhere": lock.everywhere,
+            }
             for lock in locks
         ],
     }
@@ -690,7 +698,7 @@ def staff_route(
     locks = login_locks(now, uow_factory())
     return {
         "users": [
-            {**_employee(user, user.id in directory.pin_set, approvals.get(user.id)), **_lock_state(locks.of(user))}
+            {**_employee(user, user.id in directory.pin_set, approvals.get(user.id)), **_lock_state(_locks_of(user, locks))}
             for user in directory.users
         ],
         # Client addresses closed by the ID-4 limits (not tied to one employee): «Снять все блокировки входа».

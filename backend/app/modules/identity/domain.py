@@ -317,10 +317,16 @@ def secret_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+BROWSER_ID_VERSION = 8  # RFC 9562: a UUID of one's own making. Sessions opened before browsers were known have random ones (4)
+
+
 def browser_session_id(secret: str) -> UUID:
-    """The id of the session row a browser opened: the first 128 bits of the SHA-256 of the random value the browser
-    keeps in its own cookie (login_limits.py «known browser»). The row holds only this hash, the value is not there."""
-    return UUID(bytes=hashlib.sha256(secret.encode("utf-8")).digest()[:16])
+    """The id of the session row a browser opened: 122 bits of the SHA-256 of the random value the browser keeps in its
+    own cookie (login_limits.py «known browser»), marked as such by the version. The row holds only this hash, the value
+    is not there."""
+    number = int.from_bytes(hashlib.sha256(secret.encode("utf-8")).digest()[:16], "big")
+    number = number & ~(0xF << 76) | BROWSER_ID_VERSION << 76
+    return UUID(int=number & ~(0b11 << 62) | 0b10 << 62)
 
 
 # ── «Сотрудники» (ID-8, SUPPLYMAP Staff.gs portalStaffGet/portalStaffSave/staffDepts_) ─────────────

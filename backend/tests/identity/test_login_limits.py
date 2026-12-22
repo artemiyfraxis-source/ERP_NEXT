@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from threading import Thread
-from uuid import UUID, uuid4
+from uuid import RFC_4122, UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -241,7 +241,9 @@ def test_an_administrator_lifts_the_lockout(shop):
     [petrov] = [row for row in boss.get("/api/auth/staff").json()["users"] if row["login"] == "petrov"]
     until = (shop.now + timedelta(days=1)).isoformat()
     assert petrov["login_locked_until"] == until
-    assert petrov["login_locks"] == [{"what": "PIN", "until": until, "sign_in": True, "new_devices": True}]
+    assert petrov["login_locks"] == [
+        {"what": "PIN", "until": until, "sign_in": True, "new_devices": True, "devices": 0, "everywhere": False},
+    ]
     assert boss.post(f"/api/auth/staff/{PETROV}/login-lock/release").json() == {
         "released": 1, "login_locked_until": None, "login_locks": [],
     }
@@ -534,7 +536,71 @@ def test_locked_employees_are_people_not_counters_and_not_unknown_logins(shop):
     shop.close_pin(PETROV)
     locks = login_limits.login_locks(shop.now, shop.uow())
     assert list(locks.accounts) == ["petrov"]
-    assert {(lock.what, lock.new_devices) for lock in locks.accounts["petrov"]} == {("пароль", True), ("PIN", True)}
+    assert {(lock.what, lock.everywhere) for lock in locks.accounts["petrov"]} == {("пароль", True), ("PIN", True)}
+
+
+def test_closed_everywhere_is_said_only_while_no_device_is_left(shop):
+    def pin_locks() -> list[tuple]:
+        closed = login_limits.login_locks(shop.now, shop.uow()).accounts.get("petrov", [])
+        assert {lock.what for lock in closed} <= {"PIN"} and all(lock.sign_in for lock in closed)
+        return [(lock.new_devices, lock.devices, lock.everywhere, (lock.until - shop.now).total_seconds() // 60) for lock in closed]
+
+    shop.close_pin(PETROV)
+    assert pin_locks() == [(False, 0, True, 1)]  # nobody has signed in on any device yet
+    tsd, office = shop.browser(), shop.browser()
+    shop.used_by(SMIRNOVA, tsd)
+    assert pin_locks() == [(True, 0, False, 1)]  # there is one
+    shop.used_by(SMIRNOVA, office)
+    shop.close_pin(PETROV, tsd)
+    assert pin_locks() == [(False, 0, True, 1)]  # what is closed where Smirnova was last is closed on both of hers
+    shop.wait(minutes=1)
+    assert pin_locks() == []
+    assert shop.pin(tsd, PETROV, WRONG_PIN).status_code == 401  # the sixth there: two minutes
+    assert pin_locks() == [(False, 2, False, 2)]
+    shop.signed_in("petrov", tsd)  # by password: his own device from now on, and no PIN was tried on it
+    assert pin_locks() == [(False, 1, False, 2)]
+    for _ in range(6):
+        shop.pin(shop.browser(), PETROV, WRONG_PIN)
+        shop.wait(seconds=1)
+    assert [lock[:3] for lock in pin_locks()] == [(True, 0, False), (False, 1, False)]
+
+
+def test_a_browser_is_one_device_however_often_people_sign_in_on_it(shop):
+    tsd = shop.used_by(PETROV)
+    left_open = shop.browser()
+    assert shop.pin(left_open, SMIRNOVA).status_code == 200
+    before = left_open.cookies.get("erp_session")
+    for who in (SMIRNOVA, PETROV, PETROV):
+        shop.used_by(who, tsd)
+        assert shop.pin(left_open, who).status_code == 200
+    with shop.uow() as uow:
+        assert uow.identity.known_browsers(shop.now, shop.now - timedelta(days=7)) == {str(PETROV): 2}
+    old_cookie = shop.browser()
+    old_cookie.cookies.set("erp_session", before)
+    assert old_cookie.get("/api/auth/me").status_code == 401  # replaced in that browser: nobody's session any more
+    assert left_open.get("/api/auth/me").status_code == 200
+
+
+def test_a_session_opened_before_browsers_were_known_is_no_device(shop):
+    shop.used_by(PETROV)
+    with shop.sessions() as session:
+        [row] = session.scalars(select(IdentitySessionRow))
+        assert (row.id.version, row.id.variant) == (8, RFC_4122)
+        session.add(IdentitySessionRow(
+            id=uuid4(), user_id=SMIRNOVA, token_hash="t" * 64, csrf_hash="c" * 64, created_at=shop.now, last_seen_at=shop.now,
+            expires_at=shop.now + timedelta(days=14), absolute_expires_at=shop.now + timedelta(days=30),
+        ))
+        session.commit()
+    with shop.uow() as uow:
+        assert uow.identity.known_browsers(shop.now, shop.now - timedelta(days=7)) == {str(PETROV): 1}
+
+
+def test_a_pin_that_does_not_sign_an_administrator_in_is_not_shown_as_closed(shop):
+    shop.close_pin(BOSS)
+    boss = shop.signed_in()
+    assert "boss" in login_limits.login_locks(shop.now, shop.uow()).accounts
+    [row] = [row for row in boss.get("/api/auth/staff").json()["users"] if row["login"] == "boss"]
+    assert row["login_locks"] == [] and row["login_locked_until"] is None
 
 
 def test_what_is_closed_beside_the_sign_in_is_told_apart(shop):

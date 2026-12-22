@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from datetime import date, timedelta
 from typing import Any
 from uuid import UUID
@@ -42,7 +43,7 @@ from app.shared.persistence import SqlAlchemyAuditRepository, SqlAlchemyOutboxRe
 from app.shared.clock import as_utc
 
 from .application import ApiToken, ApprovalCredentials, IdentitySession, PinRecord
-from .domain import FULL_ACCESS_LEVELS, LEVEL_SEED, AccessMode, IdentityUser, normalize_login
+from .domain import BROWSER_ID_VERSION, FULL_ACCESS_LEVELS, LEVEL_SEED, AccessMode, IdentityUser, normalize_login
 from .documents import Acknowledgement, Document, DocumentKind, DocumentScope, DocumentVersion
 from .leave import LeaveConflict, LeaveKind, LeaveRequest, LeaveSignature, LeaveStatus, signature_order
 from .level_migration import followed_flags, level_for_role, shop_worker_rule, site_master_rule
@@ -747,15 +748,39 @@ class SqlAlchemyIdentityRepository:
         """Who signed in on this browser last, while it is known (login_limits.py): the session it opened is not too old,
         nor left too long ago, was not ended by a new password or PIN or by an administrator, and the employee works
         here."""
-        return self.session.scalar(
-            select(IdentitySessionRow.user_id)
+        row = self.session.execute(
+            self._known_browsers(now, signed_out_after).where(IdentitySessionRow.id == session_id)
+        ).first()
+        return row.user_id if row is not None else None
+
+    def known_browsers(self, now, signed_out_after) -> dict[str, int]:
+        """The same browsers, all of them: who signed in there last → how many. A session opened before browsers were known
+        has none (domain.browser_session_id)."""
+        return dict(Counter(
+            str(row.user_id) for row in self.session.execute(self._known_browsers(now, signed_out_after))
+            if row.id.version == BROWSER_ID_VERSION
+        ))
+
+    @staticmethod
+    def _known_browsers(now, signed_out_after):
+        return (
+            select(IdentitySessionRow.id, IdentitySessionRow.user_id)
             .join(IdentityUserRow, IdentityUserRow.id == IdentitySessionRow.user_id)
             .where(
-                IdentitySessionRow.id == session_id,
                 IdentitySessionRow.absolute_expires_at > now,
                 or_(IdentitySessionRow.revoked_at.is_(None), IdentitySessionRow.revoked_at > signed_out_after),
                 IdentityUserRow.active.is_(True),
             )
+        )
+
+    def replace_in_browser(self, session_id: UUID, now) -> None:
+        """The session a browser had before the one it is opening: nobody holds its cookies any more, and it is not a
+        browser of its own."""
+        self.session.execute(
+            update(IdentitySessionRow)
+            .where(IdentitySessionRow.id == session_id, IdentitySessionRow.absolute_expires_at > now)
+            .values(revoked_at=func.coalesce(IdentitySessionRow.revoked_at, now), absolute_expires_at=now)
+            .execution_options(synchronize_session=False)
         )
 
     def drop_ended_sessions(self, before) -> None:

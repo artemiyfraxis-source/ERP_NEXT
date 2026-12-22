@@ -14,7 +14,7 @@ administrator, and «Снять блокировку входа».
 
 At the sign-in an account is counted apart for NEW BROWSERS and for KNOWN ones: mistakes made elsewhere do not close the
 devices people sign in on. A browser is known while the session it opened last is remembered: up to 30 days from that
-sign-in and 7 days after signing out. It keeps a random value in an HttpOnly cookie; the session row's id is the hash of
+sign-in and 7 days after signing out (`KNOWN_AFTER_SIGN_OUT`). It keeps a random value in an HttpOnly cookie; the session row's id is the hash of
 that value (`domain.browser_session_id`). A new password or PIN of that employee, switching the employee off —
 everything that closes their sessions — ends it at once. A known browser is limited just as well, by the table above, per
 browser and account; the browser goes by the employee who signed in there last, so signing in again as oneself does not
@@ -78,6 +78,7 @@ class SignInBusy(RuntimeError):
         super().__init__("Сейчас слишком много попыток входа. Повторите через несколько секунд.")
 
 
+KNOWN_AFTER_SIGN_OUT = timedelta(days=7)
 PLACE_WAIT = 3.0  # seconds; a sign-in takes about a tenth of one
 
 
@@ -429,7 +430,9 @@ class AccountLock:
     what: str  # Limit.name
     until: datetime
     sign_in: bool  # the sign-in; False — only a secret asked again of someone signed in: a signature, an approval
-    new_devices: bool  # closed for unknown browsers only: where the employee has signed in before, they still can
+    new_devices: bool = False  # closed where nobody has signed in yet
+    devices: int = 0  # … on this many known ones
+    everywhere: bool = False  # … on every one there is: until then there is no device to sign in on with this secret
 
 
 @dataclass(frozen=True)
@@ -448,28 +451,41 @@ def login_locks(now: datetime, uow: UnitOfWork) -> LoginLocks:
     now = as_utc(now)
     with uow:
         counters = uow.identity.staff_throttles()
-    accounts: dict[str, dict[tuple[str, bool], AccountLock]] = {}
+        browsers = uow.identity.known_browsers(now, now - KNOWN_AFTER_SIGN_OUT)
+    # login → the secret → where it is closed: who signed in there last, "" — new browsers.
+    accounts: dict[str, dict[Limit, dict[str, datetime]]] = {}
     for key, counter in counters.items():
         prefix, _, account = key.partition(":")
         limit = LIMITS.get(prefix)
         until = limit.closed_until(counter.failures, counter.since) if limit is not None else None
-        if until is None or until <= now:
+        login, _, last_there = account.partition(IN_BROWSER)
+        if until is None or until <= now or (last_there and last_there not in browsers):
             continue
-        login, known_browser, _ = account.partition(IN_BROWSER)
-        sign_in = limit in (PASSWORD, PIN)
-        lock = AccountLock(limit.name, until, sign_in=sign_in, new_devices=sign_in and not known_browser)
-        closed = accounts.setdefault(login, {})
-        same = closed.get((lock.what, lock.new_devices))
-        if same is None or same.until < until:
-            closed[lock.what, lock.new_devices] = lock
+        accounts.setdefault(login, {}).setdefault(limit, {})[last_there] = until
     client_limit = _client_limit(counters, now)
     return LoginLocks(
-        accounts={login: sorted(closed.values(), key=lambda lock: lock.until) for login, closed in accounts.items()},
+        accounts={
+            login: [lock for limit, places in secrets.items() for lock in _account_locks(limit, places, browsers)]
+            for login, secrets in accounts.items()
+        },
         devices=sum(
             1 for key, counter in counters.items()
             if key.startswith(ADDRESS) and counter.since + THROTTLE_WINDOW > now and counter.failures >= client_limit
         ),
     )
+
+
+def _account_locks(limit: Limit, places: dict[str, datetime], browsers: dict[str, int]) -> list[AccountLock]:
+    if limit not in (PASSWORD, PIN):
+        return [AccountLock(limit.name, places[""], sign_in=False)]
+    known = {last: until for last, until in places.items() if last}
+    if "" in places and known.keys() == browsers.keys():
+        return [AccountLock(limit.name, min(places.values()), sign_in=True, everywhere=True)]
+    return [
+        *([AccountLock(limit.name, places[""], sign_in=True, new_devices=True)] if "" in places else []),
+        *([AccountLock(limit.name, max(known.values()), sign_in=True, devices=sum(browsers[last] for last in known))]
+          if known else []),
+    ]
 
 
 def _journal_release(uow: UnitOfWork, aggregate_id: UUID, actor: Actor, now: datetime, details: dict[str, str]) -> None:

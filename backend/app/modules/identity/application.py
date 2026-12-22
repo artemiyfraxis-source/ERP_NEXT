@@ -40,10 +40,12 @@ from .domain import (
 from .level_migration import level_for_role
 from .login_limits import (  # noqa: F401 — the names other modules take from here
     CONFIRMATION,
+    KNOWN_AFTER_SIGN_OUT,
     LOCK_RELEASE_HINT,
     LOGIN_FAIL_LIMIT,
     PASSWORD,
     PIN,
+    SYSTEM_ACTOR,
     UNKNOWN_CLIENT,
     Attempt,
     AuthenticationError,
@@ -156,6 +158,10 @@ class IdentityRepository(Protocol):
         many there were."""
         ...
     def last_in_browser(self, session_id: UUID, now: datetime, signed_out_after: datetime) -> UUID | None: ...
+    def known_browsers(self, now: datetime, signed_out_after: datetime) -> dict[str, int]:
+        """Who signed in last → on how many browsers."""
+        ...
+    def replace_in_browser(self, session_id: UUID, now: datetime) -> None: ...
     def deactivate_user(self, user_id: UUID) -> IdentityUser | None: ...
     def revoke_user_sessions(self, user_id: UUID, revoked_at: datetime) -> int:
         """Ends every session of the user and forgets the browsers they were opened in; returns how many were open."""
@@ -216,7 +222,7 @@ class UnitOfWork(Protocol):
 
 SESSION_TTL = timedelta(days=14)
 SESSION_ABSOLUTE_TTL = timedelta(days=30)
-SECURITY_STATE_RETENTION = timedelta(days=7)  # how long an ended session's row is kept, and its browser known
+SECURITY_STATE_RETENTION = KNOWN_AFTER_SIGN_OUT  # how long an ended session's row is kept: its browser is known by it
 DUMMY_PASSWORD_HASH = hash_password("not-a-real-user-password", salt=b"\0" * 16)
 
 
@@ -340,7 +346,8 @@ def _account_now(uow: UnitOfWork, user_id: UUID, checked: str, limit: Limit) -> 
 
 
 def _settle(
-    uow: UnitOfWork, attempt: Attempt, right: bool, checked: str, now: datetime, *, refusal: str, reason: str = "",
+    uow: UnitOfWork, attempt: Attempt, right: bool, checked: str, now: datetime, *, browser: str, refusal: str,
+    reason: str = "",
 ) -> LoginResult:
     with uow:
         # The employee's row before the turn, as everywhere a secret is typed again.
@@ -350,10 +357,10 @@ def _settle(
         if user is None:
             record_miss(uow, attempt, now, reason=reason)
             raise AuthenticationError(refusal)
-        return _open_session(uow, user, attempt, now)
+        return _open_session(uow, user, attempt, browser, now)
 
 
-def _open_session(uow: UnitOfWork, user: IdentityUser, attempt: Attempt, now: datetime) -> LoginResult:
+def _open_session(uow: UnitOfWork, user: IdentityUser, attempt: Attempt, browser: str, now: datetime) -> LoginResult:
     kept = _new_secrets()
     session = IdentitySession(
         id=browser_session_id(kept.browser),
@@ -367,6 +374,8 @@ def _open_session(uow: UnitOfWork, user: IdentityUser, attempt: Attempt, now: da
     )
     series_over(uow, attempt)
     uow.identity.drop_ended_sessions(now - SECURITY_STATE_RETENTION)
+    if browser:  # its cookies are replaced: one browser — one session
+        uow.identity.replace_in_browser(browser_session_id(browser), now)
     uow.identity.add_session(session)
     uow.identity.mark_seen(user.id, now)
     principal = _principal_for(uow, user)
@@ -407,7 +416,7 @@ def login(
             attempt = sign_in_attempt(PASSWORD, typed, user, last, client_key=client_key)
             refuse_closed(uow, attempt, now)
         encoded = record[1] if user is not None else DUMMY_PASSWORD_HASH
-        return _settle(uow, attempt, verify_password(password, encoded), encoded, now, refusal=BAD_LOGIN)
+        return _settle(uow, attempt, verify_password(password, encoded), encoded, now, browser=browser, refusal=BAD_LOGIN)
 
 
 def login_with_pin(
@@ -442,17 +451,23 @@ def login_with_pin(
                 reason = "PIN не назначен"
             else:
                 encoded = record.pin_hash
-        return _settle(uow, attempt, verify_password(pin, encoded), encoded, now, refusal=PIN_BAD, reason=reason)
+        right = verify_password(pin, encoded)
+        return _settle(uow, attempt, right, encoded, now, browser=browser, refusal=PIN_BAD, reason=reason)
 
 
 def end_pin_sessions_of_administrators(uow: UnitOfWork, now: datetime) -> int:
     """A PIN does not sign administrators in (`signs_in_by_pin`), and their sessions opened by one before that was the rule
-    end too (issue_logins.py, after every update). Finds nothing — writes nothing."""
+    end too (issue_logins.py, after every update); the journal says how many. Finds nothing — writes nothing."""
     now = as_utc(now)
     with uow:
         administrators = [user for user in uow.identity.all_users() if not signs_in_by_pin(user)]
         ended = sum(uow.identity.end_pin_sessions(user.id, now) for user in administrators)
-        uow.commit()
+        if ended:
+            _audit(
+                uow, aggregate_id=UUID(int=0), event_type="identity.admin_pin_sessions_ended", actor=SYSTEM_ACTOR, now=now,
+                details={"sessions": str(ended), "reason": "администраторы входят только по логину и паролю"},
+            )
+            uow.commit()
     return ended
 
 
