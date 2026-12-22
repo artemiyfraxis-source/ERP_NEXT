@@ -368,20 +368,22 @@ def _decide_box_directly(inspection_id, disposition):
     from app.modules.production.quality import DecideQcRejectionCommand, decide_qc_rejection
     from app.modules.production.traceability import DefectDisposition
     from tests.factories import Actor
+    from tests.production.test_api import MASTER_ID
 
+    # Мастер — пользователь ERP: «как есть» (шаг T2) принимает штуки новой коробкой C, её контролёр — он.
     decide_qc_rejection(DecideQcRejectionCommand(
         inspection_id=UUID(inspection_id), disposition=DefectDisposition(disposition), act_reference="Акт 21.12-2",
-        actor=Actor(name="Мастер", department="Производство"), now=NOW), app.state.production_uow_factory())
+        actor=Actor(id=MASTER_ID, name="Мастер", department="Производство"), now=NOW), app.state.production_uow_factory())
 
 
-@pytest.mark.parametrize(("disposition", "rejected", "rework", "scrapped", "done"), [
-    (None, 1, 0, 0, False),
-    ("Доработка", 0, 1, 0, False),               # 0269: на доработке — не списано, КБ не готов
-    ("Списание", 0, 0, 1, True),
-    ("Использовать как есть", 0, 0, 1, True),    # до шага T2 — как раньше: решённое выбыло из тиража
+@pytest.mark.parametrize(("disposition", "rejected", "rework", "scrapped", "accepted", "done"), [
+    (None, 1, 0, 0, 3, False),
+    ("Доработка", 0, 1, 0, 3, False),               # 0269: на доработке — не списано, КБ не готов
+    ("Списание", 0, 0, 1, 3, True),
+    ("Использовать как есть", 0, 0, 0, 4, True),    # шаг T2: допущено и принято новой коробкой C — не брак
 ])
 def test_board_and_project_card_show_the_same_reject_count_for_a_batch_kb(production_api, disposition, rejected,  # noqa: F811
-                                                                         rework, scrapped, done):
+                                                                         rework, scrapped, accepted, done):
     """Ревью #1554, п. 4: «Брак» карточки проекта (`project_now.read_defects`) и доски (ждёт решения + выбыл) по одному
     КБ — одно число; оба читают журнал брака коробки (0269, `qc_pieces.box_reject_counts`). Штуки на доработке — не брак
     карточки и не списание доски."""
@@ -399,7 +401,8 @@ def test_board_and_project_card_show_the_same_reject_count_for_a_batch_kb(produc
         tasks = [uow.production.get(UUID(task["id"]))]
     card = read_defects(app.state.production_uow_factory, tasks)
     counts = kb["counts"]
-    assert (counts["rejected"], counts["rework"], counts["scrapped"], counts["accepted"]) == (rejected, rework, scrapped, 3)
+    assert (counts["rejected"], counts["rework"], counts["scrapped"], counts["accepted"]) == (rejected, rework, scrapped,
+                                                                                             accepted)
     assert counts["rejected"] + counts["scrapped"] == sum(card.values()) == rejected + scrapped
     assert kb["done"] is done
 

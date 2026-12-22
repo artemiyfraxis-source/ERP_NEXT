@@ -37,7 +37,7 @@ from app.modules.production.qc_items import (
     vswr_witnesses,
 )
 from app.modules.production.domain import ProductionValidationError
-from app.modules.production.traceability import SerialUnit
+from app.modules.production.traceability import SerialStatus, SerialUnit
 from app.modules.techcards.etk_builder import (
     VSWR_SAMPLE_EVERY,
     measure_in_sample,
@@ -440,11 +440,18 @@ def accept_covered(task, actor: Actor, now: datetime, factory, techcards, refs, 
         factory())
 
 
+MEASURE_THEN_ACCEPT = "сначала замер на стенде ВАЦ, затем приёмка коробки (паспорт без замера не выдаётся)"
+# «Как есть» по браку коробки: изделие «Брак» в коробке или «На доработке», замер ему сервер не запишет
+# (`vswr._measurable`) — совет «сначала замер» был бы тупиком. Замер ему делают, пока оно ждёт ОТК после доработки.
+MEASURE_AFTER_REWORK = ("пока изделие в браке коробки или на доработке, замер не записать. Путь: «Доработка» → «Сдать после "
+                        "доработки» → замер на стенде ВАЦ → приёмка коробки ОТК (паспорт без замера не выдаётся)")
+
+
 def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit]], None]:
     """Проверка приёмки коробки ОТК партией (`InspectBoxCommand.accepted_guard`, владелец через координатора
     03.12.2026): изделие без годного замера КСВН, которого требует ЭТК (свидетель `witness_of` с учётом сплошного
     контроля), коробкой не принять — `VswrMissing` (409) с номерами, ничего не принимается. ЭТК не прочитана —
-    `EtkUnread` (409): коробку не принять."""
+    `EtkUnread` (409): коробку не принять. Та же проверка — у «как есть» по браку коробки (`qc_pieces.concede_pieces`)."""
 
     def guard(uow, task, serials: Sequence[SerialUnit]) -> None:
         if not serials:
@@ -463,6 +470,7 @@ def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit
             raise VswrMissing("ЭТК требует замер КСВН, годного нет: " + "; ".join(
                 f"{serial.factory_number or f'№ {serial.position}'} — {witnesses[serial.id].gap}" for serial in missing[:5])
                 + (f" и ещё {len(missing) - 5}" if len(missing) > 5 else "")
-                + " — сначала замер на стенде ВАЦ, затем приёмка коробки (паспорт без замера не выдаётся)")
+                + " — " + (MEASURE_AFTER_REWORK if any(serial.status in (SerialStatus.DEFECT, SerialStatus.REWORK)
+                                                       for serial in missing) else MEASURE_THEN_ACCEPT))
 
     return guard

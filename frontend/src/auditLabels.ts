@@ -1,5 +1,7 @@
 import { formatDay } from "./format";
 import { viewerDay } from "./serverTime";
+import { fieldTitle } from "./referenceLabels";
+import { REFERENCE_TAB_GROUPS } from "./referenceTabs";
 
 /* Системный журнал по-русски: тип события (`warehouse.written_off`) → «Списание со склада», детали без
    UUID и [object Object]. Код события виден только во всплывающей подсказке, в скрытом столбце «Объект» и в Excel (skill erp-screens §1). */
@@ -128,6 +130,9 @@ const EVENT_NAMES: Record<string, string> = {
   "production.qc_accepted": "Принято ОТК",
   "production.qc_rejection_decided": "Решение по браку ОТК",
   "production.qc_rework_rest_scrapped": "Остаток доработки брака коробки ОТК списан",
+  "production.qc_rework_handed_in": "Сдано после доработки брака коробки ОТК",
+  "production.qc_rejection_replaced": "Решение по браку коробки ОТК исправлено",
+  "production.qc_rework_hand_in_cancelled": "Сдача после доработки брака коробки ОТК отменена",
   "production.defect_decided": "Решение по браку",
   "production.instrument_registered": "Средство измерения добавлено",
   "production.instrument_serial_assigned": "Присвоен собственный номер СИ",
@@ -373,6 +378,8 @@ const EVENT_NAMES: Record<string, string> = {
   "references.hookup_wires_imported": "Монтажные провода загружены",
   "references.operation_repointed": "Операция перенаправлена",
   "references.record_deleted": "Запись базы данных удалена",
+  "references.record_archived": "Запись базы данных перенесена в архив",
+  "references.record_restored": "Запись базы данных возвращена из архива",
   "references.record_moved": "Запись базы данных перенесена",
   "references.table_imported": "Таблица базы данных загружена",
   "references.wire_gauge_deleted": "Сечение провода удалено",
@@ -514,6 +521,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.setup_configured": "Наладка станка настроена",
   "production.vna_bench_closed_unrestored": "Стенд КСВН закрыт без восстановления",
   "production.vna_bench_closed_without_vna": "Стенд КСВН закрыт без анализатора",
+  "production.vna_bench_matings_not_counted": "Сочленения на стенде КСВН не посчитаны — внесите вручную",
   "production.vna_bench_restore_waived": "Восстановление стенда КСВН не требуется",
   "production.vna_bench_session_stopped_by_admin": "Сеанс стенда КСВН остановлен администратором",
   "production.vna_screen_activated": "Экран КСВН включён",
@@ -580,7 +588,9 @@ const DETAIL_LABELS: Record<string, string> = {
   from_status: "было", to_status: "стало", legacy_id: "ID", outbox_message_id: "фоновое задание", package: "пакет", kind: "вид", inherited: "из проекта",
   good: "годных", defect: "брак", accepted: "принято", rejected: "отклонено", disposition: "решение",
   act_reference: "акт", box: "коробка", scrapped: "списано, шт", before_disposition: "решение было",
-  before_act_reference: "акт был", reserved: "резерв", shortfall: "недобор", lines: "строк", handout_location: "место выдачи",
+  before_act_reference: "акт был", before_decided_by: "решил", before_decided_at: "решено было", pieces: "штук",
+  concession_box: "коробка допуска", concession: "допуск по браку", numbers: "номера", handed: "сдано, шт",
+  rest: "осталось на доработке, шт", handed_in_at: "сдано", after_rework: "после доработки", reserved: "резерв", shortfall: "недобор", lines: "строк", handout_location: "место выдачи",
   finished_good: "ГП", ordered: "заказано", verdict: "вердикт", inventory_number: "инв. №", operator: "монтажник",
   skills: "компетенций", allowed: "допущено", holidays: "праздников", absences: "отсутствий", shift_start: "смена с",
   shift_finish: "до", effective_seconds: "секунд в смене", transfer_batch: "передаточная партия", max_crew: "людей",
@@ -598,6 +608,7 @@ const DETAIL_LABELS: Record<string, string> = {
   kd_article: "артикул КД", position_name: "позиция", lot_grn: "ГРН партии", lot_package: "пакет партии",
   lot_article: "артикул партии", lot_name: "партия", match_kind: "как найдено", via: "через", order_number: "заказ",
   currency: "валюта", price: "цена", price_with_vat: "цена с НДС", sum: "сумма", first: "с", last: "по", count: "штук",
+  archived_rows: "строки в архиве",
   file_name: "файл", size: "размер", version: "версия", printer: "принтер", copy_from: "копия с", width_mm: "ширина, мм",
   height_mm: "высота, мм", calibrated: "калибровка", field: "поле", value: "значение", status: "статус",
   defect_number: "брак №", planned_start: "начало по плану", planned_finish: "конец по плану", resized: "изменено",
@@ -801,10 +812,23 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
     return [`артикул: ${shown(details.article)}`, `поле: ${shown(details.field)}`,
       `было: ${shown(details.old) || "—"} → стало: ${shown(details.new) || "—"}`, source && `источник: ${source}`].filter(Boolean) as string[];
   }
+  if (eventType === "references.record_archived" || eventType === "references.record_restored") {
+    const tab = String(details.tab ?? "");
+    const brought = Array.isArray(details.brought_up_to_date) ? details.brought_up_to_date.map(String) : [];
+    return [`таблица: ${REFERENCE_TAB_TITLES[tab] ?? "база данных"}`, `запись: ${shown(details.display_text)}`,
+      `причина: ${shown(details.reason) || "—"}`, brought.length ? `обновлено из действующей строки: ${[...new Set(brought.map(fieldTitle))].join(", ")}` : ""]
+      .filter(Boolean);
+  }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];
   if (eventType === "production.qc_auto_accept_skipped") return ["годный замер есть — примите изделие вручную, когда ЭТК задания прочитается"];
   return undefined;
 }
+
+/** Названия баз «Базы данных», как их показывают вкладки (stored «prov» — вкладка «Монтажные провода»). */
+const REFERENCE_TAB_TITLES: Record<string, string> = (() => {
+  const titles: Record<string, string> = Object.fromEntries(REFERENCE_TAB_GROUPS.flatMap((group) => group.tabs.map((tab) => [tab.id, tab.label])));
+  return { ...titles, prov: titles.cab_wire ?? "Монтажные провода", mat: titles.mat ?? "Расходники" };
+})();
 
 /** Области ключа API, как их называет экран «Ключи API». */
 const TOKEN_SCOPES: Record<string, string> = {
