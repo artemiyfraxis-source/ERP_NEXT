@@ -131,6 +131,8 @@ it("scanning the kit opens a characterization session; the list shows states and
   fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "СИ.004" } });
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
   fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс «Характеристика мер»" }));
+  expect(close).not.toHaveBeenCalled();   // asked first
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть сеанс и открыть новый" }));
   await waitFor(() => expect(close).toHaveBeenCalledWith("s0", 5));
   await waitFor(() => expect(start).toHaveBeenCalledWith({ characterization: { kit_id: "kit" } }));
   expect(plan).not.toHaveBeenCalled();
@@ -180,13 +182,25 @@ const portsOf = (offered: boolean) => [1, 2].map((port) => ({ port, cables: [{ n
   ...(offered ? { port_adapter: { instrument_id: `p${port}`, number: `СИ.00${port + 5}`, with: { ok: true, reason: "" }, without: { ok: true, reason: "" }, now: null } } : {}) }));
 
 it("a kit scanned by accident in a calibrated session is taken off again: the session is not touched, the scan and «Выбрать» stay", async () => {
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(null, { session: session(view(), { id: "s0", characterization: null }) }));
+  const kept = portsOf(true).map((one) => ({ ...one, port_adapter: { ...one.port_adapter, with: { ok: false, reason: "сеанс уже открыт так" }, without: { ok: false, reason: "сеанс уже открыт так" }, now: "with" } }));
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(null, { session: session(view(), { id: "s0", characterization: null }), stand: { source: "session", ports: kept } as never }));
   const [close, start] = [vi.spyOn(vnaBenchApi, "close"), vi.spyOn(vnaBenchApi, "startSession")];
   render(<VnaBench canEdit />);
   await scan(KIT);
   await screen.findByRole("button", { name: "Открыть сеанс «Характеристика мер»" });
   expect(screen.getByRole("button", { name: "Выбрать" })).toBeEnabled();
   expect(read()).toHaveTextContent("Открытый сеанс закроется, калибровку АКМ сделают заново.");
+  // the scan was most likely a mistake: the main key takes the kit off, the one that costs the calibration is second and asks
+  const main = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".vna-bench button.primary")).map((button) => button.textContent);
+  expect(main()).toEqual(["Убрать набор — вернуться к изделиям"]);
+  const scheme = screen.getByRole("group", { name: "Цепочка подключения" });
+  expect(scheme).toHaveTextContent("АКМ");
+  expect(within(screen.getByRole("group", { name: "Калибровка порта 1: переход СИ.006" })).getByRole("button", { name: "на кабеле" })).toBeDisabled();
+  expect(scheme).toHaveTextContent("С этим откроется и сеанс набора");
+  fireEvent.click(screen.getByRole("button", { name: "Открыть сеанс «Характеристика мер»" }));
+  const ask = await screen.findByRole("dialog", { name: /Открыть сеанс «Характеристика мер»/ });
+  expect(ask).toHaveTextContent(/Сеанс \(Контролёр\) закроется, калибровка до \d\d:\d\d пропадёт\./);
+  fireEvent.click(within(ask).getByRole("button", { name: "Отмена" }));
   fireEvent.click(screen.getByRole("button", { name: "Убрать набор — вернуться к изделиям" }));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Открыть сеанс «Характеристика мер»" })).not.toBeInTheDocument());
   expect(screen.getByLabelText("Скан этикетки или номер")).toBeInTheDocument();

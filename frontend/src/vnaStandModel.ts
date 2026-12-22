@@ -250,6 +250,18 @@ export function settledPlan(plan: VnaBenchPlan): VnaBenchPlan {
   return plan.stand?.can_build === false && !plan.refusal
     ? { ...plan, refusal: { code: "no_adapter", message: plan.stand.reason || "Изделие не стыкуется с портом — проверьте переходы на стенде" } } : plan;
 }
+/** Чью поправку возьмёт замер — по плану, который посчитал сервер (не по тому, что стоит): какие переходы учтены, какие нет.
+ *  null — отказ или замер напрямую: применять нечего. */
+export function correctionWords(target: VnaBenchTarget, plan: VnaBenchPlan, numberOf: (id: string) => string): { text: string; bare: boolean } | null {
+  if (plan.refusal) return null;
+  // СИ сервер меряет только через переходы с годным файлом (иначе отказ); у сборки каждый переход говорит за себя.
+  const used = target.kind === "instrument" ? [...fixtureChain(target.left), ...fixtureChain(target.right)].map((one) => ({ number: numberOf(one.instrument_id), taken: true }))
+    : (plan.adapters ?? []).map((one) => ({ number: one.number, taken: one.corrected ?? one.characterized }));
+  if (!used.length) return null;
+  const numbers = (taken: boolean) => used.filter((one) => Boolean(one.taken) === taken).map((one) => one.number).filter(Boolean).join(", ");
+  if (used.every((one) => one.taken)) return { bare: false, text: `✓ Поправка на ${target.kind === "instrument" ? "оснастку" : "переходы"} ${numbers(true)} учтена`.replace(/ {2,}/gu, " ") };
+  return { bare: true, text: `Поправка: ${[numbers(true) && `${numbers(true)} учтена`, `${numbers(false)} — без поправки`].filter(Boolean).join(" · ")}` };
+}
 /** Замер ведут по стенду: своих переходов порта у цели нет (сервер ставит выбор в цели выше стенда). */
 export function withoutPorts(target: VnaBenchTarget): VnaBenchTarget {
   if (target.kind === "instrument" || (target.port1 === undefined && target.port2 === undefined)) return target;

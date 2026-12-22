@@ -464,6 +464,7 @@ it("a pair after a reload of the page is planned through the adapters that stand
   const measure = vi.spyOn(vnaBenchApi, "measure").mockImplementation(() => vnaBenchApi.state());
   render(<VnaBench canEdit />);
   await waitFor(() => expect(planned).toHaveBeenCalled());
+  expect(await screen.findByText("✓ Поправка на оснастку СИ.077 учтена")).toBeInTheDocument();
   const through = { pair_with: "x2", left: null, right: [{ instrument_id: "a7", reversed: false }] };
   expect(planned.mock.calls.every((call) => JSON.stringify((call[1] as { right?: unknown }).right) === JSON.stringify(through.right))).toBe(true);
   fireEvent.click(await screen.findByRole("button", { name: "Перемерить" }));
@@ -574,6 +575,9 @@ it("a chain that says «без поправки» for the adapter that stands: i
   expect(await scheme()).toHaveTextContent("без поправки");
   expect((await scheme()).querySelectorAll(".bad")).toHaveLength(0);   // no file is the very reason, not a fault
   expect(console_()).toHaveTextContent("Замер пойдёт без поправки на переход СИ.008: его отражение войдёт в результат.");
+  expect(document.querySelector(".vna-adapters .vna-chip")).toHaveTextContent("Поправка: СИ.008 — без поправки");
+  expect(document.querySelector(".vna-adapters .vna-chip")).toHaveAttribute("data-tone", "warn");
+  expect(screen.queryByText(/✓ Поправка/)).not.toBeInTheDocument();
 });
 
 it("a chain that does not mention the adapter that stands: it is taken off first, «Измерить» is off", async () => {

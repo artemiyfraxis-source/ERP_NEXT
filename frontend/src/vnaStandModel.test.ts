@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildStandChain, calibrationLeft, deriveStandStatus, followStand, identText, portChoice, settledPlan, standPorts, standTodo, withoutAdapter, withoutPorts, type StatusInput,
+  buildStandChain, calibrationLeft, correctionWords, deriveStandStatus, followStand, identText, portChoice, settledPlan, standPorts, standTodo, withoutAdapter, withoutPorts, type StatusInput,
 } from "./vnaStandModel";
 import { ITEM_STAND, OWNER_PAIR, PORT_CHOICE } from "./vnaItemStand.fixture";
 import type { BenchAction } from "./vnaBenchWorkflow";
@@ -462,4 +462,17 @@ describe("the stand cannot be built and the plan carries no refusal", () => {
     const session = sessionOf(), state = stateOf({ session });
     expect(() => buildStandChain({ state, session, target: alone.target as unknown as VnaBenchTarget, itemTitle: "x", fixtures: null, suggested: null, plan: { ...alone.plan, stand: { can_build: null, reason: "" } } as unknown as VnaBenchPlan })).not.toThrow();
   });
+});
+
+it("whose correction the measurement takes: from the plan of the server, never from what stands", () => {
+  const one = (number: string, extra: object = {}) => ({ end: "A", instrument_id: number, number, name: "", text: "", characterized: true, ...extra });
+  const words = (target: unknown, adapters: object[], refusal: object | null = null) => correctionWords(target as VnaBenchTarget, { adapters, refusal } as unknown as VnaBenchPlan, (id) => id.toUpperCase());
+  expect(words(kb, [one("СИ.1"), one("СИ.2")])).toEqual({ bare: false, text: "✓ Поправка на переходы СИ.1, СИ.2 учтена" });   // an older server names no `corrected`
+  const own = { kind: "adhoc" };
+  expect(words(own, [one("СИ.1", { corrected: false }), one("СИ.2", { corrected: true })])).toEqual({ bare: true, text: "Поправка: СИ.2 учтена · СИ.1 — без поправки" });
+  expect(words(own, [one("СИ.1", { corrected: false })])).toEqual({ bare: true, text: "Поправка: СИ.1 — без поправки" });
+  expect(words(kb, [one("СИ.1", { characterized: false })])).toMatchObject({ bare: true });
+  expect(words(kb, [one("СИ.1")], { code: "x", message: "y" })).toBeNull();   // refused: nothing will be applied
+  expect(words(kb, [])).toBeNull();
+  expect(words({ kind: "instrument", pair_with: "p", left: null, right: [{ instrument_id: "си.7" }] }, [])).toEqual({ bare: false, text: "✓ Поправка на оснастку СИ.7 учтена" });
 });

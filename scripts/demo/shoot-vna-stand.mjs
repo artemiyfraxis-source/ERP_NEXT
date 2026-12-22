@@ -157,6 +157,7 @@ const scenes = {
   confirm: { state: { session: session(), stand: stand([link(ff1, { source: "carried-over", confirmed: false, carried_over: true, set_at: at("09:00", "2026-12-20") })], [], ["стенд не используется для замера: переходы из прошлого раза не подтверждены, программа подберёт сама", null]) } },
   // набор мер
   "kit-scanned": { state: { session: session(), stand: { ...both, ports: offer(both.ports, "with") } }, scan: kitSi },
+  "kit-confirm": { state: { session: session(), stand: { ...both, ports: offer(both.ports, "with") } }, scan: kitSi, steps: ["Открыть сеанс «Характеристика мер»"] },
   "kit-closed": { state: { session: null, calibration: noCalibration, stand: skeleton, due }, scan: kitSi, click: '.choice[data-port="1"] button:last-child' },
   "kit-refused": { state: { session: null, calibration: noCalibration, stand: skeleton, due }, scan: kitSi, refuse: { code: "station_setup", message: "Кабель порта 2 не найден в реестре с ролью «Тестовый кабель»" }, steps: ["Открыть сеанс «Характеристика мер»"] },
   "kit-calibrate": { state: { session: session({ steps: step("refused").map((one) => ({ ...one, refusal: { code: "refused", message: "АКМ не ответил за 60 с" } })), characterization: kitView }), calibration: noCalibration, stand: { ...stand(), ports: offer(stand().ports, "with") } } },
