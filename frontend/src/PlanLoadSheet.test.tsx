@@ -758,3 +758,63 @@ it("keeps the legend behind «?»: closed at first, opens on press, Esc closes i
   expect(screen.queryByRole("list", { name: "Обозначения" })).toBeNull();
   expect(help).toHaveFocus();
 });
+
+it("a refused write keeps the choice window open with the reason; the cell does not change (critique P1)", async () => {
+  const onMark = vi.fn(async () => { throw new Error("Нет права на отметку плана."); });
+  render(<PlanLoadSheet {...props} onMark={onMark} rows={[flagRow({ zkp: { value: "нет", auto: "нет", manual: false } })]} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Закуплено · 708К.4: нет" }));
+  fireEvent.click(within(choice()).getByRole("button", { name: "Да" }));
+  await settle();
+  expect(within(choice()).getByRole("alert")).toHaveTextContent("Нет права на отметку плана.");
+  expect(screen.getByRole("button", { name: "Закуплено · 708К.4: нет" })).toHaveTextContent("—");
+  expect(cellOf("zkp")).not.toHaveClass("zg-manual");
+});
+
+it("a row without the sheet cell claims no ERP value, in the hint and in the window (old answer)", async () => {
+  const onMark = vi.fn(async () => {});
+  render(<PlanLoadSheet {...props} onMark={onMark} rows={[{ ...row, sheet: undefined }]} />);
+  await settle();
+  expect(cellOf("zkp").title).not.toContain("Расчёт ERP");
+  expect(cellOf("zkp").title).toContain("Закуплено");
+  fireEvent.click(screen.getByRole("button", { name: "Закуплено · 708К.4: нет" }));
+  expect(choice()).toHaveTextContent("Сейчас нет — расчёт не получен");
+  expect(within(choice()).queryByRole("button", { name: "Убрать отметку" })).toBeNull();
+  fireEvent.click(within(choice()).getByRole("button", { name: "Да" }));
+  await settle();
+  expect(onMark).toHaveBeenCalledWith({ project: "708К.4", field: "zkp", value: "да", text: "" }, true);
+});
+
+it("the second click of a double click lands on the dimmer: the window closes, nothing is written (critique P1)", async () => {
+  const onMark = vi.fn(async () => {});
+  render(<PlanLoadSheet {...props} onMark={onMark} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Тестовая сборка · 708К.4: да" }), { detail: 1 });
+  fireEvent.click(document.querySelector(".zg-scrim")!, { detail: 2 });
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(onMark).not.toHaveBeenCalled();
+});
+
+it("Tab and Shift+Tab stay inside the choice window (critique P1)", async () => {
+  render(<PlanLoadSheet {...props} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Тестовая сборка · 708К.4: да" }));
+  const cancel = within(choice()).getByRole("button", { name: "Отмена" });
+  const cross = within(choice()).getByRole("button", { name: "Закрыть" });
+  expect(choice()).toHaveAttribute("aria-modal", "true");
+  expect(cancel).toHaveFocus();
+  // Последняя кнопка: Tab уходит на первую, а не на страницу под затемнением.
+  expect(fireEvent.keyDown(cancel, { key: "Tab" })).toBe(false);
+  expect(cross).toHaveFocus();
+  expect(fireEvent.keyDown(cross, { key: "Tab", shiftKey: true })).toBe(false);
+  expect(cancel).toHaveFocus();
+  // Внутри окна Tab работает как обычно.
+  const no = within(choice()).getByRole("button", { name: "Нет" });
+  no.focus();
+  expect(fireEvent.keyDown(no, { key: "Tab" })).toBe(true);
+  // Фокус ушёл из окна (щелчок по его тексту) — следующий Tab возвращает внутрь.
+  no.blur();
+  expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
+  expect(cross).toHaveFocus();
+});

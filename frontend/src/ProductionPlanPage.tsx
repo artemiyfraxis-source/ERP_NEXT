@@ -21,7 +21,7 @@ import { PageWindow } from "./PageWindow";
 import { DowntimeReport } from "./DowntimeReport";
 import { ProductionNormFact } from "./ProductionNormFact";
 import { ShopWorkloadView } from "./ShopWorkload";
-import { PlanLoadSheet, periodWords, type SheetMark } from "./PlanLoadSheet";
+import { PlanLoadSheet, periodWords, withWritten, writtenKeys, type SheetMark } from "./PlanLoadSheet";
 
 const emptyPlan: ProductionPlanResult = { blockers: [], stages: [], review_values: [], rows: [] };
 const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
@@ -29,6 +29,8 @@ const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 const shortDate = (value: string | null) => formatDate(value) || EMPTY;
 
 const BUSY_TEXT = "Идёт предыдущая запись — повторите через секунду.";
+const CALENDAR_FAILED = "Календарь не загружен — отсутствия и праздники не показаны";
+const NOTHING_UNREAD: ReadonlySet<string> = new Set();
 
 export function ProductionPlanPage({ principal, openProjectCard }: {
   principal: Principal;
@@ -47,6 +49,11 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
   const [loaded, setLoaded] = useState(false);
   const [planFailure, setPlanFailure] = useState("");
   const [peopleLoaded, setPeopleLoaded] = useState(false);
+  // Пока календарь не ответил, загрузка людей не рисуется: без отсутствий отпускник выглядел бы свободным.
+  const [calendar, setCalendar] = useState<"loading" | "ready" | "failed">("loading");
+  // Запись прошла, а перечитать план не вышло: что записано и какие ячейки показаны из записи.
+  const [written, setWritten] = useState("");
+  const [unread, setUnread] = useState(NOTHING_UNREAD);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showDowntime, setShowDowntime] = useState(false);
@@ -58,14 +65,21 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     try {
       setData(await productionPlanApi.load());
       setLoaded(true);
+      setWritten("");
+      setUnread(NOTHING_UNREAD);
+      return true;
     } catch (reason) {
       setPlanFailure(failureText(reason, "Производственный план не загружен"));
+      return false;
     }
   }
 
   function loadCalendar() {
     // Календарь только затеняет шкалу и даёт отсутствия: без него план работает.
-    productionApi.calendar().then((result) => { setHolidays(result.holidays ?? []); setAbsences(result.absences ?? []); setShift(result.shift); }).catch(() => setHolidays([]));
+    productionApi.calendar()
+      .then((result) => { setHolidays(result.holidays ?? []); setAbsences(result.absences ?? []); setShift(result.shift); setCalendar("ready"); })
+      // Однажды полученный календарь остаётся на экране: повторный отказ его не стирает.
+      .catch(() => setCalendar((current) => current === "ready" ? current : "failed"));
   }
 
   function loadPeople() {
@@ -81,6 +95,14 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     loadCalendar();
     loadPeople();
   }
+
+  // «Повторить» в блоках людей и станков: им нужны и задания, и календарь (отсутствия, праздники, смена).
+  function loadShop() {
+    loadPeople();
+    loadCalendar();
+  }
+
+  const calendarFailure = calendar === "failed" ? <LoadFailure text={CALENDAR_FAILED} onRetry={loadCalendar} /> : null;
 
   useEffect(loadAll, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -113,8 +135,12 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     setBusy(true);
     setError("");
     try {
-      await productionPlanApi.addEvent(payload);
-      await reload();
+      const answer = await productionPlanApi.addEvent(payload);
+      if (!(await reload())) {
+        setData((current) => ({ ...current, rows: withWritten(current.rows, payload, answer?.event) }));
+        setUnread((current) => new Set([...current, ...writtenKeys(payload)]));
+        setWritten(payload.kind === "deadline" ? "Дедлайн записан" : "Отметка записана");
+      }
     } catch (reason) {
       if (inline) throw reason;
       setError(reason instanceof Error ? reason.message : "Запись в журнал не добавлена");
@@ -143,12 +169,13 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     <section className="panel plan-projects zg-panel" aria-label="Загрузка цеха">
       <div className="plan-section-head"><h2>Загрузка цеха</h2>
         <span className="zg-span" title={`Период листа ${shortDate(sheetSpan.from)} – ${shortDate(sheetSpan.to)}`}><b>{periodWords(sheetSpan.from, sheetSpan.to)}</b> · сегодня {WEEKDAYS[new Date(`${sheetSpan.today}T00:00:00`).getDay()]} {formatDayMonth(sheetSpan.today)}</span></div>
-      {planFailure && <LoadFailure text={loaded ? `${planFailure}. Показаны прежние данные.` : planFailure} onRetry={loadAll} />}
+      {planFailure && <LoadFailure text={written ? `${written}, но план не перечитан` : loaded ? `${planFailure}. Показаны прежние данные.` : planFailure} onRetry={loadAll} />}
+      {loaded && calendarFailure}
       {!loaded ? !planFailure && <LoadSkeleton rows={6} />
         : <PlanLoadSheet userId={principal.user.id} rows={data.rows} from={sheetSpan.from} to={sheetSpan.to} today={sheetSpan.today} holidays={holidays} stages={data.stages}
           suppliedValues={data.supplied_values ?? ["НЕТ", "ДА", "Ч/Т"]}
-          arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} canCloseProjects={canAct(principal, "projects")} busy={busy}
-          onStatusChanged={() => void reload()} onMark={addMark}
+          arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} canCloseProjects={canAct(principal, "projects")} busy={busy} unread={unread}
+          onStatusChanged={() => void reload().then((read) => { if (!read) setWritten("Изменение записано"); })} onMark={addMark}
           onDeadline={(project, deadline, inline) => addEvent({ project, kind: "deadline", blocker: "", text: "", deadline }, inline)}
           onOpenProject={openProjectCard ? (row) => openProjectCard(row.project) : undefined} onOpenJournal={openRow} />}
     </section>
@@ -160,16 +187,16 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
         {unassigned.operations > 0 && <span className="plan-tag soon">Без исполнителя: {unassigned.operations} опер. в {unassigned.tasks} зад. — назначить в «Ресурсном планировании»</span>}
       </div>
       {loadError
-        ? <LoadFailure text={`Загрузка людей недоступна: ${loadError}`} onRetry={loadPeople} />
-        : !peopleLoaded ? <LoadSkeleton />
-        : <PeopleLoadGrid operators={operators} tasks={tasks} absences={absences} holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} />}
+        ? <LoadFailure text={`Загрузка людей недоступна: ${loadError}`} onRetry={loadShop} />
+        : !peopleLoaded || calendar === "loading" ? <LoadSkeleton />
+        : <>{calendarFailure}<PeopleLoadGrid operators={operators} tasks={tasks} absences={absences} holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} /></>}
     </section>
 
     <section className="panel plan-load" aria-label="Загрузка станков">
       <div className="plan-section-head"><h2>Загрузка станков</h2></div>
       {loadError
-        ? <LoadFailure text={`Загрузка станков недоступна: ${loadError}`} onRetry={loadPeople} />
-        : <MachineLoadGrid holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} refreshKey={planVersion} />}
+        ? <LoadFailure text={`Загрузка станков недоступна: ${loadError}`} onRetry={loadShop} />
+        : <>{calendarFailure}<MachineLoadGrid holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} refreshKey={planVersion} /></>}
     </section>
 
     {canSee(principal, "production") && <section className="panel plan-load" aria-label="Загрузка в нормочасах">

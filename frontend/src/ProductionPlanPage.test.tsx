@@ -775,20 +775,107 @@ it("a failed load shows only the error and «Повторить», and the retry
   expect(await screen.findByText(/Базовый план не зафиксирован/)).toBeInTheDocument();
 });
 
-it("a failed re-read after a write keeps the loaded rows and says they are old (critique P2)", async () => {
-  let written = false;
+const written = (field: string, value: string) => ({ id: `w-${field}`, project: "708К.4", occurred_at: "2026-09-22T10:15:00+03:00", who: "Мастер",
+  kind: "Отметка плана", blocker: "", text: "", deadline: null, item_index: "", field, value });
+
+it("a write followed by a failed re-read shows the written value, marked «не перечитано», and says so (critique P2)", async () => {
+  let posted = false;
+  let down = true;
   mockFetch(async (input) => {
     const url = String(input);
-    if (url === "/api/production/plan/events") { written = true; return json({ event: plan.rows[0].events[0] }, 201); }
-    if (url === "/api/production/plan" && written) return offline();
+    if (url === "/api/production/plan/events") { posted = true; return json({ event: written("kit_checked", "да") }, 201); }
+    if (url === "/api/production/plan" && posted) {
+      if (down) return offline();
+      return json({ ...plan, rows: [{ ...plan.rows[0], sheet: { ...sheet, kit_checked: cell("да", true, "нет") } }] });
+    }
     return json(plan);
   });
   render(<ProductionPlanPage principal={principal} />);
   await screen.findByText("708К.4");
   fireEvent.click(screen.getByLabelText("Комплект проверен · 708К.4: нет"));
   fireEvent.click(screen.getByRole("button", { name: "Да" }));
+
   const block = screen.getByRole("region", { name: "Загрузка цеха" });
-  expect(await within(block).findByRole("alert")).toHaveTextContent("Показаны прежние данные.");
-  expect(sheetRow("708К.4")).not.toBeNull();
-  expect(within(block).getByRole("button", { name: "Повторить" })).toBeInTheDocument();
+  expect(await within(block).findByRole("alert")).toHaveTextContent("Отметка записана, но план не перечитан");
+  // Окно закрылось, а записанное видно в ячейке — второй раз «Да» не нажмут.
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const flag = screen.getByLabelText("Комплект проверен · 708К.4: да, не перечитано");
+  expect(flag).toHaveTextContent("✓");
+  expect(flag.closest("td")).toHaveClass("zg-unread", "zg-manual");
+  expect(flag.closest("td")!.title).toBe("Отмечено вручную — Мастер, 22.09 10:15. ERP это не считает · не перечитано");
+  fireEvent.click(flag);
+  expect(screen.getByRole("dialog", { name: "Правка: 708К.4" })).toHaveTextContent("Сейчас да — отмечено вручную");
+  expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Да" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+
+  down = false;
+  fireEvent.click(within(block).getByRole("button", { name: "Повторить" }));
+  await waitFor(() => expect(within(block).queryByRole("alert")).toBeNull());
+  expect(screen.getByLabelText("Комплект проверен · 708К.4: да").closest("td")).not.toHaveClass("zg-unread");
+});
+
+it("a deadline written but not re-read shows the new date and names it (critique P2)", async () => {
+  let posted = false;
+  mockFetch(async (input) => {
+    const url = String(input);
+    if (url === "/api/production/plan/events") { posted = true; return json({ event: plan.rows[0].events[0] }, 201); }
+    if (url === "/api/production/plan" && posted) return offline();
+    return json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  fireEvent.click(sheetRow("708К.4").querySelector(".zg-col-deadline")!);
+  fireEvent.change(await screen.findByLabelText("Дата дедлайна"), { target: { value: "2026-10-03" } });
+  fireEvent.click(screen.getByRole("button", { name: "Поставить дедлайн 03.10.2026" }));
+  expect(await within(screen.getByRole("region", { name: "Загрузка цеха" })).findByRole("alert")).toHaveTextContent("Дедлайн записан, но план не перечитан");
+  expect(sheetRow("708К.4").querySelector(".zg-col-deadline")).toHaveTextContent("03.10");
+  expect(sheetRow("708К.4").querySelector(".zg-col-deadline")).toHaveClass("zg-unread");
+});
+
+// Отпуск с сегодняшнего дня на месяц: сетка людей обязана его показать, как только календарь пришёл.
+const onLeave = () => {
+  const day = (shift: number) => new Date(Date.now() + shift * 864e5).toISOString().slice(0, 10);
+  return { holidays: [], shift: {}, absences: [{ operator_id: "u7", from_date: day(-7), to_date: day(30), kind: "отпуск" }] };
+};
+const shopAnswer = (url: string) => url === "/api/production/calendar" ? json(onLeave())
+  : url === "/api/production/tasks" ? json({ tasks: [] })
+    : url === "/api/production/operators" ? json({ operators: [{ id: "u7", name: "Отпускник", site: "ЦАР" }] }) : null;
+const CALENDAR_WARNING = "Календарь не загружен — отсутствия и праздники не показаны";
+
+it.each(["Загрузка по людям", "Загрузка станков"])("«Повторить» in «%s» after a total failure brings back the calendar too (critique P2)", async (name) => {
+  let down = true;
+  mockFetch(async (input) => down ? offline() : shopAnswer(String(input)) ?? json(plan));
+  render(<ProductionPlanPage principal={principal} />);
+  const retried = screen.getByRole("region", { name });
+  const retry = await within(retried).findByRole("button", { name: "Повторить" });
+  down = false;
+  fireEvent.click(retry);
+  const people = screen.getByRole("region", { name: "Загрузка по людям" });
+  expect((await within(people).findAllByText("отпуск")).length).toBeGreaterThan(0);
+  expect(within(people).queryByText(CALENDAR_WARNING)).toBeNull();
+});
+
+it("a calendar that failed alone is named where absences and holidays are drawn, with «Повторить» (critique P2)", async () => {
+  let down = true;
+  mockFetch(async (input) => {
+    const url = String(input);
+    if (url === "/api/production/calendar" && down) return offline();
+    return shopAnswer(url) ?? json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  const blocks = ["Загрузка цеха", "Загрузка по людям", "Загрузка станков"].map((name) => screen.getByRole("region", { name }));
+  for (const block of blocks) expect(await within(block).findByText(CALENDAR_WARNING)).toBeInTheDocument();
+  down = false;
+  fireEvent.click(within(blocks[1]).getByRole("button", { name: "Повторить" }));
+  expect((await within(blocks[1]).findAllByText("отпуск")).length).toBeGreaterThan(0);
+  for (const block of blocks) expect(within(block).queryByText(CALENDAR_WARNING)).toBeNull();
+});
+
+it("does not draw the people grid before the calendar answers: nobody on leave looks free (critique P2)", async () => {
+  mockFetch(async (input) => String(input) === "/api/production/calendar" ? new Promise<Response>(() => {}) : shopAnswer(String(input)) ?? json(plan));
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("708К.4");
+  const people = screen.getByRole("region", { name: "Загрузка по людям" });
+  expect(within(people).getByRole("status", { name: "Загрузка…" })).toBeInTheDocument();
+  expect(within(people).queryByText("Отпускник")).toBeNull();
 });
