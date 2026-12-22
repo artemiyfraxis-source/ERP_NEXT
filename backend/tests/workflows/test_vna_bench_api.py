@@ -388,6 +388,13 @@ def measure(env, view, target=None, expect=200, reason=REMEASURE):
                 expect)
 
 
+def retry(env, view, expect=200, **more):
+    """«Повторить» as the screen presses it: with the object it has chosen — by default the very one the failure names."""
+    failure = view["session"]["failure"] or {}
+    chosen = {key: failure.get(key) for key in ("target", "capture", "check_id")}
+    return post(env, session_path(view, "/retry"), {"version": view["session"]["version"], **chosen, **more}, expect)
+
+
 def matings(env, instrument_id):
     with env["sessions"]() as session:
         return session.scalar(select(func.coalesce(func.sum(InstrumentMatingRow.delta), 0)).where(

@@ -708,7 +708,7 @@ it("offers «Повторить» when a harmless step lost its answer — the c
   render(<VnaBench canEdit />);
   expect(await screen.findByRole("alert")).toHaveTextContent("ВАЦ не выполнил шаг. Нажмите «Повторить»");
   fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
-  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", expect.any(Number)));
+  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", expect.any(Number), {}));
   expect(abort).not.toHaveBeenCalled();
 });
 

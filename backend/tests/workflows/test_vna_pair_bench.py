@@ -26,7 +26,7 @@ from app.modules.production.instrument_concession_infrastructure import Instrume
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
-from tests.workflows.test_vna_bench_api import (_legacy_border_item, calibrate, env, measure, port, post,  # noqa: F401
+from tests.workflows.test_vna_bench_api import (_legacy_border_item, calibrate, env, measure, port, post, retry,  # noqa: F401
                                                 session_path, state, straight)
 from tests.workflows.test_vna_fixture_chain import card, content_of, dut_network, mating_totals, network, profile_points
 
@@ -226,6 +226,29 @@ def test_a_pair_that_cannot_be_split_refuses_the_sweep_in_words(env):
     assert item["refusal"]["message"].startswith("Пару нельзя разделить: |S21 − S12| = 0,1"), item["refusal"]
     with env["sessions"]() as session:
         assert session.scalar(select(func.count()).select_from(VnaBenchItemRow)) == 0
+
+
+def test_a_lost_pair_is_repeated_only_with_the_same_partner(env):
+    """A+B is lost, A+C is chosen and stands between the cables: «Повторить» would split C's curve into the halves A and B."""
+    pair = pair_bench(env)
+    c = str(pair_card(env, "СИ.056", (port("BNC", male=False), port("SMA", male=False)), norm_id="mil-55339-46b"))
+    measure(env, pair.view, pair.target)
+    env["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    env["stub"].drive()
+    del env["stub"].errors["capture"]
+    view = state(env)
+    failure = view["session"]["failure"]
+    assert failure["name"] == "СИ.050 + СИ.051"
+    assert (failure["target"]["instrument_id"], failure["target"]["pair_with"]) == (str(pair.a), str(pair.b))
+    for chosen, name in ((dict(pair_with=c), "СИ.050 + СИ.056"), (dict(pair_with=None), "СИ.050"),
+                         (dict(instrument_id=str(pair.b), pair_with=str(pair.a)), "СИ.051 + СИ.050")):
+        answer = retry(env, view, 409, target={**pair.target, **chosen})["detail"]
+        assert answer == dict(code="other_target", message=f"«Повторить» относится к СИ.050 + СИ.051, а на экране выбрано {name} — "
+                                                           "вернитесь к СИ.050 + СИ.051 или измерьте выбранное заново")
+    assert env["stub"].poll() is None
+    retry(env, view, target=pair.target)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["halves"][0]["number"] == "СИ.050"
 
 
 def test_a_pair_is_refused_in_words(env):

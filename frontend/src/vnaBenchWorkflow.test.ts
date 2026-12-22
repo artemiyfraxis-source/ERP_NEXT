@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { benchMainAction, benchTargetKey } from "./vnaBenchWorkflow";
+import { benchMainAction, benchTargetKey, retriesChosen, retrySaid } from "./vnaBenchWorkflow";
 import type { VnaBenchItem, VnaBenchPlan, VnaBenchState, VnaBenchStep, VnaBenchStepKey, VnaBenchTarget } from "./vnaBenchApi";
 
 const target: VnaBenchTarget = { kind: "instrument", instrument_id: "si35", number: "СИ.035", name: "Переход", serial_number: null };
@@ -112,4 +112,27 @@ it("keys a paired instrument target as si:A+B", () => {
   expect(benchTargetKey(base)).toBe("si:a");
   expect(benchTargetKey({ ...base, pair_with: "b" })).toBe("si:a+b");
   expect(benchTargetKey({ ...base, pair_with: null })).toBe("si:a");
+});
+
+it("«Повторить» belongs to the chosen object only when it is the lost one: pair partner, number, fixtures of a piece", () => {
+  const failure = { text: "", detail: null };
+  const si = { kind: "instrument" as const, instrument_id: "a", number: "", name: "", serial_number: null, pair_with: "b" };
+  const own = { kind: "adhoc" as const, connector_a: "A", connector_b: "B", cable: "C", length_mm: 100, factory_number: "FRX.1" };
+  const piece = { standard_id: "open", fixture_id: undefined, fixtures: [{ instrument_id: "fa", reversed: false }] };
+  const chosen = (target: Parameters<typeof retriesChosen>[1]["target"] = null, capture: Parameters<typeof retriesChosen>[1]["capture"] = null) => ({ target, capture });
+  expect(retriesChosen({ ...failure, target: si }, chosen({ ...si, left: [{ instrument_id: "f", reversed: false }] }))).toBe(true);
+  for (const other of [null, { ...si, pair_with: null }, { ...si, pair_with: "c" }, { ...si, instrument_id: "b", pair_with: "a" }, own]) {
+    expect(retriesChosen({ ...failure, target: si }, chosen(other))).toBe(false);
+  }
+  expect(retriesChosen({ ...failure, target: own }, chosen({ ...own }))).toBe(true);
+  expect(retriesChosen({ ...failure, target: own }, chosen({ ...own, factory_number: null }))).toBe(false);
+  // Ответ сервера пишет пустые поля как null, экран — не пишет вовсе.
+  expect(retriesChosen({ ...failure, capture: { ...piece, fixture_id: null as unknown as undefined } }, chosen(null, piece))).toBe(true);
+  for (const other of [null, { ...piece, standard_id: "short" }, { ...piece, fixtures: [{ instrument_id: "fa", reversed: true }] }, { fixture_id: "fa" }]) {
+    expect(retriesChosen({ ...failure, capture: piece }, chosen(null, other))).toBe(false);
+  }
+  expect(retrySaid({ ...failure, capture: piece }, chosen(null, piece))).toEqual({ capture: piece });
+  // Проверку называет кнопка; у калибровки и у старого ответа сверять нечего.
+  expect([retriesChosen({ ...failure, check_id: "k" }, chosen(si)), retrySaid({ ...failure, check_id: "k" }, chosen(si))]).toEqual([true, { check_id: "k" }]);
+  expect([retriesChosen(failure, chosen()), retrySaid(failure, chosen(si))]).toEqual([true, {}]);
 });

@@ -38,6 +38,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     measure,
     port,
     post,
+    retry,
     session_path,
     start_old_flex,
     state,
@@ -499,7 +500,7 @@ def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
     view = state(env)
     assert view["session"]["state"] == "recovery_required" and view["session"]["can_retry"]
     del env["stub"].errors["apply_screen"]
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "ready" and view["calibration"]["valid"], view["session"]
@@ -516,7 +517,7 @@ def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
     view = state(env)
     del env["stub"].errors["apply_screen"]
     env["stub"].lost_correction = ("S21",)
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "ready" and not view["calibration"]["valid"]
@@ -532,7 +533,7 @@ def test_a_lost_answer_during_calibration_still_recovers_strictly(env):
     env["stub"].drive()
     view = state(env)
     assert view["session"]["state"] == "recovery_required" and not view["session"]["can_retry"]
-    refused = post(env, session_path(view, "/retry"), {"version": view["session"]["version"]}, expect=409)["detail"]
+    refused = retry(env, view, 409)["detail"]
     assert refused["code"] == "stale" and "«Прервать сеанс" in refused["message"]
 
 
@@ -567,7 +568,7 @@ def test_a_lost_capture_still_counts_its_matings(env):
     view = state(env)
     assert view["session"]["state"] == "recovery_required" and view["session"]["can_retry"]
     del env["stub"].errors["capture"]
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    retry(env, view)
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
     # 10.7, decision of 22.12.2026: the calibration and one connection — «Повторить» sweeps the same one, counted once.
