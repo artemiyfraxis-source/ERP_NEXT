@@ -5,7 +5,7 @@ import { NumInput, numberInputError } from "./GenControls";
 import { TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
 import { autoConfig } from "./tcGenBatch";
-import { initState, makeGen, numberRange_, updateEndpoint, updateWire, USB_CORE_STRIP_, type Comp, type Endpoint, type GenData, type GenState } from "./tcGenLogic";
+import { GEN_RULES_, initState, makeGen, numberRange_, updateEndpoint, updateWire, USB_CORE_STRIP_, withEndNames_, type Comp, type Endpoint, type GenData, type GenState } from "./tcGenLogic";
 import { toCheck } from "./test/pressBuild";
 import cutFixture from "./__fixtures__/usbStripCut.json";
 
@@ -31,7 +31,9 @@ const with_ = (S: GenState, patch: Partial<Endpoint>, at = 0) => updateEndpoint(
 const cuts = (config: Row) => (config.ops as Row[]).filter((op) => op.type === "cutWireStrip").map((op) => op.strip as Row).map((strip) => [strip.lenA, strip.lenB]);
 /** USB-кабель и отдельный провод на тех же разъёмах. */
 const MIXED = data([parts[0], { id: "kit-3", type: "Провод", name: "МГТФ 0,12 красный", art: "МГТФ 0,12 красный", qty: 0.2 }, parts[1], parts[2]]);
-const cutFixtureNow = () => ({ rotorOff: makeGen(D, { ...initState(D), rotor: false }).validate().cfg, mixedWire: makeGen(MIXED, initState(MIXED)).validate().cfg });
+/** Новая карта — по нынешним правилам и с концами «А/Б», как её открывает генератор. */
+const fresh = (kit: GenData, patch: Partial<GenState> = {}): GenState => withEndNames_({ ...initState(kit), genRules: GEN_RULES_, ...patch });
+const cutFixtureNow = () => ({ rotorOff: makeGen(D, fresh(D, { rotor: false })).validate().cfg, mixedWire: makeGen(MIXED, fresh(MIXED)).validate().cfg });
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); });
 

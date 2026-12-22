@@ -11,7 +11,7 @@ import { DS, DSA, fullHarness, harness } from "./tcGenRealHarness.fixture";
 import { assignPinJoined } from "./tcGenSplices";
 import { laceDefault_, laceEnds_ } from "./tcGenTrunk";
 import { planFromGenerator } from "./generatorToHarness";
-import { rulesFromConfig, stateFromConfig } from "./genConfigRestore";
+import { comparableConfig, formConfig, restorable, rulesFromConfig, stateFromConfig } from "./genConfigRestore";
 import { genParams } from "./manualLogic";
 import { pinoutScheme } from "./PinoutLinks";
 import { pinoutEnds, pinoutRecord, pinUnits } from "./pinoutCheck";
@@ -952,6 +952,23 @@ const full = form("713k4"), sideA = full.S.endpoints.find((e) => e.side === "A")
     expect(old.S).not.toHaveProperty("endLetters");
     expect(old.lost).toEqual([]);
   });
+
+  // Карты пакета — без снимка формы: открываются из сборки. Правила 7 меняют в ней только букву — и восстановление по ним то же, что по правилам 6.
+  it("каждая форма открывается из своей сборки по своим правилам и буквам; «проверьте» по правилам 7 и 6 отличаются только буквой", () => {
+    const old = (line: string) => line.replace(/(?<![\p{L}\d])Б(?=\d|(?![\p{L}]))/gu, "В");
+    for (const form of FORMS) {
+      const [now, was] = [7, 6].map((rules) => {
+        const { D, S } = form.build(), gen = makeGen(D, at(S, rules)), config = JSON.parse(JSON.stringify({ ...gen.buildConfig(), ...(S.tab === "rework" ? {} : { pinout: pinoutRecord(gen, at(S, rules)) }) })) as Record<string, unknown>;
+        if (!restorable(config)) return null; // коаксиал — своим путём (restoreCoaxFromConfig), букв в форме нет
+        const { S: back, lost } = stateFromConfig(D, config, { ms: Infinity })!;
+        expect({ form: form.name, rules, own: [back.genRules, back.endLetters] }).toEqual({ form: form.name, rules, own: [config.genRules, config.endLetters] });
+        // Разница без единой строки — молчаливая потеря.
+        if (!lost.length) expect({ form: form.name, rules, config: formConfig(D, back) }).toEqual({ form: form.name, rules, config: comparableConfig(config) });
+        return lost;
+      });
+      expect({ form: form.name, lost: now?.map(old) }).toEqual({ form: form.name, lost: was?.map(old) });
+    }
+  }, 300_000);
 
   it("карта с меткой правил 3 и «А/Б» открывается из сборки с теми же буквами (rulesFromConfig); карта без поля — без него", () => {
     const { S } = form("713k4");
