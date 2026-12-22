@@ -131,12 +131,16 @@ def stamp_templates(document: dict[str, Any], templates: Sequence[OperationCardT
 
 
 def _edited_at(op: Mapping[str, Any]) -> str:
+    """ISO момента правки. Новый штамп — момент с поясом (как записан); прежний — текст «дд.мм.гггг чч:мм» по часам
+    стены без пояса (так и отдаётся, без пояса)."""
     edited = op.get("edited")
-    raw = str(edited.get("at") or "") if isinstance(edited, Mapping) else ""
-    try:
-        return datetime.strptime(raw, "%d.%m.%Y %H:%M").isoformat()
-    except ValueError:
-        return ""
+    raw = str(edited.get("at") or "").strip() if isinstance(edited, Mapping) else ""
+    for read in (lambda text: datetime.strptime(text, "%d.%m.%Y %H:%M"), datetime.fromisoformat):
+        try:
+            return read(raw).isoformat()
+        except ValueError:
+            continue
+    return ""
 
 
 def _key(op: Mapping[str, Any]) -> str | None:

@@ -86,3 +86,23 @@ def test_a_running_work_session_and_a_plan_delay_count_real_time_over_the_switch
     line = BaselineLine(uuid4(), "ПЗ-0001", "591К.3", "591К.3.КБ1", started, shop(SPRING, 18), 10)
     late = deviation(line, TaskFact(ProductionStatus.RUNNING, now, None, Decimal(0)), now)
     assert late.start_delay == timedelta(hours=1)
+
+
+@pytest.mark.parametrize("sent,wall", [
+    ("2026-12-23T10:00+01:00", datetime(2026, 12, 23, 10, 0)),    # экран цеха зимой
+    ("2026-12-23T09:00Z", datetime(2026, 12, 23, 10, 0)),          # тот же момент в UTC
+    ("2026-12-23T12:00+03:00", datetime(2026, 12, 23, 10, 0)),     # смотрящий восточнее
+    ("2027-03-28T01:30+01:00", datetime(2027, 3, 28, 1, 30)),      # до перевода на летнее
+    ("2027-03-28T03:30+02:00", datetime(2027, 3, 28, 3, 30)),      # после: час 02:00–03:00 пропущен
+    ("2027-10-31T02:30+02:00", datetime(2027, 10, 31, 2, 30)),     # первый проход повторного часа (летнее)
+    ("2027-10-31T02:30+01:00", datetime(2027, 10, 31, 2, 30)),     # второй проход (зимнее)
+])
+def test_a_planned_time_with_an_offset_becomes_shop_time_and_keeps_its_instant(sent, wall):
+    from app.modules.production.dispatch import shop_time
+
+    value = datetime.fromisoformat(sent.replace("Z", "+00:00"))
+    shown = shop_time(value)
+    assert shown.tzinfo is SHOP_TZ and shown.replace(tzinfo=None) == wall
+    assert as_utc(shown) == as_utc(value)                       # тот же момент, не сдвиг на час в дни перевода
+    assert shop_time(wall) == wall and shop_time(wall).tzinfo is None   # без пояса — уже время цеха на стене
+    assert shop_time(None) is None

@@ -423,3 +423,37 @@ def test_an_operation_with_a_slash_in_its_code_is_edited_like_any_other(project_
     sizes = client.patch(f"/api/techcards/projects/{card['id']}/operations/{url_key}/sizes",
                          json={"version": card["version"]})
     assert sizes.status_code != 405
+
+
+def test_a_new_edit_stamps_an_aware_moment_and_an_old_text_stamp_survives_a_no_op_save(project_techcards_api):  # noqa: F811
+    """«Правлена»: новая правка пишет момент с поясом цеха; прежний штамп — текст по часам прежнего пояса — не
+    переписывается: сохранение без изменений не трогает документ ни на байт. Читаются оба вида."""
+    from app.main import app
+    from app.modules.techcards.etk_live import _edited_at
+    from app.modules.techcards.infrastructure import ProjectTechcardRow
+    from app.shared.clock import SHOP_TZ
+
+    client = project_techcards_api
+    card = _issued_api(client)
+    edited = _save(client, card, "Отрезать провод ровно")
+    assert edited.status_code == 200, edited.text
+    stamp = edited.json()["document"]["operations"][0]["edited"]["at"]
+    moment = datetime.fromisoformat(stamp)
+    assert stamp == NOW.replace(tzinfo=SHOP_TZ).isoformat(timespec="minutes") and moment.utcoffset() is not None
+    assert _edited_at({"edited": {"at": stamp}}) == moment.isoformat()
+
+    with app.state.techcards_uow_factory() as uow:   # документ, правленный до перехода: штамп — текст
+        row = uow.session.get(ProjectTechcardRow, UUID(card["id"]))
+        document = deepcopy(row.document)
+        document["operations"][0]["edited"] = {"at": "12.12.2026 10:00", "by": "Технолог"}
+        row.document = document
+        uow.session.commit()
+    old = client.get(f"/api/techcards/projects/{card['id']}").json()
+    assert old["document"]["operations"][0]["edited"] == {"at": "12.12.2026 10:00", "by": "Технолог"}
+    assert old["document"]["operations"][0]["card_changed_at"] == "2026-12-12T10:00:00"
+    with app.state.techcards_uow_factory() as uow:
+        before = json.dumps(uow.session.get(ProjectTechcardRow, UUID(card["id"])).document, sort_keys=True)
+    same = _save(client, old)
+    assert same.status_code == 200 and same.json()["version"] == old["version"]
+    with app.state.techcards_uow_factory() as uow:
+        assert json.dumps(uow.session.get(ProjectTechcardRow, UUID(card["id"])).document, sort_keys=True) == before

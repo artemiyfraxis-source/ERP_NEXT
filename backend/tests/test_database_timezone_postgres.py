@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import Column, DateTime, Integer, MetaData, Table, func, select, text
@@ -84,3 +84,17 @@ def test_verification_dates_written_before_and_after_the_switch_read_the_same_da
     last_day, next_day = datetime(2026, 12, 9, 23, 30, tzinfo=SHOP_TZ), datetime(2026, 12, 10, 0, 30, tzinfo=SHOP_TZ)
     for key in (1, 2, 3):
         assert (validity_of(rows[key], last_day), validity_of(rows[key], next_day)) == ("soon", "expired")
+
+
+@pytest.mark.parametrize("day", [date(2027, 3, 28), date(2027, 10, 31)], ids=str)
+def test_the_three_stored_shapes_read_their_day_on_the_switch_days(engine, day):
+    table = Table("tz_shapes", MetaData(), Column("id", Integer, primary_key=True),
+                  Column("at", DateTime(timezone=True)), prefixes=["TEMPORARY"])
+    shapes = {1: datetime.combine(day, datetime.min.time(), UTC) - timedelta(hours=3),   # полночь прежнего пояса
+              2: datetime.combine(day, datetime.min.time(), SHOP_TZ),                    # полночь цеха
+              3: stored_day(day)}                                                         # полдень цеха
+    with engine.connect() as connection:
+        table.create(connection)
+        connection.execute(table.insert(), [{"id": key, "at": value} for key, value in shapes.items()])
+        rows = dict(connection.execute(select(table.c.id, table.c.at)).all())
+    assert {key: due_day(value) for key, value in rows.items()} == {1: day, 2: day, 3: day}

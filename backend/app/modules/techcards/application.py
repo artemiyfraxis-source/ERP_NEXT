@@ -14,7 +14,7 @@ import re
 from typing import Any, Protocol, Sequence
 from uuid import UUID, uuid4
 
-from app.shared.clock import SHOP_TZ, as_utc
+from app.shared.clock import SHOP_TZ, as_utc, shop_moment
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
@@ -671,7 +671,9 @@ def _edited_operation(operation: dict[str, Any], actor: Actor, now: datetime, *,
             "steps": [{**step.__dict__, "tolerance": "" if step.tolerance == "-" else step.tolerance} for step in record.steps],
             "tooling": [tool.__dict__ for tool in record.tooling],
         },
-        **({"edited": {"at": now.strftime("%d.%m.%Y %H:%M"), "by": actor.name}} if stamp else {}),
+        # «Правлена»: момент с поясом («2026-12-22T14:05+01:00»). Прежние штампы — текст «дд.мм.гггг чч:мм» по часам
+        # прежнего пояса — остаются как записаны (документ под контролем не переписывается); читаются оба вида.
+        **({"edited": {"at": shop_moment(now).isoformat(timespec="minutes"), "by": actor.name}} if stamp else {}),
     }
 
 

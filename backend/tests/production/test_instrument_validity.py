@@ -82,6 +82,25 @@ def test_a_due_written_before_and_after_the_switch_reads_the_same_calendar_day(o
     assert as_utc(new) > as_utc(old)                            # момент другой, дата та же
 
 
+# Три вида «даты моментом», которые есть или будут в базе: полночь прежнего пояса (UTC+3, записана до перехода), полночь
+# цеха и полдень цеха (новая запись) — зимой, летом, в оба дня перевода часов и на следующий день: день читается тот же.
+SHAPES = {
+    "old midnight UTC+3": lambda day: datetime.combine(day, datetime.min.time(), UTC) - timedelta(hours=3),
+    "shop midnight": lambda day: datetime.combine(day, datetime.min.time(), SHOP_TZ),
+    "shop noon (stored now)": lambda day: stored_day(day),
+}
+DAYS = [date(2026, 12, 9), date(2027, 7, 1), date(2027, 3, 28), date(2027, 3, 29), date(2027, 10, 31), date(2027, 11, 1)]
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("day", DAYS, ids=str)
+def test_every_stored_shape_reads_its_written_day(shape, day):
+    value = SHAPES[shape](day)
+    for seen in (value, value.astimezone(UTC), value.astimezone(SHOP_TZ)):   # как отдаст PostgreSQL в любом поясе
+        assert due_day(seen) == day and day_text(seen) == day.isoformat()
+    assert due_day(stored_day(value)) == day                                 # пересохранение не сдвигает день
+
+
 @pytest.mark.parametrize("due", [OLD_WINTER, stored_day(date(2026, 12, 9))])
 def test_expiry_does_not_move_by_a_day_for_old_or_new_values(due):
     assert validity_of(due, datetime(2026, 12, 9, 23, 59, tzinfo=SHOP_TZ)) == "soon"     # последний день — ещё действует
