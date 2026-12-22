@@ -40,7 +40,7 @@ def project_holds(issued_kbs: Iterable[str]) -> list[Hold]:
     if not kbs:
         return []
     names = ", ".join(kbs[:_NAMED_KBS]) + (f" и ещё {len(kbs) - _NAMED_KBS}" if len(kbs) > _NAMED_KBS else "")
-    return [Hold(f"выданные ЭТК ({len(kbs)})", f"есть выданные ЭТК: {len(kbs)} ({names}), их хранят 5 лет", _PROJECT_STEP)]
+    return [Hold(f"выданные ЭТК ({len(kbs)})", f"есть выданные ЭТК: {len(kbs)} ({names}), их хранят 5\u00a0лет", _PROJECT_STEP)]
 
 
 def project_refusal(project: str, holds: Sequence[Hold]) -> str:
