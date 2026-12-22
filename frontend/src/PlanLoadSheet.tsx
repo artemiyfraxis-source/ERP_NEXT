@@ -13,7 +13,7 @@ import { projectColor } from "./projectColor";
 import { cellSource, hasCard, lateWords, overdueWork } from "./planSheetApi";
 import { shortOrgName } from "./orgName";
 import { UNSAVED_QUESTION } from "./ProjectWindow";
-import { addDays, weekdayOf } from "./serverTime";
+import { addDays, serverDay, shopNow, weekdayOf } from "./serverTime";
 export { projectColor } from "./projectColor";
 
 /* Лист цеха «ЗАГРУЗ» в ERP (владелец 04.10: «тут вот такое представление я хочу»): строка — проект, слева
@@ -211,7 +211,7 @@ export function withWritten(rows: ProductionPlanRow[], write: SheetWrite, event?
 function withStatus(row: ProductionPlanRow, write: SheetWrite): ProductionPlanRow {
   const staged = write.kind === "stage" && write.value !== STAGE_AUTO;
   const stage = staged ? write.value ?? row.stage : row.stage;
-  const blocker = write.kind === "block" ? { type: write.blocker ?? "", text: write.text ?? "", since: new Date().toISOString(), who: "" }
+  const blocker = write.kind === "block" ? { type: write.blocker ?? "", text: write.text ?? "", since: shopNow().toISOString(), who: "" }
     : write.kind === "unblock" ? null : row.blocker;
   const closed = write.kind === "status" ? write.value : undefined;
   const status = [blocker?.type, closed ?? stage].filter(Boolean).join(", ");
@@ -1148,7 +1148,7 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     if (!blocker) return td(dash, "zg-center", { title: "Блокера нет" });
     const words = `${statusLabel(blocker.type)}${blocker.text ? `: ${blocker.text}` : ""}`;
     return td(<BlockerSign project={row.project} blocker={blocker} />,
-      "zg-center", { title: `Блокер ${words}${blocker.who ? ` · ${blocker.who}` : ""}${blocker.since ? ` · с ${formatDate(blocker.since.slice(0, 10))}` : ""}` });
+      "zg-center", { title: `Блокер ${words}${blocker.who ? ` · ${blocker.who}` : ""}${blocker.since ? ` · с ${formatDate(serverDay(blocker.since))}` : ""}` });
   }
   if (key === "days_left") {
     const days = workDays(row);
@@ -1297,7 +1297,7 @@ function BlockerSign({ project, blocker }: { project: string; blocker: NonNullab
       <b>{word}</b>
       <span>{blocker.text || "Причина не указана"}</span>
       {(blocker.who || blocker.since) && <span className="zg-block-pop-who">
-        {[blocker.who, blocker.since ? `с ${formatDate(blocker.since.slice(0, 10))}` : ""].filter(Boolean).join(" · ")}</span>}
+        {[blocker.who, blocker.since ? `с ${formatDate(serverDay(blocker.since))}` : ""].filter(Boolean).join(" · ")}</span>}
     </div>, document.body)}
   </>;
 }

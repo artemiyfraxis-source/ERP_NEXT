@@ -79,7 +79,7 @@ def case(database, monkeypatch):
     with database.begin() as connection:
         for statement in connection.execute(text(_DEFER)).scalars().all():
             connection.execute(text(statement))
-    # Время сервера — московское, с поясом (`shop_now`); сам PostgreSQL отдаёт его в своём поясе.
+    # Время сервера — время цеха, с поясом (`shop_now`); сам PostgreSQL отдаёт его в своём поясе.
     monkeypatch.setattr(item_correction_case, "DAY", item_correction_case.DAY.replace(tzinfo=SHOP_TZ))
     return real_case(database, sessionmaker(bind=database, expire_on_commit=False, class_=Session))
 

@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from .shared.clock import SHOP_TZ
+from .shared.persistence import shop_zone_session
 from .modules.requests.application import UnitOfWork
 from .modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from .modules.procurement.application import (
@@ -102,22 +102,8 @@ def pool_options() -> dict[str, int]:
 
 def session_options(database_url: str) -> dict:
     """Connection arguments. PostgreSQL gets none: `options` given here would REPLACE the ones of the URL (a schema, a
-    timeout) and of `PGOPTIONS`; the session zone is set right after the connect (`_shop_zone_session`)."""
+    timeout) and of `PGOPTIONS`; the session zone is set right after the connect (`shop_zone_session`)."""
     return {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-
-
-def _shop_zone_session(dbapi_connection, _record) -> None:
-    """The session zone is the shop zone, set on every new PostgreSQL connection: it reads naive values written into
-    timestamptz (a verification date) and hands timestamptz back in it, so neither may depend on the server's
-    `postgresql.conf` (initdb wrote the host zone there) nor on a `PGTZ` left in the container — libpq applies that after
-    the startup options. Autocommit, so a later rollback of the first transaction cannot undo it."""
-    autocommit = dbapi_connection.autocommit
-    dbapi_connection.autocommit = True
-    try:
-        with dbapi_connection.cursor() as cursor:
-            cursor.execute("SELECT set_config('TimeZone', %s, false)", (SHOP_TZ.key,))
-    finally:
-        dbapi_connection.autocommit = autocommit
 
 
 def build_engine(database_url: str) -> Engine:
@@ -126,7 +112,7 @@ def build_engine(database_url: str) -> Engine:
         options.update(pool_options())
     engine = create_engine(database_url, **options)
     if engine.dialect.name == "postgresql":
-        event.listen(engine, "connect", _shop_zone_session, insert=True)
+        event.listen(engine, "connect", shop_zone_session, insert=True)
     return engine
 
 

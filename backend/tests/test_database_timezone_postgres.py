@@ -7,10 +7,16 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import Column, DateTime, Integer, MetaData, Table, func, select, text
-from sqlalchemy.engine import make_url
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Column, DateTime, Integer, MetaData, Table, create_engine, event, func, select, text
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.pool import NullPool
+from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.database import build_engine, session_options
 from app.modules.production.instrument_validity import due_day, stored_day, validity_of
@@ -72,6 +78,30 @@ def test_a_pgtz_in_the_environment_does_not_move_the_session_zone(monkeypatch):
             assert connection.execute(text("SHOW timezone")).scalar() == SHOP_TZ.key
     finally:
         engine.dispose()
+
+
+def test_the_migrations_run_in_the_shop_zone_too(monkeypatch):
+    """Alembic подключается сам, мимо `build_engine`: перенос, читающий время без пояса, не зависит от пояса сервера."""
+    schema = f"erp_env_zone_{uuid4().hex}"
+    admin = create_engine(_pg_url(), poolclass=NullPool)
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    url = make_url(_pg_url()).set(query={"options": f"-csearch_path={schema}"})
+    monkeypatch.setenv("ERP_DATABASE_URL", url.render_as_string(hide_password=False))
+    monkeypatch.setenv("PGTZ", "UTC")
+    zones = []
+
+    def seen(connection):
+        zones.append(connection.connection.cursor().execute("SHOW timezone").fetchone()[0])
+    event.listen(Engine, "begin", seen)
+    try:
+        command.current(Config(str(Path(__file__).parents[1] / "alembic.ini")))
+    finally:
+        event.remove(Engine, "begin", seen)
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+    assert zones and set(zones) == {SHOP_TZ.key}
 
 
 def test_verification_dates_written_before_and_after_the_switch_read_the_same_day(engine):

@@ -439,7 +439,7 @@ it("names the missing band of a set norm instead of asking for a field", async (
 // Коробка после доработки у КБ по изделиям (повторное ревью T2): её видно в окне КБ, а «Принять партию» её штуки не считает.
 it("shows the rework box of a КБ accepted by items and leaves its pieces out of «Принять партию»", async () => {
   const task = { id: "t4", number: "ПЗ-0412", project: "831К.", item: "831К..КБ4", name: "", quantity: 6 };
-  const group = (key: string, code: string, available: string, rework_of?: string[]) => ({ key, column: "waiting", kind: "batch", task, control: "", handed_at: "2026-12-22T09:00:00+03:00",
+  const group = (key: string, code: string, available: string, rework_of?: string[]) => ({ key, column: "waiting", kind: "batch", task, control: "", handed_at: "2026-12-22T07:00:00+01:00",
     items: [], vswr: null, box: { id: key, code, number: key, available, rework_of } }) as unknown as QcBoard["groups"][number];
   const boxPane = vi.fn((entry: { key: string }) => <p>приёмка {entry.key}</p>);
   const groups = [group("box:r", "831К·КБ4·R", "2", ["Б-0047"]), group("box:plain", "831К·КБ4·Б", "1", [])];
@@ -469,7 +469,7 @@ it("offers no «Принять партию» when everything that waits lies in
 // Изделия брака коробки (T2): где штука — словами сервера; сданную после доработки меряют из её строки, а решают коробкой.
 it("says where the pieces of a box reject are in the server's words and opens the piece from its row, the box from its own", async () => {
   vi.mocked(qualityApi.task).mockResolvedValue(card([
-    row(1, "accepted", { state_name: "Принято из доработки", inspector: "Соколова Е.", decided_at: "2026-12-22T09:00:00+03:00" }),
+    row(1, "accepted", { state_name: "Принято из доработки", inspector: "Соколова Е.", decided_at: "2026-12-22T07:00:00+01:00" }),
     row(2, "rework", { state_name: "На доработке — сдать коробкой", in_qc: false, can_measure: false }),
     row(3, "waiting", { state_name: "Ждёт ОТК в коробке 831К·КБ4·R", in_qc: false, can_measure: true, vswr: vswr(1.2), vswr_gap: "нужен новый замер после доработки" }),
     row(4, "waiting"),

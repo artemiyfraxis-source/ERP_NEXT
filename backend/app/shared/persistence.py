@@ -13,13 +13,27 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, SessionTransaction, mapped_column
 from sqlalchemy.orm.exc import StaleDataError
 
-from .clock import shop_wall
+from .clock import SHOP_TZ, shop_wall
 from .events import AuditEvent, OutboxMessage
 from .identity import Actor
 
 
 class Base(DeclarativeBase):
     pass
+
+
+def shop_zone_session(dbapi_connection, _record) -> None:
+    """The session zone is the shop zone, set on every new PostgreSQL connection: it reads naive values written into
+    timestamptz (a verification date) and hands timestamptz back in it, so neither may depend on the server's
+    `postgresql.conf` (initdb wrote the host zone there) nor on a `PGTZ` left in the container — libpq applies that after
+    the startup options. Autocommit, so a later rollback of the first transaction cannot undo it."""
+    autocommit = dbapi_connection.autocommit
+    dbapi_connection.autocommit = True
+    try:
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute("SELECT set_config('TimeZone', %s, false)", (SHOP_TZ.key,))
+    finally:
+        dbapi_connection.autocommit = autocommit
 
 
 def wall_stamp_of(moment: str) -> Callable[[Any], datetime | None]:

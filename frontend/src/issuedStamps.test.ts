@@ -33,10 +33,10 @@ it("лист ЭТК печатает штамп ревизии — в шапке
 
 it("ревизия, выпущенная по прежним часам (UTC+3), печатается по Берлину так же, как печаталась тогда", () => {
   const document = fixture as unknown as Record<string, unknown>;
-  const old = [["2026-10-20T00:15:07+03:00", "2026-10-20T00:15:07"], ["2026-12-01T00:30:00+03:00", "2026-12-01T00:30:00"], ["2026-12-02T14:05:59.123456+03:00", "2026-12-02T14:05:59.123456"]];
+  const old = [["2026-10-19T21:15:07Z", "2026-10-20T00:15:07"], ["2026-11-30T21:30:00Z", "2026-12-01T00:30:00"], ["2026-12-02T11:05:59.123456Z", "2026-12-02T14:05:59.123456"]];
   const print = (stamped: boolean) => {
     const revisions = old.map(([moment, local], index) => revision(index + 1, { occurred_at: moment, issued_local: stamped ? local : undefined }));
-    const own = { ...card, document, revision: 3, updated_at: "2026-12-05T10:00:00+03:00" };
+    const own = { ...card, document, revision: 3, updated_at: "2026-12-05T07:00:00Z" };
     // Когда печатали лист («Напечатано …») — время печати, а не документа.
     return [JSON.stringify(etkPrintPages(own, revisions)), etkStationDocumentHtml("Лист", own, { revisions }).replace(/Напечатано[^<]*/g, "")];
   };

@@ -554,7 +554,7 @@ it("an item the warehouse took without an ОТК decision is marked «без О�
 
 it("an item the registry calls accepted by a box is not marked «без ОТК»", async () => {
   // Принятое коробкой сервер теперь отдаёт как «Годен» (T2, 22.12), а не «Ждёт ОТК».
-  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { can_check: false, state: "accepted", state_name: "Годен", decided_at: "2026-12-04T10:00:00+03:00", inspector: "Соколова Е." }));
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { can_check: false, state: "accepted", state_name: "Годен", decided_at: "2026-12-04T08:00:00+01:00", inspector: "Соколова Е." }));
   render(<QcItemWindow serialId="s3" canQuality={false} instruments={[]} close={() => {}} onChanged={() => {}}
     regRow={{ status: "Сдано на ГП", date: "2026-12-05", grn: "ГРН-1042", noQc: false }} />);
   const tag = await screen.findByText(/Сдано на ГП · 05\.12\.2026 · ГРН ГРН-1042/);

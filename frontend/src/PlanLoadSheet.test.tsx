@@ -426,6 +426,19 @@ it("keeps a manual «КБ: да» on screen at 16″ and at 27″ with «По ш
   }
 });
 
+it("a blocker written just after midnight of the shop is dated by the shop day, not by UTC", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-22T23:30:00Z") });      // 00:30 двадцать третьего в цехе
+  try {
+    const [written] = withWritten([row], { project: row.project, kind: "block", blocker: "СТОП", text: "Ждём" });
+    const { container } = render(<PlanLoadSheet {...props} rows={[written]} />);
+    await settle();
+    expect(container.innerHTML).toContain("с 23.12.2026");
+    expect(container.innerHTML).not.toContain("22.12.2026");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("shows the blocker as a sign in its own narrow column, the word and reason in the hint; hidden column puts the chip back in «Статус»", async () => {
   const held = { ...row, blocker: { type: "ОЖИД КОМПЛ", text: "Нет вилок DB-25", since: "2026-11-01T09:00:00", who: "Мастер" } };
   const mounted = render(<PlanLoadSheet {...props} rows={[held]} />);
