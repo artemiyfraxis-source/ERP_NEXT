@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { ETK_GAP, etkHeadChips, etkStationNumbers } from "./etkStationData";
+import type { ProjectTechcard } from "./api";
+import { etkPrintPages } from "./etkPrint";
+import { ETK_GAP, etkHeadChips, etkKitRows, etkStationNumbers } from "./etkStationData";
 
 const temperature = (lower_c: number | null, upper_c: number | null, extra: Record<string, unknown> = {}) => ({ lower_c, upper_c, kind: "диапазон", ...extra });
 const requirement = (article: string, extra: Record<string, unknown> = {}) =>
@@ -25,6 +27,43 @@ describe("пайка на разъём без распиновки: пробел
       expect(shown(operation).map((row) => row[0])).not.toContain("Распиновка");
       expect(JSON.stringify(etkHeadChips(operation))).not.toContain("распиновка");
     }
+  });
+});
+
+describe("контакты, записанные только в настройках карты", () => {
+  const operation = { type: "solderConn", code: "SDR_USB_C_2.0", side: "B", endLetters: "АБ",
+    fields: { wires: [{ name: "НВ4 0,2 красный" }, { name: "НВ4 0,2 черный" }], recordedPinout: "V — НВ4 0,2 красный; GND — НВ4 0,2 черный" } };
+
+  it("строка и чип называют их вместо «нет в карте»", () => {
+    expect(shown(operation)[0]).toEqual(["Распиновка", "Б", "V — НВ4 0,2 красный; GND — НВ4 0,2 черный", "ok"]);
+    const chip = etkHeadChips(operation).find((group) => group.end === "Б")!.chips[0];
+    expect([chip.label, chip.gap]).toEqual(["распиновка", false]);
+    expect(etkKitRows(operation)).toEqual([{ what: "Распиновка", value: "V — НВ4 0,2 красный; GND — НВ4 0,2 черный", end: "B" }]);
+  });
+});
+
+describe("печать комплекта говорит то же, что экран", () => {
+  const printed = (operation: Record<string, unknown>) => {
+    const card = { id: "c1", version: 1, project: "999К.9", item_index: "КБ1", product_name: "Демо", status: "Выдана", revision: 1,
+      updated_at: "2026-12-01T10:00:00", document: { operations: [{ position: 1, ...operation }] } };
+    return JSON.stringify(etkPrintPages(card as unknown as ProjectTechcard, []));
+  };
+
+  it("пайка без распиновки — строка «Распиновка: нет в карте» у своей стороны", () => {
+    const page = printed({ type: "solderConn", code: "SDR_XT30", side: "A", fields: { wires: [{ name: "ПВАМ 0,35 красный" }, { name: "ПВАМ 0,35 черный" }] } });
+    expect(page).toContain(`Распиновка: ${ETK_GAP}`);
+    expect(page).toContain("Распиновки нет в карте");
+  });
+
+  it("усадка — строка «Трубка»; температура только в «Оснастке», не второй раз", () => {
+    const page = printed(shrink([requirement("ТУТ 4/2")]));
+    expect(page).toContain("Трубка: ТУТ 4/2");
+    expect(page).not.toContain("Температура усадки: 90");
+    expect(page.match(/Температура усадки материала/g)).toHaveLength(1);
+  });
+
+  it("несколько трубок названы все", () => {
+    expect(printed(shrink([requirement("ТТК 8/3"), requirement("ТУТ 4/2")]))).toContain("Трубка: ТТК 8/3, ТУТ 4/2");
   });
 });
 

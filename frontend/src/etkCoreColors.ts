@@ -3,6 +3,7 @@
 // «Схема связей» (etkLinkScheme). Операция монтажа знает только провод и его контакты (`fields.wires[].pins`), поэтому при
 // чтении документа каждому проводу операции добавляется `coreColors` (названия) и `coreHex` (готовые цвета, свои — по
 // `build_config.colorHex`): жила k сидит в контакте pins[k]. Выданные карты показывают цвета без пересборки.
+import { etkEndKey, etkOperationEndKey, etkOperationEndpoint } from "./etkEndpoint";
 import { coreColor } from "./pinoutCheck";
 import { setCustomColors } from "./wireColors";
 
@@ -15,8 +16,39 @@ const key = (wire: Row): string => text(wire.art) || text(wire.name);
 const lengthOf = (wire: Row): string => { const value = Number(text(wire.length).replace(",", ".").replace(/\s+/g, "")); return Number.isFinite(value) && value > 0 ? String(value) : ""; };
 const qtyOf = (wire: Row): string => { const value = Number(text(wire.qty).replace(",", ".")); return Number.isFinite(value) && value > 0 ? String(value) : ""; };
 
-/** Операции документа, у проводов которых есть цвета жил из `build_config`; без цветов — те же объекты. */
+/** Контакты пайки на разъём, которые есть в документе, но не дошли до самой операции: распиновка генератора
+ *  (`build_config.pinout.ends` по ключу конца «В1» — и контакты именами «V», «GND», которые сборщик не переносит), иначе
+ *  таблица соединений. «V — провод; GND — провод»; нигде не записаны — "". */
+function recordedPinout(operation: Row, document: Row): string {
+  const fields = obj(operation.fields);
+  if (operation.type !== "solderConn" || list(fields.wires).some((wire) => Array.isArray(wire.pins) && wire.pins.length)) return "";
+  const key = etkOperationEndKey(operation);
+  const names = [text(operation.connector_article), text(operation.connector)].filter(Boolean);
+  const end = key ? list(obj(obj(document.build_config).pinout).ends).find((item) => etkEndKey(item.end) === key
+    && (!text(item.conn) || !names.length || names.includes(text(item.conn)))) : undefined;
+  const found = list(end?.wires).filter((wire) => text(wire.pins)).map((wire) => `${text(wire.pins)} — ${text(wire.art)}`);
+  if (!found.length) {
+    const endpoint = etkOperationEndpoint(document, operation);
+    if (endpoint.how === "none" || endpoint.ambiguous) return "";
+    list(document.connections).forEach((link) => [obj(link.from), obj(link.to)].forEach((item) => {
+      if (endpoint.own(item) && text(item.pin)) found.push(`${text(item.pin)} — ${text(link.wire)}`);
+    }));
+  }
+  return [...new Set(found)].join("; ");
+}
+
+/** Операции документа, дочитанные из него же: у проводов — цвета и цепи жил и число жил кабеля (`build_config.wires`), у пайки
+ *  без контактов в самой операции — записанные в документе (`fields.recordedPinout`). Дочитывать нечего — те же объекты. */
 export function withCoreColors<T>(operations: T[], document: unknown): T[] {
+  const read = withCables(operations, document);
+  const noted = read.map((operation) => {
+    const found = recordedPinout(obj(operation), obj(document));
+    return found ? { ...operation, fields: { ...obj(obj(operation).fields), recordedPinout: found } } : operation;
+  });
+  return noted.some((operation, at) => operation !== read[at]) ? noted : read;
+}
+
+function withCables<T>(operations: T[], document: unknown): T[] {
   const config = obj(obj(document).build_config);
   const cables = list(config.wires), cores = list(obj(config.pinout).cores), nets = list(obj(config.pinout).nets);
   if (!cables.length || !operations.length) return operations;
@@ -50,14 +82,18 @@ export function withCoreColors<T>(operations: T[], document: unknown): T[] {
       const pos = (matches[nth] ?? matches[0])?.pos;
       const colors = pos == null ? [] : colorsOf(pos);
       const named = pos == null ? [] : netsOf(pos);
-      if ((!colors.some(Boolean) && !named.some(Boolean)) || !Array.isArray(wire.pins)) return wire;
+      // Число жил кабеля: сборщик его в провода операции не пишет, а один кабель из четырёх жил — четыре проводника.
+      const strands = pos == null ? 0 : Math.round(Number(cables[pos].cores) || 0);
+      const cored = strands > 1 ? { ...wire, cores: strands } : wire;
+      if (strands > 1) changed = true;
+      if ((!colors.some(Boolean) && !named.some(Boolean)) || !Array.isArray(wire.pins)) return cored;
       changed = true;
       const withNets = named.some(Boolean) ? { coreNets: named } : {};
-      if (!colors.some(Boolean)) return { ...wire, ...withNets };
+      if (!colors.some(Boolean)) return { ...cored, ...withNets };
       // Название — как записано в документе: выданная карта со старым «бело-синий» без ревизии не меняет текст; двухцветная
       // жила рисуется с полосой (`coreStripe`) — цвет тот же, картинка яснее.
       const own = colors.map((color) => (color ? coreColor(color) : null));
-      return { ...wire, ...withNets, coreColors: colors, coreHex: own.map((item) => item?.hex ?? ""),
+      return { ...cored, ...withNets, coreColors: colors, coreHex: own.map((item) => item?.hex ?? ""),
         ...(own.some((item) => item?.stripe) ? { coreStripe: own.map((item) => item?.stripe ?? "") } : {}) };
     });
     return changed ? { ...operation, fields: { ...fields, wires: next } } : operation;

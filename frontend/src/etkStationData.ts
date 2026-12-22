@@ -1,4 +1,4 @@
-import { ETK_CHECK_HEIGHT, ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCardMeasures, etkCrimpEnds, etkEmptyCavities, etkParams, etkSolderEnd, etkSolderNoPinout, type EtkParam } from "./etkDraw";
+import { ETK_CHECK_HEIGHT, ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCardMeasures, etkCrimpEnds, etkEmptyCavities, etkParams, etkSolderEnd, etkSolderNoPinout, etkSolderRecordedPinout, type EtkParam } from "./etkDraw";
 import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
 import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkCheckRow } from "./etkSheetModel";
@@ -175,6 +175,24 @@ function shrinkRows(operation: Row): EndRow[] {
   });
 }
 
+/** Распиновка пайки на разъём, когда в самой операции контактов нет: пробел, а записанные в настройках карты («V», «GND») —
+ *  значением. Контакты в операции есть или их не ждут — строки нет. */
+function pinoutRows(operation: Row): EndRow[] {
+  const recorded = etkSolderRecordedPinout(operation);
+  if (!recorded && !etkSolderNoPinout(operation)) return [];
+  const end = etkSolderEnd(operation);
+  return [{ ...row("Распиновка", recorded, etkEndsLabel(operation, end)), end, sub: "" }];
+}
+
+/** Строки, которых нет в параметрах операции (etkParams), — для печати комплекта, теми же словами, что на экране: распиновка
+ *  пайки у своего конца и трубка усадки. Температура усадки там уже стоит в «Оснастке». */
+export function etkKitRows(operation: Row): Array<{ what: string; value: string; end: "" | "A" | "B" }> {
+  const shrink = shrinkRows(operation), single = shrink.filter((item) => item.what === "Трубка");
+  const tubes = single.length ? single.map((item) => item.value) : shrink.map((item) => item.where || ETK_GAP);
+  return [...pinoutRows(operation).map((item) => ({ what: item.what, value: item.value, end: etkSolderEnd(operation) })),
+    ...(tubes.length ? [{ what: "Трубка", value: tubes.join(", "), end: "" as const }] : [])];
+}
+
 /** Числа этой операции — только то, что нужно для неё (координатор 11.12): резка — длины с допуском у каждой и диаметры;
  *  обжим — контакт, аппликатор, высота, отрыв, зачистка, сечение и диаметры; разделка и лужение — по концам; свивка — шаг
  *  и пары; монтаж в колодку — колодка и число контактов; маркировка — надпись, место, количество; прочие — что даёт
@@ -212,13 +230,8 @@ function stationRows(operation: Row): { rows: EndRow[]; matrix: NumberMatrix | n
     return label === "Длина реза" && lengthText && !item[2]?.length ? [label, lengthText] : [label, item[1], item[2]];
   };
   const sides = params.sides.map((side) => ({ rows: side.items.filter(keep).map(relabel).flatMap((item) => expand(item, side.end, operation)) }));
-  const out: EndRow[] = [];
-  // Пайка на разъём без номеров контактов (красная строка рисунка, etkDraw): тем же пробелом — в таблице и чипом в шапке, рисунок
-  // у станка стоит ниже шагов.
-  if (etkSolderNoPinout(operation)) {
-    const end = etkSolderEnd(operation);
-    out.push({ ...row("Распиновка", "", etkEndsLabel(operation, end)), end, sub: "" });
-  }
+  // Пайка без контактов в операции — первой строкой и чипом: рисунок с красной строкой у станка стоит ниже шагов.
+  const out: EndRow[] = pinoutRows(operation);
   if (sides.length === 2) out.push(...mergeEnds(sides[0].rows, sides[1].rows, operation));
   else sides.forEach((side) => out.push(...side.rows));
   // Обжим без длины зачистки в карте: она нужна у станка — пробелом карты, а не пропуском строки.
