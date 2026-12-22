@@ -1,0 +1,77 @@
+/* «Исправить позицию…» (0272): окно исправления, окно отмены и список исправлений в окне карточки. Таблицы — те же
+   `.board-table`, что в окне карточки: на телефоне строки становятся карточками (deliveryFields.css). */
+.item-fix { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.item-fix > .page-head { flex-wrap: nowrap; justify-content: space-between; align-items: flex-start; margin: 0; }
+.item-fix > .page-head h2 { margin: 0; font-size: 18px; }
+.item-fix > :is(.error-banner, .warning-inline) { margin: 0; font-size: 13px; }
+.item-fix h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.item-fix-facts { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent); font-size: 13px; }
+.item-fix-facts > div { display: flex; gap: 6px; min-width: 0; }
+.item-fix-facts dt { flex: none; color: var(--muted-foreground); }
+.item-fix-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.item-fix-form { display: grid; grid-template-columns: minmax(360px, 1fr) 130px minmax(320px, 1fr); align-items: start; gap: 12px 16px; }
+.item-fix-form.with-act { grid-template-columns: minmax(270px, 1.3fr) minmax(360px, 2fr) 120px minmax(260px, 1.7fr); }
+.item-fix-form input[inputmode="decimal"] { text-align: right; font-variant-numeric: tabular-nums; }
+.item-fix label { display: grid; gap: 4px; min-width: 0; font-size: 13px; }
+.item-fix :is(label input, label select) { width: 100%; min-width: 0; min-height: 36px; box-sizing: border-box; }
+.item-fix .field-error { color: var(--tone-danger); font-size: 12px; white-space: normal; }
+.item-fix input[aria-invalid="true"] { border-color: var(--tone-danger); }
+/* На широком экране числа КБ и места — рядом, иначе — друг под другом. */
+.item-fix-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px 20px; align-items: start; }
+.item-fix-part { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.item-fix-part .board-table-wrap { border: 1px solid var(--border); border-radius: 8px; }
+.item-fix-part .board-table tr:last-child td { border-bottom: 0; }
+.item-fix-was { color: var(--muted-foreground); }
+.item-fix-now { font-weight: 600; }
+.item-fix-group td { background: var(--accent); font-weight: 600; }
+.item-fix-group .muted { font-weight: 400; }
+.item-fix-place > td { padding-top: 3px; padding-bottom: 3px; vertical-align: middle; }
+.item-fix-place input { width: 96px; min-height: 32px; box-sizing: border-box; text-align: right; font-variant-numeric: tabular-nums; }
+.item-fix-place .field-error { display: block; margin-top: 2px; }
+.item-fix-notes { display: grid; gap: 4px; margin: 0; padding: 9px 12px 9px 28px; border-radius: 8px; color: var(--fg-orange-8); background: var(--bg-orange-4); font-size: 13px; line-height: 1.4; list-style: disc; }
+.item-fix-notes li { overflow-wrap: anywhere; }
+.item-fix-wait { opacity: .55; }
+/* Поле, на которое пришли клавишей Tab, не прячется под закреплённой строкой действий. */
+.item-fix :is(input, select) { scroll-margin-bottom: 84px; }
+.item-fix-foot { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; margin: 0 -18px -18px; padding: 12px 18px; border-top: 1px solid var(--border); background: var(--card); }
+.item-fix-foot small { flex: 1 1 260px; }
+.item-fix-record { margin: 0 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.item-fix-record h3 { margin: 0; padding: 8px 12px; font-size: 13px; font-weight: 600; }
+.item-fix-record .board-table tr:last-child td { border-bottom: 0; }
+.item-fix-record .is-undone td { color: var(--muted-foreground); }
+/* Слова переносятся (общее правило таблиц — `nowrap`), номера КБ и ГРН — нет. */
+.board-table td.item-fix-text { white-space: normal; overflow-wrap: anywhere; }
+/* Действия в строке КБ: одна линия с текстом строки, две ссылки не слипаются. */
+.board-window .board-table .link-button { padding: 0; font-size: 13px; }
+.board-window .board-table .link-button + .link-button { margin-left: 14px; }
+/* Редкое действие у каждой строки: видно, но не спорит с ГРН и главными кнопками. */
+.board-window .board-table .item-fix-open { color: var(--muted-foreground); }
+.board-window .board-table .item-fix-open:is(:hover, :focus-visible) { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
+@media (min-width: 1600px) {
+  .item-fix-body.is-wide { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .item-fix-body.is-wide > .item-fix-notes { grid-column: 1; }
+  .item-fix-body.is-wide > .item-fix-places { grid-column: 2; grid-row: 1 / span 2; }
+}
+@media (max-width: 1100px) {
+  .item-fix-form, .item-fix-form.with-act { grid-template-columns: minmax(0, 1fr) 150px; }
+  .item-fix-form .item-fix-reason, .item-fix-form .item-fix-act { grid-column: 1 / -1; }
+}
+@media (min-width: 641px) {
+  /* Ширина окна — сразу итоговая: иначе оно раздавалось бы, когда КБ выбрана и появились таблицы. */
+  .page-window[data-size="table"] > .item-fix { width: min(92vw, 1790px); min-width: 100%; }
+  .item-fix-record td.item-fix-text { min-width: 180px; }
+}
+@media (max-width: 640px) {
+  .board-window .board-table td { white-space: normal; }
+  .item-fix-form, .item-fix-form.with-act { grid-template-columns: minmax(0, 1fr); }
+  .item-fix-facts { gap: 4px; flex-direction: column; }
+  .item-fix-foot button { flex: 1 1 auto; }
+  .item-fix-part .board-table-wrap { border: 0; }
+  .item-fix.board-window .board-table .item-fix-group { display: block; margin: 6px 0; padding: 6px 10px; background: var(--accent); }
+  .item-fix.board-window .board-table .item-fix-group td { padding: 0; }
+  .item-fix.board-window .board-table .item-fix-place td { padding-top: 2px; }
+  .item-fix.board-window .board-table .item-fix-place td:has(input)::before { top: 14px; }
+  .item-fix-record .board-table-wrap { padding: 0 8px; }
+  .board-window .board-table .link-button + .link-button { margin-left: 0; }
+}
+@media (pointer: coarse) { .item-fix :is(input, select, button) { min-height: 44px; } .item-fix-record .link-button { min-height: 40px; } }
