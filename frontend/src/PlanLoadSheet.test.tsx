@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useState } from "react";
 import { identityApi, type ProductionPlanRow } from "./api";
 import { MIN_VISIBLE_DAYS, MIN_VISIBLE_DAYS_TOUCH, PlanLoadSheet, arrivalShort, autoHiddenColumns, blockerSign, columnsOutOfView, columnsWord, hintsLeft, readyError, sheetCustomer, sheetCustomers, sheetLayout, statusColumnWidth, statusMarks, type ColumnKey } from "./PlanLoadSheet";
 import { forgetPersonalViews, SAVE_DELAY, setPersonalViewsUser } from "./personalViews";
@@ -767,6 +768,7 @@ it("a refused write keeps the choice window open with the reason; the cell does 
   fireEvent.click(within(choice()).getByRole("button", { name: "Да" }));
   await settle();
   expect(within(choice()).getByRole("alert")).toHaveTextContent("Нет права на отметку плана.");
+  expect(onMark).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("button", { name: "Закуплено · 708К.4: нет" })).toHaveTextContent("—");
   expect(cellOf("zkp")).not.toHaveClass("zg-manual");
 });
@@ -782,6 +784,7 @@ it("a row without the sheet cell claims no ERP value, in the hint and in the win
   expect(within(choice()).queryByRole("button", { name: "Убрать отметку" })).toBeNull();
   fireEvent.click(within(choice()).getByRole("button", { name: "Да" }));
   await settle();
+  expect(onMark).toHaveBeenCalledTimes(1);
   expect(onMark).toHaveBeenCalledWith({ project: "708К.4", field: "zkp", value: "да", text: "" }, true);
 });
 
@@ -817,4 +820,23 @@ it("Tab and Shift+Tab stay inside the choice window (critique P1)", async () => 
   no.blur();
   expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(false);
   expect(cross).toHaveFocus();
+});
+
+it("returns focus to the same project and column when the write moved the row to another group", async () => {
+  const start = flagRow({ zkp: { value: "нет", auto: "нет", manual: false } });
+  function Harness() {
+    const [rows, setRows] = useState([start]);
+    const onMark = async () => { setRows([{ ...start, stage: "Новый", sheet: { zkp: { value: "да", auto: "нет", manual: true } } }]); };
+    return <PlanLoadSheet {...props} stages={["Новый", "В работе", "Отгружено"]} rows={rows} onMark={onMark} />;
+  }
+  render(<Harness />);
+  await settle();
+  const before = screen.getByRole("button", { name: "Закуплено · 708К.4: нет" });
+  fireEvent.click(before);
+  fireEvent.click(within(choice()).getByRole("button", { name: "Да" }));
+  await settle();
+  const after = screen.getByRole("button", { name: "Закуплено · 708К.4: да" });
+  expect(before.isConnected).toBe(false);
+  expect(screen.getByText("Новый · 1")).toBeInTheDocument();
+  expect(after).toHaveFocus();
 });
