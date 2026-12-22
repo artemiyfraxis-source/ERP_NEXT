@@ -266,25 +266,23 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
 
   // Выбор по умолчанию: в КБ по изделиям — найденное сканом или первое ждущее ОТК, иначе первое сданное; в КБ партией — первая
   // ждущая коробка, иначе последняя принятая. Выбранное исчезло из КБ (коробку приняли) — то же правило.
+  // Решаем по выбору на момент записи, а не отрисовки: строку, нажатую сразу после её появления, выбор по умолчанию не перебивает.
   useEffect(() => {
     if (!kb) return;
-    if (kb.batch) {
-      const present = (picked?.kind === "box" && waitingBoxes.some((group) => group.key === picked.key))
-        || (picked?.kind === "history" && history.some((entry) => historyKey(entry) === picked.key));
-      if (present) return;
-      if (waitingBoxes[0]) setPicked({ kind: "box", key: waitingBoxes[0].key });
-      else if (history[0]) setPicked({ kind: "history", key: historyKey(history[0]) });
-      else setPicked(null);
-      return;
-    }
-    if (picked?.kind === "box" && waitingBoxes.some((group) => group.key === picked.key)) return;
-    if (!card) return;
-    if (picked?.kind === "serial" && card.items.some((item) => item.serial_id === picked.id)) return;
-    const rows = [...card.items].sort((left, right) => left.position - right.position);
-    const waitingRow = rows.find((item) => WAITING.has(item.state) && !inReworkBox(item));
-    if (!waitingRow && waitingBoxes[0]) { setPicked({ kind: "box", key: waitingBoxes[0].key }); return; }
-    const next = waitingRow ?? rows.find((item) => item.state !== "idle") ?? rows[0];
-    setPicked(next ? { kind: "serial", id: next.serial_id } : null);
+    setPicked((current) => {
+      if (current?.kind === "box" && waitingBoxes.some((group) => group.key === current.key)) return current;
+      const firstBox: Picked | null = waitingBoxes[0] ? { kind: "box", key: waitingBoxes[0].key } : null;
+      if (kb.batch) {
+        if (current?.kind === "history" && history.some((entry) => historyKey(entry) === current.key)) return current;
+        return firstBox ?? (history[0] ? { kind: "history", key: historyKey(history[0]) } : null);
+      }
+      if (!card || (current?.kind === "serial" && card.items.some((item) => item.serial_id === current.id))) return current;
+      const rows = [...card.items].sort((left, right) => left.position - right.position);
+      const waitingRow = rows.find((item) => WAITING.has(item.state) && !inReworkBox(item));
+      if (!waitingRow && firstBox) return firstBox;
+      const next = waitingRow ?? rows.find((item) => item.state !== "idle") ?? rows[0];
+      return next ? { kind: "serial", id: next.serial_id } : null;
+    });
   }, [kb?.task_id, card, board]);
 
   function selectKb(taskId: string) {
