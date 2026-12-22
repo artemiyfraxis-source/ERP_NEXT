@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { failureText, productionApi, type ShopWorkload, type WorkloadKb, type WorkloadProject, type WorkloadWeekSite } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
+import { LoadFailure, LoadSkeleton } from "./PlanLoadStates";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 import { formatDay, formatDayMonth, formatNumber, plural } from "./format";
@@ -46,9 +47,14 @@ function doneTitle(kb: WorkloadKb): string {
   return `Сделано ${formatNumber(kb.done)} шт — ${SOURCE_TEXT[kb.done_source] ?? kb.done_source}. Берётся наибольший факт: сдано цехом, принято складом, отгружено`;
 }
 
-export function ShopWorkloadView() {
+export function ShopWorkloadView({ openProject }: {
+  /** Открывает карточку проекта; без доступа — нет, номера остаются текстом. */
+  openProject?: (project: string) => void;
+}) {
   const [data, setData] = useState<ShopWorkload | null>(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [noEtkShown, setNoEtkShown] = useState(false);
   // Участок в адресе (`?site=ЖУК`): F5 и «Назад» возвращают тот же отбор (SHELL-21); неизвестный — «Все участки».
   const [picked, setPicked] = useState(() => urlParam("site"));
   const site = data && ![...data.sites, data.unassigned].includes(picked) ? ALL : picked;
@@ -56,19 +62,21 @@ export function ShopWorkloadView() {
 
   useEffect(() => {
     let live = true;
+    setError("");
     productionApi.workload()
       .then((result) => { if (live) setData(result); })
       .catch((reason) => { if (live) setError(failureText(reason, "Загрузка цеха не посчитана")); });
     return () => { live = false; };
-  }, []);
+  }, [attempt]);
 
   const rows = useMemo(() => (data?.projects ?? []).filter((row) => site === ALL || (row.by_site[site] ?? 0) > 0
     || row.kbs.some((kb) => kb.site === site && kb.unknown_operations && kb.remaining > 0)), [data, site]);
 
-  if (error) return <div className="error-banner" role="alert">{error}</div>;
-  if (!data) return <div className="empty">Загрузка…</div>;
+  if (error) return <LoadFailure text={error} onRetry={() => setAttempt((count) => count + 1)} />;
+  if (!data) return <LoadSkeleton />;
 
   const unassigned = data.unassigned;
+  const noEtk = data.no_etk ?? [];
   const columns: DataColumn<WorkloadProject>[] = [
     { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <><b>{row.project}</b>
       {row.outside_registry && <small className="wl-off" title="Проекта нет в реестре «Проекты» и в листе «Загрузка цеха»; часы по выданной ЭТК в расчёте"> нет в реестре</small>}</> },
@@ -123,7 +131,15 @@ export function ShopWorkloadView() {
     <WeekStrip data={data} sites={stripSites} late={late} pastDeadline={pastDeadline} />
 
     {data.no_run.length > 0 && <div className="warning-inline wl-note">Без тиража КБ — часы не посчитаны: {data.no_run.join(", ")}. Задайте тираж в наборе проекта.</div>}
-    {(data.no_etk?.length ?? 0) > 0 && <div className="warning-inline wl-note">Без выданной ЭТК — часов нет: {data.no_etk!.join(", ")}.</div>}
+    {noEtk.length > 0 && <div className="wl-noetk">
+      <button type="button" className={`calendar-chip${noEtkShown ? " active" : ""}`} aria-expanded={noEtkShown}
+        title="Проекты листа без выданной ЭТК — часов у них нет" onClick={() => setNoEtkShown((shown) => !shown)}>
+        Без ЭТК: {noEtk.length} {plural(noEtk.length, ["проект", "проекта", "проектов"])} → {noEtkShown ? "скрыть" : "показать"}
+      </button>
+      {noEtkShown && <ul aria-label="Проекты без выданной ЭТК">{noEtk.map((project) => <li key={project}>
+        {openProject ? <button type="button" className="secondary small" title={`Открыть проект ${project}`} onClick={() => openProject(project)}>{project}</button> : <span>{project}</span>}
+      </li>)}</ul>}
+    </div>}
     {(data.outside?.length ?? 0) > 0 && <div className="warning-inline wl-note">
       Нет в реестре «Проекты» — в листе «Загрузка цеха» их нет, часы по выданной ЭТК в расчёте: {data.outside!.map((item) => `${item.project} (${item.hours > 0 ? `${hours(item.hours, item.unknown_operations)} ч` : "норма не задана"})`).join(", ")}.
     </div>}

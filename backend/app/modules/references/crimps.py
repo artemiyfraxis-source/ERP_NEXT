@@ -11,7 +11,7 @@ from uuid import UUID
 
 from app.shared.identity import Actor
 
-from .application import UnitOfWork, _audit, _equipment_rows, _search_text
+from .application import UnitOfWork, _audit, _equipment_rows, _search_text, open_tables
 from .domain import TERMINAL_TABS, ReferenceValidationError, TechOperationRecord, TechOperationTab
 from .equipment import (
     CODE_KEY, TARGETS_KEY, add_code, applicator_keys, applicator_value, dump_targets, field, has_code, name_of,
@@ -103,12 +103,17 @@ def _save(uow: UnitOfWork, record: TechOperationRecord, fields: dict[str, str], 
 
 def change_terminal(tool_id: UUID, terminal_id: UUID, *, add: bool, actor: Actor, now: datetime, uow: UnitOfWork) -> dict:
     with uow:
+        open_tables(uow)
         code = field(_tool(uow, tool_id).fields, CODE_KEY).upper()
         if not code:
             raise ReferenceValidationError("У инструмента нет кода в базе терминалов — задайте его в записи")
         terminal = uow.tech_operations.get(terminal_id)
         if terminal is None or terminal.tab not in TERMINAL_TABS:
             raise LookupError("Терминал не найден")
+        from .application import held_record, hold_records, refuse_archived
+        hold_records(uow, [terminal.id])  # «В архив» of it waits, or is waited for
+        terminal = held_record(terminal.id, uow)
+        refuse_archived(terminal, uow, fresh=True)  # «В архив» (L15b): an archived terminal is not changed
         current = applicator_value(terminal.fields)
         value = add_code(current, code) if add else remove_code(current, code)
         fields = dict(terminal.fields)

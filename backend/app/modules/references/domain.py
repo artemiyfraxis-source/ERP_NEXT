@@ -45,6 +45,11 @@ class ReferenceKind(str, Enum):
     # template and a template without a row are archived the same way. The unique index (kind, normalized_key) lets a code
     # be archived once. Nothing is deleted: readers by code (issued ETK, norms, machine speed, journal) ignore this entry.
     OPERATION_ARCHIVE = "operation_archive"
+    # A mistaken record of a base put in the archive («В архив», owner 21.12.2026 via L15): key and normalized key — the
+    # record's id (a UUID is unique across the bases and stays with the row when it moves between the bases of its
+    # sheet), value — the reason (required). The record keeps every cell; the lists and pickers leave it out, the
+    # readers that resolve a text (ETK, generator, stock) still find it. The unique index lets a record be archived once.
+    RECORD_ARCHIVE = "record_archive"
 
 
 # The three maps of «Соответствия» / ГОСТ→AWG; a maps save never touches the other kinds.
@@ -97,6 +102,10 @@ SCREEN_GROUPS: dict[str, str] = {
 CABLE_TABS = (TechOperationTab.CAB_COAX, TechOperationTab.WIRE, TechOperationTab.CAB_MULTI, TechOperationTab.CAB_LAN)
 MATERIAL_TABS = (TechOperationTab.MATERIAL, TechOperationTab.HEAT_SHRINK, TechOperationTab.COVERING)
 MATERIAL_CATALOG_TABS = MATERIAL_TABS[1:]
+# The bases whose mistaken record goes «В архив» (owner 21.12.2026 via L15); «Термоусадка» and «Оболочки» keep the delete
+# they had (`delete_record(catalog_only=True)`), the operations have their own archive, the equipment its own delete.
+ARCHIVABLE_TABS = (TechOperationTab.TERMINAL, TechOperationTab.LUG, TechOperationTab.COAX, *CABLE_TABS,
+                   TechOperationTab.MATERIAL)
 # The cable kind (`cables.CableKind`, the API's «список кабелей») ↔ its base; the БД.ТЕР kind (contact / lug) ↔ its base.
 CABLE_TAB_BY_KIND: dict[str, TechOperationTab] = dict(zip(("coax", "wire", "multi", "lan"), CABLE_TABS))
 CABLE_KIND_BY_TAB: dict[TechOperationTab, str] = {tab: kind for kind, tab in CABLE_TAB_BY_KIND.items()}
@@ -443,12 +452,18 @@ _KEY_NORMALIZERS = {
     ReferenceKind.COLUMN_VIEW: lambda key: " ".join(str(key).casefold().split()),
     ReferenceKind.REMOVED_COLUMN: lambda key: " ".join(str(key).casefold().split()),
     ReferenceKind.OPERATION_ARCHIVE: lambda key: archive_key(key),
+    ReferenceKind.RECORD_ARCHIVE: lambda key: str(key).strip().lower(),
 }
 
 
 def archived_operations(entries: Iterable[ReferenceEntry]) -> dict[str, str]:
     """Operation code (casefolded) → the reason it was archived ('' — none given)."""
     return {entry.normalized_key: entry.value for entry in entries if entry.kind == ReferenceKind.OPERATION_ARCHIVE}
+
+
+def archived_records(entries: Iterable[ReferenceEntry]) -> dict[str, str]:
+    """Record id (lower-case text) → the reason it was archived, of every archived record of the bases."""
+    return {entry.normalized_key: entry.value for entry in entries if entry.kind == ReferenceKind.RECORD_ARCHIVE}
 
 
 OPERATION_ARCHIVE_NS = UUID("6f0a1c52-3d1e-4c63-9a55-0b1f6f7d2a10")

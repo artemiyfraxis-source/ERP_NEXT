@@ -174,7 +174,9 @@ export const hasHex = (fields: Record<string, string>) => {
   return kind === "" || kind === "обжим";
 };
 
-export function CoaxConnectors({ records, canEdit, onEdit, editOnClick = false, primary, columnTools, ownColumns = [], onEdited, removeColumn, wireDiameter }: {
+export function CoaxConnectors({ records, canEdit, onEdit, editOnClick = false, primary, columnTools, ownColumns = [], onEdited, removeColumn, wireDiameter, chips }: {
+  /** Чипы-отборы страницы после своих («Архив · N»). */
+  chips?: ReactNode;
   records: TechOperationRecord[];
   canEdit: boolean;
   onEdit: (record: TechOperationRecord) => void;
@@ -288,6 +290,7 @@ export function CoaxConnectors({ records, canEdit, onEdit, editOnClick = false, 
         sortHint="серия, затем Ø кабеля и артикул"
         primary={primary}
         columnTools={columnTools}
+        chips={chips}
       />
     </div>
     {selected && <CoaxCard

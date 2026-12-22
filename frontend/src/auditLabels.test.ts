@@ -252,3 +252,13 @@ it("reads the return of box-reject rework and a replaced box-reject decision wit
     "брак №: Б-000012-3 · коробка: 730К.1·КБ1·221226·М01·2 · задание: ПЗ-0007 · номера: FRX.730К.1.КБ1.4 · штук: 1 · "
     + "монтажник: Иванов · сдано: 22.12.2026 10:00 · причина: Сдал не те штуки");
 });
+
+it("«В архив» of a base record names the table in Russian, the record and the reason", () => {
+  expect(auditDetails({ record_id: "a1b2c3d4-0000-0000-0000-000000000001", tab: "prov", display_text: "ПВАМ 0,50 синий", reason: "дубль" },
+    "references.record_archived")).toBe("таблица: Монтажные провода · запись: ПВАМ 0,50 синий · причина: дубль");
+  // загрузка назвала архивные строки, которые записала вместе со своими
+  expect(auditDetails({ archived_rows: ["S-111F · RG-8", "ПВАМ 0,50 · синий"] }, "references.table_imported"))
+    .toBe("строки в архиве: S-111F · RG-8, ПВАМ 0,50 · синий");
+  expect(auditDetails({ tab: "ter", display_text: "SXH-001T", reason: "нужна", brought_up_to_date: ["terStep"] }, "references.record_restored"))
+    .toBe("таблица: Терминалы · запись: SXH-001T · причина: нужна · обновлено из действующей строки: Шаг");
+});
