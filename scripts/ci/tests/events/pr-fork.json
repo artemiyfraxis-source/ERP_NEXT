@@ -1,0 +1,20 @@
+{
+  "action": "opened",
+  "repository": {
+    "full_name": "example-org/app"
+  },
+  "pull_request": {
+    "number": 8,
+    "head": {
+      "ref": "main",
+      "repo": {
+        "full_name": "stranger/app"
+      }
+    },
+    "base": {
+      "repo": {
+        "full_name": "example-org/app"
+      }
+    }
+  }
+}

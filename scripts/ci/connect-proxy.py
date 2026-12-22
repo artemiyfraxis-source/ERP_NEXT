@@ -10,7 +10,11 @@ STALL_RETRANSMITS retransmissions of unacknowledged data pile up (a few seconds)
 retries at once instead of waiting for its 100 s timeout. An idle long-poll has nothing unacknowledged and is left
 alone. One log line per request: host, port, attempts used, connect time, result — never payloads.
 
-  python3 connect-proxy.py [--listen 127.0.0.1] [--port 18431]
+Only to the public internet: ports 443 and 80 only; every address the name resolves to is checked (private, loopback,
+link-local, shared/CGNAT 100.64.0.0/10, multicast, unspecified, reserved → refused) and the connect goes to exactly the
+address that was checked — no second resolution (DNS rebinding). At most MAX_CLIENTS tunnels at once.
+
+  python3 -I connect-proxy.py --port <port> [--listen 127.0.0.1]
 
 Serves HTTP CONNECT (https_proxy) and plain absolute-URI HTTP requests (http_proxy). Listens on loopback only.
 """
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import socket
 import struct
 import sys
@@ -30,6 +35,55 @@ HEADER_LIMIT = 64 * 1024
 IDLE_TIMEOUT = 15 * 60  # the runner long-polls; a silent tunnel is closed only after this long
 STALL_RETRANSMITS = 4  # consecutive RTO retransmissions (~3 s at the usual RTO) with data unacknowledged
 TCP_INFO = getattr(socket, "TCP_INFO", 11)
+ALLOWED_PORTS = frozenset({80, 443})
+MAX_CLIENTS = 512
+SHARED = ipaddress.ip_network("100.64.0.0/10")
+
+
+class Refused(Exception):
+    """The target is not on the public internet or not on an allowed port."""
+
+
+def parse_target(method: str, uri: str) -> tuple[str, int, bool]:
+    """(host, port, is_connect) of a proxy request line; ValueError for anything else."""
+    if method.upper() == "CONNECT":
+        host, sep, port_text = uri.rpartition(":")
+        if not sep or not port_text.isdigit():
+            raise ValueError("CONNECT needs host:port")
+        return host.strip("[]").lower(), int(port_text), True
+    if not uri.startswith("http://"):
+        raise ValueError("only CONNECT and absolute http:// URIs")
+    authority = uri[len("http://"):].split("/", 1)[0]
+    host, sep, port_text = authority.rpartition(":") if authority.count(":") == 1 else (authority, "", "")
+    if sep and not port_text.isdigit():
+        raise ValueError("bad port")
+    return host.strip("[]").lower(), int(port_text) if sep else 80, False
+
+
+def public_address(address: str) -> bool:
+    """True only for a globally routable unicast address."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.version == 4 and ip in SHARED:
+        return False
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified
+                or ip.is_reserved or not ip.is_global)
+
+
+def vet(port: int, addresses: list[str]) -> list[str]:
+    """The addresses to connect to, or Refused: wrong port, or ANY resolved address is not public."""
+    if port not in ALLOWED_PORTS:
+        raise Refused(f"port {port}")
+    if not addresses:
+        raise Refused("no address")
+    for address in addresses:
+        if not public_address(address):
+            raise Refused(f"address {address}")
+    return addresses
 
 
 def log(message: str) -> None:
@@ -37,11 +91,11 @@ def log(message: str) -> None:
 
 
 async def open_upstream(host: str, port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, int]:
+    if port not in ALLOWED_PORTS:
+        raise Refused(f"port {port}")
     loop = asyncio.get_running_loop()
     infos = await loop.getaddrinfo(host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
-    addresses = list(dict.fromkeys(info[4][0] for info in infos))
-    if not addresses:
-        raise OSError(f"no address for {host}")
+    addresses = vet(port, list(dict.fromkeys(info[4][0] for info in infos)))
     last: BaseException | None = None
     for attempt in range(1, ATTEMPTS + 1):
         address = addresses[(attempt - 1) % len(addresses)]
@@ -112,20 +166,18 @@ async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.Str
             raise ValueError("header too large")
         request_line, _, rest = head.partition(b"\r\n")
         method, uri, version = request_line.decode("latin-1").split(" ", 2)
-        if method.upper() == "CONNECT":
-            host, _, port_text = uri.rpartition(":")
-            host, port = host.strip("[]"), int(port_text)
-            forward = b""
-        else:  # plain http: GET http://host[:port]/path HTTP/1.1
-            if not uri.startswith("http://"):
-                raise ValueError("only CONNECT and absolute http:// URIs")
-            authority, _, path = uri[len("http://"):].partition("/")
-            host, _, port_text = authority.partition(":")
-            port = int(port_text or 80)
-            forward = f"{method} /{path} {version}\r\n".encode("latin-1") + rest
+        host, port, is_connect = parse_target(method, uri)
+        forward = b"" if is_connect else (
+            f"{method} /{uri[len('http://'):].partition('/')[2]} {version}\r\n".encode("latin-1") + rest)
         target = f"{host}:{port}"
         try:
             up_reader, up_writer, attempts = await open_upstream(host, port)
+        except Refused as error:
+            log(f"{method} {target} REFUSED {error}")
+            client_writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await client_writer.drain()
+            client_writer.close()
+            return
         except OSError as error:
             log(f"{method} {target} FAIL {error} {time.monotonic() - started:.1f}s")
             client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -148,11 +200,22 @@ async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.Str
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--listen", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=18431)
+    parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args()
     if args.listen not in ("127.0.0.1", "::1", "localhost"):
         sys.exit("loopback only")
-    server = await asyncio.start_server(handle, args.listen, args.port, limit=HEADER_LIMIT, backlog=512)
+    slots = asyncio.Semaphore(MAX_CLIENTS)
+
+    async def limited(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if slots.locked():
+            log(f"BUSY: {MAX_CLIENTS} tunnels open, refused")
+            writer.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            writer.close()
+            return
+        async with slots:
+            await handle(reader, writer)
+
+    server = await asyncio.start_server(limited, args.listen, args.port, limit=HEADER_LIMIT, backlog=512)
     log(f"listening on {args.listen}:{args.port}, connect {CONNECT_TIMEOUT}s x {ATTEMPTS}")
     async with server:
         await server.serve_forever()

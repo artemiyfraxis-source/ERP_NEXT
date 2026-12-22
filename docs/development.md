@@ -25,9 +25,8 @@
 `.github/workflows/check.yml` — 17 job'ов (backend ×10, frontend ×3, сборка, `migrations-pg`, `restore-drill`, итоговый
 `check`); имена job'ов читает `scripts/ops/pr-gate.sh`. Где они идут, решает переменная репозитория `CI_RUNNER`:
 
-- не задана — облачные исполнители GitHub (`ubuntu-latest`, `restore-drill` — `ubuntu-24.04`), как раньше;
-- `erp-ci` — свои исполнители (метка `erp-ci`) в отдельной учётной записи без sudo и без доступа к цеху и
-  production: Linux, rootless Docker для контейнеров PostgreSQL.
+- не задана (или любое значение, кроме `erp-ci`) — облачные исполнители GitHub, как раньше;
+- `erp-ci` — свои исполнители (метка `erp-ci`).
 
 ```bash
 gh variable set CI_RUNNER --body erp-ci   # на свои исполнители
@@ -36,29 +35,28 @@ gh variable delete CI_RUNNER              # назад на GitHub — сраз�
 
 `gh variable delete CI_RUNNER` — тот же рубильник, если сервер цеха начал отвечать медленнее под проверками.
 Ручной запуск на выбранных исполнителях: `gh workflow run check.yml --ref <ветка> -f runner=erp-ci` (или
-`-f runner=github`).
+`-f runner=github`). Если job упал не из-за кода (сеть, исполнитель) — перезапустить только упавшие:
+`gh run rerun <id> --failed`.
 
-PR из чужого форка всегда идёт на облачные исполнители, что бы ни стояло в переменной; секретов `check.yml` не
-использует. `update-server.yml` (выкладка на сервер) и `google-access.yml` (ключ Google) остаются только на облачных.
+Чужой код на свои исполнители не попадает так: `runs-on` для PR из форка выбирает GitHub, но форк запускает СВОЙ
+файл workflow — поэтому GitHub требует одобрения запусков от внешних авторов, а перед каждым job'ом исполнитель
+сам проверяет событие (`scripts/ci/check-event.py`: только этот репозиторий, только разрешённые авторы и
+`push` / `workflow_dispatch` / `pull_request` из этого же репозитория; остальное — job падает до первого шага).
+Секретов `check.yml` не использует; `update-server.yml` и `google-access.yml` идут только на облачных.
 
-Подготовка исполнителя (новый или пересобранный): `scripts/ci/prepare-runner.sh` — идемпотентно, без root. Ставит
-Python 3.12 и Node 22 туда, где их ищут `setup-python`/`setup-node` (своей сборки Python под эту версию Ubuntu у
-GitHub нет), shellcheck и клиент PostgreSQL 16 для `restore-drill`, у каждого исполнителя — свой `TMPDIR` и свой
-каталог пакетов pip (общий Python только на чтение), `ERP_TEST_WORKERS`, хук перед каждым job'ом (чистит их и
-зависшие контейнеры) и еженедельную чистку Docker, кешей pip/npm и логов. Ещё — локальный прокси
-`scripts/ci/connect-proxy.py` (служба `erp-ci-proxy`, только 127.0.0.1): путь провайдера к адресам GitHub Actions в
-Azure теряет часть TCP-соединений целиком, исполнитель без прокси ждал бы 100 с, а job мог быть отменён до старта;
-прокси повторяет соединение через 2 с. Исполнители и шаги job'ов ходят через него (`https_proxy` в `.env`).
+Подготовка исполнителя: `scripts/ci/install-ci-root.sh` (часть root: проверенное дерево инструментов, хук и
+прокси — только на чтение для учётки CI; рабочий и временный каталоги ограниченного размера), затем
+`scripts/ci/prepare-runner.sh` от учётки CI, затем `scripts/ci/fence-check.sh` — проверка ограждения. Порядок и
+аргументы — в шапках скриптов.
 
-```bash
-tar -C scripts/ci -c . | ssh <учётка CI> 'mkdir -p ~/ci/src && tar -C ~/ci/src -x && bash ~/ci/src/prepare-runner.sh --restart'
-```
+Остаточный риск: каталог раннера, его `.env` и пользовательские юниты принадлежат учётке CI (иначе раннер не
+работает) — job, который всё же запустился, может их изменить для следующих job'ов. Защита — одобрение запусков,
+проверка события перед job'ом и путь к хуку из файла root; полностью закрывают только одноразовые (`--ephemeral`)
+исполнители.
 
-Если job всё же упал не из-за кода (сеть, исполнитель) — перезапустить только упавшие: `gh run rerun <id> --failed`.
-
-Изоляция: PostgreSQL в `services:` публикует 5432 на случайный порт loopback (адрес job берёт из
+Изоляция job'ов: PostgreSQL в `services:` публикует 5432 на случайный порт loopback (адрес job берёт из
 `job.services.postgres.ports`), данные — в tmpfs; каждый PostgreSQL-тест создаёт свою схему; рабочую копию чистит
-`actions/checkout`.
+`actions/checkout`; у каждого исполнителя свои временный каталог, пакеты pip и кеши.
 
 ## Из прежнего README
 

@@ -29,8 +29,10 @@ concurrency:
 # Where the jobs run: repository variable CI_RUNNER (docs/development.md, «Проверка PR»), for a manual run the input
 # `runner` first. Unset (or anything but `erp-ci`) — GitHub-hosted runners, each job its own image as before
 # (restore-drill needs ubuntu-24.04: 26.04 has no postgresql-client-16). `erp-ci` — our own runners (label erp-ci,
-# prepared by scripts/ci/prepare-runner.sh); deleting the variable switches back at once, without a PR — also the
-# switch when the shop server slows down under CI. A pull request from a fork never reaches our runners, whatever the variable says.
+# prepared by scripts/ci/); deleting the variable switches back at once, without a PR — also the switch when the shop
+# server slows down under CI. A fork PR's `runs-on` below falls back to GitHub, but a fork runs its OWN workflow file:
+# what keeps fork code off our runners is GitHub's approval of runs from outside contributors plus the job gate on the
+# runner (scripts/ci/check-event.py: this repository, allowed actors only — anything else fails before any step).
 # PostgreSQL service containers publish 5432 on a random loopback port (job.services.postgres.ports): several jobs share
 # one own runner host, so a fixed host port would collide.
 
@@ -69,6 +71,10 @@ jobs:
       - name: Architecture tests
         if: matrix.shard == 1
         run: npm test
+      # The own runners' job gate and proxy rules (scripts/ci/tests, fixture events): standard library only.
+      - name: CI runner scripts
+        if: matrix.shard == 1
+        run: python -m unittest discover -s scripts/ci/tests
       - name: Backend tests (shard ${{ matrix.shard }}/10)
         env:
           ERP_TEST_SHARD: ${{ matrix.shard }}/10
@@ -163,7 +169,7 @@ jobs:
         ports:
           - 127.0.0.1::5432
         options: >-
-          --tmpfs /var/lib/postgresql/data
+          --tmpfs /var/lib/postgresql/data:size=2g
           --health-cmd "pg_isready -U erp -d erp"
           --health-interval 5s
           --health-timeout 5s
@@ -269,7 +275,7 @@ jobs:
         ports:
           - 127.0.0.1::5432
         options: >-
-          --tmpfs /var/lib/postgresql/data
+          --tmpfs /var/lib/postgresql/data:size=2g
           --health-cmd "pg_isready -U erp -d postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -292,7 +298,7 @@ jobs:
         env:
           PGPORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
-          # The own runner has the PostgreSQL 16 client on PATH already (scripts/ci/prepare-runner.sh, no sudo there).
+          # The own runner has the PostgreSQL 16 client on PATH already (scripts/ci/install-ci-root.sh).
           if [ "${{ runner.environment }}" = github-hosted ]; then
             sudo apt-get update
             sudo apt-get install -y postgresql-client-16

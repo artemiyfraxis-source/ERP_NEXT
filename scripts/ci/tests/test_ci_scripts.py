@@ -1,0 +1,122 @@
+"""Tests of the own-runner scripts: the job gate (check-event.py, also end to end with fixture events) and the proxy's
+allow/deny rules (connect-proxy.py). Standard library only:  python -m unittest discover -s scripts/ci/tests"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CI = HERE.parent
+EVENTS = HERE / "events"
+REPO = "example-org/app"
+ALLOWED = {"alice", "bob"}
+
+
+def load(name: str, file: str):
+    spec = importlib.util.spec_from_file_location(name, CI / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+gate = load("check_event", "check-event.py")
+proxy = load("connect_proxy", "connect-proxy.py")
+
+
+class JobGate(unittest.TestCase):
+    def run_gate(self, event_name: str, fixture: str, actor: str = "alice", triggering: str | None = None,
+                 repository: str = REPO) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as etc:
+            Path(etc, "repository").write_text(REPO + "\n", encoding="utf-8")
+            Path(etc, "allowed-actors").write_text("# developers\nalice\nbob\n", encoding="utf-8")
+            env = {
+                "PATH": os.environ.get("PATH", ""), "GITHUB_EVENT_NAME": event_name, "GITHUB_REPOSITORY": repository,
+                "GITHUB_ACTOR": actor, "GITHUB_TRIGGERING_ACTOR": triggering or actor,
+                "GITHUB_EVENT_PATH": str(EVENTS / fixture),
+            }
+            done = subprocess.run([sys.executable, "-I", str(CI / "check-event.py"), etc], env=env,
+                                  capture_output=True, text=True, encoding="utf-8")
+            return done.returncode, done.stdout
+
+    def test_same_repository_pull_request_by_a_developer_runs(self):
+        self.assertEqual(self.run_gate("pull_request", "pr-same-repo.json")[0], 0)
+
+    def test_fork_pull_request_is_refused(self):
+        code, out = self.run_gate("pull_request", "pr-fork.json")
+        self.assertEqual(code, 1)
+        self.assertIn("another repository", out)
+
+    def test_pull_request_from_a_deleted_fork_is_refused(self):
+        self.assertEqual(self.run_gate("pull_request", "pr-deleted-fork.json")[0], 1)
+
+    def test_push_and_manual_run_by_a_developer_run(self):
+        self.assertEqual(self.run_gate("push", "push-main.json", actor="bob")[0], 0)
+        self.assertEqual(self.run_gate("workflow_dispatch", "dispatch.json")[0], 0)
+
+    def test_push_by_someone_else_is_refused(self):
+        code, out = self.run_gate("push", "push-main.json", actor="mallory")
+        self.assertEqual(code, 1)
+        self.assertIn("mallory", out)
+
+    def test_rerun_triggered_by_someone_else_is_refused(self):
+        self.assertEqual(self.run_gate("pull_request", "pr-same-repo.json", triggering="mallory")[0], 1)
+
+    def test_pull_request_target_and_workflow_run_are_refused_outright(self):
+        self.assertEqual(self.run_gate("pull_request_target", "pr-same-repo.json")[0], 1)
+        self.assertEqual(self.run_gate("workflow_run", "push-main.json")[0], 1)
+
+    def test_other_repository_is_refused(self):
+        self.assertEqual(self.run_gate("push", "push-main.json", repository="stranger/app")[0], 1)
+        self.assertEqual(self.run_gate("push", "other-repo.json")[0], 1)
+
+    def test_garbage_and_missing_event_are_refused(self):
+        self.assertEqual(self.run_gate("push", "garbage.json")[0], 1)
+        self.assertEqual(self.run_gate("push", "list.json")[0], 1)
+        self.assertEqual(self.run_gate("push", "no-such-file.json")[0], 1)
+
+    def test_empty_allow_list_or_repository_refuses_everyone(self):
+        self.assertFalse(gate.decide("push", {"repository": {"full_name": REPO}}, REPO, "alice", "alice", REPO, set())[0])
+        self.assertFalse(gate.decide("push", {"repository": {"full_name": REPO}}, REPO, "alice", "alice", "", ALLOWED)[0])
+
+
+class ProxyRules(unittest.TestCase):
+    def test_public_addresses_only(self):
+        for address in ("140.82.121.4", "20.85.130.105", "185.199.108.133", "2606:4700::6810:84e5"):
+            self.assertTrue(proxy.public_address(address), address)
+        for address in ("127.0.0.1", "10.0.0.1", "172.17.0.1", "192.168.1.10", "100.64.0.1", "100.127.255.254",
+                        "169.254.169.254", "0.0.0.0", "224.0.0.1", "240.0.0.1", "255.255.255.255", "::1", "::",
+                        "fe80::1", "fd7a:115c:a1e0::1", "::ffff:127.0.0.1", "::ffff:10.1.2.3", "not-an-ip"):
+            self.assertFalse(proxy.public_address(address), address)
+
+    def test_ports_80_and_443_only(self):
+        self.assertEqual(proxy.vet(443, ["140.82.121.4"]), ["140.82.121.4"])
+        self.assertEqual(proxy.vet(80, ["140.82.121.4"]), ["140.82.121.4"])
+        for port in (22, 5432, 8021, 8443, 18431):
+            with self.assertRaises(proxy.Refused):
+                proxy.vet(port, ["140.82.121.4"])
+
+    def test_one_private_answer_refuses_the_whole_name(self):
+        with self.assertRaises(proxy.Refused):
+            proxy.vet(443, ["140.82.121.4", "127.0.0.1"])
+        with self.assertRaises(proxy.Refused):
+            proxy.vet(443, [])
+
+    def test_request_targets(self):
+        self.assertEqual(proxy.parse_target("CONNECT", "api.github.com:443"), ("api.github.com", 443, True))
+        self.assertEqual(proxy.parse_target("CONNECT", "[::1]:443"), ("::1", 443, True))
+        self.assertEqual(proxy.parse_target("GET", "http://example.com/a/b"), ("example.com", 80, False))
+        self.assertEqual(proxy.parse_target("GET", "http://example.com:8080/"), ("example.com", 8080, False))
+        for method, uri in (("CONNECT", "api.github.com"), ("CONNECT", "host:abc"), ("GET", "/relative"),
+                            ("GET", "https://example.com/")):
+            with self.assertRaises(ValueError):
+                proxy.parse_target(method, uri)
+
+
+if __name__ == "__main__":
+    unittest.main()
