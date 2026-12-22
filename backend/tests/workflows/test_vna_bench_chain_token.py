@@ -231,8 +231,9 @@ def test_a_lost_sweep_is_repeated_only_with_the_chain_on_the_screen(env):  # noq
 def test_the_reading_before_a_repeat_does_not_hide_the_chain_of_the_lost_sweep(env):  # noqa: F811
     """«Повторить» reads the device first; that reading gets no answer either. The second «Повторить» runs the same sweep:
     the chain is compared again, though the step the session stands on has none."""
+    straight(env)
     calibrate(env)
-    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    fixture = card(env, "СИ.061", (port(), port(male=False)), data=network(profile_points(env), 1.0))
     direct = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     chained = {**direct, "right": [dict(instrument_id=str(fixture))]}
     token, other = shown(env, chained)["chain_token"], shown(env, direct)["chain_token"]
