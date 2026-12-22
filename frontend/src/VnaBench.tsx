@@ -1210,7 +1210,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const finalShown = Boolean(verdict?.final) && !running && !decisionNeeded && !confirmationNeeded && target !== null && !kitMode
     && (action.kind === "measure" || action.kind === "record");
   const passportReady = Boolean(verdict?.final) && target !== null && target.kind !== "instrument"
-    && (target.kind === "assembly" || verdict?.code !== "border") && !verdict?.confirmation_needed
+    && (target.kind === "assembly" ? overview?.task.id === target.task_id && overview.serials.some((serial) => serial.position === target.position && serial.passport_available)
+      : verdict?.code !== "border") && !verdict?.confirmation_needed
     // Своя сборка: паспорт только годной (замер или решение контролёра «годно»), владелец 17.12.2026.
     && (target.kind !== "adhoc" || (verdict?.code === "pass" && !verdict.loss_fail));
   async function decide(decision: "accept" | "reject") {
@@ -1288,7 +1289,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     return null;
   }
   const allMeasured = overview && target?.kind === "assembly" && overview.task.id === target.task_id
-    && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest);
+    && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest && !serial.vswr_gap);
   function primary(): ReactNode {
     if (!canEdit) return <p className="muted-text">Управлять ВАЦ может сотрудник ОТК с правом правки.</p>;
     if (confirmationNeeded) return <form className="vna-confirm" onSubmit={(event) => { event.preventDefault(); void confirmPass(); }}>
@@ -1370,8 +1371,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     return <div className="vna-outcome-next">{buttons.map((node, index) => node ? <span key={index} className="vna-outcome-slot">{node}</span> : null)}
       {links.length > 0 && <div className="vna-outcome-links">{links}</div>}</div>;
   }
-  const serialLatest = overview && target?.kind === "assembly" && overview.task.id === target.task_id
-    ? overview.serials.find((serial) => serial.position === target.position)?.latest ?? null : null;
+  const ownSerial = overview && target?.kind === "assembly" && overview.task.id === target.task_id
+    ? overview.serials.find((serial) => serial.position === target.position) : undefined;
+  const serialLatest = ownSerial?.latest ?? null;
   /** Поле итога: ждёт замера / замер / ГОДЕН · НЕ ГОДЕН крупно, с худшим КСВН, частотой, нормой и погрешностью. */
   function outcome(): ReactNode {
     if (running) return <div className="vna-outcome-card" role="status"><strong className="vna-outcome-wait">Замер…</strong>
@@ -1381,7 +1383,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       {serialLatest && <p className="num">Прошлый замер: <b>{latestVerdict(serialLatest).word}</b>
         {serialLatest.max_vswr != null ? `, КСВН ${vswr(serialLatest.max_vswr)}` : ""}
         {serialLatest.max_vswr_mhz != null ? ` на ${formatNumber(serialLatest.max_vswr_mhz, { digits: 0 })} МГц` : ""}
-        {serialLatest.measured_at ? ` · ${formatMoment(serialLatest.measured_at)}` : ""}</p>}</div>;
+        {serialLatest.measured_at ? ` · ${formatMoment(serialLatest.measured_at)}` : ""}
+        {ownSerial?.vswr_gap && <span className="tone-warn"> · {ownSerial.vswr_gap}</span>}</p>}</div>;
     const big = verdict?.confirmation_needed ? { word: "ЖДЁТ КОНТРОЛЁРА", tone: "warn" }
       : verdict ? verdictBig(verdict, item.target.kind === "instrument") : null;
     return <div className="vna-outcome-card" data-tone={big?.tone ?? (item.refusal ? "danger" : undefined)}>

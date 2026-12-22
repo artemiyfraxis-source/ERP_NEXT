@@ -24,8 +24,8 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.infrastructure import (
-    ProductionArchiveItemRow, ProductionBoxRow, ProductionInstrumentRow, ProductionQcReviewCheckRow,
-    ProductionQcReviewRow, ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow,
+    ProductionArchiveItemRow, ProductionBoxRow, ProductionInstrumentRow, ProductionQcRejectedPieceRow,
+    ProductionQcReviewCheckRow, ProductionQcReviewRow, ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow,
     SqlAlchemyProductionReadUnitOfWork,
 )
 from app.modules.production.passport_documents import ProductionPassportDocumentRow
@@ -59,7 +59,8 @@ def registry_tables():
     """Every table the registry reads, with the closure over their foreign keys."""
     rows = (ProductionSerialRow, ProductionTaskRow, ProductionQcReviewRow, ProductionQcReviewCheckRow,
             ProductionVswrMeasurementRow, ProductionPassportDocumentRow, ProductionBoxRow, FinishedGoodRow,
-            FinishedGoodMoveRow, ProductionArchiveItemRow)
+            FinishedGoodMoveRow, ProductionArchiveItemRow,
+            ProductionQcRejectedPieceRow)   # замер до доработки по браку коробки не в счёт (`box_marks`)
     tables = {table.name: table for table in _closure([row.__table__ for row in rows])}
     # selectin children of the measurement row (loaded with the ORM entity).
     for name in ("production_vswr_traces", "production_vswr_files"):

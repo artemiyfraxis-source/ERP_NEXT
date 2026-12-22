@@ -55,6 +55,7 @@ from app.workflows.item_names import ReferenceNames, StockNames, reference_recor
 from app.modules.production.domain import ProductionStatus, ProductionTask, ProductionValidationError
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.production.qc_pieces import BoxJournal
 from app.modules.production.traceability import ProductionBox
 from app.modules.production.plan import (
     kit_stage_key,
@@ -960,6 +961,8 @@ class KitsetFacts:
     # Production boxes and the ids of the boxes ОТК inspected: the ladder's «Готово» / «ОТК» stages.
     boxes: tuple[ProductionBox, ...] = ()
     inspected: frozenset[UUID] = frozenset()
+    # Брак коробки ОТК (`qc_pieces.BoxJournal`): коробки R / C и должное по браку — для штук «Готово» / «ОТК».
+    box_journal: BoxJournal = BoxJournal()
     # Ids of the tasks with a work session: the ladder's «В работе».
     worked: frozenset[UUID] = frozenset()
     # КБ runs (kit_stage_key → pieces, `issued_runs`): «Готово» / «ОТК» only once the whole run is made.
@@ -968,15 +971,17 @@ class KitsetFacts:
     kitsets: tuple[Kitset, ...] = ()
 
 
-def _qc_facts(uow, tasks=()) -> tuple[tuple[ProductionBox, ...], frozenset[UUID], frozenset[UUID]]:
-    """Boxes, ОТК-inspected box ids and ids of ``tasks`` someone worked on (the ladder's «В работе») through the
-    production unit of work; a store without them reads empty."""
+def _qc_facts(uow, tasks=()) -> tuple[tuple[ProductionBox, ...], frozenset[UUID], frozenset[UUID], BoxJournal]:
+    """Boxes, ОТК-inspected box ids, ids of ``tasks`` someone worked on (the ladder's «В работе») and the box-reject
+    journal's boxes (`qc_pieces.BoxJournal`) through the production unit of work; a store without them reads empty."""
     boxes, qc = getattr(uow, "boxes", None), getattr(uow, "qc", None)
     worked_of = getattr(getattr(uow, "production", None), "worked", None)
     worked = frozenset(worked_of([task.id for task in tasks])) if callable(worked_of) and tasks else frozenset()
     if boxes is None or qc is None:
-        return (), frozenset(), worked
-    return tuple(boxes.list(limit=100_000)), frozenset(qc.inspected_box_ids()), worked
+        return (), frozenset(), worked, BoxJournal()
+    inspected = frozenset(qc.inspected_box_ids())
+    # Журнал брака коробки пишет только приёмка ОТК: нет проверок — читать нечего.
+    return tuple(boxes.list(limit=100_000)), inspected, worked, qc.box_journal() if inspected else BoxJournal()
 
 
 def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) -> KitsetFacts:
@@ -991,7 +996,8 @@ def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) ->
         listed = tuple(uow.production.list(limit=10_000))
         return listed, tuple(uow.plan_events.list_with_latest_progress()), tuple(uow.plan_projects.list()), _qc_facts(uow, listed)
 
-    tasks, events, projects, (boxes, inspected, worked) = read(production, read_production, ((), (), (), ((), frozenset(), frozenset())))
+    tasks, events, projects, (boxes, inspected, worked, box_journal) = read(
+        production, read_production, ((), (), (), ((), frozenset(), frozenset(), BoxJournal())))
     cards, kitsets = read(techcards, lambda uow: (
         tuple(uow.techcards.list()), tuple(uow.kitsets.list()) if hasattr(uow, "kitsets") else (),
     ), ((), ()))
@@ -1004,6 +1010,7 @@ def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) ->
         projects=projects,
         boxes=boxes,
         inspected=inspected,
+        box_journal=box_journal,
         worked=worked,
         runs=issued_runs(cards, kitsets),
         kitsets=kitsets,
@@ -1033,10 +1040,11 @@ def project_kitset_facts(kitset: Kitset, techcards, production=None, fulfillment
         boxes = tuple(uow.boxes.for_tasks(ids)) if ids else ()
         own = {box.id for box in boxes}
         inspected = frozenset(box_id for box_id in uow.qc.inspected_box_ids() if box_id in own) if own else frozenset()
-        return tasks, events, projects, boxes, inspected, worked
+        box_journal = uow.qc.box_journal() if own else BoxJournal()
+        return tasks, events, projects, boxes, inspected, worked, box_journal
 
-    tasks, events, projects, boxes, inspected, worked = read(
-        production, read_production, ((), (), (), (), frozenset(), frozenset()),
+    tasks, events, projects, boxes, inspected, worked, box_journal = read(
+        production, read_production, ((), (), (), (), frozenset(), frozenset(), BoxJournal()),
     )
     cards = read(techcards, lambda uow: tuple(uow.techcards.for_project(project)))
     return KitsetFacts(
@@ -1048,6 +1056,7 @@ def project_kitset_facts(kitset: Kitset, techcards, production=None, fulfillment
         projects=projects,
         boxes=boxes,
         inspected=inspected,
+        box_journal=box_journal,
         worked=worked,
         runs=issued_runs(cards, (kitset,)),
         kitsets=(kitset,),
@@ -1061,6 +1070,7 @@ def _stage_marks(facts: KitsetFacts, events: Iterable[PlanEvent]):
     stage_facts, marks = kit_stage_facts(
         cards=facts.cards, tasks=facts.tasks, fulfillment=facts.fulfillment, goods=facts.goods, marks=raw,
         boxes=facts.boxes, inspected=facts.inspected, worked=facts.worked, runs=facts.runs,
+        box_journal=facts.box_journal,
     )
     marks = {key: replace(mark, skipped=raw[key].skipped) if key in raw else mark for key, mark in marks.items()}
     return stage_facts, marks
