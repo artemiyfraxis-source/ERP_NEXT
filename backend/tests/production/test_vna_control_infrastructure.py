@@ -103,7 +103,7 @@ class Stand:
     def card(self, number: str, parent: UUID | None = None, **changes) -> UUID:
         return self.add(ProductionInstrumentRow(**{**dict(
             id=uuid4(), version=1, inventory_number=number, name="Переход коаксиальный ADP1A", instrument_type="Оснастка",
-            kind="Принадлежность", status="Действует", parent_id=parent, serial_number=f"N8B-{number}"), **changes}))
+            kind="Принадлежность", status="Действует", parent_id=parent, serial_number=f"A-{number}"), **changes}))
 
     def connectors(self, card: UUID, *ends, role="adapter", **changes) -> UUID:
         RfRepository(self.session).save(card, RfDetails(tuple(
@@ -118,7 +118,7 @@ class Stand:
     def session_row(self, vna: UUID | None = None) -> UUID:
         return self.add(VnaSessionRow(
             id=uuid4(), state="recorded", version=1, step=0, operator_id=self.actor.id, machine_id="pc-1",
-            instrument_id=vna or self.vna, instrument_serial="26030095", purpose="bench", snapshot={}, steps=[],
+            instrument_id=vna or self.vna, instrument_serial="10000001", purpose="bench", snapshot={}, steps=[],
             created_at=NOW, updated_at=NOW))
 
     def check(self, kind: str, *, passed: bool = True, at: datetime = NOW, vna: UUID | None = None, **changes) -> UUID:

@@ -11,7 +11,7 @@ from app.modules.production.vna_control_standard import Plane, eligibility_probl
 from app.modules.production.vna_port_adapters import port_adapter_sides
 
 NOW = datetime(2026, 12, 22, 12, tzinfo=UTC)
-CARD = dict(quantity=1, serial_number="N8B140", status="Действует", used=12, resource=3000)
+CARD = dict(quantity=1, serial_number="A-004", status="Действует", used=12, resource=3000)
 
 
 def port(series="3.5mm", male=False):

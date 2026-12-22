@@ -207,7 +207,7 @@ def bench(request, tmp_path_factory):
             ids["other_file"] = stand.file(connection, "@other")
             ids["session"] = stand.insert(
                 connection, "production_vna_sessions", state="recorded", version=1, step=0, operator_id="@user",
-                machine_id="pc-1", instrument_id="@vna", instrument_serial="26030095", purpose="bench", snapshot={},
+                machine_id="pc-1", instrument_id="@vna", instrument_serial="10000001", purpose="bench", snapshot={},
                 steps=[], created_at=AT, updated_at=AT)
             for name, kind, vna, passed in (
                     ("calibration", "session", "@vna", True), ("calibration_failed", "session", "@vna", False),
