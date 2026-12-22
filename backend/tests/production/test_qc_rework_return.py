@@ -1,0 +1,602 @@
+"""Возврат доработки брака коробки ОТК (план «ОТК: возврат доработки по коробке», шаг T2, `qc_pieces.py`): «Доработка»
+выдаёт штуки монтажнику, «Сдать после доработки» по номерам — коробка R без сдач, ОТК принимает её как любую коробку,
+«Использовать как есть» — новая коробка C, «Исправить решение» — только для штук в созданном решением состоянии.
+Каждый счёт доски, карточки проекта и карточки задания до выдачи в доработку и после повторной приёмки — тот же,
+кроме деления брак / принято."""
+
+from datetime import timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import func, select
+
+from app.main import app
+from app.modules.production.execution import _made
+from app.modules.production.infrastructure import (
+    ProductionBoxRow,
+    ProductionOutputRow,
+    ProductionQcDecisionRow,
+    ProductionQcInspectionRow,
+    ProductionQcRejectedPieceRow,
+    ProductionSerialRow,
+)
+from app.modules.production.qc_pieces import (
+    CLOSED_REFUSALS,
+    SCRAPPED_BY_BOX,
+    PieceOutcome,
+    RejectedPiece,
+    box_reject_refusal,
+)
+from app.shared.clock import moscow_now
+from app.shared.persistence import AuditEventRow, OutboxMessageRow
+from tests.production.test_api import production_api  # noqa: F401
+from tests.production.test_qc_board_projects import _kb, _project, _task, file_api  # noqa: F401
+from tests.production.test_qc_items import _board, _hand
+from tests.workflows.test_coax_vswr_api import GOOD, NOW, _as, _body, _both, _instrument
+
+MASTER = {"production": "edit", "myops": "edit", "quality": "edit"}
+QUALITY = {"quality": "edit", "production": "edit"}
+LENGTH = "4.1.1 Длина провода"      # критический по СТО — «как есть» нельзя
+MINOR = "4.6.16 Маркировка"           # малозначительный по СТО — «как есть» можно
+
+
+def _at(minutes: int) -> None:
+    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(minutes=minutes)
+
+
+def _final(task) -> UUID:
+    with app.state.production_uow_factory() as uow:
+        return uow.production.get(UUID(task["id"])).final_operation.id
+
+
+def _made_box(client, task, quantity) -> dict:
+    """Коробка B со сдачей (строки `production_outputs`): ввод готовых мастером на финальной операции."""
+    _as(MASTER, name="Мастер")
+    response = client.post(f"/api/production/tasks/{task['id']}/operations/{_final(task)}/manual-output",
+                           json={"good_quantity": quantity, "fill_inputs": True})
+    assert response.status_code == 200, response.text
+    return response.json()["box"]
+
+
+def _qc(client, box_id, version, accepted, rejected, character=LENGTH):
+    _as(QUALITY)
+    return client.post(f"/api/production/boxes/{box_id}/qc", json={
+        "version": version, "accepted": accepted, "rejected": rejected,
+        "defect_character": character if rejected else "", "defect_description": "короче на 5 мм" if rejected else "",
+        "instrument_ids": []})
+
+
+def _reject(client, task, accepted, rejected, character=LENGTH, minutes=0) -> str:
+    box = _hand(task, accepted + rejected, minutes=minutes)
+    response = _qc(client, box.id, 1, accepted, rejected, character)
+    assert response.status_code == 200, response.text
+    return response.json()["inspection_id"]
+
+
+def _pieces(client, inspection) -> dict:
+    _as(MASTER, name="Мастер")
+    response = client.get(f"/api/production/qc/rejections/{inspection}/pieces")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _decide(client, inspection, disposition, act="Акт 22.12-1", version=None):
+    _as(MASTER, name="Мастер")
+    body = {"disposition": disposition, "act_reference": act}
+    if version is not None:
+        body["version"] = version
+    return client.post(f"/api/production/qc/rejections/{inspection}/decide", json=body)
+
+
+def _hand_in(client, inspection, numbers, version=None, permissions=None):
+    _as(permissions or MASTER, name="Мастер")
+    version = version or _pieces(client, inspection)["version"]
+    _as(permissions or MASTER, name="Мастер")
+    return client.post(f"/api/production/qc/rejections/{inspection}/rework-hand-in",
+                       json={"numbers": numbers, "version": version})
+
+
+def _replace(client, inspection, disposition, act="Акт 22.12-9 (исправление)", version=None):
+    version = version or _pieces(client, inspection)["version"]
+    _as(MASTER, name="Мастер")
+    return client.post(f"/api/production/qc/rejections/{inspection}/replace-decision",
+                       json={"disposition": disposition, "act_reference": act, "version": version})
+
+
+def _serials(task) -> dict[int, SimpleNamespace]:
+    with app.state.production_uow_factory() as uow:
+        return {row.position: SimpleNamespace(id=row.id, number=row.factory_number or row.serial_number,
+                                              status=row.status, box=row.current_box_id)
+                for row in uow.session.scalars(select(ProductionSerialRow).where(
+                    ProductionSerialRow.task_id == UUID(task["id"])))}
+
+
+def _rows(inspection) -> dict[UUID, SimpleNamespace]:
+    with app.state.production_uow_factory() as uow:
+        return {row.serial_id: SimpleNamespace(outcome=row.outcome, released=row.released_at is not None,
+                                               box=row.rework_box_id, closed_by=row.closed_by)
+                for row in uow.session.scalars(select(ProductionQcRejectedPieceRow).where(
+                    ProductionQcRejectedPieceRow.inspection_id == UUID(inspection)))}
+
+
+def _rejected_positions(task, inspection) -> list[int]:
+    rows = _rows(inspection)
+    return sorted(position for position, serial in _serials(task).items() if serial.id in rows)
+
+
+def _card_defects(task) -> int:
+    from app.workflows.project_now import read_defects
+
+    with app.state.production_uow_factory() as uow:
+        tasks = [uow.production.get(UUID(task["id"]))]
+    return sum(read_defects(app.state.production_uow_factory, tasks).values())
+
+
+def _events(event_type) -> list[SimpleNamespace]:
+    with app.state.production_uow_factory() as uow:
+        return [SimpleNamespace(aggregate_id=row.aggregate_id, details=dict(row.details or {}))
+                for row in uow.session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == event_type)
+                                               .order_by(AuditEventRow.occurred_at))]
+
+
+def _printing() -> list[str]:
+    with app.state.production_uow_factory() as uow:
+        return sorted(row.payload["box_id"] for row in uow.session.scalars(select(OutboxMessageRow).where(
+            OutboxMessageRow.topic == "production.qc_box_accepted")))
+
+
+def _snapshot(client, task, project) -> dict:
+    """Всё, что показывают доска ОТК (строка КБ), карточка проекта («Брак» КБ) и карточка задания (факт и остатки
+    операций, «Сдано»); плюс сдачи и «сделано» (`execution._made`)."""
+    _as(QUALITY)
+    kb = _kb(_project(_board(client), project), "КБ1")
+    _as(MASTER, name="Мастер")
+    card = client.get("/api/production/tasks", params={"task": task["id"]}).json()["tasks"][0]
+    with app.state.production_uow_factory() as uow:
+        outputs = list(uow.outputs.active_for_tasks((UUID(task["id"]),)))
+        rows = uow.session.scalar(select(func.count()).select_from(ProductionOutputRow).where(
+            ProductionOutputRow.task_id == UUID(task["id"])))
+    return {
+        "board": {**kb["counts"], "done": kb["done"]},
+        "card_defects": _card_defects(task),
+        "task": {"status": card["status"], "delivered": card["delivered"], "operations": [
+            {key: operation[key] for key in ("final", "fact", "state", "reachable_quantity", "lost", "waiting_rework",
+                                             "wip")}
+            for operation in card["operations"]]},
+        "outputs": rows, "made": sum((_made(item) for item in outputs), Decimal(0)),
+    }
+
+
+# --- полный путь и неизменность счёта --------------------------------------------------------------------------------
+
+
+def test_a_reworked_piece_comes_back_and_every_count_is_the_same_but_the_reject_accepted_split(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "730К.1", "КБ1", quantity=4, vswr="none")
+    box = _made_box(client, task, 4)
+    response = _qc(client, box["id"], box["version"], 3, 1)
+    assert response.status_code == 200, response.text
+    inspection = response.json()["inspection_id"]
+    (position,) = _rejected_positions(task, inspection)
+    before = _snapshot(client, task, "730К.1")
+    assert (before["board"]["rejected"], before["board"]["accepted"], before["card_defects"]) == (1, 3, 1)
+
+    # «Доработка»: изделие у монтажника — «На доработке», без коробки; строка открыта с моментом выдачи.
+    _at(60)
+    decided = _decide(client, inspection, "Доработка", version=_pieces(client, inspection)["version"])
+    assert decided.status_code == 200, decided.text
+    serial = _serials(task)[position]
+    assert (serial.status, serial.box) == ("На доработке", None)
+    assert _rows(inspection)[serial.id].released and _rows(inspection)[serial.id].outcome is None
+    mid = _snapshot(client, task, "730К.1")
+    assert (mid["board"]["rework"], mid["board"]["rejected"], mid["board"]["done"], mid["card_defects"]) == (1, 0, False, 0)
+    assert mid["outputs"] == before["outputs"] and mid["made"] == before["made"]
+
+    # «Мои задания»: штука брака коробки — отдельным списком; сдать её по одному нельзя.
+    _as(MASTER, name="Мастер")
+    rework = client.get("/api/production/qc/rework", params={"task_id": task["id"], "operation_id": str(_final(task))})
+    assert rework.json()["items"] == []
+    (listed,) = rework.json()["box_rework"]
+    assert listed["inspection_id"] == inspection and [item["serial_id"] for item in listed["items"]] == [str(serial.id)]
+    one = client.post(f"/api/production/my/serials/{serial.id}/rework-done")
+    assert one.status_code == 422 and "по браку коробки" in one.json()["detail"]
+
+    # «Сдать после доработки» по номеру: коробка R финальной операции, без сдач.
+    _at(120)
+    handed = _hand_in(client, inspection, [serial.number], version=listed["version"])
+    assert handed.status_code == 200, handed.text
+    box_r = handed.json()["box"]
+    assert (handed.json()["handed"], handed.json()["rest"], box_r["quantity"], box_r["status"]) == (
+        1, 0, "1", "Закрыта оператором")
+    assert (_serials(task)[position].status, str(_serials(task)[position].box)) == ("В работе", box_r["id"])
+    assert _rows(inspection)[serial.id].box == UUID(box_r["id"])
+    waiting = _snapshot(client, task, "730К.1")
+    assert (waiting["board"]["waiting"], waiting["board"]["rework"]) == (1, 0)
+    assert waiting["outputs"] == before["outputs"] and waiting["made"] == before["made"]
+    _as(QUALITY)
+    (group,) = [item for item in _board(client)["groups"] if item["key"] == f"box:{box_r['id']}"]
+    assert group["box"]["rework_of"] == [_pieces(client, inspection)["defect_number"]]
+
+    # ОТК принимает коробку R, как любую коробку партией: штука принята, строка журнала — `accepted`.
+    _at(180)
+    accepted = _qc(client, box_r["id"], box_r["version"], 1, 0)
+    assert accepted.status_code == 200, accepted.text
+    assert (_serials(task)[position].status, _rows(inspection)[serial.id].outcome) == ("Принято ОТК", "accepted")
+    after = _snapshot(client, task, "730К.1")
+
+    # Неизменность: всё то же, кроме деления брак / принято (и штук, принятых ОТК и ждущих склада ГП, — wip.ok).
+    split = {("board", "accepted"): (3, 4), ("board", "rejected"): (1, 0), ("board", "done"): (False, True),
+             ("card_defects",): (1, 0)}
+    for path, (old, new) in split.items():
+        assert _get(before, path) == old and _get(after, path) == new, path
+        _put(before, path, None)
+        _put(after, path, None)
+    final = next(index for index, item in enumerate(before["task"]["operations"]) if item["final"])
+    assert (before["task"]["operations"][final]["wip"]["ok"], after["task"]["operations"][final]["wip"]["ok"]) == (
+        "3", "4")
+    before["task"]["operations"][final]["wip"] = after["task"]["operations"][final]["wip"] = None
+    assert after == before
+    # Печать паспортов — обычным событием приёмки коробки (B и R), больше ничего.
+    assert _printing() == sorted([box["id"], box_r["id"]])
+
+
+def _get(data, path):
+    for key in path:
+        data = data[key]
+    return data
+
+
+def _put(data, path, value):
+    for key in path[:-1]:
+        data = data[key]
+    data[path[-1]] = value
+
+
+def test_a_partial_hand_in_leaves_the_rest_owed_until_it_is_scrapped(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "730К.2", "КБ1", quantity=3, vswr="none")
+    inspection = _reject(client, task, 1, 2)
+    first, second = _rejected_positions(task, inspection)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    serials = _serials(task)
+    handed = _hand_in(client, inspection, [serials[first].number])
+    assert handed.status_code == 200, handed.text
+    assert handed.json()["rest"] == 1
+    view = _pieces(client, inspection)
+    assert view["counts"]["rework"] == 1 and view["counts"]["rechecking"] == 1
+    assert {item["position"]: item["state"] for item in view["pieces"]} == {first: "rechecking", second: "rework"}
+    kb = _kb(_project(_board(client), "730К.2"), "КБ1")
+    assert (kb["counts"]["waiting"], kb["counts"]["rework"], kb["done"]) == (1, 1, False)
+    # «Списать остаток доработки»: штука с доработки — снова «Брак» в коробке B; сданная — ждёт ОТК в коробке R.
+    _as(MASTER, name="Мастер")
+    scrapped = client.post(f"/api/production/qc/rejections/{inspection}/scrap-rework-rest",
+                           json={"pieces": 1, "reason": "Не восстанавливается"})
+    assert scrapped.status_code == 200, scrapped.text
+    with app.state.production_uow_factory() as uow:
+        box_b = uow.session.scalar(select(ProductionQcInspectionRow.box_id).where(
+            ProductionQcInspectionRow.id == UUID(inspection)))
+    serials = _serials(task)
+    assert (serials[second].status, serials[second].box) == ("Брак", box_b)
+    assert (serials[first].status, str(serials[first].box)) == ("В работе", handed.json()["box"]["id"])
+    accepted = _qc(client, handed.json()["box"]["id"], handed.json()["box"]["version"], 1, 0)
+    assert accepted.status_code == 200, accepted.text
+    kb = _kb(_project(_board(client), "730К.2"), "КБ1")
+    assert (kb["counts"]["accepted"], kb["counts"]["scrapped"], kb["counts"]["waiting"], kb["done"]) == (2, 1, 0, True)
+
+
+# --- отказы «Сдать после доработки» ----------------------------------------------------------------------------------
+
+
+def test_hand_in_refuses_with_a_sentence_naming_the_number(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "730К.3", "КБ1", quantity=4, vswr="none")
+    inspection = _reject(client, task, 2, 2)
+    stranger = _task(client, "730К.4", "КБ1", quantity=1, vswr="none")
+    first, second = _rejected_positions(task, inspection)
+    good = next(position for position in _serials(task) if position not in (first, second))
+    serials = _serials(task)
+    early = _hand_in(client, inspection, [serials[first].number])
+    assert early.status_code == 422 and "решением «Доработка»" in early.json()["detail"]
+    assert _decide(client, inspection, "Доработка").status_code == 200
+
+    cases = [
+        ([serials[first].number, serials[second].number, serials[good].number], "на доработке 2 шт, а номеров 3"),
+        ([serials[good].number], f"Изделие {serials[good].number} не забраковано"),
+        ([_serials(stranger)[1].number], f"Изделие {_serials(stranger)[1].number} — из задания {stranger['number']}"),
+        (["FRX.999К.КБ9.77"], "Изделия FRX.999К.КБ9.77 нет в задании"),
+        ([serials[first].number, serials[first].number.lower()], "указано дважды"),
+        (["  "], "Укажите номера"),
+    ]
+    for numbers, text in cases:
+        refused = _hand_in(client, inspection, numbers)
+        assert refused.status_code == 422 and text in refused.json()["detail"], (numbers, refused.text)
+    stale = _hand_in(client, inspection, [serials[first].number], version="0" * 16)
+    assert stale.status_code == 409 and "изменился" in stale.json()["detail"]
+    alien = _hand_in(client, inspection, [serials[first].number], permissions={"myops": "edit"})
+    assert alien.status_code == 403
+    assert all(row.box is None for row in _rows(inspection).values())   # ни одна попытка ничего не записала
+    with app.state.production_uow_factory() as uow:
+        assert uow.session.scalar(select(func.count()).select_from(ProductionBoxRow).where(
+            ProductionBoxRow.task_id == UUID(task["id"]))) == 1
+
+    handed = _hand_in(client, inspection, [serials[first].number])
+    assert handed.status_code == 200, handed.text
+    again = _hand_in(client, inspection, [serials[first].number])
+    assert again.status_code == 422 and "уже сдано после доработки" in again.json()["detail"]
+
+
+def test_an_item_level_rework_done_cannot_take_a_box_reject_piece_even_past_the_route(production_api):  # noqa: F811
+    """Ограничение, а не проверка экрана: `set_serial_status` не меняет изделие с открытой строкой журнала брака."""
+    from app.modules.production.application import ConcurrentProductionUpdate
+    from app.modules.production.qc_items import rework_done
+    from tests.factories import Actor
+    from tests.production.test_api import MASTER_ID
+
+    client, _ = production_api
+    task = _task(client, "730К.5", "КБ1", quantity=2, vswr="none")
+    inspection = _reject(client, task, 1, 1)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    (position,) = _rejected_positions(task, inspection)
+    with pytest.raises(ConcurrentProductionUpdate):
+        rework_done(_serials(task)[position].id, Actor(id=MASTER_ID, name="Мастер", department="Производство"), NOW,
+                    app.state.production_uow_factory(), checklist=(), etk_revision=None, privileged=True)
+    assert _serials(task)[position].status == "На доработке"
+
+
+def test_a_kb_checked_by_items_cannot_hand_in_by_box(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "730К.6", "КБ1", quantity=2, vswr="all")
+    inspection = _reject(client, task, 0, 2)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    refused = _hand_in(client, inspection, [_serials(task)[1].number])
+    assert refused.status_code == 422 and "проверяет по изделиям" in refused.json()["detail"]
+
+
+# --- коробка R: снова брак ---------------------------------------------------------------------------------------------
+
+
+def test_box_r_rejected_again_opens_a_new_reject_with_its_own_number(file_api):  # noqa: F811
+    """`file_api`: у StaticPool второй брак получил бы тот же Б-номер (откат чтения ЭТК в проверке приёмки)."""
+    client, _ = file_api
+    task = _task(client, "731К.1", "КБ1", quantity=2, vswr="none")
+    inspection = _reject(client, task, 1, 1)
+    (position,) = _rejected_positions(task, inspection)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    handed = _hand_in(client, inspection, [_serials(task)[position].number])
+    box_r = handed.json()["box"]
+    again = _qc(client, box_r["id"], box_r["version"], 0, 1)
+    assert again.status_code == 200, again.text
+    second = again.json()["inspection_id"]
+    serial = _serials(task)[position]
+    assert (serial.status, str(serial.box)) == ("Брак", box_r["id"])
+    assert _rows(inspection)[serial.id].outcome == "rejected_again"
+    assert _rows(second)[serial.id].outcome is None
+    assert again.json()["defect_number"] != _pieces(client, inspection)["defect_number"]
+    kb = _kb(_project(_board(client), "731К.1"), "КБ1")
+    assert (kb["counts"]["rejected"], kb["counts"]["accepted"], kb["done"]) == (1, 1, False)
+    assert _card_defects(task) == 1
+    # Снова брак — опять «Доработка» уже по браку коробки R.
+    assert _decide(client, second, "Доработка").status_code == 200
+    assert _serials(task)[position].status == "На доработке"
+
+
+# --- «Использовать как есть» -----------------------------------------------------------------------------------------
+
+
+def _box_b(inspection) -> tuple:
+    with app.state.production_uow_factory() as uow:
+        box_id = uow.session.scalar(select(ProductionQcInspectionRow.box_id).where(
+            ProductionQcInspectionRow.id == UUID(inspection)))
+        row = uow.session.get(ProductionBoxRow, box_id)
+        return tuple(getattr(row, name) for name in ("id", "version", "quantity", "rejected", "consumed", "status"))
+
+
+def test_use_as_is_accepts_the_pieces_in_a_new_box_c_and_leaves_box_b_untouched(file_api):  # noqa: F811
+    client, _ = file_api
+    task = _task(client, "732К.1", "КБ1", quantity=3, vswr="none")
+    inspection = _reject(client, task, 1, 2, character=MINOR)
+    box_b = _box_b(inspection)
+    decided = _decide(client, inspection, "Использовать как есть", act="Акт допуска 22.12-3")
+    assert decided.status_code == 200, decided.text
+    assert _box_b(inspection) == box_b
+    rows = _rows(inspection)
+    assert {row.outcome for row in rows.values()} == {"conceded"}
+    with app.state.production_uow_factory() as uow:
+        statuses = {row.status for row in uow.session.scalars(select(ProductionSerialRow).where(
+            ProductionSerialRow.id.in_(list(rows))))}
+        (box_c,) = uow.session.scalars(select(ProductionSerialRow.current_box_id).where(
+            ProductionSerialRow.id.in_(list(rows))).distinct())
+        concession = uow.session.scalar(select(ProductionQcInspectionRow).where(ProductionQcInspectionRow.box_id == box_c))
+        box_row = uow.session.get(ProductionBoxRow, box_c)
+        outputs = uow.session.scalar(select(func.count()).select_from(ProductionOutputRow).where(
+            ProductionOutputRow.output_box_id == box_c))
+        found = (concession.accepted, concession.rejected, box_row.status, box_row.quantity, outputs)
+        text = concession.defect_description
+    assert statuses == {"Принято ОТК"} and box_c != box_b[0]
+    assert found == (2, 0, "Подтверждена", Decimal(2), 0)
+    number = _pieces(client, inspection)["defect_number"]
+    assert text == f"Допуск по браку {number}: Акт допуска 22.12-3"
+    (event,) = _events("production.qc_rejection_decided")
+    assert event.details["concession_box"] and event.details["pieces"] == 2
+    assert str(box_c) in _printing()   # паспорта — обычным событием приёмки коробки
+    kb = _kb(_project(_board(client), "732К.1"), "КБ1")
+    assert (kb["counts"]["accepted"], kb["counts"]["scrapped"], kb["counts"]["rejected"], kb["done"]) == (3, 0, 0, True)
+    assert _card_defects(task) == 0
+
+
+def test_use_as_is_refused_by_its_guard_writes_nothing(file_api):  # noqa: F811
+    client, _ = file_api
+    task = _task(client, "732К.2", "КБ1", quantity=2, vswr="none")
+    inspection = _reject(client, task, 1, 1, character=LENGTH)
+    refused = _decide(client, inspection, "Использовать как есть")
+    assert refused.status_code == 409 and "нельзя" in refused.json()["detail"]
+    assert {row.outcome for row in _rows(inspection).values()} == {None}
+    with app.state.production_uow_factory() as uow:
+        assert uow.session.scalar(select(func.count()).select_from(ProductionQcDecisionRow)) == 0
+        assert uow.session.scalar(select(func.count()).select_from(ProductionBoxRow).where(
+            ProductionBoxRow.task_id == UUID(task["id"]))) == 1
+
+
+# --- «Исправить решение» ---------------------------------------------------------------------------------------------
+
+
+def test_rework_to_scrap_moves_only_the_pieces_still_on_rework(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "733К.1", "КБ1", quantity=3, vswr="none")
+    inspection = _reject(client, task, 1, 2)
+    first, second = _rejected_positions(task, inspection)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    handed = _hand_in(client, inspection, [_serials(task)[first].number])
+    box_r = handed.json()["box"]
+    seen = _pieces(client, inspection)["version"]
+    assert _replace(client, inspection, "Доработка", version=seen).status_code == 422
+    replaced = _replace(client, inspection, "Списание", version=seen)
+    assert replaced.status_code == 200, replaced.text
+    assert (replaced.json()["decision"]["disposition"], replaced.json()["pieces"]) == ("Списание", 1)
+    serials, rows = _serials(task), _rows(inspection)
+    assert (serials[second].status, rows[serials[second].id].outcome) == ("Брак", "scrapped")
+    assert (serials[first].status, rows[serials[first].id].outcome) == ("В работе", None)   # сданная ждёт ОТК в R
+    stale = _replace(client, inspection, "Доработка", version=seen)
+    assert stale.status_code == 409
+    (event,) = _events("production.qc_rejection_replaced")
+    assert {key: event.details[key] for key in ("before_disposition", "before_act_reference", "disposition",
+                                                "act_reference", "pieces")} == {
+        "before_disposition": "Доработка", "before_act_reference": "Акт 22.12-1", "disposition": "Списание",
+        "act_reference": "Акт 22.12-9 (исправление)", "pieces": 1}
+    assert event.details["before_decided_by"] == "Мастер" and event.details["before_decided_at"]
+    assert not any(isinstance(value, dict) for value in event.details.values())   # плоские ключи
+    # Форма приёмки коробки R, открытая до исправления, устарела; свежая — принимает.
+    old = _qc(client, box_r["id"], box_r["version"], 1, 0)
+    assert old.status_code == 422 and "изменилась" in old.json()["detail"]
+    accepted = _qc(client, box_r["id"], box_r["version"] + 1, 1, 0)
+    assert accepted.status_code == 200, accepted.text
+    kb = _kb(_project(_board(client), "733К.1"), "КБ1")
+    assert (kb["counts"]["accepted"], kb["counts"]["scrapped"], kb["done"]) == (2, 1, True)
+
+
+def test_scrap_to_rework_reopens_and_releases_the_pieces(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "733К.2", "КБ1", quantity=2, vswr="none")
+    inspection = _reject(client, task, 1, 1)
+    (position,) = _rejected_positions(task, inspection)
+    assert _decide(client, inspection, "Списание").status_code == 200
+    assert _card_defects(task) == 1
+    _at(30)
+    replaced = _replace(client, inspection, "Доработка")
+    assert replaced.status_code == 200, replaced.text
+    serial = _serials(task)[position]
+    row = _rows(inspection)[serial.id]
+    assert (serial.status, serial.box, row.outcome, row.released, row.closed_by) == ("На доработке", None, None, True,
+                                                                                    None)
+    assert _card_defects(task) == 0
+    assert _hand_in(client, inspection, [serial.number]).status_code == 200
+
+
+def test_rework_to_use_as_is_only_while_every_piece_is_on_rework(file_api):  # noqa: F811
+    client, _ = file_api
+    task = _task(client, "733К.3", "КБ1", quantity=3, vswr="none")
+    inspection = _reject(client, task, 1, 2, character=MINOR)
+    first, second = _rejected_positions(task, inspection)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    assert _hand_in(client, inspection, [_serials(task)[first].number]).status_code == 200
+    refused = _replace(client, inspection, "Использовать как есть")
+    assert refused.status_code == 422 and "1 шт уже сданы после доработки" in refused.json()["detail"]
+
+    other = _task(client, "733К.4", "КБ1", quantity=2, vswr="none")
+    whole = _reject(client, other, 0, 2, character=MINOR, minutes=5)
+    assert _decide(client, whole, "Доработка").status_code == 200
+    conceded = _replace(client, whole, "Использовать как есть")
+    assert conceded.status_code == 200, conceded.text
+    assert conceded.json()["box"]["status"] == "Подтверждена" and conceded.json()["pieces"] == 2
+    assert {serial.status for serial in _serials(other).values()} == {"Принято ОТК"}
+    # Допуск шага T2 принят коробкой C и ушёл в паспорта — его не исправить.
+    final = _replace(client, whole, "Доработка")
+    assert final.status_code == 422 and "уже принят ОТК новой коробкой" in final.json()["detail"]
+    assert conceded.json()["box"]["code"] in final.json()["detail"]
+
+
+def test_replace_needs_a_decision_and_the_right(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "733К.5", "КБ1", quantity=2, vswr="none")
+    inspection = _reject(client, task, 1, 1)
+    refused = _replace(client, inspection, "Списание")
+    assert refused.status_code == 422 and "решения ещё нет" in refused.json()["detail"]
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    version = _pieces(client, inspection)["version"]
+    _as({"myops": "edit", "quality": "edit"})
+    assert client.post(f"/api/production/qc/rejections/{inspection}/replace-decision", json={
+        "disposition": "Списание", "act_reference": "А", "version": version}).status_code == 403
+
+
+# --- замер КСВН после доработки --------------------------------------------------------------------------------------
+
+
+def test_box_r_needs_a_passing_measurement_made_after_the_release(production_api):  # noqa: F811
+    """Паспорт без годного замера не выдаётся: замер до выдачи в доработку — того изделия, каким оно было до неё."""
+    from app.modules.production.qc_pieces import HandInBoxReworkCommand, hand_in_box_rework
+    from tests.factories import Actor
+    from tests.production.test_api import MASTER_ID
+    from tests.workflows.test_coax_vswr_api import _launch
+    from tests.workflows.test_otk_sample import _coax_etk
+
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ21", vswr={"mode": "sample", "every": 2}), key="rework-vswr-1", quantity=2)
+    analyser = _instrument(client)
+    for position in (1, 2):
+        assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=position,
+                                                              name=f"sn{position}.csv")).status_code == 200
+    box = _hand(task, 2)
+    response = _qc(client, box.id, 1, 1, 1)
+    assert response.status_code == 200, response.text
+    inspection = response.json()["inspection_id"]
+    (position,) = _rejected_positions(task, inspection)
+    _at(60)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    _at(90)
+    result = hand_in_box_rework(HandInBoxReworkCommand(
+        inspection_id=UUID(inspection), numbers=(_serials(task)[position].number,),
+        version=_pieces(client, inspection)["version"], actor=Actor(id=MASTER_ID, name="Мастер", department="ОТК"),
+        now=NOW + timedelta(minutes=90), privileged=True), app.state.production_uow_factory())
+    _at(120)
+    refused = _qc(client, result.box.id, result.box.version, 1, 0)
+    assert refused.status_code == 409 and "нужен новый замер после доработки" in refused.json()["detail"]
+    _as(QUALITY)
+    again = _both([(900, 2.5), (1000, 1.12), (2400, 1.28), (3000, 1.21)])   # новый замер, не повтор файла
+    measured = client.post("/api/production/vswr", json=_body(task, analyser, again, position=position, name="again.csv"))
+    assert measured.status_code == 200, measured.text
+    _at(150)
+    accepted = _qc(client, result.box.id, result.box.version, 1, 0)
+    assert accepted.status_code == 200, accepted.text
+    assert _serials(task)[position].status == "Принято ОТК"
+
+
+# --- отказ по изделию: правда о закрытой строке (повторное ревью #1564) ---------------------------------------------
+
+
+@pytest.mark.parametrize("outcome", list(PieceOutcome))
+def test_a_closed_row_refuses_with_its_own_outcome(outcome):
+    serial = SimpleNamespace(id=uuid4(), task_id=uuid4())
+    piece = RejectedPiece(inspection_id=uuid4(), serial_id=serial.id, task_id=serial.task_id, disposition=None,
+                          outcome=outcome, released_at=NOW, rework_box_id=uuid4(), closed_at=NOW, closed_by="ОТК")
+    uow = SimpleNamespace(qc=SimpleNamespace(rejected_pieces=lambda task_ids: [piece]))
+    assert box_reject_refusal(uow, serial) == CLOSED_REFUSALS[outcome]
+    assert len(set(CLOSED_REFUSALS.values())) == len(PieceOutcome)
+    assert ("списано" in CLOSED_REFUSALS[outcome]) is (outcome is PieceOutcome.SCRAPPED)
+
+
+def test_the_latest_closed_row_speaks_and_no_row_is_scrapped_by_box():
+    serial = SimpleNamespace(id=uuid4(), task_id=uuid4())
+
+    def piece(outcome, minutes):
+        return RejectedPiece(inspection_id=uuid4(), serial_id=serial.id, task_id=serial.task_id, disposition=None,
+                             outcome=outcome, released_at=NOW, rework_box_id=uuid4(),
+                             closed_at=NOW + timedelta(minutes=minutes), closed_by="ОТК")
+
+    uow = SimpleNamespace(qc=SimpleNamespace(rejected_pieces=lambda task_ids: [
+        piece(PieceOutcome.REJECTED_AGAIN, 10), piece(PieceOutcome.ACCEPTED, 10)]))
+    assert box_reject_refusal(uow, serial) == CLOSED_REFUSALS[PieceOutcome.ACCEPTED]
+    empty = SimpleNamespace(qc=SimpleNamespace(rejected_pieces=lambda task_ids: []))
+    assert box_reject_refusal(empty, serial) == SCRAPPED_BY_BOX

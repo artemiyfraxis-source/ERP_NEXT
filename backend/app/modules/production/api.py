@@ -441,6 +441,8 @@ class InspectBoxPayload(BoxVersionPayload):
 class DecideQcRejectionPayload(BaseModel):
     disposition: DefectDisposition
     act_reference: str = Field(min_length=1, max_length=2000)
+    # Версия брака из GET /qc/rejections (`qc_pieces.pieces_version`); нет — без сверки (окно решения до шага T2).
+    version: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 def production_uow_factory(request: Request) -> Callable[[], UnitOfWork]:
@@ -2229,11 +2231,20 @@ def qc_rejections(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
+    from .qc_pieces import count_pieces, pieces_version
+
     with uow_factory() as uow:
         rows = []
-        for inspection in uow.qc.list_rejections():
+        inspections = list(uow.qc.list_rejections())
+        # Журнал брака коробки (0269) — один запрос на 500 браков: версия для команд и штуки по состояниям.
+        pieces_of: dict[UUID, list] = {}
+        for piece in uow.qc.rejected_pieces_for([item.id for item in inspections]):
+            pieces_of.setdefault(piece.inspection_id, []).append(piece)
+        for inspection in inspections:
             box = uow.boxes.get(inspection.box_id)
             decision = uow.qc.decision_for(inspection.id)
+            pieces = pieces_of.get(inspection.id, [])
+            counts = next(iter(count_pieces(pieces).values()), None)
             rows.append({
                 "id": str(inspection.id), "box_id": str(inspection.box_id),
                 "box_number": box.number if box else None,
@@ -2245,6 +2256,11 @@ def qc_rejections(
                 "defect_character": inspection.defect_character,
                 "defect_description": inspection.defect_description,
                 "status": "Решение принято" if decision else "Ожидает решения",
+                "version": pieces_version(decision, pieces),
+                # Штуки брака по состояниям (`qc_pieces.piece_state`); принятые после доработки и снова забракованные
+                # ушли из этого брака — их считает приёмка коробки R.
+                "pieces": {state: getattr(counts, state, 0) if counts is not None else 0
+                           for state in ("pending", "rework", "rechecking", "use_as_is", "scrapped", "conceded")},
                 "decision": ({
                     "id": str(decision.id), "disposition": decision.disposition.value,
                     "decided_by": decision.decided_by,
@@ -2262,13 +2278,18 @@ def decide_qc_rejection_route(
     principal: Annotated[Principal, Depends(production_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
+    """Решение по браку коробки (`quality.decide_qc_rejection`): «Доработка» выдаёт штуки монтажнику, «Использовать
+    как есть» принимает их новой коробкой C — через проверку класса дефекта и годного замера КСВН (409 с причиной)."""
+    from app.workflows.otk_sample import box_vswr_guard
     from app.workflows.qc_batch_accept import box_use_as_is_refusal
 
     decision = _execution(lambda: decide_qc_rejection(DecideQcRejectionCommand(
         inspection_id=inspection_id, disposition=payload.disposition,
         act_reference=payload.act_reference, actor=principal.actor, now=now,
-        use_as_is_refusal=box_use_as_is_refusal,
+        use_as_is_refusal=box_use_as_is_refusal, accepted_guard=box_vswr_guard(techcards_factory),
+        version=payload.version,
     ), uow_factory()))
     return {
         "decision": {

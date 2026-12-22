@@ -358,6 +358,7 @@ def seeded_app(engine, resources=None):
             "group_id": str(UUID(int=98)),  # cutting group assign-options of a group that does not exist: 404
             "serial_id": str(UUID(int=97)),  # ОТК defect catalogue of an item that does not exist: 404
             "inventory": "ОБ.404",  # setup-model ETK read of a machine that does not exist: 404
+            "inspection_id": str(UUID(int=94)),  # box-reject pieces of a reject that does not exist: 404
         }
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)

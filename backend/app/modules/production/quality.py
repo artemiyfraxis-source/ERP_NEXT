@@ -17,6 +17,7 @@ from .application import ConcurrentProductionUpdate, ProductionRepository
 from .domain import ProductionTask, ProductionValidationError
 from .instrument_serials import InstrumentSerialContext, assign_in_house_serial
 from .execution import AppendOnlyRepository, BoxRepository, DefectRepository
+from .qc_pieces import close_rework_box, decide_pieces, locked_reject, recheck_view, rework_box_released
 from .traceability import (
     DefectDisposition,
     InstrumentCategory,
@@ -66,6 +67,13 @@ class SerialRepository(Protocol):
     # Изделия с последним замером КСВН «не годно» идут в брак первыми (vswr.py).
     def assign_qc(self, task_id: UUID, box_id: UUID, accepted: int, rejected: int) -> Sequence[SerialUnit]: ...
     def assign_qc_items(self, box_id: UUID, accepted: Sequence[UUID], rejected: Sequence[UUID]) -> Sequence[SerialUnit]: ...
+    # Коробка R после доработки брака коробки (`qc_pieces`): её же изделия; замеры до выдачи в доработку не в счёт.
+    def assign_qc_rework(self, box_id: UUID, accepted: int, rejected: int,
+                         released: dict[UUID, datetime | None]) -> Sequence[SerialUnit]: ...
+    # Изделия брака коробки из одного места в другое (статус, коробка); сколько передвинуто — меньше: их уже изменили.
+    def relocate(self, serial_ids: Sequence[UUID], expected: tuple[SerialStatus, UUID | None],
+                 target: tuple[SerialStatus, UUID | None]) -> int: ...
+    def by_number(self, text: str) -> SerialUnit | None: ...
 
 
 class QcRepository(Protocol):
@@ -77,6 +85,14 @@ class QcRepository(Protocol):
     def add(self, inspection: QcInspection) -> None: ...
     def add_decision(self, decision: QcDecision) -> None: ...  # «Списание» закрывает строки журнала брака (0269)
     def add_rejected_pieces(self, inspection_id: UUID, serial_ids: Sequence[UUID]) -> None: ...
+    # Журнал брака коробки, шаг T2 (`qc_pieces`): каждое изменение — с условием на прежнее состояние строки; вернуть
+    # меньше строк, чем просили, — значит их уже изменили (вызывающий отказывает 409).
+    def pieces_in_rework_box(self, box_id: UUID) -> Sequence[Any]: ...
+    def release_pieces(self, inspection_id: UUID, serial_ids: Sequence[UUID], released_at: datetime) -> int: ...
+    def set_rework_box(self, inspection_id: UUID, serial_ids: Sequence[UUID], box_id: UUID) -> int: ...
+    def close_rework_pieces(self, box_id: UUID, serial_ids: Sequence[UUID], outcome: Any, closed_at: datetime,
+                            closed_by: str) -> int: ...
+    def replace_decision(self, before: QcDecision, after: QcDecision) -> bool: ...
 
 
 class QualityUnitOfWork(Protocol):
@@ -167,6 +183,11 @@ class DecideQcRejectionCommand:
     # «Использовать как есть» брака коробки — почему нельзя ("" — можно): то же правило класса дефектов СТО ФРАК-001-2026
     # п. 5.3.7, что у брака изделия (`workflows.qc_batch_accept.box_use_as_is_refusal`); None — без проверки.
     use_as_is_refusal: Callable[[QcInspection], str] | None = None
+    # «Как есть» принимает изделия новой коробкой C (`qc_pieces.concede_pieces`) — через ту же проверку годного замера
+    # КСВН, что приёмка коробки (`workflows/otk_sample.box_vswr_guard`); None — без проверки.
+    accepted_guard: Callable[[Any, ProductionTask, Sequence[SerialUnit]], None] | None = None
+    # Версия брака (`qc_pieces.pieces_version`), которую видел человек; None — без сверки (окно решения до шага T2).
+    version: str | None = None
 
 
 def _audit(aggregate_id: UUID, event_type: str, actor: Actor, now: datetime, details: dict, uow: QualityUnitOfWork) -> None:
@@ -564,6 +585,12 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     if command.rejected and (not character or not description):
         raise ProductionValidationError("Для брака ОТК обязательны характер и описание")
     by_items = bool(command.accepted_serial_ids or command.rejected_serial_ids)
+    # Коробка R — сдано после доработки брака коробки (`qc_pieces.hand_in_box_rework`): ОТК принимает её изделия
+    # числом, как любую коробку партией; замеры КСВН до выдачи в доработку не в счёт.
+    released = rework_box_released(uow, box.id)
+    if released and by_items:
+        raise ProductionValidationError("Коробку, сданную после доработки брака коробки, ОТК принимает числом, а не по "
+                                        "изделиям")
     if by_items and (len(command.accepted_serial_ids) != command.accepted
                      or len(command.rejected_serial_ids) != command.rejected):
         raise ProductionValidationError("Номера изделий не сходятся с годными и браком коробки")
@@ -577,10 +604,15 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     # Приёмка ОТК и есть подтверждение коробки (владелец, 13.10): мастер её больше не подтверждает.
     updated_box = box.qc_accept(Decimal(command.rejected), command.actor.name, command.now)
     uow.serials.ensure_task(task.id, task.number, task.quantity)
-    serials = (uow.serials.assign_qc_items(box.id, command.accepted_serial_ids, command.rejected_serial_ids)
-               if by_items else uow.serials.assign_qc(task.id, box.id, command.accepted, command.rejected))
+    if by_items:
+        serials = uow.serials.assign_qc_items(box.id, command.accepted_serial_ids, command.rejected_serial_ids)
+    elif released:
+        serials = uow.serials.assign_qc_rework(box.id, command.accepted, command.rejected, released)
+    else:
+        serials = uow.serials.assign_qc(task.id, box.id, command.accepted, command.rejected)
     if not by_items and command.accepted_guard is not None:
-        command.accepted_guard(uow, task, [item for item in serials if item.status is SerialStatus.QC_ACCEPTED])
+        command.accepted_guard(recheck_view(uow, released), task,
+                               [item for item in serials if item.status is SerialStatus.QC_ACCEPTED])
     inspection = QcInspection(
         id=uuid4(), box_id=box.id, inspector_id=command.actor.id,
         inspected_at=command.now, accepted=command.accepted,
@@ -595,6 +627,11 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     rejected_ids = [item.id for item in serials if item.status is SerialStatus.DEFECT]
     if len(rejected_ids) != command.rejected:
         raise ProductionValidationError("Число забракованных изделий не сходится с браком коробки")
+    if released:
+        # Коробка R: строки брака, по которому сдано, закрываются (принято / снова брак) раньше новых строк брака R —
+        # у изделия одна открытая строка (частичный UNIQUE 0269).
+        close_rework_box(uow, box.id, [item.id for item in serials if item.status is SerialStatus.QC_ACCEPTED],
+                         rejected_ids, command.actor, command.now)
     uow.qc.add_rejected_pieces(inspection.id, rejected_ids)
     _audit(box.id, "production.qc_accepted", command.actor, command.now, {
         "number": box.number, "status": [box.status.value, updated_box.status.value],
@@ -602,6 +639,7 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
         "defect_number": defect_number,
         "instrument_ids": [str(value) for value in command.instrument_ids],
         **({"by_items": True} if by_items else {}),
+        **({"after_rework": True} if released else {}),
     }, uow)
     if not by_items:
         # По изделиям паспорт уходит с «Годен» каждого изделия (`qc_item_decision`); партией — с приёмкой коробки.
@@ -610,17 +648,19 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
 
 
 def decide_qc_rejection(command: DecideQcRejectionCommand, uow: QualityUnitOfWork) -> QcDecision:
-    """Решение по браку коробки. «Списание» — штуки выбывают (строки журнала брака закрываются `scrapped`);
-    «Доработка» — штуки у монтажника, КБ не готов, пока их не вернут (шаг T2) или не спишут остатком
-    (`qc_pieces.scrap_box_rework_rest`); «Использовать как есть» — до шага T2 только записывается."""
+    """Решение по браку коробки (`qc_pieces`): «Списание» — штуки выбывают (строки журнала брака закрываются
+    `scrapped`); «Доработка» — штуки выданы монтажнику («На доработке», без коробки), КБ не готов, пока их не сдадут
+    после доработки и ОТК не примет (`qc_pieces.hand_in_box_rework`) или не спишут остатком; «Использовать как есть» —
+    штуки приняты новой коробкой C через проверки ОТК (`qc_pieces.concede_pieces`). Под замком задания, как приёмка
+    коробки; `version` — сверка с тем, что видел человек."""
     with uow:
-        inspection = uow.qc.get(command.inspection_id)
-        if inspection is None:
-            raise KeyError(f"QC inspection not found: {command.inspection_id}")
+        reject = locked_reject(uow, command.inspection_id)
+        inspection = reject.inspection
         if inspection.rejected <= 0:
             raise ProductionValidationError("В проверке ОТК нет забракованных изделий")
-        if uow.qc.decision_for(inspection.id) is not None:
+        if reject.decision is not None:
             raise ProductionValidationError("Решение по браку ОТК уже принято")
+        reject.check(command.version)
         act_reference = str(command.act_reference or "").strip()
         if not act_reference:
             raise ProductionValidationError("Для решения по браку ОТК укажите акт или основание")
@@ -634,11 +674,20 @@ def decide_qc_rejection(command: DecideQcRejectionCommand, uow: QualityUnitOfWor
             disposition=command.disposition, decided_by=command.actor.name,
             decided_at=command.now, act_reference=act_reference,
         )
+        # «Как есть» — сначала коробка C и проверка замера (отказ — до записи решения); «Доработка» — после решения.
+        pieces, concession = (decide_pieces(uow, reject, command.disposition, act_reference, command.actor,
+                                            command.now, command.accepted_guard)
+                              if command.disposition is DefectDisposition.USE_AS_IS else (0, None))
         uow.qc.add_decision(decision)
+        if command.disposition is DefectDisposition.REWORK:
+            pieces, _none = decide_pieces(uow, reject, command.disposition, act_reference, command.actor, command.now,
+                                          None)
         _audit(inspection.id, "production.qc_rejection_decided", command.actor, command.now, {
             "defect_number": inspection.defect_number,
             "disposition": command.disposition.value,
             "act_reference": act_reference,
+            **({"pieces": pieces} if pieces else {}),
+            **({"concession_box": concession.code or concession.number} if concession is not None else {}),
         }, uow)
         uow.commit()
         return decision

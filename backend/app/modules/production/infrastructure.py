@@ -1017,6 +1017,18 @@ class ProductionQcRejectedPieceRow(Base):
     closed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
+def _open_piece(serial_id_column):
+    """EXISTS: у изделия открытая строка журнала брака коробки (0269)."""
+    return select(ProductionQcRejectedPieceRow.serial_id).where(
+        ProductionQcRejectedPieceRow.serial_id == serial_id_column,
+        ProductionQcRejectedPieceRow.outcome.is_(None)).exists()
+
+
+def _utc(moment: datetime) -> datetime:
+    """Сравнение моментов из SQLite (наивные) и PostgreSQL: наивное — как UTC (как `qc_items._aware`)."""
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
+
+
 def _sql_values(values) -> str:
     return ", ".join(f"'{value}'" for value in values)
 
@@ -2964,6 +2976,9 @@ class SqlAlchemySerialRepository:
             ProductionSerialRow.task_id == task_id,
             ProductionSerialRow.current_box_id.is_(None),
             ProductionSerialRow.status == SerialStatus.IN_PROGRESS.value,
+            # Изделие брака коробки (открытая строка журнала 0269) в обычную коробку не идёт: его принимают коробкой
+            # после доработки (`assign_qc_rework`).
+            ~_open_piece(ProductionSerialRow.id),
         ).order_by(ProductionSerialRow.position).with_for_update()))
         if len(rows) < accepted + rejected:
             raise ProductionValidationError("Недостаточно свободных серийных номеров задания")
@@ -3007,6 +3022,70 @@ class SqlAlchemySerialRepository:
             row.current_box_id = box_id
             row.status = wanted[row.id].value
         return [self._domain(row) for row in rows]
+
+    def assign_qc_rework(self, box_id: UUID, accepted: int, rejected: int,
+                         released: dict[UUID, datetime | None]) -> list[SerialUnit]:
+        """Приёмка коробки R, сданной после доработки брака коробки (`qc_pieces`): её же изделия («В работе» в коробке R)
+        — годные «Принято ОТК», брак «Брак». Как `assign_qc`: брак берёт сначала изделия, чей последний замер КСВН «не
+        годно», годные — прошедшие замер, затем не мерянные; в счёт только замеры после выдачи в доработку (`released`)."""
+        rows = list(self.session.scalars(select(ProductionSerialRow).where(
+            ProductionSerialRow.current_box_id == box_id,
+            ProductionSerialRow.status == SerialStatus.IN_PROGRESS.value,
+        ).order_by(ProductionSerialRow.position).with_for_update()))
+        if {row.id for row in rows} != set(released) or len(rows) != accepted + rejected:
+            raise ProductionValidationError(
+                f"В коробке после доработки {len(rows)} изделий — годные и брак ОТК должны покрыть их все")
+        latest: dict[UUID, tuple[int, VswrVerdict]] = {}
+        for item in SqlAlchemyVswrRepository(self.session).outcomes(serial_ids=[row.id for row in rows]):
+            since = released.get(item.serial_id)
+            if since is not None and _utc(item.measured_at) <= _utc(since):
+                continue   # замер до выдачи в доработку — того изделия, каким оно было до неё
+            if item.serial_id not in latest or item.attempt > latest[item.serial_id][0]:
+                latest[item.serial_id] = (item.attempt, item.outcome)
+        verdicts = {serial_id: verdict for serial_id, (_attempt, verdict) in latest.items()}
+        failed = [row for row in rows if verdicts.get(row.id) is VswrVerdict.FAIL] + [
+            row for row in rows if verdicts.get(row.id) in (VswrVerdict.BORDER, VswrVerdict.HELD)]
+        candidates = [row for row in rows if verdicts.get(row.id) is VswrVerdict.PASS] + [
+            row for row in rows if row.id not in verdicts]
+        if len(candidates) < accepted:
+            raise ProductionValidationError(
+                f"Годными принимаются {accepted} шт, а изделий без брака по КСВН после доработки {len(candidates)}: "
+                "не прошедшие замер КСВН принимаются только в брак")
+        accepted_rows = candidates[:accepted]
+        rejected_rows = failed[:rejected]
+        rest = sorted(candidates[accepted:], key=lambda row: row.position)
+        rejected_rows += rest[:rejected - len(rejected_rows)]
+        for row in accepted_rows:
+            row.status = SerialStatus.QC_ACCEPTED.value
+        for row in rejected_rows:
+            row.status = SerialStatus.DEFECT.value
+        return [self._domain(row) for row in sorted(accepted_rows + rejected_rows, key=lambda row: row.position)]
+
+    def relocate(self, serial_ids: Sequence[UUID], expected: tuple[SerialStatus, UUID | None],
+                 target: tuple[SerialStatus, UUID | None]) -> int:
+        """Изделия брака коробки (`qc_pieces`) из места `expected` (статус, коробка; None — без коробки) в `target` —
+        только те, что сейчас там; сколько передвинуто (меньше — их уже изменила другая транзакция)."""
+        ids = list(dict.fromkeys(serial_ids))
+        if not ids:
+            return 0
+        status, box_id = expected
+        where = ProductionSerialRow.current_box_id.is_(None) if box_id is None else (
+            ProductionSerialRow.current_box_id == box_id)
+        return self.session.execute(update(ProductionSerialRow).where(
+            ProductionSerialRow.id.in_(ids), ProductionSerialRow.status == status.value, where,
+        ).values(status=target[0].value, current_box_id=target[1])).rowcount
+
+    def by_number(self, text: str) -> SerialUnit | None:
+        """Изделие любого задания по заводскому (ключ скана) или серийному номеру — чтобы отказ назвал чужое задание."""
+        clean = str(text or "").strip()
+        if not clean:
+            return None
+        candidates = stored_number_candidates(clean)
+        row = self.session.scalar(select(ProductionSerialRow).where(or_(
+            ProductionSerialRow.factory_number.in_(candidates) if candidates else false(),
+            ProductionSerialRow.serial_number.in_(list(dict.fromkeys((clean, clean.upper())))),
+        )).limit(1))
+        return self._domain(row) if row is not None else None
 
     def mark_handed(self, box_id: UUID, grn: str) -> None:
         rows = self.session.scalars(select(ProductionSerialRow).where(
@@ -3328,6 +3407,81 @@ class SqlAlchemyQcRepository:
     def rejected_pieces_of(self, inspection_id: UUID) -> list[RejectedPiece]:
         return self._pieces(ProductionQcRejectedPieceRow.inspection_id == inspection_id)
 
+    def rejected_pieces_for(self, inspection_ids: Sequence[UUID]) -> list[RejectedPiece]:
+        """Строки журнала нескольких браков коробок — один запрос на 500 (версии в списке браков)."""
+        ids = list(inspection_ids)
+        found: list[RejectedPiece] = []
+        for start in range(0, len(ids), 500):
+            found += self._pieces(ProductionQcRejectedPieceRow.inspection_id.in_(ids[start:start + 500]))
+        return found
+
+    def pieces_in_rework_box(self, box_id: UUID) -> list[RejectedPiece]:
+        """Изделия, сданные после доработки в коробку R и ещё не решённые её приёмкой (шаг T2)."""
+        return self._pieces(and_(ProductionQcRejectedPieceRow.rework_box_id == box_id,
+                                 ProductionQcRejectedPieceRow.outcome.is_(None)))
+
+    def rework_box_defects(self, box_ids: Sequence[UUID]) -> dict[UUID, list[str]]:
+        """Коробка R → номера браков, по которым в ней сдано после доработки (одним запросом; доска ОТК)."""
+        ids = list(box_ids)
+        if not ids:
+            return {}
+        result: dict[UUID, list[str]] = {}
+        for box_id, number in self.session.execute(
+                select(ProductionQcRejectedPieceRow.rework_box_id, ProductionQcInspectionRow.defect_number).distinct()
+                .join(ProductionQcInspectionRow,
+                      ProductionQcInspectionRow.id == ProductionQcRejectedPieceRow.inspection_id)
+                .where(ProductionQcRejectedPieceRow.rework_box_id.in_(ids))
+                .order_by(ProductionQcInspectionRow.defect_number)):
+            result.setdefault(box_id, []).append(number or "")
+        return result
+
+    def _change_pieces(self, *conditions, **values) -> int:
+        self.session.flush()
+        return self.session.execute(update(ProductionQcRejectedPieceRow).where(*conditions).values(**values)).rowcount
+
+    def release_pieces(self, inspection_id: UUID, serial_ids: Sequence[UUID], released_at: datetime) -> int:
+        """«Доработка»: строки брака без коробки R — открыты (списанная — снова, исправлением решения) с `released_at`."""
+        row = ProductionQcRejectedPieceRow
+        return self._change_pieces(
+            row.inspection_id == inspection_id, row.serial_id.in_(list(serial_ids)), row.rework_box_id.is_(None),
+            or_(row.outcome.is_(None), row.outcome == PieceOutcome.SCRAPPED.value),
+            released_at=released_at, outcome=None, closed_at=None, closed_by=None)
+
+    def set_rework_box(self, inspection_id: UUID, serial_ids: Sequence[UUID], box_id: UUID) -> int:
+        """«Сдать после доработки»: выданные в доработку строки — в коробку R."""
+        row = ProductionQcRejectedPieceRow
+        return self._change_pieces(
+            row.inspection_id == inspection_id, row.serial_id.in_(list(serial_ids)), row.outcome.is_(None),
+            row.rework_box_id.is_(None), row.released_at.is_not(None), rework_box_id=box_id)
+
+    def close_rework_pieces(self, box_id: UUID, serial_ids: Sequence[UUID], outcome: PieceOutcome,
+                            closed_at: datetime, closed_by: str) -> int:
+        """Приёмка коробки R: её открытые строки — принято / снова брак."""
+        row = ProductionQcRejectedPieceRow
+        return self._change_pieces(
+            row.rework_box_id == box_id, row.serial_id.in_(list(serial_ids)), row.outcome.is_(None),
+            outcome=PieceOutcome(outcome).value, closed_at=closed_at, closed_by=closed_by)
+
+    def reclose_pieces(self, inspection_id: UUID, serial_ids: Sequence[UUID], before: PieceOutcome,
+                       after: PieceOutcome, closed_at: datetime, closed_by: str) -> int:
+        """Закрытая строка — другим исходом (исправление «Списание» → «как есть»), если её исход ещё `before`."""
+        row = ProductionQcRejectedPieceRow
+        return self._change_pieces(
+            row.inspection_id == inspection_id, row.serial_id.in_(list(serial_ids)),
+            row.outcome == PieceOutcome(before).value,
+            outcome=PieceOutcome(after).value, closed_at=closed_at, closed_by=closed_by)
+
+    def replace_decision(self, before: QcDecision, after: QcDecision) -> bool:
+        """«Исправить решение»: одно решение на брак (UNIQUE) — то же строкой, новым словом и актом, если его не
+        изменили с момента чтения."""
+        result = self.session.execute(update(ProductionQcDecisionRow).where(
+            ProductionQcDecisionRow.id == before.id,
+            ProductionQcDecisionRow.disposition == before.disposition.value,
+            ProductionQcDecisionRow.act_reference == before.act_reference,
+        ).values(disposition=after.disposition.value, decided_by=after.decided_by[:255], decided_at=after.decided_at,
+                 act_reference=after.act_reference))
+        return result.rowcount == 1
+
     def close_pieces(self, inspection_id: UUID, serial_ids: Sequence[UUID], outcome: PieceOutcome,
                      closed_at: datetime, closed_by: str) -> int:
         """Закрыть открытые строки брака, ещё не сданные после доработки; сколько закрыто (меньше — их уже изменили)."""
@@ -3524,6 +3678,8 @@ class SqlAlchemyQcReviewRepository:
         changed = self.session.execute(update(ProductionSerialRow).where(
             ProductionSerialRow.id == serial_id, ProductionSerialRow.status == expected.value,
             ProductionSerialRow.current_box_id.is_(None),
+            # Изделие брака коробки (открытая строка журнала 0269) решается по коробке (`qc_pieces`), не по изделию.
+            ~_open_piece(ProductionSerialRow.id),
         ).values(status=status.value).execution_options(synchronize_session=False)).rowcount
         if changed != 1:
             raise ConcurrentProductionUpdate("Изделие изменилось — обновите карточку")

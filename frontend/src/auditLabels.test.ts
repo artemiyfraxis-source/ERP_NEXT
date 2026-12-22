@@ -219,3 +219,26 @@ it("reads «Списать остаток доработки» of a box reject w
     "брак №: Б-000012-3 · коробка: 712К.2·КБ1·221226·07·3 · списано, шт: 2 · причина: Оплавлен диэлектрик · "
     + "решение было: Доработка · акт был: Акт 21.12-1");
 });
+
+it("reads the return of box-reject rework and a replaced box-reject decision with every detail labelled", () => {
+  expect(auditEventName("production.qc_rework_handed_in")).toBe("Сдано после доработки брака коробки ОТК");
+  expect(auditDetails({
+    defect_number: "Б-000012-3", box: "730К.1·КБ1·221226·М01·2", task_number: "ПЗ-0007",
+    numbers: ["FRX.730К.1.КБ1.4"], handed: 1, rest: 1,
+    box_id: "15e010b2-8450-4147-adc7-afc26e99b98b", serial_ids: ["15e010b2-8450-4147-adc7-afc26e99b98b"],
+  }, "production.qc_rework_handed_in")).toBe(
+    "брак №: Б-000012-3 · коробка: 730К.1·КБ1·221226·М01·2 · задание: ПЗ-0007 · номера: FRX.730К.1.КБ1.4 · "
+    + "сдано, шт: 1 · осталось на доработке, шт: 1");
+  expect(auditEventName("production.qc_rejection_replaced")).toBe("Решение по браку коробки ОТК исправлено");
+  expect(auditDetails({
+    defect_number: "Б-000012-3", box: "730К.1·КБ1·221226·07·1", before_disposition: "Доработка",
+    before_act_reference: "Акт 22.12-1", before_decided_by: "Мастер", before_decided_at: "22.12.2026 10:00",
+    disposition: "Использовать как есть", act_reference: "Акт 22.12-9", pieces: 2,
+    concession_box: "730К.1·КБ1·221226·М01·3", serial_ids: ["15e010b2-8450-4147-adc7-afc26e99b98b"],
+  }, "production.qc_rejection_replaced")).toBe(
+    "брак №: Б-000012-3 · коробка: 730К.1·КБ1·221226·07·1 · решение было: Доработка · акт был: Акт 22.12-1 · "
+    + "решил: Мастер · решено было: 22.12.2026 10:00 · решение: Использовать как есть · акт: Акт 22.12-9 · "
+    + "штук: 2 · коробка допуска: 730К.1·КБ1·221226·М01·3");
+  expect(auditDetails({ number: "000123-4", accepted: 2, rejected: 0, concession: "Б-000012-3" }, "production.qc_accepted"))
+    .toBe("№: 000123-4 · принято: 2 · отклонено: 0 · допуск по браку: Б-000012-3");
+});

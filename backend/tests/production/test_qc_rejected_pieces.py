@@ -246,7 +246,9 @@ def test_an_items_mode_kb_counts_its_box_rejects_from_the_journal(production_api
     _decide_box(client, inspection, "Доработка")
     kb = _kb(_project(_board(client), "720К.7"), "КБ1")
     assert (kb["counts"]["rework"], kb["counts"]["rejected"], kb["counts"]["scrapped"]) == (2, 0, 0)
-    assert refusal() == "Изделие на доработке по браку коробки — решение принимается по коробке"
+    # Шаг T2: «Доработка» выдаёт изделие монтажнику («На доработке», без коробки) — решения по изделию у него нет,
+    # отказ `qc_items.dispose_item` общий.
+    assert refusal() == "У изделия нет брака ОТК на решение"
     assert _scrap_rest(client, inspection, 2).status_code == 200
     assert refusal() == SCRAPPED_BY_BOX and "уже списано коробкой" in SCRAPPED_BY_BOX
 
