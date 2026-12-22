@@ -31,6 +31,7 @@ from app.shared.identity import Actor
 from .application import (
     custom_columns, FieldEdit, SaveGaugeCommand, SaveHookupCommand, SetCoaxDiametersCommand, UnitOfWork, _audit, _clean_new_fields,
     _create_in, _edit_in, save_gauge_in, save_hookup_in, set_coax_diameters_in, removed_columns, material_columns,
+    archived_record_reasons,
 )
 from .cable_structure import parse_hookup, shown
 from .cables import DIAMETERS, cable_mark, cable_rows, diameter_index
@@ -141,9 +142,12 @@ class _TechTable:
         return result
 
     def _records(self, uow: UnitOfWork) -> list[TechOperationRecord]:
-        """The base's rows only (an ID of another base's row is «not found»)."""
-        return list(uow.tech_operations.list(tab=MATERIAL_TABS if self.tab == TechOperationTab.MATERIAL else self.tab,
-                                            query="", limit=100_000))
+        """The base's rows only (an ID of another base's row is «not found»); an archived record («В архив», L15) is in
+        neither the download nor the load — it is changed only after «Вернуть из архива»."""
+        archived = archived_record_reasons(uow)
+        return [record for record in uow.tech_operations.list(
+            tab=MATERIAL_TABS if self.tab == TechOperationTab.MATERIAL else self.tab, query="", limit=100_000)
+            if record.id not in archived]
 
     def kind_ids(self, uow: UnitOfWork, kind: str) -> set[str] | None:
         """The ids of one list of the tab («Оболочки» of БД.МАТ), read in `uow` (not open)."""

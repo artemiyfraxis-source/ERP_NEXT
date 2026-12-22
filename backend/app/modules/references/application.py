@@ -3,6 +3,7 @@
 from __future__ import annotations
 from .equipment_catalogs import CATALOG_COLUMNS, CATALOG_TYPES, equipment_tab
 from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS, archive_aggregate, archive_key, archived_operations
+from .domain import ARCHIVABLE_TABS, archived_records
 from .material_catalogs import DERIVED_COLUMN_TITLES, column_identity, prepare as prepare_material
 
 import hashlib
@@ -438,6 +439,9 @@ def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfW
                   else {key for key, _words in _identities(other.tab, other.fields)})
         same = next((key for key in identities if key in others), None)
         if same is not None:
+            archived = archived_record_reasons(uow)
+            if other.id in archived:  # one article, one row: the archived one comes back instead of a second one
+                raise ReferenceValidationError(f"{identities[same]} {archived_message(archived[other.id])}")
             raise ReferenceValidationError(
                 f"{identities[same]} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
 
@@ -453,6 +457,8 @@ def _editable(record_id: UUID, uow: UnitOfWork) -> TechOperationRecord:
         raise LookupError("Запись справочника не найдена")
     if record.tab not in EDITABLE_TABS:
         raise ReferenceValidationError("База только для просмотра")
+    if record.tab in ARCHIVABLE_TABS and record.id in archived_record_reasons(uow):
+        raise ReferenceValidationError(ARCHIVED_EDIT_REASON)
     return record
 
 
@@ -571,6 +577,9 @@ def _check_wire_row(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID | 
         if other.id != self_id and other.cable_kind == CableKind.WIRE.value and wire_identity(other.fields, cable_mark(other)) == identity:
             color = str(fields.get(WIRE_COLOR_FIELD) or "").strip()
             which = f"цвета «{color}»" if color else "без цвета"
+            archived = archived_record_reasons(uow)
+            if other.id in archived:
+                raise ReferenceValidationError(f"Провод «{cable_mark(other)}» {which} {archived_message(archived[other.id])}")
             raise ReferenceValidationError(
                 f"Провод «{cable_mark(other)}» {which} уже есть — у каждого цвета марки одна строка")
 
@@ -1080,6 +1089,120 @@ def archived_operation_facts(uow: UnitOfWork) -> dict[str, dict[str, str]]:
     for event in events:  # only the events of the codes archived now (one aggregate per code), oldest first: the last wins
         facts[by_aggregate[event.aggregate_id]].update(by=event.actor_name, at=event.occurred_at.isoformat())
     return facts
+
+
+# --- «В архив» for a record of the bases (owner 21.12.2026 via L15: a mistaken record must not be lost or orphaned) ---
+
+ARCHIVED_EDIT_REASON = "Запись в архиве — сначала верните её из архива, потом правьте"
+ARCHIVE_REASON_MAX = 500  # the entry's value column holds 512
+
+
+class RecordArchiveConflict(Exception):
+    """The record is not in the state the person saw (409)."""
+
+
+def archived_message(reason: str) -> str:
+    """The end of a refusal that met an archived record of the same identity: where it is and what to do."""
+    why = f" (причина: {reason})" if reason else ""
+    return (f"уже есть в базе, но запись в архиве{why}. Включите «Архив» над таблицей и верните её из архива — "
+            "вторую такую запись не создаю")
+
+
+def archived_record_reasons(uow) -> dict[UUID, str]:
+    """Record id → the reason of every archived record of the bases (`ReferenceKind.RECORD_ARCHIVE`)."""
+    references = getattr(uow, "references", None)
+    if references is None:
+        return {}
+    result: dict[UUID, str] = {}
+    for key, reason in archived_records(references.list()).items():
+        try:
+            result[UUID(key)] = reason
+        except ValueError:
+            continue
+    return result
+
+
+def archived_record_facts(uow) -> dict[UUID, dict[str, str]]:
+    """Record id → {reason, by, at} of every archived record: the reason is the entry's, who and when come from the journal
+    event of the last «В архив» of that record (one aggregate per record: its id)."""
+    facts = {record_id: {"reason": reason, "by": "", "at": ""} for record_id, reason in archived_record_reasons(uow).items()}
+    session = getattr(uow, "session", None)
+    if not facts or session is None:
+        return facts
+    from sqlalchemy import select
+    from app.shared.persistence import AuditEventRow
+    events = session.scalars(select(AuditEventRow).where(
+        AuditEventRow.event_type == "references.record_archived", AuditEventRow.aggregate_id.in_(list(facts)),
+    ).order_by(AuditEventRow.occurred_at))
+    for event in events:
+        facts[event.aggregate_id].update(by=event.actor_name, at=event.occurred_at.isoformat())
+    return facts
+
+
+def _resolution_keys(record: TechOperationRecord) -> set[tuple[str, ...]]:
+    if record.tab == TechOperationTab.WIRE:
+        return {("wire", *wire_identity(record.fields, cable_mark(record)))}
+    if record.tab in CABLE_TABS:
+        return {("cable", cable_key(cable_mark(record)))} if cable_key(cable_mark(record)) else set()
+    return {(family_root(record.tab).value, key) for key, _words in _identities(record.tab, record.fields)}
+
+
+def resolvable_records(records: Sequence[TechOperationRecord], archived) -> list[TechOperationRecord]:
+    """The records a reader that RESOLVES a text (the ETK build, the generator, «найти норму терминала») reads: every
+    active record, then the archived ones no active record shares an identity with (`_identities` / mark × colour). So
+    what already names an archived record keeps resolving it, and where an active one has the same article the active one
+    wins, whatever the reader's own matching does."""
+    if not archived:
+        return list(records)
+    active = [record for record in records if record.id not in archived]
+    taken = {key for record in active for key in _resolution_keys(record)}
+    return active + [record for record in records if record.id in archived and not (_resolution_keys(record) & taken)]
+
+
+@dataclass(frozen=True)
+class RecordArchiveCommand:
+    record_id: UUID
+    reason: str
+    actor: Actor
+    now: datetime
+    archive: bool  # True — «В архив» (the person saw it active), False — «Вернуть из архива» (saw it archived)
+
+
+def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[str, object]:
+    """«В архив» / «Вернуть из архива» of a record of `ARCHIVABLE_TABS`. Nothing of the record changes: its cells, its id
+    and every text that names it stay; only the archive entry is added or removed, with a journal event (who, when, the
+    required reason). The archive is not a gate on the record's use — whatever already names it keeps resolving it.
+    The state the person saw is the command's version: archived meanwhile / returned meanwhile — 409, nothing written."""
+    reason = " ".join(str(command.reason or "").split())
+    if not reason:
+        raise ReferenceValidationError("Укажите причину" + (" — почему запись уходит в архив" if command.archive
+                                                             else " — почему запись возвращается из архива"))
+    if len(reason) > ARCHIVE_REASON_MAX:
+        raise ReferenceValidationError(f"Причина длиннее {ARCHIVE_REASON_MAX} знаков")
+    with uow:
+        record = uow.tech_operations.get(command.record_id)
+        if record is None:
+            raise LookupError("Запись справочника не найдена")
+        if record.tab not in ARCHIVABLE_TABS:
+            raise ReferenceValidationError("Записи этой таблицы в архив не переносят")
+        key = str(record.id).lower()
+        current = archived_records(uow.references.list())
+        if command.archive and key in current:
+            raise RecordArchiveConflict("Запись уже в архиве — список устарел, обновите его")
+        if not command.archive and key not in current:
+            raise RecordArchiveConflict("Записи уже нет в архиве — список устарел, обновите его")
+        if command.archive:
+            uow.references.add(ReferenceEntry(uuid4(), ReferenceKind.RECORD_ARCHIVE, key, key, reason, len(current)))
+        else:
+            uow.references.discard(ReferenceKind.RECORD_ARCHIVE, key)
+        uow.audit.add(AuditEvent(
+            id=uuid4(), aggregate_id=record.id,
+            event_type="references.record_archived" if command.archive else "references.record_restored",
+            actor=command.actor, occurred_at=command.now,
+            details={"record_id": key, "tab": record.tab.value, "display_text": record.display_text, "reason": reason},
+        ))
+        uow.commit()
+    return {"id": key, "tab": record.tab.value, "archived": command.archive, "reason": reason}
 
 
 def archived_code_message(code: str, reason: str = "") -> str:

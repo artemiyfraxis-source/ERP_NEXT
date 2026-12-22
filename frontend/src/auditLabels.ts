@@ -372,6 +372,8 @@ const EVENT_NAMES: Record<string, string> = {
   "references.hookup_wires_imported": "Монтажные провода загружены",
   "references.operation_repointed": "Операция перенаправлена",
   "references.record_deleted": "Запись базы данных удалена",
+  "references.record_archived": "Запись базы данных перенесена в архив",
+  "references.record_restored": "Запись базы данных возвращена из архива",
   "references.record_moved": "Запись базы данных перенесена",
   "references.table_imported": "Таблица базы данных загружена",
   "references.wire_gauge_deleted": "Сечение провода удалено",

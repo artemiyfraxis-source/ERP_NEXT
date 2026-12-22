@@ -61,6 +61,7 @@ from app.shared.identity import Actor
 
 from .application import (
     UnitOfWork, _audit, _check_wire_row, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg, _wire_fields,
+    archived_record_reasons,
     cable_custom_columns, cable_overrides, custom_columns, material_columns, removed_columns,
 )
 from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
@@ -722,6 +723,9 @@ IMPORT_SOURCES = ("erp", "api", "warehouse")
 IMPORT_EVENT = "references.table_imported"
 _AGGREGATE = UUID("00000000-0000-0000-0000-000000000010")
 AMBIGUOUS_REASON = "в таблице несколько строк с этим ключом — правьте их в «Базе данных»"
+# One article, one row (L15): a loaded row whose key meets an archived record neither creates a second row nor writes the
+# archived one — it is refused with these words.
+ARCHIVED_REASON = "в архиве: запись с этим ключом есть, но перенесена в архив — верните её из архива в «Базе данных»"
 WIRE_COLOR_REASON = "у марки несколько монтажных проводов разных цветов — укажите «Цвет» строки"
 GAUGE_KEY = "AWG или сечение"  # the size's key, filled from awg (else section_mm2) of the row
 
@@ -1040,6 +1044,8 @@ class _TechTarget(_Target):
                     if all(item.id != record.id for item in rows):
                         rows.append(record)
         self.matched: dict[str, TechOperationRecord] = {}
+        self.shelved = archived_record_reasons(uow)  # record id → reason of the archived records
+        self.archived: set[str] = set()  # the loaded keys that met an archived record
         self.ambiguous: set[str] = set()
         self.duplicates: set[str] = set()
         self.created: set[tuple[str, object]] = set()
@@ -1071,6 +1077,8 @@ class _TechTarget(_Target):
                     break
             if len(matches) > 1:
                 self.ambiguous.add(key)
+            elif matches and matches[0].id in self.shelved:
+                self.archived.add(key)
             elif matches:
                 record = matches[0]
                 if record.id in taken:  # «ZHR-5» and «ZHR 5» in one load: one row
@@ -1152,6 +1160,8 @@ class _TechTarget(_Target):
             removed = removed_columns(self.table.tab, self.uow)
             if any(name in removed and str(value or "").strip() for name, value in fields.items()):
                 raise RowRefused("Убранный столбец можно менять только в существующей записи")
+        if key in self.archived:
+            raise RowRefused(ARCHIVED_REASON)
         if key in self.ambiguous:
             colorless = self.table.optional_keys and not any(self.key_values[key][len(self.table.key_fields) - 1:])
             raise RowRefused(WIRE_COLOR_REASON if self.table.cables and colorless

@@ -617,13 +617,14 @@ class SqlAlchemyReferenceRepository:
 
     def replace(self, entries: tuple[ReferenceEntry, ...]) -> None:
         """Rewrites the entries it is given, as before, but never the archive of operations: that kind has its own
-        `add` / `discard` (a list read earlier must not erase or resurrect an entry archived since)."""
-        archive = ReferenceKind.OPERATION_ARCHIVE.value
-        self.session.execute(delete(ReferenceEntryRow).where(ReferenceEntryRow.kind != archive))
+        `add` / `discard` (a list read earlier must not erase or resurrect an entry archived since); nor the archive of
+        records of the bases (`RECORD_ARCHIVE`), for the same reason."""
+        own = (ReferenceKind.OPERATION_ARCHIVE, ReferenceKind.RECORD_ARCHIVE)
+        self.session.execute(delete(ReferenceEntryRow).where(ReferenceEntryRow.kind.not_in([kind.value for kind in own])))
         self.session.add_all(ReferenceEntryRow(
             id=entry.id, kind=entry.kind.value, key=entry.key, normalized_key=entry.normalized_key,
             value=entry.value, position=entry.position,
-        ) for entry in entries if entry.kind != ReferenceKind.OPERATION_ARCHIVE)
+        ) for entry in entries if entry.kind not in own)
 
 
 _STABLE_TABS = (*CATALOG_TABLES, TechOperationTab.OPERATION.value, *(tab.value for tab in MATERIAL_TABS))

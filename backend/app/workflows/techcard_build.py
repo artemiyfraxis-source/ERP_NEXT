@@ -39,6 +39,7 @@ from sqlalchemy import select
 
 from app.modules.references.domain import EQUIPMENT_TABS
 from app.modules.references.application import UnitOfWork as ReferencesUnitOfWork, archived_operation_codes, coax_dia_rows
+from app.modules.references.application import archived_record_reasons, resolvable_records
 from app.modules.references.cable_structure import (
     CoaxCard, HookupWire, WireGauge, decimal_or_none, gauge_gost_awg, section_key,
 )
@@ -165,7 +166,9 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
         metadata = uow.tech_operations.metadata()
         gauges = tuple(uow.cable_structure.gauges())
         hookups = tuple(uow.cable_structure.hookups())
-        wire_rows = _rows(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=10_000))
+        # «В архив» (L15): an archived record still resolves what names it; an active one of the same article wins.
+        shelved = archived_record_reasons(uow)
+        wire_rows = _rows(resolvable_records(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=10_000), shelved))
         equipment_models, template_tools = _equipment_identity(uow)
         heat_shrink_rows = tuple(MappingProxyType({**record.fields, "_reference_id": str(record.id)})
                                 for record in uow.tech_operations.list(tab=TechOperationTab.HEAT_SHRINK, query="", limit=10_000))
@@ -173,7 +176,7 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
             # The wire Ø come from the cable bases, not from the snapshot: the ETK gets them even without it.
             return Refs(None, gauges=gauges, hookups=hookups, wire_rows=wire_rows,
                         equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows)
-        terminal = _rows(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000))
+        terminal = _rows(resolvable_records(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000), shelved))
         # ГОСТ section → AWG from «Сечения AWG ↔ мм²» of the база монтажных проводов (the old СПР.КАБ AWG table is
         # retired, owner 12.10.2026); the stored map only when the sizes table is empty.
         gost_awg = gauge_gost_awg(gauges) or gost_awg_map(uow.references.list())
@@ -184,7 +187,8 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
         operations = _rows(operation_records)
         operation_norms = _operation_norms(operation_records)
         archived = tuple(sorted(archived_operation_codes(uow)))
-        coax_rows = _rows(uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=10_000)) if coax else ()
+        coax_rows = _rows(resolvable_records(uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=10_000),
+                                             shelved)) if coax else ()
         dia_rows = tuple(MappingProxyType(dict(row)) for row in coax_dia_rows(uow)) if coax else ()
         coax_cards = tuple(uow.cable_structure.cards()) if coax else ()
     return Refs(
@@ -219,9 +223,10 @@ def load_coax_refs(references_factory: Callable[[], ReferencesUnitOfWork]) -> tu
     inputs of `enrich_coax_vswr_norm` — read without the technology snapshot (the ОТК computes the norm of an old ETK
     from the references as they are now)."""
     with references_factory() as uow:
-        rows = _rows(uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=10_000))
+        shelved = archived_record_reasons(uow)
+        rows = _rows(resolvable_records(uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=10_000), shelved))
         cards = tuple(uow.cable_structure.cards())
-        wires = _rows(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=10_000))
+        wires = _rows(resolvable_records(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=10_000), shelved))
     return rows, cards, wires
 
 
