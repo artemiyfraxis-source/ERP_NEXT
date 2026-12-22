@@ -1,18 +1,22 @@
-"""«Удалить карточку ТК» против одновременной сборки той же карточки и «Удалить проект…» против одновременной выдачи ЭТК —
-на настоящем PostgreSQL (блокировка проекта): выигрывает одна из операций, строки-сироты и воскресшей карточки нет. Без
-ERP_TEST_POSTGRES_URL пропускается."""
+"""Удаление карточки ТК и проекта на настоящем PostgreSQL (блокировка проекта): против одновременной сборки, выдачи и правки
+ЭТК выигрывает одна из операций, строки-сироты и воскресшей карточки нет; замена базы сервера (scripts/sqlite_to_postgres.py)
+отказывается стирать выданные документы. Без ERP_TEST_POSTGRES_URL пропускается."""
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import sqlite3
+import sys
 import threading
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import PendingRollbackError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.pool import NullPool
@@ -27,6 +31,7 @@ from app.modules.techcards.infrastructure import (
 )
 from app.modules.techcards.kitset_infrastructure import KitsetRow
 from app.modules.techcards.kitsets import KitAssembly, Kitset
+from app.modules.techcards.td_issues_infrastructure import TdIssueRow
 from app.shared.persistence import create_schema
 from app.modules.production.domain import ProductionOperation, ProductionTask
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
@@ -181,10 +186,23 @@ def _project_with_a_draft(pg_sessions, actor):
             project="621К.2", customer="Заказчик", calc_source="", updated_at=NOW, updated_by=actor.name, created_at=NOW,
             assemblies=(KitAssembly(index="КБ1", name="Жгут", run=Decimal(5)),)))
         uow.commit()
-    card = _card(pg_sessions, actor)
+    return _edit(pg_sessions, _card(pg_sessions, actor), actor)
+
+
+def _edit(pg_sessions, card, actor, name="Обработка A"):
+    document = {**DOCUMENT, "operations": [{**DOCUMENT["operations"][0], "name": name}]}
     return rebuild_project_techcard(RebuildProjectTechcardCommand(
-        card_id=card.id, expected_version=card.version, actor=actor, now=NOW, document=DOCUMENT),
+        card_id=card.id, expected_version=card.version, actor=actor, now=NOW, document=document),
         SqlAlchemyTechcardsUnitOfWork(pg_sessions))
+
+
+def _issue(pg_sessions, card, actor):
+    return issue_project_techcard(IssueProjectTechcardCommand(
+        card_id=card.id, expected_version=card.version, actor=actor, now=NOW), SqlAlchemyTechcardsUnitOfWork(pg_sessions))
+
+
+def _delete_project(pg_sessions, actor):
+    return delete_kitset("621К.2", actor, NOW, lambda: SqlAlchemyTechcardsUnitOfWork(pg_sessions), None, None)
 
 
 def _pause_after(monkeypatch, method):
@@ -202,53 +220,119 @@ def _pause_after(monkeypatch, method):
     return reached, release
 
 
-def _race(pg_sessions, card, actor, first, reached, release):
-    """`first` («issue» or «delete») runs until its pause, the other starts and must wait for the project lock."""
+def _race(first, second, reached, release):
+    """`first` runs until its pause under the project lock, `second` starts and must wait for it. → their outcomes."""
     outcome: dict[str, object] = {}
-    work = {
-        "issue": lambda: issue_project_techcard(IssueProjectTechcardCommand(
-            card_id=card.id, expected_version=card.version, actor=actor, now=NOW), SqlAlchemyTechcardsUnitOfWork(pg_sessions)),
-        "delete": lambda: delete_kitset("621К.2", actor, NOW, lambda: SqlAlchemyTechcardsUnitOfWork(pg_sessions), None, None),
-    }
 
-    def run(name):
+    def run(name, work):
         try:
-            work[name]()
+            work()
             outcome[name] = "ok"
         except Exception as error:  # noqa: BLE001
             outcome[name] = error
 
-    second = "delete" if first == "issue" else "issue"
-    threads = {name: threading.Thread(target=run, args=(name,)) for name in (first, second)}
-    threads[first].start()
+    threads = [threading.Thread(target=run, args=job) for job in (("first", first), ("second", second))]
+    threads[0].start()
     assert reached.wait(15), outcome
-    threads[second].start()
-    threads[second].join(1.0)
-    assert threads[second].is_alive(), f"the {second} must wait for the project lock held by the {first}"
+    threads[1].start()
+    threads[1].join(1.0)
+    assert threads[1].is_alive(), "the second writer must wait for the project lock held by the first"
     release.set()
-    for thread in threads.values():
+    for thread in threads:
         thread.join(20)
-    return outcome
+    return outcome["first"], outcome["second"]
+
+
+def _count(pg_sessions, model) -> int:
+    with pg_sessions() as session:
+        return session.scalar(select(func.count()).select_from(model))
 
 
 def test_an_etk_being_issued_is_waited_for_and_then_holds_the_project(pg_sessions, monkeypatch):
     actor = Actor(id=uuid4(), name="Тест", department="")
     card = _project_with_a_draft(pg_sessions, actor)
-    outcome = _race(pg_sessions, card, actor, "issue", *_pause_after(monkeypatch, "add_revision"))
-    assert outcome["issue"] == "ok"
-    assert isinstance(outcome["delete"], KitsetHeld) and "1 (КБ1)" in str(outcome["delete"])
-    with pg_sessions() as session:
-        assert session.get(ProjectTechcardRow, card.id).revision == 1
-        assert len(session.scalars(select(TechcardRevisionRow)).all()) == len(session.scalars(select(KitsetRow)).all()) == 1
+    issue, delete = _race(lambda: _issue(pg_sessions, card, actor), lambda: _delete_project(pg_sessions, actor),
+                          *_pause_after(monkeypatch, "add_revision"))
+    assert issue == "ok"
+    assert isinstance(delete, KitsetHeld) and "1 (КБ1)" in str(delete)
+    assert [_count(pg_sessions, model) for model in (KitsetRow, ProjectTechcardRow, TechcardRevisionRow, TdIssueRow)] == [1, 1, 1, 1]
 
 
 def test_a_project_being_deleted_beats_a_waiting_issue_and_leaves_no_row(pg_sessions, monkeypatch):
     actor = Actor(id=uuid4(), name="Тест", department="")
     card = _project_with_a_draft(pg_sessions, actor)
-    outcome = _race(pg_sessions, card, actor, "delete", *_pause_after(monkeypatch, "delete_project"))
-    assert outcome["delete"] == "ok"
-    # The card's UPDATE finds no row; the automatic ТД issue (td_auto) meets that first, so it may surface at the commit.
-    assert isinstance(outcome["issue"], (StaleDataError, PendingRollbackError))
+    delete, issue = _race(lambda: _delete_project(pg_sessions, actor), lambda: _issue(pg_sessions, card, actor),
+                          *_pause_after(monkeypatch, "delete_project"))
+    assert delete == "ok"
+    assert isinstance(issue, StaleDataError)  # the API answers 409 «изменена конкурентно»
+    assert [_count(pg_sessions, model) for model in (KitsetRow, ProjectTechcardRow, TechcardRevisionRow, TdIssueRow)] == [0, 0, 0, 0]
+
+
+def test_two_edits_of_one_issued_etk_make_one_revision_and_one_conflict(pg_sessions, monkeypatch):
+    actor = Actor(id=uuid4(), name="Тест", department="")
+    issued = _issue(pg_sessions, _project_with_a_draft(pg_sessions, actor), actor)
+    first, second = _race(lambda: _edit(pg_sessions, issued, actor, "Резка"), lambda: _edit(pg_sessions, issued, actor, "Обжим"),
+                          *_pause_after(monkeypatch, "add_revision"))
+    assert first == "ok" and isinstance(second, StaleDataError)
     with pg_sessions() as session:
-        for model in (KitsetRow, ProjectTechcardRow, TechcardRevisionRow):
-            assert session.scalars(select(model)).first() is None, model.__tablename__
+        assert session.get(ProjectTechcardRow, issued.id).document["operations"][0]["name"] == "Резка"
+    assert _count(pg_sessions, TechcardRevisionRow) == 2  # the first issue and the edit that won
+
+
+# ── Замена базы сервера: scripts/sqlite_to_postgres.py --yes ─────────────
+
+
+@pytest.fixture
+def replace_server(pg_sessions, tmp_path, monkeypatch):
+    """The script over the throwaway schema as the server and an empty SQLite base with one mark as the local ERP."""
+    script = Path(__file__).parents[3] / "scripts" / "sqlite_to_postgres.py"
+    spec = importlib.util.spec_from_file_location("sqlite_to_postgres", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    source = tmp_path / "real.db"
+    engine = create_engine(f"sqlite+pysqlite:///{source}", poolclass=NullPool)
+    create_schema(engine)
+    engine.dispose()
+    with closing(sqlite3.connect(source)) as local:
+        local.execute("CREATE TABLE alembic_version (version_num VARCHAR(32))")
+        local.execute("INSERT INTO alembic_version VALUES ('same')")
+        local.execute("INSERT INTO operations_job_marks (key, value, marked_at) VALUES ('from', 'local', '2026-12-21 09:00:00')")
+        local.commit()
+    with pg_sessions() as session:
+        schema = session.scalar(select(func.current_schema()))
+        session.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32))"))
+        session.execute(text("INSERT INTO alembic_version VALUES ('same')"))
+        session.commit()
+    server = _pg_url().update_query_dict({"options": f"-csearch_path={schema}"})
+    monkeypatch.setenv("ERP_DATABASE_URL", server.render_as_string(hide_password=False))
+    zone = ["--source-zone", "Europe/Berlin"] if "--source-zone" in script.read_text(encoding="utf-8") else []  # #1567
+    monkeypatch.setattr(sys, "argv", [script.name, "--sqlite", str(source), "--yes", *zone])
+    return module.main
+
+
+def _marks(pg_sessions):
+    with pg_sessions() as session:
+        return session.execute(text("SELECT key, value FROM operations_job_marks")).all()
+
+
+def test_the_server_with_issued_documents_is_not_replaced_and_an_empty_one_still_is(pg_sessions, replace_server):
+    actor = Actor(id=uuid4(), name="Тест", department="")
+    card = _issue(pg_sessions, _project_with_a_draft(pg_sessions, actor), actor)
+
+    with pytest.raises(SystemExit) as refused:
+        replace_server()
+
+    assert str(refused.value) == ("На сервере есть документы, которые хранят 5 лет: ревизий ЭТК 1, выпусков ТД 1. "
+                                  "Замена данных стёрла бы их — ничего не записано.")
+    assert _count(pg_sessions, TechcardRevisionRow) == _count(pg_sessions, TdIssueRow) == _count(pg_sessions, ProjectTechcardRow) == 1
+    assert _marks(pg_sessions) == []
+
+    with pg_sessions() as session:  # a new server, nothing issued on it yet
+        for model in (TdIssueRow, TechcardRevisionRow):
+            for row in session.scalars(select(model)):
+                session.delete(row)
+        session.commit()
+    assert replace_server() == 0
+    assert _marks(pg_sessions) == [("from", "local")]
+    with pg_sessions() as session:
+        assert session.get(ProjectTechcardRow, card.id) is None
