@@ -735,6 +735,37 @@ it("a lost sweep of an own assembly: another chain on the scheme turns «Пов�
   expect(retry.mock.calls[0][2]).toMatchObject({ target: { chain1: ["a03"], chain2: ["a04"], factory_number: "FRX.1" }, chain_token: "a03+a04.w" });
 });
 
+it("a chain put by hand before the loss is forgotten: scanned again after it, the assembly comes with the adapters of the lost step", async () => {
+  const own = { kind: "adhoc" as const, connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-174", length_mm: 10000, name: "Сборка" };
+  const through = { ...own, factory_number: null, chain1: ["a03"], chain2: ["a04"] };
+  let now = state();
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => now); vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => now);
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [own as VnaBenchTarget] });
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockImplementation(async (_session, next) => { const two = (next as typeof through).chain2; return { ...chainPlan(two !== undefined, two ?? ["a04"]), chain_token: `${(two ?? ["a04"]).join("+")}.w` }; });
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockImplementation(async () => (now = state({ session: session({ version: 8, state: "recovery_required", can_retry: true,
+    failure: { text: "Замер не выполнен.", detail: null, go_on: true, name: "Сборка", target: through, through: "через ВО.003 (порт 1), ВО.004 (порт 2)", chain_token: "a04.w", capture: null, check_id: null } }) })));
+  render(<VnaBench canEdit />);
+  const scan = async () => { const before = planned.mock.calls.length; fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "сборка" } }); fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+    await waitFor(() => expect(planned.mock.calls.length).toBeGreaterThan(before)); };
+  await scan();
+  const port2 = () => within(screen.getByRole("region", { name: "Переходы по портам" })).getByRole("group", { name: "Порт 2" });
+  await waitFor(() => expect(within(port2()).getByRole("button", { name: "Исключить" })).toBeEnabled());
+  fireEvent.click(within(port2()).getByRole("button", { name: "Исключить" }));                      // by hand: direct on port 2
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", expect.objectContaining({ chain2: [] })));
+  await scan();                                                                                    // nothing lost yet: the plan picks again
+  expect(planned.mock.calls.at(-1)![1]).not.toHaveProperty("chain2");
+  const press = await screen.findByRole("button", { name: "Измерить" });
+  await waitFor(() => expect(press).toBeEnabled());
+  fireEvent.click(press);
+  await waitFor(() => expect(measure).toHaveBeenCalledTimes(1));
+  const key = await screen.findByRole("button", { name: "Повторить: Сборка" });
+  await scan();
+  expect(planned).toHaveBeenLastCalledWith("s1", expect.objectContaining({ chain1: ["a03"], chain2: ["a04"] }));
+  await waitFor(() => expect(key).toBeEnabled());
+  expect(screen.queryByRole("button", { name: "Вернуть переходы потерянного шага" })).not.toBeInTheDocument();
+});
+
 it("a quick action never leaves one adapter on both ports: another free one of that place, else direct (review #1480)", async () => {
   const { validLists } = await import("./VnaBench");
   const shape = (options: ReturnType<typeof option>[]) => chainPlan(false, ["a03", "a47"]).chain!.ports.map((port) => port.port === 2

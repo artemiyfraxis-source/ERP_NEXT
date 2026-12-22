@@ -278,3 +278,5 @@
 .vb .vna-failure-text > .machine-muted { display: block; font-size: var(--fs-row); } .vb .vna-failure-text details { font-size: var(--fs-row); }
 .vb .vna-failure-act button { font-size: var(--fs-body); } .vb .vna-failure-act button.secondary { font-size: var(--fs-body); }
 .vb .vb-read .error-banner { margin: 0; font-size: var(--fs-body); }
+.vb .vna-step.vb-kit { padding: 0; border: 0; background: none; }
+.vb .vb-read a { color: var(--fg-teal-2); }

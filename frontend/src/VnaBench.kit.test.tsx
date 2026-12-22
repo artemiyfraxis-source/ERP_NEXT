@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { ApiError } from "./api";
 import { VnaBench, kitHint, kitPlane } from "./VnaBench";
 import {
   vnaBenchApi,
@@ -164,4 +165,93 @@ it("«Оснастка развёрнута» turns the hint around and goes wit
   const captured = vi.spyOn(vnaBenchApi, "kitCapture").mockResolvedValue(opened);
   fireEvent.click(screen.getByRole("button", { name: "Снять OPEN-M" }));
   await waitFor(() => expect(captured).toHaveBeenCalledWith("s1", 5, { standard_id: "OPEN-male", fixtures: [{ instrument_id: "f8", reversed: true }] }));
+});
+
+/* Режим набора в окне стенда: выйти можно без сеанса и калибровки в жертву, отказы и шаги видны. */
+const KIT: VnaBenchTarget = { kind: "instrument", instrument_id: "kit", number: "СИ.004", name: "Набор SMA-MF06", serial_number: null, kit: "SMA-MF06" };
+const read = () => document.querySelector(".vb-read") as HTMLElement;
+const lamp = (text: string) => waitFor(() => expect(document.querySelector(".vb-lamp")).toHaveTextContent(text));
+const scan = async (target: VnaBenchTarget) => {
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [target] });
+  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: target.kind === "instrument" ? target.number : "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+};
+const portsOf = (offered: boolean) => [1, 2].map((port) => ({ port, cables: [{ number: `СИ.10${port}`, name: "Кабель", text: "SMA вилка – N вилка" }], permanent: [{ number: `СИ.00${port + 5}`, name: "Переход", text: "3,5 мм розетка – 3,5 мм вилка" }],
+  ...(offered ? { port_adapter: { instrument_id: `p${port}`, number: `СИ.00${port + 5}`, with: { ok: true, reason: "" }, without: { ok: true, reason: "" }, now: null } } : {}) }));
+
+it("a kit scanned by accident in a calibrated session is taken off again: the session is not touched, the scan and «Выбрать» stay", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(null, { session: session(view(), { id: "s0", characterization: null }) }));
+  const [close, start] = [vi.spyOn(vnaBenchApi, "close"), vi.spyOn(vnaBenchApi, "startSession")];
+  render(<VnaBench canEdit />);
+  await scan(KIT);
+  await screen.findByRole("button", { name: "Открыть сеанс «Характеристика мер»" });
+  expect(screen.getByRole("button", { name: "Выбрать" })).toBeEnabled();
+  expect(read()).toHaveTextContent("Открытый сеанс закроется, калибровку АКМ сделают заново.");
+  fireEvent.click(screen.getByRole("button", { name: "Убрать набор — вернуться к изделиям" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Открыть сеанс «Характеристика мер»" })).not.toBeInTheDocument());
+  expect(screen.getByLabelText("Скан этикетки или номер")).toBeInTheDocument();
+  await lamp("Стенд готов");
+  expect([close, start].every((call) => call.mock.calls.length === 0)).toBe(true);
+});
+
+it("in the kit's own session the kit can be put aside and taken back", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(view()));
+  const close = vi.spyOn(vnaBenchApi, "close");
+  render(<VnaBench canEdit />);
+  await screen.findByRole("region", { name: "Характеристика мер" });
+  fireEvent.click(screen.getByRole("button", { name: "Убрать набор — вернуться к изделиям" }));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Характеристика мер" })).not.toBeInTheDocument());
+  expect(read()).toHaveTextContent("Отсканируйте изделие");
+  fireEvent.click(screen.getByRole("button", { name: "Вернуться к набору СИ.004" }));
+  expect(await screen.findByRole("region", { name: "Характеристика мер" })).toBeInTheDocument();
+  expect(close).not.toHaveBeenCalled();
+});
+
+it("without a session: the choice of the port adapters is on the scheme and in words, it goes with the request, and a refusal is read on the console", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(null, { calibration: { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null }, stand: { source: "card", ports: portsOf(true) } as never }));
+  const start = vi.spyOn(vnaBenchApi, "startSession").mockRejectedValue(new ApiError("Кабель порта 2 не найден", 409, { code: "station_setup", message: "Кабель порта 2 не найден" }));
+  render(<VnaBench canEdit />);
+  await scan(KIT);
+  const key = await screen.findByRole("button", { name: "Открыть сеанс «Характеристика мер»" });
+  expect(read()).toHaveTextContent("Сеанс откроется: порт 1 — с переходом СИ.006, порт 2 — с переходом СИ.007.");
+  fireEvent.click(within(screen.getByRole("group", { name: "Калибровка порта 1: переход СИ.006" })).getByRole("button", { name: "снят" }));
+  await waitFor(() => expect(read()).toHaveTextContent("Сеанс откроется: порт 1 — без перехода, порт 2 — с переходом СИ.007."));
+  fireEvent.click(key);
+  await waitFor(() => expect(start).toHaveBeenCalledWith({ characterization: { kit_id: "kit" }, without_port_adapter: [1] }));
+  expect(await within(read()).findByRole("alert")).toHaveTextContent("Кабель порта 2 не найден");
+});
+
+it("the calibration of the kit's session: the timer while it runs, the reason when it fails, what to connect and whether the АКМ is there", async () => {
+  const bad = { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null };
+  const step = (status: string, refusal: object | null = null) => [{ key: "calibration", status, result_text: null, refusal, finished_at: null }] as never;
+  const at = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(null, { calibration: bad, stand: { source: "session", ports: portsOf(false) } as never, session: session(view(), { steps: step("running"), state: "running", command: { label: "калибровка", state: "running", since: new Date().toISOString() } as never }) }));
+  const first = render(<VnaBench canEdit />);
+  await waitFor(() => expect(read()).toHaveTextContent(/Калибровка АКМ|секунд/));
+  first.unmount();
+  at.mockResolvedValue(state(null, { calibration: bad, stand: { source: "session", ports: portsOf(false) } as never, session: session(view(), { steps: step("refused", { code: "refused", message: "АКМ не отвечает" }) }) }));
+  render(<VnaBench canEdit />);
+  await waitFor(() => expect(read()).toHaveTextContent("Калибровка не выполнена: АКМ не отвечает"));
+  expect(read()).toHaveTextContent("Подключите АКМ к СИ.006 и СИ.007.");
+  expect(read()).toHaveTextContent("АКМ на связи");
+  expect(screen.getByRole("group", { name: "Цепочка подключения" })).toBeInTheDocument();
+});
+
+it("a late plan of the item before does not come back over the kit", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(null, { session: session(view(), { id: "s0", characterization: null }) }));
+  const answers: (() => void)[] = [];
+  vi.spyOn(vnaBenchApi, "plan").mockImplementation(() => new Promise((resolve) => { answers.push(() => resolve({ screen_name: "", band_mhz: [1, 6000], points: 1, ifbw_hz: 1, power_dbm: 0, traces: [], norm_vswr: 1.1, norm_source: "", uncertainty: 0, connection_hint: "", refusal: null,
+    ...(answers.length > 1 ? { fixture_suggestion: { left: [{ instrument_id: "f8", reversed: false }], right: [], choices: { left: [], right: [] } } } : {}) } as never)); }));
+  render(<VnaBench canEdit />);
+  await scan({ kind: "instrument", instrument_id: "a", number: "СИ.050", name: "П", serial_number: null } as VnaBenchTarget);
+  await waitFor(() => expect(answers).toHaveLength(1));
+  answers[0]();
+  const top = await screen.findByLabelText(/^Верхняя частота/);
+  fireEvent.change(top, { target: { value: "5" } }); fireEvent.blur(top);   // a second plan of the same item is on its way
+  await waitFor(() => expect(answers).toHaveLength(2));
+  await scan(KIT);
+  const key = await screen.findByRole("button", { name: "Открыть сеанс «Характеристика мер»" });
+  answers[1]();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(key).toBeInTheDocument();
+  expect(answers).toHaveLength(2);
 });
