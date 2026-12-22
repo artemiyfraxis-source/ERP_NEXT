@@ -19,6 +19,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 import app.main  # noqa: F401 — every table the foreign keys point to
 from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionInstrumentRow
+from app.modules.production.rf_infrastructure import RfDetailsRow, RfInterfaceRow
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.label_jobs import (
     LEASE, WAITING_MAX, LabelAgentRow, LabelJobRow, claim, instrument_job_states, report,
@@ -66,7 +67,8 @@ def sessions():
         created = True
         Base.metadata.create_all(engine, tables=_closure(
             ProductionInstrumentRow.__table__, ProductionInstrumentFileRow.__table__, AuditEventRow.__table__,
-            LabelJobRow.__table__, LabelAgentRow.__table__))
+            LabelJobRow.__table__, LabelAgentRow.__table__,
+            RfDetailsRow.__table__, RfInterfaceRow.__table__))   # the card's role chooses its label
         yield sessionmaker(engine, expire_on_commit=False)
     finally:
         engine.dispose()

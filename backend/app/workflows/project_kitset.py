@@ -136,6 +136,7 @@ from app.modules.shipping.application import (
 from app.modules.shipping.domain import FinishedGood, ProjectAssembly
 from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
+from app.modules.techcards.card_holds import project_refusal
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
 from app.workflows import stage_cascade
@@ -2119,6 +2120,11 @@ def issue_from_kitset(
 # ── Удаление проекта каскадом (tcKitsetDelete) ──────────────────────────
 
 
+class KitsetHeld(KitsetValidationError):
+    """The project has issued documents (ETKs, ТД kits): nobody deletes it. The text is what the screen shows, word for
+    word."""
+
+
 def delete_kitset(
     project: str, actor: Actor, now: datetime,
     techcards_uow: Callable[[], TechcardsUnitOfWork],
@@ -2128,31 +2134,33 @@ def delete_kitset(
     requests_uow: Callable[[], RequestsUnitOfWork] | None = None,
     procurement_uow: Callable[[], ProcurementUnitOfWork] | None = None,
 ) -> dict[str, Any]:
-    """The card goes everywhere at once: composition and spec, the registry row, issued techcards with their
-    revisions, finished-goods rows without movement, and the project's tails that never moved
+    """The card goes everywhere at once: composition and spec, the registry row, techcards that were never issued,
+    finished-goods rows without movement, and the project's tails that never moved
     (`purge_project_tails`: the project's whole journal in the production plan — blockers, deadlines, «Проверка ТК»,
     «Отметка плана», so a project created again under the number starts clean; tasks without work, kit requests
     without issue, purchase requests with their procurement lines while nothing was ordered, invoiced or paid).
     Anything with movement stays and is named in ``tails.kept``; ``journal.deleted`` counts the removed journal
     rows. КД stays too, as in
     `tcKitsetDelete`: its register rows (with the files) outlive the card and show up again when the project is
-    loaded from the calculation anew."""
+    loaded from the calculation anew.
+    A project with an issued ETK or a ТД kit past its draft is not deleted at all (`KitsetHeld`, owner's retention rule:
+    techcards and documentation are kept five years) — it is closed by its stage instead; nothing is written then."""
     project = str(project or "").strip()
     if not project:
         raise KitsetValidationError("Не указан номер проекта")
     with techcards_uow() as uow:
+        # The project lock before anything is read: «Выдать ЭТК» takes the same one to save the card, so an issue is
+        # either seen by the check below or comes after the delete and finds no card.
+        lock_project_run(uow.session, project)
         kitset = uow.kitsets.get(project)
         if kitset is None:
             raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
+        holds = uow.techcards.project_holds(kitset.project)
+        if holds:
+            raise KitsetHeld(project_refusal(kitset.project, holds))
         lines = kitset.lines
         uow.kitsets.delete(kitset.project)
-        canon = project_key(kitset.project)
-        cards = revisions = td_issues = 0
-        for name in {card.project for card in uow.techcards.list() if project_key(card.project) == canon}:
-            dropped = uow.techcards.delete_project(name)
-            cards += dropped[0]
-            revisions += dropped[1]
-            td_issues += dropped[2]
+        cards, td_issues = uow.techcards.delete_project(kitset.project)
         _audit(uow, kitset.project, "techcards.kitset_deleted", actor, now, {
             "lines": str(lines), "cards": str(cards),
         })
@@ -2188,7 +2196,8 @@ def delete_kitset(
             tails_error = f"Журнал, задания, запросы на комплектацию и заявки проекта не удалены: {error}"
     return {
         "project": kitset.project, "deleted": lines, "erp": erp,
-        "cards": {"cards": cards, "revisions": revisions, "td_issues": td_issues}, "gp": gp,
+        # Ревизий среди удалённого не бывает: проект, у которого они есть, не удаляется.
+        "cards": {"cards": cards, "revisions": 0, "td_issues": td_issues}, "gp": gp,
         "journal": journal, "tails": tails, "tails_error": tails_error,
     }
 
