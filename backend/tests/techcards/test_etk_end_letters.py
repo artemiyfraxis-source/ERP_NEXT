@@ -1505,6 +1505,31 @@ def test_two_cards_of_one_template_the_later_save_does_not_erase_the_earlier(let
     assert _template_steps(letters_api)[0] == "Зачистить конец В, первая правка, уточнение"
 
 
+def test_a_refresh_and_another_hand_edit_do_not_make_an_old_hand_edit_current(letters_api, sessions):
+    """The automatic refresh keeps a hand edit over an old template and stamps the document with the new one; editing it once
+    more by hand must not take that stamp: its texts still come from the old template."""
+    from uuid import UUID
+    from app.modules.techcards.etk_live import template_version
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    from tests.techcards.test_new_operation_api import _seed
+    _seed(letters_api, [_strip_template()])
+    first, second = _issued(letters_api, "P-401"), _issued(letters_api, "P-402")
+    kept = _try_steps(letters_api, second, "Зачистить конец В, правка по старому шаблону").json()
+    assert _try_steps(letters_api, first, "Зачистить конец В, новый шаблон", to_template=True).status_code == 200
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:  # as `etk_refresh` leaves it: the new stamps, the edit in place
+        card = uow.techcards.get(UUID(second["id"]))
+        stamps = {"cut-wire": template_version(uow.operation_cards.get("cut-wire"))}
+        uow.techcards.save(replace(card, version=card.version + 1,
+                                   document={**card.document, "source": {**card.document["source"], "templates": stamps}}))
+        uow.commit()
+    kept["version"] += 1
+    again = _try_steps(letters_api, kept, "Зачистить конец В, правка по старому шаблону, ещё")
+    assert again.status_code == 200, again.text
+    refused = _try_steps(letters_api, again.json(), "Зачистить конец В, в шаблон", to_template=True)
+    assert refused.status_code == 422 and "изменили" in refused.text
+    assert _template_steps(letters_api)[0] == "Зачистить конец В, новый шаблон"
+
+
 def test_a_hand_edit_over_the_current_template_goes_into_it_later(letters_api):
     from tests.techcards.test_new_operation_api import _seed
     _seed(letters_api, [_strip_template()])
