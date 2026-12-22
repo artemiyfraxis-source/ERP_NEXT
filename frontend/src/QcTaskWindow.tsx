@@ -183,7 +183,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const sampleMeasured = Boolean(card?.items.some((item) => item.in_sample && item.vswr));
   // Паспорт — только принятому ОТК изделию, во всех режимах (владелец 03.12.2026): ни годный замер, ни замер образца его не дают.
   // Сервер (#1289) отдаёт `passport_available` только принятым; старый ответ — по статусу приёмки.
-  const passportReady = (item: TaskItem) => (item.state === "accepted" || Boolean(item.accepted_by_sample)) && item.passport_available !== false;
+  const passportReady = (item: TaskItem) => (item.state === "accepted" || Boolean(item.accepted_by_sample)) && item.passport_available !== false && !item.vswr_gap;
   const otk = card?.otk_control;
   const otkMode = otk && otk.mode !== "all" ? otk : null;
   const batchPassport = card?.batch_passport ?? null;
@@ -271,7 +271,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 <button type="button" className="secondary small" aria-label={`Снять с ВАЦ ${number}`} onClick={() => void openUpload(item, true)}>Снять с ВАЦ</button>
                 <button type="button" className="link-button" aria-label={`Замер из файла ${number}`} onClick={() => void openUpload(item, false)}>Из файла…</button>
               </span>}
-              {!batchPassport && (measures ? passportReady(item) : Boolean(item.passport_available)) && canPrint && <button type="button" className="secondary small"
+              {!batchPassport && (measures ? passportReady(item) : Boolean(item.passport_available) && !item.vswr_gap) && canPrint && <button type="button" className="secondary small"
                 aria-label={`Паспорт ${number}`} onClick={() => void passport(item)}>Паспорт</button>}
               {item.state === "rejected" && canDecide && <button type="button" className="secondary small"
                 aria-label={`Решение по браку ${number}`} onClick={() => setDeciding(item)}>Решение…</button>}

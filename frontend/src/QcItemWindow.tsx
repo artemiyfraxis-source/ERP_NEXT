@@ -226,7 +226,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
 
   const item = card?.item;
   const number = item ? itemNumber(item) : "";
-  const shippedRow = Boolean(item && item.state === "waiting" && regRow && SENT_STATUSES.includes(regRow.status));
+  const shippedRow = Boolean(item && (item.state === "waiting" || item.state === "accepted") && regRow && SENT_STATUSES.includes(regRow.status));
   useEffect(() => { if (number) onLabel?.(`ОТК · ${number}`); }, [number]);
   const editable = Boolean(canQuality && item?.can_check);
   const remembered = (check: QcItemCheck) => {
@@ -269,7 +269,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   const vswrCheck = card?.checks.find((check) => check.kind === "vswr");
   const tableChecks = card?.checks.filter((check) => check.kind !== "vswr" && check.kind !== "passport") ?? [];
   // Паспорт принятого изделия: в блоке ВАЦ (изделие с замером КСВН), иначе — в подвале.
-  const passportShown = Boolean(card && canPrint && accepted && card.item.passport_available);
+  const passportShown = Boolean(card && canPrint && accepted && card.item.passport_available && !card.item.vswr_gap);
   // ЭТК задания не прочитана: печати нет (сервер отвечает 409), на месте кнопки — почему.
   const passportBlocked = card && canPrint && accepted && item?.etk_unread
     ? <small className="tone-warn qci-hint" role="status">Печать паспорта недоступна: ЭТК не прочитана</small> : null;
@@ -503,6 +503,8 @@ function MeasureStrip({ card, check, accepted, editable, canMeasure, busy, onMea
 }) {
   // Решённое изделие карточка отдаёт без «текущего» замера — показываем последний.
   const vswr = card.vswr ?? (editable || (!accepted && card.item.vswr_gap) ? null : card.measurements[0] ?? null);
+  // Мерили до доработки: число видно, но не как годное — замер не в счёт.
+  const old = !vswr && !accepted && card.item.vswr_gap ? card.measurements[0] ?? null : null;
   const norm = check.criterion.split(/;\s+замер /)[0];
   const normText = norm.startsWith("≤") ? ` · норма ${norm}` : "";
   const tone = !vswr ? "need" : vswr.verdict === "pass" ? "ok" : vswr.verdict === "fail" ? "bad" : "need";
@@ -520,10 +522,10 @@ function MeasureStrip({ card, check, accepted, editable, canMeasure, busy, onMea
       <span className="qci-label">КСВН{normText}</span>
       {check.required ? vswr
         ? <span className={`qci-value ${tone === "ok" ? "tone-ok" : tone === "bad" ? "tone-danger" : "tone-warn"}`} title={vswrLine(vswr)}>{fixed2(vswr.max_vswr)}</span>
-        : <span className="qci-value tone-warn">не померено</span> : <span className="qci-value muted">—</span>}
+        : old ? <span className="qci-value muted">{fixed2(old.max_vswr)}</span> : <span className="qci-value tone-warn">не померено</span> : <span className="qci-value muted">—</span>}
       <span className="qci-note">{check.required ? vswr
         ? `${vswr.verdict_name.toLocaleLowerCase("ru")}${vswr.stand_note ? ` (${vswr.stand_note})` : ""} · ${vswr.instrument} · ${formatMoment(vswr.measured_at)}${vswr.max_vswr_mhz != null ? ` · при ${num(vswr.max_vswr_mhz, 0)} МГц` : ""}`
-        : !accepted && card.measurements.length > 0 && card.item.vswr_gap || "замер на ВАЦ обязателен" : norm}</span>
+        : old ? `замер до доработки — не в счёт · ${formatMoment(old.measured_at)}` : "замер на ВАЦ обязателен" : norm}</span>
     </div>
     {loss && <div className={`qci-tile ${lossTone}`} title={loss.source || undefined}>
       <span className="qci-label">Затухание · {lossCriterion(loss).startsWith("≤") ? `норма ${lossCriterion(loss)}` : lossCriterion(loss)}</span>

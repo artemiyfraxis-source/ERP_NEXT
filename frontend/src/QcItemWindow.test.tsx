@@ -539,10 +539,12 @@ it("an item the warehouse took without an ОТК decision is marked «без О�
 });
 
 it("an item the registry calls accepted by a box is not marked «без ОТК»", async () => {
-  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { can_check: false }));
+  // Принятое коробкой сервер теперь отдаёт как «Годен» (T2, 22.12), а не «Ждёт ОТК».
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { can_check: false, state: "accepted", state_name: "Годен", decided_at: "2026-12-04T10:00:00+03:00", inspector: "Соколова Е." }));
   render(<QcItemWindow serialId="s3" canQuality={false} instruments={[]} close={() => {}} onChanged={() => {}}
-    regRow={{ status: "Сдано на ГП", date: "2026-12-05", grn: "", noQc: false }} />);
-  const tag = await screen.findByText(/Сдано на ГП · 05\.12\.2026/);
+    regRow={{ status: "Сдано на ГП", date: "2026-12-05", grn: "ГРН-1042", noQc: false }} />);
+  const tag = await screen.findByText(/Сдано на ГП · 05\.12\.2026 · ГРН ГРН-1042/);
+  expect(screen.getByText(/Изделие принято .* · Соколова Е\./)).toBeInTheDocument();
   expect(tag).toHaveClass("state-accepted");
   expect(tag.textContent).not.toMatch(/без ОТК/);
 });
@@ -583,7 +585,9 @@ it("shows the server's reason and the measuring buttons for a piece waiting in a
   expect(within(dialog).getByText("Ждёт ОТК в коробке 831К·КБ1·R")).toBeInTheDocument();
   expect(within(dialog).getByText(blocked)).toBeInTheDocument();
   expect(within(dialog).getByText(`КСВН: ${gap}`)).toBeInTheDocument();
-  expect(within(dialog).getByText("не померено")).toBeInTheDocument();   // прежние 1,27 «годно» — не в счёт
+  // Прежние 1,27 «годно» видны, но не как годные.
+  expect(within(dialog).getByText("1,27", { selector: ".qci-value" })).toHaveClass("muted");
+  expect(within(dialog).getByText(/^замер до доработки — не в счёт · /)).toBeInTheDocument();
   expect(within(dialog).getByRole("button", { name: "Измерить КСВН на ВАЦ" })).toBeInTheDocument();
   for (const name of [/^Годно/, /^Брак/, /^На доработку/]) expect(within(dialog).queryByRole("button", { name })).toBeNull();
 });

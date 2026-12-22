@@ -291,3 +291,14 @@ it("suggests a piece waiting in the rework box for a new measurement, not one th
   expect(nextToMeasure({ ...card, items_mode: false, items: [items[0], items[2]] }, "")?.serial_id).toBe("s3");
   expect(nextToMeasure({ ...card, items: [items[0], items[1], items[3]] }, "")).toBeNull();
 });
+
+it("prints no passport for a piece whose measurement predates its rework, whatever else the tile says", async () => {
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  vi.mocked(qualityApi.task).mockResolvedValue({ ...card, items: [tile(1, "accepted", { vswr, passport_available: true }),
+    tile(2, "accepted", { vswr, passport_available: true, vswr_gap: "нужен новый замер после доработки" }), tile(3, "accepted", { vswr, passport_available: false })] });
+  open();
+  const tiles = await screen.findByRole("list", { name: "Изделия задания" });
+  expect(within(tiles).getAllByRole("button", { name: /^Паспорт / }).map((node) => node.getAttribute("aria-label"))).toEqual(["Паспорт FRX.831К.КБ1.1"]);
+  setRightsPrincipal(null);
+});

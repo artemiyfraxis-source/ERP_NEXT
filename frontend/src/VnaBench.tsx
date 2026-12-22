@@ -1286,7 +1286,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     return null;
   }
   const allMeasured = overview && target?.kind === "assembly" && overview.task.id === target.task_id
-    && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest);
+    && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest && !serial.vswr_gap);
   function primary(): ReactNode {
     if (!canEdit) return <p className="muted-text">Управлять ВАЦ может сотрудник ОТК с правом правки.</p>;
     if (confirmationNeeded) return <form className="vna-confirm" onSubmit={(event) => { event.preventDefault(); void confirmPass(); }}>

@@ -204,14 +204,15 @@
 }
 /* Ноутбук и планшет: таблица «Доработка» помещается целиком, вместе с «Исправить…», — подпись кнопки в две строки. */
 @media (max-width: 1700px) {
-  .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 6px; padding-right: 6px; }
+  .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 4px; padding-right: 4px; }
+  .qcb-rework td.control { min-width: 84px; max-width: 96px; font-size: 12px; }
   .qcb-rework .qcr-cell { gap: 8px; }
   .qcb-rework .qcr-cell .qcr-n { min-width: 32px; }
   .qcb-rework .qcr-cell button { width: min-content; min-width: 72px; margin: 2px 0; padding: 1px 8px; line-height: 16px; white-space: normal; }
 }
 @media (max-width: 1100px) {
-  .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 4px; padding-right: 4px; }
   .qcb-rework .qcr-cell, .qcb-rework td.decision .in { gap: 4px; }
+  .qcb-rework td.decision .in { flex-direction: column; align-items: flex-start; padding: 4px 0; }
 }
 @media (pointer: coarse) { .qcr-picks td { height: 48px; } }
 
@@ -591,7 +592,8 @@
 /* Телефон: таблица КБ и выбранное — друг под другом (рядом правая часть 420 px не оставляла таблице места). */
 @media (max-width: 760px) {
   .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; overflow: auto; }
-  .qcwp-list { max-height: 45dvh; }
+  .qcwp-list .qcwp-table { flex: none; max-height: 45dvh; }
+  .qcwp-after { max-height: none; }
   .qcwp-pane { overflow: visible; border-left: 0; border-top: 1px solid var(--border); }
 }
 @media (pointer: coarse) {

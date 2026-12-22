@@ -4,7 +4,7 @@ import { productionApi, type VswrTaskListItem, type VswrTaskOverview } from "./a
 import { qualityApi } from "./qualityApi";
 import { VnaBench } from "./VnaBench";
 import { otkProfileLine } from "./VnaConfigurator";
-import { VerdictBoard, nextSerial } from "./VnaWizard";
+import { TaskTiles, VerdictBoard, nextSerial } from "./VnaWizard";
 import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 
 /* Рабочее место ВАЦ без шагов (владелец 02.12.2026): сеанс → «Что меряем» сверху → одна главная кнопка по состоянию
@@ -731,4 +731,26 @@ it("«Измерить» with a manual chain waits for its plan and says «сч�
   expect(screen.getByText("считаю цепочку…")).toBeInTheDocument();
   release(chainPlan(true, ["a04", "a47"], ["Поправка на ВО.047 не учтена"]));
   await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+});
+
+// Замер, сделанный до доработки (`vswr_gap`), — не в «измерено», не «годно» и без паспорта (владелец: нет паспорта без действующего замера).
+const reworked = { ...serial(2, true), status: "На доработке", vswr_gap: "нужен новый замер после доработки" };
+it("does not count or print a measurement made before the rework on the КБ tiles", async () => {
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({ ...overview, serials: [serial(1, true), reworked, serial(3, false)] });
+  render(<TaskTiles taskId="t1" current={1} onPick={vi.fn()} />);
+  expect(await screen.findByText("КБ1: 1 из 3 измерено")).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: /^Паспорт / }).map((node) => node.getAttribute("aria-label"))).toEqual(["Паспорт FRX.831К.КБ1.1"]);
+  expect(screen.getByRole("button", { name: /FRX\.831К\.КБ1\.2/ })).toHaveTextContent("нужен новый замер после доработки");
+  expect(screen.getByRole("button", { name: /FRX\.831К\.КБ1\.2/ })).not.toHaveTextContent(/годн/i);
+});
+
+it("does not send the КБ to ОТК as measured while a piece needs a new measurement after its rework", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem()] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({ ...overview, serials: [serial(1, true), reworked, serial(3, true), serial(4, true)] });
+  render(<VnaBench canEdit />);
+  const result = await screen.findByRole("region", { name: "Замер" });
+  await waitFor(() => expect(screen.getAllByText(/КБ1: 3 из 4 измерено/)).toHaveLength(2));   // плитки и профиль КБ
+  expect(screen.getByRole("option", { name: "FRX.831К.КБ1.2 — нужен новый замер после доработки" })).toBeInTheDocument();
+  expect(within(result).queryByRole("button", { name: "К карточке ОТК" })).toBeNull();
 });

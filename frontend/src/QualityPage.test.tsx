@@ -84,6 +84,8 @@ interface Data {
   /** Ответ окна ОТК `/qc/plan/…`: план или готовый ответ (ошибка); по умолчанию — ЭТК без проверок. */
   plan?: QcPlan | Response;
   get?: (path: string) => Response | null;
+  /** Изделия окна задания: у кого сервер выдаёт паспорт (`passport_available`). */
+  taskItems?: unknown[];
 }
 
 const emptyPlan: QcPlan = {
@@ -154,7 +156,7 @@ function qualityFetch(data: Data = {}, post: (path: string, body: unknown) => Re
     }
     if (path === "/api/production/qc/board") return json(board(data));
     if (path.startsWith("/api/production/qc/tasks/")) return json({ task: taskRef, etk: { item_index: "КБ1", product_name: "", revision: 3, current_revision: 3 },
-      control: "", handed_at: null, items_mode: false, norm: null, vswr: null, items: [], without_numbers: 0, measurements: [] });
+      control: "", handed_at: null, items_mode: false, norm: null, vswr: null, items: data.taskItems ?? [], without_numbers: 0, measurements: [] });
     if (path === "/api/production/tasks") return json({ tasks: [branched], next_cursor: null });
     if (path === "/api/production/operators") return json({ operators: [{ id: "10000000-0000-0000-0000-000000000002", name: "Оператор", site: "ЦАР" }] });
     if (path === "/api/production/boxes") return json({ boxes: data.boxes ?? [] });
@@ -273,7 +275,7 @@ it("offers to cancel the hand-in of a rework box where a handed box is returned"
 });
 
 it("shows what to check from the ETK with the methodology, the VSWR status and passports, and fills the planned instruments", async () => {
-  qualityFetch({ boxes: [box("000003-4", 3, assembly)], instruments: [micrometer, vna], plan: richPlan });
+  qualityFetch({ boxes: [box("000003-4", 3, assembly)], instruments: [micrometer, vna], plan: richPlan, taskItems: [{ position: 1, passport_available: true }] });
   render(<QualityPage principal={admin} />);
   const dialog = await openBox("000003-4");
 
@@ -291,7 +293,7 @@ it("shows what to check from the ETK with the methodology, the VSWR status and p
   expect(within(dialog).getByLabelText("Брак ОТК 000003-4")).toHaveValue(0);
   expect(within(dialog).getByRole("group", { name: "Решение ОТК" }).compareDocumentPosition(dims) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(dialog).getByText("померено 12 из 20 · брак 1 · макс. КСВН 1,42 при норме ≤ 1,35")).toHaveClass("tone-danger");
-  expect(within(dialog).getByRole("button", { name: "№ 1" })).toHaveAttribute("title", "Паспорт изделия № 1");
+  expect(await within(dialog).findByRole("button", { name: "№ 1" })).toHaveAttribute("title", "Паспорт изделия № 1");
   expect(within(dialog).getByRole("button", { name: "Убрать СИ-014 Микрометр МК-25" })).toBeInTheDocument();
   expect(within(dialog).getByText(/Нет действующего СИ в реестре: тестер цепей \(прозвонка\)/)).toBeInTheDocument();
   // Годные не подставлены: контролёр вводит оба числа.
@@ -636,4 +638,19 @@ it("opens the passports tab by click and from the address, and keeps it in the a
   render(<QualityPage principal={qc} />);
   expect(await screen.findByText(/Паспортов пока нет/)).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "Паспорта" })).toHaveAttribute("aria-selected", "true");
+});
+
+// Владелец: нет паспорта без годного действующего замера. Изделия 1 и 2 мерили до доработки и сдали снова в коробку R,
+// 3 мерено заново, но ОТК ещё не приняло, 4 принято — паспорт только у него.
+it("offers passports only where the server issues them: not on a measurement made before the rework, not before acceptance", async () => {
+  const unit = (position: number, extra: object = {}) => ({ position, serial_number: `ПЗ-1-${position}`, verdict: "pass" as const, verdict_name: "Годно", max_vswr: 1.2, instrument_id: "vna", ...extra });
+  const gap = "нужен новый замер после доработки";
+  qualityFetch({ boxes: [{ ...handed("000003-4", 3, assembly), rework_of: ["Б-0047"] }], instruments: [vna],
+    plan: { ...richPlan, vswr: { ...richPlan.vswr!, total: 2, measured: 0, failed: 0, max_vswr: null, units: [unit(1, { vswr_gap: gap }), unit(2, { vswr_gap: gap }), unit(3), unit(4)] } },
+    taskItems: [{ position: 1, passport_available: false, vswr_gap: gap }, { position: 2, passport_available: true, vswr_gap: gap }, { position: 3, passport_available: false }, { position: 4, passport_available: true }] });
+  render(<QualityPage principal={admin} />);
+  const dialog = await openBox("000003-4");
+  expect(await within(dialog).findByRole("button", { name: "№ 4" })).toBeInTheDocument();
+  expect(within(dialog).getByText(/померено 0 из 2/)).toBeInTheDocument();
+  for (const name of ["№ 1", "№ 2", "№ 3"]) expect(within(dialog).queryByRole("button", { name })).toBeNull();
 });

@@ -374,6 +374,17 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   }, []);
   const [plan, setPlan] = useState<QcPlan | null>(null);
   const [planError, setPlanError] = useState("");
+  // Кому сервер выдаёт паспорт (`passport_available` окна задания): годного замера мало, изделие должно быть принято ОТК.
+  const [allowed, setAllowed] = useState<Set<number> | null>(null);
+  const good = Boolean(canPrint && plan?.vswr?.units.some((unit) => unit.verdict === "pass" && !unit.vswr_gap));
+  useEffect(() => {
+    setAllowed(null);
+    if (!good) return;
+    let alive = true;
+    qualityApi.task(box.task_id).then((card) => { if (alive) setAllowed(new Set(card.items.filter((item) => item.passport_available && !item.vswr_gap).map((item) => item.position))); })
+      .catch(() => undefined);   // не узнали — кнопок паспорта нет
+    return () => { alive = false; };
+  }, [good, plan, box.task_id]);
   const [returning, setReturning] = useState(false);
   const [returnReason, setReturnReason] = useState("");
   const [printError, setPrintError] = useState("");
@@ -461,7 +472,8 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   const checks = plan?.checks ?? [];
   const points = checks.reduce((sum, check) => sum + Math.max(check.items.length, 1), 0);
   const sections = [...new Set((plan?.defects ?? []).map((row) => row.section))];
-  const passed = plan?.vswr?.units.filter((unit) => unit.verdict === "pass") ?? [];
+  const measuredGood = plan?.vswr?.units.filter((unit) => unit.verdict === "pass" && !unit.vswr_gap) ?? [];
+  const passed = measuredGood.filter((unit) => allowed?.has(unit.position));
   const touched = draft.accepted !== "" || draft.rejected !== "0";
   const reasonRow = plan?.defects.find((row) => row.code === draft.reason);
   const reasonText = reasonRow ? reasonLabel(reasonRow) : draft.reason === OTHER_REASON ? "Другая причина…" : "";
