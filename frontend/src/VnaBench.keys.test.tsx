@@ -1,11 +1,12 @@
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { productionApi, rfInterfacesApi } from "./api";
 import { VnaBench } from "./VnaBench";
 import { vnaBenchApi, type VnaBenchPlan, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 import { OWNER_PAIR } from "./vnaItemStand.fixture";
 
-/* Главная клавиша на экране всегда одна. Перебираются все сочетания: что стоит × что ответил план × в каком шаге сеанс × есть ли итог. */
+/* Главная клавиша на экране всегда одна, и её можно нажать — или лампа говорит, что мешает. Перебираются все сочетания: что стоит × что
+   ответил план × в каком шаге сеанс × есть ли итог × открыта ли форма «Измерить заново». */
 vi.mock("./vnaQueueApi", async (original) => ({ ...await original<object>(), loadVnaQueue: () => new Promise(() => {}) }));
 afterEach(() => vi.restoreAllMocks());
 
@@ -19,6 +20,8 @@ const STANDS: Record<string, object[]> = {
 const kb = { kind: "assembly", task_id: "t1", task_number: "ПЗ-1", position: 3, serial: "FRX.1.КБ1.3", name: "Кабель", item: "КБ1", operation_id: "op" } as unknown as VnaBenchTarget;
 const si = { ...alone.target, number: "ВО.311", name: "Переход", serial_number: null } as unknown as VnaBenchTarget;
 const pair = { ...plug.target, number: "ВО.311", name: "Переход", serial_number: null, pair_number: "ВО.055" } as unknown as VnaBenchTarget;
+const own = { kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG", length_mm: 100, name: "Сборка", factory_number: "" } as unknown as VnaBenchTarget;
+const kit = { kind: "instrument", instrument_id: "kit", number: "ВО.004", name: "Набор мер", serial_number: null, kit: "SMA-MF06" } as unknown as VnaBenchTarget;
 const usual = { ...socket.plan, stand: undefined, pair_choices: undefined, pair_series: undefined, refusal: null, adapters: [{ end: "A", instrument_id: a1, number: standing.number, name: "", text: standing.text, characterized: true }] };
 const PLANS: Record<string, [VnaBenchTarget, object | null]> = {
   "КБ: ok": [kb, usual], "КБ: refused": [kb, { ...usual, refusal: { code: "invalid", message: "нельзя" } }], "КБ: a place is empty": [kb, { ...usual, adapters: [], refusal: { code: "no_adapter", message: "нет перехода" } }],
@@ -26,6 +29,8 @@ const PLANS: Record<string, [VnaBenchTarget, object | null]> = {
   "СИ: needs a pair": [si, alone.plan], "СИ: needs an adapter": [si, { ...alone.plan, stand: { ...alone.plan.stand, ports: alone.plan.stand.ports.map((one) => ({ ...one, adapters: one.adapters.map((each) => ({ ...each, measured: true })) })) } }],
   "pair: does not reach the port": [pair, plug.plan], "pair: nothing closes the gap": [pair, { ...plug.plan, stand: { ...plug.plan.stand, ports: plug.plan.stand.ports.map((one) => ({ ...one, adapters: [] })) } }],
   "pair: may not be taken": [pair, { ...plug.plan, stand: { can_build: null, reason: "", ports: [] }, refusal: { code: "pair_invalid", message: "не берут" } }], "pair: ok": [pair, socket.plan], "pair: not read": [pair, null],
+  "своя сборка: ok": [own, usual], "своя сборка: without a correction": [own, { ...usual, adapters: [{ ...usual.adapters[0], corrected: false }] }], "своя сборка: refused": [own, { ...usual, refusal: { code: "adapter_uncharacterized", message: "сначала померьте" } }], "своя сборка: not read": [own, null],
+  "СИ: another calibration": [si, { ...alone.plan, stand: undefined, refusal: { code: "other_calibration", message: "другая сетка" } }], "a kit": [kit, null],
 };
 const failure = (over: object) => ({ state: "recovery_required", can_retry: true, failure: { text: "Не вышло.", detail: null, go_on: true, name: null, target: null, capture: null, check_id: null, ...over } });
 const STEPS: Record<string, (target: VnaBenchTarget) => object> = {
@@ -46,12 +51,25 @@ function bench(target: VnaBenchTarget, plan: object | null, stand: object[], ste
 }
 const TASK = { task: { id: "t1", number: "ПЗ-1", name: "Кабель", quantity: 2, project: "1К.", item: "КБ1" }, etk: null, norm: { status: "ok", reason: "", vswr_max: 1.35, band_mhz: [1, 6000], ends: [] }, control: { mode: "all", every: null }, required: { total: 2, measured: 0 },
   serials: [3, 4].map((position) => ({ position, serial_id: `x${position}`, serial_number: "x", factory_number: `FRX.1.КБ1.${position}`, status: "", attempts: 0, in_sample: true, latest: null })) };
-const mainKeys = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".vna-bench button.primary")).map((button) => button.textContent);
+declare const process: { env: Record<string, string | undefined> };
+/** Все сочетания — 3000 окон, около двух минут: `VNA_KEYS=all`. В обычном прогоне план × шаг × итог перебираются полностью, а то, что стоит, —
+ *  полностью без итога и по очереди с итогом: каждый стенд встречается с каждым планом, шагом и итогом. */
+const ALL = process.env.VNA_KEYS === "all";
+const QUIET = ["Готов к замеру", "Стенд готов", "Годен", "Не годен", "Набор мер"];   // лампа, которая ничего не объясняет
+/** Что не так с главной клавишей; "" — всё в порядке. */
+function fault(): string {
+  const keys = Array.from(document.querySelectorAll<HTMLButtonElement>(".vna-bench button.primary")), lamp = document.querySelector(".vb-lamp strong")?.textContent ?? "";
+  if (keys.length !== 1) return `${lamp}: ${JSON.stringify(keys.map((key) => key.textContent))}`;
+  // форма ждёт причину — она сама просит её поле
+  return keys[0].disabled && QUIET.includes(lamp) && !(keys[0].closest("form") && !keys[0].closest("form")!.querySelector("input")!.value) ? `${lamp}: «${keys[0].textContent}» выключена без объяснения` : "";
+}
 
 it.each(Object.keys(STEPS))("one main key: %s", async (step) => {
   const wrong: string[] = [];
+  const names = { plans: Object.keys(PLANS), stands: Object.keys(STANDS), items: Object.keys(ITEMS), steps: Object.keys(STEPS) };
   for (const [planned, [target, plan]] of Object.entries(PLANS)) for (const [stood, stand] of Object.entries(STANDS)) for (const [done, item] of Object.entries(ITEMS)) {
-    if (item && plan !== usual && planned !== "pair: ok") continue;   // an earlier verdict does not depend on how the plan refuses
+    if (!ALL && item && names.stands.indexOf(stood) !== (names.plans.indexOf(planned) + names.items.indexOf(done) + names.steps.indexOf(step)) % names.stands.length) continue;
+    if (target === kit && item) continue;   // мера набора итогом изделия не бывает
     const now = bench(target, plan, stand, STEPS[step](target), item as object | null);
     vi.spyOn(vnaBenchApi, "state").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "preview").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(now); vi.spyOn(vnaBenchApi, "close").mockResolvedValue(now);
     vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [], truncated: false } as never); vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] }); vi.spyOn(productionApi, "vswrTask").mockResolvedValue(TASK as never);
@@ -59,10 +77,18 @@ it.each(Object.keys(STEPS))("one main key: %s", async (step) => {
     vi.spyOn(vnaBenchApi, "plan").mockImplementation(async () => { if (!plan) throw new Error("нет связи"); return plan as VnaBenchPlan; });
     render(<VnaBench canEdit />);
     await waitFor(() => { const lamp = document.querySelector(".vb-lamp")?.textContent; if (!lamp || lamp.startsWith("Считаю")) throw new Error("not settled"); });
-    await new Promise((settled) => setTimeout(settled, 5));
-    const keys = mainKeys();
-    if (keys.length !== 1) wrong.push(`${planned} · ${stood} · ${done}: ${JSON.stringify(keys)}`);
+    if (target !== kit) await waitFor(() => expect(vnaBenchApi.plan).toHaveBeenCalled());
+    for (let turn = 0; turn < 3; turn += 1) await act(async () => {});   // ответ плана и всё, что он за собой ведёт
+    const clean = document.querySelector<HTMLInputElement>(".vb-clean input");
+    if (clean && !clean.checked) fireEvent.click(clean);   // «Разъёмы осмотрены» стоит прямо над клавишей: её и ждут
+    const at = `${planned} · ${stood} · ${done}`;
+    if (fault()) wrong.push(`${at} — ${fault()}`);
+    const again = Array.from(document.querySelectorAll<HTMLButtonElement>(".vb-keys button")).find((button) => button.textContent === "Перемерить");   // по роли — в разы дольше
+    if (again && !again.disabled) {
+      fireEvent.click(again);
+      if (fault()) wrong.push(`${at} · the form — ${fault()}`);
+    }
     cleanup(); vi.restoreAllMocks();
   }
   expect(wrong).toEqual([]);
-}, 60000);
+}, 120000);

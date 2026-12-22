@@ -74,14 +74,15 @@ export function VnaCheckNotice({ state, onChecks }: { state: VnaBenchState; onCh
 const vswr = (value: number | null | undefined) => value == null ? "" : formatNumber(value, { digits: 3, minDigits: 2 });
 
 /** Изделия КБ по порядку («3 из 6»): что уже измерено, что на стенде, что следующее. Нажатие ставит изделие на стенд. */
-export function VnaBatch({ overview, error, current, next, locked, onPick }: {
+export function VnaBatch({ overview, error, onRetry, current, next, locked, onPick }: {
+  /** Прочитать изделия КБ ещё раз. */ onRetry?: () => void;
   overview: VswrTaskOverview | null; error: string; current: number; next: number | null; locked: boolean; onPick: (target: VnaBenchTarget) => void;
 }) {
   const [printError, setPrintError] = useState("");
   // Партия длиннее окна списка: изделие, которое на стенде, видно без прокрутки.
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => { const box = list.current, row = box?.querySelector<HTMLElement>("[data-now]"); if (box && row) box.scrollTop = row.offsetTop - box.offsetTop - row.offsetHeight; }, [current, overview?.serials.length]);
-  if (error) return <div className="error-banner" role="alert">{error}</div>;
+  if (error) return <div className="error-banner" role="alert">{error}{onRetry && <> <button type="button" className="secondary" onClick={onRetry}>Повторить загрузку</button></>}</div>;
   if (!overview) return <p className="empty" role="status">Загрузка изделий…</p>;
   const { task, required, otk_control: otk } = overview;
   // Выборочный контроль ОТК: на стенд идут только изделия выборки (и уже измеренные).

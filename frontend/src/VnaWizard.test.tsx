@@ -248,7 +248,8 @@ it("on «на границе» asks to re-measure first; a second «на гра�
   expect(screen.queryByText(/^на границе$/i)).not.toBeInTheDocument();
   expect(screen.getByText("Перемерьте: отключите изделие, поверните разъём на 120° и подключите снова. Кабели не двигайте.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Принять" })).not.toBeInTheDocument();
-  fireEvent.click(await screen.findByRole("button", { name: "Перемерить" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Перемерить" })).toBeEnabled());   // план прочитан
+  fireEvent.click(screen.getByRole("button", { name: "Перемерить" }));
   await waitFor(() => expect(next).toHaveBeenCalledWith("s1", "i1", 7, plan));
   unmount();
 
