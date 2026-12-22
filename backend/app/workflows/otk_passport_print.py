@@ -414,12 +414,13 @@ AUTO_ACCEPT_PENDING_TEXT = "замер годен, автоприёмка не �
 
 def auto_accept_notes(uow, serial_ids, unread: Callable[[UUID], bool]) -> dict[UUID, str]:
     """{изделие: подпись} изделий, чей ПОСЛЕДНИЙ замер — тот годный замер, по которому автоприёмка не выполнена
-    (`AUTO_ACCEPT_SKIPPED`, поле `measurement_id`): новый замер (новая попытка, перемер) отметку снимает. ЭТК задания
+    (`AUTO_ACCEPT_SKIPPED`, поле `measurement_id`): новый замер (новая попытка, перемер) отметку снимает, доработка после
+    замера — тоже (`box_marks`: замер не в счёт). ЭТК задания
     сейчас не прочитана (`unread`) — «автоприёмка не выполнена: ЭТК не прочитана»; уже прочитана — «замер годен,
     автоприёмка не выполнялась — примите» (запись на GET не делается: принимает человек). Два запроса на всех."""
     from sqlalchemy import select
 
-    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow, box_marks
     from app.shared.persistence import AuditEventRow
 
     ids = list(serial_ids)
@@ -430,11 +431,12 @@ def auto_accept_notes(uow, serial_ids, unread: Callable[[UUID], bool]) -> dict[U
     if not marked:
         return {}
     measure = ProductionVswrMeasurementRow
-    latest: dict[UUID, tuple[int, UUID]] = {}
-    for serial_id, measurement_id, attempt in uow.session.execute(select(measure.serial_id, measure.id, measure.attempt)
-                                                                  .where(measure.serial_id.in_({serial for serial, _m in marked}))):
+    latest: dict[UUID, tuple[int, UUID | None]] = {}
+    for serial_id, measurement_id, attempt, before_rework in uow.session.execute(
+            select(measure.serial_id, measure.id, measure.attempt, box_marks()[1])
+            .where(measure.serial_id.in_({serial for serial, _m in marked}))):
         if serial_id not in latest or attempt > latest[serial_id][0]:
-            latest[serial_id] = (attempt, measurement_id)
+            latest[serial_id] = (attempt, None if before_rework else measurement_id)
     return {serial_id: AUTO_ACCEPT_SKIPPED_TEXT if unread(serial_id) else AUTO_ACCEPT_PENDING_TEXT
             for serial_id, (_attempt, measurement_id) in latest.items() if (serial_id, str(measurement_id)) in marked}
 
