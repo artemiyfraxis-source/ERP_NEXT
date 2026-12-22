@@ -615,3 +615,40 @@ def test_the_names_of_the_refusal_come_from_the_registry_not_from_the_token(benc
     assert message == CHANGED.format("порт 1: переход не из реестра СИ → ВО.050")
     with bench["sessions"]() as session:
         assert session.get(ProductionInstrumentRow, UUID(bench["adapters"]["Y"])) is not None and head
+
+
+def test_a_lost_own_assembly_is_repeated_only_through_the_chain_the_person_has_set(bench):  # noqa: F811
+    """«Сменить» on the screen after the lost sweep: the other adapter stands on the port, the step corrects by the first one."""
+    y, second = bench["adapters"]["Y"], str(_sma_mm(bench, "ВО.055"))
+    manual = {**TARGET, "chain1": [y], "chain2": [], "chain_confirmed": True}
+    press(bench, manual)
+    bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    bench["stub"].drive()
+    del bench["stub"].errors["capture"]
+    view, before = state(bench), stored(bench)
+    failed = view["session"]["failure"]
+    assert (failed["target"]["chain1"], failed["target"]["chain2"], failed["through"]) == ([y], [], "через ВО.050 (порт 1)")
+    for chain, words in ((dict(chain1=[second], chain2=[]), "через ВО.055 (порт 1)"), (dict(chain1=[], chain2=[y]), "через ВО.050 (порт 2)"),
+                         (dict(chain1=[y]), "через ВО.050 (порт 1)"), ({}, "через переходы автоподбора")):
+        answer = retry(bench, view, 409, target={**TARGET, **chain})["detail"]
+        assert answer["code"] == "other_target" and f"а на экране выбрано {failed['name']} {words} — верните прежние" in answer["message"], chain
+    assert stored(bench) == before and bench["stub"].poll() is None
+    retry(bench, view, target=manual)
+    bench["stub"].drive()
+    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass" and through(bench) == ["ВО.050"]
+
+
+def test_a_lost_automatic_chain_is_repeated_until_the_person_sets_another(bench):  # noqa: F811
+    y, second = bench["adapters"]["Y"], str(_sma_mm(bench, "ВО.055"))
+    press(bench, TARGET)
+    bench["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    bench["stub"].drive()
+    del bench["stub"].errors["capture"]
+    view = state(bench)
+    failed = view["session"]["failure"]
+    assert "chain1" not in failed["target"] and failed["chain_token"] == shown(bench, TARGET)["chain_token"]
+    for change in (dict(port1=second), dict(chain1=[second], chain2=[])):
+        assert retry(bench, view, 409, target={**TARGET, **change})["detail"]["code"] == "other_target", change
+    retry(bench, view, target={**TARGET, "port1": y})   # the very adapter of the step, named by hand
+    bench["stub"].drive()
+    assert state(bench)["session"]["items"][-1]["verdict"]["code"] == "pass"

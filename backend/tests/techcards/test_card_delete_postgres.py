@@ -39,6 +39,7 @@ from app.modules.techcards.project_cards import TechcardValidationError
 from app.workflows.project_kitset import KitsetHeld, delete_kitset
 from decimal import Decimal
 from tests.factories import Actor
+from tests.workflows.test_td_auto import _staff
 
 NOW = datetime(2026, 12, 21, 9, 0)
 DOCUMENT = {"schema_version": 1, "operations": [{"code": "10", "connector": "A", "name": "Обработка A", "time": 10}]}
@@ -269,14 +270,21 @@ def test_a_project_being_deleted_beats_a_waiting_issue_and_leaves_no_row(pg_sess
 
 
 def test_two_edits_of_one_issued_etk_make_one_revision_and_one_conflict(pg_sessions, monkeypatch):
+    """The loser leaves no trace: not in the card, not in its revisions, not in the ТД kit that follows them."""
     actor = Actor(id=uuid4(), name="Тест", department="")
+    _staff(pg_sessions)  # the signers are known, so the kit is approved by itself, as in the shop
     issued = _issue(pg_sessions, _project_with_a_draft(pg_sessions, actor), actor)
     first, second = _race(lambda: _edit(pg_sessions, issued, actor, "Резка"), lambda: _edit(pg_sessions, issued, actor, "Обжим"),
                           *_pause_after(monkeypatch, "add_revision"))
     assert first == "ok" and isinstance(second, StaleDataError)
     with pg_sessions() as session:
-        assert session.get(ProjectTechcardRow, issued.id).document["operations"][0]["name"] == "Резка"
-    assert _count(pg_sessions, TechcardRevisionRow) == 2  # the first issue and the edit that won
+        card = session.get(ProjectTechcardRow, issued.id)
+        assert (card.revision, card.version, card.document["operations"][0]["name"]) == (2, issued.version + 1, "Резка")
+        revisions = session.scalars(select(TechcardRevisionRow).order_by(TechcardRevisionRow.revision)).all()
+        assert [(row.revision, row.document["operations"][0]["name"]) for row in revisions] == [(1, "Обработка A"), (2, "Резка")]
+        kits = session.scalars(select(TdIssueRow).order_by(TdIssueRow.change_no)).all()
+        assert [(kit.change_no, kit.status, kit.etk_revision) for kit in kits] == [(0, "annulled", 1), (1, "active", 2)]
+        assert kits[1].snapshot["document"]["operations"][0]["name"] == "Резка"
 
 
 # ── Замена базы сервера: scripts/sqlite_to_postgres.py --yes ─────────────
@@ -284,7 +292,8 @@ def test_two_edits_of_one_issued_etk_make_one_revision_and_one_conflict(pg_sessi
 
 @pytest.fixture
 def replace_server(pg_sessions, tmp_path, monkeypatch):
-    """The script over the throwaway schema as the server and an empty SQLite base with one mark as the local ERP."""
+    """The script over the throwaway schema as the server and an empty SQLite base with one mark as the local ERP:
+    `replace_server("--yes")` replaces, `replace_server("--check")` only asks."""
     script = Path(__file__).parents[3] / "scripts" / "sqlite_to_postgres.py"
     spec = importlib.util.spec_from_file_location("sqlite_to_postgres", script)
     module = importlib.util.module_from_spec(spec)
@@ -303,11 +312,15 @@ def replace_server(pg_sessions, tmp_path, monkeypatch):
         session.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32))"))
         session.execute(text("INSERT INTO alembic_version VALUES ('same')"))
         session.commit()
-    server = _pg_url().update_query_dict({"options": f"-csearch_path={schema}"})
+    server = _pg_url().update_query_dict({"options": f"-csearch_path={schema} -clock_timeout=5000"})
     monkeypatch.setenv("ERP_DATABASE_URL", server.render_as_string(hide_password=False))
     zone = ["--source-zone", "Europe/Berlin"] if "--source-zone" in script.read_text(encoding="utf-8") else []  # #1567
-    monkeypatch.setattr(sys, "argv", [script.name, "--sqlite", str(source), "--yes", *zone])
-    return module.main
+
+    def run(mode):
+        monkeypatch.setattr(sys, "argv", [script.name, *(["--check"] if mode == "--check" else ["--sqlite", str(source), mode, *zone])])
+        return module.main()
+
+    return run
 
 
 def _marks(pg_sessions):
@@ -315,24 +328,39 @@ def _marks(pg_sessions):
         return session.execute(text("SELECT key, value FROM operations_job_marks")).all()
 
 
-def test_the_server_with_issued_documents_is_not_replaced_and_an_empty_one_still_is(pg_sessions, replace_server):
-    actor = Actor(id=uuid4(), name="Тест", department="")
-    card = _issue(pg_sessions, _project_with_a_draft(pg_sessions, actor), actor)
-
+def _refused(replace_server, mode, cards, revisions, issues):
     with pytest.raises(SystemExit) as refused:
-        replace_server()
+        replace_server(mode)
+    assert str(refused.value) == (
+        f"На сервере есть документы, которые хранят 5 лет: выданных ЭТК {cards}, ревизий ЭТК {revisions}, выпусков ТД {issues}. "
+        "Замена данных стёрла бы их — ничего не записано.")
 
-    assert str(refused.value) == ("На сервере есть документы, которые хранят 5 лет: ревизий ЭТК 1, выпусков ТД 1. "
-                                  "Замена данных стёрла бы их — ничего не записано.")
+
+def test_the_server_with_issued_documents_is_not_replaced_and_an_empty_one_still_is(pg_sessions, replace_server, capsys):
+    actor = Actor(id=uuid4(), name="Тест", department="")
+    _staff(pg_sessions)
+    draft = _project_with_a_draft(pg_sessions, actor)
+    assert replace_server("--check") == 0 and "можно заменить" in capsys.readouterr().out  # nothing is issued yet
+    assert _count(pg_sessions, ProjectTechcardRow) == 1  # and the question changes nothing
+
+    _issue(pg_sessions, draft, actor)
+    _refused(replace_server, "--yes", 1, 1, 1)
+    with pg_sessions() as reader:  # people work while the server is asked: the question waits for no lock of theirs
+        reader.scalars(select(ProjectTechcardRow)).all()
+        _refused(replace_server, "--check", 1, 1, 1)
     assert _count(pg_sessions, TechcardRevisionRow) == _count(pg_sessions, TdIssueRow) == _count(pg_sessions, ProjectTechcardRow) == 1
-    assert _marks(pg_sessions) == []
 
-    with pg_sessions() as session:  # a new server, nothing issued on it yet
+    with pg_sessions() as session:  # an issued ETK without its revision and kit rows is an issued ETK all the same
         for model in (TdIssueRow, TechcardRevisionRow):
             for row in session.scalars(select(model)):
                 session.delete(row)
         session.commit()
-    assert replace_server() == 0
-    assert _marks(pg_sessions) == [("from", "local")]
-    with pg_sessions() as session:
-        assert session.get(ProjectTechcardRow, card.id) is None
+    _refused(replace_server, "--check", 1, 0, 0)
+    _refused(replace_server, "--yes", 1, 0, 0)
+    assert _marks(pg_sessions) == []
+
+    with pg_sessions() as session:  # a new server: a project with nothing issued
+        session.delete(session.get(ProjectTechcardRow, draft.id))
+        session.commit()
+    assert replace_server("--yes") == 0
+    assert _marks(pg_sessions) == [("from", "local")] and _count(pg_sessions, KitsetRow) == 0

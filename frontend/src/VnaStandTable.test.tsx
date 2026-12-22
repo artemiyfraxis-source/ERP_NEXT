@@ -332,7 +332,7 @@ it("the window of a place waits for a scan at once; an adapter whose side the ma
 });
 
 /* «Повторить» снимает потерянное, а на кабелях — то, что на схеме (22.12.2026). */
-const lost = (target: VnaBenchTarget, name: string) => session({ state: "recovery_required", command: null, can_retry: true, failure: { text: "Замер не выполнен. Нажмите «Повторить».", detail: null, go_on: true, name, target, capture: null, check_id: null } } as never);
+const lost = (target: VnaBenchTarget, name: string) => session({ state: "recovery_required", command: null, can_retry: true, failure: { text: "Замер не выполнен. Нажмите «Повторить».", detail: null, go_on: true, name, target, through: "через СИ.061 (порт 1)", chain_token: null, capture: null, check_id: null } } as never);
 const mainKeys = () => Array.from(document.querySelectorAll(".vna-bench button.primary")).map((button) => button.textContent);
 
 it("the sweep of A is lost and B is scanned: «Повторить: A» goes off and is no longer the main key, the lamp names A; A again — it repeats A with A's token", async () => {
@@ -346,11 +346,12 @@ it("the sweep of A is lost and B is scanned: «Повторить: A» goes off 
   await waitFor(() => expect(document.querySelector(".vb-item")).toHaveTextContent("FRX.990К.КБ2.3"));
   await lamp("Последний шаг не выполнен");
   expect(mainKeys()).toEqual(["Повторить: FRX.990К.КБ2.3"]);
+  expect(document.querySelector(".vna-failure")).toHaveTextContent("Потерян замер FRX.990К.КБ2.3 через СИ.061 (порт 1).");
   await scanB();
   await lamp("Потерян замер FRX.990К.КБ2.3");
   expect(key).toBeDisabled();
   expect(key).toHaveClass("secondary");
-  expect(document.querySelector(".vna-failure")).toHaveTextContent("На экране выбрано другое, а «Повторить» снимет FRX.990К.КБ2.3. Измерьте выбранное — или подключите FRX.990К.КБ2.3 и выберите его снова.");
+  expect(document.querySelector(".vna-failure")).toHaveTextContent("На экране выбрано другое, а «Повторить» снимет FRX.990К.КБ2.3 через СИ.061 (порт 1). Измерьте выбранное — или подключите FRX.990К.КБ2.3 и выберите его снова.");
   await waitFor(() => expect(mainKeys()).toEqual(["Измерить"]));
   fireEvent.click(key);
   expect(retry).not.toHaveBeenCalled();
@@ -361,7 +362,7 @@ it("the sweep of A is lost and B is scanned: «Повторить: A» goes off 
   await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
   fireEvent.click(key);
   await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
-  expect(retry.mock.calls[0]).toEqual(["s1", 3, { target: kb }, expect.objectContaining({ chain_token: "t3" })]);
+  expect(retry.mock.calls[0]).toEqual(["s1", 3, { target: kb, chain_token: "t3" }, null]);
 });
 
 it("the pair A+B is lost and A+C is chosen: another partner is another measurement; the server's 409 is printed as it is", async () => {
@@ -401,12 +402,14 @@ it("an older server does not name the lost step: the last unfinished piece of th
   await scanB();
   expect(key).toBeDisabled();
   unmount();
-  render(<VnaBench canEdit />);
+  const second = render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByRole("button", { name: "Повторить: FRX.990К.КБ2.3" }));
   await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
   expect(retry.mock.calls[0][2]).toEqual({});
   read.mockResolvedValue(state([link("a1", "СИ.008")], [], { session: old("failed") }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: /^Повторить/ })?.textContent ?? "Повторить").toBe("Повторить"));
+  second.unmount();
+  render(<VnaBench canEdit />);
+  expect(await screen.findByRole("button", { name: "Повторить" })).toBeEnabled();
 });
 
 it("back to the lost СИ by a scan: its adapters come back with it and go with «Повторить»; other adapters on the scheme — the key is off", async () => {
@@ -427,7 +430,7 @@ it("back to the lost СИ by a scan: its adapters come back with it and go with 
   expect(planned.mock.calls.at(-1)![1]).toEqual(whole);
   fireEvent.click(key);
   await waitFor(() => expect(retry).toHaveBeenCalledTimes(1));
-  expect(retry.mock.calls[0][2]).toEqual({ target: whole });
+  expect(retry.mock.calls[0][2]).toEqual({ target: whole, chain_token: "t" });
 });
 
 it("a lost check is repeated with no item on the scheme; an item chosen after it — the key is off until the item is taken away", async () => {
@@ -440,7 +443,7 @@ it("a lost check is repeated with no item on the scheme; an item chosen after it
   expect(key).toBeEnabled();
   await scanB();
   expect(key).toBeDisabled();
-  expect(document.querySelector(".vna-failure")).toHaveTextContent("«Повторить» относится к проверке «еженедельная проверка»: сначала уберите изделие со схемы.");
+  expect(document.querySelector(".vna-failure")).toHaveTextContent("«Повторить» снимет фазу проверки: еженедельная проверка. Измерьте выбранное — или уберите изделие со схемы.");
   fireEvent.click(screen.getByRole("button", { name: "Убрать изделие" }));
   await waitFor(() => expect(key).toBeEnabled());
   fireEvent.click(key);

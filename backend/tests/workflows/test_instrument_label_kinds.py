@@ -352,7 +352,8 @@ def test_a_batch_of_different_sizes_is_refused_whole(production_api):
     kit_card = card(client, sessions, "ВО.902", "Набор мер 6650F27", K6650)
     module = card(client, sessions, "ВО.901", "Модуль ACM2520-111", ACM_RF)
     refused = client.post(f"{BASE}/labels", json={"ids": [adapter["id"], kit_card["id"]]})
-    assert refused.status_code == 422 and "58 × 30 мм — 1, 58 × 40 мм — 1" in refused.json()["detail"]
+    assert refused.status_code == 422
+    assert "рулон 58 × 30 мм. Не подходят к нему: ВО.902 — 58 × 40 мм." in refused.json()["detail"]
     assert jobs_and_audit(sessions) == ([], [])
     assert client.post(f"{BASE}/labels", json={"ids": [adapter["id"], module["id"]]}).status_code == 200  # both 58 × 30
 
@@ -363,16 +364,16 @@ def test_a_list_of_another_size_than_the_roll_is_refused_and_the_sizes_are_told_
     kits = [card(client, sessions, f"ВО.90{n}", "Набор мер 6650F27", K6650) for n in (2, 3)]
     ids = [row["id"] for row in kits]
     sizes = client.get(f"{BASE}/label-sizes").json()
-    assert sizes == {"roll": None, "shared": {"width_mm": 58, "height_mm": 30}, "own": {i: {"width_mm": 58, "height_mm": 40} for i in ids}}
-    assert client.post(f"{BASE}/labels", json={"ids": ids[:1]}).status_code == 200  # the roll was never set: unknown
-    with sessions.begin() as session:
-        SqlAlchemyLabelSettings(session).save(PrintSettings(width_mm=58, height_mm=30), NOW, "ОТК")
-    before = len(jobs_and_audit(sessions)[0])
-    for chosen in (ids, ids[:1]):
-        refused = client.post(f"{BASE}/labels", json={"ids": chosen})
-        assert refused.status_code == 422
-        assert "Этикетки в списке — 58 × 40 мм, а в настройках печати рулон 58 × 30 мм" in refused.json()["detail"]
-    assert len(jobs_and_audit(sessions)[0]) == before
+    assert sizes == {"roll": {"width_mm": 58, "height_mm": 30}, "shared": {"width_mm": 58, "height_mm": 30}, "own": {i: {"width_mm": 58, "height_mm": 40} for i in ids}}
+    for saved in (False, True):  # settings nobody has saved work by their defaults: the same 58 × 30
+        if saved:
+            with sessions.begin() as session:
+                SqlAlchemyLabelSettings(session).save(PrintSettings(width_mm=58, height_mm=30), NOW, "ОТК")
+        for chosen in (ids, ids[:1]):
+            refused = client.post(f"{BASE}/labels", json={"ids": chosen})
+            assert refused.status_code == 422
+            assert "Этикетки в списке — 58 × 40 мм, а в настройках печати рулон 58 × 30 мм" in refused.json()["detail"]
+    assert jobs_and_audit(sessions) == ([], [])
     assert client.post(f"{BASE}/{ids[0]}/label", json={}).status_code == 200  # one card from its window: warned, not refused
     assert client.post(f"{BASE}/labels", json={"ids": [adapter["id"]]}).status_code == 200
     with sessions.begin() as session:
@@ -383,11 +384,31 @@ def test_a_list_of_another_size_than_the_roll_is_refused_and_the_sizes_are_told_
     assert client.get(f"{BASE}/label-sizes").status_code == 403
 
 
+def test_a_mixed_list_names_the_roll_and_the_cards_that_do_not_fit_it(production_api, monkeypatch):
+    client, _ = production_api
+    adapter, sessions = setup(client)
+    kits = [card(client, sessions, f"ВО.90{n}", "Набор мер 6650F27", K6650)["id"] for n in (2, 3, 4)]
+    detail = lambda ids: client.post(f"{BASE}/labels", json={"ids": ids}).json()["detail"]  # noqa: E731
+    # The kits are the biggest group and still the ones that do not fit.
+    assert "рулон 58 × 30 мм. Не подходят к нему: ВО.902, ВО.903, ВО.904 — 58 × 40 мм." in detail([*kits, adapter["id"]])
+    assert "СИ.034" not in detail([*kits, adapter["id"]])
+    with sessions.begin() as session:
+        SqlAlchemyLabelSettings(session).save(PrintSettings(width_mm=100, height_mm=50), NOW, "ОТК")
+    module = card(client, sessions, "ВО.901", "Модуль ACM2520-111", ACM_RF)["id"]
+    both = detail([*kits, adapter["id"], module])
+    assert "рулон 100 × 50 мм. Не подходят к нему: ВО.902, ВО.903, ВО.904 — 58 × 40 мм; ВО.901 — 58 × 30 мм." in both
+    nothing = detail([*kits, module])  # not one fits: all are named
+    assert "рулон 100 × 50 мм. Не подходят к нему: ВО.902, ВО.903, ВО.904 — 58 × 40 мм; ВО.901 — 58 × 30 мм." in nothing
+    monkeypatch.setattr(instrument_labels, "NAMED_MAX", 2)
+    assert instrument_labels._named(["А", "Б", "В", "Г"]) == "А, Б и ещё 2" and instrument_labels._named(["А", "Б"]) == "А, Б"
+    assert jobs_and_audit(sessions) == ([], [])
+
+
 def test_label_forms_describe_the_sizes_the_tags_and_the_roll(production_api):
     client, _ = production_api
     adapter, sessions = setup(client)
     assert client.get(f"{BASE}/{adapter['id']}/label-forms").json() == {
-        "forms": [], "roll": None, "tags": [], "tags_problem": "", "lid_problem": ""}
+        "forms": [], "roll": {"width_mm": 58, "height_mm": 30}, "tags": [], "tags_problem": "", "lid_problem": ""}
     kit_card = card(client, sessions, "ВО.903", "Набор мер SMA-MF06", SMA)
     with sessions.begin() as session:
         SqlAlchemyLabelSettings(session).save(PrintSettings(width_mm=58, height_mm=30), NOW, "ОТК")
@@ -503,35 +524,49 @@ def test_a_part_of_a_compound_mark_is_never_cut_out(name, designation, rest):
     assert instrument_labels.name_once(tool(name, designation))[2] == rest
 
 
+@pytest.mark.parametrize("designation", ["100", "100,0", "10.5"])
+def test_a_designation_of_digits_only_stays_in_the_name(designation):
+    card_ = tool(f"Угольник поверочный {designation} мм", designation, type_="Угольник")
+    assert instrument_labels.name_once(card_) == ("Угольник поверочный", designation, f"{designation} мм")
+
+
 def test_a_name_that_repeats_nothing_is_left_as_it_was():
     content = instrument_labels._content(tool("Fluke 17B+", type_="Мультиметр"), None, TODAY)
     assert (content.value("type_model_line"), content.value("connector_line")) == ("Мультиметр", "Fluke 17B+")
 
 
-# Everything the renderer gets for the shared label — every value, the stamp, the QR text, the template, the size — as
-# computed on main at 887ec87fa, before the labels of 22.12.2026. The renderer itself is not touched by them. Not pixels: Pillow
-# lays text out by Raqm on Linux and without it on Windows. A pin changes only with a decision to change that label.
+# Everything a print of the shared label is made of — every value, the stamp, the QR link, the template and all print settings
+# (roll, code type, density, offsets …) — as computed on main at 887ec87fa, the last commit before the labels of
+# 22.12.2026 (#1599), and with the same result at 2858973a5, its merge. The renderer itself is not touched by them. Not pixels: Pillow lays text out by Raqm on Linux and
+# without it on Windows. A pin changes only with a decision to change that label.
 SHARED_PINS = {
-    "adapter 58x30": "bdd20b4903e3a4ab6e616fe0800e0477",
-    "adapter 58x40": "e71d28ca305c3722e450aac67236000d",
-    "adapter 100x50": "555db5b2290b49d3e3e931b31c1efb2b",
-    "measured 58x30": "9a5267fc68df317fc950324cadee321c",
-    "measured 58x40": "008e29b11bfe773e95432a98f1f0bb7a",
-    "measured 100x50": "4bb5035ab71ef821ada72c71b1cbb70f",
-    "cable 58x30": "e83ebbe88db6762ab65902b4e35a3124",
-    "cable 58x40": "8f072b5512d14cc4d46bf45b2542824e",
-    "cable 100x50": "c3e96f3e9b674179e2c5d5cf8395f7a9",
-    "meter 58x30": "6fb473dc917a01577ec9e8e11bfa51bb",
-    "meter 58x40": "f605a7ef3286d9c0a361b895f3965ebf",
-    "meter 100x50": "1d3e950b8ac9816ae350d022e24ef868",
+    "adapter default": "e648cb3e7aee802b2eac085debb32f9c",
+    "measured default": "3cdec220e75f7bdae06d9e6f5315b8df",
+    "cable default": "6498cd0cc2a1c0107838060395b3291f",
+    "meter default": "56a70f7cb8ed06d17c777ef53bb89cce",
+    "adapter 58x30": "deb335c33b22f64fae539a76720cc13c",
+    "measured 58x30": "384e5bae74a1547d1caed6b75718e549",
+    "cable 58x30": "4ff7fc265d2bbc6e49d674a3b600b3b1",
+    "meter 58x30": "b57576b5fa2c790c259129797fd4d8b7",
+    "adapter 58x40": "636f9db9f8e8244829e875c9a414f5fc",
+    "measured 58x40": "f39e5c259677786133b28e9e1c4a3ffd",
+    "cable 58x40": "a2a473ebbf537578a52227973d7e53ca",
+    "meter 58x40": "eb174262b8663f8d2c45a422a9369cf1",
+    "adapter 100x50": "529d91953d5ef80f0b26610fbe0f002f",
+    "measured 100x50": "363dcac769176aa7a34b84d66b05ee69",
+    "cable 100x50": "729373198961a7e6a2ef0b458a6fd7bd",
+    "meter 100x50": "4ec7264ebe86231e1d2de754a4f4aa64",
 }
+PINNED_LINK = "https://erp.example.test/p/pinned"
+# Nothing here is a default: a setting lost on the way to the printer changes the pin.
+PINNED_SETTINGS = dict(code_type="both", density=10, speed=3, gap_mm=3, offset_x_mm=0.5, offset_y_mm=-0.5)
 
 
 def fingerprint(content, settings):
-    label_format = format_key(settings.width_mm, settings.height_mm)
-    template = default_template(content.kind, label_format, "qr").model_dump(mode="json")
-    given = [content.kind, content.code, dict(content.values), content.stamp.show, content.stamp.word, template]
-    return label_format, hashlib.sha256(json.dumps(given, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:32]
+    template = default_template(content.kind, format_key(settings.width_mm, settings.height_mm), settings.code_type)
+    given = [content.kind, content.code, dict(content.values), content.stamp.show, content.stamp.word,
+             template.model_dump(mode="json"), settings.model_dump(mode="json")]
+    return hashlib.sha256(json.dumps(given, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:32]
 
 
 def test_the_shared_label_of_every_other_kind_is_what_it_was(production_api, monkeypatch):
@@ -551,15 +586,16 @@ def test_the_shared_label_of_every_other_kind_is_what_it_was(production_api, mon
     assert client.post(f"{BASE}/{cards['measured']}/files", json={"kind": "Прочее", "file_name": file.file_name,
                        "content_base64": base64.b64encode(file.content).decode()}).status_code == 200
     drawn = {}
+    monkeypatch.setattr(instrument_labels, "public_passport_url", lambda item_id: PINNED_LINK)
     monkeypatch.setattr(instrument_labels, "layout_in", lambda session, content, settings: fingerprint(content, settings))
     for size in (None, *LABEL_SIZES):
         if size:
             with sessions.begin() as session:
-                SqlAlchemyLabelSettings(session).save(PrintSettings(width_mm=size[0], height_mm=size[1]), NOW, "ОТК")
+                SqlAlchemyLabelSettings(session).save(
+                    PrintSettings(width_mm=size[0], height_mm=size[1], **PINNED_SETTINGS), NOW, "ОТК")
         with sessions() as session:
             for name, item_id in cards.items():
-                (label_format, digest), _used = instrument_labels.label_in(
+                digest, _used = instrument_labels.label_in(
                     session, SqlAlchemyInstrumentRepository(session).get(UUID(item_id)), TODAY)
-                assert label_format == (format_key(*size) if size else "58x30")
-                assert drawn.setdefault(f"{name} {label_format}", digest) == digest
+                drawn[f"{name} {format_key(*size) if size else 'default'}"] = digest
     assert drawn == SHARED_PINS

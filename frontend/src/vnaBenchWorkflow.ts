@@ -1,4 +1,4 @@
-import { CALIBRATION_REFUSALS, refusalText, type KitBand, type KitCaptureInput, type KitPiece, type KitView, type VnaBenchFailureView, type VnaRetrySaid, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchStepKey, type VnaBenchTarget } from "./vnaBenchApi";
+import { CALIBRATION_REFUSALS, fixtureChain, refusalText, type VnaBenchCheck, type VnaBenchFixture, type KitBand, type KitCaptureInput, type KitPiece, type KitView, type VnaBenchFailureView, type VnaRetrySaid, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchStepKey, type VnaBenchTarget } from "./vnaBenchApi";
 
 /** Шаги калибровки, которые прислал сервер: с 26.11.2026 — одна «Калибровка АКМ» (доверительный тест и нагрузку
  *  владелец отменил); старый сеанс — свои четыре шага. */
@@ -21,38 +21,53 @@ export const benchTargetKey = (target: VnaBenchTarget) => target.kind === "instr
   : target.kind === "adhoc" ? `adhoc:${target.connector_a}|${target.connector_b}|${target.cable}|${target.length_mm}`
     : `kb:${target.task_id}:${target.position}`;
 
-/** Что выбрано на экране: объект замера или мера «Характеристики мер» с её оснасткой. */
-export interface BenchChosen { target: VnaBenchTarget | null; capture: KitCaptureInput | null;
-  /** Убрать изделие со схемы: проверку повторяют без него. */
+/** Что выбрано на экране: объект замера или мера «Характеристики мер» с её оснасткой. Не выбрано ничего, а экран в проверке — её
+ *  номер (`checkId`); `chainToken` — переходы, которые показывает план объекта. */
+export interface BenchChosen { target: VnaBenchTarget | null; capture: KitCaptureInput | null; checkId?: string | null; chainToken?: string | null;
+  /** Убрать изделие со схемы: фазу проверки повторяют без него. */
   clear?: () => void }
+
+/** Незаконченная проверка сеанса: на кабелях её мера. */
+export const openCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => {
+  const last = session?.checks.at(-1);
+  return last && !last.finished_at && last.status !== "passed" && last.status !== "failed" ? last : null;
+};
 
 const numberOf = (target: VnaBenchTarget) => target.kind === "adhoc" ? target.factory_number || "" : "";
 const captureKey = (capture: KitCaptureInput) => capture.fixture_id ? `fixture:${capture.fixture_id}`
   : `piece:${capture.standard_id}:${(capture.fixtures ?? []).map((one) => `${one.instrument_id}${one.reversed ? ":r" : ""}`).join("+")}`;
+/** То же изделие: у пары — оба перехода, у своей сборки — и номер. Переходы стенда не в счёт. */
+export const sameObject = (one: VnaBenchTarget, other: VnaBenchTarget) => benchTargetKey(one) === benchTargetKey(other) && numberOf(one) === numberOf(other);
 
-/** Переходы, через которые меряют: у СИ — по сторонам, у своей сборки — цепочки портов, если сервер их назвал. «Нет» и «не сказано» — одно. */
-const chainKey = (target: VnaBenchTarget, lost: VnaBenchTarget): string => {
-  if (target.kind === "instrument") return JSON.stringify([target.left, target.right].map((side) => (Array.isArray(side) ? side : side ? [side] : []).map((one) => [one.instrument_id, Boolean(one.reversed)])));
-  if (target.kind === "adhoc" && lost.kind === "adhoc" && (lost.chain1 !== undefined || lost.chain2 !== undefined)) return JSON.stringify([target.chain1 ?? [], target.chain2 ?? []]);
-  return "";   // КБ: переходы сервер сверяет по отметке плана
+const linksKey = (target: VnaBenchTarget) => {
+  const side = (value: VnaBenchFixture | VnaBenchFixture[] | null | undefined) => fixtureChain(value).map((one) => `${one.instrument_id}${one.reversed ? ":r" : ""}`).join("+");
+  return target.kind === "instrument" ? `${side(target.left)}|${side(target.right)}`
+    : target.kind === "adhoc" ? JSON.stringify([target.chain1 ?? null, target.chain2 ?? null]) : "";
 };
-/** То же изделие (пара, заводской номер), что потеряно; переходы при этом могут быть другие. */
-export const sameObject = (failure: VnaBenchFailureView | null | undefined, target: VnaBenchTarget | null): boolean =>
-  Boolean(failure?.target && target) && benchTargetKey(target!) === benchTargetKey(failure!.target!) && numberOf(target!) === numberOf(failure!.target!);
+/** Развёртку повтора поправят файлами переходов потерянного шага: на экране (и на портах) должны стоять они. План на экране называет
+ *  свои переходы сам; пока его нет — по тому, что выбрал человек. */
+const sameLinks = (failure: VnaBenchFailureView, chosen: BenchChosen) => {
+  const [now, then] = [chosen.chainToken, failure.chain_token].map((token) => token?.split(".")[0]);
+  return now && then ? now === then : linksKey(chosen.target!) === linksKey(failure.target!);
+};
 
-/** «Повторить» снимет потерянное, а на кабелях — выбранное на экране: одно ли это (22.12.2026). Проверку выбирают не здесь: её
- *  называет кнопка. Старый ответ потерянного не называет — сравнить не с чем. */
+/** «Повторить» снимет потерянное, а на кабелях — выбранное на экране: одно ли это (22.12.2026) — и изделие, и переходы. Проверка
+ *  потеряна — экран должен быть в ней: выбрано изделие, мера или другая проверка — это уже не она. Старый ответ потерянного не
+ *  называет — сравнить не с чем. */
 export function retriesChosen(failure: VnaBenchFailureView, chosen: BenchChosen): boolean {
-  if (failure.target) return sameObject(failure, chosen.target) && chainKey(chosen.target!, failure.target) === chainKey(failure.target, failure.target);
+  if (failure.target) return Boolean(chosen.target) && sameObject(chosen.target!, failure.target) && sameLinks(failure, chosen);
   if (failure.capture) return Boolean(chosen.capture) && captureKey(chosen.capture!) === captureKey(failure.capture);
-  return !failure.check_id || !chosen.target;
+  if (failure.check_id) return !chosen.target && !chosen.capture && (chosen.checkId ?? failure.check_id) === failure.check_id;
+  return true;
 }
+/** Изделие то же, а переходы другие: полоса говорит о них, а не о другом изделии. */
+export const otherLinks = (failure: VnaBenchFailureView, chosen: BenchChosen) => Boolean(failure.target && chosen.target)
+  && sameObject(chosen.target!, failure.target!) && !sameLinks(failure, chosen);
 
-/** Что сказать серверу вместе с «Повторить»: решает он. */
-export const retrySaid = (failure: VnaBenchFailureView, chosen: BenchChosen): VnaRetrySaid => failure.target ? { target: withChain(chosen.target) }
-  : failure.capture ? { capture: chosen.capture } : failure.check_id ? chosen.target ? { target: withChain(chosen.target) } : { check_id: failure.check_id } : {};
-/** Стороны СИ названы всегда: без них серверу не с чем сверить переходы потерянного замера. */
-const withChain = (target: VnaBenchTarget | null): VnaBenchTarget | null => target?.kind === "instrument" ? { ...target, left: target.left ?? null, right: target.right ?? null } : target;
+/** Что сказать серверу вместе с «Повторить» — что выбрано на экране, а не что потеряно: сверяет и решает он. */
+export const retrySaid = (failure: VnaBenchFailureView, chosen: BenchChosen): VnaRetrySaid => !failure.name ? {}
+  : chosen.target ? { target: chosen.target, ...(chosen.chainToken ? { chain_token: chosen.chainToken } : {}) }
+    : chosen.capture ? { capture: chosen.capture } : failure.check_id ? { check_id: chosen.checkId ?? failure.check_id } : {};
 
 export const benchItem = (session: VnaBenchSession | null, target: VnaBenchTarget | null): VnaBenchItem | null =>
   session && target ? [...session.items].reverse().find((item) => benchTargetKey(item.target) === benchTargetKey(target)) ?? null : null;
