@@ -202,7 +202,10 @@ def test_any_trace_of_an_issue_holds_the_project(env, trace):
             ))
         else:
             value = {"status": "Выдана", "issued_at": NOW, "revision": 1}[trace]
-            setattr(session.get(ProjectTechcardRow, card_id), trace, value)
+            row = session.get(ProjectTechcardRow, card_id)
+            setattr(row, trace, value)
+            if trace == "issued_at":
+                row.issued_local = NOW.replace(tzinfo=None)      # момент выдачи без штампа база не хранит (0271)
         session.commit()
 
     refused = env.client.delete(URL)
