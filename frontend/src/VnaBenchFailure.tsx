@@ -33,7 +33,7 @@ export function BenchFailure({ session, canRecover, busy, busyKey, onRetry, onSt
   return <div className="vna-failure" role="alert" data-tone={stuck && !session.can_retry ? "danger" : "warn"}>
     <div className="vna-failure-text">
       <strong>{what}</strong>{" "}{rest && <span>{rest}</span>}
-      {failure.go_on && <span className="machine-muted">Можно и просто продолжить: выбрать другое изделие или измерить это. Не помогает — «···», «Прервать сеанс».</span>}
+      {failure.go_on && <span className="machine-muted">Можно и просто продолжить: выбрать другое изделие, измерить это или сменить переход на стенде — «Повторить» тогда пропадёт. Не помогает — «···», «Прервать сеанс».</span>}
       {failure.detail && <details><summary>Подробности</summary><code>{failure.detail}</code></details>}
     </div>
     {stuck && canRecover && <div className="vna-failure-act">

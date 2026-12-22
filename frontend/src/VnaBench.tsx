@@ -16,7 +16,7 @@ import { ViewSwitch, VnaScreensEditor, lossTitle, screenFor, useActiveScreens } 
 import { PageWindow } from "./PageWindow";
 import { ReplaceMenu, VnaStand } from "./VnaStand";
 import { BenchFailure, STOP_LABEL, StopWindow } from "./VnaBenchFailure";
-import { buildStandChain, calibrationLeft, deriveStandStatus, followStand, portChoice, standPorts, standTodo, withoutAdapter, withoutPorts, type StandPortChoice, type StandStatus } from "./vnaStandModel";
+import { buildStandChain, calibrationLeft, deriveStandStatus, followStand, portChoice, settledPlan, standPorts, standTodo, withoutAdapter, withoutPorts, type StandPortChoice, type StandStatus } from "./vnaStandModel";
 import { qualityApi, type PassportQueue } from "./qualityApi";
 import { countedMeasure, latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
@@ -913,7 +913,10 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 }) {
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<VnaBenchTarget[] | null>(null);
-  const [target, setTarget] = useState<VnaBenchTarget | null>(() => { const last = session?.items.at(-1)?.target; return last ? withoutPorts(last) : null; });
+  const [target, showTarget] = useState<VnaBenchTarget | null>(() => { const last = session?.items.at(-1)?.target; return last ? withoutPorts(last) : null; });
+  // Что на схеме СЕЙЧАС: пока сервер отвечает, оператор уже мог отсканировать другое изделие — поздний ответ его не возвращает.
+  const targetNow = useRef(target);
+  const setTarget = (next: VnaBenchTarget | null) => { targetNow.current = next; showTarget(next); };
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
   // The session the plan was made for: right after a reopen the old plan still says «another calibration».
   const [planSession, setPlanSession] = useState<string | null>(null);
@@ -980,7 +983,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     const paired = next.kind === "instrument" && Boolean(next.pair_with);
     if (paired) setSuggested(null);   // подбор до выбора пары к ней не относится
     try {
-      const result = await vnaBenchApi.plan(sessionId, next);
+      const result = settledPlan(await vnaBenchApi.plan(sessionId, next));
       if (request !== planRequest.current) return null;
       const suggestion = result.fixture_suggestion;
       if (next.kind === "instrument" && suggestion && !paired) {
@@ -1109,8 +1112,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     });
     if (!sent) return { text: "Дождитесь окончания предыдущего действия и повторите", problems: [], stale: false };
     const shown = after as VnaBenchState | null, refusal = refused as StandRefusal | null;
-    if (shown && target && (!refusal || refusal.stale || writes.length > 1)) {
-      const next = followStand(target, shown);
+    const current = targetNow.current;   // не `target` этого рендера: план считаем для того, что на схеме
+    if (shown && current && (!refusal || refusal.stale || writes.length > 1)) {
+      const next = followStand(current, shown);
       setSuggested(null); setTarget(next);
       await loadPlan(next, shown);
     }
@@ -1133,12 +1137,15 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       }
     });
     if (!changed) return;
-    if (!target) { setChainNotice(changed); return; }
+    const current = targetNow.current;
+    if (!current) { if (!target) setChainNotice(changed); return; }
     // Подбор переходов СИ живёт в цели — его тоже спрашиваем заново; ручную цепочку своей сборки оператор выбирал сам.
-    const next = target.kind === "instrument" && after ? followStand(target, after) : target;
-    if (next !== target) { setSuggested(null); setTarget(next); }
+    const next = current.kind === "instrument" && after ? followStand(current, after) : current;
+    if (next !== current) { setSuggested(null); setTarget(next); }
     // Новый план отказывает сам — его слова уже на пульте; иначе причину говорит полоса над схемой.
-    if (!(await loadPlan(next, after ?? undefined))?.refusal) setChainNotice(changed);
+    // Отказ был про прежнее изделие, а на схеме уже другое — чужую причину к нему не пишем.
+    const same = () => Boolean(target && targetNow.current && benchTargetKey(targetNow.current) === benchTargetKey(target));
+    if (!(await loadPlan(next, after ?? undefined))?.refusal && same()) setChainNotice(changed);
   }
   /** Переход по номеру или скану: ищет сервер; годится ли он порту — тоже решает сервер при записи стенда. */
   async function findAdapter(text: string): Promise<{ id: string } | string> {
@@ -1233,7 +1240,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       if (!sent) return;
       await capture("measure", async () => {
       try { return await vnaBenchApi.measure(session.id, session.version, sent, plan); }
-      catch (reason) { if (isRemeasureRefusal(reason)) setRemeasureAsked(true); throw reason; }
+      catch (reason) { if (isRemeasureRefusal(reason) && targetNow.current && benchTargetKey(targetNow.current) === benchTargetKey(target)) setRemeasureAsked(true); throw reason; }
       });
     }
     else if (action.kind === "connection" && item) await capture("connection", () => vnaBenchApi.nextConnection(session.id, item.id, item.version, plan));
@@ -1362,7 +1369,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     if (finalShown) return null;
     // Пока не выбрано, что меряем, кнопки «Измерить» нет: причина — строкой рядом (рендер владельца 21.12.2026).
     if (!target && action.kind === "measure") return null;
-    return <button type="button" className={`${(todo || pairWanted || portWanted) && action.kind === "measure" || session?.state === "recovery_required" && !session.command ? "secondary" : "primary"} vna-big`} disabled={Boolean(actionReason) || action.kind === "wait"}
+    return <button type="button" className={`${(todo || pairWanted || portWanted) && action.kind === "measure" || failed ? "secondary" : "primary"} vna-big`} disabled={Boolean(actionReason) || action.kind === "wait"}
       aria-describedby={buttonReason ? "vna-action-reason" : undefined} onClick={() => void execute()}>{action.label}</button>;
   }
   const remeasure = canEdit && session && plan && !plan.refusal && target ? () => setRemeasureAsked(true) : null;
@@ -1568,9 +1575,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     : finalShown ? nextActions() : <>
       {calibrationAction && !calibrating && session && canEdit && <label className="vb-clean"><input type="checkbox" name="vna-cleaned" checked={cleaned} disabled={busy}
         onChange={(event) => setCleaned(event.target.checked)} /> Разъёмы осмотрены и почищены</label>}
-      {todo && canEdit && !calibrationAction && action.kind !== "open" && <button type="button" className="primary vna-big" disabled={Boolean(standLocked) || busy} onClick={() => void applyTodo()}>{doing}</button>}
-      {pairWanted && canEdit && !calibrationAction && action.kind === "measure" && Boolean(pair?.choices.length) && <button type="button" className="primary vna-big" disabled={Boolean(standLocked) || busy} onClick={() => setPairOpen(true)}>Выбрать парный переход</button>}
-      {!pairWanted && portWanted && canEdit && !calibrationAction && action.kind === "measure" && <button type="button" className="primary vna-big" disabled={Boolean(standLocked) || busy} onClick={() => setAdding(portWanted)}>Поставить переход на порт {portWanted}</button>}
+      {todo && canEdit && !calibrationAction && action.kind !== "open" && <button type="button" className={`${failed ? "secondary" : "primary"} vna-big`} disabled={Boolean(standLocked) || busy} onClick={() => void applyTodo()}>{doing}</button>}
+      {pairWanted && canEdit && !calibrationAction && action.kind === "measure" && Boolean(pair?.choices.length) && <button type="button" className={`${failed ? "secondary" : "primary"} vna-big`} disabled={Boolean(standLocked) || busy} onClick={() => setPairOpen(true)}>Выбрать парный переход</button>}
+      {!pairWanted && portWanted && canEdit && !calibrationAction && action.kind === "measure" && <button type="button" className={`${failed ? "secondary" : "primary"} vna-big`} disabled={Boolean(standLocked) || busy} onClick={() => setAdding(portWanted)}>Поставить переход на порт {portWanted}</button>}
       {primary()}</>;
   const lamp: StandStatus = measuringOther ? { tone: "neutral", text: "Идёт замер" }
     : resultUp && item ? big ? { tone: big.tone === "ok" ? "ok" : big.tone === "danger" ? "danger" : "warn", text: `${big.word.charAt(0)}${big.word.slice(1).toLowerCase()}` } : standStatus

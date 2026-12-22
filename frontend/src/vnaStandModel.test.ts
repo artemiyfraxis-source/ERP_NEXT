@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildStandChain, calibrationLeft, deriveStandStatus, followStand, identText, portChoice, standPorts, standTodo, withoutAdapter, withoutPorts, type StatusInput,
+  buildStandChain, calibrationLeft, deriveStandStatus, followStand, identText, portChoice, settledPlan, standPorts, standTodo, withoutAdapter, withoutPorts, type StatusInput,
 } from "./vnaStandModel";
 import { ITEM_STAND, OWNER_PAIR, PORT_CHOICE } from "./vnaItemStand.fixture";
 import type { BenchAction } from "./vnaBenchWorkflow";
@@ -423,5 +423,43 @@ describe("the adapter of each port before a session: on the cable or taken off (
   it("an open session shows how it works and changes nothing", () => {
     const session = { ...sessionOf(), cables: PORT_CHOICE.open.cables } as unknown as VnaBenchSession;
     expect(choose(PORT_CHOICE.open.stand, [], session)).toMatchObject({ off: { 1: true, 2: false }, locked: true, problem: "" });
+  });
+});
+
+describe("the side of an adapter in a pair: the server does not turn it, so the window sends the one that mates", () => {
+  const { socket, links } = OWNER_PAIR;
+  const ports = OWNER_PAIR.ports.map((one) => ({ ...one, cables: one.cables.map((cable) => ({ ...cable, text: "SMA вилка – N вилка" })) }));   // the real cables of the shop
+  const at = (chain: object[], port = 2) => stateOf({ session: sessionOf(), stand: { source: "session", ports, stored: true, links: links.before.map((one) => one.port === port ? { ...one, links: chain } : { ...one, links: [] }) } as never });
+  const one = (text: string, reversed = false) => ({ ...links.after[1].links[0], instrument_id: "mf", text, reversed, status: { ...links.after[1].links[0].status, faces: null } });
+  const pair = { ...socket.target, left: undefined, right: undefined } as unknown as VnaBenchTarget;
+  const plug = (state: VnaBenchState) => (followStand(pair, state) as { right?: unknown }).right;
+  it("port 2 ends with a вилка: «сторона 1 розетка – сторона 2 вилка» stands with its side 1 to the VNA, whatever was scanned", () => {
+    expect(plug(at([one("3,5 мм розетка – 3,5 мм вилка")]))).toEqual([{ instrument_id: "mf", reversed: true }]);
+    expect(plug(at([one("3,5 мм вилка – 3,5 мм розетка")]))).toEqual([{ instrument_id: "mf", reversed: false }]);
+  });
+  it("port 1 is the mirror of it", () => {
+    const left = (state: VnaBenchState) => (followStand(pair, state) as { left?: unknown }).left;
+    expect(left(at([one("3,5 мм розетка – 3,5 мм вилка")], 1))).toEqual([{ instrument_id: "mf", reversed: false }]);
+    expect(left(at([one("3,5 мм вилка – 3,5 мм розетка")], 1))).toEqual([{ instrument_id: "mf", reversed: true }]);
+  });
+  it("equal ends and an unreadable card keep what the operator declared", () => {
+    for (const text of ["3,5 мм розетка – 3,5 мм розетка", ""]) for (const reversed of [true, false]) expect(plug(at([one(text, reversed)]))).toEqual([{ instrument_id: "mf", reversed }]);
+  });
+  it("a СИ without a pair sends no chain: the server turns the adapter itself", () => {
+    expect(followStand({ ...pair, pair_with: undefined } as VnaBenchTarget, at([one("3,5 мм розетка – 3,5 мм вилка")]))).not.toHaveProperty("right");
+  });
+});
+
+describe("the stand cannot be built and the plan carries no refusal", () => {
+  const { alone } = OWNER_PAIR;
+  it("it is a refusal in the words of the stand; a refusal of its own and `can_build` true or null stay as they are", () => {
+    const silent = { ...alone.plan, refusal: null } as unknown as VnaBenchPlan;
+    expect(settledPlan(silent).refusal).toEqual({ code: "no_adapter", message: alone.plan.stand.reason });
+    expect(settledPlan({ ...silent, stand: { ...silent.stand!, reason: "" } }).refusal!.message).toBe("Изделие не стыкуется с портом — проверьте переходы на стенде");
+    for (const plan of [alone.plan as unknown as VnaBenchPlan, { ...silent, stand: { ...silent.stand!, can_build: null } }, { ...silent, stand: undefined }]) expect(settledPlan(plan)).toBe(plan);
+  });
+  it("a `stand` without `ports` does not break the scheme", () => {
+    const session = sessionOf(), state = stateOf({ session });
+    expect(() => buildStandChain({ state, session, target: alone.target as unknown as VnaBenchTarget, itemTitle: "x", fixtures: null, suggested: null, plan: { ...alone.plan, stand: { can_build: null, reason: "" } } as unknown as VnaBenchPlan })).not.toThrow();
   });
 });

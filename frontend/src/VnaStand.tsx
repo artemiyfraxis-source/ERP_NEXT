@@ -322,14 +322,14 @@ function LinkWindow({ chain, pick, view, locked, declare, find, close }: {
   const title = row ? `${row.number} на порту ${port}` : `Переход на порт ${port}`;
   const carried = view.rows.filter((one) => one.carried);
   const put = (one: StandCandidate) => send(placed({ instrument_id: one.id, reversed: one.reversed, source: "picked" }));
-  return <PageWindow label={title} size="l" close={close}><div className="panel vna-window vb-window">
+  return <PageWindow label={title} size="l" close={close} initialFocus='input[name="vna-stand-number"]'><div className="panel vna-window vb-window">
     <div className="vna-window-head"><h2>{title}</h2><button type="button" className="secondary" onClick={close} aria-label="Закрыть">×</button></div>
     {row && <p className="vb-window-what">{[row.name, row.series, row.reasons.map((one) => one.text).join("; ")].filter(Boolean).join(". ")}</p>}
     {refusal && <p className="error-banner" role="alert">{refusal}</p>}
     {row && row.index !== null && <div className="vb-window-acts">
       {row.carried && <button type="button" className="primary" disabled={off} onClick={() => send(view.links)}>{carried.length > 1 ? `Подтвердить все ${carried.length}: ${carried.map((one) => one.number).join(", ")}` : `Подтвердить ${row.number}`}</button>}
       <button type="button" className="secondary" disabled={off} onClick={() => send(view.links.filter((_, at) => at !== index))}>Снять {row.number}</button>
-      {turnable(row.faces) && <button type="button" className="secondary" disabled={off} onClick={() => send(view.links.map((link, at) => at === index ? { ...link, reversed: !link.reversed } : link))}>Развернуть</button>}
+      {(turnable(row.faces) || row.sideOpen) && <button type="button" className="secondary" disabled={off} onClick={() => send(view.links.map((link, at) => at === index ? { ...link, reversed: !link.reversed } : link))}>Развернуть</button>}
     </div>}
     <h3>{row ? `Поставить вместо ${row.number}` : "Что поставить"}</h3>
     <form className="vb-window-find" aria-label={title} onSubmit={byNumber}>

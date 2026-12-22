@@ -40,6 +40,15 @@ export function placeLink(faces: [Face, Face] | null, before: Face | null, port:
   const side: 1 | 2 = one !== two ? (one ? 1 : 2) : declared;
   return { inner: faces[side - 1], outer: faces[2 - side], side };
 }
+/** Сторона звена словами сервера: у порта 1 «как измерен» — стороной 1 к ВАЦ, у порта 2 — стороной 2. */
+export const reversedOf = (placed: Placed, port: 1 | 2): boolean => (port === 1) !== (placed.side === 1);
+/** Чем порт кончается, если снять всё съёмное: концом постоянного перехода, без него — концом кабеля. */
+export function planeOf(cable: [Face, Face] | null, adapter: [Face, Face] | null, hasAdapter: boolean): Face | null {
+  const fixed = placeFixed(cable, adapter);
+  return hasAdapter ? fixed.adapter.outer : fixed.cable.outer;
+}
+/** Стыковка сторону не определяет (подходят обе или ни одна, концы неизвестны) — её решает оператор. */
+export const sideOpen = (faces: [Face, Face] | null, before: Face | null): boolean => !faces || mates(before, faces[0]) === mates(before, faces[1]);
 /** Можно ли развернуть переход: концы одинаковы. У разных концов сторону определяет стыковка. */
 export const turnable = (faces: [Face, Face] | null): boolean => !faces || sameFace(faces[0], faces[1]);
 

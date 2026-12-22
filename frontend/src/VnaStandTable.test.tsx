@@ -266,3 +266,67 @@ it("«Повторить» a lost sweep carries the token of the last plan shown
   fireEvent.click(await screen.findByRole("button", { name: "Повторить" }));
   await waitFor(() => expect(again).toHaveBeenCalledExactlyOnceWith("s1", 3, expect.objectContaining({ chain_token: "shown" })));
 });
+
+/* Пока сервер отвечает на запись про изделие А, оператор уже отсканировал Б: поздний ответ не возвращает А на схему. */
+const kbB: VnaBenchTarget = { ...kb, position: 4, serial: "FRX.990К.КБ2.4" } as VnaBenchTarget;
+const scanB = async () => {
+  vi.mocked(vnaBenchApi.resolve).mockResolvedValue({ candidates: [kbB] });
+  fireEvent.change(screen.getByLabelText("Скан этикетки или номер"), { target: { value: "FRX.990К.КБ2.4" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  await waitFor(() => expect(document.querySelector(".vb-item")).toHaveTextContent("FRX.990К.КБ2.4"));
+};
+const settled = async (planned: ReturnType<typeof vi.spyOn>, before: number) => {
+  await waitFor(() => expect(planned.mock.calls.length).toBeGreaterThan(before));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+  expect(document.querySelector(".vb-item")).toHaveTextContent("FRX.990К.КБ2.4");
+  expect(planned.mock.calls.at(-1)![1]).toMatchObject({ position: 4 });
+};
+
+it("the answer about the stand comes after the next scan: the scanned item stays, its plan is made on the new stand", async () => {
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008", carried)], [link("a2", "СИ.041", carried)]));
+  const later: (() => void)[] = [];
+  const declared = vi.spyOn(vnaBenchApi, "stand").mockImplementation((_id, version) => new Promise((resolve) => { later.push(() => { const now = state([link("a1", "СИ.008")], [link("a2", "СИ.041")], { session: session({ version: version + 1 }) }); read.mockResolvedValue(now); resolve(now); }); }));
+  render(<VnaBench canEdit />);
+  const planned = await choose();
+  fireEvent.click(await screen.findByRole("button", { name: "Подтвердить стенд" }));
+  await waitFor(() => expect(later).toHaveLength(1)); later[0]();
+  await waitFor(() => expect(later).toHaveLength(2));
+  await scanB();
+  const before = planned.mock.calls.length;
+  later[1]();
+  await settled(planned as never, before);
+  expect(declared).toHaveBeenCalledTimes(2);
+});
+
+it("a refused «Измерить» answers after the next scan: the scanned item stays and gets no foreign reason", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008")]));
+  let refuse = () => {};
+  vi.spyOn(vnaBenchApi, "measure").mockImplementation(() => new Promise((_resolve, reject) => { refuse = () => reject(new ApiError("x", 409, { code: "chain_changed", message: changedText })); }));
+  render(<VnaBench canEdit />);
+  const planned = await choose();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Измерить" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Измерить" }));
+  await scanB();
+  const before = planned.mock.calls.length;
+  refuse();
+  await settled(planned as never, before);
+  expect(screen.queryByText(changedText)).not.toBeInTheDocument();
+});
+
+it("after a failed step «Повторить» is the only main key: the keys of the stand are secondary", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008", carried)], [], { session: session({ state: "recovery_required", command: null, can_retry: true, failure: { text: "Команда не дошла.", detail: null, go_on: true } } as never) }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByRole("button", { name: "Подтвердить стенд" })).toHaveClass("secondary");
+  expect(Array.from(document.querySelectorAll(".vna-bench button.primary")).map((button) => button.textContent)).toEqual([expect.stringMatching(/^Повторить/)]);
+  expect(screen.getByRole("alert")).toHaveTextContent("сменить переход на стенде — «Повторить» тогда пропадёт");
+});
+
+it("the window of a place waits for a scan at once; an adapter whose side the mating does not decide can be turned", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state([link("a1", "СИ.008", { text: "N вилка – TNC розетка", status: { ...good, faces: undefined } })], [], { session: session({ cables: [{ port: 1, cable: { number: "СИ.100", text: "SMA вилка – N вилка" }, adapter: { number: "СИ.006", text: "3,5 мм розетка – 3,5 мм вилка" } }] } as never) }));
+  render(<VnaBench canEdit />);
+  const window_ = await openLink("СИ.008");
+  await waitFor(() => expect(within(window_).getByLabelText("Скан или номер перехода")).toHaveFocus());
+  expect(within(window_).getByRole("button", { name: "Развернуть" })).toBeEnabled();
+  vi.unstubAllGlobals();
+});
