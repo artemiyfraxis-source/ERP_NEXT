@@ -3,6 +3,8 @@
 # update.sh / rehearse.sh read. Knobs (env): STUB_PLAN (output of the migration plan helper), STUB_HEAD,
 # STUB_BUILD_RC, STUB_REHEARSAL_MIGRATE_RC, STUB_PROD_MIGRATE_RC (+ STUB_PROD_MIGRATE_COMMITS: the failed run still moved
 # alembic_version), STUB_HEALTH_RC. The production database revision lives in $STUB_STATE/db_rev.
+# The LAN listener (docker-compose.lan.yml): STUB_LAN_VALIDATE_RC, STUB_LAN_UP_RC, STUB_LAN_RELOAD_RC; $STUB_STATE/lan_running
+# = its container runs, lan_caddyfile = the config it reads, lan_broken = it does not answer until it is recreated.
 set -u
 printf '%s\n' "$*" >> "$STUB_LOG"
 case "${1:-}" in
@@ -13,12 +15,13 @@ case "${1:-}" in
   compose) shift ;;
   *) exit 0 ;;
 esac
-project=erp
+project=erp lan_dir=
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -p) project=$2; shift 2 ;;
-    --env-file | -f) shift 2 ;;
+    -f) case "$2" in *docker-compose.lan.yml) project=erp-lan; lan_dir=$(dirname "$2") ;; esac; shift 2 ;;
+    --env-file) shift 2 ;;
     *) args+=("$1"); shift ;;
   esac
 done
@@ -30,6 +33,21 @@ if [ "$project" = erp-rehearsal ]; then
     "exec -T"*" api python -"*) cat > /dev/null; exit 0 ;;
     *) exit 0 ;;
   esac
+fi
+if [ "$project" = erp-lan ]; then
+  case "$*" in
+    "ps --status running -q "*) [ ! -e "$STUB_STATE/lan_running" ] || echo c0ffee ;;
+    *" caddy validate "*) exit "${STUB_LAN_VALIDATE_RC:-0}" ;;
+    *" caddy reload "*) exit "${STUB_LAN_RELOAD_RC:-0}" ;;
+    "exec -T "*" cat /etc/caddy/Caddyfile") [ -e "$STUB_STATE/lan_running" ] && cat "$STUB_STATE/lan_caddyfile"; exit $? ;;
+    "up -d"*)
+      [ "${STUB_LAN_UP_RC:-0}" = 0 ] || exit "$STUB_LAN_UP_RC"
+      case "$*" in *--force-recreate*) rm -f "$STUB_STATE/lan_running" "$STUB_STATE/lan_broken" ;; esac
+      [ -e "$STUB_STATE/lan_running" ] || cp "$lan_dir/Caddyfile.lan" "$STUB_STATE/lan_caddyfile"
+      : > "$STUB_STATE/lan_running" ;;
+    down) echo "lan values $ERP_LAN_BIND $ERP_LAN_NAME" >> "$STUB_LOG"; rm -f "$STUB_STATE/lan_running" ;;
+  esac
+  exit 0
 fi
 case "$*" in
   "exec -T backup bash -s -- --pre-update "*)
