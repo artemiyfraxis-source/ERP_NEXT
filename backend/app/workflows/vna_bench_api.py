@@ -285,6 +285,7 @@ class Target(StrictModel):
     # as is after a reload (prod 04.12.2026: «HTTP 422» under a recorded СИ.057). Accepted and ignored.
     ports: str | None = Field(default=None, max_length=500, exclude=True)
     pair_number: str | None = Field(default=None, max_length=120, exclude=True)
+    kit: str | None = Field(default=None, max_length=40, exclude=True)   # `resolve` answers it with every СИ (22.12.2026)
 
     @field_validator("factory_number")
     @classmethod

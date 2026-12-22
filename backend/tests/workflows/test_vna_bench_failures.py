@@ -450,3 +450,17 @@ def test_the_stop_says_what_became_of_the_instruments_calibration(env, cleared):
     assert kept["abort"]["calibration_cleared"] is cleared
     assert kept["restore"] == ({"serial": kept["abort"]["serial"], "restored": True} if cleared is True
                                else {"serial": kept["abort"]["serial"], "restored": True, "correction_active": True})
+
+
+def test_a_scanned_instrument_is_planned_and_measured_as_the_server_answered_it(env):  # noqa: F811
+    """22.12.2026: «Сервер не принял запрос: поле «target.kit» — лишнее поле» on every СИ found by its number — the server
+    refused the very field it had just answered."""
+    view = calibrate(env)
+    found = post(env, "/resolve", {"query": "СИ.035"})["candidates"][0]
+    assert "kit" in found
+    plan = post(env, session_path(view, "/plan"), {"target": found})
+    assert plan["refusal"] is None
+    measure(env, view, found)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == "pass" and "kit" not in item["target"]
