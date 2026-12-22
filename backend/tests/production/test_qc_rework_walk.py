@@ -6,9 +6,10 @@
 
 Состояние — последняя строка журнала каждой штуки: какой это брак по счёту (0 — коробки B, 1 — брак коробки R той же
 штуки), решение по нему, слово (`piece_word`), сдана ли на склад ГП, — и лежат ли штуки в одном браке / одной коробке.
-Пять обходов: брак и новый брак коробки R (доработка → снова брак → доработка → принято, коробка R принята частично) — у
-КБ партией и у смешанного КБ, где другое изделие уже на проверке ОТК; склад ГП; отмена задания в любой момент; попытка
-ОТК другого изделия того же КБ в любой момент и его «Годен».
+Шесть обходов: брак и новый брак коробки R (доработка → снова брак → доработка → принято, коробка R принята частично) — у
+КБ партией и у смешанного КБ, где другое изделие уже на проверке ОТК; склад ГП; отмена задания в любой момент; задание
+«Выполнено» (доработка его статус не меняет, а этап «Готово» КБ — только без должного по браку); попытка ОТК другого
+изделия того же КБ в любой момент и его «Годен».
 Узел обхода — копия файла базы: команда выполняется из него, а не повтором пути."""
 
 from collections import defaultdict
@@ -27,7 +28,7 @@ from app.modules.production.application import ConcurrentProductionUpdate, cance
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.execution import HandoffBoxCommand, handoff_box
 from app.modules.production.infrastructure import (
-    ProductionBoxRow, ProductionQcDecisionRow, ProductionQcInspectionRow, ProductionSerialRow,
+    ProductionBoxRow, ProductionQcDecisionRow, ProductionQcInspectionRow, ProductionSerialRow, ProductionTaskRow,
 )
 from app.modules.production.qc_items import (
     NO_VSWR, DecideItemCommand, RecordCheckCommand, ReviewCheck, decide_item, record_check,
@@ -45,6 +46,7 @@ from tests.factories import Actor
 from tests.production.test_api import MASTER_ID, production_api  # noqa: F401
 from tests.production.test_qc_board_projects import _kb, _task, file_api  # noqa: F401
 from tests.production.test_qc_items import QUALITY, _board, _hand
+from tests.production.test_qc_rework_return import _ladder
 from tests.workflows.test_coax_vswr_api import NOW, _as
 
 REWORK, SCRAP, AS_IS = DefectDisposition.REWORK, DefectDisposition.SCRAP, DefectDisposition.USE_AS_IS
@@ -90,8 +92,8 @@ def allowed_by_table(decision, words: set[str], whole: bool) -> set[str]:
 class Stand:
     """Один КБ на файловой базе: брак коробки B на 2 штуки и (в обходе с изделием) третья штука в своей коробке."""
 
-    def __init__(self, client, tmp_path, *, goods: bool, item: bool):
-        self.client, self.folder, self.made = client, tmp_path / "walk", 0
+    def __init__(self, client, tmp_path, *, goods: bool, item: bool, done: bool = False):
+        self.client, self.folder, self.made, self.done = client, tmp_path / "walk", 0, done
         self.folder.mkdir()
         self.task = _task(client, "760К.1", "КБ1", quantity=3 if item else 2, vswr="none")
         self.engine = app.state.production_uow_factory().session_factory.kw["bind"]
@@ -104,6 +106,11 @@ class Stand:
                               if serial.id not in self.pieces), None)
         if item:
             _hand(self.task, 1, minutes=1)
+        if done:
+            with self.uow() as uow:
+                row = uow.session.get(ProductionTaskRow, UUID(self.task["id"]))
+                row.status, row.finished_at, row.finished_by, row.finish_basis = "Выполнено", NOW, "Мастер", "stages"
+                uow.commit()
         self.good = None
         if goods:
             good = FinishedGood.create(project=self.task["project"], item_index=self.task["item"], customer="", article="",
@@ -187,6 +194,8 @@ class Stand:
         owed = [word for word in words if word in OWED]
         assert dict(state.journal.owed) == ({self.box_b: len(owed)} if owed else {}), (words, state.journal)
         assert state.by_items == [], "брак, принятый числом, не становится решённым по изделиям"
+        if self.done:
+            assert _ladder(self.task)["made"] is not bool(owed), words
         return set(owed)
 
     def check_board(self, state) -> None:
@@ -320,11 +329,13 @@ def test_an_old_use_as_is_can_only_be_replaced(file_api, tmp_path):  # noqa: F81
     ("новый брак R в смешанном КБ", {"again": True, "goods": False, "cancel": False, "item": "на проверке"}),
     ("склад ГП", {"again": False, "goods": True, "cancel": False, "item": ""}),
     ("отмена задания", {"again": False, "goods": False, "cancel": True, "item": ""}),
+    ("задание «Выполнено»", {"again": False, "goods": False, "cancel": False, "item": "", "done": True}),
     ("попытка ОТК другого изделия", {"again": False, "goods": False, "cancel": False, "item": "любой момент"}),
 ])
 def test_every_reachable_state_agrees_and_leads_to_an_end(file_api, tmp_path, name, options):  # noqa: F811
     client, _ = file_api
-    stand = Stand(client, tmp_path, goods=options["goods"], item=bool(options["item"]))
+    options = dict(options)
+    stand = Stand(client, tmp_path, goods=options["goods"], item=bool(options["item"]), done=options.pop("done", False))
     if options["item"] == "на проверке":
         stand.open_item()
     start = stand.read()

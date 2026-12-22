@@ -9,12 +9,15 @@ and leaves nothing half-written:
   * a hand-in against «Списать остаток доработки»;
   * ОТК accepting box R against «Исправить решение» (Доработка → Списание);
   * ОТК accepting box R against «Отменить сдачу после доработки».
+
+And one read: the marks every VSWR read puts on a measurement (`infrastructure.box_marks`) next to real journal and
+review rows — `timestamptz` comparisons and correlated subqueries PostgreSQL runs, not SQLite.
 """
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 import os
 import threading
@@ -33,8 +36,10 @@ from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import (
     ProductionBoxRow,
+    ProductionInstrumentRow,
     ProductionOperationRow,
     ProductionQcRejectedPieceRow,
+    ProductionQcReviewRow,
     ProductionSerialRow,
     ProductionTaskRow,
     SqlAlchemyProductionUnitOfWork,
@@ -52,6 +57,7 @@ from app.modules.production.qc_pieces import (
 )
 from app.modules.production.quality import DecideQcRejectionCommand, InspectBoxCommand, decide_qc_rejection, inspect_box
 from app.modules.production.traceability import DefectDisposition, ProductionBox
+from app.modules.production.vswr import VswrMeasurement, VswrVerdict, valid_now
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
 
@@ -311,3 +317,73 @@ def test_accepting_box_r_against_cancelling_the_hand_in_one_wins_in_either_order
             assert not boxes   # коробка R удалена, строки и изделия — снова на доработке
             assert set(rows.values()) == {(None, None)}
             assert set(serials.values()) == {("На доработке", None)}
+
+
+def test_a_measurement_reads_its_box_rejects_and_the_rework_after_it(engine):
+    """A piece measured before the box reject, in box R and after the hand-in was cancelled; a conceded piece; a piece
+    reworked by item. Moments come in different time zones — the comparison is of instants."""
+    moscow = timezone(timedelta(hours=3))
+    factory, _sessions = _factory(engine)
+    task_id, _box, inspection_id = _seed(engine, rework=False)              # rejected at NOW, not decided
+    instrument = uuid4()
+    with factory() as uow:
+        uow.session.add(ProductionInstrumentRow(
+            id=instrument, version=1, inventory_number="СИ.901", name="ВАЦ", instrument_type="ВАЦ",
+            kind="Принадлежность", category="ВО", status="Действует", article="A", serial_number="S"))
+        reworked, conceded = [piece.serial_id for piece in uow.qc.rejected_pieces_of(inspection_id)]
+        uow.commit()
+
+    def measure(serial_id, minutes):
+        with factory() as uow:
+            uow.vswr.add(VswrMeasurement(
+                id=uuid4(), serial_id=serial_id, attempt=uow.vswr.next_attempt(serial_id), instrument_id=instrument,
+                band_from_mhz=Decimal(10), band_to_mhz=Decimal(3000), max_vswr=Decimal("1.1"), max_vswr_mhz=Decimal(1000),
+                norm={}, norm_vswr_max=Decimal("1.35"), verdict=VswrVerdict.PASS, verdict_manual=False, verdict_reason="",
+                inspector_id=USER, inspector_name="Мастер", measured_at=(NOW + timedelta(minutes=minutes)).astimezone(moscow),
+                file_name="x.csv", points=2, remeasure_reason="проверка"), b"x")
+            uow.commit()
+
+    def marks(serial_id):
+        with factory() as uow:
+            light = [(item.box_rejects, item.before_rework) for item in sorted(
+                uow.vswr.outcomes(serial_ids=[serial_id]), key=lambda item: item.attempt)]
+            full = [(item.box_rejects, item.before_rework) for item in uow.vswr.list_for_serial(serial_id)]
+            assert light == full
+            standing = valid_now(uow.vswr.latest_for_serial(serial_id)) is not None
+            assert (serial_id in uow.vswr.latest_verdicts([serial_id])) is standing
+            return light
+
+    for serial_id in (reworked, conceded):
+        measure(serial_id, -30)
+    assert marks(reworked) == marks(conceded) == [(0, False)]
+    # «Как есть» пишет `released_at` той же минутой, что допуск: это не выдача в доработку.
+    with factory() as uow:
+        assert uow.qc.concede_pieces(inspection_id, [conceded], _box, NOW + timedelta(minutes=5), "Мастер") == 1
+        assert uow.qc.release_pieces(inspection_id, [reworked], NOW + timedelta(minutes=10)) == 1
+        uow.commit()
+    assert (marks(conceded), marks(reworked)) == ([(0, False)], [(0, True)])
+    measure(reworked, 20)
+    assert marks(reworked) == [(0, True), (1, False)]
+    with factory() as uow:                                                  # сдано в R и сдача отменена
+        assert uow.qc.set_rework_box(inspection_id, [reworked], _box) == 1
+        assert uow.qc.clear_rework_box(_box, [reworked], NOW + timedelta(minutes=30)) == 1
+        uow.commit()
+    assert marks(reworked) == [(0, True), (1, True)]
+    # Доработка по изделию: попытка ОТК 2 открыта позже замера; решение «На доработку» — тоже.
+    other_task, _other_box, _other = _seed(engine, pieces=1, rework=False)
+    with factory() as uow:
+        serial_id = uow.serials.by_position(other_task, 1).id
+    measure(serial_id, -30)
+    with factory() as uow:
+        uow.session.add(ProductionQcReviewRow(
+            id=uuid4(), serial_id=serial_id, attempt=1, state="rework", version=1, opened_at=NOW - timedelta(minutes=40),
+            inspector_id=USER, inspector_name="Мастер", decided_at=NOW, reason="Перепаять"))
+        uow.commit()
+    assert marks(serial_id) == [(0, True)]
+    measure(serial_id, 40)
+    assert marks(serial_id) == [(0, True), (1, False)]
+    with factory() as uow:
+        uow.session.add(ProductionQcReviewRow(
+            id=uuid4(), serial_id=serial_id, attempt=2, state="open", version=1, opened_at=NOW + timedelta(minutes=40)))
+        uow.commit()
+    assert marks(serial_id) == [(0, True), (1, True)]                       # та же минута — ещё до попытки

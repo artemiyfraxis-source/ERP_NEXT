@@ -350,10 +350,12 @@ def final_pieces(
 
 def _covered_runs(
     live: Mapping[UUID, ProductionTask], pieces: Mapping[UUID, Decimal | None], runs: Mapping[str, int], *,
-    done_counts: bool,
+    done_counts: bool, owed: Mapping[UUID, int] | None = None,
 ) -> set[str]:
     """КБ, у которых Σ штук заданий (не больше тиража задания) дошла до тиража КБ (``runs``; нет — всё запущенное).
-    ``done_counts`` — задание «Выполнено» считается сделанным целиком."""
+    ``done_counts`` — задание «Выполнено» считается сделанным целиком, кроме штук брака коробки ОТК, которые ещё должны
+    КБ (``owed``: задание → штук — ждут решения, на доработке, сданы в R): статус задания доработка не меняет, а КБ с ней
+    не «Готово» — как и у «Запущено» (`final_pieces(settled=True)`)."""
     launched: dict[str, int] = {}
     covered: dict[str, Decimal] = {}
     for task in live.values():
@@ -361,7 +363,7 @@ def _covered_runs(
         launched[key] = launched.get(key, 0) + task.quantity
         if done_counts and task.status is ProductionStatus.DONE:
             # Закрытое с недостачей (0263) сделало тираж без неё: КБ с недостачей не «Готово».
-            piece = Decimal(task.quantity - getattr(task, "finished_short", 0))
+            piece = Decimal(task.quantity - getattr(task, "finished_short", 0) - (owed or {}).get(task.id, 0))
         elif task.id in pieces:
             own = pieces[task.id]
             piece = min(Decimal(task.quantity), own if own is not None else Decimal(task.quantity))
@@ -381,13 +383,18 @@ def _made_runs(
 ) -> set[str]:
     """КБ, весь тираж которых сделан — этап «Готово» (владелец 12.10: лестница; 22.10: только когда сделан весь
     тираж КБ, а не одно его задание; 29.10: сделанное — «Готово», у ОТК — «ОТК»). Сделано заданием: «Выполнено» — его
-    тираж; «Запущено» — штуки коробок последней операции в очереди ОТК (сдана монтажником) или проверенных ОТК, не
+    тираж без штук брака коробки, которые ещё должны КБ; «Запущено» — штуки коробок последней операции в очереди ОТК (сдана монтажником) или проверенных ОТК, не
     больше тиража задания (коробка без штук в фактах — всё задание). Отменённые не считаются."""
     live = _live(tasks)
     running = {task_id: task for task_id, task in live.items() if task.status is ProductionStatus.RUNNING}
+    boxes = tuple(boxes)
     pieces = final_pieces(running, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in inspected,
                           box_journal=box_journal, settled=True)
-    return _covered_runs(live, pieces, runs, done_counts=True)
+    owed: dict[UUID, int] = {}
+    for box in boxes:
+        if box.id in box_journal.owed:
+            owed[box.task_id] = owed.get(box.task_id, 0) + box_journal.owed[box.id]
+    return _covered_runs(live, pieces, runs, done_counts=True, owed=owed)
 
 
 def _at_qc(tasks: tuple[ProductionTask, ...], boxes: Iterable[ProductionBox], inspected: frozenset[UUID],

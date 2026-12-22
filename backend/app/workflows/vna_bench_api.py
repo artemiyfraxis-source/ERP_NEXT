@@ -89,7 +89,8 @@ from app.modules.production.vna_sessions import (ARTIFACT_LIMIT, TERMINAL, Profi
                                                 closed_unrestored, resolved_profile)
 from app.modules.production.vswr import (AWAITING_CONTROLLER, CONFIRMATION_REASON_MAX, REMEASURE_REQUIRED, RecordVswrCommand,
                                          VswrFileInput, awaiting_controller, awaits_confirmation, border_decision,
-                                         confirm_pass, confirmation_reason, readiness, record_vswr, remeasure_reason)
+                                         confirm_pass, confirmation_reason, readiness, record_vswr, remeasure_reason,
+                                         valid_now)
 from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
                                               cable_types, connector_cells, connector_kind, measured_loss_norm, vswr_norm)
 from app.modules.warehouse import vna_jobs
@@ -2569,7 +2570,7 @@ def _adapter_widening(adapters, limit: float) -> tuple[Decimal, str]:
 def _refuse_awaiting_controller(uow, task_id: UUID, position: int) -> None:
     """12.4.1: while the position's re-measure is again «на границе», only the controller's decision closes the series."""
     serial = uow.serials.by_position(task_id, position)
-    if serial is not None and awaiting_controller(uow.vswr.latest_for_serial(serial.id)):
+    if serial is not None and awaiting_controller(valid_now(uow.vswr.latest_for_serial(serial.id))):
         raise Refusal("stale", AWAITING_CONTROLLER)
 
 

@@ -666,7 +666,8 @@ class CancelHandInResult:
 
 def cancel_box_rework_hand_in(command: CancelHandInCommand, uow) -> CancelHandInResult:
     """«Отменить сдачу после доработки» по браку коробки (образец — `execution.cancel_rework_hand_in` брака цеха):
-    сдача по ошибке, пока ОТК не принимал коробку R. Штуки снова «На доработке» без коробки (P1, строки без коробки R),
+    сдача по ошибке, пока ОТК не принимал коробку R. Штуки снова «На доработке» без коробки (P1, строки без коробки R,
+    `released_at` — эта минута: замер, сделанный в R, после новой переделки не в счёт),
     коробка R удаляется так же, как отменённая сдача брака цеха (`SqlAlchemyBoxRepository.holds` пуст —
     `delete_with_outputs`; сдач у R нет). Всё о сдаче — в журнал действий (`production.qc_rework_hand_in_cancelled`);
     outbox нет. Тот, кто сдал (участник задания), мастер или администратор; версия коробки — защита от устаревшей формы."""
@@ -711,7 +712,7 @@ def cancel_box_rework_hand_in(command: CancelHandInCommand, uow) -> CancelHandIn
             raise _stale(reject.inspection)
         if uow.serials.relocate(ids, (SerialStatus.IN_PROGRESS, box.id), (SerialStatus.REWORK, None)) != len(ids):
             raise _stale(reject.inspection)
-        if uow.qc.clear_rework_box(box.id, ids) != len(ids):
+        if uow.qc.clear_rework_box(box.id, ids, command.now) != len(ids):
             raise _stale(reject.inspection)
         reasons = list(uow.boxes.holds(box.id))
         if box.status is not BoxStatus.OPERATOR_CLOSED or box.consumed or box.reserved or box.rejected or reasons:

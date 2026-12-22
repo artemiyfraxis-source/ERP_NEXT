@@ -92,8 +92,8 @@ class QcRepository(Protocol):
     def close_rework_pieces(self, box_id: UUID, serial_ids: Sequence[UUID], outcome: Any, closed_at: datetime,
                             closed_by: str) -> int: ...
     def replace_decision(self, before: QcDecision, after: QcDecision) -> bool: ...
-    # Последняя выдача изделия в доработку по любой его строке журнала — отсечка замера КСВН (приёмка R, «как есть»).
     def rejected_by_items(self, inspection_id: UUID) -> bool: ...  # брак решён по изделиям (`qc_pieces.items_refusal`)
+    def box_rejects(self, task_id: UUID) -> list[tuple[UUID, datetime, str]]: ...  # для сплошного контроля (`qc_items.escalation`)
 
 
 class QualityUnitOfWork(Protocol):

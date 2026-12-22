@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -47,6 +47,7 @@ from app.modules.production.qc_items import (
     coverable,
     failed_latest,
     rework_done,
+    standing_and_stale,
     task_queue,
     vswr_since,
     item_witness,
@@ -71,8 +72,7 @@ from app.modules.production.qc_pieces import (
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
 from app.modules.production.passport_documents import SqlAlchemyPassportDocumentRepository
 from app.modules.production.vna_profiles import stand_note_of
-from app.modules.production.vswr import (AFTER_REWORK_GAP, LossVerdict, VswrMeasurement, VswrVerdict, is_vna, valid_now,
-                                         verdict_name)
+from app.modules.production.vswr import AFTER_REWORK_GAP, LossVerdict, VswrMeasurement, VswrVerdict, is_vna, verdict_name
 from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
@@ -196,10 +196,11 @@ def _control_text(document: Mapping[str, Any]) -> str:
 
 
 def vswr_progress(document: Mapping[str, Any], serials: list[SerialUnit], verdicts: Mapping[UUID, VswrVerdict],
-                  otk: OtkState | None = None) -> dict | None:
+                  otk: OtkState | None = None, retest: Collection[UUID] = ()) -> dict | None:
     """Ход замеров КСВН задания для доски («обзор коаксиальных заданий», бывшая вкладка «Замеры КСВН»): контроль ЭТК,
     норма, «померено N из M» по выборке (1 из N — первое и каждое N-е изделие; с «Контролем ОТК» — только образцы
-    выборки ОТК, на сплошном контроле — все), брак по последнему замеру. ЭТК не прочитана (метка доски `UNREAD_MARK`)
+    выборки ОТК, на сплошном контроле — все; `retest` — и вне выборки: переделанные после замера, им нужен новый), брак
+    по последнему замеру. ЭТК не прочитана (метка доски `UNREAD_MARK`)
     — явная метка `mode: "unread"` (экран: «КСВН: ЭТК не прочитана»), а не None («КСВН нет»)."""
     if UNREAD_MARK in document:
         return {"mode": "unread", "every": None, "total": len(serials), "measured": 0, "failed": 0, "norm_vswr_max": None}
@@ -207,8 +208,8 @@ def vswr_progress(document: Mapping[str, Any], serials: list[SerialUnit], verdic
         return None
     norm = document.get("coaxVswrNorm") if isinstance(document.get("coaxVswrNorm"), Mapping) else {}
     control = etk_control(document, norm)
-    required = [serial for serial in serials
-                if (otk.measured(control, serial.position) if otk is not None else vswr_in_sample(control, serial.position))]
+    required = [serial for serial in serials if serial.id in retest or (
+        otk.measured(control, serial.position) if otk is not None else vswr_in_sample(control, serial.position))]
     status = str(norm.get("status") or "ok").strip().lower()
     return {"mode": control["mode"], "every": control.get("every"), "total": len(required),
             "measured": sum(1 for serial in required if serial.id in verdicts),
@@ -273,8 +274,11 @@ def short_number(serial: SerialUnit, project: str) -> str:
 
 def item_state(serial: SerialUnit, review: QcReview | None) -> str:
     """waiting | open | rework | rejected | rejected_batch | accepted | scrapped — колонка доски и статус карточки.
-    `rejected_batch` — брак из приёмки коробкой: решения по изделию нет, но статус «Брак» записала сама коробка ОТК."""
+    `rejected_batch` — брак из приёмки коробкой: решения по изделию нет, но статус «Брак» записала сама коробка ОТК;
+    принятое коробкой («Принято ОТК» без попытки) — accepted."""
     if review is None:
+        if otk_accepted_status(serial.status.value, serial.current_box_id is not None):
+            return "accepted"
         return "rejected_batch" if serial.status is SerialStatus.DEFECT else "waiting"
     if review.state is ReviewState.OPEN:
         return "open"
@@ -285,6 +289,24 @@ def item_state(serial: SerialUnit, review: QcReview | None) -> str:
     if review.state is ReviewState.REJECTED and review.disposition is None:
         return "rejected"
     return "waiting"  # сдано после доработки — новая попытка
+
+
+def can_measure(serial: SerialUnit, state: str) -> bool:
+    """Обычный замер КСВН изделия до решения ОТК: запишет ли его сервер сейчас (`vswr._measurable`; поздний замер принятого —
+    отдельный путь). Не то же, что `can_check`: штуку, сданную после доработки в коробку R, проверяют коробкой, а новый
+    замер ей нужен свой; брак изделия мерят до решения по нему."""
+    return state == "rejected" or (serial.status is SerialStatus.IN_PROGRESS and state in ("waiting", "open", "idle"))
+
+
+def _accepted_in_box(uow, task_id: UUID) -> dict[UUID, Any]:
+    """Коробка → её приёмка ОТК (`BoxInspectionRecord`: когда, кто) — у изделия, принятого коробкой (обычной, после
+    доработки, «как есть»), своей попытки ОТК с датой и контролёром нет."""
+    return {record.box_id: record for record in uow.qc.box_inspections(task_ids=[task_id])}
+
+
+def _with_box_acceptance(item: dict[str, Any], serial: SerialUnit, review: QcReview | None, accepted_in: Mapping) -> None:
+    if review is None and item["state"] == "accepted" and (record := accepted_in.get(serial.current_box_id)) is not None:
+        item.update(decided_at=_iso(record.inspected_at), inspector=record.inspector)
 
 
 STATE_TEXT = {"waiting": "Ждёт ОТК", "open": "Проверяется", "rework": "На доработке", "rejected": "Брак — решение", "rejected_batch": "Брак — приёмка коробкой",
@@ -713,6 +735,7 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         queue = task_queue(boxes, serials, reviews)
         # Изделия брака коробки: решения ОТК по изделию у них нет — что с ними, говорит журнал (`qc_pieces.piece_notes`).
         box_notes = piece_notes(uow, task.id)
+        accepted_in = _accepted_in_box(uow, task.id)
         notes = auto_accept_notes(uow, [serial.id for serial in serials], lambda _serial_id: etk_unread(context))
         control = context.get("control") if context["coax"] else None
         # Паспорт — по правилу свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК): то же, что у паспорта и «Паспортов».
@@ -729,6 +752,8 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
     latest_measurement: dict[UUID, VswrMeasurement] = {}
     for measurement in measurements:
         latest_measurement[measurement.serial_id] = measurement
+    stale = standing_and_stale(measurements)[1]
+    retest = {serial.id for serial in serials if serial.id in stale and serial.status is SerialStatus.IN_PROGRESS}
     by_serial = {serial.id: serial for serial in serials}
     attempts: dict[UUID, list[QcReview]] = defaultdict(list)
     for review in reviews:
@@ -740,22 +765,27 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         box_note = box_notes.get(serial.id) if review is None else None
         if box_note is not None and box_note.state:
             item.update(state=box_note.state, state_name=box_note.name)
-        elif review is None and serial.id not in in_queue and item["state"] != "rejected_batch":
+        elif review is None and serial.id not in in_queue and item["state"] == "waiting":
             item.update(state="idle", state_name=STATE_TEXT["idle"])
-        last = measured = latest_measurement.get(serial.id)
+        _with_box_acceptance(item, serial, review, accepted_in)
+        measured = latest_measurement.get(serial.id)
         if item["state"] in ("waiting", "open"):
             # Попытка после доработки: замер прошлой попытки не в счёт — плитка без КСВН, изделие снова к замеру.
             measured = current_vswr(measured, vswr_since(attempts[serial.id], item["attempt"]))
         sample = by_position.get(otk.sample_of(serial.position) or 0)
         items.append({**item, "in_qc": serial.id in in_queue, "vswr": _vswr_result(measured, registry),
-                      # Мерили только до доработки по браку коробки (`vswr.valid_now`): нужен новый замер.
-                      "vswr_gap": AFTER_REWORK_GAP if last is not None and valid_now(last) is None else "",
-                      "in_sample": control is not None and otk.measured(control, serial.position),
+                      # Мерили только до доработки (`vswr.valid_now`): нужен новый замер — и изделию вне выборки.
+                      "vswr_gap": AFTER_REWORK_GAP if serial.id in stale else "",
+                      "can_measure": can_measure(serial, item["state"]),
+                      "in_sample": serial.id in retest or (
+                          control is not None and otk.measured(control, serial.position)),
                       "otk_sample": otk.sampled and otk.in_sample(serial.position),
                       "sample_of": (sample.factory_number or f"№ {sample.position}") if sample is not None else None,
                       "accepted_by_sample": accepted_by_sample(review),
                       # Годный замер, автоприёмка не выполнена (ЭТК не прочитана) — примите вручную.
-                      "auto_accept_note": notes.get(serial.id, "") if item["state"] in ("waiting", "open") else "",
+                      # Штуку коробки R принимает коробка, а не изделие.
+                      "auto_accept_note": (notes.get(serial.id, "") if item["state"] in ("waiting", "open")
+                                           and not (box_note is not None and box_note.refusal) else ""),
                       "passport_available": (bool(batch and batch["available"]) and item["state"] == "accepted"
                                              and serial.id not in withheld if otk.sampled else
                                              passport_ready(serial, review, serial.id in withheld))})
@@ -769,7 +799,7 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         "norm": ({"vswr_max": vswr["norm_vswr_max"], "band_mhz": vswr["band_mhz"], "status": vswr["norm_status"],
                   "reason": vswr["norm_reason"], "basis": context.get("basis"), "source": context.get("source")}
                  if vswr else None),
-        "vswr": vswr_progress(document, serials, verdicts, otk),
+        "vswr": vswr_progress(document, serials, verdicts, otk, retest),
         "otk_control": otk.as_json(),
         "can_accept_batch": bool(covered), "accept_batch_count": len(covered),
         "batch_passport": ({"number": batch["number"], "available": batch["available"], "quantity": batch["quantity"],
@@ -854,6 +884,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         task_serials = list(uow.serials.list_for_task(task.id))
         queue = task_queue(boxes, task_serials, uow.qc_reviews.for_task(task.id))
         box_note = None if reviews else piece_notes(uow, task.id).get(serial.id)
+        accepted_in = {} if reviews else _accepted_in_box(uow, task.id)
         measurements = list(uow.vswr.list_for_serial(serial.id))
         registry = {item.id: item for item in uow.instruments.list()}
         sifted_defects = uow.qc_reviews.defects([review.id for review in reviews])
@@ -863,6 +894,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     item = _item(serial, latest, task.project, sifted_defects)
     if box_note is not None and box_note.state:   # изделие брака коробки — словами журнала, как в окне КБ
         item.update(state=box_note.state, state_name=box_note.name)
+    _with_box_acceptance(item, serial, latest, accepted_in)
     open_review = latest if latest is not None and latest.state is ReviewState.OPEN else None
     checks = open_review.checks if open_review else (latest.checks if latest is not None and item["state"] != "waiting" else checklist)
     attempt = item["attempt"]
@@ -891,7 +923,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     unread = etk_unread(context)
     with factory() as uow:
         note = (auto_accept_notes(uow, [serial.id], lambda _serial_id: unread).get(serial.id, "")
-                if item["state"] in ("waiting", "open") else "")
+                if item["state"] in ("waiting", "open") and not (box_note is not None and box_note.refusal) else "")
         # ЭТК не прочитана — свидетеля нет: паспорта нет, причина — «ЭТК не прочитана» (`withheld_serials`).
         witness = None if unread else item_witness(uow, serial, latest, context_vswr_rule(context).planned)
         rf_roles = {item_id: details.role for item_id, details in RfRepository(uow.session).list().items()}
@@ -906,6 +938,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         "executor_points": fresh.executor,
         "item": {**item, "task": _task_result(task), "etk": plan["etk"], "handed_at": _iso(handed),
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
+                 "can_measure": can_measure(serial, item["state"]),
                  "passport_available": passport_ready(serial, latest, missing),
                  # «Выпущен» — только когда документ паспорта есть; иначе паспорт лишь «готов к печати» (одно правило с реестром).
                  "passport_issued_at": passport_issued_at,

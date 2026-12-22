@@ -211,7 +211,8 @@ class QcReviewRepository(Protocol):
 #    нет, и перемер после доработки этого не меняет: тогда каждое изделие группы — только своим годным замером.
 # 3. Брак коробки (0269, `qc_pieces`) — то же самое, что «Брак» изделия: первый брак образца коробкой кончает его первую
 #    попытку (`VswrOutcome.box_rejects`), а замер до выдачи в доработку за изделием больше не стоит (`vswr.valid_now`).
-#    Образец после доработки — свидетель только себе.
+#    Образец после доработки — свидетель только себе. И сплошной контроль выборки ОТК (`escalation`) брак коробки
+#    включает так же, как «Брак» изделия.
 
 PASS_VALUE = VswrVerdict.PASS.value
 _OUTCOME_GAPS = {VswrVerdict.FAIL.value: "замер КСВН негоден", VswrVerdict.HELD.value: "замер КСВН ждёт подтверждения ОТК",
@@ -588,14 +589,14 @@ def _open_review(uow, serial: SerialUnit, task: ProductionTask, expected_version
     if expected_version != 0:
         raise ConcurrentProductionUpdate("Попытка ОТК изделия изменилась — обновите карточку")
     _check_norm_revision(task, etk_revision)
+    if latest is None and (serial.status is not SerialStatus.IN_PROGRESS or serial.current_box_id is not None) and (
+            refusal := piece_refusal(uow, serial)):
+        # Штука брака коробки (ждёт решения, на доработке, сдана в R, принята, допущена) — теми же словами, что карточка.
+        raise ProductionValidationError(refusal)
     if serial.status is SerialStatus.REWORK:
         raise ProductionValidationError("Изделие на доработке у монтажника — проверка после «Сдать после доработки»")
-    if serial.status is SerialStatus.DEFECT and latest is None:
-        raise ProductionValidationError("Брак записан приёмкой коробки ОТК: решения по изделию нет и принять его нельзя")
     if serial.status is not SerialStatus.IN_PROGRESS or serial.current_box_id is not None:
-        # Штука брака коробки (сдана в R, принята, допущена) — словами журнала: «сдано после доработки — по коробке».
-        raise ProductionValidationError((piece_refusal(uow, serial) if latest is None else None)
-                                        or f"Изделие «{serial.status.value}» — ОТК по нему уже решён")
+        raise ProductionValidationError(f"Изделие «{serial.status.value}» — ОТК по нему уже решён")
     if latest is not None and not (latest.state is ReviewState.REWORK or latest.disposition is DefectDisposition.REWORK):
         raise ProductionValidationError("ОТК по изделию уже решён")
     queue = _queue(uow, task)
@@ -985,6 +986,14 @@ def latest_measurements(measurements: Sequence[VswrMeasurement]) -> dict[UUID, V
     return latest
 
 
+def standing_and_stale(measurements: Sequence[VswrMeasurement]) -> tuple[dict[UUID, VswrMeasurement], set[UUID]]:
+    """(последний замер изделий, за которыми он стоит; изделия, переделанные после последнего замера, — нужен новый,
+    `vswr.valid_now`) — для «померено N из M» и списков стенда."""
+    latest = latest_measurements(measurements)
+    standing = {serial_id: item for serial_id, item in latest.items() if valid_now(item) is not None}
+    return standing, set(latest) - set(standing)
+
+
 def failed_latest(measurements: Sequence[VswrMeasurement]) -> set[UUID]:
     """Изделия, последний замер которых негоден (КСВН или затухание): их по выборке не принимают."""
     return {serial_id for serial_id, item in latest_measurements(measurements).items() if item.outcome is VswrVerdict.FAIL}
@@ -1002,10 +1011,12 @@ def numbers_list(serials: Sequence[SerialUnit], limit: int = 5) -> str:
 
 
 def escalation(mode: str, every: int | None, serials: Sequence[SerialUnit], reviews: Sequence[QcReview],
-               measurements: Sequence[VswrMeasurement]) -> Escalation:
-    """Переведено ли задание на сплошной контроль: самое раннее «На доработку» / «Брак» ОТК по любому изделию задания
-    или негодный замер (КСВН или затухание) любого изделия, не перекрытый годным перемером в той же попытке ОТК;
-    «каждое изделие» — не бывает. `measurements` — все замеры задания."""
+               measurements: Sequence[VswrMeasurement],
+               box_rejects: Sequence[tuple[UUID, datetime, str]] = ()) -> Escalation:
+    """Переведено ли задание на сплошной контроль: самое раннее «На доработку» / «Брак» ОТК по любому изделию задания —
+    и брак коробки, принятой числом (`box_rejects`: изделие, когда, № брака — `uow.qc.box_rejects`), — или негодный замер
+    (КСВН или затухание) любого изделия, не перекрытый годным перемером в той же попытке ОТК; «каждое изделие» — не
+    бывает. `measurements` — все замеры задания."""
     if mode not in SAMPLE_MODES:
         return NOT_ESCALATED
     by_id = {serial.id: serial for serial in serials}
@@ -1016,6 +1027,10 @@ def escalation(mode: str, every: int | None, serials: Sequence[SerialUnit], revi
             continue
         number = serial.factory_number or f"№ {serial.position}"
         found.append((review.decided_at, f"{number}: «{DECISION_NAMES[review.state]}» ОТК", serial.id))
+    for serial_id, rejected_at, defect in box_rejects:
+        if (serial := by_id.get(serial_id)) is not None:
+            number = serial.factory_number or f"№ {serial.position}"
+            found.append((rejected_at, f"{number}: брак коробки {defect} ОТК", serial.id))
     for measurement in measurements:
         serial = by_id.get(measurement.serial_id)
         if serial is None or measurement.outcome is not VswrVerdict.FAIL or _superseded(measurement, measurements, reviews):
@@ -1032,11 +1047,20 @@ def escalation(mode: str, every: int | None, serials: Sequence[SerialUnit], revi
 
 
 def task_escalation(uow, task_id: UUID, mode: str, every: int | None) -> Escalation:
-    """`escalation` по данным задания из базы (изделия, попытки ОТК, замеры КСВН)."""
+    """`escalation` по данным задания из базы (изделия, попытки ОТК, замеры КСВН, брак коробок)."""
     if mode not in SAMPLE_MODES:
         return NOT_ESCALATED
-    return escalation(mode, every, list(uow.serials.list_for_task(task_id)), list(uow.qc_reviews.for_task(task_id)),
-                      list(uow.vswr.list_for_task(task_id)))
+    serials = list(uow.serials.list_for_task(task_id))
+    return escalation(mode, every, serials, list(uow.qc_reviews.for_task(task_id)), list(uow.vswr.list_for_task(task_id)),
+                      _box_rejects(uow, task_id, serials))
+
+
+def _box_rejects(uow, task_id: UUID, serials: Sequence[SerialUnit]) -> Sequence[tuple[UUID, datetime, str]]:
+    """`uow.qc.box_rejects` — только если брак коробкой мог быть: забракованное коробкой изделие уже никогда не «В работе»
+    без коробки (в коробке B или R, «На доработке», принято). Свежему заданию лишний запрос не нужен (доска, очередь ВАЦ)."""
+    if all(serial.status is SerialStatus.IN_PROGRESS and serial.current_box_id is None for serial in serials):
+        return ()
+    return uow.qc.box_rejects(task_id)
 
 
 def accepted_by_sample(review: QcReview | None) -> bool:
@@ -1118,7 +1142,8 @@ def accept_by_sample(command: AcceptBySampleCommand, uow) -> list[UUID]:
         _check_norm_revision(task, command.etk_revision)
         serials = list(uow.serials.list_for_task(task.id))
         measurements = list(uow.vswr.list_for_task(task.id))
-        escalated = escalation(command.mode, command.every, serials, list(uow.qc_reviews.for_task(task.id)), measurements)
+        escalated = escalation(command.mode, command.every, serials, list(uow.qc_reviews.for_task(task.id)), measurements,
+                               _box_rejects(uow, task.id, serials))
         if escalated.escalated and command.strict:
             raise ProductionValidationError(f"{escalated.reason} — каждое изделие проверяется по чек-листу")
         covered = coverable(command.mode, command.every, _queue(uow, task), serials, escalated,

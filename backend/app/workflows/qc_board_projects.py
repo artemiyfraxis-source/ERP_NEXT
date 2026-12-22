@@ -303,7 +303,9 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
             if batch:
                 done = inspections_by_task.get(task_id, [])
                 accepted = sum(item.accepted for item in done)
-                waiting = 0 if task_id in loaded.shipped else sum(int(box.available) for box in task_boxes)
+                # КБ, отгруженный мимо ОТК: коробки уже не ждут, а штуки коробки R ждут — решения по ним ещё нет.
+                waiting = (rejects.rechecking if task_id in loaded.shipped
+                           else sum(int(box.available) for box in task_boxes))
                 # Брак коробок — по журналу (0269): ждёт решения, на доработке (КБ не готов), выбыл.
                 counts = counts_for_batch(task.quantity, waiting, accepted, rejects.written_off, rejects.pending,
                                           rework=rejects.rework)
@@ -320,10 +322,8 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                     # Брак коробки (0269) — по журналу: у изделия, забракованного коробкой, решения по изделию нет.
                     state = PIECE_COUNT_KEY.get(rejects.states.get(serial.id, "")) or serial_state(
                         serial, queue.latest.get(serial.id), serial.id in queued, rules.item_state)
-                    if task_id in loaded.shipped and (state == "idle" or rejects.states.get(serial.id) == "rechecking"):
-                        # Склад отгрузил КБ мимо ОТК (`shipped_task_ids`): ждать проверки нечего — и штукам коробки R,
-                        # как у КБ партией (сама коробка R на доске остаётся).
-                        state = "accepted"
+                    if state == "idle" and task_id in loaded.shipped:
+                        state = "accepted"  # склад отгрузил КБ мимо ОТК (`shipped_task_ids`): ждать проверки нечего
                     states.append(state)
                 counts = counts_from_states(states, task.quantity)
                 finals = [r for r in queue.latest.values() if r.final and r.accepted_outcome]
