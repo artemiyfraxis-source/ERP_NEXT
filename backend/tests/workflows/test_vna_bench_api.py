@@ -49,8 +49,12 @@ SERIAL, ACM_SERIAL = "26030095", "26140008"
 OPS = ["device_status", "apply_screen", "acm_confidence", "store_memory", "release", "read_kit"]
 TEMPS = {"vna_c": [30.0, 30.5], "acm_c": 29.8}
 OVER_A_SCREEN = "ВАЦ: ВАЦ: проверка чтением не совпала: CALCulate(1).SELected.LIMit.DATA"
-KIT = [dict(label="OPEN-F", type="OPEN"), dict(label="SHORT-F", type="SHORT"), dict(label="LOAD-F", type="LOAD"),
-       dict(label="MA6666A", type="THRU")]
+# The shop's 6650F27 as S2VNA holds it: seven measures, a socket (-F-) and a plug (-M-) of each kind, and one thru. The numbers
+# are of its passport (раздел 7), the same for both connectors.
+KIT = [dict(type=kind, label=f"{kind} -{letter}-", **model) for kind, model in (
+    ("OPEN", dict(delay=29.243e-12, loss=2.2e9, c=(49.433, -310.13, 23.168, -0.15966))),
+    ("SHORT", dict(delay=31.785e-12, loss=2.36e9, l=(2.0765, -108.54, 2.1705, -0.01))), ("LOAD", {})) for letter in "FM"] + [
+        dict(type="THRU", label="THRU")]
 
 
 def port(series="3.5mm", male=True, maximum=26.5):
@@ -120,7 +124,7 @@ class Agent:
         f = grid(profile)
         n = len(f)
         if self.connected and self.connected[0] == "kit":
-            standard = KitStandard(**{k: v for k, v in self.connected[1].items() if k in ("type", "label")})
+            standard = KitStandard(**self.connected[1])
             model = [kit_response(standard, hz) for hz in f]
             if standard.type == "THRU":
                 return touchstone(f, [0j] * n, model)
@@ -829,9 +833,9 @@ def test_failed_label_render_keeps_the_record(env, monkeypatch):
 
 
 @pytest.mark.parametrize("marked", [True, False])
-def test_a_recorded_pass_moves_a_kept_reference_curve_to_itself(env, marked):
-    """Owner 04.12.2026 «эталон выбирается сам»: a card with a reference curve (the control standard) takes the newest
-    годный measurement as it; a card without one gets no mark (the weekly check finds the control standard by it)."""
+def test_a_recorded_pass_never_moves_the_reference_curve(env, marked):
+    """СТО ФРАК-002 изм. 3, 14.4.2: no other measurement of the control adapter changes its reference curve — a VNA that has
+    drifted would become its own reference. Until 22.12.2026 a good one took the mark to itself («эталон выбирается сам»)."""
     old = uuid4()
     with env["sessions"]() as db:
         db.add(ProductionInstrumentFileRow(id=old, instrument_id=env["ids"]["dut"], kind="Прочее",
@@ -851,13 +855,7 @@ def test_a_recorded_pass_moves_a_kept_reference_curve_to_itself(env, marked):
         recorded = db.scalar(select(VnaBenchItemRow.recorded_file_id))
         events = db.scalars(select(AuditEventRow).where(
             AuditEventRow.event_type == "production.instrument_reference_curve_set")).all()
-    assert len(marks) == 2
-    if marked:
-        assert marks == {old: False, recorded: True}
-        assert [(e.details["file_id"], e.details["previous_file_id"], e.details["auto"]) for e in events] == [
-            (str(recorded), str(old), True)]
-    else:
-        assert not any(marks.values()) and events == []
+    assert marks == {old: marked, recorded: False} and events == []
 
 
 def test_refusals_before_and_during_items(env):

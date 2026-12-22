@@ -152,7 +152,7 @@ def test_monthly_check_restarts_whole_after_a_recalibration_and_journals_every_s
         steps = session.scalar(select(VnaSessionRow.steps))
         assert any("проверка начата заново" in s.get("label", "") for s in steps)
         note = session.scalar(select(VnaCheckRow.note).where(VnaCheckRow.kind == "kit_standards"))
-        assert note.count(";") == 6 and "OPEN-F п.1" in note and "MA6666A" in note   # all seven standards
+        assert note.count(";") == 6 and "ХХ п.1" in note and "перемычка" in note   # all seven standards
 
 
 def test_monthly_check_fails_when_only_open_fails(env):

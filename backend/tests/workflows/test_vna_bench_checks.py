@@ -1,29 +1,33 @@
 """The monthly check of the VNA by the measures of 6650F27 (СТО ФРАК-002-2026, изм. 3, 14.8): which pieces it takes at the
-calibration planes, how S2VNA's descriptions are matched to them, the 21 connections and the one repeat."""
+calibration planes, how S2VNA's descriptions are matched to them, the 21 connections and the one repeat — first the rules
+alone, then the bench itself with the stub agent, from what today's window sends."""
 
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import func, select
 
 from app.modules.production import vna_bench as bench
 from app.modules.production.domain import ProductionValidationError
+from app.modules.production.rf_infrastructure import RfDetailsRow, RfInterfaceRow
 from app.modules.production.rf_interfaces import RfInterface
+from app.modules.production.vna_check_infrastructure import VnaCheckRow
+from app.modules.production.vna_port_adapters import PortPlane
+from app.modules.production.vna_session_infrastructure import VnaBenchItemRow
 from app.workflows import vna_bench_checks as checks
+from tests.workflows import test_vna_bench_api as stand
+from tests.workflows.test_vna_bench_api import (KIT, calibrate, calibrate_from_waiting, capture, control_heartbeat,  # noqa: F401
+                                                env, matings, measure, post, production_api, session_path, state, straight,
+                                                tokens_api)
+from tests.workflows.test_vna_bench_api_more import _port_adapters
 
-# The kit as S2VNA holds it (docs/vna/s2vna-commissioning-2026-11-14.md: 6650F27, 7 measures): both connectors of each
-# measure and one thru. The numbers are invented; `c` tells the two connectors apart.
-S2VNA_KIT = [dict(type=kind, label=f"{kind} -{letter}-", c=(number, 0, 0, 0))
-             for number, (kind, letter) in enumerate((k, x) for k in ("OPEN", "SHORT", "LOAD") for x in "FM")] + [
-                 dict(type="THRU", label="THRU", c=(9, 0, 0, 0))]
-
-
-def plane(connector: str | None, series: str = "3.5mm", number: str = "ВО.001") -> SimpleNamespace:
-    """What the check needs of `vna_port_adapters.PortPlane`: whose connector it is and which."""
-    return SimpleNamespace(number=number, interface=connector and RfInterface(
+def plane(connector: str | None, series: str = "3.5mm", number: str = "ВО.001") -> PortPlane:
+    return PortPlane("card", number, "B", connector and RfInterface(
         series, connector, "штырь" if connector == "вилка" else "гнездо"))
 
 
-def kit(first="вилка", second="вилка", standards=S2VNA_KIT, selection=None):
+def kit(first="вилка", second="вилка", standards=KIT, selection=None):
     return checks.described(checks.measures([plane(first), plane(second)]), standards, selection or {})
 
 
@@ -79,22 +83,22 @@ def test_a_kit_of_both_connectors_needs_nobody_to_choose(first, second, letters)
     pieces = kit(first, second)
     kinds = ["OPEN", "SHORT", "LOAD"] * 2
     assert [piece.definition["label"] for piece in pieces] == [f"{kind} -{letter}-" for kind, letter in zip(kinds, letters)] + ["THRU"]
-    assert pieces[0].definition["c"] == S2VNA_KIT[0 if first == "вилка" else 1]["c"]
+    assert pieces[1].definition == KIT[2 if first == "вилка" else 3]   # with everything S2VNA knows of it
 
 
 def test_a_kit_that_does_not_name_its_connectors_is_taken_while_there_is_no_choice():
     plain = [dict(type=kind, label=kind.lower()) for kind in ("OPEN", "SHORT", "LOAD", "THRU")]
     assert [piece.definition["label"] for piece in kit(standards=plain)] == ["open", "short", "load"] * 2 + ["thru"]
     thrus = [dict(type="THRU", label=f"MA6666{letter}") for letter in "ABC"]
-    assert kit(standards=[*S2VNA_KIT[:6], *thrus])[-1].definition["label"] == "MA6666B"
-    assert kit("вилка", "розетка", standards=[*S2VNA_KIT[:6], *thrus])[-1].definition["label"] == "MA6666C"
+    assert kit(standards=[*KIT[:6], *thrus])[-1].definition["label"] == "MA6666B"
+    assert kit("вилка", "розетка", standards=[*KIT[:6], *thrus])[-1].definition["label"] == "MA6666C"
 
 
 @pytest.mark.parametrize(("standards", "why"), [
-    (S2VNA_KIT[1:], "нет описания меры «ХХ розетка»: есть OPEN -M-"),
-    ([s for s in S2VNA_KIT if s["type"] != "LOAD"], "нет описания меры «СН розетка»$"),
-    ([*S2VNA_KIT, dict(type="OPEN", label="OPEN 2 -F-")], "несколько описаний меры «ХХ розетка»: OPEN -F-, OPEN 2 -F-"),
-    ([dict(type="OPEN", label="OPEN"), dict(type="OPEN", label=""), *S2VNA_KIT[2:]],
+    (KIT[1:], "нет описания меры «ХХ розетка»: есть OPEN -M-"),
+    ([s for s in KIT if s["type"] != "LOAD"], "нет описания меры «СН розетка»$"),
+    ([*KIT, dict(type="OPEN", label="OPEN 2 -F-")], "несколько описаний меры «ХХ розетка»: OPEN -F-, OPEN 2 -F-"),
+    ([dict(type="OPEN", label="OPEN"), dict(type="OPEN", label=""), *KIT[2:]],
      "несколько описаний меры «ХХ розетка»: OPEN, без названия — верните набору заводские названия"),
 ])
 def test_a_kit_that_leaves_a_doubt_is_refused_by_the_name_of_the_piece(standards, why):
@@ -103,7 +107,7 @@ def test_a_kit_that_leaves_a_doubt_is_refused_by_the_name_of_the_piece(standards
 
 
 def test_a_description_named_by_hand_still_decides():
-    doubled = [*S2VNA_KIT, dict(type="OPEN", label="OPEN 2 -F-")]
+    doubled = [*KIT, dict(type="OPEN", label="OPEN 2 -F-")]
     pieces = kit(standards=doubled, selection={"OPEN_1": "OPEN 2 -F-", "OPEN_2": "OPEN -F-"})
     assert (pieces[0].definition["label"], pieces[3].definition["label"]) == ("OPEN 2 -F-", "OPEN -F-")
     with pytest.raises(ProductionValidationError, match="Мера «OPEN 9» для OPEN_1 не найдена"):
@@ -113,7 +117,7 @@ def test_a_description_named_by_hand_still_decides():
 # ---- the 21 connections ----------------------------------------------------------------------------------------------
 
 def test_all_21_connections_are_known_before_the_kit_is_read():
-    steps = checks.phases(checks.series_of(checks.measures([plane("вилка"), plane("вилка")]), []))
+    steps = checks.kit_phases(checks.series_of(checks.measures([plane("вилка"), plane("вилка")]), []))
     keys = [f"{kind}_p{port}" for port in (1, 2) for kind in ("open", "short", "load")] + ["thru"]
     assert [(step["key"], step["connection_no"]) for step in steps] == [(key, n) for key in keys for n in (1, 2, 3)]
     assert {step["definition"] for step in steps} == {None} and {step["connections_total"] for step in steps} == {3}
@@ -127,7 +131,7 @@ def test_the_next_connection_follows_what_is_measured():
     series = checks.series_of(pieces, list(reversed(rows)))   # the order they come from the base in does not matter
     one, number = checks.upcoming(series)
     assert (one.measure.key, number) == ("short_p1", 3)
-    assert [step["row"] is not None for step in checks.phases(series)] == [True] * 5 + [False] * 16
+    assert [step["row"] is not None for step in checks.kit_phases(series)] == [True] * 5 + [False] * 16
     assert checks.upcoming(checks.series_of(pieces, measured(pieces))) is None
 
 
@@ -137,7 +141,7 @@ def test_a_repeated_piece_stands_after_its_first_series_and_decides():
     pieces = kit()
     rows = [*connected(pieces[0]), *connected(pieces[1], ratio=1.31)]
     series = checks.series_of(pieces, rows, again="short_p1")
-    steps = checks.phases(series)
+    steps = checks.kit_phases(series)
     assert len(steps) == 24
     assert [(step["key"], step["again"]) for step in steps[3:9]] == [("short_p1", False)] * 3 + [("short_p1", True)] * 3
     assert steps[6]["label"] == "КЗ розетка, 6650F27-DF, порт 1 — повтор"
@@ -177,3 +181,244 @@ def test_the_journal_says_the_share_of_each_piece_and_both_series_of_a_repeated_
         "перемычка 0,5")
     series = checks.series_of(pieces, [*rows, *connected(pieces[1], ratio=0.62, again=True)], again="short_p1")
     assert "; КЗ п.1 0,62 (повтор, первая серия 1,31: грязь на разъёме); СН п.1 0,5" in checks.journal_note(series, "грязь на разъёме")
+
+
+# ---- on the bench ----------------------------------------------------------------------------------------------------
+
+def plugs(env, series="SMA"):  # noqa: F811
+    """The shop's port cables end in an SMA plug (C50SMNM.2); those of the shared fixture — in a 3,5 мм socket."""
+    with env["sessions"]() as session:
+        for key in ("cable1", "cable2"):
+            end = session.scalar(select(RfInterfaceRow).where(RfInterfaceRow.instrument_id == env["ids"][key],
+                                                              RfInterfaceRow.series != "N"))
+            end.series, end.body, end.center = series, "вилка", "штырь"
+        session.commit()
+
+
+@pytest.fixture()
+def monthly(env):  # noqa: F811
+    """A calibrated bench with the shop's cables."""
+    plugs(env)
+    calibrate(env)
+    return env
+
+
+@pytest.fixture()
+def measuring(env):  # noqa: F811
+    """The same on a stand the СИ of the shared fixture goes on without an adapter: a socket on port 1, a plug on port 2."""
+    straight(env)
+    calibrate(env)
+    return env
+
+
+def begin(env, expect=200):  # noqa: F811
+    """What today's window sends: the kind of the check and nothing else."""
+    view = state(env)
+    answer = post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"}, expect)
+    if expect == 200:
+        env["stub"].drive()
+    return answer
+
+
+def check_of(env):  # noqa: F811
+    return state(env)["session"]["checks"][-1]
+
+
+def press(env, *, wrong=(), times=None):  # noqa: F811
+    """«Измерить» until the check waits for nothing (or `times` times); a piece in `wrong` is connected wrong: a load stands
+    in its place."""
+    done = 0
+    while times is None or done < times:
+        view = state(env)
+        check = view["session"]["checks"][-1]
+        phase = next((p for p in check["phases"] if p["status"] == "pending"), None)
+        if phase is None:
+            return
+        kind = phase["key"].split("_")[0].upper()
+        env["stub"].connected = ("load",) if phase["key"] in wrong else ("kit", next(m for m in KIT if m["type"] == kind))
+        post(env, session_path(view, f"/checks/{check['id']}/next"), {"version": view["session"]["version"]})
+        env["stub"].drive()
+        done += 1
+
+
+def repeat(env, measure_, reason="грязь на разъёме", expect=200):  # noqa: F811
+    view = state(env)
+    check = view["session"]["checks"][-1]
+    return post(env, session_path(view, f"/checks/{check['id']}/repeat"),
+                {"version": view["session"]["version"], "measure": measure_, "reason": reason}, expect)
+
+
+def journal(env):  # noqa: F811
+    with env["sessions"]() as session:
+        return [(row.passed, row.note) for row in session.scalars(select(VnaCheckRow).where(
+            VnaCheckRow.kind == "kit_standards").order_by(VnaCheckRow.recorded_at))]
+
+
+@pytest.mark.parametrize(("planes", "piece", "mark", "torque"), [
+    ("port adapters", "ХХ розетка", "6650F27-KF", "0,9 Н·м"),   # 3,5 мм plugs, the outer ends of the permanent adapters
+    ("bare cables", "ХХ розетка", "6650F27-KF", "0,56 Н·м"),    # SMA plugs of the cables themselves
+    ("sockets", "ХХ вилка", "6650F27-KM", "0,9 Н·м"),
+])
+def test_a_kit_of_both_connectors_passes_from_what_todays_window_sends(env, planes, piece, mark, torque):  # noqa: F811
+    if planes == "port adapters":
+        _port_adapters(env)
+    elif planes == "bare cables":
+        plugs(env)
+    calibrate(env)
+    view = state(env)
+    begun = post(env, session_path(view, "/checks"), {"version": view["session"]["version"], "kind": "monthly"})
+    waiting = begun["session"]["checks"][-1]   # the agent has not read the kit yet
+    assert waiting["status"] == "running" and [p["status"] for p in waiting["phases"]] == ["pending"] * 21
+    env["stub"].drive()
+    check = check_of(env)
+    assert (check["status"], check["refusal"], check["can_repeat"], check["repeated"]) == ("pending", None, None, None)
+    first = check["phases"][0]
+    assert (first["label"], first["piece"], first["mark"], first["torque"]) == (f"{piece}, {mark}, порт 1", piece, mark, torque)
+    press(env)
+    check = check_of(env)
+    assert (check["status"], len(check["phases"])) == ("passed", 21), check
+    assert check["result_text"].startswith("худшая доля допуска ")
+    assert "перемычка" not in check["phases"][-1]["result_text"] and "ΔS21" in check["phases"][-1]["result_text"]
+    [(passed, note)] = journal(env)
+    assert passed and note.startswith("Доля допуска √(U²+δ²) по мерам: ХХ п.1 ") and "; перемычка " in note
+    with env["sessions"]() as session:
+        assert session.scalar(select(func.count()).select_from(VnaBenchItemRow).where(VnaBenchItemRow.kind == "kit_standards")) == 21
+    assert [(due["kind"], due["status"]) for due in state(env)["due"]] == [("weekly", "due"), ("monthly", "ok")]
+
+
+def test_the_labels_in_s2vna_leave_a_doubt_and_the_check_says_which_piece(monthly, monkeypatch):
+    monkeypatch.setattr(stand, "KIT", [dict(type="OPEN", label="OPEN 1"), dict(type="OPEN", label="OPEN 2"), *KIT[2:]])
+    begin(monthly)
+    check = check_of(monthly)
+    assert check["status"] == "refused" and "несколько описаний меры «ХХ розетка»: OPEN 1, OPEN 2" in check["refusal"]["message"]
+
+
+def test_a_plane_without_a_described_connector_is_refused_before_anything_is_moved(monthly):
+    with monthly["sessions"]() as session:
+        for row in session.scalars(select(RfInterfaceRow).where(RfInterfaceRow.instrument_id == monthly["ids"]["cable2"])):
+            session.delete(row)
+        session.get(RfDetailsRow, monthly["ids"]["cable2"]).confirmed = False
+        session.commit()
+    refusal = begin(monthly, expect=422)["detail"]
+    assert "не указаны разъёмы — неизвестно, какую меру 6650F27 на него ставить" in str(refusal)
+    assert state(monthly)["session"]["checks"] == []
+
+
+def test_a_piece_connected_wrong_is_taken_once_more_before_the_next_one(monthly):
+    begin(monthly)
+    press(monthly, wrong={"short_p1"}, times=6)
+    check = check_of(monthly)
+    assert [p["status"] for p in check["phases"][2:7]] == ["passed", "failed", "failed", "failed", "pending"]   # said at once
+    assert check["can_repeat"] == {"measure": "short_p1", "label": "КЗ розетка, 6650F27-DF, порт 1"}
+    repeat(monthly, "short_p1", "  не затянул   ключом ")
+    check = check_of(monthly)
+    assert (len(check["phases"]), check["can_repeat"]) == (24, None)
+    assert (check["repeated"]["measure"], check["repeated"]["reason"]) == ("short_p1", "не затянул ключом")
+    assert [(p["key"], p["again"], p["status"]) for p in check["phases"][6:10]] == [
+        ("short_p1", True, "pending")] * 3 + [("load_p1", False, "pending")]
+    press(monthly)
+    assert check_of(monthly)["status"] == "passed"
+    [(passed, note)] = journal(monthly)   # one check, one row: the repeated series decides, the first one is named
+    assert passed and "(повтор, первая серия " in note and note.count("не затянул ключом") == 1
+
+
+def test_a_repeated_piece_is_screwed_on_anew_and_the_ledger_counts_it(monthly):
+    """10.7: every real mating is counted. A repeat is three more — not the connections of the first series once again."""
+    def mated():
+        return matings(monthly, monthly["ids"]["kit"]), matings(monthly, monthly["ids"]["cable1"])
+    begin(monthly)
+    kit_before, cable_before = mated()
+    press(monthly, wrong={"short_p1"}, times=6)
+    assert mated() == (kit_before + 6, cable_before + 6)
+    repeat(monthly, "short_p1")
+    assert mated() == (kit_before + 6, cable_before + 6)   # asked for, nothing is connected yet
+    press(monthly, times=3)
+    assert mated() == (kit_before + 9, cable_before + 9)
+
+
+def test_a_piece_taken_off_for_the_repeat_is_counted_again_when_it_comes_back(monthly):
+    begin(monthly)
+    press(monthly, wrong={"short_p1"}, times=6)
+    monthly["stub"].corrupt = 1
+    press(monthly, times=1)   # the load is on port 1, its file came broken: the same connection would be swept again
+    before = matings(monthly, monthly["ids"]["kit"])
+    repeat(monthly, "short_p1")
+    press(monthly, times=3)
+    press(monthly, times=1)   # the load once more, after the short has stood in its place
+    assert matings(monthly, monthly["ids"]["kit"]) == before + 4
+
+
+def test_a_failed_check_stops_the_measurements_until_the_repeat_is_over(measuring):
+    """The thru is the last piece: the row of the failed check is written at once, and the stop with it."""
+    begin(measuring)
+    press(measuring, wrong={"thru"})
+    check = check_of(measuring)
+    assert check["status"] == "failed" and check["can_repeat"]["measure"] == "thru"
+    view = state(measuring)
+    assert measure(measuring, view, expect=409)["detail"]["code"] == "control_failed"
+    repeat(measuring, "thru")
+    check = check_of(measuring)
+    assert (check["status"], check["finished_at"]) == ("pending", None)
+    assert measure(measuring, state(measuring), expect=409)["detail"]["code"] == "control_failed"   # asked for, not passed yet
+    press(measuring)
+    assert check_of(measuring)["status"] == "passed"
+    assert [passed for passed, _note in journal(measuring)] == [False, True]   # both decisions stay
+    measuring["stub"].connected = None
+    measure(measuring, state(measuring))
+
+
+def test_a_repeat_that_fails_too_leaves_the_check_failed(monthly):
+    begin(monthly)
+    press(monthly, wrong={"thru"})
+    repeat(monthly, "thru")
+    press(monthly, wrong={"thru"})
+    check = check_of(monthly)
+    assert (check["status"], check["can_repeat"]) == ("failed", None)
+    assert "один раз за проверку" in repeat(monthly, "thru", expect=409)["detail"]["message"]
+    assert [passed for passed, _note in journal(monthly)] == [False, False]
+
+
+def test_what_may_not_be_repeated(monthly):
+    begin(monthly)
+    press(monthly, wrong={"open_p2", "short_p2"}, times=16)   # up to the load of port 2
+    assert check_of(monthly)["can_repeat"] is None
+    assert "Вне допуска: ХХ п.2, КЗ п.2" in repeat(monthly, "open_p2", expect=409)["detail"]["message"]
+    assert "в допуске" in repeat(monthly, "open_p1", expect=409)["detail"]["message"]
+    assert "сначала снимите все три" in repeat(monthly, "load_p2", expect=409)["detail"]["message"]
+    assert "только с причиной" in repeat(monthly, "open_p2", reason="  ", expect=422)["detail"]["message"]
+
+
+def test_an_older_check_does_not_speak_over_a_newer_one(monthly):
+    """A failed check, then a new one that finds another piece out: the first cannot lift the stop by its own repeat."""
+    begin(monthly)
+    press(monthly, wrong={"thru"})
+    old = check_of(monthly)["id"]
+    begin(monthly)
+    press(monthly, wrong={"open_p1"})
+    view = state(monthly)
+    first, second = view["session"]["checks"]
+    assert (first["can_repeat"], second["can_repeat"]["measure"]) == (None, "open_p1")
+    for tail, body in (("repeat", {"measure": "thru", "reason": "грязь"}), ("next", {})):
+        refusal = post(monthly, session_path(view, f"/checks/{old}/{tail}"), {"version": view["session"]["version"], **body}, 409)
+        assert refusal["detail"]["message"] == "После этой проверки начата новая — продолжайте её"
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_a_new_calibration_ends_the_repeat(monthly, finished):
+    """One calibration for all the connections of a decision (11.5): asked for under the old one, the repeat goes with it."""
+    begin(monthly)
+    press(monthly, wrong={"thru" if finished else "open_p1"}, times=21 if finished else 3)
+    repeat(monthly, "thru" if finished else "open_p1")
+    press(monthly, times=1)
+    monthly["clock"].now += timedelta(minutes=5)
+    control_heartbeat(monthly["agent"])
+    calibrate_from_waiting(monthly, state(monthly))
+    check = check_of(monthly)
+    assert (len(check["phases"]), check["repeated"], check["can_repeat"]) == (21, None, None)
+    if finished:   # the row of the journal stands; a new check is needed
+        assert check["status"] == "failed"
+        assert "Калибровка сменилась" in repeat(monthly, "thru", expect=409)["detail"]["message"]
+    else:          # the check starts again from its first piece, with its repeat unspent
+        assert [p["status"] for p in check["phases"]] == ["pending"] * 21
+        press(monthly, wrong={"open_p1"}, times=3)
+        assert check_of(monthly)["can_repeat"]["measure"] == "open_p1"
