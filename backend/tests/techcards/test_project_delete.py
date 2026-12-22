@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import create_engine, event, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.pool import StaticPool
@@ -178,6 +178,18 @@ def test_the_number_is_compared_normalised_and_a_neighbour_does_not_hold(env, wr
     assert env.client.get(URL).json()["delete_holds"] == []
     env.issued("КБ1", project=written)  # Latin K, a space: the same project
     assert env.client.delete(URL).status_code == 409
+
+
+@pytest.mark.parametrize(("issued", "status"), [(True, 409), (False, 200)])
+def test_a_card_stored_without_its_project_key_is_found_by_the_number(env, issued, status):
+    """`techcard_projects.project_key` is NULL for a row written past the ORM: it still holds, a draft one still goes."""
+    env.issued("КБ1") if issued else env.draft("КБ1")
+    with env.sessions() as session:
+        session.execute(update(ProjectTechcardRow).values(project_key=None))
+        session.commit()
+    assert bool(env.client.get(URL).json()["delete_holds"]) is issued
+    assert env.client.delete(URL).status_code == status
+    assert env.count(ProjectTechcardRow) == int(issued)
 
 
 def test_a_kb_off_the_order_or_gone_from_the_calculation_still_holds(env):
