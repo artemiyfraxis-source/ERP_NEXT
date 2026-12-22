@@ -34,8 +34,10 @@ def _connectors(sessions):
 
 
 def _set(sessions, record_id, archive: bool) -> None:
+    shown = None if archive else tuple((cell["field"], cell["old"], cell["new"]) for cell in reissue_preview(
+        record_id, lambda: SqlAlchemyReferencesUnitOfWork(sessions), None)["brought"])
     set_record_archived(RecordArchiveCommand(record_id=record_id, reason="проверка архива", actor=ACTOR, now=T2,
-                                             archive=archive), SqlAlchemyReferencesUnitOfWork(sessions))
+                                             archive=archive, brought=shown), SqlAlchemyReferencesUnitOfWork(sessions))
 
 
 def test_an_issued_etk_naming_an_archived_connector_is_not_revised(base):
@@ -115,19 +117,38 @@ def test_without_a_twin_the_window_names_no_etk(base):
 def test_the_check_of_the_issued_etk_stops_at_its_budget_and_says_what_it_did_not_check(base, monkeypatch):
     from dataclasses import replace
     from uuid import uuid4
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
     from app.workflows import etk_refresh
-    _store(base, _derive(base))
+    card = _store(base, _derive(base))
+    with SqlAlchemyTechcardsUnitOfWork(base) as uow:
+        for index in ("КБ2", "КБ3"):
+            uow.techcards.save(replace(card, id=uuid4(), item_index=index))
+        uow.commit()
     _settle(base)
-    rows = _connectors(base)
-    original = next(row for row in rows if "316" in str(row.fields.get("coaxWire")))
+    original = next(row for row in _connectors(base) if "316" in str(row.fields.get("coaxWire")))
     with SqlAlchemyReferencesUnitOfWork(base) as uow:
         uow.tech_operations.save(replace(original, id=uuid4(), fields={**original.fields, DEPTH: "0,9"}, mirror_key=""))
         uow.commit()
+    clock = [0.0]
+    seen: list[str] = []
 
-    def slow(*_args, **_kwargs):
-        raise AssertionError("past the budget no card is evaluated")
+    def slow(card, _ctx, **_kwargs):  # each card costs 5 s of the stubbed clock
+        clock[0] += 5
+        seen.append(card.item_index)
+        return None, None, etk_refresh.CardResult(card.id, card.item_index, "unchanged")
+    monkeypatch.setattr(etk_refresh, "monotonic", lambda: clock[0])
     monkeypatch.setattr(etk_refresh, "evaluate", slow)
     monkeypatch.setenv("ETK_AUTO_REVISION", "0")
-    found = reissue_preview(original.id, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2, budget=0)
-    assert (found["total"], found["checked"], found["more"], found["cards"]) == (1, 0, 1, [])  # never «0 cards» as done
-    assert found["auto"] is False
+    ask = lambda: reissue_preview(original.id, lambda: SqlAlchemyReferencesUnitOfWork(base), _techcards(base), now=T2, budget=8)  # noqa: E731
+    found = ask()
+    assert (found["total"], found["checked"], found["more"], found["cards"]) == (3, 2, 1, []) and len(seen) == 2
+    assert found["auto"] is False and found["failed"] is False
+    monkeypatch.setenv("ETK_AUTO_REVISION", "1")
+
+    def broken(card, _ctx, **_kwargs):  # a card that cannot be evaluated is never counted as checked
+        if card.item_index == "КБ2":
+            raise RuntimeError("карта не читается")
+        return None, None, etk_refresh.CardResult(card.id, card.item_index, "unchanged")
+    monkeypatch.setattr(etk_refresh, "evaluate", broken)
+    found = ask()
+    assert (found["checked"], found["more"], found["auto"]) == (2, 1, True)

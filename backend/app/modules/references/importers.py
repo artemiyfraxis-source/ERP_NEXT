@@ -1252,7 +1252,10 @@ class _TechTarget(_Target):
         record = self.matched[key]
         # «В архив» of this record during the load: held like every writer (rows of the mark / article in id order), the
         # archive read now — a record archived meanwhile is refused, not overwritten
-        hold_group(record, self.uow)
+        if self.table.cables:
+            hold_group(record, self.uow)
+        elif (hold := getattr(self.uow.tech_operations, "hold", None)) is not None:
+            hold(record.id)  # a load writes no other row of a БД.КОАКС article
         if (own := getattr(self.uow.references, "archived_reason", None)) is not None and own(record.id) is not None:
             raise RowRefused(ARCHIVED_REASON)
         record = self.uow.tech_operations.get(record.id) or record

@@ -2760,9 +2760,14 @@ export type RecordUsage = { places: string[]; total: number; complete: boolean }
  *  обновит (`brought`), включено ли автоматическое обновление ЭТК (`auto`). */
 export type RecordReissue = {
   cards: Array<{ card_id: string; project: string; item: string; product: string }>;
+  /** Не получат редакцию, а встанут на проверку технолога. */
+  review?: Array<{ card_id: string; project: string; item: string; product: string }>;
   total: number; checked: number; more: number; twin: string; auto: boolean;
-  brought: Array<{ field: string; old: string; new: string }>;
+  /** Выданные ЭТК прочитать не удалось (`brought` при этом верен). */
+  failed?: boolean;
+  brought: BroughtCell[];
 };
+export type BroughtCell = { field: string; old: string; new: string };
 
 export interface TechOperationResult {
   metadata: null | {
@@ -5541,8 +5546,9 @@ export const referencesApi = {
   /** «В архив» / «Вернуть из архива» записи базы; причина обязательна. 409 — состояние уже другое (обновите список). */
   archiveRecord: (id: string, reason: string) => api<RecordArchiveResult>(`/api/references/tech-operations/${id}/archive`, {
     method: "POST", body: JSON.stringify({ reason }) }),
-  unarchiveRecord: (id: string, reason: string) => api<RecordArchiveResult>(`/api/references/tech-operations/${id}/unarchive`, {
-    method: "POST", body: JSON.stringify({ reason }) }),
+  /** `brought` — ячейки, которые окно показало как переписываемые; сервер перепишет только их, иначе 409. */
+  unarchiveRecord: (id: string, reason: string, brought: BroughtCell[] = []) => api<RecordArchiveResult>(`/api/references/tech-operations/${id}/unarchive`, {
+    method: "POST", body: JSON.stringify({ reason, brought }) }),
   /** «Где используется» перед «В архив» — сведения, не запрет: первые места, сколько всего, успела ли проверка. */
   recordUsage: (id: string) => api<RecordUsage>(`/api/references/tech-operations/${id}/usage`),
   /** Что архив / возврат изменит в выданных ЭТК — отдельно от «Где используется», чтобы список мест не ждал проверки ЭТК. */

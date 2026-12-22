@@ -607,7 +607,7 @@ def save_result(uow: Any, updated: ProjectTechcard, revision: TechcardRevision |
 REISSUE_BUDGET_S = 8.0  # the «В архив» window's check of the issued ETKs; past it the rest is said as not checked
 
 
-def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], techcards_factory: Callable[[], Any], *,
+def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], techcards_factory: Callable[[], Any] | None, *,
                     now: datetime | None = None, budget: float | None = None) -> dict[str, Any]:
     """«В архив» / «Вернуть из архива» window (L15b): what the action changes in the issued ETKs, said before it.
 
@@ -616,12 +616,12 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
     (`bring_up_to_date_plan`, listed in `brought`). Then every issued card naming the record's key (`reference_usage`)
     is evaluated by the refresh itself (`evaluate`, nothing written) with the bases as they are and as they would be; a
     card is listed when only the second gives a revision. The evaluation stops at `budget` seconds: `checked` of `total`
-    cards were evaluated, `more` were not (the window never says «none» for them). `auto` — automatic revisions are on
-    (ETK_AUTO_REVISION=1): the listed cards get their revision by themselves; off — the refresh request waits for a manual
-    run (`python -m app.workflows.etk_refresh`)."""
+    cards were evaluated, `more` were not or failed (the window never says «none» for them). `failed` — the cards could
+    not be read at all; `brought` still holds. `review` — the cards that get no revision but the note «нужна проверка
+    технолога» (a saved edit would not map). `auto` — automatic revisions are on (ETK_AUTO_REVISION=1): the listed cards
+    get their revision by themselves; off — the request waits for a manual run (`python -m app.workflows.etk_refresh`)."""
     from app.modules.references.application import active_twins, archived_record_reasons, bring_up_to_date_plan
-    from app.workflows.reference_usage import key_text, names_record, record_keys
-    deadline = monotonic() + (REISSUE_BUDGET_S if budget is None else budget)
+    from app.workflows.reference_usage import key_text, record_keys
     with references_factory() as uow:
         record = uow.tech_operations.get(record_id)
         if record is None:
@@ -631,42 +631,63 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
         twins = active_twins(record, uow, shelved - {record_id})
         plan = bring_up_to_date_plan(record, uow, shelved - {record_id}) if returning else ()
     result: dict[str, Any] = {"cards": [], "total": 0, "checked": 0, "more": 0, "twin": key_text(twins[0]) if twins else "",
-                              "auto": auto_revision_enabled(),
+                              "auto": auto_revision_enabled(), "failed": False, "review": [],
                               "brought": [{"field": edit.field, "old": edit.old, "new": edit.value} for edit in plan]}
     if not twins and not plan:
         return result  # nothing a card reads changes
+    if techcards_factory is None:
+        return {**result, "failed": True}
     after = shelved - {record_id} if returning else shelved | {record_id}
     replaced = {record_id: {**record.fields, **{edit.field: edit.value for edit in plan}}} if plan else None
-    ids, names = record_keys(record)
+    try:
+        _count_reissued(result, record_keys(record), after, replaced, references_factory, techcards_factory,
+                        now or moscow_now(), REISSUE_BUDGET_S if budget is None else budget)
+    except Exception:  # information only: said on screen, the action stays possible
+        logging.exception("«В архив»: the issued ETKs of record %s could not be checked", record_id)
+        result["failed"] = True
+    return result
+
+
+def _count_reissued(result: dict[str, Any], keys: tuple[set[str], set[str]], after: set[UUID],
+                    replaced: Mapping[UUID, Mapping[str, str]] | None, references_factory: Callable[[], Any],
+                    techcards_factory: Callable[[], Any], now: datetime, budget: float) -> None:
+    from app.workflows.reference_usage import names_record
+    deadline = monotonic() + budget
     with techcards_factory() as uow:
         metadata = uow.operation_cards.metadata()
         templates = tuple(uow.operation_cards.list())
         cards = [card for card in uow.techcards.list() if card.status is TechcardStatus.ISSUED and card.inputs
-                 and card.document is not None and names_record((card.document, card.inputs), ids, names)]
+                 and card.document is not None and names_record((card.document, card.inputs), *keys)]
         sketches = {card.id: tuple(uow.techcards.sketches(card.id)) for card in cards}
-    result["total"] = len(cards)
-    if metadata is None or not cards:
-        return result
-    now = now or moscow_now()
+    result["total"] = result["more"] = len(cards)
+    if metadata is None or not cards or monotonic() > deadline:
+        return
 
     def context(refs: Refs) -> Context:
         return Context(refs=refs, templates=templates, commit=str(metadata.get("source_commit") or ""),
                        snapshot=dict(refs.snapshot) if refs.snapshot is not None else None,
                        builder=etk_derive.builder_hash(), reason=REASON_REFERENCE, now=now)
 
-    as_is = context(load_refs(references_factory))
     as_after = context(load_refs(references_factory, archived=after, replaced=replaced))
+    as_is: Context | None = None  # read only when a card would be revised: most answers never need it
     for card in cards:
         if monotonic() > deadline:
             break
-        before = evaluate(card, as_is, saved_sketches=sketches[card.id])[2]
-        changed = evaluate(card, as_after, saved_sketches=sketches[card.id])[2]
+        try:
+            changed = evaluate(card, as_after, saved_sketches=sketches[card.id])[2]
+            listed = changed.status in ("revised", "conflict")
+            if listed:
+                as_is = as_is or context(load_refs(references_factory))
+                before = evaluate(card, as_is, saved_sketches=sketches[card.id])[2]
+                listed = before.status != changed.status or before.changes != changed.changes
+        except Exception:  # noqa: BLE001 — one broken card stays among the unchecked, the others are told
+            logging.exception("«В архив»: card %s could not be evaluated", card.id)
+            continue
         result["checked"] += 1
-        if changed.status == "revised" and (before.status != "revised" or before.changes != changed.changes):
-            result["cards"].append({"card_id": str(card.id), "project": card.project, "item": card.item_index,
+        result["more"] -= 1
+        if listed:
+            result["cards" if changed.status == "revised" else "review"].append({"card_id": str(card.id), "project": card.project, "item": card.item_index,
                                     "product": card.product_name})
-    result["more"] = result["total"] - result["checked"]
-    return result
 
 
 def refresh_tick(sessions: sessionmaker[Session]) -> int:

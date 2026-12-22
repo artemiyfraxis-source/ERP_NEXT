@@ -1238,13 +1238,6 @@ def bring_up_to_date_plan(record: TechOperationRecord, uow, archived) -> tuple[F
                  if name not in own and record.fields.get(name, "") != value)
 
 
-def _bring_up_to_date(record: TechOperationRecord, uow, archived, now: datetime) -> list[str]:
-    follow = bring_up_to_date_plan(record, uow, archived)
-    if follow:
-        _edit_in(record.id, follow, now, uow, siblings=False, primary=False)
-    return [edit.field for edit in follow]
-
-
 def archived_record_facts(uow) -> dict[UUID, dict[str, str]]:
     """Record id → {reason, by, at} of every archived record: the reason is the entry's, who and when come from the journal
     event of the last «В архив» of that record (one aggregate per record: its id)."""
@@ -1289,6 +1282,8 @@ class RecordArchiveCommand:
     actor: Actor
     now: datetime
     archive: bool  # True — «В архив» (the person saw it active), False — «Вернуть из архива» (saw it archived)
+    # «Вернуть»: the cells the window showed as brought up to date (field, old, new); None — it showed none
+    brought: tuple[tuple[str, str, str], ...] | None = None
 
 
 def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[str, object]:
@@ -1321,12 +1316,22 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
         # refresh is queued. Without one nothing a card reads changes — no request, no revision.
         twins = active_twins(record, uow, others)
         brought: list[str] = []
+        plan = () if command.archive else bring_up_to_date_plan(record, uow, others)
+        if plan and set(command.brought or ()) != {(edit.field, edit.old, edit.value) for edit in plan}:
+            # nothing is copied that the person was not shown (the window's check failed, or the active row changed since)
+            names = list(dict.fromkeys(shown_title(edit.field) for edit in plan))
+            raise RecordArchiveConflict(
+                "Возврат перепишет общие ячейки записи по действующей строке: " + ", ".join(names[:5])
+                + (f" и ещё {len(names) - 5}" if len(names) > 5 else "")
+                + ". Окно показывало другие значения — закройте его и откройте заново")
         if command.archive:
             uow.references.add(ReferenceEntry(uuid4(), ReferenceKind.RECORD_ARCHIVE, key, key, reason, len(current)),
                                refresh=bool(twins))
         else:
             uow.references.discard(ReferenceKind.RECORD_ARCHIVE, key, refresh=bool(twins))
-            brought = _bring_up_to_date(record, uow, others, command.now)
+            if plan:
+                _edit_in(record.id, plan, command.now, uow, siblings=False, primary=False)
+                brought = [edit.field for edit in plan]
         references = getattr(uow, "references", None)
         if references is not None and hasattr(references, "_record_archive"):
             references._record_archive = None

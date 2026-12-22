@@ -1210,13 +1210,23 @@ references_archive_principal = require_section(
 )
 
 
+class BroughtCell(BaseModel):
+    field: str = Field(max_length=255)
+    old: str = Field(default="", max_length=20_000)
+    new: str = Field(default="", max_length=20_000)
+
+
 class RecordArchiveBody(BaseModel):
     reason: str = Field(default="", max_length=1_000)  # required; its limit is checked with a Russian message inside
+    # «Вернуть из архива»: the cells the window showed as brought up to date (`/reissue` `brought`); others — 409
+    brought: list[BroughtCell] | None = Field(default=None, max_length=500)
 
 
 def _archive_record(record_id: UUID, body: RecordArchiveBody, principal: Principal, now: datetime, uow_factory,
                     archive: bool) -> dict:
-    command = RecordArchiveCommand(record_id=record_id, reason=body.reason, actor=principal.actor, now=now, archive=archive)
+    command = RecordArchiveCommand(
+        record_id=record_id, reason=body.reason, actor=principal.actor, now=now, archive=archive,
+        brought=None if body.brought is None else tuple((cell.field, cell.old, cell.new) for cell in body.brought))
     try:
         return _run_edit(lambda: set_record_archived(command, uow_factory()))
     except RecordArchiveConflict as error:
@@ -1271,12 +1281,10 @@ def record_reissue(
     """What «В архив» / «Вернуть из архива» changes in the issued ETKs, said before the action: the cards that get a new
     revision (`cards`; `checked` of `total` evaluated within the time budget, `more` not), the active twin they move to,
     the cells a return brings up to date (`brought`: field, old, new) and whether revisions are automatic (`auto`) —
-    `etk_refresh.reissue_preview`. No ETK base wired — 503."""
+    `etk_refresh.reissue_preview`; `failed` — the ETKs could not be read, the rest of the answer holds."""
     from app.workflows.etk_refresh import reissue_preview
     techcards = getattr(request.app.state, "techcards_uow_factory", None)
-    if not callable(techcards):
-        raise HTTPException(status_code=503, detail="Техкарты не подключены — выданные ЭТК не проверены")
-    return _run_edit(lambda: reissue_preview(record_id, uow_factory, techcards))
+    return _run_edit(lambda: reissue_preview(record_id, uow_factory, techcards if callable(techcards) else None))
 
 
 @router.get("/tech-operations/crimp-codes")

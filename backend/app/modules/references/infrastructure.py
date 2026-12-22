@@ -16,6 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import event
 from sqlalchemy.orm import Mapped, Session, declared_attr, mapped_column, sessionmaker
+from sqlalchemy.orm.util import identity_key
 from sqlalchemy.ext.declarative import AbstractConcreteBase
 
 from app.shared.advisory_lock import lock_key
@@ -825,9 +826,17 @@ class SqlAlchemyTechOperationRepository:
         the lock a foreign-key check of an unrelated insert takes (a stock link, a journal row pointing at the record), so
         those never wait on it; the archive state is not a key, so nothing else needs to be excluded. SQLite has one
         writer. Only reference writers of this very record take it — no stock, ETK or production path."""
-        if self.session.get_bind().dialect.name == "postgresql":
-            self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id == record_id)
-                                 .with_for_update(key_share=True))
+        if self.session.get_bind().dialect.name != "postgresql":
+            return
+        self.session.flush()
+        self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id == record_id)
+                             .with_for_update(key_share=True))
+        # What this session read of the record before the lock may be older than what the last holder committed: the next
+        # read goes to the database (a cached row would write its stale cells back over the other writer's).
+        for model in (ReferenceRecordRow, *RECORD_ROWS.values()):
+            loaded = self.session.identity_map.get(identity_key(model, (record_id,)))
+            if loaded is not None:
+                self.session.expire(loaded)
 
     def tabs_of(self, record_ids) -> dict:
         """Record id → its base, one query (the registry); ids outside the registry are left out."""

@@ -43,7 +43,10 @@ def _ids(client, tab: str, **params) -> set[str]:
 
 
 def _archive(client, record: dict, reason: str = "ошибочная запись", *, back: bool = False):
-    return client.post(f"{URL}/{record['id']}/{'unarchive' if back else 'archive'}", json={"reason": reason})
+    body: dict = {"reason": reason}
+    if back:  # as the window does: the return sends the cells it showed as brought up to date
+        body["brought"] = client.get(f"{URL}/{record['id']}/reissue").json().get("brought", [])
+    return client.post(f"{URL}/{record['id']}/{'unarchive' if back else 'archive'}", json=body)
 
 
 def _events(sessions, kind: str) -> list[AuditEventRow]:
@@ -299,6 +302,12 @@ def test_an_archived_colour_neither_blocks_nor_follows_an_edit_and_comes_back_up
 
     assert edit.status_code == 200, edit.text
     assert _stored(sessions, blue["id"]).fields["Масса, г/м"] == "1"
+    shown = client.get(f"{URL}/{blue['id']}/reissue").json()["brought"]
+    assert shown == [{"field": "Масса, г/м", "old": "1", "new": "2"}]
+    for unseen in ({}, {"brought": [{**shown[0], "new": "3"}]}):  # nothing is copied that the person was not shown
+        refused = client.post(f"{URL}/{blue['id']}/unarchive", json={"reason": "нужен синий", **unseen})
+        assert refused.status_code == 409 and "Масса, г/м" in refused.json()["detail"]
+    assert _stored(sessions, blue["id"]).fields["Масса, г/м"] == "1"
     assert _archive(client, blue, "нужен синий", back=True).status_code == 200
     assert _stored(sessions, blue["id"]).fields["Масса, г/м"] == "2"
     [back] = [item for item in _events(sessions, "references.record_restored") if item.aggregate_id == UUID(blue["id"])]
@@ -519,5 +528,40 @@ def test_the_check_of_the_issued_etk_is_its_own_request_and_says_when_it_cannot(
     client = references_api  # no ETK base wired here
     record = _create(client, "ter", {"terArticle": "ARC-RI-1", "Производитель": "Тест", "terSeries": "XH"})
     assert set(client.get(f"{URL}/{record['id']}/usage").json()) == {"places", "total", "complete"}
-    refused = client.get(f"{URL}/{record['id']}/reissue")
-    assert refused.status_code == 503 and "ЭТК" in refused.json()["detail"]
+    alone = client.get(f"{URL}/{record['id']}/reissue").json()
+    assert (alone["cards"], alone["failed"], alone["more"]) == ([], False, 0)  # no twin: nothing a card reads changes
+    from dataclasses import replace
+    _store(_sessions(client), replace(_stored(_sessions(client), record["id"]), id=uuid4()))
+    assert client.get(f"{URL}/{record['id']}/reissue").json()["failed"] is True
+
+
+def test_an_operation_edit_takes_no_lock(references_api, monkeypatch):  # noqa: F811
+    from app.modules.references.infrastructure import SqlAlchemyTechOperationRepository
+    client = references_api
+    operation = _create(client, "op", {"opName": "Резка", "opNumber": "CUT_LOCK"})
+    held: list[object] = []
+    monkeypatch.setattr(SqlAlchemyTechOperationRepository, "hold", lambda self, record_id: held.append(record_id))
+    edit = client.patch(f"{URL}/{operation['id']}", json={"edits": [{"field": "opName", "old": "Резка", "value": "Резка 2"}]})
+    assert edit.status_code == 200 and held == []  # operations are never archived here (`operation_card_save` edits the same way)
+
+
+def test_reference_rows_whose_article_cells_differ_go_to_the_archive_and_back():
+    """The return over the rows of the reference data: whatever cells of an article differ there, the plan applies."""
+    from app.modules.references.application import RecordArchiveCommand, bring_up_to_date_plan, set_record_archived
+    from app.modules.references.domain import TechOperationTab
+    engine, sessions, _reload = _mirror_base()
+    rows = _rows_of(sessions, TechOperationTab.COAX, lambda item: True)
+    moved = 0
+    for record_id in rows:
+        with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+            plan = bring_up_to_date_plan(uow.tech_operations.get(record_id), uow, {record_id})
+        if not plan:
+            continue
+        for archive in (True, False):
+            set_record_archived(RecordArchiveCommand(
+                record_id=record_id, reason="проверка", actor=ACTOR, now=NOW, archive=archive,
+                brought=None if archive else tuple((edit.field, edit.old, edit.value) for edit in plan)),
+                SqlAlchemyReferencesUnitOfWork(sessions))
+        moved += 1
+    assert moved  # the data has such rows, else the test says nothing
+    engine.dispose()

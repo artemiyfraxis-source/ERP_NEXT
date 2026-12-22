@@ -246,6 +246,82 @@ def test_the_hold_is_no_key_update_a_foreign_key_check_does_not_wait_on_it(sessi
         holder.__exit__(None, None, None)
 
 
+def _edit(sessions, record_id, field, old, value, uow=None):
+    from app.modules.references.application import EditRecordCommand, FieldEdit, edit_record
+    return edit_record(EditRecordCommand(record_id=record_id, edits=(FieldEdit(field, old, value),), actor=ACTOR, now=NOW),
+                       uow or SqlAlchemyReferencesUnitOfWork(sessions))
+
+
+def _wires(sessions, *colours):
+    return [create_record(CreateRecordCommand(tab=TechOperationTab.WIRE, actor=ACTOR, now=NOW, fields={
+        "Марка": "ПВАМ 3,33", "Цвет": colour, "Масса, г/м": "1", "Стандарт": "ТУ 1"}), SqlAlchemyReferencesUnitOfWork(sessions))
+        for colour in colours]
+
+
+@pytest.mark.parametrize("same_row", [True, False], ids=["одна строка", "два цвета марки"])
+def test_two_edits_at_once_keep_both_changes_and_never_deadlock(sessions, same_row):
+    import threading
+    red, blue = _wires(sessions, "красный", "синий")
+    for first, second in ((red, red if same_row else blue), (blue, blue if same_row else red)):
+        with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+            before = uow.tech_operations.get(first.id).fields
+        reached, release = threading.Event(), threading.Event()
+        done: list[object] = []
+        one = _run(lambda: _edit(sessions, first.id, "Масса, г/м", before["Масса, г/м"], before["Масса, г/м"] + "1",
+                                 _Paused(sessions, reached, release)), done)
+        assert reached.wait(15)
+        two = _run(lambda: _edit(sessions, second.id, "Стандарт", before["Стандарт"], before["Стандарт"] + "1"), done)
+        two.join(1.0)
+        assert two.is_alive()
+        release.set()
+        one.join(15)
+        two.join(15)
+        assert len(done) == 2 and not [item for item in done if isinstance(item, Exception)], done
+        with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+            for record in (red, blue):  # the second edit read the row as the first one left it
+                fields = uow.tech_operations.get(record.id).fields
+                assert (fields["Масса, г/м"], fields["Стандарт"]) == (before["Масса, г/м"] + "1", before["Стандарт"] + "1")
+
+
+def test_a_reload_that_meets_an_edit_in_progress_waits_and_keeps_the_edited_row(sessions):
+    import threading
+    record = _terminal(sessions, "RACE-RELOAD")
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:  # a row the mirror brought: a reload replaces it unless edited
+        from app.modules.references.infrastructure import TerminalRecordRow
+        uow.session.get(TerminalRecordRow, record.id).edited_in_erp = False
+        uow.commit()
+
+    def reload():
+        with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+            uow.tech_operations.replace((), schema_version=14, source_updated_at=None, imported_at=NOW, preserve_erp_edits=True)
+            uow.commit()
+        return "reloaded"
+    reached, release = threading.Event(), threading.Event()
+    done: list[object] = []
+    editing = _run(lambda: _edit(sessions, record.id, "terSeries", "Micro-Fit", "XH", _Paused(sessions, reached, release)), done)
+    assert reached.wait(15)
+    reloading = _run(reload, done)
+    reloading.join(1.5)
+    assert reloading.is_alive()
+    release.set()
+    editing.join(15)
+    reloading.join(15)
+    assert len(done) == 2 and not [item for item in done if isinstance(item, Exception)], done
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert uow.tech_operations.get(record.id).fields["terSeries"] == "XH"
+
+
+def test_a_row_read_before_the_hold_is_read_again_after_it(sessions):
+    from app.modules.references.infrastructure import TerminalRecordRow
+    record = _terminal(sessions, "RACE-FRESH")
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        kept = uow.session.get(TerminalRecordRow, record.id)  # held by the caller, so the session keeps its old cells
+        _edit(sessions, record.id, "terSeries", "Micro-Fit", "XH")
+        assert uow.tech_operations.get(record.id).fields["terSeries"] == "Micro-Fit"
+        uow.tech_operations.hold(record.id)
+        assert uow.tech_operations.get(record.id).fields["terSeries"] == "XH" and kept is not None
+
+
 def _attempt(run):
     try:
         return run()

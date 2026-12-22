@@ -1,5 +1,6 @@
 import { formatDay } from "./format";
 import { viewerDay } from "./serverTime";
+import { fieldTitle } from "./referenceLabels";
 import { REFERENCE_TAB_GROUPS } from "./referenceTabs";
 
 /* Системный журнал по-русски: тип события (`warehouse.written_off`) → «Списание со склада», детали без
@@ -806,7 +807,7 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
     const tab = String(details.tab ?? "");
     const brought = Array.isArray(details.brought_up_to_date) ? details.brought_up_to_date.map(String) : [];
     return [`таблица: ${REFERENCE_TAB_TITLES[tab] ?? "база данных"}`, `запись: ${shown(details.display_text)}`,
-      `причина: ${shown(details.reason) || "—"}`, brought.length ? `обновлено из действующей строки: ${brought.join(", ")}` : ""]
+      `причина: ${shown(details.reason) || "—"}`, brought.length ? `обновлено из действующей строки: ${[...new Set(brought.map(fieldTitle))].join(", ")}` : ""]
       .filter(Boolean);
   }
   if (eventType === "identity.api_token_revoked") return [`токен: ${shown(details.name)}`];

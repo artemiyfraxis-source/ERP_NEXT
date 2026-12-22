@@ -3,6 +3,7 @@ import { failureText, referencesApi, type RecordReissue, type RecordUsage, type 
 import { DataTable, type DataColumn } from "./DataTable";
 import { PageWindow } from "./PageWindow";
 import { countLabel, plural } from "./format";
+import { fieldTitle } from "./referenceLabels";
 import { formatServerDateTime } from "./serverTime";
 import { WindowHead } from "./WindowHead";
 import "./OperationArchive.css";
@@ -69,31 +70,39 @@ function UsageBlock({ usage, failed }: { usage: RecordUsage | null; failed: bool
 
 const REISSUE_SHOWN = 10;
 
-/** Что действие меняет в выданных ЭТК — по проверке сервера (`/reissue`), до подтверждения. null — ничего не меняет
-    (обещание «находят её как раньше» верно). Автообновление выключено — редакцию выпустят при обновлении ЭТК вручную. */
+const cardNames = (cards: RecordReissue["cards"]) => cards.slice(0, REISSUE_SHOWN).map((card) => `${card.project} ${card.item}`.trim()).join(", ")
+  + (cards.length > REISSUE_SHOWN ? ` и ещё ${cards.length - REISSUE_SHOWN}` : "");
+
+/** Ячейки, которые возврат перепишет, — под заголовками таблицы; столбец и его ключ схемы — одна строка. */
+const broughtLines = (brought: RecordReissue["brought"]) =>
+  [...new Set(brought.map((cell) => `${fieldTitle(cell.field)}: ${cell.old || "—"} → ${cell.new || "—"}`))];
+
+/** Что действие меняет в выданных ЭТК и (возврат) в самой записи — по проверке сервера (`/reissue`), до подтверждения. */
 function ReissueBlock({ reissue, failed, back, name }: { reissue: RecordReissue | null; failed: boolean; back: boolean; name: string }) {
   if (failed) return <p className="oa-summary is-used" role="status">Не удалось проверить, получат ли выданные ЭТК новую редакцию.</p>;
   if (!reissue) return <p className="empty" role="status">Проверяю выданные ЭТК…</p>;
   const { cards, brought } = reissue;
+  const review = reissue.review ?? [];
   const n = cards.length;
-  const shown = cards.slice(0, REISSUE_SHOWN).map((card) => `${card.project} ${card.item}`.trim()).join(", ");
-  const rest = n > REISSUE_SHOWN ? ` и ещё ${n - REISSUE_SHOWN}` : "";
+  const gets = plural(n, ["получит", "получат", "получат"]);
   const when = reissue.auto ? "автоматически" : "при обновлении ЭТК вручную (автоматическое обновление выключено)";
-  const what = back
-    ? `${plural(n, ["получит", "получат", "получат"])} новую редакцию по возвращаемой записи ${name} ${when}`
-    : `${plural(n, ["перейдёт", "перейдут", "перейдут"])} на действующую запись ${reissue.twin || name} и ${plural(n, ["получит", "получат", "получат"])} новую редакцию ${when}`;
+  const what = back ? `${gets} новую редакцию по возвращаемой записи ${name} ${when}`
+    : `${plural(n, ["перейдёт", "перейдут", "перейдут"])} на действующую запись ${reissue.twin || name} и ${gets} новую редакцию ${when}`;
   return <div className="ra-usage" role="status">
     {brought.length > 0 && <>
-      <p className="oa-summary is-used">Возврат перепишет общие ячейки записи по действующей строке той же марки / артикула (у них значения одни):</p>
-      <ul className="ra-places">{brought.map((cell) => <li key={cell.field}>{cell.field}: {cell.old || "—"} → {cell.new || "—"}</li>)}</ul>
+      <p className="oa-summary is-used">Возврат перепишет общие ячейки записи по действующей строке той же марки или артикула:</p>
+      <ul className="ra-places">{broughtLines(brought).map((line) => <li key={line}>{line}</li>)}</ul>
     </>}
-    {n > 0 && <p className="oa-summary is-used">{countLabel(n, ["выданная ЭТК", "выданные ЭТК", "выданных ЭТК"])} {what}: {shown}{rest}.</p>}
-    {reissue.more > 0 && <p className="oa-summary is-used">Проверено {reissue.checked} из {countLabel(reissue.total, ["выданной ЭТК", "выданных ЭТК", "выданных ЭТК"])}, называющих запись; остальные могут получить новую редакцию.</p>}
+    {n > 0 && <p className="oa-summary is-used">{countLabel(n, ["выданная ЭТК", "выданные ЭТК", "выданных ЭТК"])} {what}: {cardNames(cards)}.</p>}
+    {review.length > 0 && <p className="oa-summary is-used">Нужна проверка технолога, редакция сама не выйдет: {cardNames(review)}.</p>}
+    {reissue.failed ? <p className="oa-summary is-used">Не удалось проверить, получат ли выданные ЭТК новую редакцию.</p>
+      : reissue.more > 0 && <p className="oa-summary is-used">Проверено {reissue.checked} из {countLabel(reissue.total, ["выданной ЭТК", "выданных ЭТК", "выданных ЭТК"])}, называющих запись; остальные могут получить новую редакцию.</p>}
   </div>;
 }
 
-/** Действие ничего не меняет в выданных ЭТК — проверено целиком, ЭТК для пересборки нет, ячейки не переписываются. */
-const reissueQuiet = (reissue: RecordReissue | null) => Boolean(reissue && !reissue.cards.length && !reissue.more && !reissue.brought.length);
+/** Проверено целиком: ни одна выданная ЭТК не меняется, ячейки не переписываются — обещание «находят её как раньше» верно. */
+const reissueQuiet = (reissue: RecordReissue | null) => Boolean(reissue && !reissue.failed && !reissue.cards.length
+  && !reissue.review?.length && !reissue.more && !reissue.brought.length);
 
 /** «В архив…» с местами, где запись используется, и обязательной причиной; для архивной — «Вернуть из архива». */
 export function RecordArchiveWindow({ target, onDone, close }: {
@@ -127,7 +136,7 @@ export function RecordArchiveWindow({ target, onDone, close }: {
     if (busy || !reason.trim()) return;
     setBusy(true); setError("");
     try {
-      await (back ? referencesApi.unarchiveRecord(target.id, reason.trim()) : referencesApi.archiveRecord(target.id, reason.trim()));
+      await (back ? referencesApi.unarchiveRecord(target.id, reason.trim(), reissue?.brought ?? []) : referencesApi.archiveRecord(target.id, reason.trim()));
     } catch (failure) {
       setError(failureText(failure, back ? "Запись не возвращена из архива" : "Запись не перенесена в архив"));
       setBusy(false);
@@ -139,6 +148,9 @@ export function RecordArchiveWindow({ target, onDone, close }: {
 
   const title = back ? "Вернуть из архива" : "В архив";
   const facts = target.archived;
+  // «Вернуть» waits for the answer: what the return rewrites is shown before it is confirmed (a failed check — the server
+  // refuses a return that would rewrite cells nobody saw)
+  const checking = back && !reissue && !reissueFailed;
   return <PageWindow label={`${title}: ${target.name}`} size="m" close={() => { if (!busy) close(); }} initialFocus="textarea">
     <form className="panel oa-window" onSubmit={(event) => void submit(event)} aria-label={`${title}: ${target.name}`}>
       <WindowHead title={`${title}: ${target.name}`} close={() => { if (!busy) close(); }} />
@@ -161,7 +173,7 @@ export function RecordArchiveWindow({ target, onDone, close }: {
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="oa-actions">
         <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
-        <button type="submit" className="primary" disabled={busy || !reason.trim()}>{busy ? "Записываю…" : title}</button>
+        <button type="submit" className="primary" disabled={busy || checking || !reason.trim()}>{busy ? "Записываю…" : title}</button>
       </div>
     </form>
   </PageWindow>;
