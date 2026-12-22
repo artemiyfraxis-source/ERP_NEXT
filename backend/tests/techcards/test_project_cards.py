@@ -227,7 +227,7 @@ def test_project_etk_operation_edit_normalizes_card_and_logs_revision(project_te
     ]
     assert saved["card"]["name"] == "Сборка"
     assert saved["card"]["safety"] == "ВАЖНО! ТРЕБОВАНИЕ БЕЗОПАСНОСТИ:\nОчки"
-    assert saved["edited"] == {"at": "23.09.2026 10:00", "by": "Инженер"}
+    assert saved["edited"] == {"at": "2026-09-23T10:00+02:00", "by": "Инженер"}  # момент с поясом цеха (лето)
     assert revisions[-1]["reason"] == "Правка: операция 1 «Сборка» — XS1"
     assert [(item["field"], item["old"], item["new"]) for item in revisions[-1]["diff"]["changes"]] == [
         ("Требование безопасности", "", "ВАЖНО! ТРЕБОВАНИЕ БЕЗОПАСНОСТИ:\nОчки"),
