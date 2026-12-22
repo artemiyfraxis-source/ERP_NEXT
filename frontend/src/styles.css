@@ -1883,7 +1883,8 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .data-table table.grid.wide:is(.dt-capped, .dt-measure) .grow > .cell-wrap { min-width: var(--cell-min, 0); }
 .data-table table.grid.wide.dt-measure { width: max-content !important; min-width: 0 !important; }
 .data-table table.grid.wide.dt-measure > thead > tr > th.grow { width: auto !important; }
-.data-table table.grid.wide.dt-measure > * > tr > .num { width: 1px !important; }
+/* (числа окна-таблицы — `width: 1%`: в `max-content` процент раздул бы всю таблицу; ширину, заданную экраном, не трогаем) */
+.data-table table.grid.wide.dt-measure > * > tr > .num { width: 1px; }
 .data-table table.grid.wide.dt-measure > tbody > tr:is(.detail, .group-row:not(.dt-group-cells)) { display: none; }
 .data-table .table-footer { font-size: 12px; color: var(--muted-foreground); }
 .calendar-chip.active { color: var(--primary-foreground); background: var(--primary); }
