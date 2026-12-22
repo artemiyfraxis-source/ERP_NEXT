@@ -886,6 +886,9 @@ function FixtureChain({ side, options, value, onChange, disabled }: {
   const [adding, setAdding] = useState(false);
   const heading = side === "left" ? "Порт 1 → изделие" : "Порт 2 → изделие";
   const label = `Оснастка ${side === "left" ? "слева" : "справа"}`;
+  // Как при замере перехода: сторона 1 — к порту 1, сторона 2 — к порту 2. Отметка разворачивает его и называет сторону,
+  // которая тогда у ВАЦ: на порту 2 это сторона 1.
+  const turned = `сторона ${cableSide(side === "left" ? 1 : 2, true)} к ВАЦ`;
   const taken = new Set(value.map((fixture) => fixture.instrument_id));
   const commit = (next: VnaBenchFixture[]) => onChange(next.length ? next : null);
   const change = (index: number, patch: Partial<VnaBenchFixture>) => commit(value.map((fixture, at) => at === index ? { ...fixture, ...patch } : fixture));
@@ -902,7 +905,7 @@ function FixtureChain({ side, options, value, onChange, disabled }: {
         </select>
       </label>
       <label className="vna-bench-check"><input type="checkbox" name={`vna-fixture-${side}-${index + 1}-reversed`} checked={fixture.reversed} disabled={disabled}
-        onChange={(event) => change(index, { reversed: event.target.checked })} /> сторона 2 к ВАЦ</label>
+        onChange={(event) => change(index, { reversed: event.target.checked })} /> {turned}</label>
       <button type="button" className="secondary small" disabled={disabled} aria-label={`Убрать оснастку ${index + 1} ${side === "left" ? "слева" : "справа"}`}
         onClick={() => commit(value.filter((_, at) => at !== index))}>×</button>
     </div>)}
