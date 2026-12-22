@@ -535,18 +535,25 @@ def test_a_reading_that_refuses_before_the_sweep_does_not_lose_the_connection(en
     assert {key: value - now[key] for key, value in ends(env).items() if value != now[key]} == once
 
 
-def test_a_kit_sweep_the_judge_refused_is_taken_again_on_the_same_connection(env):
+@pytest.mark.parametrize("refusal", ["unread", "unstable"])
+def test_a_kit_sweep_the_judge_refused_was_a_connection(env, refusal):
+    """A file that came broken says nothing about the joint: the piece stays, one connection. «Неустойчивое исключение оснастки» is
+    about the joint: the piece is screwed on again."""
     view = open_kit_session(env)
     (network, body), once = connected(env, view, "piece on a fixture")
-    fa = fixture_networks()["fa"]
-    view = sweep(env, view, fa, {"fixture_id": str(env["ids"]["fa"])})
+    fa, broken = str(env["ids"]["fa"]), lambda f: (0.02, 1e-14, 1e-14, 0.02)
+    view = sweep(env, view, broken if refusal == "unstable" else fixture_networks()["fa"], {"fixture_id": fa})
     view = sweep(env, view, direct(GAMMA[("OPEN", "female")]), {"standard_id": env["pieces"][("OPEN", "female")]})
     start = ends(env)
-    env["stub"].corrupt = 1
-    view = sweep(env, view, None, body)   # the unreadable file of the bench's own stub
+    env["stub"].corrupt = int(refusal == "unread")
+    view = sweep(env, view, None if refusal == "unread" else network, body)
     assert view["session"]["state"] == "ready" and view["session"]["error"] and view["calibration"]["valid"]
     view = sweep(env, view, network, body)
-    assert not view["session"]["error"] and len(labels(env, view)[1]["characterization"]["captures"]) == 3
+    if refusal == "unread":
+        assert not view["session"]["error"] and len(labels(env, view)[1]["characterization"]["captures"]) == 3
+    else:
+        assert "Неустойчивое исключение оснастки" in view["session"]["error"]
+        once = {**once, (fa, "B"): once[(fa, "B")] + 1}   # the fixture has stayed on its cable, the piece has not
     assert {key: value - start[key] for key, value in ends(env).items() if value != start[key]} == once
 
 

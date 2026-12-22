@@ -2199,12 +2199,14 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
         with factory() as uow:
             _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
         _expire(factory, now, session_id=session_id)
+        if again is not None:
+            _another_on_the_cables(factory, session_id, again)
         try:
             with factory() as uow:
                 row = _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
                 repository = VnaSessionRepository(uow.session)
                 repository.lock(row)
-                lost, start = None, len(row.steps)
+                lost, over, start = None, False, len(row.steps)
                 if row.state == "recovery_required" and not recovery:
                     lost = _lost_connection(uow, row)
                     if automatic and lost is not None:
@@ -2214,15 +2216,17 @@ def _act(factory, session_id, principal, now, action, *, recovery=False, admin_o
                     # 22.12.2026: a failed screen, sweep or reading stands in nobody's way — the operator goes on, the
                     # calibration stays. Part of the action below: under the version he saw, undone with it when refused.
                     # Not swept and pressed again: its next sweep counts it. Else counted before the next plan is made (#1580).
-                    if lost is not None and (lost.swept or again is None or not again(row, lost.item)):
+                    over = lost is not None and _is_over(row, lost)
+                    if lost is not None and (lost.swept or over or again is None or not _inheritable(lost.item)
+                                             or not again(row, lost.item)):
                         _count_connection(uow, row, lost, now)
                     repository.leave(row, now, own_version=False)
                     leaving, start = True, len(row.steps)
-                before = lost or (None if recovery else _pending_connection(row))
+                before = (None if over else lost) or (None if recovery else _pending_connection(row))
                 action(uow, repository, row)
-                if before is not None:
+                if lost is not None or before is not None:
                     at = _next_sweep(row, start)
-                    if at is not None and _same_connection(row, before.item, row.steps[at].get("item") or {}):
+                    if before is not None and at is not None and _same_connection(row, before.item, row.steps[at].get("item") or {}):
                         _repeated(uow, row, before, at)
                     elif lost is not None:   # another one after all (another adapter on the port), or no sweep at all
                         _count_connection(uow, row, lost, now)
@@ -3069,10 +3073,20 @@ def _next_sweep(row, start: int) -> int | None:
     return next((i for i, s in enumerate(row.steps[start:], start) if s["op"] == "capture"), None)
 
 
+def _inheritable(item: dict) -> bool:
+    """May the next press on this object be of the very connection it had? In doubt the ledger counts more, never less: hidden wear
+    is the worst outcome. Not a repeated connection of a series — its prompt says «отключите, поверните, подключите снова» — and
+    not an own assembly without a number: the next one of the batch looks just the same. «Повторить» asks nothing of this."""
+    return (item.get("connection_no") or 1) == 1 and (
+        item.get("kind") != "adhoc" or bool((item.get("adhoc") or {}).get("factory_number")))
+
+
 def _same_connection(row, lost: dict, new: dict) -> bool:
     """The next press is about the very same object, connected the same way: nobody has unscrewed anything as far as ERP can see.
     The same parts in another place or turned are another connection: port, order and direction of every stand link count, and
     which faces of a pair look at the cables."""
+    if not _inheritable(lost):
+        return False
     about = ("kind", "instrument_id", "standard_id", "task_id", "product_position", "standard", "target", "connection_no")
     if any(lost.get(key) != new.get(key) for key in about):
         return False
@@ -3092,14 +3106,39 @@ def _how_connected(row, item: dict) -> tuple:
 
 
 # 2. a connection the session has left, but nobody has taken apart
-PENDING_CONNECTION = "pending_connection"   # the snapshot: {key, item} of a counted connection still on the cables
+PENDING_CONNECTION = "pending_connection"   # the snapshot: {key, item} of a counted connection still on the cables;
+# {key, item: None} — the lost connection of the failed step is over: another object has been on the cables since
 
 
 def _pending_connection(row) -> _Lost | None:
     """Counted already, its sweep never accepted, and since then nothing has touched the cables: the view on the instrument, a
     label, a number, a decision do not. The next «Измерить» of the same object is of this very connection."""
     kept = row.snapshot.get(PENDING_CONNECTION)
-    return _Lost(kept["key"], True, kept["item"]) if kept else None
+    return _Lost(kept["key"], True, kept["item"]) if kept and kept["item"] else None
+
+
+def _is_over(row, lost: _Lost) -> bool:
+    kept = row.snapshot.get(PENDING_CONNECTION)
+    return kept is not None and kept["item"] is None and kept["key"] == lost.key
+
+
+def _another_on_the_cables(factory, session_id, again) -> None:
+    """The operator has turned to another object — its screen (`/preview`), its measurement, also one refused then: the first one is
+    off the cables. A write of its own, like `_leave_the_old_chain`: taken back with the refusal, the next sweep of the first
+    object would pass for its old connection and be counted zero times. A counted connection is forgotten; a lost one is only
+    marked: it is counted when the operator decides (`_act`), or by «Повторить», which is then another connection too."""
+    with factory() as uow:
+        repository = VnaSessionRepository(uow.session)
+        row = repository.get(session_id)
+        if row.state != "recovery_required" and PENDING_CONNECTION not in row.snapshot:
+            return
+        repository.lock(row)
+        kept = _pending_connection(row)
+        lost = _lost_connection(uow, row) if kept is None and row.state == "recovery_required" else None
+        if (kept or lost) is None or again(row, (kept or lost).item) or lost is not None and _is_over(row, lost):
+            return
+        row.snapshot = _with_pending(row.snapshot, lost and lost._replace(item=None))
+        uow.commit()
 
 
 def _with_pending(snapshot: dict, lost: _Lost | None) -> dict:
@@ -3342,8 +3381,11 @@ def retry(session_id: UUID, payload: RetryInput, principal: Person, now: Now, fa
             _refuse_changed_chain(uow, row, lost, payload.chain_token, retry=True)
         # The same connection is swept again — ERP cannot see whether it was re-screwed: one key, counted once.
         if (connection := _lost_connection(uow, row)) is not None:
-            if connection.swept:
+            if connection.swept or _is_over(row, connection):
                 _count_connection(uow, row, connection, now)
+            if _is_over(row, connection):   # another object was on the cables since: this is another connection
+                connection = connection._replace(key=str(uuid4()))
+                row.snapshot = _with_pending(row.snapshot, None)
             _repeated(uow, row, connection, _next_sweep(row, row.step))
         repository.act(row, "retry", row.version, row.step, now)
     return _act(factory, session_id, principal, now, action, recovery=True)
@@ -4956,7 +4998,8 @@ def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now
         what = (payload.target.number or payload.target.task_number or payload.target.kind)
         view = dict(kind="view", preview=True, name=f"{plan_card['screen_name']} — {what}", **shown)
         repository.append(row, [bench.screen_step(screen, view, deembed)], now)
-    return _act(factory, session_id, principal, now, action, automatic=True)
+    return _act(factory, session_id, principal, now, action, automatic=True, again=lambda row, item: _same_target(item, payload.target)
+                and _same_links(row, item, payload.target))
 
 
 @router.post(PREFIX + "/sessions/{session_id}/screen")
@@ -6139,6 +6182,10 @@ def check_next(session_id: UUID, check_id: str, payload: Version, principal: Per
 
 # ---- receipts: judged on the server in the agent's result request ----------------------------------------------------
 
+class UnreadSweep(VnaDataError):
+    """The file of a sweep that cannot be read: it says nothing about what is on the cables."""
+
+
 def complete_command(uow, row, command_id, payload, now):
     """The bench branch of POST /api/stock/vna/commands/{id}/result: store the receipt, judge it, continue — one UoW."""
     repository = VnaSessionRepository(uow.session)
@@ -6155,7 +6202,7 @@ def complete_command(uow, row, command_id, payload, now):
         else:
             repository.finish(row, now)
         return
-    item = row.steps[row.step].get("item") or {}
+    item, unread = row.steps[row.step].get("item") or {}, False
     try:
         with uow.session.begin_nested():
             decision = _judge(uow, repository, row, command, item, now)
@@ -6163,6 +6210,7 @@ def complete_command(uow, row, command_id, payload, now):
         message = str(error.args[0]) if isinstance(error, KeyError) and error.args else str(error)
         uncalibrated = bench.UNCALIBRATED if item.get("kind") in ("calibration", "load") else {}
         decision = dict(tail=[], error=message or "Замер не принят", **uncalibrated)
+        unread = isinstance(error, UnreadSweep)
         if command.op == "capture":
             _refused(uow, row, command, item, decision["error"], now)
     if command.op == "capture" and item.get("kind") == "instrument":
@@ -6172,10 +6220,11 @@ def complete_command(uow, row, command_id, payload, now):
             decision["error"] = "; ".join(filter(None, (decision.get("error"), note)))
         elif item.get("mounted") is not None:
             decision["snapshot"] = _still_mounted(decision.get("snapshot") or row.snapshot, item)
-        if decision.get("tail") == [] and decision.get("error") and "calibrated_at" not in decision:
-            # Refused with the calibration alive (unreadable, a pair that would not split): it is still on the cables.
-            refused = _Lost(_connection_key(row, command, item), True, item)
-            decision["snapshot"] = _with_pending(decision.get("snapshot") or row.snapshot, refused)
+        if unread and "calibrated_at" not in decision:
+            # The file came broken: nothing is wrong between the cables, it stays there. Any other refusal is about what was
+            # measured — «Пару нельзя разделить… Пересоберите пару», «Неустойчивое исключение оснастки» — and it is re-screwed.
+            broken = _Lost(_connection_key(row, command, item), True, item)
+            decision["snapshot"] = _with_pending(decision.get("snapshot") or row.snapshot, broken)
     elif command.op == "device_status" and decision.get("tail") == []:
         # The reading before a sweep refused and the sweep is dropped — also the reading of a «Повторить», whose own item is none.
         _count_at_the_end(uow, row, now)
@@ -6236,7 +6285,10 @@ def _judge(uow, repository, row, command, item, now) -> dict:
     if op != "capture":
         return {}
     artifact = repository.artifact(command.id)
-    data = read_touchstone(bytes(artifact.content), artifact.file_name)
+    try:
+        data = read_touchstone(bytes(artifact.content), artifact.file_name)
+    except VnaDataError as error:
+        raise UnreadSweep(str(error)) from error
     temperatures = result["temperatures"]
     kind = item["kind"]
     if kind == "load":
