@@ -26,24 +26,33 @@ TD_ISSUES = Hold("выпуск ТД", "по ней есть выпуски ТД"
 SKETCHES = Hold("эскизы", "к ней загружены эскизы операций", "Эскизы удаляет технолог в окне карточки.")
 FINAL_ASSEMBLY = Hold("итог сборки", "по КБ есть итог сборки в обучающей базе", "Итог сборки хранится как обучающий пример.")
 
-# Проект целиком держат только выданные ЭТК — документы, которые хранят 5 лет (владелец 26.10.2026). Архива проектов нет:
-# выполненный или ненужный проект закрывают этапом, и из «Открытых» он уходит в «Закрытые».
+# Проект целиком держат только выданные документы — ЭТК и выпуски ТД, их хранят 5 лет (владелец 26.10.2026). Архива проектов
+# нет: выполненный или ненужный проект закрывают этапом, и из «Открытых» он уходит в «Закрытые».
 _PROJECT_STEP = ("Вместо удаления проект закрывают: этап ▾ → «Отгружено», если заказ выполнен, или «Отменён» — он уходит "
                  "в «Закрытые».")
 _NAMED_KBS = 5
 
 
-def project_holds(issued_kbs: Iterable[str]) -> list[Hold]:
-    """Что держит проект: выданные ЭТК его КБ — сколько их и каких (КБ2 раньше КБ10, первые пять по именам, остальные
-    числом). Держат для любого уровня доступа. Черновики и не собранные карточки не держат: уходят с проектом."""
-    kbs = sorted(issued_kbs, key=lambda kb: (len(kb), kb))
-    if not kbs:
-        return []
-    names = ", ".join(kbs[:_NAMED_KBS]) + (f" и ещё {len(kbs) - _NAMED_KBS}" if len(kbs) > _NAMED_KBS else "")
-    return [Hold(f"выданные ЭТК ({len(kbs)})", f"есть выданные ЭТК: {len(kbs)} ({names}), их хранят 5\u00a0лет", _PROJECT_STEP)]
+def _named(kbs: Iterable[str]) -> str:
+    """КБ по порядку («КБ2» раньше «КБ10»): первые пять по именам, остальные числом."""
+    names = sorted(set(kbs), key=lambda kb: (len(kb), kb))
+    return ", ".join(names[:_NAMED_KBS]) + (f" и ещё {len(names) - _NAMED_KBS}" if len(names) > _NAMED_KBS else "")
+
+
+def project_holds(etk_kbs: Sequence[str], td_kbs: Sequence[str]) -> list[Hold]:
+    """Что держит проект, для любого уровня доступа: выданные ЭТК (`etk_kbs` — КБ каждой) и выпуски ТД (`td_kbs` — КБ
+    каждого; проект выпуска не держит, аннулированный держит: он документ с историей). КБ выпусков называются, только когда
+    держат они одни, — иначе это КБ выданных ЭТК. Черновики и не собранные карточки не держат: уходят с проектом."""
+    holds: list[Hold] = []
+    if etk_kbs:
+        holds.append(Hold(f"выданные ЭТК ({len(etk_kbs)})", f"выданные ЭТК: {len(etk_kbs)} ({_named(etk_kbs)})", _PROJECT_STEP))
+    if td_kbs:
+        kbs = "" if etk_kbs else f" ({_named(td_kbs)})"
+        holds.append(Hold(f"выпуски ТД ({len(td_kbs)})", f"выпуски ТД: {len(td_kbs)}{kbs}", _PROJECT_STEP))
+    return holds
 
 
 def project_refusal(project: str, holds: Sequence[Hold]) -> str:
     """Отказ «Удалить проект…» целиком: им отвечает сервер, и его же слово в слово показывает карточка проекта."""
-    return (f"У проекта {project} {'; '.join(hold.text for hold in holds)} — удалить нельзя. "
-            + " ".join(hold.step for hold in holds if hold.step)).rstrip()
+    steps = dict.fromkeys(hold.step for hold in holds if hold.step)
+    return f"У проекта {project} есть {' и '.join(hold.text for hold in holds)}, их хранят 5\u00a0лет — удалить нельзя. {' '.join(steps)}"

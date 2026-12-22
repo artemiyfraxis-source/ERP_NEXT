@@ -1,5 +1,5 @@
-"""«Удалить проект…»: проект с выданной ЭТК не удаляет никто, черновики уходят как раньше; ревизии ЭТК не удаляет ни один
-путь приложения (ЭТК хранят 5 лет, владелец 26.10.2026)."""
+"""«Удалить проект…»: проект с выданной ЭТК или выпуском ТД не удаляет никто, черновики уходят как раньше; ревизии ЭТК и
+выпуски ТД не удаляет ни один путь приложения (их хранят 5 лет, владелец 26.10.2026)."""
 
 import base64
 import re
@@ -23,13 +23,15 @@ from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.requests.infrastructure import SqlAlchemyUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.card_holds import project_holds, project_refusal
-from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardsUnitOfWork, TechcardRevisionRow
+from app.modules.techcards.infrastructure import (
+    ProjectTechcardRow, SqlAlchemyTechcardRepository, SqlAlchemyTechcardsUnitOfWork, TechcardRevisionRow,
+)
 from app.modules.techcards.project_cards import operation_key
+from app.modules.techcards.td_issues_infrastructure import TdIssueRow
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.shared.clock import moscow_now, moscow_today
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, Base, create_schema
-from app.workflows import project_kitset as flow
 from tests.factories import Actor
 from tests.techcards.calc_sheets import FakeSheets, calc_sheets
 
@@ -102,6 +104,21 @@ class Env:
     def revisions(self) -> set[str]:
         return set(self.everything()["techcard_revisions"])
 
+    def td_kits(self) -> set[UUID]:
+        """By id: a new revision annuls the active kit, its row stays."""
+        with self.sessions() as session:
+            return set(session.scalars(select(TdIssueRow.id)))
+
+    def add_td_kit(self, card: dict, status: str) -> None:
+        """A ТД kit of the card as the base has them; from a draft ETK (revision 0) — as before 10.12.2026."""
+        with self.sessions() as session:
+            session.add(TdIssueRow(
+                id=uuid4(), version=1, project_card_id=UUID(card["id"]), change_no=0, sequence_no=77, org_code="ФРАК",
+                method_code="85", litera="", status=status, etk_revision=card["revision"], snapshot={"revision": card["revision"]},
+                signatories={}, notice_no="", reason="", created_at=NOW, created_by="Технолог", workshop="", site="",
+            ))
+            session.commit()
+
     def count(self, model) -> int:
         with self.sessions() as session:
             return session.scalar(select(func.count()).select_from(model))
@@ -137,19 +154,41 @@ def test_a_project_with_an_issued_etk_is_refused_for_every_level_and_nothing_cha
 def test_the_card_says_beforehand_what_the_delete_answers_word_for_word(env):
     env.issued("КБ1")
     env.issued("КБ2")
+    with env.sessions() as session:  # the kits the issue opened: one approved, one annulled — both are issued documents
+        first, second = session.scalars(select(TdIssueRow).order_by(TdIssueRow.sequence_no))
+        first.status, second.status = "active", "annulled"
+        session.commit()
 
     card = env.client.get(URL).json()
 
-    assert card["delete_holds"] == ["выданные ЭТК (2)"]
-    assert "2 (КБ1, КБ2)" in card["delete_refusal"]
+    assert card["delete_holds"] == ["выданные ЭТК (2)", "выпуски ТД (2)"]
+    assert card["delete_refusal"].startswith(
+        "У проекта 708К.4 есть выданные ЭТК: 2 (КБ1, КБ2) и выпуски ТД: 2, их хранят 5\u00a0лет — удалить нельзя. Вместо удаления ")
+    assert card["delete_refusal"].count("Вместо удаления") == 1
     assert env.client.delete(URL).json()["detail"] == card["delete_refusal"]
 
 
 def test_many_kbs_are_named_in_shop_order_and_cut_to_five():
-    [hold] = project_holds(["КБ10", "КБ2", "КБ1", "КБ7", "КБ3", "КБ4", "КБ5"])
+    [hold] = project_holds(["КБ10", "КБ2", "КБ1", "КБ7", "КБ3", "КБ4", "КБ5"], [])
     assert hold.short == "выданные ЭТК (7)"
     assert "7 (КБ1, КБ2, КБ3, КБ4, КБ5 и ещё 2)" in project_refusal(PROJECT, [hold])
-    assert project_holds([]) == []
+    assert project_holds([], []) == []
+
+
+@pytest.mark.parametrize("status", ["signing", "active", "annulled"])
+def test_a_td_kit_of_a_draft_etk_holds_the_project_by_itself(env, status):
+    """Until 10.12.2026 a kit could be approved from a draft ETK: the ETK has no mark of an issue, the kit is a document."""
+    env.add_td_kit(env.draft("КБ1"), status)
+    env.draft("КБ2")
+    before = env.everything()
+
+    card = env.client.get(URL).json()
+    refused = env.client.delete(URL)
+
+    assert card["delete_holds"] == ["выпуски ТД (1)"]
+    assert refused.status_code == 409 and refused.json()["detail"] == card["delete_refusal"]
+    assert card["delete_refusal"].startswith("У проекта 708К.4 есть выпуски ТД: 1 (КБ1), их хранят 5\u00a0лет — удалить нельзя.")
+    assert env.everything() == before
 
 
 @pytest.mark.parametrize("trace", ["status", "issued_at", "revision", "revision_row"])
@@ -217,15 +256,15 @@ def test_an_etk_issued_between_the_check_and_the_delete_stops_the_whole_delete(m
     draft = env.draft("КБ1")
     env.draft("КБ2")
     seen = {}
-    check = flow.project_holds
+    check = SqlAlchemyTechcardRepository.project_holds
 
-    def check_then_issue(kbs):
-        holds = check(kbs)
+    def check_then_issue(self, project):
+        holds = check(self, project)
         seen["issue"] = env.issue(draft)
         seen["after"] = env.everything()
         return holds
 
-    monkeypatch.setattr(flow, "project_holds", check_then_issue)
+    monkeypatch.setattr(SqlAlchemyTechcardRepository, "project_holds", check_then_issue)
     refused = env.client.delete(URL)
 
     assert seen["issue"].status_code == 200
@@ -235,9 +274,10 @@ def test_an_etk_issued_between_the_check_and_the_delete_stops_the_whole_delete(m
     env.engine.dispose()
 
 
-def test_the_repository_itself_does_not_delete_an_issued_card_even_without_foreign_keys(env):
+@pytest.mark.parametrize("document", ["etk", "td"])
+def test_the_repository_itself_does_not_delete_an_issued_card_even_without_foreign_keys(env, document):
     """Called past the check — a script, a caller written later; a local SQLite base has no foreign keys switched on."""
-    env.issued("КБ1")
+    env.issued("КБ1") if document == "etk" else env.add_td_kit(env.draft("КБ1"), "annulled")
     env.draft("КБ2")
     with env.engine.connect() as connection:
         connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
@@ -259,6 +299,7 @@ def test_a_project_with_drafts_only_is_deleted_as_before(env, level):
     sketch = env.client.put(f"{CARDS}/{draft['id']}/sketches/{key}", json={
         "file_name": "эскиз.png", "content_type": "image/png", "content_base64": PNG})
     assert sketch.status_code == 200, sketch.text
+    env.add_td_kit(draft, "draft")
     env.client.post(f"{URL}/techcards/КБ2", json={})  # opened in the generator, never built
     env.act_as(level)
     card = env.client.get(URL).json()
@@ -268,10 +309,10 @@ def test_a_project_with_drafts_only_is_deleted_as_before(env, level):
 
     assert deleted.status_code == 200, deleted.text
     res = deleted.json()["res"]
-    assert res["cards"] == {"cards": 2, "revisions": 0, "td_issues": 0}
+    assert res["cards"] == {"cards": 2, "revisions": 0, "td_issues": 1}
     assert (res["project"], res["deleted"], res["erp"], res["gp"]) == (PROJECT, 3, {"Проекты": 1}, {"deleted": 2, "kept": 0})
     left = env.everything()
-    assert not any(left[name] for name in ("techcard_kitsets", "techcard_projects", "techcard_operation_sketches"))
+    assert not any(left[name] for name in ("techcard_kitsets", "techcard_projects", "techcard_operation_sketches", "td_issues"))
     with env.sessions() as session:
         [row] = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "techcards.kitset_deleted"))
     assert row.details == {"project": PROJECT, "lines": "3", "cards": "2"}
@@ -310,13 +351,14 @@ def test_removing_a_sketch_of_an_issued_etk_adds_a_revision_and_takes_none(env):
 
 def test_no_delete_route_of_the_techcards_takes_a_revision(env):
     """Every DELETE route under /api/techcards — one added later too — called by the superadministrator on a project with
-    an issued ETK: whatever it answers, the revisions that were there are still there."""
+    an issued ETK: whatever it answers, the revisions and the ТД kits that were there are still there."""
     card = env.issued()
     document = env.client.post(f"{URL}/documents", json={
         "index": "КБ1", "file_name": "Чертёж.pdf", "content_b64": base64.b64encode(b"%PDF-1.4 test").decode()}).json()["res"]
     known = {"card_id": card["id"], "project": PROJECT, "index": "КБ1", "document_id": document["id"],
              "operation_key": operation_key(card["document"]["operations"][0])}
-    before = env.revisions()
+    before, kits = env.revisions(), env.td_kits()
+    assert before and kits
     called = {}
     for route, methods in app.openapi()["paths"].items():
         if "delete" not in methods or not route.startswith("/api/techcards"):
@@ -326,20 +368,29 @@ def test_no_delete_route_of_the_techcards_takes_a_revision(env):
                                     json={"version": env.client.get(f"{CARDS}/{card['id']}").json()["version"]})
         called[route] = answer.status_code
         assert answer.status_code < 500, f"{route} did not run ({answer.text}) — wire what it needs in FACTORIES"
-        assert env.revisions() >= before, route
+        assert env.revisions() >= before and env.td_kits() >= kits, route
     assert called["/api/techcards/kitsets/{project}"] == 409
     assert called["/api/techcards/projects/{card_id}"] == called["/api/techcards/projects/{card_id}/etk"] == 422
     assert len(called) >= 10  # the routes were found at all
 
 
-def test_no_code_deletes_revision_rows_and_the_database_refuses_to_drop_their_card():
-    """Mass deletes go past the routes: no script, workflow or repository has a DELETE of the revisions; a card with
-    revisions cannot be dropped from under them (FK RESTRICT). Migrations are history and are not read here."""
+def test_no_code_deletes_the_documents_and_the_database_refuses_to_drop_their_card():
+    """Mass deletes go past the routes. No script, workflow or repository deletes revision rows or a ТД kit past its
+    draft; whole tables are emptied in one place only, and it refuses a server that has the documents
+    (test_card_delete_postgres.py). A card cannot be dropped from under them (FK RESTRICT). Migrations are not read."""
     root = Path(__file__).parents[3]
-    pattern = re.compile(r"delete\(\s*TechcardRevisionRow|(?:DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?)\s+techcard_revisions", re.IGNORECASE)
-    files = [path for folder in ("backend/app", "scripts", "deploy") for path in (root / folder).rglob("*")
-             if path.suffix in {".py", ".sh", ".sql", ".ps1"}]
+    files = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8", errors="replace")
+             for folder in ("backend/app", "scripts", "deploy") for path in (root / folder).rglob("*")
+             if path.suffix in {".py", ".sh", ".sql", ".ps1", ".mjs"}}
     assert len(files) > 300
-    assert [str(path.relative_to(root)) for path in files if pattern.search(path.read_text(encoding="utf-8", errors="replace"))] == []
-    [key] = TechcardRevisionRow.__table__.c.project_card_id.foreign_keys
-    assert (key.target_fullname, key.ondelete) == ("techcard_projects.id", "RESTRICT")
+
+    def with_(pattern: str) -> list[str]:
+        return [name for name, source in files.items() if re.search(pattern, source)]
+
+    assert with_(r"""delete\(\s*TechcardRevisionRow|(?i:delete\s+from)\s+["']?(?:techcard_revisions|td_issues)\b""") == []
+    # The names may come from a variable: every whole-table statement counts, whatever it is applied to.
+    assert with_(r"\bTRUNCATE\b|\.drop_all\(|(?i:\bdrop\s+table\b)|(?i:delete\s+from)\s+[\"']?\{") == ["scripts/sqlite_to_postgres.py"]
+    assert with_(r"delete\(\s*TdIssueRow") == ["backend/app/modules/techcards/infrastructure.py"]  # drafts, tested above
+    for documents in (TechcardRevisionRow, TdIssueRow):
+        [key] = documents.__table__.c.project_card_id.foreign_keys
+        assert (key.target_fullname, key.ondelete) == ("techcard_projects.id", "RESTRICT")

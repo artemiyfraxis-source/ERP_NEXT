@@ -97,15 +97,25 @@ class TechcardRevisionRow(Base):
     diff: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
-def _ever_issued():
-    """SQL: the card's ETK was issued at least once (`application.was_issued`) or has a revision row. Such a card is
-    never deleted, nor is its project."""
+def _etk_issued():
+    """SQL: the card's ETK was issued at least once — the status, the issue date, the revision number or a revision row."""
     return or_(
         ProjectTechcardRow.status == TechcardStatus.ISSUED.value,
         ProjectTechcardRow.issued_at.is_not(None),
         ProjectTechcardRow.revision > 0,
         exists().where(TechcardRevisionRow.project_card_id == ProjectTechcardRow.id).correlate(ProjectTechcardRow),
     )
+
+
+def _td_of_card():
+    """SQL: the card's ТД kits past their draft — on signing, active or annulled: issued documents with a history. The
+    ETK's own marks do not cover them: until 10.12.2026 a kit could be approved from a draft ETK (revision 0)."""
+    return TdIssueRow.project_card_id == ProjectTechcardRow.id, TdIssueRow.status != "draft"
+
+
+def _ever_issued():
+    """SQL: the card has an issued document, its ETK or a ТД kit. Such a card is never deleted, nor is its project."""
+    return or_(_etk_issued(), exists().where(*_td_of_card()).correlate(ProjectTechcardRow))
 
 
 class RefreshRequestRow(Base):
@@ -360,31 +370,35 @@ class SqlAlchemyTechcardRepository:
             )
         )
 
-    def _project_values(self, project: str, column, *conditions) -> list:
-        """One column of the project's cards, by the project key like `for_project`, without their documents."""
+    def _project_rows(self, project: str, *columns, where=()) -> list:
+        """These columns of the project's cards, by the project key like `for_project`, without their documents."""
         key = normalize_project_number(project)
         rows = self.session.execute(
-            select(ProjectTechcardRow.project, column)
-            .where(or_(ProjectTechcardRow.project_key == key, ProjectTechcardRow.project_key.is_(None)), *conditions)
+            select(ProjectTechcardRow.project, *columns)
+            .where(or_(ProjectTechcardRow.project_key == key, ProjectTechcardRow.project_key.is_(None)), *where)
         )
-        return [value for name, value in rows if normalize_project_number(name) == key]
+        return [tuple(row[1:]) for row in rows if normalize_project_number(row[0]) == key]
 
-    def issued_items(self, project: str) -> list[str]:
-        """КБ of the project whose ETK was ever issued, one per card. A КБ taken off the order or dropped from the
-        calculation counts too: its issued card is still there."""
-        return self._project_values(project, ProjectTechcardRow.item_index, _ever_issued())
+    def project_holds(self, project: str) -> list[Hold]:
+        """Why the project is not deleted whole: the issued ETKs of its КБ and its ТД kits past their draft, in one
+        statement. A КБ taken off the order or dropped from the calculation counts too: its documents are still there.
+        `delete_kitset` decides by it under the project lock, the project card shows it in advance."""
+        kits = select(func.count()).where(*_td_of_card()).correlate(ProjectTechcardRow).scalar_subquery()
+        rows = self._project_rows(project, ProjectTechcardRow.item_index, _etk_issued(), kits, where=(_ever_issued(),))
+        return card_holds.project_holds(
+            [item for item, etk, _ in rows if etk], [item for item, _, count in rows for _ in range(count)])
 
     def delete_project(self, project: str) -> tuple[int, int]:
-        """«Удалить проект…»: the project's cards that were never issued, with their sketches and draft ТД issues.
-        Return (cards, td_issues). Revisions are not deleted here, nor anywhere in the app. The caller refuses a project
-        with an issued ETK first (`issued_items`); a card issued meanwhile does not match the DELETE, and then nothing of
-        the project is deleted (StaleDataError → 409)."""
+        """«Удалить проект…»: the project's cards without an issued document, with their sketches and draft ТД issues.
+        Return (cards, td_issues). Revisions and ТД kits past their draft are not deleted here, nor anywhere in the app.
+        The caller refuses a project that has them first (`project_holds`); a card issued meanwhile does not match the
+        DELETE, and then nothing of the project is deleted (StaleDataError → 409)."""
         lock_project_run(self.session, project)
-        ids = self._project_values(project, ProjectTechcardRow.id)
+        ids = [card_id for (card_id,) in self._project_rows(project, ProjectTechcardRow.id)]
         if not ids:
             return 0, 0
         td_issues = self.session.execute(
-            delete(TdIssueRow).where(TdIssueRow.project_card_id.in_(ids))
+            delete(TdIssueRow).where(TdIssueRow.project_card_id.in_(ids), TdIssueRow.status == "draft")
         ).rowcount or 0
         self.session.execute(delete(OperationSketchRow).where(OperationSketchRow.project_card_id.in_(ids)))
         cards = self.session.execute(
@@ -392,7 +406,7 @@ class SqlAlchemyTechcardRepository:
             execution_options={"synchronize_session": False},
         ).rowcount or 0
         if cards != len(ids):
-            raise StaleDataError("ЭТК проекта выдали, пока его удаляли")
+            raise StaleDataError("Документы проекта выдали, пока его удаляли")
         return cards, td_issues
 
     def own_holds(self, cards: list[ProjectTechcard]) -> dict[UUID, list[Hold]]:

@@ -71,9 +71,9 @@ describe("KitsetCardView", () => {
   });
 
   /** Отказ сервера: слово в слово то, что карточка получила заранее в `delete_refusal`. */
-  const REFUSAL = "У проекта 713К.4 есть выданные ЭТК: 2 (КБ1, КБ2), их хранят 5 лет — удалить нельзя. Вместо удаления проект закрывают: "
+  const REFUSAL = "У проекта 713К.4 есть выданные ЭТК: 2 (КБ1, КБ2) и выпуски ТД: 3, их хранят 5 лет — удалить нельзя. Вместо удаления проект закрывают: "
     + "этап ▾ → «Отгружено», если заказ выполнен, или «Отменён» — он уходит в «Закрытые».";
-  const held: KitsetCard = { ...card, delete_holds: ["выданные ЭТК (2)"], delete_refusal: REFUSAL };
+  const held: KitsetCard = { ...card, delete_holds: ["выданные ЭТК (2)", "выпуски ТД (3)"], delete_refusal: REFUSAL };
   const openMenu = async () => fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 713К.4" }));
 
   it("a project with issued ЭТК offers no delete: the menu row names what holds it, the window says it in the server's words", async () => {
@@ -83,7 +83,7 @@ describe("KitsetCardView", () => {
     await openMenu();
     expect(screen.queryByRole("menuitem", { name: /Удалить проект/ })).toBeNull();
     const row = screen.getAllByRole("menuitem").at(-1)!;
-    expect(row).toHaveTextContent("Удалить нельзя — держит: выданные ЭТК (2)");
+    expect(row.textContent).toBe("Удалить нельзя — держит: выданные ЭТК (2), выпуски ТД (3)");
     fireEvent.click(row);
     const dialog = await screen.findByRole("dialog", { name: "Проект 713К.4 удалить нельзя" });
     expect(within(dialog).getByText(REFUSAL)).toBeInTheDocument();
@@ -116,7 +116,7 @@ describe("KitsetCardView", () => {
     fireEvent.click(close);
     expect(remove).toHaveBeenCalledTimes(1);
     await openMenu();
-    expect(await screen.findByRole("menuitem", { name: "Удалить нельзя — держит: выданные ЭТК (2)" })).toBeInTheDocument();
+    expect(await screen.findByRole("menuitem", { name: "Удалить нельзя — держит: выданные ЭТК (2), выпуски ТД (3)" })).toBeInTheDocument();
   });
 
   it("a failure that is not a refusal keeps the delete window and its button for another try", async () => {

@@ -136,7 +136,7 @@ from app.modules.shipping.application import (
 from app.modules.shipping.domain import FinishedGood, ProjectAssembly
 from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
-from app.modules.techcards.card_holds import project_holds, project_refusal
+from app.modules.techcards.card_holds import project_refusal
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
 from app.workflows import stage_cascade
@@ -2121,7 +2121,8 @@ def issue_from_kitset(
 
 
 class KitsetHeld(KitsetValidationError):
-    """The project has issued ETKs: nobody deletes it. The text is what the screen shows, word for word."""
+    """The project has issued documents (ETKs, ТД kits): nobody deletes it. The text is what the screen shows, word for
+    word."""
 
 
 def delete_kitset(
@@ -2142,8 +2143,8 @@ def delete_kitset(
     rows. КД stays too, as in
     `tcKitsetDelete`: its register rows (with the files) outlive the card and show up again when the project is
     loaded from the calculation anew.
-    A project with an issued ETK is not deleted at all (`KitsetHeld`, owner's retention rule: techcards are kept five
-    years) — it is closed by its stage instead; nothing is written then."""
+    A project with an issued ETK or a ТД kit past its draft is not deleted at all (`KitsetHeld`, owner's retention rule:
+    techcards and documentation are kept five years) — it is closed by its stage instead; nothing is written then."""
     project = str(project or "").strip()
     if not project:
         raise KitsetValidationError("Не указан номер проекта")
@@ -2154,7 +2155,7 @@ def delete_kitset(
         kitset = uow.kitsets.get(project)
         if kitset is None:
             raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
-        holds = project_holds(uow.techcards.issued_items(kitset.project))
+        holds = uow.techcards.project_holds(kitset.project)
         if holds:
             raise KitsetHeld(project_refusal(kitset.project, holds))
         lines = kitset.lines
