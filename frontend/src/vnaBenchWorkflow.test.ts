@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { benchMainAction, benchTargetKey } from "./vnaBenchWorkflow";
+import { benchMainAction, benchTargetKey, openCheck, otherLinks, retriesChosen, retrySaid, type BenchChosen } from "./vnaBenchWorkflow";
 import type { VnaBenchItem, VnaBenchPlan, VnaBenchState, VnaBenchStep, VnaBenchStepKey, VnaBenchTarget } from "./vnaBenchApi";
 
 const target: VnaBenchTarget = { kind: "instrument", instrument_id: "si35", number: "СИ.035", name: "Переход", serial_number: null };
@@ -112,4 +112,80 @@ it("keys a paired instrument target as si:A+B", () => {
   expect(benchTargetKey(base)).toBe("si:a");
   expect(benchTargetKey({ ...base, pair_with: "b" })).toBe("si:a+b");
   expect(benchTargetKey({ ...base, pair_with: null })).toBe("si:a");
+});
+
+it("«Повторить» belongs to the chosen object only when it is the lost one: pair partner, number, fixtures of a piece", () => {
+  const failure = { text: "", detail: null, name: "потерянное" };
+  const si = { kind: "instrument" as const, instrument_id: "a", number: "", name: "", serial_number: null, pair_with: "b" };
+  const own = { kind: "adhoc" as const, connector_a: "A", connector_b: "B", cable: "C", length_mm: 100, factory_number: "FRX.1" };
+  const piece = { standard_id: "open", fixture_id: undefined, fixtures: [{ instrument_id: "fa", reversed: false }] };
+  const chosen = (target: Parameters<typeof retriesChosen>[1]["target"] = null, capture: Parameters<typeof retriesChosen>[1]["capture"] = null) => ({ target, capture });
+  expect(retriesChosen({ ...failure, target: si }, chosen({ ...si }))).toBe(true);
+  expect(retriesChosen({ ...failure, target: si }, chosen({ ...si, left: [{ instrument_id: "f", reversed: false }] }))).toBe(false);
+  for (const other of [null, { ...si, pair_with: null }, { ...si, pair_with: "c" }, { ...si, instrument_id: "b", pair_with: "a" }, own]) {
+    expect(retriesChosen({ ...failure, target: si }, chosen(other))).toBe(false);
+  }
+  expect(retriesChosen({ ...failure, target: own }, chosen({ ...own }))).toBe(true);
+  expect(retriesChosen({ ...failure, target: own }, chosen({ ...own, factory_number: null }))).toBe(false);
+  // Ответ сервера пишет пустые поля как null, экран — не пишет вовсе.
+  expect(retriesChosen({ ...failure, capture: { ...piece, fixture_id: null as unknown as undefined } }, chosen(null, piece))).toBe(true);
+  for (const other of [null, { ...piece, standard_id: "short" }, { ...piece, fixtures: [{ instrument_id: "fa", reversed: true }] }, { fixture_id: "fa" }]) {
+    expect(retriesChosen({ ...failure, capture: piece }, chosen(null, other))).toBe(false);
+  }
+  expect(retrySaid({ ...failure, capture: piece }, chosen(null, piece))).toEqual({ capture: piece });
+  // Потеряна проверка, а выбрано изделие — это уже не она; у калибровки и у старого ответа сверять нечего.
+  expect([retriesChosen({ ...failure, check_id: "k" }, chosen(si)), retrySaid({ ...failure, check_id: "k" }, chosen(si))]).toEqual([false, { target: si }]);
+  expect([retriesChosen({ ...failure, check_id: "k" }, chosen()), retrySaid({ ...failure, check_id: "k" }, chosen())]).toEqual([true, { check_id: "k" }]);
+  expect([retriesChosen({ text: "", detail: null }, chosen()), retrySaid({ text: "", detail: null }, chosen(si))]).toEqual([true, {}]);
+});
+
+it("«Повторить» measures the lost object through its own adapters: the plan or the choice on the screen must show them", () => {
+  const failure = { text: "", detail: null, name: "потерянное" };
+  const si = { kind: "instrument" as const, instrument_id: "a", number: "", name: "", serial_number: null, pair_with: "b", left: [{ instrument_id: "x", reversed: false }], right: null };
+  const own = { kind: "adhoc" as const, connector_a: "A", connector_b: "B", cable: "C", length_mm: 100, factory_number: "FRX.1", chain1: ["x"], chain2: [] };
+  const piece = { standard_id: "open", fixtures: [{ instrument_id: "fa", reversed: false }] };
+  const chosen = (extra: Partial<BenchChosen> = {}): BenchChosen => ({ target: null, chainToken: null, capture: null, checkId: null, ...extra });
+  const lost = { ...failure, target: si, chain_token: "abc.short" };
+  expect(retriesChosen(lost, chosen({ target: { ...si, right: undefined } }))).toBe(true);   // нет поля и null — «напрямую»
+  for (const other of [null, { ...si, pair_with: null }, { ...si, pair_with: "c" }, { ...si, instrument_id: "b", pair_with: "a" }, own]) {
+    expect(retriesChosen(lost, chosen({ target: other }))).toBe(false);
+  }
+  // Переходы: другой, развёрнутый, на другом порту, ни одного (голый скан номера).
+  for (const links of [{ left: [{ instrument_id: "y", reversed: false }] }, { left: [{ instrument_id: "x", reversed: true }] },
+    { left: null, right: [{ instrument_id: "x", reversed: false }] }, { left: undefined, right: undefined }]) {
+    expect([retriesChosen(lost, chosen({ target: { ...si, ...links } })), otherLinks(lost, chosen({ target: { ...si, ...links } }))]).toEqual([false, true]);
+  }
+  // План на экране называет свои переходы сам: автоподбор взял другой — и без единого нажатия.
+  expect(retriesChosen(lost, chosen({ target: si, chainToken: "abc.другие слова" }))).toBe(true);
+  expect(retriesChosen(lost, chosen({ target: si, chainToken: "def.short" }))).toBe(false);
+  expect(retriesChosen({ ...failure, target: own }, chosen({ target: { ...own } }))).toBe(true);
+  expect(retriesChosen({ ...failure, target: own }, chosen({ target: { ...own, factory_number: null } }))).toBe(false);
+  for (const links of [{ chain1: ["y"] }, { chain1: null, chain2: null }, { chain2: ["x"] }]) {
+    expect(retriesChosen({ ...failure, target: own }, chosen({ target: { ...own, ...links } }))).toBe(false);
+  }
+  // Ответ сервера пишет пустые поля как null, экран — не пишет вовсе.
+  const answered = { ...failure, capture: { ...piece, fixture_id: null as unknown as undefined } };
+  expect(retriesChosen(answered, chosen({ capture: piece }))).toBe(true);
+  for (const other of [null, { ...piece, standard_id: "short" }, { ...piece, fixtures: [{ instrument_id: "fa", reversed: true }] }, { fixture_id: "fa" }]) {
+    expect(retriesChosen(answered, chosen({ capture: other }))).toBe(false);
+  }
+  // Проверка — та, в которой экран сейчас, а не та, что назвал ответ: выбрано изделие — это уже не она.
+  expect(retriesChosen({ ...failure, check_id: "k" }, chosen({ checkId: "k" }))).toBe(true);
+  for (const extra of [{ checkId: "другая" }, { target: si }, { capture: piece }]) expect(retriesChosen({ ...failure, check_id: "k" }, chosen(extra))).toBe(false);
+  // Серверу уходит выбранное, что бы ни было потеряно; у шага без объекта и у старого ответа сверять нечего.
+  expect(retrySaid(lost, chosen({ target: si, chainToken: "abc.short" }))).toEqual({ target: si, chain_token: "abc.short" });
+  expect(retrySaid({ ...failure, check_id: "k" }, chosen({ target: si, checkId: "k" }))).toEqual({ target: si });   // одно из трёх
+  expect(retrySaid({ ...failure, check_id: "k" }, chosen({ checkId: "k" }))).toEqual({ check_id: "k" });
+  expect(retrySaid(answered, chosen({ capture: piece }))).toEqual({ capture: piece });
+  for (const none of [{ text: "", detail: null }, { text: "", detail: null, name: null }]) {
+    expect([retriesChosen(none, chosen({ target: si })), retrySaid(none, chosen({ target: si }))]).toEqual([true, {}]);
+  }
+});
+
+it("the check the screen is in: the last one that has not finished, a lost sweep of its phase included", () => {
+  const check = (id: string, status: "refused" | "pending" | "passed", finished_at: string | null) =>
+    ({ id, version: 1, kind: "weekly" as const, status, phases: [], result_text: null, refusal: null, started_at: "", finished_at });
+  const at = (...checks: ReturnType<typeof check>[]) => openCheck({ checks } as unknown as Parameters<typeof openCheck>[0])?.id ?? null;
+  expect([at(), at(check("a", "passed", "x")), at(check("a", "passed", "x"), check("b", "refused", null)), at(check("b", "pending", null))]).toEqual([null, null, "b", "b"]);
+  expect(openCheck(null)).toBeNull();
 });

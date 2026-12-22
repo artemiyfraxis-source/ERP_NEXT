@@ -26,22 +26,25 @@ import re
 import threading
 from dataclasses import asdict, replace
 from datetime import date, datetime
+from types import SimpleNamespace
 from uuid import UUID
 
 from sqlalchemy import func, select
 
 from app.modules.production import vna_bench as bench
 from app.modules.production.adapter_files import adapter_file_problem
-from app.modules.production.infrastructure import ProductionInstrumentRow
+from app.modules.production.infrastructure import ProductionInstrumentFileRow, ProductionInstrumentRow
 from app.modules.production.instrument_characterization import characterization, series_cap_ghz
 from app.modules.production.instrument_control import control_due, next_control_date
 from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
 from app.modules.production.mating_infrastructure import InstrumentMatingRow, MatingRepository
+from app.modules.production.matings import RESOURCE_WAY
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfRepository
 from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_planner import rf_data_unconfirmed
-from app.modules.production.vna_port_adapters import outer_interface
+from app.modules.production.vna_port_adapters import port_planes
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
+from app.modules.production.vna_sessions import Profile
 from app.shared.clock import MOSCOW, as_utc
 
 from .vna_stand import (MAX_LINKS, SOURCES, Adapter, Face, Link, LinkResult, PortResult, PortSide, combine_port,
@@ -252,10 +255,24 @@ def mate_of(face: Face) -> Face:
     return Face(face.series, body, center)
 
 
+def _f_max_ghz(rf: RfDetails) -> float | None:
+    """The frequency limit of an adapter by its card: the lowest connector f_max and the series cap."""
+    caps = [p.f_max_ghz for p in rf.interfaces if p.f_max_ghz] + (
+        [cap] if (cap := series_cap_ghz(tuple(p.series for p in rf.interfaces))) else [])
+    return min(caps) if caps else None
+
+
+def session_points(snapshot: dict) -> tuple[float, ...]:
+    """The frequencies a session sweeps; () — a snapshot without a profile."""
+    profile = (snapshot or {}).get("profile")
+    return bench.session_grid(Profile.model_validate(profile)) if profile else ()
+
+
 def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz: float | None = None,
-            model: str = "", files: bool = True) -> dict[str, Adapter]:
+            model: str = "", files: bool = True, points=()) -> dict[str, Adapter]:
     """`vna_stand.Adapter` per card id: faces, status, frequency limit (the lowest interface f_max and the series cap)
-    and, with `files`, the characterization file and why it does not hold (`adapter_file_problem`), the periodic
+    and, with `files`, the characterization file and why it does not hold (`adapter_file_problem` on the session's
+    `points`, as its engines ask it), the periodic
     control by the file's day and matings (`ControlDue`) and the mating resource. An id without a card is absent.
     An empty quantity counts as in stock (review #1548): only an explicit 0 or «Не используется» refuses."""
     keys = list(dict.fromkeys(str(i) for i in ids))
@@ -267,62 +284,70 @@ def records(uow, ids, *, permanent: set[str], today: date | None = None, top_hz:
     registry = RfRepository(uow.session)
     latest = {str(i): f for i, f in registry.latest_characterization_file_ids(uuids)} if files else {}
     matings = MatingRepository(uow.session)
+    by_id = {card.id: card for card in cards.values()}
+    details = {card_id: registry.get(card_id) or RfDetails() for card_id in by_id}
+    usage = matings.usage(list(by_id), by_id, details) if files and today is not None else {}
     out = {}
     for key, card in cards.items():
-        rf = registry.get(card.id) or RfDetails()
-        caps = [p.f_max_ghz for p in rf.interfaces if p.f_max_ghz] + (
-            [cap] if (cap := series_cap_ghz(tuple(p.series for p in rf.interfaces))) else [])
+        rf = details[card.id]
         values = dict(instrument_id=key, number=card.inventory_number, faces=tuple(face_of(p) for p in rf.interfaces),
                       name=card.name, status=str(getattr(card.status, "value", card.status)), quantity=1 if card.quantity is None else card.quantity,
-                      role=rf.role, permanent=key in permanent, f_max_ghz=min(caps) if caps else None,
+                      role=rf.role, permanent=key in permanent, f_max_ghz=_f_max_ghz(rf),
                       rf_unconfirmed=rf_data_unconfirmed(rf))
         if files and today is not None:
             file_id = latest.get(key)
             if file_id is not None:
                 values.update(has_file=True, file_problem=adapter_file_problem(uow, card, rf, file_id, today, top_hz,
-                                                                               model or bench.VNA_MODEL))
+                                                                               model or bench.VNA_MODEL, points))
                 measured = characterization(uow.instrument_files.get(card.id, file_id))
                 if measured is not None:
                     due = control_due(measured.measured_on, matings.matings_since(card.id, measured.measured_on), today)
                     values.update(control_due=next_control_date(measured.measured_on), control_reason=due.reason)
-            counter = matings.snapshot(card.id)
-            if counter.get("resource"):
-                values.update(resource_limit=counter["resource"],
-                              resource_used=max((end["total"] for end in counter["ends"]), default=0))
+            used, resource = usage[card.id]
+            if resource:
+                values.update(resource_limit=resource, resource_used=used)
         out[key] = Adapter(**values)
     return out
 
 
-def plane_for(uow, snapshot: dict, vna_id, kind: str) -> list[tuple[Face | None, str]]:
-    """THE plane of each port (1, 2) for an item of `kind`, as the engine that judges that item reads it (review #1548
-    r3: the stand never disagrees with that engine) — the permanent port adapter's outer end, else a cable end — and its
-    inventory number; (None, …) when the registry does not describe it.
+_FILE_HEAD = 16 * 1024   # bytes: the comments of a «Замер ВАЦ» file with its day and the first points
 
-    «assembly» (КБ): the КБ planner's rule — the cable end that does NOT mate the VNA port (`vna_id`'s interface of
-    that port); the parity run on a production copy (22.12.2026) confirmed it for the recorded КБ chains: C50SMNM.2 is
-    listed «SMA вилка – N вилка» and `open_session` writes the default end «B», the N end on the VNA.
-    «adhoc» / «instrument» (своя сборка, СИ): exactly the snapshot's `end`, what `_adapter_chain`, `_manual_chain`,
-    `_instrument_fixtures` and `_fixture_suggestion` read today — until those engines are unified (a separate lane)."""
-    registry = RfRepository(uow.session)
-    vna_ports = registry.get(UUID(str(vna_id))).interfaces if vna_id and kind == "assembly" else ()
-    out = []
-    for index, cable in enumerate(((snapshot or {}).get("cables") or ())[:2]):
-        adapter = cable.get("port_adapter")
-        if adapter:
-            outer = outer_interface(registry.get(UUID(adapter["instrument_id"])))
-            out.append((face_of(outer) if outer is not None else None, adapter.get("inventory_number") or ""))
-            continue
-        interfaces = registry.get(UUID(cable["instrument_id"])).interfaces
-        position = 0 if cable.get("end") == "A" else 1
-        if len(interfaces) == 2 and len(vna_ports) > index:
-            on_vna = [mates(face_of(vna_ports[index]), face_of(one)) for one in interfaces]
-            if on_vna.count(True) == 1:
-                position = 1 - on_vna.index(True)
-        out.append((face_of(interfaces[position]) if len(interfaces) > position else None,
-                    cable.get("inventory_number") or f"кабель порта {index + 1}"))
-    while len(out) < 2:
-        out.append((None, ""))
+
+def card_lines(uow, ids) -> dict[str, dict]:
+    """The window's card line «до 11 ГГц · ресурс 88 из 500 · контроль до …» of adapters that are not declared on the stand
+    (the partners of a pair, #1578), under the names of a stand link (`_stand_view`): {card id: {f_max_ghz, resource_used,
+    resource_limit, control_due}}, None where the card has no data. The resource is that of the busier side, as everywhere
+    on the bench: a pair mates both sides of the partner. The day of the measurement is read from the head of the newest
+    file by the rule of `characterization`: a whole file takes 60 ms, and every partner of the list is asked."""
+    uuids = [UUID(str(i)) for i in ids]
+    details = RfRepository(uow.session).list()
+    out = {}
+    for card_id, (used, limit) in MatingRepository(uow.session).usage(uuids, details=details).items():
+        out[str(card_id)] = dict(f_max_ghz=_f_max_ghz(details.get(card_id, RfDetails())),
+                                 resource_used=used if limit else None, resource_limit=limit or None, control_due=None)
+    file = ProductionInstrumentFileRow
+    latest = [file_id for _, file_id in RfRepository(uow.session).latest_characterization_file_ids(uuids)]
+    for card_id, name, uploaded_at, head in uow.session.execute(select(
+            file.instrument_id, file.file_name, file.uploaded_at,
+            func.substr(file.content, 1, _FILE_HEAD, type_=file.content.type)).where(file.id.in_(latest))) if latest else ():
+        whole_lines = head if len(head) < _FILE_HEAD else head[:head.rfind(b"\n") + 1]
+        measured = characterization(SimpleNamespace(file_name=name, content=whole_lines, uploaded_at=uploaded_at,
+                                                    uploaded_by_name=""))
+        if measured is not None and (due := next_control_date(measured.measured_on)) is not None:
+            out[str(card_id)]["control_due"] = due.isoformat()
     return out
+
+
+def plane_for(uow, snapshot: dict, vna_id) -> list[tuple[Face | None, str]]:
+    """The calibration plane of ports 1 and 2 as the stand sees it — its face and the inventory number of its card; the very
+    plane every engine starts a chain from (`vna_port_adapters.port_planes`), so the stand never disagrees with the engine
+    that judges the item (review #1548 r3). (None, …) when the registry does not describe it."""
+    registry = RfRepository(uow.session)
+    planes = port_planes(((snapshot or {}).get("cables") or ())[:2],
+                         registry.get(UUID(str(vna_id))).interfaces if vna_id else (), lambda key: registry.get(UUID(key)))
+    out = [(face_of(plane.interface) if plane.interface is not None else None, plane.number or f"кабель порта {port}")
+           for port, plane in enumerate(planes, start=1)]
+    return out + [(None, "")] * (2 - len(out))
 
 
 def _context(row, now: datetime | None) -> tuple[date, float, str]:
@@ -364,7 +389,7 @@ def judge_port(side: PortSide, adapters: dict[str, Adapter], top_hz: float, toda
     return replace(result, links=links)
 
 
-def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float, kind: str
+def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float
             ) -> tuple[dict[int, PortResult], dict[str, Adapter]]:
     """Per port with SELECTABLE declared links (confirmed — `selectable_links`): `vna_stand.combine_port` from its plane
     to the item face (`items[0]` side А → port 1, `items[1]` side Б → port 2), and the registry records it judged. A port
@@ -374,9 +399,9 @@ def combine(uow, row, items: list[Face | None], *, today: date, top_hz: float, k
         return {}, {}
     ids = [one.instrument_id for links in declared.values() for one in links]
     adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top_hz,
-                       model=(row.snapshot or {}).get("vna_model") or bench.VNA_MODEL)
+                       model=(row.snapshot or {}).get("vna_model") or bench.VNA_MODEL, points=session_points(row.snapshot))
     out = {}
-    for port, (plane, name) in enumerate(plane_for(uow, row.snapshot, row.instrument_id, kind), start=1):
+    for port, (plane, name) in enumerate(plane_for(uow, row.snapshot, row.instrument_id), start=1):
         item = items[port - 1] if len(items) >= port else None
         if not declared[port] or plane is None or item is None:
             continue
@@ -401,7 +426,7 @@ def kept(result: PortResult | None, adapters: dict[str, Adapter]) -> list[LinkRe
 
 def kept_ids(uow, row, items: list[Face | None], *, today: date, top_hz: float) -> dict[str, list[str]]:
     """{"left": ids, "right": ids} — the fitting declared links per side, for `_adapter_chain(declared=…)`."""
-    results, adapters = combine(uow, row, items, today=today, top_hz=top_hz, kind="adhoc")
+    results, adapters = combine(uow, row, items, today=today, top_hz=top_hz)
     out = {}
     for port, side in ((1, "left"), (2, "right")):
         if links := kept(results.get(port), adapters):
@@ -413,7 +438,7 @@ def reaching(uow, row, items: list[Face | None], *, today: date, top_hz: float) 
     """СИ (`_fixture_suggestion`): per side the declared links when ALL of them fit (each with a characterization file
     that holds, as the measured fixtures of main) and the last one mates the item face — [{instrument_id, reversed}] as
     a fixture chain; a side whose declared links do not reach the item is absent."""
-    results, adapters = combine(uow, row, items, today=today, top_hz=top_hz, kind="instrument")
+    results, adapters = combine(uow, row, items, today=today, top_hz=top_hz)
     declared = selectable_links(row.snapshot)
     out = {}
     for port, side in ((1, "left"), (2, "right")):
@@ -432,34 +457,28 @@ NOT_USED_LINE = "стенд не используется для замера: {
 NOWHERE = Face("—", "—")   # an item face nothing mates: judges the declared links alone, proposes nothing
 
 
-def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: float) -> dict[int, str | None]:
+def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: float,
+               now: datetime) -> dict[int, str | None]:
     """Per port the plain line for the screen when its declared links will not steer the measurement (review #1548):
     links «из прошлого раза» not confirmed, or a link refused by the registry, the frequency, the resource, the control,
-    mating from the plane, or its file. None — the declared links are used (or there are none).
-    Mating is judged only in a КБ session, from the КБ planner's plane: with no item chosen (an «ОТК — переход» session)
-    the engine that will judge is unknown, so the line names nothing an engine could contradict (review #1548 r3)."""
+    mating from the plane, or its file. None — the declared links are used (or there are none). In a КБ session the line
+    says what the КБ engine will do (`_assembly_line`). With no item chosen the links are judged from the plane alone, the
+    same for every engine."""
     stored = stored_links(row.snapshot)
     lines: dict[int, str | None] = {}
     assembly = (row.snapshot or {}).get("assembly")
-    kind = "assembly" if assembly else None
-    by_kb = plane_for(uow, row.snapshot, row.instrument_id, "assembly")
-    by_end = plane_for(uow, row.snapshot, row.instrument_id, "adhoc")
-    for port in (1, 2):
-        plane, name = by_kb[port - 1]
+    for port, (plane, name) in enumerate(plane_for(uow, row.snapshot, row.instrument_id), start=1):
         links = stored[port]
         if not links:
             lines[port] = None
             continue
         if unconfirmed(links):
-            lines[port] = NOT_USED_LINE.format("переходы из прошлого раза не подтверждены")
-            continue
-        if kind is None and by_kb[port - 1][0] != by_end[port - 1][0]:
-            # No item chosen and the КБ and СИ / своя сборка planes differ: nothing an engine could contradict.
-            parts = _reasons_without_fit(row, links, adapters, top_hz, today, port)
-            lines[port] = NOT_USED_LINE.format("; ".join(parts)) if parts else None
+            lines[port] = _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_LINE.format(
+                "переходы из прошлого раза не подтверждены"))
             continue
         if plane is None:
-            lines[port] = NOT_USED_LINE.format("у порта не описан разъём плоскости калибровки в реестре СИ")
+            lines[port] = _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_LINE.format(
+                "у порта не описан разъём плоскости калибровки в реестре СИ"))
             continue
         other = {one.instrument_id: 3 - port for one in stored[3 - port]}
         side = PortSide(port=port, plane=plane, item=NOWHERE, declared=links, plane_name=name)
@@ -472,17 +491,62 @@ def port_lines(uow, row, adapters: dict[str, Adapter], *, today: date, top_hz: f
             reasons = list(one.reasons) + ([why] if adapter is not None and (why := _file_reason(adapter)) else [])
             if reasons:
                 parts.append(f"{one.number}: {'; '.join(reasons)}")
-        if parts:
-            lines[port] = NOT_USED_LINE.format("; ".join(parts))
-        elif assembly:
-            why = _assembly_outcome(assembly, links, adapters, port)
-            lines[port] = NOT_USED_FOR_ITEM.format(why) if why else None
-        else:
-            lines[port] = None
+        lines[port] = (_assembly_line(uow, row, assembly, links, adapters, port, "; ".join(parts), now) if assembly
+                       else NOT_USED_LINE.format("; ".join(parts)) if parts else None)
     return lines
 
 
 NOT_USED_FOR_ITEM = "стенд не используется для этого изделия: {}, замер — через переходы плана"
+PLAN_STOPS = "{}; по плану {} — замер не начнётся"   # neither the declared links nor the plan's own ones can be used
+SWEEP_REFUSED = "замер не начнётся: {}"
+# The quick way out, in the line of the stand and in the refusal of the plan alike.
+ANOTHER_OF_THE_KIND = "поставьте другой переход того же вида"
+ANOTHER_SESSION = "нужен новый сеанс: цепочка из нескольких переходов в этом сеансе не меняется"
+UNCORRECTED = "замер — без поправки на переход {}"   # СТО п. 12.5.4: such an adapter widens U, it does not stop the КБ
+
+
+def _assembly_line(uow, row, assembly: dict, links, adapters: dict[str, Adapter], port: int, reasons: str,
+                   now: datetime) -> str | None:
+    """The line of a port in a КБ session — what the КБ engine does with it, never the stand's own opinion (22.12.2026: it
+    said «программа подберёт сама» of the plan's own adapter with an overdue file, which the КБ was then measured through
+    uncorrected). The very links of the plan are connected as they are: the next sweep is refused by them (the mating
+    resource, a contribution nothing bounds), goes without their correction, or corrects them. Other links are used when
+    `assembly_wanted` puts one in place of the plan's; otherwise the plan keeps its own — said so only while they work."""
+    planned = _planned(assembly, port)
+    if [one.instrument_id for one in links] == [a["instrument_id"] for a in planned]:
+        refused, uncorrected = _plan_verdict(uow, row, assembly, port, now)
+        if refused:
+            return f"{SWEEP_REFUSED.format(refused)} — {ANOTHER_OF_THE_KIND if len(planned) == 1 else ANOTHER_SESSION}"
+        return UNCORRECTED.format("; ".join(uncorrected)) if uncorrected else None
+    if reasons:
+        return _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_LINE.format(reasons))
+    why = _assembly_outcome(assembly, links, adapters, port)
+    return _unless_plan_stops(uow, row, assembly, port, now, NOT_USED_FOR_ITEM.format(why)) if why else None
+
+
+def _unless_plan_stops(uow, row, assembly: dict | None, port: int, now: datetime, line: str) -> str:
+    """`line` says the measurement goes on without the declared links («…, программа подберёт сама»). In a КБ session that
+    holds only while the plan's own links of the port work; when the next sweep is refused by them, the line ends with
+    that instead."""
+    refused = _plan_verdict(uow, row, assembly, port, now)[0] if assembly else ""
+    return PLAN_STOPS.format(line.rsplit(", ", 1)[0], refused) if refused else line
+
+
+def _planned(assembly: dict, port: int) -> list[dict]:
+    side = "left" if port == 1 else "right"
+    return sorted((a for a in assembly.get("adapters") or () if a["side"] == side), key=lambda a: a["order"])
+
+
+def _plan_verdict(uow, row, assembly: dict, port: int, now: datetime) -> tuple[str, list[str]]:
+    """The КБ engine itself (`vna_bench_api._revalidate_adapters`, run before every sweep) on the plan's own links of one
+    port: (its refusal or '', the links it leaves uncorrected — «СИ.020: <причина>»)."""
+    from .vna_bench_api import Refusal, _revalidate_adapters   # the engine imports this module
+
+    try:
+        judged = _revalidate_adapters(uow, row, {**assembly, "adapters": _planned(assembly, port)}, now)
+    except Refusal as refusal:   # what brings the adapter back is for its card; the line says what to do at the stand
+        return refusal.message.removesuffix(f" — {RESOURCE_WAY}"), []
+    return "", [f"{a['inventory_number']}: {a['reason']}" for a in judged["adapters"] if not a["correction"]]
 
 
 def _kind(adapter: Adapter | None):
@@ -493,8 +557,7 @@ def _kind(adapter: Adapter | None):
 def _assembly_outcome(assembly: dict, links, adapters: dict[str, Adapter], port: int) -> str:
     """Review #1548 r4: the КБ plan takes a declared chain only as `assembly_wanted` does — the very planned chain, or
     ONE link of the same kind in place of the plan's one adapter. Otherwise why not, in words ('' — it is taken)."""
-    side, letter = ("left", "А") if port == 1 else ("right", "Б")
-    planned = sorted((a for a in assembly.get("adapters") or () if a["side"] == side), key=lambda a: a["order"])
+    letter, planned = "А" if port == 1 else "Б", _planned(assembly, port)
     declared = [one.instrument_id for one in links]
     if declared == [a["instrument_id"] for a in planned]:
         return ""
@@ -510,33 +573,6 @@ def _assembly_outcome(assembly: dict, links, adapters: dict[str, Adapter], port:
             "из нескольких переходов не заменяются")
 
 
-def _reasons_without_fit(row, links, adapters: dict[str, Adapter], top_hz: float, today: date,
-                         port: int) -> list[str]:
-    """«ОТК — переход» session, no item: per link only what no engine contradicts — the registry, the resource, the
-    control, the file (and the frequency when a top is known); never mating."""
-    stored = stored_links(row.snapshot)
-    sides = [PortSide(port=p, plane=None, item=None, declared=stored[p]) for p in (1, 2)]
-    registry = {}
-    for refusal in validate_declared(sides, list(adapters.values())):
-        if refusal.port == port and refusal.index is not None:
-            registry.setdefault(refusal.index, []).append(refusal.reason)
-    parts = []
-    for index, one in enumerate(links):
-        adapter = adapters.get(one.instrument_id)
-        if adapter is None:
-            parts.append("переход не найден в реестре СИ")
-            continue
-        status = link_status(adapter, top_hz, today)
-        reasons = [r.split(": ", 1)[-1] for r in registry.get(index, [])]
-        reasons += [status.frequency_text] if not status.frequency_ok else []
-        reasons += [status.resource_text] if status.resource_left == 0 else []
-        reasons += [status.control_text] if status.control_overdue else []
-        reasons += [why] if (why := _file_reason(adapter)) else []
-        if reasons:
-            parts.append(f"{adapter.number}: {'; '.join(reasons)}")
-    return parts
-
-
 def assembly_items(uow, row, assembly: dict) -> list[Face | None]:
     """The КБ faces per side, read from its planned chain: the mate of the last planned adapter's outer end, or of the
     plane when the side has none (the КБ plan holds the faces as labels, not the connector articles — spike T4b)."""
@@ -545,7 +581,7 @@ def assembly_items(uow, row, assembly: dict) -> list[Face | None]:
     for port, side in ((1, "left"), (2, "right")):
         chain = sorted((a for a in assembly.get("adapters") or () if a["side"] == side), key=lambda a: a["order"])
         if not chain:
-            plane = plane_for(uow, row.snapshot, row.instrument_id, "assembly")[port - 1][0]
+            plane = plane_for(uow, row.snapshot, row.instrument_id)[port - 1][0]
             out.append(mate_of(plane) if plane is not None else None)
             continue
         interfaces = registry.get(UUID(chain[-1]["instrument_id"])).interfaces
@@ -563,12 +599,13 @@ def assembly_wanted(uow, row, assembly: dict, now) -> dict[str, str]:
     (nothing changes, and the session's old `/ports` choice does not override the stand). Other sides are absent."""
     today, _, _ = _context(row, now)
     top = float(assembly["band_mhz"][1]) * 1e6
-    results, adapters = combine(uow, row, assembly_items(uow, row, assembly), today=today, top_hz=top, kind="assembly")
+    results, adapters = combine(uow, row, assembly_items(uow, row, assembly), today=today, top_hz=top)
+    declared = selectable_links(row.snapshot)
     out: dict[str, str | None] = {}
     for port, side in ((1, "left"), (2, "right")):
         planned = [a for a in assembly.get("adapters") or () if a["side"] == side]
         links = kept(results.get(port), adapters)
-        if len(planned) == 1 and len(links) == 1:
+        if len(planned) == 1 and len(links) == 1 == len(declared[port]):   # a longer chain with one unfit link is not it
             out[side] = links[0].instrument_id if links[0].instrument_id != planned[0]["instrument_id"] else None
     return out
 
@@ -629,15 +666,17 @@ def _state_key(uow, row, ids: list[str], today: date, top: float) -> tuple:
     command and declaration bumps it — matings of the bench too), the day, the band top, and per declared card and per
     card the plane is read from (cables, permanent adapters, the VNA) its row version, RF row version, a fingerprint of
     its mating ledger (manual entries and corrections are posted without any version, review #1548 r2) and of its
-    concessions; plus each declared card's newest characterization file. Two statements."""
+    concessions; plus the newest characterization file of each declared card and of the plan's own. Two statements."""
     if not ids:   # nothing declared: no statement at all
         return (str(row.id), row.version, today, top)
     uuids = [UUID(i) for i in dict.fromkeys(ids)]
     snapshot = row.snapshot or {}
     around = {UUID(str(row.instrument_id))} | {UUID(c["instrument_id"]) for c in snapshot.get("cables") or ()} | {
         UUID(c["port_adapter"]["instrument_id"]) for c in snapshot.get("cables") or () if c.get("port_adapter")}
-    # The plan's own adapters too: the КБ line compares their faces (`_kind`); an edit of their RF row moves the key.
-    around |= {UUID(str(a["instrument_id"])) for a in (snapshot.get("assembly") or {}).get("adapters") or ()}
+    # The plan's own adapters too: the КБ line compares their faces (`_kind`) and judges them as the next sweep will
+    # (`_plan_verdict`); an edit of their RF row, a mating or a new file moves the key.
+    planned = {UUID(str(a["instrument_id"])) for a in (snapshot.get("assembly") or {}).get("adapters") or ()}
+    around |= planned
     keyed = set(uuids) | around   # review #1548 r3: the ledgers of these cards only, never the whole tables
     mating = (select(InstrumentMatingRow.instrument_id.label("key"), func.count().label("n"),
                      func.sum(InstrumentMatingRow.delta).label("total"), func.max(InstrumentMatingRow.created_at).label("last"))
@@ -655,7 +694,8 @@ def _state_key(uow, row, ids: list[str], today: date, top: float) -> tuple:
         .outerjoin(mating, mating.c.key == ProductionInstrumentRow.id)
         .outerjoin(concession, concession.c.key == ProductionInstrumentRow.id)
         .where(ProductionInstrumentRow.id.in_(keyed)))))
-    files = tuple(sorted((str(i), str(f)) for i, f in RfRepository(uow.session).latest_characterization_file_ids(uuids)))
+    files = tuple(sorted((str(i), str(f)) for i, f in RfRepository(uow.session).latest_characterization_file_ids(
+        list(dict.fromkeys([*uuids, *planned])))))
     return (str(row.id), row.version, today, top, cards, files)
 
 
@@ -681,7 +721,7 @@ def stand_state(uow, row, now: datetime) -> dict:
         cached = _STATE_CACHE.get(key)
     if cached is not None:
         return cached
-    view = _stand_view(uow, row, stand, ids, today, top, model)
+    view = _stand_view(uow, row, stand, ids, today, top, model, now)
     if view["problem"] is None:   # a view that could not read its files is never kept
         with _STATE_LOCK:
             while len(_STATE_CACHE) >= _STATE_CACHE_SIZE:
@@ -690,15 +730,18 @@ def stand_state(uow, row, now: datetime) -> dict:
     return view
 
 
-def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, model: str) -> dict:
+def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, model: str, now: datetime) -> dict:
     from .vna_bench_api import _face, _face_text, _ident   # the screen's own texts (avoids a circular import)
 
     problem = None
     planned = [a["instrument_id"] for a in ((row.snapshot or {}).get("assembly") or {}).get("adapters") or ()]
     try:
-        adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top or None, model=model)
+        adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), today=today, top_hz=top or None, model=model,
+                           points=session_points(row.snapshot) if ids and top else ())
         adapters = {**records(uow, [i for i in planned if i not in adapters], permanent=permanent_ids(row.snapshot),
                               files=False), **adapters}
+        lines = (port_lines(uow, row, adapters, today=today, top_hz=top, now=now) if stand["stored"]
+                 else {1: None, 2: None})
     except Exception:   # noqa: BLE001 — the 2 s poll never breaks; the screen says what was not read, the log says why
         LOG.exception("ВАЦ: файлы снятия переходов стенда сеанса %s не прочитаны", row.id)
         adapters = records(uow, ids, permanent=permanent_ids(row.snapshot), files=False)
@@ -708,7 +751,6 @@ def _stand_view(uow, row, stand: dict, ids: list[str], today: date, top: float, 
     for refusal in validate_declared(sides, list(adapters.values())):
         if refusal.index is not None:
             problems.setdefault((refusal.port, refusal.index), []).append(refusal.reason)
-    lines = port_lines(uow, row, adapters, today=today, top_hz=top) if stand["stored"] else {1: None, 2: None}
     if problem:
         lines = {port: NOT_USED_LINE.format("файлы снятия не прочитаны") if stand["ports"][port] else None
                  for port in (1, 2)}
@@ -745,6 +787,6 @@ PORTS_REFUSED = "Стенд этого сеанса задан окном сте
 
 
 __all__ = ["CARRIED", "KEY", "MODES", "StandReadError", "assembly_items", "assembly_wanted", "carried_stand", "combine",
-           "declare", "face_of", "item_face", "kept", "kept_ids", "mate_of", "reaching", "read_stand", "records",
+           "card_lines", "declare", "face_of", "item_face", "kept", "kept_ids", "mate_of", "reaching", "read_stand", "records",
            "PORTS_REFUSED", "StandRefused", "judge_port", "plane_for", "read_stand_stored", "port_lines", "refusal_problems", "selectable_links", "stand_json", "stand_state", "stored_links",
            "unconfirmed"]

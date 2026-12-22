@@ -100,7 +100,6 @@ NOT_YET_SWITCHED = {
     "/api/production/workload",  # workflows/production_workload_api
     "/api/production/qc/board",  # workflows/qc_items_api
     "/api/production/qc/items/{serial_id}",  # workflows/qc_items_api
-    "/api/production/qc/rework",  # workflows/qc_items_api
     "/api/production/qc/scan",  # workflows/qc_items_api
     "/api/production/qc/tasks/{task_id}",  # workflows/qc_items_api
     "/api/production/qc/tasks/{task_id}/vna-session",  # workflows/qc_items_api
@@ -358,6 +357,7 @@ def seeded_app(engine, resources=None):
             "group_id": str(UUID(int=98)),  # cutting group assign-options of a group that does not exist: 404
             "serial_id": str(UUID(int=97)),  # ОТК defect catalogue of an item that does not exist: 404
             "inventory": "ОБ.404",  # setup-model ETK read of a machine that does not exist: 404
+            "inspection_id": str(UUID(int=94)),  # box-reject pieces of a reject that does not exist: 404
         }
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)

@@ -35,9 +35,10 @@ export function normText(norm: QcTaskCard["norm"]): string {
 /** Что мерить следующим: выбранное изделие, если его ещё надо мерить, иначе первое по номеру. */
 export function nextToMeasure(card: QcTaskCard, selected: string): TaskItem | null {
   // По изделиям — сданное и ещё не решённое без годного замера (после доработки — снова); партией — не мерянное из выборки.
+  // Запишет ли сервер замер, говорит он сам (`can_measure`) — и штуке в коробке после доработки, хотя она не в очереди изделий.
   const needs = (item: TaskItem) => item.in_sample && (card.items_mode
-    ? item.in_qc && (item.state === "waiting" || item.state === "open") && item.vswr?.verdict !== "pass"
-    : !item.vswr && item.state !== "scrapped");
+    ? (item.can_measure ?? item.in_qc) && (item.state === "waiting" || item.state === "open") && (Boolean(item.vswr_gap) || item.vswr?.verdict !== "pass")
+    : (!item.vswr || Boolean(item.vswr_gap)) && item.state !== "scrapped" && item.state !== "rework");
   const chosen = card.items.find((item) => item.serial_id === selected);
   if (chosen && needs(chosen)) return chosen;
   return [...card.items].sort((left, right) => left.position - right.position).find(needs) ?? null;
@@ -181,8 +182,8 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   // Выборка «1 из N»: паспорт изделия вне выборки — по записанному замеру выборки партии (как в прежних «Замерах КСВН»).
   const sampleMeasured = Boolean(card?.items.some((item) => item.in_sample && item.vswr));
   // Паспорт — только принятому ОТК изделию, во всех режимах (владелец 03.12.2026): ни годный замер, ни замер образца его не дают.
-  // Сервер (#1289) отдаёт `passport_available` только принятым; старый ответ — по статусу приёмки.
-  const passportReady = (item: TaskItem) => (item.state === "accepted" || Boolean(item.accepted_by_sample)) && item.passport_available !== false;
+  // Сервер (#1289) отдаёт `passport_available` только принятым; нет признака — нет паспорта, как на стенде и в окне коробки.
+  const passportReady = (item: TaskItem) => (item.state === "accepted" || Boolean(item.accepted_by_sample)) && item.passport_available === true && !item.vswr_gap;
   const otk = card?.otk_control;
   const otkMode = otk && otk.mode !== "all" ? otk : null;
   const batchPassport = card?.batch_passport ?? null;
@@ -229,7 +230,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
           card.etk.revision != null ? `ЭТК ред. ${card.etk.revision}` : "", card.handed_at ? `сдано ${formatMoment(card.handed_at)}` : ""]
           .filter(Boolean).join(" · ")}</p>
         {otkMode?.escalated && <div className="warning-inline" role="alert">
-          Выборка не прошла — сплошной контроль{otkMode.escalation_reason ? `: ${otkMode.escalation_reason}` : ""}</div>}
+          Выборка не прошла — сплошной контроль{otkMode.escalation_reason ? `: ${otkMode.escalation_reason.replace(/^Сплошной контроль: /, "")}` : ""}</div>}
         {(card.can_accept_batch || batchPassport?.available) && <div className="qc-task-batches qc-otk-actions">
           {card.can_accept_batch && canQuality && <button type="button" className="primary small" disabled={accepting} onClick={() => void acceptBatch()}>
             {accepting ? "Принимаю…" : otkMode?.mode === "none" ? `Принять партию без проверки · ${acceptCount} шт` : `Принять по выборке · ${acceptCount} шт`}</button>}
@@ -258,18 +259,19 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 {item.factory_number && <small className="muted">позиция {item.position}</small>}
                 <span>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>
                 {item.auto_accept_note && <small className="tone-warn" title={item.auto_accept_note}>автоприёмки нет — примите вручную</small>}
-                {otkMode && item.otk_sample && <span className="qc-tile-sample">образец</span>}
+                {otkMode && !otkMode.escalated && item.otk_sample && <span className="qc-tile-sample">образец</span>}
                 {otkMode && !item.otk_sample && item.sample_of && <small className="muted">{item.accepted_by_sample ? "Принято по выборке" : `по образцу ${item.sample_of}`}</small>}
-                <span className="tabular">{item.vswr ? `КСВН ${vswr2(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
+                {item.vswr_gap && item.state !== "accepted" ? <span className="tone-warn">{item.vswr_gap}</span> : null}
+                <span className="tabular">{item.vswr_gap && item.state !== "accepted" ? "" : item.vswr ? `КСВН ${vswr2(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
                 {/* 03.12.2026: замер до предела стенда — оговорка рядом с КСВН (ревью #1261). */}
                 {item.vswr?.stand_note && <small className="muted">{item.vswr.stand_note}</small>}
               </button>
               {/* Партия: замер изделия из выборки — с ВАЦ или из файла, прямо из плитки (решения по изделию нет). */}
-              {!card.items_mode && measures && canQuality && item.in_sample && <span className="qc-tile-actions">
+              {!card.items_mode && measures && canQuality && item.in_sample && item.state !== "rework" && <span className="qc-tile-actions">
                 <button type="button" className="secondary small" aria-label={`Снять с ВАЦ ${number}`} onClick={() => void openUpload(item, true)}>Снять с ВАЦ</button>
                 <button type="button" className="link-button" aria-label={`Замер из файла ${number}`} onClick={() => void openUpload(item, false)}>Из файла…</button>
               </span>}
-              {!batchPassport && (measures ? passportReady(item) : Boolean(item.passport_available)) && canPrint && <button type="button" className="secondary small"
+              {!batchPassport && (measures ? passportReady(item) : Boolean(item.passport_available) && !item.vswr_gap) && canPrint && <button type="button" className="secondary small"
                 aria-label={`Паспорт ${number}`} onClick={() => void passport(item)}>Паспорт</button>}
               {item.state === "rejected" && canDecide && <button type="button" className="secondary small"
                 aria-label={`Решение по браку ${number}`} onClick={() => setDeciding(item)}>Решение…</button>}

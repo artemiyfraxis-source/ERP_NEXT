@@ -5,7 +5,7 @@
 // защёлка слева), сторона В зеркально — справа, провода влево (поворот на 90° по часовой, защёлка справа). Контакт 1 — сверху
 // на обеих сторонах (на виде сверху он слева у торца проводов). Провода встают на краю торца, на высоте своего контакта.
 // Серия без вида сверху — торец серии (connectorFace), как у pfBranchSvg, без поворота. Рисунок плоский, без 3D на схеме
-// (connector-3d-only-on-card); геометрию серий рисует connectorArt.ts — здесь только вызов и разворот.
+// (скилл erp-screens); геометрию серий рисует connectorArt.ts — здесь только вызов и разворот.
 import { bodySpan, connectorFace, type ConnectorHousing, type FaceHit } from "../../connectorArt";
 import { connectorTopView, hasTopView } from "../../connectorTopView";
 import type { Point } from "./model";

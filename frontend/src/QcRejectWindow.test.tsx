@@ -100,12 +100,16 @@ it("offers «Использовать как есть» only where the STO class
   expect(asIs.nextElementSibling).toHaveTextContent("Использовать как есть");
   expect(within(option as HTMLElement).getByText("Нельзя: нет кода дефекта СТО")).toHaveClass("tone-danger");
   expect(within(option as HTMLElement).getByText("Основание").closest("details")).not.toHaveAttribute("open");
-  // Пояснения брака коробки — то, что программа делает сегодня (координатор 22.12): без обещаний повторной сдачи.
+  // Пояснения брака коробки — только то, что программа делает сегодня (координатор 22.12; журнал брака коробки
+  // 0269): «Доработка» не выбывает из тиража — КБ не готов, пока штуки на доработке. Без обещаний будущих шагов.
   expect(screen.getByText(BOX_HINTS["Доработка"])).toBeInTheDocument();
-  expect(BOX_HINTS["Доработка"]).toMatch(/пока не ведётся: такие штуки считаются выбывшими из тиража КБ$/);
+  expect(BOX_HINTS["Доработка"]).toBe("штуки возвращаются монтажнику; КБ не готов, пока они на доработке");
+  expect(screen.queryByText(/выбывшими из тиража/)).not.toBeInTheDocument();
+  for (const hint of Object.values(BOX_HINTS)) expect(hint).not.toMatch(/появится|следующим шагом|пока не ведётся|не списан/);
   expect(screen.getByText(BOX_HINTS["Списание"])).toBeInTheDocument();
-  expect(BOX_HINTS["Использовать как есть"]).toBe("решение записывается; приёмка и паспорт по таким штукам пока оформляются отдельно");
-  expect(screen.queryByText(/не закрыт, пока/)).not.toBeInTheDocument();
+  expect(BOX_HINTS["Списание"]).toBe("штуки списаны и выбывают из тиража КБ");
+  // Шаг T2: «как есть» принимает штуки новой коробкой через проверки ОТК — пояснение говорит это, без обещания паспорта.
+  expect(BOX_HINTS["Использовать как есть"]).toBe("штуки принимаются новой коробкой; паспорта — после обычных проверок ОТК (класс дефекта, годный замер КСВН). Проверка не пройдёт — решение не запишется");
   fireEvent.click(screen.getByRole("radio", { name: /Списание/ }));
   fireEvent.change(screen.getByLabelText("Акт для Б-000001-8"), { target: { value: "Акт 1" } });
   fireEvent.click(screen.getByRole("button", { name: "Принять решение" }));

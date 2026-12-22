@@ -347,6 +347,9 @@ _COUPLED_VALUES: dict[tuple[str, str], Any] = {
     **{("fulfillment_requests", name): None
        for name in ("remainder_closed_kb", "remainder_closed_by", "remainder_closed_at", "remainder_closed_reason")},
     ("finished_goods", "before_erp"): Decimal(0),
+    # Seeded shipment lines pick nothing (below), so a КБ has nothing packed or sent: both equal Σ picked (0272 checks).
+    ("finished_goods", "shipped"): Decimal(0),
+    ("finished_goods", "sent"): Decimal(0),
     # Nothing is transferred from the (empty) no-order stock into a КБ: «передано» = Σ transfers = 0 (0233).
     ("finished_goods", "transferred"): Decimal(0),
     # Σ партий ГРН строки отправки = её набранному (0173): column-by-column fill can't line a lot up with its line, so
@@ -402,6 +405,14 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     # 0263: a task that is not «Выполнено» has no shortfall; a seeded output is a plain hand-in, not a rework return.
     ("production_tasks", "finished_short"): 0,
     ("production_outputs", "rework_of_defect_id"): None,
+    # 0269: a seeded box inspection has no reject (its box holds no «Брак» item — the journal backfill refuses a reject
+    # count without its items), and a decision says one of the three `DefectDisposition` words.
+    ("production_qc_inspections", "rejected"): 0,
+    ("production_qc_decisions", "disposition"): "Списание",
+    # 0269: a seeded journal row of a box reject is open (outcome NULL — the CHECK's first branch): not closed, no
+    # author, not released, no rework box (CHECKs: closed ⇔ closed_at, closed ⇔ closed_by, rework box ⇒ released).
+    **{("production_qc_rejected_pieces", name): None
+       for name in ("closed_at", "closed_by", "released_at", "rework_box_id")},
     # 0224: a seeded ОТК attempt is a decided «на доработку» (no partial UNIQUE of open attempts to collide on): the
     # inspector (a parent user) and time go with the decision, rework needs its reason, no box, defect or disposition.
     ("production_qc_reviews", "state"): "rework",
@@ -586,7 +597,10 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               "finished_goods_stock_lots": 0, "finished_goods_lot_transfers": 0,
               # A move to finished goods: Σ lot pieces = the act's pieces, each lot line a 'writeoff' (and, once undone,
               # a 'return') of the journal, «отменён» = the act's net 0 (0259_misreceipt_to_finished); empty is valid.
-              "finished_goods_misreceipts": 0, "finished_goods_misreceipt_lots": 0}
+              "finished_goods_misreceipts": 0, "finished_goods_misreceipt_lots": 0,
+              # An item correction needs two КБ, their two acts and 'reassign' moves for the same pieces (0272); empty is
+              # valid.
+              "finished_goods_item_corrections": 0, "finished_goods_item_correction_shipments": 0}
 # One row per installation (CHECK `id = 1`): seeded with a single row (the label print agent's heartbeat, 0141, too).
 _SINGLE_ROW_TABLES = frozenset({
     "warehouse_label_settings", "warehouse_label_agent", "warehouse_upd_llm_settings", "techcard_partner_feed_state",

@@ -20,7 +20,7 @@ Extend `POST /api/stock/scan/agent/heartbeat`:
   "machine_id": "pc-1",
   "pc_name": "VNA-PC",
   "version": "2.8.0",
-  "vna": {"name": "Planar, S50180, 26030095, 26.2.2/2", "ready": true},
+  "vna": {"name": "Planar, S50180, ‹зав. № ВАЦ›, 26.2.2/2", "ready": true},
   "vna_control": {"version": 1, "methods": ["acm"]}
 }
 ```
@@ -137,7 +137,7 @@ Run heartbeat/polling separately from blocking COM execution. Extend the existin
 {
   "machine_id": "pc-1",
   "kinds": ["scan", "vna", "vna_control"],
-  "observed_vna_serial": "26030095"
+  "observed_vna_serial": "‹зав. № ВАЦ›"
 }
 ```
 
@@ -163,7 +163,7 @@ The response contains `job: null`, an ordinary job, or this envelope (control wo
   "expected_version": 4,
   "expected_step": 0,
   "instrument_id": "<registry UUID>",
-  "instrument_serial": "26030095",
+  "instrument_serial": "‹зав. № ВАЦ›",
   "op": "prepare",
   "args": {}
 }
@@ -203,8 +203,8 @@ Every success result contains `serial`. Additional fields are:
 | `acm_calibrate` | `ports:[1,2]`, corresponding two unique `kit_ports`, `module_serial` from the registry, required `start_hz` and `stop_hz` | `acquired:true`, live `module_serial`, `module_min_hz`, `module_max_hz` after the blocking ECAL call has completed |
 | `save_calibration` | `method`, `traces` | matching `method`, `correction:{<each required trace>:"COR"}` |
 | `capture` | `profile`, `orientation`, `port_to_end` (e.g. `{"1":"А","2":"Б"}`) | exact readback `profile`, `correction` for every required trace, `artifacts` |
-| `abort` | `{}` | `stopped:true`, `calibration_cleared:true` |
-| `restore` | `{}` | `restored:true`, only after state/kit restoration and readback succeed |
+| `abort` | `{}` | `stopped:true`, `calibration_cleared` — agent ≥ 2.16.0 reads it back when the envelope carries `read_back:true`: `true` — no calibration is active on the instrument, `false` — it still is (`COLLect.CLEar` drops only half-collected standards), `null` — not read; an older agent, or an envelope without the key: always `true` |
+| `restore` | `{}` | `restored:true`, only after state/kit restoration and readback succeed; asked with `read_back:true` (agent ≥ 2.16.0) also `correction_active` — the state of before the session brought its own calibration back |
 
 Calibration `standards` use the same standard schema; an ACM standard has `kind:"ACM"` and the explicit `kit_ports`
 permutation. Ports are only 1 or 2; at most 8 standards. Labels are display/manifest matching data, never COM paths.
@@ -235,7 +235,7 @@ Send to `POST /api/stock/vna/commands/{command_id}/result` using the bound agent
   "expected_version": 4,
   "expected_step": 0,
   "result": {
-    "serial": "26030095", "ready": true, "backup_id": "<UUID>",
+    "serial": "‹зав. № ВАЦ›", "ready": true, "backup_id": "<UUID>",
     "state_saved": true, "kit_assignments_saved": true
   }
 }
@@ -333,7 +333,7 @@ The older `s2vna-commissioning-2026-11-14.md` record verifies software setting I
 disconnected. Main's 16.11 follow-up adds these supplied real-hardware facts:
 
 - S50180 + ACM2520-111 completed full two-port ECAL. `K.ECAL.INFormation` reported
-  `ACM2520.2,26140008,...,100 kHz,20 GHz,...,3.5mm -F-,3.5mm -F-`.
+  `ACM2520.2,‹зав. № АКМ›,...,100 kHz,20 GHz,...,3.5mm -F-,3.5mm -F-`.
 - At 1601 points, 1 kHz IFBW and 10 MHz–18 GHz, ECAL took approximately 21 s; the BUS-triggered four-parameter sweep
   waited 3.9 s through `IEEE4882.OPC`. Two consecutive sweeps differed by at most 0.001 VSWR.
 - All required traces read `COR` after selecting them individually, despite `K.METHod.TYPE` remaining `RESPT`.

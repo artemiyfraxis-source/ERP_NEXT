@@ -3706,9 +3706,11 @@ textarea.cell-edit-input { min-height: 62px; resize: vertical; }
 .zg-toolbar > input { width: 220px; height: 28px; padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: var(--zg-font); }
 .zg-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--zg-font); font-weight: 400; color: var(--muted-foreground); white-space: nowrap; }
 .zg-toggle input { width: 14px; height: 14px; margin: 0; }
-/* Легенда переносится на узком окне и при крупном масштабе (200 %), а не обрезается справа. */
-.zg-legend { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; margin-left: auto; font-size: var(--zg-font-sm); color: var(--muted-foreground); white-space: nowrap; }
-.zg-legend > span { display: inline-flex; align-items: center; gap: 4px; }
+/* Обозначения — за кнопкой «?» панели, списком в окошке. */
+.zg-toolbar .zg-legend-btn { min-width: 28px; height: 28px; padding: 0; border-radius: 999px; font-weight: 700; }
+.zg-block-pop.zg-legend-pop { width: 240px; max-height: calc(100vh - 160px); overflow-y: auto; }
+.zg-legend { display: grid; gap: 6px; font-size: var(--zg-font); color: var(--muted-foreground); }
+.zg-legend > span { display: flex; align-items: center; gap: 6px; }
 .zg-legend i { display: inline-block; font-style: normal; }
 .zg-key-bar { width: 18px; height: 8px; border-radius: 3px; background: linear-gradient(90deg, var(--zg-c0) 0 33%, var(--zg-c2) 33% 66%, var(--zg-c3) 66%); }
 .zg-key-qty { min-width: 16px; height: 14px; padding: 0 3px; border-radius: 3px; background: var(--card); box-shadow: 0 0 0 1px var(--zg-c0); color: var(--foreground); font-size: var(--zg-font-xs); font-weight: 700; line-height: 14px; text-align: center; }
@@ -3902,6 +3904,10 @@ select.zg-overlay { position: absolute; inset: 0; width: 100%; height: 100%; min
 .zg-pop-row { display: flex; gap: 6px; }
 .zg-pop-row input { flex: 1; }
 .zg-pop-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.zg-pop-cancel { margin-left: auto; }
+/* Записано, но план не перечитан: ячейка показывает записанное в пунктирной рамке. */
+.zg-table td.zg-unread { outline: 2px dashed var(--zg-soon); outline-offset: -3px; }
+.zg-table td.zg-unread:focus-visible { outline: 2px solid var(--primary); }
 .zg-pop-hint { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
 .zg-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .zg-pop-ask { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
@@ -3912,6 +3918,7 @@ select.zg-overlay { position: absolute; inset: 0; width: 100%; height: 100%; min
   .zg-toolbar > input { height: 40px; }
   .zg-toggle input { width: 20px; height: 20px; }
   .zg-pop button { min-height: 40px; }
+  .zg-toolbar .zg-legend-btn { min-width: 40px; height: 40px; }
   .zg-hints-row { height: 34px; }
   .zg-hints { top: 2px; }
   .zg-hint { height: 28px; border-radius: 14px; }
@@ -5717,7 +5724,11 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .vna-bench-halves p { margin: 0; }
 .vna-bench-fmax input { width: 120px; font-variant-numeric: tabular-nums; }
 .vna-bench-chain label.vna-bench-check { display: flex; align-items: center; gap: 4px; white-space: nowrap; padding-bottom: 8px; font-size: 13px; color: var(--foreground); }
-.vna-bench-recorded { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.vna-bench-recorded { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.vna-label-failed { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 0; }
+.vna-label-failed > span { min-width: 0; }
+.vna-label-failed > button { flex: none; }
+.vna-bench .vna-bench-recorded > button, .vna-bench .vna-label-failed > button { min-height: 44px; }
 .vna-bench-body { display: grid; gap: 12px; min-width: 0; }
 .vna-bench-target > button, .vna-bench-result > button, .vna-bench-start > button { justify-self: start; }
 @media (max-width: 1100px) { .vna-bench-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 8px; } .vna-bench-steps li:nth-child(3) { border-left: 0; padding-left: 0; } }

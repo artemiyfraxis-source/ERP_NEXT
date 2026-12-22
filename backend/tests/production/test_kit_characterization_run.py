@@ -92,3 +92,57 @@ def test_hints_name_the_fixture_side_toward_each_cable():
     assert "СИ.908: сторона 2 — к кабелю порта 1" in thru and "СИ.909: сторона 1 (маркировка) — к кабелю порта 2" in thru
     assert "сторона 1 (маркировка) — к кабелю порта 1, сторона 2 — к кабелю порта 2" in kc.fixture_hint()
     assert [kc.cable_side(port, flag) for port in (1, 2) for flag in (False, True)] == [1, 2, 2, 1]
+
+
+# ---- each port by itself: with the permanent adapter on both, on none, on one (22.12.2026) ------------------------------
+
+TIGHT = "SMA затягивайте ключом 0,56 Н·м"
+FIXTURES = [("СИ.908", False), ("СИ.909", False)]
+BOTH, NONE = ["СИ.006", "СИ.007"], [None, None]
+FIRST, SECOND = ["СИ.006", None], [None, "СИ.007"]
+
+
+@pytest.mark.parametrize("adapters, text", [
+    (None, "между концами кабелей: сторона 1 (маркировка) — к кабелю порта 1, сторона 2 — к кабелю порта 2. "),
+    (NONE, "между концами кабелей: сторона 1 (маркировка) — к кабелю порта 1, сторона 2 — к кабелю порта 2. "),
+    (BOTH, "между внешними концами СИ.006 (порт 1) и СИ.007 (порт 2): сторона 1 (маркировка) — к СИ.006 на порту 1, "
+           "сторона 2 — к СИ.007 на порту 2. "),
+    (SECOND, "между концом кабеля порта 1 и внешним концом СИ.007 на порту 2: сторона 1 (маркировка) — к кабелю порта 1, "
+             "сторона 2 — к СИ.007 на порту 2. "),
+    (FIRST, "между внешним концом СИ.006 на порту 1 и концом кабеля порта 2: сторона 1 (маркировка) — к СИ.006 на порту 1, "
+            "сторона 2 — к кабелю порта 2. ")])
+def test_the_fixture_hint_names_each_port_end(adapters, text):
+    assert kc.fixture_hint(adapters) == text + TIGHT
+
+
+@pytest.mark.parametrize("adapters, between, left, right, straight", [
+    (None, "концами кабелей портов 1 и 2", "кабелю порта 1", "кабелю порта 2", "конец кабеля порта 1 (вилка SMA)"),
+    (NONE, "концами кабелей портов 1 и 2", "кабелю порта 1", "кабелю порта 2", "конец кабеля порта 1 (вилка SMA)"),
+    (BOTH, "внешними концами портовых переходов", "СИ.006 на порту 1", "СИ.007 на порту 2",
+     "внешний конец СИ.006 на порту 1 (вилка 3,5 мм)"),
+    (SECOND, "концом кабеля порта 1 и внешним концом СИ.007 на порту 2", "кабелю порта 1", "СИ.007 на порту 2",
+     "конец кабеля порта 1 (вилка SMA)"),
+    (FIRST, "внешним концом СИ.006 на порту 1 и концом кабеля порта 2", "СИ.006 на порту 1", "кабелю порта 2",
+     "внешний конец СИ.006 на порту 1 (вилка 3,5 мм)")])
+def test_the_connection_hint_names_each_port_end(adapters, between, left, right, straight):
+    hint = lambda kind, gender, fixtures=(): kc.connection_hint(kind, gender, "МЕРА", list(fixtures), adapters)  # noqa: E731
+    assert hint("THRU", "female") == f"МЕРА — между {between} (сторона 1 меры — к порту 1). {TIGHT}"
+    assert hint("THRU", "male", FIXTURES) == (
+        f"Оснастка СИ.908: сторона 1 (маркировка) — к {left}; оснастка СИ.909: сторона 2 — к {right}; МЕРА между ними "
+        f"(сторона 1 меры — к порту 1). {TIGHT}")
+    assert hint("OPEN", "female") == f"МЕРА — прямо на {straight}; порт 2 свободен. {TIGHT}"
+    assert hint("OPEN", "male", FIXTURES[:1]) == (
+        f"Оснастка СИ.908: сторона 1 (маркировка) — к {left}, МЕРА — на её сторону 2; порт 2 свободен. {TIGHT}")
+
+
+@pytest.mark.parametrize("adapters, female, male", [
+    (None, "Плоскости соединения вилок SMA тестовых кабелей (АКМ-калибровка)", "кабеле порта 1"),
+    (NONE, "Плоскости соединения вилок SMA тестовых кабелей (АКМ-калибровка)", "кабеле порта 1"),
+    (BOTH, "Внешние концы СИ.006 и СИ.007 на портах (АКМ-калибровка)", "кабеле порта 1"),   # as main keeps it
+    (SECOND, "Вилка SMA кабеля порта 1 и внешний конец СИ.007 на порту 2 (АКМ-калибровка)", "кабеле порта 1"),
+    (FIRST, "Внешний конец СИ.006 на порту 1 и вилка SMA кабеля порта 2 (АКМ-калибровка)", "СИ.006 порта 1")])
+def test_the_plane_kept_with_a_revision_names_each_port_end(adapters, female, male):
+    assert kc.plane("THRU", "female", [], adapters) == female == kc.plane("OPEN", "female", [], adapters)
+    assert kc.plane("OPEN", "male", ["СИ.908"], adapters) == f"Внешняя розетка оснастки СИ.908 на {male}, оснастка исключена"
+    assert kc.plane("THRU", "male", ["СИ.908", "СИ.909"], adapters) == (
+        "Внешние розетки оснастки СИ.908 (порт 1) и СИ.909 (порт 2), оснастка исключена")

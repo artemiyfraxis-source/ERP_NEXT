@@ -171,7 +171,13 @@ async function renderSheet(route?: EtkRoute) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
     new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
   const view = render(<EtkSheet card={techcard(route)} principal={principal} onChange={() => undefined} />);
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3)); // журнал ревизий, эскизы и выпуски комплекта ТД
+  // Ровно три запроса листа: журнал ревизий, эскизы и выпуски комплекта ТД. «Стандартные фигуры» и архив операций не в
+  // счёт: они читаются один раз на модуль (кэш), поэтому их видит только первый тест файла.
+  await waitFor(() => {
+    const asked = vi.mocked(fetch).mock.calls.map(([input]) => String(input))
+      .filter((url) => url !== "/api/techcards/std-figures" && url !== "/api/techcards/operations/archived");
+    expect(asked.sort()).toEqual(["revisions", "sketches", "td-kit"].map((name) => `/api/techcards/projects/t/${name}`));
+  });
   // Схема — на вкладке «Схема ПФ», операция — на «Операции»: лист остаётся на операциях, схему берёт diagramOf().
   if (route) {
     fireEvent.click(await screen.findByRole("tab", { name: /^Схема ПФ/ }));
@@ -181,7 +187,8 @@ async function renderSheet(route?: EtkRoute) {
   return view;
 }
 
-afterEach(() => vi.restoreAllMocks());
+// Масштаб схемы («pf-scheme-zoom:…») и режим листа помнятся в localStorage — не переносим в следующий тест.
+afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); });
 
 /** Название открытой операции: оно на вкладке «Операции» (у задания монтажника вкладок нет). */
 const headingOf = () => {

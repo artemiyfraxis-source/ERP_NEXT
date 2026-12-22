@@ -1,0 +1,5 @@
+.load-skeleton { display: grid; gap: 6px; padding: 4px 0; }
+.load-skeleton i { display: block; height: 24px; border-radius: 6px; background: var(--seg-bg); animation: load-skeleton 1.2s ease-in-out infinite alternate; }
+@keyframes load-skeleton { from { opacity: 1; } to { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .load-skeleton i { animation: none; } }
+.load-failure { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
