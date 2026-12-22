@@ -51,7 +51,7 @@ export function BenchFailure({ session, chosen, canRecover, busy, busyKey, onRet
     </div>
     {stuck && canRecover && <div className="vna-failure-act">
       {session.can_retry ? <>
-        <button type="button" className={other ? "secondary" : "primary"} disabled={busy || other} onClick={() => onRetry(retrySaid(failure, chosen))}>
+        <button type="button" className={other ? "secondary" : "primary"} disabled={busy || other || chosen.planning} onClick={() => onRetry(retrySaid(failure, chosen))}>
           {busyKey === "retry" ? "Повторяем…" : failure.name ? `Повторить: ${failure.name}` : "Повторить"}</button>
         {replaced && <button type="button" className="secondary" disabled={busy} onClick={onRestoreLinks}>Вернуть переходы потерянного шага</button>}
       </>

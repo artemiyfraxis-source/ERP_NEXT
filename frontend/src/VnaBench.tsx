@@ -1570,7 +1570,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       <ReplaceTable items={link.replace!.items} label={link.replace!.label} />
     </section>) : null;
   const chosen: BenchChosen = { target: !kitMode && target ? numbered(target) : null, capture: kitMode ? action.capture ?? null : null,
-    checkId: kitMode || target ? null : openCheck(session)?.id ?? null, chainToken: target && plan?.chain_token || null };
+    checkId: kitMode || target ? null : openCheck(session)?.id ?? null, chainToken: target && plan?.chain_token || null,
+    // Второе касание кнопки «Вернуть переходы…» не должно попасть по «Повторить», пока на схеме ещё прежние.
+    planning: Boolean(sessionId && target && !kitMode && !plan && !error) };
   return <>{header(<VnaStatusStrip status={standStatus} state={state} onChecks={openChecks} />, chosen, restoreLinks)}
   <div className="vna-bench-body" hidden={!visible}>
     {configurator}

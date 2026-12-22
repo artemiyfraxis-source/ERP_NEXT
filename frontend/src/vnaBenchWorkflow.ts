@@ -22,8 +22,8 @@ export const benchTargetKey = (target: VnaBenchTarget) => target.kind === "instr
     : `kb:${target.task_id}:${target.position}`;
 
 /** Что выбрано на экране: объект замера или мера «Характеристики мер» с её оснасткой. Не выбрано ничего, а экран в проверке — её
- *  номер (`checkId`); `chainToken` — переходы, которые показывает план объекта. */
-export interface BenchChosen { target: VnaBenchTarget | null; capture: KitCaptureInput | null; checkId?: string | null; chainToken?: string | null }
+ *  номер (`checkId`); `chainToken` — переходы, которые показывает план объекта; `planning` — план читается, схема ещё не та. */
+export interface BenchChosen { target: VnaBenchTarget | null; capture: KitCaptureInput | null; checkId?: string | null; chainToken?: string | null; planning?: boolean }
 
 /** Незаконченная проверка сеанса: на кабелях её мера. */
 export const openCheck = (session: VnaBenchSession | null): VnaBenchCheck | null => {

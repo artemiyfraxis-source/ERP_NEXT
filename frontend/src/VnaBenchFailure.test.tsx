@@ -63,10 +63,11 @@ async function choose(found: VnaBenchTarget) {
 it("«Повторить» names what it measures and tells the server what is on the screen", async () => {
   const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ state: "ready", failure: null, error: null, can_retry: false }));
   const pair = si("СИ.050", { pair_with: "СИ.051", pair_number: "СИ.051" });
-  vi.spyOn(vnaBenchApi, "plan").mockReturnValue(new Promise(() => {}));
+  vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
   show(lost(pair, "СИ.050 + СИ.051"));   // страницу открыли заново — на экране потерянное
   const key = await screen.findByRole("button", { name: "Повторить: СИ.050 + СИ.051" });
   expect(key).toHaveClass("primary");
+  await waitFor(() => expect(key).toBeEnabled());
   fireEvent.click(key);
   await waitFor(() => expect(retry).toHaveBeenCalledExactlyOnceWith("s1", 41, { target: pair }));
 });
@@ -162,6 +163,16 @@ it("the page opened while the sweep was running: once it is lost, the item stand
   expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toHaveClass("primary");
 });
 
+it("while the plan is being read the key waits: a second tap on «Вернуть переходы…» must not fall on it", async () => {
+  const plan = vi.spyOn(vnaBenchApi, "plan").mockReturnValue(new Promise(() => {}));
+  show(lost(si("СИ.035", { left: [X] }), "СИ.035", "через СИ.061 (порт 1)"));
+  await waitFor(() => expect(plan).toHaveBeenCalled());
+  const key = screen.getByRole("button", { name: "Повторить: СИ.035" });
+  expect(key).toBeDisabled();
+  expect(key).toHaveClass("primary");   // своё, просто ещё рано
+  expect(key.closest("[role=alert]")).not.toHaveTextContent("На экране другие");
+});
+
 it("a server that does not name the adapters leaves no hole in the sentence", async () => {
   vi.spyOn(vnaBenchApi, "plan").mockRejectedValue(new Error("план здесь не важен"));
   const failed = lost(si("СИ.035", { left: [X] }), "СИ.035");
@@ -170,9 +181,9 @@ it("a server that does not name the adapters leaves no hole in the sentence", as
   failed.session!.failure!.chain_token = "было.СИ.061";
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(planned as unknown as Awaited<ReturnType<typeof vnaBenchApi.plan>>);
   show(failed);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeDisabled());
-  const alert = screen.getByRole("button", { name: "Повторить: СИ.035" }).closest("[role=alert]");
-  expect(alert).toHaveTextContent("а «Повторить» снимет СИ.035. Измерьте заново.");
+  const alert = (await screen.findByRole("button", { name: "Повторить: СИ.035" })).closest("[role=alert]");
+  await waitFor(() => expect(alert).toHaveTextContent("а «Повторить» снимет СИ.035. Измерьте заново."));
+  expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeDisabled();
   expect(alert).not.toHaveTextContent("undefined");
   // Сменил не человек на схеме, а план: возвращать нечего.
   expect(screen.queryByRole("button", { name: "Вернуть переходы потерянного шага" })).not.toBeInTheDocument();
@@ -184,9 +195,10 @@ it("the same item through other adapters: the plan on the screen is not the lost
   const planned = { screen_name: "ОТК — переход", band_mhz: [1, 18000], points: 2001, chain_token: "стало.СИ.062", traces: [], refusal: null, fixtures: [], warnings: [] };
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(planned as unknown as Awaited<ReturnType<typeof vnaBenchApi.plan>>);
   show(lostState);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Повторить: СИ.035" })).toBeDisabled());
-  expect(screen.getByRole("button", { name: "Повторить: СИ.035" }).closest("[role=alert]")).toHaveTextContent(
-    "На экране другие переходы или их файлы, а «Повторить» снимет СИ.035 через СИ.061 (порт 1). Измерьте заново.");
+  const key = await screen.findByRole("button", { name: "Повторить: СИ.035" });
+  await waitFor(() => expect(key.closest("[role=alert]")).toHaveTextContent(
+    "На экране другие переходы или их файлы, а «Повторить» снимет СИ.035 через СИ.061 (порт 1). Измерьте заново."));
+  expect(key).toBeDisabled();
 });
 
 it("a lost phase of a check: «Повторить» is the main key only while nothing else is chosen", async () => {
