@@ -16,6 +16,7 @@
 | `ERP_GOOGLE_SERVICE_ACCOUNT_JSON` | ключ Google только на чтение (расчёты, импорты) | ниже, «Google» |
 | `ERP_WAREHOUSE_RACK_LAYOUT` | раскладка стеллажей склада (JSON) | [warehouse-notes](architecture/warehouse-notes.md) |
 | `ERP_PUBLIC_BASE_URL`, `ERP_PASSPORT_SECRET` | QR-ссылки публичных паспортов СИ | [production-notes](architecture/production-notes.md) |
+| `ERP_LAN_BIND`, `ERP_LAN_NAME`, `ERP_LAN_DNS` | HTTPS сервера прямо в сети цеха: его адрес, имя, роутер; пусто — выключено | [deploy](../deploy/README.md#https-в-сети-цеха) |
 | `ERP_NEW_USER_PASSWORD` | пароль `app.identity_admin create-user` без вопроса (демо-стенд) | `scripts/demo/run-demo.ps1` |
 | `ERP_TEST_POSTGRES_URL` | одноразовая база для PostgreSQL-тестов склада | ниже |
 | `ERP_PYTHON` | Python для `npm run check` в CI | ниже |
