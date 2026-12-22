@@ -772,8 +772,11 @@ def task_measurements(
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
 ) -> dict:
     """По изделиям задания: действующий (последний) замер и число попыток; изделия без замера — attempts 0. Изделие,
-    вернувшееся из доработки, мерить заново: `latest` — null, `vswr_gap` — почему, `in_sample` — и вне выборки."""
+    вернувшееся из доработки, мерить заново: `latest` — null, `vswr_gap` — почему, `in_sample` — и вне выборки.
+    `passport_available` — выдаст ли сервер паспорт изделия сейчас (`qc_items_api.passport_positions`)."""
     from app.modules.production.qc_items import standing_and_stale
+
+    from .qc_items_api import passport_positions
 
     task = _task(uow_factory, task_id)
     rows = list(list_vswr_for_task(task.id, uow_factory()))
@@ -804,6 +807,7 @@ def task_measurements(
     retest = {position for position, serial in serials if _retest(serial, stale)}
     measured = {position for position, serial in serials if serial.id in standing}
     required = [position for position in range(1, task.quantity + 1) if otk.measured(control, position) or position in retest]
+    ready = passport_positions(uow_factory, techcards_factory, task)
     return {
         "task": {"id": str(task.id), "number": task.number, "name": task.name, "quantity": task.quantity,
                  "project": task.project, "item": task.item, "version": task.version, "status": task.status.value},
@@ -822,6 +826,7 @@ def task_measurements(
             "latest": (_measurement_result(latest[serial.id])
                        if serial.id in latest and position not in retest else None),
             "vswr_gap": AFTER_REWORK_GAP if serial.id in stale else "",
+            "passport_available": position in ready,
         } for position, serial in serials],
     }
 

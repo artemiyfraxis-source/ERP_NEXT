@@ -351,6 +351,17 @@ def passport_ready(serial: SerialUnit, review: QcReview | None, withheld: bool =
     return accepted and not withheld
 
 
+def passport_positions(factory, techcards, task) -> set[int]:
+    """Позиции изделий задания, чей паспорт сервер выдаст сейчас: `passport_ready` (принято ОТК) и правило замера КСВН с
+    доработкой (`withheld_serials`) — одно поле `passport_available` у изделий стенда ВАЦ и окна приёмки коробки, как у
+    окна КБ и карточки изделия. Экран судит по нему, а не по вердикту последнего замера."""
+    held = withheld_serials(factory, techcards, [task.id])
+    with factory() as uow:
+        latest = latest_reviews(list(uow.qc_reviews.for_task(task.id)))
+        return {serial.position for serial in uow.serials.list_for_task(task.id)
+                if passport_ready(serial, latest.get(serial.id), serial.id in held)}
+
+
 # ЭТК задания не прочитана (`otk_sample.EtkCase.UNREAD`): паспорта нет ни у одного изделия задания, принятого как угодно
 # (попыткой, коробкой) — причина на экране реестра и окна изделия. «Не прочитана» ≠ «КСВН не требуется».
 # Код причины — `ETK_UNREAD` (= `EtkCase.UNREAD.value`), текст — `ETK_UNREAD_TEXT`; в ответе `withheld_serials` —
