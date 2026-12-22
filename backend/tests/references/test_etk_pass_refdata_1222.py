@@ -118,7 +118,6 @@ def postgres(tmp_path, monkeypatch):
 class Base:
     def __init__(self, sessions, folder):
         self.sessions, self.folder = sessions, folder
-        self.url = os.environ["ERP_DATABASE_URL"]
 
     def rows(self):
         with SqlAlchemyReferencesUnitOfWork(self.sessions) as uow:
@@ -157,6 +156,12 @@ def expected(before, group):
         for name in (row["поле"], TWINS.get(row["поле"], row["поле"])):
             fields[name] = new
     return after
+
+
+@pytest.fixture(autouse=True)
+def outside_a_container(monkeypatch):
+    """A CI job may itself run in a container with its temporary folder in /tmp; the refusal has its own test."""
+    monkeypatch.setattr(script, "kept_outside", lambda _path: True)
 
 
 @pytest.fixture()
@@ -323,8 +328,7 @@ def test_the_rollback_file_must_outlive_the_container(base, monkeypatch, capsys)
     before = base.rows()
     assert base.write("общая")[0] == 2
     assert "/app/data/import" in capsys.readouterr().out and base.rows() == before
-    monkeypatch.undo()
-    monkeypatch.setenv("ERP_DATABASE_URL", base.url)
+    monkeypatch.setattr(script, "kept_outside", lambda _path: True)
     assert base.write("общая")[0] == 0
     assert "docker cp " in capsys.readouterr().out
 
