@@ -10,7 +10,6 @@ from app.modules.references.technology import (
     TerminalRecord,
     OperationWorkload,
     WireWorkload,
-    cable_core_section,
     calculate_operation_time,
     WireSection,
     crimp_entry,
@@ -22,6 +21,7 @@ from app.modules.references.technology import (
     resolve_terminal,
     row_wire_section,
     scaled_crimp_height,
+    stated_core_section,
     terminal_card,
     terminal_record_for_section,
     wire_section,
@@ -423,8 +423,7 @@ def test_two_wires_in_one_lug_are_judged_by_their_copper_together():
     joint = _wires("НВ4 1,5", "НВ4 1,5")
     two = resolve_terminal((LUG,), "НВИ 2,5-4", (joint,))
     [row] = two.by_section
-    assert (row.section, row.crimp_height, row.pull_force, row.found, row.calculated) == (
-        "3 мм² (12 AWG, два провода)", "", "", False, False)
+    assert (row.section, row.crimp_height, row.pull_force, row.found, row.calculated) == ("3 мм² (два провода)", "", "", False, False)
     assert (row.reason, two.crimp_height, two.pull_force, two.applicator) == (OUT_OF_RANGE, "", "", "M32")
     # The maker's mm² decide even where the row's AWG cells are wrong (14–12 beside 1,5–2,5 мм²): 12 AWG is no way in.
     wrong = replace(LUG, awg_from="14", awg_to="12", pull_force_min="14 AWG: 200; 12 AWG: 275")
@@ -440,9 +439,10 @@ def test_a_joint_in_a_contact_tabled_by_awg_keeps_to_the_copper_of_the_table():
     inside = resolve_terminal((SYM,), "SYM-001T-P0.6", (_wires("UL1007 26AWG", "UL1007 26AWG"),)).by_section[0]
     assert (inside.section, inside.crimp_height, inside.pull_force, inside.found) == (
         "0,26 мм² (22 AWG, два провода)", "0,90 - 1,00", "34,3", True)
-    for wires in (("UL1007 24AWG",) * 2, ("UL1007 22AWG",) * 2):
+    for wires, label in ((("UL1007 24AWG",) * 2, "0,4 мм² (два провода)"), (("UL1007 22AWG",) * 2, "0,66 мм² (два провода)")):
         outside = resolve_terminal((SYM, _contact("J-1", "JST", "63,7")), "SYM-001T-P0.6", (_wires(*wires),)).by_section[0]
         assert (outside.crimp_height, outside.pull_force, outside.calculated, outside.reason) == ("", "", False, OUT_OF_RANGE)
+        assert outside.section == label  # not «0,4 мм² (22 AWG…)» beside a contact for 28–22 AWG
     # Rows per AWG: the sum lies between two of them, the terminal covers it — the nearest row, not a gap.
     per_awg = tuple(replace(SYM, awg_from=awg, awg_to=awg, crimp_height=f"{awg} AWG: 0,{awg}") for awg in ("24", "22"))
     assert resolve_terminal(per_awg, "SYM-001T-P0.6", (_wires("UL1007 26AWG", "UL1007 26AWG"),)).by_section[0].crimp_height == "0,22"
@@ -483,13 +483,13 @@ def test_an_empty_norm_says_why():
     assert reason((SYM,), "SYM-001T-P0.6", wire_section("UL1007 20AWG")) == ""
 
 
-@pytest.mark.parametrize(("name", "label"), [
-    ("ВВГнг(А)-0,66 2x1,5", "1,5 мм² (16 AWG)"), ("ВВГнг 3 х 2,5-0,66 чёрный", "2,5 мм² (14 AWG)"),
-    ("КДВВГ 3х1,0", "1 мм² (18 AWG)"), ("ВВГнг 3×1,5 ХЛ", "1,5 мм² (16 AWG)"),
-    ("КСПЭВ 2х0,50", ""),  # signal marks write the core's diameter there
-    ("U/UTP Cat 5e 4x2x0,52", ""), ("U/UTP 2x2x1,5", ""), ("ШТСПЭн 2х2-А", ""), ("Комби 4x2x0,52 + 2x1,5", ""),
-    ("Экран ВВГнг 2x1,5", ""),  # the braid of the cable, not its core
-    ("Сервопривод покупной", ""), ("", ""),
+@pytest.mark.parametrize(("name", "section"), [
+    ("ВВГнг(А)-0,66 2x1,5", "1.5"), ("ВВГнг 3Х2.5-0,66 чёрный", "2.5"), ("КДВВГ 3х1,0", "1"), ("ВВГнг 3×1,5 ХЛ", "1.5"),
+    ("КСПЭВ 2х0,50", "0"),  # signal marks write the core's diameter there
+    ("U/UTP Cat 5e 4x2x0,52", "0"), ("U/UTP 2x2x1,5", "0"), ("ШТСПЭн 2х2-А", "0"), ("Комби 4x2x0,52 + 2x1,5", "0"),
+    ("Экран ВВГнг 2x1,5", "0"),  # the braid of the cable, not its core
+    ("Сервопривод покупной", "0"), ("", "0"),
 ])
-def test_a_cable_name_states_its_core_section_only_where_it_can_be_nothing_else(name, label):
-    assert cable_core_section(name, SIZES).label == label
+def test_a_cable_name_proposes_its_core_section_only_where_it_can_be_nothing_else(name, section):
+    assert stated_core_section(name) == Decimal(section)
+    assert wire_section(name, SIZES).label == ""  # a proposal for the cable base: the name gives the norm nothing

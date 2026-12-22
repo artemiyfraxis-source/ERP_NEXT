@@ -60,9 +60,9 @@ from app.modules.references.domain import (
 from app.modules.references.wire_dia import outer_by_series
 from app.modules.references.shrink_temperature import ShrinkTemperature, read_stored as read_shrink_temperature
 from app.modules.references.technology import (
-    ARCHIVED_TWIN, NO_SECTION, TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, cable_core_section,
-    fold_wire_section, joint_wire_section, matching_terminal_records, resolve_terminal, row_wire_section,
-    terminal_articles, terminal_record_for_section, wire_section,
+    ARCHIVED_TWIN, NO_SECTION, SECTION_FROM_NAME, TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection,
+    fold_wire_section, joint_wire_section, judged_section, matching_terminal_records, resolve_terminal, row_wire_section,
+    stated_core_section, terminal_articles, terminal_record_for_section, wire_section,
 )
 from app.modules.references import technology as technology_rules, wire_marks as wire_marks_rules
 from app.modules.references.wire_marks import WireMarks, finish_mismatch
@@ -1208,16 +1208,16 @@ def enrich_terminal_norms(
 
     `gost_awg` is the workshop ГОСТ section → AWG map («Сечения AWG ↔ мм²»). A wire whose name gives no section
     («ПВВС 4x0,35мм, черный») takes it from its row of the cable bases `wire_rows` (`row_wire_section`: the row's AWG,
-    else the AWG of exactly its section, said in the section label) — 13.12.2026; a cable without a row — from «2x1,5» of
-    its name (`cable_core_section`).
+    else the AWG of exactly its section, said in the section label) — 13.12.2026.
 
     What is judged is the crimp, not the wire (22.12.2026): the wires that share a contact (`double` with `perTerm`,
-    `doublePins`) are one section, the sum of theirs (`_crimps`). `gaps` of a norm — why a section has none, for the
-    card's warning: [{section, reason: no_row | out_of_range | no_value | no_section, wires}]; no gap — no key. It stands
-    beside `bySection`, whose rows the ETK copies into the operation's fields: a card that only learns the reason gets no
-    revision. An operation without `opKey` (an older card) has none: such a card knows its operations by the whole recipe,
-    this norm included (`project_cards.operation_aliases`) — one more key and the next revision stops at «нужна проверка
-    технолога».
+    `doublePins`) are one section, the sum of theirs (`_crimps`). `gaps` of a norm — why a crimp has none, for the card's
+    warning: [{section, reason: no_row | out_of_range | no_value | no_section | section_from_name, wires}], the last one
+    with `proposed`: the core section the cable's name states, for its row in the base — never for a norm. No gap — no key.
+    It stands beside `bySection`, whose rows the ETK copies into the operation's fields: a card that only learns the reason
+    gets no revision. An operation without `opKey` (an older card) has none: such a card knows its operations by the whole
+    recipe, this norm included (`project_cards.operation_aliases`) — one more key and the next revision stops at «нужна
+    проверка технолога».
     """
     enriched = deepcopy(dict(config))
     terminal_records = tuple(records)
@@ -1334,6 +1334,19 @@ def _crimps(
     return found
 
 
+def _unknown_sections(crimps: Iterable[tuple[WireSection, tuple[str, ...]]], unknown: set[str]) -> list[dict[str, Any]]:
+    """The gaps of the crimps whose section is unknown, by the wires to blame (`unknown`; none — the contact does not say
+    which wires it holds). A cable whose name states its core section — apart, with the section to propose for its row."""
+    found: dict[str, list[str]] = {}
+    for section, wires in crimps:
+        if not section.label:
+            for wire in [wire for wire in wires if wire in unknown] or wires:
+                proposed = WireSection(mm2=stated_core_section(wire)).label if wire in unknown else ""
+                found.setdefault(proposed, []).append(wire)
+    return [{"section": "", "reason": SECTION_FROM_NAME if proposed else NO_SECTION, **({"proposed": proposed} if proposed else {}),
+             "wires": [wire for wire in dict.fromkeys(wires) if wire]} for proposed, wires in found.items()]
+
+
 def _enrich_side(
     operation: dict[str, Any], endpoint: object, norm_key: str, terminal_records: tuple[TerminalRecord, ...],
     gost_awg: Mapping[str, int] | None, find_row: Callable[[object], Mapping[str, Any] | None] = lambda _label: None,
@@ -1352,15 +1365,16 @@ def _enrich_side(
         if section.label:
             return section
         row = find_row(wire.get("art")) or find_row(wire.get("name"))
-        return row_wire_section(row, gost_awg) if row is not None else cable_core_section(label, gost_awg)
+        return row_wire_section(row, gost_awg) if row is not None else section
     sections = tuple(section_of(wire, label) for wire, label in zip(wires, labels))
     if endpoint.get("fold"):
         # A core folded under the contact is crimped as a doubled cross-section.
         sections = tuple(fold_wire_section(section, gost_awg) for section in sections)
-    crimps = _crimps(operation, endpoint, wires, labels, sections, gost_awg)
-    resolution = resolve_terminal(terminal_records, article, tuple(section for section, _wires in crimps))
     # The ETK names each contact's norms per end: which wires a section row crimps and the contact's strip length.
     candidates = matching_terminal_records(terminal_records, article)
+    crimps = [(judged_section(candidates, section), crimped)
+              for section, crimped in _crimps(operation, endpoint, wires, labels, sections, gost_awg)]
+    resolution = resolve_terminal(terminal_records, article, tuple(section for section, _wires in crimps))
     by_label = {section.label: section for section, _wires in crimps if section.label}
 
     def section_strip(label: str) -> str:
@@ -1371,8 +1385,7 @@ def _enrich_side(
         return list(dict.fromkeys(wire for section, crimped in crimps if section.label == label for wire in crimped if wire))
     gaps = [{"section": item.section, "reason": item.reason, "wires": section_wires(item.section)}
             for item in resolution.by_section if item.reason]
-    if any(not section.label for section, _wires in crimps):
-        gaps.append({"section": "", "reason": NO_SECTION, "wires": section_wires("")})
+    gaps += _unknown_sections(crimps, {label for label, section in zip(labels, sections) if not section.label})
     operation[norm_key] = {
         "applicator": resolution.applicator,
         "crimpHeight": resolution.crimp_height,

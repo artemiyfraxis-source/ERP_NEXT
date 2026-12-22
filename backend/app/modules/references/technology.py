@@ -102,7 +102,7 @@ class WireSection:
         physical = WIRE_AWG_MM2.get(self.awg)
         mm2 = format(self.mm2.normalize(), "f").replace(".", ",")
         if self.wires > 1:
-            # «3 мм² (12 AWG, два провода)»: the count in words — the press reads every number of this text as a size.
+            # «1,5 мм² (16 AWG, два провода)»: the count in words — the press reads every number of this text as a size.
             awg = " ".join(filter(None, (f"{self.awg} AWG", SOURCE_WORDS.get(self.source)))) if self.awg else ""
             return f"{mm2} мм² ({', '.join(filter(None, (awg, _wires_words(self.wires))))})"
         if self.source in SOURCE_WORDS and self.awg:
@@ -158,22 +158,21 @@ def wire_section(value: str, gost_awg: Mapping[str, int] | None = None) -> WireS
 
 
 # «2x1,5», «4x2x0,52»: numbers joined by «×» in a cable's name.
-_SIZE_CHAIN = re.compile(r"\d+(?:[.,]\d+)?(?:\s*[xх×*]\s*\d+(?:[.,]\d+)?)+", re.IGNORECASE)
+_SIZE_CHAIN = re.compile(r"\d+(?:[.,]\d+)?(?:[xх×*]\d+(?:[.,]\d+)?)+", re.IGNORECASE)
 
 
-def cable_core_section(name: str, gost_awg: Mapping[str, int] | None = None) -> WireSection:
-    """The core section a cable's own name states as «cores × section» («2x1,5») — for a cable `wire_section` cannot read
-    and the cable bases have no row of (22.12.2026). Read only where it can be nothing else: one «×», a decimal number of
-    1 мм² or more. Below 1 мм² signal marks write the core's DIAMETER there («2х0,50» of a 0,2 мм² core), «4x2x0,52» is
-    pairs × diameter, «2x2» pairs; «Экран <кабель>» is the cable's braid, not a core of that size."""
+def stated_core_section(name: str) -> Decimal:
+    """The core section, mm², a cable's own name states as «cores × section» («2x1,5» — 1,5); 0 — none. A PROPOSAL for the
+    cable's row in the base (`SECTION_FROM_NAME`), never a section to take a norm by: a name is a guess (coordinator
+    22.12.2026). Proposed only where it can hardly be anything else: one «×», a decimal number of 1 мм² or more. Below 1 мм²
+    signal marks write the core's DIAMETER there («2х0,50» of a 0,2 мм² core), «4x2x0,52» is pairs × diameter, «2x2» pairs;
+    «Экран <кабель>» is the cable's braid, not a core of that size."""
     text = str(name or "")
-    chains = [re.split(r"\s*[xх×*]\s*", chain, flags=re.IGNORECASE) for chain in _SIZE_CHAIN.findall(text)]
+    chains = [re.split(r"[xх×*]", chain, flags=re.IGNORECASE) for chain in _SIZE_CHAIN.findall(text)]
     if len(chains) != 1 or len(chains[0]) != 2 or text.strip().casefold().startswith("экран"):
-        return WireSection()
+        return Decimal(0)
     cores, size = chains[0]
-    if not cores.isdigit() or size.isdigit() or _decimal(size) < 1:
-        return WireSection()
-    return _named_section(_decimal(size), gost_awg)
+    return _decimal(size) if cores.isdigit() and not size.isdigit() and _decimal(size) >= 1 else Decimal(0)
 
 
 def row_wire_section(row: Mapping[str, object], gost_awg: Mapping[str, int] | None = None) -> WireSection:
@@ -410,6 +409,13 @@ def _within_range(records: Iterable[TerminalRecord], section: WireSection) -> bo
         min(low for low, _ in ranges) * Decimal("0.9") <= section.copper <= max(high for _, high in ranges) * Decimal("1.1"))
 
 
+def judged_section(records: Iterable[TerminalRecord], section: WireSection) -> WireSection:
+    """The section as it is named for this terminal: several wires beyond its range — without an AWG. For a sum the AWG is
+    only the nearest size, the line of the table to take a norm by; «0,4 мм² (22 AWG) out of 28–22 AWG» would read as a
+    mistake."""
+    return replace(section, awg=0) if section.wires > 1 and section.awg and not _within_range(records, section) else section
+
+
 def terminal_record_for_section(
     records: Iterable[TerminalRecord], section: WireSection,
 ) -> TerminalRecord | None:
@@ -511,6 +517,7 @@ def _rows_of_article(
 NO_ROW = "no_row"  # no row of the terminal in БД.ТЕР
 OUT_OF_RANGE = "out_of_range"  # the row is there, the wire (all wires of the contact together) is outside the maker's range
 NO_SECTION = "no_section"  # the section of the wire, or of one of the wires of a joint, is unknown: nothing to judge by
+SECTION_FROM_NAME = "section_from_name"  # the same, but the cable's name states one (`stated_core_section`): a base row to fill
 NO_VALUE = "no_value"  # the row covers the section, or states no range, and gives no norm for it: an empty cell
 
 
@@ -724,8 +731,9 @@ def resolve_terminal(
     (`joint_wire_section`) is judged as a whole and gets a norm only from the maker's row: outside the range there is
     neither the calculated one (the «nearest +10 %» of 10.12.2026 was given for a wire beyond the table, no rule for two of
     them) nor the row's plain value, and a row that gives neither height nor force is no norm of it."""
-    records, sections = tuple(records), tuple(sections)
+    records = tuple(records)
     candidates = matching_terminal_records(records, article)
+    sections = tuple(judged_section(candidates, section) for section in sections)
     unique_sections = tuple(dict.fromkeys(section for section in sections if section.label))
     resolved = []
     for section in unique_sections:

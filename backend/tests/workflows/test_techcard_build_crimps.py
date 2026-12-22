@@ -101,11 +101,10 @@ def test_an_archived_spelling_of_the_article_does_not_win_over_the_active_row(se
 def test_two_wires_in_one_lug_are_one_crimp_of_their_sum():
     norm = _norm(_op("НВИ 2,5-4", "НВ4 1,5 красный", "НВ4 1,5 черный", double=True, perTerm=2))
     assert norm["bySection"] == [
-        {"section": "3 мм² (12 AWG, два провода)", "crimpHeight": "", "pullForce": "", "applicator": "", "rangeOnly": False, "found": False,
+        {"section": "3 мм² (два провода)", "crimpHeight": "", "pullForce": "", "applicator": "", "rangeOnly": False, "found": False,
          "wires": ["НВ4 1,5 красный", "НВ4 1,5 черный"], "strip": ""}]
     assert (norm["crimpHeight"], norm["pullForce"], norm["applicator"]) == ("", "", "M32")
-    assert norm["gaps"] == [{"section": "3 мм² (12 AWG, два провода)", "reason": "out_of_range",
-                             "wires": ["НВ4 1,5 красный", "НВ4 1,5 черный"]}]
+    assert norm["gaps"] == [{"section": "3 мм² (два провода)", "reason": "out_of_range", "wires": ["НВ4 1,5 красный", "НВ4 1,5 черный"]}]
     fits = _norm(_op("НВИ 6,0-4", "НВ4 1,5 красный", "НВ4 1,5 черный", double=True))  # perTerm not said: two
     assert (fits["pullForce"], fits["bySection"][0]["found"], "gaps" in fits) == ("275", True, False)
 
@@ -147,7 +146,7 @@ def test_a_doubled_contact_among_single_ones():
     own row — here outside the contact's range — and the operation's text says whose the values are."""
     wires = (("НВ4 0,2 красный", 2), "НВ4 0,2 чёрный")
     norm = _norm(_op("SYM-001T-P0.6", *wires, pins=["1, 3", "3"], doublePins=[3]))
-    assert _rows(norm) == {"24 AWG": ["НВ4 0,2 красный"], "0,4 мм² (22 AWG, два провода)": ["НВ4 0,2 красный", "НВ4 0,2 чёрный"]}
+    assert _rows(norm) == {"24 AWG": ["НВ4 0,2 красный"], "0,4 мм² (два провода)": ["НВ4 0,2 красный", "НВ4 0,2 чёрный"]}
     assert [(row["found"], row["crimpHeight"], row["strip"]) for row in norm["bySection"]] == [(True, "0,85 - 0,95", "2,5"), (False, "", "")]
     assert (norm["crimpHeight"], norm["pullForce"]) == ("24 AWG: 0,85 - 0,95", "24 AWG: 19,6")
     assert [gap["reason"] for gap in norm["gaps"]] == ["out_of_range"]
@@ -200,13 +199,20 @@ def test_an_empty_norm_says_why_beside_the_rows():
     assert "gaps" not in _norm(_op("SYM-001T-P0.6"))  # nothing crimped: the card warns about the wires itself
 
 
-def test_a_cable_without_a_base_row_gives_its_section_by_name_and_a_row_goes_first():
+def test_a_section_read_from_a_cable_name_is_proposed_for_the_base_and_gives_no_norm():
+    """A crimp norm comes from a base row; «2x1,5» in a name is a guess (coordinator 22.12.2026)."""
     name = "ВВГнг(А)-0,66 2x1,5"
-    assert _rows(_norm(_op("НВИ 2,5-4", (name, 1, 2)))) == {"1,5 мм² (16 AWG)": [name]}
-    row = {"Марка": name, "Сечение, мм2": "2,5"}
-    assert _rows(_norm(_op("НВИ 2,5-4", (name, 1, 2)), wire_rows=[row])) == {"2,5 мм² (14 AWG по сечению)": [name]}
-    silent = _norm(_op("НВИ 2,5-4", (name, 1, 2)), wire_rows=[{"Марка": name}])  # the base knows the cable and no section
-    assert (_rows(silent), silent["gaps"][0]["reason"]) == ({}, "no_section")
+    proposal = {"section": "", "reason": "section_from_name", "proposed": "1,5 мм²", "wires": [name]}
+    for rows in ([], [{"Марка": name}]):  # no row, or a row with an empty section
+        norm = _norm(_op("НВИ 2,5-4", (name, 1, 2), "Жгут покупной"), wire_rows=rows)
+        assert (norm["bySection"], norm["pullForce"], norm["crimpHeight"]) == ([], "", "")
+        assert norm["gaps"] == [proposal, {"section": "", "reason": "no_section", "wires": ["Жгут покупной"]}]
+    # Loaded into the base, the row gives the norm.
+    loaded = _norm(_op("НВИ 2,5-4", (name, 1, 2)), wire_rows=[{"Марка": name, "Сечение, мм2": "1,5"}])
+    assert (_rows(loaded), loaded["pullForce"], "gaps" in loaded) == ({"1,5 мм² (16 AWG по сечению)": [name]}, "135", False)
+    # In a joint the cable to blame is named, not the wire beside it.
+    joint = _norm(_op("НВИ 2,5-4", "НВ4 0,75", name, double=True))
+    assert (joint["bySection"], joint["gaps"]) == ([], [proposal])
 
 
 # ── Issued cards ──
