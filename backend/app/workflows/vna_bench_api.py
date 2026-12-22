@@ -100,7 +100,7 @@ from app.modules.warehouse.scan_jobs import ScanJobClosed
 from app.modules.warehouse import document_print
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.domain import WarehouseValidationError
-from app.shared.clock import SHOP_TZ, as_utc
+from app.shared.clock import SHOP_TZ, as_utc, shop_moment
 from app.shared.http_auth import Principal
 from app.workflows.otk_passport_print import passport_queue_principal
 from app.shared.stored_files import file_response
@@ -4575,7 +4575,7 @@ def set_factory_number(session_id: UUID, item_id: str, payload: FactoryNumberInp
             raise Refusal("busy", "Идёт замер этой сборки — номер можно поменять после него")
         if issued := _passport_issued(rows):
             raise Refusal("passport_issued", f"Паспорт сборки уже выдан ({issued['by']}, "
-                                             f"{datetime.fromisoformat(issued['at']).astimezone(SHOP_TZ):%d.%m.%Y %H:%M})"
+                                             f"{shop_moment(datetime.fromisoformat(issued['at'])):%d.%m.%Y %H:%M})"
                                              " — заводской № не меняется")
         old, new = _run_number(run, rows), payload.factory_number
         if old == new:
@@ -4876,6 +4876,22 @@ def _adhoc_certificate_rows(desc: dict, length_m: float, refs) -> dict:
                 electrical=electrical_rows(card, wire, band_to))
 
 
+def _passport_dates(issued: dict | None, measured_at: datetime, item_id: UUID) -> tuple[str, str, date]:
+    """Номер, момент решения и дата паспорта своей сборки — по дате замера. Паспорт, выданный по этому же замеру до
+    хранения тела, строится заново: его номер и дата остаются выданными — замер около полуночи после смены пояса цеха
+    приходится на другой день, а бумага уже у заказчика."""
+    suffix = f"-{item_id.hex[:6].upper()}"
+    number, day = f"{measured_at:%d.%m.%Y}{suffix}", measured_at.date()
+    kept = str((issued or {}).get("number") or "")
+    if kept != number and kept.endswith(suffix):
+        try:
+            day = datetime.strptime(kept.removesuffix(suffix), "%d.%m.%Y").date()
+        except ValueError:
+            return number, measured_at.isoformat(), measured_at.date()
+        return kept, day.isoformat(), day
+    return number, measured_at.isoformat(), day
+
+
 def _adhoc_passport(uow, row, run, now, refs=None):
     """«Паспорт качества» сборки из базы — в форме паспорта КБ (`CableAssemblyPassport`, coaxPassportPrint.ts): номер
     «<дата>-<короткий id>», заводской № — тот, что дал человек (нет — прочерк), номера заказа нет (задания нет); только
@@ -4903,6 +4919,7 @@ def _adhoc_passport(uow, row, run, now, refs=None):
                                    + last.result["confirmation_required"])
     worst = max(group, key=lambda it: it.result["worst_vswr"])
     desc, measured_at = run["adhoc"], as_utc(last.created_at).astimezone(SHOP_TZ)
+    passport_number, decided_at, issued_day = _passport_dates(issued, measured_at, last.id)
     norm = {**_norm_result(desc["norm"]), "basis": ADHOC_BASIS}
     if norm["vswr_max"] is None:   # no number — never «не более» with nothing after it
         norm = {**norm, "status": "undefined", "reason": norm["reason"] or "норма КСВН не определена"}
@@ -4947,13 +4964,13 @@ def _adhoc_passport(uow, row, run, now, refs=None):
                      vswr_verdict=verdict, measurement=measurement,
                      instrument=_instrument_result(uow.instruments.get(row.instrument_id)),
                      calibration=_adhoc_calibration(uow, row, worst), power_dbm=_profile(row).power_dbm,
-                     attempts=len(group), inspector=inspector, inspected_at=measured_at.isoformat())],
-        verdict=verdict, inspector=inspector, inspected_at=measured_at.isoformat(),
+                     attempts=len(group), inspector=inspector, inspected_at=decided_at)],
+        verdict=verdict, inspector=inspector, inspected_at=decided_at,
         # Дата паспорта — дата замера (как у КБ): перепечатка выданного даёт тот же лист.
-        certificate=dict(issued_on=measured_at.date().isoformat(), made_on=None, made_on_source=None, customer=None,
+        certificate=dict(issued_on=issued_day.isoformat(), made_on=None, made_on_source=None, customer=None,
                          order_number="", quantity=1, **rows_),
         # Сборка без задания: номер паспорта — дата замера и короткий номер записи; заводской № — данный человеком.
-        adhoc=dict(number=f"{measured_at:%d.%m.%Y}-{last.id.hex[:6].upper()}",
+        adhoc=dict(number=passport_number,
                    # Ручная цепочка: переходы без поправки (их отражение вошло в результат) и кто задал цепочку.
                    note=_uncorrected_note((last.adhoc or desc).get("adapters")),
                    chain_set_by=(last.adhoc or desc).get("chain_set_by"),

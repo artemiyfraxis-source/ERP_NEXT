@@ -72,7 +72,7 @@ from app.modules.techcards.etk_builder import vswr_control, vswr_in_sample
 from app.workflows.otk_sample import otk_state
 from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import SHOP_TZ, shop_now
+from app.shared.clock import shop_day, shop_now
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal, require_section
 from app.shared.public_url import item_passport_url
 from app.shared.stored_files import file_response
@@ -1022,7 +1022,7 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
         # что контролёр (владелец 01.12.2026: «дату такую же»); его нет или изделие не принято — строки для руки.
         if head and check["verdict"] == "pass" and serial is not None and otk_accepted_status(
                 serial.status.value, serial.current_box_id is not None):
-            approval = {"head": head, "date": latest.measured_at.astimezone(SHOP_TZ).date().isoformat()}
+            approval = {"head": head, "date": shop_day(latest.measured_at).isoformat()}
     control = etk_control(document, etk_side)
     sample = None
     if latest is None and control["mode"] == "sample" and not vswr_in_sample(control, position):
@@ -1104,7 +1104,7 @@ def _calibration(uow, file_meta: Mapping[str, Any] | None) -> tuple[dict[str, An
             calibration = {
                 "kit": (card.name if card is not None else "") or "АКМ",
                 "serial_number": acm.get("serial") or (card.serial_number if card is not None else None),
-                "date": session.calibrated_at.astimezone(SHOP_TZ).date().isoformat() if session.calibrated_at else None,
+                "date": shop_day(session.calibrated_at).isoformat() if session.calibrated_at else None,
             }
     return (calibration, float(power) if isinstance(power, (int, float)) else None,
             int(points) if isinstance(points, (int, float)) and points > 1 else None)
