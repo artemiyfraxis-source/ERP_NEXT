@@ -93,8 +93,7 @@ def _row(key: str, group: str, label: str, forms: tuple[str, str, str], section:
          count: int = 0, date_value: date | None = None, date_label: str = "", hint: str = "",
          params: dict[str, str] | None = None, today: date | None = None, extra: str = "",
          items: Iterable[dict[str, Any]] | None = None, all_section: str = "") -> dict[str, Any]:
-    """`items` — все предметы дела; в ответ идут первые по сроку. Без них (сбои, блокировки входа) дело одно и ведёт в
-    раздел. `all_section` — раздел «все N», если это не тот раздел работы, по которому дело относят к человеку."""
+    """`items` — все предметы дела; в ответ идут первые по сроку. `all_section` — раздел «все N», если это не тот раздел работы, по которому дело относят к человеку."""
     found = sorted(items or (), key=lambda item: item["date"] or "9999")
     return {
         "key": key, "group": group, "label": label, "count": count, "forms": list(forms),
@@ -115,6 +114,17 @@ def _item(title: str, section: str, params: dict[str, str], *, detail: str = "",
         "title": title, "detail": detail, "date": date_value.isoformat() if date_value else None,
         "overdue": bool(date_value and today and date_value < today), "section": section, "params": params,
     }
+
+
+def _merged(items: list[dict[str, Any]], detail: Callable[[list[dict[str, Any]]], str]) -> list[dict[str, Any]]:
+    """Строки, которые открывают одно и то же (операции одного задания), — один предмет: ближайший срок и `detail`
+    по всем его строкам."""
+    groups: dict[tuple, list[dict[str, Any]]] = {}
+    for item in items:
+        groups.setdefault((item["section"], *sorted(item["params"].items())), []).append(item)
+    return [found[0] if len(found) == 1 else {
+        **min(found, key=lambda item: item["date"] or "9999"), "detail": detail(found),
+    } for found in groups.values()]
 
 
 def _words(count: int, forms: tuple[str, str, str]) -> str:
@@ -253,7 +263,7 @@ def _kitting(principal: Principal, session: Session, today: date) -> list[dict]:
                            .order_by(request.deadline, request.created_at)).all()
 
     def asked(row) -> dict:
-        return _item(_kit_label(row), "kitting", {"q": row.number, "request": str(row.id)}, detail=row.number,
+        return _item(_kit_label(row).replace(" / ", " · "), "kitting", {"q": row.number, "request": str(row.id)}, detail=row.number,
                      date_value=row.deadline, today=today)
 
     found: list[dict] = []
@@ -607,8 +617,9 @@ def _shop(request: Request, uow, principal: Principal, now: datetime, today: dat
                     date_label="срок", hint=_first(item["title"] for item in items), today=today, items=items,
                     params=now_view if params is None else params, all_section=all_section)
 
-    return [
-        row("shop_late", "Просрочено", OPERATIONS, "Разобрать", late),
+    found = [
+        row("shop_late", "Просрочено", OPERATIONS, "Разобрать", count=len(late), items=_merged(
+            late, lambda same: _join(_words(len(same), OPERATIONS), f"первая — {same[0]['detail'].split(' · ')[0]}"))),
         row("shop_idle", "Простой", IDLES, "К простою", stopped(idle)),
         row("shop_unassigned", "Назначить исполнителя", PROJECTS, "Назначить", _unassigned(uow, body["site"], today),
             params={"view": "plan"}),
@@ -618,8 +629,10 @@ def _shop(request: Request, uow, principal: Principal, now: datetime, today: dat
             _item(kb(task), "production", card(task), today=today,
                   detail=f"осталось {task['remaining']:g} из {task['quantity']:g} шт",
                   date_value=date.fromisoformat(task["deadline"]) if task["deadline"] else None) for task in handed]),
-        row("shop_stuck", "Задание стоит", STOPS, "К заданию", stopped(stuck)),
+        row("shop_stuck", "Задание стоит", STOPS, "К заданию", count=len(stuck), items=_merged(
+            stopped(stuck), lambda same: _join(same[0]["detail"], f"ещё {_words(len(same) - 1, STOPS)}"))),
     ]
+    return [item for item in found if item["count"]]
 
 
 def _kit_requests(request: Request, projects: set[str]) -> dict[str, Any]:
@@ -707,7 +720,8 @@ def _background(request: Request, now: datetime) -> dict | None:
     if not failures and not health.ok:
         failures = max(1, len(health.problems))
     return _row("jobs_failed", G_ADMIN, "Разобрать сбои фоновых заданий", FAILURES, "operations", "К сбоям",
-                count=failures, hint=_first(health.problems, 2))
+                count=failures, hint=_first(health.problems, 2),
+                items=[_item(_words(failures, FAILURES), "operations", {}, detail=_first(health.problems, 2))])
 
 
 def _login_locks(request: Request, now: datetime) -> dict | None:
@@ -718,10 +732,11 @@ def _login_locks(request: Request, now: datetime) -> dict | None:
 
     locks = login_locks(now, factory())
     accounts = len(locks.accounts)
-    return _row("login_locks", G_ADMIN, "Снять блокировки входа", LOCKS, "staff", "Снять",
-                count=accounts + locks.devices,
-                hint=", ".join(part for part in (f"сотрудников: {accounts}" if accounts else "",
-                                                 f"адресов: {locks.devices}" if locks.devices else "") if part))
+    count = accounts + locks.devices
+    who = ", ".join(part for part in (f"сотрудников: {accounts}" if accounts else "",
+                                      f"адресов: {locks.devices}" if locks.devices else "") if part)
+    return _row("login_locks", G_ADMIN, "Снять блокировки входа", LOCKS, "staff", "Снять", count=count, hint=who,
+                items=[_item(_words(count, LOCKS), "staff", {}, detail=who)])
 
 
 @router.get("")
@@ -750,7 +765,9 @@ def today_rows(
             if wants_buying:
                 rows += _procurement(request, session, principal, today)
             if wants_qc:
-                rows.append(_qc_boxes(uow))
+                # Доску ОТК читает просмотр «Производства» (`qc_view_principal`): без него открыть коробку негде.
+                if _see(principal, "production"):
+                    rows.append(_qc_boxes(uow))
                 rows.append(_instruments(session, today))
             if _may(principal, "receiving"):
                 rows += _receiving(session, today)

@@ -321,7 +321,7 @@ function MyOperations({ principal, own, serverDay }: { principal: Principal; own
 
 /** Не загрузилось — это не «дел нет»: что случилось и «Повторить». */
 function LoadError({ text, retry }: { text: string; retry?: () => void }) {
-  return <div className="error-banner load-error" role="alert"><span>{text}</span>
+  return <div className="error-banner load-error" role="status"><span>{text}</span>
     {retry && <button type="button" className="secondary" onClick={retry}>Повторить</button>}</div>;
 }
 
@@ -342,7 +342,9 @@ function DeedLines({ row, shown, urgent }: { row: TodayRow; shown: number; urgen
       const action = row.action && (item.action || row.action);
       const cells = <>
         <td className="home-deed-label"><span>{row.label}</span></td>
-        <td className="home-deed-object">{item.title}</td>
+        {/* Без кнопки действия строку с клавиатуры открывает сам предмет. */}
+        <td className="home-deed-object">{action ? item.title
+          : <button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); openRow(item); }}>{item.title}</button>}</td>
         <td className="home-deed-detail" title={item.detail || undefined}><span>{item.detail}</span></td>
       </>;
       const className = `home-deed${index ? " again" : ""}${action ? "" : " waits"}`;
