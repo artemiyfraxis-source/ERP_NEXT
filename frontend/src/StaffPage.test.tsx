@@ -576,8 +576,8 @@ it("tells a sign-in closed for new devices from a locked one, and dates a lock t
   const soon = new Date(Date.now() + 4 * 60_000).toISOString();
   const tomorrow = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
   const locked: StaffDirectory = { ...DIRECTORY, users: [
-    { ...DIRECTORY.users[0], pin_sign_in: false, login_locked_until: tomorrow, login_locks: [
-      { what: "пароль", until: soon, sign_in: true, new_devices: false }, { what: "пароль", until: tomorrow, sign_in: true, new_devices: true },
+    { ...DIRECTORY.users[0], pin_sign_in: false, login_locked_until: soon, login_locks: [
+      { what: "пароль", until: soon, sign_in: true, new_devices: false, devices: 0, everywhere: true },
     ] },
     { ...DIRECTORY.users[1], pin_sign_in: true, login_locked_until: tomorrow, login_locks: [
       { what: "пароль", until: soon, sign_in: true, new_devices: true }, { what: "PIN", until: tomorrow, sign_in: true, new_devices: true },
@@ -589,15 +589,13 @@ it("tells a sign-in closed for new devices from a locked one, and dates a lock t
   const list = await screen.findByRole("region", { name: "Сотрудники" });
   const clock = (iso: string) => formatServerClock(iso);
   const boss = within(within(list).getByText("Админов").closest("tr") as HTMLElement);
-  // Nowhere to sign in: it opens again when their own device does.
+  // Nowhere to sign in until then.
   expect(boss.getByText(`закрыт до ${clock(soon)}`).closest(".status-chip")).toHaveAttribute("data-tone", "danger");
-  expect(boss.getByText("закрыт")).toHaveClass("staff-lock-short"); // the word a laptop shows: not the colour alone
   const pin = boss.getByText("не нужен"); // a PIN does not sign an administrator in
   expect(pin).toHaveAttribute("data-tone", "neutral");
   expect(pin).toHaveAttribute("title", "Администраторы входят только по логину и паролю");
   const buyer = within(within(list).getByText("Закупкин").closest("tr") as HTMLElement);
-  const chip = buyer.getByText(`закрыт для новых до ${formatServerMoment(tomorrow)}`).closest(".status-chip");
-  expect(buyer.getByText("частично")).toHaveClass("staff-lock-short");
+  const chip = buyer.getByText(`закрыт для новых устройств до ${formatServerMoment(tomorrow)} · ещё 1`).closest(".status-chip");
   expect(chip).toHaveAttribute("data-tone", "warning");
   const what = `PIN — до ${formatServerMoment(tomorrow)} (на новых устройствах); пароль — до ${clock(soon)} (на новых устройствах)`;
   expect(chip).toHaveAttribute("title", expect.stringContaining(what));
@@ -606,40 +604,35 @@ it("tells a sign-in closed for new devices from a locked one, and dates a lock t
   expect(await buyer.findByText("активен")).toBeInTheDocument();
 });
 
-it("«Вход» is red only when the sign-in itself is closed; everything closed is in the tooltip and is lifted together", async () => {
+it("«Вход» says what is closed: red only when no device is left; of several the most, the rest in the tooltip and the question", async () => {
   atNoon();
   const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
   const clock = (minutes: number) => formatServerClock(at(minutes));
-  const signature = { what: "подтверждение паролем или PIN", until: at(50), sign_in: false, new_devices: false };
+  const signature = { what: "подтверждение паролем или PIN", until: at(50), sign_in: false, new_devices: false, devices: 0, everywhere: false };
+  const pin = (minutes: number, where: object) => ({ what: "PIN", until: at(minutes), sign_in: true, new_devices: false, devices: 0, everywhere: false, ...where });
   const cases = [
     // A signature or an approval typed wrong: the employee signs in as ever.
-    { locks: [signature], text: `закрыто подтверждение до ${clock(50)}`, tone: "warning", short: "частично",
-      what: `подтверждение паролем или PIN — до ${clock(50)}` },
-    // One terminal: they sign in on the others.
-    { locks: [{ what: "PIN", until: at(5), sign_in: true, new_devices: false }], text: `закрыт на устройстве до ${clock(5)}`, tone: "warning",
-      short: "частично", what: `PIN — до ${clock(5)} (на знакомом устройстве)` },
-    // The word and the time are the sign-in's, not the signature's that lasts longer.
-    { locks: [signature, { what: "PIN", until: at(15), sign_in: true, new_devices: true }], text: `закрыт для новых до ${clock(15)}`, tone: "warning",
-      short: "частично", what: `подтверждение паролем или PIN — до ${clock(50)}; PIN — до ${clock(15)} (на новых устройствах)` },
-    // The password on their own device and the PIN on new ones: each is still open somewhere.
-    { locks: [{ what: "пароль", until: at(5), sign_in: true, new_devices: false }, { what: "PIN", until: at(15), sign_in: true, new_devices: true }],
-      text: `закрыт для новых до ${clock(15)}`, tone: "warning", short: "частично",
-      what: `PIN — до ${clock(15)} (на новых устройствах); пароль — до ${clock(5)} (на знакомом устройстве)` },
-    { locks: [signature, { what: "PIN", until: at(5), sign_in: true, new_devices: false }, { what: "PIN", until: at(15), sign_in: true, new_devices: true }],
-      text: `закрыт до ${clock(5)}`, tone: "danger", short: "закрыт",
-      what: `подтверждение паролем или PIN — до ${clock(50)}; PIN — до ${clock(15)} (на новых устройствах); PIN — до ${clock(5)} (на знакомом устройстве)` },
+    { locks: [signature], text: `закрыто подтверждение до ${clock(50)}`, tone: "warning", what: `подтверждение паролем или PIN — до ${clock(50)}` },
+    { locks: [pin(5, { devices: 1 })], text: `закрыт на 1 устройстве до ${clock(5)}`, tone: "warning", what: `PIN — до ${clock(5)} (на 1 устройстве)` },
+    { locks: [pin(5, { devices: 3 })], text: `закрыт на 3 устройствах до ${clock(5)}`, tone: "warning", what: `PIN — до ${clock(5)} (на 3 устройствах)` },
+    // The word is of the most restrictive one, not of the one that lasts longest.
+    { locks: [signature, pin(5, { devices: 1 }), pin(15, { new_devices: true })], text: `закрыт для новых устройств до ${clock(15)} · ещё 2`, tone: "warning",
+      what: `PIN — до ${clock(15)} (на новых устройствах); PIN — до ${clock(5)} (на 1 устройстве); подтверждение паролем или PIN — до ${clock(50)}` },
+    { locks: [signature, pin(5, { everywhere: true })], text: `закрыт до ${clock(5)} · ещё 1`, tone: "danger",
+      what: `PIN — до ${clock(5)} (везде); подтверждение паролем или PIN — до ${clock(50)}` },
   ];
-  for (const { locks, text, tone, short, what } of cases) {
+  const plain = (text: string | null | undefined) => text?.replace(/\u00a0/g, " ");
+  for (const { locks, text, tone, what } of cases) {
     serve({ ...DIRECTORY, users: [{ ...DIRECTORY.users[1], login_locked_until: null, login_locks: locks }] });
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     render(<StaffPage />);
-    const row = within((await screen.findByText("Закупкин")).closest("tr") as HTMLElement);
-    const chip = row.getByText(text).closest(".status-chip");
+    const row = (await screen.findByText("Закупкин")).closest("tr") as HTMLElement;
+    const chip = row.querySelector(".staff-lock");
+    expect(plain(chip?.textContent)).toBe(text);
     expect(chip).toHaveAttribute("data-tone", tone);
-    expect(row.getByText(short)).toHaveClass("staff-lock-short");
-    expect(chip).toHaveAttribute("title", `Неверные попытки входа: ${what}. «⋯» → «Снять блокировку входа»`);
+    expect(plain(chip?.getAttribute("title"))).toBe(`Неверные попытки входа: ${what}. «⋯» → «Снять блокировку входа»`);
     await rowAction("Снять блокировку входа", "Закупкин");
-    expect(confirm).toHaveBeenCalledWith(`Снять блокировку входа сотрудника Закупкин? Закрыто после неверных попыток: ${what}.`);
+    expect(plain(confirm.mock.calls[0][0])).toBe(`Снять блокировку входа сотрудника Закупкин? Закрыто после неверных попыток: ${what}.`);
     cleanup();
     vi.restoreAllMocks();
   }

@@ -6,7 +6,7 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { RowActionMenu } from "./RowActionMenu";
 import { StatusChip } from "./StatusChip";
 import { SuggestInput } from "./SuggestInput";
-import { formatDate } from "./format";
+import { NBSP, countLabel, formatDate } from "./format";
 import { formatServerClock, formatServerMoment, parseServerTime, viewerDay } from "./serverTime";
 
 /** ID-8 «Сотрудники» (SUPPLYMAP Staff.gs portalStaffGet/portalStaffSave): the administrator creates and
@@ -47,19 +47,26 @@ function draftProblem(draft: Draft): string {
   if (draft.password && (passwordLength < 8 || passwordLength > 128)) return "Пароль — от 8 до 128 символов";
   return "";
 }
-/** `new_devices` null — closed everywhere: the answer of a version that knew no devices. */
-type LoginLock = Omit<NonNullable<Employee["login_locks"]>[number], "new_devices"> & { new_devices: boolean | null };
+type LoginLock = NonNullable<Employee["login_locks"]>[number];
+/** How much is closed: every device there is, all new ones, some of those people sign in on, only signatures and approvals. */
+const lockWeight = (lock: LoginLock) => lock.everywhere ? 3 : lock.sign_in === false ? 0 : lock.new_devices ? 2 : 1;
 /** «до 14:32», tomorrow and later «до 23.12 14:32» — the end of a sign-in lock, by the viewer's clock. */
 const lockTime = (iso: string) => viewerDay(iso) === viewerDay(Date.now()) ? formatServerClock(iso) : formatServerMoment(iso);
-/** What is still closed now (the list may be read a while ago), the last to open first. */
+/** What is still closed now (the list may be read a while ago), the most of it first. A version that knew no devices
+ *  answered only when the sign-in opens. */
 const locksNow = (user: Employee): LoginLock[] =>
-  (user.login_locks ?? (user.login_locked_until ? [{ what: "вход", until: user.login_locked_until, new_devices: null }] : []))
+  (user.login_locks ?? (user.login_locked_until ? [{ what: "вход", until: user.login_locked_until, new_devices: false, everywhere: true }] : []))
     .filter((lock) => (parseServerTime(lock.until)?.getTime() ?? 0) > Date.now())
-    .sort((left, right) => right.until.localeCompare(left.until));
-const lockScope = (lock: LoginLock) => lock.sign_in === false || lock.new_devices === null ? ""
-  : lock.new_devices ? " (на новых устройствах)" : " (на знакомом устройстве)";
+    .sort((left, right) => lockWeight(right) - lockWeight(left) || right.until.localeCompare(left.until));
+const lockPlace = (lock: LoginLock) => lock.everywhere ? "везде" : lock.sign_in === false ? "" : lock.new_devices ? "на новых устройствах"
+  : `на ${countLabel(lock.devices ?? 1, ["устройстве", "устройствах", "устройствах"])}`;
 /** «PIN — до 14:32 (на новых устройствах); подтверждение паролем или PIN — до 14:05». */
-const lockList = (locks: LoginLock[]) => locks.map((lock) => `${lock.what} — до ${lockTime(lock.until)}${lockScope(lock)}`).join("; ");
+const lockList = (locks: LoginLock[]) => locks.map((lock) => {
+  const place = lockPlace(lock);
+  return `${lock.what} — до ${lockTime(lock.until)}${place && ` (${place})`}`;
+}).join("; ");
+/** In two lines «до 14:32», «23.12 14:32» and «· ещё 1» stay whole; search and Excel keep the plain text. */
+const wrapAtWords = (text: string) => text.replace(/ (?=\d)/g, NBSP).replace("· ", `·${NBSP}`);
 /** The PIN column: a PIN does not open the ERP for administrators. */
 const pinState = (user: Employee) => user.pin_sign_in === false ? "не нужен" : user.pin_set ? "задан" : "не задан";
 const sameName = (left: string, right: string) => left.trim().toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/\s+/g, " ")
@@ -319,20 +326,16 @@ export function StaffPage({ openCard, openUserId }: {
   const nameOf = (id: string | undefined) => data?.users.find((user) => user.id === id)?.name ?? "";
   const offCount = data?.users.filter((user) => !user.active).length ?? 0;
   const anyPersonnelNumber = (data?.users ?? []).some((user) => user.personnel_number);
-  /** «Вход», and its short word where the column has no room for the whole. Red — the PIN or the password is closed both on
-   *  new devices and on one of their own; amber — they still sign in: on their own devices, on another one, or everywhere
-   *  while only signatures and approvals are closed. */
-  const entryState = (user: Employee): { text: string; short?: string; tone: "neutral" | "success" | "warning" | "danger" } => {
+  /** «Вход»: what is closed, in words. Red — no device is left to sign in on with that secret; amber — there is one. Of
+   *  several the most, and how many more: all of them are in the tooltip and in the question before lifting. */
+  const entryState = (user: Employee): { text: string; tone: "neutral" | "success" | "warning" | "danger" } => {
     if (!user.active) return { text: "отключён", tone: "neutral" };
     const locks = locksNow(user);
     if (!locks.length) return { text: "активен", tone: "success" };
-    const amber = (text: string, lock: LoginLock) => ({ text: `${text} до ${lockTime(lock.until)}`, short: "частично", tone: "warning" } as const);
-    const signIn = locks.filter((lock) => lock.sign_in !== false);
-    if (!signIn.length) return amber("закрыто подтверждение", locks[0]);
-    const closed = signIn.find((lock) => lock.new_devices === null
-      || (!lock.new_devices && signIn.some((other) => other.new_devices && other.what === lock.what)));
-    if (closed) return { text: `закрыт до ${lockTime(closed.until)}`, short: "закрыт", tone: "danger" };
-    return amber(signIn[0].new_devices ? "закрыт для новых" : "закрыт на устройстве", signIn[0]);
+    const [most, ...more] = locks;
+    const word = most.everywhere ? "закрыт" : most.sign_in === false ? "закрыто подтверждение"
+      : most.new_devices ? "закрыт для новых устройств" : `закрыт ${lockPlace(most)}`;
+    return { text: `${word} до ${lockTime(most.until)}${more.length ? ` · ещё ${more.length}` : ""}`, tone: most.everywhere ? "danger" : "warning" };
   };
   const shown = data?.users.filter((user) => showOff || user.active) ?? [];
   const columns: DataColumn<Employee>[] = [
@@ -355,12 +358,12 @@ export function StaffPage({ openCard, openUserId }: {
       render: (user) => <StatusChip tone={user.pin_sign_in === false ? "neutral" : user.pin_set ? "success" : "warning"}
         title={user.pin_sign_in === false ? "Администраторы входят только по логину и паролю" : undefined}>{pinState(user)}</StatusChip> },
     {
-      key: "active", title: "Вход", value: (user) => entryState(user).text, filter: true,
+      key: "active", title: "Вход", value: (user) => entryState(user).text, filter: true, wrap: true, maxWidth: 360,
       render: (user) => {
-        const { text, short, tone } = entryState(user);
-        return short
-          ? <StatusChip tone={tone} title={`Неверные попытки входа: ${lockList(locksNow(user))}. «⋯» → «Снять блокировку входа»`}>
-            <span className="staff-lock-text">{text}</span><span className="staff-lock-short">{short}</span></StatusChip>
+        const { text, tone } = entryState(user);
+        const locks = user.active ? locksNow(user) : [];
+        return locks.length
+          ? <StatusChip className="staff-lock" tone={tone} title={`Неверные попытки входа: ${lockList(locks)}. «⋯» → «Снять блокировку входа»`}>{wrapAtWords(text)}</StatusChip>
           : <StatusChip tone={tone}>{text}</StatusChip>;
       },
     },

@@ -3311,6 +3311,8 @@ export class ApiError extends Error {
     public readonly detail?: unknown,
     /** Всё тело ответа с ошибкой: рядом с `detail` сервер кладёт разбор (`code`, `rows`). */
     public readonly body?: unknown,
+    /** Через сколько секунд сервер просит повторить (`Retry-After`). */
+    public readonly retryAfter?: number,
   ) {
     super(message);
   }
@@ -3659,7 +3661,8 @@ async function requestOnce<T>(path: string, init: ApiInit): Promise<T> {
       if (response.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/pin-login") {
         window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
       }
-      throw new ApiError(errorMessage(payload.detail, response.status), response.status, payload.detail, payload);
+      const pause = Number(response.headers.get("Retry-After") ?? NaN);
+      throw new ApiError(errorMessage(payload.detail, response.status), response.status, payload.detail, payload, Number.isFinite(pause) ? pause : undefined);
     }
     if (response.status === 204) return undefined as T;
     // `blob` — a picture (label preview PNG), not JSON.
@@ -3803,8 +3806,9 @@ export interface Employee extends PersonnelFields {
   /** Вход закрыт после неверных попыток — до этого момента (ISO, UTC); null — открыт. */
   login_locked_until?: string | null;
   /** Что именно закрыто («PIN», «пароль», …) и до какого момента. `sign_in` false — вход открыт, закрыт повторный ввод
-   *  секрета вошедшим (подпись, разрешение); `new_devices` — только там, где ещё никто не входил. */
-  login_locks?: Array<{ what: string; until: string; sign_in?: boolean; new_devices: boolean }>;
+   *  секрета вошедшим (подпись, разрешение). Где закрыто: `new_devices` — там, где ещё никто не входил, `devices` — на
+   *  скольких знакомых устройствах, `everywhere` — ни одного открытого не осталось. */
+  login_locks?: Array<{ what: string; until: string; sign_in?: boolean; new_devices: boolean; devices?: number; everywhere?: boolean }>;
 }
 
 /** Уровень доступа; `full` — суперадминистратор и администратор: всегда полный доступ, матрица их не меняет. */

@@ -288,6 +288,55 @@ it("the PIN screen says administrators sign in by login and password and leads t
   await waitFor(() => expect(login).toHaveBeenCalledWith(storekeeper));
 });
 
+/** The PIN form with an employee chosen; `answers` — what the sign-in answers in turn. */
+async function pinForm(answers: Array<() => Response>) {
+  const calls: string[] = [];
+  stage({
+    "GET /api/devices/entry": () => json({ tsd: true }),
+    "GET /api/auth/login-staff": () => json({ staff: [{ id: storekeeper.user.id, name: "Петров Иван" }] }),
+    "POST /api/auth/pin-login": (call) => { calls.push((call.body as { pin: string }).pin); return (answers[calls.length - 1] ?? answers[answers.length - 1])(); },
+  });
+  const login = vi.fn();
+  render(<TsdEntry onLogin={login} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Петров Иван" }));
+  fireEvent.change(screen.getByLabelText("PIN"), { target: { value: "135790" } });
+  fireEvent.click(screen.getByRole("button", { name: "Войти" }));
+  return { calls, login };
+}
+const BUSY = "Сейчас слишком много попыток входа. Повторите через несколько секунд.";
+const noRoom = (pause: string) => () => new Response(JSON.stringify({ detail: BUSY }), { status: 503, headers: { "Content-Type": "application/json", "Retry-After": pause } });
+
+it("no room for one more sign-in at the moment: the PIN stays typed and goes once more by itself after the server's pause", async () => {
+  const { calls, login } = await pinForm([noRoom("0.3"), () => json(storekeeper)]);
+  expect(await screen.findByRole("status")).toHaveTextContent("Повторю сам через 1 с.");
+  expect(screen.getByLabelText("PIN")).toHaveValue("135790");
+  await waitFor(() => expect(login).toHaveBeenCalledWith(storekeeper));
+  expect(calls).toEqual(["135790", "135790"]);
+});
+
+it("… and only once: the second refusal is shown, the PIN is still there to press «Войти» again", async () => {
+  const { calls, login } = await pinForm([noRoom("0.05")]);
+  expect(await screen.findByRole("alert")).toHaveTextContent(BUSY);
+  await new Promise((resolve) => { setTimeout(resolve, 200); });
+  expect(calls).toHaveLength(2);
+  expect(login).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("PIN")).toHaveValue("135790");
+  expect(screen.getByRole("button", { name: "Войти" })).toBeEnabled();
+});
+
+it("… choosing somebody else meanwhile calls it off; a wrong PIN is cleared as ever", async () => {
+  const { calls } = await pinForm([noRoom("0.2"), () => json({ detail: "Неверный сотрудник или PIN." }, 401)]);
+  await screen.findByRole("status");
+  fireEvent.click(screen.getByRole("button", { name: "Другой сотрудник" }));
+  await new Promise((resolve) => { setTimeout(resolve, 350); });
+  expect(calls).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Петров Иван" }));
+  fireEvent.change(screen.getByLabelText("PIN"), { target: { value: "246801" } });
+  fireEvent.click(screen.getByRole("button", { name: "Войти" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Неверный сотрудник или PIN.");
+  expect(screen.getByLabelText("PIN")).toHaveValue("");
+});
+
 it("an ended session on the ТСД offers the login and password too: an administrator has no PIN sign-in", async () => {
   window.history.replaceState({}, "", "/?section=tsd");
   let ended = false;

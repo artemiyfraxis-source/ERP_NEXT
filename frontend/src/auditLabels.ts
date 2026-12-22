@@ -252,6 +252,7 @@ const EVENT_NAMES: Record<string, string> = {
   "identity.user_access_saved": "Исключения доступа сохранены",
   "identity.admin_mode_on": "Режим администратора включён",
   "identity.admin_mode_off": "Режим администратора выключен",
+  "identity.admin_pin_sessions_ended": "Входы администраторов по PIN закрыты",
   "identity.view_as_on": "Просмотр от лица сотрудника начат",
   "identity.view_as_off": "Просмотр от лица сотрудника закончен",
   "identity.login_lock_released": "Блокировка входа снята",
@@ -634,7 +635,7 @@ const DETAIL_LABELS: Record<string, string> = {
   after_shipping_point: "адрес отгрузки стало", before_terms: "условия было", after_terms: "условия стало",
   before_upd_type: "тип УПД было", after_upd_type: "тип УПД стало", schema: "схема", total: "всего",
   job_title: "должность", qualification: "квалификация", personnel_number: "таб. №", manager: "руководитель", active: "активен",
-  limited_by: "что закрыто",
+  limited_by: "что закрыто", sessions: "входов",
 };
 
 /* Служебное: ключи клиента и отпечатки входа — для расследований, не для чтения. */

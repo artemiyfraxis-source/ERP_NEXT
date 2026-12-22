@@ -453,7 +453,11 @@ export function TsdLogin({ onLogin, title = "FRAXIS · склад" }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [byPassword, setByPassword] = useState(false);
+  const [waiting, setWaiting] = useState(0);
   const pinField = useRef<HTMLInputElement>(null);
+  const turn = useRef(0); // the sign-in under way; choosing somebody else, the password form or closing calls it off
+
+  useEffect(() => () => { turn.current += 1; }, []);
 
   useEffect(() => {
     let live = true;
@@ -478,26 +482,45 @@ export function TsdLogin({ onLogin, title = "FRAXIS · склад" }: {
   // A short list is shown whole; a long one after the first letters of the surname.
   const shown = words.length || matches.length <= 8 ? matches.slice(0, 8) : [];
 
+  function callOff() {
+    turn.current += 1;
+    setBusy(false);
+    setWaiting(0);
+    setError("");
+  }
+
   function choose(next: LoginStaff | null) {
+    callOff();
     setPerson(next);
     setPin("");
-    setError("");
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!person || busy) return;
+    const mine = turn.current += 1;
+    // «Слишком много входов сразу» (503): the PIN was not even looked at, so it stays typed and goes once more by itself.
+    const noRoom = (reason: unknown): reason is ApiError => reason instanceof ApiError && reason.status === 503;
     setBusy(true);
     setError("");
     try {
-      const answer = await identityApi.pinLogin(person.id, pin);
+      const answer = await identityApi.pinLogin(person.id, pin).catch(async (reason: unknown) => {
+        if (!noRoom(reason) || turn.current !== mine) throw reason;
+        const seconds = Math.min(reason.retryAfter ?? 3, 10);
+        setWaiting(seconds);
+        await new Promise((resolve) => { window.setTimeout(resolve, seconds * 1000); });
+        if (turn.current !== mine) throw reason;
+        setWaiting(0);
+        return identityApi.pinLogin(person.id, pin);
+      });
       remember(person);
       onLogin(answer);
     } catch (reason) {
-      setPin("");
+      if (turn.current !== mine) return;
+      if (!noRoom(reason)) setPin("");
       setError(failureText(reason, "Не удалось войти"));
     } finally {
-      setBusy(false);
+      if (turn.current === mine) { setBusy(false); setWaiting(0); }
     }
   }
 
@@ -527,7 +550,7 @@ export function TsdLogin({ onLogin, title = "FRAXIS · склад" }: {
       </> : <>
         <div className="tsd-who">
           <b>{person.name}</b>
-          <button type="button" className="tsd-help-link" onClick={() => choose(null)}>Другой сотрудник</button>
+          <button type="button" className="tsd-help-link" disabled={busy && !waiting} onClick={() => choose(null)}>Другой сотрудник</button>
         </div>
         <input
           ref={pinField}
@@ -537,13 +560,15 @@ export function TsdLogin({ onLogin, title = "FRAXIS · склад" }: {
           inputMode="numeric"
           autoComplete="off"
           maxLength={8}
+          readOnly={busy}
           value={pin}
           onChange={(event) => setPin(event.target.value.replace(/\D/g, ""))}
         />
         <button type="submit" className="tsd-btn tsd-go" disabled={busy || pin.length < 6}>{busy ? "Проверяю…" : "Войти"}</button>
+        {waiting > 0 && <p className="muted" role="status">Сейчас входят многие. Повторю сам через {Math.ceil(waiting)} с.</p>}
       </>}
       {error && <div className="tsd-error" role="alert">{error}</div>}
-      <button type="button" className="tsd-help-link" onClick={() => { setError(""); setByPassword(true); }}>Войти по логину и паролю</button>
+      <button type="button" className="tsd-help-link" disabled={busy && !waiting} onClick={() => { callOff(); setByPassword(true); }}>Войти по логину и паролю</button>
     </form>
   </main>;
 }
