@@ -773,9 +773,10 @@ class SqlAlchemyTechOperationRepository:
     def lock_identities(self, scope: str, keys) -> None:
         """A transaction-scoped lock on one record identity (REFA-01: a double «Сохранить запись»): PostgreSQL — an
         advisory lock held until commit / rollback; SQLite (tests, preview) has one writer at a time — nothing to take.
-        Any other database fails loudly rather than write without it. Several keys — in the order given, one statement."""
+        Any other database fails loudly rather than write without it. Several keys — in the order given, one statement.
+        A dry run of a load takes none (`locking`): what it writes is rolled back, a real load must not wait for it."""
         dialect = self.session.get_bind().dialect.name
-        if dialect == "sqlite":
+        if dialect == "sqlite" or not self.locking:
             return
         if dialect != "postgresql":
             raise RuntimeError(f"Блокировка записи справочника не умеет работать с базой {dialect}")
