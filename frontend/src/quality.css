@@ -175,6 +175,8 @@
 .qcr-fact { color: var(--muted-foreground); }
 .qcr-fact b { color: var(--foreground); }
 .qcr-state { font-weight: 600; }
+/* `button.primary.danger` перекрывает общий вид отключённой кнопки: «Списать 2 шт» без причины не должна выглядеть нажимаемой. */
+.qc-reject button.primary.danger:disabled { border-color: transparent; color: var(--disabled-fg); background: var(--disabled-bg); }
 @media (max-width: 640px) { .qcr-scan input { max-width: none; } }
 @media (pointer: coarse) { .qcr-picks td { height: 44px; } }
 

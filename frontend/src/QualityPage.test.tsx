@@ -253,6 +253,25 @@ it("returns a handed box to its fitter from the OTK window with a reason", async
   expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
 });
 
+// Коробка после доработки брака коробки (шаг T2): «вернуть» её сервер не даст — на том же месте «Отменить сдачу после
+// доработки» с причиной, по версии коробки; изделия снова «На доработке».
+it("offers to cancel the hand-in of a rework box where a handed box is returned", async () => {
+  let cancelled: { path: string; body: unknown } | null = null;
+  qualityFetch({ boxes: [{ ...handed("000003-4", 3, assembly), rework_of: ["Б-0047"] }] }, (path, body) => {
+    if (path.endsWith("/cancel")) { cancelled = { path, body }; return json({ inspection_id: "r47", box_id: "b", serial_ids: [], pieces: 1, version: "v2" }); }
+    return null;
+  });
+  render(<QualityPage principal={qc} />);
+  const dialog = await openBox("000003-4");
+  expect(within(dialog).queryByRole("button", { name: "Вернуть монтажнику…" })).toBeNull();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить сдачу после доработки…" }));
+  fireEvent.change(within(dialog).getByLabelText("Причина возврата 000003-4"), { target: { value: " Сдал не те штуки " } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить сдачу после доработки" }));
+  await waitFor(() => expect(cancelled).toEqual({
+    path: "/api/production/qc/rework-boxes/74000000-0000-0000-0000-000000000103/cancel", body: { version: 1, reason: "Сдал не те штуки" },
+  }));
+});
+
 it("shows what to check from the ETK with the methodology, the VSWR status and passports, and fills the planned instruments", async () => {
   qualityFetch({ boxes: [box("000003-4", 3, assembly)], instruments: [micrometer, vna], plan: richPlan });
   render(<QualityPage principal={admin} />);

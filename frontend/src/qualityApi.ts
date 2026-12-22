@@ -263,8 +263,9 @@ export interface QcRejectionRow {
   defect_number: string | null; defect_character: string; defect_description: string; status: string;
   version?: string; pieces?: QcRejectionPieceCounts; decision: QcRejectionDecision | null;
   task_id?: string; project?: string; item_index?: string;
-  /** Коробки R «Сдать после доработки»; `inspected` — ОТК её уже проверил (отменить сдачу нельзя). */
-  rework_boxes?: Array<{ id: string; number: string; inspected: boolean }>;
+  /** Коробки R «Сдать после доработки» (без коробки допуска «как есть»); `inspected` — ОТК её уже проверил (отменить
+   *  сдачу нельзя); `version` — версия коробки для отмены сдачи. */
+  rework_boxes?: Array<{ id: string; number: string; code?: string | null; version?: number; inspected: boolean }>;
 }
 
 /** Изделие брака коробки (`GET /qc/rejections/{id}/pieces`). */
@@ -323,9 +324,11 @@ export const qualityApi = {
   reworkHandIn: (inspectionId: string, numbers: string[], version: string) =>
     api<{ box: ProductionBox; serial_ids: string[]; handed: number; rest: number; version: string }>(
       `/api/production/qc/rejections/${inspectionId}/rework-hand-in`, json({ numbers, version })),
-  /** «Отменить сдачу»: коробка после доработки, которую ОТК ещё не проверял, — изделия снова «На доработке». */
-  cancelReworkHandIn: (inspectionId: string, boxId: string, version: string) =>
-    api<unknown>(`/api/production/qc/rejections/${inspectionId}/rework-hand-in/cancel`, json({ version, box_id: boxId })),
+  /** «Отменить сдачу после доработки»: коробка R, которую ОТК ещё не проверял, — изделия снова «На доработке».
+   *  `version` — версия коробки R, причина обязательна. */
+  cancelReworkBox: (boxId: string, version: number, reason: string) =>
+    api<{ inspection_id: string; box_id: string; serial_ids: string[]; pieces: number; version: string }>(
+      `/api/production/qc/rework-boxes/${boxId}/cancel`, json({ version, reason })),
   /** «Исправить решение» по браку коробки. */
   replaceRejectionDecision: (inspectionId: string, disposition: QcDisposition, actReference: string, version: string) =>
     api<{ decision: QcRejectionDecision; pieces: number; box: ProductionBox | null; version: string }>(

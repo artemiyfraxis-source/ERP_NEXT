@@ -8,7 +8,7 @@ import type { QcBoard, QcCounts, QcProject, QcRejectionPiece, QcRejectionPieces,
    ответа `GET /qc/rejections` шага T2 (task_id, project, item_index, version, pieces — все ключи, rework_boxes). */
 
 const counts = (extra: Partial<QcCounts> = {}): QcCounts => ({ items: 0, idle: 0, waiting: 0, rework: 0, rejected: 0, accepted: 0, scrapped: 0, ...extra });
-const ZERO = { pending: 0, rework: 0, rechecking: 0, accepted: 0, conceded: 0, scrapped: 0, rejected_again: 0 };
+const ZERO = { pending: 0, rework: 0, rechecking: 0, accepted: 0, conceded: 0, scrapped: 0, rejected_again: 0, use_as_is: 0 };
 const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3600 * 1000).toISOString();
 
 const row = (extra: Partial<QcRejectionRow> = {}): QcRejectionRow => ({
@@ -16,7 +16,7 @@ const row = (extra: Partial<QcRejectionRow> = {}): QcRejectionRow => ({
   defect_number: "Б-0047", defect_character: "4.2.3 Обрыв жилы", defect_description: "у разъёма X2", status: "Решение принято",
   version: "v1", pieces: { ...ZERO, rework: 1, rechecking: 1 },
   decision: { id: "d47", disposition: "Доработка", decided_by: "Петров И.", decided_at: hoursAgo(26), act_reference: "ОТК-15/12" },
-  task_id: "t831", project: "831К", item_index: "831К..КБ4", rework_boxes: [{ id: "bR", number: "831К.КБ4-03", inspected: false }], ...extra,
+  task_id: "t831", project: "831К", item_index: "КБ4", rework_boxes: [{ id: "bR", number: "000003-1", code: "831К.КБ4-03", version: 1, inspected: false }], ...extra,
 });
 /** КБ партией на 50 штук, 2 забраковано коробкой: одна на доработке, одна сдана снова. */
 const project = (extra: Partial<QcProject> = {}): QcProject => ({
@@ -95,6 +95,9 @@ it("reads an old answer without the T2 keys: КБ from the box item, missing cou
   expect(rows[0]).toMatchObject({ project: "831К", kb: "КБ4", batch: true, open: true });
   expect(pieceCounts(old)).toMatchObject({ rework: 2, rechecking: 0, accepted: 0, scrapped: 0 });
   expect(rowActions(rows[0], { canHandIn: true, canDecide: true })).toEqual({ handIn: true, scrap: true, cancel: false, replace: false });
+  // Тот же номер КБ у двух проектов — проект не угадывается, а батч неизвестен (сдать можно — решит сервер).
+  const twin = project({ key: "591К", project: "591К", kbs: [{ ...project().kbs[0], task_id: "t591", batch: false }] });
+  expect(reworkRows([old], [project(), twin])[0]).toMatchObject({ project: "", kb: "КБ4", batch: null });
   // Брак без решения и без журнала (до 0269): все штуки ждут решения.
   expect(reworkSummary([{ ...old, decision: null, pieces: undefined, rejected: 4 }])).toEqual({ rework: 0, rechecking: 0, pending: 4 });
   // Решённый больше 7 дней назад и без долга — не на вкладке.
@@ -126,7 +129,7 @@ it("offers each action only to who may do it and only in the state the server ac
 it("allows only the correction directions the server allows, with the reason for the others", () => {
   const options = (value: QcRejectionRow) => Object.fromEntries(replaceOptions(entryOf(value)).map((option) => [option.disposition, option.refusal]));
   // Доработка: одна на доработке, одна сдана — «Списание» можно, «как есть» нельзя.
-  expect(options(row())).toEqual({ "Списание": "", "Использовать как есть": "Нельзя: 1 шт уже сданы после доработки или списаны — «как есть» можно, только пока все штуки на доработке" });
+  expect(options(row())).toEqual({ "Списание": "", "Использовать как есть": "Нельзя: 1 шт уже не на доработке — «как есть» можно, только пока все штуки на доработке" });
   expect(replaceOptions(entryOf(row()))[0].hint).toBe("1 шт на доработке будут списаны; 1 шт, сданные после доработки, решит ОТК приёмкой их коробки");
   // Все на доработке, код СТО в тексте — оба направления.
   expect(options(row({ pieces: { ...ZERO, rework: 2 } }))).toEqual({ "Списание": "", "Использовать как есть": "" });
@@ -189,20 +192,25 @@ it("shows the server's 409 sentence in the window, rereads the pieces and refres
   expect(screen.getByRole("dialog")).toBeInTheDocument();
 });
 
-it("cancels a hand-in box by its id with the version, only for boxes ОТК has not inspected", async () => {
-  const boxR = { id: "bR", code: "831К.КБ4-03", version: 1 };
+it("cancels a hand-in box by its own version with a reason, only for boxes ОТК has not inspected", async () => {
+  const boxR = { id: "bR", code: "831К.КБ4-03", version: 2 };
   const calls = serve([pieces([piece(17, "rework"), piece(23, "rechecking", { rework_box: boxR }), piece(9, "accepted", { rework_box: { id: "bOld", code: "831К.КБ4-01", version: 3 } })], "v3")], {
-    "/api/production/qc/rejections/r47/rework-hand-in/cancel": () => json({ ok: true }),
+    "/api/production/qc/rework-boxes/bR/cancel": () => json({ inspection_id: "r47", box_id: "bR", serial_ids: ["s23"], pieces: 1, version: "v4" }),
   });
-  tab([row({ rework_boxes: [{ id: "bR", number: "831К.КБ4-03", inspected: false }, { id: "bOld", number: "831К.КБ4-01", inspected: true }] })]);
+  tab([row({ rework_boxes: [{ id: "bR", number: "3", code: "831К.КБ4-03", version: 1, inspected: false }, { id: "bOld", number: "1", code: "831К.КБ4-01", version: 3, inspected: true }] })]);
   fireEvent.click(screen.getByRole("button", { name: "Отменить…" }));
   const dialog = await screen.findByRole("dialog", { name: "Отменить сдачу после доработки Б-0047" });
   const boxes = await within(dialog).findByRole("table", { name: "Коробки после доработки" });
   expect(within(boxes).getAllByRole("row")).toHaveLength(2);
   expect(within(boxes).getByText("831К.КБ4-03")).toBeInTheDocument();
+  expect(within(boxes).getByText("FRX.831К.КБ4.23")).toBeInTheDocument();
+  // Причина обязательна (сервер ответит 422 без неё) — без неё кнопка не нажимается.
+  expect(within(boxes).getByRole("button", { name: "Отменить сдачу 1 шт" })).toBeDisabled();
+  fireEvent.change(within(dialog).getByLabelText("Почему сдача отменяется"), { target: { value: " Сдал не те штуки " } });
   fireEvent.click(within(boxes).getByRole("button", { name: "Отменить сдачу 1 шт" }));
-  await waitFor(() => expect(posts(calls)).toEqual([{ path: "/api/production/qc/rejections/r47/rework-hand-in/cancel", method: "POST",
-    body: { version: "v3", box_id: "bR" } }]));
+  // Версия — коробки R из свежего чтения брака (2), не строки доски (1).
+  await waitFor(() => expect(posts(calls)).toEqual([{ path: "/api/production/qc/rework-boxes/bR/cancel", method: "POST",
+    body: { version: 2, reason: "Сдал не те штуки" } }]));
   expect(await screen.findByText("Сдача коробки 831К.КБ4-03 отменена — 1 шт снова «На доработке» по браку Б-0047")).toBeInTheDocument();
 });
 

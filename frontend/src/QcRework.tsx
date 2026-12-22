@@ -66,7 +66,9 @@ export function reworkRows(rejections: QcRejectionRow[], projects: QcProject[], 
     const open = counts.rework + counts.rechecking > 0;
     const decided = Date.parse(row.decision.decided_at);
     if (!open && !(Number.isFinite(decided) && decided >= now - WEEK_MS)) continue;
-    const found = kbs.find((entry) => (row.task_id && entry.kb.task_id === row.task_id) || (!row.task_id && entry.kb.item === row.item));
+    // Старый ответ без `task_id`: КБ по номеру коробки — только если такой один на доске («КБ1» есть почти у каждого проекта).
+    const byItem = row.task_id ? [] : kbs.filter((entry) => entry.kb.item === row.item);
+    const found = row.task_id ? kbs.find((entry) => entry.kb.task_id === row.task_id) : byItem.length === 1 ? byItem[0] : undefined;
     rows.push({ row, counts, open, project: row.project ?? found?.project.project ?? "", kb: kbOf(row.item_index || row.item),
       batch: found ? found.kb.batch : null });
   }
@@ -107,7 +109,7 @@ export function replaceOptions(entry: ReworkRow): ReplaceOption[] {
         hint = `${counts.rework} шт на доработке будут списаны`
           + (counts.rechecking ? `; ${counts.rechecking} шт, сданные после доработки, решит ОТК приёмкой их коробки` : "");
       } else {
-        refusal = moved ? `Нельзя: ${moved} шт уже сданы после доработки или списаны — «как есть» можно, только пока все штуки на доработке`
+        refusal = moved ? `Нельзя: ${moved} шт уже не на доработке — «как есть» можно, только пока все штуки на доработке`
           : !counts.rework ? "Нельзя: на доработке штук нет" : sto;
         hint = concede(counts.rework);
       }
@@ -343,31 +345,40 @@ function HandInWindow({ entry, pieces, loadError, busy, error, close, run }: Win
 }
 
 function CancelWindow({ entry, pieces, loadError, busy, error, close, run }: WindowProps) {
-  // Коробки после доработки, которые ОТК ещё не проверял: изделия в них — «Сдано после доработки — ждёт ОТК».
-  const inspected = new Set((entry.row.rework_boxes ?? []).filter((box) => box.inspected).map((box) => box.id));
-  const boxes = new Map<string, { id: string; code: string; numbers: string[] }>();
+  const [reason, setReason] = useState("");
+  // Коробки после доработки, которые ОТК ещё не проверял (`rework_boxes`, без коробки допуска); изделия — из чтения брака.
+  const listed = entry.row.rework_boxes;
+  const boxes = new Map<string, { id: string; code: string; version: number | null; numbers: string[] }>();
+  for (const box of listed ?? []) {
+    if (!box.inspected) boxes.set(box.id, { id: box.id, code: box.code || box.number, version: box.version ?? null, numbers: [] });
+  }
   for (const piece of pieces?.pieces ?? []) {
-    if (piece.state !== "rechecking" || !piece.rework_box || inspected.has(piece.rework_box.id)) continue;
-    const box = boxes.get(piece.rework_box.id) ?? { id: piece.rework_box.id, code: piece.rework_box.code, numbers: [] };
+    if (piece.state !== "rechecking" || !piece.rework_box) continue;
+    const known = boxes.get(piece.rework_box.id);
+    if (!known && listed) continue;   // коробку уже проверил ОТК
+    const box = known ?? { id: piece.rework_box.id, code: piece.rework_box.code, version: null, numbers: [] };
+    box.version = piece.rework_box.version ?? box.version;   // чтение брака свежее строки доски
     box.numbers.push(piece.number);
     boxes.set(box.id, box);
   }
+  const shown = [...boxes.values()].filter((box) => box.numbers.length);
   const title = "Отменить сдачу после доработки";
-  return <PageWindow label={`${title} ${label(entry)}`} size="s" close={close}>
+  return <PageWindow label={`${title} ${label(entry)}`} size="s" close={close} initialFocus="input[name=cancel-reason]">
     <section className="panel qc-reject">
       <Head title={title} entry={entry} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       <Loading pieces={pieces} loadError={loadError} />
-      {pieces && (boxes.size ? <>
+      {pieces && (shown.length ? <>
         <p className="qcr-what">ОТК эти коробки ещё не проверял. Изделия из отменённой коробки вернутся «{PIECE_WORDS.rework}».</p>
+        <label>Почему сдача отменяется<input name="cancel-reason" autoComplete="off" value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
         <div className="qcr-picks"><table aria-label="Коробки после доработки">
           <thead><tr><th>Коробка</th><th className="num">Штук</th><th>Изделия</th><th /></tr></thead>
-          <tbody>{[...boxes.values()].map((box) => <tr key={box.id}>
+          <tbody>{shown.map((box) => <tr key={box.id}>
             <td className="tabular"><b>{box.code}</b></td><td className="num tabular">{box.numbers.length}</td>
             <td className="tabular qcr-numbers" title={box.numbers.join(", ")}>{box.numbers.join(", ")}</td>
-            <td className="act"><button type="button" className="danger small" disabled={busy} onClick={() => void run(async () => {
-              await qualityApi.cancelReworkHandIn(entry.row.id, box.id, pieces.version);
-              return `Сдача коробки ${box.code} отменена — ${box.numbers.length} шт снова «${PIECE_WORDS.rework}» по браку ${label(entry)}`;
+            <td className="act"><button type="button" className="danger small" disabled={busy || !reason.trim() || box.version === null} onClick={() => void run(async () => {
+              const result = await qualityApi.cancelReworkBox(box.id, box.version!, reason.trim());
+              return `Сдача коробки ${box.code} отменена — ${result.pieces} шт снова «${PIECE_WORDS.rework}» по браку ${label(entry)}`;
             })}>{busy ? "Отменяю…" : `Отменить сдачу ${box.numbers.length} шт`}</button></td>
           </tr>)}</tbody>
         </table></div></> : <p className="empty">Коробок после доработки, которые ждут ОТК, нет — отменять нечего.</p>)}
