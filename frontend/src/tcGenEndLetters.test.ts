@@ -4,12 +4,12 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
 import { harness663, harness663Wrap, harness708k5, harnessKb14, D663 } from "./tcGenComplex663.fixture";
-import { addEndpoint, complexByHand, emptyRework, emptyState, initState, makeGen, updateEndpoint,
-  type Comp, type GenData, type GenState, type TerRec, type Tmpl } from "./tcGenLogic";
+import { addEndpoint, coaxLayersText_, complexByHand, emptyRework, emptyState, END_LETTERS_AB_, endLetterRu_, endLettersAB_, GEN_RULES_,
+  GEN_RULES_LETTERS_, initState, jacketCoreText_, makeGen, sideRu_, updateEndpoint, type Comp, type GenData, type GenState, type TerRec, type Tmpl } from "./tcGenLogic";
 import { pickData, pickHarness, REF_NOW } from "./tcGenOpsPick.fixture";
 import { DS, DSA, fullHarness, harness } from "./tcGenRealHarness.fixture";
 import { assignPinJoined } from "./tcGenSplices";
-import { laceDefault_ } from "./tcGenTrunk";
+import { laceDefault_, laceEnds_ } from "./tcGenTrunk";
 
 /*
  * Правила генератора 7 (22.12): концы провода «А» / «Б». Выданные карты (правила 6 и ниже) — те же байты сборки и операций:
@@ -141,7 +141,7 @@ const FORMS: Array<{ name: string; build: () => Case }> = [
   { name: "kb14", build: () => { const { D, S } = harnessKb14(); return { D: withRef(D, REF_NOW), S }; } },
   { name: "708k5", build: () => { const { D, S } = harness708k5(); return { D: withRef(D, REF_NOW), S }; } },
   { name: "713k4", build: () => ({ D: DSA, S: fullHarness() }) },
-  { name: "713k4-crimp", build: () => ({ D: DSA, S: fullHarness(DSA, "crimp") }) },
+  { name: "713k4-sleeve", build: () => ({ D: DSA, S: fullHarness(DSA, "sleeve") }) },
   { name: "real-splices", build: () => ({ D: DS, S: harness(DS) }) },
   { name: "trunk-both", build: () => ({ D: TRUNK_D, S: trunkForm("both") }) },
   { name: "trunk-sideB", build: () => ({ D: TRUNK_D, S: trunkForm("sideB") }) },
@@ -226,12 +226,12 @@ const GOLDEN: Record<string, string> = {
   "713k4 · правила 4": "6e622f7fb6964b3e",
   "713k4 · правила 5": "6e622f7fb6964b3e",
   "713k4 · правила 6": "1702c1b118b3139e",
-  "713k4-crimp · правила —": "44ab5540af1f4cf9",
-  "713k4-crimp · правила 2": "4f32b9056a67d9a0",
-  "713k4-crimp · правила 3": "f2104d72b55a7d9d",
-  "713k4-crimp · правила 4": "f2104d72b55a7d9d",
-  "713k4-crimp · правила 5": "f2104d72b55a7d9d",
-  "713k4-crimp · правила 6": "22392eaada97fa49",
+  "713k4-sleeve · правила —": "30b6f8ed4dc30ade",
+  "713k4-sleeve · правила 2": "c8ee3dae6ea880fb",
+  "713k4-sleeve · правила 3": "f91d2cb51b6a1986",
+  "713k4-sleeve · правила 4": "f91d2cb51b6a1986",
+  "713k4-sleeve · правила 5": "f91d2cb51b6a1986",
+  "713k4-sleeve · правила 6": "60052bf3b9c10b96",
   "real-splices · правила —": "50550948288b1b8d",
   "real-splices · правила 2": "c4792dcb55ba4810",
   "real-splices · правила 3": "1c47cdd22aff3fe1",
@@ -316,5 +316,125 @@ describe("выданные карты (правила 6 и ниже): сборк
   });
   it.each(Object.keys(GOLDEN))("%s", (key) => {
     expect(now[key]).toBe(GOLDEN[key]);
+  });
+});
+
+// ── Правила 7: концы «А» / «Б» ──
+
+/** Старый текст (правила 6) → ожидаемый по правилам 7: буква конца меняется только в закреплённых оборотах (сторона, конец,
+ *  «(В)», «А и В», «ст.В», «разделки А, В», размеры «…, В 5 мм»). Марки кабелей, вольты и артикулы с «В» не трогаются. */
+function toAB(text: string): string {
+  return text
+    .replace(/\((?:В|B)\)/gu, "(Б)")
+    .replace(/А и В(?![\p{L}\d])/gu, "А и Б")
+    .replace(/((?:[Сс]торон[аеуы]?|конец|конца|конце|ст\.|обжимом|зачисткой)\s?)(?:В|B)(?![\p{L}\d])/gu, "$1Б")
+    .replace(/(разделки (?:А, )*)В(?![\p{L}\d])/gu, "$1Б")
+    .replace(/(мм, )В( (?:\d|\?))/gu, "$1Б$2")
+    .replace(/(на сторону: А — \d+, )В( —)/gu, "$1Б$2");
+}
+/** «В» / «B» как буква конца в закреплённом обороте — того, чего по правилам 7 быть не должно. */
+const OLD_END_LETTER = /\((?:В|B|A)\)|А и В(?![\p{L}\d])|(?:[Сс]торон[аеуы]?|конец|конца|конце|ст\.|обжимом|зачисткой|разделки(?: А,)?)\s?(?:В|B)(?![\p{L}\d])|мм, В (?:\d|\?)/u;
+/** Одиночная «В» / «B», кроме вольт («600 В») и ключа конца «В1» (ключ не меняется: endKey_). */
+const strayLetters = (text: string) => [...text.matchAll(/(?<![\p{L}\d.\-/])[ВB](?![\p{L}\d\-])/gu)]
+  .filter((m) => !/\d\s$/.test(text.slice(0, m.index)));
+
+type Built = { cfg: Record<string, unknown>; ops: Array<Record<string, unknown>>; warnings: string[] };
+const builtAt = (form: Case, rules: number): Built => {
+  const out = output({ D: form.D, S: at(form.S, rules) });
+  return { cfg: out.cfg as Record<string, unknown>, ops: out.ops as unknown as Array<Record<string, unknown>>, warnings: out.warnings };
+};
+const texts = (b: Built) => [
+  ...b.ops.flatMap((op) => [String(op.label ?? ""), String(op.cat ?? "")]),
+  ...(((b.cfg.route as { blocks?: Array<{ name?: string }> } | undefined)?.blocks) || []).map((x) => String(x.name ?? "")),
+].filter(Boolean);
+
+describe("правила 7: концы провода «А» / «Б» во всех подписях", () => {
+  it.each(FORMS.map((f) => f.name))("%s: подписи, категории и имена ПФ — те же, что по правилам 6, с «Б» вместо «В»", (name) => {
+    const form = FORMS.find((f) => f.name === name)!.build();
+    const old = builtAt(form, 6), now = builtAt(form, 7);
+    expect(now.ops.map((o) => o.opKey)).toEqual(old.ops.map((o) => o.opKey));
+    now.ops.forEach((op, i) => {
+      expect(String(op.label ?? ""), String(op.opKey)).toBe(toAB(String(old.ops[i].label ?? "")));
+      expect(String(op.cat ?? ""), String(op.opKey)).toBe(toAB(String(old.ops[i].cat ?? "")));
+      // Ключи стороны не меняются: `side` — "A" / "B".
+      expect(op.side, String(op.opKey)).toBe(old.ops[i].side);
+    });
+    for (const text of texts(now)) {
+      expect(text).not.toMatch(OLD_END_LETTER);
+      expect(strayLetters(text).map((m) => m[0]), text).toEqual([]);
+    }
+    // Сборка целиком: то же, что по правилам 6, кроме букв в текстах, метки правил и поля endLetters.
+    const { genRules: _r6, ...cfg6 } = old.cfg;
+    const { genRules: _r7, endLetters, ...cfg7 } = now.cfg;
+    expect(endLetters).toBe("АБ");
+    expect(JSON.stringify(cfg7)).toBe(toAB(JSON.stringify(cfg6)));
+  });
+
+  it("по правилам 7 буквы и правда меняются: резка с обжимом, коаксиал, FAKRA, ствол, доработка", () => {
+    const labels = (name: string) => builtAt(FORMS.find((f) => f.name === name)!.build(), 7).ops.map((o) => String(o.label));
+    expect(labels("713k4")).toEqual(expect.arrayContaining([
+      "Резка с обжимом А (SYM-001T-P0.6) и зачисткой Б — 4 кабеля", "Резка с обжимом Б (T-DS1071-SC600) и зачисткой А — 3 кабеля",
+      "Резка с обжимом А и Б (SYM-001T-P0.6 / T-DS1071-SC600) — 3 кабеля"]));
+    expect(labels("coax")).toEqual(expect.arrayContaining(["Резка с разделкой (А и Б)", "Пайка центрального контакта (Б)", "Монтаж корпуса (Б)"]));
+    expect(labels("coax-separate")).toContain("Разделка коаксиала (Б)");
+    expect(labels("coax-strip-b")).toContain("Зачистка стороны Б (голый конец)");
+    expect(labels("fakra-kb1")).toEqual(expect.arrayContaining(["Обжим центрального контакта (Б)", "Запрессовать крышку (Б)"]));
+    expect(labels("fakra-kb1-machine")).toContain("Резка с разделкой (А и Б)");
+    expect(labels("fakra-kb3")).toContain("Обжим центрального контакта ×4 (Б)");
+    expect(labels("trunk-both")).toEqual(expect.arrayContaining(["Опрессовка терминалов X1…X4 × 4 (сторона Б)"]));
+    expect(labels("trunk-sideB").find((l) => l.startsWith("Нитяной бандаж"))).toContain("на стволе со стороны Б (X1…X4)");
+    expect(labels("rework")).toEqual(expect.arrayContaining(["Зачистка конца Б", "Лужение конца Б"]));
+    const cats = builtAt(FORMS.find((f) => f.name === "pick")!.build(), 7).ops.map((o) => String(o.cat ?? ""));
+    expect(cats).toEqual(expect.arrayContaining(["Опрессовка терминалов (Б)", "Монтаж терминалов (Б)"]));
+  });
+
+  it("марки кабелей, вольты и артикулы с «В» не меняются", () => {
+    const now = builtAt(FORMS.find((f) => f.name === "trunk-both")!.build(), 7);
+    const labels = now.ops.map((o) => String(o.label));
+    expect(labels).toContain("Резка — МПО 1,0 600 В");
+    expect(labels.some((l) => l.endsWith("— РШ-6В"))).toBe(true);
+    expect(toAB("Резка — МПО 1,0 600 В, РШ-6В, ПВ-3, НВ4, SMA-C58P-B")).toBe("Резка — МПО 1,0 600 В, РШ-6В, ПВ-3, НВ4, SMA-C58P-B");
+  });
+
+  it("ключ конца «В1» (endKey_) не меняется: подпись без обозначения и таблица соединений", () => {
+    const now = builtAt(FORMS.find((f) => f.name === "real-splices")!.build(), 7);
+    expect(now.ops.map((o) => String(o.label))).toContain("Опрессовка терминалов В1");
+    const ends = JSON.stringify(now.cfg.connections ?? now.cfg.pinout ?? "");
+    expect(ends).toMatch(/"end":"В\d"/);
+    expect(ends).not.toMatch(/"end":"Б\d"/);
+  });
+
+  it("endLetters — и тогда, когда метка правил опущена до 3 (нет INS_TUT_long); по правилам 6 поля нет", () => {
+    const form = FORMS.find((f) => f.name === "713k4")!.build();
+    expect(builtAt(form, 7).cfg).toMatchObject({ genRules: 3, endLetters: "АБ" });
+    expect(builtAt(form, 6).cfg).toMatchObject({ genRules: 3 });
+    expect(builtAt(form, 6).cfg).not.toHaveProperty("endLetters");
+    const trunk = FORMS.find((f) => f.name === "trunk-both")!.build();
+    expect(builtAt(trunk, 7).cfg).toMatchObject({ genRules: 7, endLetters: "АБ" });
+  });
+
+  it("карта, собранная с «А/Б» и меткой 3, пересобирается с ними же (S.endLetters)", () => {
+    const form = FORMS.find((f) => f.name === "713k4")!.build();
+    const reopened = makeGen(form.D, { ...form.S, genRules: 3, endLetters: END_LETTERS_AB_ });
+    const cfg = reopened.buildConfig() as Record<string, unknown>;
+    expect(cfg).toMatchObject({ genRules: 3, endLetters: "АБ" });
+    expect(JSON.stringify(cfg)).toBe(JSON.stringify(builtAt(form, 7).cfg));
+  });
+
+  it("«Перевести на новые правила» называет смену букв концов", () => {
+    const form = FORMS.find((f) => f.name === "trunk-both")!.build();
+    const rows = makeGen(form.D, at(form.S, 6)).rulesDiff_();
+    expect(rows).toContainEqual(expect.objectContaining({ what: "Буквы концов провода в подписях", before: "А и В", after: "А и Б", path: "endLetters" }));
+  });
+
+  it("буква для человека и ключ — разные функции; размеры разделки и бандаж пишут букву стороны", () => {
+    expect([endLetterRu_("A", true), endLetterRu_("B", true), endLetterRu_("B", false), sideRu_("B")]).toEqual(["А", "Б", "В", "В"]);
+    expect(endLettersAB_({ genRules: GEN_RULES_LETTERS_ })).toBe(true);
+    expect(endLettersAB_({ genRules: 6 })).toBe(false);
+    expect(GEN_RULES_).toBe(7);
+    expect(coaxLayersText_({ a: "20", b: "15" }, { a: "", b: "" }, { a: "", b: "" }, "Б")).toBe("оболочка А 20 мм, Б 15 мм");
+    expect(jacketCoreText_({ a: "20", b: "20" }, { a: "3", b: "5" })).toBe("оболочка 20 мм, жилы А 3 мм, В 5 мм");
+    expect(laceEnds_("Б").find(([value]) => value === "sideB")?.[1]).toBe("Конец трубки со стороны Б");
+    expect(laceEnds_().find(([value]) => value === "sideB")?.[1]).toBe("Конец трубки со стороны В");
   });
 });

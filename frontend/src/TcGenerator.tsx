@@ -53,6 +53,9 @@ import {
   KIT_NOT_IN_OPERATIONS_KEY_,
   restoreCoaxState,
   sideRu_,
+  endLetterRu_,
+  endLettersAB_,
+  END_LETTERS_AB_,
   switchGenTab,
   withCoaxVswrFromConfig,
   coaxVswrControl_,
@@ -161,7 +164,7 @@ import { PinoutTable, TopologyMaterialSelect, TopologyTubes, type MaterialOption
 import { WrapTable } from "./WrapTable";
 import { HOUSING_ROLES_, housingRows_, rmConn_, type HousingPart, type HousingRole } from "./tcGenHousing";
 import { copyEndpoint_, nextDesignations_, rangeText_, type PotState } from "./tcGenGroups";
-import { LACE_ENDS_, laceDefault_, lacePlaces_, laceThread_, laceTut_, laceTutLen_, laceTutRows_, threadRows_, type LaceEnd, type LaceState } from "./tcGenTrunk";
+import { laceEnds_, laceDefault_, lacePlaces_, laceThread_, laceTut_, laceTutLen_, laceTutRows_, threadRows_, type LaceEnd, type LaceState } from "./tcGenTrunk";
 import { CoaxCableCardField, CoaxLength, CoaxMarking, CoaxReseed } from "./GenCoaxSettings";
 import { coaxReseedPatch, coaxSerialPatch } from "./tcGenLogic";
 import { NO_ARCHIVED, archivedSetOf, keptArchivedCodes, keptOfDocument, withoutArchived, type ArchivedSet } from "./archivedRefs";
@@ -467,6 +470,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // Свои цвета жил карты (S.colorHex) нужны всем рисовальщикам по названию: схема, чертёж, ЭТК.
   setCustomColors(S.colorHex);
   const gen = useMemo(() => makeGen(D, S), [D, S]);
+  // Буква конца в заголовках и подписях формы — по правилам самой карты (правила 7 — «Б», выданная по прежним — «В»);
+  // ключи «А1/В1» остаются sideRu_.
+  const endRu = (side: string) => endLetterRu_(side, endLettersAB_(S));
   // Карта по прежним правилам: предложение перевода — только когда перевод что-то меняет (ревью 1495: версия 2 без разницы — без окна).
   // Считается при открытии карты и смене версии правил, не на каждой правке формы: две полные сборки на каждый ввод тормозили форму.
   const genRef = useRef(gen);
@@ -600,7 +606,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       : withCoaxVswrFromConfig(restored ? switchGenTab(seeded, "manual") : back ? back.S : restoreCoaxFromConfig(fromPinout(restorePinout(D, seeded, card.document?.build_config)), card.document?.build_config),
         card.document?.build_config), card.document?.build_config);
     // Правила генератора — те, по которым карта собрана (`build_config.genRules`, нет — прежние); сами не меняются (1462).
-    const legacy = card.document?.build_config ? rulesFromConfig(legacy0, card.document.build_config) : legacy0;
+    const legacy1 = card.document?.build_config ? rulesFromConfig(legacy0, card.document.build_config) : legacy0;
+    // Карта, собранная с концами «А/Б» (`endLetters`), пересобирается с ними же, даже если метка правил в сборке опущена до 3.
+    const legacy = (card.document?.build_config as { endLetters?: unknown } | undefined)?.endLetters === END_LETTERS_AB_
+      ? { ...legacy1, endLetters: END_LETTERS_AB_ } : legacy1;
     // Принятое как есть в записанной ЭТК (`document.accepted_warnings`, кто и когда — от сервера).
     const saved = acceptedFromDocument(card.document);
     const seedOf = (S0: GenState) => ({ S: S0, manual: restored ?? emptyManual(), terEdits: back?.terEdits ?? {}, coaxAdd: back?.coaxAdd ?? {},
@@ -1006,7 +1015,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const kitMarkArt = () => { const first = gen.markComps_()[0]; return (first && (first.art || first.name)) || MARK_KIND_DEFAULT; };
   const marksByConnectors = () => {
     const rows = markRowsByConnectors(gen.markConnectors_(), kitMarkArt(), gen.markComps_(), D.markMats || []);
-    setMarkDrawing({ busy: false, note: rows.length ? "" : "В форме нет разъёмов — выберите разъёмы сторон А и В." });
+    setMarkDrawing({ busy: false, note: rows.length ? "" : `В форме нет разъёмов — выберите разъёмы сторон А и ${endRu("B")}.` });
     if (rows.length) update((current) => ({ ...current, markRows: mergeMarkRows(current.markRows, rows) }));
   };
   async function marksFromDrawing() {
@@ -1616,10 +1625,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       <div className="ep-head"><span className="ep-title">{s ? s.art : side === "A" ? "в составе нет разъёма" : "—"}</span><span className="ep-kind">из состава</span></div>
       <div className="ep-grid coax">
         <div className="gfield"><span className="gfield-label">Тип пина</span>
-          <Seg label={`Тип пина ${sideRu_(side)}`} value={pin} options={[["пайка", "Пайка"], ["внутри корпуса", "Пайка внутри корпуса"], [COAX_PIN_CRIMP, "Обжим"], [COAX_PIN_COLLET, "Цанга, без пайки"]]}
+          <Seg label={`Тип пина ${endRu(side)}`} value={pin} options={[["пайка", "Пайка"], ["внутри корпуса", "Пайка внутри корпуса"], [COAX_PIN_CRIMP, "Обжим"], [COAX_PIN_COLLET, "Цанга, без пайки"]]}
             onChange={(value) => update((current) => syncCoverRow_({ ...current, coax: { ...current.coax, [pinKey]: value } }, side))} /></div>
         {S.coax[pinKey] === "внутри корпуса" && <div className="gfield"><span className="gfield-label">Крышка (угловой разъём)</span>
-          <Seg label={`Крышка ${sideRu_(side)}`} value={S.coax[coverKey]} options={[["", "Без крышки"], ["обжим", "Обжим"], ["винт", "Винт"]]}
+          <Seg label={`Крышка ${endRu(side)}`} value={S.coax[coverKey]} options={[["", "Без крышки"], ["обжим", "Обжим"], ["винт", "Винт"]]}
             onChange={(value) => update((current) => ({ ...current, coax: { ...current.coax, [coverKey]: value } }))} /></div>}
       </div>
       <div className={info.missing ? "coax-info tone-danger" : "coax-info"}>{info.text}</div>
@@ -1735,7 +1744,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const parseSpliceEnd = (value: string): WireEnd | null => { const [idx, unit, side] = value.split(":"); return side === "A" || side === "B" ? { idx: Number(idx), unit: Number(unit), side } : null; };
   const spliceUnitOf = (end: WireEnd) => pinUnitList.find((u) => u.idx === end.idx && u.unit === end.unit);
   /** «№ 1.2 CCCU-4G · красный — конец А»: номер провода как на схеме соединений («кабель.жила»). */
-  const spliceEndText = (end: WireEnd) => { const u = spliceUnitOf(end); return `${u ? `№ ${u.num} ${u.name || "провод"}${u.colorName ? ` · ${u.colorName}` : ""}` : "провод"} — конец ${sideRu_(end.side)}`; };
+  const spliceEndText = (end: WireEnd) => { const u = spliceUnitOf(end); return `${u ? `№ ${u.num} ${u.name || "провод"}${u.colorName ? ` · ${u.colorName}` : ""}` : "провод"} — конец ${endRu(end.side)}`; };
   const freeSpliceEnds = complex ? pinUnitList.filter((u) => !u.shield).flatMap((u) => (["A", "B"] as const).map((side) => ({ idx: u.idx, unit: u.unit, side })))
     .filter((end) => !(S.splices || []).some((sp) => sp.ends.some((e) => e.idx === end.idx && e.unit === end.unit && e.side === end.side))) : [];
   // «Распиновка и сростки» (владелец 25.10): таблица жил — оба конца в одной строке.
@@ -1864,12 +1873,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
 
   const sideSection = (side: Side) => {
     const list = side === "A" ? epsA : epsB;
-    const addButton = complex && <button type="button" className="btn-link" aria-label={`Добавить разъём на сторону ${sideRu_(side)}`} onClick={() => update((current) => addEndpoint(current, side))}>+ Разъём</button>;
-    if (!list.length) return <section key={side} className="gsec full ep-side is-empty" aria-label={`Сторона ${sideRu_(side)}`}>
-      <div className="gsec-head"><h3>Сторона {sideRu_(side)}</h3><span className="gsec-meta">{side === "B" && !complex ? "разъёма нет — свободные концы" : "разъёма нет"}</span>{addButton}</div>
+    const addButton = complex && <button type="button" className="btn-link" aria-label={`Добавить разъём на сторону ${endRu(side)}`} onClick={() => update((current) => addEndpoint(current, side))}>+ Разъём</button>;
+    if (!list.length) return <section key={side} className="gsec full ep-side is-empty" aria-label={`Сторона ${endRu(side)}`}>
+      <div className="gsec-head"><h3>Сторона {endRu(side)}</h3><span className="gsec-meta">{side === "B" && !complex ? "разъёма нет — свободные концы" : "разъёма нет"}</span>{addButton}</div>
     </section>;
-    return <section key={side} className={sidesFull ? "gsec full ep-side" : "gsec ep-side"} aria-label={`Сторона ${sideRu_(side)}`}>
-      <div className="gsec-head"><h3>Сторона {sideRu_(side)}</h3><span className="gsec-meta">{list.length} {plural(list.length, "разъём", "разъёма", "разъёмов")}</span>{addButton}</div>
+    return <section key={side} className={sidesFull ? "gsec full ep-side" : "gsec ep-side"} aria-label={`Сторона ${endRu(side)}`}>
+      <div className="gsec-head"><h3>Сторона {endRu(side)}</h3><span className="gsec-meta">{list.length} {plural(list.length, "разъём", "разъёма", "разъёмов")}</span>{addButton}</div>
       {list.map(endpointCard)}
     </section>;
   };
@@ -1937,7 +1946,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const set = (patch: Partial<CableJacketShrink>) => update((current) => setCableJacketShrink(D, current, w.idx, patch));
     return <div className="cable-js" role="group" aria-label={`Термоусадка на срез оболочки, кабель ${n + 1}`}>
       <span className="cable-js-cap">Термоусадка на срез оболочки</span>
-      {sides.map((side) => <Chip key={side} checked={!!js?.[side]} onChange={(value) => set({ [side]: value })}>{sideRu_(side)}</Chip>)}
+      {sides.map((side) => <Chip key={side} checked={!!js?.[side]} onChange={(value) => set({ [side]: value })}>{endRu(side)}</Chip>)}
       {on && <>
         <Field label="Трубка" className="cable-js-tube">{selectComps(gen.shrinkCandidates_(), js?.mat || gen.defaultJacketShrinkComp_()?.id || "", (id) => set({ mat: id }),
           `Трубка на срез оболочки, кабель ${n + 1}`, "— нет ТУТ/ТТК в составе —")}</Field>
@@ -1954,7 +1963,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const sealOn = S.seal.enabled && (!gen.groupRules_() || !gen.compoundComps().some((c) => c.id === S.seal.mat));
   const ends = [
     // «Зачистка свободных концов» работает только без стороны В (как «Лужение»): при разъёмах В хвосты — в «Свободных концах».
-    !hasB && <Toggle key="free" checked={S.freeStrip.enabled} title="Зачистка свободных концов" hint="без стороны В, без лужения"
+    !hasB && <Toggle key="free" checked={S.freeStrip.enabled} title="Зачистка свободных концов" hint={`без стороны ${endRu("B")}, без лужения`}
       onChange={(on) => update((current) => ({ ...current, freeStrip: { ...current.freeStrip, enabled: on } }))}>
       <Field label="Длина зачистки" className="short"><NumInput unit="мм" aria-label="Длина зачистки свободных концов" value={S.freeStrip.len} placeholder="по КД" onChange={(event) => update((current) => ({ ...current, freeStrip: { ...current.freeStrip, len: event.target.value } }))} /></Field>
     </Toggle>,
@@ -2108,7 +2117,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const qty = (c: { qty: number | string; unit?: string }) => `${String(c.qty ?? "").replace(".", ",")}${c.unit ? ` ${c.unit}` : ""}`;
     return <div className="opt-grid lace-grid">
       <Field label="Где" className="lace-where"><select aria-label="Где бандаж" value={lace.end} onChange={(event) => set({ end: event.target.value as LaceEnd })}>
-        {LACE_ENDS_.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+        {laceEnds_(endRu("B")).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
       {/* Числа — полями генератора (NumInput): «5О» с буквой подсвечивается под полем и не даёт собрать карту. */}
       <Field label="Мест"><NumInput integer min={1} unit="шт" aria-label="Мест бандажа" value={lace.places} placeholder={places ? String(places) : "по КД"} onChange={(event) => set({ places: event.target.value })} /></Field>
       <Field label="От торца"><NumInput unit="мм" min={0} aria-label="Бандаж от торца трубки" value={lace.dist} placeholder="по КД" onChange={(event) => set({ dist: event.target.value })} /></Field>
@@ -2130,7 +2139,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     trunkOnForm && sideConns("A").length > 0 && sideConns("B").length > 0 && <div key="branchSide" className="opt-grid">
       <Field label="Ветви — на стороне" className="span2"><select aria-label="Ветви — на стороне" value={S.branchSide || ""}
         onChange={(event) => update((current) => { const next = { ...current }; if (event.target.value) next.branchSide = event.target.value as "A" | "B"; else delete next.branchSide; return next; })}>
-        <option value="">{`Сам: ${sideRu_(autoSide)}${autoSide === "B" ? " (у стороны А один разъём)" : ""}`}</option>
+        <option value="">{`Сам: ${endRu(autoSide)}${autoSide === "B" ? " (у стороны А один разъём)" : ""}`}</option>
         <option value="A">А</option><option value="B">В</option>
       </select></Field>
     </div>,
@@ -2238,7 +2247,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           const { where: _old, ...rest } = s;
           return where ? { ...rest, where } : rest;
         }) } })) : undefined} />
-      <p className="opt-note">{complex && braidCuts.length ? `Оплётка режется отрезками на ветви разъёмов стороны ${sideRu_(gen.branchSide_())}, лента идёт по всему стволу.` : "Материал надевается на весь жгут; длина — на одно изделие."}</p>
+      <p className="opt-note">{complex && braidCuts.length ? `Оплётка режется отрезками на ветви разъёмов стороны ${endRu(gen.branchSide_())}, лента идёт по всему стволу.` : "Материал надевается на весь жгут; длина — на одно изделие."}</p>
     </Toggle>,
     trunkOn && <Toggle key="lace" checked={!!S.lace?.on} title="Нитяной бандаж" hint="места, нить из состава, ТУТ поверх"
       onChange={(on) => update((current) => ({ ...current, lace: { ...(current.lace || laceDefault_()), on } }))}>
@@ -2254,9 +2263,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       {crimpSides.length > 1
         ? <div className="gfield"><span className="gfield-label">Сторона обжима</span>
           <Seg label="Сторона обжима при резке" value={gen.crimpCutSideSelected_()}
-            options={[...crimpSides.map((side) => [side, `Сторона ${sideRu_(side)}`] as const), [CRIMP_BOTH_, "Обе стороны"] as const]}
+            options={[...crimpSides.map((side) => [side, `Сторона ${endRu(side)}`] as const), [CRIMP_BOTH_, "Обе стороны"] as const]}
             onChange={(side) => update({ crimpCutSide: side })} /></div>
-        : <span className="opt-note">Обжим на стороне {sideRu_(crimpSides[0])}{crimpSideNote && `; ${crimpSideNote}`}</span>}
+        : <span className="opt-note">Обжим на стороне {endRu(crimpSides[0])}{crimpSideNote && `; ${crimpSideNote}`}</span>}
       {crimpBatches.length > 0 && <div className="opt-note">Партии обжима при резке:
         {crimpBatches.map((line) => <div key={line}>{line}</div>)}</div>}
     </Toggle>,
@@ -2363,7 +2372,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           const end = { idx: row.idx, unit: row.unit, side };
           const own = S.topology?.ends?.find((e) => sameWireEnd(e.end, end))?.at;
           if (own?.kind !== "lug") return null;
-          const label = `Наконечник № ${row.num}, конец ${sideRu_(side)}`;
+          const label = `Наконечник № ${row.num}, конец ${endRu(side)}`;
           return <div className="form-grid" style={{ padding: "8px 0" }} role="group" aria-label={label}>
             <b className="wide">{label}</b>
             <TopologyMaterialSelect label={`Материал: ${label}`} value={own.material} options={lugMaterials} onChange={(material) => {
@@ -2530,12 +2539,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
                 onChange={(shield) => update((current) => ({ ...current, coax: { ...current.coax, shield } }))} /></div>
             {S.coax.sideB && <div className="gfield span2 shield-field"><span className="gfield-label"><span>Экран, сторона В</span>
               {gen.coaxShieldOf_("B") === gen.coaxShieldOf_("A") && <button type="button" className="glink" onClick={() => setShieldSplit(false)}>как у А</button>}</span>
-              <ShieldSelect label="Экран, сторона В" value={gen.coaxShieldOf_("B")}
+              <ShieldSelect label={`Экран, сторона ${endRu("B")}`} value={gen.coaxShieldOf_("B")}
                 onChange={(shieldB) => update((current) => ({ ...current, coax: { ...current.coax, shieldB } }))} /></div>}
           </>}
         {fakraEnds ? <div className="span-all"><Toggle checked={!!S.coax.fakraCutStrip} title="Резка с разделкой" onChange={(fakraCutStrip) => setCoax({ fakraCutStrip })} /></div>
         : !gen.coaxFakra_() && <div className="gfield span-all"><span className="gfield-label">Разделка</span>
-          <Seg label="Разделка" value={S.coax.stripMode} options={[["machine", "Резка с разделкой на станке"], ["separate", "Резка, затем разделка А и В"]]}
+          <Seg label="Разделка" value={S.coax.stripMode} options={[["machine", "Резка с разделкой на станке"], ["separate", `Резка, затем разделка А и ${endRu("B")}`]]}
             onChange={(stripMode) => update((current) => ({ ...current, coax: { ...current.coax, stripMode } }))} /></div>}
         {(fakraEnds ? S.coax.fakraCutStrip : !gen.coaxFakra_() && S.coax.stripMode !== "separate") && <div className="gfield span-all"><span className="gfield-label">Станок</span>
           <Seg label="Станок" value={gen.coaxMachine_()} options={(["small", "big"] as const).map((key) => [key, COAX_MACHINES[key].label, COAX_MACHINES[key].hint] as const)}
@@ -2549,9 +2558,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     </section>
     <div className="coax-sides full">
     <section className="gsec ep-side" aria-label="Сторона А"><div className="gsec-head"><h3>Сторона А</h3></div>{coaxSideBlock("A")}</section>
-    <section className="gsec ep-side" aria-label="Сторона В"><div className="gsec-head"><h3>Сторона В</h3>{!S.coax.sideB && <span className="gsec-meta">разъёма нет — голый конец</span>}</div>
+    <section className="gsec ep-side" aria-label={`Сторона ${endRu("B")}`}><div className="gsec-head"><h3>Сторона {endRu("B")}</h3>{!S.coax.sideB && <span className="gsec-meta">разъёма нет — голый конец</span>}</div>
       {S.coax.sideB ? coaxSideBlock("B")
-        : <Toggle checked={S.coax.stripB} title="Зачистка стороны В" hint="голый конец кабеля" onChange={(on) => update((current) => ({ ...current, coax: { ...current.coax, stripB: on } }))} />}
+        : <Toggle checked={S.coax.stripB} title={`Зачистка стороны ${endRu("B")}`} hint="голый конец кабеля" onChange={(on) => update((current) => ({ ...current, coax: { ...current.coax, stripB: on } }))} />}
     </section>
     </div>
     <CoaxMarking coax={S.coax} onChange={setCoax} components={components}
@@ -2615,7 +2624,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       </select></Field>
       {rework.treatment !== "none" && <>
         <div className="gfield span-all"><span className="gfield-label">Обрабатываемые концы</span>
-          <Seg label="Обрабатываемые концы" value={rework.ends} options={[["A", "Один конец · А"], ["B", "Один конец · В"], ["AB", "Оба конца"]]} onChange={(ends) => setRework({ ends })} /></div>
+          <Seg label="Обрабатываемые концы" value={rework.ends} options={[["A", "Один конец · А"], ["B", `Один конец · ${endRu("B")}`], ["AB", "Оба конца"]]} onChange={(ends) => setRework({ ends })} /></div>
         <Field label="Длина зачистки"><NumInput unit="мм" aria-label="Длина зачистки" name="rework-strip" value={rework.stripLen} onChange={(event) => setRework({ stripLen: event.target.value })} /></Field>
       </>}
     </div>
