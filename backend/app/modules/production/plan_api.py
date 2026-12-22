@@ -42,6 +42,7 @@ from .plan import (
     work_days_left,
 )
 from .plan_sheet import calendar_span
+from .qc_pieces import BoxJournal
 from .resource_claims import ResourcesBusy
 from .plan_application import (
     AddPlanEventCommand,
@@ -200,6 +201,8 @@ def production_plan(
     # ОТК лестницы: коробки последней операции в очереди ОТК или проверенные ОТК.
     boxes = _safe_read("boxes", production_uow_factory, lambda uow: tuple(uow.boxes.list(limit=100_000)))
     inspected = _safe_read("qc", production_uow_factory, lambda uow: frozenset(uow.qc.inspected_box_ids()), frozenset())
+    # Брак коробки ОТК: коробки R / C и должное по браку (`qc_pieces.BoxJournal`) — для штук лестницы.
+    box_journal = _safe_read("qc", production_uow_factory, lambda uow: uow.qc.box_journal(), BoxJournal())
     worked = _safe_read("work", production_uow_factory, lambda uow: frozenset(uow.production.worked([task.id for task in tasks])), frozenset())
     running = tuple(task.id for task in tasks)
     outputs = _safe_read("outputs", production_uow_factory, lambda uow: tuple(uow.outputs.active_for_tasks(running)))
@@ -207,7 +210,7 @@ def production_plan(
         cards=cards, tasks=tasks, fulfillment=fulfillment, goods=goods,
         requests=requests, procurement=procurement, projects=projects,
         events=events, today=today, kitsets=kitsets, processed=_processed(outputs),
-        boxes=boxes, inspected=inspected, worked=worked,
+        boxes=boxes, inspected=inspected, worked=worked, box_journal=box_journal,
     )
     first_day, last_day = calendar_span(today)
     holidays, weekdays = _safe_read(

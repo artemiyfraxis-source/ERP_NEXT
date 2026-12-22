@@ -2231,20 +2231,24 @@ def qc_rejections(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
-    from .qc_pieces import count_pieces, pieces_version
+    from dataclasses import replace as _with
+
+    from .qc_pieces import PIECE_WORDS, piece_word, pieces_version
 
     with uow_factory() as uow:
         rows = []
         inspections = list(uow.qc.list_rejections())
-        # Журнал брака коробки (0269) — один запрос на 500 браков: версия для команд и штуки по состояниям.
-        pieces_of: dict[UUID, list] = {}
-        for piece in uow.qc.rejected_pieces_for([item.id for item in inspections]):
-            pieces_of.setdefault(piece.inspection_id, []).append(piece)
+        # Журнал брака коробки (0269, шаг T2) — ОДИН запрос на весь список (на 500 браков): задание, строки журнала и
+        # коробки R с флагом «принята ОТК» — версия для команд и штуки по состояниям без запроса на строку.
+        facts = uow.qc.rejection_facts([item.id for item in inspections])
         for inspection in inspections:
             box = uow.boxes.get(inspection.box_id)
             decision = uow.qc.decision_for(inspection.id)
-            pieces = pieces_of.get(inspection.id, [])
-            counts = next(iter(count_pieces(pieces).values()), None)
+            fact = facts.get(inspection.id) or {"task_id": None, "project": "", "item": "", "pieces": [], "boxes": {}}
+            pieces = [_with(piece, disposition=decision.disposition if decision else None) for piece in fact["pieces"]]
+            counts = dict.fromkeys(PIECE_WORDS, 0)
+            for piece in pieces:
+                counts[piece_word(piece)] += 1
             rows.append({
                 "id": str(inspection.id), "box_id": str(inspection.box_id),
                 "box_number": box.number if box else None,
@@ -2256,11 +2260,15 @@ def qc_rejections(
                 "defect_character": inspection.defect_character,
                 "defect_description": inspection.defect_description,
                 "status": "Решение принято" if decision else "Ожидает решения",
+                # Шаг T2: задание, версия брака для команд (та же, что у GET …/pieces) и каждая штука по состоянию
+                # (`qc_pieces.piece_word`, все ключи); коробки R — «Отменить сдачу» можно, пока ОТК её не принял.
+                "task_id": str(fact["task_id"]) if fact["task_id"] else None, "project": fact["project"],
+                "item_index": str(fact["item"] or "").strip().rsplit(".", 1)[-1],
                 "version": pieces_version(decision, pieces),
-                # Штуки брака по состояниям (`qc_pieces.piece_state`); принятые после доработки и снова забракованные
-                # ушли из этого брака — их считает приёмка коробки R.
-                "pieces": {state: getattr(counts, state, 0) if counts is not None else 0
-                           for state in ("pending", "rework", "rechecking", "use_as_is", "scrapped", "conceded")},
+                "pieces": counts,
+                "rework_boxes": [{"id": str(box_id), "number": number, "code": code, "version": version,
+                                  "inspected": accepted}
+                                 for box_id, (number, code, version, accepted) in fact["boxes"].items()],
                 "decision": ({
                     "id": str(decision.id), "disposition": decision.disposition.value,
                     "decided_by": decision.decided_by,

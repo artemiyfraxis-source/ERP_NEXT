@@ -7,7 +7,8 @@ holds the lock a moment, the second starts while it is held — and exactly one 
 and leaves nothing half-written:
   * two hand-ins of the same serial;
   * a hand-in against «Списать остаток доработки»;
-  * ОТК accepting box R against «Исправить решение» (Доработка → Списание).
+  * ОТК accepting box R against «Исправить решение» (Доработка → Списание);
+  * ОТК accepting box R against «Отменить сдачу после доработки».
 """
 
 from __future__ import annotations
@@ -39,9 +40,11 @@ from app.modules.production.infrastructure import (
     SqlAlchemyProductionUnitOfWork,
 )
 from app.modules.production.qc_pieces import (
+    CancelHandInCommand,
     HandInBoxReworkCommand,
     ReplaceBoxDecisionCommand,
     ScrapBoxReworkRestCommand,
+    cancel_box_rework_hand_in,
     hand_in_box_rework,
     pieces_version,
     replace_box_decision,
@@ -55,7 +58,7 @@ from app.shared.persistence import create_schema
 NOW = datetime(2026, 12, 22, 9, tzinfo=UTC)
 USER = uuid4()
 ACTOR = Actor(id=USER, name="Мастер", department="Производство")
-REFUSED = (ConcurrentProductionUpdate, ProductionValidationError)
+REFUSED = (ConcurrentProductionUpdate, ProductionValidationError, KeyError)
 
 
 @pytest.fixture
@@ -276,3 +279,35 @@ def test_accepting_box_r_against_replacing_the_decision_one_wins_in_either_order
         else:
             assert rows[reworked] == (None, handed.box.id) and rows[other] == ("scrapped", None)
             assert serials[reworked] == ("В работе", handed.box.id) and serials[other] == ("Брак", box_b)
+
+
+def test_accepting_box_r_against_cancelling_the_hand_in_one_wins_in_either_order(engine):
+    for first_is_acceptance in (True, False):
+        task_id, box_b, inspection = _seed(engine)
+        numbers = tuple(_numbers(engine, task_id))
+        factory, _ = _factory(engine)
+        handed = hand_in_box_rework(HandInBoxReworkCommand(
+            inspection_id=inspection, numbers=numbers, version=_version(engine, inspection), actor=ACTOR, now=NOW,
+            privileged=True), factory())
+
+        def accept(factory):
+            return inspect_box(InspectBoxCommand(
+                box_id=handed.box.id, expected_version=handed.box.version, accepted=2, rejected=0,
+                defect_character="", defect_description="", instrument_ids=(), actor=ACTOR, now=NOW), factory())
+
+        def cancel(factory):
+            return cancel_box_rework_hand_in(CancelHandInCommand(
+                box_id=handed.box.id, expected_version=handed.box.version, reason="не те штуки", actor=ACTOR,
+                now=NOW, privileged=True), factory())
+
+        outcomes = _race(engine, *((accept, cancel) if first_is_acceptance else (cancel, accept)))
+        assert not isinstance(outcomes[0], Exception) and isinstance(outcomes[1], REFUSED), outcomes
+        rows, serials, boxes = _rows(engine, inspection), _serials(engine, task_id), _boxes(engine, task_id) - {box_b}
+        if first_is_acceptance:
+            assert boxes == {handed.box.id}
+            assert set(rows.values()) == {("accepted", handed.box.id)}
+            assert set(serials.values()) == {("Принято ОТК", handed.box.id)}
+        else:
+            assert not boxes   # коробка R удалена, строки и изделия — снова на доработке
+            assert set(rows.values()) == {(None, None)}
+            assert set(serials.values()) == {("На доработке", None)}

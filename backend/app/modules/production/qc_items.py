@@ -28,7 +28,7 @@ from app.shared.identity import Actor
 
 from .application import ConcurrentProductionUpdate
 from .domain import ProductionTask, ProductionValidationError
-from .qc_pieces import box_reject_refusal
+from .qc_pieces import piece_refusal
 from .quality import InspectBoxCommand, inspect_box_in_transaction
 from .resource_claims import ResourceConflict
 from .traceability import (
@@ -834,8 +834,10 @@ def dispose_item(command: DisposeItemCommand, uow) -> QcReview:
         serial, task = _locked_serial(uow, command.serial_id)
         reviews = list(uow.qc_reviews.for_serial(serial.id))
         review = max(reviews, key=lambda item: item.attempt, default=None)
-        if review is None and serial.status is SerialStatus.DEFECT:
-            raise ProductionValidationError(box_reject_refusal(uow, serial))
+        # Изделие брака коробки (журнал 0269): решение — по коробке; отказ называет его состояние (ждёт решения, на
+        # доработке, сдано после доработки, принято снова, допущено «как есть», списано, снова брак).
+        if review is None and (refusal := piece_refusal(uow, serial)):
+            raise ProductionValidationError(refusal)
         if review is None or review.state is not ReviewState.REJECTED:
             raise ProductionValidationError("У изделия нет брака ОТК на решение")
         if review.disposition is not None:

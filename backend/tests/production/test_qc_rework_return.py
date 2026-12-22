@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.main import app
+from app.modules.production.domain import ProductionValidationError
 from app.modules.production.execution import _made
 from app.modules.production.infrastructure import (
     ProductionBoxRow,
@@ -600,3 +601,289 @@ def test_the_latest_closed_row_speaks_and_no_row_is_scrapped_by_box():
     assert box_reject_refusal(uow, serial) == CLOSED_REFUSALS[PieceOutcome.ACCEPTED]
     empty = SimpleNamespace(qc=SimpleNamespace(rejected_pieces=lambda task_ids: []))
     assert box_reject_refusal(empty, serial) == SCRAPPED_BY_BOX
+
+
+# --- штуки по коробкам: коробки R / C не добавляют, должное по браку не «Готово» (`production_plan.final_pieces`) ---
+
+
+def _ladder(task) -> dict:
+    """«В коробках» (готовность КБ, `stage_cascade.readiness` — `final_pieces` без `settled`) и этапы лестницы
+    «Готово» / «ОТК» / «ОТК пройден» (`kit_stage_facts`) — через настоящий читатель карточки набора
+    (`project_kitset._qc_facts`: коробки, проверенные, журнал брака коробки одним запросом)."""
+    from app.modules.production.plan import kit_stage_key
+    from app.modules.production.traceability import TAKEABLE_BOX
+    from app.workflows.production_plan import final_pieces, kit_stage_facts
+    from app.workflows.project_kitset import _qc_facts
+
+    with app.state.production_uow_factory() as uow:
+        loaded = uow.production.get(UUID(task["id"]))
+        boxes, inspected, worked, journal = _qc_facts(uow, (loaded,))
+    key = kit_stage_key(loaded.project, loaded.item)
+    boxed = final_pieces({loaded.id: loaded}, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in inspected,
+                         box_journal=journal)
+    facts, _marks = kit_stage_facts(cards=(), tasks=(loaded,), fulfillment=(), goods=(), marks={}, boxes=boxes,
+                                    inspected=inspected, worked=worked, runs={key: loaded.quantity}, box_journal=journal)
+    return {"boxed": boxed.get(loaded.id), "made": key in facts["made"], "qc": key in facts["qc"],
+            "passed": key in facts["passed"]}
+
+
+@pytest.mark.parametrize("ending", ["accepted", "scrapped", "conceded"])
+def test_box_r_and_c_add_no_pieces_and_owed_pieces_are_not_made(file_api, ending):  # noqa: F811
+    """B = 50 шт, 2 в браке: «в коробках» 50 на каждом шаге; «Готово» и «ОТК пройден» — только когда принятое,
+    допущенное и списанное покрывают тираж (до того — 48)."""
+    from app.modules.techcards.project_cards import ProjectTechcard
+    from tests.production.test_qc_items import COAX
+    from tests.workflows.test_coax_vswr_api import _launch
+    from tests.workflows.test_qc_plan_api import NORM, OPERATIONS
+
+    client, _ = file_api
+    _as(QUALITY)
+    card = ProjectTechcard.create(   # как `test_qc_board_projects._etk`, тираж КБ 50
+        project=f"734К.{ending}", item_index="КБ1", product_name="Кабель ВЧ", source_calculation="", deadline=None,
+        now=NOW).rebuild({
+            "operations": OPERATIONS,
+            "build_config": {"ops": [{"type": op["type"], "stage": op["title"] or "Пайка", "opNumber": op["code"],
+                                      "tOp": 60, "tPrep": 0} for op in OPERATIONS],
+                             "coax": {**COAX["coax"], "vswrControl": {"mode": "none"}}},
+            "kit": {"part_quantity": "50"}, "coaxVswrNorm": NORM}, NOW).issue(NOW)
+    with app.state.techcards_uow_factory() as uow:
+        uow.techcards.save(card)
+        uow.commit()
+    task = _launch(client, card, key=f"ladder-{ending}", quantity=50)
+    box = _hand(task, 50)
+    handed_in = _ladder(task)
+    inspection = _qc(client, box.id, 1, 48, 2, character=MINOR if ending == "conceded" else LENGTH).json()["inspection_id"]
+    owed = {"boxed": Decimal(50), "made": False, "qc": False, "passed": False}
+    assert handed_in == {"boxed": Decimal(50), "made": True, "qc": True, "passed": False}
+    assert _ladder(task) == owed                                     # брак ждёт решения — не сделан
+    if ending == "conceded":
+        assert _decide(client, inspection, "Использовать как есть").status_code == 200
+    else:
+        assert _decide(client, inspection, "Доработка").status_code == 200
+        assert _ladder(task) == owed                                 # на доработке
+        if ending == "scrapped":
+            assert _replace(client, inspection, "Списание").status_code == 200
+        else:
+            handed = _hand_in(client, inspection, [_serials(task)[position].number
+                                                   for position in _rejected_positions(task, inspection)])
+            assert _ladder(task) == owed                             # сдано в R, ждёт ОТК: R штук не добавляет
+            assert _qc(client, handed.json()["box"]["id"], handed.json()["box"]["version"], 2, 0).status_code == 200
+    assert _ladder(task) == {"boxed": Decimal(50), "made": True, "qc": True, "passed": True}
+
+
+def test_finished_goods_take_box_b_and_box_r_or_c_each_once():
+    """Склад ГП (`accept_into_stock`): коробка B сдаёт свои годные, коробки C («как есть») и R (после доработки) —
+    допущенные и принятые; B второй раз — отказ; итог ГП = тираж, без двойного счёта."""
+    from app.modules.production.execution import HandoffBoxCommand, handoff_box
+    from app.modules.production.qc_pieces import HandInBoxReworkCommand, hand_in_box_rework
+    from app.modules.production.quality import DecideQcRejectionCommand, decide_qc_rejection, inspect_box
+    from app.modules.production.quality import InspectBoxCommand
+    from app.modules.production.traceability import DefectDisposition, ProductionBox, format_box_number
+    from app.modules.shipping.domain import FinishedGood
+    from tests.production.test_materials_finished_goods import stage_three_setup
+
+    engine, _sessions, factory, master, operator, task, _line_id, now = stage_three_setup(fulfillment=False)
+    good = FinishedGood.create(project="591K.3", item_index="КБ1", customer="Заказчик", article="", name="Жгут",
+                               ordered=Decimal("10"), unit="шт")
+    with factory() as uow:
+        uow.goods.add(good)
+        uow.commit()
+
+    def box_b(_number):
+        box = ProductionBox.create(task_id=task.id, operation_id=task.operations[0].id, item=task.item,
+                                   operation_position=1, operator_id=operator.id, created_at=now).add_output(Decimal(5))
+        with factory() as uow:
+            box = box.close(uow.boxes.reserve_number(), operator.name, now)   # номера — из той же серии, что у R / C
+            uow.boxes.save(box)
+            uow.commit()
+        _box, inspection, _serials = inspect_box(InspectBoxCommand(
+            box_id=box.id, expected_version=box.version, accepted=3, rejected=2, defect_character=MINOR,
+            defect_description="мелко", instrument_ids=(), actor=operator, now=now), factory())
+        return box.id, inspection.id
+
+    def hand(box_id):
+        with factory() as uow:
+            box = uow.boxes.get(box_id)
+        return handoff_box(HandoffBoxCommand(box_id=box_id, expected_version=box.version, actor=master, now=now,
+                                             finished_good_id=good.id), factory())
+
+    conceded_b, conceded = box_b(1)
+    decide_qc_rejection(DecideQcRejectionCommand(inspection_id=conceded, disposition=DefectDisposition.USE_AS_IS,
+                                                 act_reference="Акт допуска 1", actor=operator, now=now), factory())
+    reworked_b, reworked = box_b(2)
+    decide_qc_rejection(DecideQcRejectionCommand(inspection_id=reworked, disposition=DefectDisposition.REWORK,
+                                                 act_reference="Акт 2", actor=operator, now=now), factory())
+    with factory() as uow:
+        numbers = tuple(serial.serial_number for serial in uow.serials.list_for_task(task.id)
+                        if serial.status.value == "На доработке")
+        version = _version_of(uow, reworked)
+        box_c = next(piece.rework_box_id for piece in uow.qc.rejected_pieces_of(conceded))
+    handed = hand_in_box_rework(HandInBoxReworkCommand(inspection_id=reworked, numbers=numbers, version=version,
+                                                       actor=operator, now=now, privileged=True), factory())
+    inspect_box(InspectBoxCommand(box_id=handed.box.id, expected_version=handed.box.version, accepted=2, rejected=0,
+                                  defect_character="", defect_description="", instrument_ids=(), actor=operator,
+                                  now=now), factory())
+    totals = [hand(box_id)[1].accepted for box_id in (conceded_b, box_c, reworked_b, handed.box.id)]
+    assert totals == [Decimal(3), Decimal(5), Decimal(8), Decimal(10)]
+    with pytest.raises(ProductionValidationError, match="уже сдана на склад"):
+        hand(conceded_b)
+    with factory() as uow:
+        assert uow.goods.get(good.id).accepted == Decimal(10)
+        assert {serial.status.value for serial in uow.serials.list_for_task(task.id)} == {"Сдано на ГП"}   # все 10
+    engine.dispose()
+
+
+def _version_of(uow, inspection_id):
+    from app.modules.production.qc_pieces import pieces_version
+
+    return pieces_version(uow.qc.decision_for(inspection_id), uow.qc.rejected_pieces_of(inspection_id))
+
+
+# --- «Вернуть…» коробку R нельзя; «Отменить сдачу после доработки» ---------------------------------------------------
+
+
+def test_box_r_cannot_be_returned_to_the_fitter(production_api):  # noqa: F811
+    from app.modules.production.execution import ReturnBoxCommand, return_box
+    from tests.factories import Actor
+    from tests.production.test_api import MASTER_ID
+
+    client, _ = production_api
+    task = _task(client, "735К.1", "КБ1", quantity=2, vswr="none")
+    inspection = _reject(client, task, 1, 1)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    handed = _hand_in(client, inspection, [_serials(task)[_rejected_positions(task, inspection)[0]].number])
+    box_r = handed.json()["box"]
+    with pytest.raises(ProductionValidationError) as refused:
+        return_box(ReturnBoxCommand(box_id=UUID(box_r["id"]), expected_version=box_r["version"],
+                                    actor=Actor(id=MASTER_ID, name="ОТК", department="ОТК"), now=NOW,
+                                    reason="не та"), app.state.production_uow_factory())
+    assert "вернуть её монтажнику нельзя" in str(refused.value) and "«Отменить сдачу после доработки»" in str(refused.value)
+    assert _box_status(box_r["id"]) == "Закрыта оператором"
+
+
+def _box_status(box_id):
+    with app.state.production_uow_factory() as uow:
+        row = uow.session.get(ProductionBoxRow, UUID(box_id))
+        return row.status if row is not None else None
+
+
+def _cancel(client, box, reason="Сдал не те штуки", version=None, permissions=None):
+    _as(permissions or MASTER, name="Мастер")
+    return client.post(f"/api/production/qc/rework-boxes/{box['id']}/cancel",
+                       json={"version": box["version"] if version is None else version, "reason": reason})
+
+
+def test_cancelling_a_mistaken_hand_in_puts_the_pieces_back_on_rework(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "735К.2", "КБ1", quantity=3, vswr="none")
+    inspection = _reject(client, task, 1, 2)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    serials = _serials(task)
+    numbers = [serials[position].number for position in _rejected_positions(task, inspection)]
+    before = _pieces(client, inspection)["version"]
+    handed = _hand_in(client, inspection, numbers)
+    box_r = handed.json()["box"]
+    outbox = _printing()
+    assert _cancel(client, box_r, reason="  ").status_code == 422
+    assert _cancel(client, box_r, version=box_r["version"] + 1).status_code == 409
+    assert _cancel(client, box_r, permissions={"myops": "edit"}).status_code == 403   # сдавал не он
+    cancelled = _cancel(client, box_r)
+    assert cancelled.status_code == 200, cancelled.text
+    assert (cancelled.json()["pieces"], cancelled.json()["version"]) == (2, before)   # тот же брак, что до сдачи
+    assert _box_status(box_r["id"]) is None
+    assert {(serial.status, serial.box) for position, serial in _serials(task).items()
+            if serial.id in _rows(inspection)} == {("На доработке", None)}
+    assert {(row.outcome, row.box) for row in _rows(inspection).values()} == {(None, None)}
+    (event,) = _events("production.qc_rework_hand_in_cancelled")
+    assert (event.details["box"], event.details["pieces"], event.details["reason"]) == (box_r["code"], 2,
+                                                                                       "Сдал не те штуки")
+    assert sorted(event.details["numbers"]) == sorted(numbers) and event.details["handed_in_at"]
+    assert not any(isinstance(value, dict) for value in event.details.values())
+    assert _printing() == outbox                                  # outbox не пишется
+    again = _hand_in(client, inspection, numbers)                 # штуки снова можно сдать
+    assert again.status_code == 200, again.text
+    accepted = _qc(client, again.json()["box"]["id"], again.json()["box"]["version"], 2, 0)
+    assert accepted.status_code == 200
+    late = _cancel(client, again.json()["box"])
+    assert late.status_code == 422 and "ОТК уже принял" in late.json()["detail"]
+
+
+# --- отказ решать по изделию называет его состояние (T1, восстановлено) ---------------------------------------------
+
+
+def test_an_item_decision_on_a_box_reject_piece_names_its_state(file_api):  # noqa: F811
+    from app.modules.production.qc_pieces import BOX_REJECT_REFUSALS
+
+    client, _ = file_api
+    task = _task(client, "736К.1", "КБ1", quantity=3, vswr="none")
+    inspection = _reject(client, task, 1, 2, character=MINOR)
+    first, second = _rejected_positions(task, inspection)
+
+    def refusal(position) -> str:
+        _as(MASTER, name="Мастер")
+        response = client.post(f"/api/production/qc/items/{_serials(task)[position].id}/disposition",
+                               json={"version": 1, "disposition": "Списание", "act_reference": "Акт 1"})
+        assert response.status_code == 422, response.text
+        return response.json()["detail"]
+
+    assert refusal(first) == BOX_REJECT_REFUSALS["pending"]
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    assert refusal(first) == BOX_REJECT_REFUSALS["rework"]
+    handed = _hand_in(client, inspection, [_serials(task)[first].number])
+    assert refusal(first) == BOX_REJECT_REFUSALS["rechecking"]
+    assert _qc(client, handed.json()["box"]["id"], handed.json()["box"]["version"], 1, 0).status_code == 200
+    assert refusal(first) == CLOSED_REFUSALS[PieceOutcome.ACCEPTED]
+    assert _replace(client, inspection, "Списание").status_code == 200
+    assert refusal(second) == SCRAPPED_BY_BOX
+    other = _task(client, "736К.2", "КБ1", quantity=2, vswr="none")
+    conceded = _reject(client, other, 1, 1, character=MINOR, minutes=7)
+    assert _decide(client, conceded, "Использовать как есть").status_code == 200
+    (position,) = _rejected_positions(other, conceded)
+    _as(MASTER, name="Мастер")
+    response = client.post(f"/api/production/qc/items/{_serials(other)[position].id}/disposition",
+                           json={"version": 1, "disposition": "Списание", "act_reference": "Акт 1"})
+    assert response.status_code == 422 and response.json()["detail"] == CLOSED_REFUSALS[PieceOutcome.CONCEDED]
+
+
+# --- список браков коробок: всё для строки одним запросом журнала -----------------------------------------------------
+
+
+def test_the_rejection_list_carries_task_version_states_and_rework_boxes_in_one_journal_statement(file_api):  # noqa: F811
+    from sqlalchemy import event
+
+    client, _ = file_api
+    task = _task(client, "737К.1", "КБ1", quantity=6, vswr="none")
+    first = _reject(client, task, 1, 2)
+    second = _reject(client, task, 0, 3, minutes=4)
+    assert _decide(client, first, "Доработка").status_code == 200
+    handed = _hand_in(client, first, [_serials(task)[_rejected_positions(task, first)[0]].number])
+    assert _decide(client, second, "Списание").status_code == 200
+    statements: list[str] = []
+
+    def count(_conn, _cursor, statement, *_args):
+        if "production_qc_rejected_pieces" in statement:
+            statements.append(statement)
+
+    engine = app.state.production_uow_factory().session_factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        _as(MASTER, name="Мастер")
+        response = client.get("/api/production/qc/rejections")
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert response.status_code == 200, response.text
+    assert len(statements) == 1, statements                        # журнал — один запрос на весь список
+    rows = {row["id"]: row for row in response.json()["rejections"]}
+    one, two = rows[first], rows[second]
+    assert (one["task_id"], one["project"], one["item_index"]) == (task["id"], "737К.1", "КБ1")
+    assert one["version"] == _pieces(client, first)["version"] and two["version"] == _pieces(client, second)["version"]
+    assert one["pieces"] == {"pending": 0, "rework": 1, "rechecking": 1, "accepted": 0, "conceded": 0, "scrapped": 0,
+                             "rejected_again": 0, "use_as_is": 0}
+    assert two["pieces"]["scrapped"] == 3 and sum(two["pieces"].values()) == 3
+    assert one["rework_boxes"] == [{"id": handed.json()["box"]["id"], "number": handed.json()["box"]["number"],
+                                    "code": handed.json()["box"]["code"], "version": handed.json()["box"]["version"],
+                                    "inspected": False}]
+    assert two["rework_boxes"] == []
+    for key in ("id", "box_id", "box_number", "box_code", "item", "inspected_at", "rejected", "defect_number",
+                "defect_character", "defect_description", "status", "decision"):
+        assert key in one                                          # прежние ключи — те же

@@ -241,4 +241,12 @@ it("reads the return of box-reject rework and a replaced box-reject decision wit
     + "штук: 2 · коробка допуска: 730К.1·КБ1·221226·М01·3");
   expect(auditDetails({ number: "000123-4", accepted: 2, rejected: 0, concession: "Б-000012-3" }, "production.qc_accepted"))
     .toBe("№: 000123-4 · принято: 2 · отклонено: 0 · допуск по браку: Б-000012-3");
+  expect(auditEventName("production.qc_rework_hand_in_cancelled")).toBe("Сдача после доработки брака коробки ОТК отменена");
+  expect(auditDetails({
+    defect_number: "Б-000012-3", box: "730К.1·КБ1·221226·М01·2", task_number: "ПЗ-0007", numbers: ["FRX.730К.1.КБ1.4"],
+    pieces: 1, operator: "Иванов", handed_in_at: "22.12.2026 10:00", reason: "Сдал не те штуки",
+    box_id: "15e010b2-8450-4147-adc7-afc26e99b98b", serial_ids: ["15e010b2-8450-4147-adc7-afc26e99b98b"],
+  }, "production.qc_rework_hand_in_cancelled")).toBe(
+    "брак №: Б-000012-3 · коробка: 730К.1·КБ1·221226·М01·2 · задание: ПЗ-0007 · номера: FRX.730К.1.КБ1.4 · штук: 1 · "
+    + "монтажник: Иванов · сдано: 22.12.2026 10:00 · причина: Сдал не те штуки");
 });
