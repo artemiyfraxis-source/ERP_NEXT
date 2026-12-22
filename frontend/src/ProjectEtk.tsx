@@ -472,8 +472,6 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
     <EtkParamBlock params={etkParams(raw)} />
     {safety && <EtkFold block="safety" className="etk-safety" summary="Требование безопасности"><div>{safety}</div></EtkFold>}
     {!operation.card && <div className="warning-inline">Карточка операции отсутствует в библиотеке.</div>}
-    {/* Макет TC-MOCK 02: рисунок, числа этого изделия и присоединения — над таблицей хода, те же блоки, что у «У станка». */}
-    {document && <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} pfArt={pfArt} /></div>}
     <EtkSection label="Вход" number={next()}>
       {operation.components?.length || operation.semis?.length ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields}
         semiFrom={etkSemiSource(route, operation.position || number)} route={route} />
@@ -491,10 +489,15 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
         <thead><tr><th scope="col" className="num">№</th><th scope="col">Тип</th><th scope="col">Описание</th><th scope="col">Допуск (число)</th><th scope="col">Норма (ссылка)</th></tr></thead>
         <tbody>{operation.card.steps.map((step, index) => <StepRow key={`${step.number}:${index}`} step={step} index={index} />)}</tbody>
       </table></EtkSection> : null}
+    {/* Куда какой провод — к ходу операции (присоединения, концы «× N»), как у «У станка». */}
+    {document && <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} part="links" /></div>}
     {operation.card?.defects && <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} number={next()} table />}
-    {(sketch || (figure && !document)) && <EtkSection label="Эскиз" number={next()}>
+    {/* Эскиз — пятым блоком СТО (erp-screens §6): рисунок, числа этого изделия, своя картинка технолога — те же, что «У станка». */}
+    {document ? <EtkSection label="Эскиз" number={next()}>
+      <div className="etk-full-top"><EtkStationTop operation={raw} allOps={allOps ?? [raw]} document={document} pfArt={pfArt} sketch={sketch} part="sketch" /></div>
+    </EtkSection> : (sketch || figure) && <EtkSection label="Эскиз" number={next()}>
       <div className="etk-fig-row">
-        {figure && !document && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
+        {figure && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
         {sketch}
       </div>
     </EtkSection>}
@@ -1226,6 +1229,22 @@ function stamp(value: string | null | undefined) {
   return formatDateTime(value);
 }
 
+/** Непринятые предупреждения выданной ЭТК (ETK-MACHINE, 22.12.2026): «Полный по СТО» и тот, кто правит техкарты, видят
+ *  плашку со списком; «У станка» без права правки — одну строку, список раскрывается по щелчку. Работу у станка они не
+ *  меняют: исправляет или принимает их технолог. */
+function OpenWarnings({ items, full }: { items: Array<{ id: string; title: string; text: string }>; full: boolean }) {
+  const { mode } = useEtkSheetMode();
+  const rows = <ul>{items.map((item) => <li key={item.id}>{item.title}. {item.text}</li>)}</ul>;
+  if (full || mode === "full") return <div className="warning-inline etk-open-warnings" role="status">
+    <strong>Есть непринятые предупреждения: {items.length}.</strong> Исправьте их или примите с причиной: «Пересобрать» → «Проверить ЭТК».
+    {rows}
+  </div>;
+  return <details className="etk-open-chip">
+    <summary>Непринятые предупреждения: {items.length} — исправит технолог</summary>
+    {rows}
+  </details>;
+}
+
 /** Вкладка «ТК КБn»: одна строка о карте и действия, схема жгута один раз, схема ПФ и операция под ней, журнал
     ревизий свёрнут. Правят операции здесь («Править операцию»); пересборка — в «Генераторе». */
 export type EtkSketchSource = { list: () => Promise<{ items: OperationSketch[] }>; url: (operationKey: string, at: string) => string };
@@ -1501,10 +1520,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
     {issueAsk && <IssueWarningsWindow items={openWarnings} label="Выпустить ЭТК" close={() => setIssueAsk(false)}
       onIssue={(reason) => void issue(openWarnings.map((item) => ({ key: item.id, text: `${item.title}. ${item.text}`, reason })))} />}
     {/* Выданная ЭТК с предупреждением, которое появилось при автоматической ревизии и никем не принято. */}
-    {bannerShown && <div className="warning-inline etk-open-warnings" role="status">
-      <strong>Есть непринятые предупреждения: {openWarnings.length}.</strong> Исправьте их или примите с причиной: «Пересобрать» → «Проверить ЭТК».
-      <ul>{openWarnings.map((item) => <li key={item.id}>{item.title}. {item.text}</li>)}</ul>
-    </div>}
+    {bannerShown && <OpenWarnings items={openWarnings} full={canEdit} />}
     {/* Схема «ПФ на операцию» (до разбивки) — то же, что чип списка «ПФ не настроены», теперь и в окне карты (TC-13). */}
     {shellOn && canEdit && pfPending(card) && <div className="warning-inline etk-pf-pending" role="status">
       <span>ПФ не настроены — разложите операции по ПФ. </span>
