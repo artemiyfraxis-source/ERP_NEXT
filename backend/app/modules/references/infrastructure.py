@@ -603,7 +603,7 @@ class TechOperationSnapshotRow(Base):
 
 # `session.info` key: this transaction changes what the ETK build resolves although it writes only archive bookkeeping
 # (`reference_entries` of kind `record_archive`) — the ETK refresh trigger (workflows/etk_refresh.py) queues a request.
-ETK_REFRESH_FLAG = "references.etk_refresh"
+ETK_REFRESH_FLAG = "references:etk-refresh"
 _KINDS = {kind.value: kind for kind in ReferenceKind}
 
 

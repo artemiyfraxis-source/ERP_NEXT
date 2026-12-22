@@ -410,15 +410,18 @@ def test_a_short_picker_search_keeps_its_active_matches(references_api):  # noqa
     assert [row["id"] for row in found] == [third["id"]]
 
 
-def test_an_entry_kind_this_release_does_not_know_is_skipped_with_a_log_line(references_api, caplog):  # noqa: F811
+def test_an_entry_kind_this_release_does_not_know_is_skipped_with_a_log_line(references_api, monkeypatch):  # noqa: F811
+    from app.modules.references import infrastructure
     from app.modules.references.infrastructure import ReferenceEntryRow
+    logged: list[str] = []  # the module's own logger (the app's logging config may route it elsewhere than caplog)
+    monkeypatch.setattr(infrastructure._log, "warning", lambda message, *args: logged.append(message % args))
     client = references_api
     with _sessions(client)() as session:
         session.add(ReferenceEntryRow(id=uuid4(), kind="future_kind", key="x", normalized_key="x", value="y", position=0))
         session.commit()
     assert client.get("/api/references/maps").status_code == 200
     assert _list(client, "ter")["records"] is not None
-    assert "future_kind" in caplog.text
+    assert any("future_kind" in line for line in logged)
     assert client.put("/api/references/maps", json={"suppliers": [], "countries": [], "gost_awg": []}).status_code == 200
     with _sessions(client)() as session:  # a maps save does not erase what it cannot read
         assert session.scalar(select(ReferenceEntryRow.kind).where(ReferenceEntryRow.kind == "future_kind")) == "future_kind"
