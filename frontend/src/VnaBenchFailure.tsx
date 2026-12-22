@@ -1,5 +1,6 @@
 import { ConfirmWindow } from "./TaskCardWindows";
 import { formatServerClock } from "./serverTime";
+import { keptLine } from "./VnaKeptCalibration";
 import type { VnaBenchCalibration, VnaBenchSession } from "./vnaBenchApi";
 import "./VnaBenchFailure.css";
 
@@ -53,13 +54,14 @@ export function StopWindow({ session, calibration, busy, onConfirm, close }: {
   session: VnaBenchSession; calibration: VnaBenchCalibration; busy: boolean; onConfirm: () => void; close: () => void;
 }) {
   const running = session.command && session.state !== "aborting" ? session.command.label : "";
+  const kept = keptLine(calibration), lost = calibration.valid && !kept;
   const lines = [
     running ? `Остановится «${running}» — результат не сохранится.` : "",
     "Сеанс закроется, прибор вернётся к настройкам, которые были до сеанса.",
-    calibration.valid ? `Калибровка ${formatServerClock(calibration.calibrated_at)} (действует до ${formatServerClock(calibration.valid_until)}) будет стёрта: `
+    kept, lost ? `Калибровка ${formatServerClock(calibration.calibrated_at)} (действует до ${formatServerClock(calibration.valid_until)}) будет стёрта: `
       + "для следующего замера АКМ калибруют заново." : "",
-    calibration.valid && running ? "Если прибор просто долго отвечает — подождите: ERP сама предложит «Повторить», калибровка сохранится." : "",
+    lost && running ? "Если прибор просто долго отвечает — подождите: ERP сама предложит «Повторить», калибровка сохранится." : "",
   ].filter(Boolean);
-  return <ConfirmWindow title="Прервать сеанс?" lines={lines} warn={calibration.valid} danger confirmLabel="Прервать сеанс"
+  return <ConfirmWindow title="Прервать сеанс?" lines={lines} warn={lost} danger confirmLabel="Прервать сеанс"
     cancelLabel="Не прерывать" busy={busy} onConfirm={onConfirm} close={close} />;
 }

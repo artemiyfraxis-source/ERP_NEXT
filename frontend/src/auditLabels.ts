@@ -511,6 +511,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.rework_cancelled": "Доработка отменена",
   "production.rework_handed_in": "Доработка сдана",
   "production.setup_configured": "Наладка станка настроена",
+  "production.vna_bench_calibration_continued": "Калибровка стенда КСВН продолжена в новом сеансе",
   "production.vna_bench_closed_unrestored": "Стенд КСВН закрыт без восстановления",
   "production.vna_bench_closed_without_vna": "Стенд КСВН закрыт без анализатора",
   "production.vna_bench_restore_waived": "Восстановление стенда КСВН не требуется",
