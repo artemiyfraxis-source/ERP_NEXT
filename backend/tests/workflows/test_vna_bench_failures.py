@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 
 from app.modules.production.infrastructure import ProductionInstrumentFileRow
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
+from app.modules.production.vna_check_infrastructure import NO_REFERENCE
 from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRow
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_api as api
@@ -662,8 +663,9 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
     assert retry(env, view, 409, target=dut(env), check_id=None)["detail"]["code"] == "other_target"
     retry(env, view)
     env["stub"].drive()
-    # Repeated, swept and judged. The journal takes the row once C4 names its reference curve (0270): then «passed» again.
-    assert state(env)["session"]["checks"][0]["status"] == "refused"
+    # Swept and judged: what refuses now is the journal, not the lost sweep. Once C4 names the curve (0270) — «passed» again.
+    repeated = state(env)["session"]["checks"][0]
+    assert (repeated["status"], repeated["refusal"]["message"]) == ("refused", NO_REFERENCE)
 
 
 def test_a_step_without_an_object_is_repeated_from_any_page(env):  # noqa: F811
