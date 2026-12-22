@@ -16,31 +16,45 @@ const key = (wire: Row): string => text(wire.art) || text(wire.name);
 const lengthOf = (wire: Row): string => { const value = Number(text(wire.length).replace(",", ".").replace(/\s+/g, "")); return Number.isFinite(value) && value > 0 ? String(value) : ""; };
 const qtyOf = (wire: Row): string => { const value = Number(text(wire.qty).replace(",", ".")); return Number.isFinite(value) && value > 0 ? String(value) : ""; };
 
+/** Контакт, записанный в документе вне самой операции: гнездо («1», «GND») и провод. */
+export type EtkRecordedContact = { pins: string; wire: string };
+
+const normal = (value: unknown) => text(value).toLocaleLowerCase("ru-RU").replace(/\s+/g, " ");
+
+/** Провод записи — это провод операции: то же название, или название поставщика, содержащее его целыми словами
+ *  («Автомобильный провод ПВАМ 0,35 красный» — «ПВАМ 0,35 красный»). */
+export function etkSameWire(wire: Row, recorded: unknown): boolean {
+  const name = normal(recorded);
+  return Boolean(name) && [wire.art, wire.name].some((own) => ` ${normal(own)} `.includes(` ${name} `));
+}
+
 /** Контакты пайки на разъём, которые есть в документе, но не дошли до самой операции: распиновка генератора
  *  (`build_config.pinout.ends` по ключу конца «В1» — и контакты именами «V», «GND», которые сборщик не переносит), иначе
- *  таблица соединений. «V — провод; GND — провод»; нигде не записаны — "". */
-function recordedPinout(operation: Row, document: Row): string {
-  const fields = obj(operation.fields);
-  if (operation.type !== "solderConn" || list(fields.wires).some((wire) => Array.isArray(wire.pins) && wire.pins.length)) return "";
-  const key = etkOperationEndKey(operation);
+ *  таблица соединений. Запись берётся целиком или никак: каждый её провод — среди проводов операции, а разъём — тот же, что у
+ *  операции. Другой артикул прощён только аналогу из комплекта (строка комплектующих «по КД: тот, применён этот», etk_parts) у
+ *  операции без ручной правки: иначе правка заменила разъём, а запись осталась от прежнего. */
+function recordedContacts(operation: Row, document: Row): EtkRecordedContact[] {
+  const fields = obj(operation.fields), wires = list(fields.wires);
+  if (operation.type !== "solderConn" || wires.every((wire) => Array.isArray(wire.pins) && wire.pins.length)) return [];
   const names = [text(operation.connector_article), text(operation.connector)].filter(Boolean);
-  const wires = new Set(list(fields.wires).flatMap((wire) => [text(wire.art), text(wire.name)]).filter(Boolean));
+  const edited = Boolean(operation.edited) || operation.card_source === "edited";
+  const analogue = (conn: string) => !edited && list(document.operations).some((item) =>
+    list(item.components).some((row) => text(row.kd) === conn && names.includes(text(row.art))));
+  const sameConnector = (conn: unknown) => !text(conn) || !names.length || names.includes(text(conn)) || analogue(text(conn));
+  const ownWire = (name: unknown) => wires.some((wire) => etkSameWire(wire, name));
+  const key = etkOperationEndKey(operation);
   const end = key ? list(obj(obj(document.build_config).pinout).ends).find((item) => etkEndKey(item.end) === key) : undefined;
-  const entries = list(end?.wires).filter((wire) => text(wire.pins));
-  // Ключ конца называет место; чтобы снимок не оказался от другого разъёма — тот же артикул или те же провода (артикул
-  // разъёма в выданной карте бывает заменён аналогом из комплекта).
-  const same = Boolean(end) && (names.includes(text(end!.conn)) || entries.every((wire) => wires.has(text(wire.art))));
-  const found = same ? entries.map((wire) => `${text(wire.pins)} — ${text(wire.art)}`) : [];
-  if (!found.length) {
-    // Соединения: тот же ключ конца; без ключа — разъём по артикулу (etkOperationEndpoint), когда он один.
-    const endpoint = key ? null : etkOperationEndpoint(document, operation);
-    if (endpoint && (endpoint.how === "none" || endpoint.ambiguous)) return "";
-    const own = (item: Row) => (endpoint ? endpoint.own(item) : etkEndKey(item.end) === key);
-    list(document.connections).forEach((link) => [obj(link.from), obj(link.to)].forEach((item) => {
-      if (own(item) && text(item.pin)) found.push(`${text(item.pin)} — ${text(link.wire)}`);
-    }));
-  }
-  return [...new Set(found)].join("; ");
+  const snapshot = list(end?.wires).filter((wire) => text(wire.pins)).map((wire) => ({ pins: text(wire.pins), wire: text(wire.art) }));
+  if (end && snapshot.length && sameConnector(end.conn) && snapshot.every((item) => ownWire(item.wire))) return snapshot;
+  // Соединения: тот же ключ конца; без ключа — разъём по артикулу (etkOperationEndpoint), когда он один. Те же условия: связи
+  // сборщик строит из той же распиновки, и отвергнутая запись не должна вернуться отсюда.
+  const endpoint = key ? null : etkOperationEndpoint(document, operation);
+  if (endpoint && (endpoint.how === "none" || endpoint.ambiguous)) return [];
+  const own = (item: Row) => (endpoint ? endpoint.own(item) : etkEndKey(item.end) === key);
+  const linked = list(document.connections).flatMap((link) => [obj(link.from), obj(link.to)]
+    .filter((item) => own(item) && text(item.pin)).map((item) => ({ conn: item.conn, pins: text(item.pin), wire: text(link.wire) })));
+  if (!linked.every((item) => sameConnector(item.conn) && ownWire(item.wire))) return [];
+  return linked.map(({ pins, wire }) => ({ pins, wire }));
 }
 
 /** Операции документа, дочитанные из него же: у проводов — цвета и цепи жил и число жил кабеля (`build_config.wires`), у пайки
@@ -48,8 +62,8 @@ function recordedPinout(operation: Row, document: Row): string {
 export function withCoreColors<T>(operations: T[], document: unknown): T[] {
   const read = withCables(operations, document);
   const noted = read.map((operation) => {
-    const found = recordedPinout(obj(operation), obj(document));
-    return found ? { ...operation, fields: { ...obj(obj(operation).fields), recordedPinout: found } } : operation;
+    const found = recordedContacts(obj(operation), obj(document));
+    return found.length ? { ...operation, fields: { ...obj(obj(operation).fields), recordedPinout: found } } : operation;
   });
   return noted.some((operation, at) => operation !== read[at]) ? noted : read;
 }

@@ -1,4 +1,4 @@
-import { ETK_CHECK_HEIGHT, ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCardMeasures, etkCrimpEnds, etkEmptyCavities, etkParams, etkSolderEnd, etkSolderNoPinout, etkSolderRecordedPinout, type EtkParam } from "./etkDraw";
+import { ETK_CHECK_HEIGHT, ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCardMeasures, etkCrimpEnds, etkEmptyCavities, etkParams, etkSolderEnd, etkSolderPinout, type EtkParam } from "./etkDraw";
 import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
 import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkCheckRow } from "./etkSheetModel";
@@ -175,13 +175,15 @@ function shrinkRows(operation: Row): EndRow[] {
   });
 }
 
-/** Распиновка пайки на разъём, когда в самой операции контактов нет: пробел, а записанные в настройках карты («V», «GND») —
- *  значением. Контакты в операции есть или их не ждут — строки нет. */
+/** Распиновка пайки на разъём, когда в самой операции контакты названы не все: записанные в документе («V», «GND») —
+ *  значением, провода без контакта — пробелом (не все — они в «Где»). Всё названо в операции или контактов не ждут — строк нет. */
 function pinoutRows(operation: Row): EndRow[] {
-  const recorded = etkSolderRecordedPinout(operation);
-  if (!recorded && !etkSolderNoPinout(operation)) return [];
+  const state = etkSolderPinout(operation);
+  if (!state) return [];
   const end = etkSolderEnd(operation);
-  return [{ ...row("Распиновка", recorded, etkEndsLabel(operation, end)), end, sub: "" }];
+  const at = (sub: string, value: string, kind: ValueKind): EndRow => ({ what: "Распиновка", where: placed(operation, end, sub), value, kind, calc: false, end, sub });
+  return [...(state.recorded ? [at("", state.recorded, "ok")] : []),
+    ...(state.missing.length ? [at(state.all ? "" : state.missing.join(", "), ETK_GAP, "gap")] : [])];
 }
 
 /** Строки, которых нет в параметрах операции (etkParams), — для печати комплекта, теми же словами, что на экране: распиновка
@@ -189,7 +191,7 @@ function pinoutRows(operation: Row): EndRow[] {
 export function etkKitRows(operation: Row): Array<{ what: string; value: string; end: "" | "A" | "B" }> {
   const shrink = shrinkRows(operation), single = shrink.filter((item) => item.what === "Трубка");
   const tubes = single.length ? single.map((item) => item.value) : shrink.map((item) => item.where || ETK_GAP);
-  return [...pinoutRows(operation).map((item) => ({ what: item.what, value: item.value, end: etkSolderEnd(operation) })),
+  return [...pinoutRows(operation).map((item) => ({ what: item.what, value: item.kind === "gap" && item.sub ? `${item.value}: ${item.sub}` : item.value, end: etkSolderEnd(operation) })),
     ...(tubes.length ? [{ what: "Трубка", value: tubes.join(", "), end: "" as const }] : [])];
 }
 
@@ -587,9 +589,11 @@ export function etkHeadChips(operation: Row): HeadChipGroup[] {
     const label = HEAD_LABELS[row.what];
     if (!label) return;
     if (row.kind === "gap" || !row.value.trim()) {
-      if (HEAD_REQUIRED.has(row.what) && !gaps.has(`${end}:${label}`)) {
-        gaps.add(`${end}:${label}`);
-        add(end, { label, value: ETK_GAP, typical: false, calc: false, gap: true, title: "" });
+      // Контакта нет не у всех проводов — чип называет, у каких.
+      const named = row.what === "Распиновка" && sub ? `${label} ${sub}` : label;
+      if (HEAD_REQUIRED.has(row.what) && !gaps.has(`${end}:${named}`)) {
+        gaps.add(`${end}:${named}`);
+        add(end, { label: named, value: ETK_GAP, typical: false, calc: false, gap: true, title: "" });
       }
       return;
     }

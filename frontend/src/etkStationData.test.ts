@@ -31,14 +31,24 @@ describe("пайка на разъём без распиновки: пробел
 });
 
 describe("контакты, записанные только в настройках карты", () => {
-  const operation = { type: "solderConn", code: "SDR_USB_C_2.0", side: "B", endLetters: "АБ",
-    fields: { wires: [{ name: "НВ4 0,2 красный" }, { name: "НВ4 0,2 черный" }], recordedPinout: "V — НВ4 0,2 красный; GND — НВ4 0,2 черный" } };
+  const wires = [{ name: "НВ4 0,2 красный" }, { name: "НВ4 0,2 черный" }];
+  const operation = (recordedPinout: unknown[]) => ({ type: "solderConn", code: "SDR_USB_C_2.0", side: "B", endLetters: "АБ", fields: { wires, recordedPinout } });
+  const both = [{ pins: "V", wire: "НВ4 0,2 красный" }, { pins: "GND", wire: "НВ4 0,2 черный" }];
 
   it("строка и чип называют их вместо «нет в карте»", () => {
-    expect(shown(operation)[0]).toEqual(["Распиновка", "Б", "V — НВ4 0,2 красный; GND — НВ4 0,2 черный", "ok"]);
-    const chip = etkHeadChips(operation).find((group) => group.end === "Б")!.chips[0];
+    const text = "V — НВ4 0,2 красный; GND — НВ4 0,2 черный";
+    expect(shown(operation(both))[0]).toEqual(["Распиновка", "Б", text, "ok"]);
+    const chip = etkHeadChips(operation(both)).find((group) => group.end === "Б")!.chips[0];
     expect([chip.label, chip.gap]).toEqual(["распиновка", false]);
-    expect(etkKitRows(operation)).toEqual([{ what: "Распиновка", value: "V — НВ4 0,2 красный; GND — НВ4 0,2 черный", end: "B" }]);
+    expect(etkKitRows(operation(both))).toEqual([{ what: "Распиновка", value: text, end: "B" }]);
+  });
+
+  it("контакт не у всех проводов: записанный — значением, остальные названы пробелом в таблице, чипе и печати комплекта", () => {
+    const partial = operation([both[0]]);
+    expect(shown(partial).slice(0, 2)).toEqual([["Распиновка", "Б", "V — НВ4 0,2 красный", "ok"], ["Распиновка", "Б, НВ4 0,2 черный", ETK_GAP, "gap"]]);
+    const chips = etkHeadChips(partial).find((group) => group.end === "Б")!.chips.slice(0, 2);
+    expect(chips.map((chip) => [chip.label, chip.gap])).toEqual([["распиновка", false], ["распиновка НВ4 0,2 черный", true]]);
+    expect(etkKitRows(partial).map((row) => row.value)).toEqual([`${ETK_GAP}: НВ4 0,2 черный`, "V — НВ4 0,2 красный"].reverse());
   });
 });
 
