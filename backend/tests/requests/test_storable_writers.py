@@ -33,7 +33,7 @@ def test_check_storable_names_the_broken_rule():
         purpose="RND", delivery_point=None, name="Провод", item_type=None, quantity=Decimal("1"), unit="м",
         quality_document=None, procurement_deadline=date(2027, 2, 1), planned_date=date(2026, 12, 22),
     )
-    with pytest.raises(ValidationError, match="план. дата 22.12.2026 раньше срока закупки 01.02.2027"):
+    with pytest.raises(ValidationError, match="плановая дата 22.12.2026 раньше срока закупки 01.02.2027"):
         check_storable(draft)
     with pytest.raises(ValidationError, match="Цена с НДС не может быть отрицательной"):
         check_storable(RequestDraft(**{**draft.__dict__, "planned_date": date(2027, 2, 1),
