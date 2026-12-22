@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   etkCrimpEnds, etkLengthKdText,
   etkParams, etkConnectionRows, etkCutEnds, etkDrawCoax, etkDrawCrimp, etkDrawHarness, etkDrawPinout, etkDrawTubeCut, etkMarkText, etkDrawTwist, etkDrawWires, etkFigure,
-  etkTolerance, etkTubePieces, etkWireColor,
+  etkTolerance, etkTubePieces, etkWireColor, etkDrawnFigure,
 } from "./etkDraw";
+import { withCoreColors } from "./etkCoreColors";
+import { etkPfArt } from "./etkPfArt";
+import { etkStationDocumentHtml } from "./etkPrintStation";
+import { etkHeadChips, etkStationNumbers } from "./etkStationData";
 import type { EtkHousing } from "./etkDraw";
 import { buildPrintDocumentHtml } from "./print";
 import { etkPrintPages } from "./etkPrint";
@@ -738,5 +742,188 @@ describe("десятичный знак на рисунке резки", () => {
     expect(svg).toContain(">3,2 мм<");
     expect(svg).toContain(">2,5 мм<");
     expect(svg).not.toContain("3.2");
+  });
+});
+
+describe("пайка на разъём без номеров контактов", () => {
+  const NOTICE = "Распиновки нет в карте — провода без контактов";
+  const wire = (name: string, extra: Record<string, unknown> = {}) => ({ name, art: name, qty: 1, ...extra });
+  const solder = (wires: unknown[], extra: Record<string, unknown> = {}) =>
+    ({ type: "solderConn", code: "SDR_XT30", connector: "XT30U", connector_article: "XT30U-M", fields: { wires }, ...extra });
+  const thin = [wire("ПВАМ 0,35 красный"), wire("ПВАМ 0,35 черный")];
+
+  it("рисунок пайки получает красную строку, а лужение и провода на нём остаются", () => {
+    const figure = etkFigure(solder(thin, { fields: { wires: thin, strip: { a: true, lenA: "3" } } }));
+    expect(figure).toContain('data-part="no-pinout"');
+    expect(figure).toContain(NOTICE);
+    expect(figure).toContain('data-fig="solder"');
+    expect(figure).toContain("лужение 3");
+    const [, width, height] = figure.match(/viewBox="0 0 (\d+) (\d+)"/)!.map(Number);
+    expect(figure).toContain(`<g transform="translate(0,${Math.round(width / 20)})">`);
+    expect(height).toBeGreaterThan(Math.round(width / 20));
+  });
+
+  it("проводов больше шести (рисунка пайки нет): торец колодки из справочника, без неё — список проводов", () => {
+    const many = Array.from({ length: 8 }, (_, at) => wire(`МГТФ 0,12 ${at + 1}`));
+    const listed = etkFigure(solder(many, { code: "SDR_PCB" }));
+    expect(listed).toContain(`${NOTICE}:`);
+    expect(listed).toContain("МГТФ 0,12 8 × 1");
+    const faced = etkFigure(solder(many, { housing }));
+    expect(faced).toContain(`${NOTICE}:`);
+    expect(faced).toContain("XHP-2");
+  });
+
+  // Форма настоящего документа: провода операции без `cores`, жилы — только у кабеля в `build_config.wires`.
+  const oneCable = () => {
+    const operation = { ...solder([wire("LiYCY 4x0,25", { pins: [], length: 500 })]), opKey: "solderConnA1" };
+    return { build_config: { wires: [{ art: "LiYCY 4x0,25", name: "LiYCY 4x0,25", qty: 1, length: 500, cores: 4 }] }, operations: [operation] };
+  };
+
+  it("один кабель из четырёх жил — четыре проводника: жилы дочитываются из настроек документа", () => {
+    const document = oneCable();
+    expect(etkFigure(document.operations[0])).not.toContain("Распиновки нет");
+    const [read] = withCoreColors(document.operations, document);
+    expect(etkFigure(read)).toContain(NOTICE);
+    // Комплект ТД даёт операцию как есть и сам документ.
+    expect(etkFigure(document.operations[0], 0, { config: document.build_config }, document)).toContain(NOTICE);
+  });
+
+  // Контакты именами («V», «GND») сборщик в операцию не переносит: они остаются в распиновке настроек по ключу конца.
+  const red = "ПВАМ 0,35 красный", black = "ПВАМ 0,35 черный";
+  const entry = (name: string, pins: string, at = 0) => ({ pos: at, art: name, pins });
+  const named = (end: Record<string, unknown> = {}, operation: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => {
+    const wires = thin.map((item) => ({ ...item, pins: [] }));
+    const own = { ...solder(wires), opKey: "solderConnB1", side: "B", ...operation };
+    const pinout = { ends: [{ end: "В1", conn: "XT30U-M", wires: [entry(red, "V"), entry(black, "GND", 1)], ...end }] };
+    return { build_config: { wires: [], pinout }, operations: [own], ...extra };
+  };
+  const links = (conn: string, names: string[] = [red, black], key = "В1") => names.map((name, at) =>
+    ({ wire: name, from: { end: key, conn, pin: at + 1 }, to: { end: "А1", conn: "XHP-2", pin: at + 1 } }));
+  const read = (document: { operations: unknown[] }) => withCoreColors(document.operations as Array<Record<string, unknown>>, document)[0];
+  const recorded = (document: { operations: unknown[] }) => (read(document) as { fields: { recordedPinout?: unknown } }).fields.recordedPinout;
+
+  it("контакты записаны только в распиновке настроек — красной строки нет, в том числе в комплекте ТД", () => {
+    const document = named();
+    expect(recorded(document)).toEqual([{ pins: "V", wire: red }, { pins: "GND", wire: black }]);
+    expect(etkFigure(read(document))).not.toContain("data-part=\"no-pinout\"");
+    expect(etkFigure(document.operations[0], 0, { config: document.build_config }, document)).not.toContain("no-pinout");
+  });
+
+  it("контакты только в таблице соединений: экран и комплект ТД согласны", () => {
+    const operation = { ...solder(thin), opKey: "solderConnB1", side: "B" };
+    const document = { connections: links("XT30U-M"), operations: [operation] };
+    expect(recorded(document)).toEqual([{ pins: "1", wire: red }, { pins: "2", wire: black }]);
+    expect(etkFigure(read(document))).not.toContain("no-pinout");
+    expect(etkFigure(operation, 0, {}, document)).not.toContain("no-pinout");
+    expect(etkFigure(operation)).toContain(NOTICE);
+  });
+
+  it.each<[string, ReturnType<typeof named>]>([
+    ["другой конец", named({ end: "А1" })],
+    ["другой разъём и другие провода", named({ conn: "XHP-2", wires: [entry("МГТФ 0,12", "1")] })],
+    ["разъём заменён правкой, провода те же", named({}, { connector_article: "GX12-2", edited: { at: "2026-12-01" } })],
+    ["разъём заменён, карта переснята из правленой операции", named({}, { connector_article: "GX12-2", card_source: "edited" })],
+    ["разъём другой и аналогом не объявлен", named({}, { connector_article: "GX12-2" })],
+    ["разъём тот же, а провода заменены", named({ wires: [entry("МГТФ 0,12 белый", "1"), entry(black, "GND", 1)] })],
+    ["та же пара в соединениях прежнего разъёма", named({}, { connector_article: "GX12-2", edited: { at: "2026-12-01" } }, { connections: links("XT30U-M") })],
+    ["в соединениях чужие провода", named({ wires: [] }, {}, { connections: links("XT30U-M", ["МГТФ 0,12", "МГТФ 0,2"]) })],
+  ])("запись не от этой пайки — строка остаётся: %s", (_name, document) => {
+    expect(recorded(document)).toBeUndefined();
+    expect(etkFigure(read(document))).toContain(NOTICE);
+  });
+
+  // Аналог из комплекта подставляет сервер при выдаче документа (etk_parts): строка комплектующих «по КД: тот, применён этот».
+  const substituted = { components: [{ art: "XT30U-M аналог", kd: "XT30U-M" }] };
+
+  it("разъём заменён аналогом из комплекта (по КД в комплектующих) — контакты всё равно эти", () => {
+    const document = named({}, { connector_article: "XT30U-M аналог", ...substituted });
+    expect(recorded(document)).toHaveLength(2);
+    expect(etkFigure(read(document))).not.toContain("no-pinout");
+    const edited = named({}, { connector_article: "XT30U-M аналог", edited: { at: "2026-12-01" }, ...substituted });
+    expect(recorded(edited)).toBeUndefined();
+  });
+
+  // Всё, что лист говорит о контактах: рисунок, строка «Чисел», чип шапки, печать листа и печать комплекта.
+  const said = (document: ReturnType<typeof named>) => {
+    const operation = { ...read(document), position: 1 };
+    const card = { id: "c1", version: 1, project: "999К.9", item_index: "КБ1", product_name: "Демо", status: "Выдана", revision: 1,
+      updated_at: "2026-12-01T10:00:00", document: { ...document, operations: [operation] } } as unknown as ProjectTechcard;
+    return { figure: etkFigure(operation), rows: etkStationNumbers(operation).rows.filter((row) => row.what === "Распиновка"),
+      chips: etkHeadChips(operation).flatMap((group) => group.chips).filter((chip) => chip.label.startsWith("распиновка")),
+      sheet: etkStationDocumentHtml("Листы", card), kit: JSON.stringify(etkPrintPages(card, [])),
+      td: etkFigure(document.operations[0], 0, {}, document) };
+  };
+
+  it("контакты только в настройках карты: рисунок, строка, чип и обе печати называют одни и те же", () => {
+    const { figure, rows, chips, sheet, kit, td } = said(named());
+    const listed = `V — ${red}; GND — ${black}`;
+    expect(rows.map((row) => [row.value, row.kind])).toEqual([[listed, "ok"]]);
+    expect(chips.map((chip) => [chip.value, chip.gap])).toEqual([[listed, false]]);
+    for (const drawn of [figure, td, sheet, kit.replaceAll("\\\"", "\"")]) {
+      expect(drawn).not.toContain("контакт — нет в карте");
+      expect(drawn).toContain(">контакт V<");
+      expect(drawn).toContain(">контакт GND<");
+    }
+    expect(figure).toContain(">→ XT30U:V<");
+    expect(sheet).toContain(listed);
+    expect(kit).toContain(`Распиновка: ${listed}`);
+  });
+
+  it("контакт записан не у всех: на рисунке у одного провода он назван, у другого — «нет в карте», как в строке и чипе", () => {
+    const { figure, rows, chips, td } = said(named({ wires: [entry(red, "V")] }));
+    expect(rows.map((row) => [row.where.endsWith(black), row.kind])).toEqual([[false, "ok"], [true, "gap"]]);
+    expect(chips.map((chip) => chip.gap)).toEqual([false, true]);
+    for (const drawn of [figure, td]) {
+      expect(drawn).toContain(">контакт V<");
+      expect(drawn.match(/контакт — нет в карте/g)).toHaveLength(1);
+      expect(drawn).toContain(`Нет контакта в карте у проводов: ${black}`);
+    }
+  });
+
+  it("контакт записан не у всех проводов — строка называет те, у которых его нет", () => {
+    const document = named({ wires: [entry(red, "V")] });
+    const figure = etkFigure(read(document));
+    expect(figure).toContain(`Нет контакта в карте у проводов: ${black}`);
+    expect(figure).not.toContain("Распиновки нет в карте");
+  });
+
+  it("контакт в самой операции не у всех проводов — тоже названы оставшиеся, в том числе без рисунка пайки", () => {
+    const partial = solder([wire(red, { pins: [1] }), wire(black)]);
+    expect(etkFigure(partial)).toContain(`Нет контакта в карте у проводов: ${black}`);
+    const many = Array.from({ length: 8 }, (_, at) => wire(`МГТФ 0,12 ${at + 1}`, at < 6 ? { pins: [at + 1] } : {}));
+    const listed = etkFigure(solder(many, { code: "SDR_PCB" }));
+    expect(listed).toContain("МГТФ 0,12 7 × 1");
+    expect(listed).not.toContain("МГТФ 0,12 1 × 1");
+    const faced = etkFigure(solder(many, { housing }));
+    expect(faced).toContain("Нет контакта в карте у проводов: МГТФ 0,12 7,");
+    expect(faced).toContain("XHP-2");
+  });
+
+  it("миниатюра ПФ — без красной строки и списка проводов", () => {
+    const many = Array.from({ length: 8 }, (_, at) => wire(`МГТФ 0,12 ${at + 1}`));
+    expect(etkDrawnFigure(solder(many, { code: "SDR_PCB" }))).toBe("");
+    expect(etkDrawnFigure(solder(thin))).not.toContain("Распиновки нет");
+    const group = { key: "g1", name: "Плата", label: "1", ops: [1], final: false };
+    const art = etkPfArt({ group: group as never, document: {}, operations: [solder(many, { code: "SDR_PCB", position: 1 })] });
+    expect(JSON.stringify(art)).not.toContain("Распиновки нет");
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["контакты названы", solder([wire("ПВАМ 0,35 красный", { pins: [1] }), wire("ПВАМ 0,35 черный", { pins: [2] })])],
+    ["контакты названы только в связях операции", solder(thin, { fields: { wires: thin, links: [{ pin: 1, peer: { conn: "X2" } }, { pin: 2, peer: { conn: "X2" } }] } })],
+    ["один провод — контакт подразумевается", solder([wire("ПВАМ 0,35 красный")])],
+    ["силовая пара от 1 мм²", solder([wire("НВ4 1,5 красный"), wire("НВ4 1,5 черный")])],
+    ["наконечник", solder(thin, { code: "SDR_НК" })],
+    ["банан", solder(thin, { code: "SDR_BANANA" })],
+    ["сросток проводов", solder(thin, { code: "SDR_W_W" })],
+    ["колодка-наконечник справочника", solder(thin, { code: "", housing: { ...housing, kind: "lug", n: 1 } })],
+    ["операция × N — пробелы в её таблице концов", solder(thin, { fields: { wires: thin, groupEnds: [{ label: "X1", wire: "ПВАМ 0,35 красный", pin: "" }] } })],
+    ["не пайка на разъём", { ...solder(thin), type: "solder" }],
+  ])("строки нет: %s", (_name, operation) => {
+    expect(etkFigure(operation)).not.toContain("Распиновки нет");
+  });
+
+  it("жила с AWG без «мм²» силовой парой не считается — как в предупреждении сервера", () => {
+    expect(etkFigure(solder([wire("Силиконовый 12AWG красный"), wire("Силиконовый 12AWG черный")]))).toContain(NOTICE);
   });
 });
