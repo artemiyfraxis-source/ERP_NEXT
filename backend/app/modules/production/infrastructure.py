@@ -3446,9 +3446,48 @@ class SqlAlchemyQcRepository:
         """Коробки журнала брака коробки для счёта штук по коробкам (`qc_pieces.BoxJournal`) — одним запросом."""
         return box_journal(self.session.execute(
             select(ProductionQcRejectedPieceRow.serial_id, ProductionQcInspectionRow.box_id,
-                   ProductionQcRejectedPieceRow.rework_box_id, ProductionQcRejectedPieceRow.outcome)
+                   ProductionQcRejectedPieceRow.rework_box_id, ProductionQcRejectedPieceRow.outcome,
+                   ProductionQcDecisionRow.disposition)
             .join(ProductionQcInspectionRow,
-                  ProductionQcInspectionRow.id == ProductionQcRejectedPieceRow.inspection_id)).all())
+                  ProductionQcInspectionRow.id == ProductionQcRejectedPieceRow.inspection_id)
+            .outerjoin(ProductionQcDecisionRow,
+                       ProductionQcDecisionRow.inspection_id == ProductionQcRejectedPieceRow.inspection_id)).all())
+
+    def latest_release(self, serial_ids: Sequence[UUID]) -> dict[UUID, datetime | None]:
+        """Изделие → последняя выдача в доработку по ЛЮБОЙ его строке журнала брака коробки (отсечка замера КСВН для
+        приёмки и «как есть»), одним запросом; не выдавалось — None."""
+        ids = list(dict.fromkeys(serial_ids))
+        found: dict[UUID, datetime | None] = dict.fromkeys(ids)
+        if ids:
+            for serial_id, released in self.session.execute(
+                    select(ProductionQcRejectedPieceRow.serial_id, func.max(ProductionQcRejectedPieceRow.released_at))
+                    .where(ProductionQcRejectedPieceRow.serial_id.in_(ids))
+                    .group_by(ProductionQcRejectedPieceRow.serial_id)):
+                found[serial_id] = released
+        return found
+
+    def rejection_list(self) -> list[dict]:
+        """Браки коробок для `GET /qc/rejections` — одним запросом: проверка, её коробка B, задание и решение по браку
+        (средства измерений списку не нужны). Свежие первыми."""
+        rows = self.session.execute(
+            select(ProductionQcInspectionRow, ProductionBoxRow.number, ProductionBoxRow.code, ProductionBoxRow.item,
+                   ProductionBoxRow.task_id, ProductionTaskRow.project, ProductionTaskRow.item, ProductionQcDecisionRow)
+            .join(ProductionBoxRow, ProductionBoxRow.id == ProductionQcInspectionRow.box_id)
+            .join(ProductionTaskRow, ProductionTaskRow.id == ProductionBoxRow.task_id)
+            .outerjoin(ProductionQcDecisionRow, ProductionQcDecisionRow.inspection_id == ProductionQcInspectionRow.id)
+            .where(ProductionQcInspectionRow.rejected > 0)
+            .order_by(ProductionQcInspectionRow.inspected_at.desc(), ProductionQcInspectionRow.id.desc()))
+        return [{
+            "inspection": QcInspection(
+                id=row.id, box_id=row.box_id, inspector_id=row.inspector_id, inspected_at=row.inspected_at,
+                accepted=row.accepted, rejected=row.rejected, defect_number=row.defect_number,
+                defect_character=row.defect_character, defect_description=row.defect_description, instrument_ids=()),
+            "box_number": number, "box_code": code, "box_item": box_item, "task_id": task_id, "project": project,
+            "item": item, "decision": QcDecision(
+                id=decision.id, inspection_id=decision.inspection_id,
+                disposition=DefectDisposition(decision.disposition), decided_by=decision.decided_by,
+                decided_at=decision.decided_at, act_reference=decision.act_reference) if decision is not None else None,
+        } for row, number, code, box_item, task_id, project, item, decision in rows]
 
     def pieces_in_rework_box(self, box_id: UUID) -> list[RejectedPiece]:
         """Изделия, сданные после доработки в коробку R и ещё не решённые её приёмкой (шаг T2)."""
@@ -3662,6 +3701,21 @@ class SqlAlchemyQcReviewRepository:
             ProductionQcReviewRow.decided_at >= since,
         )).order_by(ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt))
         return [self._domain(row) for row in rows]
+
+    def items_reviewed(self, task_id: UUID) -> bool:
+        """У задания есть попытки ОТК изделий — ОТК принимает КБ по изделиям (`qc_pieces.items_refusal`)."""
+        return self.session.scalar(select(ProductionQcReviewRow.id).join(
+            ProductionSerialRow, ProductionSerialRow.id == ProductionQcReviewRow.serial_id,
+        ).where(ProductionSerialRow.task_id == task_id).limit(1)) is not None
+
+    def reviewed_task_ids(self, task_ids: Sequence[UUID]) -> set[UUID]:
+        """Задания с попытками ОТК изделий среди данных — одним запросом (список браков коробок, `by_items`)."""
+        ids = list(dict.fromkeys(task_ids))
+        if not ids:
+            return set()
+        return set(self.session.scalars(select(ProductionSerialRow.task_id).distinct().join(
+            ProductionQcReviewRow, ProductionQcReviewRow.serial_id == ProductionSerialRow.id,
+        ).where(ProductionSerialRow.task_id.in_(ids))))
 
     def items_in_progress(self, task_id: UUID) -> bool:
         """У задания есть изделия в ОТК по номерам, чья коробка ещё не принята."""
