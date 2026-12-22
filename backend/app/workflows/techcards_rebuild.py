@@ -3,13 +3,14 @@
     python -m app.workflows.techcards_rebuild replay [--from-recipe]              # what the generator makes of a card today
     python -m app.workflows.techcards_rebuild patch press | shrink-card | cable-card | housing-parts | mark-places
     … [--project № …] [--card «№ КБn» …]                                          # which cards; none — every issued one
-    … --apply --reason «…» --rollback-out FILE                                    # write; only named cards or one project
+    … --apply --reason «…» --rollback-out FILE                                    # write; --card … or one --project, not both
     python -m app.workflows.techcards_rebuild --rollback FILE [--card …] [--apply --reason «…»]
 
 An issued techcard is a controlled document: the command refuses and lists, it never guesses. Without `--apply` nothing is
 written. Both modes end in `auto_build_project_techcard` (the batch path of `pf_split_existing --regenerate`, which does not
 stop at open warnings), so the revision, the journal, the audit event and the ТД kit are the usual ones and no table is
-written directly. The path does not check for itself, so the command does:
+written directly. The revision carries its change list («Что изменилось»), and its reason — also the one of the ТД notice —
+names the fix and what changed on the sheet. The path does not check for itself, so the command does:
 
   * the sheet does not change — no revision (a patch the sheet does not show is held);
   * HOLD, listed with the reason: the card waits for the automatic refresh (`etk_refresh` would revise it as it is — a
@@ -31,9 +32,10 @@ same for the cards without one — the form is restored from the recipe; a dry r
   housing-parts  «Надеть детали корпуса» gets its parts (`housingOn`) — only when the kit allows one reading;
   mark-places    «Надеть маркировку» gets its marks with their places, copied from the print operation of the same card.
 
-Rollback: before each card is written its old recipe goes to `--rollback-out` (JSON lines, a new file, never overwritten; on
-the server under /app/data/import — anything else goes with the one-off container). `--rollback` sends the old recipes back
-through the same command — only for a card whose recipe is still the one written then.
+Rollback: before each card is written its old recipe and its accepted warnings go to `--rollback-out` (JSON lines, a new
+file, never overwritten; on the server under /app/data/import — anything else goes with the one-off container). `--rollback`
+sends the old recipes back through the same command — only for a card whose recipe is still the one written then. A warning
+accepted «как есть» that went with the change comes back with its reason, author and date; one that cannot holds the card.
 Exit code: 0 — done (or a dry run), 1 — a card was not written, 2 — nothing to work with (no database, card, Node.js, file)."""
 
 from __future__ import annotations
@@ -67,7 +69,7 @@ from app.modules.techcards.application import (
     preview_project_techcard_changes,
 )
 from app.modules.techcards.etk_builder import FORM_WARNINGS_KEY, MANUAL_MODE, WORDING_KEY
-from app.modules.techcards.etk_derive import comparable_document, normalized_key, open_warnings
+from app.modules.techcards.etk_derive import ACCEPTED_KEY, ACCEPTED_LABEL, comparable_document, normalized_key, open_warnings
 from app.modules.techcards.etk_heat_shrink import material_association
 from app.modules.techcards.etk_parts import kit_article
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, Kitset, project_key
@@ -78,6 +80,7 @@ from app.modules.techcards.project_cards import (
     operation_key,
     resolved_operation_key,
 )
+from app.modules.techcards.td_issues import MAX_TEXT
 from app.shared.clock import moscow_now
 from app.shared.identity import Actor
 from app.workflows.etk_refresh import REASON_BUILDER, Context, evaluate, norm_refresh_enabled
@@ -438,7 +441,7 @@ class OpChange:
     """One operation a patch changes: its place in the recipe, the words of the report and what of its row may differ."""
     index: int
     what: str
-    said: str = ""  # the words of the revision journal where they differ: the shop reads card names, not codes
+    said: str = ""  # the words of the revision journal where they differ: card names instead of codes, no word of `TITLES` twice
     code: str = ""  # the card the built operation must have; '' — it stays
     minutes: bool = False
     pieces: bool = False
@@ -503,8 +506,11 @@ def _give_card(recipe: dict[str, Any], given: PatchInput, index: int, code: str,
 
 
 def _card_change(library: Library, index: int, was: str, code: str, **allowed: bool) -> OpChange:
-    return OpChange(index, f"{_place(index)}: карта {was} → {code}",
-                    f"{_place(index)}: вместо «{library.name(was)}» — «{library.name(code)}»", code, **allowed)
+    """Another card on an operation: the report by the codes, the journal by the names — by both where two cards share a name."""
+    names = [f"«{library.name(item)}»" for item in (was, code)]
+    if names[0] == names[1]:
+        names = [f"{name} ({item})" for name, item in zip(names, (was, code))]
+    return OpChange(index, f"{_place(index)}: карта {was} → {code}", f"{_place(index)}: вместо {names[0]} — {names[1]}", code, **allowed)
 
 
 _ENDPOINT = re.compile(r"^(?:prsTerm|insTerm|solderConn)([AB])(\d+)$")
@@ -663,7 +669,8 @@ def patch_housing_parts(given: PatchInput) -> Patched:
         end = end or match.group(1)
         # No tube in this operation: with a count the builder would keep the tube steps beside the parts.
         op.update(housingOn=[{"art": f"корпус разъёма {article}", "end": end, "side": match.group(1)[0]}], tutCount=0)
-        changes.append(OpChange(index, f"{_place(index)}: детали корпуса — корпус разъёма {article}, конец {end}", pieces=True))
+        part = f"корпус разъёма {article}, конец {end}"
+        changes.append(OpChange(index, f"{_place(index)}: детали корпуса — {part}", f"{_place(index)}: {part}", pieces=True))
     return Patched(recipe, tuple(changes), tuple(holds))
 
 
@@ -714,13 +721,18 @@ def patch_mark_places(given: PatchInput) -> Patched:
             continue
         op["marks"] = deepcopy(marks)
         shown = "; ".join(f"«{mark.get('text') or mark.get('target')}» — {mark.get('place')}" for mark in marks)
-        changes.append(OpChange(index, f"{_place(index)}: места меток — {shown}"))
+        changes.append(OpChange(index, f"{_place(index)}: места меток — {shown}", f"{_place(index)}: {shown}"))
     return Patched(recipe, tuple(changes), tuple(holds))
 
 
 PATCHES: Mapping[str, Callable[[PatchInput], Patched]] = {
     "press": patch_press, "shrink-card": patch_shrink_card, "cable-card": patch_cable_card,
     "housing-parts": patch_housing_parts, "mark-places": patch_mark_places,
+}
+TITLES = {  # the same fixes by the words of the revision journal and the ТД notice
+    "press": "обжим зачищенного конца на прессе", "shrink-card": "карта усадки по трубке",
+    "cable-card": "карта резки многожильного кабеля", "housing-parts": "названы детали корпуса",
+    "mark-places": "названы места меток",
 }
 
 
@@ -740,6 +752,8 @@ class Plan:
     after: Sheet | None = None
     values: tuple[str, ...] = ()  # what differs in the recipe itself, by path (a replay: a patch names its changes)
     other: tuple[str, ...] = ()  # what else of the document differs, by operation
+    listed: tuple[Mapping[str, str], ...] = ()  # the change list of the revision: «Что изменилось» of the journal
+    restored: tuple[Mapping[str, Any], ...] = ()  # a rollback: the acceptances that come back as they were saved
     notes: tuple[str, ...] = ()  # said beside the verdict, never a reason for it
     tasks: tuple[str, ...] = ()
 
@@ -787,15 +801,16 @@ class Shop:
             task.techcard_id is None and project_key(task.project) == project_key(card.project) and task.item == card.item_index)]
         return tuple(str(task.number) + (f" (ревизия {task.techcard_revision})" if task.techcard_revision else "") for task in own)
 
-    def command(self, card: ProjectTechcard, recipe: Mapping[str, Any], reason: str = "") -> AutoBuildProjectTechcardCommand:
+    def command(self, card: ProjectTechcard, recipe: Mapping[str, Any],
+                restored: Sequence[Mapping[str, Any]] = ()) -> AutoBuildProjectTechcardCommand:
         config, source = with_technology(recipe, refs=self.refs)
         return AutoBuildProjectTechcardCommand(
             card_id=card.id, expected_version=card.version, actor=self.actor, now=self.now, config=config, inputs=dict(recipe),
-            technology_source=source, **({"reason": reason} if reason else {}))
+            technology_source=source, restored_warnings=tuple(restored) or None)
 
-    def build(self, card: ProjectTechcard, recipe: Mapping[str, Any]) -> ProjectTechcard:
+    def build(self, card: ProjectTechcard, recipe: Mapping[str, Any], restored: Sequence[Mapping[str, Any]] = ()) -> ProjectTechcard:
         """The card this recipe would give, hand edits and sketches mapped; nothing is written. Raises — it does not build."""
-        return preview_project_techcard_changes(self.command(card, recipe), self.techcards())[0]
+        return preview_project_techcard_changes(self.command(card, recipe, restored), self.techcards())[0]
 
     def waiting(self, card: ProjectTechcard) -> str:
         """What the automatic refresh would do with the card as it is; '' — nothing, the card is up to date."""
@@ -853,24 +868,78 @@ def _unplanned(before: Sheet, after: Sheet, planned: Sequence[OpChange]) -> list
     return [f"лишнее изменение: {line}" for line in found] + missed
 
 
-_RECIPE_LINE = "Изменены параметры сборки: операции генератора"  # said by the table itself
-_SAID = {"Изменены параметры сборки: схема ПФ": "минуты в схеме ПФ"}  # the scheme itself is compared by the table
+_OF_RECIPE = "Изменены параметры сборки: "
+_RECIPE_LINE = f"{_OF_RECIPE}операции генератора"  # said by the table itself
+_SAID = {f"{_OF_RECIPE}схема ПФ": "минуты в схеме ПФ"}  # the scheme itself is compared by the table
 
 
-def _other(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> tuple[str, ...]:
-    """What of the document differs, one line per operation: «Операция 3 «…»: Ход операции, Инструмент». An operation whose
-    card changed has another key: it is compared as the same operation, else the line would only say «убрана / новая»."""
+def _changes(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> tuple[dict[str, str], ...]:
+    """What of the document differs, in the shape of the journal's «Что изменилось», by the operation keys of the new one. An
+    operation whose card changed has another key: it is compared as the same operation, else the list would only say «убрана /
+    новая». The recipe's own line is left out: the operations say it."""
     old, new = dict(old or {}), dict(new or {})
     was, now = _rows(old.get("operations")), _rows(new.get("operations"))
     if len(was) == len(now):
-        new["operations"] = [{**op, **{name: before[name] for name in ("code", "operation_key") if name in before}}
-                             if op.get("opKey") and op.get("opKey") == before.get("opKey") else op for before, op in zip(was, now)]
+        old["operations"] = [{**before, **{name: op[name] for name in ("code", "operation_key") if name in op}}
+                             if op.get("opKey") and op.get("opKey") == before.get("opKey") else before for before, op in zip(was, now)]
+    return tuple(item for item in build_changes(old, new) if item["field"] != _RECIPE_LINE)
+
+
+def _field_name(item: Mapping[str, str]) -> str:
+    return re.sub(r"^(Станок) операции \d+$", r"\1", _SAID.get(item["field"], item["field"]))
+
+
+def _other(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """What of the document differs, one line per operation: «Операция 3 «…»: Ход операции, Инструмент»."""
     fields: dict[str, list[str]] = {}
-    for item in build_changes(old, new):
-        name = re.sub(r"^(Станок) операции \d+$", r"\1", _SAID.get(item["field"], item["field"]))
-        if name != _RECIPE_LINE:
-            fields.setdefault(item["label"] if item["operation_key"] else "", []).append(name)
+    for item in _changes(old, new):
+        fields.setdefault(item["label"] if item["operation_key"] else "", []).append(_field_name(item))
     return tuple((f"{label}: " if label else "") + ", ".join(dict.fromkeys(names)) for label, names in fields.items())
+
+
+def _first(lines: Sequence[str], most: int = 4) -> str:
+    """A journal line and a printed ТД notice are read, not scrolled: the first lines and how many are left."""
+    return "; ".join(lines[:most]) + (f" и ещё {len(lines) - most}" if len(lines) > most else "")
+
+
+def _on_sheet(changes: Iterable[Mapping[str, str]], document: Mapping[str, Any]) -> str:
+    """«операция 5 — ход операции, инструмент; предупреждения сборки»: what of the sheet a revision changes. An acceptance is
+    said on its own, a parameter of the recipe is not on the sheet."""
+    places = {key: _place(index) for index, key in enumerate(map(_key, _rows(document.get("operations")))) if key}
+    fields: dict[str, list[str]] = {}
+    for item in changes:
+        name = _field_name(item)
+        if item["label"] != ACCEPTED_LABEL and not name.startswith(_OF_RECIPE):
+            fields.setdefault(places.get(item["operation_key"], ""), []).append(name[:1].lower() + name[1:] if name[1:2].islower() else name)
+    return _first([(f"{place} — " if place else "") + ", ".join(dict.fromkeys(names)) for place, names in fields.items()])
+
+
+def _key(op: Mapping[str, Any]) -> str:
+    """The key an operation is found by; '' — an old one without a key."""
+    try:
+        return operation_key(op)
+    except TechcardValidationError:
+        return ""
+
+
+def _accepted(document: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The warnings accepted «как есть», as the document stores them: key, text, reason, who, when, where from."""
+    return _rows((document or {}).get(ACCEPTED_KEY))
+
+
+def _acceptance(item: Mapping[str, Any]) -> str:
+    """«Нет нормы обжима» — причина «норма будет», Анна, 19.10.2026."""
+    at = str(item.get("at") or "")
+    day = re.sub(r"^(\d{4})-(\d\d)-(\d\d).*$", r"\3.\2.\1", at)
+    who = ", ".join(part for part in (str(item.get("by") or ""), day) if part)
+    return f"«{item.get('text') or item.get('key')}» — причина «{item.get('reason')}»" + (f", {who}" if who else "")
+
+
+def _gone_acceptances(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> list[str]:
+    """An acceptance lives only as long as its warning: what goes with a change is said, and the rollback file has it."""
+    left = {normalized_key(item.get("key")) for item in _accepted(after)}
+    return [f"вместе с предупреждением уйдёт и его принятие (откат его вернёт): {_acceptance(item)}"
+            for item in _accepted(before) if normalized_key(item.get("key")) not in left]
 
 
 def _edited(card: ProjectTechcard) -> set[int]:
@@ -878,14 +947,7 @@ def _edited(card: ProjectTechcard) -> set[int]:
     document = card.document or {}
     saved = (card.overrides or {}).get("operations") or {}
     keys = {resolved_operation_key(str(key), document) for key in [*card.manual_operation_keys, *saved]}
-    found = set()
-    for index, op in enumerate(_rows(document.get("operations"))):
-        try:
-            if operation_key(op) in keys:
-                found.add(index)
-        except TechcardValidationError:
-            continue
-    return found
+    return {index for index, key in enumerate(map(_key, _rows(document.get("operations")))) if key and key in keys}
 
 
 def _notes(card: ProjectTechcard) -> list[str]:
@@ -923,7 +985,7 @@ def plan_patch(shop: Shop, card: ProjectTechcard, name: str) -> Plan | None:
     before, edited = sheet(card.document or {}), _edited(card)
     plan = Plan(card, HOLD, changes=tuple(change.what for change in patched.changes),
                 places=frozenset(change.index + 1 for change in patched.changes),
-                said="; ".join(change.said or change.what for change in patched.changes),
+                said=f"{TITLES.get(name, name)} — {_first([change.said or change.what for change in patched.changes])}",
                 before=before, notes=tuple(_notes(card)), tasks=shop.tasks(card))
     if patched.holds:
         return replace(plan, holds=patched.holds)
@@ -942,8 +1004,9 @@ def plan_patch(shop: Shop, card: ProjectTechcard, name: str) -> Plan | None:
         holds.append("исправление не видно в ЭТК — рецепт изменился бы, а лист нет")
     drift = _other(card.document, ground.document)
     return replace(plan, verdict=HOLD if holds else CHANGE, holds=tuple(holds), recipe=patched.recipe, built=built, after=after,
-                   other=_other(ground.document, built.document),
-                   notes=(*plan.notes, *([f"и без исправления пересборка обновила бы: {'; '.join(drift)}"] if drift else [])))
+                   other=_other(ground.document, built.document), listed=_changes(card.document, built.document),
+                   notes=(*plan.notes, *_gone_acceptances(card.document, built.document),
+                          *([f"и без исправления пересборка обновила бы: {'; '.join(drift)}"] if drift else [])))
 
 
 def _counted(lines: Iterable[object]) -> list[str]:
@@ -1008,7 +1071,8 @@ def plan_replay(shop: Shop, card: ProjectTechcard, result: Mapping[str, Any]) ->
         return replace(plan, after=_rough(before, recipe, shop.library),
                        holds=(*([why] if why else []), f"не собирается заново: {error}", *lost))
     after = sheet(built.document or {})
-    plan = replace(plan, recipe=recipe, built=built, after=after, other=_other(card.document, built.document))
+    plan = replace(plan, recipe=recipe, built=built, after=after, other=_other(card.document, built.document),
+                   listed=_changes(card.document, built.document), notes=(*plan.notes, *_gone_acceptances(card.document, built.document)))
     if not lost and _shown(card.document) == _shown(built.document):
         return replace(plan, verdict=SAME)
     diff = plan.diff
@@ -1023,18 +1087,18 @@ def plan_replay(shop: Shop, card: ProjectTechcard, result: Mapping[str, Any]) ->
 # ── Rollback ──
 
 def rollback_entry(plan: Plan, reason: str, now: datetime) -> dict[str, Any]:
-    """The line of the rollback file: the recipe the card has now and the marks to know it by."""
+    """The line of the rollback file: the recipe and the accepted warnings the card has now, and the marks to know it by."""
     card = plan.card
     return {
         "format": ROLLBACK_FORMAT, "card_id": str(card.id), "project": card.project, "item_index": card.item_index,
-        "revision": card.revision, "at": now.isoformat(), "reason": reason, "inputs": card.inputs,
+        "revision": card.revision, "at": now.isoformat(), "reason": reason, "inputs": card.inputs, "accepted": _accepted(card.document),
         "written": _digest(plan.recipe), "document": _digest(comparable_document(card.document)),
     }
 
 
 def _is_entry(item: object) -> bool:
     return (isinstance(item, dict) and item.get("format") == ROLLBACK_FORMAT and isinstance(item.get("inputs"), dict)
-            and bool(item.get("card_id")) and bool(item.get("written")))
+            and isinstance(item.get("accepted"), list) and bool(item.get("card_id")) and bool(item.get("written")))
 
 
 def read_rollback(path: Path) -> list[dict[str, Any]]:
@@ -1048,7 +1112,8 @@ def read_rollback(path: Path) -> list[dict[str, Any]]:
 
 
 def plan_rollback(shop: Shop, card: ProjectTechcard, entry: Mapping[str, Any]) -> Plan:
-    """The old recipe back — only over the recipe this command wrote: whatever was built since would be lost."""
+    """The old recipe back — only over the recipe this command wrote: whatever was built since would be lost. A warning that
+    was accepted and went with the change comes back accepted, as it was saved; the build refuses one it cannot bring back so."""
     said = f"возврат к рецепту ревизии {entry.get('revision')}"
     plan = Plan(card, HOLD, changes=(said,), said=said, before=sheet(card.document or {}), notes=tuple(_notes(card)),
                 tasks=shop.tasks(card))
@@ -1057,15 +1122,22 @@ def plan_rollback(shop: Shop, card: ProjectTechcard, entry: Mapping[str, Any]) -
     if _digest(card.inputs) != entry.get("written"):
         return replace(plan, holds=("после записи карту пересобирали — рецепт уже другой, откат потерял бы эту работу",))
     recipe = deepcopy(dict(entry["inputs"]))
+    kept = _accepted(card.document)
+    restored = tuple(item for item in _rows(entry["accepted"]) if item not in kept)
     try:
-        built = shop.build(card, recipe)
+        built = shop.build(card, recipe, restored)
     except REFUSALS as error:
-        return replace(plan, holds=(f"прежний рецепт не собирается: {error}",))
+        return replace(plan, holds=(f"откат не проходит: {error}",))
+    if restored:
+        said += f"; откат вернул принятые предупреждения с их автором и датой: {_first([_acceptance(item) for item in restored])}"
+    known = {normalized_key(text) for text in (card.document or {}).get("warnings") or ()}
+    opened = [f"снова появится открытое предупреждение: {text}" for text in open_warnings(built.document) if normalized_key(text) not in known]
     whole = _digest(comparable_document(built.document)) == entry.get("document")
     note = ("документ станет точно таким, каким был" if whole else
             "документ соберётся по прежнему рецепту, но не точно таким, каким был: с тех пор менялись справочники, правила или сама карта")
-    return replace(plan, verdict=CHANGE, recipe=recipe, built=built, after=sheet(built.document or {}),
-                   other=_other(card.document, built.document), notes=(note, *plan.notes))
+    return replace(plan, verdict=CHANGE, recipe=recipe, built=built, after=sheet(built.document or {}), said=said, restored=restored,
+                   other=_other(card.document, built.document), listed=_changes(card.document, built.document),
+                   notes=(note, *(f"вернётся принятое предупреждение: {_acceptance(item)}" for item in restored), *opened, *plan.notes))
 
 
 # ── Report ──
@@ -1164,6 +1236,11 @@ class Scope:
             named[project_key(project), item.upper()] = text
         return Scope({project_key(text): text for text in projects}, named)
 
+    def said(self, count: int) -> str:
+        """The size of the scope in the words it was asked with: the first line of every run."""
+        asked = [*(f"проект {text}" for text in self.projects.values()), *(f"карта {text}" for text in self.cards.values())]
+        return f"выбрано выданных ЭТК: {count} — {', '.join(asked) or 'все'}"
+
     def pick(self, cards: Iterable[ProjectTechcard], absent: str = "Выданной ЭТК нет") -> list[ProjectTechcard]:
         """The issued cards of the scope. A project or a card asked for and not found is a refusal, not silence."""
         issued = {card.id: card for card in cards if card.status is TechcardStatus.ISSUED and isinstance(card.document, dict)}
@@ -1196,6 +1273,14 @@ def _guarded(shop: Shop, card: ProjectTechcard, plan: Callable[[], Plan | None])
         return Plan(card, HOLD, (f"проверка карты упала — {type(error).__name__}: {error}",), tasks=shop.tasks(card))
 
 
+def _journal(plan: Plan, reason: str) -> str:
+    """The reason of the revision, also the one of the ТД notice: why, which fix, what changed on the sheet. Never longer than
+    a notice may be; the change list of the revision has everything."""
+    what = _on_sheet(plan.listed, (plan.built.document or {}) if plan.built is not None else {})
+    line = f"{reason}: {plan.said}" + (f"; на листе изменилось: {what}" if what else "")
+    return line if len(line) <= MAX_TEXT else line[:MAX_TEXT - 1] + "…"
+
+
 def _write(shop: Shop, plan: Plan, writing: Writing) -> ProjectTechcard:
     """One card through the usual build. Its old recipe is on disk before anything is written."""
     if writing.rollback_out is not None:
@@ -1203,7 +1288,8 @@ def _write(shop: Shop, plan: Plan, writing: Writing) -> ProjectTechcard:
             file.write(json.dumps(rollback_entry(plan, writing.reason, shop.now), ensure_ascii=False, default=str) + "\n")
             file.flush()
             os.fsync(file.fileno())
-    return auto_build_project_techcard(shop.command(plan.card, plan.recipe or {}, f"{writing.reason}: {plan.said}"), shop.techcards())
+    command = replace(shop.command(plan.card, plan.recipe or {}, plan.restored), reason=_journal(plan, writing.reason), changes=plan.listed or None)
+    return auto_build_project_techcard(command, shop.techcards())
 
 
 def _refusal(error: Exception) -> str:
@@ -1222,7 +1308,7 @@ def _finish(shop: Shop, plans: Sequence[Plan], writing: Writing | None, say: Say
                 say(f"── {_label(plan.card)} · лист тот же, ревизия не нужна; в рецепте: {'; '.join(plan.values)}")
             continue
         if writing is None or plan.verdict == HOLD:
-            say(describe(plan))
+            say(describe(plan) + (f"\n  в журнал: {_journal(plan, '<причина>')}" if plan.verdict == CHANGE else ""))
             continue
         try:
             saved = _write(shop, plan, writing)
@@ -1231,7 +1317,7 @@ def _finish(shop: Shop, plans: Sequence[Plan], writing: Writing | None, say: Say
             code = 1
             continue
         written += 1
-        say(describe(plan, saved.revision))
+        say(f"{describe(plan, saved.revision)}\n  в журнале: {_journal(plan, writing.reason)}")
         if plan.built is not None and comparable_document(saved.document) != comparable_document(plan.built.document):
             say("  ! записан не тот документ, что показан, — откройте ЭТК и сверьте")
             code = 1
@@ -1254,8 +1340,9 @@ def _finish(shop: Shop, plans: Sequence[Plan], writing: Writing | None, say: Say
 def run_patch(shop: Shop, name: str, scope: Scope, writing: Writing | None = None, say: Say = print) -> int:
     with shop.techcards() as uow:
         cards = scope.pick(uow.techcards.list())
+    say(f"== patch {name}: {scope.said(len(cards))}")
     plans = [plan for card in cards if (plan := _guarded(shop, card, lambda card=card: plan_patch(shop, card, name))) is not None]
-    say(f"== patch {name}: выданных ЭТК {len(cards)}, касается {len(plans)}")
+    say(f"Касается карт: {len(plans)}")
     return _finish(shop, plans, writing, say)
 
 
@@ -1268,10 +1355,15 @@ def run_replay(shop: Shop, generator: Callable[[dict[str, Any]], dict[str, Any]]
         issued = scope.pick(uow.techcards.list())
     built = [card for card in issued if _recipe(card).get("ops") and _recipe(card).get("mode") != MANUAL_MODE]
     cards = [card for card in built if (_form(_recipe(card)) is None) == from_recipe]
+    say(f"== replay{' --from-recipe' if from_recipe else ''}: {scope.said(len(issued))}")
+    say(f"{'Без сохранённой формы' if from_recipe else 'С сохранённой формой'}, проверяю карт: {len(cards)}")
     read = bom or form_bom(shop, None)
     items = [{"key": str(card.id), "item_index": card.item_index, "document": card.document, "bom": read(kitset, assembly)}
              for card in cards for kitset, assembly in [shop.assembly(card)] if kitset is not None and assembly is not None]
     answer = generator({"mode": "rebuild", "refs": form_references(shop), "items": items}) if items else {"items": []}
+    if any("from" not in item for item in answer["items"]):
+        # A bundle older than this command does not know the mode: it generates the cards anew, which is not what they are.
+        raise RebuildRefused("Собранный генератор старше этой команды — соберите заново: cd frontend; npm run build:tcgen")
     results = {item["key"]: item for item in answer["items"]}
 
     def plan(card: ProjectTechcard) -> Plan:
@@ -1280,8 +1372,6 @@ def run_replay(shop: Shop, generator: Callable[[dict[str, Any]], dict[str, Any]]
                         tasks=shop.tasks(card))
         return plan_replay(shop, card, result)
     plans = [_guarded(shop, card, lambda card=card: plan(card)) for card in cards]
-    said = ("replay --from-recipe", "без сохранённой формы") if from_recipe else ("replay", "с сохранённой формой")
-    say(f"== {said[0]}: выданных ЭТК {len(issued)}, {said[1]} {len(cards)}")
     code = _finish(shop, plans, writing, say)
     moved = [item for item in plans if item.after is None or item.diff.core]
     say(f"Операции, зачистки и длины реза те же: {len(plans) - len(moved)} из {len(plans)}")
@@ -1301,7 +1391,7 @@ def run_rollback(shop: Shop, entries: Sequence[Mapping[str, Any]], scope: Scope,
     with shop.techcards() as uow:
         cards = [card for card in uow.techcards.list() if str(card.id) in of_card]
     chosen = scope.pick(cards, "В файле отката нет")
-    say(f"== rollback: карт в файле {len(of_card)}, выбрано {len(chosen)}")
+    say(f"== rollback: карт в файле {len(of_card)}, {scope.said(len(chosen))}")
     for gone in sorted(of_card.keys() - {str(card.id) for card in cards}):
         say(f"── {of_card[gone].get('project')} {of_card[gone].get('item_index')} · карты больше нет")
     plans = [_guarded(shop, card, lambda card=card: plan_rollback(shop, card, of_card[str(card.id)])) for card in chosen]
@@ -1352,9 +1442,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("name", nargs="?", choices=tuple(PATCHES), help="с patch: какое исправление")
     parser.add_argument("--rollback", type=Path, metavar="FILE", help="вернуть прежние рецепты из файла, записанного --rollback-out")
     parser.add_argument("--from-recipe", action="store_true", help="с replay: карты без сохранённой формы (только пробный прогон)")
-    parser.add_argument("--project", action="append", default=[], help="только этот № проекта (можно несколько)")
-    parser.add_argument("--card", action="append", default=[], help="только эта карта: «№ КБn» (можно несколько)")
-    parser.add_argument("--apply", action="store_true", help="записать: только названные карты (--card) или один проект (--project)")
+    parser.add_argument("--project", action="append", default=[], help="карты этого № проекта (можно несколько)")
+    parser.add_argument("--card", action="append", default=[],
+                        help="эта карта: «№ КБn» (можно несколько); вместе с --project — и она тоже, только в пробном прогоне")
+    parser.add_argument("--apply", action="store_true", help="записать: либо названные карты (--card), либо один проект (--project)")
     parser.add_argument("--reason", default="", help="с --apply: причина для журнала ревизий")
     parser.add_argument("--rollback-out", type=Path, metavar="FILE",
                         help="с --apply: куда сохранить прежние рецепты — новый файл; на сервере в /app/data/import")
@@ -1372,6 +1463,8 @@ def _checked(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Writi
         if args.reason or args.rollback_out:
             parser.error("--reason и --rollback-out — только с --apply")
         return None
+    if args.card and args.project:
+        parser.error("--apply: либо --card, либо один --project")
     if not args.reason.strip():
         parser.error("--apply требует --reason: причина остаётся в журнале ревизий")
     if args.rollback is not None:
@@ -1383,7 +1476,7 @@ def _checked(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Writi
     if args.rollback_out.exists() or not args.rollback_out.parent.is_dir():
         parser.error(f"--rollback-out {args.rollback_out}: нужен новый файл в существующей папке")
     if not args.card and len(args.project) != 1:
-        parser.error("--apply — только по названным картам (--card) или по одному проекту (--project)")
+        parser.error("--apply: либо --card, либо один --project — все карты сразу команда не пишет")
     return Writing(args.reason.strip(), args.rollback_out)
 
 

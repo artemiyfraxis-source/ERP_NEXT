@@ -11,7 +11,9 @@ from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
+import shutil
 import sqlite3
 from types import SimpleNamespace
 from typing import Any
@@ -26,7 +28,7 @@ from sqlalchemy.pool import StaticPool
 from app.modules.references.domain import TechOperationRecord, TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.technology import TECH_SNAPSHOT_SCHEMA_VERSION
-from app.modules.techcards import application
+from app.modules.techcards import application, etk_derive
 from app.modules.techcards.application import (
     AutoBuildProjectTechcardCommand,
     CreateProjectTechcardCommand,
@@ -40,7 +42,7 @@ from app.modules.techcards.application import (
     save_project_route,
 )
 from app.modules.techcards.etk_builder import FORM_WARNINGS_KEY, WORDING_KEY
-from app.modules.techcards.etk_derive import comparable_document
+from app.modules.techcards.etk_derive import comparable_document, open_warnings
 from app.modules.techcards.infrastructure import (
     ProjectTechcardRow,
     SqlAlchemyTechcardsUnitOfWork,
@@ -51,7 +53,7 @@ from app.modules.techcards.operation_cards import normalize_record_edit, parse_o
 from app.modules.techcards.project_cards import OperationSketch, ProjectTechcard, operation_key
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
-from app.workflows import techcards_all
+from app.workflows import td_auto, techcards_all
 from app.workflows import techcards_rebuild as tool
 from app.workflows.etk_refresh import run_refresh
 from app.workflows.techcard_build import Refs, with_technology
@@ -67,16 +69,19 @@ NORMS = {
     "PRINT_MARK": ("600", "2", "2"), "STRIP_WIRE": ("120", "5", "2"), "PRS_TERMINAL_auto": ("1800", "6", "3"),
     "INS_terminal_2,54-6,3": ("120", "8", "0"), "INS_TUT": ("120", "3", "0"), "HEAT_TYT_short": ("120", "9", "5"),
     "HEAT_TTK_short": ("600", "15", "10"), "PRS_TERMINAL_press": ("1800", "6", "3"), "CUT_CABLE+2strip": ("1200", "10", "10"),
+    "CUT_WIRE_auto": ("180", "3", "3"),
 }
 
 
 def _library() -> tuple[Any, ...]:
-    """The repository's cards of these operations, and two the shop has added since: the press and the multicore cut."""
+    """The repository's cards of these operations, and what the shop has changed since: the press, the multicore cut, a name of
+    its own for the glue-lined shrink."""
     templates = [item for name in ("techcard-library.json", "techcard-library-erp.json")
                  for item in json.loads((DATA / name).read_text(encoding="utf-8"))["templates"]]
     cards = {card.code: card for card in parse_operation_library(templates) if card.code in NORMS}
     for code, new, name in (("PRS_TERMINAL_auto", "PRS_TERMINAL_press", "Опрессовка терминалов на прессе"),
-                            ("CUT_COAX+2strip", "CUT_CABLE+2strip", "Резка многожильного кабеля с разделкой")):
+                            ("CUT_COAX+2strip", "CUT_CABLE+2strip", "Резка многожильного кабеля с разделкой"),
+                            ("HEAT_TTK_short", "HEAT_TTK_short", "Усадка трубки с клеем")):
         cards[new] = replace(cards[code], source_id=f"new-{new}", code=new, title=f"{new} | {name}", name=name)
     return tuple(cards.values())
 
@@ -230,8 +235,10 @@ def dump(shop) -> list[str]:
     return list(raw(shop.engine).iterdump())
 
 
-def issue(shop, recipe: dict[str, Any] | None = None, item: str = "КБ1", *, project: str = "100К.", components=KIT) -> ProjectTechcard:
-    """An issued card as the generator leaves it: the kit of the project, the build from the recipe, «Выпустить ЭТК»."""
+def issue(shop, recipe: dict[str, Any] | None = None, item: str = "КБ1", *, project: str = "100К.", components=KIT,
+          accept: str = "") -> ProjectTechcard:
+    """An issued card as the generator leaves it: the kit of the project, the build from the recipe, «Выпустить ЭТК» —
+    `accept`: every warning of the build accepted «как есть» with this reason."""
     recipe = harness() if recipe is None else recipe
     with shop.techcards() as uow:
         known = {kitset.project: kitset for kitset in uow.kitsets.list()}.get(project)
@@ -247,8 +254,10 @@ def issue(shop, recipe: dict[str, Any] | None = None, item: str = "КБ1", *, pr
     card = auto_build_project_techcard(AutoBuildProjectTechcardCommand(
         card_id=card.id, expected_version=card.version, actor=TECHNOLOGIST, now=T0, config=config, inputs=recipe, technology_source=source,
     ), shop.techcards())
+    accepted = tuple({"key": text, "text": text, "reason": accept} for text in card.document["warnings"]) if accept else ()
     return issue_project_techcard(IssueProjectTechcardCommand(
-        card_id=card.id, expected_version=card.version, actor=TECHNOLOGIST, now=T0, refuse_open_warnings=False), shop.techcards())
+        card_id=card.id, expected_version=card.version, actor=TECHNOLOGIST, now=T0, refuse_open_warnings=False,
+        accepted_warnings=accepted), shop.techcards())
 
 
 def stored(shop, item: str = "КБ1", project: str = "100К.") -> ProjectTechcard:
@@ -332,6 +341,8 @@ def test_a_dry_run_shows_the_one_planned_change_and_writes_nothing(shop, name):
     assert "комплект прежний: Кабель пробный 2x0,5, м 30; ТТК 4/2мм, черная, шт 60;" in text
     minutes = "78 + подготовка 79" + (" → 84 + подготовка 87" if name == "shrink-card" else "")
     assert f"минуты на партию 60: {minutes}\n" in text
+    assert text.startswith(f"== patch {name}: выбрано выданных ЭТК: 1 — все\nКасается карт: 1\n")
+    assert f"\n  в журнал: <причина>: {tool.TITLES[name]} — операция {PLANNED[name][0]}: " in text
     assert "Проверка без записи: в базе ничего не изменилось." in text and dump(shop) == before
 
 
@@ -346,10 +357,16 @@ def test_apply_is_one_journaled_revision_and_the_rollback_gives_the_same_documen
     assert code == 0 and "── 100К. КБ1 · ревизия 1 · записана ревизия 2" in text and "Записано: 1 из 1" in text, text
     changed = stored(shop)
     assert changed.revision == 2 and changed.inputs == planned(recipe, name)
-    line = journal(shop)[1]
+    line, place = journal(shop)[1], PLANNED[name][0]
     assert (line.revision, line.actor_name, line.source) == (2, "пересборка выданных ЭТК", "manual")
-    assert line.reason.startswith(f"правила ЭТК 22.12: операция {PLANNED[name][0]}: ")
+    # why, which fix, what changed on the sheet
+    assert line.reason.startswith(f"правила ЭТК 22.12: {tool.TITLES[name]} — операция {place}: ") and f"\n  в журнале: {line.reason}" in text
+    assert f"; на листе изменилось: операция {place} — " in line.reason and line.reason.count("операция ") == 2, line.reason
     assert not any(code in line.reason for code in NORMS)  # the shop reads names of operations, not codes
+    # «Что изменилось» of the journal: the operation that changed, found on the new sheet by its key
+    listed = [item for item in line.diff["changes"] if item["operation_key"]]
+    assert line.diff["reason"] == line.reason and {item["operation_key"] for item in listed} == {operation_key(changed.document["operations"][place - 1])}
+    assert all(item["old"] != item["new"] and item["field"] != "Операция" for item in listed) and "accepted" not in line.diff
     with shop.sessions() as session:
         event = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "techcards.project_auto_built",
                                                             AuditEventRow.actor_name == tool.ACTOR_NAME)).one()
@@ -364,10 +381,29 @@ def test_apply_is_one_journaled_revision_and_the_rollback_gives_the_same_documen
     back = stored(shop)
     assert code == 0 and "записана ревизия 3" in text and back.inputs == recipe
     assert comparable_document(back.document) == comparable_document(issued.document)
-    assert journal(shop)[2].reason == "вернуть как было: возврат к рецепту ревизии 1"
+    assert journal(shop)[2].reason.startswith(f"вернуть как было: возврат к рецепту ревизии 1; на листе изменилось: операция {place} — ")
+    assert [item["field"] for item in journal(shop)[2].diff["changes"]] == [item["field"] for item in line.diff["changes"]]
 
     text, code = patch(shop, name, ONE, tool.Writing("правила ЭТК 22.12", tmp_path / "again.jsonl"))
     assert code == 0 and comparable_document(stored(shop).document) == comparable_document(changed.document)
+
+
+@pytest.mark.parametrize(("name", "words"), [
+    ("housing-parts", "названы детали корпуса — операция 7: корпус разъёма ПР-2F, конец X1 «ПИТ»; на листе изменилось: операция 7 — ход операции, брак"),
+    ("mark-places", "названы места меток — операция 10: «ПИТ» — 20 мм от конца; на листе изменилось: "
+                    "операция 10 — ход операции, параметры операции: места меток"),
+])
+def test_the_journal_reads_as_a_sentence_of_the_shop(shop, name, words):
+    issue(shop)
+    assert f"  в журнал: <причина>: {words}\n" in patch(shop, name)[0]
+
+
+def test_the_td_notice_gets_the_words_of_the_journal(shop, tmp_path, monkeypatch):
+    said: list[tuple[int, str]] = []
+    monkeypatch.setattr(td_auto, "on_revision", lambda _uow, card, reason, _now: said.append((card.revision, reason)))
+    issue(shop)
+    patch(shop, "press", ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
+    assert said == [(1, "Первая выдача"), (2, journal(shop)[1].reason)]
 
 
 def test_the_patches_follow_one_another_and_find_nothing_the_second_time(shop, tmp_path):
@@ -382,7 +418,7 @@ def test_the_patches_follow_one_another_and_find_nothing_the_second_time(shop, t
     before = dump(shop)
     for name in PLANNED:
         text, code = patch(shop, name, ONE, tool.Writing("правила", tmp_path / f"{name}-2.jsonl"))
-        assert code == 0 and "выданных ЭТК 1, касается 0" in text and "Записано: 0 из 0" in text
+        assert code == 0 and "Касается карт: 0" in text and "Записано: 0 из 0" in text
     assert dump(shop) == before and not list(tmp_path.glob("*-2.jsonl"))
 
 
@@ -439,6 +475,14 @@ def test_the_shrink_card_follows_the_tube_both_ways_and_an_unnamed_tube_says_not
     result = tool.PATCHES["shrink-card"](given(recipe))
     assert [(item.index + 1, item.code) for item in result.changes] == [(9, "HEAT_TYT_short")] and not result.holds
     assert [result.recipe["ops"][8][name] for name in ("tPrep", "tOp", "tMachine")] == ["120", "9", "5"]
+
+
+def test_two_cards_of_one_name_are_told_apart_in_the_journal_by_their_codes():
+    same = replace(LIBRARY, names={**LIBRARY.names, "heat_ttk_short": "Усадка"})
+    [change] = tool.PATCHES["shrink-card"](given(harness(), library=same)).changes
+    assert change.said == "операция 9: вместо «Усадка» (HEAT_TYT_short) — «Усадка» (HEAT_TTK_short)"
+    [change] = tool.PATCHES["shrink-card"](given(harness())).changes
+    assert change.said == "операция 9: вместо «Усадка» — «Усадка трубки с клеем»"
 
 
 def test_the_only_marking_operation_of_a_card_takes_all_the_printed_marks():
@@ -649,7 +693,7 @@ def test_only_issued_cards_of_the_generator_are_touched(shop):
     issue(shop, {**harness(), "mode": "manual"})
     create_project_techcard(CreateProjectTechcardCommand(project="100К.", item_index="КБ5", product_name="Черновик", source_calculation="",
                                                          deadline=None, actor=TECHNOLOGIST, now=T0), shop.techcards())
-    assert "выданных ЭТК 1, касается 0" in patch(shop, "press")[0]
+    assert "выбрано выданных ЭТК: 1 — все\nКасается карт: 0" in patch(shop, "press")[0]
 
 
 def test_an_old_card_without_the_keys_of_the_generator_is_read_by_place(shop):
@@ -660,7 +704,7 @@ def test_an_old_card_without_the_keys_of_the_generator_is_read_by_place(shop):
     issue(shop, recipe)
     text, _ = patch(shop, "shrink-card")
     assert "Изменить: 1" in text and "heatTut#1" in text and "HEAT_TYT_short → HEAT_TTK_short" in text
-    assert "касается 0" in patch(shop, "press")[0] and "касается 0" in patch(shop, "mark-places")[0]
+    assert "Касается карт: 0" in patch(shop, "press")[0] and "Касается карт: 0" in patch(shop, "mark-places")[0]
 
 
 # ── Writing ──
@@ -671,7 +715,7 @@ def test_two_writers_the_card_changed_after_the_plan_stays_with_its_new_revision
     old = tmp_path / "old.jsonl"
 
     text, code = patch(shop, "press", tool.Scope.of(["100К"], []), tool.Writing("правила", old),
-                       say=lambda line: edit(shop, 2) if line.startswith("== patch") else None)  # planned, not yet written
+                       say=lambda line: edit(shop, 2) if line.startswith("Касается карт") else None)  # planned, not yet written
 
     assert code == 1 and "── 100К. КБ1 · НЕ ЗАПИСАНА: ЭТК 100К. КБ1 изменилась" in text and "Записано: 1 из 2" in text, text
     first, second = stored(shop), stored(shop, "КБ2")
@@ -733,7 +777,7 @@ def test_the_rollback_file_holds_the_recipe_the_card_had(shop, tmp_path):
     patch(shop, "press", ONE, tool.Writing("правила", old))
     [entry] = tool.read_rollback(old)
     assert [entry[name] for name in ("card_id", "project", "item_index", "revision", "reason")] == [str(card.id), "100К.", "КБ1", 1, "правила"]
-    assert entry["inputs"] == harness()
+    assert entry["inputs"] == harness() and entry["accepted"] == []
 
 
 def test_a_card_built_again_since_is_not_rolled_back(shop, tmp_path):
@@ -770,7 +814,72 @@ def test_a_hand_edit_made_since_the_write_stays_through_the_rollback(shop, tmp_p
     edit(shop, 5)  # the operation whose card goes back: the edit has nowhere to go
     before = dump(shop)
     text, code = roll_back(shop, tmp_path / "again.jsonl", writing=tool.Writing("назад"))
-    assert code == 1 and "! прежний рецепт не собирается: " in text and dump(shop) == before
+    assert code == 1 and "! откат не проходит: " in text and dump(shop) == before
+
+
+NO_CARD = "Кабель 1: карты резки многожильного кабеля с разделкой нет — в ЭТК показана карта резки коаксиального кабеля"
+
+
+def asked_for_its_card() -> dict[str, Any]:
+    """The generator asked for the multicore card before the library had it: the builder warns, and `cable-card` ends that."""
+    recipe = harness()
+    recipe["ops"][0]["cardWant"] = "CUT_CABLE+2strip"
+    return recipe
+
+
+def test_the_rollback_brings_an_accepted_warning_back_with_its_reason_author_and_date(shop, tmp_path):
+    issued = issue(shop, asked_for_its_card(), accept="карту заведём")
+    was = next(item for item in issued.document["accepted_warnings"] if item["key"] == NO_CARD)
+    assert [was[name] for name in ("reason", "by", "at", "origin")] == ["карту заведём", "Технолог", "2026-12-01T09:00", "server"]
+    old, words = tmp_path / "old.jsonl", f"«{NO_CARD}» — причина «карту заведём», Технолог, 01.12.2026"
+
+    text, code = patch(shop, "cable-card", ONE, tool.Writing("правила", old))
+    assert code == 0 and f"· вместе с предупреждением уйдёт и его принятие (откат его вернёт): {words}" in text, text
+    assert was not in stored(shop).document["accepted_warnings"]
+
+    before = dump(shop)
+    text, code = roll_back(shop, old)
+    assert code == 0 and f"· вернётся принятое предупреждение: {words}" in text and "снова появится открытое" not in text, text
+    assert "документ станет точно таким, каким был" in text and dump(shop) == before
+
+    text, code = roll_back(shop, old, ONE, tool.Writing("назад"))
+    back, line = stored(shop), journal(shop)[2]
+    assert code == 0 and was in back.document["accepted_warnings"]  # not the command's name and time
+    assert comparable_document(back.document) == comparable_document(issued.document) and open_warnings(back.document) == []
+    assert f"; откат вернул принятые предупреждения с их автором и датой: {words}" in line.reason and line.diff["accepted"] == [was]
+
+
+@pytest.mark.parametrize(("name", "change", "named"), [
+    ("cable-card", {"key": "Кабель 9: такого предупреждения в карте нет"}, "Кабель 9: такого предупреждения в карте нет"),
+    ("cable-card", {"origin": "screen"}, NO_CARD),  # a check of the screen: the server cannot tell it is there again
+    ("mark-places", {"reason": "другая причина"}, NO_CARD),  # still accepted in the card, for another reason
+], ids=["not-in-the-card", "screen-check", "accepted-otherwise"])
+def test_an_acceptance_that_cannot_come_back_as_it_was_holds_the_card_and_is_named(shop, tmp_path, name, change, named):
+    issue(shop, asked_for_its_card(), accept="карту заведём")
+    old = tmp_path / "old.jsonl"
+    patch(shop, name, ONE, tool.Writing("правила", old))
+    entry = json.loads(old.read_text(encoding="utf-8"))
+    next(item for item in entry["accepted"] if item["key"] == NO_CARD).update(change)
+    old.write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
+    before = dump(shop)
+    text, code = roll_back(shop, old, ONE, tool.Writing("назад"))
+    assert code == 1 and f"! откат не проходит: Принятое предупреждение не вернуть таким, каким было: {named}" in text, text
+    assert dump(shop) == before
+
+
+def test_an_acceptance_the_change_left_alone_is_not_restored_again(shop, tmp_path):
+    issued = issue(shop, asked_for_its_card(), accept="карту заведём")
+    patch(shop, "mark-places", ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
+    text, _ = roll_back(shop, tmp_path / "old.jsonl", ONE, tool.Writing("назад"))
+    assert "вернётся принятое" not in text and "откат вернул" not in journal(shop)[2].reason
+    assert stored(shop).document["accepted_warnings"] == issued.document["accepted_warnings"]
+
+
+def test_a_rollback_says_which_open_warning_comes_back(shop, tmp_path):
+    issue(shop, asked_for_its_card())  # issued with the warning open, as half of the shop's cards are
+    patch(shop, "cable-card", ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
+    text, code = roll_back(shop, tmp_path / "old.jsonl")
+    assert code == 0 and f"· снова появится открытое предупреждение: {NO_CARD}" in text and "точно таким, каким был" in text
 
 
 def test_the_rollback_takes_one_card_of_the_file_and_names_a_deleted_one(shop, tmp_path):
@@ -782,13 +891,16 @@ def test_the_rollback_takes_one_card_of_the_file_and_names_a_deleted_one(shop, t
     with old.open("a", encoding="utf-8", newline="\n") as file:
         file.write(json.dumps(gone, ensure_ascii=False) + "\n")
     text, code = roll_back(shop, old, tool.Scope.of([], ["100К./КБ2"]), tool.Writing("назад"))
-    assert code == 0 and "карт в файле 3, выбрано 1" in text and "── 100К. КБ8 · карты больше нет" in text
+    assert code == 0 and "карт в файле 3, выбрано выданных ЭТК: 1 — карта 100К./КБ2" in text and "── 100К. КБ8 · карты больше нет" in text
     assert [stored(shop, item).revision for item in ("КБ1", "КБ2")] == [2, 3]
     with pytest.raises(tool.RebuildRefused, match="В файле отката нет: 100К. КБ9"):
         roll_back(shop, old, tool.Scope.of([], ["100К. КБ9"]))
 
 
-@pytest.mark.parametrize("text", ["", "не json", "[]", '{"format": 1}', '{"format": 2, "card_id": "1", "written": "2", "inputs": {}}'])
+@pytest.mark.parametrize("text", [
+    "", "не json", "[]", '{"format": 1}', '{"format": 2, "card_id": "1", "written": "2", "inputs": {}, "accepted": []}',
+    '{"format": 1, "card_id": "1", "written": "2", "inputs": {}}',  # without the acceptances a rollback would lose them silently
+])
 def test_another_file_is_not_a_rollback_file(tmp_path, text):
     path = tmp_path / "old.jsonl"
     path.write_text(text, encoding="utf-8")
@@ -810,7 +922,7 @@ def replay(shop, answer: Callable[[dict[str, Any]], dict[str, Any]], scope: tool
         for item in payload["items"]:
             result = answer(deepcopy(item["document"]["build_config"]))
             result = result if "config" in result else {"config": result}
-            items.append({"key": item["key"], "error": "", "lost": [], "warnings": [], "outside": [], "dropped": [], **result})
+            items.append({"key": item["key"], "from": "form", "error": "", "lost": [], "warnings": [], "outside": [], "dropped": [], **result})
         return {"items": items}
     out: list[str] = []
     code = tool.run_replay(opened(shop), generator, scope, writing, from_recipe=from_recipe, say=out.append)
@@ -851,7 +963,9 @@ def test_a_replay_with_other_names_and_minutes_is_written_and_rolled_back(shop, 
     old = tmp_path / "old.jsonl"
     text, code = replay(shop, rebuilt(lambda r: r["ops"][7].update(tOp="4", label="Надеть трубки: ТТК — 1 шт")), ONE, tool.Writing("правила", old))
     assert code == 0 and "3 + 2 → 4 + 2" in text and "минуты на партию 60: 78 + подготовка 79 → 79 + подготовка 79" in text, text
-    assert "те же: 1 из 1" in text and journal(shop)[1].reason == "правила: пересобрана генератором"
+    assert "те же: 1 из 1" in text
+    assert journal(shop)[1].reason == "правила: пересобрана генератором; на листе изменилось: операция 8 — норма времени; минуты в схеме ПФ"
+    assert [item["field"] for item in journal(shop)[1].diff["changes"]] == ["Норма времени", "Изменены параметры сборки: схема ПФ"]
     changed = stored(shop).inputs
     assert changed["ops"][7]["tOp"] == "4" and (changed[FORM_WARNINGS_KEY], changed[WORDING_KEY]) == ([], 1)  # stored beside the recipe: kept
     assert roll_back(shop, old, writing=tool.Writing("назад"))[1] == 0
@@ -876,6 +990,44 @@ def test_a_new_warning_of_the_form_holds_a_card_that_records_them_and_is_only_sa
     issue(shop, with_form(harness()), item="КБ2")
     text, _ = replay(shop, lambda config: {"config": changed(config), "warnings": [new]}, tool.Scope.of([], ["100К. КБ2"]))
     assert "Изменить: 1" in text and "· форма предупреждает, в выданной ЭТК этого нет: Гильза не выбрана" in text
+
+
+def test_a_replay_of_a_card_that_waits_for_the_refresh_is_held(shop):
+    issue(shop, with_form(harness()))
+    change_template(shop, "INS_TUT")
+    held(*replay(shop, rebuilt(lambda r: r["ops"][7].update(tOp="4"))),
+         "карта ещё не обновлена по справочникам и правилам сборки (Безопасность) — сначала etk_refresh")
+    run_refresh(shop.sessions, now=NOW, everything=True)
+    assert "Изменить: 1" in replay(shop, rebuilt(lambda r: r["ops"][7].update(tOp="4")))[0]
+
+
+def test_a_new_or_a_reopened_warning_of_the_rebuilt_card_holds_a_replay(shop, monkeypatch):
+    real = application.build_etk
+
+    def build(config, *args, **kwargs):
+        built, ops = real(config, *args, **kwargs), config["ops"]
+        said = [f"Операция 5 ({ops[4]['opNum']}): нет нормы обжима", *(["Операция 8: лишняя трубка"] if ops[7]["tOp"] == "4" else [])]
+        return {**built, "warnings": [*built["warnings"], *said]}
+    monkeypatch.setattr(application, "build_etk", build)
+    monkeypatch.setattr(etk_derive, "build_etk", build)
+    issue(shop, with_form(harness()), accept="норма будет")
+    held(*replay(shop, rebuilt(lambda r: r["ops"][7].update(tOp="4"))), "новое предупреждение: Операция 8: лишняя трубка")
+    press = PLANNED["press"][1]
+    held(*replay(shop, rebuilt(lambda r: r["ops"][4].update(press))),
+         "принятое предупреждение снова открыто: Операция 5 (PRS_TERMINAL_press): нет нормы обжима")
+
+
+def test_the_journal_line_names_what_is_on_the_sheet_and_stays_short():
+    ops = [{"code": "INS_TUT", "side": f"k{index}"} for index in range(6)]
+    steps = [{"operation_key": operation_key(item), "label": "Операция", "field": field} for item in ops for field in ("Ход операции", "ОТК")]
+    card = [{"operation_key": "", "label": "Карта", "field": field} for field in
+            ("Предупреждения сборки", "Изменены параметры сборки: схема ПФ", "Изменены параметры сборки: наименование")]
+    taken = [{"operation_key": "", "label": "Принято как есть", "field": "Нет нормы"}]
+    assert tool._on_sheet([*card, *taken, *steps[:2]], {"operations": ops}) == (
+        "предупреждения сборки, минуты в схеме ПФ; операция 1 — ход операции, ОТК")
+    assert tool._on_sheet(steps, {"operations": ops}).endswith("; операция 4 — ход операции, ОТК и ещё 2")
+    plan = tool.Plan(SimpleNamespace(), tool.CHANGE, said="х" * 5000)
+    assert len(tool._journal(plan, "правила")) == 2000  # a longer reason could not be edited in the ТД window
 
 
 @pytest.mark.parametrize(("change", "what"), [
@@ -932,6 +1084,70 @@ def test_a_replay_that_does_not_build_still_says_what_would_change(shop):
     assert "── 100К. КБ1" in text and "INS_TUT — убрана" in text and "Меняются: 100К. КБ1 (операции)" in text
 
 
+NODE_ENTRY = """import { existsSync, readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+registerHooks({
+  resolve: (name, context, next) => next(name.startsWith(".") && !existsSync(new URL(name, context.parentURL)) ? `${name}.ts` : name, context),
+  load: (url, context, next) => url.endsWith(".json")
+    ? { format: "module", shortCircuit: true, source: `export default ${readFileSync(new URL(url), "utf8")}` } : next(url, context),
+});
+await import(%s);
+"""
+
+
+@pytest.fixture()
+def node(tmp_path) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """The generator the way the server runs it — a Node process, JSON both ways — but from the TypeScript entry itself: Node
+    strips the types, so there is no bundle to be stale and no node_modules to be missing in the backend job of CI."""
+    if not (os.getenv("ERP_NODE") or shutil.which("node")):
+        assert not os.getenv("CI"), "в CI есть Node.js: без него стык Python → Node остался бы непроверенным"
+        pytest.skip("нет Node.js")
+    script = tmp_path / "entry.mjs"
+    script.write_text(NODE_ENTRY % json.dumps((DATA.parents[1] / "frontend" / "src" / "tcGenBatchCli.ts").as_uri()), encoding="utf-8")
+    return techcards_all.node_generator(script)
+
+
+def test_the_real_generator_in_node_answers_the_command(shop, node):
+    """Nothing is faked between Python and the form: `mode: "rebuild"` reaches it, a payload without a mode still generates."""
+    components = (KitComponent(RED["art"], type="Провод", name=RED["name"], per_unit=Decimal("0.3")),
+                  KitComponent("ПР-Т", type="Терминал", name="Контакт пробный", per_unit=Decimal(2)),
+                  KitComponent("ПР-2F", type="Соед", name="Розетка пробная", per_unit=Decimal(2)))
+    assembly = KitAssembly("КБ1", "Жгут пробный 300мм", Decimal(60), components, calc_ops=())
+    kitset = Kitset(project="100К.", customer="", calc_source="", assemblies=(assembly,), updated_at=T0, updated_by="т", created_at=T0)
+    asked = opened(shop)
+    [made] = node({"refs": tool.form_references(asked), "items": [{"key": "1", "bom": tool.form_bom(asked, None)(kitset, assembly)}]})["items"]
+    assert [item["opKey"] for item in made["config"]["ops"]] == ["cutWire", "prsTermA1", "insTermA1", "prsTermB1", "insTermB1"]
+
+    answers: list[dict[str, Any]] = []
+
+    def ask(payload: dict[str, Any]) -> dict[str, Any]:
+        answers.append(node(payload))
+        return answers[-1]
+    issue(shop, made["config"], components=components)
+    out: list[str] = []
+    assert tool.run_replay(opened(shop), ask, ONE, from_recipe=True, say=out.append) == 0
+    text = "\n".join(out)
+    assert "· форма восстановлена по сборке" in text and "те же: 1 из 1" in text and "проверка карты упала" not in text, text
+    [restored] = answers[0]["items"]
+    assert restored["error"] == "" and restored["config"]["ops"] == made["config"]["ops"]
+
+    # a card with a saved form: what the form has just sent
+    issue(shop, {**restored["config"], "assemblyIndex": "КБ2"}, item="КБ2", components=components)
+    out.clear()
+    assert tool.run_replay(opened(shop), ask, tool.Scope.of([], ["100К. КБ2"]), say=out.append) == 0
+    assert "Без изменений: 1 — 100К. КБ2" in "\n".join(out) and answers[1]["items"][0]["from"] == "form", "\n".join(out)
+
+
+def test_a_generator_built_before_this_mode_is_refused_not_believed(shop, tmp_path):
+    """It does not know `mode: "rebuild"` and answers with freshly generated cards: no «from» in them."""
+    issue(shop, with_form(harness()))
+    before = dump(shop)
+    old = lambda payload: {"items": [{"key": item["key"], "config": harness(), "error": "", "warnings": []} for item in payload["items"]]}  # noqa: E731
+    with pytest.raises(tool.RebuildRefused, match="Собранный генератор старше этой команды"):
+        tool.run_replay(opened(shop), old, ONE, tool.Writing("правила", tmp_path / "old.jsonl"), say=lambda _line: None)
+    assert dump(shop) == before
+
+
 def test_from_recipe_measures_the_cards_without_a_form_and_never_writes(shop, tmp_path):
     issue(shop, with_form(harness()))
     issue(shop, item="КБ2")
@@ -939,14 +1155,15 @@ def test_from_recipe_measures_the_cards_without_a_form_and_never_writes(shop, tm
     longer = harness()
     _length(longer)
     text, code = replay(shop, lambda _config: {"config": longer, "from": "recipe"}, from_recipe=True)
-    assert code == 0 and "== replay --from-recipe: выданных ЭТК 2, без сохранённой формы 1" in text, text
+    assert code == 0 and text.startswith("== replay --from-recipe: выбрано выданных ЭТК: 2 — все\nБез сохранённой формы, проверяю карт: 1\n"), text
     assert "· форма восстановлена по сборке" in text
     assert "те же: 0 из 1\nМеняются: 100К. КБ2 (длины реза)" in text and "С сохранённой формой: 1 — replay без --from-recipe" in text
     with pytest.raises(tool.RebuildRefused, match="только пробный прогон"):
         replay(shop, rebuilt(), ONE, tool.Writing("правила", tmp_path / "old.jsonl"), from_recipe=True)
     assert dump(shop) == before
     text, _ = replay(shop, rebuilt())
-    assert "== replay: выданных ЭТК 2, с сохранённой формой 1" in text and "Без сохранённой формы: 1 — replay --from-recipe" in text
+    assert text.startswith("== replay: выбрано выданных ЭТК: 2 — все\nС сохранённой формой, проверяю карт: 1\n")
+    assert "Без сохранённой формы: 1 — replay --from-recipe" in text
     warned = sum(bool(stored(shop, item).document["warnings"]) for item in ("КБ1", "КБ2"))
     assert f"Экран не даст пересобрать, пока открыты предупреждения: {warned} из 2" in text
 
@@ -956,8 +1173,10 @@ def test_from_recipe_measures_the_cards_without_a_form_and_never_writes(shop, tm
 def test_the_scope_names_cards_the_way_people_write_them_and_refuses_what_is_not_issued(shop):
     issue(shop)
     issue(shop, project="200К.1")
-    assert "выданных ЭТК 2" in patch(shop, "press", tool.Scope.of(["100к"], ["200К.1/КБ1"]))[0]
-    assert "выданных ЭТК 1" in patch(shop, "press", tool.Scope.of([], ["100К./кб1"]))[0]
+    # a dry run takes both the project and the card, and says how many cards that is before anything else
+    assert patch(shop, "press", tool.Scope.of(["100к"], ["200К.1/КБ1"]))[0].startswith(
+        "== patch press: выбрано выданных ЭТК: 2 — проект 100к, карта 200К.1/КБ1\n")
+    assert "выбрано выданных ЭТК: 1 — карта 100К./кб1\n" in patch(shop, "press", tool.Scope.of([], ["100К./кб1"]))[0]
     for scope, missing in ((tool.Scope.of(["300К."], []), "300К"), (tool.Scope.of([], ["100К. КБ1", "100К. КБ9"]), "КБ9")):
         with pytest.raises(tool.RebuildRefused, match=f"Выданной ЭТК нет: .*{missing}"):
             patch(shop, "press", scope)
@@ -977,6 +1196,11 @@ APPLY = ["--apply", "--reason", "правила", "--rollback-out"]
     ["replay", "--from-recipe", "--card", "100К. КБ1", *APPLY, "new.jsonl"], ["patch", "press", "--from-recipe"],
     ["patch", "press", "--card", "100К. КБ1", *APPLY, "taken.jsonl"], ["patch", "press", "--card", "100К. КБ1", *APPLY, "нет/new.jsonl"],
     ["--rollback", "taken.jsonl", "--apply"], ["--rollback", "taken.jsonl", *APPLY, "new.jsonl"],
+    # a card beside a project would write the whole project, and a card beside two — both of them
+    ["patch", "press", "--project", "100К.", "--card", "100К. КБ1", *APPLY, "new.jsonl"],
+    ["patch", "press", "--card", "1К. КБ1", "--project", "2К.", "--project", "3К.", *APPLY, "new.jsonl"],
+    ["replay", "--project", "100К.", "--card", "100К. КБ1", *APPLY, "new.jsonl"],
+    ["--rollback", "taken.jsonl", "--project", "100К.", "--card", "100К. КБ1", "--apply", "--reason", "назад"],
 ])
 def test_the_command_line_refuses_a_write_nobody_could_take_back(tmp_path, monkeypatch, argv):
     monkeypatch.chdir(tmp_path)
@@ -1010,7 +1234,7 @@ def test_the_command_end_to_end(seed, tmp_path, monkeypatch, capsys):
     assert tool.main(["--rollback", str(tmp_path / "нет.jsonl")]) == 2
 
     def form(payload: dict[str, Any]) -> dict[str, Any]:
-        return {"items": [{"key": item["key"], "config": with_form(harness())} for item in payload["items"]]}
+        return {"items": [{"key": item["key"], "from": "form", "config": with_form(harness())} for item in payload["items"]]}
     monkeypatch.setattr(techcards_all, "node_generator", lambda: form)
     capsys.readouterr()
     assert tool.main(["replay"]) == 0 and "Без изменений: 1 — 100К. КБ1" in capsys.readouterr().out
