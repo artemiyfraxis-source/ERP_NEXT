@@ -27,8 +27,8 @@
 
 - не задана (или любое другое значение) — облачные исполнители GitHub;
 - `erp-ci` — все job'ы на своих исполнителях (метка `erp-ci`);
-- `split` — пополам: на своих backend 3, 4, 7, 8, 9, frontend 1, сборка, `migrations-pg` и `check`; на GitHub —
-  остальные шарды и `restore-drill`. Кто где — записано один раз в строках `runs-on` файла `check.yml`.
+- `split` — пополам: на своих backend 3, 4, 7, 8, 9, frontend 1, сборка и `migrations-pg`; на GitHub —
+  остальные шарды, `restore-drill` и `check`. Кто где — записано один раз в строках `runs-on` файла `check.yml`.
 
 ```bash
 gh variable set CI_RUNNER --body erp-ci   # на свои исполнители

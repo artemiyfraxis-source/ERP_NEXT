@@ -34,9 +34,10 @@ concurrency:
 # fork code stays off our runners only while the repository requires approval for runs of ALL outside contributors (a
 # precondition, see docs) and the runner's job gate holds (scripts/ci/check-event.py: this repository, allowed actors
 # only). The gate holds only as long as no job of this repository has gone bad — see docs/development.md.
-# `split` — both pools, divided once and for all in the `runs-on` lines below: ours take 9 jobs (backend 3, 4, 7, 8, 9,
-# frontend 1, frontend-build, migrations-pg, check), so one gate fits our ten runners in a single wave; GitHub takes the
-# backend shards that measured longest (1, 2, 5, 6, 10), frontend 2, 3 and restore-drill.
+# `split` — both pools, divided once and for all in the `runs-on` lines below: ours take 8 jobs (backend 3, 4, 7, 8, 9,
+# frontend 1, frontend-build, migrations-pg), so one gate fits our ten runners in a single wave; GitHub takes the
+# backend shards that measured longest (1, 2, 5, 6, 10), frontend 2, 3, restore-drill and `check` (a 3-second job that
+# would otherwise queue behind the whole next gate on our side).
 # PostgreSQL service containers publish 5432 on a free loopback port of 20000-29999 (job.services.postgres.ports):
 # several jobs share one own runner host, so a fixed host port would collide. The range lies below the system's
 # ephemeral ports (32768+): a port Docker picks there itself may already belong to an outgoing connection of the host,
@@ -148,7 +149,7 @@ jobs:
   check:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     needs: [backend, frontend, frontend-build, migrations-pg, restore-drill]
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["erp-ci", "split"]'), (inputs.runner || vars.CI_RUNNER)) && 'erp-ci' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Every job green
