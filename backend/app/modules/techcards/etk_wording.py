@@ -20,12 +20,77 @@ the drawing gives → «по чертежу»; the card's own value where it has
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 import re
 from typing import Any
 
 MAKER_DOCS = "документации изготовителя"
+
+# ── The wire-end letter (owner's plan «буква конца из одного источника», 22.12.2026) ──
+# A card built by generator rules 7 carries `endLetters: "АБ"` in its config (kept in `build_config` and copied into every
+# operation): every text the builder writes names the second end «Б». A config without the key — every card issued before
+# — keeps the old «В» byte for byte (`etk_refresh` re-derives issued cards after each deploy). Only display text follows the
+# letter: `side` «A»/«B», field keys, the ETK operation key (`connector`) and end keys «А1/В1» stay as they are.
+END_LETTERS_KEY = "endLetters"
+END_LETTERS_AB = "АБ"
+LEGACY_B = "В"
+_END_B: ContextVar[str] = ContextVar("etk_end_letter_b", default=LEGACY_B)
+
+
+def end_letters_of(config: Mapping[str, Any] | None) -> str:
+    """«АБ» — the config asks for the letters А/Б; "" — the old letters (no key, or a value the builder does not know)."""
+    value = config.get(END_LETTERS_KEY) if isinstance(config, Mapping) else None
+    return END_LETTERS_AB if value == END_LETTERS_AB else ""
+
+
+@contextmanager
+def end_letters(letters: str) -> Iterator[None]:
+    """The letters of the build in progress: «АБ» — the second end is «Б»; anything else — «В», as before."""
+    token = _END_B.set("Б" if letters == END_LETTERS_AB else LEGACY_B)
+    try:
+        yield
+    finally:
+        _END_B.reset(token)
+
+
+def end_b() -> str:
+    """The letter of the second wire end in the build in progress: «В» (old cards) or «Б» (`endLetters: "АБ"`)."""
+    return _END_B.get()
+
+
+# Template step texts name the end in the shop's words («конца В», «сторон А и В»). The templates are not edited (an edit
+# reissues every card on them): a card with the letters А/Б gets a CLOSED list of exact phrases replaced, each anchored on
+# its noun, so a cable mark, «12 В», «прил. В» or «В начале» is never touched.
+_END_NOUNS = r"[Кк](?:онец|онца|онцу|онцом|онцы|онцов|онцах)|[Сс](?:торона|тороны|тороне|торону|торон)"
+END_PHRASE = re.compile(r"(?<![\w-])(?P<noun>" + _END_NOUNS + r") (?P<a>А и )?В(?![\w-])")
+# «… (В)» closing an operation title — the side mark of a former (A)/(B) pair.
+END_TITLE = re.compile(r" \(В\)$")
+# What may still be an end letter after the replacement — a warning, never a guess: a noun of an end or a connector before
+# a bare «В», «А/В», «А и В», «(А) … (В)».
+_LEFT_END = re.compile(r"(?<![\w-])(?:(?:[Кк]он[её]?ц|[Сс]торон|[Тт]орц|[Тт]орец|[Рр]азъ[её]м)[а-яё]*\s+(?:А\s+и\s+)?В|А\s*/\s*В|А и В)"
+                       r"(?![\w-])|\(А\)[^()]{0,80}\(В\)")
+
+
+def end_phrases(text: str) -> str:
+    """`text` with the end phrases of the closed list naming the second end «Б» (only while the letters are А/Б)."""
+    if not text or end_b() == LEGACY_B or "В" not in text:
+        return text
+    return END_PHRASE.sub(lambda match: f"{match.group('noun')} {match.group('a') or ''}{end_b()}", text)
+
+
+def end_title(text: str) -> str:
+    """An operation title «… (В)» → «… (Б)» (only while the letters are А/Б)."""
+    if not text or end_b() == LEGACY_B:
+        return text
+    return END_TITLE.sub(f" ({end_b()})", text)
+
+
+def left_end_letter(text: str) -> bool:
+    """True — `text` may still name an end «В» in words the closed list does not cover."""
+    return bool(text) and bool(_LEFT_END.search(text))
 # «ДИ» as a word: not part of a longer word, a code («ДИ-1») or a number.
 _DI = r"(?<![\w-])ДИ(?![\w-])"
 # What a «по ДИ <чего>» of a machine is: its operating manual, not a datasheet.
@@ -215,14 +280,15 @@ def _cut_and_strip(match: re.Match[str], values: Mapping[str, Any]) -> str:
     head = f"L {cut}" if cut else f"L ({ABSENT})" if _first_gap(values, "cut") else "L"
     text = f"длину отрезка {head}, длину зачистки стороны А{match.group('na') or ''}{_side(values, 'stripA')}"
     if match.group("b"):
-        text += f", стороны В{match.group('nb') or ''}{_side(values, 'stripB')}"
+        text += f", стороны {end_b()}{match.group('nb') or ''}{_side(values, 'stripB')}"
     return text
 
 
 def _strip_for(values: Mapping[str, Any], sides: str) -> str:
-    """«под зачистку стороны А 5 мм, стороны В 7 мм»: what the card says of the strip the machine mode serves."""
-    parts = [f"стороны {label} {_value(values, key)}" for label, key in (("А", "stripA"), ("В", "stripB"))
-             if label in sides and _value(values, key)]
+    """«под зачистку стороны А 5 мм, стороны В 7 мм»: what the card says of the strip the machine mode serves. `sides` —
+    «А», «В» or «АВ» (which ends, not the letters shown: the second end is named by `end_b`)."""
+    parts = [f"стороны {end_b() if label == 'В' else label} {_value(values, key)}"
+             for label, key in (("А", "stripA"), ("В", "stripB")) if label in sides and _value(values, key)]
     return f" под зачистку {', '.join(parts)}" if parts else ""
 
 
@@ -503,7 +569,8 @@ def kd_tolerance(text: str, values: Mapping[str, Any] | None = None) -> str:
 def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
                values: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
     """The card filled from a template, its words fixed in place (steps, tolerances, defects, safety, tooling).
-    `values` — the operation's data for «по КД» (`kd_text`); the tubes default to what `put_on_context` finds."""
+    `values` — the operation's data for «по КД» (`kd_text`); the tubes default to what `put_on_context` finds. With the
+    letters А/Б (`end_letters`) the end phrases of the steps and tolerances name the second end «Б» (`end_phrases`)."""
     if not isinstance(card, dict):
         return card
     noun, tubes = put_on_context(op)
@@ -512,8 +579,8 @@ def apply_card(card: dict[str, Any] | None, op: Mapping[str, Any] | None = None,
     values["tubes"] = tubes
     for step in card.get("steps") or []:
         if isinstance(step, dict):
-            step["text"] = kd_text(step_text(step.get("text") or "", noun=noun, tubes=tubes), values)
-            step["tolerance"] = kd_tolerance(tolerance_text(step.get("tolerance") or ""), values)
+            step["text"] = end_phrases(kd_text(step_text(step.get("text") or "", noun=noun, tubes=tubes), values))
+            step["tolerance"] = end_phrases(kd_tolerance(tolerance_text(step.get("tolerance") or ""), values))
     for key in ("defects", "safety"):
         if isinstance(card.get(key), str):
             card[key] = kd_plain(defects_text(card[key]))

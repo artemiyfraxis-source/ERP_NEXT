@@ -19,7 +19,10 @@ from .domain.route import (
 )
 from .etk_marking import apply_marking, mark_length, mark_kind, TUBE_KINDS
 from .etk_heat_shrink import PLACEHOLDER as SHRINK_PLACEHOLDER, apply_requirements, material_association
-from .etk_wording import TUBES_ON, apply_card as apply_wording, put_on_context
+from .etk_wording import (
+    END_LETTERS_KEY, TUBES_ON, apply_card as apply_wording, end_b as _end_b, end_letters, end_letters_of, end_title,
+    left_end_letter, put_on_context,
+)
 from .operation_cards import FORMER_PAIR_CODES, OperationCardTemplate, resolve_template_id
 from .project_cards import CUSTOM_OP, KD_PRINT_CONNECTOR
 
@@ -111,7 +114,8 @@ def _side_b_op(op: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _side_label(op: Mapping[str, Any]) -> str:
-    return "В" if op.get("side") == "B" else "А"
+    """The end letter of an operation's side as people read it: «А», and «В» or «Б» by the card's `endLetters`."""
+    return _end_b() if op.get("side") == "B" else "А"
 
 
 def _wires_text(count: int) -> str:
@@ -520,7 +524,7 @@ def _trunk_gap_text(op: Mapping[str, Any]) -> str:
         if key not in gap:
             return "расстояние нет в карте"
         return f"вплотную к разъёмам стороны {name}" if gap[key] == "0" else f"на {gap[key]} мм от разъёмов стороны {name}"
-    return "; ".join(f"торец со стороны {name} — {where(key, name)}" for key, name in (("A", "А"), ("B", "В")))
+    return "; ".join(f"торец со стороны {name} — {where(key, name)}" for key, name in (("A", "А"), ("B", _end_b())))
 
 
 _LONG_LENGTH_KD = "длина — по КД"
@@ -1396,7 +1400,7 @@ def _coax_result_name(op: Mapping[str, Any], config: Mapping[str, Any], done: Se
         # Четырёхканальная сборка HFM (аудит 23.11, C3): отдельные кабели с контактами в металлических корпусах
         # → одна сборка в корпусе QUAD. Своё имя, а не «Кабель … с корпусом» отдельного кабеля.
         quad = sorted(state.quad)
-        where = (f"корпуса {named['A']} (А) и {named['B']} (В)" if state.quad == both and all(named.values())
+        where = (f"корпуса {named['A']} (А) и {named['B']} ({_end_b()})" if state.quad == both and all(named.values())
                  else "корпус" + (f" {named[quad[0]]}" if named[quad[0]] else "") + f" на стороне {_side_label({'side': quad[0]})}")
         head = f"{_quad_noun(config)}: {where}, кабели {cable or 'коаксиальные'}" + (f" {length} мм" if length != "0" else "")
         for side in sorted(state.metal):
@@ -1407,7 +1411,7 @@ def _coax_result_name(op: Mapping[str, Any], config: Mapping[str, Any], done: Se
                  + (" на обоих концах" if state.metal == both else f" на стороне {_side_label({'side': first})}"))
     elif sides["housing"]:
         if sides["housing"] == both and all(named.values()):
-            head += f" с корпусами {named['A']} (А) и {named['B']} (В)"
+            head += f" с корпусами {named['A']} (А) и {named['B']} ({_end_b()})"
         elif sides["housing"] == both:
             head += " с корпусами разъёмов на обоих концах"
         else:
@@ -1425,9 +1429,9 @@ def _coax_result_name(op: Mapping[str, Any], config: Mapping[str, Any], done: Se
     elif sides["strip"]:
         if sides["strip"] == both:
             if all(named.values()):
-                head += f", концы разделаны: А — под {named['A']}, В — под {named['B']}"
+                head += f", концы разделаны: А — под {named['A']}, {_end_b()} — под {named['B']}"
             else:
-                head += ", концы А и В разделаны"
+                head += f", концы А и {_end_b()} разделаны"
         else:
             side = next(iter(sides["strip"]))
             head += f", конец {_side_label({'side': side})} разделан" + (f" под {named[side]}" if named[side] else "")
@@ -1739,7 +1743,7 @@ def _coax_mark_rows(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[di
     return [{
         "target": "Кабель", "text": str(mark.get("text") or ""), "material": material,
         "place": "середина кабеля" if mark.get("place") == "middle" else "у разъёма " + (
-            "А" if mark.get("place") == "A" else "В"),
+            "А" if mark.get("place") == "A" else _end_b()),
         "qty": _format(1 if mark.get("scope") == "assembly" else _coax_cables(config)),
         "batch": _format(_part_quantity(config) * (1 if mark.get("scope") == "assembly" else _coax_cables(config))),
     } for mark in _mark_items(op)]
@@ -2411,7 +2415,7 @@ def _cut_terminal(op: Mapping[str, Any]) -> str:
     terminal, terminal_b = _terminal(op), _terminal(_side_b_op(op)) if _endpoint_b(op) else ""
     if not (terminal and terminal_b):
         return terminal
-    return f"{terminal} с двух сторон" if terminal == terminal_b else f"{terminal} (А) / {terminal_b} (В)"
+    return f"{terminal} с двух сторон" if terminal == terminal_b else f"{terminal} (А) / {terminal_b} ({_end_b()})"
 
 
 # Резка с обжимом и лужением (CUT_WIRE+1crimp+tin): второй конец провода станок лудит сам.
@@ -2921,7 +2925,13 @@ def coax_connector_kind(end: Mapping[str, Any]) -> tuple[str, str]:
 
 def with_coax_connectors(op: Mapping[str, Any], config: Mapping[str, Any]) -> Mapping[str, Any]:
     """A view of a coax operation whose end fields (`coax`, `coaxB`, `coaxEnd`) name the connector type and half
-    (`connectorType`, `gender`) — also an ETK issued before they were stored. Nothing to add — the same operation."""
+    (`connectorType`, `gender`) — also an ETK issued before they were stored. Nothing to add — the same operation.
+    Runs on read: the ends it adds are named by the config's end letters (`endLetters`)."""
+    with end_letters(end_letters_of(config)):
+        return _with_coax_connectors(op, config)
+
+
+def _with_coax_connectors(op: Mapping[str, Any], config: Mapping[str, Any]) -> Mapping[str, Any]:
     fields = op.get("fields")
     if not isinstance(fields, Mapping) or not isinstance(config.get("coax"), Mapping):
         return op
@@ -2944,7 +2954,7 @@ def with_coax_connectors(op: Mapping[str, Any], config: Mapping[str, Any]) -> Ma
     if isinstance(parts, Mapping) and "ends" not in parts and _coax(config).get("sideA"):
         # ТУТ / втулки экрана надеваются на оба конца — эскиз рисует каждый разделанный конец со своим разъёмом.
         patched["coaxParts"] = {**parts, "ends": [
-            {**_coax_strip_sizes(config, side), "side": "А" if side == "A" else "В", "pinType": str(_coax(config).get(f"side{side}", {}).get("pinType") or ""),
+            {**_coax_strip_sizes(config, side), "side": "А" if side == "A" else _end_b(), "pinType": str(_coax(config).get(f"side{side}", {}).get("pinType") or ""),
              "shield": coax_end_shield(_coax(config).get(f"side{side}") or {})}
             for side in ("A", "B") if _coax(config).get(f"side{side}") and op.get("side") in (side, "", None)]}
     return {**op, "fields": patched} if patched != dict(fields) else op
@@ -3062,7 +3072,7 @@ def coax_crimp_hex(config: Mapping[str, Any]) -> list[dict[str, str]]:
     «разъём × кабель» (workflows.techcard_build), пусто — «HEX не задан — по чертежу разъёма», никогда не догадка."""
     coax = _coax(config)
     result = []
-    for key, label in (("sideA", "А"), ("sideB", "В")):
+    for key, label in (("sideA", "А"), ("sideB", _end_b())):
         end = coax.get(key)
         if not isinstance(end, Mapping) or not str(end.get("article") or "").strip():
             continue
@@ -3452,7 +3462,7 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
             if key == "applicator" and value_b and value_b != value_a:
                 fields[key] = f"{value_a}/{value_b}"
             elif key != "applicator" and (value_a or value_b) and value_b != value_a:
-                fields[key] = f"{value_a or NOT_SET} (А) / {value_b or NOT_SET} (В)"
+                fields[key] = f"{value_a or NOT_SET} (А) / {value_b or NOT_SET} ({_end_b()})"
     crimp_ends = _crimp_ends(op, fields, wires)
     if crimp_ends:
         fields["crimpEnds"] = crimp_ends
@@ -3768,7 +3778,7 @@ def _hfm_braid_line(op: Mapping[str, Any], config: Mapping[str, Any]) -> str:
              and str((_coax(config).get(f"side{side}") or {}).get("kind") or "") == "hfm"]
     if not sides:
         return ""
-    names = " и ".join("А" if side == "A" else "В" for side in sides)
+    names = " и ".join("А" if side == "A" else _end_b() for side in sides)
     return f"HFM, {'стороны' if len(sides) > 1 else 'сторона'} {names}: длина прямой оплётки до отворота — не задано"
 
 
@@ -3817,7 +3827,7 @@ def _resolve_card(
                 text = text.replace("по КД", "по размерам сторон в этой карте")
         strip_sides = fields.get("coaxStripSides")
         if isinstance(strip_sides, list) and len(strip_sides) == 1:
-            side = "А" if strip_sides[0] == "A" else "В"
+            side = "А" if strip_sides[0] == "A" else _end_b()
             text = text.replace("С ДВУХ СТОРОН", f"ТОЛЬКО СО СТОРОНЫ {side}")
             text = text.replace("для сторон А и Б", f"для стороны {side}")
             text = text.replace("на обоих концах", f"на стороне {side}")
@@ -3955,7 +3965,7 @@ def _card_title(card: OperationCardTemplate, op: Mapping[str, Any]) -> str:
     """The ETK title of an operation's card: the template's title; a code that was an (A)/(B) pair keeps the side
     mark, now from the operation («(А)» / «(В)»), so stage names of other codes stay as they were."""
     sided = card.code in FORMER_PAIR_CODES and op.get("side") in ("A", "B")
-    return card.title + (f" ({_side_label(op)})" if sided else "")
+    return end_title(card.title + (f" ({_side_label(op)})" if sided else ""))
 
 
 def _card_warning(op: Mapping[str, Any], position: int, code: str) -> str:
@@ -4076,9 +4086,11 @@ def _calculated_norm_warning(position: int, code: str, terminal: str, rows: Sequ
 def _typed_connector(op: Mapping[str, Any], fallback: object) -> str:
     """The connector part of the ETK operation key: the sheet suffix, else the side, else `fallback`. An operation of a
     «Сложная сборка» ПФ (generator, 16.10: put the tubes on a branch, twist it, splice a group) names it (`branch`:
-    «А1 «5»», «С1, С2») — four branch put-ons are told apart by it, not by their position."""
+    «А1 «5»», «С1, С2») — four branch put-ons are told apart by it, not by their position. A key, not display text: it
+    keeps the old end letter «В» in a card with `endLetters` too (stored edits and links find their operation by it)."""
     branch = str(op.get("branch") or "").strip()
-    suffix = " ".join(part for part in (_suffix(op), branch) if part)
+    with end_letters(""):
+        suffix = " ".join(part for part in (_suffix(op), branch) if part)
     return suffix or str(op.get("side") or fallback)
 
 
@@ -4121,7 +4133,7 @@ def _coax_recipe_steps(op: Mapping[str, Any], config: Mapping[str, Any]) -> list
         # tolerance's (`_hfm_braid_line`), not a step.
         for side in op["stripSides"]:
             end = coax.get(f"side{side}") or {}
-            label = "А" if side == "A" else "В"
+            label = "А" if side == "A" else _end_b()
             sizes = _coax_strip_sizes(config, side)
             program = _coax_strip_program(sizes, str(end.get("kind") or "")) if coax.get("fakraCutStrip") else {}
             known = bool(program.get("boundaries")) if program else any(sizes.get(key) for key in ("l1", "l2", "l3"))
@@ -4137,7 +4149,7 @@ def _coax_recipe_steps(op: Mapping[str, Any], config: Mapping[str, Any]) -> list
     for mark in _list(op.get("marks")):
         if not isinstance(mark, Mapping):
             continue
-        place = "середина кабеля" if mark.get("place") == "middle" else "от разъёма " + ("А" if mark.get("place") == "A" else "В")
+        place = "середина кабеля" if mark.get("place") == "middle" else "от разъёма " + ("А" if mark.get("place") == "A" else _end_b())
         label = ("по листу надписей задания" if _MARK_SERIAL_TOKEN.search(str(mark.get("text") or ""))
                  else f"«{mark.get('text', '')}»")
         if op.get("type") == "coaxCutTut":
@@ -4166,6 +4178,13 @@ def _coax_recipe_steps(op: Mapping[str, Any], config: Mapping[str, Any]) -> list
 # Without the flag nothing changes (other projects keep their cards).
 SHORT_CARDS = "shortCards"
 _SIDE_RU = {"A": "А", "B": "В"}
+
+
+def _side_ru(side: str) -> str:
+    """«А» / «В» of a side key «A» / «B» — the second end «Б» in a card with `endLetters` «АБ»."""
+    return _end_b() if side == "B" else _SIDE_RU[side]
+
+
 _STO_MARKING = "СТО ФРАК-001-2026, раздел 4.6"
 _JOINT_OVERLAP = ("нахлёст — по чертежу; если значения нет в карте, трубка перекрывает оголённые жилы и хвостовик "
                   "(ГОСТ 23592-96, п. 4.4.7)")
@@ -4253,7 +4272,7 @@ def _strip_tolerance(fields: Mapping[str, Any], side: str) -> tuple[str, str]:
     """(tolerance of one stripped side, blocking note or ""). Program boundaries win; legacy L1–L3 without a tolerance
     and missing sizes are said as they are, never «по КД»."""
     sizes = fields.get("coax" if side == "A" else "coaxB")
-    label = _SIDE_RU[side]
+    label = _side_ru(side)
     missing = (f"{label}: размеры не заданы",
                f"Сторона {label}: размеры разделки не заданы — согласовать с технологом до запуска.")
     if not isinstance(sizes, Mapping):
@@ -4277,7 +4296,7 @@ def _short_cut(op: Mapping[str, Any], config: Mapping[str, Any], fields: Mapping
     coax = _coax(config)
     sides = [side for side in _list(op.get("stripSides")) if side in _SIDE_RU]
     cut = re.sub(r"\s*мм$", "", str(fields.get("lengthKd") or "")).strip()
-    names = " и ".join(_SIDE_RU[side] for side in sides)
+    names = " и ".join(_side_ru(side) for side in sides)
     strip = f" и разделку {'стороны' if len(sides) == 1 else 'сторон'} {names} по эскизу операции" if sides else ""
     cable = str(coax.get("cableArt") or coax.get("cableName") or "").strip()
     # Пакет ЭТК 04.12 (item 5): set-up nominals (Lрез, L, припуски, допуск изделия) have one owner — the operation header
@@ -4292,9 +4311,9 @@ def _short_cut(op: Mapping[str, Any], config: Mapping[str, Any], fields: Mapping
         tolerances.append(tolerance)
         kind = str((coax.get(f"side{side}") or {}).get("kind") or "")
         if kind == "hfm":
-            hfm_sides.append(_SIDE_RU[side])
+            hfm_sides.append(_side_ru(side))
         elif kind == "bulkhead":
-            note = (f"Сторона {_SIDE_RU[side]} (Amphenol): 1,0 мм — участок открытого диэлектрика; фольгу сохранить "
+            note = (f"Сторона {_side_ru(side)} (Amphenol): 1,0 мм — участок открытого диэлектрика; фольгу сохранить "
                     "внутри корпуса, оплётку — снаружи насечки. ТТК, гильзу и изолирующий диск надеть следующей операцией.")
         if note:
             steps.append(_step("Операция", note))
@@ -4353,7 +4372,7 @@ def _mark_places(marks: Sequence[Mapping[str, Any]]) -> str:
     """Where the marks go, without their texts (they are in «Места установки меток»): «среднюю — на середину кабеля;
     концевые — у разъёмов А и В, не ближе 100 мм от разъёма»."""
     parts = ["среднюю — на середину кабеля"] if any(mark.get("place") == "middle" for mark in marks) else []
-    ends = [_SIDE_RU[side] for side in ("A", "B") if any(mark.get("place") == side for mark in marks)]
+    ends = [_side_ru(side) for side in ("A", "B") if any(mark.get("place") == side for mark in marks)]
     if ends:
         many = len(ends) > 1
         parts.append(f"{'концевые' if many else 'концевую'} — у {'разъёмов' if many else 'разъёма'} {' и '.join(ends)}, "
@@ -4561,7 +4580,7 @@ def _short_vswr(config: Mapping[str, Any], fields: Mapping[str, Any]) -> list[di
     return [
         _step("Операция", f"Прогреть векторный анализатор цепей {VSWR_WARMUP}, задать полосу {band_text} и выполнить "
                           f"полную двухпортовую калибровку на концах обоих измерительных кабелей; метод — по {VSWR_METHOD}."),
-        _step("Операция", "Подключить сторону А к порту 1, " + ("сторону В" if has_b else "второй конец")
+        _step("Операция", "Подключить сторону А к порту 1, " + (f"сторону {_end_b()}" if has_b else "второй конец")
               + " — к порту 2; резьбовые разъёмы затянуть динамометрическим ключом, защёлкивающиеся — до фиксации. "
               "Однопортовый замер с нагрузкой 50 Ом — только если сборку нельзя подключить двумя концами, с согласования "
               "ОТК.", vswr_torque(config)),
@@ -4760,7 +4779,7 @@ def _ends_text(values: Mapping[str, str]) -> str:
     known = {end: value for end, value in values.items() if value}
     if len(set(known.values())) <= 1:
         return next(iter(known.values()), "")
-    return ", ".join(f"{_SIDE_RU[end]} {value}" for end, value in known.items())
+    return ", ".join(f"{_side_ru(end)} {value}" for end, value in known.items())
 
 
 _TUBE_ROW = re.compile(r"(?<![\w-])(?:ТУТ|ТТК)|термоуса[жд]", re.IGNORECASE)
@@ -4999,7 +5018,12 @@ def _list(value: object) -> list[Any]:
 
 def _chain_results(config: Mapping[str, Any]) -> list[str]:
     """The product name every generator operation hands on, replaying build_etk's previous_result chain (along the
-    generator's own ПФ scheme when it drew one)."""
+    generator's own ПФ scheme when it drew one) — with the end letters of the config, also when read outside a build."""
+    with end_letters(end_letters_of(config)):
+        return _replayed_results(config)
+
+
+def _replayed_results(config: Mapping[str, Any]) -> list[str]:
     if config.get("mode") == "rework":
         return [link.result for link in _generator_chain(_list(config.get("ops")), config, [])]
     scheme = _scheme_chain([op for op in _list(config.get("ops")) if isinstance(op, Mapping)], config)
@@ -5146,9 +5170,11 @@ def generator_tab(config: Mapping[str, Any] | None) -> str:
     return "inter"
 
 
-def _generated_split(ops: Sequence[RouteOp], final_name: str, current: Route | None = None) -> Route | None:
+def _generated_split(ops: Sequence[RouteOp], final_name: str, current: Route | None = None, *,
+                     config: Mapping[str, Any] | None = None) -> Route | None:
+    """The generator's ПФ split; its ПФ names call the second end as the card's `endLetters` say (`config`)."""
     try:
-        return generator_split(ops, final_name, current)
+        return generator_split(ops, final_name, current, end_b="Б" if end_letters_of(config) else "В")
     except (RouteError, KeyError, ValueError):
         return None
 
@@ -5190,7 +5216,7 @@ def _route(
     # A generator tab cuts its ETK into ПФ by itself (owner 13.10, «Сложная сборка» since 16.10) — only a config that
     # says its tab, so a rebuild of an old config keeps its scheme until the generator builds it anew.
     if route is None and strict and (drawn_generated or str(config.get("tab") or "").strip() in SPLIT_TABS):
-        route = _generated_split(ops, final_name)
+        route = _generated_split(ops, final_name, config=config)
         if failed is not None and warnings is not None:
             warnings.append(f"{failed} — схема генератора не подошла к операциям ЭТК, "
                             + ("ПФ разбиты по правилу генератора" if route else "ПФ — по операции"))
@@ -5244,7 +5270,7 @@ def propose_route(document: Mapping[str, Any] | None) -> dict[str, Any] | None:
             route = None
     if route is None:
         rule = "generator"
-        route = _generated_split(ops, final_name, current) or derive_route(ops, final_name)
+        route = _generated_split(ops, final_name, current, config=config) or derive_route(ops, final_name)
     # A scheme still «one ПФ per operation» (`derived`) is not cut into ПФ even when the split comes out the same
     # (cut, crimp A, side A, crimp B, side B — a ПФ per operation): the proposal names the ПФ and launches by them.
     return {
@@ -6032,6 +6058,13 @@ def _generator_chain(
 
 
 def fill_generator_chain(document: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """`_filled_chain` with the end letters of the card's `build_config` (it runs on read, outside a build)."""
+    config = document.get("build_config") if isinstance(document, Mapping) else None
+    with end_letters(end_letters_of(config if isinstance(config, Mapping) else None)):
+        return _filled_chain(document)
+
+
+def _filled_chain(document: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
     """A stored generator ETK whose operations lack the semi-finished chain — coax ETKs built before 15.10 had no
     «Результат», no input from the previous operation and no sketch data (владелец: «нет результата в ТК КБ1») — gets
     them replayed from its own `build_config` on read, so the issued card needs no new revision. Only what is missing
@@ -6117,7 +6150,7 @@ def _rework_config(config: Mapping[str, Any], cards: Sequence[OperationCardTempl
     expected = [("cutWire", "reworkCut", "", "Резка давальческого изделия")]
     if treatment != "none":
         for side in sides:
-            letter = "А" if side == "A" else "В"
+            letter = "А" if side == "A" else _end_b()
             expected.append(("stripCable", f"reworkStrip{side}", side, f"Зачистка конца {letter}"))
             if treatment == "tin":
                 expected.append(("tin", f"reworkTin{side}", side, f"Лужение конца {letter}"))
@@ -6406,21 +6439,47 @@ def build_etk(
 ) -> dict[str, Any]:
     """Return an immutable document snapshot suitable for ProjectTechcard.rebuild. `operation_library_commit` — only a
     provenance label in `source` (documents built from the SUPPLYMAP library carry its commit); empty — none. The
-    generator screen's warnings (`FORM_WARNINGS_KEY`) are appended to `warnings` after the builder's own."""
-    if FORM_WARNINGS_KEY not in config and WORDING_KEY not in config:
+    generator screen's warnings (`FORM_WARNINGS_KEY`) are appended to `warnings` after the builder's own. A config with
+    `endLetters: "АБ"` (`END_LETTERS_KEY`) is built with the letters А/Б (`_with_end_letters`)."""
+    letters = end_letters_of(config)
+    if FORM_WARNINGS_KEY not in config and WORDING_KEY not in config and not letters:
         return _build_etk(config, cards, operation_library_commit=operation_library_commit,
                           technology_source=technology_source)
     form = _form_warnings(config)
     wording = config.get(WORDING_KEY)
     token = _EDITION.set(wording if isinstance(wording, int) and not isinstance(wording, bool) and wording > 0 else 0)
     try:
-        document = _build_etk({key: value for key, value in config.items() if key not in (FORM_WARNINGS_KEY, WORDING_KEY)}, cards,
-                              operation_library_commit=operation_library_commit, technology_source=technology_source)
+        with end_letters(letters):
+            document = _build_etk({key: value for key, value in config.items() if key not in (FORM_WARNINGS_KEY, WORDING_KEY)}, cards,
+                                  operation_library_commit=operation_library_commit, technology_source=technology_source)
     finally:
         _EDITION.reset(token)
     own = [str(item) for item in document.get("warnings") or []]
+    if letters:
+        _with_end_letters(document, letters, own)
     document["warnings"] = [*own, *(text for text in form if text not in own)]
     return document
+
+
+def end_letter_warning(code: str) -> str:
+    """A template text naming an end in words the closed list of `etk_wording.end_phrases` does not cover."""
+    return f"В тексте шаблона {code or 'без кода'} осталась буква конца «В»"
+
+
+def _with_end_letters(document: dict[str, Any], letters: str, warnings: list[str]) -> None:
+    """A card built with the letters А/Б: the key goes into every operation (the sheets get only an operation), and a
+    template text that may still name the end «В» is said once per template (`end_letter_warning`), never rewritten."""
+    for operation in document.get("operations") or []:
+        if not isinstance(operation, dict):
+            continue
+        operation[END_LETTERS_KEY] = letters
+        card = operation.get("card") if isinstance(operation.get("card"), Mapping) else {}
+        texts = [str(step.get(key) or "") for step in card.get("steps") or [] if isinstance(step, Mapping)
+                 for key in ("text", "tolerance")]
+        if operation.get("template_id") and any(left_end_letter(text) for text in texts):
+            warning = end_letter_warning(str(operation.get("code") or "").strip())
+            if warning not in warnings:
+                warnings.append(warning)
 
 
 def _build_etk(
@@ -6437,7 +6496,7 @@ def _build_etk(
             try:
                 value = Decimal(str(raw).strip().replace(",", "."))
             except (InvalidOperation, ValueError):
-                raise ValueError("Для длины готового изделия задайте L и припуски L+ сторон А и В") from None
+                raise ValueError(f"Для длины готового изделия задайте L и припуски L+ сторон А и {_end_b()}") from None
             if not value.is_finite() or value < 0 or (key == "finishedLength" and value == 0):
                 raise ValueError("Длина L должна быть положительной, припуски L+ — неотрицательными")
             values.append(value)

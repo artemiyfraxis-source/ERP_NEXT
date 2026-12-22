@@ -31,7 +31,7 @@ import re
 from types import ModuleType
 from typing import Any
 
-from . import etk_builder, etk_heat_shrink, etk_live, etk_marking, operation_cards, project_cards
+from . import etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards
 from .domain import pf_split, route as route_domain
 from .etk_builder import NOT_ACCEPTABLE, _route_ops, build_etk
 from .etk_live import VIEW_KEYS, stamp_templates
@@ -48,8 +48,10 @@ ROUTE_NOT_APPLIED = "route_not_applied"
 THERMAL_OVERRIDE = "thermal_override"
 NO_INPUTS_MESSAGE = "нет входных данных для пересборки"
 
-# The modules whose code decides what `build_etk` and `stamp_templates` give.
-_BUILDER_MODULES = (etk_builder, etk_heat_shrink, etk_live, etk_marking, operation_cards, project_cards, pf_split, route_domain)
+# The modules whose code decides what `build_etk` and `stamp_templates` give (`etk_wording` — the step words and the
+# wire-end letters of a card with `endLetters`, 22.12.2026).
+_BUILDER_MODULES = (etk_builder, etk_heat_shrink, etk_live, etk_marking, etk_wording, operation_cards, project_cards, pf_split,
+                    route_domain)
 # The modules outside techcards whose code decides what the build gets (the references enrichment: `techcard_build`, the
 # wire lookup and the section rules — review #1452). They register themselves (`register_builder_modules`): this module
 # may not import them across the module boundary.
@@ -764,7 +766,7 @@ _CONFIG_LABELS = {
     "coax": "коаксиальная сборка", "topology": "схема жгута", "topologyVersion": "версия схемы жгута",
     "strip": "разделка", "rework": "доработка", "mode": "вид сборки", "tab": "вкладка генератора",
     "manual": "ручная сборка", "wrap": "оплётка и обмотка", "twist": "свивка", "tin": "лужение",
-    "route": "схема ПФ", "genRules": "правила генератора",
+    "route": "схема ПФ", "genRules": "правила генератора", "endLetters": "буквы концов",
 }
 _TOP_LABELS = {"operations": "операции", "route": "схема ПФ", "coaxVswrNorm": "норма КСВН сборки",
                "otk_control": "контроль ОТК"}
