@@ -171,11 +171,12 @@ async function renderSheet(route?: EtkRoute) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
     new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
   const view = render(<EtkSheet card={techcard(route)} principal={principal} onChange={() => undefined} />);
-  // Журнал ревизий, эскизы и выпуски комплекта ТД — по именам, не по числу вызовов: «стандартные фигуры» и архив операций
-  // листа читаются один раз на модуль (кэш), так что первый же тест файла видит ещё два запроса (5 вместо 3).
+  // Ровно три запроса листа: журнал ревизий, эскизы и выпуски комплекта ТД. «Стандартные фигуры» и архив операций не в
+  // счёт: они читаются один раз на модуль (кэш), поэтому их видит только первый тест файла.
   await waitFor(() => {
-    const asked = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
-    for (const path of ["/revisions", "/sketches", "/td-kit"]) expect(asked.some((url) => url.endsWith(path)), path).toBe(true);
+    const asked = vi.mocked(fetch).mock.calls.map(([input]) => String(input))
+      .filter((url) => url !== "/api/techcards/std-figures" && url !== "/api/techcards/operations/archived");
+    expect(asked.sort()).toEqual(["revisions", "sketches", "td-kit"].map((name) => `/api/techcards/projects/t/${name}`));
   });
   // Схема — на вкладке «Схема ПФ», операция — на «Операции»: лист остаётся на операциях, схему берёт diagramOf().
   if (route) {

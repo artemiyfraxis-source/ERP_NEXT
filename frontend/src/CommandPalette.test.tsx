@@ -32,7 +32,8 @@ function press(init: KeyboardEventInit, target: EventTarget = document.body) {
 }
 
 beforeEach(() => { window.history.replaceState({}, "", "/?section=cabinet"); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+// jsdom has no `scrollIntoView`: the scroll tests put a stub on the prototype, removed here even when a test fails.
+afterEach(() => { cleanup(); vi.restoreAllMocks(); delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView; });
 
 async function mount(principal: Principal) {
   render(<CommandPalette principal={principal} />);
@@ -362,7 +363,6 @@ it("the arrow keeps the active row in view; the mouse does not scroll", async ()
   fireEvent.mouseMove(screen.getByText("Лот 7"));
   expect(screen.getByText("Лот 7").closest("[role=option]")).toHaveAttribute("aria-selected", "true");
   expect(scroll).not.toHaveBeenCalled();
-  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
 });
 
 it("an arrow pressed the moment the answer is drawn scrolls to the row it picked, not to the first one", async () => {
@@ -385,7 +385,6 @@ it("an arrow pressed the moment the answer is drawn scrolls to the row it picked
   await waitFor(() => expect(input.getAttribute("aria-activedescendant")).toBe("palette-r1"));
   await waitFor(() => expect(scroll).toHaveBeenCalled());
   expect(scroll.mock.instances.map((row) => (row as HTMLElement).id)).toEqual(["palette-r1"]);
-  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
 });
 
 it("the second «Закупка» is the one scrolled to and named by aria-activedescendant", async () => {
@@ -398,7 +397,6 @@ it("the second «Закупка» is the one scrolled to and named by aria-activ
   for (let step = 0; step < second; step++) fireEvent.keyDown(input, { key: "ArrowDown" });
   await waitFor(() => expect(input.getAttribute("aria-activedescendant")).toBe(ids[second]));
   expect((scroll.mock.instances.at(-1) as HTMLElement).id).toBe(ids[second]);
-  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
 });
 
 it("«crk» typed for «скл» finds «Склад» though part numbers match it as typed", async () => {
