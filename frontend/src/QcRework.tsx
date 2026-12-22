@@ -4,8 +4,7 @@ import { boxTitle } from "./BoxLabel";
 import { formatMoment } from "./format";
 import { parseServerTime } from "./serverTime";
 import { PageWindow } from "./PageWindow";
-import { boxUseAsIsRefusal } from "./QcRejectWindow";
-import { qualityApi, type QcBoxRework, type QcDisposition, type QcPieceState, type QcProject, type QcRejectionPiece, type QcRejectionPieces, type QcRejectionRow } from "./qualityApi";
+import { qualityApi, type QcBoxRework, type QcDisposition, type QcPieceState, type QcProject, type QcProjectKb, type QcRejectionPiece, type QcRejectionPieces, type QcRejectionRow } from "./qualityApi";
 import "./qcDecision.css";
 
 /* «Доработка» доски ОТК (план «ОТК: возврат доработки по коробке», шаг T3, 22.12.2026): брак коробки после решения —
@@ -54,9 +53,15 @@ export interface ReworkRow {
   kb: string;
   /** КБ принимается коробкой (партией) — сдать после доработки можно; false — по изделиям; null — КБ нет на доске. */
   batch: boolean | null;
+  /** Сплошной контроль КБ словами («сплошной — замер каждой штуки»): выборка ОТК не прошла; "" — нет. */
+  fullControl: string;
   /** Есть штуки на доработке или сданные после неё — КБ их должен. */
   open: boolean;
 }
+
+/** Выборка ОТК не прошла (в том числе из-за брака коробки) — контроль сплошной; что это значит для штук КБ, словами. */
+export const fullControlText = (kb: Pick<QcProjectKb, "escalated" | "vswr_mode"> | undefined): string =>
+  !kb?.escalated ? "" : kb.vswr_mode === "none" ? "сплошной — проверка каждой штуки" : "сплошной — замер каждой штуки";
 
 /** Строки вкладки: брак коробки с решением, у которого штуки на доработке или сданы после неё, и решённый за 7 дней
  *  (ошибочное решение можно исправить). Должные — выше, старые — ниже. */
@@ -72,57 +77,38 @@ export function reworkRows(rejections: QcRejectionRow[], projects: QcProject[], 
     // Старый ответ без `task_id`: КБ по номеру коробки — только если такой один на доске («КБ1» есть почти у каждого проекта).
     const byItem = row.task_id ? [] : kbs.filter((entry) => entry.kb.item === row.item);
     const found = row.task_id ? kbs.find((entry) => entry.kb.task_id === row.task_id) : byItem.length === 1 ? byItem[0] : undefined;
-    rows.push({ row, counts, open, project: row.project ?? found?.project.project ?? "", kb: kbOf(row.item_index || row.item),
+    rows.push({ row, counts, open, project: row.project ?? found?.project.project ?? "", kb: kbOf(row.item_index || row.item), fullControl: fullControlText(found?.kb),
       batch: row.by_items !== undefined ? !row.by_items : found ? found.kb.batch : null });
   }
   return rows.sort((left, right) => Number(right.open) - Number(left.open)
     || (right.row.decision?.decided_at ?? "").localeCompare(left.row.decision?.decided_at ?? ""));
 }
 
-export interface ReplaceOption { disposition: QcDisposition; refusal: string; hint: string }
+export interface ReplaceOption { disposition: QcDisposition; hint: string }
 
-const DISPOSITIONS: QcDisposition[] = ["Доработка", "Списание", "Использовать как есть"];
-
-/** Направления «Исправить решение» — правило сервера (`qc_pieces._affected`): из «Доработки» в «Списание» — пока есть
- *  штуки на доработке; остальные направления — пока ни одна штука не ушла дальше; допуск «как есть» шага T2 — никогда.
- *  «Использовать как есть» — ещё и с кодом дефекта СТО. `refusal` — почему нельзя, словами; "" — можно. */
+/** Куда можно «Исправить решение» — ровно команды таблицы T2 (`docs/architecture/production.md`, «решение × состояние
+ *  штуки»): из «Доработки» в «Списание» — пока есть штуки на доработке; остальное — пока ВСЕ штуки в одном состоянии.
+ *  Почему нельзя иначе, экран не сочиняет: отказ (класс дефекта, замер после доработки) говорит сервер. */
 export function replaceOptions(entry: ReworkRow): ReplaceOption[] {
   const before = entry.row.decision?.disposition;
   if (!before || entry.row.by_items) return [];
   const counts = entry.counts;
   const all = total(counts);
-  const sto = boxUseAsIsRefusal(entry.row.defect_character, entry.row.defect_description);
-  const concede = (pieces: number) => `${pieces} шт принимаются новой коробкой; паспорта — после обычных проверок ОТК (класс дефекта, `
-    + "годный замер КСВН). Проверка не пройдёт — решение не изменится";
-  return DISPOSITIONS.filter((value) => value !== before).map((disposition) => {
-    let refusal = "";
-    let hint = "";
-    if (before === "Доработка") {
-      const moved = all - counts.rework;
-      if (disposition === "Списание") {
-        refusal = counts.rework ? "" : "Нельзя: на доработке штук нет — сданные после доработки решает ОТК приёмкой их коробки";
-        hint = `${counts.rework} шт на доработке будут списаны`
-          + (counts.rechecking ? `; ${counts.rechecking} шт, сданные после доработки, решит ОТК приёмкой их коробки` : "");
-      } else {
-        refusal = moved ? `Нельзя: ${moved} шт уже не на доработке — «как есть» можно, только пока все штуки на доработке`
-          : !counts.rework ? "Нельзя: на доработке штук нет" : sto;
-        hint = concede(counts.rework);
-      }
-    } else if (before === "Списание") {
-      refusal = !all ? "Нельзя: штук брака в журнале нет"
-        : counts.scrapped !== all ? `Нельзя: не все штуки в списании (${all - counts.scrapped} шт уже нет)`
-          : disposition === "Использовать как есть" ? sto : "";
-      hint = disposition === "Доработка"
-        ? `${counts.scrapped} шт вернутся монтажнику «На доработке»; КБ не готов, пока их не примут после доработки или не спишут`
-        : concede(counts.scrapped);
-    } else {
-      // «Как есть» до шага T2 только записывался (штуки «Брак» в коробке) — исправляется; допуск T2 принят коробкой — нет.
-      refusal = counts.conceded ? "Нельзя: допуск «как есть» уже принят ОТК новой коробкой — паспорта поставлены в печать"
-        : counts.use_as_is !== all || !all ? "Нельзя: часть штук уже ушла дальше" : "";
-      hint = disposition === "Доработка" ? `${counts.use_as_is} шт вернутся монтажнику «На доработке»` : `${counts.use_as_is} шт будут списаны`;
-    }
-    return { disposition, refusal, hint };
-  });
+  const concede = (pieces: number): ReplaceOption => ({ disposition: "Использовать как есть",
+    hint: `${pieces} шт принимаются новой коробкой; паспорта — после обычных проверок ОТК. Проверка не пройдёт — решение не изменится` });
+  const rework = (pieces: number): ReplaceOption => ({ disposition: "Доработка",
+    hint: `${pieces} шт вернутся монтажнику «На доработке»; КБ не готов, пока их не примут после доработки или не спишут` });
+  const options: ReplaceOption[] = [];
+  if (before === "Доработка" && counts.rework) {
+    options.push({ disposition: "Списание", hint: `${counts.rework} шт на доработке будут списаны`
+      + (counts.rechecking ? `; ${counts.rechecking} шт, сданные после доработки, решит ОТК приёмкой их коробки` : "") });
+    if (counts.rework === all) options.push(concede(all));
+  } else if (before === "Списание" && all && counts.scrapped === all) {
+    options.push(rework(all), concede(all));
+  } else if (before === "Использовать как есть" && all && counts.use_as_is === all) {   // до шага T2 решение только записывалось
+    options.push(rework(all), { disposition: "Списание", hint: `${all} шт будут списаны` });
+  }
+  return options;
 }
 
 export interface ReworkRights { canHandIn: boolean; canDecide: boolean }
@@ -139,7 +125,7 @@ export function rowActions(entry: ReworkRow, rights: ReworkRights) {
     scrap: rights.canDecide && rework && counts.rework > 0,
     // После «Исправить решение» сдачу сервер уже не отменит: только пока решение «Доработка».
     cancel: rights.canHandIn && rework && counts.rechecking > 0 && waitingBox,
-    replace: rights.canDecide && Boolean(entry.row.version) && replaceOptions(entry).some((option) => !option.refusal),
+    replace: rights.canDecide && Boolean(entry.row.version) && replaceOptions(entry).length > 0,
   };
 }
 
@@ -167,6 +153,8 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
   const [done, setDone] = useState("");
   const rows = rejections ? reworkRows(rejections, projects) : [];
   const rights = { canHandIn, canDecide };
+  const withControl = rows.some((entry) => entry.fullControl);   // колонка — только когда есть что сказать
+  const width = withControl ? 12 : 11;
   // Окно держит свежую строку (после обновления доски), а если строки больше нет — последнюю увиденную.
   const current = opened ? rows.find((entry) => entry.row.id === opened.id) ?? opened.entry : null;
   const open = (kind: Opened["kind"], entry: ReworkRow) => { setDone(""); setOpened({ kind, id: entry.row.id, entry }); };
@@ -179,10 +167,10 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
     <div className="qcb-table qcb-rework"><table aria-label="Доработка брака коробок">
       {/* Штуки — перед своим действием, действие — в колонке своего счёта; «Списать» — у «Списано», не рядом с «Сдать».
           «Решение» — последней: исправляют его редко, а счёт штук на телефоне должен быть виден первым. */}
-      <thead><tr><th>Брак</th><th>Проект</th><th>КБ</th><th className="num nw">Забраковано</th>
+      <thead><tr><th>Брак</th><th>Проект</th><th>КБ</th>{withControl && <th>Контроль</th>}<th className="num nw">Забраковано</th>
         <th>{PIECE_WORDS.rework}</th><th>{PIECE_WORDS.rechecking}</th><th className="num">{PIECE_WORDS.accepted}</th>
         <th className="num">{PIECE_WORDS.rejected_again}</th><th className="num">{PIECE_WORDS.conceded}</th><th>{PIECE_WORDS.scrapped}</th><th>Решение</th></tr></thead>
-      <tbody>{rejections === null ? <tr className="qcb-empty"><td colSpan={11}>Загрузка…</td></tr>
+      <tbody>{rejections === null ? <tr className="qcb-empty"><td colSpan={width}>Загрузка…</td></tr>
         : rows.length ? rows.map((entry) => {
           const { row, counts } = entry;
           const can = rowActions(entry, rights);
@@ -192,6 +180,7 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
             <td className="key tabular">{number}</td>
             <td>{entry.project || "—"}</td>
             <td>{entry.kb || "—"}</td>
+            {withControl && <td className="control">{entry.fullControl ? <span className="tone-warn">{entry.fullControl}</span> : <span className="qcb-zero">—</span>}</td>}
             <td className="num tabular">{row.rejected}</td>
             <td title={entry.batch === false && counts.rework && !row.by_items ? "КБ принимается по изделиям — сдать по коробке нельзя: исправьте решение или спишите остаток" : undefined}>
               <PieceCell value={counts.rework} tone="tone-warn">
@@ -205,12 +194,12 @@ export function QcReworkTab({ rejections, projects, error, canHandIn, canDecide,
             <td className="num"><Count value={counts.rejected_again} tone="tone-danger" /></td>
             <td className="num"><Count value={counts.conceded} tone="tone-ok" /></td>
             <td><PieceCell value={counts.scrapped + counts.use_as_is} tone="tone-danger">
-              {can.scrap && <button type="button" className="secondary danger small" aria-haspopup="dialog" title="Списать остаток доработки" onClick={stop(() => open("scrap", entry))}>Списать остаток…</button>}
+              {can.scrap && <button type="button" className="secondary small" aria-haspopup="dialog" title="Списать остаток доработки" onClick={stop(() => open("scrap", entry))}>Списать остаток…</button>}
             </PieceCell></td>
             <td className="decision"><span className="in">{row.decision?.disposition}
               {can.replace && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={stop(() => open("replace", entry))}>Исправить…</button>}</span></td>
           </tr>;
-        }) : <tr className="qcb-empty"><td colSpan={11}><b>Доработки по браку коробок нет</b>
+        }) : <tr className="qcb-empty"><td colSpan={width}><b>Доработки по браку коробок нет</b>
           Здесь будут штуки, которые ОТК забраковал коробкой и отправил «На доработку», пока их не примут или не спишут.</td></tr>}</tbody>
     </table></div>
     {opened && current && <ReworkWindow kind={opened.kind} entry={current} close={() => setOpened(null)} finish={finish} refreshed={onChanged} />}
@@ -245,7 +234,7 @@ export function reworkRowOfCard(entry: QcBoxRework): ReworkRow {
     item_index: entry.item_index, by_items: entry.by_items, rework_boxes: entry.rework_boxes,
   };
   const counts = pieceCounts(row);
-  return { row, counts, project: entry.project ?? "", kb: kbOf(entry.item_index ?? ""), batch: null, open: counts.rework + counts.rechecking > 0 };
+  return { row, counts, project: entry.project ?? "", kb: kbOf(entry.item_index ?? ""), batch: null, fullControl: "", open: counts.rework + counts.rechecking > 0 };
 }
 
 /** Окно действия по браку коробки — одно и то же на доске ОТК и в «Моих заданиях»; внутри другого окна встаёт на его место. */
@@ -431,7 +420,7 @@ function ScrapWindow({ entry, pieces, loadError, busy, error, close, run }: Wind
       <label>Почему списывается<input name="scrap-reason" autoComplete="off" value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} /></label>
       <div className="form-actions">
         <button type="button" className="secondary small" disabled={busy} onClick={close}>Отмена</button>
-        <button type="submit" className="primary small danger" disabled={busy || !count || !reason.trim()}>{busy ? "Списываю…" : count ? `Списать ${count} шт` : "Списать"}</button>
+        <button type="submit" className="secondary small" disabled={busy || !count || !reason.trim()}>{busy ? "Списываю…" : count ? `Списать ${count} шт` : "Списать"}</button>
       </div>
     </form>
   </PageWindow>;
@@ -444,7 +433,7 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
   const decision = entry.row.decision;
   const counts = entry.counts;
   const parts = STATES.filter((state) => counts[state]).map((state) => `${PIECE_WORDS[state][0].toLocaleLowerCase("ru")}${PIECE_WORDS[state].slice(1)} ${counts[state]}`);
-  const ready = Boolean(choice && act.trim() && !options.find((option) => option.disposition === choice)?.refusal);
+  const ready = Boolean(choice && act.trim() && options.some((option) => option.disposition === choice));
   const title = "Исправить решение";
   return <PageWindow label={`${title} ${label(entry)}`} size="m" close={close} replace>
     <form className="panel qc-reject qcr-window" onSubmit={(event) => {
@@ -465,8 +454,8 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
         <legend>Новое решение</legend>
         {options.map((option) => <div key={option.disposition} className="qcd-option">
           <label className="qcd-choice"><input type="radio" name="replace-disposition" value={option.disposition} checked={choice === option.disposition}
-            disabled={busy || Boolean(option.refusal)} onChange={() => setChoice(option.disposition)} /><b>{option.disposition}</b></label>
-          <small className={option.refusal ? "tone-danger qcd-hint" : "muted qcd-hint"}>{option.refusal || option.hint}</small>
+            disabled={busy} onChange={() => setChoice(option.disposition)} /><b>{option.disposition}</b></label>
+          <small className="muted qcd-hint">{option.hint}</small>
         </div>)}
       </fieldset>
       <label>Акт / основание<input name="replace-act" autoComplete="off" aria-label={`Акт для ${label(entry)}`} value={act} disabled={busy} onChange={(event) => setAct(event.target.value)} /></label>

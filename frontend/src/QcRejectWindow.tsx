@@ -39,12 +39,11 @@ export function useAsIsRefusal(group: QcBoardGroup, item?: QcBoardItem): string 
     if (!heavy.length) return "";
     return `Нельзя: ${heavy.slice(0, 3).map((defect) => `${defectLabel(defect)} — ${(defect.class || "класс не указан").toLocaleLowerCase("ru")}`).join("; ")}`;
   }
-  return group.rejection ? boxUseAsIsRefusal(group.rejection.character, group.rejection.description) : "";
+  if (group.rejection && !STO_CODE.test(`${group.rejection.character} ${group.rejection.description}`)) {
+    return "Нельзя: нет кода дефекта СТО";
+  }
+  return "";
 }
-
-/** Брак коробки: «как есть» только с кодом дефекта СТО в тексте брака (класс сервер берёт по коду). */
-export const boxUseAsIsRefusal = (character: string, description: string): string =>
-  STO_CODE.test(`${character} ${description}`) ? "" : "Нельзя: нет кода дефекта СТО";
 
 type PlanDefectRow = { code: string; section: string; designation?: string };
 

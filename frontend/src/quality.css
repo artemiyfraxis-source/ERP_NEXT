@@ -148,7 +148,8 @@
 .qcb-rework th:not(:first-child), .qcb-rework td:not(:first-child) { padding-left: 16px; }
 .qcb-rework th { white-space: normal; line-height: 1.2; height: 40px; vertical-align: bottom; padding-bottom: 6px; }
 .qcb-rework th.nw { white-space: nowrap; }
-.qcb-rework td.decision { white-space: normal; }
+.qcb-rework td.decision, .qcb-rework td.control { white-space: normal; }
+.qcb-rework td.control { min-width: 120px; max-width: 220px; line-height: 1.3; }
 .qcb-rework td.decision .in { display: inline-flex; align-items: center; gap: 8px; }
 /* «2 шт [действие]»: число и единица — слева, на одном месте во всех строках, действие сразу за ними. */
 .qcr-cell { display: inline-flex; align-items: center; gap: 12px; }
@@ -184,8 +185,6 @@
 .qcr-fact { color: var(--muted-foreground); }
 .qcr-fact b { color: var(--foreground); }
 .qcr-state { font-weight: 600; }
-/* `button.primary.danger` перекрывает общий вид отключённой кнопки: «Списать 2 шт» без причины не должна выглядеть нажимаемой. */
-.qc-reject button.primary.danger:disabled { border-color: transparent; color: var(--disabled-fg); background: var(--disabled-bg); }
 .qcr-window > .manual-stock-head { gap: 8px 12px; }
 .qcr-window > .manual-stock-head .qc-window-head { margin-left: auto; text-align: right; }
 /* Телефон: в шапке окна название и «×» в первой строке, проект и коробка — под ними; строка коробки — карточка, её кнопка во всю ширину. */
@@ -522,6 +521,9 @@
 .qcwp-table table { width: 100%; }
 /* Коробки после доработки у КБ по изделиям — над таблицей изделий, той же таблицей коробок. */
 .qcwp-after { flex: none; max-height: 40%; overflow: auto; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+/* Изделия брака коробки: состояние — словами сервера («ждёт ОТК в коробке …»), длиннее обычной плашки. */
+.qcp-serials.with-box col.c-state { width: 236px !important; }
+.qcp-serials.with-box td .qcb-tag { white-space: normal; border-radius: 8px; }
 .qcwp-after table.qcp-boxes { width: 520px; min-width: 0; max-width: 100%; }   /* число — рядом со своей коробкой и на 27" */
 .qcwp-after h3 { margin: 0; padding: 8px 12px; font-size: 13px; font-weight: 600; background: var(--warn-soft); }
 .qcwp-after tr[aria-selected="true"] > td { background: var(--sheet-selected) !important; }

@@ -132,25 +132,54 @@ it("offers each action only to who may do it and only in the state the server ac
   expect(within(cell("Брак Б-0047", 10)).queryByRole("button", { name: "Исправить…" })).toBeNull();
 });
 
-it("allows only the correction directions the server allows, with the reason for the others", () => {
-  const options = (value: QcRejectionRow) => Object.fromEntries(replaceOptions(entryOf(value)).map((option) => [option.disposition, option.refusal]));
-  // Доработка: одна на доработке, одна сдана — «Списание» можно, «как есть» нельзя.
-  expect(options(row())).toEqual({ "Списание": "", "Использовать как есть": "Нельзя: 1 шт уже не на доработке — «как есть» можно, только пока все штуки на доработке" });
+it("offers only the corrections the T2 table allows and composes no refusal of its own", () => {
+  const options = (value: QcRejectionRow) => replaceOptions(entryOf(value)).map((option) => option.disposition);
+  expect(options(row())).toEqual(["Списание"]);   // одна уже сдана — «как есть» только пока все на доработке
   expect(replaceOptions(entryOf(row()))[0].hint).toBe("1 шт на доработке будут списаны; 1 шт, сданные после доработки, решит ОТК приёмкой их коробки");
-  // Все на доработке, код СТО в тексте — оба направления.
-  expect(options(row({ pieces: { ...ZERO, rework: 2 } }))).toEqual({ "Списание": "", "Использовать как есть": "" });
-  // Без кода дефекта СТО «как есть» нельзя (правило сервера `box_use_as_is_refusal`).
-  expect(options(row({ pieces: { ...ZERO, rework: 2 }, defect_character: "Обрыв", defect_description: "у разъёма" }))["Использовать как есть"]).toBe("Нельзя: нет кода дефекта СТО");
-  // Списание: пока все штуки списаны — в «Доработку» и «как есть»; часть ушла — никуда.
+  // Все на доработке — оба направления; код и класс дефекта, замер после доработки проверяет сервер.
+  expect(options(row({ pieces: { ...ZERO, rework: 2 }, defect_character: "Обрыв", defect_description: "у разъёма" }))).toEqual(["Списание", "Использовать как есть"]);
   const scrap = { id: "d", disposition: "Списание" as const, decided_by: "", decided_at: hoursAgo(5), act_reference: "А" };
-  expect(options(row({ decision: scrap, pieces: { ...ZERO, scrapped: 2 } }))).toEqual({ "Доработка": "", "Использовать как есть": "" });
-  expect(options(row({ decision: scrap, pieces: { ...ZERO, scrapped: 1, conceded: 1 } }))["Доработка"]).toBe("Нельзя: не все штуки в списании (1 шт уже нет)");
-  // Допуск «как есть», принятый коробкой, не исправляется.
+  expect(options(row({ decision: scrap, pieces: { ...ZERO, scrapped: 2 } }))).toEqual(["Доработка", "Использовать как есть"]);
+  expect(options(row({ decision: scrap, pieces: { ...ZERO, scrapped: 1, conceded: 1 } }))).toEqual([]);
   const asIs = { ...scrap, disposition: "Использовать как есть" as const };
-  expect(Object.values(options(row({ decision: asIs, pieces: { ...ZERO, conceded: 2 } })))).toEqual([
-    "Нельзя: допуск «как есть» уже принят ОТК новой коробкой — паспорта поставлены в печать",
-    "Нельзя: допуск «как есть» уже принят ОТК новой коробкой — паспорта поставлены в печать"]);
+  expect(options(row({ decision: asIs, pieces: { ...ZERO, conceded: 2 } }))).toEqual([]);
   expect(rowActions(entryOf(row({ decision: asIs, pieces: { ...ZERO, conceded: 2 } })), { canHandIn: true, canDecide: true }).replace).toBe(false);
+});
+
+it("shows the server's refusal of «Использовать как есть» as it comes", async () => {
+  const refusal = "«Использовать как есть» нельзя: у изделий FRX.831К.КБ4.17 нужен новый замер после доработки";
+  serve([pieces([])], { "/api/production/qc/rejections/r47/replace-decision": () => json({ detail: refusal }, 409) });
+  const onChanged = tab([row({ pieces: { ...ZERO, rework: 2 } })]);
+  fireEvent.click(screen.getByRole("button", { name: "Исправить…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Исправить решение Б-0047" });
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Использовать как есть" }));
+  fireEvent.change(within(dialog).getByLabelText("Акт для Б-0047"), { target: { value: "Акт 1" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на «Использовать как есть»" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
+  expect(onChanged).toHaveBeenCalledTimes(1);
+});
+
+it("says in words that the КБ is on full control, in its own column, only when there is one", () => {
+  const escalated = (vswr_mode: "sample" | "none") => project({ kbs: [{ ...project().kbs[0], escalated: true, vswr_mode }] });
+  const shown = (projects: QcProject[]) => {
+    const { unmount } = render(<QcReworkTab rejections={[row()]} projects={projects} error="" canHandIn canDecide onChanged={vi.fn()} />);
+    const header = screen.queryByRole("columnheader", { name: "Контроль" });
+    const text = header ? cell("Брак Б-0047", 3).textContent : null;
+    unmount();
+    return text;
+  };
+  expect(shown([escalated("sample")])).toBe("сплошной — замер каждой штуки");
+  expect(shown([escalated("none")])).toBe("сплошной — проверка каждой штуки");
+  expect(shown([project()])).toBeNull();
+});
+
+it("keeps «Списать остаток» a quiet action: neither red nor primary, on the row and in its window", async () => {
+  serve([pieces([piece(17, "rework")])], {});
+  tab([row()]);
+  const button = screen.getByRole("button", { name: "Списать остаток…" });
+  expect(button.className).toBe("secondary small");
+  fireEvent.click(button);
+  expect((await screen.findByRole("button", { name: "Списать 1 шт" })).className).toBe("secondary small");
 });
 
 it("hands in fewer pieces than are on rework, picked from the list or scanned, with the version from the read", async () => {
@@ -220,7 +249,7 @@ it("cancels a hand-in box by its own version with a reason, only for boxes ОТ�
   expect(await screen.findByText("Сдача коробки 831К.КБ4-03 отменена — 1 шт снова «На доработке» по браку Б-0047")).toBeInTheDocument();
 });
 
-it("corrects the decision with the act and the version, the refused direction disabled with its reason", async () => {
+it("corrects the decision with the act and the version, only the possible direction offered", async () => {
   const calls = serve([pieces([])], {
     "/api/production/qc/rejections/r47/replace-decision": () => json({ decision: { ...row().decision, disposition: "Списание" }, pieces: 1, box: null, version: "v2" }),
   });
@@ -230,7 +259,7 @@ it("corrects the decision with the act and the version, the refused direction di
   expect(within(dialog).getByText(/Сейчас:/)).toHaveTextContent("Сейчас: Доработка · акт ОТК-15/12 · Петров И.");
   expect(within(dialog).getByText(/^Забраковано/)).toHaveTextContent("Забраковано 2 шт: на доработке 1 · сдано после доработки — ждёт ОТК 1");
   expect(within(dialog).queryByRole("radio", { name: "Доработка" })).toBeNull();
-  expect(within(dialog).getByRole("radio", { name: "Использовать как есть" })).toBeDisabled();
+  expect(within(dialog).queryByRole("radio", { name: "Использовать как есть" })).toBeNull();   // одна уже сдана — сервер не даст
   fireEvent.click(within(dialog).getByRole("radio", { name: "Списание" }));
   expect(within(dialog).getByRole("button", { name: "Исправить на «Списание»" })).toBeDisabled();   // акт обязателен
   fireEvent.change(within(dialog).getByLabelText("Акт для Б-0047"), { target: { value: " Акт ОТК-17/12 " } });
@@ -345,7 +374,7 @@ it("offers on each row exactly the commands the decision × piece-state table al
     const { unmount } = render(<QcReworkTab rejections={[value]} projects={[project()]} error="" canHandIn canDecide onChanged={vi.fn()} />);
     const shown = screen.queryByRole("row", { name: `Брак ${title}` });
     expect({ title, buttons: shown ? within(shown).queryAllByRole("button").map((node) => node.textContent) : [] }).toEqual({ title, buttons });
-    expect({ title, directions: replaceOptions(entryOf(value)).filter((option) => !option.refusal).map((option) => option.disposition) })
+    expect({ title, directions: replaceOptions(entryOf(value)).map((option) => option.disposition) })
       .toEqual({ title, directions });
     unmount();
   }

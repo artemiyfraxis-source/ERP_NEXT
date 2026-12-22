@@ -265,6 +265,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   // «Без проверки», но ЭТК велит мерить КСВН этого изделия (координатор 03.12.2026): без замера партию не принять.
   const needsVswr = Boolean(item && item.otk_control?.mode === "none" && item.vswr_missing);
   const accepted = item?.state === "accepted";
+  const staleMeasure = Boolean(card && !accepted && item?.vswr_gap && !card.vswr && card.measurements.length > 0);
   const vswrCheck = card?.checks.find((check) => check.kind === "vswr");
   const tableChecks = card?.checks.filter((check) => check.kind !== "vswr" && check.kind !== "passport") ?? [];
   // Паспорт принятого изделия: в блоке ВАЦ (изделие с замером КСВН), иначе — в подвале.
@@ -367,7 +368,9 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
         {!canQuality && <p className="qci-readonly" role="note">только просмотр{seesQuality && <> · <a className="link-button" href={`?section=quality&item=${serialId}`}>Открыть в ОТК</a></>}</p>}
         {item.auto_accept_note && !accepted && <p className="warning-inline" role="status">{item.auto_accept_note}</p>}
         {item.etk_unread ? <p className="warning-inline" role="status">{item.etk_unread}</p>
-          : accepted && item.vswr_gap && <p className="warning-inline" role="status">Паспорта нет: {item.vswr_gap}</p>}
+          : accepted ? item.vswr_gap && <p className="warning-inline" role="status">Паспорта нет: {item.vswr_gap}</p>
+          // Мерили, но до доработки: замер не в счёт — говорим и до приёмки (просто не мерянному об этом скажет плитка КСВН).
+          : staleMeasure && <p className="warning-inline" role="status">КСВН: {item.vswr_gap}</p>}
         {error && <div className="error-banner" role="alert">{error}</div>}
         {notice && <div className="success-banner" role="status">{notice}</div>}
         {item.blocked && !shippedRow && <p className="warning-inline" role="status">{item.blocked}</p>}
@@ -379,7 +382,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
             : item.otk_control?.mode === "none" ? "Проверка не требуется — партию принимает кнопка «Принять партию без проверки» в карточке задания."
               : `Контроль ОТК: ${item.otk_control?.text}. Изделие примет кнопка «Принять по выборке» в карточке задания, когда образец годен.`}</span>
         </div>}
-        {!outside && vswrCheck && <MeasureStrip card={card} check={vswrCheck} accepted={accepted} editable={editable} busy={busy} onMeasure={onMeasure}
+        {!outside && vswrCheck && <MeasureStrip card={card} check={vswrCheck} accepted={accepted} editable={editable} canMeasure={Boolean(canQuality && (item.can_measure ?? item.can_check))} busy={busy} onMeasure={onMeasure}
           openUpload={(capture) => void openUpload(capture)} passport={passportShown ? passportActions : null} />}
         {!outside && <div className="table-wrap"><table className="grid qc-item-checks qci-checks" aria-label="Чек-лист ОТК изделия">
           <thead><tr><th scope="col" className="num">№</th><th scope="col">Проверка</th><th scope="col">Что смотрит ОТК на готовом изделии</th>
@@ -494,12 +497,12 @@ function ToolChips({ tools }: { tools: string }) {
 }
 
 /** Полоса замера: КСВН, затухание и блок ВАЦ (замер / перемер) — у принятого изделия вместо ВАЦ паспорт. */
-function MeasureStrip({ card, check, accepted, editable, busy, onMeasure, openUpload, passport }: {
-  card: QcItemCard; check: QcItemCheck; accepted: boolean; editable: boolean; busy: boolean; onMeasure?: () => void;
+function MeasureStrip({ card, check, accepted, editable, canMeasure, busy, onMeasure, openUpload, passport }: {
+  card: QcItemCard; check: QcItemCheck; accepted: boolean; editable: boolean; canMeasure: boolean; busy: boolean; onMeasure?: () => void;
   openUpload: (capture: boolean) => void; passport: ReactNode;
 }) {
   // Решённое изделие карточка отдаёт без «текущего» замера — показываем последний.
-  const vswr = card.vswr ?? (editable ? null : card.measurements[0] ?? null);
+  const vswr = card.vswr ?? (editable || (!accepted && card.item.vswr_gap) ? null : card.measurements[0] ?? null);
   const norm = check.criterion.split(/;\s+замер /)[0];
   const normText = norm.startsWith("≤") ? ` · норма ${norm}` : "";
   const tone = !vswr ? "need" : vswr.verdict === "pass" ? "ok" : vswr.verdict === "fail" ? "bad" : "need";
@@ -509,7 +512,7 @@ function MeasureStrip({ card, check, accepted, editable, busy, onMeasure, openUp
   const sameMeasure = !card.vswr && vswr && (vswr.loss_verdict === "pass" || vswr.loss_verdict === "fail") ? vswr.loss_verdict : null;
   const lossVerdict = loss?.verdict ?? sameMeasure;
   const lossTone = lossVerdict === "pass" ? "ok" : lossVerdict === "fail" ? "bad" : "";
-  const measuring = editable && check.required;
+  const measuring = canMeasure && check.required;
   // «Выпущен» — только когда документ паспорта есть (его время); решение ОТК само паспорт не выпускает.
   const issuedAt = card.item.passport_issued_at;
   return <div className="qci-strip">
@@ -520,7 +523,7 @@ function MeasureStrip({ card, check, accepted, editable, busy, onMeasure, openUp
         : <span className="qci-value tone-warn">не померено</span> : <span className="qci-value muted">—</span>}
       <span className="qci-note">{check.required ? vswr
         ? `${vswr.verdict_name.toLocaleLowerCase("ru")}${vswr.stand_note ? ` (${vswr.stand_note})` : ""} · ${vswr.instrument} · ${formatMoment(vswr.measured_at)}${vswr.max_vswr_mhz != null ? ` · при ${num(vswr.max_vswr_mhz, 0)} МГц` : ""}`
-        : "замер на ВАЦ обязателен" : norm}</span>
+        : !accepted && card.measurements.length > 0 && card.item.vswr_gap || "замер на ВАЦ обязателен" : norm}</span>
     </div>
     {loss && <div className={`qci-tile ${lossTone}`} title={loss.source || undefined}>
       <span className="qci-label">Затухание · {lossCriterion(loss).startsWith("≤") ? `норма ${lossCriterion(loss)}` : lossCriterion(loss)}</span>

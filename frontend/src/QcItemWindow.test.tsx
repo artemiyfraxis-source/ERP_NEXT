@@ -573,3 +573,25 @@ it("an unread ETK is said on the screen once and «Годно» is not offered a
   expect(screen.queryByText(/^Паспорта нет:/)).toBeNull();
   expect(screen.getByRole("button", { name: "Годно — следующее изделие" })).toBeDisabled();
 });
+
+// Штука сдана после доработки в коробку R (T2): решает коробка — отказ словами сервера; замер ей нужен новый, и записать его можно.
+it("shows the server's reason and the measuring buttons for a piece waiting in a rework box, without its old measurement as good", async () => {
+  const blocked = "Изделие сдано после доработки по браку коробки — решение принимается по коробке";
+  const gap = "нужен новый замер после доработки";
+  open(card({ vswr: null, measurements: [vswr] }, { state_name: "Ждёт ОТК в коробке 831К·КБ1·R", can_check: false, blocked, can_measure: true, vswr_missing: true, vswr_gap: gap }));
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  expect(within(dialog).getByText("Ждёт ОТК в коробке 831К·КБ1·R")).toBeInTheDocument();
+  expect(within(dialog).getByText(blocked)).toBeInTheDocument();
+  expect(within(dialog).getByText(`КСВН: ${gap}`)).toBeInTheDocument();
+  expect(within(dialog).getByText("не померено")).toBeInTheDocument();   // прежние 1,27 «годно» — не в счёт
+  expect(within(dialog).getByRole("button", { name: "Измерить КСВН на ВАЦ" })).toBeInTheDocument();
+  for (const name of [/^Годно/, /^Брак/, /^На доработку/]) expect(within(dialog).queryByRole("button", { name })).toBeNull();
+});
+
+it("offers no measuring for a piece on rework: the server would not record it", async () => {
+  open(card({}, { state: "rework", state_name: "На доработке — сдать коробкой", can_check: false, can_measure: false,
+    blocked: "Изделие на доработке по браку коробки — решение принимается по коробке" }));
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  expect(within(dialog).getByText("Изделие на доработке по браку коробки — решение принимается по коробке")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: /на ВАЦ/ })).toBeNull();
+});

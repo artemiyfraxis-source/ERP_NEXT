@@ -35,9 +35,10 @@ export function normText(norm: QcTaskCard["norm"]): string {
 /** Что мерить следующим: выбранное изделие, если его ещё надо мерить, иначе первое по номеру. */
 export function nextToMeasure(card: QcTaskCard, selected: string): TaskItem | null {
   // По изделиям — сданное и ещё не решённое без годного замера (после доработки — снова); партией — не мерянное из выборки.
+  // Запишет ли сервер замер, говорит он сам (`can_measure`) — и штуке в коробке после доработки, хотя она не в очереди изделий.
   const needs = (item: TaskItem) => item.in_sample && (card.items_mode
-    ? item.in_qc && (item.state === "waiting" || item.state === "open") && item.vswr?.verdict !== "pass"
-    : !item.vswr && item.state !== "scrapped");
+    ? (item.can_measure ?? item.in_qc) && (item.state === "waiting" || item.state === "open") && (Boolean(item.vswr_gap) || item.vswr?.verdict !== "pass")
+    : (!item.vswr || Boolean(item.vswr_gap)) && item.state !== "scrapped" && item.state !== "rework");
   const chosen = card.items.find((item) => item.serial_id === selected);
   if (chosen && needs(chosen)) return chosen;
   return [...card.items].sort((left, right) => left.position - right.position).find(needs) ?? null;
@@ -260,12 +261,13 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 {item.auto_accept_note && <small className="tone-warn" title={item.auto_accept_note}>автоприёмки нет — примите вручную</small>}
                 {otkMode && item.otk_sample && <span className="qc-tile-sample">образец</span>}
                 {otkMode && !item.otk_sample && item.sample_of && <small className="muted">{item.accepted_by_sample ? "Принято по выборке" : `по образцу ${item.sample_of}`}</small>}
-                <span className="tabular">{item.vswr ? `КСВН ${vswr2(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
+                {item.vswr_gap && item.state !== "accepted" ? <span className="tone-warn">{item.vswr_gap}</span> : null}
+                <span className="tabular">{item.vswr_gap && item.state !== "accepted" ? "" : item.vswr ? `КСВН ${vswr2(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
                 {/* 03.12.2026: замер до предела стенда — оговорка рядом с КСВН (ревью #1261). */}
                 {item.vswr?.stand_note && <small className="muted">{item.vswr.stand_note}</small>}
               </button>
               {/* Партия: замер изделия из выборки — с ВАЦ или из файла, прямо из плитки (решения по изделию нет). */}
-              {!card.items_mode && measures && canQuality && item.in_sample && <span className="qc-tile-actions">
+              {!card.items_mode && measures && canQuality && item.in_sample && item.state !== "rework" && <span className="qc-tile-actions">
                 <button type="button" className="secondary small" aria-label={`Снять с ВАЦ ${number}`} onClick={() => void openUpload(item, true)}>Снять с ВАЦ</button>
                 <button type="button" className="link-button" aria-label={`Замер из файла ${number}`} onClick={() => void openUpload(item, false)}>Из файла…</button>
               </span>}

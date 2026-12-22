@@ -7,6 +7,7 @@ import { projectLabel } from "./QcBoard";
 import { QcBatchAcceptWindow } from "./QcBatchAcceptWindow";
 import { QcBatchFilesWindow, etkHref, vswrFilesRefusal } from "./QcBatchFilesWindow";
 import { QcItemPanel } from "./QcItemWindow";
+import { fullControlText } from "./QcRework";
 import { qualityApi, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcTaskCard } from "./qualityApi";
 
 type SerialRow = QcTaskCard["items"][number];
@@ -17,6 +18,7 @@ const STATE_TAG: Record<string, { cls: string; label: string }> = {
   accepted: { cls: "ok", label: "годен" },
   rework: { cls: "rw", label: "на доработке" },
   rejected: { cls: "bad", label: "брак" },
+  rejected_batch: { cls: "bad", label: "брак — приёмка коробкой" },
   scrapped: { cls: "bad", label: "списан" },
   idle: { cls: "idle", label: "не сдано в ОТК" },
 };
@@ -26,8 +28,13 @@ const num = (value: number) => formatNumber(value, { digits: 2, minDigits: 2 });
 /** Состояние изделия словами: «принят по образцу FRX.831К.КБ4.2» — для изделий партии, принятых по выборке. */
 function stateTag(item: SerialRow): { cls: string; label: string } {
   if (item.accepted_by_sample && item.state === "accepted") return { cls: "ok", label: `принят по образцу${item.sample_of ? ` ${item.sample_of}` : ""}` };
-  return STATE_TAG[item.state] ?? STATE_TAG.idle;
+  const tag = STATE_TAG[item.state] ?? STATE_TAG.idle;
+  // Слова — сервера: у изделия брака коробки они говорят, где оно («Ждёт ОТК в коробке …», «Принято из доработки»).
+  const name = item.state_name;
+  return name ? { cls: tag.cls, label: name[0].toLocaleLowerCase("ru") + name.slice(1) } : tag;
 }
+/** Штука сдана после доработки и лежит в коробке: ждёт ОТК, но решает её коробка, а не изделие. */
+const inReworkBox = (item: SerialRow) => item.state === "waiting" && item.in_qc === false;
 
 /** Образец выборки ОТК или КСВН — пометкой в строке, а не цветом кнопки (обход 09.12.2026); при сплошном контроле — нет. */
 function isSample(item: SerialRow, control: QcTaskCard["otk_control"]): boolean {
@@ -73,7 +80,9 @@ function KbButton({ kb, suffix, selected, onSelect }: { kb: QcProjectKb; suffix:
 }
 
 /** Изделия КБ: строка кликается и открывает изделие справа; кнопок в строках нет. */
-function SerialTable({ kb, card, picked, onPick, focusKey = 0 }: { kb: QcProjectKb; card: QcTaskCard; picked: string; onPick: (serialId: string) => void;
+function SerialTable({ kb, card, picked, onPick, withBox = false, focusKey = 0 }: { kb: QcProjectKb; card: QcTaskCard; picked: string; onPick: (item: SerialRow) => void;
+  /** У КБ есть изделия брака коробки — колонка состояния шире: слова сервера длиннее плашки. */
+  withBox?: boolean;
   /** Меняется — фокус на строку выбранного изделия (после решения окно перешло к следующему: кнопка, открывшая решение, ушла). */
   focusKey?: number }) {
   const selected = useRef<HTMLTableRowElement>(null);
@@ -81,25 +90,26 @@ function SerialTable({ kb, card, picked, onPick, focusKey = 0 }: { kb: QcProject
   useEffect(() => { if (focusKey) selected.current?.focus({ preventScroll: true }); }, [focusKey]);
   const showVswr = kb.vswr_mode !== "none";
   const rows = [...card.items].sort((left, right) => left.position - right.position);
-  return <table className="qcp-serials" aria-label={`Изделия ${kb.kb}`}>
+  return <table className={`qcp-serials${withBox ? " with-box" : ""}`} aria-label={`Изделия ${kb.kb}`}>
     <colgroup><col className="c-serial" /><col className="c-state" />{showVswr && <col className="c-vswr" />}<col className="c-who c-opt" /><col className="c-time c-opt" /><col className="c-opt" /></colgroup>
     <thead><tr><th scope="col">Зав. номер</th><th scope="col">Состояние</th>{showVswr && <th scope="col" className="num">КСВН</th>}
       <th scope="col" className="c-opt">Проверил</th><th scope="col" className="c-opt">Когда</th><th scope="col" className="c-opt">Замечание</th></tr></thead>
     <tbody>{rows.map((item) => {
       const tag = stateTag(item);
       const norm = item.vswr?.norm_vswr_max ?? kb.vswr_norm;
-      const over = item.vswr != null && norm != null && item.vswr.max_vswr > norm;
-      const note = item.reason || item.defect_description;
+      const stale = Boolean(item.vswr_gap);   // замер был до доработки — не в счёт
+      const over = !stale && item.vswr != null && norm != null && item.vswr.max_vswr > norm;
+      const note = item.vswr_gap || item.reason || item.defect_description;
       const isPicked = picked === item.serial_id;
       return <tr key={item.serial_id} ref={isPicked ? selected : undefined} aria-selected={isPicked}
-        className={[item.state === "rejected" ? "hot" : "", isPicked ? "sel" : ""].filter(Boolean).join(" ") || undefined} {...rowProps(() => onPick(item.serial_id))}>
+        className={[item.state === "rejected" ? "hot" : "", isPicked ? "sel" : ""].filter(Boolean).join(" ") || undefined} {...rowProps(() => onPick(item))}>
         <td className="serial">{item.factory_number || item.short}
           {isSample(item, card.otk_control) && <span className="qcwp-mark" title="Образец выборки: его проверяет ОТК, остальные изделия партии принимаются по нему">образец</span>}</td>
         <td><span className={`qcb-tag ${tag.cls}`}>{tag.label}</span></td>
-        {showVswr && <td className={`num tabular${over ? " tone-danger" : ""}`}>{item.vswr ? (over ? <b>{num(item.vswr.max_vswr)}</b> : num(item.vswr.max_vswr)) : <span className="qcb-zero">—</span>}</td>}
+        {showVswr && <td className={`num tabular${over ? " tone-danger" : ""}`} title={item.vswr_gap || undefined}>{item.vswr && !stale ? (over ? <b>{num(item.vswr.max_vswr)}</b> : num(item.vswr.max_vswr)) : <span className="qcb-zero">—</span>}</td>}
         <td className="c-opt">{item.inspector}</td>
         <td className="tabular c-opt">{formatMoment(item.decided_at)}</td>
-        <td className={`note c-opt${item.state === "rejected" ? " tone-danger" : item.state === "rework" ? " tone-warn" : ""}`} title={note}>{note}</td>
+        <td className={`note c-opt${item.state === "rejected" ? " tone-danger" : item.state === "rework" || item.vswr_gap ? " tone-warn" : ""}`} title={note}>{note}</td>
       </tr>;
     })}</tbody>
   </table>;
@@ -254,7 +264,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     if (!card) return;
     if (picked?.kind === "serial" && card.items.some((item) => item.serial_id === picked.id)) return;
     const rows = [...card.items].sort((left, right) => left.position - right.position);
-    const waitingRow = rows.find((item) => WAITING.has(item.state));
+    const waitingRow = rows.find((item) => WAITING.has(item.state) && !inReworkBox(item));
     if (!waitingRow && waitingBoxes[0]) { setPicked({ kind: "box", key: waitingBoxes[0].key }); return; }
     const next = waitingRow ?? rows.find((item) => item.state !== "idle") ?? rows[0];
     setPicked(next ? { kind: "serial", id: next.serial_id } : null);
@@ -263,6 +273,12 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   function selectKb(taskId: string) {
     if (taskId === kb?.task_id) return;
     enterKb(taskId); userPick(null);
+  }
+  /** Строка изделия: штука в коробке после доработки открывает свою коробку — принимают её там. */
+  function pickSerial(item: SerialRow) {
+    const box = inReworkBox(item) ? waitingBoxes.find((group) => [group.box?.code, group.box?.number].some((name) => name && item.state_name?.includes(name)))
+      ?? (waitingBoxes.length === 1 ? waitingBoxes[0] : undefined) : undefined;
+    userPick(box ? { kind: "box", key: box.key } : { kind: "serial", id: item.serial_id });
   }
   const changed = async () => { setBump((value) => value + 1); await onChanged?.(); };
 
@@ -364,13 +380,14 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
             <a className="link-button" href={etkHref(project.project)} target="_blank" rel="noopener">Открыть ЭТК {kb.kb}</a></p>}
           {scanNote && <p className="danger-text qcwp-scan-note" role="alert">{scanNote}</p>}
           {kb && !kb.batch && waitingBoxes.length > 0 && <div className="qcwp-after qcp-table">
-            <h3>Сдано после доработки — ждёт ОТК</h3>
+            <h3>Сдано после доработки — ждёт ОТК{fullControlText(kb) && <span className="tone-warn"> · контроль {fullControlText(kb)}</span>}</h3>
             <BatchTable kb={kb} waiting={waitingBoxes} history={[]} picked={picked} onPick={userPick} waitingOnly />
           </div>}
           <div className="qcwp-table qcp-table">
             {allIdle ? <p className="muted qcp-idle">В ОТК ещё не сдано</p>
               : kb.batch ? <BatchTable kb={kb} waiting={waitingBoxes} history={history} picked={picked} onPick={userPick} />
-              : card ? <SerialTable kb={kb} card={card} picked={picked?.kind === "serial" ? picked.id : ""} onPick={(id) => userPick({ kind: "serial", id })} focusKey={focusRow} />
+              : card ? <SerialTable kb={kb} card={card} picked={picked?.kind === "serial" ? picked.id : ""} onPick={pickSerial} focusKey={focusRow}
+                withBox={waitingBoxes.length > 0 || card.items.some((item) => (item.state_name ?? "").length > 24)} />
               : cardError ? <p className="error-banner" role="alert">{cardError}</p>
               : <p className="empty qcp-load">Загрузка…</p>}
             {card && cardError && <p className="error-banner" role="alert">{cardError}</p>}

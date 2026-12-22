@@ -138,6 +138,8 @@ export interface QcItemCard {
     handed_at: string | null;
     status: string;
     can_check: boolean;
+    /** Запишет ли сервер замер сейчас (не то же, что `can_check`: штуку в коробке R решает коробка, а замер ей нужен свой). */
+    can_measure?: boolean;
     /** Паспорт изделия есть (принято ОТК или у сборки — после замера КСВН). */
     passport_available?: boolean;
     /** Когда выпущен документ паспорта; null — документа нет (паспорт лишь «готов к печати»). */
@@ -204,7 +206,11 @@ export interface QcTaskCard {
   items_mode: boolean;
   norm: { vswr_max: number | null; band_mhz: [number | null, number | null] | null; status: string; reason: string; basis: string | null; source: string | null } | null;
   vswr: QcVswrProgress | null;
-  items: Array<QcBoardItem & { in_qc: boolean; in_sample: boolean; otk_sample?: boolean; sample_of?: string | null; accepted_by_sample?: boolean; vswr: QcVswr | null; passport_available?: boolean }>;
+  items: Array<QcBoardItem & { in_qc: boolean; in_sample: boolean; otk_sample?: boolean; sample_of?: string | null; accepted_by_sample?: boolean; vswr: QcVswr | null; passport_available?: boolean;
+    /** Запишет ли сервер замер сейчас — и штуке в коробке R, которую по изделию не проверяют; старый сервер не шлёт. */
+    can_measure?: boolean;
+    /** «нужен новый замер после доработки»: прежний замер не в счёт; "" — всё в порядке. */
+    vswr_gap?: string }>;
   without_numbers: number;
   measurements: Array<QcVswr & { serial_id: string; number: string }>;
 }

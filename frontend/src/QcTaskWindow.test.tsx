@@ -281,3 +281,13 @@ it("offers a passport only for an item accepted by the OTK, also when the server
   expect(within(tiles).getByRole("button", { name: "Паспорт FRX.831К.КБ1.2" })).toBeInTheDocument();
   expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.3" })).not.toBeInTheDocument();   // сервер: паспорта нет
 });
+
+// Доработка брака коробки (T2): мерить можно то, что запишет сервер (`can_measure`), — и штуку в коробке R.
+it("suggests a piece waiting in the rework box for a new measurement, not one the server would refuse", () => {
+  const gap = "нужен новый замер после доработки";
+  const items = [tile(1, "rework", { can_measure: false, vswr_gap: gap }), tile(2, "idle", { can_measure: true, in_qc: false }),
+    tile(3, "waiting", { can_measure: true, in_qc: false, vswr, vswr_gap: gap }), tile(4, "waiting", { can_measure: false, in_qc: true })];
+  expect(nextToMeasure({ ...card, items }, "")?.serial_id).toBe("s3");
+  expect(nextToMeasure({ ...card, items_mode: false, items: [items[0], items[2]] }, "")?.serial_id).toBe("s3");
+  expect(nextToMeasure({ ...card, items: [items[0], items[1], items[3]] }, "")).toBeNull();
+});

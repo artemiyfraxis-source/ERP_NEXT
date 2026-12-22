@@ -27,7 +27,8 @@ const board = (extra: Partial<QcBoard> = {}): QcBoard => ({ groups: [], workshop
 
 const row = (position: number, state: string, extra: Record<string, unknown> = {}) => ({
   serial_id: `s${position}`, position, serial_number: `ПЗ-0412-000${position}`, factory_number: `FRX.831К.КБ4.${position}`, short: `.КБ4.${position}`,
-  state, state_name: state, attempt: 1, version: 1, review_version: 1, reason: "", defect_number: null, defect_character: "", defect_description: "",
+  state, state_name: ({ waiting: "Ждёт ОТК", open: "Проверяется", accepted: "Годен", rework: "На доработке", rejected: "Брак — решение", rejected_batch: "Брак — приёмка коробкой",
+    scrapped: "Списан", idle: "Не сдано в ОТК" } as Record<string, string>)[state], attempt: 1, version: 1, review_version: 1, reason: "", defect_number: null, defect_character: "", defect_description: "",
   decided_at: null, inspector: "", disposition: null, act_reference: "", disposed_by: "", disposed_at: null, in_qc: true, in_sample: true, vswr: null, ...extra,
 });
 const vswr = (value: number, norm = 1.5) => ({ id: "v", attempt: 1, max_vswr: value, max_vswr_mhz: 1000, norm_vswr_max: norm, verdict: "pass", verdict_name: "", measured_at: "", inspector: "", instrument: "" });
@@ -418,4 +419,30 @@ it("offers no «Принять партию» when everything that waits lies in
   show({ board: board({ groups: [group] }), boxPane: (entry) => <p>приёмка {entry.key}</p>, project: project([kb({ counts: counts({ items: 6, waiting: 1, accepted: 5 }) })]) });
   expect(await screen.findByText("приёмка box:r")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Принять партию/ })).toBeNull();
+});
+
+// Изделия брака коробки (T2): где штука — словами сервера; сданная после доработки открывает свою коробку, а не изделие.
+it("says where the pieces of a box reject are in the server's words and opens the rework box from its piece", async () => {
+  vi.mocked(qualityApi.task).mockResolvedValue(card([
+    row(1, "accepted", { state_name: "Принято из доработки", inspector: "Соколова Е.", decided_at: "2026-12-22T09:00:00+03:00" }),
+    row(2, "rework", { state_name: "На доработке — сдать коробкой", in_qc: false, can_measure: false }),
+    row(3, "waiting", { state_name: "Ждёт ОТК в коробке 831К·КБ4·R", in_qc: false, can_measure: true, vswr: vswr(1.2), vswr_gap: "нужен новый замер после доработки" }),
+    row(4, "waiting"),
+  ]));
+  const group = { key: "box:r", column: "waiting", kind: "batch", task: { id: "t4" }, control: "", handed_at: null, items: [], vswr: null,
+    box: { id: "r", code: "831К·КБ4·R", number: "1", available: "1", rework_of: ["Б-0047"] } } as unknown as QcBoard["groups"][number];
+  show({ board: board({ groups: [group] }), boxPane: (entry) => <p>приёмка {entry.key}</p>,
+    project: project([kb({ escalated: true, vswr_mode: "sample", counts: counts({ items: 4, waiting: 2, rework: 1, accepted: 1 }) })]) });
+  await table();
+  const state = (n: number) => within(rowOf(n)).getAllByRole("cell")[1].textContent;
+  expect([state(1), state(2), state(3), state(4)]).toEqual(["принято из доработки", "на доработке — сдать коробкой", "ждёт ОТК в коробке 831К·КБ4·R", "ждёт ОТК"]);
+  // Замер был до доработки: число не показано как действующее, причина — рядом.
+  expect(within(rowOf(3)).getAllByRole("cell")[2]).toHaveTextContent("—");
+  expect(within(rowOf(3)).getAllByRole("cell")[5]).toHaveTextContent("нужен новый замер после доработки");
+  expect(screen.getByRole("heading", { name: /Сдано после доработки/ })).toHaveTextContent("контроль сплошной — замер каждой штуки");
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s4"));   // первое — то, что решают по изделию
+  fireEvent.click(rowOf(3));
+  expect(screen.getByText("приёмка box:r")).toBeInTheDocument();
+  fireEvent.click(rowOf(2));
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2");
 });
