@@ -174,6 +174,10 @@ class VswrMeasurement:
     loss_verdict: LossVerdict = field(default_factory=lambda: LossVerdict.UNDEFINED)
     # Причина повторного измерения (0258, СТО ФРАК-002 п. 12.4.1); None — первая попытка или не измерение.
     remeasure_reason: str | None = None
+    # Брак коробки ОТК (журнал 0269) глазами замера: сколько раз изделие забраковали коробкой до него и сделан ли он до
+    # последней выдачи в доработку. В строке замера этого нет — отметки ставит каждое чтение (`infrastructure.box_marks`).
+    box_rejects: int = field(default=0, compare=False)
+    before_rework: bool = field(default=False, compare=False)
 
     @property
     def outcome(self) -> VswrVerdict:
@@ -207,12 +211,26 @@ def is_incomplete(verdict: str, max_vswr, norm_vswr_max) -> bool:
 @dataclass(frozen=True)
 class VswrOutcome:
     """Замер без трасс и файлов — для правила свидетеля КСВН (`qc_items.witness_of`) по всему заданию одним запросом
-    (`VswrRepository.outcomes`): чей, какая попытка, когда, готовность (`readiness`), неполный ли."""
+    (`VswrRepository.outcomes`): чей, какая попытка, когда, готовность (`readiness`), неполный ли; `box_rejects`,
+    `before_rework` — как у `VswrMeasurement`."""
     serial_id: UUID
     attempt: int
     measured_at: datetime
     outcome: VswrVerdict
     incomplete: bool = False
+    box_rejects: int = 0
+    before_rework: bool = False
+
+
+# Почему изделию нужен свой новый замер: мерили только до доработки (`VswrWitness.gap`, окно КБ, очередь ВАЦ).
+AFTER_REWORK_GAP = "нужен новый замер после доработки"
+
+
+def valid_now(measurement):
+    """Замер, если он стоит за изделием сейчас: сделанный до последней выдачи в доработку по браку коробки — нет (изделие
+    с тех пор переделали, нужен новый). Одно правило для приёмки коробки, карточки изделия, окна КБ, паспортов и очереди
+    ВАЦ; для доработки по изделию — `qc_items.standing_vswr` / `current_vswr` (они зовут и это)."""
+    return None if measurement is None or measurement.before_rework else measurement
 HELD_NAME = "Ждёт подтверждения контролёра"
 
 

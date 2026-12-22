@@ -1268,6 +1268,73 @@ def test_who_may_hand_in_and_cancel(production_api, permissions, member, allowed
     assert foreign.status_code == (200 if allowed and "production" in permissions else 403), foreign.text
 
 
+def test_an_inspector_with_the_otk_right_only_accepts_box_r_but_decides_nothing(production_api):  # noqa: F811
+    """Только «ОТК»: коробку R принимает, а решить брак, исправить, сдать, отменить сдачу и списать остаток — 403."""
+    client, _ = production_api
+    only = {"quality": "edit"}
+    task = _task(client, "771К.2", "КБ1", quantity=2, vswr="none")
+    inspection = _reject(client, task, 0, 2)
+    first, second = (_serials(task)[position].number for position in _rejected_positions(task, inspection))
+    root = f"/api/production/qc/rejections/{inspection}"
+
+    def refused(path, body):
+        _as(only, name="Контролёр")
+        assert client.post(path, json=body).status_code == 403, path
+
+    version = _pieces(client, inspection)["version"]
+    refused(f"{root}/decide", {"disposition": "Доработка", "act_reference": "Акт", "version": version})
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    version = _pieces(client, inspection)["version"]
+    refused(f"{root}/rework-hand-in", {"numbers": [first], "version": version})
+    refused(f"{root}/replace-decision", {"disposition": "Списание", "act_reference": "Акт", "version": version})
+    refused(f"{root}/scrap-rework-rest", {"pieces": 2, "reason": "брак"})
+    box = _hand_in(client, inspection, [first, second]).json()["box"]
+    refused(f"/api/production/qc/rework-boxes/{box['id']}/cancel", {"version": box["version"], "reason": "не те"})
+    assert client.get("/api/production/qc/rework").status_code == 403            # «Мои задания» не открыты
+    accepted = client.post(f"/api/production/boxes/{box['id']}/qc", json={
+        "version": box["version"], "accepted": 2, "rejected": 0, "defect_character": "", "defect_description": "",
+        "instrument_ids": []})
+    assert accepted.status_code == 200, accepted.text
+
+
+def test_a_fitter_who_left_the_task_neither_sees_nor_cancels_his_hand_in(production_api):  # noqa: F811
+    """Сдал участником, потом его сняли с задания: в общем списке задания нет, отменить свою сдачу он не может —
+    отменяет мастер."""
+    from app.modules.production.infrastructure import ProductionTaskTeamRow
+    from tests.production.test_api import MASTER_ID
+
+    client, _ = production_api
+    task = _task(client, "771К.3", "КБ1", quantity=1, vswr="none")
+    inspection = _reject(client, task, 0, 1)
+    assert _decide(client, inspection, "Доработка").status_code == 200
+    _join(task, MASTER_ID)
+    fitter = {"myops": "edit"}
+    (position,) = _rejected_positions(task, inspection)
+    box = _hand_in(client, inspection, [_serials(task)[position].number], permissions=fitter).json()["box"]
+    listed = client.get("/api/production/qc/rework").json()["box_rework"]
+    assert [row["inspection_id"] for row in listed] == [inspection]
+    with app.state.production_uow_factory() as uow:
+        for row in uow.session.scalars(select(ProductionTaskTeamRow).where(
+                ProductionTaskTeamRow.task_id == UUID(task["id"]))):
+            uow.session.delete(row)
+        uow.commit()
+    assert client.get("/api/production/qc/rework").json() == {"items": [], "box_rework": []}
+    assert _cancel(client, box, permissions=fitter).status_code == 403
+    assert _cancel(client, box).status_code == 200
+
+
+@pytest.mark.parametrize("missing", ["task_id", "operation_id"])
+def test_the_rework_list_of_one_task_needs_both_parameters(production_api, missing):  # noqa: F811
+    """Один параметр из двух — 422, а не тихий ответ «все мои задания»."""
+    client, _ = production_api
+    task = _task(client, "771К.4", "КБ1", quantity=1, vswr="none")
+    params = {"task_id": task["id"], "operation_id": str(_final(task))}
+    _as({"myops": "view"}, name="Монтажник")
+    assert client.get("/api/production/qc/rework", params=params).status_code == 200
+    params.pop(missing)
+    assert client.get("/api/production/qc/rework", params=params).status_code == 422
+
+
 # --- ревью #1573, круг 3: «Мои задания» монтажника — брак виден, пока по нему есть что делать -------------------------
 
 

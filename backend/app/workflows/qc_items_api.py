@@ -60,6 +60,7 @@ from app.modules.production.qc_pieces import (
     ScrapBoxReworkRestCommand,
     cancel_box_rework_hand_in,
     hand_in_box_rework,
+    piece_notes,
     piece_word,
     pieces_version,
     reject_counts,
@@ -70,7 +71,8 @@ from app.modules.production.qc_pieces import (
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
 from app.modules.production.passport_documents import SqlAlchemyPassportDocumentRepository
 from app.modules.production.vna_profiles import stand_note_of
-from app.modules.production.vswr import LossVerdict, VswrMeasurement, VswrVerdict, is_vna, verdict_name
+from app.modules.production.vswr import (AFTER_REWORK_GAP, LossVerdict, VswrMeasurement, VswrVerdict, is_vna, valid_now,
+                                         verdict_name)
 from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
@@ -625,8 +627,9 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                 "vswr": vswr_progress(document, serials, verdicts, otk)}
         by_items = board_items_mode(document, serials, reviewed)
         # Коробку R (сдано после доработки брака коробки) ОТК принимает коробкой и у КБ, которую проверяет по изделиям:
-        # своя группа, а мест для изделий она не даёт (`queue_boxes(task_id)` — то же правило у команд).
-        for box in () if task_id in shipped else [box for box in task_boxes if not by_items or box.id in rework_of]:
+        # своя группа, а мест для изделий она не даёт (`queue_boxes(task_id)` — то же правило у команд). Коробка R видна и
+        # у КБ, отгруженной мимо ОТК: её брак закрывает только приёмка этой коробки.
+        for box in [box for box in task_boxes if box.id in rework_of or not (by_items or task_id in shipped)]:
             groups.append({**base, "key": f"box:{box.id}", "column": "waiting", "kind": "batch",
                            "handed_at": _iso(box.closed_at or box.created_at),
                            "box": {**_box_result(box), "qc_inspected": False, "kb_shipped": False,
@@ -708,6 +711,8 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         registry = {item.id: item for item in uow.instruments.list()}
         otk: OtkState = context["otk"]
         queue = task_queue(boxes, serials, reviews)
+        # Изделия брака коробки: решения ОТК по изделию у них нет — что с ними, говорит журнал (`qc_pieces.piece_notes`).
+        box_notes = piece_notes(uow, task.id)
         notes = auto_accept_notes(uow, [serial.id for serial in serials], lambda _serial_id: etk_unread(context))
         control = context.get("control") if context["coax"] else None
         # Паспорт — по правилу свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК): то же, что у паспорта и «Паспортов».
@@ -732,14 +737,19 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
     for serial in serials:
         review = queue.latest.get(serial.id)
         item = _item(serial, review, task.project)
-        if review is None and serial.id not in in_queue and item["state"] != "rejected_batch":
+        box_note = box_notes.get(serial.id) if review is None else None
+        if box_note is not None and box_note.state:
+            item.update(state=box_note.state, state_name=box_note.name)
+        elif review is None and serial.id not in in_queue and item["state"] != "rejected_batch":
             item.update(state="idle", state_name=STATE_TEXT["idle"])
-        measured = latest_measurement.get(serial.id)
+        last = measured = latest_measurement.get(serial.id)
         if item["state"] in ("waiting", "open"):
             # Попытка после доработки: замер прошлой попытки не в счёт — плитка без КСВН, изделие снова к замеру.
             measured = current_vswr(measured, vswr_since(attempts[serial.id], item["attempt"]))
         sample = by_position.get(otk.sample_of(serial.position) or 0)
         items.append({**item, "in_qc": serial.id in in_queue, "vswr": _vswr_result(measured, registry),
+                      # Мерили только до доработки по браку коробки (`vswr.valid_now`): нужен новый замер.
+                      "vswr_gap": AFTER_REWORK_GAP if last is not None and valid_now(last) is None else "",
                       "in_sample": control is not None and otk.measured(control, serial.position),
                       "otk_sample": otk.sampled and otk.in_sample(serial.position),
                       "sample_of": (sample.factory_number or f"№ {sample.position}") if sample is not None else None,
@@ -843,6 +853,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
         task_serials = list(uow.serials.list_for_task(task.id))
         queue = task_queue(boxes, task_serials, uow.qc_reviews.for_task(task.id))
+        box_note = None if reviews else piece_notes(uow, task.id).get(serial.id)
         measurements = list(uow.vswr.list_for_serial(serial.id))
         registry = {item.id: item for item in uow.instruments.list()}
         sifted_defects = uow.qc_reviews.defects([review.id for review in reviews])
@@ -850,6 +861,8 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         passport_issued_at = _iso(passport_doc.issued_at) if passport_doc is not None else None
     latest = latest_reviews(reviews).get(serial.id)
     item = _item(serial, latest, task.project, sifted_defects)
+    if box_note is not None and box_note.state:   # изделие брака коробки — словами журнала, как в окне КБ
+        item.update(state=box_note.state, state_name=box_note.name)
     open_review = latest if latest is not None and latest.state is ReviewState.OPEN else None
     checks = open_review.checks if open_review else (latest.checks if latest is not None and item["state"] != "waiting" else checklist)
     attempt = item["attempt"]
@@ -859,6 +872,8 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                                                                        and serial.status is SerialStatus.IN_PROGRESS))
     blocked = "" if can_check or item["state"] not in ("waiting", "open") else (
         "Изделие ещё не сдано в ОТК: сданных изделий задания нет или все уже на проверке")
+    if box_note is not None and box_note.refusal:   # решает коробка: та же причина, что у отказа команд изделия
+        can_check, blocked = False, box_note.refusal
     usable = _usable(list(registry.values()), now)
     suggested = {entry["purpose"]: entry["id"] for entry in plan["instruments"]}
     analyser = next((entry["id"] for entry in plan["instruments"] if entry["purpose"] == "КСВН"), None)
@@ -900,7 +915,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                  "etk_unread": ETK_UNREAD_TEXT if unread else "",
                  # Годный замер, автоприёмка не выполнена (ЭТК не прочитана) — примите вручную.
                  "auto_accept_note": note,
-                 "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
+                 "state_label": STATE_NAMES.get(latest.state) if latest else item["state_name"]},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,
             "criterion": check.criterion + (judged_note if check.kind == "vswr" else ""),

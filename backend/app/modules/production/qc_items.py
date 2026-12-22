@@ -40,7 +40,7 @@ from .traceability import (
     SerialUnit,
     factory_number_key,
 )
-from .vswr import VswrMeasurement, VswrVerdict, awaits_confirmation
+from .vswr import AFTER_REWORK_GAP, VswrMeasurement, VswrVerdict, awaits_confirmation, valid_now
 
 
 class ReviewState(str, Enum):
@@ -209,6 +209,9 @@ class QcReviewRepository(Protocol):
 #    первого «На доработку» / «Брак» образца) — замер изделия таким, каким собрана группа. Образец, забракованный в
 #    первой попытке по другому дефекту, с годным замером группу покрывает; образец, чей замер первой попытки негоден, —
 #    нет, и перемер после доработки этого не меняет: тогда каждое изделие группы — только своим годным замером.
+# 3. Брак коробки (0269, `qc_pieces`) — то же самое, что «Брак» изделия: первый брак образца коробкой кончает его первую
+#    попытку (`VswrOutcome.box_rejects`), а замер до выдачи в доработку за изделием больше не стоит (`vswr.valid_now`).
+#    Образец после доработки — свидетель только себе.
 
 PASS_VALUE = VswrVerdict.PASS.value
 _OUTCOME_GAPS = {VswrVerdict.FAIL.value: "замер КСВН негоден", VswrVerdict.HELD.value: "замер КСВН ждёт подтверждения ОТК",
@@ -248,7 +251,7 @@ class VswrWitness:
         what = INCOMPLETE_WHAT if self.incomplete else _OUTCOME_GAPS.get(self.outcome or "", "нет замера КСВН")
         if self.own:
             if self.outcome is None:
-                return "нужен новый замер после доработки" if self.other_attempt else "нет годного замера КСВН"
+                return AFTER_REWORK_GAP if self.other_attempt else "нет годного замера КСВН"
             return f"последний {what}"
         if self.outcome is None:
             return (f"образец выборки {self.number}: замер первой попытки отсутствует, измерьте изделие"
@@ -298,7 +301,9 @@ def stands(attempt: int, opened_at: datetime | None, reworked: bool, measured_at
 
 def standing_vswr(review, last):
     """Свой замер изделия для правила свидетеля: последний замер, если он стоит за текущей попыткой (`stands`).
-    `review` — последняя попытка ОТК (`QcReview`), `last` — последний замер (`VswrMeasurement` / `VswrOutcome`)."""
+    `review` — последняя попытка ОТК (`QcReview`), `last` — последний замер (`VswrMeasurement` / `VswrOutcome`);
+    замер до доработки по браку коробки не в счёт (`valid_now`)."""
+    last = valid_now(last)
     if last is None or review is None:
         return last
     reworked = review.state is ReviewState.REWORK or review.disposition is DefectDisposition.REWORK
@@ -313,9 +318,11 @@ def first_decision(reviews) -> datetime | None:
 
 def sample_vswr(reviews, measurements):
     """Замер образца для его группы: последний замер его ПЕРВОЙ попытки ОТК — до первого «На доработку» / «Брак»
-    (`first_decision`); решения такого нет — последний замер. Замеры после — уже другого изделия (после доработки)."""
+    (`first_decision`) и до первого брака коробкой (`box_rejects`); решения такого нет — последний замер. Замеры после —
+    уже другого изделия (после доработки)."""
     cutoff = first_decision(reviews)
-    eligible = [item for item in measurements if cutoff is None or _aware(item.measured_at) <= cutoff]
+    eligible = [item for item in measurements
+                if not item.box_rejects and (cutoff is None or _aware(item.measured_at) <= cutoff)]
     return max(eligible, key=lambda item: item.attempt, default=None)
 
 
@@ -660,6 +667,8 @@ def vswr_since(reviews: Sequence[QcReview], attempt: int) -> datetime | None:
 
 
 def current_vswr(measurement: VswrMeasurement | None, since: datetime | None) -> VswrMeasurement | None:
+    """Замер, который в счёт текущей попытке: не до доработки по браку коробки (`valid_now`) и после `since`."""
+    measurement = valid_now(measurement)
     if measurement is None:
         return None
     if since is not None and _aware(measurement.measured_at) <= _aware(since):
@@ -951,11 +960,13 @@ NOT_ESCALATED = Escalation(False)
 
 
 def _superseded(failed: VswrMeasurement, measurements: Sequence[VswrMeasurement], reviews: Sequence[QcReview]) -> bool:
-    """Негодный замер перекрыт: позже то же изделие перемерено годно, и между замерами ОТК его не решало (та же попытка
-    ОТК — переподключение на стенде, а не доработка)."""
+    """Негодный замер перекрыт: позже то же изделие перемерено годно, и между замерами ОТК его не решало — ни по изделию,
+    ни браком коробки (та же попытка ОТК — переподключение на стенде, а не доработка)."""
     start = _aware(failed.measured_at)
     for later in measurements:
         if later.serial_id != failed.serial_id or later.attempt <= failed.attempt or later.outcome is not VswrVerdict.PASS:
+            continue
+        if later.box_rejects != failed.box_rejects:
             continue
         end = _aware(later.measured_at)
         if not any(review.serial_id == failed.serial_id and review.decided_at is not None

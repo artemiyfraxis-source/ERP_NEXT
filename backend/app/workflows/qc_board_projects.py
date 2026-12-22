@@ -285,6 +285,9 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
     inspections_by_task: dict[UUID, list[BoxInspectionRecord]] = defaultdict(list)
     for item in loaded.inspections:
         inspections_by_task[item.task_id].append(item)
+    boxes_by_task: dict[UUID, list[Any]] = defaultdict(list)
+    for box in boxes:
+        boxes_by_task[box.task_id].append(box)
     rows = []
     for key, ids in loaded.members.items():
         kbs = []
@@ -294,7 +297,8 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
             document, otk = rules.etk_of(task)
             progress = rules.vswr_progress(document, serials, {}, otk)
             batch = not rules.items_mode(document, serials, bool(reviews))
-            handed = _latest(box.closed_at or box.created_at for box in task_boxes)
+            # Все коробки в очереди ОТК, и коробка R: у КБ по изделиям `task_boxes` — места изделий, без неё.
+            handed = _latest(box.closed_at or box.created_at for box in final_boxes(boxes_by_task[task_id], task))
             rejects = loaded.rejects.get(task_id) or BoxRejectCounts()
             if batch:
                 done = inspections_by_task.get(task_id, [])
@@ -316,8 +320,10 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                     # Брак коробки (0269) — по журналу: у изделия, забракованного коробкой, решения по изделию нет.
                     state = PIECE_COUNT_KEY.get(rejects.states.get(serial.id, "")) or serial_state(
                         serial, queue.latest.get(serial.id), serial.id in queued, rules.item_state)
-                    if state == "idle" and task_id in loaded.shipped:
-                        state = "accepted"  # склад отгрузил КБ мимо ОТК (`shipped_task_ids`): ждать проверки нечего
+                    if task_id in loaded.shipped and (state == "idle" or rejects.states.get(serial.id) == "rechecking"):
+                        # Склад отгрузил КБ мимо ОТК (`shipped_task_ids`): ждать проверки нечего — и штукам коробки R,
+                        # как у КБ партией (сама коробка R на доске остаётся).
+                        state = "accepted"
                     states.append(state)
                 counts = counts_from_states(states, task.quantity)
                 finals = [r for r in queue.latest.values() if r.final and r.accepted_outcome]
