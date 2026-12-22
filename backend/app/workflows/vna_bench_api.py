@@ -3389,10 +3389,9 @@ def _sma_and_foreign(rf: RfDetails | None) -> tuple[int, tuple[str, str]] | None
     return (sma[0], foreign) if foreign[0] and foreign[1] in ("вилка", "розетка") else None
 
 
-def _pair_choices(uow, row, item, rf: RfDetails, *, active: bool = False) -> list[dict] | None:
-    """«Парный переход (деление пары)»: the registry adapters whose foreign face mates the item's and whose other face is
-    SMA / 3,5 мм; `active` — without the ones not in use (an advice names no such card). None — the item has no face of
-    another series (its plan stays as before)."""
+def _pair_choices(uow, row, item, rf: RfDetails) -> list[dict] | None:
+    """«Парный переход (деление пары)»: the registry adapters in use (`_offered`) whose foreign face mates the item's and
+    whose other face is SMA / 3,5 мм. None — the item has no face of another series (its plan stays as before)."""
     own = _sma_and_foreign(rf)
     if own is None:
         return None
@@ -3405,8 +3404,7 @@ def _pair_choices(uow, row, item, rf: RfDetails, *, active: bool = False) -> lis
     cards = uow.session.scalars(select(ProductionInstrumentRow).where(ProductionInstrumentRow.id.in_(ids))
                                 .order_by(ProductionInstrumentRow.inventory_number))
     return [dict(instrument_id=str(c.id), number=c.inventory_number, name=c.name, **_ident(c),
-                 text=" – ".join(_face_text(_face(p)) for p in details[c.id].interfaces)) for c in cards
-            if not active or _offered(c)]
+                 text=" – ".join(_face_text(_face(p)) for p in details[c.id].interfaces)) for c in cards if _offered(c)]
 
 
 def _pair_target(uow, row, item, rf: RfDetails, partner_id: UUID, sides: dict):
@@ -3417,6 +3415,8 @@ def _pair_target(uow, row, item, rf: RfDetails, partner_id: UUID, sides: dict):
     if partner_id == item.id:
         raise _PairRefusal(f"Пару составляют два разных перехода — {item.inventory_number} выбран дважды")
     partner, partner_rf = _card(uow, partner_id)
+    if why := _not_offered_why(partner):
+        raise _PairRefusal(f"{partner.inventory_number} — {why}: в пару его не ставят, выберите другой переход")
     if str(partner.id) in _snapshot_permanent(row.snapshot):
         raise _PairRefusal(f"{partner.inventory_number} стоит на порту постоянно и входит в калибровку — в пару его не "
                            "ставят")
@@ -4229,7 +4229,7 @@ def _item_ports(uow, row, item, item_rf: RfDetails, sides: dict, ends: dict | No
         closing = closing or _closing_adapters(uow, row, details, {str(item.id), *standing})
         view["adapters"], unfit = closing(side, meets, face)
         # A pair is screwed together and split at its joint of another series: it never measures the SMA side.
-        partners = [] if who or face[0] == "SMA" else _pair_choices(uow, row, item, item_rf, active=True) or []
+        partners = [] if who or face[0] == "SMA" else _pair_choices(uow, row, item, item_rf) or []
         view["reason"] = (f"{what} ({_face_text(face)}) не стыкуется с портом {port} ({on_port}, {_face_text(meets)}) — "
                           + _gap_way(meets, face, view["adapters"], unfit, partners))
     return out

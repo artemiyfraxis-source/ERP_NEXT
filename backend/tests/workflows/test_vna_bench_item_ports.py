@@ -169,6 +169,23 @@ def test_nothing_in_the_registry_is_said_by_the_connectors_and_a_pair_partner_is
     assert refusal(shown(env, target)) == ("no_adapter", none)   # no card out of use is advised
 
 
+def test_a_card_out_of_use_is_neither_offered_nor_taken_for_a_pair(env):  # noqa: F811
+    """Production, 22.12.2026: two of the six partners offered for «SMA вилка – TNC вилка» were «Не используется»."""
+    stand = owners_bench(env)
+    unused(env, stand.closing[0])
+    found = shown(env, stand.target)
+    assert [c["number"] for c in found["pair_choices"]] == ["ВО.042"] and found["pair_series"] == "TNC"
+    assert "(ВО.042)" in found["refusal"]["message"] and "ВО.041" not in found["refusal"]["message"]
+    paired, before = {**stand.target, "pair_with": stand.closing[0]}, stored(env)
+    text = "ВО.041 — отмечен «Не используется»: в пару его не ставят, выберите другой переход"
+    assert refusal(shown(env, paired)) == ("pair_invalid", text)
+    assert press(env, paired, expect=409)["detail"] == dict(code="pair_invalid", message=text) and stored(env) == before
+    unused(env, stand.closing[1])
+    found = shown(env, stand.target)
+    assert found["pair_choices"] == [] and refusal(found) == ("no_adapter", SIDE_2.format("TNC") + (
+        "годного перехода нет: ВО.041 — отмечен «Не используется», ВО.042 — отмечен «Не используется»"))
+
+
 def test_fitting_adapters_that_may_not_stand_there_are_named_with_the_reason(env):  # noqa: F811
     stand = owners_bench(env, measured=(True, True))
     unused(env, stand.closing[0])
