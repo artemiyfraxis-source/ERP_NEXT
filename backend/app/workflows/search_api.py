@@ -365,13 +365,13 @@ def _rfqs(session: Session, words: list[str], patterns: list[str]) -> list[dict]
 
 # «База данных»: the stored tab of a record -> (tab of the screen, its label, the access key of the tab). Every base is
 # its own tab (migration 0165: «Наконечники» and each cable kind too); a БД.МАТ row goes by what it is.
-_PLAIN_TABS = {"op": ("templates", "Операции", "erptctpl"), "ob": ("ob", "Оборудование операционное", "erpref"),
+DB_TAB_PLACES = {"op": ("templates", "Операции", "erptctpl"), "ob": ("ob", "Оборудование операционное", "erpref"),
                "coax": ("coax", "Коаксиальные разъёмы", "erpref"), "ter": ("ter", "Терминалы", "erpref"),
                "lug": ("lug", "Наконечники", "erpref"), "cab_coax": ("cab_coax", "Коаксиальные кабели", "erpref"),
                "prov": ("cab_wire", "Монтажные провода", "erpref"), "cab_multi": ("cab_multi", "Многожильные кабели", "erpref"),
                "cab_lan": ("cab_lan", "Кабели Ethernet", "erpref"),
                "heat_shrink": ("heat_shrink", "Термоусадка", "erpref"), "cov": ("cov", "Оболочки", "erpref")}
-_PLAIN_TABS.update({
+DB_TAB_PLACES.update({
     "ob_measuring": ("ob_measuring", "Средства измерений", "erpref"),
     "ob_support": ("ob_support", "Оборудование обеспечивающее", "erpref"),
     "ob_applicators": ("ob_applicators", "Аппликаторы", "erpref"),
@@ -383,8 +383,8 @@ _SOLDER_GROUP = "припой/флюс"
 
 
 def _db_place(tab: str, fields: dict) -> tuple[str, str, str] | None:
-    if tab in _PLAIN_TABS:
-        return _PLAIN_TABS[tab]
+    if tab in DB_TAB_PLACES:
+        return DB_TAB_PLACES[tab]
     if tab == "mat":
         group = str((fields or {}).get("Группа", "")).strip().casefold().replace("ё", "е")
         return ("mat_use", "Расходники", "erpref") if group == _SOLDER_GROUP else None
@@ -505,7 +505,7 @@ def _equipment(session: Session, words: list[str]) -> list[dict]:
         return f"инв. {number}" if number else ""
 
     return [_result(G_EQUIPMENT, _dot(name or text, article, inventory(fields)),
-                    _dot(f"База данных → {_PLAIN_TABS[tab][1]}", maker), "references", tab=tab, equipment=str(unit_id))
+                    _dot(f"База данных → {DB_TAB_PLACES[tab][1]}", maker), "references", tab=tab, equipment=str(unit_id))
             for unit_id, tab, text, fields, name, article, maker in session.execute(statement)]
 
 

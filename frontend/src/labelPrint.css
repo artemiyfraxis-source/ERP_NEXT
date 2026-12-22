@@ -33,3 +33,11 @@
   .printer-fields { grid-template-columns: minmax(0, 1fr); }
 }
 .scan-label { display: grid; justify-items: start; gap: 8px; margin-top: 10px; }
+/* Бирки мер: растр 10 × 60 мм стоит боком — показываем напечатанный конец, повёрнутый для чтения; хвост пустой. */
+.kit-tags { display: grid; gap: 12px; }
+.kit-tags > p { margin: 0; }
+.kit-tags .error-banner, .kit-tags .success-banner { margin: 0; }
+.kit-tag-list { display: grid; grid-template-columns: repeat(auto-fill, 150px); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.kit-tag-frame { position: relative; display: block; width: 150px; height: 100px; overflow: hidden; border: 1px solid var(--border); border-radius: 4px; background: #fff; }
+.kit-tag-frame img { position: absolute; top: 100px; left: 0; width: 100px; height: 600px; transform: rotate(-90deg); transform-origin: 0 0; }
+.kit-tag-actions { display: flex; gap: 10px; }

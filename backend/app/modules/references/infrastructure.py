@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+import logging
 from decimal import Decimal
 import re
 from typing import Sequence
@@ -15,6 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy import event
 from sqlalchemy.orm import Mapped, Session, declared_attr, mapped_column, sessionmaker
+from sqlalchemy.orm.util import identity_key
 from sqlalchemy.ext.declarative import AbstractConcreteBase
 
 from app.shared.advisory_lock import lock_key
@@ -32,6 +34,8 @@ from .domain import (
 from .equipment_catalogs import CATALOG_TABLES, equipment_tab
 from .equipment import INV_KEY, field as equipment_field
 from .material_catalogs import prepare as prepare_material
+
+_log = logging.getLogger(__name__)
 
 
 class ReferenceEntryRow(Base):
@@ -598,32 +602,76 @@ class TechOperationSnapshotRow(Base):
     record_count: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+LOCK_WAIT = "5s"  # how long a reference writer waits for a record another command holds
+BUSY_REASON = "Запись занята другой правкой или загрузкой — повторите через минуту. Ничего не записано"
+
+
+def lock_busy(error: BaseException) -> bool:
+    """The database refused a lock: not granted within `LOCK_WAIT` (55P03) or a circle of waits it broke (40P01)."""
+    return getattr(getattr(error, "orig", None), "sqlstate", "") in ("55P03", "40P01")
+
+
+# `session.info` key: this transaction changes what the ETK build resolves although it writes only archive bookkeeping
+# (`reference_entries` of kind `record_archive`) — the ETK refresh trigger (workflows/etk_refresh.py) queues a request.
+ETK_REFRESH_FLAG = "references:etk-refresh"
+_KINDS = {kind.value: kind for kind in ReferenceKind}
+
+
 class SqlAlchemyReferenceRepository:
     def __init__(self, session: Session): self.session = session
     def list(self) -> list[ReferenceEntry]:
+        """Every entry of a kind this release knows. A kind it does not know (a later release wrote it, then the server
+        was rolled back) is skipped with a log line instead of failing every reader of the maps (L15b)."""
         rows = self.session.scalars(select(ReferenceEntryRow).order_by(ReferenceEntryRow.kind, ReferenceEntryRow.position, ReferenceEntryRow.id))
-        return [ReferenceEntry(row.id, ReferenceKind(row.kind), row.key, row.normalized_key, row.value, row.position) for row in rows]
-    def add(self, entry: ReferenceEntry) -> None:
-        """One entry, the others untouched (the unique index refuses a second one of the same kind and key)."""
+        entries, unknown = [], set()
+        for row in rows:
+            kind = _KINDS.get(row.kind)
+            if kind is None:
+                unknown.add(row.kind)
+                continue
+            entries.append(ReferenceEntry(row.id, kind, row.key, row.normalized_key, row.value, row.position))
+        if unknown:
+            _log.warning("reference_entries: skipped entries of unknown kind %s", ", ".join(sorted(unknown)))
+        return entries
+    def add(self, entry: ReferenceEntry, *, refresh: bool = False) -> None:
+        """One entry, the others untouched (the unique index refuses a second one of the same kind and key). `refresh` —
+        the entry changes what the ETK build resolves: the refresh trigger queues a request."""
+        if refresh:
+            self.session.info[ETK_REFRESH_FLAG] = True
         self.session.add(ReferenceEntryRow(
             id=entry.id, kind=entry.kind.value, key=entry.key, normalized_key=entry.normalized_key,
             value=entry.value, position=entry.position))
         self.session.flush()
 
-    def discard(self, kind: ReferenceKind, normalized_key: str) -> bool:
-        removed = self.session.execute(delete(ReferenceEntryRow).where(
-            ReferenceEntryRow.kind == kind.value, ReferenceEntryRow.normalized_key == normalized_key)).rowcount
-        return bool(removed)
+    def archived_reason(self, record_id) -> str | None:
+        """The archive reason of one record — its own entry, read now (one indexed row); None — not archived."""
+        return self.session.scalar(select(ReferenceEntryRow.value).where(
+            ReferenceEntryRow.kind == ReferenceKind.RECORD_ARCHIVE.value,
+            ReferenceEntryRow.normalized_key == str(record_id).lower()))
+
+    def discard(self, kind: ReferenceKind, normalized_key: str, *, refresh: bool = False) -> bool:
+        """Through the ORM, so the session's flush listeners see the removal (the ETK refresh trigger, as for `add`)."""
+        if refresh:
+            self.session.info[ETK_REFRESH_FLAG] = True
+        rows = list(self.session.scalars(select(ReferenceEntryRow).where(
+            ReferenceEntryRow.kind == kind.value, ReferenceEntryRow.normalized_key == normalized_key)))
+        for row in rows:
+            self.session.delete(row)
+        self.session.flush()
+        return bool(rows)
 
     def replace(self, entries: tuple[ReferenceEntry, ...]) -> None:
         """Rewrites the entries it is given, as before, but never the archive of operations: that kind has its own
-        `add` / `discard` (a list read earlier must not erase or resurrect an entry archived since)."""
-        archive = ReferenceKind.OPERATION_ARCHIVE.value
-        self.session.execute(delete(ReferenceEntryRow).where(ReferenceEntryRow.kind != archive))
+        `add` / `discard` (a list read earlier must not erase or resurrect an entry archived since); nor the archive of
+        records of the bases (`RECORD_ARCHIVE`), for the same reason."""
+        own = (ReferenceKind.OPERATION_ARCHIVE, ReferenceKind.RECORD_ARCHIVE)
+        # an entry of a kind this release does not know is not its to erase either
+        self.session.execute(delete(ReferenceEntryRow).where(ReferenceEntryRow.kind.not_in([kind.value for kind in own]),
+                                                             ReferenceEntryRow.kind.in_(list(_KINDS))))
         self.session.add_all(ReferenceEntryRow(
             id=entry.id, kind=entry.kind.value, key=entry.key, normalized_key=entry.normalized_key,
             value=entry.value, position=entry.position,
-        ) for entry in entries if entry.kind != ReferenceKind.OPERATION_ARCHIVE)
+        ) for entry in entries if entry.kind not in own)
 
 
 _STABLE_TABS = (*CATALOG_TABLES, TechOperationTab.OPERATION.value, *(tab.value for tab in MATERIAL_TABS))
@@ -656,12 +704,17 @@ def _union_column(row, name: str):
     return literal(_fixed(row, name)).label(name)
 
 
+# Every table a list of records reads, by name. The order matters (`open_tables`): PostgreSQL opens the tables of a UNION
+# one after another as they are written, and a production script locks the tables it writes by name too.
+_UNION_ROWS = tuple(sorted({TechOperationRecordRow, *EQUIPMENT_ROWS.values(), *MATERIAL_ROWS.values(), *RECORD_ROWS.values()},
+                           key=lambda row: row.__tablename__))
+
+
 def _record_union():
-    sources = [select(*(getattr(TechOperationRecordRow, name) for name in _RECORD_COLUMNS))
-               .where(TechOperationRecordRow.tab != "ob", TechOperationRecordRow.material_archived.is_(False))]
-    sources.extend(select(*(_union_column(row, name) for name in _RECORD_COLUMNS))
-                   for row in (*EQUIPMENT_ROWS.values(), *MATERIAL_ROWS.values(), *RECORD_ROWS.values()))
-    return union_all(*sources).subquery("live_reference_records")
+    return union_all(*(
+        select(*(getattr(row, name) for name in _RECORD_COLUMNS)).where(row.tab != "ob", row.material_archived.is_(False))
+        if row is TechOperationRecordRow else select(*(_union_column(row, name) for name in _RECORD_COLUMNS))
+        for row in _UNION_ROWS)).subquery("live_reference_records")
 
 
 def _natural_key(tab: str, fields: dict) -> str:
@@ -702,17 +755,33 @@ _TAB_VALUES = frozenset(tab.value for tab in TechOperationTab)
 class SqlAlchemyTechOperationRepository:
     def __init__(self, session: Session): self.session = session
 
+    _opened = False
+
+    def open_tables(self) -> None:
+        """Every table of the bases (`_UNION_ROWS`), opened by name in one statement (ACCESS SHARE — what `list` itself takes)
+        before the command reads its first record, takes a registry row or an identity lock. A production script locks
+        whole base tables one by one and then writes through the same commands: whoever held one table, a row or an
+        identity while waiting for another table would be waited for in turn. Once per unit of work."""
+        if self._opened or self.session.get_bind().dialect.name != "postgresql":
+            return
+        self.session.execute(text(f"LOCK TABLE {', '.join(row.__tablename__ for row in _UNION_ROWS)} IN ACCESS SHARE MODE"))
+        self._opened = True
+
     def lock_identity(self, scope: str, key: str) -> None:
+        self.lock_identities(scope, [key])
+
+    def lock_identities(self, scope: str, keys) -> None:
         """A transaction-scoped lock on one record identity (REFA-01: a double «Сохранить запись»): PostgreSQL — an
         advisory lock held until commit / rollback; SQLite (tests, preview) has one writer at a time — nothing to take.
-        Any other database fails loudly rather than write without it."""
+        Any other database fails loudly rather than write without it. Several keys — in the order given, one statement."""
         dialect = self.session.get_bind().dialect.name
         if dialect == "sqlite":
             return
         if dialect != "postgresql":
             raise RuntimeError(f"Блокировка записи справочника не умеет работать с базой {dialect}")
-        self.session.execute(text("SELECT pg_advisory_xact_lock(:key)"),
-                             {"key": lock_key("references-identity", f"{scope}:{key}")})
+        self.open_tables()
+        self.session.execute(text("SELECT pg_advisory_xact_lock(key) FROM unnest(CAST(:keys AS bigint[])) AS key"),
+                             {"keys": [lock_key("references-identity", f"{scope}:{key}") for key in keys]})
 
     @staticmethod
     def _domain(row) -> TechOperationRecord:
@@ -779,6 +848,54 @@ class SqlAlchemyTechOperationRepository:
     def get(self, record_id):
         row = self._row(record_id)
         return None if row is None else self._domain(row)
+
+    locking = True  # a dry run of a load sets False: it writes nothing that stays, so nobody has to wait for it
+
+    @property
+    def locks(self) -> bool:
+        return self.locking and self.session.get_bind().dialect.name == "postgresql"
+
+    def hold(self, record_ids) -> None:
+        """«В архив» and the writers of a record serialise on its registry row until the transaction ends; the second
+        one reads the archive state the first committed. ONE statement for every row the command will write, in id order:
+        no two commands wait on each other in a circle. Not granted within `LOCK_WAIT` — «запись занята» (409,
+        `lock_busy`), not a hang; the limit holds for the rest of the transaction.
+
+        PostgreSQL `FOR NO KEY UPDATE` (`key_share=True`): it conflicts with another holder and with the row's delete (a
+        mirror reload takes `FOR UPDATE`), but not with `FOR KEY SHARE` — the lock a foreign-key check of an unrelated
+        insert takes (a stock link, a journal row pointing at the record), so those never wait on it; the archive state is
+        not a key, so nothing else needs to be excluded. SQLite has one writer. Only reference writers take it — no
+        stock, ETK or production path."""
+        ids = {item for item in ([record_ids] if isinstance(record_ids, UUID) else record_ids)}
+        if not ids or not self.locks:
+            return
+        self.session.flush()
+        self.open_tables()
+        self.wait_briefly()
+        self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id.in_(ids))
+                             .order_by(ReferenceRecordRow.id).with_for_update(key_share=True)).all()
+        # What this session read of the records before the lock may be older than what the last holder committed: the next
+        # read goes to the database (a cached row would write its stale cells back over the other writer's).
+        for record_id in ids:
+            for model in (ReferenceRecordRow, *RECORD_ROWS.values()):
+                loaded = self.session.identity_map.get(identity_key(model, (record_id,)))
+                if loaded is not None:
+                    self.session.expire(loaded)
+        for loaded in list(self.session.identity_map.values()):  # the structure of a held mark, the same way
+            if isinstance(loaded, HookupWireRow):
+                self.session.expire(loaded)
+
+    def wait_briefly(self) -> None:
+        """Every later lock of this transaction is waited for at most `LOCK_WAIT`, then «запись занята»."""
+        self.session.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {"wait": LOCK_WAIT})
+
+    def tabs_of(self, record_ids) -> dict:
+        """Record id → its base, one query (the registry); ids outside the registry are left out."""
+        ids = list(record_ids)
+        if not ids:
+            return {}
+        return {row.id: TechOperationTab(row.tab) for row in self.session.execute(
+            select(ReferenceRecordRow.id, ReferenceRecordRow.tab).where(ReferenceRecordRow.id.in_(ids)))}
 
     def _delete_row(self, row):
         if row.tab in {tab.value for tab in MATERIAL_TABS}:
@@ -963,16 +1080,31 @@ class SqlAlchemyTechOperationRepository:
         records = tuple(record for record in records if record.tab != TechOperationTab.MEASURING
                         and not (record.tab in EQUIPMENT_TABS and equipment_tab(record.fields) == TechOperationTab.MEASURING))
         keep_tabs = (*keep_tabs, TechOperationTab.MEASURING)
+        if self.session.get_bind().dialect.name == "postgresql":
+            self.open_tables()
+            # the registry rows first, in id order — the order every writer of a record takes (`hold`, then its table row):
+            # a reload that deletes rows never waits on a writer that waits on it
+            self.session.execute(select(ReferenceRecordRow.id).order_by(ReferenceRecordRow.id).with_for_update())
         rows = [*self.session.scalars(select(TechOperationRecordRow).where(
                     TechOperationRecordRow.tab != "ob", TechOperationRecordRow.material_archived.is_(False))),
                 *self.session.scalars(select(EquipmentRecordRow)),
                 *(row for model in (*MATERIAL_ROWS.values(), *RECORD_ROWS.values())
                   for row in self.session.scalars(select(model)))]
         matched = _match_stable(records, [row for row in rows if row.tab in _STABLE_TABS])
+        # «В архив» (L15b): an archived record is the ERP's decision — a reload neither deletes it (the archive is keyed by
+        # its id) nor brings its mirror row back as an active duplicate.
+        archived_ids = {str(key).lower() for key in self.session.scalars(select(ReferenceEntryRow.normalized_key).where(
+            ReferenceEntryRow.kind == ReferenceKind.RECORD_ARCHIVE.value))}
+        archived_rows = {row.id for row in rows if str(row.id).lower() in archived_ids}
+        archived_keys = {(family_root(TechOperationTab(row.tab)), row.mirror_key) for row in rows
+                         if row.id in archived_rows and row.mirror_key}
         # One mirror row may generate several wire colours. A source tombstone blocks regeneration,
         # but existing siblings must survive even if they have never been edited in ERP.
+        # Every row of an archived row's mirror key stays as it is (one mirror row gives every colour of a wire, and the
+        # mirror cannot tell which colour is archived): the key is the ERP's now — not re-created, not deleted.
         protected = {row.id for row in rows if TechOperationTab(row.tab) in keep_tabs or
-                     (preserve_erp_edits and row.edited_in_erp) or
+                     (preserve_erp_edits and row.edited_in_erp) or row.id in archived_rows or
+                     (family_root(TechOperationTab(row.tab)), row.mirror_key) in archived_keys or
                      (family_root(TechOperationTab(row.tab)), row.mirror_key) in keep_mirror_keys}
         protected_keys = {(family_root(TechOperationTab(row.tab)), row.mirror_key) for row in rows
                           if row.id in protected and row.mirror_key}
@@ -980,6 +1112,7 @@ class SqlAlchemyTechOperationRepository:
         for index, record in enumerate(records):
             row = matched.get(index)
             if ((row is not None and row.id in protected) or
+                    (family_root(record.tab), record.mirror_key) in archived_keys or
                     (preserve_erp_edits and (family_root(record.tab), record.mirror_key) in protected_keys)):
                 key = family_root(record.tab).value
                 skipped[key] = skipped.get(key, 0) + 1

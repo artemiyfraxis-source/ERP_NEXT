@@ -17,7 +17,6 @@ from __future__ import annotations
 from .equipment_catalogs import CATALOG_TYPES, CATALOG_COLUMNS
 from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
 
-import contextlib
 import hashlib
 import json
 import re
@@ -31,6 +30,8 @@ from app.shared.identity import Actor
 from .application import (
     custom_columns, FieldEdit, SaveGaugeCommand, SaveHookupCommand, SetCoaxDiametersCommand, UnitOfWork, _audit, _clean_new_fields,
     _create_in, _edit_in, save_gauge_in, save_hookup_in, set_coax_diameters_in, removed_columns, material_columns,
+    _archived_follow_load, archive_of, archived_detail, archived_record_reasons, archived_written_here, hold_load, load_keys,
+    lock_new_identities, row_savepoint,
 )
 from .cable_structure import parse_hookup, shown
 from .cables import DIAMETERS, cable_mark, cable_rows, diameter_index
@@ -43,7 +44,7 @@ from .domain import (
 from .equipment import EXTRA_KEYS, NAME_KEYS, TARGETS_KEY, name_of
 from .importers import _MapTarget, cable_list_columns
 from .lugs import lug_columns
-from .technology import OPERATION_TD_KEYS, schema_columns, schema_keys
+from .technology import OPERATION_TD_KEYS, schema_columns, schema_keys, sync_schema_fields
 from .xlsx_file import Cell, ReadSheet, Sheet, XlsxError, read_xlsx, write_xlsx
 
 ID_TITLE = "ID записи"
@@ -99,6 +100,12 @@ class _Table(Protocol):
     def finish(self, uow: UnitOfWork, actor: Actor, now: datetime) -> None: ...
 
 
+def _structure_cells(wire) -> dict[str, str]:
+    """The structure of a монтажный wire that has no БД.ПРОВ cell, as the file shows it (`HOOKUP_TITLES`)."""
+    return {HOOKUP_SERIES: wire.series if wire else "", HOOKUP_MATERIAL: wire.conductor_material if wire else "",
+            HOOKUP_THICKNESS: shown(wire.insulation_thickness_mm) if wire else ""}
+
+
 class _TechTable:
     """The rows of one base of «База данных» by record id (every base is its own table, owner 28.10.2026).
 
@@ -120,6 +127,7 @@ class _TechTable:
         self.foreign: frozenset[str] = frozenset()  # a cable base: the columns of the other cable bases only
         self.removed: set[str] = set()
         self.catalog_quality = False
+        self.every: list[TechOperationRecord] = []  # the base as `items` read it, the archived rows among them
 
     def _extra_values(self, uow: UnitOfWork, records: Sequence[TechOperationRecord]) -> dict[str, dict[str, str]]:
         """The extra columns of every БД.ПРОВ row, read in the open `uow` (the cable catalogue's own join)."""
@@ -134,16 +142,35 @@ class _TechTable:
                 result[str(row.record.id)] = {name: str(fields.get(name, "")).strip() for name in DIAMETERS}
             else:
                 wire = hookups.get(row.key)
-                result[str(row.record.id)] = {
-                    HOOKUP_SERIES: wire.series if wire else "", HOOKUP_MATERIAL: wire.conductor_material if wire else "",
-                    HOOKUP_THICKNESS: shown(wire.insulation_thickness_mm) if wire else "",
-                }
+                result[str(row.record.id)] = _structure_cells(wire)
         return result
 
     def _records(self, uow: UnitOfWork) -> list[TechOperationRecord]:
-        """The base's rows only (an ID of another base's row is «not found»)."""
-        return list(uow.tech_operations.list(tab=MATERIAL_TABS if self.tab == TechOperationTab.MATERIAL else self.tab,
-                                            query="", limit=100_000))
+        """The base's rows only (an ID of another base's row is «not found»); an archived record («В архив», L15) is in
+        neither the download nor the load — it is changed only after «Вернуть из архива»."""
+        archived = archived_record_reasons(uow)
+        self.every = list(uow.tech_operations.list(
+            tab=MATERIAL_TABS if self.tab == TechOperationTab.MATERIAL else self.tab, query="", limit=100_000))
+        return [record for record in self.every if record.id not in archived]
+
+    def begin(self, uow: UnitOfWork, changed: Mapping[str, Mapping[str, str]], new: Sequence[Mapping[str, str]]) -> None:
+        """Before the first write: the rows the file changes (`changed`: id → cells), those they follow to and the rows of
+        the marks / articles it adds a row of (`new`) or renames one to, in one statement; then the identities of the added
+        and renamed rows (`load_keys`). The cells are compared with the file's download when each row is written
+        (`_edit_in`, the edit's `old`)."""
+        fields = {str(record.id): record.fields for record in self.every if str(record.id) in changed}
+        after = {item: {**fields[item], **cells} for item, cells in changed.items()}
+        written = [sync_schema_fields(self.tab.value, row) for row in (*new, *after.values())]
+        named = lambda *names: [value for row in written for name in names if (value := row.get(name))]  # noqa: E731
+        hold_load(uow, self.every, [UUID(item) for item in changed],
+                  marks=named("Марка") if self.tab == TechOperationTab.WIRE else (),
+                  articles=named("coaxArticle") if self.tab == TechOperationTab.COAX else ())
+        if not getattr(uow.tech_operations, "locks", False):
+            return
+        renamed = [row for item, row in after.items() if load_keys(self.tab, row) != load_keys(self.tab, fields[item])]
+        if new or renamed:
+            uow.tech_operations.wait_briefly()
+            lock_new_identities(uow, self.tab, [*new, *renamed])
 
     def kind_ids(self, uow: UnitOfWork, kind: str) -> set[str] | None:
         """The ids of one list of the tab («Оболочки» of БД.МАТ), read in `uow` (not open)."""
@@ -242,9 +269,11 @@ class _TechTable:
                         raise ReferenceValidationError("Наименование и Наменование содержат разные значения")
                     own.update({key: own["Наименование"] for key in NAME_KEYS if key in current_values})
             edits = tuple(FieldEdit(name, current_values.get(name, ""), value) for name, value in own.items())
-            record, _updated = _edit_in(UUID(item.id), edits, now, uow)
+            with archived_written_here(uow) as archived:
+                record, updated = _edit_in(UUID(item.id), edits, now, uow)
+                _archived_follow_load(record.fields, updated, archive_of(uow), now, uow)
             _audit("references.tech_record_edited", actor, now, {
-                "record_id": str(record.id), "tab": record.tab.value, "fields": list(own), "via": VIA,
+                "record_id": str(record.id), "tab": record.tab.value, "fields": list(own), "via": VIA, **archived_detail(archived),
             }, uow)
         if extra and HOOKUP_TITLES.keys() == self.extras.keys():
             self._set_hookup(uow, item, extra, actor, now)
@@ -271,6 +300,15 @@ class _TechTable:
         record = self._record(uow, item)
         mark = cable_mark(record)
         current = uow.cable_structure.hookup(normalized_cable_key(mark))
+        if normalized_cable_key(mark) == normalized_cable_key(item.values.get("Марка", mark)):  # not renamed by this very row
+            stored = _structure_cells(current)
+            # another colour of the mark in this file has written it already: not this row's change
+            extra = {name: value for name, value in extra.items() if stored[name] != value}
+            # the file's «было», not the row just read: a person's save of the same cell while the load waited stays
+            if stale := [self.extras[name] for name in extra if stored[name] != item.values.get(name, "")]:
+                raise StaleRecordError(f"{', '.join(stale)}: запись уже поменяли — откройте её заново")
+            if not extra:
+                return
         if current is not None:
             base = {"series": current.series, "gauge_id": current.gauge_id, "insulation": current.insulation,
                     "outer_d_mm": shown(current.outer_d_mm), "voltage_v": shown(current.voltage_v),
@@ -296,8 +334,10 @@ class _TechTable:
         own = {name: value for name, value in values.items() if name not in self.extras}
         extra = {name: value for name, value in values.items() if name in self.extras}
         record = _create_in(self.tab, _clean_new_fields(self.tab, own), uow)
+        with archived_written_here(uow) as archived:
+            _archived_follow_load(None, record, archive_of(uow), now, uow)
         _audit("references.tech_record_created", actor, now, {
-            "record_id": str(record.id), "tab": record.tab.value, "via": VIA,
+            "record_id": str(record.id), "tab": record.tab.value, "via": VIA, **archived_detail(archived),
             **({"cable_kind": record.cable_kind} if record.cable_kind else {}),
         }, uow)
         current = self._extra_values(uow, [record]).get(str(record.id), {}) if extra else {}
@@ -561,13 +601,14 @@ class Report:
     errors: list[dict[str, Any]] = field(default_factory=list)
     unchanged: int = 0
     applied: bool = False
+    archived_rows: list[str] = field(default_factory=list)  # rows in the archive written along with the file's
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "tab": self.tab, "label": self.label, "dry_run": self.dry_run, "applied": self.applied,
             "columns": self.columns, "ignored_columns": self.ignored_columns, "updated": self.updated,
             "created": self.created, "conflicts": self.conflicts, "not_found": self.not_found, "errors": self.errors,
-            "unchanged": self.unchanged,
+            "unchanged": self.unchanged, **({"archived_rows": self.archived_rows} if self.archived_rows else {}),
         }
 
 
@@ -658,22 +699,7 @@ def _columns(header: list[Cell], fields: Sequence[str], service_titles: Mapping[
     return id_column, version_column, mapping, ignored, columns
 
 
-@contextlib.contextmanager
-def _savepoint(uow: UnitOfWork) -> Iterator[None]:
-    """One row: what it wrote is undone when it fails, the rows before it stay."""
-    session = getattr(uow, "session", None)
-    if session is None:
-        yield
-        return
-    session.flush()
-    connection = session.connection()
-    raw = getattr(connection.connection, "dbapi_connection", None)
-    if connection.dialect.name == "sqlite" and not getattr(raw, "in_transaction", True):
-        # pysqlite opens its transaction only at the first write: a SAVEPOINT before it would be the transaction
-        # itself, and its RELEASE a commit — a dry run would write. Open it first (preview.db and the tests are SQLite).
-        connection.exec_driver_sql("BEGIN")
-    with session.begin_nested():
-        yield
+_savepoint = row_savepoint  # one row: what it wrote is undone when it fails, the rows before it stay
 
 
 _ROW_ERRORS = (ReferenceValidationError, StaleRecordError, LookupError, ValueError)
@@ -704,6 +730,8 @@ def import_file(tab: str, uow_factory: Callable[[], UnitOfWork], content: bytes,
     report = Report(tab=tab, label=_label(table, kind), dry_run=dry_run)
     uow = uow_factory()
     with uow:
+        uow.tech_operations.locking = not dry_run
+        uow.tech_operations.archived_written = {}
         items = table.items(uow)
         fields = table.fields(items)
         id_column, version_column, mapping, ignored, columns = _columns(main.rows[0], fields, service_titles, table.titles)
@@ -719,6 +747,21 @@ def import_file(tab: str, uow_factory: Callable[[], UnitOfWork], content: bytes,
                  for name in mapping.values()}
         ids = [(_cell_text(row[id_column]) if id_column < len(row) else "").casefold() for row in main.rows[1:]]
         repeated = {value for value, count in _counts(ids).items() if value and count > 1}
+
+        def changed(item: Item, cells: Mapping[str, Any]) -> dict[str, str]:
+            return {name: new for name, cell in cells.items()
+                    if (new := _value(cell, item.values.get(name, ""), comma[name])) != item.values.get(name, "").strip()}
+
+        if isinstance(table, _TechTable):
+            written = [(item.id, changes) for value, row in zip(ids, main.rows[1:]) if value not in repeated
+                       and (item := by_id.get(value)) is not None and 0 <= version_column < len(row)
+                       and _cell_text(row[version_column]) == item.version
+                       and (changes := changed(item, {name: row[index] if index < len(row) else None
+                                                      for index, name in mapping.items()}))]
+            table.begin(uow, dict(written), [
+                values for value, row in zip(ids, main.rows[1:]) if not value
+                and (values := {name: _value(row[index], "", comma[name]) for index, name in mapping.items()
+                                if index < len(row) and _cell_text(row[index])})])
         for number, row in enumerate(main.rows[1:], start=2):
             cells = {name: row[index] if index < len(row) else None for index, name in mapping.items()}
             record_id = _cell_text(row[id_column]) if id_column < len(row) else ""
@@ -752,12 +795,7 @@ def import_file(tab: str, uow_factory: Callable[[], UnitOfWork], content: bytes,
             if version != item.version:
                 report.conflicts.append({"row": number, "id": item.id, "title": item.title, "reason": CONFLICT_REASON})
                 continue
-            changes = {}
-            for name, cell in cells.items():
-                old = item.values.get(name, "")
-                new = _value(cell, old, comma[name])
-                if new != old.strip():
-                    changes[name] = new
+            changes = changed(item, cells)
             if not changes:
                 report.unchanged += 1
                 continue
@@ -770,6 +808,7 @@ def import_file(tab: str, uow_factory: Callable[[], UnitOfWork], content: bytes,
             report.updated.append({"row": number, "id": item.id, "title": item.title, "changes": [
                 {"field": name, "title": titles[name], "old": item.values.get(name, ""), "new": value}
                 for name, value in changes.items()]})
+        report.archived_rows = list(uow.tech_operations.archived_written.values())
         if report.updated or report.created:
             table.finish(uow, actor, now)
             if not dry_run:
