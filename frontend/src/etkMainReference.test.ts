@@ -65,6 +65,8 @@ describe("документ без endLetters — как на main, байт в �
   it("эталон снят на main при тех же замороженных часах", () => {
     if (WRITE) return;
     expect(reference.main).toMatch(/^[0-9a-f]{40}$/);
+    // Снятый не с main (ETK_REF_REASON) — для разбора, не для коммита: под этим названием он не проходит.
+    expect(reference.reason).toBeUndefined();
     expect(reference.now).toBe(ETK_REF_NOW);
     expect(Object.keys(reference.views).sort()).toEqual([...Object.keys(etkRefDocs()), "оглавление и Э4"].sort());
     expect(Object.values(reference.views).reduce((sum, views) => sum + Object.keys(views).length, 0)).toBe(VIEW_COUNT);

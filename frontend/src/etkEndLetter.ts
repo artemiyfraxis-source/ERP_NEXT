@@ -53,15 +53,23 @@ export function etkEndKeyName(source: unknown, value: unknown): string {
  *  Названия разъёмов, артикулы и обозначения по чертежу — как есть. Для ключей (`operationKeyOf`) не применять. */
 export function etkConnectorShown(operation: unknown, value: unknown): string {
   const text = value == null ? "" : String(value);
-  if (!etkEndLettersAB(operation)) return text;
-  const b = etkEndLetter(operation, "B"), bare = text.trim();
-  // Сторона вместо имени (`_typed_connector` без суффикса) — только когда это и есть сторона операции, а не разъём «B».
-  if ((bare === "A" || bare === "B") && bare === obj(operation).side) return etkEndLetter(operation, bare);
-  const both = /^\s*обжим А и В(?!\p{L})/u.test(text);
-  return text.replace(/^(\s*(?:поверх разъёма|на месте разделки) )В(?!\p{L})/u, `$1${b}`)
-    .replace(/^(\s*обжим А и )В(?!\p{L})/u, `$1${b}`)
-    .replace(both ? / \(А\) \/ (.+) \(В\)/u : /$^/, ` (А) / $1 (${b})`)
-    .replace(/(провод \d+, жила \d+, конец )В(?!\p{L})/gu, `$1${b}`);
+  if (!text || !etkEndLettersAB(operation)) return text;
+  const own = obj(operation), b = etkEndLetter(operation, "B"), bare = text.trim();
+  // Сторона вместо имени (`_typed_connector` без суффикса) — только когда это и есть сторона операции. У обжима, монтажа и пайки
+  // разъёма с артикулом сборщик пишет сюда имя разъёма: «B» там — обозначение по чертежу.
+  const named = /^(?:prsTerm|insTerm|solderConn)$/.test(String(own.type ?? "")) && String(own.connector_article ?? "").trim() !== "";
+  if ((bare === "A" || bare === "B") && bare === own.side && !named) return etkEndLetter(operation, bare);
+  // После буквы — только номер, пробел или конец: «поверх разъёма В-2» — обозначение по чертежу.
+  const shown = text.replace(/^(\s*(?:поверх разъёма|на месте разделки) )В(?=\d*(?:\s|$))/, `$1${b}`)
+    .replace(/(провод \d+, жила \d+, конец )В(?=;|\s|$)/g, `$1${b}`);
+  if (!/^\s*обжим А и В(?=\s|$)/.test(shown)) return shown;
+  return shown.replace(/^(\s*обжим А и )В/, `$1${b}`).replace(/ \(А\) \/ (.+) \(В\)/, ` (А) / $1 (${b})`);
+}
+
+/** Сторона операции («A», «B») в подписи разъёма: в документе с `endLetters` — буквой, в прежних — латиницей, как записана. */
+export function etkSideShown(operation: unknown): string {
+  const side = String(obj(operation).side ?? "").trim();
+  return etkEndLettersAB(operation) && (side === "A" || side === "B") ? etkEndLetter(operation, side) : side;
 }
 
 /** Как читало подпись стороны место до `endLetters`: «A»/«А» и «B»/«В» без учёта регистра, «Б» — не сторона. */

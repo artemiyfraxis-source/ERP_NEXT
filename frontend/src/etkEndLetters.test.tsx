@@ -5,10 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Principal } from "./api";
 import { EtkOperationStation } from "./EtkOperationStation";
 import { wireMapModel } from "./EtkHarnessE4";
-import { EtkSheet } from "./ProjectEtk";
+import { EtkSheet, operationName } from "./ProjectEtk";
 import { etkTocGroups } from "./EtkSheetShell";
 import { etkConnectionRows, etkContactSpecs, etkDocumentConnectionRows, etkDrawCoax, etkDrawHarness, etkDrawHousingOn, etkFigure, etkTubePlacementRows, type EtkTopologyData } from "./etkDraw";
-import { etkBothEnds, etkConnectorShown, etkEndKeyName, etkEndLetter, etkEndLettersAB, etkEndSide, etkEndSideIn } from "./etkEndLetter";
+import { etkBothEnds, etkConnectorShown, etkEndKeyName, etkEndLetter, etkEndLettersAB, etkEndSide, etkEndSideIn, etkSideShown } from "./etkEndLetter";
 import { etkEndName, etkTwinArticles } from "./etkEndpoint";
 import { etkPfPinRows, navSub, type EtkDocOperation } from "./etkDocOps";
 import { etkOpLabel } from "./etkSheetModel";
@@ -17,7 +17,7 @@ import { coaxPfArt } from "./etkPfCoaxArt";
 import { etkPrintPages, operationKeyOf } from "./etkPrint";
 import { etkStationDocumentHtml } from "./etkPrintStation";
 import { etkSheetModeKey } from "./etkSheetMode";
-import { etkHeadChips, etkMergeEnds, etkNumbersEnd, etkPinLinks, etkStationNumbers } from "./etkStationData";
+import { etkHeadChips, etkMergeEnds, etkNumbersEnd, etkPinLinks, etkStationNumbers, etkStationPins } from "./etkStationData";
 import { buildPrintDocumentHtml } from "./print";
 import { buildTdKitHtml } from "./tdPrintSheets";
 import { ETK_REF_TOC_ROUTE, ETK_REF_TOPOLOGY, etkMainRenders, etkRefCard as card, etkRefMarkedSma, etkRefDocs, etkRefTdModel as tdModel, etkRefTocItems, etkRefTocTitle, freezeClock, thawClock } from "./test/etkMainRenders";
@@ -395,9 +395,33 @@ describe("поле `connector` операции: ключ со старой «В
     // Названия, артикулы, обозначения по чертежу и сторона А — как есть.
     ["поверх разъёма А1", "поверх разъёма А1"], ["Корпус (В)", "Корпус (В)"], ["В1", "В1"], ["X1 «В2»", "X1 «В2»"], ["под пайку С1, С2", "под пайку С1, С2"],
     ["поверх разъёма Вилка", "поверх разъёма Вилка"], ["SYM (А) / T-DS (В)", "SYM (А) / T-DS (В)"],
+    ["поверх разъёма В-2", "поверх разъёма В-2"], ["на месте разделки В/2", "на месте разделки В/2"], ["поверх разъёма В1 · № 5ca1677c461f9490", "поверх разъёма Б1 · № 5ca1677c461f9490"], ["", ""],
   ])("«%s» → «%s»; без ключа — как записано", (stored, shown) => {
     expect(etkConnectorShown(keyed(stored), stored)).toBe(shown);
     expect(etkConnectorShown({ connector: stored, side: "B" }, stored)).toBe(stored);
+  });
+
+  it("пусто — пусто: ни «null», ни кусков замены", () => {
+    [null, undefined, ""].forEach((value) => expect(etkConnectorShown({ endLetters: "АБ" }, value)).toBe(""));
+    [undefined, null, "", "B"].forEach((side) => expect(etkSideShown({ endLetters: "АБ", side })).toBe(side ? "Б" : ""));
+    expect([etkSideShown({ side: "B" }), etkSideShown({})]).toEqual(["B", ""]);
+    // Операции без разъёма и стороны во всех местах, что показывают поле.
+    const bare = { position: 1, type: "insTerm", side: "", fields: { pinout: true, wires: [{ name: "МГТФ 0,5", pins: [1] }] }, endLetters: "АБ" } as Row;
+    expect(etkPfPinRows([bare as unknown as EtkDocOperation])[0].connector).toBe("");
+    expect(etkPfPinRows([{ ...bare, connector_article: "Ф-6" } as unknown as EtkDocOperation])[0].connector).toBe("Ф-6");
+    expect(etkStationPins({ ...bare, connector_article: "Ф-6", housing: { n: 2 } }).map((item) => item.connector)).toEqual(["Ф-6", "Ф-6"]);
+    expect(etkStationNumbers(bare).rows.map((item) => `${item.what}: ${item.value}`)).toEqual(["Колодка: нет в карте", "Контактов: 1"]);
+    const twins = [bare, { ...bare, position: 2 }];
+    const { container } = render(<EtkOperationStation operation={bare} allOps={twins} number={1} total={2} />);
+    expect(`${etkOpLabel(bare, twins)} ${etkFigure(bare)} ${navSub(bare as EtkDocOperation)} ${operationName(bare as unknown as Parameters<typeof operationName>[0])} ${container.innerHTML}`).not.toMatch(/\$1|\(А\) \/|undefined|null/);
+  });
+
+  it("обжим, монтаж и пайка разъёма, который на чертеже назван «B»: с артикулом — имя, без него — сторона", () => {
+    ["prsTerm", "insTerm", "solderConn"].forEach((type) => {
+      expect(etkConnectorShown(keyed("B", { type, connector_article: "XHP-2" }), "B"), type).toBe("B");
+      expect(etkConnectorShown(keyed("B", { type, connector_article: "" }), "B"), type).toBe("Б");
+    });
+    expect(etkConnectorShown(keyed("B", { type: "coaxHousing", connector_article: "SMA-C316F" }), "B")).toBe("Б");
   });
 
   it("разъём, названный «B», на операции стороны А — имя, а не сторона", () => {

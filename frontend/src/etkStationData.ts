@@ -7,7 +7,7 @@ import { etkRouteLevels, etkRouteOf } from "./etkRoute";
 import { countLabel, formatNumber, formatQty, unitLabel } from "./format";
 import { etkConnectorText, etkEndName, etkOperationEndpoint, etkTwinArticles } from "./etkEndpoint";
 import { etkSolderLayoutKnown, etkSolderListOnly } from "./etkFigSolder";
-import { etkBothEnds, etkConnectorShown, etkEndLetter } from "./etkEndLetter";
+import { etkBothEnds, etkConnectorShown, etkEndLetter, etkSideShown } from "./etkEndLetter";
 
 /* Данные операции «У станка» без разметки: числа этого изделия, присоединения, время, оборудование, «Взять». Их читают
    экран (EtkOperationStation.tsx) и печать листа операции (etkPrintStation.ts) — правила в одном месте. */
@@ -267,7 +267,7 @@ export function etkStationPins(operation: Row): StationPinRow[] {
   if (!(etkOpKind(operation) === "insert" || /^solder/i.test(str(operation.type)))) return [];
   const rows: StationPinRow[] = etkPfPinRows([operation as EtkDocOperation]);
   if (!rows.length) return rows;
-  const connector = [etkConnectorText(operation) || str(operation.connector_article).trim(), etkConnectorShown(operation, operation.side).trim()].filter(Boolean).join(" · ");
+  const connector = [etkConnectorText(operation) || str(operation.connector_article).trim(), etkSideShown(operation)].filter(Boolean).join(" · ");
   const empty: StationPinRow[] = [];
   const free = etkEmptyCavities(operation.housing, rows.map((row) => row.pin));
   for (let at = 0; at < free.length;) {
