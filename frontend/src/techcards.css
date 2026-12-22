@@ -43,3 +43,8 @@
 .op-usage .op-usage-shared { margin: 0 0 8px; font-size: 13px; }
 /* «Шаг | Контроль» на планшете — 40 px под палец (styles.css даёт 36). */
 @media (pointer: coarse) { .tc-edit .tc-step .tc-kind button, .tc-edit .tc-kind button { min-height: 40px; } }
+
+/* Действие строки «Удалить» (карточка ТК без ЭТК): контурная кнопка в последней ячейке, всегда видна. */
+.data-table .tc-row-del { min-height: 24px; padding: 0 10px; border: 1px solid var(--tone-danger); border-radius: var(--control-radius); background: transparent; color: var(--tone-danger); font-size: 12px; cursor: pointer; }
+.data-table .tc-row-del:hover, .data-table .tc-row-del:focus-visible { background: var(--tone-danger); color: var(--card); }
+@media (pointer: coarse) { .data-table .tc-row-del { min-height: 40px; } }

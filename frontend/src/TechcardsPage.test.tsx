@@ -154,10 +154,10 @@ it("TC-13/TC-12: КБ in natural order; the «ПФ не настроены» chi
 
   render(<TechcardsPage principal={engineer} view="projects" />);
   await screen.findByText("33МФ.2");
-  expect(rowNames()).toEqual(["33МФ.2 КБ1 · Жгут", "708К. КБ1 · Жгут", "708К. КБ2 · Жгут", "708К. КБ10 · Жгут"]);
-  expect(screen.getAllByText("ПФ не настроены").filter((node) => node.closest("td"))).toHaveLength(2);
+  expect(rowNames()).toEqual(["33МФ.2 КБ1", "708К. КБ1", "708К. КБ2", "708К. КБ10"]);
+  expect(screen.getAllByText("не настроены").filter((node) => node.closest("td"))).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: /ПФ не настроены · 2/ }));
-  expect(rowNames()).toEqual(["708К. КБ2 · Жгут", "708К. КБ10 · Жгут"]);
+  expect(rowNames()).toEqual(["708К. КБ2", "708К. КБ10"]);
 });
 
 it("a failed list says so with «Повторить» instead of «Техкарт пока нет», and «Повторить» loads it", async () => {
@@ -964,7 +964,144 @@ it("TC-PAGE: Esc in a field of the ETK window does not close it; typed input mak
 it("«Срок»: day.month in the server's year, with the year otherwise", () => {
   const now = new Date("2026-12-10T09:00:00+03:00");
   expect(deadlineText("2026-12-24", now)).toBe("24.12");
-  expect(deadlineText("2027-01-04", now)).toBe("04.01.27");
+  expect(deadlineText("2027-01-04", now)).toBe("04.01.2027");
   expect(deadlineText("2027-01-04", new Date("2026-12-31T22:30:00Z"))).toBe("04.01"); // в Москве уже 2027-й
   expect(deadlineText(null, now)).toBe("");
+});
+
+const listOf = (...rows: TechcardRow[]) => vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+  const path = String(input);
+  if (path === "/api/techcards/projects") return json({ items: rows });
+  return json({}, init?.method === "DELETE" ? 200 : 200);
+});
+
+it("L16: a never-built card reads «Не собрана» with its preset; КБ and «Изделие» are separate columns searched apart", async () => {
+  const empty = summary({ ...card, id: "empty", project: "33МФ.2", item_index: "КБ1", product_name: "Стойка питания" }, { delete_holds: [] });
+  const built = summary({ ...card, id: "built", project: "33МФ.2", item_index: "КБ2", product_name: "Жгут сети" }, { has_document: true });
+  listOf(empty, built);
+  window.history.replaceState({}, "", "/?section=techcards");
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  await screen.findByText("Стойка питания");
+  const table = screen.getByRole("table");
+  expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(expect.arrayContaining(["КБ", "Изделие"]));
+  const rows = within(table).getAllByRole("row").slice(1);
+  expect(within(rows[0]).getAllByRole("cell").slice(0, 4).map((cell) => cell.textContent)).toEqual(["33МФ.2", "КБ1", "Стойка питания", "Не собрана"]);
+  expect(within(rows[1]).getAllByRole("cell").slice(0, 4).map((cell) => cell.textContent)).toEqual(["33МФ.2", "КБ2", "Жгут сети", "Черновик"]);
+  expect(within(rows[0]).getByText("Не собрана").closest("[data-tone]")).toHaveAttribute("data-tone", "neutral");
+  fireEvent.click(screen.getByRole("button", { name: /Не собрана · 1/ }));
+  expect(rowNames()).toEqual(["33МФ.2 КБ1"]);
+  fireEvent.click(screen.getByRole("button", { name: /Не собрана · 1/ }));
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "КБ2" } });
+  expect(rowNames()).toEqual(["33МФ.2 КБ2"]);
+  fireEvent.change(search, { target: { value: "Стойка" } });
+  expect(rowNames()).toEqual(["33МФ.2 КБ1"]);
+});
+
+it("L16: «Удалить карточку ТК» is offered only for a never-built card, asks, sends the version and removes the row", async () => {
+  const empty = summary({ ...card, id: "empty", project: "33МФ.2", item_index: "КБ1", version: 3 }, { delete_holds: [] });
+  const built = summary({ ...card, id: "built", project: "33МФ.2", item_index: "КБ2" }, { has_document: true });
+  const calls: { path: string; method?: string; body?: string }[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    calls.push({ path, method: init?.method, body: init?.body as string | undefined });
+    if (path === "/api/techcards/projects") return json({ items: [empty, built] });
+    if (path === "/api/techcards/projects/empty" && init?.method === "DELETE") return json({ id: "empty", project: "33МФ.2", item_index: "КБ1" });
+    return json({});
+  });
+  window.history.replaceState({}, "", "/?section=techcards");
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  await screen.findByText("КБ1");
+  expect(screen.getAllByRole("button", { name: /^Удалить карточку ТК/ })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Удалить карточку ТК 33МФ.2 · КБ1" }));
+  const dialog = await screen.findByRole("dialog", { name: "Удалить карточку ТК" });
+  expect(calls.some((call) => call.method === "DELETE")).toBe(false);
+  const confirm = within(dialog).getByRole("button", { name: "Удалить карточку ТК" });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(calls.find((call) => call.method === "DELETE")).toMatchObject({ path: "/api/techcards/projects/empty", body: JSON.stringify({ version: 3 }) });
+  expect(rowNames()).toEqual(["33МФ.2 КБ2"]);
+  expect(screen.getByText("Карточка ТК 33МФ.2 · КБ1 удалена")).toBeInTheDocument();
+});
+
+it("L16: a refused delete shows the server's reason in the dialog and keeps the row; a viewer sees no delete action", async () => {
+  const empty = summary({ ...card, id: "empty", project: "33МФ.2", item_index: "КБ1" }, { delete_holds: [] });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/techcards/projects") return json({ items: [empty] });
+    if (init?.method === "DELETE") return json({ detail: "Карточку ТК 33МФ.2 · КБ1 удалить нельзя: по КБ1 есть заявка на комплектацию (1)" }, 422);
+    return json({});
+  });
+  window.history.replaceState({}, "", "/?section=techcards");
+  const view = render(<TechcardsPage principal={engineer} view="projects" />);
+  await screen.findByText("КБ1");
+  fireEvent.click(screen.getByRole("button", { name: "Удалить карточку ТК 33МФ.2 · КБ1" }));
+  const dialog = await screen.findByRole("dialog", { name: "Удалить карточку ТК" });
+  const confirm = within(dialog).getByRole("button", { name: "Удалить карточку ТК" });
+  await waitFor(() => expect(confirm).toBeEnabled());
+  fireEvent.click(confirm);
+  expect(await within(dialog).findByText(/есть заявка на комплектацию/)).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
+  expect(rowNames()).toEqual(["33МФ.2 КБ1"]);
+  view.unmount();
+  render(<TechcardsPage principal={{ ...engineer, permissions: { ...engineer.permissions, techcards: "view" } }} view="projects" />);
+  await screen.findByText("КБ1");
+  expect(screen.queryByRole("button", { name: /^Удалить карточку ТК/ })).toBeNull();
+});
+
+it("L16: saved column layouts keep working — a layout saved before the «КБ» column still shows it", async () => {
+  window.localStorage.setItem("erp-table:techcards-projects", JSON.stringify({ hidden: ["revision"], order: ["project", "item", "status", "revision", "operations", "pf"] }));
+  listOf(summary({ ...card, id: "empty", project: "33МФ.2", item_index: "КБ1" }));
+  window.history.replaceState({}, "", "/?section=techcards");
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  await screen.findByText("КБ1");
+  const heads = within(screen.getByRole("table")).getAllByRole("columnheader").map((head) => head.textContent);
+  // Новая колонка встаёт рядом с «Проект», перед «Изделие»; сохранённые порядок и скрытые колонки целы.
+  expect(heads.slice(0, 3)).toEqual(["Проект", "КБ", "Изделие"]);
+  expect(heads).not.toContain("Ревизия");
+});
+
+it("L16: the confirm window names what holds the card, what is lost with it and the old drafts that go with it", async () => {
+  const empty = summary({ ...card, id: "empty", project: "33МФ.2", item_index: "КБ1" }, { delete_holds: [] });
+  const view = { holds: [] as string[], steps: [] as string[], lost: ["ввод генератора", "срок 15.01.2027"], drafts: ["черновик генератора: Иванов И., 19.12 13:00"] };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/techcards/projects") return json({ items: [empty] });
+    if (path === "/api/techcards/projects/empty/delete-preview") return json(view);
+    return json({});
+  });
+  window.history.replaceState({}, "", "/?section=techcards");
+  const first = render(<TechcardsPage principal={engineer} view="projects" />);
+  await screen.findByText("КБ1");
+  fireEvent.click(screen.getByRole("button", { name: "Удалить карточку ТК 33МФ.2 · КБ1" }));
+  const dialog = await screen.findByRole("dialog", { name: "Удалить карточку ТК" });
+  expect(await within(dialog).findByText("Будут удалены: ввод генератора, срок 15.01.2027.")).toBeInTheDocument();
+  expect(within(dialog).getByText(/уйдут старые черновики: черновик генератора: Иванов И\., 19\.12 13:00/)).toBeInTheDocument();
+  first.unmount();
+  view.holds = ["черновик генератора: Иванов И., 21.12 14:05"];
+  view.steps = ["Дождитесь, пока человек закончит работу в генераторе."];
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  await screen.findByText("КБ1");
+  fireEvent.click(screen.getByRole("button", { name: "Удалить карточку ТК 33МФ.2 · КБ1" }));
+  const blocked = await screen.findByRole("dialog", { name: "Удалить карточку ТК" });
+  expect(await within(blocked).findByText("черновик генератора: Иванов И., 21.12 14:05")).toBeInTheDocument();
+  expect(within(blocked).getByText(/Дождитесь, пока человек закончит/)).toBeInTheDocument();
+  expect(within(blocked).queryByRole("button", { name: "Удалить карточку ТК" })).toBeNull();
+  expect(within(blocked).getByRole("button", { name: "Закрыть" })).toBeInTheDocument();
+});
+
+it("L16: the row offers «Удалить» only when the server says the card is free, and says what holds the others", async () => {
+  const free = summary({ ...card, id: "free", project: "33МФ.2", item_index: "КБ1" }, { delete_holds: [] });
+  const held = summary({ ...card, id: "held", project: "33МФ.2", item_index: "КБ2" }, { delete_holds: ["резерв", "заявка"] });
+  const old = summary({ ...card, id: "old", project: "33МФ.2", item_index: "КБ3" });
+  listOf(free, held, old);
+  window.history.replaceState({}, "", "/?section=techcards");
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  await screen.findByText("КБ1");
+  const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
+  expect(within(rows[0]).getByRole("button", { name: "Удалить карточку ТК 33МФ.2 · КБ1" })).toHaveTextContent("Удалить");
+  expect(within(rows[1]).queryByRole("button")).toBeNull();
+  expect(within(rows[1]).getByText("держит: резерв, заявка")).toBeInTheDocument();
+  expect(within(rows[2]).queryByRole("button")).toBeNull();
 });
