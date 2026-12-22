@@ -1,3 +1,4 @@
+import { EquipmentUnlinked } from "./EquipmentLinks";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ReferencesPage } from "./ReferencesPage";
@@ -87,7 +88,7 @@ it("БД.ОБ: the kind and «Обслуживает» are written by id", async
   await waitFor(() => expect(calls).toContainEqual({ path: "/api/references/tech-operations/c1/serves", method: "PUT", body: { unit_ids: [] } }));
 });
 
-it("БД.ОБ: «Без привязки» lists the unresolved cells and the unconfirmed kinds, and confirms a kind", async () => {
+it("БД.ОБ: «Требуют разбора» lists the unresolved cells and the unconfirmed kinds, and confirms a kind", async () => {
   const calls: Call[] = [];
   equipmentApi(calls, {
     ...emptyReport,
@@ -96,12 +97,22 @@ it("БД.ОБ: «Без привязки» lists the unresolved cells and the un
     roles_unconfirmed: [modelInfo("m2", "supporting", false, { name: "Компрессор", display: "Компрессор", unit_ids: ["c1"], inventory_numbers: ["ОБ.200"] })],
   });
   render(<ReferencesPage principal={admin} initialTab="ob" />);
-  // RD8: «Без привязки · N» — a chip in the list's toolbar
-  const tab = await screen.findByRole("button", { name: /^Без привязки/ });
-  await waitFor(() => expect(tab).toHaveTextContent("2"));
+  // a chip in the list's toolbar: models with a problem (here one), the unresolved cell is its own sub-chip
+  const tab = await screen.findByRole("button", { name: /^Требуют разбора/ });
+  await waitFor(() => expect(tab).toHaveTextContent("1"));
   fireEvent.click(tab);
+  expect(screen.getByRole("button", { name: "Ячейки операций без модели · 1" })).toBeInTheDocument();
   expect(screen.getByText("Неведомый станок")).toBeInTheDocument();
   expect(screen.getByText("нет такой модели")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /Подтвердить «обеспечивающее»/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить вид" }));
   await waitFor(() => expect(calls).toContainEqual({ path: "/api/references/equipment-models/m2/role", method: "PUT", body: { role: "supporting" } }));
+});
+
+it("«Требуют разбора»: an emptied chosen kind says there is nothing to sort, not that everything is linked", () => {
+  const props = { canEdit: false, busy: false, records: [], confirm: async () => undefined, openModel: () => undefined };
+  const view = render(<EquipmentUnlinked report={emptyReport} filtered {...props} />);
+  expect(screen.getByText("По этому виду разбирать нечего.")).toBeInTheDocument();
+  view.unmount();
+  render(<EquipmentUnlinked report={emptyReport} {...props} />);
+  expect(screen.getByText(/^Всё привязано/)).toBeInTheDocument();
 });

@@ -922,12 +922,14 @@ function cleanLabel(part: string): string {
   return stripLabel(kept).replace(/\u0000(\d+)\u0000/g, (_, at: string) => sizes[Number(at)]);
 }
 
+/** Висящий предлог после снятых размеров снимается только строчный: заглавная «В» в конце — буква конца
+ *  («Резка с обжимом А и В»), не предлог; без учёта регистра строка оглавления выходила «Резка с обжимом А и» (ETK-MACHINE). */
 function stripLabel(part: string): string {
   return part.replace(/«[^»]*»/g, " ").replace(/\([^)]*\)/g, " ")
     .replace(/Ø\s*\d[\d.,]*(?:\s*[×xх]\s*\d[\d.,]*)?(?:\s*мм)?/gi, " ")
     .replace(/\d[\d.,]*\s*(?:[×xх]\s*\d[\d.,]*\s*)?(?:мм²?|м|см)(?![\p{L}])/giu, " ")
     .replace(/[×]\s*\d[\d.,]*/g, " ")
-    .replace(/\s+/g, " ").replace(/(?:\s*[,;:])+\s*$/, "").replace(/\s+(?:на|в|к|для|и|из)\s*$/i, "").trim();
+    .replace(/\s+/g, " ").replace(/(?:\s*[,;:])+\s*$/, "").replace(/\s+(?:на|в|к|для|и|из)\s*$/, "").trim();
 }
 
 const OBJECT_MAX = 44;

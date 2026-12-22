@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CoveringsTable, rangeText, shrinkTemperatureText, tempText } from "./Coverings";
-import { referencesApi, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord } from "./api";
+import { ApiError, referencesApi, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord } from "./api";
 import { blockLines, blockTables } from "./test/blocks";
 import { ColumnViewsProvider } from "./ColumnViews";
 import { inColumns } from "./test/dbTabs";
@@ -210,9 +210,10 @@ it("creates a row in an empty heat-shrink table and can add its own columns", as
   await waitFor(() => expect(add).toHaveBeenCalledWith("heat_shrink", "Полка"));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Новый столбец" })).toBeNull());
   fireEvent.click(screen.getByRole("button", { name: "+ Запись" }));
-  fireEvent.change(screen.getByLabelText("Поле Наименование"), { target: { value: "ТУТ 6/3" } });
-  fireEvent.change(screen.getByLabelText("Поле Группа"), { target: { value: "ТУТ" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  const fresh = within(await screen.findByRole("dialog", { name: /^Новая запись/ }));
+  fireEvent.change(fresh.getByLabelText(/^Наименование/), { target: { value: "ТУТ 6/3" } });
+  fireEvent.change(fresh.getByLabelText(/^Группа/), { target: { value: "ТУТ" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
   await waitFor(() => expect(create).toHaveBeenCalledWith("heat_shrink", { Наименование: "ТУТ 6/3", Группа: "ТУТ" }));
 });
 
@@ -224,9 +225,9 @@ it("keeps fields removed from the list in the card and saves only changed values
   render(<CoveringsTable tab="heat_shrink" canEdit />);
   fireEvent.click(await screen.findByText(DATA.rows[0].name));
   fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  expect(screen.getByLabelText("Поле Старое поле")).toHaveValue("сохранено");
-  fireEvent.change(screen.getByLabelText("Поле Цвет"), { target: { value: "белый" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  expect(screen.getByLabelText("Старое поле")).toHaveValue("сохранено");
+  fireEvent.change(screen.getByLabelText("Цвет"), { target: { value: "белый" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
   await waitFor(() => expect(edit).toHaveBeenCalledWith("t1", [{ field: "Цвет", old: "черный", value: "белый" }]));
 });
 
@@ -264,10 +265,10 @@ it("removes a computed column only from the active list while preserving its val
   await waitFor(() => expect(screen.queryByRole("columnheader", { name: "Стенка, мм" })).toBeNull());
   fireEvent.click(screen.getByText(tube.name));
   fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  const card = screen.getByRole("dialog", { name: "Правка записи" });
+  const card = screen.getByRole("dialog", { name: /^Запись: / });
   expect(within(card).getByText("Стенка, мм")).toBeInTheDocument();
   expect(within(card).getByText("0,5")).toBeInTheDocument();
-  expect(within(card).queryByLabelText("Поле Стенка, мм")).toBeNull();
+  expect(within(card).queryByLabelText("Стенка, мм")).toBeNull();
 });
 
 it("requires confirmation before deleting a material record", async () => {
@@ -276,7 +277,7 @@ it("requires confirmation before deleting a material record", async () => {
   render(<CoveringsTable canEdit />);
   fireEvent.click(await screen.findByText("Трубка гофрированная 8,5мм"));
   fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  fireEvent.click(screen.getByRole("button", { name: "Удалить запись" }));
+  fireEvent.click(screen.getByRole("button", { name: "Удалить запись…" }));
   expect(remove).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Подтвердить удаление" }));
   await waitFor(() => expect(remove).toHaveBeenCalledWith("g1"));
@@ -354,11 +355,11 @@ it("edits recovery fields absent from a legacy payload with empty old-value guar
   render(<CoveringsTable tab="heat_shrink" canEdit />);
   fireEvent.click(await screen.findByText(original.display_text));
   fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  fireEvent.change(screen.getByLabelText("Температура усадки от, °C"), { target: { value: "105" } });
-  fireEvent.change(screen.getByLabelText("Вид температуры усадки"), { target: { value: "минимальная" } });
-  fireEvent.change(screen.getByLabelText("Источник температуры усадки"), { target: { value: shrink.source_url } });
-  fireEvent.change(screen.getByLabelText("Цитата температуры усадки"), { target: { value: "Минимальная: 105 °C" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  fireEvent.change(screen.getByLabelText("От, °C"), { target: { value: "105" } });
+  fireEvent.change(screen.getByLabelText("Вид значения"), { target: { value: "минимальная" } });
+  fireEvent.change(screen.getByLabelText("Источник (ссылка)"), { target: { value: shrink.source_url } });
+  fireEvent.change(screen.getByLabelText("Точная цитата"), { target: { value: "Минимальная: 105 °C" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
   await waitFor(() => expect(edit).toHaveBeenCalledWith(original.id, [
     { field: "Температура усадки от, °C", old: "", value: "105" },
     { field: "Вид температуры усадки", old: "", value: "минимальная" },
@@ -373,9 +374,10 @@ it("keeps the new temperature and evidence out of the coverings table", async ()
   await screen.findByText("Оплётка GTRPA-10");
   expect(screen.queryByRole("columnheader", { name: "Температура усадки, °C" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "+ Запись" }));
-  expect(screen.queryByLabelText("Температура усадки от, °C")).toBeNull();
+  expect(screen.queryByLabelText("От, °C")).toBeNull();
 });
 
+const LABEL_OF: Record<string, string> = { "Температура усадки от, °C": "От, °C", "Вид температуры усадки": "Вид значения", "Источник температуры усадки": "Источник (ссылка)" };
 it.each<{ raw: Record<string, string>; text: string }>([
   { raw: { "Температура усадки от, °C": "около 105", "Вид температуры усадки": "примерная" }, text: "около 105…" },
   { raw: { "Источник температуры усадки": "неизвестен" }, text: "Проверить" },
@@ -393,9 +395,9 @@ it.each<{ raw: Record<string, string>; text: string }>([
   fireEvent.click(screen.getByText(tube.name));
   for (const value of Object.values(raw)) expect(screen.getByText(value)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  for (const [field, value] of Object.entries(raw)) expect(screen.getByLabelText(field)).toHaveValue(value);
-  fireEvent.change(screen.getByLabelText("Поле Цвет"), { target: { value: "белый" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  for (const [field, value] of Object.entries(raw)) expect(screen.getByLabelText(LABEL_OF[field])).toHaveValue(value);
+  fireEvent.change(screen.getByLabelText("Цвет"), { target: { value: "белый" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
   await waitFor(() => expect(edit).toHaveBeenCalledWith(tube.id, [{ field: "Цвет", old: "чёрный", value: "белый" }]));
 });
 
@@ -424,4 +426,73 @@ it.each(["Температура, °C", "Рабочая температура, 
   fireEvent.click(screen.getByRole("button", { name: "Удалить столбец" }));
   await waitFor(() => expect(remove).toHaveBeenCalledWith("heat_shrink", "Рабочая температура, °C"));
   await waitFor(() => expect(screen.queryByRole("columnheader", { name: "Рабочая температура, °C" })).toBeNull());
+});
+
+it("opens a heat-shrink record in the shared record window: sentence-case labels, groups, a danger delete and a close cross", async () => {
+  mockCoverings({ ...DATA, rows: [DATA.rows[0]] });
+  const original = { ...rawRecord(DATA.rows[0]), fields: { Наименование: DATA.rows[0].name, "Размер до, мм": "4", "Коэф. усадки": "2:1", Цвет: "черный" } };
+  vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, columns: ["Наименование", "Размер до, мм", "Коэф. усадки", "Цвет"], records: [original] });
+  render(<CoveringsTable tab="heat_shrink" canEdit />);
+  fireEvent.click(await screen.findByText(DATA.rows[0].name));
+  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
+  const card = await screen.findByRole("dialog", { name: /^Запись: / });
+  expect(within(card).getByRole("button", { name: "Закрыть окно" })).toBeInTheDocument();
+  expect(within(card).getByRole("button", { name: "Удалить запись…" })).toBeInTheDocument();
+  expect(within(card).getByRole("region", { name: "Температура усадки, °C" })).toBeInTheDocument();
+  expect(within(card).getByLabelText("Вид значения").tagName).toBe("SELECT");
+  expect(within(card).queryByText(/НАИМЕНОВАНИЕ|КОЭФ\. УСАДКИ/)).toBeNull();
+  expect(card.querySelectorAll(".rw-group").length).toBeGreaterThan(1);
+});
+
+it("a new heat-shrink record is the same window and sends only the filled fields", async () => {
+  mockCoverings({ ...DATA, rows: [] });
+  vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, columns: ["Наименование", "Цвет"], records: [] });
+  const create = vi.spyOn(referencesApi, "createRecord").mockResolvedValue({ id: "n", tab: "heat_shrink", display_text: "ТУТ 8/4", source_sheet: "", fields: {} });
+  render(<CoveringsTable tab="heat_shrink" canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "+ Запись" }));
+  const card = await screen.findByRole("dialog", { name: "Новая запись: Термоусадка" });
+  expect(within(card).queryByRole("button", { name: "Удалить запись…" })).toBeNull();
+  fireEvent.change(within(card).getByLabelText(/^Наименование/), { target: { value: "ТУТ 8/4" } });
+  fireEvent.change(within(card).getByLabelText("От, °C"), { target: { value: "90" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  await waitFor(() => expect(create).toHaveBeenCalledWith("heat_shrink", { Наименование: "ТУТ 8/4", "Температура усадки от, °C": "90" }));
+});
+
+async function openEdit(failure: Error) {
+  mockCoverings({ ...DATA, rows: [DATA.rows[0]] });
+  const original = { ...rawRecord(DATA.rows[0]), fields: { Наименование: DATA.rows[0].name, Цвет: "черный" } };
+  vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, columns: ["Наименование", "Цвет"], records: [original] });
+  const edit = vi.spyOn(referencesApi, "editRecord").mockRejectedValue(failure);
+  render(<CoveringsTable tab="heat_shrink" canEdit />);
+  fireEvent.click(await screen.findByText(original.display_text));
+  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
+  fireEvent.change(await screen.findByLabelText("Цвет"), { target: { value: "белый" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
+  return edit;
+}
+
+it("a 409 on save re-reads the record (the window sees the status)", async () => {
+  await openEdit(new ApiError("Запись изменили", 409));
+  await waitFor(() => expect(screen.getByRole("dialog", { name: /^Запись: / })).toHaveTextContent("читаем её заново"));
+  await waitFor(() => expect(vi.mocked(referencesApi.techOperations).mock.calls.length).toBeGreaterThan(1));
+});
+
+it("a 422 from the server-side value checks shows its text under the field", async () => {
+  await openEdit(new ApiError("Цвет: допустимы только слова из списка", 422));
+  expect(await screen.findByText(/Цвет: допустимы только слова из списка|допустимы только слова/)).toBeInTheDocument();
+});
+
+it("keeps «Ед. изм.» in «Основное» and shows the purchase-derived «Закупок» and price as read-only", async () => {
+  mockCoverings({ ...DATA, rows: [DATA.rows[0]] });
+  const original = { ...rawRecord(DATA.rows[0]), fields: { Наименование: DATA.rows[0].name, "Ед. изм.": "м", Закупок: "7", "Цена посл., ₽ без НДС": "10", Цвет: "черный" } };
+  vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, columns: ["Наименование", "Ед. изм.", "Закупок", "Цена посл., ₽ без НДС", "Цвет"], records: [original] });
+  render(<CoveringsTable tab="heat_shrink" canEdit />);
+  fireEvent.click(await screen.findByText(original.display_text));
+  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
+  const card = await screen.findByRole("dialog", { name: /^Запись: / });
+  const main = within(within(card).getByRole("region", { name: "Основное" }));
+  expect(main.getByLabelText("Ед. изм.")).toHaveValue("м");
+  expect(within(card).getByLabelText("Закупок")).toHaveAttribute("readonly");
+  expect(within(card).getByLabelText(/^Цена посл/)).toHaveAttribute("readonly");
+  expect(within(card).getByLabelText("Цвет")).not.toHaveAttribute("readonly");
 });

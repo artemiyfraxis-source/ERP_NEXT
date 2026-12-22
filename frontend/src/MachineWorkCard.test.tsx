@@ -167,7 +167,7 @@ it("running job: «Сейчас» block, «+10» records the total at once, a ty
   // Another row cannot be taken while a job runs: the reason is in the row.
   const other = screen.getByText("КБ9").closest("tr")!;
   expect(within(other).getByRole("button", { name: "Взять в работу" })).toBeDisabled();
-  expect(within(other).getByText("после Р-000123")).toBeTruthy();
+  expect(within(other).getByText("идёт другое задание: Р-000123")).toBeTruthy();
   fireEvent.click(within(now).getByRole("button", { name: "+10" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toEqual({ url: "/api/production/manual-jobs/j1/progress", body: { version: 2, quantity: 28 } });

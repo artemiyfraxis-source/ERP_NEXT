@@ -1619,6 +1619,12 @@ function firstText(source: Row[], keys: string[]): string {
   return "";
 }
 
+/** Конец, к которому относится режим пайки операции: сторона операции "B" — конец B, иначе A. Одна функция для таблицы
+ *  чисел (etkParams) и чипов шапки «У станка» (etkHeadChips). */
+export function etkSolderEnd(operation: Row): "A" | "B" {
+  return operation.side === "B" ? "B" : "A";
+}
+
 function sideItems(operation: Row, end: "A" | "B"): EtkParam[] {
   const f = obj(operation.fields), key = end === "A" ? "a" : "b";
   const entries = etkCrimpEnds(f).filter((entry) => entry.ends.includes(end));
@@ -1658,7 +1664,7 @@ function sideItems(operation: Row, end: "A" | "B"): EtkParam[] {
   }
   // Пайка: жало и температура — на стороне операции (значение ERP вместо карты — помечено «типовое»).
   const solder = solderMode(operation);
-  if (solder && (operation.side === "B" ? "B" : "A") === end) {
+  if (solder && etkSolderEnd(operation) === end) {
     out.push([solder.method === "bath" ? "Ванна" : "Жало", `${solder.tip}${solder.tipAssumed ? ` ${ETK_TYPICAL}` : ""}`],
       ["Температура", `${solder.temperature}${solder.tolerance ? ` (${solder.tolerance})` : ""}${solder.temperatureAssumed ? ` ${ETK_TYPICAL}` : ""}`]);
   }

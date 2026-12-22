@@ -310,7 +310,7 @@ function QueueRow({ line, current, next, showCut, verdict, editable, busy, runni
     action = line.row.job ? <span className="mw-badge">в работе {line.row.job.number}</span>
       : editable ? <><button type="button" className="primary" disabled={busy || Boolean(runningNumber)} aria-describedby={runningNumber ? `${line.key}-why` : undefined}
         onClick={(event) => { event.stopPropagation(); take(line.row); }}>Взять в работу</button>
-        {runningNumber && <span id={`${line.key}-why`} className="mw-why">после {runningNumber}</span>}</>
+        {runningNumber && <span id={`${line.key}-why`} className="mw-why mw-why-busy">идёт другое задание: {runningNumber}</span>}</>
         : <span className="mw-sub">ждёт</span>;
   } else {
     const blocked = line.row.blocked;
