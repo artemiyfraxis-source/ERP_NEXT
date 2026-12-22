@@ -57,6 +57,7 @@ from .application import (
     CreateProjectTechcardCommand,
     EditTechcardOperationCommand,
     RebuildProjectTechcardCommand,
+    ReturnOperationToTemplateCommand,
     SaveTechcardRouteCommand,
     UnitOfWork,
     create_project_techcard,
@@ -72,8 +73,11 @@ from .application import (
     preview_project_techcard_delete,
     edit_project_operation,
     issue_project_techcard,
+    operation_return_preview,
     rebuild_project_techcard,
+    return_operation_to_template,
     save_project_route,
+    template_refusals,
 )
 
 from .domain.coax import КоаксСборка
@@ -176,6 +180,11 @@ class EditOperationPayload(VersionPayload):
     operation: dict[str, Any]
     # «Сохранить также в шаблон» — правка уходит и в шаблон операции (нужна правка «Шаблонов техкарт»).
     to_template: bool = False
+
+
+class ReturnOperationPayload(VersionPayload):
+    # `seen` просмотра: возвращается ровно то, что показало окно.
+    seen: str = Field(min_length=1, max_length=64)
 
 
 class RoutePayload(VersionPayload):
@@ -390,7 +399,15 @@ class EtkCards:
             return card_views(uow, cards, self.identify, self.issued)
 
     def one(self, card: ProjectTechcard) -> dict:
-        return self.many([card])[0]
+        """One card for its screen. `template_refusals` — {operation key: why its hand edit cannot go into the template};
+        only when there are any."""
+        view = self.many([card])[0]
+        if not card.manual_operation_keys and not any(
+                isinstance(item, dict) and item.get("edited") for item in (card.document or {}).get("operations") or []):
+            return view
+        with self.uow_factory() as uow:
+            refusals = template_refusals(card, uow)
+        return {**view, "template_refusals": refusals} if refusals else view
 
 
 def etk_cards(
@@ -1190,6 +1207,31 @@ def edit_project_etk_operation(
         to_template=payload.to_template,
     ), uow_factory()))
     return etk.one(card)
+
+
+@router.get("/techcards/projects/{card_id}/template-return/{operation_key:path}", dependencies=[Depends(techcards_edit_principal)])
+def preview_operation_return(
+    card_id: UUID, operation_key: str,
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """«Вернуть операцию к шаблону» до подтверждения: `changes` — что изменится в этой ЭТК и какой текст ручной правки пропадёт,
+    `seen` — отметка показанного, с ней подтверждают. Ничего не сохраняет."""
+    return _run(lambda: operation_return_preview(card_id, operation_key, uow_factory()))
+
+
+@router.post("/techcards/projects/{card_id}/template-return/{operation_key:path}")
+def return_project_operation_to_template(
+    card_id: UUID, operation_key: str, payload: ReturnOperationPayload,
+    principal: Annotated[Principal, Depends(techcards_edit_principal)],
+    now: Annotated[datetime, Depends(shop_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+    etk: Annotated[EtkCards, Depends(etk_cards)],
+) -> dict:
+    """«Вернуть операцию к шаблону»: ручная правка операции в этой ЭТК снята, карта заполнена по шаблону — новая ревизия."""
+    return etk.one(_run(lambda: return_operation_to_template(ReturnOperationToTemplateCommand(
+        card_id=card_id, expected_version=payload.version, actor=principal.actor, now=now, operation_key=operation_key,
+        seen=payload.seen,
+    ), uow_factory())))
 
 
 # «ЭТК: правка размеров» (owner 20.11.2026, Слава): the setup technician corrects the sizes of a wire cut in the ETK and

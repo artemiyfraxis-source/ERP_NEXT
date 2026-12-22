@@ -4,6 +4,7 @@ import type { Principal, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import { etkPrintPages } from "./etkPrint";
 import { etkCardSourceNote, etkCardsChangedNote, etkCardsNote, etkEditMoment } from "./etkCardSource";
+import { changedLinesOnly } from "./EtkReturnToTemplate";
 import { etkSheetFullMode } from "./test/etkFullMode";
 
 // Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
@@ -139,4 +140,92 @@ it("шаблон, изменённый после начала, виден; не
   // На начале ЭТК не было (записан пустой список) — сравнивать не с чем.
   expect(etkCardsChangedNote({ live: [tpl(1, "2026-10-17T15:20:00")], started: [] })).toBe("");
   expect(etkCardsChangedNote(undefined)).toBe("");
+});
+
+/* Правка, которой шаблон уже не примет (#1568, круг 7): причина вместо галочки и выход — «Вернуть операцию к шаблону». */
+const KEY = "CUT_WIRE::1::";
+const REASON = "Шаблон операции CUT_WIRE изменили после того, как по прежнему тексту заполнили и правили эту карту.";
+
+function mockReturn(answer: (method: string) => Response) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => String(input).includes("/template-return/")
+    ? answer(init?.method ?? "GET") : new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+}
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const editor = principal({ techcards: "edit", erptctpl: "edit" });
+
+it("a hand edit the template cannot take: the reason stands in place of the tick; an answer without the field keeps the tick", () => {
+  mockReturn(() => reply({}));
+  const { unmount } = render(<EtkSheet card={{ ...card("edited"), template_refusals: { [KEY]: REASON } }} principal={editor} onChange={() => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Править операцию" }));
+  expect(screen.queryByRole("checkbox", { name: "Сохранить также в шаблон" })).toBeNull();
+  expect(screen.getByRole("note")).toHaveTextContent(`В шаблон не сохранить. ${REASON}`);
+  unmount();
+  render(<EtkSheet card={card("edited")} principal={editor} onChange={() => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Править операцию" }));
+  expect(screen.getByRole("checkbox", { name: "Сохранить также в шаблон" })).toBeInTheDocument();
+});
+
+it("«Вернуть операцию к шаблону» names the text that goes and writes only after the confirmation", async () => {
+  const fetch = mockReturn((method) => method === "POST" ? reply({ ...card("template"), version: 4, revision: 2 })
+    : reply({ seen: "abc", changes: [{ operation_key: KEY, label: "Операция 1", field: "Шаг 1", old: "Отрезать по месту", new: "Отрезать провод" }] }));
+  const changed = vi.fn();
+  render(<EtkSheet card={card("edited")} principal={editor} onChange={changed} />);
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть операцию к шаблону" }));
+  const ask = await screen.findByRole("dialog", { name: "Вернуть операцию к шаблону" });
+  expect(await within(ask).findByText("Отрезать по месту")).toBeInTheDocument();
+  expect(within(ask).getByText(/Ручная правка операции 1 «Резка» в этой ЭТК пропадёт.*ревизия 2/)).toBeInTheDocument();
+  fireEvent.click(within(ask).getByRole("button", { name: "Отмена" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть операцию к шаблону" }));
+  const again = await screen.findByRole("dialog", { name: "Вернуть операцию к шаблону" });
+  await within(again).findByText("Отрезать по месту");
+  fireEvent.click(within(again).getByRole("button", { name: "Вернуть операцию к шаблону" }));
+  await waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({ version: 4 })));
+  const post = fetch.mock.calls.find(([, init]) => init?.method === "POST");
+  expect(String(post?.[0])).toContain(`/api/techcards/projects/t/template-return/${encodeURIComponent(KEY)}`);
+  expect(JSON.parse(String(post?.[1]?.body))).toEqual({ version: 3, seen: "abc" });
+  expect(await screen.findByText("Операция возвращена к шаблону · ревизия 2")).toBeInTheDocument();
+});
+
+it("the template changed under the open window: the refusal stays and the list is read again", async () => {
+  let read = 0;
+  mockReturn((method) => method === "POST" ? reply({ detail: "Шаблон операции изменился — посмотрите ещё раз" }, 422)
+    : reply({ seen: `s${++read}`, changes: [{ operation_key: KEY, label: "", field: "Шаг 1", old: "Было", new: `Станет ${read}` }] }));
+  const changed = vi.fn();
+  render(<EtkSheet card={card("edited")} principal={editor} onChange={changed} />);
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть операцию к шаблону" }));
+  const ask = await screen.findByRole("dialog", { name: "Вернуть операцию к шаблону" });
+  await within(ask).findByText("Станет 1");
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуть операцию к шаблону" }));
+  expect(await within(ask).findByText("Станет 2")).toBeInTheDocument();
+  expect(within(ask).getByRole("alert")).toHaveTextContent("посмотрите ещё раз");
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it("of a long text only the lines that differ are listed", () => {
+  const item = { operation_key: KEY, label: "", field: "Требование безопасности" };
+  expect(changedLinesOnly({ ...item, old: "Очки надеть.\nПерчатки надеть.", new: "Очки надеть." })).toEqual({ ...item, old: "Перчатки надеть.", new: "" });
+  expect(changedLinesOnly({ ...item, old: "Одна", new: "Другая" })).toEqual({ ...item, old: "Одна", new: "Другая" });
+  expect(changedLinesOnly({ ...item, old: "А\nБ", new: "Б\nА" })).toEqual({ ...item, old: "А\nБ", new: "Б\nА" });  // only the order
+  expect(changedLinesOnly({ ...item, old: ["Линейка"], new: [] })).toEqual({ ...item, old: ["Линейка"], new: [] });
+});
+
+it("a refusal of the way back is said in the window, nothing is confirmed over it", async () => {
+  mockReturn(() => reply({ detail: "вернуть её к шаблону нельзя" }, 422));
+  render(<EtkSheet card={card("edited")} principal={editor} onChange={() => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть операцию к шаблону" }));
+  const ask = await screen.findByRole("dialog", { name: "Вернуть операцию к шаблону" });
+  expect(await within(ask).findByRole("alert")).toHaveTextContent("вернуть её к шаблону нельзя");
+  expect(within(ask).getByRole("button", { name: "Вернуть операцию к шаблону" })).toBeDisabled();
+});
+
+it("the way back is offered only for a hand-edited operation and only to who edits techcards", () => {
+  mockReturn(() => reply({}));
+  const { unmount } = render(<EtkSheet card={card("template")} principal={editor} onChange={() => undefined} />);
+  expect(screen.queryByRole("button", { name: "Вернуть операцию к шаблону" })).toBeNull();
+  unmount();
+  render(<EtkSheet card={card("edited")} principal={principal({ techcards: "view" })} onChange={() => undefined} />);
+  expect(screen.queryByRole("button", { name: "Вернуть операцию к шаблону" })).toBeNull();
 });

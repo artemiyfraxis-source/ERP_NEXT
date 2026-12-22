@@ -2890,6 +2890,8 @@ export interface ProjectTechcard {
   revision_local?: string | null;
   /** Нужна проверка технолога после автоматической ревизии (текст причины); нет — null. */
   review_note?: string | null;
+  /** Ключ правленной вручную операции → почему её правку нельзя «Сохранить также в шаблон»; таких нет — поля нет. */
+  template_refusals?: Record<string, string>;
 }
 
 export interface TechcardRevision {
@@ -5709,6 +5711,15 @@ export const techcardsApi = {
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/operations/${encodeURIComponent(operationKey)}`, {
       method: "PUT",
       body: JSON.stringify(toTemplate ? { version, operation, to_template: true } : { version, operation }),
+    }),
+  /** «Вернуть операцию к шаблону» до подтверждения: что изменится (`changes`) и отметка показанного (`seen`) — с ней подтверждают. */
+  operationReturnPreview: (cardId: string, operationKey: string) =>
+    api<{ changes: unknown; seen: string }>(`/api/techcards/projects/${cardId}/template-return/${encodeURIComponent(operationKey)}`),
+  /** «Вернуть операцию к шаблону»: ручная правка снята, карта операции — по шаблону; новая ревизия. */
+  returnOperation: (cardId: string, version: number, operationKey: string, seen: string) =>
+    api<ProjectTechcard>(`/api/techcards/projects/${cardId}/template-return/${encodeURIComponent(operationKey)}`, {
+      method: "POST",
+      body: JSON.stringify({ version, seen }),
     }),
   /** «ЭТК: правка размеров» (наладчик, 20.11.2026): зачистка начала / конца резки провода, мм; новая ревизия
    *  «правка наладчика», технологу — уведомление. */
