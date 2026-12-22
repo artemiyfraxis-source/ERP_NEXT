@@ -3,6 +3,7 @@ import { pinCoreColor, pinCoreName, pinCoreNet, withCoreColors } from "./etkCore
 import { etkOperationName, recordCategory } from "./etkOperation";
 import { parseColors } from "./wireColors";
 import { etkConnectorText } from "./etkEndpoint";
+import { etkSideShown } from "./etkEndLetter";
 
 /* Операции собранного документа ЭТК так, как их показывают схема ПФ и маршрут: техкарта (ProjectEtk) и схема ПФ
    генератора (GenPfScheme) читают их одними функциями. */
@@ -94,7 +95,7 @@ export function etkPfPinRows(operations: EtkDocOperation[]): EtkPinRow[] {
   operations.forEach((operation) => {
     // Служебный перечень концов сборщика («провод 1, жила 1, конец А; …») — не имя разъёма: тогда артикул колодки.
     const own = etkConnectorText(operation as Record<string, unknown>) || String((operation as Record<string, unknown>).connector_article ?? "").trim();
-    const connector = [own, String(operation.side || "").trim()].filter(Boolean).join(" · ");
+    const connector = [own, etkSideShown(operation)].filter(Boolean).join(" · ");
     (operation.fields?.wires ?? []).forEach((wire) => {
       const name = String(wire.art || wire.name || "").trim();
       const tail = name.replace(/^.*?\d(?:[.,]\d+)?\s+(?=\D)/, "");
