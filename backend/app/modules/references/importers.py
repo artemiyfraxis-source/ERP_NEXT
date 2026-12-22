@@ -572,7 +572,13 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
         if getattr(uow.tech_operations, "locks", False):
             # which rows the file changes is known only on the way: the wires of its series, taken at once, then read again
             named = {series.key for series in seed.series}
-            hold_records(uow, [record.id for record in records if hookup_series(cable_mark(record)) in named])
+            held = [record for record in records if hookup_series(cable_mark(record)) in named]
+            hold_records(uow, [record.id for record in held])
+            if not fill_empty:  # it may add a mark or a colour: the lock «Сохранить запись» of that mark takes
+                uow.tech_operations.wait_briefly()
+                lock_new_identities(uow, TechOperationTab.WIRE, [
+                    {"Марка": mark} for mark in (*(size.mark for series in seed.series for size in series.sizes),
+                                                 *(cable_mark(record) for record in held))])
             records = list(uow.tech_operations.list(tab=CABLE_TABS, query="", limit=40_000))
         gauges = _gauge_step(seed, uow, report)  # after the rows: the order every other writer takes them in
         by_id = {gauge.id: gauge for gauge in gauges}
