@@ -7,6 +7,7 @@ import { drawnWire, LinkSchemeSvg, LinkSchemeView, schemeLayout, type LinkScheme
 import { pinCountFromArt } from "./terminalPick";
 import { parseCorePins_ } from "./tcGenLogic";
 import { planTwist } from "./twistGroups";
+import { etkEndKeyName } from "./etkEndLetter";
 import { etkPhysicalConfig, etkPhysicalEndLabel, etkPhysicalSegmentLabel, etkTubePlacementRows, etkTubeTargetLabel } from "./etkDraw";
 
 /*
@@ -63,6 +64,12 @@ function endInfo(config: Obj, document: Obj, keys: string[]): Map<string, EndInf
   return out;
 }
 
+/** Имя разъёма для людей, когда оно не сам ключ: документ с буквами «А/Б» — «Б2» (`etkEndKeyName`); `key` и `id` не меняются. */
+function shownAs(document: Obj, key: string): { name?: string } {
+  const name = etkEndKeyName(document, key);
+  return name === key ? {} : { name };
+}
+
 /** Разъёмы схемы по ключам: сторона А, затем В, по порядку; обозначение — по чертежу в «Сложной сборке», иначе XS. */
 function connectorsOf(document: Obj, config: Obj, ends: Array<{ key: string; conn: string }>): SchemeConnector[] {
   const sorted = ends.filter((end) => sideOf(end.key)).sort((a, b) => (sideOf(a.key) === sideOf(b.key) ? ordinal(a.key) - ordinal(b.key) : sideOf(a.key) === "A" ? -1 : 1));
@@ -74,7 +81,7 @@ function connectorsOf(document: Obj, config: Obj, ends: Array<{ key: string; con
     const housing = housingOf(document, end.conn, side);
     const xs = `XS${(side === "A" ? 0 : countA) + ordinal(end.key)}`;
     const own = info.get(end.key);
-    return { id: end.key, key: end.key, side, conn: end.conn, pins: housing.n || pinCountFromArt(end.conn) || 0, series: housing.title,
+    return { id: end.key, key: end.key, ...shownAs(document, end.key), side, conn: end.conn, pins: housing.n || pinCountFromArt(end.conn) || 0, series: housing.title,
       designation: (complex ? own?.label ?? "" : "") || xs, terminal: own?.terminal ?? "" };
   });
 }
@@ -189,8 +196,8 @@ function fromPhysical(document: Obj, config: Obj): EtkLinkScheme | null {
     const key = text(op?.epKey) || text(end.label) || `XS${index + 1}`;
     const side = text(op?.side) === "B" || (!op && text(obj(end.end).side) === "B") ? "B" : "A";
     const conn = text(end.conn), housing = housingOf(document, conn, side);
-    return { id, key, side, conn, pins: Math.max(housing.n, ...ends.map((end) => int(end.pin))), series: housing.title,
-      designation: text(end.label) || key, terminal: text(op?.type) === "solderConn" ? "пайка" : text(ep.termArt) };
+    return { id, key, ...shownAs(document, key), side, conn, pins: Math.max(housing.n, ...ends.map((end) => int(end.pin))), series: housing.title,
+      designation: text(end.label) || etkEndKeyName(document, key), terminal: text(op?.type) === "solderConn" ? "пайка" : text(ep.termArt) };
   });
   const spliceEnds = connections.flatMap((link) => [obj(link.from), obj(link.to)]).filter((end) => end.kind === "splice");
   const splices = [...new Set(spliceEnds.map((end) => text(end.spliceId)))].map((id) => ({

@@ -1156,7 +1156,7 @@ export function etkPhysicalEndLabel(value: unknown, config: Row = {}): string {
       const pins = list(config.physicalConnections).flatMap((link) => [obj(link.from), obj(link.to)])
         .filter((at) => at.kind === "pin");
       const ordinal = [...new Set(pins.map((at) => at.epId))].indexOf(end.epId);
-      const designation = str(end.label) || str(op?.epKey) || (ordinal >= 0 ? `XS${ordinal + 1}` : "");
+      const designation = str(end.label) || etkEndKeyName(config, str(op?.epKey)) || (ordinal >= 0 ? `XS${ordinal + 1}` : "");
       return ["Контакт разъёма", designation, str(end.conn)].filter(Boolean).join(" · ");
     }
     case "splice": return ["Сросток", str(end.label) || etkSpliceLabel(end.spliceId, config)].filter(Boolean).join(" · ");

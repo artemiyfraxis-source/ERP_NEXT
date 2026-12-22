@@ -32,7 +32,7 @@ export function etkSolderContacts(operation: Row): Array<{ name: string; pin: nu
     if (!name) return [];
     const pins = Array.isArray(wire.pins) ? (wire.pins as unknown[]).map(Number).filter((pin) => pin > 0) : [];
     return (pins.length ? pins : [0]).map((pin) => {
-      const far = pin ? [...new Set(links.filter((link) => Number(link.pin) === pin).map((link) => etkEndName(obj(link.peer))).filter(Boolean))] : [];
+      const far = pin ? [...new Set(links.filter((link) => Number(link.pin) === pin).map((link) => etkEndName(obj(link.peer), undefined, operation)).filter(Boolean))] : [];
       return { name, pin, far: far.length === 1 ? far[0] : "" };
     });
   });

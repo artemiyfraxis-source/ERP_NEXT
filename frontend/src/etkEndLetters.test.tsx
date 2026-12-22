@@ -10,6 +10,7 @@ import { etkTocGroups } from "./EtkSheetShell";
 import { etkConnectionRows, etkContactSpecs, etkDocumentConnectionRows, etkDrawCoax, etkDrawHarness, etkDrawHousingOn, etkFigure, etkTubePlacementRows, type EtkTopologyData } from "./etkDraw";
 import { etkBothEnds, etkEndKeyName, etkEndLetter, etkEndLettersAB, etkEndSide, etkEndSideIn } from "./etkEndLetter";
 import { etkEndName, etkTwinArticles } from "./etkEndpoint";
+import { etkLinkScheme, etkLinkSchemeMarkup } from "./etkLinkScheme";
 import { coaxPfArt } from "./etkPfCoaxArt";
 import { etkPrintPages } from "./etkPrint";
 import { etkStationDocumentHtml } from "./etkPrintStation";
@@ -279,7 +280,51 @@ describe("документ с endLetters «АБ»: ключ конца «В<n>»
     expect((wireMapModel(connections, null, {}, {})?.columns ?? []).flat().map((item) => item.title)).toEqual(["А1", "В1"]);
   });
 
-  it("весь лист, печати, схема жгута и Э4 документа с ключом: ни одного имени «В<n>» вне схемы связей; структура документа не меняется", async () => {
+  it("схема связей: людям — «Б<n>» (заголовок, подсказка провода), связи и `data-*` — по ключу «В<n>»; без ключа — «В<n>»", () => {
+    const draw = (doc: Row) => {
+      const host = document.createElement("div");
+      host.innerHTML = etkLinkSchemeMarkup(etkLinkScheme(doc)!);
+      const texts = (selector: string) => [...host.querySelectorAll(selector)].map((node) => node.textContent ?? "");
+      const data = (name: string) => [...host.querySelectorAll(`[${name}]`)].map((node) => node.getAttribute(name));
+      return { names: texts(".pin-links-key"), tips: texts(".pin-links-line > title").join("\n"), structure: ["data-end", "data-a", "data-b", "data-wire", "data-pin", "data-wires"].map(data),
+        lines: [...host.querySelectorAll(".pin-links-line path")].map((node) => node.getAttribute("d")) };
+    };
+    const old = etkRefDocs()["713К.4"], was = draw(old), now = draw(withLetters(old));
+    expect(was.names).toEqual(["А4", "В2"]);
+    expect(now.names).toEqual(["А4", "Б2"]);
+    expect(was.tips).toMatch(/→ В2·\d/);
+    expect(now.tips).toBe(was.tips.replace(/В(?=\d+·)/g, "Б"));
+    // Разъёмы, провода, контакты и раскладка линий — те же: по ключу связывают, а не по имени.
+    expect(now.structure).toEqual(was.structure);
+    expect(now.lines).toEqual(was.lines);
+    expect(now.structure[0]).toContain("В2");
+  });
+
+  it("рисунок пайки и подпись контактов: дальний конец без обозначения и артикула — «от Б1:3»; без ключа — «от В1:3»", () => {
+    // Операция — как в etkPinLinksEndpoint.test.tsx («мало контактов»), дальний конец назван только ключом генератора.
+    const solder: Row = { position: 1, type: "solderConn", side: "A", connector: "X10", connector_article: "РМ-18", opKey: "solderConnA1",
+      fields: { wires: [{ name: "МГТФ 0,5", art: "МГТФ 0,5", pins: [6, 5] }], links: [{ pin: 6, dir: "to", peer: { end: "В1", pin: 3 } }, { pin: 5, dir: "to", peer: { end: "А2", pin: 1 } }] } };
+    const figure = (operation: Row) => etkFigure(operation);
+    expect(figure(solder)).toContain('data-fig="solder"');
+    expect(figure(solder)).toContain("от В1:3");
+    expect(figure({ ...solder, endLetters: "АБ" })).toContain("от Б1:3");
+    expect(figure({ ...solder, endLetters: "АБ" })).toContain("от А2:1");
+    expect(figure({ ...solder, endLetters: "АБ" })).not.toMatch(KEY_NAME);
+  });
+
+  it("физическая схема: разъём без обозначения назван ключом операции — «Б1»; связи — по `epId`", () => {
+    const doc = structuredClone(etkRefDocs()["физическая схема"]), config = doc.build_config as Row;
+    (config.physicalConnections as Row[]).forEach((link) => [link.from, link.to].forEach((end) => { if ((end as Row).kind === "pin") (end as Row).label = ""; }));
+    config.ops = [{ opKey: "insTermB1", epId: "connector-uuid", epKey: "В1", side: "B", type: "insTerm" }];
+    const keyedDoc = { ...doc, build_config: { ...config, endLetters: "АБ" } };
+    const text = (source: Row) => `${JSON.stringify(etkDocumentConnectionRows(source))} ${etkLinkSchemeMarkup(etkLinkScheme(source)!)}`;
+    expect(text(doc)).toContain("Контакт разъёма · В1 · XHP-4");
+    expect(text(keyedDoc)).toContain("Контакт разъёма · Б1 · XHP-4");
+    expect(text(keyedDoc)).not.toMatch(KEY_NAME);
+    expect(etkLinkScheme(keyedDoc)?.connectors.map((item) => [item.id, item.key, item.name, item.designation])).toEqual([["connector-uuid", "В1", "Б1", "Б1"]]);
+  });
+
+  it("весь лист, печати, схема связей, схема жгута и Э4 документа с ключом: ни одного имени «В<n>»; структура документа не меняется", async () => {
     freezeClock();
     try {
       for (const [name, doc] of Object.entries(etkRefDocs())) {
@@ -287,16 +332,21 @@ describe("документ с endLetters «АБ»: ключ конца «В<n>»
         const before = JSON.stringify(own);
         const shown = await etkMainRenders(own);
         expect(JSON.stringify(own), name).toBe(before);
+        // Обозначение разъёма, которое генератор записал в снимок операции (`ep.label`), — данные: лист показывает его как есть. У
+        // партии обжима без обозначений генератор сам пишет туда ключи («В1, В2», tcGenLogic) — буква там его; вычитается
+        // только эта строка целиком, одиночное «В2» рядом тест ловит.
+        const labels = [...new Set((((own.build_config as Row).ops as Row[] | undefined) ?? []).map((op) => String((op.ep as Row | undefined)?.label ?? "")).filter((label) => KEY_NAME.test(label)))];
         const found = Object.entries(shown).flatMap(([view, text]) => {
-          // Схема связей (etkLinkScheme.tsx + PinoutLinks.tsx генератора) печатает ключ сама — вне файлов этой задачи, в отчёте.
           // В JSON видов — структурные ключи (`id`, `from`, `to` схемы Э4): они и должны остаться «В<n>».
           const host = document.createElement("div");
           // Соседние элементы — через пробел: «сторона В» и «4» в соседних ячейках не склеиваются в «В4».
           host.innerHTML = text.replace(/"(?:id|from|to)":(?:\["[^"]*"|"[^"]*")/g, "").replace(/></g, "> <");
           // Шаги карты и их допуски — текст шаблона (сборщик): «Сторона В» + «2–3 мм» склеиваются в «В2».
-          host.querySelectorAll(".pin-links-svg, .etk-print-scheme, .etk-link-scheme, .etk-step-text, .etk-step-tol, style").forEach((node) => node.remove());
-          const plainText = (host.textContent ?? "").replace(/<[^>]+>/g, " ");
-          return [...plainText.matchAll(/.{0,40}(?<![\p{L}\d])В\d+(?!\d).{0,20}/gu)].map((match) => `${view}: ${match[0]}`);
+          host.querySelectorAll(".etk-step-text, .etk-step-tol, style").forEach((node) => node.remove());
+          // Подсказки и `aria-label` люди тоже читают (слышат).
+          const spoken = [...host.querySelectorAll("[aria-label], [title]")].flatMap((node) => [node.getAttribute("aria-label"), node.getAttribute("title")]).filter(Boolean).join(" | ");
+          const plainText = `${host.textContent ?? ""} | ${spoken}`.replace(/<[^>]+>/g, " ");
+          return [...labels.reduce((rest, label) => rest.replaceAll(label, ""), plainText).matchAll(/.{0,40}(?<![\p{L}\d])В\d+(?!\d).{0,20}/gu)].map((match) => `${view}: ${match[0]}`);
         });
         expect(found, name).toEqual([]);
       }
