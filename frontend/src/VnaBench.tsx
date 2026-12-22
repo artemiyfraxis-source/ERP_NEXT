@@ -655,7 +655,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     <ObjectPanel linkedNumber={otkSerial} state={state} session={session} calibrationValid={state.calibration.valid} canEdit={canAct}
       busy={Boolean(busy) || commandBusy} blockedStart={notReady} act={act} open={open}
       freshReadings={!loadError && state.device.agent_online && state.device.vna_online !== false}
-      view={session && canAct && state.calibration.valid ? (assembly: boolean) => <ViewSwitch session={session} screens={screens} assembly={assembly}
+      view={session && canAct && state.calibration.valid && !redoing ? (assembly: boolean) => <ViewSwitch session={session} screens={screens} assembly={assembly}
         disabled={Boolean(busy) || Boolean(session.command)} show={showScreen} /> : undefined}
       loadError={loadError}
       openChecks={session && canAct ? () => setPanel("checks") : undefined}
@@ -1140,6 +1140,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const fixturesInUse = kitDefaultFixtures(kitView, kitFixtures);
   const suggestedGhz = plan && !plan.refusal ? plan.band_mhz[1] / 1000 : null;
   const redo = redoing && session?.state === "ready" && !session.command;
+  // Галочка «осмотрены и почищены» — на каждую калибровку своя: после прошлой разъёмы уже свинчивали.
+  useEffect(() => { if (redoing) setCleaned(false); }, [redoing]);
   const action = redo ? { kind: "step" as const, step: "calibration" as const, label: "Откалибровать АКМ" } : !kitMode ? benchMainAction(state, target, plan) : kitSession ? kitMainAction(state, kitSelected, fixturesInUse, kitReversed)
     : { kind: "open" as const, label: "Открыть сеанс «Характеристика мер»" };
   const calibrationAction = action.kind === "step" && action.step === "calibration";

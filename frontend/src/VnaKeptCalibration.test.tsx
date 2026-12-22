@@ -56,7 +56,14 @@ it("«Откалибровать заново» asks for the ACM as any calibrat
   expect(await screen.findByRole("note")).toBeInTheDocument();
   expect(run).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Откалибровать заново" }));
-  fireEvent.click(screen.getByLabelText("Разъёмы осмотрены и почищены"));
+  const cleaned = () => screen.getByLabelText("Разъёмы осмотрены и почищены");
+  fireEvent.click(cleaned());
+  expect(cleaned()).toBeChecked();
+  fireEvent.click(within(action()).getByRole("button", { name: "Оставить прежнюю" }));
+  fireEvent.click(screen.getByRole("button", { name: "Откалибровать заново" }));
+  expect(cleaned()).not.toBeChecked();   // на каждую калибровку — своя
+  expect(screen.queryByText(/Вид на ВАЦ/)).not.toBeInTheDocument();
+  fireEvent.click(cleaned());
   fireEvent.click(within(action()).getByRole("button", { name: "Откалибровать АКМ" }));
   await waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith("s1", 5, "calibration"));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Оставить прежнюю" })).not.toBeInTheDocument());

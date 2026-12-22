@@ -441,6 +441,16 @@ def test_s2vna_not_ready_says_nothing_about_the_calibration(kept):
     assert reopen(env)["calibration"]["continued"]
 
 
+def test_a_hung_step_does_not_make_the_operator_fear_for_a_kept_calibration(kept):
+    env = kept  # noqa: F811
+    view = calibrate(env)
+    failing(env, "device_status", HUNG.replace("apply_screen", "device_status"), times=1)
+    measure(env, view)
+    env["stub"].drive()
+    text = state(env)["session"]["failure"]["text"]
+    assert text.endswith("Нажмите «Повторить». Калибровка сохранится.") and "если она цела" not in text
+
+
 # ---- in the same session -------------------------------------------------------------------------------------------------------------
 
 def test_a_recalibration_that_fails_half_way_brings_the_calibration_back(kept):

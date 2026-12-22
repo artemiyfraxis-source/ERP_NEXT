@@ -706,7 +706,8 @@ def _failure(row, commands, now, can_retry: bool) -> dict | None:
         return None
     error = (last.result or {}).get("error")
     return dict(text=failures.operator_text(last.op, error, OP_LABELS.get(last.op, last.op), retry=can_retry,
-                                            calibrated=not bench.calibration_refusal(row.calibrated_at, now)),
+                                            calibrated=not bench.calibration_refusal(row.calibrated_at, now),
+                                            kept=keep.alive(row, now) is not None),
                 detail=failures.operator_detail(error),
                 # Any other action leaves the step behind (`_act`): not the opening or the closing of the session, and nothing
                 # can be measured before there is a calibration.
@@ -5951,7 +5952,7 @@ def _calibration_back(uow, repository, row, command, item, now) -> dict:
                                           "calibrated_at": kept["calibrated_at"]}))
     return dict(calibrated_at=keep.at(kept).astimezone(now.tzinfo), calibration_temps=kept["temperatures"], profile_hash=kept["profile_hash"],
                 calibration_check_id=check_id, snapshot=keep.returned(row.snapshot, check_id),
-                error=f"{note}. Прежняя калибровка возвращена из файла и действует" if note else "")
+                error=f"{note}. Прежняя калибровка возвращена из файла и действует." if note else "")
 
 
 def _calibration_ref(row) -> dict:
