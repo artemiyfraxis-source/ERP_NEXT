@@ -223,7 +223,7 @@ def test_a_lost_sweep_is_repeated_only_with_the_chain_on_the_screen(env):  # noq
     post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": token})
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"] is not None
-    assert matings(env, fixture) == 2 * 2   # the lost sweep and its repeat
+    assert matings(env, fixture) == 2   # both its sides once: the lost sweep and its repeat are one connection
 
 
 def test_the_reading_before_a_repeat_does_not_hide_the_chain_of_the_lost_sweep(env):  # noqa: F811
@@ -248,7 +248,7 @@ def test_the_reading_before_a_repeat_does_not_hide_the_chain_of_the_lost_sweep(e
     assert answer["detail"]["code"] == "chain_changed" and stored(env) == before
     post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": token})
     env["stub"].drive()
-    assert state(env)["session"]["items"][0]["verdict"] is not None and matings(env, fixture) == 2 * 2
+    assert state(env)["session"]["items"][0]["verdict"] is not None and matings(env, fixture) == 2
 
 
 def test_a_lost_sweep_whose_adapter_is_used_up_is_measured_anew(bench):  # noqa: F811

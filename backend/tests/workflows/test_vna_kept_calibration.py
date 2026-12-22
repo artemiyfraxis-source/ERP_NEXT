@@ -12,8 +12,9 @@ from app.modules.production.infrastructure import ProductionInstrumentFileRow
 from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRow
 from app.workflows import vna_kept_calibration as keep
-from tests.workflows.test_vna_bench_api import (TEMPS, _events, calibrate, capture, control_heartbeat, env, measure,  # noqa: F401
-                                                post, production_api, session_path, state, tokens_api)
+from tests.workflows.test_vna_bench_api import (TEMPS, _events, _legacy_border_item, calibrate, capture, connect_next,  # noqa: F401
+                                                control_heartbeat, env, matings, measure, post, production_api, session_path,
+                                                state, tokens_api)
 from tests.workflows.test_vna_bench_failures import HUNG, TIMED_OUT, commands, fail, heal
 
 PART = "5" * 64
@@ -462,22 +463,51 @@ def test_a_recalibration_that_fails_half_way_brings_the_calibration_back(kept):
     assert view["session"]["items"][0]["verdict"]["code"] == "pass" and view["session"]["failure"] is None
 
 
-def test_a_calibration_s2vna_has_lost_comes_back_and_the_item_is_measured_again(kept):
-    """S2VNA was restarted between two items: its memory is empty, the file is not."""
+def test_a_calibration_s2vna_has_lost_comes_back_and_the_item_is_measured_at_once(kept):
+    """S2VNA was restarted between two items: its memory is empty, the file is not. «Измерить» takes a few seconds longer; the
+    item has been on the cables since the click — one connection."""
     env = kept  # noqa: F811
     view = calibrate(env)
     env["stub"].lost_correction = ("S11", "S21", "S12", "S22")
     measure(env, view)
     env["stub"].drive()
     view = state(env)
-    assert ops_of(env, view)[-3:] == ["device_status", "apply_profile", "device_status"]
-    assert view["calibration"]["valid"] and view["session"]["state"] == "ready"
-    assert "На приборе пропала калибровка" in view["session"]["failure"]["text"]
-    assert view["session"]["items"][0]["refusal"] == dict(
-        code="refused", message="Замер не снят: на приборе пропала калибровка — измерьте ещё раз")
+    assert ops_of(env, view)[-5:] == ["device_status", "apply_profile", "device_status", "apply_screen", "capture"]
+    assert view["calibration"]["valid"] and view["session"]["state"] == "ready" and view["session"]["failure"] is None
+    assert view["session"]["items"][0]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2
+
+
+@pytest.mark.parametrize("then", ["gone", "stop"])
+def test_an_item_whose_calibration_does_not_come_back_was_connected_once(kept, then):
+    env = kept  # noqa: F811
+    view = calibrate(env)
+    env["stub"].lost_correction = ("S11", "S21", "S12", "S22")
+    if then == "gone":
+        env["stub"].files.clear()
+    measure(env, view)
+    if then == "stop":   # while the calibration is on its way back
+        env["stub"].send(env["stub"].poll())
+        assert state(env)["session"]["command"]["label"] == "возврат сохранённой калибровки"
+        stop(env, state(env))
+    else:
+        env["stub"].drive()
+        view = state(env)
+        assert view["session"]["state"] == "ready" and "нет на ПК" in view["calibration"]["not_continued"]["reason"]
+    assert matings(env, env["ids"]["dut"]) == 2
+
+
+def test_a_series_whose_calibration_comes_back_sweeps_on_its_own_screen(kept):
+    """An old series on the border: its next connection counted on the screen that was there; the profile took it off."""
+    env = kept  # noqa: F811
+    view = calibrate(env)
+    env["stub"].dut_vswr = 1.065
     measure(env, view)
     env["stub"].drive()
-    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"
+    _legacy_border_item(env)
+    env["stub"].lost_correction = ("S11", "S21", "S12", "S22")
+    connections = connect_next(env, state(env)["session"]["items"][0])["connections"]
+    assert ops_of(env, state(env))[-5:] == ["device_status", "apply_profile", "device_status", "apply_screen", "capture"]
+    assert [c["status"] for c in connections][:2] == ["passed", "passed"]
 
 
 def test_a_calibration_over_by_temperature_is_over_for_good(kept):

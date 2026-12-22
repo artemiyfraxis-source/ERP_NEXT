@@ -565,8 +565,8 @@ def test_a_lost_capture_still_counts_its_matings(env):
     post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
-    # 10.7: the calibration, the lost sweep (it mated the item all the same) and the repeated one.
-    assert matings(env, env["ids"]["cable1"]) == 1 + 2
+    # 10.7, decision of 22.12.2026: the calibration and one connection — «Повторить» sweeps the same one, counted once.
+    assert matings(env, env["ids"]["cable1"]) == 1 + 1
 
 
 def test_selecting_an_item_puts_its_screen_on_the_vna_before_measuring(env, monkeypatch):
