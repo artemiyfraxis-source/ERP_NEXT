@@ -102,8 +102,9 @@ class TechcardRevisionRow(Base):
     diff: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
-def _etk_issued():
-    """SQL: the card's ETK was issued at least once — the status, the issue date, the revision number or a revision row."""
+def etk_issued():
+    """SQL: the card's ETK was issued at least once — the status, the issue date, the revision number or a revision row.
+    With `td_issued` it also keeps a server's base from being replaced (scripts/sqlite_to_postgres.py)."""
     return or_(
         ProjectTechcardRow.status == TechcardStatus.ISSUED.value,
         ProjectTechcardRow.issued_at.is_not(None),
@@ -112,15 +113,20 @@ def _etk_issued():
     )
 
 
+def td_issued():
+    """SQL: the ТД kit is past its draft — on signing, active or annulled: an issued document with a history. The ETK's own
+    marks do not cover it: until 10.12.2026 a kit could be approved from a draft ETK (revision 0)."""
+    return TdIssueRow.status != "draft"
+
+
 def _td_of_card():
-    """SQL: the card's ТД kits past their draft — on signing, active or annulled: issued documents with a history. The
-    ETK's own marks do not cover them: until 10.12.2026 a kit could be approved from a draft ETK (revision 0)."""
-    return TdIssueRow.project_card_id == ProjectTechcardRow.id, TdIssueRow.status != "draft"
+    """SQL: the card's issued ТД kits."""
+    return TdIssueRow.project_card_id == ProjectTechcardRow.id, td_issued()
 
 
 def _ever_issued():
     """SQL: the card has an issued document, its ETK or a ТД kit. Such a card is never deleted, nor is its project."""
-    return or_(_etk_issued(), exists().where(*_td_of_card()).correlate(ProjectTechcardRow))
+    return or_(etk_issued(), exists().where(*_td_of_card()).correlate(ProjectTechcardRow))
 
 
 class RefreshRequestRow(Base):
@@ -392,7 +398,7 @@ class SqlAlchemyTechcardRepository:
         statement. A КБ taken off the order or dropped from the calculation counts too: its documents are still there.
         `delete_kitset` decides by it under the project lock, the project card shows it in advance."""
         kits = select(func.count()).where(*_td_of_card()).correlate(ProjectTechcardRow).scalar_subquery()
-        rows = self._project_rows(project, ProjectTechcardRow.item_index, _etk_issued(), kits, where=(_ever_issued(),))
+        rows = self._project_rows(project, ProjectTechcardRow.item_index, etk_issued(), kits, where=(_ever_issued(),))
         return card_holds.project_holds(
             [item for item, etk, _ in rows if etk], [item for item, _, count in rows for _ in range(count)])
 

@@ -226,7 +226,10 @@ def name_once(item) -> tuple[str, str, str]:
         if [word.casefold() for word in words[-shared:]] == marks[:shared]:
             kind = " ".join(words[:-shared])
             break
-    return kind, model, without(without(rest, model), kind)
+    # A bare number («100» of «Угольник поверочный 100 мм») is a size in the name, not a mark: cut out, it leaves «мм» alone.
+    if not re.fullmatch(r"[\d\s.,]+", model):
+        rest = without(rest, model)
+    return kind, model, without(rest, kind)
 
 
 def _content(item, session=None, today=None):
@@ -305,23 +308,35 @@ def _mm(size: str) -> str:
     return f"{size.replace('x', ' × ')} мм"
 
 
+NAMED_MAX = 20  # inventory numbers named in a refusal; the rest are counted
+
+
+def _named(numbers: list[str]) -> str:
+    rest = len(numbers) - NAMED_MAX
+    return ", ".join(numbers[:NAMED_MAX]) + (f" и ещё {rest}" if rest > 0 else "")
+
+
 def _one_roll(session, ids: list[UUID]) -> None:
-    """A list prints on the roll in the printer: labels of different sizes, or of another size than the settings name,
-    would run across its gaps. The settings never saved — the roll is unknown, only mixed sizes are refused."""
+    """A list prints on the roll in the printer: labels of different sizes, or of another size than the settings name
+    (their defaults while nobody has saved them), would run across its gaps. The refusal names the roll and
+    every card that does not fit it, as the window does: the registry shows no «Назначение» to find them by."""
     details, settings = RfRepository(session).list(), _settings(session)
-    sizes: dict[str, list[UUID]] = {}
+    roll = format_key(settings.width_mm, settings.height_mm)
+    numbers = dict(session.execute(select(ProductionInstrumentRow.id, ProductionInstrumentRow.inventory_number)
+                                   .where(ProductionInstrumentRow.id.in_(ids))).all())
+    sizes: dict[str, list[str]] = {}
     for item_id in ids:
         own = ROLE_FORMS.get(details[item_id].role) if item_id in details else None
-        sizes.setdefault(FORM_FORMATS[own] if own else format_key(settings.width_mm, settings.height_mm), []).append(item_id)
+        sizes.setdefault(FORM_FORMATS[own] if own else roll, []).append(numbers.get(item_id, str(item_id)))
     if len(sizes) > 1:
-        raise ValueError("В списке этикетки разных размеров (" + ", ".join(
-            f"{_mm(size)} — {len(found)}" for size, found in sorted(sizes.items()))
-            + "). Печатайте каждый размер отдельно: в принтере один рулон")
-    saved = SqlAlchemyLabelSettings(session).load()
+        unfit = sorted((group for group in sizes.items() if group[0] != roll), key=lambda group: (-len(group[1]), group[0]))
+        raise ValueError(f"В списке этикетки разных размеров, а в настройках печати рулон {_mm(roll)}. Не подходят к нему: "
+                         + "; ".join(f"{_named(cards)} — {_mm(size)}" for size, cards in unfit)
+                         + ". Печатайте каждый размер отдельно на своём рулоне")
     size = next(iter(sizes))
-    if saved is not None and size != format_key(saved.width_mm, saved.height_mm):
-        raise ValueError(f"Этикетки в списке — {_mm(size)}, а в настройках печати рулон "
-                         f"{_mm(format_key(saved.width_mm, saved.height_mm))}. Поставьте нужный рулон и укажите его в настройках печати")
+    if size != roll:
+        raise ValueError(f"Этикетки в списке — {_mm(size)}, а в настройках печати рулон {_mm(roll)}. "
+                         "Поставьте нужный рулон и укажите его в настройках печати")
 
 
 class LabelAgentOffline(Exception):
@@ -460,12 +475,13 @@ def print_instrument_labels(
 def instrument_label_sizes(
     _principal: Annotated[Principal, Depends(production_overview_principal)], uow_factory: ReadUowFactory,
 ) -> dict:
-    """What a list needs to know before it is sent (`_one_roll` decides again): the roll of the settings (null — never
-    saved), the size of the shared label and the cards whose label has a size of its own."""
+    """What a list needs to know before it is sent (`_one_roll` decides again): the roll of the effective settings (their
+    defaults while nobody has saved them), the size of the shared label and the cards whose label has its own."""
     with uow_factory() as uow:
-        saved, shared = SqlAlchemyLabelSettings(uow.session).load(), _settings(uow.session)
+        settings = _settings(uow.session)
         view = lambda width, height: {"width_mm": width, "height_mm": height}  # noqa: E731
-        return {"roll": view(saved.width_mm, saved.height_mm) if saved else None, "shared": view(shared.width_mm, shared.height_mm),
+        roll = view(settings.width_mm, settings.height_mm)
+        return {"roll": roll, "shared": roll,
                 "own": {str(item_id): view(*FORMATS[FORM_FORMATS[ROLE_FORMS[details.role]]])
                         for item_id, details in RfRepository(uow.session).list().items() if details.role in ROLE_FORMS}}
 
@@ -485,15 +501,15 @@ def instrument_label_forms(
     instrument_id: UUID, _principal: Annotated[Principal, Depends(production_overview_principal)],
     uow_factory: ReadUowFactory,
 ) -> dict:
-    """The labels this card prints besides the shared one: their sizes, the tags of a kit's measures and the roll the
-    settings say is in the printer (null — never set)."""
+    """The labels this card prints besides the shared one: their sizes, the tags of a kit's measures and the roll of
+    the effective settings."""
     def build():
         with uow_factory() as uow:
             session = uow.session
             item = SqlAlchemyInstrumentRepository(session).get(instrument_id)
             if item is None:
                 raise KeyError("СИ не найдено")
-            rf, saved = RfRepository(session).get(item.id), SqlAlchemyLabelSettings(session).load()
+            rf, settings = RfRepository(session).get(item.id), _settings(session)
             pieces = kit_pieces_in(session, item.id)
             forms = forms_view(rf, pieces)
             texts = tag_texts(item, rf, pieces) if rf.kit_definition in KITS else ()
@@ -501,7 +517,7 @@ def instrument_label_forms(
                 tags, problem = [{"text": text, "png_b64": base64.b64encode(tag_png(text)).decode()} for text in texts], ""
             except ValueError as error:   # a measure's number too long for the tag: the labels still print
                 tags, problem = [], str(error)
-            return {"forms": forms, "roll": {"width_mm": saved.width_mm, "height_mm": saved.height_mm} if saved else None,
+            return {"forms": forms, "roll": {"width_mm": settings.width_mm, "height_mm": settings.height_mm},
                     "tags": tags, "tags_problem": problem, "lid_problem": lid_problem(rf, pieces)}
     return _rendered(build)
 

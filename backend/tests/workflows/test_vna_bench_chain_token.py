@@ -34,6 +34,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     matings,
     port,
     post,
+    retry,
     session_path,
     state,
 )
@@ -216,11 +217,11 @@ def test_a_lost_sweep_is_repeated_only_with_the_chain_on_the_screen(env):  # noq
     env["stub"].drive()
     del env["stub"].errors["capture"]
     view, before = state(env), stored(env)
-    answer = post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": other}, 409)
+    answer = retry(env, view, 409, chain_token=other)
     assert answer["detail"]["code"] == "chain_changed" and stored(env) == before   # the lost sweep is not counted yet
     # No plan brings the stored chain back, so it does not send for a new plan: it names both and says what works.
     assert answer["detail"]["message"] == RETRY.format("порт 2: СИ.061, в плане напрямую")
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": token})
+    retry(env, view, chain_token=token)
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"] is not None
     assert matings(env, fixture) == 2   # both its sides once: the lost sweep and its repeat are one connection
@@ -239,14 +240,14 @@ def test_the_reading_before_a_repeat_does_not_hide_the_chain_of_the_lost_sweep(e
     env["stub"].drive()
     env["stub"].errors = {"device_status": "ВАЦ: The operation has timed out."}
     view = state(env)
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": token})
+    retry(env, view, chain_token=token)
     env["stub"].drive()
     env["stub"].errors = {}
     view, before = state(env), stored(env)
     assert view["session"]["can_retry"] is True
-    answer = post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": other}, 409)
+    answer = retry(env, view, 409, chain_token=other)
     assert answer["detail"]["code"] == "chain_changed" and stored(env) == before
-    post(env, session_path(view, "/retry"), {"version": view["session"]["version"], "chain_token": token})
+    retry(env, view, chain_token=token)
     env["stub"].drive()
     assert state(env)["session"]["items"][0]["verdict"] is not None and matings(env, fixture) == 2
 
@@ -264,8 +265,7 @@ def test_a_lost_sweep_whose_adapter_is_used_up_is_measured_anew(bench):  # noqa:
     plan = shown(bench, TARGET)   # read again while the session waits: the 500th is used up, the plan takes another
     assert [a["number"] for a in plan["adapters"]] == ["ВО.055"]
     view, before = state(bench), stored(bench)
-    answer = post(bench, session_path(view, "/retry"), {"version": view["session"]["version"],
-                                                        "chain_token": plan["chain_token"]}, 409)
+    answer = retry(bench, view, 409, chain_token=plan["chain_token"])
     assert answer["detail"] == dict(code="chain_changed", message=RETRY.format(
         "порт 1: ВО.050 (ресурс исчерпан: 500 из 500), в плане ВО.055")) and stored(bench) == before
     press(bench, TARGET, plan["chain_token"])
@@ -317,7 +317,7 @@ def test_after_a_lost_sweep_used_the_adapter_up_the_old_chain_cannot_come_back(b
     view = state(bench)
     assert view["session"]["state"] == "ready" and view["session"]["can_retry"] is False and view["calibration"]["valid"]
     assert matings(bench, y) == 499 + 2
-    post(bench, session_path(view, "/retry"), {"version": view["session"]["version"]}, expect=409)
+    retry(bench, view, 409)
     assert look(bench, TARGET) == ["ВО.055"]   # what the refusal says works: the plan shows the new adapter
     press(bench, TARGET)
     bench["stub"].drive()
