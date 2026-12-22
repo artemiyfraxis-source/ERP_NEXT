@@ -66,7 +66,7 @@ from app.modules.references.technology import (
 from app.modules.references import technology as technology_rules, wire_marks as wire_marks_rules
 from app.modules.references.wire_marks import WireMarks, finish_mismatch
 from app.modules.techcards import etk_derive
-from app.modules.techcards.etk_builder import ROTARY_CUTS, WIRE_REFERENCE_KEY, WIRE_SIMILAR_KEY, vswr_control
+from app.modules.techcards.etk_builder import CRIMP_TYPES, ROTARY_CUTS, WIRE_REFERENCE_KEY, WIRE_SIMILAR_KEY, vswr_control
 from app.modules.techcards.etk_derive import ACCEPTED_NORMS_KEY, NORM_UPDATES_KEY
 from app.shared.persistence import AuditEventRow
 from app.modules.techcards.operation_cards import resolve_template_id
@@ -1209,7 +1209,7 @@ def enrich_terminal_norms(
             continue
         for stale in ("terminalNorm", "terminalNormB"):
             operation.pop(stale, None)  # rebuilt below from the current records; none found — none left
-        if operation.get("type") not in {"prsTerm", "cutWireCrimp"}:
+        if operation.get("type") not in CRIMP_TYPES:
             continue
         # A cut that crimps both ends («Обе стороны») carries side В as `epB`: its norm goes to `terminalNormB`.
         sides = (("ep", "terminalNorm"), ("epB", "terminalNormB")) if operation.get("type") == "cutWireCrimp" else (("ep", "terminalNorm"),)
