@@ -42,7 +42,7 @@ from app.modules.production.rf_interfaces import RfDetails
 from app.modules.production.vna_planner import rf_data_unconfirmed
 from app.modules.production.vna_port_adapters import outer_interface
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
-from app.shared.clock import MOSCOW, as_utc
+from app.shared.clock import SHOP_TZ, as_utc
 
 from .vna_stand import (MAX_LINKS, SOURCES, Adapter, Face, Link, LinkResult, PortResult, PortSide, combine_port,
                         link_status, mates, mating_key, validate_declared)
@@ -326,10 +326,10 @@ def plane_for(uow, snapshot: dict, vna_id, kind: str) -> list[tuple[Face | None,
 
 
 def _context(row, now: datetime | None) -> tuple[date, float, str]:
-    """(today in Moscow, the top of the band the links must hold, the VNA model): a КБ session — its band; else 0 — no
+    """(today in shop time, the top of the band the links must hold, the VNA model): a КБ session — its band; else 0 — no
     item chosen yet, its own top decides (review #1548: the grid's 18 ГГц would refuse a 12 ГГц link a 6 ГГц item uses),
     so `/state` judges the frequency softly and the plan judges it at the item's top."""
-    today = as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date()
+    today = as_utc(now or datetime.now(SHOP_TZ)).astimezone(SHOP_TZ).date()
     assembly = (row.snapshot or {}).get("assembly")
     top = float(assembly["band_mhz"][1]) * 1e6 if assembly and assembly.get("band_mhz") else 0.0
     return today, top, (row.snapshot or {}).get("vna_model") or bench.VNA_MODEL

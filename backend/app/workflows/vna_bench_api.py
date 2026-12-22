@@ -3796,7 +3796,7 @@ def _fixture_suggestion(uow, row, target: Target, now: datetime | None = None) -
     chain: dict[str, list[dict]] = {}
     mounted = (stand_api.reaching(uow, row, [stand_api.face_of(p) if p else None for p in (
                    item_rf.interfaces if item_rf is not None and len(item_rf.interfaces) == 2 else (None, None))],
-                                  today=as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date(),
+                                  today=as_utc(now or datetime.now(SHOP_TZ)).astimezone(SHOP_TZ).date(),
                                   top_hz=_item_top(item, item_rf, row, target))
                if any(stand_api.selectable_links(row.snapshot).values()) else {})
     for index, side in enumerate(("left", "right")):

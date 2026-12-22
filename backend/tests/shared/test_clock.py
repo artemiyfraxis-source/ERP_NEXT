@@ -76,7 +76,10 @@ def test_the_deprecated_now_override_moves_the_clock_too():
 # ни «по Москве» в тексте. Город в адресах и площадка ЦАР — не время, их правило не трогает.
 FORBIDDEN = re.compile(
     r"Europe/Moscow|hours\s*=\s*3\b|МСК|\bMSK\b|по Москве|[Мм]осковск\w*\s+(?:врем|дат|день|дн|календар|час|сутк|полноч)"
-    r"|\bMoscow\s+(?:time|day|days|date|wall|offset|calendar|midnight)\b|\+03:00")
+    r"|врем\w*\s+Москвы|\bMoscow\b|\+03:00")
+# Английское «Moscow» — только площадка в импорте кадров и история перехода в `done_for`.
+PLACES = {("modules/identity/import_staff.py", "# ЦАР — the nine installers of the Moscow participok."),
+          ("workflows/owner_alerts.py", "moves west (Moscow → Berlin, 22.12.2026, between 22:00 and 24:00 Berlin) — `==` would send that day twice. A mark")}
 # Устаревшие имена живут один релиз только здесь, как ссылки на помощники времени цеха.
 DEPRECATED = re.compile(r"\b(?:MOSCOW|_MOSCOW|moscow_now|moscow_today|moscow_time|_moscow\w*)\b|\bmoscow\s*(?:=|\()")
 ALLOWED = {
@@ -92,7 +95,7 @@ def test_no_moscow_time_in_the_server_code():
     for path in sorted(APP.rglob("*.py")):
         rel = path.relative_to(APP).as_posix()
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if FORBIDDEN.search(line) or (DEPRECATED.search(line) and (rel, line.strip()) not in ALLOWED):
+            if (FORBIDDEN.search(line) and (rel, line.strip()) not in PLACES) or (DEPRECATED.search(line) and (rel, line.strip()) not in ALLOWED):
                 found.append(f"{rel}:{number}: {line.strip()}")
     assert not found, "\n".join(found)
 
