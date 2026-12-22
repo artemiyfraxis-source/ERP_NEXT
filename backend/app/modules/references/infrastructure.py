@@ -29,7 +29,7 @@ from .cable_structure import (
 from .search_text import search_rows, search_words
 from .domain import (
     EDITABLE_TABS, EQUIPMENT_TABS, MATERIAL_TABS, SCREEN_GROUPS, TERMINAL_TABS, ReferenceEntry, ReferenceKind, StockArticle, StockLinkChange, StockLinkEntry,
-    StockLinkEvent, TechOperationRecord, TechOperationTab, ReferenceValidationError, family_root, tab_family,
+    StockLinkEvent, TechOperationRecord, TechOperationTab, ReferenceValidationError, family_root,
 )
 from .equipment_catalogs import CATALOG_TABLES, equipment_tab
 from .equipment import INV_KEY, field as equipment_field
@@ -704,12 +704,17 @@ def _union_column(row, name: str):
     return literal(_fixed(row, name)).label(name)
 
 
+# Every table a list of records reads, by name. The order matters (`open_tables`): PostgreSQL opens the tables of a UNION
+# one after another as they are written, and a production script locks the tables it writes by name too.
+_UNION_ROWS = tuple(sorted({TechOperationRecordRow, *EQUIPMENT_ROWS.values(), *MATERIAL_ROWS.values(), *RECORD_ROWS.values()},
+                           key=lambda row: row.__tablename__))
+
+
 def _record_union():
-    sources = [select(*(getattr(TechOperationRecordRow, name) for name in _RECORD_COLUMNS))
-               .where(TechOperationRecordRow.tab != "ob", TechOperationRecordRow.material_archived.is_(False))]
-    sources.extend(select(*(_union_column(row, name) for name in _RECORD_COLUMNS))
-                   for row in (*EQUIPMENT_ROWS.values(), *MATERIAL_ROWS.values(), *RECORD_ROWS.values()))
-    return union_all(*sources).subquery("live_reference_records")
+    return union_all(*(
+        select(*(getattr(row, name) for name in _RECORD_COLUMNS)).where(row.tab != "ob", row.material_archived.is_(False))
+        if row is TechOperationRecordRow else select(*(_union_column(row, name) for name in _RECORD_COLUMNS))
+        for row in _UNION_ROWS)).subquery("live_reference_records")
 
 
 def _natural_key(tab: str, fields: dict) -> str:
@@ -750,12 +755,17 @@ _TAB_VALUES = frozenset(tab.value for tab in TechOperationTab)
 class SqlAlchemyTechOperationRepository:
     def __init__(self, session: Session): self.session = session
 
-    def _open_tables(self, tabs) -> None:
-        """The tables the command is about to read, opened (ACCESS SHARE — what the read itself takes) before it takes a
-        registry row or an identity lock. A production script locks whole base tables and then writes through the same
-        commands: a writer that held a row or an identity while it waited for such a table would be waited for in turn."""
-        names = sorted({(MATERIAL_ROWS.get(tab.value) or _registry_owner(tab.value)).__tablename__ for tab in tabs})
-        self.session.execute(text(f"LOCK TABLE {', '.join(names)} IN ACCESS SHARE MODE"))
+    _opened = False
+
+    def open_tables(self) -> None:
+        """Every table of the bases (`_UNION_ROWS`), opened by name in one statement (ACCESS SHARE — what `list` itself takes)
+        before the command reads its first record, takes a registry row or an identity lock. A production script locks
+        whole base tables one by one and then writes through the same commands: whoever held one table, a row or an
+        identity while waiting for another table would be waited for in turn. Once per unit of work."""
+        if self._opened or self.session.get_bind().dialect.name != "postgresql":
+            return
+        self.session.execute(text(f"LOCK TABLE {', '.join(row.__tablename__ for row in _UNION_ROWS)} IN ACCESS SHARE MODE"))
+        self._opened = True
 
     def lock_identity(self, scope: str, key: str) -> None:
         self.lock_identities(scope, [key])
@@ -769,7 +779,7 @@ class SqlAlchemyTechOperationRepository:
             return
         if dialect != "postgresql":
             raise RuntimeError(f"Блокировка записи справочника не умеет работать с базой {dialect}")
-        self._open_tables(tab_family(TechOperationTab(scope)))
+        self.open_tables()
         self.session.execute(text("SELECT pg_advisory_xact_lock(key) FROM unnest(CAST(:keys AS bigint[])) AS key"),
                              {"keys": [lock_key("references-identity", f"{scope}:{key}") for key in keys]})
 
@@ -860,6 +870,7 @@ class SqlAlchemyTechOperationRepository:
         if not ids or not self.locks:
             return
         self.session.flush()
+        self.open_tables()
         self.wait_briefly()
         self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id.in_(ids))
                              .order_by(ReferenceRecordRow.id).with_for_update(key_share=True)).all()
@@ -870,6 +881,9 @@ class SqlAlchemyTechOperationRepository:
                 loaded = self.session.identity_map.get(identity_key(model, (record_id,)))
                 if loaded is not None:
                     self.session.expire(loaded)
+        for loaded in list(self.session.identity_map.values()):  # the structure of a held mark, the same way
+            if isinstance(loaded, HookupWireRow):
+                self.session.expire(loaded)
 
     def wait_briefly(self) -> None:
         """Every later lock of this transaction is waited for at most `LOCK_WAIT`, then «запись занята»."""
@@ -1067,7 +1081,7 @@ class SqlAlchemyTechOperationRepository:
                         and not (record.tab in EQUIPMENT_TABS and equipment_tab(record.fields) == TechOperationTab.MEASURING))
         keep_tabs = (*keep_tabs, TechOperationTab.MEASURING)
         if self.session.get_bind().dialect.name == "postgresql":
-            self._open_tables([tab for tab in TechOperationTab if tab not in EQUIPMENT_TABS])
+            self.open_tables()
             # the registry rows first, in id order — the order every writer of a record takes (`hold`, then its table row):
             # a reload that deletes rows never waits on a writer that waits on it
             self.session.execute(select(ReferenceRecordRow.id).order_by(ReferenceRecordRow.id).with_for_update())

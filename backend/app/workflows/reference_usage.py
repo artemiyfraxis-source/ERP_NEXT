@@ -38,6 +38,7 @@ from app.modules.production.machine_history import MachineSpeedRow
 from app.modules.production.manual_jobs import ManualJobRow, number_text
 from app.modules.purchasing.infrastructure import ItemAliasRow, ItemRow, PriceRefRow, RfqLineRow, UpdLineRow
 from app.modules.receiving.infrastructure import ReceivingLineRow
+from app.modules.references.application import open_tables
 from app.modules.references.cables import cable_mark
 from app.modules.references.domain import CABLE_TABS, MATERIAL_TABS, TechOperationRecord
 from app.modules.references.infrastructure import (
@@ -230,6 +231,7 @@ def record_usage(record_id: UUID, uow_factory: Callable[[], Any], *, budget: flo
     found: list[str] = []
     complete = True
     with uow_factory() as uow:
+        open_tables(uow)
         record = uow.tech_operations.get(record_id)
         if record is None:
             raise LookupError("Запись справочника не найдена")

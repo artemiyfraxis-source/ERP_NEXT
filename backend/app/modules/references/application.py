@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Iterable, Iterator, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
+from app.shared.bulk_import import AUDIT_KEYS_MAX
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
@@ -453,6 +454,12 @@ def _check_edit_count(edits: tuple[FieldEdit, ...]) -> None:
         raise ReferenceValidationError(f"Правок за раз: от 1 до {MAX_ROW_EDITS}")
 
 
+def open_tables(uow) -> None:
+    """Before a command reads its first record: the tables of every base, in one order (the repository's `open_tables`)."""
+    if (opened := getattr(uow.tech_operations, "open_tables", None)) is not None:
+        opened()
+
+
 GONE_REASON = "Запись изменена: прежней строки в базе больше нет — откройте заново"
 
 
@@ -472,6 +479,8 @@ def _editable(record_id: UUID, uow: UnitOfWork, *, primary: bool = True, alone: 
     (`primary=False`: another colour of the mark, another row of the article) is neither held nor checked — the primary
     record's hold took it, and an archived one follows too. `alone` — no cell is written (a stock binding): only its own
     row is held. `edits` — what will be written: a rename also holds the rows of the mark / article it goes to."""
+    if primary:
+        open_tables(uow)
     record = uow.tech_operations.get(record_id)
     if record is None:
         raise LookupError("Запись справочника не найдена")
@@ -540,13 +549,24 @@ def hold_load(uow, records: Sequence[TechOperationRecord], record_ids, marks: It
     uow.tech_operations.load_groups = groups
 
 
+def load_keys(tab: TechOperationTab, row: Mapping[str, str]) -> set[str]:
+    """The identity locks a row of a file takes when it is written. A file names the sheet's columns («Артикул контакта
+    (REEL)»), the identity is the schema value they fill (`terArticle`): both readings, so an old key never hides a new
+    column."""
+    if tab in CABLE_TABS:
+        return {cable_key(str(row.get(MARK_FIELD) or ""))} - {""}
+    synced = sync_schema_fields(tab.value, {name: str(value or "").strip() for name, value in row.items()})
+    if tab == TechOperationTab.OPERATION:
+        return {code.casefold() for fields in (row, synced) if (code := operation_code(fields))}
+    return {key for fields in (row, synced) for key, _words in _identities(tab, fields)}
+
+
 def lock_new_identities(uow, tab: TechOperationTab, rows: Iterable[Mapping[str, str]]) -> None:
     """A load, after its rows are held and before the base is read again: the identities of the rows it adds, all at once in
     one order — two loads of one new key, or a load and «Сохранить запись», come one after the other and the second sees
-    the first one's row. The same locks one new record takes (`_check_unique`, a монтажный wire's mark)."""
-    keys = {cable_key(str(row.get(MARK_FIELD) or "")) for row in rows} if tab in CABLE_TABS else \
-        {key for row in rows for key, _words in _identities(tab, row)}
-    if keys := sorted(keys - {""}):
+    the first one's row. The same locks one new record takes (`_check_unique`, a монтажный wire's mark, an operation's
+    code)."""
+    if keys := sorted({key for row in rows for key in load_keys(tab, row)}):
         uow.tech_operations.lock_identities(family_root(tab).value, keys)
 
 
@@ -562,6 +582,29 @@ def _note_archived(record: TechOperationRecord, uow) -> None:
     written = getattr(uow.tech_operations, "archived_written", None)
     if written is not None and record.id in archive_of(uow):
         written[record.id] = row_name(record)
+
+
+@contextlib.contextmanager
+def archived_written_here(uow) -> Iterator[dict[UUID, str]]:
+    """The archived rows written inside the block — for the journal event of the one record that caused them; they stay in
+    the load's report too. Outside a load — empty."""
+    ops = uow.tech_operations
+    outer = getattr(ops, "archived_written", None)
+    here: dict[UUID, str] = {}
+    if outer is None:
+        yield here
+        return
+    ops.archived_written = here
+    try:
+        yield here
+        outer.update(here)
+    finally:
+        ops.archived_written = outer
+
+
+def archived_detail(written: Mapping[UUID, str]) -> dict[str, list[str]]:
+    """The journal detail `archived_rows`; nothing written — no key."""
+    return {"archived_rows": list(written.values())[:AUDIT_KEYS_MAX]} if written else {}
 
 
 def _join_group(record: TechOperationRecord, uow) -> None:
@@ -881,6 +924,7 @@ def edit_record(command: EditRecordCommand, uow: UnitOfWork) -> TechOperationRec
 
 def _edit_only(command: EditRecordCommand, uow: UnitOfWork) -> TechOperationRecord:
     with uow:
+        open_tables(uow)
         record = uow.tech_operations.get(command.record_id)
         if record is not None and record.tab == TechOperationTab.MEASURING:
             catalog = getattr(uow, "instrument_catalog", None)
@@ -1176,6 +1220,7 @@ def set_covering_group(command: SetCoveringGroupCommand, uow: UnitOfWork) -> Tec
     if group and group not in OVERRIDE_CHOICES:
         raise ReferenceValidationError("Раздел оболочек: " + ", ".join(OVERRIDE_CHOICES))
     with uow:
+        open_tables(uow)
         record = uow.tech_operations.get(command.record_id)
         if record is None:
             raise LookupError("Запись справочника не найдена")
@@ -1463,6 +1508,7 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
     if len(reason) > ARCHIVE_REASON_MAX:
         raise ReferenceValidationError(f"Причина длиннее {ARCHIVE_REASON_MAX} знаков")
     with uow:
+        open_tables(uow)
         record = uow.tech_operations.get(command.record_id)
         if record is None:
             raise LookupError("Запись справочника не найдена")
@@ -2139,6 +2185,7 @@ def save_hookup_in(command: SaveHookupCommand, uow: UnitOfWork,
     temperature. The БД.ПРОВ row is written in step (only the cells whose meaning changed), so the warehouse, the
     harness catalogue and the ETK generator read the same values. Inside an open unit of work, nothing committed;
     `details` go into the audit."""
+    open_tables(uow)
     record = uow.tech_operations.get(command.record_id)
     if record is None or record.tab not in CABLE_TABS:
         raise LookupError("Провод не найден в БД.ПРОВ")
@@ -2169,14 +2216,16 @@ def save_hookup_in(command: SaveHookupCommand, uow: UnitOfWork,
         record = replace(record, fields=fields, edited_in_erp=True)
         record = replace(record, normalized_search=_search_text(record))
         uow.tech_operations.save(record)
-    for sibling in wire_siblings(record, uow):  # the structure is the mark's: every colour says the same, archived too
-        follow = written_back_fields(sibling.fields, wire, gauge, gauges)
-        if follow:
-            moved = replace(sibling, fields={**sibling.fields, **follow}, edited_in_erp=True)
-            uow.tech_operations.save(replace(moved, normalized_search=_search_text(moved)))
+    with archived_written_here(uow) as archived:
+        for sibling in wire_siblings(record, uow):  # the structure is the mark's: every colour says the same, archived too
+            follow = written_back_fields(sibling.fields, wire, gauge, gauges)
+            if follow:
+                moved = replace(sibling, fields={**sibling.fields, **follow}, edited_in_erp=True)
+                uow.tech_operations.save(replace(moved, normalized_search=_search_text(moved)))
+                _note_archived(moved, uow)
     _audit("references.hookup_wire_saved", command.actor, command.now, {
         "record_id": str(record.id), "mark": mark, "gauge_id": str(gauge.id), "created": current is None,
-        "fields_written": sorted(changes), **(details or {}),
+        "fields_written": sorted(changes), **archived_detail(archived), **(details or {}),
     }, uow)
     return wire, record
 

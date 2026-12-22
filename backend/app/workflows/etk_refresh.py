@@ -625,10 +625,11 @@ def reissue_preview(record_id: UUID, references_factory: Callable[[], Any], tech
     `twin` — the active record the cards move to, "" when the key stays only in the archive. `pull` — a terminal that
     states a pull-off force: leaving or joining the read rows it moves the most frequent value of its maker, which other
     contacts without a norm take (`technology.section_pull_force`); their cards are not among the checked, the window says so."""
-    from app.modules.references.application import archived_record_reasons, bring_up_to_date_plan, records_of_key
+    from app.modules.references.application import archived_record_reasons, bring_up_to_date_plan, open_tables, records_of_key
     from app.modules.references.technology import TerminalRecord
     from app.workflows.reference_usage import key_text, record_keys
     with references_factory() as uow:
+        open_tables(uow)
         record = uow.tech_operations.get(record_id)
         if record is None:
             raise LookupError("Запись справочника не найдена")

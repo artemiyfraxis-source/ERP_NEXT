@@ -11,7 +11,7 @@ from uuid import UUID
 
 from app.shared.identity import Actor
 
-from .application import UnitOfWork, _audit, _equipment_rows, _search_text
+from .application import UnitOfWork, _audit, _equipment_rows, _search_text, open_tables
 from .domain import TERMINAL_TABS, ReferenceValidationError, TechOperationRecord, TechOperationTab
 from .equipment import (
     CODE_KEY, TARGETS_KEY, add_code, applicator_keys, applicator_value, dump_targets, field, has_code, name_of,
@@ -103,6 +103,7 @@ def _save(uow: UnitOfWork, record: TechOperationRecord, fields: dict[str, str], 
 
 def change_terminal(tool_id: UUID, terminal_id: UUID, *, add: bool, actor: Actor, now: datetime, uow: UnitOfWork) -> dict:
     with uow:
+        open_tables(uow)
         code = field(_tool(uow, tool_id).fields, CODE_KEY).upper()
         if not code:
             raise ReferenceValidationError("У инструмента нет кода в базе терминалов — задайте его в записи")

@@ -32,7 +32,7 @@ from .application import (
 )
 from .application import MoveRecordCommand, NewDiameters, NewHookup, archived_operation_facts, family_member, move_record, operation_code
 from .application import RecordArchiveCommand, RecordArchiveConflict, archived_record_facts, set_record_archived
-from .application import archived_record_reasons, bring_up_to_date_plan, resolvable_records
+from .application import archived_record_reasons, bring_up_to_date_plan, open_tables, resolvable_records
 from .domain import ARCHIVABLE_TABS
 from .infrastructure import BUSY_REASON, lock_busy
 from .domain import archive_key
@@ -1285,6 +1285,7 @@ def record_return_plan(
     the window shows them and sends them back, `/unarchive` writes exactly these. Quick — it reads one base and never
     waits for the check of the issued ETKs (`/reissue`). An active record brings nothing."""
     with uow_factory() as uow:
+        open_tables(uow)
         record = uow.tech_operations.get(record_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Запись справочника не найдена")

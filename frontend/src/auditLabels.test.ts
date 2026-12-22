@@ -212,6 +212,9 @@ it("reads the reference value correction from a maintenance script", () => {
 it("«В архив» of a base record names the table in Russian, the record and the reason", () => {
   expect(auditDetails({ record_id: "a1b2c3d4-0000-0000-0000-000000000001", tab: "prov", display_text: "ПВАМ 0,50 синий", reason: "дубль" },
     "references.record_archived")).toBe("таблица: Монтажные провода · запись: ПВАМ 0,50 синий · причина: дубль");
+  // загрузка назвала архивные строки, которые записала вместе со своими
+  expect(auditDetails({ archived_rows: ["S-111F · RG-8", "ПВАМ 0,50 · синий"] }, "references.table_imported"))
+    .toBe("строки в архиве: S-111F · RG-8, ПВАМ 0,50 · синий");
   expect(auditDetails({ tab: "ter", display_text: "SXH-001T", reason: "нужна", brought_up_to_date: ["terStep"] }, "references.record_restored"))
     .toBe("таблица: Терминалы · запись: SXH-001T · причина: нужна · обновлено из действующей строки: Шаг");
 });

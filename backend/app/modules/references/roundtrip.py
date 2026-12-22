@@ -30,7 +30,8 @@ from app.shared.identity import Actor
 from .application import (
     custom_columns, FieldEdit, SaveGaugeCommand, SaveHookupCommand, SetCoaxDiametersCommand, UnitOfWork, _audit, _clean_new_fields,
     _create_in, _edit_in, save_gauge_in, save_hookup_in, set_coax_diameters_in, removed_columns, material_columns,
-    _archived_follow_load, _identities, archive_of, archived_record_reasons, hold_load, lock_new_identities, row_savepoint,
+    _archived_follow_load, archive_of, archived_detail, archived_record_reasons, archived_written_here, hold_load, load_keys,
+    lock_new_identities, row_savepoint,
 )
 from .cable_structure import parse_hookup, shown
 from .cables import DIAMETERS, cable_mark, cable_rows, diameter_index
@@ -43,7 +44,7 @@ from .domain import (
 from .equipment import EXTRA_KEYS, NAME_KEYS, TARGETS_KEY, name_of
 from .importers import _MapTarget, cable_list_columns
 from .lugs import lug_columns
-from .technology import OPERATION_TD_KEYS, schema_columns, schema_keys
+from .technology import OPERATION_TD_KEYS, schema_columns, schema_keys, sync_schema_fields
 from .xlsx_file import Cell, ReadSheet, Sheet, XlsxError, read_xlsx, write_xlsx
 
 ID_TITLE = "ID записи"
@@ -99,6 +100,12 @@ class _Table(Protocol):
     def finish(self, uow: UnitOfWork, actor: Actor, now: datetime) -> None: ...
 
 
+def _structure_cells(wire) -> dict[str, str]:
+    """The structure of a монтажный wire that has no БД.ПРОВ cell, as the file shows it (`HOOKUP_TITLES`)."""
+    return {HOOKUP_SERIES: wire.series if wire else "", HOOKUP_MATERIAL: wire.conductor_material if wire else "",
+            HOOKUP_THICKNESS: shown(wire.insulation_thickness_mm) if wire else ""}
+
+
 class _TechTable:
     """The rows of one base of «База данных» by record id (every base is its own table, owner 28.10.2026).
 
@@ -135,10 +142,7 @@ class _TechTable:
                 result[str(row.record.id)] = {name: str(fields.get(name, "")).strip() for name in DIAMETERS}
             else:
                 wire = hookups.get(row.key)
-                result[str(row.record.id)] = {
-                    HOOKUP_SERIES: wire.series if wire else "", HOOKUP_MATERIAL: wire.conductor_material if wire else "",
-                    HOOKUP_THICKNESS: shown(wire.insulation_thickness_mm) if wire else "",
-                }
+                result[str(row.record.id)] = _structure_cells(wire)
         return result
 
     def _records(self, uow: UnitOfWork) -> list[TechOperationRecord]:
@@ -152,18 +156,18 @@ class _TechTable:
     def begin(self, uow: UnitOfWork, changed: Mapping[str, Mapping[str, str]], new: Sequence[Mapping[str, str]]) -> None:
         """Before the first write: the rows the file changes (`changed`: id → cells), those they follow to and the rows of
         the marks / articles it adds a row of (`new`) or renames one to, in one statement; then the identities of the added
-        and renamed rows. The cells are
-        compared with the file's download when each row is written (`_edit_in`, the edit's `old`)."""
-        written = [*new, *changed.values()]
+        and renamed rows (`load_keys`). The cells are compared with the file's download when each row is written
+        (`_edit_in`, the edit's `old`)."""
+        fields = {str(record.id): record.fields for record in self.every if str(record.id) in changed}
+        after = {item: {**fields[item], **cells} for item, cells in changed.items()}
+        written = [sync_schema_fields(self.tab.value, row) for row in (*new, *after.values())]
         named = lambda *names: [value for row in written for name in names if (value := row.get(name))]  # noqa: E731
         hold_load(uow, self.every, [UUID(item) for item in changed],
                   marks=named("Марка") if self.tab == TechOperationTab.WIRE else (),
-                  articles=named("coaxArticle", "Артикул") if self.tab == TechOperationTab.COAX else ())
+                  articles=named("coaxArticle") if self.tab == TechOperationTab.COAX else ())
         if not getattr(uow.tech_operations, "locks", False):
             return
-        fields = {str(record.id): record.fields for record in self.every if str(record.id) in changed}
-        keys = lambda row: {key for key, _words in _identities(self.tab, row)}  # noqa: E731
-        renamed = [after for item, cells in changed.items() if keys(after := {**fields[item], **cells}) != keys(fields[item])]
+        renamed = [row for item, row in after.items() if load_keys(self.tab, row) != load_keys(self.tab, fields[item])]
         if new or renamed:
             uow.tech_operations.wait_briefly()
             lock_new_identities(uow, self.tab, [*new, *renamed])
@@ -265,10 +269,11 @@ class _TechTable:
                         raise ReferenceValidationError("Наименование и Наменование содержат разные значения")
                     own.update({key: own["Наименование"] for key in NAME_KEYS if key in current_values})
             edits = tuple(FieldEdit(name, current_values.get(name, ""), value) for name, value in own.items())
-            record, updated = _edit_in(UUID(item.id), edits, now, uow)
-            _archived_follow_load(record.fields, updated, archive_of(uow), now, uow)
+            with archived_written_here(uow) as archived:
+                record, updated = _edit_in(UUID(item.id), edits, now, uow)
+                _archived_follow_load(record.fields, updated, archive_of(uow), now, uow)
             _audit("references.tech_record_edited", actor, now, {
-                "record_id": str(record.id), "tab": record.tab.value, "fields": list(own), "via": VIA,
+                "record_id": str(record.id), "tab": record.tab.value, "fields": list(own), "via": VIA, **archived_detail(archived),
             }, uow)
         if extra and HOOKUP_TITLES.keys() == self.extras.keys():
             self._set_hookup(uow, item, extra, actor, now)
@@ -295,6 +300,15 @@ class _TechTable:
         record = self._record(uow, item)
         mark = cable_mark(record)
         current = uow.cable_structure.hookup(normalized_cable_key(mark))
+        if normalized_cable_key(mark) == normalized_cable_key(item.values.get("Марка", mark)):  # not renamed by this very row
+            stored = _structure_cells(current)
+            # another colour of the mark in this file has written it already: not this row's change
+            extra = {name: value for name, value in extra.items() if stored[name] != value}
+            # the file's «было», not the row just read: a person's save of the same cell while the load waited stays
+            if stale := [self.extras[name] for name in extra if stored[name] != item.values.get(name, "")]:
+                raise StaleRecordError(f"{', '.join(stale)}: запись уже поменяли — откройте её заново")
+            if not extra:
+                return
         if current is not None:
             base = {"series": current.series, "gauge_id": current.gauge_id, "insulation": current.insulation,
                     "outer_d_mm": shown(current.outer_d_mm), "voltage_v": shown(current.voltage_v),
@@ -320,9 +334,10 @@ class _TechTable:
         own = {name: value for name, value in values.items() if name not in self.extras}
         extra = {name: value for name, value in values.items() if name in self.extras}
         record = _create_in(self.tab, _clean_new_fields(self.tab, own), uow)
-        _archived_follow_load(None, record, archive_of(uow), now, uow)
+        with archived_written_here(uow) as archived:
+            _archived_follow_load(None, record, archive_of(uow), now, uow)
         _audit("references.tech_record_created", actor, now, {
-            "record_id": str(record.id), "tab": record.tab.value, "via": VIA,
+            "record_id": str(record.id), "tab": record.tab.value, "via": VIA, **archived_detail(archived),
             **({"cable_kind": record.cable_kind} if record.cable_kind else {}),
         }, uow)
         current = self._extra_values(uow, [record]).get(str(record.id), {}) if extra else {}
@@ -744,8 +759,9 @@ def import_file(tab: str, uow_factory: Callable[[], UnitOfWork], content: bytes,
                        and (changes := changed(item, {name: row[index] if index < len(row) else None
                                                       for index, name in mapping.items()}))]
             table.begin(uow, dict(written), [
-                fields for value, row in zip(ids, main.rows[1:]) if not value
-                and (fields := {name: text for index, name in mapping.items() if index < len(row) and (text := _cell_text(row[index]))})])
+                values for value, row in zip(ids, main.rows[1:]) if not value
+                and (values := {name: _value(row[index], "", comma[name]) for index, name in mapping.items()
+                                if index < len(row) and _cell_text(row[index])})])
         for number, row in enumerate(main.rows[1:], start=2):
             cells = {name: row[index] if index < len(row) else None for index, name in mapping.items()}
             record_id = _cell_text(row[id_column]) if id_column < len(row) else ""

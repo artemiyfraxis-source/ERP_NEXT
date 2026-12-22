@@ -62,7 +62,7 @@ from app.shared.identity import Actor
 
 from .application import (
     UnitOfWork, _audit, _archived_follow_load, _check_wire_row, _join_group, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg, _wire_fields,
-    archived_record_reasons, hold_load, hold_records, lock_new_identities, row_name, row_savepoint,
+    archived_detail, archived_record_reasons, hold_load, hold_records, lock_new_identities, row_name, row_savepoint,
     cable_custom_columns, cable_overrides, custom_columns, material_columns, removed_columns,
 )
 from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
@@ -639,7 +639,8 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
 
         if report.changed or report.hookups_created or report.hookups_updated:
             _audit("references.hookup_wires_imported", actor, now,
-                   {**report.counts(), "dry_run": dry_run, "source": source, "fill_empty": fill_empty}, uow)
+                   {**report.counts(), "dry_run": dry_run, "source": source, "fill_empty": fill_empty,
+                    **({"archived_rows": report.archived_rows[:AUDIT_KEYS_MAX]} if report.archived_rows else {})}, uow)
             if not dry_run:
                 uow.commit()
     return report
@@ -840,9 +841,8 @@ class _Target:
 
     def audit(self, event: AuditEvent) -> None:
         self.flush()
-        archived = list((getattr(self.uow.tech_operations, "archived_written", None) or {}).values())
-        self.uow.audit.add(replace(event, details={**event.details, "source": self.source,
-                                                   **({"archived_rows": archived[:AUDIT_KEYS_MAX]} if archived else {})}))
+        written = getattr(self.uow.tech_operations, "archived_written", None) or {}
+        self.uow.audit.add(replace(event, details={**event.details, "source": self.source, **archived_detail(written)}))
 
     def commit(self) -> None:
         self.uow.commit()

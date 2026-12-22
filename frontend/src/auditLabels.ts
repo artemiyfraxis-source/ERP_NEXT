@@ -600,6 +600,7 @@ const DETAIL_LABELS: Record<string, string> = {
   kd_article: "артикул КД", position_name: "позиция", lot_grn: "ГРН партии", lot_package: "пакет партии",
   lot_article: "артикул партии", lot_name: "партия", match_kind: "как найдено", via: "через", order_number: "заказ",
   currency: "валюта", price: "цена", price_with_vat: "цена с НДС", sum: "сумма", first: "с", last: "по", count: "штук",
+  archived_rows: "строки в архиве",
   file_name: "файл", size: "размер", version: "версия", printer: "принтер", copy_from: "копия с", width_mm: "ширина, мм",
   height_mm: "высота, мм", calibrated: "калибровка", field: "поле", value: "значение", status: "статус",
   defect_number: "брак №", planned_start: "начало по плану", planned_finish: "конец по плану", resized: "изменено",

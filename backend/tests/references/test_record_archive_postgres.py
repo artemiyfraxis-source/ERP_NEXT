@@ -30,7 +30,7 @@ from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.shared.persistence import create_schema
 from app.workflows.reference_usage import record_usage
-from tests.references.test_etk_pass_refdata_1222 import n1, outside_a_container, postgres, script, waits_for_lock  # noqa: F401
+from tests.references.test_etk_pass_refdata_1222 import CONTACT, n1, outside_a_container, postgres, script, waits_for_lock  # noqa: F401
 
 NOW = datetime(2026, 12, 22, 10, 0)
 ADVISORY_HELD = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")
@@ -729,33 +729,37 @@ NEW_LUG = "НШВИ 0.34-8"  # the group «N1» adds it
 OLD_LUG = "РПИ-М 2.5 (4.8)"  # and writes its cells
 
 
-def _lug(sessions):
+# the script's group → its base, a row it writes, a new row a person adds, a cell the script writes
+GROUPS = {"N1": (TechOperationTab.LUG, OLD_LUG, NEW_LUG, ("lug", NEW_LUG, "terStrip", "10")),
+          "общая": (TechOperationTab.TERMINAL, CONTACT, "NEW-T", ("ter", CONTACT, "terStrip", "2,5 - 3,0"))}
+
+
+def _row_of(sessions, tab, article):
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
-        return next(row for row in uow.tech_operations.list(tab=TechOperationTab.LUG, query="", limit=1000)
-                    if row.fields["terArticle"] == OLD_LUG)
+        return next(row for row in uow.tech_operations.list(tab=tab, query="", limit=1000) if row.fields["terArticle"] == article)
 
 
-def _others(sessions):
+def _others(sessions, group):
     """What a person or a job does to the same rows while the script runs."""
     fresh = lambda uow: uow or SqlAlchemyReferencesUnitOfWork(sessions)  # noqa: E731
-    lug = _lug(sessions)
+    tab, article, added, _cell = GROUPS[group]
+    row = _row_of(sessions, tab, article)
     return {
-        "правка": lambda uow=None: _edit(sessions, lug.id, "terMaxCurrent", lug.fields.get("terMaxCurrent", ""), "9", fresh(uow)),
+        "правка": lambda uow=None: _edit(sessions, row.id, "terMaxCurrent", row.fields.get("terMaxCurrent", ""), "9", fresh(uow)),
         "архив": lambda uow=None: set_record_archived(RecordArchiveCommand(
-            record_id=lug.id, reason="дубль", actor=ACTOR, now=NOW, archive=True), fresh(uow)),
+            record_id=row.id, reason="дубль", actor=ACTOR, now=NOW, archive=True), fresh(uow)),
         "новая запись": lambda uow=None: create_record(CreateRecordCommand(
-            tab=TechOperationTab.LUG, fields={"terArticle": NEW_LUG, "Тип разъема": "Обжимная клемма"}, actor=ACTOR, now=NOW), fresh(uow)),
-        "загрузка": lambda uow=None: _lug_load(sessions, uow),
+            tab=tab, fields={"terArticle": added, "terSeries": "XH", "Тип разъема": "Обжимная клемма"}, actor=ACTOR, now=NOW), fresh(uow)),
+        "загрузка": lambda uow=None: _two_loaded(fresh(uow), tab, added, article),
         "зеркало": lambda uow=None: _reload(fresh(uow)),
     }
 
 
-def _lug_load(sessions, uow=None):
+def _two_loaded(uow, tab, *articles):
     from app.modules.references.importers import import_rows
     from app.shared.bulk_import import ImportRowIn
-    return import_rows("lug", uow or SqlAlchemyReferencesUnitOfWork(sessions), [
-        ImportRowIn(fields={"terArticle": NEW_LUG, "terMaxCurrent": "9"}), ImportRowIn(fields={"terArticle": OLD_LUG, "terMaxCurrent": "9"})],
-        ACTOR, NOW, dry_run=False, limiter=None)
+    return import_rows(tab.value, uow, [ImportRowIn(fields={"terArticle": article, "terMaxCurrent": "9"}) for article in articles],
+                       ACTOR, NOW, dry_run=False, limiter=None)
 
 
 OTHERS = ["правка", "архив", "новая запись", "загрузка", "зеркало"]
@@ -766,8 +770,9 @@ def _no_lock_error(result):
     assert not isinstance(result, DBAPIError), result
 
 
+@pytest.mark.parametrize("group", list(GROUPS))
 @pytest.mark.parametrize("other", OTHERS)
-def test_a_script_that_locks_the_tables_first_meets_no_cycle(postgres, n1, monkeypatch, capsys, other):  # noqa: F811
+def test_a_script_that_locks_the_tables_first_meets_no_cycle(postgres, n1, monkeypatch, capsys, other, group):  # noqa: F811
     """`docs/data/«БД — проход ЭТК 22.12 запись в прод.py»` (#1593): ACCESS EXCLUSIVE on the tables, then `import_rows` /
     `edit_record`, which take the registry rows and the identities. Whoever comes meanwhile waits holding neither."""
     import threading
@@ -778,10 +783,10 @@ def test_a_script_that_locks_the_tables_first_meets_no_cycle(postgres, n1, monke
         locked.set()
         assert go.wait(20)
         return real(*args, **kwargs)
-    run = _others(postgres.sessions)[other]
+    run = _others(postgres.sessions, group)[other]
     monkeypatch.setattr(script, "apply_plan", paused)
     wrote, done = [], []
-    writer = _run(lambda: postgres.write("N1"), wrote)
+    writer = _run(lambda: postgres.write(group), wrote)
     assert locked.wait(20)
     behind = _run(run, done)
     assert waits_for_lock(postgres)
@@ -790,18 +795,20 @@ def test_a_script_that_locks_the_tables_first_meets_no_cycle(postgres, n1, monke
     behind.join(40)
     assert not isinstance(wrote[0], Exception) and wrote[0][0] == 0, (wrote, capsys.readouterr().out)
     _no_lock_error(done[0])
-    assert postgres.rows()[("lug", NEW_LUG)]["terStrip"] == "10"
+    tab, article, field, value = GROUPS[group][3]
+    assert postgres.rows()[(tab, article)][field] == value
 
 
+@pytest.mark.parametrize("group", list(GROUPS))
 @pytest.mark.parametrize("other", OTHERS)
-def test_the_same_script_that_comes_second_waits_and_meets_no_cycle(postgres, n1, capsys, other):  # noqa: F811
-    run = _others(postgres.sessions)[other]
+def test_the_same_script_that_comes_second_waits_and_meets_no_cycle(postgres, n1, capsys, other, group):  # noqa: F811
+    run = _others(postgres.sessions, group)[other]
     import threading
     reached, release = threading.Event(), threading.Event()
     done, wrote = [], []
     ahead = _run(lambda: run(_Paused(postgres.sessions, reached, release)), done)
     assert reached.wait(20)
-    writer = _run(lambda: postgres.write("N1"), wrote)
+    writer = _run(lambda: postgres.write(group), wrote)
     assert waits_for_lock(postgres)
     release.set()
     ahead.join(40)
@@ -809,7 +816,153 @@ def test_the_same_script_that_comes_second_waits_and_meets_no_cycle(postgres, n1
     assert not isinstance(done[0], Exception), done[0]
     out = capsys.readouterr().out
     assert "справочник сейчас правят" not in out  # neither a deadlock nor a timeout
-    assert (wrote[0][0] == 0) == (other in ("правка", "зеркало")), (wrote, out)  # the others changed what the group expects
+    changed = {"N1": ("архив", "новая запись", "загрузка"), "общая": ("архив",)}[group]  # what the group expects of its rows
+    assert (wrote[0][0] == 0) == (other not in changed), (wrote, out)
+
+
+def _half_way(sessions):
+    """A command stopped after its first read of a record (or after the lock of its new key): one table is open, the list
+    of every base is still to be read."""
+    fresh = lambda: SqlAlchemyReferencesUnitOfWork(sessions)  # noqa: E731
+    row = _row_of(sessions, TechOperationTab.TERMINAL, "SXH-001T-P0.6")
+    archive = lambda back: set_record_archived(RecordArchiveCommand(  # noqa: E731
+        record_id=row.id, reason="дубль", actor=ACTOR, now=NOW, archive=not back, brought=() if back else None), fresh())
+
+    def preview():
+        from app.workflows.etk_refresh import reissue_preview
+        return reissue_preview(row.id, fresh, None)
+    return {
+        "новый контакт": ("lock_identities", None, lambda: create_record(CreateRecordCommand(
+            tab=TechOperationTab.TERMINAL, fields={"terArticle": "NEW-T", "terSeries": "XH"}, actor=ACTOR, now=NOW), fresh())),
+        "смена артикула": ("get", None, lambda: _edit(sessions, row.id, "terArticle", "SXH-001T-P0.6", "SXH-001T-P0.7")),
+        "в архив": ("get", None, lambda: archive(False)),
+        "возврат": ("get", lambda: archive(False), lambda: archive(True)),
+        "окно архива": ("get", None, preview),
+    }
+
+
+@pytest.mark.parametrize("other", ["новый контакт", "смена артикула", "в архив", "возврат", "окно архива"])
+def test_a_script_that_locks_two_tables_meets_no_command_half_way(postgres, monkeypatch, capsys, other):  # noqa: F811
+    """The group «общая» locks `coax_dia_records`, then waits for `terminal_records`; a command that has read a contact goes
+    on to the list of every base — it must have opened `coax_dia_records` before."""
+    import threading
+    from app.modules.references.infrastructure import SqlAlchemyTechOperationRepository
+    method, before, run = _half_way(postgres.sessions)[other]
+    if before is not None:
+        before()
+    reached, release, ours = threading.Event(), threading.Event(), []
+    real = getattr(SqlAlchemyTechOperationRepository, method)
+
+    def stops(self, *args):
+        result = real(self, *args)
+        if ours and threading.get_ident() == ours[0] and not reached.is_set():
+            reached.set()
+            assert release.wait(20)
+        return result
+    monkeypatch.setattr(SqlAlchemyTechOperationRepository, method, stops)
+    done, wrote = [], []
+    ahead = _run(lambda: (ours.append(threading.get_ident()), run())[1], done)
+    assert reached.wait(20), done
+    writer = _run(lambda: postgres.write("общая"), wrote)
+    assert waits_for_lock(postgres)
+    release.set()
+    ahead.join(40)
+    writer.join(40)
+    assert not isinstance(done[0], Exception), done[0]
+    assert wrote[0][0] == 0, capsys.readouterr().out
+
+
+# --- review r6 of #1558: an Excel file and another load meet on the keys they add ---
+
+ARTICLE, SERIES = "Артикул контакта (REEL)", "Series"
+
+
+def _file(sessions, tab, edit) -> bytes:
+    from app.modules.references.roundtrip import export_file
+    from tests.references.test_roundtrip import _edited
+    return _edited(export_file(tab, lambda: SqlAlchemyReferencesUnitOfWork(sessions), {}, NOW).content, edit)
+
+
+def _added(*rows):
+    return lambda data: data.extend([[row.get(title, "") for title in data[0]] for row in rows])
+
+
+@pytest.mark.parametrize("case", ["новые контакты", "смена артикула", "операции"])
+def test_an_excel_file_and_another_load_of_the_same_keys_never_wait_for_each_other(sessions, case, monkeypatch):
+    """The file names the keys as [B, A] by the sheet's own columns and stops between the two rows; the other load names
+    [A, B]: with the keys locked row by row each would hold what the other waits for."""
+    import threading
+    from app.modules.references import roundtrip
+    from app.modules.references.roundtrip import import_file
+    tab = "op" if case == "операции" else "ter"
+    if tab == "ter":
+        for article in ("X-1", "X-2"):
+            create_record(CreateRecordCommand(tab=TechOperationTab.TERMINAL, fields={ARTICLE: article, SERIES: "XH"}, actor=ACTOR, now=NOW),
+                          SqlAlchemyReferencesUnitOfWork(sessions))
+    else:
+        create_record(CreateRecordCommand(tab=TechOperationTab.OPERATION, fields={"Номер": "X-1", "Название": "Резка"}, actor=ACTOR, now=NOW),
+                      SqlAlchemyReferencesUnitOfWork(sessions))
+    load = lambda content: import_file(tab, lambda: SqlAlchemyReferencesUnitOfWork(sessions), content, ACTOR, NOW, dry_run=False)  # noqa: E731
+    if case == "новые контакты":
+        content = _file(sessions, tab, _added({ARTICLE: "KEY-B", SERIES: "XH"}, {ARTICLE: "KEY-A", SERIES: "XH"}))
+    elif case == "смена артикула":
+        def renamed(data):
+            for row, article in zip(data[1:], ("KEY-B", "KEY-A")):
+                row[data[0].index(ARTICLE)] = article
+        content = _file(sessions, tab, renamed)
+    else:
+        content = _file(sessions, tab, _added({"Номер": "KEY-B", "Название": "Б"}, {"Номер": "KEY-A", "Название": "А"}))
+        back = _file(sessions, tab, _added({"Номер": "KEY-A", "Название": "А"}, {"Номер": "KEY-B", "Название": "Б"}))
+    other = (lambda: load(back)) if tab == "op" else lambda: _ter_load(sessions, {"terArticle": "KEY-A"}, {"terArticle": "KEY-B"})
+    reached, release, begun = threading.Event(), threading.Event(), []
+    original = roundtrip._savepoint
+
+    def between_rows(uow):
+        begun.append(uow)
+        if len(begun) == 2:
+            reached.set()
+            assert release.wait(30)
+        return original(uow)
+    monkeypatch.setattr(roundtrip, "_savepoint", between_rows)
+    first, second = [], []
+    ahead = _run(lambda: load(content), first)
+    assert reached.wait(20), first
+    behind = _run(other, second)
+    behind.join(1.5)
+    assert behind.is_alive(), second
+    release.set()
+    ahead.join(30)
+    behind.join(30)
+    assert not isinstance(first[0], Exception) and not first[0].errors, first
+    assert len(first[0].created) + len(first[0].updated) == 2
+    assert not isinstance(second[0], Exception), second  # it saw the rows the file added and made no second ones
+    assert not second[0].created
+
+
+def test_a_structure_saved_while_the_file_waited_is_not_overwritten(sessions):
+    from app.modules.references.application import NewHookup, SaveGaugeCommand, SaveHookupCommand, save_gauge, save_hookup
+    gauge = save_gauge(SaveGaugeCommand(gauge_id=None, awg="20", section_mm2="0,5", conductor_d_mm="", actor=ACTOR, now=NOW),
+                       SqlAlchemyReferencesUnitOfWork(sessions))
+    red = create_record(CreateRecordCommand(tab=TechOperationTab.WIRE, actor=ACTOR, now=NOW, fields={"Марка": "ПВАМ 5,51", "Цвет": "красный"},
+                        hookup=NewHookup(series="ПВАМ", gauge_id=gauge.id, insulation="", outer_d_mm="1,7", voltage_v="380",
+                                         temp_min_c="", temp_max_c="", old=None)), SqlAlchemyReferencesUnitOfWork(sessions))
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        [wire] = uow.cable_structure.hookups()
+
+    def edit(data):
+        data[1][data[0].index("Материал жилы (серия)")] = "серебро"
+    content = _file(sessions, "prov", edit)
+    from app.modules.references.roundtrip import import_file
+    report = _behind(
+        sessions,
+        lambda uow: save_hookup(SaveHookupCommand(
+            record_id=red.id, series="ПВАМ", gauge_id=gauge.id, insulation="", outer_d_mm="1,7", voltage_v="380", temp_min_c="",
+            temp_max_c="", old=wire, actor=ACTOR, now=NOW, conductor_material="медь"), uow),
+        lambda: import_file("prov", lambda: SqlAlchemyReferencesUnitOfWork(sessions), content, ACTOR, NOW, dry_run=False))
+    assert not isinstance(report, Exception), report
+    assert not report.updated and "запись уже поменяли" in report.errors[0]["reason"]
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        assert uow.cable_structure.hookups()[0].conductor_material == "медь"
 
 
 def _attempt(run):

@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 
 from app.modules.references.application import resolvable_records
+from app.modules.references.coax_vswr import connector_bands, connector_cells, connector_loss_spec
 from app.modules.references.importers import ARCHIVED_REASON, import_rows
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR
@@ -325,7 +326,6 @@ def test_an_archived_colour_follows_an_edit_and_one_that_differed_comes_back_up_
 
 
 def test_an_archived_connector_row_of_the_article_follows_an_edit_and_never_answers_with_the_old_value(references_api):  # noqa: F811
-    from app.modules.references.coax_vswr import connector_cells
     from app.workflows.techcard_build import enrich_coax_depth, load_coax_refs
     client = references_api
     sessions = _sessions(client)
@@ -419,7 +419,6 @@ def _article(client, sessions, article, **vswr):
 
 def _norm(sessions, article):
     """КСВ as the ETK build and the ОТК norm take it."""
-    from app.modules.references.coax_vswr import connector_cells
     from app.workflows.techcard_build import load_coax_refs
     return connector_cells(load_coax_refs(lambda: SqlAlchemyReferencesUnitOfWork(sessions))[0], article)[1]
 
@@ -547,6 +546,83 @@ def test_the_load_report_names_the_archived_rows_and_leaves_out_an_undone_one(re
     monkeypatch.setattr(importers, "_same_wire_mark", failing)
     undone = send("4")
     assert undone["refused"] and "archived_rows" not in undone
+
+
+@pytest.mark.parametrize(("column", "old", "new", "read", "expected"), [
+    ("КСВ", "≤1,32", "≤1,25", lambda rows, article: connector_cells(rows, article)[1], 1.25),
+    ("Частота до, ГГц", "3", "6", lambda rows, article: connector_cells(rows, article)[2], 6.0),
+    ("КСВН по полосам", '[{"to_ghz": 6, "vswr": 1.4}]', '[{"to_ghz": 6, "vswr": 1.2}]', connector_bands, ((6.0, 1.2),)),
+    ("Вносимые потери", '{"sqrt_k": 0.09, "to_ghz": 6}', '{"sqrt_k": 0.05, "to_ghz": 6}', connector_loss_spec, {"sqrt_k": 0.05, "to_ghz": 6.0}),
+], ids=["КСВ", "частота", "полосы", "потери"])
+def test_every_number_of_the_norm_is_the_loaded_one_beside_a_blank_row(references_api, column, old, new, read, expected):  # noqa: F811
+    from app.workflows.techcard_build import load_coax_refs
+    client = references_api
+    sessions = _sessions(client)
+    shelved, loaded, blank = (_create(client, "coax", {"coaxArticle": "ARC-NORM-1", "coaxWire": wire}) for wire in ("RG-8", "RG-213", "RG-58"))
+    for row, value in ((shelved, old), (loaded, old), (blank, "")):
+        _differs(sessions, row, **{column: value})
+    assert _archive(client, shelved).status_code == 200
+
+    report = import_rows("coax", SqlAlchemyReferencesUnitOfWork(sessions), [
+        ImportRowIn(fields={"coaxArticle": "ARC-NORM-1", "coaxWire": "RG-213", column: new})], ACTOR, NOW, dry_run=False)
+
+    assert report.refused == [] and report.archived_rows == ["ARC-NORM-1 · RG-8"]
+    assert read(load_coax_refs(lambda: SqlAlchemyReferencesUnitOfWork(sessions))[0], "ARC-NORM-1") == expected
+
+
+def test_the_journal_names_the_archived_rows_a_file_wrote(references_api):  # noqa: F811
+    from app.modules.references.importers import import_hookups
+    from app.modules.references.load_cables import hookup_summary
+    client = references_api
+    sessions = _sessions(client)
+    client.post("/api/references/wire-gauges", json={"awg": "20", "section_mm2": "0,5"})
+    red, blue = (_create(client, "prov", {"Марка": "МГТФ 0,5", "Цвет": colour, "Сечение, мм2": "0,5", "Масса, г/м": "1"})
+                 for colour in ("красный", "синий"))
+    assert _archive(client, blue).status_code == 200
+    given = lambda value: {"value": value, "source": "т"}  # noqa: E731
+    payload = {"version": 1, "gauges": [], "series": [{
+        "key": "МГТФ", "aliases": [], "standard": None, "conductor_material": None, "insulation_material": None,
+        "voltage_v": given(250), "temp_min_c": None, "temp_max_c": None, "colors": None,
+        "sizes": [{"mark": "МГТФ 0,5", "awg": "20", "section_mm2": 0.5, "strands": None, "conductor_dia_mm": None,
+                   "insulation_thickness_mm": None, "outer_dia_mm": given(1.5)}]}]}
+    report = import_hookups(SqlAlchemyReferencesUnitOfWork(sessions), payload, ACTOR, NOW)
+    [event] = _events(sessions, "references.hookup_wires_imported")
+    assert report.as_dict()["archived_rows"] == event.details["archived_rows"] == ["МГТФ 0,5 · синий"]
+    assert "обновлены записи в архиве:\n     — МГТФ 0,5 · синий" in hookup_summary(report, "запись")
+    again = import_hookups(SqlAlchemyReferencesUnitOfWork(sessions), payload, ACTOR, NOW)
+    assert "archived_rows" not in again.as_dict() and "в архиве" not in hookup_summary(again, "запись")
+
+    done = _excel(sessions, "prov", {red["id"]: {"Масса, г/м": "2"}})  # a cell of the mark, then a cell of the structure
+    assert done.archived_rows == ["МГТФ 0,5 · синий"]
+    assert _events(sessions, "references.tech_record_edited")[-1].details["archived_rows"] == ["МГТФ 0,5 · синий"]
+
+
+def test_the_file_keeps_a_structure_cell_somebody_changed_after_its_download(references_api, monkeypatch):  # noqa: F811
+    """The row's version is checked before the load waits for the rows; the cell is compared once more when it is written —
+    with the file's «было», not with what is read then."""
+    from app.modules.references.roundtrip import _TechTable
+    client = references_api
+    sessions = _sessions(client)
+    gauge = client.post("/api/references/wire-gauges", json={"awg": "20", "section_mm2": "0,5"}).json()
+    red = _create(client, "prov", {"Марка": "ПВАМ 5,51", "Цвет": "красный"})
+    structure = {"series": "ПВАМ", "gauge_id": gauge["id"], "insulation": "", "outer_d_mm": "1,7", "voltage_v": "", "temp_min_c": "",
+                 "temp_max_c": ""}
+    save = lambda material, old: client.put(f"/api/references/cables/{red['id']}/hookup", json={  # noqa: E731
+        **structure, "conductor_material": material, "old": old})
+    assert save("медь", None).status_code == 200
+    begin = _TechTable.begin
+
+    def while_it_waited(self, *args):
+        assert save("медь лужёная", structure).status_code == 200  # a person's save of the same cell
+        return begin(self, *args)
+    monkeypatch.setattr(_TechTable, "begin", while_it_waited)
+
+    report = _excel(sessions, "prov", {red["id"]: {"Материал жилы (серия)": "серебро"}})
+
+    assert not report.updated and "Материал жилы (серия): запись уже поменяли" in report.errors[0]["reason"]
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        [wire] = uow.cable_structure.hookups()
+    assert wire.conductor_material == "медь лужёная"
 
 
 def test_a_load_without_an_archived_row_writes_only_the_rows_it_names(references_api, monkeypatch):  # noqa: F811
