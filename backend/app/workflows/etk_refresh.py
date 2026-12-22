@@ -266,6 +266,9 @@ def _journal_reason(ctx: Context, changes: list[dict[str, str]], soft: list[dict
         reason = f"обновлено по правилам сборки ({day})"
     else:
         reason = f"обновлено по справочнику: {_what(changes)} ({day})"
+    letters = next((item for item in changes if item.get("field") == etk_derive.END_LETTERS_FIELD), None)
+    if letters is not None and ctx.reason == REASON_BUILDER:
+        reason += f"; буквы концов: {letters['old']} → {letters['new']}"
     if soft:
         reason += "; шаблон операции изменился после правки технолога — правка оставлена как была"
     return reason
