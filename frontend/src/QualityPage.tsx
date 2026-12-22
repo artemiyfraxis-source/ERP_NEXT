@@ -184,7 +184,8 @@ export function QualityPage({ principal }: { principal: Principal }) {
     {notice && <div className="success-banner" role="status">{notice}</div>}
     {!loaded && <div className="empty">Загрузка…</div>}
     {loaded && !canQuality && !canEdit && <div className="empty">ОТК открыт вам только на просмотр.</div>}
-    {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} initialShowVswr={initialShowVswr}
+    {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} canHandIn={canEdit || canAct(principal, "myops")} onChanged={reload}
+      initialShowVswr={initialShowVswr}
       flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem || openTask)}
       onOpenTask={openSerialOrTask}
       onOpenProject={(project, serial, task) => setOpenProject({ code: project.key, serial: serial ?? "", task, snapshot: project })}

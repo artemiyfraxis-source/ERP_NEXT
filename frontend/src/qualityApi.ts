@@ -247,6 +247,37 @@ export interface QcBatchAcceptSifted {
 export interface QcDecisionDefect { code: string | null; name?: string; location: string }
 export interface QcBatchAcceptResult { accepted: number; rework: number; rejected: number; unmeasured: number; defect_numbers: string[]; passport: string }
 
+/** Состояние изделия брака коробки (журнал 0269, `qc_pieces.piece_word`): ждёт решения, на доработке, сдано после
+ *  доработки, принято после доработки, снова брак, допущено по акту, списано; `use_as_is` — «как есть» до 22.12.2026. */
+export type QcPieceState = "pending" | "rework" | "rechecking" | "accepted" | "rejected_again" | "conceded" | "scrapped" | "use_as_is";
+
+/** Штуки брака коробки по состояниям. Старый сервер шлёт не все ключи — недостающий читается как 0. */
+export type QcRejectionPieceCounts = Partial<Record<QcPieceState, number>>;
+
+export interface QcRejectionDecision { id: string; disposition: QcDisposition; decided_by: string; decided_at: string; act_reference: string }
+
+/** Брак коробки ОТК (`GET /qc/rejections`): решение, версия для команд, штуки по состояниям, коробки R после доработки.
+ *  `task_id`, `project`, `item_index`, `rework_boxes` — шаг T2 (старый сервер их не шлёт: КБ берётся из `item`). */
+export interface QcRejectionRow {
+  id: string; box_id: string; box_number: string | null; box_code: string | null; item: string; inspected_at: string; rejected: number;
+  defect_number: string | null; defect_character: string; defect_description: string; status: string;
+  version?: string; pieces?: QcRejectionPieceCounts; decision: QcRejectionDecision | null;
+  task_id?: string; project?: string; item_index?: string;
+  /** Коробки R «Сдать после доработки»; `inspected` — ОТК её уже проверил (отменить сдачу нельзя). */
+  rework_boxes?: Array<{ id: string; number: string; inspected: boolean }>;
+}
+
+/** Изделие брака коробки (`GET /qc/rejections/{id}/pieces`). */
+export interface QcRejectionPiece {
+  serial_id: string; position: number | null; number: string; short: string; state: QcPieceState | "";
+  released_at: string | null; closed_at: string | null; closed_by: string | null;
+  rework_box: { id: string; code: string; version: number } | null;
+}
+export interface QcRejectionPieces {
+  inspection_id: string; defect_number: string | null; box: string; task: QcTaskRef; rejected: number;
+  decision: QcRejectionDecision | null; version: string; counts: QcRejectionPieceCounts; pieces: QcRejectionPiece[];
+}
+
 const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
 export const qualityApi = {
@@ -284,4 +315,22 @@ export const qualityApi = {
   rework: (taskId: string, operationId: string) =>
     api<{ items: QcReworkItem[] }>(`/api/production/qc/rework?task_id=${encodeURIComponent(taskId)}&operation_id=${encodeURIComponent(operationId)}`),
   reworkDone: (serialId: string) => api<{ serial_id: string; status: string; attempt: number }>(`/api/production/my/serials/${serialId}/rework-done`, { method: "POST" }),
+  /** Брак коробок ОТК: решения, штуки по состояниям, версия (вкладка «Доработка» доски). */
+  rejections: () => api<{ rejections: QcRejectionRow[] }>("/api/production/qc/rejections"),
+  /** Изделия брака коробки — выбор номеров в окнах «Сдать после доработки», «Отменить сдачу», «Списать остаток». */
+  rejectionPieces: (inspectionId: string) => api<QcRejectionPieces>(`/api/production/qc/rejections/${inspectionId}/pieces`),
+  /** «Сдать после доработки» по браку коробки: номера с доработки — в новую коробку для ОТК; `version` — из чтения изделий. */
+  reworkHandIn: (inspectionId: string, numbers: string[], version: string) =>
+    api<{ box: ProductionBox; serial_ids: string[]; handed: number; rest: number; version: string }>(
+      `/api/production/qc/rejections/${inspectionId}/rework-hand-in`, json({ numbers, version })),
+  /** «Отменить сдачу»: коробка после доработки, которую ОТК ещё не проверял, — изделия снова «На доработке». */
+  cancelReworkHandIn: (inspectionId: string, boxId: string, version: string) =>
+    api<unknown>(`/api/production/qc/rejections/${inspectionId}/rework-hand-in/cancel`, json({ version, box_id: boxId })),
+  /** «Исправить решение» по браку коробки. */
+  replaceRejectionDecision: (inspectionId: string, disposition: QcDisposition, actReference: string, version: string) =>
+    api<{ decision: QcRejectionDecision; pieces: number; box: ProductionBox | null; version: string }>(
+      `/api/production/qc/rejections/${inspectionId}/replace-decision`, json({ disposition, act_reference: actReference, version })),
+  /** «Списать остаток доработки»: `pieces` — сколько штук на доработке видел человек (изменилось — 409). */
+  scrapReworkRest: (inspectionId: string, pieces: number, reason: string) =>
+    api<{ inspection_id: string; scrapped: number }>(`/api/production/qc/rejections/${inspectionId}/scrap-rework-rest`, json({ pieces, reason })),
 };

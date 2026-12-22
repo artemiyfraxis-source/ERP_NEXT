@@ -141,6 +141,43 @@
 .qc-reject .qc-dispositions label { justify-content: flex-start; text-align: left; flex-direction: row; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
 
 
+/* Доска, вкладка «Доработка» (шаг T3 22.12.2026): итог штуками, строка на брак коробки, действие — в ячейке своего счёта. */
+.qcb-rw-sum { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0; font-size: 13px; color: var(--muted-foreground); }
+.qcb-rw-sum b { font-size: 14px; }
+.qcb-table.qcb-rework { overflow-x: auto; }
+.qcb-rework th { white-space: normal; line-height: 1.2; height: 40px; vertical-align: bottom; padding-bottom: 6px; }
+.qcb-rework th.nw { white-space: nowrap; }
+.qcb-rework td.decision { white-space: normal; }
+.qcb-rework td.decision .in { display: inline-flex; align-items: center; gap: 8px; }
+.qcb-rework td.cellact { text-align: right; }
+.qcb-rework td.cellact .in { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.qcb-rework tr.quiet > td { color: var(--muted-foreground); }
+@media (max-width: 640px) { .qcb-rework :is(th, td):first-child { position: sticky; left: 0; z-index: 2; background: var(--card); } }
+/* Окна доработки: список изделий с отметкой, скан, итог «сдаётся k из n». */
+.qcr-picks { border: 1px solid var(--border); border-radius: 8px; overflow: auto; }
+.qcr-picks table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.qcr-picks th { height: 30px; padding: 0 8px; text-align: left; font-size: 12px; font-weight: 600; color: var(--table-head-fg); background: var(--table-head); }
+.qcr-picks td { height: 32px; padding: 0 8px; border-top: 1px solid var(--sheet-line); }
+.qcr-picks :is(th, td).num { text-align: right; }
+.qcr-picks :is(th, td).chk { width: 32px; }
+.qcr-picks td.act { width: 1%; text-align: right; white-space: nowrap; }
+.qcr-picks td.qcr-numbers { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qcr-picks input[type=checkbox] { width: auto; margin: 0; }
+.qcr-picks tbody tr { cursor: default; }
+.qcr-picks tr.on > td { background: var(--sheet-dirty); }
+.qc-reject label.qcr-scan { flex-direction: row; align-items: center; gap: 8px; }
+.qcr-scan input { flex: 1; max-width: 420px; height: 32px; }
+.qcr-note { margin: 0; font-size: 13px; }
+.qcr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 4px; }
+.qcr-foot .left { margin-right: auto; font-size: 13px; }
+.qcr-what { margin: 0; font-size: 14px; }
+.qcr-what-sub, .qcr-fact { margin: 0; font-size: 13px; }
+.qcr-fact { color: var(--muted-foreground); }
+.qcr-fact b { color: var(--foreground); }
+.qcr-state { font-weight: 600; }
+@media (max-width: 640px) { .qcr-scan input { max-width: none; } }
+@media (pointer: coarse) { .qcr-picks td { height: 44px; } }
+
 /* «Мои задания»: доработка от ОТК в карточке финальной операции. */
 .pf-rework { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--warn-border); background: var(--warn-soft); border-radius: 8px; }
 .pf-rework-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }

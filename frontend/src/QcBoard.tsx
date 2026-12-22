@@ -3,7 +3,8 @@ import { normalizeProjectNumber } from "./projectNumber";
 import { productionApi, type VswrTaskListItem } from "./api";
 import { formatDayMonth, formatMoment, formatNumber } from "./format";
 import { parseServerTime } from "./serverTime";
-import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcCounts, type QcItemState, type QcProject, type QcProjectKb, type QcScanItem, type QcVswrProgress } from "./qualityApi";
+import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcCounts, type QcItemState, type QcProject, type QcProjectKb, type QcRejectionRow, type QcScanItem, type QcVswrProgress } from "./qualityApi";
+import { QcReworkTab, reworkRows } from "./QcRework";
 
 /** Значок состояния изделия в карточке задания; та же легенда там же. */
 export const STATE_MARKS: Record<QcItemState, { mark: string; tone: string; label: string }> = {
@@ -31,7 +32,7 @@ export const projectLabel = (code: string) => code || "Без проекта";
 /** «КБ4» — последний отрезок номера задания «831К..КБ4». */
 export const kbName = (item: string) => item.split(".").pop() || item;
 
-type BoardTab = "projects" | "decisions" | "accepted";
+type BoardTab = "projects" | "decisions" | "rework" | "accepted";
 const EMPTY_COUNTS: QcCounts = { items: 0, idle: 0, waiting: 0, rework: 0, rejected: 0, accepted: 0, scrapped: 0 };
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 
@@ -100,12 +101,17 @@ const rowProps = (open: () => void) => ({
 });
 
 /** Доска ОТК (владелец 07.12.2026): станция скана, затем «Проекты в ОТК» таблицей — по строке на проект; «Брак — решение»;
- *  «Принято за 7 дней». Проект открывается карточкой с изделиями по КБ (QcProjectWindow). */
-export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = false, flow = false, onFlow, itemOpen = false,
+ *  «Доработка» — брак коробок после решения (шаг T3 22.12: сдать снова, исправить решение, списать остаток); «Принято за
+ *  7 дней». Проект открывается карточкой с изделиями по КБ (QcProjectWindow). */
+export function QcBoardView({ board, canQuality, canDecide, canHandIn = canDecide, onChanged, initialShowVswr = false, flow = false, onFlow, itemOpen = false,
   onOpenTask, onOpenProject, onDecide }: {
   board: QcBoard;
   canQuality: boolean;
   canDecide: boolean;
+  /** «Сдать после доработки» / «Отменить сдачу»: участник задания («Задания» на правку) или мастер; членство решает сервер. */
+  canHandIn?: boolean;
+  /** Действие на вкладке «Доработка» выполнено или отклонено — перечитать доску. */
+  onChanged?: () => void | Promise<void>;
   /** `?tab=vswr`: сразу показать задания КСВН, ещё не сданные в ОТК. */
   initialShowVswr?: boolean;
   /** «Поток»: скан → карточка задания на этом изделии с замером на ВАЦ → закрыли — снова скан. */
@@ -133,6 +139,18 @@ export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = fa
   const decisions = useMemo(() => decisionRows(board.groups), [board]);
   const accepted = useMemo(() => acceptedRows(projects), [board]);
   const working = projects.filter((project) => project.active);
+
+  // Брак коробок (решения и штуки по состояниям) — вкладка «Доработка»; перечитывается вместе с доской.
+  const [rejections, setRejections] = useState<QcRejectionRow[] | null>(null);
+  const [rejectionsError, setRejectionsError] = useState("");
+  const [rejectionsRead, setRejectionsRead] = useState(0);
+  useEffect(() => {
+    let live = true;
+    qualityApi.rejections().then((result) => { if (live) { setRejections(result.rejections ?? []); setRejectionsError(""); } })
+      .catch((reason) => { if (live) { setRejections((last) => last ?? []); setRejectionsError(reason instanceof Error ? reason.message : "Брак коробок не загрузился"); } });
+    return () => { live = false; };
+  }, [board, rejectionsRead]);
+  const reworkCount = useMemo(() => rejections ? reworkRows(rejections, projects).length : 0, [rejections, board]);
 
   const [coax, setCoax] = useState<VswrTaskListItem[] | null>(null);
   const [coaxError, setCoaxError] = useState("");
@@ -185,6 +203,7 @@ export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = fa
   const tabs: Array<{ id: BoardTab; label: string; count: number; red?: boolean }> = [
     { id: "projects", label: "Проекты в ОТК", count: working.length + extra.length },
     { id: "decisions", label: "Брак — решение", count: decisions.length, red: decisions.length > 0 },
+    { id: "rework", label: "Доработка", count: reworkCount },
     { id: "accepted", label: "Принято за 7 дней", count: accepted.length },
   ];
 
@@ -252,6 +271,9 @@ export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = fa
         <td className="act">{canDecide && <button type="button" className="primary small" onClick={() => onDecide(row.group, row.item)}>Решение…</button>}</td>
       </tr>) : <tr className="qcb-empty"><td colSpan={11}><b>Брака на решение нет</b></td></tr>}</tbody>
     </table></div>}
+
+    {tab === "rework" && <QcReworkTab rejections={rejections} projects={projects} error={rejectionsError} canHandIn={canHandIn} canDecide={canDecide}
+      onChanged={onChanged ?? (() => setRejectionsRead((value) => value + 1))} />}
 
     {tab === "accepted" && <div className="qcb-table qcb-accepted"><table aria-label="Принято за 7 дней">
       <thead><tr><th>Проект</th><th>КБ</th><th>Изделие</th><th className="num">Шт</th><th className="num">Годны</th><th className="num">Списано</th><th>Принято</th><th /></tr></thead>

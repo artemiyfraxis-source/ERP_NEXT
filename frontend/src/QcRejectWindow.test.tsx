@@ -108,7 +108,8 @@ it("offers «Использовать как есть» only where the STO class
   for (const hint of Object.values(BOX_HINTS)) expect(hint).not.toMatch(/появится|следующим шагом|пока не ведётся|не списан/);
   expect(screen.getByText(BOX_HINTS["Списание"])).toBeInTheDocument();
   expect(BOX_HINTS["Списание"]).toBe("штуки списаны и выбывают из тиража КБ");
-  expect(BOX_HINTS["Использовать как есть"]).toBe("решение записывается; приёмка и паспорт по таким штукам пока оформляются отдельно");
+  // Шаг T2: «как есть» принимает штуки новой коробкой через проверки ОТК — пояснение говорит это, без обещания паспорта.
+  expect(BOX_HINTS["Использовать как есть"]).toBe("штуки принимаются новой коробкой; паспорта — после обычных проверок ОТК (класс дефекта, годный замер КСВН). Проверка не пройдёт — решение не запишется");
   fireEvent.click(screen.getByRole("radio", { name: /Списание/ }));
   fireEvent.change(screen.getByLabelText("Акт для Б-000001-8"), { target: { value: "Акт 1" } });
   fireEvent.click(screen.getByRole("button", { name: "Принять решение" }));

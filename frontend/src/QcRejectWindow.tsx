@@ -12,12 +12,12 @@ const DISPOSITION_HINTS: Record<QcDisposition, string> = {
 };
 
 /** Брак коробки ОТК — штуками. Пояснения говорят только то, что программа делает сегодня (координатор 22.12, без
- *  обещаний и без действий, которых нет на экране): штуки брака коробки ведёт журнал (0269); «Доработка» не списание —
- *  КБ не готов, пока штуки на доработке; «как есть» штуки не принимает и паспорта не даёт. */
+ *  обещаний): штуки брака коробки ведёт журнал (0269); «Доработка» не списание — КБ не готов, пока штуки на доработке
+ *  (сдают их на доске, вкладка «Доработка»); «как есть» принимает штуки новой коробкой через проверки ОТК (шаг T2). */
 export const BOX_HINTS: Record<QcDisposition, string> = {
   "Доработка": "штуки возвращаются монтажнику; КБ не готов, пока они на доработке",
   "Списание": "штуки списаны и выбывают из тиража КБ",
-  "Использовать как есть": "решение записывается; приёмка и паспорт по таким штукам пока оформляются отдельно",
+  "Использовать как есть": "штуки принимаются новой коробкой; паспорта — после обычных проверок ОТК (класс дефекта, годный замер КСВН). Проверка не пройдёт — решение не запишется",
 };
 /** Брак цеха: «Доработка» открывает монтажнику «Сдать после доработки» той же операции (`hand_in_rework`). */
 export const SHOP_HINTS: Record<QcDisposition, string> = {
@@ -39,11 +39,12 @@ export function useAsIsRefusal(group: QcBoardGroup, item?: QcBoardItem): string 
     if (!heavy.length) return "";
     return `Нельзя: ${heavy.slice(0, 3).map((defect) => `${defectLabel(defect)} — ${(defect.class || "класс не указан").toLocaleLowerCase("ru")}`).join("; ")}`;
   }
-  if (group.rejection && !STO_CODE.test(`${group.rejection.character} ${group.rejection.description}`)) {
-    return "Нельзя: нет кода дефекта СТО";
-  }
-  return "";
+  return group.rejection ? boxUseAsIsRefusal(group.rejection.character, group.rejection.description) : "";
 }
+
+/** Брак коробки: «как есть» только с кодом дефекта СТО в тексте брака (класс сервер берёт по коду). */
+export const boxUseAsIsRefusal = (character: string, description: string): string =>
+  STO_CODE.test(`${character} ${description}`) ? "" : "Нельзя: нет кода дефекта СТО";
 
 type PlanDefectRow = { code: string; section: string; designation?: string };
 
