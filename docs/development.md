@@ -34,6 +34,10 @@ gh variable set CI_RUNNER --body erp-ci   # на свои исполнители
 gh variable delete CI_RUNNER              # назад на GitHub — сразу, без PR
 ```
 
+`gh variable delete CI_RUNNER` — тот же рубильник, если сервер цеха начал отвечать медленнее под проверками.
+Ручной запуск на выбранных исполнителях: `gh workflow run check.yml --ref <ветка> -f runner=erp-ci` (или
+`-f runner=github`).
+
 PR из чужого форка всегда идёт на облачные исполнители, что бы ни стояло в переменной; секретов `check.yml` не
 использует. `update-server.yml` (выкладка на сервер) и `google-access.yml` (ключ Google) остаются только на облачных.
 

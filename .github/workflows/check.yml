@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Исполнитель: пусто — по переменной CI_RUNNER; erp-ci — свои; ubuntu-latest — GitHub"
+        description: "Исполнитель: пусто — по переменной CI_RUNNER; erp-ci — свои; github (любое другое) — GitHub"
         required: false
         default: ""
 
@@ -27,8 +27,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Where the jobs run: repository variable CI_RUNNER (docs/development.md, «Проверка PR»), for a manual run the input
-# `runner` first. Unset — GitHub-hosted runners, as before. `erp-ci` — our own runners (label erp-ci, prepared by
-# scripts/ci/prepare-runner.sh); unsetting the variable switches back at once, without a PR. A pull request from a fork never reaches our runners, whatever the variable says.
+# `runner` first. Unset (or anything but `erp-ci`) — GitHub-hosted runners, each job its own image as before
+# (restore-drill needs ubuntu-24.04: 26.04 has no postgresql-client-16). `erp-ci` — our own runners (label erp-ci,
+# prepared by scripts/ci/prepare-runner.sh); deleting the variable switches back at once, without a PR — also the
+# switch when the shop server slows down under CI. A pull request from a fork never reaches our runners, whatever the variable says.
 # PostgreSQL service containers publish 5432 on a random loopback port (job.services.postgres.ports): several jobs share
 # one own runner host, so a fixed host port would collide.
 
@@ -38,7 +40,7 @@ jobs:
   # (scripts/backend-shards.mjs + backend-test-timings.json): at 4 shards the slowest took ~9.5 min.
   backend:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -86,7 +88,7 @@ jobs:
   # longest one (~10 min) once the backend was sharded. (fsModuleCache measured 03.12: no gain — transform is ~2 %.)
   frontend:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -109,7 +111,7 @@ jobs:
 
   frontend-build:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -134,7 +136,7 @@ jobs:
   check:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     needs: [backend, frontend, frontend-build, migrations-pg, restore-drill]
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Every job green
@@ -149,7 +151,7 @@ jobs:
   # nonempty-permission refusal (verified to change nothing). The empty database always roundtrips.
   migrations-pg:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-latest' }}
     timeout-minutes: 20
     services:
       postgres:
@@ -255,7 +257,7 @@ jobs:
   # a pg_restore failing half-way leaves the database as it was.
   restore-drill:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.CI_RUNNER) == 'erp-ci' && 'erp-ci' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     services:
       postgres:
