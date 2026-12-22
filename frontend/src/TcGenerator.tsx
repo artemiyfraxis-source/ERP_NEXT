@@ -55,7 +55,7 @@ import {
   sideRu_,
   endLetterRu_,
   endLettersAB_,
-  END_LETTERS_AB_,
+  withEndNames_,
   switchGenTab,
   withCoaxVswrFromConfig,
   coaxVswrControl_,
@@ -609,10 +609,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       : withCoaxVswrFromConfig(restored ? switchGenTab(seeded, "manual") : back ? back.S : restoreCoaxFromConfig(fromPinout(restorePinout(D, seeded, card.document?.build_config)), card.document?.build_config),
         card.document?.build_config), card.document?.build_config);
     // Правила генератора — те, по которым карта собрана (`build_config.genRules`, нет — прежние); сами не меняются (1462).
-    const legacy1 = card.document?.build_config ? rulesFromConfig(legacy0, card.document.build_config) : legacy0;
-    // Карта, собранная с концами «А/Б» (`endLetters`), пересобирается с ними же, даже если метка правил в сборке опущена до 3.
-    const legacy = (card.document?.build_config as { endLetters?: unknown } | undefined)?.endLetters === END_LETTERS_AB_
-      ? { ...legacy1, endLetters: END_LETTERS_AB_ } : legacy1;
+    const legacy = card.document?.build_config ? rulesFromConfig(legacy0, card.document.build_config) : legacy0;
     // Принятое как есть в записанной ЭТК (`document.accepted_warnings`, кто и когда — от сервера).
     const saved = acceptedFromDocument(card.document);
     const seedOf = (S0: GenState) => ({ S: S0, manual: restored ?? emptyManual(), terEdits: back?.terEdits ?? {}, coaxAdd: back?.coaxAdd ?? {},
@@ -706,7 +703,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const config = copyOffer.from.document?.build_config;
     const back0 = restoreFromSnapshot(components, initState(D), copyOffer.snap);
     // Настройки чужой карты в новую — новая сборка: правила 17.12.
-    const back = { ...back0, S: { ...back0.S, genRules: GEN_RULES_ } };
+    const back = { ...back0, S: withEndNames_({ ...back0.S, genRules: GEN_RULES_ }) };
     // Те же шаги, что при открытии собранной карты со снимком формы: контроль КСВН и ОТК — из сборки источника.
     const form = withOtkFromConfig(copyOffer.snap.S.coax?.vswrMode ? back.S : withCoaxVswrFromConfig(back.S, config), config);
     setManual(emptyManual()); setComplexTopology(undefined); setAccepted({}); setFailure(null);
@@ -1243,7 +1240,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   function numberProblem(): boolean {
     const bad = [...numErrors.values()].find((item) => item.input?.isConnected !== false);
     if (!bad) return false;
-    showProblem(`Поле «${bad.label}»: ${bad.error}.`, bad.label, bad.input);
+    showProblem(`Поле «${gen.fieldText_(bad.label)}»: ${bad.error}.`, bad.label, bad.input);
     return true;
   }
 
@@ -1692,7 +1689,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       {/* Подвал окна липкий: «Перевести» видна при длинном списке (на 1366 — 28 строк). */}
       <div className="form-actions" style={{ position: "sticky", bottom: 0, zIndex: 2, background: "var(--card)", padding: "10px 0", borderTop: "1px solid var(--border)" }}>
         <button type="button" className="secondary" onClick={() => setRulesAsk(false)}>Отмена</button>
-        <button type="button" className="primary" onClick={() => { update((current) => ({ ...current, genRules: GEN_RULES_ })); setRulesAsk(false); }}>Перевести</button>
+        <button type="button" className="primary" onClick={() => { update((current) => withEndNames_({ ...current, genRules: GEN_RULES_ })); setRulesAsk(false); }}>Перевести</button>
       </div>
     </div></PageWindow>;
   const discardWindow = discardAsk && <PageWindow label="Удалить черновик ЭТК" width={560} close={() => setDiscardAsk(false)}><div className="panel">
@@ -1836,7 +1833,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const switchedUnsaved = rulesTab && !gen.rulesBehind_() && savedRules < GEN_RULES_;
   const rulesLine = oldRules ? <div className="gen-rules-line" role="note" style={RULES_LINE_STYLE}>Карта собрана по прежним правилам генератора · <button type="button" className="link-button" onClick={() => setRulesAsk(true)}>Перевести на новые…</button></div>
     : switchedUnsaved ? <div className="gen-rules-line" role="note" style={RULES_LINE_STYLE}>Карта переведена на новые правила генератора — не сохранено · <button type="button" className="link-button"
-      onClick={() => update((current) => { const next = { ...current }; if (savedRules) next.genRules = savedRules; else delete next.genRules; return next; })}>Вернуть прежние</button></div> : null;
+      onClick={() => update((current) => { const next = { ...current }; if (savedRules) next.genRules = savedRules; else delete next.genRules; return withEndNames_(next); })}>Вернуть прежние</button></div> : null;
   const previewOps = (previewCard?.document?.operations as Array<Record<string, unknown>> | undefined) ?? [];
   // Предупреждения сервера в собранной из формы ЭТК: без принятия выпуск сервер не пропустит.
   const previewShown = !!previewCard && (manualTab ? step === "check" : !formCheck?.error);
@@ -1845,11 +1842,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     conflict: failure?.conflict ? failure.text : undefined,
     serverError: failure && !failure.conflict ? failure.text : !manualTab && pf.error ? pf.error : undefined,
     topology: topologyProblems,
-    numbers: [...numErrors.values()].filter((item) => item.input?.isConnected !== false).map((item) => ({ label: item.label, error: item.error })),
+    numbers: [...numErrors.values()].filter((item) => item.input?.isConnected !== false).map((item) => ({ label: item.label, error: item.error, text: gen.fieldText_(item.label) })),
     formError: formCheck?.error ? { text: formCheck.error, field: formCheck.field } : null,
     routeProblem: !manualTab && !reworkTab && routeOverride ? routeProblem(routeOverride, routeOps, finalName) || undefined : undefined,
     manualProblem: manualTab ? manualProblem(manual, finalName) || undefined : undefined,
-    pinout: reworkTab ? [] : pinOpenEnds.map((end) => ({ id: end.id, key: end.key, conn: end.conn })),
+    pinout: reworkTab ? [] : pinOpenEnds.map((end) => ({ id: end.id, key: end.name ?? end.key, conn: end.conn })),
     unusedKit: formCheck?.error || !formCheck ? [] : kitOutside(formCheck),
     canRemoveKit: !!kitEdit,
     warnings: formCheck && !formCheck.error ? formCheck.warnings : [],

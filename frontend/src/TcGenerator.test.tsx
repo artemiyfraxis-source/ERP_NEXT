@@ -79,11 +79,11 @@ it("pairs the pin lists of both ends in order and shows the crossover under the 
   fireEvent.change(pinsA, { target: { value: "1-2" } });
   fireEvent.change(pinsB, { target: { value: "2, 1" } });
   const links = await screen.findByLabelText("Соединения по распиновке");
-  expect(links).not.toHaveTextContent("А1 → В1");
+  expect(links).not.toHaveTextContent(/А1 → [ВБ]1/);
   expect(links.querySelectorAll("b")).toHaveLength(0);
   expect(links.querySelector(".pin-routes")).toBeNull();
   const svg = within(links).getByRole("img", { name: "Провода с контакта на контакт, сростки и хвосты" });
-  expect([...svg.querySelectorAll(".pin-links-line")].map((l) => `${l.getAttribute("data-a")}→${l.getAttribute("data-b")}`)).toEqual(["А1·1→В1·2", "А1·2→В1·1"]);
+  expect([...svg.querySelectorAll(".pin-links-line")].map((l) => `${l.getAttribute("data-a")}→${l.getAttribute("data-b")}`)).toEqual(["А1·1→Б1·2", "А1·2→Б1·1"]);
 });
 
 it("adds a missing coax connector to БД.КОАКС through the references record", async () => {
@@ -337,10 +337,10 @@ const formEntry = (key: string, text: string) => ({ key, text, reason: "", form:
 const XH_FORM = [
   formEntry("Операция без карточки: «Монтаж в разъём А1 — XHP-2» не войдёт в ЭТК — заведите карточку операции (принятием не снимается)",
     "Операция без карточки. 3 «Монтаж в разъём А1 — XHP-2» не войдёт в ЭТК — заведите карточку операции. Принять как есть нельзя."),
-  formEntry("Операция без карточки: «Монтаж в разъём В1 — XHP-2» не войдёт в ЭТК — заведите карточку операции (принятием не снимается)",
-    "Операция без карточки. 5 «Монтаж в разъём В1 — XHP-2» не войдёт в ЭТК — заведите карточку операции. Принять как есть нельзя."),
+  formEntry("Операция без карточки: «Монтаж в разъём Б1 — XHP-2» не войдёт в ЭТК — заведите карточку операции (принятием не снимается)",
+    "Операция без карточки. 5 «Монтаж в разъём Б1 — XHP-2» не войдёт в ЭТК — заведите карточку операции. Принять как есть нельзя."),
   formEntry("Нет распиновки — разъём А1 (XHP-2): провода без номеров гнёзд (1 из 1)", "Предупреждение формы. Нет распиновки — разъём А1 (XHP-2): провода без номеров гнёзд (1 из 1)"),
-  formEntry("Нет распиновки — разъём В1 (XHP-2): провода без номеров гнёзд (1 из 1)", "Предупреждение формы. Нет распиновки — разъём В1 (XHP-2): провода без номеров гнёзд (1 из 1)"),
+  formEntry("Нет распиновки — разъём Б1 (XHP-2): провода без номеров гнёзд (1 из 1)", "Предупреждение формы. Нет распиновки — разъём Б1 (XHP-2): провода без номеров гнёзд (1 из 1)"),
   formEntry("В справочнике нет операции INS_TUT_long (карта и строка БД.ОП) — правила 7 недоступны: карта собрана по правилам 3",
     "Предупреждение формы. В справочнике нет операции INS_TUT_long (карта и строка БД.ОП) — правила 7 недоступны: карта собрана по правилам 3"),
 ];
@@ -444,7 +444,7 @@ it("«Маркировка по КД»: fills marks by connectors and from the h
   const op = onBuild.mock.calls[0][0].ops.find((item: { type: string }) => item.type === "insMark");
   expect(op.templateId).toBe("mark");
   expect(op.marks.map((mark: { text: string; art: string; place: string; qty: number }) => [mark.text, mark.art, mark.place, mark.qty])).toEqual([
-    ["А1", "Маркировка", "у разъёма", 1], ["В1", "Маркировка", "у разъёма", 1], ["X1", "Маркировка", "у разъёма", 1],
+    ["А1", "Маркировка", "у разъёма", 1], ["Б1", "Маркировка", "у разъёма", 1], ["X1", "Маркировка", "у разъёма", 1],
     ["708К.4КБ1", "Хлястик", "на обоих концах", 2],
   ]);
 });

@@ -590,7 +590,7 @@ export function PinoutBoard({ ends, links, units, housings, free, wireOptions, w
     <dl className="pin-legend" aria-label="Как читать номера">
       <div><dt>№ 1.2</dt><dd>провод: кабель 1, жила 2 (у одножильного — просто № 1, экран — 1.Э)</dd></div>
       <div><dt>А1·3</dt><dd>разъём А1, контакт 3</dd></div>
-      <div><dt>А1, В2</dt><dd>позиция разъёма: сторона и порядок; рядом — обозначение на схеме (XS1)</dd></div>
+      <div><dt>А1, {letter("B")}2</dt><dd>позиция разъёма: сторона и порядок; рядом — обозначение на схеме (XS1)</dd></div>
     </dl>
     {busy && (() => {
       const unit = units.find((u) => u.key === busy.key);

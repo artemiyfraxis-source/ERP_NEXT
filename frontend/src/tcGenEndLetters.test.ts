@@ -5,11 +5,20 @@ import { describe, expect, it } from "vitest";
 import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
 import { harness663, harness663Wrap, harness708k5, harnessKb14, D663 } from "./tcGenComplex663.fixture";
 import { addEndpoint, coaxLayersText_, complexByHand, emptyRework, emptyState, END_LETTERS_AB_, endLetterRu_, endLettersAB_, endNameOf_, GEN_RULES_,
-  GEN_RULES_LETTERS_, initState, jacketCoreText_, makeGen, sideRu_, updateEndpoint, type Comp, type GenData, type GenState, type TerRec, type Tmpl } from "./tcGenLogic";
+  GEN_RULES_LETTERS_, initState, jacketCoreText_, makeGen, sideRu_, updateEndpoint, withEndNames_, type Comp, type GenData, type GenState, type TerRec, type Tmpl } from "./tcGenLogic";
 import { pickData, pickHarness, REF_NOW } from "./tcGenOpsPick.fixture";
 import { DS, DSA, fullHarness, harness } from "./tcGenRealHarness.fixture";
 import { assignPinJoined } from "./tcGenSplices";
 import { laceDefault_, laceEnds_ } from "./tcGenTrunk";
+import { planFromGenerator } from "./generatorToHarness";
+import { rulesFromConfig } from "./genConfigRestore";
+import { genParams } from "./manualLogic";
+import { pinoutEnds, pinoutRecord, pinUnits } from "./pinoutCheck";
+import { genCards, schemeArt } from "./routeCards";
+import { deriveRoute, type RouteOp } from "./routeLogic";
+import { collectChecks } from "./tcGenCheck";
+import { newMarkRow } from "./tcGenMarks";
+import { lMinusMissing } from "./terDbSave";
 
 /*
  * Правила генератора 7 (22.12): концы провода «А» / «Б». Выданные карты (правила 6 и ниже) — те же байты сборки и операций:
@@ -529,5 +538,87 @@ describe("правила 7: имя конца для людей — «А<n>» / 
   });
   it("имя из ключа: endNameOf_", () => {
     expect([endNameOf_("В12", true), endNameOf_("В12", false), endNameOf_("А3", true)]).toEqual(["Б12", "В12", "А3"]);
+  });
+});
+
+describe("имя конца «Б1» — везде, где его читают; ключ «В1» — везде, где по нему ищут", () => {
+  const form = (name: string) => FORMS.find((f) => f.name === name)!.build();
+  const gens = (name: string) => { const { D, S } = form(name); return ([6, 7] as const).map((rules) => { const s = at(S, rules); return { D, S: s, gen: makeGen(D, s) }; }); };
+  const schemeOf = (gen: ReturnType<typeof makeGen>, S: GenState) => {
+    const ops = gen.getActiveOps();
+    const route: RouteOp[] = ops.map((op, i) => ({ position: i + 1, key: op.opKey, type: op.type, code: op.tmplHint || "", ...(op.side ? { side: op.side as "A" | "B" } : {}), label: op.label, minutes: 0 }));
+    return { ops, route, ends: pinoutEnds(gen, S), units: pinUnits(gen, S) };
+  };
+
+  it.each(["pick", "713k4", "real-splices", "663", "trunk-both"])("%s: распиновка (pinout) в сборке — та же запись, что по правилам 6; имя — отдельным полем", (name) => {
+    const [old, now] = gens(name);
+    expect(pinoutRecord(now.gen, now.S)).toEqual(pinoutRecord(old.gen, old.S));
+    const ends = pinoutEnds(now.gen, now.S);
+    expect(ends.map((e) => e.key)).toEqual(pinoutEnds(old.gen, old.S).map((e) => e.key));
+    ends.forEach((e) => { expect(e.key).toMatch(/^[АВ]\d+$/); expect(e.name).toBe(e.key.replace("В", "Б")); });
+    pinoutEnds(old.gen, old.S).forEach((e) => expect(e.name).toBe(e.key));
+  });
+
+  it("схема ПФ формы: провода «А1:1 → Б1:1», торцы «Б1 · …», стадии «Сторона Б»; по правилам 6 — как было", () => {
+    const [old, now] = gens("pick").map(({ gen, S }) => { const s = schemeOf(gen, S); return schemeArt(s.ops, s.ends, s.units, {}, null); });
+    expect(JSON.stringify(old)).toMatch(/→ В\d+:/);
+    expect(JSON.stringify(now)).toMatch(/→ Б\d+:/);
+    expect(JSON.stringify(now)).not.toMatch(/(?<![\p{L}\d])В\d/u);
+    const [coaxOld, coaxNow] = gens("fakra-kb1").map(({ gen, S }) => schemeOf(gen, S).route);
+    expect(genCards(deriveRoute(coaxOld), coaxOld).cards.map((c) => c.title)).toContain("Сторона В собрана");
+    expect(genCards(deriveRoute(coaxNow), coaxNow, "Б").cards.map((c) => c.title)).toContain("Сторона Б собрана");
+    const inter: RouteOp[] = [["cutWire", "cutWire", undefined], ["prsTermA1", "prsTerm", "A"], ["insTermA1", "insTerm", "A"], ["prsTermB1", "prsTerm", "B"], ["insTermB1", "insTerm", "B"]]
+      .map(([key, type, side], i) => ({ position: i + 1, key: key!, type: type!, code: "", ...(side ? { side: side as "A" | "B" } : {}), label: key!, minutes: 0 }));
+    expect(genCards(deriveRoute(inter), inter, "Б").cards.map((c) => c.title)).toContain("Обжатые провода, сторона Б");
+    expect(genCards(deriveRoute(inter), inter).cards.map((c) => c.title)).toContain("Обжатые провода, сторона В");
+  });
+
+  it("замечания: «Нет L− в БД.ТЕР» и чертёж из генератора называют «Б<n>», по правилам 6 — «В<n>»", () => {
+    const [old, now] = gens("real-splices").map(({ D, S }) => {
+      const bare = { ...D, terRecords: [] }, s = { ...S, measureMode: "outer" as const, endpoints: S.endpoints.map((e) => ({ ...e, label: "" })) };
+      return [...lMinusMissing(makeGen(bare, s), s), ...planFromGenerator(bare, s).warnings].join("\n");
+    });
+    expect(old).toMatch(/В1 \(/); expect(old).toMatch(/В1: терминала/); expect(old).not.toMatch(/Б\d/);
+    expect(now).toMatch(/Б1 \(/); expect(now).toMatch(/Б1: терминала/); expect(now).not.toMatch(/(?<![\p{L}\d])В\d/u);
+  });
+
+  it("«Ручная сборка»: строка параметров — по `endLetters` операции", () => {
+    const op = { side: "B", strip: { a: true, lenA: "4", b: true, lenB: "6" } };
+    expect(genParams({ ...op, endLetters: "АБ" })).toBe("сторона Б · зачистка А 4, Б 6 мм");
+    expect(genParams(op)).toBe("сторона В · зачистка А 4, В 6 мм");
+  });
+
+  it("поле формы: ищется по подписи с ключом, человеку названо именем; название операции после «:» не трогается", () => {
+    const [old, now] = gens("real-splices");
+    expect(now.gen.fieldText_("Зачистка В1")).toBe("Зачистка Б1");
+    expect(now.gen.fieldText_("Ветвь по КД В2, мм")).toBe("Ветвь по КД Б2, мм");
+    expect(now.gen.fieldText_("Операция, сек/шт: Монтаж — провод В1")).toBe("Операция, сек/шт: Монтаж — провод В1");
+    expect(old.gen.fieldText_("Зачистка В1")).toBe("Зачистка В1");
+    const b1 = now.S.endpoints.find((e) => e.side === "B" && e.method === "crimp")!;
+    const bad = { ...now.S, endpoints: now.S.endpoints.map((e) => (e.id === b1.id ? { ...e, stripLen: "4 5" } : e)) };
+    expect(makeGen(now.D, bad).validate()).toMatchObject({ field: expect.stringMatching(/^Зачистка В\d$/), error: expect.stringMatching(/^Поле «Зачистка Б\d»/) });
+  });
+
+  it("предупреждение «вне диапазона терминала Б» ведёт к полю с ключом «Терминал В1»", () => {
+    const row = (side: string) => collectChecks({ warnings: [`• «НВ4» (0,5 мм²) вне диапазона терминала ${side} «SXH» (0,08–0,2 мм²)`] }).find((x) => x.title === "Провод не подходит к контакту")!;
+    expect(row("Б")).toMatchObject({ target: { kind: "field", label: "Терминал В1" }, text: expect.stringContaining("терминала Б ") });
+    expect(row("B")).toMatchObject({ target: { kind: "field", label: "Терминал В1" }, text: expect.stringContaining("терминала В ") });
+  });
+
+  it("«Что маркируем» у разъёма без обозначения идёт за правилами карты; надпись метки — нет", () => {
+    const { D, S } = form("real-splices");
+    const marked = { ...at(S, 6), markRows: [newMarkRow({ target: "Разъём В1 (I-DS1071-SCB01X3)", text: "В1", qty: "1" }), newMarkRow({ target: "Провод НВ4 В1", text: "x", qty: "1" })] };
+    expect(withEndNames_(marked)).toBe(marked);
+    const next = withEndNames_({ ...marked, genRules: 7 });
+    expect(next.markRows.map((r) => [r.target, r.text])).toEqual([["Разъём Б1 (I-DS1071-SCB01X3)", "В1"], ["Провод НВ4 В1", "x"]]);
+    expect(withEndNames_({ ...next, genRules: 6 }).markRows.map((r) => r.target)).toEqual(marked.markRows.map((r) => r.target));
+    expect(makeGen(D, { ...marked, genRules: 7 }).markConnectors_().map((c) => c.name)).toContain("Б1");
+  });
+
+  it("карта с меткой правил 3 и «А/Б» открывается из сборки с теми же буквами (rulesFromConfig); карта без поля — без него", () => {
+    const { S } = form("713k4");
+    expect(rulesFromConfig(S, { genRules: 3, endLetters: "АБ" })).toMatchObject({ genRules: 3, endLetters: "АБ" });
+    expect(rulesFromConfig({ ...S, endLetters: END_LETTERS_AB_ }, { genRules: 6 })).not.toHaveProperty("endLetters");
+    expect(rulesFromConfig(S, {})).toBe(S);
   });
 });

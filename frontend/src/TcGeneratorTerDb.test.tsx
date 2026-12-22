@@ -69,7 +69,7 @@ const norms = (end: string) => within(screen.getByLabelText(`Нормы терм
 it("«Записать в БД» пишет L− в БД.ТЕР, оставляет его в поле и вычитает с обоих концов из 350 от краёв разъёмов", async () => {
   const { patches } = mockApi(true);
   await openOuter350();
-  expect(screen.getByText(/Нет L− в БД\.ТЕР: А1 \(500798000\), В1 \(500798000\)/)).toBeInTheDocument();
+  expect(screen.getByText(/Нет L− в БД\.ТЕР: А1 \(500798000\), Б1 \(500798000\)/)).toBeInTheDocument();
 
   fireEvent.change(norms("А1").getByLabelText("L−"), { target: { value: "3" } });
   fireEvent.click(norms("А1").getByRole("button", { name: "Записать в БД" }));

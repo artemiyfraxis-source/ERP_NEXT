@@ -96,7 +96,7 @@ it("«Поправить вручную» opens the typical assembly in the manu
   // На сервер ушла текущая типовая сборка; русские названия операций — как их назвал генератор.
   const request = calls.find((call) => call.path === "/api/techcards/assembly/from-generator")!;
   const sent = request.body!.config as { ops: Array<{ type: string; label?: string }> };
-  expect(sent.ops.map((op) => [op.type, op.label])).toEqual([["cutWire", "Резка — МГТФ 0,12"], ["prsTerm", "Опрессовка терминалов А1"], ["prsTerm", "Опрессовка терминалов В1"]]);
+  expect(sent.ops.map((op) => [op.type, op.label])).toEqual([["cutWire", "Резка — МГТФ 0,12"], ["prsTerm", "Опрессовка терминалов А1"], ["prsTerm", "Опрессовка терминалов Б1"]]);
 
   // Собранная сборка открывается схемой, без панели блока; нажатый блок её открывает.
   expect(screen.queryByRole("region", { name: /^Блок «/ })).not.toBeInTheDocument();

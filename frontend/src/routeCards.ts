@@ -608,7 +608,9 @@ export function schemeArt(specs: readonly OpSpec[], ends: readonly PinoutEnd[], 
     const byPin: Record<number, string> = {};
     // Торец рисуется основным цветом выбранной жилы (как схема распиновки), иначе — цветом из наименования.
     units.forEach((unit) => { const pin = unit.at[end.id]; if (pin != null && !byPin[pin]) byPin[pin] = unit.baseName ?? unit.name; });
-    return { key: end.key, label: `${end.key} · ${end.conn || "разъём не выбран"}`, housing: housings[end.conn] ?? null, byPin: Object.keys(byPin).length ? byPin : null };
+    // `key` торца печатается под рисунком (RouteCanvas) — имя конца, как в подписи.
+    const name = end.name ?? end.key;
+    return { key: name, label: `${name} · ${end.conn || "разъём не выбран"}`, housing: housings[end.conn] ?? null, byPin: Object.keys(byPin).length ? byPin : null };
   });
   return { wires, tubes, crimped, crimpedBy: { A: crimpedOn(["A"]), B: crimpedOn(["B"]) }, faces: { A: face("A"), B: face("B") } };
 }
