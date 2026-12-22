@@ -60,9 +60,10 @@ from app.modules.references.domain import (
 from app.modules.references.wire_dia import outer_by_series
 from app.modules.references.shrink_temperature import ShrinkTemperature, read_stored as read_shrink_temperature
 from app.modules.references.technology import (
-    ARCHIVED_TWIN, NO_SECTION, SECTION_FROM_NAME, TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection,
-    fold_wire_section, joint_wire_section, judged_section, matching_terminal_records, resolve_terminal, row_wire_section,
-    stated_core_section, terminal_articles, terminal_record_for_section, wire_section,
+    AMBIGUOUS_ROW, NO_SECTION, PAIRING_DIFFERS, PAIRING_UNKNOWN, SECTION_FROM_NAME, SECTION_UNCONFIRMED,
+    TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, WireSection, fold_wire_section, joint_wire_section,
+    matching_terminal_records, resolve_terminal, row_wire_section, stated_core_section, terminal_record_for_section,
+    terminal_rows, wire_section,
 )
 from app.modules.references import technology as technology_rules, wire_marks as wire_marks_rules
 from app.modules.references.wire_marks import WireMarks, finish_mismatch
@@ -78,17 +79,6 @@ from app.modules.techcards.etk_heat_shrink import (
 
 def _rows(records: Iterable[Any]) -> tuple[Mapping[str, Any], ...]:
     return tuple(MappingProxyType(dict(record.fields)) for record in records)
-
-
-def _terminal_rows(records: Sequence[Any], archived: Iterable[Any]) -> tuple[Mapping[str, Any], ...]:
-    """The БД.ТЕР rows; an archived one is marked when an active row has its article in another spelling. For the archive
-    these are two records, each still found by its own spelling (L15); a card that names the terminal with another decimal
-    sign meets both, and there the active one wins (`technology.matching_terminal_records`)."""
-    shelved = set(archived)
-    articles = {record.id: terminal_articles(TerminalRecord.from_fields(record.fields)) for record in records} if shelved else {}
-    active = {article for record_id, own in articles.items() if record_id not in shelved for article in own}
-    return tuple(MappingProxyType({**record.fields, ARCHIVED_TWIN: "1"} if record.id in shelved and articles[record.id] & active
-                                  else dict(record.fields)) for record in records)
 
 
 def _plain(value: object) -> object:
@@ -194,7 +184,7 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
             # The wire Ø come from the cable bases, not from the snapshot: the ETK gets them even without it.
             return Refs(None, gauges=gauges, hookups=hookups, wire_rows=wire_rows,
                         equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows)
-        terminal = _terminal_rows(resolvable_records(
+        terminal = terminal_rows(resolvable_records(
             as_if(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000)), shelved), shelved)
         # ГОСТ section → AWG from «Сечения AWG ↔ мм²» of the база монтажных проводов (the old СПР.КАБ AWG table is
         # retired, owner 12.10.2026); the stored map only when the sizes table is empty.
@@ -1211,13 +1201,16 @@ def enrich_terminal_norms(
     else the AWG of exactly its section, said in the section label) — 13.12.2026.
 
     What is judged is the crimp, not the wire (22.12.2026): the wires that share a contact (`double` with `perTerm`,
-    `doublePins`) are one section, the sum of theirs (`_crimps`). `gaps` (`NORM_GAPS_KEY`) — why a crimp has no norm, for
-    the card's warning: [{section, reason: no_row | out_of_range | no_value | no_section | section_from_name, wires}], the
-    last one with `proposed`: the core section the cable's name states, for its row in the base — never for a norm. No gap —
-    no key. It stands beside `bySection`, whose rows the ETK copies into the operation's fields, and the generator's
-    comparison leaves it out: a card that only learns the reason gets no revision. An operation without `opKey` (an older
-    card) has none: such a card knows its operations by the whole recipe, this norm included (`project_cards.
-    operation_aliases`) — one more key and the next revision stops at «нужна проверка технолога».
+    `doublePins`) are one section, the sum of theirs (`_crimps`). A joint without a norm keeps its `bySection` row, without a
+    number: the ETK warns of it by that row.
+    `gaps` (`NORM_GAPS_KEY`) — why a crimp has no norm of its own, for the card's warning: [{section, reason, wires}], the
+    reasons and their words — `references.technology` (`NO_ROW` … `PAIRING_DIFFERS`). `section` is the `bySection` row it is
+    about; "" — one wire of unknown section, which has no row. `rows` — the articles of `ambiguous_row`; `proposed` — the
+    core section the cable's name states, for its row in the base, never for a norm. No gap — no key. It stands beside
+    `bySection`, whose rows the ETK copies into the operation's fields, and the generator's comparison leaves it out: a card
+    that only learns the reason gets no revision. An operation without `opKey` (an older card) has none: such a card knows
+    its operations by the whole recipe, this norm included (`project_cards.operation_aliases`) — one more key and the next
+    revision stops at «нужна проверка технолога».
     """
     enriched = deepcopy(dict(config))
     terminal_records = tuple(records)
@@ -1279,72 +1272,99 @@ def _conductors(
     return [found]
 
 
-def _by_rows(conductors: Sequence[tuple[int, int | None]], per: int) -> list[list[int]]:
-    """`per` wires in every contact, no contact said: the wires meet as the card lists them (`etk_builder.
-    _double_crimp_rows`: the next `per` rows are one contact), a row of several conductors — among themselves."""
-    left = Counter(index for index, _contact in conductors)
-    rows = list(left)
-    crimps: list[list[int]] = []
-    for start in range(0, len(rows), per):
-        chunk = rows[start:start + per]
-        while any(left[index] for index in chunk):
-            crimp: list[int] = []
-            while len(crimp) < per and any(left[index] for index in chunk):
-                for index in chunk:
-                    if left[index] and len(crimp) < per:
-                        crimp.append(index)
-                        left[index] -= 1
-            crimps.append(crimp)
-    return crimps
+def _double_terminals(
+    ends: Sequence[Sequence[tuple[int, int | None]]], names: Sequence[str], per: int, listed_ends: bool,
+) -> tuple[list[list[int]], str]:
+    """The wires of every terminal of a double crimp (`per` in each), or the reason they are not known (coordinator
+    22.12.2026). The contacts say who meets whom when every wire has one. Without them it is known where the card can mean
+    one thing only: the wires all fit one terminal; they are all of one row; or each row is one wire — and they divide
+    evenly: then the sheet's list decides, the next `per` rows are one terminal (`etk_builder._double_crimp_rows`). And a
+    norm is given only for what the fitter reads there: contacts, or a table of equal ends, that pair the wires otherwise
+    than the sheet lists them — `PAIRING_DIFFERS`, until the sheet lists the terminals by contacts."""
+    terminals: list[list[int]] = []
+    said = listed_ends
+    lines = {tuple(sorted(names[start:start + per])) for start in range(0, len(names), per)} if len(names) > 1 else set()
+    for conductors in ends:
+        own = [index for index, _contact in conductors]
+        held: dict[int | None, list[int]] = {}
+        for index, contact in conductors:
+            held.setdefault(contact, []).append(index)
+        if len(names) == 1:  # one row: the sheet lists no pairs, its wires can only meet each other
+            lines.add((names[0],) * min(per, len(own)))
+        if None not in held:
+            terminals.extend(held.values())
+            said = True
+        elif len(own) <= per and len(held) <= 2:  # at most one contact is said, and it contradicts nothing
+            terminals.append(own)
+        elif set(held) == {None} and len(own) % per == 0 and len(set(own)) in (1, len(own)):
+            terminals.extend(own[start:start + per] for start in range(0, len(own), per))
+        else:
+            return [], PAIRING_UNKNOWN
+    if said and {tuple(sorted(names[index] if index >= 0 else "" for index in terminal)) for terminal in terminals} != lines:
+        return [], PAIRING_DIFFERS
+    return terminals, ""
 
 
 def _crimps(
     operation: Mapping[str, Any], endpoint: Mapping[str, Any], wires: Sequence[Mapping[str, Any]], labels: Sequence[str],
-    sections: Sequence[WireSection], gost_awg: Mapping[str, int] | None,
+    sections: Sequence[WireSection],
 ) -> list[tuple[WireSection, tuple[str, ...]]]:
     """(section, wires) of what every contact of the end is crimped on. Usually a wire each. `double` — `perTerm` wires in
-    each contact: those the contacts bring together, else row by row; `doublePins` — the contacts that hold two (their
-    wires — by `pins`; not said which — a joint of unknown section, never one wire's norm)."""
+    each terminal; `doublePins` — the contacts that hold two, by `pins`. Where the card does not say which wires meet, their
+    joint is unknown (`WireSection.unknown`) — never the norm of one wire, nor of a pair nobody crimps."""
     doubled = {pin for pin in endpoint.get("doublePins") or [] if type(pin) is int and pin > 0}
     if not endpoint.get("double") and not doubled:
         return [(section, (label,)) for label, section in zip(labels, sections)]
 
+    def names_of(indexes: Iterable[int]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(labels[index] for index in indexes if index >= 0))
+
     def crimp(indexes: Sequence[int]) -> tuple[WireSection, tuple[str, ...]]:
-        return (joint_wire_section([sections[index] if index >= 0 else WireSection() for index in indexes], gost_awg),
-                tuple(dict.fromkeys(labels[index] for index in indexes if index >= 0)))
+        return joint_wire_section([sections[index] if index >= 0 else WireSection() for index in indexes]), names_of(indexes)
+
+    ends = [conductors for conductors in _conductors(operation, wires, labels) if conductors]
+    if endpoint.get("double"):
+        per, listed_ends = max(2, _whole(endpoint.get("perTerm"))), bool(operation.get("groupEnds"))
+        # What the sheet prints of a wire: its name and length; the table of equal ends knows the name only.
+        printed = labels if listed_ends else [f"{label}|{wire.get('length') or ''}" for label, wire in zip(labels, wires)]
+        terminals, reason = _double_terminals(ends, printed, per, listed_ends) if ends else ([], "")
+        return [(WireSection(wires=per, unknown=reason), names_of(range(len(labels))))] if reason else [crimp(item) for item in terminals]
 
     found: list[tuple[WireSection, tuple[str, ...]]] = []
-    for conductors in _conductors(operation, wires, labels):
+    for conductors in ends:
         held: dict[int | None, list[int]] = {}
         for index, contact in conductors:
             held.setdefault(contact, []).append(index)
-        if endpoint.get("double"):
-            said = None not in held and any(len(indexes) > 1 for indexes in held.values())
-            found.extend(map(crimp, held.values() if said else _by_rows(conductors, max(2, _whole(endpoint.get("perTerm"))))))
-            continue
         joints = {contact: held[contact] for contact in doubled if len(held.get(contact, ())) > 1}
-        unsaid = None in held and len(joints) < len(doubled)
+        # A doubled contact whose wires are not all said: they are among those without a contact, and none of these is known
+        # to be alone in its own.
+        unsaid = {None, *(doubled - set(joints))} if None in held and set(joints) != doubled else set()
         for index, contact in conductors:
-            if contact not in doubled or len(held[contact]) < 2:
-                found.append(crimp([index]))
-            elif contact in joints:
+            if contact in joints:
                 found.append(crimp(joints.pop(contact)))
+            elif contact not in unsaid and not (contact in doubled and len(held[contact]) > 1):
+                found.append(crimp([index]))
         if unsaid:
-            found.append((WireSection(wires=2), crimp(held[None])[1]))
+            found.append((WireSection(wires=2, unknown=PAIRING_UNKNOWN), names_of(index for index, contact in conductors if contact in unsaid)))
     return found
 
 
-def _unknown_sections(crimps: Iterable[tuple[WireSection, tuple[str, ...]]], unknown: set[str]) -> list[dict[str, Any]]:
-    """The gaps of the crimps whose section is unknown, by the wires to blame (`unknown`; none — the contact does not say
-    which wires it holds). A cable whose name states its core section — apart, with the section to propose for its row."""
-    found: dict[str, list[str]] = {}
+def _unknown_sections(
+    crimps: Iterable[tuple[WireSection, tuple[str, ...]]], unknown: set[str], row_value: bool,
+) -> list[dict[str, Any]]:
+    """The gaps of the crimps with a wire of unknown section, by the wires to blame (`unknown`). A cable whose name states its
+    core section — apart, with the section to propose for its row. `row_value` — the operation shows the row's own number,
+    given there without a section: for one wire the reason says so."""
+    found: dict[tuple[str, str, str], list[str]] = {}
     for section, wires in crimps:
-        if not section.label:
-            for wire in [wire for wire in wires if wire in unknown] or wires:
-                proposed = WireSection(mm2=stated_core_section(wire)).label if wire in unknown else ""
-                found.setdefault(proposed, []).append(wire)
-    return [{"section": "", "reason": SECTION_FROM_NAME if proposed else NO_SECTION, **({"proposed": proposed} if proposed else {}),
-             "wires": [wire for wire in dict.fromkeys(wires) if wire]} for proposed, wires in found.items()]
+        if section.copper or section.unknown not in ("", NO_SECTION):
+            continue
+        for wire in [wire for wire in wires if wire in unknown] or wires:
+            proposed = WireSection(mm2=stated_core_section(wire)).label if wire in unknown else ""
+            reason = SECTION_UNCONFIRMED if row_value and section.wires == 1 else SECTION_FROM_NAME if proposed else NO_SECTION
+            found.setdefault((section.label, reason, proposed), []).append(wire)
+    return [{"section": label, "reason": reason, **({"proposed": proposed} if proposed else {}),
+             "wires": [wire for wire in dict.fromkeys(wires) if wire]} for (label, reason, proposed), wires in found.items()]
 
 
 def _enrich_side(
@@ -1372,20 +1392,24 @@ def _enrich_side(
         sections = tuple(fold_wire_section(section, gost_awg) for section in sections)
     # The ETK names each contact's norms per end: which wires a section row crimps and the contact's strip length.
     candidates = matching_terminal_records(terminal_records, article)
-    crimps = [(judged_section(candidates, section), crimped)
-              for section, crimped in _crimps(operation, endpoint, wires, labels, sections, gost_awg)]
-    resolution = resolve_terminal(terminal_records, article, tuple(section for section, _wires in crimps))
+    crimps = _crimps(operation, endpoint, wires, labels, sections)
+    resolution = resolve_terminal(terminal_records, article, tuple(section for section, _wires in crimps), gost_awg)
     by_label = {section.label: section for section, _wires in crimps if section.label}
 
     def section_strip(label: str) -> str:
-        record = terminal_record_for_section(candidates, by_label[label]) if label in by_label else None
+        section = by_label.get(label)
+        record = terminal_record_for_section(candidates, section) if section else None
+        if record is None and section is not None and section.wires > 1:
+            # The strip is the contact's, whatever is crimped into it: a joint without a norm keeps it.
+            own = {row.strip.strip() for row in candidates} - {""}
+            return own.pop() if len(own) == 1 else ""
         return record.strip.strip() if record else ""
 
     def section_wires(label: str) -> list[str]:
         return list(dict.fromkeys(wire for section, crimped in crimps if section.label == label for wire in crimped if wire))
-    gaps = [{"section": item.section, "reason": item.reason, "wires": section_wires(item.section)}
-            for item in resolution.by_section if item.reason]
-    gaps += _unknown_sections(crimps, {label for label, section in zip(labels, sections) if not section.label})
+    gaps = [{"section": item.section, "reason": item.reason, **({"rows": list(resolution.rivals)} if item.reason == AMBIGUOUS_ROW else {}),
+             "wires": section_wires(item.section)} for item in resolution.by_section if item.reason not in ("", NO_SECTION)]
+    gaps += _unknown_sections(crimps, {label for label, section in zip(labels, sections) if not section.label}, resolution.row_value)
     operation[norm_key] = {
         "applicator": resolution.applicator,
         "crimpHeight": resolution.crimp_height,

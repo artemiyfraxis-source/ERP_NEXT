@@ -961,8 +961,8 @@ class _TechTable:
 
 
 def _ter_forms(values: tuple[str, ...]) -> tuple[tuple[str, object], ...]:
-    # The generator's terminal lookup (technology.matching_terminal_records): exact, then without spaces . / ( ) _ -;
-    # a stored row is found by its REEL article or by its BAG one (`_TechTarget` indexes both).
+    # The ETK's terminal lookup (technology.match_terminal): exact, then in any spelling (`_normalized_article`); a stored
+    # row is found by its REEL article or by its BAG one (`_TechTarget` indexes both).
     article = values[0]
     normalized = _normalized_article(article)
     return (("exact", article.casefold().strip()),) + ((("normalized", normalized),) if len(normalized) >= 3 else ())
@@ -1082,6 +1082,7 @@ class _TechTarget(_Target):
         self.shelved = archived_record_reasons(uow)  # record id → reason of the archived records
         self.archived: set[str] = set()  # the loaded keys that met an archived record
         self.ambiguous: set[str] = set()
+        self.rivals: dict[str, tuple[str, ...]] = {}  # an ambiguous terminal key → the articles of the rows it meets
         self.duplicates: set[str] = set()
         self.created: set[tuple[str, object]] = set()
         self._kind_of = None  # БД.ПРОВ: (fields, mark) → the list of a new row, read once on the first create
@@ -1149,6 +1150,8 @@ class _TechTarget(_Target):
                 self.archived.add(key)
             elif len(matches) > 1:
                 self.ambiguous.add(key)
+                if self.table.terminals:
+                    self.rivals[key] = tuple(dict.fromkeys(str(record.fields.get("terArticle") or "") for record in matches))
             elif matches:
                 record = matches[0]
                 if record.id in taken:  # «ZHR-5» and «ZHR 5» in one load: one row
@@ -1274,8 +1277,9 @@ class _TechTarget(_Target):
             raise RowRefused(ARCHIVED_REASON)
         if key in self.ambiguous:
             colorless = self.table.optional_keys and not any(self.key_values[key][len(self.table.key_fields) - 1:])
+            rivals = self.rivals.get(key, ())
             raise RowRefused(WIRE_COLOR_REASON if self.table.cables and colorless
-                             else AMBIGUOUS_REASON)
+                             else AMBIGUOUS_REASON + (": " + ", ".join(f"«{item}»" for item in rivals) if len(rivals) > 1 else ""))
         forms = set(self.table.forms(self.key_values[key]))
         if key in self.duplicates or forms & self.created:
             raise RowRefused(DUPLICATE_REASON)

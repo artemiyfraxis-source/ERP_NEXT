@@ -695,6 +695,38 @@ def test_a_load_takes_the_spelling_an_active_record_has(references_api, active_f
     assert _stored(sessions, str(shelved.id)).fields.get("terStep", "") == ""
 
 
+@pytest.mark.parametrize("asked", ["НВИ 92,5-4", "НВИ 92.5-4", "нви 92,5 4"])
+@pytest.mark.parametrize("active_first", [True, False])
+def test_the_norm_of_a_terminal_is_the_active_records_in_any_spelling(references_api, active_first, asked):  # noqa: F811
+    """«НВИ 92,5-4» in the archive, «НВИ 92.5-4» active: the generator's form shows the active one's norm, as the ETK does,
+    even for the archived spelling letter by letter; with nobody active the archived one still answers."""
+    from dataclasses import replace
+
+    from app.modules.references.technology import TECH_SNAPSHOT_SCHEMA_VERSION
+    client = references_api
+    sessions = _sessions(client)
+    client.put(f"{URL}/snapshot", json={"schema_version": TECH_SNAPSHOT_SCHEMA_VERSION, "records": [
+        {"tab": "ter", "display_text": "SEED", "source_sheet": "БД.ТЕР", "fields": {"terArticle": "SEED-1"}}]})
+    seed = _stored(sessions, _create(client, "lug", {"terArticle": "SEED-2", "terSeries": "НВИ"})["id"])
+    cells = {"awgFrom": "16", "awgTo": "14", "mm2From": "1,5", "mm2To": "2,5"}
+    active, shelved = (replace(seed, id=uuid4(), display_text=article, sort_key=order,
+                               fields={**seed.fields, **cells, "terArticle": article, "terPullForceMin": f"16 AWG: {pull}"})
+                       for article, order, pull in (("НВИ 92.5-4", "a" if active_first else "z", "135"), ("НВИ 92,5-4", "m", "1")))
+    _store(sessions, active)
+    _store(sessions, shelved)
+
+    def pull() -> str:
+        response = client.post("/api/references/technology/resolve-terminal", json={"article": asked, "wires": ["НВ4 1,5 мм²"], "gost_awg": {"1.5": 16}})
+        assert response.status_code == 200, response.text
+        return response.json()["pull_force"]
+
+    assert _archive(client, {"id": str(shelved.id)}).status_code == 200
+    assert pull() == "135"
+    assert _archive(client, {"id": str(active.id)}).status_code == 200
+    if asked != "нви 92,5 4":  # both in the archive: the one written so; a third spelling names neither
+        assert pull() == ("1" if "," in asked else "135")
+
+
 @pytest.mark.parametrize("writer", ["правка", "архив", "строение", "раздел", "обжим", "загрузка", "перенос", "привязка склада"])
 def test_a_row_deleted_while_its_writer_waited_is_never_written_back(references_api, monkeypatch, writer):  # noqa: F811
     """A mirror reload deletes the row while the writer waits for its registry row (`hold`): 409, the row stays deleted."""
