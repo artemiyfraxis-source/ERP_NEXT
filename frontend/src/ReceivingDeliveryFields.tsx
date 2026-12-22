@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type { ReceivingLine } from "./api";
 import { QualityChip } from "./GrnFields";
 import { formatDate, formatNumber } from "./format";
@@ -33,28 +33,35 @@ export function quantityDiff(left: string | null | undefined, right: string | nu
   return Number.isFinite(a) && Number.isFinite(b) ? Math.round((a - b) * 1_000_000) / 1_000_000 : null;
 }
 
+/** Количество стёрли или набрали не число: значение поля вместо числа. Пусто ("") — поле не трогали, действует подставленное. */
+export const NO_QUANTITY = "—";
+/** Число больше нуля — его можно записать. */
+export const isQuantity = (value: string | null | undefined) => Number(String(value ?? "").trim().replace(",", ".")) > 0;
+
 /** Количество, которое будет записано, — всегда числом. `value` — введённое человеком, пусто — действует `fallback`
- *  (по УПД, по заказу): он и показан, приглушённо. Стёртое поле, оставленное пустым, возвращается к `fallback`. */
+ *  (по УПД, по заказу): он и показан, приглушённо. Стёртое или неверное остаётся на экране как есть и подставленным числом
+ *  НЕ заменяется — ни при уходе из поля, ни при нажатии кнопки: наверх уходит `NO_QUANTITY`, экран не даёт провести. */
 export function PrefilledQuantity({ value, fallback, onChange, disabled, label, describedBy }: {
   value: string; fallback: string; onChange: (value: string) => void; disabled?: boolean; label: string; describedBy?: string;
 }) {
-  // Пока поле правят, в нём ровно набранное: иначе стёртое тут же заменялось бы подставленным числом.
-  const [draft, setDraft] = useState<string | null>(null);
+  const wrong = !isQuantity(value.trim() || fallback);
+  const shown = value.trim() || fallback;
   return <input type="number" min="0.000001" step="any" required inputMode="decimal" className={value.trim() ? "qty" : "qty auto"}
-    aria-label={label} aria-describedby={describedBy} disabled={disabled} value={draft ?? (value.trim() ? value : fallback)}
-    onFocus={(event) => event.currentTarget.select()} onBlur={() => setDraft(null)}
-    onChange={(event) => { setDraft(event.target.value); onChange(event.target.value); }} />;
+    aria-label={label} aria-describedby={describedBy} aria-invalid={wrong || undefined} title={wrong ? "Укажите количество больше нуля" : undefined}
+    disabled={disabled} value={shown === NO_QUANTITY ? "" : shown}
+    onFocus={(event) => event.currentTarget.select()}
+    onChange={(event) => onChange(event.target.value.trim() || NO_QUANTITY)} />;
 }
 
 /** То же поле с подписью и строкой под ним: откуда число («как в заказе») или чем оно отличается. */
-export function QuantityField({ caption, note, warn, ...field }: Omit<Parameters<typeof PrefilledQuantity>[0], "label" | "describedBy"> & {
-  caption: string; note: string; warn?: boolean;
+export function QuantityField({ caption, note, warn, bad, ...field }: Omit<Parameters<typeof PrefilledQuantity>[0], "label" | "describedBy"> & {
+  caption: string; note: string; warn?: boolean; bad?: boolean;
 }) {
   const id = useId();
   return <div className="rcv-qty-field">
     <span className="rcv-label" aria-hidden="true">{caption}</span>
     <PrefilledQuantity {...field} label={caption} describedBy={id} />
-    <small id={id} className={warn ? "rcv-note rcv-warn" : "rcv-note"}>{note}</small>
+    <small id={id} className={bad ? "rcv-note rcv-bad" : warn ? "rcv-note rcv-warn" : "rcv-note"}>{note}</small>
   </div>;
 }
 

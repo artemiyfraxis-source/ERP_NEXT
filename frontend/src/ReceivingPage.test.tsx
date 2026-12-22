@@ -683,8 +683,11 @@ it("an untouched delivery shows and sends the ordered quantities as numbers, and
   expect(screen.getByLabelText("По УПД: A-1 · Разъём")).toHaveValue(10);
   expect(screen.getByLabelText("Факт: A-1 · Разъём")).toHaveValue(10);
   expect(screen.getAllByText("как в заказе")).toHaveLength(2);
-  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("факт как в заказе у 2");
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("не задана категория у 2 · факт как в заказе у 2");
+  expect(screen.getAllByRole("option", { name: "— задайте выше или здесь" })).toHaveLength(2);
   chooseCategories();
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent(/^факт как в заказе у 2$/);
+  expect(screen.getAllByRole("option", { name: "PPM · как для всех" })).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
 
   await waitFor(() => expect(calls).toHaveLength(1));
@@ -733,9 +736,9 @@ it("a discrepancy row sends the fact, an unticked line stays out, the deviation 
   expect(count).toHaveAttribute("max", "8");
   expect(count).toBeRequired();
   fireEvent.change(count, { target: { value: "2" } });
-  expect(screen.getByText("недостача 2 шт")).toHaveClass("rcv-warn");
+  expect(screen.getByText("недостача −2 шт")).toHaveClass("rcv-bad"); // факт против УПД — красным
   expect(screen.getByText("не пришло")).toBeInTheDocument();
-  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("расхождение у 1 · отклонение у 1");
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("недостача у 1 · брак у 1");
   chooseCategories();
   fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
 
@@ -1000,25 +1003,134 @@ it("R1: an accepted delivery closes without a question", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("R3: an emptied «Факт» is not sent as a hidden number — it blocks, and left empty it shows the prefill again; the fact follows «По УПД»", async () => {
+/** Нажатие мышью по-настоящему: фокус уходит из поля (blur) раньше щелчка по кнопке. */
+function press(button: HTMLElement) {
+  const field = document.activeElement as HTMLElement | null;
+  button.focus();
+  if (document.activeElement !== button) field?.blur(); // отключённая кнопка фокус не берёт, но поле его теряет
+  fireEvent.click(button);
+}
+function erase(field: HTMLElement, value = "") {
+  field.focus();
+  fireEvent.change(field, { target: { value } });
+}
+
+it("R3: an erased or wrong «Факт» never turns back into the prefill: leaving the field and pressing «Принять» books nothing", async () => {
   const calls = mockDelivery(() => accepted(deliveryLines.slice(0, 2)));
   await openDelivery();
   chooseCategories();
   const fact = screen.getByLabelText("Факт: A-1 · Разъём");
-  fireEvent.change(fact, { target: { value: "" } });
-  expect(fact).toHaveValue(null);
-  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
-  expect(calls).toHaveLength(0); // поле обязательное: пустым не уходит
-  fireEvent.blur(fact);
-  expect(fact).toHaveValue(10);
+  for (const value of ["", "8,,5", "0"]) {
+    erase(fact, value);
+    expect(fact).toHaveFocus();
+    press(screen.getByRole("button", { name: "Принять 2 поз." }));
+    expect(fact).not.toHaveFocus();
+    expect(fact).toHaveValue(value === "0" ? 0 : null); // подставленные 10 не вернулись
+    expect(fact).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText("укажите количество")).toHaveClass("rcv-bad");
+    expect(screen.getByRole("button", { name: "Принять 2 поз." })).toBeDisabled();
+    expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("не указано количество у 1 · факт как в заказе у 1");
+    fireEvent.submit(document.querySelector("form.rcv-win")!); // Enter мимо кнопки
+    expect(calls).toHaveLength(0);
+  }
 
-  fireEvent.change(screen.getByLabelText("По УПД: A-1 · Разъём"), { target: { value: "6" } });
+  // Снятая позиция ничего не держит; число снова — и поставка проводится с ним.
+  fireEvent.click(screen.getByLabelText("Пришло: A-1 · Разъём"));
+  expect(screen.getByRole("button", { name: "Принять 1 поз." })).toBeEnabled();
+  fireEvent.click(screen.getByLabelText("Пришло: A-1 · Разъём"));
+  erase(screen.getByLabelText("Факт: A-1 · Разъём"), "9");
+  press(screen.getByRole("button", { name: "Принять 2 поз." }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect((calls[0].lines as Record<string, unknown>[])[0]).toMatchObject({ document_quantity: "10", fact_quantity: "9" });
+});
+
+it("R3: the untouched fact follows «По УПД»; an erased «По УПД» blocks too", async () => {
+  const calls = mockDelivery(() => accepted(deliveryLines.slice(0, 2)));
+  await openDelivery();
+  chooseCategories();
+  const fact = screen.getByLabelText("Факт: A-1 · Разъём");
+  const document_ = screen.getByLabelText("По УПД: A-1 · Разъём");
+  erase(document_);
+  press(screen.getByRole("button", { name: "Принять 2 поз." }));
+  expect(calls).toHaveLength(0);
+  expect(document_).toHaveValue(null);
+
+  erase(document_, "6");
   expect(fact).toHaveValue(6);
-  expect(screen.getByText("недовоз 4 шт → дозавоз")).toHaveClass("rcv-warn");
-  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("факт как в заказе у 1 · факт как в УПД у 1 · расхождение у 1");
-  fireEvent.click(screen.getByRole("button", { name: "Принять 2 поз." }));
+  expect(screen.getByText("недовоз −4 шт → дозавоз")).toHaveClass("rcv-warn"); // УПД против заказа — жёлтым
+  expect(screen.getByRole("columnheader", { name: "Сверка" }).title).toContain("Жёлтым — УПД против заказа");
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("факт как в заказе у 1 · факт как в УПД у 1 · недовоз у 1");
+  press(screen.getByRole("button", { name: "Принять 2 поз." }));
   await waitFor(() => expect(calls).toHaveLength(1));
   expect((calls[0].lines as Record<string, unknown>[])[0]).toMatchObject({ document_quantity: "6", fact_quantity: "6" });
+});
+
+it("R3: входной контроль and its batches book nothing while a quantity is erased", async () => {
+  const inspected: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (String(input).endsWith("/inspect")) { inspected.push(JSON.parse(String(init?.body))); return json({ line }); }
+    return json({ lines: [line], next_cursor: null });
+  });
+  render(<ReceivingPage />);
+  await openRow();
+  chooseCategories();
+  const fact = await screen.findByLabelText("Факт, шт");
+  erase(fact);
+  const button = screen.getByRole("button", { name: /^Принять \?/ });
+  press(button);
+  expect(button).toBeDisabled();
+  expect(fact).toHaveValue(null);
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("не указано количество");
+  fireEvent.submit(document.querySelector(".rcv-win form")!);
+  erase(fact, "10");
+
+  fireEvent.click(screen.getByRole("button", { name: "+ партия" }));
+  chooseCategories();
+  expect(screen.getByRole("button", { name: /^Принять 2 партии/ })).toBeDisabled(); // у второй партии числа ещё нет
+  erase(screen.getByLabelText("Партия 2: факт"), "4");
+  expect(screen.getByRole("button", { name: /^Принять 2 партии/ })).toBeEnabled();
+  const first = screen.getByLabelText("Партия 1: факт");
+  erase(first);
+  press(screen.getByRole("button", { name: /^Принять 2 партии/ }));
+  expect(first).toHaveValue(null);
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("не указано количество у 1");
+  expect(inspected).toHaveLength(0);
+});
+
+it("R3: supplier return with an erased quantity is not sent as the whole line", async () => {
+  const stocked = { ...line, status: "Принято", version: 5, grn: "PPM.26.0000001", fact_quantity: "10", accepted_quantity: "10", stock_warehouse: "ЦАР", stock_balance: "10" };
+  let sent = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (String(input) === "/api/receiving/supplier-return") {
+      if (init?.method === "POST") sent += 1;
+      return json({ lines: [stocked], reasons: ["Отказ от поставки (иное)"], modes: { close: "Заказ закрыт — «Возврат»" } });
+    }
+    return json({ lines: [stocked], next_cursor: null });
+  });
+  render(<ReceivingPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Возврат поставщику" }));
+  fireEvent.click(await screen.findByLabelText("Вернуть: Разъём, SM-20260921-01"));
+  fireEvent.change(screen.getByLabelText("Причина"), { target: { value: "Отказ от поставки (иное)" } });
+  const count = screen.getByLabelText("Количество: Разъём, SM-20260921-01");
+  erase(count);
+  press(screen.getByRole("button", { name: "Вернуть 1 поз." }));
+  expect(count).toHaveValue(null);
+  expect(screen.getByRole("button", { name: "Вернуть 1 поз." })).toBeDisabled();
+  expect(screen.queryByRole("dialog", { name: "Вернуть поставщику 1 поз.?" })).toBeNull();
+  expect(sent).toBe(0);
+});
+
+it("an expired shelf life is not promised as «Принять»: the server returns such a line", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lines: [line], next_cursor: null }));
+  render(<ReceivingPage />);
+  await openRow();
+  fireEvent.change(await screen.findByLabelText("Срок годности"), { target: { value: "2020-01-31" } });
+  expect(screen.getByRole("button", { name: "Провести контроль · 10 шт" })).toBeEnabled();
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("истёк срок годности — строка уйдёт в «Возврат»");
+  // Историческая приёмка сверяет срок с датой УПД.
+  fireEvent.click(screen.getByLabelText("Историческая приёмка: срок годности сверяется с датой УПД"));
+  fireEvent.change(screen.getByLabelText("Дата УПД/М-15"), { target: { value: "2020-01-10" } });
+  expect(screen.getByRole("button", { name: "Принять 10 шт" })).toBeEnabled();
 });
 
 it("R2: no category refuses with the count and marks the rows; a row's own category wins over the common one", async () => {
@@ -1058,7 +1170,7 @@ it("входной контроль: untouched quantities are marked, a changed 
   expect(fact).toHaveValue(8);
   expect(screen.getByText("как в УПД")).toBeInTheDocument();
   fireEvent.change(fact, { target: { value: "7" } });
-  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("расхождение: недовоз 2 шт → дозавоз · недостача 1 шт");
+  expect(document.querySelector(".rcv-foot-note")).toHaveTextContent("недовоз −2 шт → дозавоз · недостача −1 шт");
   expect(screen.getByRole("button", { name: "Принять 7 шт" })).toBeEnabled();
   fireEvent.click(screen.getByLabelText("Не тот товар (несоответствие счету)"));
   expect(screen.getByRole("button", { name: "Провести контроль · 7 шт" })).toBeEnabled(); // в «Принято» такая строка не попадёт
@@ -1152,8 +1264,69 @@ it("deep link «Карантин» + line opens that line's window, also from th
   unmount();
   open("gone");
   render(<ReceivingPage />);
-  expect(await screen.findByText(/Строки из ссылки в этой очереди уже нет/)).toBeInTheDocument();
+  expect(await screen.findByText(/Строка из ссылки не найдена: в этой очереди её уже нет/)).toBeInTheDocument();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("deep link: a failed next page ends the search with a message instead of asking again and again", async () => {
+  let pages = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.includes("after=c1")) { pages += 1; return new Response(JSON.stringify({ detail: "Сервер занят" }), { status: 503, headers: { "Content-Type": "application/json" } }); }
+    if (path.includes("status=")) return json({ lines: [{ ...line, id: "q0", legacy_id: "SM-Q0", status: "Карантин" }], next_cursor: "c1" });
+    return json({ lines: [], next_cursor: null });
+  });
+  window.history.replaceState(null, "", `/?section=receiving&chip=${encodeURIComponent("Карантин")}&line=q9`);
+  render(<ReceivingPage />);
+  expect(await screen.findByText("Строка из ссылки не найдена: очередь загрузилась не целиком.")).toBeInTheDocument();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(pages).toBe(1);
+  expect(new URLSearchParams(window.location.search).get("line")).toBeNull();
+  expect(screen.getByText("SM-Q0")).toBeInTheDocument(); // загруженное остаётся
+});
+
+it("deep link without a chip (or an unknown one) stops after the first page of the history", async () => {
+  const paths: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    paths.push(String(input));
+    return json({ lines: [line], next_cursor: String(input).includes("preset=open") ? null : "c1" });
+  });
+  window.history.replaceState(null, "", "/?section=receiving&chip=nope&line=gone");
+  render(<ReceivingPage />);
+  expect(await screen.findByText(/Строка из ссылки не найдена/)).toBeInTheDocument();
+  expect(paths.filter((path) => path.includes("after="))).toEqual([]);
+});
+
+it("changing the grouping or the chip keeps the typed search and the ticked rows", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lines: orderLines, next_cursor: null }));
+  render(<ReceivingPage />);
+  fireEvent.click(await screen.findByLabelText("Выбрать: CON-001 · Разъём, SM-20260921-02"));
+  const search = () => screen.getByLabelText("Поиск: Очередь приёмки");
+  fireEvent.change(search(), { target: { value: "0921-02" } });
+  for (const change of [
+    () => fireEvent.change(screen.getByLabelText("Группировать"), { target: { value: "supplier" } }),
+    () => fireEvent.click(screen.getByRole("button", { name: "Принято, не разложено" })),
+    () => fireEvent.change(screen.getByLabelText("Группировать"), { target: { value: "order" } }),
+  ]) {
+    change();
+    expect(await screen.findByLabelText("Выбрать: CON-001 · Разъём, SM-20260921-02")).toBeChecked();
+    expect(search()).toHaveValue("0921-02");
+    expect(screen.queryByLabelText("Выбрать: CON-001 · Разъём, SM-20260921-01")).toBeNull();
+  }
+});
+
+it("a new user who starts from the placing link gets each view's own columns", async () => {
+  localStorage.clear();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lines: orderLines, next_cursor: null }));
+  window.history.replaceState(null, "", `/?section=receiving&chip=${encodeURIComponent("Принято, не разложено")}`);
+  render(<ReceivingPage />);
+  await screen.findByText(/^Заказ PO-001/, { selector: "strong" });
+  const heads = () => screen.getAllByRole("columnheader").map((cell) => cell.textContent?.replace(/[▲▼↕]/g, "").trim()).filter(Boolean);
+  expect(heads()).toEqual(["Наименование", "ГРН", "Факт", "Склад", "Место", "УПД", "Качество"]);
+  fireEvent.click(screen.getByRole("button", { name: /^Все/ }));
+  await waitFor(() => expect(heads()).toEqual(["Наименование", "Ожид. дата", "Заказано", "Статус", "УПД", "ГРН", "Качество"]));
+  fireEvent.change(screen.getByLabelText("Группировать"), { target: { value: "" } });
+  expect(heads()).toEqual(["Наименование", "Поставщик", "№ заказа", "Ожид. дата", "Заказано", "Статус", "УПД", "ГРН", "Качество"]);
 });
 
 it("a failed load says so with «Повторить» and claims neither «пока нет» nor zero counts", async () => {

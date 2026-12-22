@@ -91,7 +91,7 @@ it("a recognised УПД opens its supplier's delivery pre-filled: matched lines 
   // Факт — видимым числом: столько же, сколько по УПД.
   expect(screen.getByLabelText("Факт: PH-3 · Разъём PH")).toHaveValue(6);
   expect(screen.getByText("как в УПД")).toBeInTheDocument();
-  expect(screen.getByText("недовоз 4 шт → дозавоз")).toBeInTheDocument();
+  expect(screen.getByText("недовоз −4 шт → дозавоз")).toBeInTheDocument();
   expect(screen.getByText("по счёту")).toBeInTheDocument();
   expect(screen.getByText("по артикулу")).toBeInTheDocument();
   expect(screen.getByLabelText("УПД №")).toHaveValue("771");

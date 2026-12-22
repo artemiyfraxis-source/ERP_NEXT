@@ -4,7 +4,7 @@ import { failureText, receivingApi, type SupplierReturnCandidate } from "./api";
 import { useUnsavedGuard } from "./EditSection";
 import { formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
-import { PrefilledQuantity, ReceivingFrame } from "./ReceivingDeliveryFields";
+import { PrefilledQuantity, ReceivingFrame, isQuantity } from "./ReceivingDeliveryFields";
 import { sumQuantities } from "./receivingByUpdLogic";
 import { useConfirm } from "./useConfirm";
 
@@ -55,11 +55,12 @@ export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; o
 
   const chosen = (lines ?? []).filter((line) => line.id in picked);
   const quantityOf = (line: SupplierReturnCandidate) => picked[line.id]?.trim() || wholeOf(line);
+  const unknown = chosen.filter((line) => !isQuantity(quantityOf(line)));
   const dirty = chosen.length > 0 || Boolean(reason || claim.trim() || comment.trim());
   useUnsavedGuard(dirty, "Возврат поставщику");
   // Что спишется со склада, по единицам: «20 шт, 5 м».
   const units = new Map<string, string[]>();
-  for (const line of chosen) if (line.stock_balance !== null) units.set(line.unit, [...(units.get(line.unit) ?? []), quantityOf(line)]);
+  for (const line of chosen) if (line.stock_balance !== null && isQuantity(quantityOf(line))) units.set(line.unit, [...(units.get(line.unit) ?? []), quantityOf(line)]);
   const writeOff = [...units].map(([unit, values]) => `${formatNumber(sumQuantities(values))} ${unit}`).join(", ");
 
   function toggle(line: SupplierReturnCandidate, checked: boolean) {
@@ -74,7 +75,7 @@ export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; o
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || unknown.length) return;
     if (!chosen.length) { setError("Не выбрано ни одной позиции."); return; }
     if (!reason) { setError("Укажите причину возврата."); return; }
     setError("");
@@ -84,7 +85,7 @@ export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; o
     })) return;
     setBusy(true);
     try {
-      const items = chosen.map((line) => ({ id: line.id, version: line.version, ...(quantityOf(line) ? { quantity: quantityOf(line) } : {}) }));
+      const items = chosen.map((line) => ({ id: line.id, version: line.version, quantity: quantityOf(line) }));
       const result = await receivingApi.returnToSupplier({ items, reason, mode, claim: claim.trim(), comment: comment.trim() });
       setReport(result.message);
       setPicked({}); setReason(""); setClaim(""); setComment("");
@@ -101,9 +102,9 @@ export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; o
     <PageWindow label="Возврат поставщику" size="table" dirty={dirty} close={onClose}>
       <form className="panel rcv-win" onSubmit={(event) => void submit(event)}>
         <ReceivingFrame title="Возврат поставщику" sub="Отметьте, что уходит. Один акт — одна позиция, причина общая." close={onClose} error={error} foot={<>
-          <p className="rcv-foot-note">{writeOff && <>спишется со склада: <b>{writeOff}</b></>}</p>
+          <p className="rcv-foot-note">{unknown.length > 0 && <span className="rcv-bad">не указано количество у <b>{unknown.length}</b>{writeOff ? " · " : ""}</span>}{writeOff && <>спишется со склада: <b>{writeOff}</b></>}</p>
           <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={onClose}>Отмена</button>
-          <button type="submit" className="primary danger" disabled={busy || !chosen.length}>{busy ? "Оформляем…" : `Вернуть ${chosen.length} поз.`}</button>
+          <button type="submit" className="primary danger" disabled={busy || !chosen.length || unknown.length > 0}>{busy ? "Оформляем…" : `Вернуть ${chosen.length} поз.`}</button>
         </>}>
           {report && <div className="success-banner" role="status">{report}</div>}
           {loadError ? <div className="error-banner" role="alert">{loadError} <button type="button" className="secondary small" onClick={() => void load()}>Повторить</button></div>
@@ -111,21 +112,22 @@ export function SupplierReturnPanel({ onDone, onClose }: { onDone: () => void; o
             : !lines.length ? <div className="empty">Принятых позиций нет — возвращать нечего.</div> : <>
               <label className="rcv-search">Поиск<input value={filter} placeholder="заказ, поставщик, ГРН, наименование" onChange={(event) => setFilter(event.target.value)} /></label>
               <table className="rcv-table">
-                <thead><tr><th /><th>Наименование</th><th>Поставщик</th><th>Заказ</th><th>ГРН</th><th>Склад</th><th className="num">Есть</th><th className="num">Вернуть</th></tr></thead>
+                <thead><tr><th /><th>Наименование</th><th>Поставщик</th><th>Заказ</th><th>ГРН</th><th>Склад</th><th className="num">Есть</th><th className="num">Вернуть</th><th className="fill" aria-hidden="true" /></tr></thead>
                 <tbody>
                   {shown.map((line) => (
                     <tr key={line.id}>
                       <td className="pick"><input type="checkbox" aria-label={`Вернуть: ${title(line)}, ${line.legacy_id}`} checked={line.id in picked} disabled={busy} onChange={(event) => toggle(line, event.target.checked)} /></td>
-                      <td className="name" title={line.legacy_id}>{title(line)}</td>
-                      <td data-label="Поставщик">{line.supplier}</td>
+                      <td className="name" title={line.legacy_id}><span>{title(line)}</span></td>
+                      <td className="supplier" data-label="Поставщик">{line.supplier}</td>
                       <td className="nowrap" data-label="Заказ">{line.order_number || "—"}</td>
                       <td className="nowrap" data-label="ГРН">{line.grn ?? "—"}</td>
                       <td className="nowrap" data-label="Склад">{line.stock_balance !== null ? line.stock_warehouse : "не разложена"}</td>
                       <td className="num" data-label="Есть">{formatNumber(line.stock_balance ?? wholeOf(line))} {line.unit}</td>
                       <td className="num" data-label="Вернуть">{line.id in picked && <PrefilledQuantity label={`Количество: ${title(line)}, ${line.legacy_id}`} value={picked[line.id]} fallback={wholeOf(line)} disabled={busy} onChange={(value) => setPicked((current) => ({ ...current, [line.id]: value }))} />}</td>
+                      <td className="fill" aria-hidden="true" />
                     </tr>
                   ))}
-                  {!shown.length && <tr><td colSpan={8}>По этому поиску ничего нет.</td></tr>}
+                  {!shown.length && <tr><td colSpan={9}>По этому поиску ничего нет.</td></tr>}
                 </tbody>
               </table>
               <h3 className="rcv-sec">Причина и заказ</h3>

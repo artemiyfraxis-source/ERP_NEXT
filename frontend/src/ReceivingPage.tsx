@@ -7,6 +7,7 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { formatDate, formatNumber } from "./format";
 import { useUnsavedGuard } from "./EditSection";
 import { setUrlParam, urlParam, useUrlChoice } from "./navigation";
+import { serverDay } from "./serverTime";
 import { StatusChip } from "./StatusChip";
 import { openPrintSheet } from "./print";
 import { useCanPrint } from "./rights";
@@ -19,10 +20,10 @@ import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { LoadMore } from "./LoadMore";
 import { PageWindow } from "./PageWindow";
 import { useConfirm } from "./useConfirm";
-import { LineQuality, PrefilledQuantity, QuantityField, ReceivingFrame, lineIssues, quantityDiff, updTitle } from "./ReceivingDeliveryFields";
+import { LineQuality, PrefilledQuantity, QuantityField, ReceivingFrame, isQuantity, lineIssues, quantityDiff, updTitle } from "./ReceivingDeliveryFields";
 import { sumQuantities } from "./receivingByUpdLogic";
 import {
-  DeliveryPanel, DocumentField, UpdDeliveryWindow, deliveryCheck, deliveryDoneText, expectedGroups, expectedText, itemTitle, pluralLines,
+  CheckParts, DeliveryPanel, DocumentField, UpdDeliveryWindow, deliveryCheck, deliveryDoneText, expectedGroups, expectedText, itemTitle, pluralLines,
   receiptLots, type ExpectedGroup,
 } from "./ReceivingDelivery";
 
@@ -77,6 +78,9 @@ const COUNTED_CHIPS = new Set(["В пути", "Ожидание", "Карант�
 /** «Внести УПД»: all but «Архив ВК» and «Возврат» — УПД по ЭДО приходит и после приёмки. */
 const UPD_STATUSES = new Set(["В пути", "Ожидание", "Карантин", "Принято"]);
 
+/** Сколько строк рабочей очереди листает ссылка на строку, прежде чем сказать «не найдена». */
+const LINK_SEARCH_ROWS = 2000;
+
 /** Чип, где у строки своё место: раскладывают прямо в очереди, не открывая окно на каждую позицию. */
 const TO_STOCK = "Принято, не разложено";
 const CHIP_NAMES = ["", ...QUEUE_CHIPS.map((item) => item.label)];
@@ -84,25 +88,40 @@ const EMPTY_TEXT: Record<string, string> = {
   "": "Поставок для приёмки пока нет.", "В пути": "В пути ничего нет.", "Ожидание": "Ничего не ждёт решения.",
   "Карантин": "В карантине ничего нет.", [TO_STOCK]: "Всё принятое разложено.",
 };
-/** Сгруппировано по заказу — поставщик и № заказа уже в заголовке группы: колонки спрятаны, но есть в «Колонках» и в Excel. */
-const IN_GROUP_LINE = new Set(["supplier", "order"]);
-/** Колонки раскладки и их порядок; остальные — в «Колонках». */
-const TO_STOCK_COLUMNS = ["name", "grn", "fact", "warehouse", "location", "document", "quality_state"];
+/* Вид очереди зависит от группировки и чипа, а таблица одна (поиск, выбор строк и отбор целы): колонка, которая в этом виде
+   спрятана или показана иначе, встаёт под своим ключом, и настройка человека у каждого вида своя.
+   По заказу — поставщик и № заказа уже в заголовке группы: спрятаны, есть в «Колонках» и в Excel.
+   «Принято, не разложено» — вместо срока, заказанного и статуса факт, склад и место с кнопкой. */
+const IN_GROUP_LINE = ["supplier", "order"];
+const PLACE_HIDDEN = ["expected", "ordered", "status"];
+const PLACE_SHOWN = ["grn", "fact", "warehouse", "location"];
+const hiddenVariant = (column: DataColumn<ReceivingLine>, view: string): DataColumn<ReceivingLine> => ({ ...column, key: `${column.key}@${view}`, hidden: true, export: true });
+const shownVariant = (column: DataColumn<ReceivingLine>, view: string): DataColumn<ReceivingLine> => ({ ...column, key: `${column.key}@${view}`, hidden: undefined });
 
-const placeOrder = (key: string) => TO_STOCK_COLUMNS.includes(key) ? TO_STOCK_COLUMNS.indexOf(key) : TO_STOCK_COLUMNS.length;
+function viewColumns(byOrder: boolean, toStock: boolean): DataColumn<ReceivingLine>[] {
+  const columns = COLUMNS.map((column) => byOrder && IN_GROUP_LINE.includes(column.key) ? hiddenVariant(column, "group")
+    : toStock && PLACE_HIDDEN.includes(column.key) ? hiddenVariant(column, "place") : column);
+  if (!toStock) return columns;
+  const placing = PLACE_SHOWN.map((key) => shownVariant(COLUMNS.find((column) => column.key === key)!, "place"));
+  const rest = columns.filter((column) => !PLACE_SHOWN.includes(column.key));
+  const name = rest.findIndex((column) => column.key === "name") + 1;
+  return [...rest.slice(0, name), ...placing, ...rest.slice(name)];
+}
 
-/** Вид очереди по заказам хранится под своим ключом: первый раз — прежняя настройка человека без колонок заголовка группы. */
-function orderViewKey() {
-  const key = "receiving-order-v1";
+const QUEUE_KEY = "receiving-v3";
+/** Таблица решает, что спрятано, один раз при открытии: колонки других видов записываем в сохранённый вид заранее,
+ *  каждую — по её умолчанию; выбор человека остаётся. */
+function seedQueueLayout() {
   try {
-    const old = window.localStorage.getItem("erp-table:receiving-v3");
-    if (old && !window.localStorage.getItem(`erp-table:${key}`)) {
-      const saved = JSON.parse(old) as { hidden?: unknown };
-      window.localStorage.setItem(`erp-table:${key}`, JSON.stringify({ ...saved,
-        ...(Array.isArray(saved.hidden) ? { hidden: [...new Set([...saved.hidden, ...IN_GROUP_LINE])] } : {}) }));
-    }
+    const saved = JSON.parse(window.localStorage.getItem(`erp-table:${QUEUE_KEY}`) ?? "{}") as { hidden?: string[]; known?: string[] };
+    const known = new Set(saved.known ?? (saved.hidden ? COLUMNS.map((column) => column.key) : []));
+    const all = [COLUMNS, viewColumns(true, true), viewColumns(true, false), viewColumns(false, true)].flat();
+    const fresh = all.filter((column) => !known.has(column.key));
+    if (!fresh.length) return;
+    window.localStorage.setItem(`erp-table:${QUEUE_KEY}`, JSON.stringify({ ...saved,
+      hidden: [...new Set([...(saved.hidden ?? []), ...fresh.filter((column) => column.hidden).map((column) => column.key)])],
+      known: [...new Set([...known, ...all.map((column) => column.key)])] }));
   } catch { /* без хранилища браузера — вид по умолчанию */ }
-  return key;
 }
 
 const GROUPS: Record<string, ((line: ReceivingLine) => string) | undefined> = {
@@ -299,17 +318,17 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
   }, [lines]);
   const purposeText = usePurposeLabel();
   useInternalProjects(); // the «Проект» column shows «ВП-001 · Название»
-  const toStock = chip === TO_STOCK;
+  // Колонки меняются вместе со строками, а не раньше них.
+  const toStock = (loadedChip ?? chip) === TO_STOCK;
   const byOrder = group === "order";
   const placeDrafts = useRef(new Map<string, string>()).current;
   const placeRowRef = useRef<(line: ReceivingLine, location: string) => Promise<void>>(async () => undefined);
-  const columns = useMemo(() => (toStock ? [...COLUMNS].sort((a, b) => placeOrder(a.key) - placeOrder(b.key)) : COLUMNS).map((column): DataColumn<ReceivingLine> => {
-    const hidden = toStock ? !TO_STOCK_COLUMNS.includes(column.key) || undefined : column.hidden;
-    if (byOrder && IN_GROUP_LINE.has(column.key)) return { ...column, hidden: true, export: true };
-    if (column.key === "fact" && toStock) return { ...column, hidden, render: (line) => line.fact_quantity ? `${formatNumber(line.fact_quantity)} ${line.unit}` : "" };
-    if (column.key === "location" && toStock && !readOnly) return { ...column, hidden, width: 190, render: (line) => cardActions(line, false).placeable
+  useState(seedQueueLayout); // до первой отрисовки таблицы
+  const columns = useMemo(() => viewColumns(byOrder, toStock).map((column): DataColumn<ReceivingLine> => {
+    if (column.key === "fact@place") return { ...column, render: (line) => line.fact_quantity ? `${formatNumber(line.fact_quantity)} ${line.unit}` : "" };
+    if (column.key === "location@place" && !readOnly) return { ...column, width: 190, render: (line) => cardActions(line, false).placeable
       ? <PlaceCell key={line.id} line={line} drafts={placeDrafts} onPlace={(...args) => placeRowRef.current(...args)} /> : line.storage_location ?? "" };
-    return hidden === column.hidden ? column : { ...column, hidden };
+    return column;
   }).map((column) => column.key === "purpose" ? { ...column, value: (line: ReceivingLine) => purposeText(line.purpose) } : column).map((column) => column.key !== "name" ? column : {
     ...column,
     render: (line: ReceivingLine) => {
@@ -317,8 +336,6 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
       return <>{itemTitle(line)}{brief && <small className="muted lot-item-chip" title={`Позиция номенклатуры, связь: ${VIA_LABELS[brief.via]}`}>{brief.name}</small>}</>;
     },
   }), [lineItems, purposeText, toStock, byOrder, readOnly, placeDrafts]);
-  const tableKey = toStock ? `receiving-to-stock-v1${byOrder ? "" : "-flat"}` : byOrder ? "receiving-order-v1" : "receiving-v3";
-  useMemo(() => { if (byOrder && !toStock) orderViewKey(); }, [byOrder, toStock]);
   const requestSeq = useRef(0);
 
   function queueQuery(after?: string): ReceivingQuery {
@@ -375,8 +392,8 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
     }
   }
 
-  // Другой отбор — другие строки: прежние под новым чипом не показываем.
-  useEffect(() => { setLoadedChip(null); setLines([]); setNextCursor(null); setPlaced(null); void reload(); }, [chip]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Пока новый отбор едет, на экране прежние строки, приглушённо: выбор и поиск целы. Не приехал — их не показываем.
+  useEffect(() => { setPlaced(null); void reload(); }, [chip]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function openDelivery(group: ExpectedGroup, line = "") {
     setNotice(""); setUpdRows(null); setDeliveryDirty(false); setHighlight(line); setDelivery(group);
@@ -386,7 +403,7 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
   useEffect(() => {
     if (!linked) return;
     const finish = (text = "") => { setLinked(""); setUrlParam("line", null); if (text) setNotice(text); };
-    const gone = "Строки из ссылки в этой очереди уже нет — её приняли или разложили.";
+    const gone = "Строка из ссылки не найдена: в этой очереди её уже нет — приняли или разложили.";
     if (!readOnly && (chip === "В пути" || chip === "Ожидание")) {
       if (waitingState === "failed") { finish("Ожидаемые поставки не загрузились — обновите страницу."); return; }
       if (waitingState !== "ready") return;
@@ -396,9 +413,13 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
       return;
     }
     if (!loaded || loading) return;
+    // Следующая страница не пришла — ссылка на этом кончается: повтор остаётся за человеком, а не за циклом запросов.
+    if (loadError) { finish("Строка из ссылки не найдена: очередь загрузилась не целиком."); return; }
     if (lines.some((line) => line.id === linked)) { setOpenId(linked); finish(); return; }
-    if (nextCursor) void reload(nextCursor); else finish(gone);
-  }, [linked, chip, waitingState, waiting, loaded, loading, lines, nextCursor]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Дальше первой страницы ищем только в рабочих очередях: «Все», «На складе» и архив — это вся история приёмки.
+    const working = COUNTED_CHIPS.has(chip) || chip === TO_STOCK;
+    if (working && nextCursor && lines.length < LINK_SEARCH_ROWS) void reload(nextCursor); else finish(gone);
+  }, [linked, chip, waitingState, waiting, loaded, loading, loadError, lines, nextCursor]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** «Разложить» в строке: места пишутся по очереди, список перечитывается, когда очередь записи пуста. */
   const placing = useRef<{ chain: Promise<unknown>; pending: number }>({ chain: Promise.resolve(), pending: 0 }).current;
@@ -543,13 +564,12 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
         ))}
       </div>
       {/* Не загрузилось — только отказ и «Повторить»: «поставок нет» было бы неправдой. */}
-      {(loaded || !loadError) && <DataTable
-        key={tableKey}
-        loading={!loaded}
+      {(loaded || !loadError) && <div className={loaded || !lines.length ? undefined : "rcv-stale"} aria-busy={!loaded}><DataTable
+        loading={!loaded && !lines.length}
         rows={lines}
         columns={columns}
         rowKey={(line) => line.id}
-        storageKey={tableKey}
+        storageKey={QUEUE_KEY}
         rowLabel={(line) => `${itemTitle(line)}, ${line.legacy_id}`}
         label="Очередь приёмки"
         groupBy={GROUPS[group]}
@@ -569,9 +589,9 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
         )}
         onRowClick={(line) => { setError(""); setNotice(""); setOpenId(line.id); }}
         rowTitle={(line) => cardActions(line, readOnly).inspectable ? "Открыть входной контроль" : "Открыть карточку строки"}
-      />}
+      /></div>}
       {placed && <p className="rcv-placed" role="status">Разложено: {placed.count} · последняя — {placed.last}</p>}
-      {nextCursor && <LoadMore busy={loading || Boolean(busy)} token={lines.length} onMore={() => void reload(nextCursor)} />}
+      {loaded && nextCursor && <LoadMore busy={loading || Boolean(busy)} token={lines.length} onMore={() => void reload(nextCursor)} />}
       {openLine && (
         <ReceivingWindow
           line={openLine}
@@ -701,8 +721,14 @@ function ReceivingCard({
   const [labels, setLabels] = useState(false);
   const formId = useId();
 
+  /** Сколько количеств стёрто или не число: пока такие есть, провести нельзя. */
+  const unknown = batches.length >= 2
+    ? batches.filter((batch) => !isQuantity(batch.document_quantity || batch.fact_quantity) || !isQuantity(batch.fact_quantity || batch.document_quantity)).length
+    : Number(!isQuantity(documentQty) || !isQuantity(fact));
+
   function submitInspection(event: FormEvent) {
     event.preventDefault();
+    if (unknown) return;
     const invalid = batches.length >= 2 ? batches.map(grnError).find(Boolean) : !line.grn ? grnError(grnInput) : '';
     if (invalid) { setGrnIssue(invalid); return; }
     setGrnIssue('');
@@ -747,18 +773,19 @@ function ReceivingCard({
   const batchMode = batches.length >= 2;
   const brak = manual.includes(BRAK);
   const check = deliveryCheck({ line, document: documentText || line.document_quantity || "", fact: factText || line.fact_quantity || "" });
+  const counted = check.parts.find((part) => part.tone === "bad");
   const documentDiffers = Boolean(quantityDiff(documentQty, line.ordered_quantity));
   // Число, которое приёмщик не трогал: откуда оно взялось.
-  const documentNote = documentText.trim() ? "" : line.document_quantity ? "как при прошлом контроле" : "как в заказе";
-  const factNote = factText.trim() ? "" : line.fact_quantity ? "как при прошлом контроле" : check.source === "document" ? "как в УПД" : "как в заказе";
-  const amounts = check.differs ? check.text : "";
+  const wrong = "укажите количество больше нуля";
+  const documentNote = !isQuantity(documentQty) ? wrong : documentText.trim() ? "" : line.document_quantity ? "как при прошлом контроле" : "как в заказе";
+  const factNote = !isQuantity(fact) ? wrong : factText.trim() ? "" : line.fact_quantity ? "как при прошлом контроле" : check.source === "document" ? "как в УПД" : "как в заказе";
 
   /** Отметка брака: количество по умолчанию — весь факт (строки или каждой партии), приёмщик его уменьшает. */
   function toggleManual(item: string, checked: boolean) {
     setManual((current) => checked ? [...current, item] : current.filter((value) => value !== item));
     if (item !== BRAK || !checked) return;
-    if (!defect.trim()) setDefect(fact);
-    setBatches((current) => current.map((batch) => batch.defect_quantity.trim() ? batch : { ...batch, defect_quantity: batch.fact_quantity || batch.document_quantity }));
+    if (!defect.trim() && isQuantity(fact)) setDefect(fact);
+    setBatches((current) => current.map((batch) => batch.defect_quantity.trim() ? batch : { ...batch, defect_quantity: [batch.fact_quantity, batch.document_quantity].find(isQuantity) ?? "" }));
   }
 
   function startBatches() {
@@ -774,9 +801,12 @@ function ReceivingCard({
   }
 
   // Строка с несоответствием или решением в «Принято» не попадёт — кнопка этого не обещает.
-  const held = manual.length > 0 || Boolean(disposition) || (batchMode ? batches : [grnInput]).some((item) => ["IQH", "QTN", "REJECTED"].includes(item.quality_state ?? ""));
+  // Истёкший срок сервер отдаёт в «Возврат»; историческую приёмку сверяет с датой УПД.
+  const expiryLimit = (historical && documentDate) || serverDay(new Date());
+  const expired = (batchMode ? batches.map((batch) => batch.expiry_date) : [expiry]).some((day) => Boolean(day) && day < expiryLimit);
+  const held = manual.length > 0 || Boolean(disposition) || expired || (batchMode ? batches : [grnInput]).some((item) => ["IQH", "QTN", "REJECTED"].includes(item.quality_state ?? ""));
   const total = batchMode ? sumQuantities(batches.map((batch) => batch.fact_quantity || batch.document_quantity)) : fact;
-  const amountText = `${batchMode ? `${batches.length} партии · ` : ""}${formatNumber(total)} ${line.unit}`;
+  const amountText = `${batchMode ? `${batches.length} партии · ` : ""}${isQuantity(total) ? formatNumber(total) : "?"} ${line.unit}`;
   const passport = [documentName, manufactureDate, ...Object.values(quality), mass.mass_1, mass.mass_10, mass.mass_100, historical ? "1" : ""].filter((value) => String(value ?? "").trim()).length;
   const acts = canPrint ? line.acts ?? [] : [];
   const revision = revisable && <button type="button" className="secondary" disabled={disabled} onClick={() => void onOpenVkRevision(line)}>Провести новый ВК</button>;
@@ -786,11 +816,12 @@ function ReceivingCard({
     {!line.grn && <button type="button" className="secondary" disabled={disabled} onClick={startBatches}>+ партия</button>}
     {revision}
     <p className="rcv-foot-note" id={`${formId}-note`}>
-      {!batchMode && (amounts ? <span className="rcv-warn">расхождение: {amounts}</span> : `факт ${factNote || "сосчитан"}`)}
-      {brak && !batchMode && defect.trim() && <span className="rcv-warn"> · брак {formatNumber(defect)} {line.unit}</span>}
+      {unknown > 0 ? <span className="rcv-bad">не указано количество{batchMode ? <> у <b>{unknown}</b></> : ""}</span> : !batchMode && (check.parts.length ? <CheckParts parts={check.parts} /> : `факт ${factNote || "сосчитан"}`)}
+      {brak && !batchMode && defect.trim() && <span> · брак <b>{formatNumber(defect)} {line.unit}</b></span>}
+      {expired && <span className="rcv-bad"> · истёк срок годности — строка уйдёт в «Возврат»</span>}
     </p>
     {cancel}
-    <button type="submit" form={formId} className="primary" aria-describedby={`${formId}-note`} disabled={disabled}>{busy ? "Проводим…" : held ? `Провести контроль · ${amountText}` : `Принять ${amountText}`}</button>
+    <button type="submit" form={formId} className="primary" aria-describedby={`${formId}-note`} disabled={disabled || unknown > 0}>{busy ? "Проводим…" : held ? `Провести контроль · ${amountText}` : `Принять ${amountText}`}</button>
   </> : placeable || unpackable ? <>
     {unpackable && !packages.length && <button type="button" className="secondary" disabled={disabled} onClick={() => { touch(); setPackages([line.fact_quantity ?? "", ""]); }}>Разукомплектовать на пакеты</button>}
     {unpackable && packages.length > 0 && <button type="button" className="secondary" disabled={disabled} onClick={() => setPackages([])}>Не делить на пакеты</button>}
@@ -826,8 +857,8 @@ function ReceivingCard({
             <h3 className="rcv-sec">Что пришло</h3>
             <div className="rcv-fields">
               {!batchMode && <>
-                <QuantityField caption={`Количество по УПД, ${line.unit}`} value={documentText} fallback={line.document_quantity || line.ordered_quantity} disabled={disabled} note={documentNote || (documentDiffers ? `в заказе ${formatNumber(line.ordered_quantity)} ${line.unit}` : "совпадает с заказом")} warn={!documentNote && documentDiffers} onChange={setDocumentQty} />
-                <QuantityField caption={`Факт, ${line.unit}`} value={factText} fallback={line.fact_quantity || documentQty} disabled={disabled} note={factNote || amounts || "сосчитано"} warn={!factNote && Boolean(amounts)} onChange={setFact} />
+                <QuantityField caption={`Количество по УПД, ${line.unit}`} value={documentText} fallback={line.document_quantity || line.ordered_quantity} disabled={disabled} note={documentNote || (documentDiffers ? `в заказе ${formatNumber(line.ordered_quantity)} ${line.unit}` : "совпадает с заказом")} warn={!documentNote && documentDiffers} bad={documentNote === wrong} onChange={setDocumentQty} />
+                <QuantityField caption={`Факт, ${line.unit}`} value={factText} fallback={line.fact_quantity || documentQty} disabled={disabled} note={factNote || (counted ? `${counted.word} ${counted.amount}` : "сосчитано")} bad={factNote === wrong || (!factNote && Boolean(counted))} onChange={setFact} />
                 <GrnFields value={grnInput} locked={Boolean(line.grn)} disabled={disabled} quality onChange={(value) => { touch(); setGrnInput(value); }} />
                 <label>Срок годности<input type="date" value={expiry} onChange={(event) => setExpiry(event.target.value)} /></label>
                 <label>Партия поставщика<input value={series} onChange={(event) => setSeries(event.target.value)} /></label>
@@ -846,7 +877,7 @@ function ReceivingCard({
                       <td>{index + 1}</td>
                       <td><PrefilledQuantity label={`Партия ${index + 1}: по УПД`} value={batch.document_quantity} fallback={batch.fact_quantity} disabled={disabled} onChange={(value) => editBatch(index, { document_quantity: value })} /></td>
                       <td><PrefilledQuantity label={`Партия ${index + 1}: факт`} value={batch.fact_quantity} fallback={batch.document_quantity} disabled={disabled} onChange={(value) => editBatch(index, { fact_quantity: value })} /></td>
-                      {brak && <td><input aria-label={`Партия ${index + 1}: кол-во брака`} type="number" min="0.000001" max={batch.fact_quantity || batch.document_quantity || undefined} step="any" required value={batch.defect_quantity} onChange={(event) => editBatch(index, { defect_quantity: event.target.value })} /></td>}
+                      {brak && <td><input aria-label={`Партия ${index + 1}: кол-во брака`} type="number" min="0.000001" max={[batch.fact_quantity, batch.document_quantity].find(isQuantity)} step="any" required value={batch.defect_quantity} onChange={(event) => editBatch(index, { defect_quantity: event.target.value })} /></td>}
                       <td><input aria-label={`Партия ${index + 1}: партия поставщика`} value={batch.series} onChange={(event) => editBatch(index, { series: event.target.value })} /></td>
                       <td><input aria-label={`Партия ${index + 1}: срок годности`} type="date" value={batch.expiry_date} onChange={(event) => editBatch(index, { expiry_date: event.target.value })} /></td>
                       <td><input aria-label={`Партия ${index + 1}: дата изготовления`} type="date" value={batch.manufacture_date} onChange={(event) => editBatch(index, { manufacture_date: event.target.value })} /></td>
@@ -866,7 +897,7 @@ function ReceivingCard({
             <h3 className="rcv-sec">Несоответствия и решение</h3>
             <div className="rcv-fields">
               <fieldset className="rcv-checks w2" aria-label="Несоответствия ручной проверки">{MANUAL_CHECKS.map((item) => <label key={item}><input type="checkbox" checked={manual.includes(item)} onChange={(event) => toggleManual(item, event.target.checked)} />{item}</label>)}</fieldset>
-              {brak && !batchMode && <label title={`Сколько из фактического количества брак — не больше ${fact} ${line.unit}. Принятое количество и склад не меняются.`}>Кол-во брака, {line.unit}<input type="number" min="0.000001" max={fact} step="any" required value={defect} onChange={(event) => setDefect(event.target.value)} /></label>}
+              {brak && !batchMode && <label title={`Сколько из фактического количества брак — не больше ${fact} ${line.unit}. Принятое количество и склад не меняются.`}>Кол-во брака, {line.unit}<input type="number" min="0.000001" max={isQuantity(fact) ? fact : undefined} step="any" required value={defect} onChange={(event) => setDefect(event.target.value)} /></label>}
               <label>Решение<select value={disposition} onChange={(event) => setDisposition(event.target.value)}><option value="">Ещё не принято</option><option>Изолятор</option><option>Использование по разрешению</option><option>Возврат поставщику</option></select></label>
               <label className={brak && !batchMode ? "w2" : undefined}>Описание несоответствия<AutoTextarea value={description} onChange={setDescription} /></label>
               <label className="w2">Примечание<AutoTextarea value={note} onChange={setNote} /></label>

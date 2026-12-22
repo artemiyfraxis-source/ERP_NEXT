@@ -7,15 +7,16 @@
 .rcv-expected-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rcv-expected-when { color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rcv-expected-acts { display: inline-flex; gap: 8px; }
-@media (min-width: 1800px) { .rcv-expected ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 40px; } }
+@media (min-width: 2200px) { .rcv-expected ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 40px; } }
 @media (max-width: 720px) { .rcv-expected li { grid-template-columns: minmax(0, 1fr); padding: 8px 0; } .rcv-expected-text { white-space: normal; } }
+.rcv-stale { opacity: .55; }
 .rcv-placed { margin: 8px 0 0; font-size: 13px; color: var(--tone-ok); }
 
 /* Окно: шапка и действия на месте, прокручивается середина. */
 .page-window > .panel.rcv-win { display: flex; flex-direction: column; max-height: var(--pw-max-h); padding: 0; border: 0; }
 .rcv-win > form, form.rcv-win { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 .rcv-head { display: flex; flex: none; align-items: center; gap: 4px 12px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
-.rcv-head h2 { margin: 0; padding: 0; font-size: 16px; font-weight: 600; }
+.rcv-head h2 { flex: none; max-width: 70%; margin: 0; padding: 0; font-size: 16px; font-weight: 600; }
 .rcv-head .status-chip { flex: none; }
 .rcv-sub { min-width: 0; color: var(--muted-foreground); font-size: 13px; font-weight: 400; }
 .rcv-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 18px; }
@@ -26,7 +27,7 @@
 .rcv-foot-note b { color: var(--foreground); font-variant-numeric: tabular-nums; }
 .rcv-warn { color: var(--tone-warn); }
 .rcv-bad { color: var(--tone-danger); }
-.rcv-foot-note .rcv-warn b { color: inherit; }
+.rcv-foot-note :is(.rcv-warn, .rcv-bad) b { color: inherit; }
 .rcv-sec { margin: 0 0 8px; padding: 0; font-size: 14px; font-weight: 600; }
 .rcv-sec:not(:first-child) { margin-top: 16px; }
 
@@ -57,15 +58,23 @@
 .rcv-table input.place { width: 76px; }
 .rcv-table :is(input, select, button) { scroll-margin: 40px 0 8px; }
 .rcv-table td.cat { white-space: nowrap; }
-.rcv-table td.cat select { width: 150px; vertical-align: middle; }
+.rcv-table td.cat select { width: 172px; vertical-align: middle; }
+.rcv-table td.cat select.unset { color: var(--muted-foreground); }
+.rcv-common select.start { border-color: var(--tone-warn); background: var(--warn-soft); }
 .rcv-more { min-width: 28px; height: 28px; margin-left: 4px; padding: 0 6px; vertical-align: middle; }
 .rcv-table td.mark { min-width: 112px; color: var(--muted-foreground); font-size: 12px; }
-.rcv-table td.mark.rcv-warn { color: var(--tone-warn); font-weight: 600; }
+.rcv-table td.mark > span, .rcv-table td.mark.rcv-bad { font-weight: 600; }
+.rcv-table td.mark.rcv-bad { color: var(--tone-danger); }
+.rcv-table th.rcv-legend { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
 .rcv-table td.deviation select { width: 120px; }
 .rcv-table td.deviation input[type="date"] { width: 120px; margin-top: 4px; }
 .rcv-defect { display: flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 12px; font-weight: 400; white-space: nowrap; }
 .rcv-table td.deviation .rcv-defect input { width: 64px; text-align: right; }
-.rcv-table [aria-invalid="true"], .rcv-common [aria-invalid="true"] { border-color: var(--tone-danger); color: var(--tone-danger); }
+.rcv-table [aria-invalid="true"], .rcv-common [aria-invalid="true"], .rcv-batches [aria-invalid="true"], .rcv-qty-field [aria-invalid="true"], .rcv-row-place [aria-invalid="true"] { border-color: var(--tone-danger); color: var(--tone-danger); }
+@media (min-width: 721px) {
+  .rcv-table td.supplier { white-space: nowrap; }
+  .rcv-table tbody tr:not(.bad, .upd-row-free):is(:hover, :focus-within) > td { background: color-mix(in srgb, var(--primary) 7%, transparent); }
+}
 .rcv-table tr.off td:not(.pick) { opacity: .5; }
 .rcv-table tr.hit > td { background: color-mix(in srgb, var(--primary) 8%, transparent); }
 .rcv-table tr.bad > td { background: var(--danger-soft); }
@@ -74,6 +83,16 @@
 .rcv-table .upd-found small { display: block; max-width: 200px; white-space: normal; }
 .rcv-table tr.upd-row-free td { background: var(--warn-soft); }
 .rcv-short { display: block; color: var(--tone-warn); font-size: 12px; font-weight: 400; }
+/* Широкий экран: наименование — по своему тексту, свободная ширина — справа от последней колонки (как в реестрах):
+   числа стоят рядом с названием, глаз не теряет строку. Уже — окно и так по содержимому. */
+.rcv-table .fill { display: none; }
+@media (min-width: 1800px) {
+  .rcv-table .fill { display: table-cell; width: 99%; padding: 0; }
+  .rcv-table:not(.plain) td.name { width: 1%; }
+  .rcv-table:not(.plain) td.name > span { display: block; width: max-content; max-width: 620px; }
+  .rcv-table td.mark { min-width: 172px; }
+  .rcv-table td.cat select { width: 204px; }
+}
 @media (max-width: 1500px) { .rcv-table.with-upd td.cat select { width: 108px; } .rcv-table.with-upd td.deviation select { width: 96px; } .rcv-table.with-upd td.name { min-width: 130px; } }
 @media (min-width: 721px) and (max-width: 1100px) {
   .rcv-table :is(td, th) { padding-left: 4px; padding-right: 4px; }
@@ -97,7 +116,7 @@
 .rcv-qty-field { display: grid; gap: 6px; }
 .rcv-label { color: var(--muted-foreground); font-size: 12.5px; font-weight: 600; }
 .rcv-note { font-size: 12px; }
-.rcv-note:not(.rcv-warn) { color: var(--muted-foreground); }
+.rcv-note:not(.rcv-warn, .rcv-bad) { color: var(--muted-foreground); }
 .rcv-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; min-height: var(--control-h); margin: 0; padding: 0; border: 0; }
 .rcv-checks legend { float: left; margin-right: 8px; padding: 0; color: var(--muted-foreground); font-size: 13px; }
 .rcv-checks label { display: inline-flex; align-items: center; gap: 8px; color: var(--foreground); font-size: 13px; font-weight: 400; }
@@ -131,7 +150,7 @@
 /* Телефон: позиция — карточка «подпись: поле», без листания вбок. */
 @media (max-width: 720px) {
   .rcv-head { flex-wrap: wrap; padding: 8px 12px; }
-  .rcv-head > h2 { flex: 1 1 60%; }
+  .rcv-head > h2 { flex: 1 1 60%; max-width: none; }
   .rcv-head > .td-x { order: 1; }
   .rcv-head > .rcv-sub, .rcv-head > .status-chip { order: 2; }
   .rcv-body { padding: 12px; }

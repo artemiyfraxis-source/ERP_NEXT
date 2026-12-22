@@ -7,7 +7,7 @@ import {
 } from "./api";
 import { NBSP, formatDate, formatNumber } from "./format";
 import { useUnsavedGuard } from "./EditSection";
-import { LineQuality, PrefilledQuantity, ReceivingFrame, quantityDiff } from "./ReceivingDeliveryFields";
+import { LineQuality, PrefilledQuantity, ReceivingFrame, isQuantity, quantityDiff } from "./ReceivingDeliveryFields";
 import { StatusChip } from "./StatusChip";
 import { ReceiptLabels, type ReceiptLot } from "./LabelPrint";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
@@ -150,7 +150,8 @@ export function proposalGroup(proposal: UpdProposal): ExpectedGroup {
 interface DeliveryRow extends GrnInput {
   line: ReceivingLine;
   ticked: boolean;
-  /** «По УПД» и «Факт», как ввёл кладовщик; "" — не трогал: действует подставленное число (`documentOf`, `factOf`). */
+  /** «По УПД» и «Факт», как ввёл кладовщик; "" — не трогал: действует подставленное число (`documentOf`,
+   *  `factOf`); `NO_QUANTITY` — стёр или ввёл не число: строку не провести. */
   document: string;
   fact: string;
   place: string;
@@ -167,21 +168,36 @@ interface DeliveryRow extends GrnInput {
  *  иначе по УПД. На экране они всегда числами и числами же уходят. */
 const documentOf = (row: DeliveryRow) => row.document.trim() || row.line.ordered_quantity;
 const factOf = (row: DeliveryRow) => row.fact.trim() || documentOf(row);
+const noQuantity = (row: Pick<DeliveryRow, "line" | "document" | "fact">) => !isQuantity(documentOf(row as DeliveryRow)) || !isQuantity(factOf(row as DeliveryRow));
+
+/** Расхождение словом, знаком и цветом. УПД против заказа («недовоз», «сверх заказа») — жёлтым, пересчитанное против УПД
+ *  («недостача», «излишек») — красным; знак — в какую сторону. Те же слова — в строке под таблицей и во входном контроле. */
+export interface CheckPart { word: string; amount: string; tone: "warn" | "bad"; after?: string }
+export const CHECK_LEGEND = "Жёлтым — УПД против заказа: недовоз (−), сверх заказа (+). Красным — факт против УПД: недостача (−), излишек (+). "
+  + "Серым — расхождения нет: число подставлено («как в заказе», «как в УПД») или введено («сосчитано»). Брак — в «Отклонении».";
 
 /** «Сверка» строки: чем количества расходятся с заказом и УПД, а без расхождения — откуда взялся факт. */
 export function deliveryCheck(row: Pick<DeliveryRow, "line" | "document" | "fact">) {
   const [document, fact] = [documentOf(row as DeliveryRow), factOf(row as DeliveryRow)];
-  const short = quantityDiff(row.line.ordered_quantity, document) ?? 0;
-  const missing = quantityDiff(document, fact) ?? 0;
-  const amount = (value: number) => `${formatNumber(Math.abs(value))}${NBSP}${row.line.unit}`;
-  const parts = [
-    short > 0 ? `недовоз ${amount(short)} → дозавоз` : short < 0 ? `сверх заказа ${amount(short)}` : "",
-    missing > 0 ? `недостача ${amount(missing)}` : missing < 0 ? `излишек ${amount(missing)}` : "",
-  ].filter(Boolean);
+  const ordered = quantityDiff(document, row.line.ordered_quantity) ?? 0;
+  const counted = quantityDiff(fact, document) ?? 0;
+  const amount = (value: number) => `${value < 0 ? "−" : "+"}${formatNumber(Math.abs(value))}${NBSP}${row.line.unit}`;
+  const parts: CheckPart[] = [];
+  if (noQuantity(row)) return { parts, source: "none" as const, note: "укажите количество" };
+  if (ordered) parts.push({ word: ordered < 0 ? "недовоз" : "сверх заказа", amount: amount(ordered), tone: "warn", ...(ordered < 0 ? { after: "→ дозавоз" } : {}) });
+  if (counted) parts.push({ word: counted < 0 ? "недостача" : "излишек", amount: amount(counted), tone: "bad" });
   const source = row.fact.trim() ? "counted" as const : row.document.trim() ? "document" as const : "order" as const;
-  return { differs: parts.length > 0, source,
-    text: parts.join(" · ") || { counted: "сосчитано", document: "как в УПД", order: "как в заказе" }[source] };
+  return { parts, source, note: { counted: "сосчитано", document: "как в УПД", order: "как в заказе" }[source] };
 }
+
+/** Расхождения строки: каждое своим цветом. */
+export function CheckParts({ parts }: { parts: CheckPart[] }) {
+  return <>{parts.map((part, index) => <Fragment key={part.word}>{index > 0 && " · "}
+    <span className={part.tone === "bad" ? "rcv-bad" : "rcv-warn"}>{[part.word, part.amount, part.after].filter(Boolean).join(" ")}</span></Fragment>)}</>;
+}
+
+/** Слова итога под таблицей: «недовоз у 1 · недостача у 1» — ровно те, что стоят в строках. */
+const CHECK_WORDS = [["недовоз", "warn"], ["сверх заказа", "warn"], ["недостача", "bad"], ["излишек", "bad"]] as const;
 
 const DEVIATIONS: { value: DeliveryDeviation; label: string }[] = [
   { value: "none", label: "—" },
@@ -269,6 +285,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
     setOpened((current) => { const next = new Set(current); if (!next.delete(key)) next.add(key); return next; });
   }
 
+  const unknown = chosen.filter(noQuantity);
   const uncategorised = chosen.filter((row) => !grnOf(row, common).grn_category);
   const show = (selector: string) => {
     const field = form.current?.querySelector<HTMLElement>(selector);
@@ -278,7 +295,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || done || !chosen.length) return;
+    if (busy || done || !chosen.length || unknown.length) return;
     setTried(true);
     setBadLine("");
     if (uncategorised.length) {
@@ -341,21 +358,28 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
   const invoice = recognised?.invoice_number ? `счёт ${recognised.invoice_number}${recognised.invoice_date ? ` от ${formatDate(recognised.invoice_date)}` : ""}` : "";
   const checks = chosen.map(deliveryCheck);
   const count = (test: (check: ReturnType<typeof deliveryCheck>) => boolean) => checks.filter(test).length;
-  const [asOrdered, asDocument, differs] = [count((item) => item.source === "order"), count((item) => item.source === "document"), count((item) => item.differs)];
-  const deviating = chosen.filter((row) => row.deviation !== "none").length;
+  const [asOrdered, asDocument] = [count((item) => item.source === "order"), count((item) => item.source === "document")];
   const foot = !done && <>
     <p className="rcv-foot-note" id="rcv-delivery-note">
       {[
+        unknown.length > 0 && <span key="quantity" className="rcv-bad">не указано количество у <b>{unknown.length}</b></span>,
+        uncategorised.length > 0 && <span key="category" className="rcv-warn">не задана категория у <b>{uncategorised.length}</b></span>,
         asOrdered > 0 && <span key="order">факт как в заказе у <b>{asOrdered}</b></span>,
         asDocument > 0 && <span key="document">факт как в УПД у <b>{asDocument}</b></span>,
-        differs > 0 && <span key="differs" className="rcv-warn">расхождение у <b>{differs}</b></span>,
-        deviating > 0 && <span key="deviation" className="rcv-warn">отклонение у <b>{deviating}</b></span>,
+        ...CHECK_WORDS.map(([word, tone]) => {
+          const lines = count((item) => item.parts.some((part) => part.word === word));
+          return lines > 0 && <span key={word} className={tone === "bad" ? "rcv-bad" : "rcv-warn"}>{word} у <b>{lines}</b></span>;
+        }),
+        ...DEVIATIONS.filter((item) => item.value !== "none").map((item) => {
+          const lines = chosen.filter((row) => row.deviation === item.value).length;
+          return lines > 0 && <span key={item.value}>{item.label.toLocaleLowerCase("ru")} у <b>{lines}</b></span>;
+        }),
       ].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part])}
     </p>
     <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={onClose}>Отмена</button>
-    <button type="submit" className="primary" aria-describedby="rcv-delivery-note" disabled={busy || !chosen.length}>{busy ? "Проводим…" : `Принять ${chosen.length} поз.`}</button>
+    <button type="submit" className="primary" aria-describedby="rcv-delivery-note" disabled={busy || !chosen.length || unknown.length > 0}>{busy ? "Проводим…" : `Принять ${chosen.length} поз.`}</button>
   </>;
-  const columns = 10 + (upd ? 1 : 0) + (done ? 1 : 0);
+  const columns = 11 + (upd ? 1 : 0) + (done ? 1 : 0);
   return (
     <form ref={form} className="panel rcv-win" onSubmit={(event) => void submit(event)}>
       <ReceivingFrame title={`Поставка: ${group.supplier}${group.showWarehouse ? ` (${group.warehouse})` : ""}`} close={onClose} foot={foot || undefined} error={error}
@@ -378,7 +402,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
             : <DocumentField lineId={group.lines[0].id} kind="upd" label="Документ УПД" value={url} disabled={lockedForm} onChange={(value) => { setEdited(true); setUrl(value); }} />}
           <label>УПД №<input value={number} placeholder={upd ? undefined : "можно позже, по ЭДО"} disabled={lockedForm} onChange={(event) => { setEdited(true); setNumber(event.target.value); }} /></label>
           <label>Дата УПД<input type="date" value={date} disabled={lockedForm} onChange={(event) => { setEdited(true); setDate(event.target.value); }} /></label>
-          <label>Категория для всех<select data-common-category="" aria-label="Категория для всех" value={common.grn_category ?? ""} disabled={lockedForm} aria-invalid={tried && uncategorised.length > 1 && !common.grn_category ? true : undefined}
+          <label>Категория для всех<select data-common-category="" className={!tried && !common.grn_category && uncategorised.length > 0 ? "start" : undefined} aria-label="Категория для всех" value={common.grn_category ?? ""} disabled={lockedForm} aria-invalid={tried && uncategorised.length > 1 && !common.grn_category ? true : undefined}
             onChange={(event) => editCommon({ grn_category: (event.target.value || null) as GrnInput["grn_category"], grn_context: {}, expiry_required: common.expiry_required })}>
             <option value="">Выберите категорию ГРН</option><CategoryOptions />
           </select></label>
@@ -388,7 +412,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
         {!done && <PlaceHint {...placeHint} place={commonPlace} onPick={(value) => { setEdited(true); setCommonPlace(value); }} />}
         {!done && needsFields(common.grn_category) && <div className="rcv-common-grn" role="group" aria-label="Поля категории для всех"><GrnFields hideCategory value={common} disabled={busy} onChange={editCommon} /></div>}
         <table className={upd ? "rcv-table with-upd" : "rcv-table"}>
-          <thead><tr><th /><th>Наименование</th><th>Заказ</th><th className="num">Ждём</th>{upd && <th>Нашли</th>}<th className="num">По УПД</th><th className="num">Факт</th><th>Сверка</th><th>Категория</th><th>Место</th><th>Отклонение</th>{done && <th>ГРН</th>}</tr></thead>
+          <thead><tr><th /><th>Наименование</th><th>Заказ</th><th className="num">Ждём</th>{upd && <th>Нашли</th>}<th className="num">По УПД</th><th className="num">Факт</th><th title={CHECK_LEGEND} className="rcv-legend">Сверка</th><th>Категория</th><th>Место</th><th>Отклонение</th>{done && <th>ГРН</th>}<th className="fill" aria-hidden="true" /></tr></thead>
           <tbody>
             {(done ? chosen : rows).map((row) => {
               const title = itemTitle(row.line);
@@ -404,7 +428,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                 <Fragment key={id}>
                   <tr className={[row.ticked ? "" : "off", id === highlight ? "hit" : "", id === badLine ? "bad" : ""].filter(Boolean).join(" ") || undefined}>
                     <td className="pick"><input type="checkbox" aria-label={`Пришло: ${title}`} checked={row.ticked} disabled={lockedForm} onChange={(event) => edit(id, { ticked: event.target.checked })} /></td>
-                    <td className="name">{title}</td>
+                    <td className="name"><span>{title}</span></td>
                     <td className="nowrap" data-label="Заказ">{row.line.order_number ?? ""}</td>
                     <td className="num" data-label="Ждём">{formatNumber(row.line.ordered_quantity)} {row.line.unit}</td>
                     {upd && <td className="upd-found" data-label="Нашли">
@@ -423,12 +447,12 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                         ? <PrefilledQuantity label={`Факт: ${title}`} describedBy={`check-${id}`} value={row.fact} fallback={documentOf(row)} disabled={locked} onChange={(fact) => edit(id, { fact })} />
                         : <input type="number" className="qty" aria-label={`Факт: ${title}`} value="" readOnly disabled />}</td>
                     </>}
-                    <td id={`check-${id}`} data-label="Сверка" className={row.ticked && check.differs ? "mark rcv-warn" : "mark"}>{row.ticked ? check.text : "не пришло"}</td>
+                    <td id={`check-${id}`} data-label="Сверка" className={row.ticked && check.source === "none" ? "mark rcv-bad" : "mark"}>{!row.ticked ? "не пришло" : check.parts.length ? <CheckParts parts={check.parts} /> : check.note}</td>
                     {done ? <><td data-label="Категория">{row.ticked ? grn.grn_category : ""}</td><td data-label="Место">{row.ticked ? result?.storage_location || (result?.status === "Принято" ? "не разложено" : "") : ""}</td></> : <>
                       <td className="cat" data-label="Категория">
-                        <select data-category={id} aria-label={`Категория ГРН: ${title}`} aria-invalid={tried && row.ticked && !grn.grn_category ? true : undefined} value={row.grn_category ?? ""} disabled={locked}
+                        <select data-category={id} className={grn.grn_category ? undefined : "unset"} aria-label={`Категория ГРН: ${title}`} title={grn.grn_category ? undefined : "Задайте «Категорию для всех» выше или свою — здесь"} aria-invalid={tried && row.ticked && !grn.grn_category ? true : undefined} value={row.grn_category ?? ""} disabled={locked}
                           onChange={(event) => edit(id, { grn_category: (event.target.value || null) as GrnInput["grn_category"], grn_context: {}, expiry_required: row.expiry_required ?? false })}>
-                          <option value="">{common.grn_category ? `${common.grn_category} · как для всех` : "выберите"}</option><CategoryOptions />
+                          <option value="">{common.grn_category ? `${common.grn_category} · как для всех` : "— задайте выше или здесь"}</option><CategoryOptions />
                         </select>
                         {!needsFields(row.grn_category) && <button type="button" className="secondary small rcv-more" aria-label={`Проект и срок годности: ${title}`} title={grn.grn_category ? "Проект, срок годности" : "Сначала выберите категорию"} aria-expanded={fields} disabled={locked || !grn.grn_category} onClick={() => toggleFields(id)}>⋯</button>}
                       </td>
@@ -438,15 +462,16 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                       <select aria-label={`Отклонение: ${title}`} value={row.deviation} disabled={locked} onChange={(event) => {
                         const deviation = event.target.value as DeliveryDeviation;
                         // Брак — по умолчанию вся строка (факт); приёмщик уменьшает до числа бракованных.
-                        edit(id, deviation === "brak" && !row.deviationQuantity.trim() ? { deviation, deviationQuantity: factOf(row) } : { deviation });
+                        edit(id, deviation === "brak" && !row.deviationQuantity.trim() ? { deviation, deviationQuantity: isQuantity(factOf(row)) ? factOf(row) : "" } : { deviation });
                       }}>
                         {DEVIATIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
                       </select>
-                      {row.deviation === "brak" && <label className="rcv-defect">брак<input type="number" min="0.000001" max={factOf(row)} step="any" required title={`Не больше факта: ${factOf(row)} ${row.line.unit}`} aria-label={`Кол-во брака, ${row.line.unit}: ${title}`} value={row.deviationQuantity} disabled={locked} onChange={(event) => edit(id, { deviationQuantity: event.target.value })} />{row.line.unit}</label>}
+                      {row.deviation === "brak" && <label className="rcv-defect">брак<input type="number" min="0.000001" max={isQuantity(factOf(row)) ? factOf(row) : undefined} step="any" required title={`Не больше факта: ${factOf(row)} ${row.line.unit}`} aria-label={`Кол-во брака, ${row.line.unit}: ${title}`} value={row.deviationQuantity} disabled={locked} onChange={(event) => edit(id, { deviationQuantity: event.target.value })} />{row.line.unit}</label>}
                       {row.deviation === "expired" && <input type="date" required aria-label={`Срок годности: ${title}`} title="Истёкший срок годности" value={row.expiry} disabled={locked} onChange={(event) => edit(id, { expiry: event.target.value })} />}
                       {(row.deviation === "brak" || row.deviation === "peresort" || row.deviation === "expired") && place && row.ticked && <small className="rcv-short">на полку не пойдёт</small>}
                     </>}</td>
-                    {done && <td className="nowrap" data-label="ГРН">{row.ticked ? (result?.grn ? <><strong>{result.grn}</strong> <LineQuality line={result} /></> : <StatusChip status={result?.status} />) : ""}{result && Number(result.backorder_quantity) > 0 && <span className="rcv-short">недовоз {formatNumber(result.backorder_quantity)} {result.unit} → дозавоз</span>}</td>}
+                    {done && <td className="nowrap" data-label="ГРН">{row.ticked ? (result?.grn ? <><strong>{result.grn}</strong> <LineQuality line={result} /></> : <StatusChip status={result?.status} />) : ""}{result && Number(result.backorder_quantity) > 0 && <span className="rcv-short">недовоз −{formatNumber(result.backorder_quantity)} {result.unit} → дозавоз</span>}</td>}
+                    <td className="fill" aria-hidden="true" />
                   </tr>
                   {fields && <tr className="sub"><td colSpan={columns}><div role="group" aria-label={`Поля категории: ${title}`}><GrnFields hideCategory value={grn} disabled={busy} onChange={(next) => edit(id, next)} /></div></td></tr>}
                 </Fragment>
