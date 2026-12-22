@@ -45,7 +45,7 @@ const worn = link(mf2, { set_at: at("14:26"), resource_used: 500, control_due: "
 const stand = (one = [], two = [], unused = [null, null]) => ({ source: "session", ports: [1, 2].map((port) => ({ port, cables: [cables[port - 1]], permanent: [fixed[port - 1]] })), mode: "two_port", version: 5, stored: true,
   carried_over: false, carried_from: null, problem: null, links: [{ port: 1, links: one, unused: unused[0] }, { port: 2, links: two, unused: unused[1] }] });
 /** `port_adapter` порта, как его присылает сервер: `why` — почему с переходом нельзя; `now` — с чем открыт сеанс. */
-const offer = (ports, now = null, why = [null, null], own = fixed) => ports.map((one, index) => ({ ...one, port_adapter: { instrument_id: own[index].number, number: own[index].number,
+const offer = (ports, now = null, why = [null, null], own = fixed) => ports.map((one, index) => ({ ...one, port_adapter: { instrument_id: own[index].number, ...own[index],
   with: { ok: !now && !why[index], reason: now ? "сеанс уже открыт так" : why[index] ?? "" }, without: { ok: !now, reason: now ? "сеанс уже открыт так" : "" }, now } }));
 const skeleton = { source: "card", ports: offer(stand().ports), port_adapter_problem: null };
 /** В работе один переход: сервер ни на одном порту его не рисует и говорит, почему сеанс так не откроется. */
@@ -120,6 +120,7 @@ const scenes = {
   pair: { state: { session: session(), stand: both }, scan: tnc, plan: pairPlan, press: "Выбрать парный переход", then: "Взять в пару ВО.972" },
   "pair-facts": { state: { session: session(), stand: both }, scan: tnc, plan: { ...pairPlan, pair_choices: pairPlan.pair_choices.map((one) => ({ ...one, f_max_ghz: 11, resource_used: 64, resource_limit: 500, control_due: "2027-06-11" })) }, press: "Выбрать парный переход", then: "Взять в пару ВО.972" },
   "pair-plug": { ...ownerBench, steps: ["Выбрать парный переход", "Взять в пару ВО.974"] },
+  "pair-again": { ...ownerBench, plan: (target) => target?.pair_with ? { ...ownerPlans(target), stand: null, refusal: { code: "pair_invalid", message: "ВО.974 — отмечен «Не используется»: в пару его не ставят, выберите другой переход" } } : ownerPlans(target), steps: ["Выбрать парный переход", "Взять в пару ВО.974"] },
   "pair-plug-choice": { ...ownerBench, steps: ["Выбрать парный переход"] },
   "pair-plug-list": { ...ownerBench, steps: ["Выбрать парный переход", "Взять в пару ВО.974", ".vb-keys button.primary"] },
   "pair-plug-built": { ...ownerBench, steps: ["Выбрать парный переход", "Взять в пару ВО.974", ".vb-keys button.primary", "Поставить ВО.915"] },

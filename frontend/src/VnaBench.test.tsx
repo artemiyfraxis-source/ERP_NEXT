@@ -1197,6 +1197,26 @@ it("the owner's pair on a stale plan: «Измерить» is refused with 409 i
   expect(document.querySelectorAll(".clash")).toHaveLength(1);
 });
 
+it.each([
+  ["the chosen partner may not be taken", { refusal: { code: "pair_invalid", message: "ВО.055 — отмечен «Не используется»: в пару его не ставят, выберите другой переход" }, stand: { can_build: null, reason: "", ports: [] } }, "Замер невозможен"],
+  ["nothing in the registry closes its gap with port 2", { stand: { ...OWNER_PAIR.plug.plan.stand, ports: OWNER_PAIR.plug.plan.stand.ports.map((one) => ({ ...one, adapters: [] })) } }, "Нет перехода"],
+])("%s: the only way out is the main key — another partner", async (_case, answer, text) => {
+  const { plug, links, ports } = OWNER_PAIR;
+  const own = { ...si035, instrument_id: plug.target.instrument_id, number: "ВО.311", pair_with: plug.target.pair_with, pair_number: "ВО.055" } as unknown as VnaBenchTarget;
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [] }), stand: { source: "session", ports, stored: true, links: links.before } as never }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [own] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plug.plan, ...answer } as unknown as VnaBenchPlan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  await findObject("ВО.311");
+  await lamp(text);
+  const key = screen.getByRole("button", { name: "Выбрать другой парный переход" });
+  expect(key).toHaveClass("primary");
+  expect(screen.getAllByRole("button", { name: /^Поставить переход на порт 2$/ }).filter((button) => button.classList.contains("primary"))).toHaveLength(0);
+  fireEvent.click(key);
+  expect(within(await screen.findByRole("table", { name: "Подходят в пару" })).getByRole("button", { name: "Взять в пару ВО.042" })).toBeEnabled();
+});
+
 it("«тип разъёма не указан» is an amber line under the scheme, said once; the measurement stays open", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [] }) }));
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
