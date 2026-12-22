@@ -84,7 +84,7 @@ it("uses the stock chooser; hides and reorders headers, cells, widths and frozen
   }
   expect(document.querySelectorAll("th.zg-day-head")).toHaveLength(3);
   expect(cells.at(-1)).toHaveClass("zg-edge");
-  expect(document.querySelector(".zg-col-test_sb button")).toHaveAttribute("aria-checked", "true");
+  expect(document.querySelector(".zg-col-test_sb button")).toHaveTextContent("✓");
   expect(document.querySelector(".zg-col-test_sb")).toHaveClass("zg-manual");
   await act(() => vi.advanceTimersByTimeAsync(SAVE_DELAY));
   const saved = JSON.parse(window.localStorage.getItem(storageKey())!);
@@ -337,7 +337,7 @@ it("tells a picked kit from one in stock and one still awaited; open requests st
   expect(cellOf("kit_arrival")).toHaveTextContent(/^Набран$/);
   expect(cellOf("kit_arrival")).toHaveClass("zg-arrival-picked");
   expect(cellOf("kit_arrival")).toHaveAttribute("title", "Комплект КБ набран — комплектующие уже в наборе");
-  expect(screen.getByRole("checkbox", { name: "Комплект на складе · 708К.4" })).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByRole("button", { name: "Комплект на складе · 708К.4: да" })).toHaveTextContent("✓");
   expect(cellOf("kit_present")).toHaveAttribute("title", expect.stringContaining("Комплект КБ набран"));
 
   // Набран частично (выдан частью, докупка в пути): без ✓, честный текст; приход прошёл — тон просрочки на ячейке.
@@ -348,7 +348,7 @@ it("tells a picked kit from one in stock and one still awaited; open requests st
   expect(cellOf("kit_arrival").getAttribute("title")).toMatch(/^Набран частично · ждём 3\. Комплект КБ набран частично/);
   expect(cellOf("kit_arrival")).toHaveClass("zg-arrival-wait");
   expect(cellOf("kit_arrival")).not.toHaveClass("zg-late-text");
-  expect(screen.getByRole("checkbox", { name: "Комплект на складе · 708К.4" })).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByRole("button", { name: "Комплект на складе · 708К.4: нет" })).toHaveTextContent("—");
   mounted.rerender(<PlanLoadSheet {...props} rows={[partial(true)]} />);
   expect(cellOf("kit_arrival")).toHaveClass("zg-late-text");
   expect(cellOf("kit_arrival")).toHaveAttribute("title",
@@ -362,7 +362,7 @@ it("tells a picked kit from one in stock and one still awaited; open requests st
   mounted.rerender(<PlanLoadSheet {...props} rows={[kitRow("2026-12-29", "нет", { state: "waiting", open: 3, eta: "2026-12-29", overdue: false, picked_kbs: 1, kbs: 2 })]} />);
   expect(cellOf("kit_arrival")).toHaveTextContent("29.12");
   expect(cellOf("kit_arrival")).toHaveAttribute("title", "На складе 4 из 7 поз.; по заявкам ещё ждём 3 поз. — приход 29.12.2026; набрано КБ: 1 из 2");
-  expect(screen.getByRole("checkbox", { name: "Комплект на складе · 708К.4" })).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByRole("button", { name: "Комплект на складе · 708К.4: нет" })).toHaveTextContent("—");
 });
 
 it("reaches the calendar from the keyboard: one Tab stop per row on today, arrows move, Enter opens the day mark (F18)", async () => {
@@ -396,6 +396,7 @@ it("«Статус» holds the stage only while the ТК / КБ columns are show
     ["ТК", "Техкарта выдана: нет (колонка скрыта)", "zg-mark"],
     ["КБ", "Комплект набран: да — вручную (колонка скрыта)", "zg-mark on manual"],
   ]);
+  fireEvent.click(screen.getByRole("button", { name: "Обозначения" }));
   expect(screen.getByRole("list", { name: "Обозначения" })).toHaveTextContent("ТККБнет или вручную");
   second.unmount();
   render(<PlanLoadSheet {...props} rows={[{ ...row, tc_ready: true, kit_picked: true }]} />);
@@ -444,6 +445,7 @@ it("shows the blocker as a sign in its own narrow column, the word and reason in
   expect(screen.queryByRole("dialog", { name: "Блокер проекта 708К.4" })).toBeNull();
   expect(cellOf("blocker")).toHaveAttribute("title", "Блокер ОЖИД КОМПЛ: Нет вилок DB-25 · Мастер · с 01.11.2026");
   expect(cellOf("status").querySelectorAll(".status-chip")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Обозначения" }));
   expect(screen.getByRole("list", { name: "Обозначения" })).toHaveTextContent("■?Кблокер");
   mounted.unmount();
 
@@ -656,4 +658,103 @@ it("«Вернуться» in the unsaved-text question puts the focus back into
   expect(document.activeElement).toBe(field);
   expect(field.selectionStart).toBe("новый текст".length);
   expect(field.selectionEnd).toBe("новый текст".length);
+});
+
+const markEvent = (field: string, value: string, who: string, occurred_at: string) => ({
+  id: `${field}-${occurred_at}`, project: "708К.4", occurred_at, who, kind: "Отметка плана", blocker: "", text: "",
+  deadline: null, item_index: "", field, value,
+});
+const flagRow = (cells: ProductionPlanRow["sheet"], events: ProductionPlanRow["events"] = []): ProductionPlanRow => ({ ...row, sheet: cells, events });
+const choice = () => screen.getByRole("dialog", { name: "Правка: 708К.4" });
+
+it("one click on a mark cell writes nothing: it opens «Да / Нет / Отмена», and only the choice writes (critique P1)", async () => {
+  const onMark = vi.fn(async () => {});
+  render(<PlanLoadSheet {...props} onMark={onMark} rows={[flagRow({ zkp: { value: "нет", auto: "нет", manual: false } })]} />);
+  await settle();
+  const flag = () => screen.getByRole("button", { name: "Закуплено · 708К.4: нет" });
+  fireEvent.click(flag());
+  expect(onMark).not.toHaveBeenCalled();
+  expect(choice()).toHaveTextContent("Сейчас нет — расчёт ERP");
+  expect(within(choice()).getByRole("button", { name: "Нет" })).toBeDisabled();
+  expect(within(choice()).queryByRole("button", { name: "Убрать отметку" })).toBeNull();
+  // Фокус — на «Отмена»: повторное нажатие ничего не пишет.
+  expect(within(choice()).getByRole("button", { name: "Отмена" })).toHaveFocus();
+  fireEvent.click(within(choice()).getByRole("button", { name: "Отмена" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(onMark).not.toHaveBeenCalled();
+  expect(flag()).toHaveFocus();
+  // Щелчок мимо и Esc — тоже без записи.
+  fireEvent.click(flag());
+  fireEvent.click(document.querySelector(".zg-scrim")!);
+  fireEvent.click(flag());
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(onMark).not.toHaveBeenCalled();
+
+  fireEvent.click(flag());
+  fireEvent.click(within(choice()).getByRole("button", { name: "Да" }));
+  await settle();
+  expect(onMark).toHaveBeenCalledTimes(1);
+  expect(onMark).toHaveBeenCalledWith({ project: "708К.4", field: "zkp", value: "да", text: "" }, true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("a manual mark says who and when and «Убрать отметку» restores the ERP fact (critique P1)", async () => {
+  const onMark = vi.fn(async () => {});
+  const events = [markEvent("kit_present", "да", "Петров П.", "2026-11-01T14:30:00+03:00"), markEvent("kit_present", "авто", "Сидоров С.", "2026-10-01T10:00:00+03:00")];
+  render(<PlanLoadSheet {...props} onMark={onMark} rows={[flagRow({ kit_present: { value: "да", auto: "нет", manual: true } }, events)]} />);
+  await settle();
+  expect(cellOf("kit_present").title).toMatch(/^Отмечено вручную — Петров П\., .*01\.11.*Расчёт ERP: нет$/);
+  fireEvent.click(screen.getByRole("button", { name: "Комплект на складе · 708К.4: да" }));
+  expect(choice()).toHaveTextContent("Сейчас да — отмечено вручную");
+  expect(choice()).toHaveTextContent("Петров П.");
+  expect(choice()).toHaveTextContent("расчёт ERP: нет");
+  fireEvent.click(within(choice()).getByRole("button", { name: "Убрать отметку" }));
+  await settle();
+  expect(onMark).toHaveBeenCalledWith({ project: "708К.4", field: "kit_present", value: "авто", text: "" }, true);
+});
+
+it("a cell filled by the ERP says so; a column the ERP does not compute says that; an old mark without its record still reads (critique P1)", async () => {
+  const cells = { in_plan: { value: "да", auto: "да", manual: false }, kit_checked: { value: "нет", auto: "нет", manual: false }, test_sb: { value: "да", auto: "нет", manual: true } };
+  // Ответ без `events` (старый сервер или кэш) — отметка читается, автор не выдуман.
+  render(<PlanLoadSheet {...props} rows={[flagRow(cells, undefined as unknown as ProductionPlanRow["events"])]} />);
+  await settle();
+  expect(cellOf("in_plan").title).toBe("В плане — на проект назначены операции. Расчёт ERP: да");
+  expect(cellOf("kit_checked").title).toBe("Комплект проверен — только ручная отметка, ERP это не считает");
+  expect(cellOf("test_sb").title).toBe("Отмечено вручную. ERP это не считает");
+  fireEvent.click(screen.getByRole("button", { name: "Тестовая сборка · 708К.4: да" }));
+  expect(choice()).toHaveTextContent("Кто и когда — в истории проекта");
+  expect(choice()).not.toHaveTextContent("расчёт ERP: нет");
+});
+
+it("without the right to edit a mark cell opens nothing (critique P1)", async () => {
+  render(<PlanLoadSheet {...props} canEdit={false} />);
+  await settle();
+  const flag = screen.getByRole("button", { name: "Тестовая сборка · 708К.4: да" });
+  expect(flag).toBeDisabled();
+  fireEvent.click(flag);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("the choice near the bottom edge opens above its cell, never over it (critique P1)", async () => {
+  render(<PlanLoadSheet {...props} />);
+  await settle();
+  const flag = screen.getByRole("button", { name: "Тестовая сборка · 708К.4: да" });
+  flag.getBoundingClientRect = () => ({ top: window.innerHeight - 40, bottom: window.innerHeight - 12, left: 20, right: 80, width: 60, height: 28, x: 20, y: 0, toJSON: () => ({}) });
+  fireEvent.click(flag);
+  expect(choice().style.bottom).toBe("42px");
+  expect(choice().style.top).toBe("");
+});
+
+it("keeps the legend behind «?»: closed at first, opens on press, Esc closes it and returns focus (critique P8)", async () => {
+  render(<PlanLoadSheet {...props} />);
+  await settle();
+  expect(screen.queryByRole("list", { name: "Обозначения" })).toBeNull();
+  const help = screen.getByRole("button", { name: "Обозначения" });
+  fireEvent.click(help);
+  expect(help).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("list", { name: "Обозначения" })).toHaveTextContent("срок до дедлайна");
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("list", { name: "Обозначения" })).toBeNull();
+  expect(help).toHaveFocus();
 });

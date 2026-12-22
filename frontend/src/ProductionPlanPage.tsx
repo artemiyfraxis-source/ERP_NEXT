@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  failureText,
   productionApi,
   productionPlanApi,
   type Principal,
@@ -14,6 +15,7 @@ import { canAct, canSee, openPlace } from "./navigation";
 import { MachineLoadGrid } from "./MachineLoad";
 import { PeopleLoadGrid } from "./PeopleLoad";
 import { PlanBaseline } from "./PlanBaseline";
+import { LoadFailure, LoadSkeleton } from "./PlanLoadStates";
 import { EMPTY, formatDate, formatDayMonth } from "./format";
 import { PageWindow } from "./PageWindow";
 import { DowntimeReport } from "./DowntimeReport";
@@ -41,7 +43,10 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
   const [operators, setOperators] = useState<ProductionOperator[]>([]);
   const [loadError, setLoadError] = useState("");
   const [week, setWeek] = useState(0);
-    const [loaded, setLoaded] = useState(false);
+  // `loaded` — план хоть раз получен: без него лист не рисуется и «проектов нет» не говорит (критика 22.12, P2).
+  const [loaded, setLoaded] = useState(false);
+  const [planFailure, setPlanFailure] = useState("");
+  const [peopleLoaded, setPeopleLoaded] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showDowntime, setShowDowntime] = useState(false);
@@ -49,25 +54,35 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
 
   async function reload() {
     setError("");
+    setPlanFailure("");
     try {
-      const result = await productionPlanApi.load();
-      setData(result);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Производственный план не загружен");
-    } finally {
+      setData(await productionPlanApi.load());
       setLoaded(true);
+    } catch (reason) {
+      setPlanFailure(failureText(reason, "Производственный план не загружен"));
     }
   }
 
-  useEffect(() => {
-    void reload();
+  function loadCalendar() {
     // Календарь только затеняет шкалу и даёт отсутствия: без него план работает.
     productionApi.calendar().then((result) => { setHolidays(result.holidays ?? []); setAbsences(result.absences ?? []); setShift(result.shift); }).catch(() => setHolidays([]));
+  }
+
+  function loadPeople() {
+    setLoadError("");
     // Загрузка по людям — из заданий «Ресурсного планирования»; без доступа к ним блок говорит об этом.
     Promise.all([productionApi.list(), productionApi.operators()])
-      .then(([taskResult, operatorResult]) => { setTasks(taskResult.tasks ?? []); setOperators(operatorResult.operators ?? []); })
-      .catch((reason) => setLoadError(reason instanceof Error ? reason.message : "Задания не загружены"));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+      .then(([taskResult, operatorResult]) => { setTasks(taskResult.tasks ?? []); setOperators(operatorResult.operators ?? []); setPeopleLoaded(true); })
+      .catch((reason) => setLoadError(failureText(reason, "Задания не загружены")));
+  }
+
+  function loadAll() {
+    void reload();
+    loadCalendar();
+    loadPeople();
+  }
+
+  useEffect(loadAll, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const sheetSpan = useMemo(() => {
     // Календарь листа: сегодня −7 … +60 дней; сервер присылает границы, без них считаем сами.
@@ -128,7 +143,8 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     <section className="panel plan-projects zg-panel" aria-label="Загрузка цеха">
       <div className="plan-section-head"><h2>Загрузка цеха</h2>
         <span className="zg-span" title={`Период листа ${shortDate(sheetSpan.from)} – ${shortDate(sheetSpan.to)}`}><b>{periodWords(sheetSpan.from, sheetSpan.to)}</b> · сегодня {WEEKDAYS[new Date(`${sheetSpan.today}T00:00:00`).getDay()]} {formatDayMonth(sheetSpan.today)}</span></div>
-      {!loaded ? <div className="empty">Загрузка…</div>
+      {planFailure && <LoadFailure text={loaded ? `${planFailure}. Показаны прежние данные.` : planFailure} onRetry={loadAll} />}
+      {!loaded ? !planFailure && <LoadSkeleton rows={6} />
         : <PlanLoadSheet userId={principal.user.id} rows={data.rows} from={sheetSpan.from} to={sheetSpan.to} today={sheetSpan.today} holidays={holidays} stages={data.stages}
           suppliedValues={data.supplied_values ?? ["НЕТ", "ДА", "Ч/Т"]}
           arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} canCloseProjects={canAct(principal, "projects")} busy={busy}
@@ -144,20 +160,21 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
         {unassigned.operations > 0 && <span className="plan-tag soon">Без исполнителя: {unassigned.operations} опер. в {unassigned.tasks} зад. — назначить в «Ресурсном планировании»</span>}
       </div>
       {loadError
-        ? <div className="empty">Загрузка людей недоступна: {loadError}</div>
+        ? <LoadFailure text={`Загрузка людей недоступна: ${loadError}`} onRetry={loadPeople} />
+        : !peopleLoaded ? <LoadSkeleton />
         : <PeopleLoadGrid operators={operators} tasks={tasks} absences={absences} holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} />}
     </section>
 
     <section className="panel plan-load" aria-label="Загрузка станков">
       <div className="plan-section-head"><h2>Загрузка станков</h2></div>
       {loadError
-        ? <div className="empty">Загрузка станков недоступна: {loadError}</div>
+        ? <LoadFailure text={`Загрузка станков недоступна: ${loadError}`} onRetry={loadPeople} />
         : <MachineLoadGrid holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} refreshKey={planVersion} />}
     </section>
 
     {canSee(principal, "production") && <section className="panel plan-load" aria-label="Загрузка в нормочасах">
       <div className="plan-section-head"><h2>Загрузка в нормочасах</h2></div>
-      <ShopWorkloadView />
+      <ShopWorkloadView openProject={openProjectCard} />
     </section>}
 
     {canSee(principal, "production") && <ProductionNormFact machines={canSee(principal, "production") || canSee(principal, "myops")} />}
