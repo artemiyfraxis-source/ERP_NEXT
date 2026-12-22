@@ -55,6 +55,7 @@ from tests.workflows.test_vna_bench_api import (  # noqa: F401 — helpers and f
     post,
     session_path,
     state,
+    straight,
     touchstone,
 )
 from tests.workflows.test_vna_bench_api_more import (_adapter_assembly, _kb_session, _port_adapters, _second_adapter,
@@ -185,6 +186,8 @@ EXPECTED = {
         "СИ.050 и СИ.053 не свинчиваются: у обоих BNC вилка — нужны вилка и розетка одной серии"),
     "pair.item_as_fixture": ("pair_invalid", "СИ.050 входит в пару — оснасткой его не указывают"),
     "pair.itself": ("pair_invalid", "Пару составляют два разных перехода — СИ.050 выбран дважды"),
+    "pair.not_used": ("pair_invalid",
+        "СИ.056 — отмечен «Не используется»: в пару его не ставят, выберите другой переход"),
     "pair.partner_as_fixture": ("pair_invalid", "СИ.051 входит в пару — оснасткой его не указывают"),
     "pair.permanent": ("pair_invalid", "СИ.051 стоит на порту постоянно и входит в калибровку — в пару его не ставят"),
     "pair.series": ("pair_invalid", "Стороны пары разных серий: СИ.050 — BNC вилка, СИ.054 — TNC розетка"),
@@ -700,6 +703,9 @@ def test_a_pair(env):  # noqa: F811
     says("pair.shape", refused(pair_with=str(env["ids"]["dut"])))
     says("pair.series", refused(pair_with=str(pair_card(env, "СИ.054", (port("TNC", False), port("SMA")), norm_id=""))))
     says("pair.faces", refused(pair_with=str(pair_card(env, "СИ.053", (port("BNC"), port("SMA"))))))
+    twin = pair_card(env, "СИ.056", (port("BNC", False), port("SMA", False)), norm_id="mil-55339-46b")
+    edit(env, lambda session, _row: setattr(session.get(ProductionInstrumentRow, twin), "status", "Не используется"))
+    says("pair.not_used", refused(pair_with=str(twin)))
     edit(env, lambda _s, row: setattr(row, "snapshot", {**row.snapshot, "cables": [dict(
         row.snapshot["cables"][0], port_adapter=dict(instrument_id=str(pair.b), inventory_number="СИ.051", end="B")),
         row.snapshot["cables"][1]]}))
@@ -874,6 +880,7 @@ def control(env, passed):  # noqa: F811
 
 
 def test_the_gates_of_a_measurement(env):  # noqa: F811
+    straight(env)
     dut = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
     post(env, "/sessions")
     env["stub"].drive()
@@ -910,7 +917,7 @@ def test_the_gate_of_a_failed_control_and_of_an_old_calibration(env):  # noqa: F
 
 
 def test_the_repeats_of_an_instrument_and_of_an_own_assembly(bench):  # noqa: F811
-    dut = dict(kind="instrument", instrument_id=str(bench["ids"]["dut"]))
+    dut = dict(kind="instrument", instrument_id=bench["adapters"]["X"])   # вилка – вилка: sits on both cables itself
     bench["stub"].corrupt = 1   # the sweep is refused: the object has no accepted connection yet
     view = state(bench)
     post(bench, session_path(view, "/items"), {"version": view["session"]["version"], "target": dut})

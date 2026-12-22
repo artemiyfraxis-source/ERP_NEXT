@@ -316,6 +316,12 @@ describe("SpecTab — сохранение строк по очереди", () =
     expect(screen.getByRole("button", { name: "Пересчитать заявку REQ.26.0000001" })).toBeEnabled();
     view.rerender(<SpecTab card={marked({ old_quantities: true })} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} />);
     expect(await screen.findByText(/осталась со старым количеством/)).toHaveTextContent(text);
+    view.rerender(<SpecTab card={marked({ marks: 1, old_quantities: false })} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} />);
+    expect(await screen.findByText(/в наборе 1 строка маркировки — расходник маркиратора, пересчёт уберёт её\./)).toBeInTheDocument();
+    // Кроме маркировки ничего нет: пересчёт сервер откажет — экран его и не предлагает.
+    view.rerender(<SpecTab card={marked({ old_quantities: true, only_marks: true })} canEdit setNote={vi.fn()} setWarning={vi.fn()} reload={vi.fn(async () => undefined)} />);
+    expect(await screen.findByText(/в наборе только маркировка — расходник маркиратора, набирать нечего\. Отмените заявку в «Комплектации»/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Пересчитать заявку/ })).toBeNull();
   });
 
   it("предупреждение о заявке уходит, когда карточка её больше не называет (пересчитали в другом месте)", async () => {

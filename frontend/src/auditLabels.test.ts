@@ -279,3 +279,14 @@ it("«В архив» of a base record names the table in Russian, the record an
   expect(auditDetails({ tab: "ter", display_text: "SXH-001T", reason: "нужна", brought_up_to_date: ["terStep"] }, "references.record_restored"))
     .toBe("таблица: Терминалы · запись: SXH-001T · причина: нужна · обновлено из действующей строки: Шаг");
 });
+
+it("reads the removal of the marking printer's consumables from a kit and its undo", () => {
+  expect(auditEventName("fulfillment.marks_removed")).toBe("Из комплекта убран расходник маркиратора");
+  expect(auditDetails({
+    status: "Новая", removed: ["Маркировка 2/1мм · 40 шт"], run_id: "15e010b2-8450-4147-adc7-afc26e99b98b",
+    undo_data: { version: 3, shortfall_note: null, lines: [{ place: 1, name: "Маркировка 2/1мм" }] },
+  }, "fulfillment.marks_removed")).toBe("статус: Новая · убрано: Маркировка 2/1мм · 40 шт");
+  expect(auditEventName("fulfillment.marks_restored")).toBe("Расходник маркиратора возвращён в комплект");
+  expect(auditDetails({ status: "Новая", restored: ["Маркировка 2/1мм · 40 шт"] }, "fulfillment.marks_restored"))
+    .toBe("статус: Новая · возвращено: Маркировка 2/1мм · 40 шт");
+});

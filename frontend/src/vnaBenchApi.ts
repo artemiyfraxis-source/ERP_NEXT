@@ -132,6 +132,8 @@ export type VnaBenchInstrumentTarget = Extract<VnaBenchTarget, { kind: "instrume
 export interface VnaBenchPlanTrace { label: string; scale: string }
 
 export interface VnaBenchPlan {
+  /** Какими переходами (и их файлами) план поправит развёртку: одна строка, экран её только сравнивает и возвращает. */
+  chain_token?: string | null;
   /** Экран прибора: «ОТК — переход», «ОТК — кабельная сборка», «ОТК — один порт». */
   screen_name: string;
   band_mhz: [number, number];
@@ -428,13 +430,14 @@ export interface KitView {
   activation: KitActivation | null;
 }
 /** Неудачная команда. Потерянное названо, чтобы «Повторить» не сняло одно под именем другого (22.12.2026): `name` — слова для
- *  кнопки, `target` / `capture` / `check_id` — оно же в том виде, в каком его выбирает экран. `name: null` — у шага нет объекта
- *  (калибровка, вид); полей нет вовсе — старый ответ. */
+ *  кнопки, `target` / `capture` / `check_id` — оно же в том виде, в каком его выбирает экран; `through` — его переходы словами,
+ *  `chain_token` — они же, как у плана. `name: null` — у шага нет объекта (калибровка, вид); полей нет вовсе — старый ответ. */
 export interface VnaBenchFailureView {
   text: string; detail: string | null; go_on?: boolean;
-  name?: string | null; target?: VnaBenchTarget | null; capture?: KitCaptureInput | null; check_id?: string | null;
+  name?: string | null; target?: VnaBenchTarget | null; through?: string | null; chain_token?: string | null;
+  capture?: KitCaptureInput | null; check_id?: string | null;
 }
-export interface VnaRetrySaid { target?: VnaBenchTarget | null; capture?: KitCaptureInput | null; check_id?: string | null }
+export interface VnaRetrySaid { target?: VnaBenchTarget | null; chain_token?: string | null; capture?: KitCaptureInput | null; check_id?: string | null }
 
 export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean }[] }
 
