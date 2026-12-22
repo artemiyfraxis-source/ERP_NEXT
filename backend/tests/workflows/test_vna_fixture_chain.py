@@ -151,7 +151,8 @@ def test_one_fixture_per_side_keeps_the_plan_the_file_and_the_matings(env, as_li
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["connection_hint"] == ("Цепочка «слева СИ.060, справа СИ.061 (обратно)»: сторона 1 — к порту 1 ВАЦ, "
                                        "сторона 2 — к порту 2")
-    assert plan.pop("chain_token")   # 22.12.2026: added to the answer; everything else is byte for byte the base's
+    # 22.12.2026: added to the answer; everything else is byte for byte the base's.
+    assert plan.pop("chain_token") and plan.pop("stand")["can_build"] is True
     assert hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest() == BASE_PLAN_SHA
     measure(env, view, target)
     env["stub"].drive()

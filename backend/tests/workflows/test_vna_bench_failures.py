@@ -8,6 +8,7 @@ against the stub agent and hold the rules that came out of it (`production/vna_f
 
 from copy import deepcopy
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -18,10 +19,10 @@ from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.vna_session_infrastructure import VnaCommandRow, VnaSessionRow
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_api as api
-from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, _events, _legacy_border_item, assembly_session, calibrate,  # noqa: F401
-                                                capture, connect_next,
+from tests.workflows.test_vna_bench_api import (ADHOC_ROWS, URL, _events, _legacy_border_assembly,  # noqa: F401
+                                                _legacy_border_item, assembly_session, calibrate, capture, connect_next,
                                                 control_heartbeat, env, matings, measure, post, production_api, retry,
-                                                session_path, state, tokens_api)
+                                                second_cable, session_path, state, straight_bench, tokens_api)
 
 TIMED_OUT = "ВАЦ: The operation has timed out."   # agent 2.15.2: the web request's own text, in the receipt as it came
 NOT_SENT = ("ВАЦ: ERP не ответил агенту (попыток: 3 за 27 с) — команда на прибор не отправлялась\n"
@@ -591,6 +592,7 @@ def test_the_retry_measures_only_what_the_screen_has_chosen(env, failure):  # no
     assert (failed["name"], failed["capture"], failed["check_id"]) == ("СИ.035", None, None)
     # What a screen opened anew shows: the object and how it is connected.
     assert failed["target"] == {**view["session"]["items"][-1]["target"], "left": None, "right": None}
+    assert failed["through"] == "напрямую" and failed["chain_token"] == post(env, session_path(view, "/plan"), {"target": dut(env)})["chain_token"]
     other = dict(kind="instrument", instrument_id=str(env["ids"]["standard"]))
     assert retry(env, view, 409, target=other)["detail"] == dict(
         code="other_target", message="«Повторить» относится к СИ.035, а на экране выбрано СИ.009 — вернитесь к СИ.035 или измерьте "
@@ -606,6 +608,38 @@ def test_the_retry_measures_only_what_the_screen_has_chosen(env, failure):  # no
     assert item["verdict"]["code"] == "pass" and item["target"]["number"] == "СИ.035"
 
 
+def test_the_retry_goes_only_through_the_adapters_of_the_lost_step(env):  # noqa: F811
+    """A through X is lost, the operator puts Y on the port and on the screen: the sweep would be corrected by the file of X and
+    recorded as A's (review of #1610)."""
+    from tests.workflows.test_vna_fixture_chain import card, network, port as face, profile_points
+    second_cable(env, False)   # both cable ends are sockets: the plugs of the adapters mate on either port
+    calibrate(env)
+    x, y = (str(card(env, number, (face(), face()), data=network(profile_points(env), seed))) for number, seed in (("СИ.061", 1.0), ("СИ.062", 2.0)))
+    item = str(card(env, "СИ.063", (face(male=False), face(male=False))))
+    one = lambda card_id, **more: dict(instrument_id=card_id, **more)  # noqa: E731
+    lost = dict(kind="instrument", instrument_id=item, left=[one(x)], right=[one(y, reversed=True)])
+    fail(env, "capture", HUNG, times=1)
+    measure(env, state(env), lost)
+    env["stub"].drive()
+    heal(env)
+    view, before = state(env), _untouched(env)
+    failed = view["session"]["failure"]
+    assert failed["target"]["left"] == [one(x, reversed=False)] and failed["target"]["right"] == [one(y, reversed=True)]
+    assert failed["name"] == "СИ.063" and failed["through"] == "через СИ.061 (порт 1), СИ.062 (порт 2, развёрнут)"
+    said = "«Повторить» относится к СИ.063 через СИ.061 (порт 1), СИ.062 (порт 2, развёрнут), а на экране выбрано СИ.063 "
+    for chain, words in ((dict(left=[one(y)], right=[one(x, reversed=True)]), "через СИ.062 (порт 1), СИ.061 (порт 2, развёрнут)"),
+                         (dict(left=[one(x)], right=None), "через СИ.061 (порт 1)"),
+                         (dict(left=[one(x, reversed=True)], right=[one(y, reversed=True)]),
+                          "через СИ.061 (порт 1, развёрнут), СИ.062 (порт 2, развёрнут)"),
+                         ({}, "напрямую")):   # a bare scan of the same number: the screen shows no adapters
+        answer = retry(env, view, 409, target=dict(kind="instrument", instrument_id=item, **chain))["detail"]
+        assert answer == dict(code="other_target", message=f"{said}{words} — верните прежние переходы или измерьте выбранное заново")
+    assert _untouched(env) == before and env["stub"].poll() is None
+    retry(env, view, target=lost)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"] is not None
+
+
 def test_a_lost_assembly_is_repeated_only_for_its_own_position(env, monkeypatch):  # noqa: F811
     first = assembly_session(env, monkeypatch)
     fail(env, "capture", HUNG, times=1)
@@ -613,7 +647,9 @@ def test_a_lost_assembly_is_repeated_only_for_its_own_position(env, monkeypatch)
     env["stub"].drive()
     heal(env)
     view = state(env)
-    assert view["session"]["failure"]["name"] == "КБ1 № 1" and view["session"]["failure"]["target"]["position"] == 1
+    failed = view["session"]["failure"]
+    assert failed["name"] == "КБ1 № 1" and failed["target"]["position"] == 1
+    assert failed["chain_token"] == post(env, session_path(view, "/plan"), {"target": first})["chain_token"]
     assert retry(env, view, 409, target={**first, "position": 2})["detail"]["message"].startswith(
         "«Повторить» относится к КБ1 № 1, а на экране выбрано КБ1 № 2 — вернитесь к КБ1 № 1")
     retry(env, view, target=first)
@@ -624,6 +660,7 @@ def test_a_lost_assembly_is_repeated_only_for_its_own_position(env, monkeypatch)
 def test_a_lost_own_assembly_is_known_by_its_number(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
     own = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150, factory_number="FRX.M.1")
+    second_cable(env, False)   # both cable ends are sockets again: the two plugs of the own assembly mate them directly
     calibrate(env)
     fail(env, "capture", HUNG, times=1)
     measure(env, state(env), own)
@@ -659,11 +696,25 @@ def test_a_lost_phase_of_a_check_is_repeated_only_for_the_check(env):  # noqa: F
     view = state(env)
     failure = view["session"]["failure"]
     assert (failure["name"], failure["check_id"], failure["target"]) == ("контрольная мера СИ.009", check, None)
-    assert retry(env, view, 409, target=dut(env), check_id=None)["detail"]["code"] == "other_target"
+    lost = view["session"]["checks"][0]   # what the screen takes for the check it is in
+    assert (lost["status"], lost["finished_at"], failure["through"]) == ("refused", None, None)
+    assert retry(env, view, 409, target=dut(env), check_id=None)["detail"] == dict(
+        code="other_target", message="«Повторить» относится к проверке «контрольная мера СИ.009», а на экране выбрано СИ.035 — измерьте "
+                                     "выбранное или начните проверку заново")
+    # A tab that names the check whatever it shows: two answers are none, the sweep would take the СИ for the measure.
+    both = retry(env, view, 409, target=dut(env), check_id=check)["detail"]
+    assert both["code"] == "other_target" and "на экране выбрано СИ.035" in both["message"]
+    assert retry(env, view, 409, capture=dict(standard_id=str(uuid4())), check_id=check)["detail"]["code"] == "other_target"
     retry(env, view)
     env["stub"].drive()
     # Repeated, swept and judged. The journal takes the row once C4 names its reference curve (0270): then «passed» again.
     assert state(env)["session"]["checks"][0]["status"] == "refused"
+
+
+def test_an_old_check_without_a_card_has_a_name(env):  # noqa: F811
+    """«Шевеление кабелей» of a session opened before it was dropped: its item has no number, and the state is still answered."""
+    names = {kind: api._object_name(None, dict(kind=kind)) for kind in api.CHECK_NAMES}
+    assert names["flex"] == "проверка кабелей" and names["control_standard"] == "контрольная мера"
 
 
 def test_a_step_without_an_object_is_repeated_from_any_page(env):  # noqa: F811
@@ -677,7 +728,8 @@ def test_a_step_without_an_object_is_repeated_from_any_page(env):  # noqa: F811
     heal(env)
     view = state(env)
     failure = view["session"]["failure"]
-    assert view["session"]["can_retry"] and [failure[key] for key in ("name", "target", "capture", "check_id")] == [None] * 4
+    assert view["session"]["can_retry"] and [
+        failure[key] for key in ("name", "target", "through", "chain_token", "capture", "check_id")] == [None] * 6
     post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
     env["stub"].drive()
     assert state(env)["calibration"]["valid"]
@@ -707,7 +759,7 @@ def test_the_same_item_through_another_fixture_is_another_connection(env):  # no
     """Never sent, then measured again with a fixture put on the port: the first connection was real all the same."""
     from tests.workflows.test_vna_fixture_chain import card, network, port, profile_points
     view = calibrate(env)
-    fixture = card(env, "СИ.061", (port(), port()), data=network(profile_points(env), 1.0))
+    fixture = card(env, "СИ.061", (port(), port(male=False)), data=network(profile_points(env), 1.0))
     fail(env, "capture", NOT_SENT, times=3)
     measure(env, view)
     env["stub"].drive()
@@ -716,6 +768,272 @@ def test_the_same_item_through_another_fixture_is_another_connection(env):  # no
     env["stub"].drive()
     assert state(env)["session"]["items"][-1]["verdict"] is not None
     assert matings(env, env["ids"]["dut"]) == 2 + 2 and matings(env, fixture) == 2
+
+
+@pytest.mark.parametrize("moved", ["to the other port", "turned"])
+@pytest.mark.parametrize("failure", [("capture", NOT_SENT, 3), ("capture", HUNG, 1)], ids=["sweep unsent", "sweep hung"])
+def test_the_same_parts_connected_another_way_are_another_connection(env, failure, moved):  # noqa: F811
+    """The same СИ and the same adapter, but the adapter stands on the other port now, or turned: it was unscrewed. Both cable ends
+    are sockets; every side mates, whichever way it stands."""
+    from tests.workflows.test_vna_fixture_chain import card, network, port as face, profile_points
+    second_cable(env, False)
+    calibrate(env)
+    turned = moved == "turned"
+    fixture = str(card(env, "СИ.061", (face(), face(male=turned)), data=network(profile_points(env), 1.0)))
+    measured = card(env, "СИ.062", (face(male=not turned), face()))
+    first = dict(kind="instrument", instrument_id=str(measured), left=[dict(instrument_id=fixture)])
+    second = {**first, "left": [dict(instrument_id=fixture, reversed=True)]} if turned else {
+        **first, "left": [], "right": [dict(instrument_id=fixture, reversed=True)]}   # its plug toward the cable on either port
+    fail(env, *failure)
+    measure(env, state(env), first)
+    env["stub"].drive()
+    heal(env)
+    measure(env, state(env), second)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"] is not None
+    assert matings(env, measured) == 2 * 2 and matings(env, UUID(fixture)) == 2 * 2
+
+
+def test_an_adapter_moved_after_its_last_mating_is_not_taken_again(env):  # noqa: F811
+    """499 of 500: the sweep never left, but the connection was real — the 500th. Moved to the other port it would be the 501st: the
+    lost one is counted before the plan of another connection is made (#1580)."""
+    from tests.workflows.test_vna_bench_chain_token import worn_to
+    from tests.workflows.test_vna_fixture_chain import card, network, port as face, profile_points
+    second_cable(env, False)   # both cable ends are sockets: the plug of the adapter mates on either port
+    calibrate(env)
+    x, y = (card(env, number, (face(), face(male=False)), data=network(profile_points(env), seed)) for number, seed in (("СИ.061", 1.0), ("СИ.062", 2.0)))
+    item = dict(kind="instrument", instrument_id=str(card(env, "СИ.063", (face(), face()))))
+    worn_to(env, x, 499, resource=500)
+    fail(env, "capture", NOT_SENT, times=3)
+    measure(env, state(env), {**item, "left": [dict(instrument_id=str(x))]})
+    env["stub"].drive()
+    heal(env)
+    refused = measure(env, state(env), {**item, "left": None, "right": [dict(instrument_id=str(x), reversed=True)]}, 409)["detail"]
+    assert "СИ.061" in refused["message"] and "500" in refused["message"], refused
+    measure(env, state(env), {**item, "left": None, "right": [dict(instrument_id=str(y), reversed=True)]})
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"] is not None
+    assert matings(env, x) == 499 + 2 and matings(env, y) == 2   # both ends of each, once
+
+
+ROW = SimpleNamespace(snapshot=dict(cables=[dict(instrument_id="c1", end="B"), dict(instrument_id="c2", end="B")]))
+LINK = dict(side="left", order=0, instrument_id="a1", reversed=False, file_id="f", sha256="s")
+NEXT = {**LINK, "instrument_id": "a2", "order": 1}
+
+
+def _through(kind, links):
+    """An object of this kind as a sweep carries it, measured through these stand links."""
+    about = dict(
+        instrument=dict(instrument_id="x", fixtures=links, pair=dict(instrument_id="y", reversed_a=False, reversed_b=True)),
+        assembly=dict(task_id="t", product_position=1, assembly=dict(adapters=links)),
+        adhoc=dict(adhoc=dict(connector_a="A", connector_b="B", cable="C", length_mm=100.0, name="n", factory_number="FRX.M.1",
+                              adapters=links)))[kind]
+    return dict(kind=kind, run_id="r", target="dut", connection_no=1, standard=None, **about)
+
+
+@pytest.mark.parametrize("kind", api.ITEMS)
+def test_what_makes_two_presses_one_connection(kind):
+    """Every way the same names can stand differently."""
+    item = _through(kind, [LINK])
+    assert api._same_connection(ROW, item, deepcopy(item))
+    # A new file of the same adapter does not unscrew it.
+    assert api._same_connection(ROW, item, _through(kind, [{**LINK, "file_id": "g", "sha256": "h"}]))
+    for links in ([{**LINK, "side": "right"}], [{**LINK, "reversed": True}], [{**LINK, "instrument_id": "a9"}], [], [LINK, NEXT]):
+        assert not api._same_connection(ROW, item, _through(kind, links)), links
+    # The next connection of a series: «отключите, поверните на 120° и подключите снова» — each press is another one.
+    assert not api._same_connection(ROW, {**item, "connection_no": 2}, {**item, "connection_no": 2})
+    swapped = [{**LINK, "order": 1}, {**NEXT, "order": 0}]
+    assert not api._same_connection(ROW, _through(kind, [LINK, NEXT]), _through(kind, swapped))
+    assert not api._same_connection(ROW, item, {**item, "connection_no": 2})
+
+
+def test_what_makes_another_object_or_a_turned_half_another_connection():
+    pair, assembly, own = (_through(kind, [LINK]) for kind in ("instrument", "assembly", "adhoc"))
+    for change in (dict(reversed_a=True), dict(reversed_b=False), dict(instrument_id="z")):
+        assert not api._same_connection(ROW, pair, {**pair, "pair": {**pair["pair"], **change}}), change
+    assert not api._same_connection(ROW, assembly, {**assembly, "product_position": 2})
+    assert not api._same_connection(ROW, own, {**own, "adhoc": {**own["adhoc"], "factory_number": "FRX.M.2"}})
+    unnamed = {**own, "adhoc": {k: v for k, v in own["adhoc"].items() if k != "factory_number"}}
+    assert not api._same_connection(ROW, unnamed, deepcopy(unnamed))   # the next one of the batch looks just the same
+    piece = dict(kind="kit_characterization", standard_id="s", fixtures=[dict(instrument_id="a1", reversed=False)])
+    assert api._same_connection(ROW, piece, deepcopy(piece))
+    for fixtures in ([], [dict(instrument_id="a1", reversed=True)], [dict(instrument_id="a2", reversed=False)]):
+        assert not api._same_connection(ROW, piece, {**piece, "fixtures": fixtures})
+
+
+@pytest.mark.parametrize("failure", [("apply_screen", HUNG, 1), ("capture", NOT_SENT, 3), ("capture", HUNG, 1)],
+                         ids=["screen hung", "sweep unsent", "sweep hung"])
+def test_looking_at_another_view_does_not_unscrew_the_item(env, failure):  # noqa: F811
+    """Between the failure and the next «Измерить» the operator switches the view on S2VNA, twice: still one connection."""
+    calibrate(env)
+    fail(env, *failure)
+    measure(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    for screen in [s["id"] for s in env["admin"].get(URL + "/screens").json()["screens"]][:2]:
+        view = state(env)
+        post(env, session_path(view, "/screen"), {"version": view["session"]["version"], "screen_id": screen})
+        env["stub"].drive()
+        assert state(env)["session"]["state"] == "ready"
+    assert matings(env, env["ids"]["dut"]) == 2   # counted when the failed step was left
+    measure(env, state(env))
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2
+    measure(env, state(env))   # a sweep was accepted since: measuring anew is another connection, as ever
+    env["stub"].drive()
+    assert matings(env, env["ids"]["dut"]) == 2 * 2
+
+
+@pytest.mark.parametrize("failure", [("apply_screen", HUNG, 1), ("capture", HUNG, 1)], ids=["screen hung", "sweep hung"])
+def test_papers_between_two_presses_do_not_unscrew_the_item(env, monkeypatch, failure):  # noqa: F811
+    """A label, «Записать», the factory number — of what was measured before: the item on the cables is connected once."""
+    from tests.workflows.test_vna_fixture_chain import card as add, port as face
+    monkeypatch.setattr(api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    second_cable(env, False)   # both cable ends are sockets: everything measured here has two plugs
+    calibrate(env)
+    done, dut_id = (add(env, number, (face(), face())) for number in ("СИ.061", "СИ.062"))
+    own = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    for target in (dict(kind="instrument", instrument_id=str(done)), own):
+        measure(env, state(env), target)
+        env["stub"].drive()
+    card, own = state(env)["session"]["items"]
+    fail(env, *failure)
+    item_on_cables = dict(kind="instrument", instrument_id=str(dut_id))
+    measure(env, state(env), item_on_cables)
+    env["stub"].drive()
+    heal(env)
+    for item, action, body in ((card, "label", {}), (card, "record", {}), (own, "factory-number", {"factory_number": "FRX.M.1"})):
+        view = state(env)
+        post(env, session_path(view, f"/items/{item['id']}/{action}"), {"version": view["session"]["version"], **body})
+    assert matings(env, dut_id) == 2
+    measure(env, state(env), item_on_cables)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, dut_id) == 2
+
+
+def test_the_controllers_decision_about_one_assembly_does_not_unscrew_the_next(env, monkeypatch):  # noqa: F811
+    first = assembly_session(env, monkeypatch)
+    env["stub"].dut_vswr = 1.5
+    measure(env, state(env), first)
+    env["stub"].drive()
+    _legacy_border_assembly(env)
+    connect_next(env, state(env)["session"]["items"][0])
+    _legacy_border_assembly(env)   # border again: the controller decides
+    cable = env["ids"]["cable1"]
+    before, second = matings(env, cable), {**first, "position": 2}
+    fail(env, "capture", HUNG, times=1)
+    measure(env, state(env), second)
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    post(env, session_path(view, f"/items/{view['session']['items'][0]['id']}/decision"), {
+        "version": view["session"]["version"], "decision": "accept"})
+    assert matings(env, cable) == before + 1
+    measure(env, state(env), second)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"] is not None and matings(env, cable) == before + 1
+
+
+@pytest.mark.parametrize("turned_to", ["measured and refused", "only chosen"])
+@pytest.mark.parametrize("first, then", [("not read", "again"), ("view after a loss", "again"), ("sweep hung", "again"),
+                                         ("sweep unsent", "again"), ("sweep hung", "repeat"), ("sweep unsent", "repeat")])
+def test_another_object_on_the_screen_takes_the_first_one_off_the_cables(env, first, turned_to, then):  # noqa: F811
+    """СИ.009 is chosen (its screen goes onto the VNA) or its «Измерить» is refused — it has been measured, no reason given: it stands
+    between the cables now. СИ.035 after it is another connection, although not one sweep has come in between."""
+    calibrate(env)
+    other = dict(kind="instrument", instrument_id=str(env["ids"]["standard"]))
+    measure(env, state(env), other)
+    env["stub"].drive()
+    if first == "not read":
+        env["stub"].corrupt = 1
+    else:
+        fail(env, "capture", *((NOT_SENT, 3) if first == "sweep unsent" else (HUNG, 1)))
+    measure(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    if first == "view after a loss":
+        view = state(env)
+        screen = env["admin"].get(URL + "/screens").json()["screens"][0]["id"]
+        post(env, session_path(view, "/screen"), {"version": view["session"]["version"], "screen_id": screen})
+        env["stub"].drive()
+    view = state(env)
+    if turned_to == "only chosen":
+        post(env, session_path(view, "/preview"), {"version": view["session"]["version"], "target": other})
+        env["stub"].drive()
+    else:
+        assert measure(env, view, other, expect=409, reason=" ")["detail"]["code"]
+    view = state(env)
+    if then == "repeat":
+        retry(env, view)
+    else:
+        measure(env, view)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2 * 2
+    assert api.PENDING_CONNECTION not in _untouched(env)[3]
+
+
+@pytest.mark.parametrize("number", [None, "FRX.M.1"])
+def test_an_own_assembly_without_a_number_is_another_one_at_every_press(env, monkeypatch, number):  # noqa: F811
+    """A batch of like assemblies: the sweep of the first is lost, the second is screwed on. Only «Повторить» or a number says it is the
+    same one; in doubt the ledger counts more."""
+    monkeypatch.setattr(api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    second_cable(env, False)
+    own = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150, factory_number=number)
+    calibrate(env)
+    cable, start = env["ids"]["cable1"], matings(env, env["ids"]["cable1"])
+    fail(env, "capture", HUNG, times=2)
+    measure(env, state(env), own)
+    env["stub"].drive()
+    retry(env, state(env))   # the very same one, whatever it is called
+    env["stub"].drive()
+    heal(env)
+    measure(env, state(env), own)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"
+    assert matings(env, cable) - start == (1 if number else 2)
+
+
+@pytest.mark.parametrize("between", ["calibration", "another item", "ports", "a check"])
+def test_what_takes_the_item_off_the_cables_ends_its_connection(env, between):  # noqa: F811
+    calibrate(env)
+    fail(env, "capture", HUNG, times=1)
+    measure(env, state(env))
+    env["stub"].drive()
+    heal(env)
+    view = state(env)
+    version = {"version": view["session"]["version"]}
+    if between == "calibration":
+        post(env, session_path(view, "/steps/calibration"), version)
+    elif between == "another item":
+        measure(env, view, dict(kind="instrument", instrument_id=str(env["ids"]["standard"])))
+    elif between == "a check":   # begun and given up before its first sweep: its measure was asked for
+        with env["sessions"]() as session:
+            row = session.scalar(select(VnaSessionRow))
+            session.add(ProductionInstrumentFileRow(
+                id=uuid4(), instrument_id=env["ids"]["standard"], kind="Прочее", file_name="ref.s2p", is_reference=True,
+                content=env["stub"].sweep(row.snapshot["profile"]), uploaded_at=env["clock"].now, uploaded_by=row.operator_id))
+            session.commit()
+        post(env, session_path(view, "/checks"), {**version, "kind": "weekly"})
+    else:
+        post(env, session_path(view, "/ports"), {**version, "port1": None, "port2": None})
+    env["stub"].drive()
+    measure(env, state(env))
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2 * 2
+
+
+def test_a_sweep_the_judge_refused_leaves_the_item_on_the_cables(env):  # noqa: F811
+    """It arrived unreadable, the calibration holds: the item is measured again as it stands — one connection."""
+    calibrate(env)
+    env["stub"].corrupt = 1
+    measure(env, state(env))
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["items"][0]["refusal"] is not None and view["calibration"]["valid"]
+    assert matings(env, env["ids"]["dut"]) == 2
+    measure(env, view)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass" and matings(env, env["ids"]["dut"]) == 2
 
 
 def test_a_sweep_closed_without_restoring_counts_its_connection(env):  # noqa: F811
